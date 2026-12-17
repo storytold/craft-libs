@@ -1164,7 +1164,7 @@ impl<'p> Pass<'p> {
             ParamKind::OptionalNumber { min, max, initial, decimals, .. } => self.optional(ui, line, *min..=*max, *initial, *decimals),
             ParamKind::ReadOnlyText { text } => self.read_only_text(ui, line, text),
             ParamKind::Custom(_) => self.custom(ui, line),
-            ParamKind::Blend { modes, .. } => self.blend(ui, line, modes),
+            ParamKind::Blend { modes, unlisted_label, .. } => self.blend(ui, line, modes, unlisted_label.as_ref()),
             ParamKind::Pattern { .. } => self.pattern(ui, line),
             ParamKind::Files { folder_mode, request, open_files } => self.files(ui, line, *folder_mode, request, open_files),
             ParamKind::Section => {}
@@ -1605,7 +1605,7 @@ impl<'p> Pass<'p> {
     }
 
     /// A select of blend modes. The separators between the mode groups come from the entries' keys, not from the caller.
-    fn blend(&mut self, ui: &mut Ui, line: &Line<'_>, modes: &[(BlendKeyEntry<String>, Label)]) {
+    fn blend(&mut self, ui: &mut Ui, line: &Line<'_>, modes: &[(BlendKeyEntry<String>, Label)], unlisted_label: Option<&Label>) {
         let value = self.work.text(line.key).map(str::to_owned).or_else(|| line.param.kind.default_value().and_then(text_of)).unwrap_or_default();
         let keys = blend_key_entries(modes);
         let entries: Vec<Entry<String>> =
@@ -1620,6 +1620,9 @@ impl<'p> Pass<'p> {
                 .collect();
         line.show(ui, |ui| {
             let mut select = Select::new(line.name.clone(), line.bind(value.clone(), None), &entries);
+            if let Some(label) = unlisted_label {
+                select = select.unlisted_label(label.clone());
+            }
             if let Some(key) = &line.automation_key {
                 select = select.automation_key(key.clone());
             }

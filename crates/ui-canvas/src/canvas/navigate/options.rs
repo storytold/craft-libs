@@ -51,8 +51,9 @@ pub struct NavigationOptions {
     pub key_line: f32,
     /// A wheel pan eases to its target through the wheel service instead of jumping. Off.
     pub eased_wheel: bool,
-    /// A wheel zoom (a zoom-modifier wheel notch, not a pinch or a trackpad's small steps) eases to its factor over the
-    /// passes after the notch, as egui eases a wheel, instead of zooming at once. Off.
+    /// A mouse wheel's zoom notch eases to its factor over the passes after the notch, as egui eases a wheel, instead of
+    /// zooming at once: a zoom-modifier notch, an Alt + wheel notch under the Scroll scheme and a plain notch under the
+    /// Zoom scheme. A pinch and a trackpad's small steps still zoom at once. Off.
     pub eased_wheel_zoom: bool,
     /// A touchpad's scroll glides on after the fingers lift. Off.
     pub touchpad_glide: bool,

@@ -1124,6 +1124,37 @@ fn a_read_only_row_shows_its_text_and_keeps_no_value() {
     assert!(!values.borrow().contains("make"), "the row keeps no value");
 }
 
+/// An unlisted mode keeps its stored value until a listed mode is actually chosen, even when
+/// the readable fallback already shows that listed mode's label.
+#[trial]
+fn a_blend_row_can_label_an_unlisted_mode_without_picking_it() {
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let shown = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let modes = vec![
+            (BlendKeyEntry::new("normal".to_owned(), BlendShortcut::Normal), "Normal".into()),
+            (BlendKeyEntry::new("multiply".to_owned(), BlendShortcut::Multiply), "Multiply".into()),
+        ];
+        let kind = ParamKind::blend_with_unlisted_label(modes, Some("historical-mode".into()), "Normal");
+        let params = vec![Param::new("mode", "Mode", kind)];
+        let _ = ParamRows::new("Effect", &params, Bind::bound(&mut *shown.borrow_mut())).show(ui);
+    });
+    fixture.room(Vec2::new(800.0, 600.0)).settle();
+    assert_eq!(values.borrow().text("mode"), Some("historical-mode"), "idle preserves the unlisted stored mode");
+    assert!(fixture.texts().iter().any(|run| run.text == "Normal"), "the readable fallback is shown");
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the blend field");
+    fixture.click(&field).settle();
+    let options = fixture.by_role(Role::LIST_BOX_OPTION);
+    assert_eq!(options.len(), 2, "the stored value adds no popup option");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(values.borrow().text("mode"), Some("historical-mode"), "cancel preserves the stored mode");
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the blend field");
+    fixture.click(&field).settle();
+    let normal = fixture.by_label("Normal").expect("the actual Normal option");
+    fixture.click(&normal).settle();
+    assert_eq!(values.borrow().text("mode"), Some("normal"), "an explicit same-label pick repairs the stored mode");
+}
+
 /// The blend keys work inside the dialog's modal layer, on the first Blend row only: Shift+= steps to the next mode,
 /// Shift+Alt+M picks Multiply, and a second Blend row does not move.
 #[trial]

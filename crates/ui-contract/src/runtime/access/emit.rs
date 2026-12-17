@@ -311,7 +311,7 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
         .or(own.hint)
         // The tooltip a sighted user sees describes the node: the given one, else the whole text of a cut run
         // (`contract::tooltip`), which describes it where it is not already its name.
-        .or_else(|| match own.tooltip {
+        .or_else(|| match own.tooltip.filter(|_| !access.untipped) {
             Some(tip) => Some(tip).filter(|tip| own.display || name.text.as_deref() != Some(*tip)),
             None => own.elided.filter(|full| name.text.as_deref() != Some(*full)),
         });
