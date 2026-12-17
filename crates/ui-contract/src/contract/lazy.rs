@@ -385,15 +385,16 @@ fn build_place(
     wrap_line: Option<crate::runtime::env::ViewLine>,
 ) -> Place {
     let access = crate::runtime::egui::access::builds_nodes(ctx);
+    let layer = ui.layer_id();
     Place {
         room,
         clip: ui.clip_rect(),
-        layer: ui.layer_id(),
+        layer,
         layout: *ui.layout(),
         pixels_per_point: ctx.pixels_per_point(),
         atlas: ctx.fonts(|fonts| fonts.atlas_generation()),
         access,
-        access_map: access.then(|| crate::runtime::egui::areas::to_parent(ctx, ui.layer_id())).flatten(),
+        access_map: access.then(|| crate::runtime::egui::areas::to_parent(ctx, layer)).flatten(),
         opacity: ui.opacity(),
         overlay_exiting: real && memo && crate::runtime::overlay::drawing_exiting(ctx),
         env: env.key,

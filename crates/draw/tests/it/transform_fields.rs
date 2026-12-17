@@ -793,3 +793,153 @@ fn a_hosts_length_decimals_show_finer_millimetres() {
     let shown = texts(&millimetres(None));
     assert!(shown.iter().any(|text| text.contains("35.28")) && !shown.iter().any(|text| text.contains("35.2778")), "{shown:?}");
 }
+
+/// An interpolation the host makes unavailable lists greyed: its row reads as disabled and a click on it keeps the held
+/// choice, while the available rows still pick.
+#[trial]
+fn an_unavailable_interpolation_lists_disabled_and_cannot_be_picked() {
+    use craft_draw::ui::transform::Interpolation;
+    use craft_ui::contract::Role;
+    use craft_ui::testing::access::name;
+    let picked = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&picked);
+    let mut row = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let mut linked = true;
+    let mut held = Interpolation::Bilinear;
+    let mut fixture = Fixture::new(move |ui| {
+        let out = TransformFields::new("Transform", Bind::bound(&mut row), START, Bind::bound(&mut linked))
+            .bar()
+            .interpolation(Bind::bound(&mut held))
+            .unavailable_interpolations(&[Interpolation::Bicubic])
+            .show(ui);
+        seen.borrow_mut().extend(out.interpolation);
+    });
+    fixture.room(egui::vec2(1600.0, 80.0)).settle();
+    let open = |fixture: &mut Fixture| {
+        let select = fixture
+            .by_role(Role::COMBO_BOX)
+            .into_iter()
+            .find(|target| name(fixture.tree(), target.node) == Some("Interpolation"))
+            .expect("the bar shows the Interpolation select");
+        fixture.click(&select).settle();
+    };
+    let option = |fixture: &Fixture, label: &str| {
+        fixture
+            .by_role(Role::LIST_BOX_OPTION)
+            .into_iter()
+            .find(|target| name(fixture.tree(), target.node) == Some(label))
+            .unwrap_or_else(|| panic!("the list shows {label}"))
+    };
+    open(&mut fixture);
+    let bicubic = option(&fixture, "Bicubic");
+    assert!(fixture.tree().is_disabled_key(bicubic.node), "Bicubic reads as disabled");
+    let nearest = option(&fixture, "Nearest Neighbor");
+    assert!(!fixture.tree().is_disabled_key(nearest.node), "Nearest Neighbor stays available");
+    fixture.click(&bicubic).settle();
+    assert!(picked.borrow().is_empty(), "a click on the greyed row picks nothing");
+    if fixture.by_role(Role::LIST_BOX).is_empty() {
+        open(&mut fixture);
+    }
+    let nearest = option(&fixture, "Nearest Neighbor");
+    fixture.click(&nearest).settle();
+    assert_eq!(picked.borrow().last(), Some(&Interpolation::NearestNeighbor), "an available row still picks");
+}
+
+/// A held interpolation the host makes unavailable still reads as the select's value while closed, so assistive
+/// technology hears the choice the face shows; only picking it is blocked.
+#[trial]
+fn an_unavailable_held_interpolation_still_reads_as_the_value() {
+    use craft_draw::ui::transform::Interpolation;
+    use craft_ui::contract::Role;
+    use craft_ui::testing::access::name;
+    let mut row = TransformRow::new(BoxState::from_rect(START), 0.0);
+    let mut linked = true;
+    let mut held = Interpolation::Bicubic;
+    let mut fixture = Fixture::new(move |ui| {
+        TransformFields::new("Transform", Bind::bound(&mut row), START, Bind::bound(&mut linked))
+            .bar()
+            .interpolation(Bind::bound(&mut held))
+            .unavailable_interpolations(&[Interpolation::Bicubic])
+            .show(ui);
+    });
+    fixture.room(egui::vec2(1600.0, 80.0)).settle();
+    let select = fixture
+        .by_role(Role::COMBO_BOX)
+        .into_iter()
+        .find(|target| name(fixture.tree(), target.node) == Some("Interpolation"))
+        .expect("the bar shows the Interpolation select");
+    assert_eq!(fixture.tree().value_of(select.node), Some("Bicubic"), "the closed select reads the held choice");
+}
+
+/// A Free Transform bar over its own session: the session takes the bar's edits, as an app does, and the settings
+/// keep what the bar writes.
+struct BarHarness {
+    fixture: Fixture,
+    session: Rc<RefCell<craft_draw::ui::transform::TransformSession<()>>>,
+    settings: Rc<RefCell<craft_draw::ui::transform::TransformSettings>>,
+}
+
+fn bar_harness() -> BarHarness {
+    use craft_draw::ui::transform::{TransformBar, TransformSession, TransformSettings};
+    let session = Rc::new(RefCell::new(TransformSession::<()>::new(START)));
+    let settings = Rc::new(RefCell::new(TransformSettings::default()));
+    let (shown, kept) = (Rc::clone(&session), Rc::clone(&settings));
+    let mut fixture = Fixture::new(move |ui| {
+        let edits = {
+            let session = shown.borrow();
+            let mut settings = kept.borrow_mut();
+            TransformBar::new("Transform", &session, Bind::bound(&mut *settings)).show(ui).edits
+        };
+        for edit in edits {
+            let _ = shown.borrow_mut().apply(edit, 0.0);
+        }
+    });
+    // Wide enough that the whole strip is in view.
+    fixture.window(egui::vec2(2400.0, 900.0)).settle();
+    BarHarness { fixture, session, settings }
+}
+
+impl BarHarness {
+    fn target(&self, label: &str) -> Target {
+        self.fixture.by_label(label).unwrap_or_else(|| panic!("the bar shows {label}"))
+    }
+
+    fn grid_disabled(&self) -> bool {
+        self.fixture.tree().is_disabled_key(self.target("Reference point").node)
+    }
+}
+
+/// The Show Reference Point check stands immediately before the reference point grid, with X after the grid, and
+/// shows no text of its own: nothing else sits between the check and the grid.
+#[trial]
+fn the_show_reference_point_check_stands_unlabelled_right_before_the_grid() {
+    let h = bar_harness();
+    let check = h.target("Show Reference Point");
+    let grid = h.target("Reference point");
+    let x = h.target("X position");
+    assert!(check.rect.right() <= grid.rect.left(), "check {:?} before grid {:?}", check.rect, grid.rect);
+    assert!(grid.rect.right() <= x.rect.left(), "grid {:?} before X {:?}", grid.rect, x.rect);
+    // No label text between the box and the grid: the gap is narrower than the box itself.
+    assert!(grid.rect.left() - check.rect.right() < check.rect.width(), "check {:?} grid {:?}", check.rect, grid.rect);
+    for other in ["Interpolation", "Angle", "Width"] {
+        let rect = h.target(other).rect;
+        assert!(rect.right() <= check.rect.left() || rect.left() >= grid.rect.right(), "{other} sits between the check and the grid");
+    }
+}
+
+/// The grid is disabled, also to accessibility, while the check is off; turning it on enables the grid, shows the
+/// reference point and keeps the choice in the settings; turning it off disables the grid again.
+#[trial]
+fn the_reference_point_grid_takes_input_only_while_the_check_is_on() {
+    let mut h = bar_harness();
+    assert!(!h.session.borrow().reference_point(), "off by default");
+    assert!(h.grid_disabled(), "the grid is disabled while the check is off");
+    let check = h.target("Show Reference Point");
+    h.fixture.click(&check).settle();
+    assert!(h.session.borrow().reference_point() && h.settings.borrow().show_reference_point, "the check turns the point on");
+    assert!(!h.grid_disabled(), "the grid is enabled while the check is on");
+    let check = h.target("Show Reference Point");
+    h.fixture.click(&check).settle();
+    assert!(!h.session.borrow().reference_point() && !h.settings.borrow().show_reference_point, "the check turns the point off");
+    assert!(h.grid_disabled(), "the grid is disabled again");
+}
