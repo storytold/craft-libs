@@ -3151,7 +3151,11 @@ fn invalid_number_restores_on_enter_or_ok_without_filing() {
         host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "grid", remembered, grid));
         fixture.idle(6);
         assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("size")).flatten(), Some(64.0));
-        let field = fixture.by_label("Grid Size").expect("grid field");
+        let field = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some("Grid Size"))
+            .expect("grid spin button");
         fixture.click(&field).settle();
         fixture.key(Key::A, Modifiers::COMMAND).type_text("abc");
         if pointer {
@@ -3161,7 +3165,7 @@ fn invalid_number_restores_on_enter_or_ok_without_filing() {
             fixture.key(Key::Enter, Modifiers::NONE).settle();
         }
         assert!(host.borrow_mut().take_keyed::<HostedParamDialog>().is_none(), "invalid input does not file");
-        assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("size")).flatten(), Some(32.0));
+        assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("size")).flatten(), Some(32.0), "pointer={pointer}");
         assert_eq!(alerts.get(), 1, "one alert opens over the still-open form");
         assert_eq!(on_dialog(&host, |dialog| dialog.take_range_alert().is_some()), Some(false));
     }
@@ -3202,7 +3206,11 @@ fn restoring_invalid_numbers_keeps_fraction_and_range_behavior() {
     }));
     fixture.idle(6);
     for (text, expected) in [("9.6", 9.6), ("400", 256.0), ("0", 7.0)] {
-        let field = fixture.by_label("Grid Size").expect("grid field");
+        let field = fixture
+            .by_role(Role::SPIN_BUTTON)
+            .into_iter()
+            .find(|target| fixture.tree().name_of(target.node) == Some("Grid Size"))
+            .expect("grid spin button");
         fixture.click(&field).settle();
         fixture.key(Key::A, Modifiers::COMMAND).type_text(text);
         fixture.key(Key::Tab, Modifiers::NONE).settle();

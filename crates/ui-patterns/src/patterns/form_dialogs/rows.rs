@@ -1424,14 +1424,14 @@ impl<'p> Pass<'p> {
             });
             if let Some((bounds, default)) = restore.filter(|_| shown.edit.rejected) {
                 let mut alert = RangeAlert::new(default, default, bounds);
-                if let Some(places) = option.alert_decimals() {
-                    alert.decimals = places..=places;
-                }
+                alert.decimals = option.alert_decimals().map_or(0..=12, |places| places..=places);
                 self.alert(Some(alert));
                 self.restored_number = true;
                 self.work.set(line.key, FieldValue::Number(default));
-                // The rejected edit cancels its own gesture. Report the replacement as a new set.
-                self.pending.push(EditEvent::set(Mixed::Same(FieldValue::Number(value)), FieldValue::Number(default), line.key.into(), None));
+                // Close any earlier typing gesture before reporting the replacement.
+                self.note(&shown.edit.events, |v| v.map(FieldValue::Number));
+                let before = shown.edit.value().copied().flatten().unwrap_or(value);
+                self.pending.push(EditEvent::set(Mixed::Same(FieldValue::Number(before)), FieldValue::Number(default), line.key.into(), None));
             } else {
                 self.note(&shown.edit.events, |v| v.map(FieldValue::Number));
                 self.alert(alert);
