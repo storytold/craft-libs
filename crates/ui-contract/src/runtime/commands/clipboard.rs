@@ -127,8 +127,8 @@ impl ClipboardHandle {
         ClipboardHandle::new(ctx, None)
     }
 
-    /// Offers `items` in the caller's order, as one offer, and says which flavour the clipboard kept: a
-    /// [`copy`](Self::copy) with no snapshot. A measuring run writes nothing and answers `Written::Fenced`.
+    /// Offers `items` in the caller's order, as one offer: a [`copy`](Self::copy) with no snapshot. No items empty the
+    /// clipboard. A measuring run writes nothing and answers `Written::Fenced`.
     pub fn offer(&self, items: &[ClipItem]) -> Result<Written, ClipboardError> {
         self.copy(None, items)
     }
@@ -136,9 +136,11 @@ impl ClipboardHandle {
     /// Copies `items` in the caller's order, as one offer, with `local`, the app's own snapshot of what was copied,
     /// which [`own_copy`](Self::own_copy) gives back while the clipboard holds this copy. Each
     /// [`ClipItem::Later`] is rendered now, before the installed clipboard is taken, so a render may use this handle.
-    /// A measuring run writes nothing and answers `Written::Fenced`.
+    /// A copy whose items all render nothing empties the clipboard. A measuring run, or a frame of synthetic input
+    /// ([`Clipboard::set_synthetic`](craft_platform::clipboard::Clipboard::set_synthetic)), renders and writes nothing
+    /// and answers `Written::Fenced`.
     pub fn copy(&self, local: Option<Arc<dyn Any + Send + Sync>>, items: &[ClipItem]) -> Result<Written, ClipboardError> {
-        if !crate::runtime::measure::effect(&self.ctx, "clipboard::copy") {
+        if !crate::runtime::measure::effect(&self.ctx, "clipboard::copy") || clipboard::with(&self.ctx, |clipboard| clipboard.is_synthetic()) {
             return Ok(Written::Fenced);
         }
         let parts = items.iter().map(ClipItem::part).collect::<Result<Vec<_>, _>>()?;
@@ -150,7 +152,8 @@ impl ClipboardHandle {
     }
 
     /// The snapshot of this process's last [`copy`](Self::copy) while the clipboard still holds it, if it is a `T`
-    /// ([`Clipboard::own_copy`](craft_platform::clipboard::Clipboard::own_copy)).
+    /// ([`Clipboard::own_copy`](craft_platform::clipboard::Clipboard::own_copy)); none over egui's own clipboard,
+    /// which can't be read back to tell the copy is still there.
     pub fn own_copy<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
         clipboard::with(&self.ctx, |clipboard| clipboard.own_copy::<T>())
     }

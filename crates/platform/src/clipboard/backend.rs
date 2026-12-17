@@ -164,6 +164,18 @@ pub trait ClipboardBackend: Send {
     fn process_wide(&self) -> bool {
         false
     }
+    /// The number of this backend's last successful [`write`](Self::write) in a sequence that every write to a
+    /// [`process_wide`](Self::process_wide) clipboard advances, in the order the writes reached the clipboard; `None`
+    /// before the first write and on a backend whose clipboard is its own. [`holds_write`](Self::holds_write) takes
+    /// it.
+    fn written_serial(&self) -> Option<u64> {
+        None
+    }
+    /// Whether the clipboard still holds the write [`written_serial`](Self::written_serial) numbered `serial`:
+    /// `Some(false)` once a later write of the process replaced it, else as [`owns`](Self::owns) answers.
+    fn holds_write(&mut self, _serial: u64) -> Option<bool> {
+        None
+    }
     /// If the last [`write`](Self::write) wrote a bitmap's pixels rather than a caller-supplied
     /// encoded flavor (so reading that flavor back may return the platform's own encoding), the
     /// [`image_signature`](crate::clipboard::image_signature) of those pixels.
@@ -221,6 +233,12 @@ impl<B: ClipboardBackend + ?Sized> ClipboardBackend for Box<B> {
     fn process_wide(&self) -> bool {
         (**self).process_wide()
     }
+    fn written_serial(&self) -> Option<u64> {
+        (**self).written_serial()
+    }
+    fn holds_write(&mut self, serial: u64) -> Option<bool> {
+        (**self).holds_write(serial)
+    }
     fn written_image_signature(&self) -> Option<u64> {
         (**self).written_image_signature()
     }
@@ -253,6 +271,8 @@ pub struct SystemClipboard {
     decode: Option<Decode>,
     offer: offer::Offer,
     written_image: Option<u64>,
+    /// The [`LATEST_WRITE`] number of this clipboard's last write.
+    written: Option<u64>,
     /// The time limit on arboard reads; `None` for the clipboard a deferred read opens, which already runs off the UI thread.
     #[cfg(all(unix, not(target_os = "macos")))]
     bounded: Option<super::bounded::Bounded>,
@@ -261,6 +281,17 @@ pub struct SystemClipboard {
 /// The app's decoder for encoded bitmaps ([`SystemClipboard::decoder`]).
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 pub(crate) type Decode = Box<dyn Fn(&[u8]) -> Option<ClipboardImage> + Send>;
+
+/// The number of the process's last successful write to the system clipboard, by any `SystemClipboard`. A write holds
+/// it while it writes, so the writes reach the clipboard, record their marks and are numbered in one order, and
+/// [`ClipboardBackend::holds_write`] holds it while it checks, so no write lands between its two answers.
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+static LATEST_WRITE: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+fn latest_write() -> std::sync::MutexGuard<'static, u64> {
+    LATEST_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// The process's owner token, which every `SystemClipboard` of the process writes and compares and
 /// no other process shares: random hasher keys, the process id and the time, made on first use.
@@ -301,6 +332,7 @@ impl SystemClipboard {
             decode: None,
             offer: offer::Offer::new(),
             written_image: None,
+            written: None,
             #[cfg(all(unix, not(target_os = "macos")))]
             bounded: Some(super::bounded::Bounded::default()),
         }
@@ -365,6 +397,35 @@ impl SystemClipboard {
             return Err(ClipboardError::Busy);
         }
         present(read(self.open()?), unconvertible)
+    }
+
+    /// Replaces the clipboard's contents with `flavors` ([`ClipboardBackend::write`]), while the caller holds
+    /// [`LATEST_WRITE`].
+    fn write_native(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+        if let Some(result) = offer::try_wayland_write(&mut self.offer, flavors, self.decode.as_ref(), owner_token()) {
+            match result {
+                Err(ClipboardError::Unavailable) => {}
+                Ok(written) => {
+                    self.written_image = written.image_signature;
+                    return Ok(written.index);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        // A write with flavours is the platform's own offer; only clearing the clipboard needs arboard, so a failure
+        // to open it doesn't fail a write that can be made without it.
+        if flavors.is_empty() {
+            // arboard clears the clipboard, opening and closing it itself, which would end a session's opening.
+            #[cfg(windows)]
+            if offer::in_session() {
+                return Err(ClipboardError::Busy);
+            }
+            self.open()?;
+        }
+        let Self { handle, offer, decode, written_image, .. } = self;
+        let written = offer::write(handle.opened(), offer, flavors, decode.as_ref(), owner_token())?;
+        *written_image = written.image_signature;
+        Ok(written.index)
     }
 
     fn open(&mut self) -> Result<&mut arboard::Clipboard, ClipboardError> {
@@ -476,30 +537,11 @@ impl Default for SystemClipboard {
 impl ClipboardBackend for SystemClipboard {
     // pc: apps/photocraft/src/services.rs:702 clipboard_set_image (open on first use, "clipboard is busy")
     fn write(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
-        if let Some(result) = offer::try_wayland_write(&mut self.offer, flavors, self.decode.as_ref(), owner_token()) {
-            match result {
-                Err(ClipboardError::Unavailable) => {}
-                Ok(written) => {
-                    self.written_image = written.image_signature;
-                    return Ok(written.index);
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        // A write with flavours is the platform's own offer; only clearing the clipboard needs arboard, so a failure
-        // to open it doesn't fail a write that can be made without it.
-        if flavors.is_empty() {
-            // arboard clears the clipboard, opening and closing it itself, which would end a session's opening.
-            #[cfg(windows)]
-            if offer::in_session() {
-                return Err(ClipboardError::Busy);
-            }
-            self.open()?;
-        }
-        let Self { handle, offer, decode, written_image, .. } = self;
-        let written = offer::write(handle.opened(), offer, flavors, decode.as_ref(), owner_token())?;
-        *written_image = written.image_signature;
-        Ok(written.index)
+        let mut latest = latest_write();
+        let index = self.write_native(flavors)?;
+        *latest += 1;
+        self.written = Some(*latest);
+        Ok(index)
     }
 
     // vectorcraft: crates/ui-egui/src/sysclip.rs:27 SystemClipboard::read
@@ -658,7 +700,7 @@ impl ClipboardBackend for SystemClipboard {
     }
 
     /// Whether the clipboard holds the last copy any `SystemClipboard` of this process wrote: by the owner token on
-    /// Windows, macOS and Wayland, and on X11 by a read of the first flavour written, compared with what was written
+    /// Windows and Wayland, by the pasteboard's change count on macOS, and on X11 by a read of the first flavour written, compared with what was written
     /// (a read that times out answers `Some(false)`).
     fn owns(&mut self) -> Option<bool> {
         offer::owns(&mut self.offer, owner_token())
@@ -666,6 +708,18 @@ impl ClipboardBackend for SystemClipboard {
 
     fn process_wide(&self) -> bool {
         true
+    }
+
+    fn written_serial(&self) -> Option<u64> {
+        self.written
+    }
+
+    fn holds_write(&mut self, serial: u64) -> Option<bool> {
+        let latest = latest_write();
+        if *latest != serial {
+            return Some(false);
+        }
+        offer::owns(&mut self.offer, owner_token())
     }
 
     fn written_image_signature(&self) -> Option<u64> {

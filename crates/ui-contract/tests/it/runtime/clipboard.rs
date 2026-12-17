@@ -100,3 +100,19 @@ fn a_clipboard_copy_renders_its_later_items_and_gives_its_snapshot_back() {
     handle.put(&[ClipItem::Text("plain".into())]);
     assert_eq!(handle.own_copy::<Shapes>(), None, "an offer without a snapshot drops the earlier one");
 }
+
+#[trial]
+fn a_copy_in_a_synthetic_frame_renders_nothing() {
+    let frames = Frames::uninstalled();
+    let mut clipboard = Clipboard::new(MemoryClipboard::default());
+    clipboard.set_synthetic(true);
+    craft_ui::install(&frames.ctx, install_spec().clipboard(clipboard)).expect("the runtime installs once");
+    let rendered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = Arc::clone(&rendered);
+    let items = [ClipItem::later(SVG, move || {
+        flag.store(true, Ordering::SeqCst);
+        Some(b"<svg/>".to_vec())
+    })];
+    assert_eq!(ClipboardHandle::of(&frames.ctx).copy(None, &items), Ok(Written::Fenced));
+    assert!(!rendered.load(Ordering::SeqCst), "a fenced copy runs no render");
+}
