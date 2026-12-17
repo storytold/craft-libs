@@ -108,6 +108,17 @@ fn gap_search_over_a_cubic_near_the_largest_float_answers() {
     let _ = try_find_gaps(&shapes, 1.0);
 }
 
+/// A gap far smaller than the rounding of a point far out: the grid's finest cells are so narrow
+/// that no level is wide enough for the point.
+#[test]
+fn gap_search_with_a_gap_below_the_rounding_of_the_art_answers() {
+    use craft_geom::FillRule;
+    let p = Point::new(1e100, 1e100);
+    let shapes = [Shape::new(PathData::single(SubPath::polyline(&[p, p], false)), FillRule::NonZero, 0)];
+    let _ = find_gaps(&shapes, 1e-250);
+    let _ = try_find_gaps(&shapes, 1e-250);
+}
+
 /// A stretch starting this far along counted segments one by one, past the end of `usize`.
 #[test]
 fn a_stretch_far_past_the_end_is_empty() {

@@ -258,13 +258,12 @@ impl SegGrid {
         }
         for &(at, s, b) in &segs {
             let level = grid.level(b, most);
-            let cells = grid.cells_under(s, b, level);
             // Where the coarsest level is not wide enough, a segment that would take the grid past
             // the cap is near every point instead.
-            if grid.listings.len().saturating_add(cells.len()) > cap {
+            let Some(cells) = grid.cells_under(s, b, level, cap.saturating_sub(grid.listings.len())) else {
                 grid.wide.push(at);
                 continue;
-            }
+            };
             grid.listings.extend(cells.into_iter().map(|(x, y)| ((level, x, y), at)));
         }
         grid.listings.sort_unstable();
@@ -278,9 +277,9 @@ impl SegGrid {
     fn count(&self, segs: &[GridSeg], most: f64, cap: usize) -> usize {
         let mut n = 0usize;
         for &(_, s, b) in segs {
-            n = n.saturating_add(self.cells_under(s, b, self.level(b, most)).len());
-            if n > cap {
-                break;
+            match self.cells_under(s, b, self.level(b, most), cap - n) {
+                Some(cells) => n += cells.len(),
+                None => return cap.saturating_add(1),
             }
         }
         n
@@ -300,8 +299,9 @@ impl SegGrid {
     /// The cells of `level` that the pieces of the segment `s`, with bounds `b` widened by
     /// [`rounding`], cover, each once. Each piece is widened by the same amount and kept within
     /// `b`. When a piece's bounds are not finite, or a cell is no wider than twice that amount, the
-    /// segment takes the cells of `b` alone.
-    fn cells_under(&self, s: &PathSeg, b: kurbo::Rect, level: usize) -> Vec<(i64, i64)> {
+    /// segment takes the cells of `b` alone. `None` when the pieces would list more than `limit`
+    /// cells, counted before any is listed.
+    fn cells_under(&self, s: &PathSeg, b: kurbo::Rect, level: usize, limit: usize) -> Option<Vec<(i64, i64)>> {
         let (w, m) = (self.width(level), rounding(b));
         let finite = |r: &kurbo::Rect| [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite());
         let mut pieces = if 2.0 * m >= w { vec![b] } else { segment_footprint(&b, s, w) };
@@ -315,11 +315,15 @@ impl SegGrid {
         let mut out = vec![];
         for r in pieces {
             let ((x0, y0), (x1, y1)) = (self.cell_at(Point::new(r.x0, r.y0), level), self.cell_at(Point::new(r.x1, r.y1), level));
+            let cells = usize::try_from(x1 - x0 + 1).unwrap_or(0).saturating_mul(usize::try_from(y1 - y0 + 1).unwrap_or(0));
+            if out.len().saturating_add(cells) > limit {
+                return None;
+            }
             out.extend((x0..=x1).flat_map(|x| (y0..=y1).map(move |y| (x, y))));
         }
         out.sort_unstable();
         out.dedup();
-        out
+        Some(out)
     }
 
     /// The width of a cell of `level`.
