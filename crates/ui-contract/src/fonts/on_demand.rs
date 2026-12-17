@@ -333,7 +333,11 @@ impl OnDemandFonts {
                 continue;
             }
             let Some(bytes) = read_font(&path) else { continue };
-            self.count_read(script);
+            // A file with a registered face is read again only for its other faces; like the skip
+            // it replaces, that read uses up none of the script's bound.
+            if !self.registered.iter().any(|face| face.path == path) {
+                self.count_read(script);
+            }
             let Some(face_count) = file_face_count(&bytes) else {
                 continue;
             };

@@ -1088,12 +1088,35 @@ fn unregistered_sibling_faces_in_a_collection_are_selected_while_preserving_read
     assert_eq!(registered(&frames), [(col.clone(), 0), (col.clone(), 1)]);
     assert_eq!(files.checks(), 2);
 
-    // Once all faces of `col` are registered, `col` is skipped without spending the read budget,
-    // allowing the remaining `MAX_SCRIPT_READS - 2` reads to reach `third`.
+    // Once all faces of `col` are registered, `col` is skipped without being read, and the read
+    // budget still reaches `third`.
     show(&mut frames, "پ");
     assert!(draws(&frames, 'پ'));
     assert_eq!(registered(&frames), [(col.clone(), 0), (col, 1), (third, 0)]);
     assert_eq!(files.checks(), MAX_SCRIPT_READS);
+}
+
+#[trial]
+fn rereading_a_partly_registered_collection_uses_up_no_read_budget() {
+    let face0 = super::synthetic_ttf("Partly0", &[('ب', true)], false);
+    let face1 = super::synthetic_ttf("Partly1", &[('ع', true)], false);
+    let col = write("partly.ttc", &collection(&[&face0, &face1]));
+    let last = write("partly-last.ttf", &super::synthetic_ttf("PartlyLast", &[('پ', true)], false));
+    let mut candidates = vec![col.clone()];
+    candidates.extend(non_covering("partly", MAX_SCRIPT_READS - 2));
+    candidates.push(last.clone());
+    let files = Files::new(vec![("Arab", candidates)]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+
+    show(&mut frames, "ب");
+    assert_eq!(registered(&frames), [(col.clone(), 0)]);
+
+    // `col` is read again for its unregistered face, which lacks 'پ'; that read must not take the
+    // place of the last candidate in the bound.
+    show(&mut frames, "پ");
+    assert!(draws(&frames, 'پ'));
+    assert_eq!(registered(&frames), [(col, 0), (last, 0)]);
 }
 
 #[trial]
