@@ -13,8 +13,7 @@
 //! What the 2003 format cannot carry is dropped or degraded, never an error: drawings other than
 //! pictures (shapes, text boxes, groups, charts, SmartArt, ink), picture crop, rotation and
 //! floating position (pictures become inline), content controls (their content stays), math,
-//! revisions of formatting, theme colours and fonts, custom XML, macros, embedded objects and
-//! `docDefaults` other than fonts (folded into the Normal style). Elements outside the 2003
+//! theme colours and fonts, custom XML, macros, embedded objects and `docDefaults` other than fonts (folded into the Normal style). Elements outside the 2003
 //! vocabulary are not written, so Word has nothing to reject. Bounded: nesting is capped by the
 //! parser's depth limit, pictures and stories are capped in number.
 
@@ -45,7 +44,7 @@ const MAX_PICT_PT: f64 = 31_680.0;
 
 /// Write `doc` as a Word 2003 XML Document.
 pub fn write(doc: &Document) -> Result<Vec<u8>, DocxError> {
-    let parts: BTreeMap<String, Vec<u8>> = crate::write::write_parts(doc, Flavor::Document)?.into_iter().collect();
+    let parts: BTreeMap<String, Vec<u8>> = crate::write::write_parts(doc, Flavor::Document, crate::WriteOptions::default())?.into_iter().collect();
     let pkg = Package::from_parts(parts);
     let doc_part = pkg
         .rels("_rels/.rels")
@@ -262,6 +261,9 @@ impl<'a> Conv<'a> {
                 }
                 return self.revision(e, rels, parent, depth);
             }
+            "w:rPrChange" | "w:pPrChange" | "w:tblPrChange" | "w:trPrChange" | "w:tcPrChange" | "w:sectPrChange" => {
+                return self.tracked_annotation(e, "Word.Formatting", rels, name, depth);
+            }
             "w:hyperlink" => return vec![Node::El(self.hyperlink(e, rels, depth))],
             "w:numPr" if parent == "w:pPr" => return vec![Node::El(list_pr(e))],
             "w:numFmt" if parent == "w:lvl" => return vec![Node::El(nfc(e))],
@@ -399,16 +401,21 @@ impl<'a> Conv<'a> {
         }
         let Some(note) = (if foot { self.footnotes.get(id) } else { self.endnotes.get(id) }).cloned() else { return Vec::new() };
         let name = if foot { "w:footnote" } else { "w:endnote" };
+        let mut inline = plain(name, Vec::new());
+        // The following text is the custom mark. Suppress the automatic number beside it.
+        if e.attr("w:customMarkFollows").is_some_and(|v| !crate::units::is_off_val(v)) {
+            inline.attrs.push(("w:suppressRef".into(), "on".into()));
+        }
         // The body goes at the first reference only; a repeated one keeps its mark, empty.
         if !self.inlined_notes.insert((if foot { 'f' } else { 'e' }, id.to_string())) {
-            return vec![Node::El(plain(name, Vec::new()))];
+            return vec![Node::El(inline)];
         }
         self.stories += 1;
         let rels = if foot { self.foot_rels.clone() } else { self.end_rels.clone() };
         self.in_note = true;
-        let kids = self.kids(&note, &rels, name, depth);
+        inline.kids = self.kids(&note, &rels, name, depth);
         self.in_note = false;
-        vec![Node::El(plain(name, kids))]
+        vec![Node::El(inline)]
     }
 
     fn annotation(&self, kind: &str, id: i64, mut extra: Vec<(String, String)>, content: Option<Vec<Node>>) -> El {
@@ -463,6 +470,10 @@ impl<'a> Conv<'a> {
     /// Tracked insertions and deletions (moves become a deletion and an insertion).
     fn revision(&mut self, e: &El, rels: &Rels, parent: &str, depth: usize) -> Vec<Node> {
         let ty = if matches!(e.name.as_str(), "w:ins" | "w:moveTo") { "Word.Insertion" } else { "Word.Deletion" };
+        self.tracked_annotation(e, ty, rels, parent, depth)
+    }
+
+    fn tracked_annotation(&mut self, e: &El, ty: &str, rels: &Rels, parent: &str, depth: usize) -> Vec<Node> {
         let n = self.ann_id('r', e.attr("w:id").unwrap_or(""));
         let mut extra = Vec::new();
         if let Some(v) = e.attr("w:author") {
@@ -514,6 +525,8 @@ impl<'a> Conv<'a> {
                 let mut story = plain(name, kids);
                 story.attrs.push(("w:type".into(), ty.into()));
                 stories.push(Node::El(story));
+            } else if let Some(section_type) = crate::wordml2003::section_type(k, true) {
+                rest.push(Node::El(section_type));
             } else {
                 rest.extend(self.node(k, rels, "w:sectPr", depth + 1));
             }

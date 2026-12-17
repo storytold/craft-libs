@@ -757,6 +757,8 @@ fn diagram_outline(imp: &Imp, part: &Part, rel_ids: &El, data: &El) -> Option<cr
         nodes,
         style,
         colors,
+        font_size: craft_drawingml::diagram::parts::text_size(data),
+        text_color: craft_drawingml::diagram::parts::text_color(data),
         imported: true,
         layout_id: id,
         layout_xml,
@@ -804,6 +806,9 @@ fn table(imp: &mut Imp, part: &Part, tbl: &El) -> Table {
     if t.cols.is_empty() {
         let n = t.rows.iter().map(|r| r.cells.len()).max().unwrap_or(0);
         t.cols = vec![72.0; n];
+    }
+    if t.over_cap() {
+        imp.warn(format!("a table in {} is over {} cells; its last rows were left out", part.name, craft_drawingml::table::MAX_CELLS));
     }
     t.normalize();
     t
