@@ -431,6 +431,10 @@ pub(crate) struct Entries {
     /// for one repaint pass, so the fresh run the dropped transcripts force is shown next frame
     /// instead of whenever something else next schedules a pass.
     gated: bool,
+    /// How many changes have gated in this viewport's life: `with` compares it around each access
+    /// to note every gated change into the run record open around it (a boolean edge would miss
+    /// sibling views gated later in the same pass).
+    gated_count: u64,
     /// The current pass's time and frame, set by `with` before every access: the clock and frame
     /// counter `ask_for_change` reads.
     now: f64,
@@ -451,11 +455,19 @@ impl Entries {
     /// nap-sized gap — while a change inside the window or in the next frame does not. Only
     /// changes stamp — a settled frame leaves the last stamp aging, so a one-off change after quiet
     /// asks in its own frame, while content changing every frame keeps re-stamping and stays gated.
-    /// A gated change drops its transcripts without the discard pass; the end hook asks egui for
-    /// one repaint pass (`gated`), so the fresh run still shows next frame.
+    /// A gated change invalidates its transcripts without the discard pass (dropping for a leaf,
+    /// hole-keeping for a body); the end hook asks egui for one repaint pass (`gated`), so the
+    /// fresh run still shows next frame.
     fn ask_for_change(&mut self, key: Id) -> bool {
         let last = self.change_ask_last.insert(key, (self.now, self.frame));
         repeat_change_asks(last, self.now, self.frame)
+    }
+
+    /// Marks the change just found under a key as gated: the pass's `gated` flag for the end hook's
+    /// repaint, and the count `with` watches to note the gated change into the open run record.
+    fn gate(&mut self) {
+        self.gated = true;
+        self.gated_count += 1;
     }
 
     /// Stamps `key` as changed at the current time and frame without asking, so a later change found
@@ -466,13 +478,13 @@ impl Entries {
     }
 
     /// Stamps every body the real run is inside under both its container id (the scope's) and its body
-    /// id (`sub(body, "body")`, the hole path's): the same change is found at different nesting levels
-    /// on different frames (a hole's inner body one frame, its outer body the next), and each level
-    /// keys its ask on its own id — without the outward stamps each level asks once in turn. Stopping
-    /// at boundaries matches `invalidate_changed`'s, including its exception for a boundary between
-    /// the finding and `body`. Leaf mismatches stamp the enclosing bodies too (`mismatch` calls this):
-    /// a leaf change is a change of every body around it, and the levels above it must not each ask
-    /// for the same change on the next frame.
+    /// id (`sub(body, "body")`, the id a hole at that body is keyed by): the same change is found at
+    /// different nesting levels on different frames (a hole's inner body one frame, its outer body the
+    /// next), and each level keys its ask on its own id — without the outward stamps each level asks
+    /// once in turn. Stopping at boundaries matches `invalidate_changed`'s, including its exception
+    /// for a boundary between the finding and `body`. Leaf mismatches stamp the enclosing bodies too
+    /// (`mismatch` calls this): a leaf change is a change of every body around it, and the levels above
+    /// it must not each ask for the same change on the next frame.
     fn stamp_enclosing(&mut self, body: Option<Id>) {
         let mut inside = match body {
             Some(body) => self.scopes.iter().any(|scope| scope.body == Some(body)),
@@ -498,15 +510,16 @@ impl Entries {
 
     /// A real run found the content changed: drops the kept transcripts as [`Entries::invalidate_changed`]
     /// does, and asks for the discard pass unless the same change is a repeat
-    /// ([`Entries::ask_for_change`]). A gated change drops outright instead of hole-keeping, so the next
-    /// pass runs fresh; it sets `gated`, and the end hook asks egui for one repaint pass to show that
-    /// run. The enclosing bodies are stamped either way, so the same change found at an outer level
-    /// next frame is a repeat there too.
+    /// ([`Entries::ask_for_change`]). A gated change invalidates without the discard pass — dropping
+    /// outright when `body` is `None`, hole-keeping when it names the body (so a memoized view inside
+    /// re-runs fresh next pass instead of serving its recorded output) — and sets `gated`, so the end
+    /// hook asks egui for one repaint pass to show that run. The enclosing bodies are stamped either
+    /// way, so the same change found at an outer level next frame is a repeat there too.
     fn changed(&mut self, frame: u64, body: Option<Id>) {
         let key = body.or_else(|| self.scopes.iter().rev().find_map(|scope| scope.body)).unwrap_or(Id::NULL);
         let ask = self.ask_for_change(key);
         if !ask {
-            self.gated = true;
+            self.gate();
         }
         if let Some(at) = body {
             self.stamp_change(at);
@@ -523,7 +536,7 @@ impl Entries {
     /// Drops the kept transcript of `body` (else of the innermost body the real run is inside): each body
     /// further out, up to the first boundary, keeps its transcript with the changed body inside it as a hole
     /// (`Kept::holes`) when the transcript holds that body, and drops it otherwise — unless `drop` (a gated
-    /// repeat change), when every body out to the boundary drops outright so the next pass runs fresh
+    /// repeat change with no body), when every body out to the boundary drops outright so the next pass runs fresh
     /// instead of serving around a hole. Asking is the caller's: `changed` gates it by body, `mismatch`
     /// by the leaf that differed.
     fn invalidate_changed(&mut self, frame: u64, body: Option<Id>, drop: bool) {
@@ -614,7 +627,7 @@ impl Entries {
                 if self.ask_for_change(id) {
                     self.ask_discard();
                 } else {
-                    self.gated = true;
+                    self.gate();
                 }
                 for body in &handed.bodies {
                     self.stamp_change(*body);
@@ -820,9 +833,9 @@ fn with<R>(ctx: &Context, moment: &Moment, f: impl FnOnce(&mut Entries) -> R) ->
         memory.now = moment.now;
         memory.frame = moment.frame;
         let asks = memory.asks;
-        let gated_before = memory.gated;
+        let gated_before = memory.gated_count;
         let out = f(memory);
-        (out, memory.asks != asks, !gated_before && memory.gated)
+        (out, memory.asks != asks, memory.gated_count != gated_before)
     });
     // The ask reaches egui only in the end hook, after the runs of the pass: the record open around the run that asked
     // notes it here, as every other discard request is counted in egui's output (`replay::close`). A gated
@@ -1840,7 +1853,7 @@ fn mismatch(ctx: &Context, moment: &Moment, (what, body): (Id, Option<Id>), why:
     with(ctx, moment, |memory| {
         let ask = memory.ask_for_change(what);
         if !ask {
-            memory.gated = true;
+            memory.gate();
         }
         if let Some(at) = body {
             memory.stamp_change(at);
@@ -2555,7 +2568,7 @@ pub(crate) fn end_hook(ctx: &Context) {
                     kept.moved = Some(moment.frame);
                 }
                 memory.stamp_change(id);
-                memory.gated = true;
+                memory.gate();
             }
         }
         let wanted = std::mem::take(&mut memory.ask);

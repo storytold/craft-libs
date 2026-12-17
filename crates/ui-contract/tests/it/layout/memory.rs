@@ -155,7 +155,7 @@ fn a_hole_changing_every_frame_asks_once_and_places_fresh_once_settled() {
     assert!(frames.repaint_delay().is_some(), "a gated change asks egui for one repaint pass");
 
     let mut settled_fresh = false;
-    for _ in 0..10 {
+    for _ in 0..3 {
         frames.frame(vec![], show);
         if *last.borrow() == fresh_rects(&layout, middle, 40.0) {
             settled_fresh = true;
