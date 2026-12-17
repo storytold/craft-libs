@@ -280,7 +280,7 @@ fn alt_mnemonics_do_not_elide_a_boundary_fit_title_or_change_overflow() {
     fixture.hold(Modifiers::NONE).settle();
     assert!(shown_whole(&fixture), "releasing Alt keeps the title whole");
     assert!(underlines_text(&fixture.frame_shapes()), "the lone Alt focuses the bar, so its mnemonic stays underlined");
-    leave_bar(&mut fixture);
+    leave_bar(&mut fixture, button.get().expect("the button ran"));
     assert!(!underlines_text(&fixture.frame_shapes()), "leaving the focused bar removes the mnemonic underline");
 
     width.set(all_titles_width * 0.55);
@@ -1264,11 +1264,15 @@ fn focus_layer(fixture: &mut Fixture, layer: egui::Id) {
     assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(layer), "the button takes the keyboard");
 }
 
-/// Takes the keyboard off the bar and closes its menu, as two Escapes do.
-fn leave_bar(fixture: &mut Fixture) {
-    fixture.key(Key::Escape, Modifiers::NONE);
-    fixture.key(Key::Escape, Modifiers::NONE);
-    fixture.settle();
+/// Takes the keyboard off the bar and closes its menu with the Escapes the bar takes, two at most, until the button
+/// `layer` has the keyboard again. An Escape on the button itself would let the keyboard go (L-245).
+fn leave_bar(fixture: &mut Fixture, layer: egui::Id) {
+    for _ in 0..2 {
+        if fixture.focused_stop().is_some_and(|(id, _)| id == layer) {
+            break;
+        }
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+    }
 }
 
 /// With `alt_keys` off a released lone Alt leaves the keyboard where it was and Alt with a title's letter opens no
@@ -1283,13 +1287,13 @@ fn a_bar_without_alt_keys_leaves_alt_to_the_app_and_keeps_f10_its_letters_and_cl
         fixture.hold(Modifiers::NONE).settle();
         let on_bar = |fixture: &Fixture| fixture.focused_stop().is_some_and(|(id, _)| id != layer);
         assert_eq!(on_bar(&fixture), alt_keys, "alt_keys {alt_keys}: a lone Alt focuses the bar only where Alt reaches it");
-        leave_bar(&mut fixture);
+        leave_bar(&mut fixture, layer);
         assert_eq!(fixture.focused_stop().map(|(id, _)| id), Some(layer), "alt_keys {alt_keys}: the button has the keyboard again");
 
         fixture.key(Key::F, Modifiers::ALT);
         fixture.settle();
         assert_eq!(fixture.by_label("New").is_some(), alt_keys, "alt_keys {alt_keys}: Alt+F opens File only where Alt reaches the bar");
-        leave_bar(&mut fixture);
+        leave_bar(&mut fixture, layer);
         fixture.key(Key::E, Modifiers::CTRL | Modifiers::ALT);
         fixture.settle();
         assert!(fixture.by_label("Cut").is_none(), "alt_keys {alt_keys}: Ctrl+Alt+E opens no menu");
@@ -1300,7 +1304,7 @@ fn a_bar_without_alt_keys_leaves_alt_to_the_app_and_keeps_f10_its_letters_and_cl
         fixture.key(Key::E, Modifiers::NONE);
         fixture.settle();
         assert!(fixture.by_label("Cut").is_some(), "alt_keys {alt_keys}: E on the focused bar opens Edit");
-        leave_bar(&mut fixture);
+        leave_bar(&mut fixture, layer);
 
         let help = fixture.by_label("Help").expect("the Help title");
         fixture.click(&help).settle();

@@ -1104,6 +1104,7 @@ pub(crate) fn end_pass(ui: &mut Ui) {
     crate::contract::tooltip::end_pass(&ctx);
     // Every taker of the pass has run, and the layers and the focus are the pass's still.
     keys::hand_on_cancel(&ctx);
+    keys::release_on_escape(&ctx);
     overlay::end_pass(&ctx);
     // Resolve the drop against the current layer order, not the preceding pass's stack.
     drag::end_pass(&ctx);
