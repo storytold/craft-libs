@@ -181,13 +181,8 @@ impl<'a> ThemeColorMenu<'a> {
             }
             let hex = Row::new().gap(Gap::Tight).show(ui, |ui, body| {
                 Text::new(words.more.clone()).show(ui);
-                body.labelled(
-                    ui,
-                    "hex",
-                    words.more.clone(),
-                    HexField::hash_label(),
-                    HexField::hex(words.more.clone(), Bind::kept()).placeholder("RRGGBB"),
-                )
+                let hash = HexField::hash_label_in(ui);
+                body.labelled(ui, "hex", words.more.clone(), hash, HexField::hex(words.more.clone(), Bind::kept()).placeholder("RRGGBB"))
             });
             // Text submission is emitted by contract/text.rs for End::Submit; blur and Tab are separate signals.
             if let Some(hex) = hex.inner

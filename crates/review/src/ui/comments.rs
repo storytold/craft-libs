@@ -193,7 +193,11 @@ pub enum CommentEdit {
         /// The new text.
         text: String,
     },
-    /// Message `index` deleted; 0 deletes the thread.
+    /// Message `index` deleted; 0 deletes the thread. For a delete from the [`CommentsPanel`], the panel has already
+    /// moved [`editing`](CommentsPanelState::editing): an edit of a later message of the thread is one index lower,
+    /// and an edit of the deleted message, or of any message of a deleted thread, has ended. A host should not move it
+    /// again for that delete. A delete from the thread popover does not touch the panel's `editing`, so a host that
+    /// shows the popover beside the panel moves it itself.
     #[non_exhaustive]
     Delete {
         #[allow(missing_docs)]
@@ -856,7 +860,7 @@ pub(super) fn apply(event: CardEvent, state: &mut CommentsPanelState, edits: &mu
         CardEvent::Mark { thread, marked } => edits.push(CommentEdit::Mark { thread, marked }),
         CardEvent::Resolve { thread, resolved } => edits.push(CommentEdit::Resolve { thread, resolved }),
         // Index 0 deletes the whole thread.
-        CardEvent::Delete { thread } => edits.push(CommentEdit::Delete { thread, index: 0 }),
+        CardEvent::Delete { thread } => delete(state, edits, thread, 0),
         CardEvent::EditText(text) => {
             if let Some((_, _, draft)) = state.editing.as_mut() {
                 *draft = text;
@@ -890,6 +894,23 @@ pub(super) fn apply(event: CardEvent, state: &mut CommentsPanelState, edits: &mu
     }
 }
 
+/// Asks the app to delete message `index` of `thread` (0: the whole thread). An edit of that message, or of any message
+/// of a deleted thread, ends. An edit of a later message keeps its draft, and its index drops by one so that it still
+/// names the same message: once the host drops the message, the old index would name the message after it, whose text
+/// the draft would cover and a Save would replace.
+fn delete(state: &mut CommentsPanelState, edits: &mut Vec<CommentEdit>, thread: ThreadId, index: usize) {
+    if let Some((editing, edited, _)) = state.editing.as_mut()
+        && *editing == thread
+    {
+        if index == 0 || *edited == index {
+            state.editing = None;
+        } else if *edited > index {
+            *edited -= 1;
+        }
+    }
+    edits.push(CommentEdit::Delete { thread, index });
+}
+
 /// Applies the row of a card's menu that ran; a host row goes to `host` with the value of `rows` at its index.
 fn apply_menu<H: Value>(
     action: CardMenu,
@@ -908,7 +929,7 @@ fn apply_menu<H: Value>(
         }
         CardMenu::Status(status) => edits.push(CommentEdit::SetStatus { thread: id, status }),
         CardMenu::Copy => edits.push(CommentEdit::CopyText { thread: id, index }),
-        CardMenu::Delete => edits.push(CommentEdit::Delete { thread: id, index }),
+        CardMenu::Delete => delete(state, edits, id, index),
         CardMenu::Host(at) => {
             if let Some(value) = rows.get(at).and_then(Entry::value) {
                 *host = Some((id, index, value.clone()));

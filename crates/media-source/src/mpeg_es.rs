@@ -337,6 +337,7 @@ impl MpegEsSource {
                 has_alpha: false,
                 bitrate: average_bitrate(len, fields, field_rate),
                 hdr: None,
+                dolby_vision: None,
             }),
             audio_streams: Vec::new(),
             container: "MPEG video elementary stream".into(),

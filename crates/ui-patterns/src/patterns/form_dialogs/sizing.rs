@@ -10,6 +10,7 @@ use crate::form::{Field, FieldGroup};
 use crate::layout_components::{Row, Stack};
 use crate::pickers::UnitSelect;
 use crate::runtime::env::{Env, Label, UnitKind, Units};
+use crate::runtime::focus::Initial;
 use crate::runtime::overlay::CloseReason;
 use crate::text::{LinkMode, LinkedWords, link_toggle};
 use craft_behavior::PixelSize;
@@ -48,8 +49,10 @@ craft_ui::words! {
         resolution_unit: "sizing.resolutionUnit" = "Resolution unit";
         resample: "sizing.resample" = "Resample";
         resample_method: "sizing.resampleMethod" = "Resample method";
+        image_size_options: "sizing.imageSizeOptions" = "Image Size options";
         scale_styles: "sizing.scaleStyles" = "Scale Styles";
-        relative: "sizing.relative" = "Relative";
+        /// Canvas Size's checkbox that makes Width and Height the change in size.
+        relative: "sizing.relativeToCurrent" = "Relative to current dimension";
         anchor: "sizing.anchor" = "Anchor";
         extension: "sizing.extension" = "Canvas extension color";
         /// Why a number of pixels cannot be typed while Resample is off.
@@ -290,11 +293,11 @@ pub(super) fn show_form<'a, S: SizeForm + Default, R>(
     title: Label,
     open: Option<Bind<'a, bool>>,
     values: Bind<'a, S>,
-    held: Option<&'a mut HeldAnswer<S>>,
+    (held, initial_focus): (Option<&'a mut HeldAnswer<S>>, Initial),
     mut rows: impl FnMut(&mut Ui, &mut S),
     answer: impl Fn(&S) -> R,
 ) -> SizingOutput<R> {
-    let mut dialog = FormDialog::new(title.clone(), values).outer_gesture(true);
+    let mut dialog = FormDialog::new(title.clone(), values).outer_gesture(true).initial_focus(initial_focus);
     if let Some(held) = held {
         dialog = dialog.held(held);
     }
@@ -317,6 +320,9 @@ pub(super) struct Kit {
     /// `lengths` and Columns: what the width offers when the values carry a column size.
     widths: Vec<Entry<UnitKind>>,
     resolutions: Vec<Entry<UnitKind>>,
+    /// The number fields refuse a typed letter that none of their unit spellings has (Image Size, as the reference
+    /// application does; Canvas Size keeps taking every character).
+    refuse_letters: bool,
 }
 
 /// The length units in Canvas Size order.
@@ -341,7 +347,7 @@ enum Dimension {
 impl Kit {
     /// The rows of Image Size.
     pub(super) fn new(ui: &Ui) -> Self {
-        Self::with_length_order(ui, &IMAGE_LENGTH_UNITS)
+        Kit { refuse_letters: true, ..Self::with_length_order(ui, &IMAGE_LENGTH_UNITS) }
     }
 
     /// The rows of Canvas Size.
@@ -363,6 +369,7 @@ impl Kit {
             widths,
             resolutions: entries(&RESOLUTION_UNITS),
             units,
+            refuse_letters: false,
         }
     }
 
@@ -397,6 +404,11 @@ impl Kit {
     /// `pixels` in the pixel unit.
     pub(super) fn pixels(&self, pixels: u32) -> String {
         self.units.pixels(f64::from(pixels))
+    }
+
+    /// `n` of the length `unit`, with the unit's digits.
+    pub(super) fn length(&self, unit: UnitKind, n: f64) -> String {
+        self.units.show(unit, n)
     }
 
     /// The readout of a new size: its text, in the tone of an error while the size cannot be answered.
@@ -466,6 +478,7 @@ impl Kit {
                 .range(range.clone())
                 .unit_label(unit_name.clone())
                 .number_enabled(editable)
+                .refuse_letters(self.refuse_letters)
                 .sizing(Sizing::Content)
                 .id_salt("field")
                 .show(ui);

@@ -45,6 +45,8 @@ pub(crate) trait ValueSteps<'a> {
     fn core_ref(&self) -> &CxCore<'a>;
     /// `Edit::gesture`.
     fn gesture(&self) -> Option<GesturePhase>;
+    /// Whether the gesture stays canceled until its press is released.
+    fn gesture_dead(&mut self) -> bool;
     /// `Edit::begin`.
     fn begin(&mut self);
     /// `Edit::commit`.
@@ -64,8 +66,8 @@ pub(crate) trait ValueSteps<'a> {
     fn scrub_press(&mut self) -> Option<(PressState, ValueDrag)>;
     /// The number the kept scrub reads off the shown value. 0 without a kept scrub or a shown value.
     fn scrub_start(&self) -> f64;
-    /// Proposes the value the kept scrub makes of `at`.
-    fn scrub_to(&mut self, at: f64);
+    /// Proposes the value the kept scrub makes of `at`, for a scrub that started from `start`.
+    fn scrub_to(&mut self, start: f64, at: f64);
     /// The child edits adopted with `Edit::adopt` join the pass's events.
     fn adopt_children(&mut self);
     /// Steps 11 and 15: the events not yet applied are written to the binding.
@@ -105,6 +107,11 @@ impl<'a, V: Value> ValueSteps<'a> for StepsOf<'_, 'a, V> {
 
     fn gesture(&self) -> Option<GesturePhase> {
         self.vals.gesture()
+    }
+
+    fn gesture_dead(&mut self) -> bool {
+        let slot = gesture_key(self.vals.core.id);
+        self.vals.core.memory.shown::<Gesture<V>>(slot).dead
     }
 
     fn begin(&mut self) {
@@ -155,9 +162,9 @@ impl<'a, V: Value> ValueSteps<'a> for StepsOf<'_, 'a, V> {
         self.vals.value().map_or(0.0, |value| (scrub.read)(value))
     }
 
-    fn scrub_to(&mut self, at: f64) {
+    fn scrub_to(&mut self, start: f64, at: f64) {
         let Some(scrub) = &self.scrub else { return };
-        let next = (scrub.write)(at);
+        let next = (scrub.write)(start, at);
         self.vals.take_proposal(next);
     }
 

@@ -63,6 +63,59 @@ pub(crate) fn set_theme_direction(ctx: &Context, root: &mut Ui, right_to_left: b
     }
 }
 
+/// Whether the framework writes the theme into egui's own style. An app sets it once at its root (`RootEnv::values`);
+/// the default leaves egui's style to the app.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum EguiStyle {
+    /// egui's style is the app's: the framework leaves its theme preference, visuals and fills as the app set them.
+    #[default]
+    App,
+    /// egui's style follows the pass's theme (`set_theme_visuals`): egui shows its style of the theme's mode, with
+    /// the theme's panel, window and well fills, so an app's own egui body takes the theme the framework draws in.
+    Theme,
+}
+
+/// The theme surfaces egui's own style takes ([`set_theme_visuals`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ThemeFills {
+    /// `surface.panel`: egui's panel fill, which an egui panel and a host's panel background paint.
+    pub panel: egui::Color32,
+    /// `surface.raised`: egui's window fill.
+    pub window: egui::Color32,
+    /// `surface.sunken`: egui's fill behind text edits and other wells.
+    pub field: egui::Color32,
+}
+
+/// Makes egui's style follow the pass's theme: egui shows its style of `mode` (its text and widget colours for that
+/// mode), and that style's panel, window and well fills are the theme's. An app's own egui code and a host's panel
+/// background (`primitives::HostStyle::paint_panel`) then take the theme the framework's parts draw in, not egui's
+/// dark default. `root`, whose style was copied before the begin hook ran, takes the same visuals.
+///
+/// The theme reaches egui's style when it changes (its mode or its surfaces), not on every pass: an app that sets egui's
+/// visuals of its own after that keeps them until the theme changes again, so what the app shows is what its window
+/// reports as its background (`windows::hit`).
+pub(crate) fn set_theme_visuals(ctx: &Context, root: &mut Ui, mode: Mode, fills: ThemeFills) {
+    let theme = match mode {
+        Mode::Light => Theme::Light,
+        Mode::Dark => Theme::Dark,
+    };
+    let key = super::memory::unique("craft.theme_visuals");
+    if super::memory::peek_copy::<(Theme, ThemeFills)>(ctx, key) == Some((theme, fills)) {
+        return;
+    }
+    super::memory::put(ctx, key, (theme, fills));
+    if ctx.theme() != theme {
+        ctx.set_theme(theme);
+    }
+    ctx.style_mut_of(theme, |style| {
+        style.visuals.panel_fill = fills.panel;
+        style.visuals.window_fill = fills.window;
+        style.visuals.extreme_bg_color = fills.field;
+    });
+    root.style_mut().visuals = ctx.style_of(theme).visuals.clone();
+}
+
 /// Sets the spacing between the children `ui` lays out.
 pub(crate) fn set_item_spacing(ui: &mut Ui, gap: egui::Vec2) {
     ui.spacing_mut().item_spacing = gap;
