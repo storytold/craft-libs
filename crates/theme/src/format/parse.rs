@@ -4,26 +4,43 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
-use super::{EDGE, ErrorKind, FormatError, FormatErrors, ICON_PACK, KNOB, LENGTH, MAX_THEME_BYTES, OFFSET, SCHEMA, SCHEMA_VERSION, ThemeFile, WELLS};
+use super::keys::{
+    ACCENT, BEVEL, CONTRAST_INTENT, CONTROLS, FLAT, FULL, KNOB, NEUTRAL, PILL, RADIUS_KEYS, RADIUS_OFFSET_KEYS, SHAPE_FIELDS, STATUS, STATUS_KEYS,
+    VARIANTS, WELLS, WIDTH, lookup,
+};
+use super::{
+    APP_ICONS, EDGE, Embedded, ErrorKind, FormatError, FormatErrors, ICON_PACK, KNOB_EXPECTED, LENGTH, MAX_SHARED_THEME_BYTES, MAX_THEME_BYTES,
+    OFFSET, SCHEMA, SCHEMA_VERSION, ThemeFile, WELLS_EXPECTED,
+};
 use crate::color::Rgba;
+use crate::edit::{NO_SHAPE, ShapeField, ShapeValue};
 use crate::scale::Radius;
 use crate::theme::{
-    AppOverrides, ContrastIntent, EdgeSeed, ModePins, ModeSeeds, Pins, RadiusOffset, SeedOverrides, Seeds, ShapeSeed, ThemeDef, Variants,
+    AppOverrides, BasedOn, ContrastIntent, EdgeSeed, ModePins, ModeSeeds, Pins, RadiusOffset, SeedOverrides, Seeds, ShapeSeed, ThemeDef, Variants,
 };
-use crate::tokens::{ColorToken, KnobShape, RadiusSet, Status, WellShape};
-use crate::{AppId, IconPackId, ThemeId};
+use crate::tokens::{ColorToken, RadiusSet, Status};
+use crate::{AppIconSetId, AppId, IconPackId, IdError, ThemeId, app_icons, icon_pack};
 
 /// Parses and validates a theme file. Unknown keys are allowed anywhere except in colour maps, and
 /// kept for [`write`](super::write). Every field error is reported, not
 /// only the first.
+/// This is the form of a library file: at most [`MAX_THEME_BYTES`], and an `embedded` key is an error.
 pub fn parse(bytes: &[u8]) -> Result<ThemeFile, FormatErrors> {
-    parse_with(bytes, true)
+    parse_with(bytes, true, false)
+}
+
+/// [`parse`] for a theme file outside the library: at most [`MAX_SHARED_THEME_BYTES`], with the sets it carries under
+/// `embedded` read into [`ThemeFile::embedded`]. Each embedded set is checked as a file of its kind, its size against
+/// its own limit, and must have the id the theme names it by; errors inside one carry the `embedded.icon_pack` or
+/// `embedded.app_icons` path.
+pub fn parse_shared(bytes: &[u8]) -> Result<ThemeFile, FormatErrors> {
+    parse_with(bytes, true, true)
 }
 
 /// [`parse`] without the search for reference cycles, for the built-in themes. The built-in tests
 /// run [`parse`] on each of them.
 pub(crate) fn parse_builtin(bytes: &[u8]) -> Result<ThemeFile, FormatErrors> {
-    parse_with(bytes, false)
+    parse_with(bytes, false, false)
 }
 
 #[cfg(test)]
@@ -32,38 +49,28 @@ thread_local! {
     pub(crate) static CYCLE_SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn parse_with(bytes: &[u8], find_cycles: bool) -> Result<ThemeFile, FormatErrors> {
-    let stop = |path: &[&str], kind| Err(FormatErrors(vec![FormatError { path: path.iter().map(|s| (*s).to_owned()).collect(), kind }]));
-    if bytes.len() > MAX_THEME_BYTES {
-        return stop(&[], ErrorKind::TooLarge { len: bytes.len() });
-    }
-    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    let value: Value = match serde_json::from_slice(bytes) {
-        Ok(v) => v,
-        Err(e) => return stop(&[], ErrorKind::Json(e.to_string())),
-    };
-    let Value::Object(raw) = value else { return stop(&[], ErrorKind::NotObject) };
-    match raw.get("schema") {
-        Some(Value::String(s)) if s == SCHEMA => {}
-        Some(Value::String(s)) => return stop(&["schema"], ErrorKind::OtherSchema { schema: s.clone() }),
-        Some(_) => return stop(&["schema"], ErrorKind::WrongType { expected: "a string" }),
-        None => return stop(&["schema"], ErrorKind::Missing),
-    }
-    match raw.get("schema_version").and_then(Value::as_u64) {
-        Some(SCHEMA_VERSION) => {}
-        Some(v) if v > SCHEMA_VERSION => return stop(&["schema_version"], ErrorKind::TooNew { schema_version: v }),
-        _ => return stop(&["schema_version"], ErrorKind::BadSchemaVersion),
-    }
+fn parse_with(bytes: &[u8], find_cycles: bool, shared: bool) -> Result<ThemeFile, FormatErrors> {
+    let limit = if shared { MAX_SHARED_THEME_BYTES } else { MAX_THEME_BYTES };
+    let mut raw = super::read_object(bytes, SCHEMA, SCHEMA_VERSION, limit)?;
+    let embedded_raw = raw.remove("embedded");
 
     let mut p = Parser::new();
     let theme = p.theme(&raw);
+    let embedded = match embedded_raw {
+        None | Some(Value::Null) => Embedded::default(),
+        Some(_) if !shared => {
+            p.at("embedded", |p| p.fail(ErrorKind::EmbeddedInLibrary));
+            Embedded::default()
+        }
+        Some(value) => p.at("embedded", |p| p.embedded(value, theme.as_ref())),
+    };
     match theme {
-        Some(theme) if p.errors.is_empty() && !find_cycles => Ok(ThemeFile { theme, raw }),
+        Some(theme) if p.errors.is_empty() && !find_cycles => Ok(ThemeFile { theme, embedded, raw }),
         Some(theme) if p.errors.is_empty() => {
             #[cfg(test)]
             CYCLE_SEARCHES.set(CYCLE_SEARCHES.get() + 1);
             let cycles = theme.reference_errors();
-            if cycles.is_empty() { Ok(ThemeFile { theme, raw }) } else { Err(FormatErrors(cycles)) }
+            if cycles.is_empty() { Ok(ThemeFile { theme, embedded, raw }) } else { Err(FormatErrors(cycles)) }
         }
         _ => Err(FormatErrors(p.errors)),
     }
@@ -75,22 +82,22 @@ fn reference_name(s: &str) -> Option<&str> {
 }
 
 /// Collects errors while walking the file; `path` is the position being read.
-pub(super) struct Parser {
-    pub(super) errors: Vec<FormatError>,
+pub(crate) struct Parser {
+    pub(crate) errors: Vec<FormatError>,
     path: Vec<String>,
 }
 
 impl Parser {
-    pub(super) fn new() -> Parser {
+    pub(crate) fn new() -> Parser {
         Parser { errors: Vec::new(), path: Vec::new() }
     }
 
-    fn fail(&mut self, kind: ErrorKind) {
+    pub(crate) fn fail(&mut self, kind: ErrorKind) {
         self.errors.push(FormatError { path: self.path.clone(), kind });
     }
 
     /// Runs `f` with `key` pushed onto the path.
-    fn at<T>(&mut self, key: &str, f: impl FnOnce(&mut Self) -> T) -> T {
+    pub(crate) fn at<T>(&mut self, key: &str, f: impl FnOnce(&mut Self) -> T) -> T {
         self.path.push(key.to_owned());
         let out = f(self);
         self.path.pop();
@@ -136,38 +143,67 @@ impl Parser {
         c
     }
 
-    fn theme(&mut self, raw: &Map<String, Value>) -> Option<ThemeDef> {
-        let id = self.at("id", |p| match raw.get("id") {
+    /// The required `id`, read with `parse`.
+    pub(crate) fn id<T>(&mut self, raw: &Map<String, Value>, parse: impl FnOnce(&str) -> Result<T, IdError>) -> Option<T> {
+        self.at("id", |p| match raw.get("id") {
             None => {
                 p.fail(ErrorKind::Missing);
                 None
             }
-            Some(Value::String(s)) => ThemeId::parse(s).map_err(|e| p.fail(ErrorKind::BadId(e))).ok(),
+            Some(Value::String(s)) => parse(s).map_err(|e| p.fail(ErrorKind::BadId(e))).ok(),
             Some(_) => {
                 p.fail(ErrorKind::WrongType { expected: "a string" });
                 None
             }
-        });
-        let name = self.at("name", |p| match raw.get("name") {
+        })
+    }
+
+    /// The optional display `name`.
+    pub(crate) fn name(&mut self, raw: &Map<String, Value>) -> Option<String> {
+        self.at("name", |p| match raw.get("name") {
             None | Some(Value::Null) => None,
             Some(Value::String(s)) => Some(s.clone()),
             Some(_) => {
                 p.fail(ErrorKind::WrongType { expected: "a string" });
                 None
             }
-        });
-        let version = self.at("version", |p| match raw.get("version") {
+        })
+    }
+
+    /// The optional free text at `key`; an empty string is none.
+    fn text(&mut self, raw: &Map<String, Value>, key: &'static str) -> Option<String> {
+        self.at(key, |p| match raw.get(key) {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.clone()).filter(|s| !s.trim().is_empty()),
+            Some(_) => {
+                p.fail(ErrorKind::WrongType { expected: "a string" });
+                None
+            }
+        })
+    }
+
+    /// The author's `version`, 1 when absent.
+    pub(crate) fn version(&mut self, raw: &Map<String, Value>) -> u32 {
+        self.at("version", |p| match raw.get("version") {
             None | Some(Value::Null) => 1,
             Some(v) => v.as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or_else(|| {
                 p.fail(ErrorKind::BadValue { expected: "a non-negative integer" });
                 1
             }),
-        });
-        let variants =
-            self.choice(raw, "variants", Variants::Both, &[("both", Variants::Both), ("light", Variants::LightOnly), ("dark", Variants::DarkOnly)]);
-        let contrast_intent =
-            self.choice(raw, "contrast_intent", ContrastIntent::Standard, &[("standard", ContrastIntent::Standard), ("low", ContrastIntent::Low)]);
-        let icon_pack = self.icon_pack(raw);
+        })
+    }
+
+    fn theme(&mut self, raw: &Map<String, Value>) -> Option<ThemeDef> {
+        let id = self.id(raw, ThemeId::parse);
+        let name = self.name(raw);
+        let version = self.version(raw);
+        let based_on = self.based_on(raw);
+        let author = self.text(raw, "author");
+        let description = self.text(raw, "description");
+        let variants = self.choice(raw, "variants", Variants::Both, &VARIANTS);
+        let contrast_intent = self.choice(raw, "contrast_intent", ContrastIntent::Standard, &CONTRAST_INTENT);
+        let icon_pack = self.set_id(raw, "icon_pack", IconPackId::parse, ICON_PACK);
+        let app_icons = self.set_id(raw, "app_icons", AppIconSetId::parse, APP_ICONS);
         let seeds = self.seeds(raw);
         let shape = self.shape(raw);
         let pins = self.mode_pins(raw, variants, true);
@@ -182,6 +218,9 @@ impl Parser {
             name: name.unwrap_or_else(|| id.as_str().to_owned()),
             id,
             version,
+            based_on: based_on?,
+            author,
+            description,
             seeds: seeds?,
             mode_seeds: mode_seeds?,
             shape: shape?,
@@ -190,6 +229,7 @@ impl Parser {
             high_contrast: high_contrast?,
             contrast_intent,
             icon_pack,
+            app_icons,
             apps: apps?,
         })
     }
@@ -212,17 +252,76 @@ impl Parser {
         }
     }
 
-    /// The pack id under `icon_pack`: `None` when absent or null. Only the form is checked; a pack that is not
-    /// installed draws the default icons.
-    fn icon_pack(&mut self, raw: &Map<String, Value>) -> Option<IconPackId> {
-        self.at("icon_pack", |p| match raw.get("icon_pack") {
+    /// The id of a set under `key` (`icon_pack`, `app_icons`): `None` when absent or null. Only the form is checked;
+    /// a set that is not installed falls back to the default drawings.
+    fn set_id<T>(
+        &mut self,
+        raw: &Map<String, Value>,
+        key: &str,
+        parse: impl FnOnce(&str) -> Result<T, IdError>,
+        expected: &'static str,
+    ) -> Option<T> {
+        self.at(key, |p| match raw.get(key) {
             None | Some(Value::Null) => None,
-            Some(Value::String(s)) => IconPackId::parse(s).map_err(|_| p.fail(ErrorKind::BadValue { expected: ICON_PACK })).ok(),
+            Some(Value::String(s)) => parse(s).map_err(|_| p.fail(ErrorKind::BadValue { expected })).ok(),
             Some(_) => {
                 p.fail(ErrorKind::WrongType { expected: "a string" });
                 None
             }
         })
+    }
+
+    /// The sets under `embedded`, each read by its own format's parser; `theme` is the theme read so far, whose
+    /// references each set's id must match.
+    fn embedded(&mut self, value: Value, theme: Option<&ThemeDef>) -> Embedded {
+        let Value::Object(map) = value else {
+            self.fail(ErrorKind::WrongType { expected: "an object" });
+            return Embedded::default();
+        };
+        let mut out = Embedded::default();
+        for (key, value) in map {
+            self.at(&key, |p| {
+                let Value::Object(set) = value else {
+                    p.fail(ErrorKind::WrongType { expected: "an object" });
+                    return;
+                };
+                match key.as_str() {
+                    "icon_pack" => {
+                        if let Some(file) = p.nested(icon_pack::parse_value(set)) {
+                            if theme.is_some_and(|t| t.icon_pack.as_ref() != Some(&file.pack.id)) {
+                                p.at("id", |p| p.fail(ErrorKind::BadValue { expected: "the id the theme's icon_pack names" }));
+                            }
+                            out.icon_pack = Some(file);
+                        }
+                    }
+                    "app_icons" => {
+                        if let Some(file) = p.nested(app_icons::parse_value(set)) {
+                            if theme.is_some_and(|t| t.app_icons.as_ref() != Some(&file.set.id)) {
+                                p.at("id", |p| p.fail(ErrorKind::BadValue { expected: "the id the theme's app_icons names" }));
+                            }
+                            out.app_icons = Some(file);
+                        }
+                    }
+                    _ => p.fail(ErrorKind::BadValue { expected: "\"icon_pack\" or \"app_icons\"" }),
+                }
+            });
+        }
+        out
+    }
+
+    /// The value of a nested file's parse, its errors moved under the current path.
+    fn nested<T>(&mut self, parsed: Result<T, FormatErrors>) -> Option<T> {
+        match parsed {
+            Ok(v) => Some(v),
+            Err(FormatErrors(errors)) => {
+                for e in errors {
+                    let mut path = self.path.clone();
+                    path.extend(e.path);
+                    self.errors.push(FormatError { path, kind: e.kind });
+                }
+                None
+            }
+        }
     }
 
     fn seeds(&mut self, raw: &Map<String, Value>) -> Option<Seeds> {
@@ -231,67 +330,81 @@ impl Parser {
     }
 
     fn seed_values(&mut self, seeds: &Map<String, Value>) -> Option<Seeds> {
-        let neutral = self.colour_at(seeds, "neutral");
-        let accent = self.colour_at(seeds, "accent");
-        let status = self.required_object(seeds, "status").and_then(|st| {
-            self.at("status", |p| {
-                let good = p.colour_at(st, "good");
-                let warn = p.colour_at(st, "warn");
-                let bad = p.colour_at(st, "bad");
-                let info = p.colour_at(st, "info");
+        let neutral = self.colour_at(seeds, NEUTRAL);
+        let accent = self.colour_at(seeds, ACCENT);
+        let status = self.required_object(seeds, STATUS).and_then(|st| {
+            self.at(STATUS, |p| {
+                let [good, warn, bad, info] = STATUS_KEYS.map(|k| p.colour_at(st, k));
                 Some(Status { good: good?, warn: warn?, bad: bad?, info: info? })
             })
         });
         Some(Seeds { neutral: neutral?, accent: accent?, status: status? })
     }
 
+    /// `Some(None)` is a theme made from scratch; the base's `id` is required and its `version` defaults to 1.
+    fn based_on(&mut self, raw: &Map<String, Value>) -> Option<Option<BasedOn>> {
+        let Some(base) = self.optional_object(raw, "based_on") else { return Some(None) };
+        self.at("based_on", |p| {
+            let id = p.id(base, ThemeId::parse);
+            let version = p.version(base);
+            Some(Some(BasedOn { id: id?, version }))
+        })
+    }
+
     /// `Some(None)` is a theme without its own shape.
     fn shape(&mut self, raw: &Map<String, Value>) -> Option<Option<ShapeSeed>> {
         let Some(shape) = self.optional_object(raw, "shape") else { return Some(None) };
         self.at("shape", |p| {
-            let radius = match p.optional_object(shape, "radius") {
-                Some(r) => p.at("radius", |p| p.radius_set(r)).map(Some),
-                None => Some(None),
-            };
-            let radius_offset = match p.optional_object(shape, "radius_offset") {
-                Some(r) => p.at("radius_offset", |p| p.radius_offset(r)).map(Some),
-                None => Some(None),
-            };
-            let button_radius = match shape.get("button_radius") {
-                None | Some(Value::Null) => Some(None),
-                Some(v) => p.at("button_radius", |p| p.length(v)).map(Some),
-            };
-            let edge = p.at("edge", |p| match shape.get("edge") {
-                None | Some(Value::Null) => Some(None),
-                Some(v) => p.edge(v).map(Some),
-            });
-            let knob = p.at("knob", |p| match shape.get("knob") {
-                None | Some(Value::Null) => Some(None),
-                Some(Value::String(s)) if s == "round" => Some(Some(KnobShape::Round)),
-                Some(Value::String(s)) if s == "tab" => Some(Some(KnobShape::Tab)),
-                Some(_) => {
-                    p.fail(ErrorKind::BadValue { expected: KNOB });
-                    None
+            let mut seed = NO_SHAPE;
+            let mut whole = true;
+            for (key, field) in SHAPE_FIELDS {
+                match p.at(key, |p| p.shape_value(field, shape.get(key))) {
+                    Some(value) => value.set(&mut seed),
+                    None => whole = false,
                 }
-            });
-            let wells = p.at("wells", |p| match shape.get("wells") {
-                None | Some(Value::Null) => Some(None),
-                Some(Value::String(s)) if s == "square" => Some(Some(WellShape::Square)),
-                Some(Value::String(s)) if s == "round" => Some(Some(WellShape::Round)),
-                Some(_) => {
-                    p.fail(ErrorKind::BadValue { expected: WELLS });
-                    None
-                }
-            });
-            Some(Some(ShapeSeed {
-                radius: radius?,
-                radius_offset: radius_offset?,
-                button_radius: button_radius?,
-                edge: edge?,
-                knob: knob?,
-                wells: wells?,
-            }))
+            }
+            whole.then_some(Some(seed))
         })
+    }
+
+    /// The value of one shape field, read at the field's path; absent or null leaves it to the Size preset.
+    pub(crate) fn shape_value(&mut self, field: ShapeField, v: Option<&Value>) -> Option<ShapeValue> {
+        let v = match v {
+            None | Some(Value::Null) => return Some(ShapeValue::unset(field)),
+            Some(v) => v,
+        };
+        match field {
+            ShapeField::Radius => match v {
+                Value::Object(r) => self.radius_set(r).map(|r| ShapeValue::Radius(Some(r))),
+                _ => {
+                    self.fail(ErrorKind::WrongType { expected: "an object" });
+                    None
+                }
+            },
+            ShapeField::RadiusOffset => match v {
+                Value::Object(r) => self.radius_offset(r).map(|o| ShapeValue::RadiusOffset(Some(o))),
+                _ => {
+                    self.fail(ErrorKind::WrongType { expected: "an object" });
+                    None
+                }
+            },
+            ShapeField::ButtonRadius => self.length(v).map(|r| ShapeValue::ButtonRadius(Some(r))),
+            ShapeField::Edge => self.edge(v).map(|e| ShapeValue::Edge(Some(e))),
+            ShapeField::Knob => {
+                let knob = v.as_str().and_then(|s| lookup(&KNOB, s));
+                if knob.is_none() {
+                    self.fail(ErrorKind::BadValue { expected: KNOB_EXPECTED });
+                }
+                knob.map(|k| ShapeValue::Knob(Some(k)))
+            }
+            ShapeField::Wells => {
+                let wells = v.as_str().and_then(|s| lookup(&WELLS, s));
+                if wells.is_none() {
+                    self.fail(ErrorKind::BadValue { expected: WELLS_EXPECTED });
+                }
+                wells.map(|w| ShapeValue::Wells(Some(w)))
+            }
+        }
     }
 
     /// The radii; all but `pill` are required, and `pill` defaults to fully round.
@@ -305,22 +418,22 @@ impl Parser {
                 Some(v) => p.length(v),
             })
         };
-        let (control, surface, window, panel, button) = (get("control"), get("surface"), get("window"), get("panel"), get("button"));
-        let pill = match r.get("pill") {
+        let [control, surface, window, panel, button] = RADIUS_KEYS.map(&mut get);
+        let pill = match r.get(PILL) {
             None | Some(Value::Null) => Radius::Full.px(),
-            Some(v) => self.at("pill", |p| p.length(v))?,
+            Some(v) => self.at(PILL, |p| p.length(v))?,
         };
         Some(RadiusSet { sm: 0.0, control: control?, surface: surface?, window: window?, panel: panel?, button: button?, pill })
     }
 
-    /// The radius offsets; each key is optional and defaults to 0.
+    /// The radius offsets; each key is optional, and a missing one is not set.
     fn radius_offset(&mut self, r: &Map<String, Value>) -> Option<RadiusOffset> {
         let mut get = |key: &str| match r.get(key) {
-            None | Some(Value::Null) => Some(0.0),
-            Some(v) => self.at(key, |p| p.offset(v)),
+            None | Some(Value::Null) => Some(None),
+            Some(v) => self.at(key, |p| p.offset(v)).map(Some),
         };
-        let (control, surface, window) = (get("control"), get("surface"), get("window"));
-        Some(RadiusOffset { control: control?, surface: surface?, window: window? })
+        let [control, surface, window, panel] = RADIUS_OFFSET_KEYS.map(&mut get);
+        Some(RadiusOffset { control: control?, surface: surface?, window: window?, panel: panel? })
     }
 
     /// A signed length in logical pixels.
@@ -335,7 +448,7 @@ impl Parser {
     /// A length in logical pixels: a number of 0 or more, or `"full"`.
     fn length(&mut self, v: &Value) -> Option<f32> {
         let out = match v {
-            Value::String(s) if s == "full" => Some(Radius::Full.px()),
+            Value::String(s) if s == FULL => Some(Radius::Full.px()),
             Value::Number(n) => n.as_f64().filter(|x| x.is_finite() && *x >= 0.0).map(|x| x as f32),
             _ => None,
         };
@@ -348,8 +461,8 @@ impl Parser {
     /// `"flat"` or `{ "bevel": { "width": n } }`.
     fn edge(&mut self, v: &Value) -> Option<EdgeSeed> {
         let width = match v {
-            Value::String(s) if s == "flat" => return Some(EdgeSeed::Flat),
-            Value::Object(o) => o.get("bevel").and_then(|b| b.get("width")).and_then(Value::as_f64).filter(|w| w.is_finite() && *w > 0.0),
+            Value::String(s) if s == FLAT => return Some(EdgeSeed::Flat),
+            Value::Object(o) => o.get(BEVEL).and_then(|b| b.get(WIDTH)).and_then(Value::as_f64).filter(|w| w.is_finite() && *w > 0.0),
             _ => None,
         };
         if width.is_none() {
@@ -391,15 +504,12 @@ impl Parser {
                         p.fail(ErrorKind::NoSuchMode);
                         return None;
                     }
-                    let neutral = p.optional_colour(seeds, "neutral");
-                    let accent = p.optional_colour(seeds, "accent");
-                    let status = match p.optional_object(seeds, "status") {
+                    let neutral = p.optional_colour(seeds, NEUTRAL);
+                    let accent = p.optional_colour(seeds, ACCENT);
+                    let status = match p.optional_object(seeds, STATUS) {
                         None => Some(Status { good: None, warn: None, bad: None, info: None }),
-                        Some(st) => p.at("status", |p| {
-                            let good = p.optional_colour(st, "good");
-                            let warn = p.optional_colour(st, "warn");
-                            let bad = p.optional_colour(st, "bad");
-                            let info = p.optional_colour(st, "info");
+                        Some(st) => p.at(STATUS, |p| {
+                            let [good, warn, bad, info] = STATUS_KEYS.map(|k| p.optional_colour(st, k));
                             Some(Status { good: good?, warn: warn?, bad: bad?, info: info? })
                         }),
                     };
@@ -491,12 +601,7 @@ impl Parser {
                         None => Some(ModePins::default()),
                     };
                     let shape = p.shape(app);
-                    let controls = p.choice(
-                        app,
-                        "controls",
-                        crate::values::ControlDerivation::Preserve,
-                        &[("distinct", crate::values::ControlDerivation::Distinct)],
-                    );
+                    let controls = p.choice(app, "controls", crate::values::ControlDerivation::Preserve, &CONTROLS);
                     match (pins, high_contrast, shape) {
                         (Some(pins), Some(high_contrast), Some(shape)) => {
                             out.insert(id, AppOverrides { controls, pins, high_contrast, shape });

@@ -5,7 +5,7 @@ use crate::theme::EdgeSeed;
 use crate::color::Rgba;
 
 /// Corner radii in logical pixels.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
 pub struct RadiusSet {
     /// Small parts: half of `control`, rounded; resolved after a theme's own shape applies, so it
     /// is not in a size set file.
@@ -53,7 +53,7 @@ impl Edge {
 }
 
 /// The shape of the knob a value track's thumb is drawn as (a slider's, a range slider's).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, craft_ui_macros::PlainData)]
 pub enum KnobShape {
     /// A round knob as wide as it is tall.
     #[default]
@@ -63,7 +63,7 @@ pub enum KnobShape {
 }
 
 /// The shape of a colour well that stands on its own: the wells of a foreground and background pair.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, craft_ui_macros::PlainData)]
 pub enum WellShape {
     /// A square with the small corner radius.
     #[default]

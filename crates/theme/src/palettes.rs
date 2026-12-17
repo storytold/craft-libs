@@ -341,6 +341,9 @@ fn build(scheme: Scheme, brightness: Brightness) -> Arc<ThemeDef> {
         id: theme_id(id),
         name: if is_quiet { "Quiet" } else { "Flat" }.into(),
         version: 1,
+        based_on: None,
+        author: None,
+        description: None,
         seeds: Seeds {
             neutral: rgb(p.panel),
             accent: rgb(p.accent),
@@ -360,6 +363,7 @@ fn build(scheme: Scheme, brightness: Brightness) -> Arc<ThemeDef> {
         high_contrast: Default::default(),
         contrast_intent: ContrastIntent::Low,
         icon_pack: None,
+        app_icons: None,
         apps: Default::default(),
     })
 }

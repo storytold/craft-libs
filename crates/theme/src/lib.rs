@@ -22,8 +22,10 @@
 //! ```
 #![warn(missing_docs)]
 
+pub mod app_icons;
 mod app_sizes;
 mod builtins;
+pub mod code;
 pub mod color;
 mod color_model;
 pub mod contrast;
@@ -32,6 +34,8 @@ pub mod dump;
 pub mod edit;
 mod explain;
 pub mod format;
+pub mod graph;
+pub mod icon_pack;
 mod id;
 mod identify;
 pub mod palettes;
@@ -41,6 +45,7 @@ pub mod report;
 mod resolve;
 pub mod scale;
 pub mod selection;
+mod shows;
 pub mod sizes;
 mod stateful;
 mod theme;
@@ -50,7 +55,11 @@ mod values;
 pub mod variant;
 
 #[cfg(test)]
+mod app_icons_tests;
+#[cfg(test)]
 mod app_sizes_tests;
+#[cfg(test)]
+mod code_tests;
 #[cfg(test)]
 mod color_model_tests;
 #[cfg(test)]
@@ -59,6 +68,10 @@ mod edit_tests;
 mod explain_tests;
 #[cfg(test)]
 mod format_tests;
+#[cfg(test)]
+mod graph_tests;
+#[cfg(test)]
+mod icon_pack_tests;
 #[cfg(test)]
 mod palettes_tests;
 #[cfg(test)]
@@ -80,7 +93,9 @@ pub use color_model::{
 pub use contrast::{contrast_ratio, ensure_contrast, non_text_contrast_min, relative_luminance, text_contrast_min};
 pub use derive::{Anchoring, ContrastCheck, PassMove, Ramps, over};
 pub use explain::{ColorOrigin, Explained, PairReport, SizeLayer, SizeOrigin, explain, explain_sized};
-pub use id::{APP_DEFAULT, AppId, IconPackId, IdError, RESERVED_PREFIX, SUITE_DEFAULT, ThemeId};
+pub use id::{
+    APP_DEFAULT, AppIconSetId, AppId, IconPackId, IdError, RESERVED_PREFIX, SUITE_APPS, SUITE_DEFAULT, ThemeId, suite_app_name, suite_apps,
+};
 pub use identify::{Identify, identifiable_outline, visible_hover};
 pub use parts::{
     BadgeColors, BadgeStyle, BadgeTone, BorderColors, ButtonColors, ButtonVariant, BySize, CheckOffColors, CheckOnColors, CheckSwitchColors,
@@ -90,13 +105,14 @@ pub use ramp::{Mode, Ramp, RampKind};
 pub use resolve::{Resolved, resolve, resolve_sized};
 pub use scale::{Duration, Easing, Elevation, Opacity, Radius, Space, Stroke};
 pub use selection::{
-    AppChoice, AppDefaults, ComponentSet, ContrastChoice, Fallback, ModeChoice, MotionChoice, Selection, Shown, SuiteChoice, SystemAppearance,
-    ThemePair, resolve_selection,
+    AppDefaults, ComponentSet, ContrastChoice, Fallback, ModeChoice, MotionChoice, Selection, Shown, SuiteChoice, SystemAppearance, ThemePair,
+    resolve_selection, theme_for,
 };
+pub use shows::where_it_shows;
 pub use stateful::{FlagMask, Flags, Mix, Resolve, StateMix, Stateful};
 pub use theme::{
-    AccentSeeds, AppOverrides, Appearance, Contrast, ContrastIntent, EdgeSeed, InterfaceFont, ModePins, ModeSeeds, PinLayer, Pins, RadiusOffset,
-    SeedOverrides, Seeds, ShapeSeed, Size, TextSize, TextSizeSteps, ThemeDef, Variants,
+    AccentSeeds, AppOverrides, Appearance, BasedOn, Contrast, ContrastIntent, EdgeSeed, InterfaceFont, ModePins, ModeSeeds, PinLayer, Pins,
+    RadiusOffset, SeedOverrides, Seeds, ShapeSeed, Size, TextSize, TextSizeSteps, ThemeDef, Variants,
 };
 pub use token_group::{GroupValues, TokenGroup};
 pub use tokens::{
@@ -106,7 +122,7 @@ pub use tokens::{
     RadiusSet, RailSizes, RampSizes, RowSizes, ShapeTokens, SizeTokens, SpaceTokens, StateColors, Status, StatusColors, StatusKind, StrokeTokens,
     SurfaceColors, TagSizes, TextColors, ThumbFits, ThumbSamples, ThumbSizes, Tokens, TypeRole, TypeStyle, TypeTokens, WellShape, WindowSizes,
 };
-pub use values::ColorSource;
+pub use values::{ColorSource, ControlDerivation};
 pub use variant::{CustomVariant, Emphasis, RadiusStep, Variant, VariantLook};
 
 #[cfg(test)]

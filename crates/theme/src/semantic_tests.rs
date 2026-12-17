@@ -15,6 +15,9 @@ fn theme(id: &str, neutral: &str, accent: &str, status: [&str; 4]) -> ThemeDef {
         id: ThemeId::parse(id).unwrap(),
         name: id.to_owned(),
         version: 1,
+        based_on: None,
+        author: None,
+        description: None,
         seeds: Seeds {
             neutral: hex(neutral),
             accent: hex(accent),
@@ -27,6 +30,7 @@ fn theme(id: &str, neutral: &str, accent: &str, status: [&str; 4]) -> ThemeDef {
         high_contrast: ModePins::default(),
         contrast_intent: ContrastIntent::Standard,
         icon_pack: None,
+        app_icons: None,
         apps: BTreeMap::new(),
     }
 }
@@ -166,6 +170,19 @@ fn assert_meets_spec(name: &str, r: &Resolved, contrast: Contrast) {
     }
     let ratio = contrast_ratio(t.color(T::OverlayHandleStroke), t.color(T::OverlayHandleFill));
     assert!(ratio >= min, "{name} {contrast:?}: overlay.handle_stroke on overlay.handle_fill is {ratio:.2}");
+}
+
+/// Every ink the variant table draws on a fill is a pair of the contrast pass at the text minimum, so the pass corrects
+/// it like any other text. A pair counts in either order: the neutral solid's panel-coloured text on the muted fill is
+/// the muted text on the panel.
+#[test]
+fn every_variant_pair_is_a_contrast_pair() {
+    use crate::values::{Bg, RULES, TEXT_MIN};
+    let measured =
+        |fg: T, bg: T| RULES.iter().any(|rule| (rule.standard, rule.high) == TEXT_MIN && rule.fgs.contains(&fg) && rule.bgs.contains(&Bg::Token(bg)));
+    for (ink, fill) in crate::variant::variant_pairs() {
+        assert!(measured(ink, fill) || measured(fill, ink), "{} on {} has no contrast rule", ink.path(), fill.path());
+    }
 }
 
 #[test]

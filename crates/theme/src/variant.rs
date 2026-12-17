@@ -178,12 +178,15 @@ impl ToneTokens {
     }
 }
 
-/// The (ink, fill) token pairs of every soft and solid variant, in the variant table's own terms.
+/// The (ink, fill) token pairs of every soft and solid variant, in the variant table's own terms. The contrast pass
+/// measures and corrects each of them
+/// (`semantic_tests::every_variant_pair_is_a_contrast_pair`).
+#[cfg(test)]
 pub(crate) fn variant_pairs() -> Vec<(ColorToken, ColorToken)> {
     let mut pairs = Vec::new();
     for tone in Tone::ALL {
         let t = ToneTokens::of(tone);
-        pairs.extend([(t.fg, t.soft_fill), (t.on_solid, t.solid), (t.on_solid, t.solid_hover), (t.on_solid, t.solid_pressed)]);
+        pairs.extend([(t.on_soft, t.soft_fill), (t.on_solid, t.solid), (t.on_solid, t.solid_hover), (t.on_solid, t.solid_pressed)]);
     }
     pairs
 }
@@ -220,8 +223,16 @@ impl VariantLook {
         let text = |color: Rgba| States::new(color, color, color, c.text.disabled);
         let state_fill = States::new(clear, c.state.hover, c.state.pressed, clear);
         let t = ToneTokens::of(tone);
-        let (soft_fill, fg, edge, solid, solid_hover, solid_pressed, on_solid) =
-            (c.get(t.soft_fill), c.get(t.fg), c.get(t.edge), c.get(t.solid), c.get(t.solid_hover), c.get(t.solid_pressed), c.get(t.on_solid));
+        let (soft_fill, on_soft, fg, edge, solid, solid_hover, solid_pressed, on_solid) = (
+            c.get(t.soft_fill),
+            c.get(t.on_soft),
+            c.get(t.fg),
+            c.get(t.edge),
+            c.get(t.solid),
+            c.get(t.solid_hover),
+            c.get(t.solid_pressed),
+            c.get(t.on_solid),
+        );
         let button = RadiusStep::Button;
         // A neutral button without fill shows its secondary glyphs muted; a toned one keeps its tone.
         let muted = if tone == Tone::Neutral { text(c.text.muted) } else { text(fg) };
@@ -254,7 +265,7 @@ impl VariantLook {
                 let text = States::new(on_solid, on_solid, on_solid, label);
                 VariantLook::new(States::new(solid, solid_hover, solid_pressed, dimmed), text).radius(button)
             }
-            Emphasis::Soft => VariantLook::new(States::new(soft_fill, soft_fill, soft_fill, c.state.disabled_fill), text(fg))
+            Emphasis::Soft => VariantLook::new(States::new(soft_fill, soft_fill, soft_fill, c.state.disabled_fill), text(on_soft))
                 .edge(States::new(edge, edge, edge, c.line.divider))
                 .radius(button),
             // A neutral outline darkens to the strongest ink under the pointer and the press; a toned one keeps its edge.

@@ -79,7 +79,8 @@ impl Check {
         }
         if let Some(o) = shape.radius_offset {
             self.at("radius_offset", |c| {
-                for (key, v) in [("control", o.control), ("surface", o.surface), ("window", o.window)] {
+                for (key, v) in [("control", o.control), ("surface", o.surface), ("window", o.window), ("panel", o.panel)] {
+                    let Some(v) = v else { continue };
                     c.at(key, |c| {
                         if !v.is_finite() {
                             c.fail(ErrorKind::BadValue { expected: OFFSET });
