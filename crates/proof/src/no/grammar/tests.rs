@@ -1422,3 +1422,12 @@ fn an_adjective_before_a_noun_with_two_definite_forms_keeps_its_article() {
 fn a_nynorsk_dei_bestemte_og_is_not_an_infinitive() {
     quiet("Dei bestemte og viktige reglane gjeld.", nn());
 }
+
+#[test]
+fn a_verb_whose_imperative_drops_a_doubled_consonant_is_not_a_noun_plural() {
+    // `kommer` is `komme` + `r`; the imperative is `kom`, and the participle `kommet` must not make
+    // `komm` look like a neuter noun.
+    for text in ["Vår kommer tidlig i år.", "Min kommer i morgen.", "Vi håper at vår kommer tidlig."] {
+        assert!(marks_with_dict(text, nb()).is_empty(), "{text}");
+    }
+}

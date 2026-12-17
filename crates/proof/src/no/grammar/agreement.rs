@@ -227,7 +227,14 @@ fn articles(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, d: &
 fn is_finite_verb(w: &str, d: &AffixDict) -> bool {
     let Some(stem) = w.strip_suffix('r').filter(|s| s.chars().count() >= 2 && d.check(s)) else { return false };
     let Some(base) = stem.strip_suffix('e') else { return true };
-    base.chars().count() >= 2 && (d.check(base) || ["te", "de"].iter().any(|e| d.check(&format!("{base}{e}"))))
+    // An imperative drops a doubled consonant (`kom` of `komme`, `glem` of `glemme`).
+    let undoubled = || {
+        let mut it = base.chars().rev();
+        let (last, before) = (it.next(), it.next());
+        last.is_some_and(|c| Some(c) == before && !"aeiouyæøå".contains(c))
+            && base.get(..base.len() - last.map_or(0, char::len_utf8)).is_some_and(|b| d.check(b))
+    };
+    base.chars().count() >= 2 && (d.check(base) || undoubled() || ["te", "de"].iter().any(|e| d.check(&format!("{base}{e}"))))
 }
 
 /// The category 0/1/2 an indefinite noun `w` takes ([`POSSESSIVES`]' and [`QUANTIFIER_PAIRS`]'

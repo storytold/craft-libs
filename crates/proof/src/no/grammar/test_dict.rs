@@ -35,7 +35,7 @@ SFX E 0 ene .
 SFX E 0 er .
 ";
 
-const DIC: &str = "205
+const DIC: &str = "209
 fot/AZ
 ball/AZ
 fotball/A
@@ -238,6 +238,10 @@ like
 likte
 trudde
 starte
+komme
+kommer
+kom
+kommet
 film/AB
 samtale/CD
 startar
