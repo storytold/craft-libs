@@ -404,12 +404,24 @@ pub(crate) fn input_hook(ctx: &Context, events: &mut Vec<Arrived>, viewport: Vie
     })
 }
 
+/// The key stage can hold a raw event or leave an accessibility action as the last event of the pass.
+pub(crate) enum InputSplit {
+    BeforeEvent(usize),
+    AfterEvent(usize),
+}
+
 /// Returns extracted IME events after the key stage's split to the held input in arrival order.
-pub(crate) fn defer_after(ctx: &Context, viewport: ViewportId, split: usize, taken: Vec<(Arrived, usize)>, later: &mut Vec<Arrived>) {
+pub(crate) fn defer_after(ctx: &Context, viewport: ViewportId, split: InputSplit, taken: Vec<(Arrived, usize)>, later: &mut Vec<Arrived>) {
+    // An extracted IME event's place counts the raw events that preceded it. An IME event at
+    // that split position arrived before the raw event there, so it stays on this pass either way.
+    let (last_ime_place, first_held) = match split {
+        InputSplit::BeforeEvent(at) => (at, at),
+        InputSplit::AfterEvent(at) => (at, at + 1),
+    };
     with(ctx, viewport, |engine| {
         let mut held = Vec::new();
         engine.queue.retain(|(raw, place)| {
-            let keep = *place <= split;
+            let keep = *place <= last_ime_place;
             if let (false, os::Raw::ResetCompleted(id)) = (keep, raw) {
                 held.push(*id);
             }
@@ -425,8 +437,8 @@ pub(crate) fn defer_after(ctx: &Context, viewport: ViewportId, split: usize, tak
     });
     let mut inserted = 0;
     for (arrived, place) in taken {
-        if place > split {
-            later.insert((place - split + inserted).min(later.len()), arrived);
+        if place > last_ime_place {
+            later.insert((place - first_held + inserted).min(later.len()), arrived);
             inserted += 1;
         }
     }
@@ -502,6 +514,13 @@ pub(crate) fn take(ctx: &Context, owner: Id, read_only: bool) -> Vec<EditorInput
 /// Whether any edit is queued from before `place` among the frame's events.
 pub(crate) fn queued_before(ctx: &Context, viewport: ViewportId, place: usize) -> bool {
     with(ctx, viewport, |engine| engine.queue.iter().any(|(_, at)| *at <= place))
+}
+
+/// Whether a text edit arrived after the raw event at `place`.
+pub(crate) fn queued_edits_after(ctx: &Context, viewport: ViewportId, place: usize) -> bool {
+    with(ctx, viewport, |engine| {
+        engine.queue.iter().any(|(event, at)| *at > place && !matches!(event, os::Raw::ResetCompleted(_) | os::Raw::ResetRetired(_)))
+    })
 }
 
 /// Takes the queued edits of `owner` from before `place` among the frame's events, for a replacement of its text there.

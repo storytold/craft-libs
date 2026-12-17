@@ -16,7 +16,7 @@ mod parts;
 mod place;
 pub(crate) mod report;
 pub(crate) mod scroll_owner;
-mod sense;
+pub(crate) mod sense;
 mod settle;
 mod state;
 mod stops;
@@ -26,13 +26,14 @@ mod value;
 
 pub(crate) use apply::{ValueEdit, apply_values, rerun_after_edit};
 pub(crate) use env::{EnvStep, env, resolved, variants};
+pub(crate) use erased::ScrubSources;
 pub(crate) use finish::{before_finish, inert_response, record_body_size, record_size, value_changed};
 pub(super) use id::measuring;
 pub(crate) use id::{claim_id, draft, id, keeping_ids};
 pub use label::scrub_press_blocked;
 #[cfg(feature = "testing")]
 pub(crate) use label::scrub_seen_presses;
-pub(crate) use label::{block_edit_target_scrub, click_blocked, scrub_by_label};
+pub(crate) use label::{block_edit_target_scrub, block_held_scrub, click_blocked, scrub_by_label, scrub_drag_started};
 pub(crate) use measure::{MeasureIn, guard, measure, measure_content, measure_cx, padding, whole};
 pub(crate) use paint::{Fade, UnderVeil, fade, paint_focus, paint_part_layers, paint_surface, surface_ink, unfade};
 #[cfg(feature = "testing")]

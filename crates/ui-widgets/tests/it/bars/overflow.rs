@@ -17,7 +17,7 @@ use craft_ui::primitives::TextRun;
 use craft_ui::runtime::commands::EditCommands;
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::pointer;
-use craft_ui::testing::{Fixture, Frames, MemoRun, last_frame_memo_runs, trial};
+use craft_ui::testing::{Fixture, Frames, MemoRun, last_frame_memo_runs, last_pass_memo_runs, trial};
 use craft_ui::value_drag::Slider;
 use egui::{Pos2, Rect, Shape, Ui, Vec2};
 use std::cell::Cell;
@@ -243,6 +243,100 @@ fn a_rule_before_a_member_the_bar_hides_is_not_drawn() {
     let (cut, (_, hidden)) = rule_bar_shapes(cutting_width(rects));
     assert!(!hidden.is_positive(), "the second button shows at {hidden:?} in a bar that ends inside it");
     assert!(!draws_rule(&cut, rects), "the rule before the hidden button is drawn");
+}
+
+#[trial]
+fn a_bar_rule_paints_between_the_members_of_a_transformed_layer() {
+    let rects = Cell::new((Rect::NOTHING, Rect::NOTHING));
+    let scene = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 80.0)), |ui| {
+            Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+                let visible = ui.clip_rect();
+                let at = Pos2::new(visible.left() + 20.0, visible.center().y);
+                let layer = egui::LayerId::new(ui.layer_id().order, ui.scope_id().with("transformed members"));
+                let transform = egui::emath::TSTransform::new(Vec2::new(120.0, 0.0) - at.to_vec2() * 0.5, 1.5);
+                ui.ctx().set_transform_layer(layer, transform);
+                ui.ctx().set_sublayer(ui.layer_id(), layer);
+                ui.scope_builder(egui::UiBuilder::new().layer_id(layer), |ui| {
+                    ui.set_clip_rect(transform.inverse() * visible);
+                    let first = IconButton::new(IconId::new("plus")).label("First").show(ui).interact_rect;
+                    Divider::vertical().show(ui);
+                    let second = IconButton::new(IconId::new("minus")).label("Second").show(ui).interact_rect;
+                    rects.set((transform * first, transform * second));
+                });
+            });
+        });
+    };
+    let mut frames = Frames::new();
+    frames.idle(4, scene);
+    let shapes = frames.frame_shapes(scene);
+    let (first, second) = rects.get();
+    assert!(first.is_positive() && second.is_positive(), "both transformed members are visible");
+    let rules = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::LineSegment { points: [top, bottom], .. } if top.x == bottom.x => Some((*top, *bottom)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        rules
+            .iter()
+            .any(|(top, bottom)| { top.x > first.right() && top.x < second.left() && top.y < first.center().y && bottom.y > first.center().y }),
+        "the divider paints between the transformed members {first:?} and {second:?}, vertical lines: {rules:?}"
+    );
+}
+
+#[trial]
+fn a_transformed_bar_rule_still_paints_when_its_memoized_section_moves() {
+    let left = Rc::new(Cell::new(0.0));
+    let bar_left = Rc::clone(&left);
+    let mut fixture = Fixture::new(move |ui| {
+        let room = Rect::from_min_size(Pos2::new(bar_left.get(), 0.0), Vec2::new(500.0, 80.0));
+        in_region(ui, room, |ui| {
+            ui.set_clip_rect(room);
+            Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+                IconButton::new(IconId::new("plus")).label("First").show(ui);
+                MemoView::new("divider section", (), |_, ui| {
+                    let layer = egui::LayerId::new(ui.layer_id().order, ui.scope_id().with("rule layer"));
+                    // The rule's local clip lies outside the memo's clip in the parent layer.
+                    let transform = egui::emath::TSTransform::from_translation(Vec2::new(-1000.0, 0.0));
+                    ui.ctx().set_transform_layer(layer, transform);
+                    ui.ctx().set_sublayer(ui.layer_id(), layer);
+                    let to_local = transform.inverse();
+                    let room = to_local * ui.available_rect_before_wrap();
+                    // The bar paints the deferred rule after the memo closes. The child adds no paint or hit targets.
+                    let mut child = ui.new_child(egui::UiBuilder::new().layer_id(layer).max_rect(room).invisible());
+                    child.set_clip_rect(to_local * ui.clip_rect());
+                    Divider::vertical().show(&mut child);
+                    ui.advance_cursor_after_rect(transform * child.min_rect());
+                })
+                .show(ui);
+                IconButton::new(IconId::new("minus")).label("Second").show(ui);
+            });
+        });
+    });
+    fixture.room(Vec2::new(600.0, 80.0));
+    fixture.ctx().disable_accesskit();
+    fixture.settle();
+    let rule_x = |fixture: &mut Fixture| {
+        fixture.frame_clipped_shapes().iter().find_map(|(clip, shape)| match shape {
+            Shape::LineSegment { points: [top, bottom], .. }
+                if top.x == bottom.x && top.y < bottom.y && clip.is_positive() && clip.intersects(shape.visual_bounding_rect()) =>
+            {
+                Some(top.x)
+            }
+            _ => None,
+        })
+    };
+    let before = rule_x(&mut fixture).expect("the divider paints at its original placement");
+    left.set(40.0);
+    let after = rule_x(&mut fixture).expect("the divider still paints after the move");
+    assert!(after > before, "the divider moves right with its section");
+    assert!(last_pass_memo_runs(fixture.ctx()).iter().any(|(_, _, run)| *run == MemoRun::Ran), "the divider section reruns after moving");
+
+    assert!(rule_x(&mut fixture).is_some(), "the divider still paints in place");
+    assert!(last_pass_memo_runs(fixture.ctx()).iter().any(|(_, _, run)| *run == MemoRun::Ran), "the divider section reruns in place");
 }
 
 /// A view holding the rule bar `width` wide.

@@ -119,6 +119,8 @@ pub struct CxCore<'a> {
     pub(crate) state: StateSet,
     /// True once step 12 wrote `state` in this pass.
     pub(crate) stated: bool,
+    /// `update` asked for the `on` look of the style ([`Cx::show_on_look`]); step 12 reads it.
+    pub(crate) on_look: bool,
     /// True once the run reached step 7 with something to show. A measuring run, a sizing pass of the parent or host
     /// `Ui`, and a host that shows nothing (a layer in its parent's sizing pass) stop before it, and an inert run (a
     /// size the guard refuses) declares no parts: their core is blank and every part reads idle.
@@ -146,6 +148,8 @@ pub struct CxCore<'a> {
     /// The keys a session member borrowed from its arena root and the window this pass (`KeyUse::session`).
     pub(crate) lent: crate::runtime::keys::Lent,
     pub(crate) activation: Option<Activation>,
+    /// Read-only keyboard input retained for a part's selection handler, separate from edit activation.
+    pub(crate) selection_activation: Option<Activation>,
     /// The activation `Cx::activate` injected this pass, which the pipeline runs as it runs a click.
     pub(crate) injected: Option<FireSource>,
     /// The activation leaves the layer chain open (`Cx::keep_open`).
@@ -161,7 +165,10 @@ pub struct CxCore<'a> {
     /// The declared cursors of the parts hovered this pass, recorded at step 8 and written at step 16.
     pub(crate) part_cursors: Vec<Cursor>,
     pub(crate) claims: Vec<Chord>,
+    /// The enclosing strip row that fits vertically, in the layer that owns the viewport.
+    pub(crate) strip_row: Option<crate::runtime::lazy::StripRow>,
     pub(crate) reveal: Option<Rect>,
+    pub(crate) forwarded_reveal: Option<Rect>,
     /// The tooltip of the collection member the pointer rests on, which the item step leaves for step 16.
     pub(crate) member_tip: Option<crate::contract::tooltip::MemberTip>,
     /// The stops of the container's header parts at the end edge, which the body step registers after the header's
@@ -210,6 +217,8 @@ pub struct CxCore<'a> {
     /// The component has an AccessKit node this pass (step 8), or as a collection member a sub-node under its
     /// collection's: its access data, its members' and its faces' have a reader.
     pub(crate) node: bool,
+    /// The component has an entry in its enclosing accessibility scope this pass, which its report closes.
+    pub(crate) in_scope: bool,
     /// Where the faded component's shapes start and the ground its veil takes (`steps::fade`).
     pub(crate) fade: Option<crate::contract::steps::Fade>,
     /// The focus ring shape each part declared (`focus_shape`), in which step 13 draws the active part's ring.
@@ -251,6 +260,13 @@ pub struct CxCore<'a> {
 }
 
 impl<C: Component> Cx<'_, C> {
+    /// Draws this pass with the `on` look of its style: a component whose style gives its `on` and `off` looks apart
+    /// for a state the flags do not reach (a greyed row under the pointer) calls it from `update`. It changes the look
+    /// of this pass only, not the component's flags or what assistive technology reads.
+    pub fn show_on_look(&mut self) {
+        self.core.on_look = true;
+    }
+
     /// The part a reset aimed at, when it declared `own_reset`; `update` proposes the value with that part at its
     /// default. Reads `None` when the reset was the whole binding's, which step 9 applied.
     pub fn reset_part(&self) -> Option<PartRef> {
@@ -266,6 +282,12 @@ impl<C: Component> Cx<'_, C> {
     /// Whether the control's link label was clicked in this pass.
     pub fn link_activated(&self) -> bool {
         crate::runtime::access::scope::field_label(&self.core.ctx).is_some_and(|label| label.link)
+    }
+
+    /// How far in this component's layer points a shape's feathered edge spans when tessellated into
+    /// [`Draw::kept_mesh`](crate::primitives::Draw::kept_mesh) (`0.0` when feathering is off).
+    pub fn feather_reach(&self) -> f32 {
+        crate::runtime::egui::areas::feather_reach(&self.core.ctx, self.core.response.layer_id)
     }
 
     /// Asks the platform to open `url`, in a new tab where the platform has tabs and `new_tab` is set.
@@ -317,6 +339,21 @@ impl<C: Component> Cx<'_, C> {
             Some(FireSource::Access)
         } else {
             None
+        }
+    }
+
+    /// Takes a declared active part's keyboard activation so the component's own activation handlers do not use it.
+    /// Also accepts read-only input for selection; callers must gate edits separately. Disabled input is rejected.
+    pub fn take_part_key_activation(&mut self, part: impl Into<PartRef>) -> Option<Activation> {
+        let part = part.into();
+        self.core.part_if_declared(part)?;
+        if !self.core.resolved.enabled || self.core.active_now() != Some(part) {
+            return None;
+        }
+        if self.core.activation.is_some_and(|activation| activation.by_key) {
+            self.core.activation.take()
+        } else {
+            self.core.selection_activation.take()
         }
     }
 
