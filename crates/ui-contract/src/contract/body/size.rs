@@ -12,9 +12,19 @@ use crate::runtime::env::Env;
 use crate::runtime::layout_memory;
 use crate::runtime::memory::sub;
 use crate::style::{UiTokens, scroll_bar_thickness};
+use craft_behavior::OwnerClass;
 use craft_behavior::layout_memory::measure_tolerance;
+use craft_behavior::overlay::Side;
 use egui::{Context, Id, Rect, Ui, Vec2};
 use std::sync::Arc;
+
+/// A submenu measured at its natural size can need a shorter, vertical slot when the host places it.
+pub(super) fn submenu_in_vertical_slot(props: &ContainerProps, ctx: &Context, id: Id) -> bool {
+    overlay_of(props).is_some_and(|overlay| {
+        overlay.keys == OwnerClass::Menu && matches!(overlay.place, crate::contract::overlay::Place::Anchored { side: Side::Start | Side::End, .. })
+    }) && crate::runtime::overlay::drawing_parent(ctx) == Some(id)
+        && matches!(crate::runtime::overlay::placed_side(ctx, id), Some(Side::Above | Side::Below))
+}
 
 /// The inputs a body's measuring run measures under, the content version of the memoized view it runs in among them
 /// (`EnvFacts::view`). A later pass offering the same takes the body's kept transcript (`layout_memory::kept_serves`);
@@ -39,12 +49,12 @@ pub(super) struct MeasureKey {
 }
 
 impl MeasureKey {
-    /// Whether `other` was measured under the same props, with the footer in the same orientation and at the same line
-    /// length: a content-sized column that settles wider than the line length sweeps again with its width as the line
+    /// Whether `other` was measured under the same props, use of width, footer orientation and line length.
+    /// A content-sized column that settles wider than the line length sweeps again with its width as the line
     /// (`layout::run_column`), and a container whose paragraphs or wrapping rows broke at the old line measures again
-    /// across the new one.
+    /// across the new one. A content-width record cannot serve a row that now fills its room, even at the same width.
     pub(super) fn same_layout(&self, other: &Self) -> bool {
-        self.props == other.props && self.squeezed == other.squeezed && self.env.measure == other.env.measure
+        self.props == other.props && self.wide == other.wide && self.squeezed == other.squeezed && self.env.measure == other.env.measure
     }
 }
 
@@ -159,7 +169,11 @@ impl<'b> BodyHooks<'b> {
     /// too: the line is a fixed cross extent, and the container fills it (a bar in a shell slot). A container that
     /// fills its height where its parent sizes from its content is capped (`capped`), and `given_room` decides whether
     /// it is given its room.
-    pub(super) fn given_axes(&self, props: &ContainerProps, env: &Env, at: ShowAt) -> (bool, bool) {
+    ///
+    /// `width` is the width a measure asks at (`Proposal::Width`): an inline container that fills its width is given
+    /// it, also where its parent sizes from its content (a dock group measured in a flyout), as it is in the rect of
+    /// that width its caller then shows it in.
+    pub(super) fn given_axes(&self, props: &ContainerProps, env: &Env, at: ShowAt, width: Option<f32>) -> (bool, bool) {
         let sizing = self.sizing(props);
         let fills_line = sizing == Sizing::FillWidth && unwrapped_row(props) && env.row_line.is_some();
         let fits_bar = props.content_in_bar && env.values.get::<crate::contract::InBar>().0;
@@ -169,7 +183,7 @@ impl<'b> BodyHooks<'b> {
         let role = sizing.role_width().is_some() && !(sizing.role_width_narrows() && env.least);
         match (at, &props.mount) {
             (ShowAt::Rect(_), _) => (true, true),
-            (ShowAt::Flow, Mount::Inline) => (x && (role || env.gives_width()), y && !env.content.1),
+            (ShowAt::Flow, Mount::Inline) => (x && (role || width.is_some_and(f32::is_finite) || env.gives_width()), y && !env.content.1),
             (ShowAt::Flow, _) => (x, y),
         }
     }
@@ -472,8 +486,9 @@ impl<'b> BodyHooks<'b> {
     }
 
     /// The room a content-sized body runs in: what the mount offers, less the padding.
-    pub(super) fn room_size(&self, rect: Rect, inner: Rect) -> Vec2 {
-        self.room - (inner.min - rect.min) * 2.0
+    pub(super) fn room_size(&self, props: &ContainerProps, ctx: &Context, id: Id, rect: Rect, inner: Rect) -> Vec2 {
+        let room = if submenu_in_vertical_slot(props, ctx, id) { self.room.min(rect.size()) } else { self.room };
+        room - (inner.min - rect.min) * 2.0
     }
 
     /// The room the mount offers: a layer's room, unless the host gives it a rect of its own size, else the rect the
