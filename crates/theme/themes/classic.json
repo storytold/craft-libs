@@ -35,10 +35,10 @@
   "light": {
     "accent.soft": "{accent.solid}",
     "accent.solid": "#0a246a",
+    "bevel.dark": "#404040",
+    "bevel.light": "#ffffff",
     "caption.close_hover": "#c42b1c",
     "caption.close_text": "#ffffff",
-    "edge.dark": "#404040",
-    "edge.light": "#ffffff",
     "line.border": "#808080",
     "line.control_edge": "{line.border}",
     "line.divider": "{line.border}",

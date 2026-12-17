@@ -103,7 +103,7 @@ fn on_fill(cx: &crate::style::StyleCx<'_>) -> craft_theme::Stateful<crate::style
     use craft_theme::{Stateful, States};
     let accent = &cx.tokens.color.accent;
     let (solid, pressed) = match cx.env::<ChoiceLook>() {
-        ChoiceLook::Accent | ChoiceLook::Well => (accent.solid, accent.pressed),
+        ChoiceLook::Accent | ChoiceLook::Well => (accent.solid, accent.solid_pressed),
         ChoiceLook::Strong => (accent.strong, accent.strong_pressed),
     };
     let (solid, pressed, disabled) = (cx.color(solid), cx.color(pressed), cx.color(cx.tokens.color.text.disabled));

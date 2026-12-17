@@ -402,7 +402,7 @@ pub enum TrackFill {
     /// `text.muted` on a `line.control_edge` groove.
     #[default]
     Muted,
-    /// `accent.solid` on a `line.outline` groove: VectorCraft's.
+    /// `accent.solid` on a `line.button_edge` groove: VectorCraft's.
     Accent,
     /// The `line.control_edge` groove alone, the thumb the one mark of the value: FilmCraft's.
     Plain,

@@ -133,7 +133,7 @@ fn materialcraft_hover_and_pressed_accents_follow_its_teal() {
             let appearance =
                 Appearance { mode, contrast: Contrast::Standard, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
             let tokens = resolve(theme, appearance, Some(app)).tokens;
-            for token in [ColorToken::AccentHover, ColorToken::AccentPressed] {
+            for token in [ColorToken::AccentSolidHover, ColorToken::AccentSolidPressed] {
                 let [r, g, b, _] = tokens.color(token).0;
                 assert!(b > r && g > r, "{id} {mode:?} {token:?} is teal, not the orange seed: {r},{g},{b}");
                 let ratio = contrast_ratio(tokens.color(ColorToken::TextOnAccent), tokens.color(token));

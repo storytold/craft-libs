@@ -134,7 +134,7 @@ pub(crate) fn handle_look(tokens: &UiTokens, hover: super::HandleHover) -> Handl
     let c = &tokens.color;
     let rest = style_color(c.overlay.handle_fill);
     let (hovered, pressed) = match hover {
-        super::HandleHover::Tint => (style_color(c.accent.hover), style_color(c.accent.pressed)),
+        super::HandleHover::Tint => (style_color(c.accent.solid_hover), style_color(c.accent.solid_pressed)),
         super::HandleHover::Plain => (rest, rest),
     };
     let fill = Stateful::new(rest)

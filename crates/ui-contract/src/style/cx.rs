@@ -405,7 +405,7 @@ impl<'a> StyleCx<'a> {
         let colors = &self.tokens.color;
         let (groove, fill) = match self.env::<TrackFill>() {
             TrackFill::Muted => (colors.line.control_edge, colors.text.muted),
-            TrackFill::Accent => (colors.line.outline, colors.accent.solid),
+            TrackFill::Accent => (colors.line.button_edge, colors.accent.solid),
             TrackFill::Plain => (colors.line.control_edge, colors.line.control_edge),
         };
         let (groove, fill) = (self.color(groove), self.color(fill));

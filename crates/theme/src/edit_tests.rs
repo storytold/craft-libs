@@ -57,8 +57,8 @@ fn translucent_surface_pin_is_refused() {
 #[test]
 fn reference_cycle_is_refused() {
     let follow = |token, target| Edit::SetReference { slot: PinSlot::theme(), mode: Mode::Light, token, target };
-    let t = apply(&bare(), &follow(ColorToken::AccentHover, ColorToken::AccentPressed)).unwrap();
-    let errors = apply(&t, &follow(ColorToken::AccentPressed, ColorToken::AccentHover)).unwrap_err();
+    let t = apply(&bare(), &follow(ColorToken::AccentSolidHover, ColorToken::AccentSolidPressed)).unwrap();
+    let errors = apply(&t, &follow(ColorToken::AccentSolidPressed, ColorToken::AccentSolidHover)).unwrap_err();
     assert!(has(&errors, |k| matches!(k, ErrorKind::ReferenceCycle { .. })));
 }
 
@@ -66,7 +66,7 @@ fn reference_cycle_is_refused() {
 fn diff_lists_each_change_and_reverts_alone() {
     let follow = |token, target| Edit::SetReference { slot: PinSlot::theme(), mode: Mode::Light, token, target };
     let mut saved = bare();
-    for edit in [pin(ColorToken::TextMuted, Rgba::rgb(9, 9, 9)), follow(ColorToken::AccentHover, ColorToken::AccentSolid)] {
+    for edit in [pin(ColorToken::TextMuted, Rgba::rgb(9, 9, 9)), follow(ColorToken::AccentSolidHover, ColorToken::AccentSolid)] {
         saved = apply(&saved, &edit).unwrap();
     }
     let mut draft = saved.clone();
@@ -74,7 +74,7 @@ fn diff_lists_each_change_and_reverts_alone() {
         Edit::SetSeed { seed: Seed::Accent, color: Rgba::rgb(200, 30, 60) },
         pin(ColorToken::SurfaceRaised, Rgba::rgb(240, 240, 240)),
         Edit::ClearPin { slot: PinSlot::theme(), mode: Mode::Light, token: ColorToken::TextMuted },
-        follow(ColorToken::AccentHover, ColorToken::AccentPressed),
+        follow(ColorToken::AccentSolidHover, ColorToken::AccentSolidPressed),
     ] {
         draft = apply(&draft, &edit).unwrap();
     }
@@ -162,7 +162,10 @@ fn an_edit_names_the_key_diff_reports_for_it() {
         (&base, Edit::SetSeed { seed: Seed::Warn, color: Rgba::rgb(250, 200, 10) }),
         (&base, Edit::SetModeSeed { mode: Mode::Light, seed: Seed::Info, color: Some(Rgba::rgb(10, 100, 250)) }),
         (&base, Edit::SetPin { slot: slot.clone(), mode: Mode::Dark, token: ColorToken::TextNormal, color: Rgba::rgb(240, 240, 240) }),
-        (&base, Edit::SetReference { slot: PinSlot::theme(), mode: Mode::Light, token: ColorToken::AccentHover, target: ColorToken::AccentSolid }),
+        (
+            &base,
+            Edit::SetReference { slot: PinSlot::theme(), mode: Mode::Light, token: ColorToken::AccentSolidHover, target: ColorToken::AccentSolid },
+        ),
         (&pinned, Edit::ClearPin { slot: slot.clone(), mode: Mode::Light, token: ColorToken::TextMuted }),
         (&base, Edit::SetShape(ShapeValue::Radius(Some(radius)))),
         (

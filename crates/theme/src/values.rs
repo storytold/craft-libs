@@ -179,9 +179,9 @@ const STATUS_SOLIDS: &[ColorToken] = &[
     T::StatusInfoSolidPressed,
 ];
 
-/// The ramp step of a solid fill under the pointer (`accent.hover`, `status.<s>.solid_hover`).
+/// The ramp step of a solid fill under the pointer (`accent.solid_hover`, `status.<s>.solid_hover`).
 const SOLID_HOVER: usize = 10;
-/// A pressed solid fill: step `.0` moved `.2` of the way toward step `.1` (`accent.pressed`,
+/// A pressed solid fill: step `.0` moved `.2` of the way toward step `.1` (`accent.solid_pressed`,
 /// `status.<s>.solid_pressed`).
 const SOLID_PRESSED: (usize, usize, f64) = (10, 11, 0.5);
 
@@ -190,10 +190,10 @@ const SOLID_PRESSED: (usize, usize, f64) = (10, 11, 0.5);
 const STRONG_HOVER_MIN: f64 = 0.06;
 const STRONG_PRESSED_MIN: f64 = 0.10;
 
-/// How far a bevel's lit edge (`edge.light`) lies above `surface.panel` in OKLCH lightness, in
+/// How far a bevel's lit edge (`bevel.light`) lies above `surface.panel` in OKLCH lightness, in
 /// either mode. Windows 2000's #d4d0c8 face (L 0.86) has a white lit edge.
 pub const BEVEL_LIT: f64 = 0.15;
-/// How far a bevel's shaded edge (`edge.dark`) lies below `surface.panel` in OKLCH lightness, in
+/// How far a bevel's shaded edge (`bevel.dark`) lies below `surface.panel` in OKLCH lightness, in
 /// either mode: Windows 2000's #808080 shade of its #d4d0c8 face.
 pub const BEVEL_SHADED: f64 = 0.26;
 
@@ -253,11 +253,15 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         // The rule `accent.strong_hover` and `accent.strong_pressed` take, on the primary fill and its text: unpinned,
         // the inputs and so the values are theirs.
         T::SurfacePrimaryHover => {
-            ShiftedFrom { base: T::SurfacePrimary, from: T::AccentSolid, to: T::AccentHover, away_from: T::TextOnPrimary, min: STRONG_HOVER_MIN }
+            ShiftedFrom { base: T::SurfacePrimary, from: T::AccentSolid, to: T::AccentSolidHover, away_from: T::TextOnPrimary, min: STRONG_HOVER_MIN }
         }
-        T::SurfacePrimaryPressed => {
-            ShiftedFrom { base: T::SurfacePrimary, from: T::AccentSolid, to: T::AccentPressed, away_from: T::TextOnPrimary, min: STRONG_PRESSED_MIN }
-        }
+        T::SurfacePrimaryPressed => ShiftedFrom {
+            base: T::SurfacePrimary,
+            from: T::AccentSolid,
+            to: T::AccentSolidPressed,
+            away_from: T::TextOnPrimary,
+            min: STRONG_PRESSED_MIN,
+        },
         T::SurfacePrimaryDisabled => DisabledSolid(T::SurfacePrimary),
         // Near white in both modes (dark: about 236/255), as macOS, GNOME and PhotoCraft knobs. A
         // knob face is not a background grey, so it stays on the curve.
@@ -283,7 +287,7 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::LineDivider => Anchored(6),
         T::LineBorder => Anchored(7),
         T::LineControlEdge => Anchored(8),
-        T::LineOutline => Same(T::TextMuted),
+        T::LineButtonEdge => Same(T::TextMuted),
         // A light knob needs an outline on a light panel (PhotoCraft's `text_dim`); on a dark one
         // its face is the edge. The Pro themes pin PhotoCraft's dark ring.
         T::LineKnobEdge => {
@@ -313,15 +317,19 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         // No ring unless the theme draws one; a clear ring draws nothing.
         T::LinePrimaryEdge => Fixed(Rgba::TRANSPARENT),
         T::AccentSolid => Accent(9),
-        T::AccentHover => Accent(SOLID_HOVER),
-        T::AccentPressed => AccentMix { from: pressed_from, to: pressed_to, t: pressed_t },
+        T::AccentSolidHover => Accent(SOLID_HOVER),
+        T::AccentSolidPressed => AccentMix { from: pressed_from, to: pressed_to, t: pressed_t },
         T::AccentStrong => SolidFrom(T::AccentSolid),
         T::AccentStrongHover => {
-            ShiftedFrom { base: T::AccentStrong, from: T::AccentSolid, to: T::AccentHover, away_from: T::TextOnStrong, min: STRONG_HOVER_MIN }
+            ShiftedFrom { base: T::AccentStrong, from: T::AccentSolid, to: T::AccentSolidHover, away_from: T::TextOnStrong, min: STRONG_HOVER_MIN }
         }
-        T::AccentStrongPressed => {
-            ShiftedFrom { base: T::AccentStrong, from: T::AccentSolid, to: T::AccentPressed, away_from: T::TextOnStrong, min: STRONG_PRESSED_MIN }
-        }
+        T::AccentStrongPressed => ShiftedFrom {
+            base: T::AccentStrong,
+            from: T::AccentSolid,
+            to: T::AccentSolidPressed,
+            away_from: T::TextOnStrong,
+            min: STRONG_PRESSED_MIN,
+        },
         T::AccentSoft => Accent(pick(4, 3)),
         T::AccentBorder => Same(T::AccentSolid),
         T::AccentText => Accent(11),
@@ -399,8 +407,8 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::DataScope => Fixed(Rgba::rgb(0x28, 0x28, 0x28)),
         T::CaptionCloseHover => Fixed(Rgba::rgb(0xc4, 0x2b, 0x1c)),
         T::CaptionCloseText => Fixed(Rgba::WHITE),
-        T::EdgeLight => Lighting(BEVEL_LIT),
-        T::EdgeDark => Lighting(-BEVEL_SHADED),
+        T::BevelLight => Lighting(BEVEL_LIT),
+        T::BevelDark => Lighting(-BEVEL_SHADED),
     }
 }
 
@@ -494,7 +502,7 @@ pub(super) const RULES: &[PairRule] = &[
     rule(&[T::StatusInfoFg], &[Token(T::SurfacePanel), Token(T::SurfaceRaised), Token(T::StatusInfoBg)], TEXT_MIN.0, TEXT_MIN.1),
     PairRule {
         on_solid: true,
-        ..rule(&[T::TextOnAccent], &[Token(T::AccentSolid), Token(T::AccentHover), Token(T::AccentPressed)], TEXT_MIN.0, TEXT_MIN.1)
+        ..rule(&[T::TextOnAccent], &[Token(T::AccentSolid), Token(T::AccentSolidHover), Token(T::AccentSolidPressed)], TEXT_MIN.0, TEXT_MIN.1)
     },
     // After every rule that moves `accent.solid`, which `accent.strong` starts from.
     PairRule { on_solid: true, ..rule(&[T::TextOnStrong], &[Token(T::AccentStrong)], TEXT_MIN.0, TEXT_MIN.1) },

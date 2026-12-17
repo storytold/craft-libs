@@ -133,7 +133,7 @@ fn spec_pairs() -> Vec<(T, T, f64, f64)> {
     p.push((T::TextOnInverse, T::SurfaceInverse, 4.5, 7.0));
     p.extend(CONTROL_BGS.map(|bg| (T::AccentText, bg, 4.5, 7.0)));
     p.push((T::AccentOnSoft, T::AccentSoft, 4.5, 7.0));
-    p.extend([T::AccentSolid, T::AccentHover, T::AccentPressed].map(|bg| (T::TextOnAccent, bg, 4.5, 7.0)));
+    p.extend([T::AccentSolid, T::AccentSolidHover, T::AccentSolidPressed].map(|bg| (T::TextOnAccent, bg, 4.5, 7.0)));
     p.extend([T::AccentStrong, T::AccentStrongHover, T::AccentStrongPressed].map(|bg| (T::TextOnStrong, bg, 4.5, 7.0)));
     for (fg, bg, solids) in [
         (T::StatusGoodFg, T::StatusGoodBg, [T::StatusGoodSolid, T::StatusGoodSolidHover, T::StatusGoodSolidPressed]),

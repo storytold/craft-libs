@@ -111,7 +111,7 @@ pub struct TextColors {
     pub faint: Rgba,
     /// Disabled text; exempt from contrast minimums.
     pub disabled: Rgba,
-    /// Text on `accent.solid`, `accent.hover` and `accent.pressed`: the lead row of a command menu. The other accent
+    /// Text on `accent.solid`, `accent.solid_hover` and `accent.solid_pressed`: the lead row of a command menu. The other accent
     /// fills that carry text use `accent.strong` and `text.on_strong`.
     pub on_accent: Rgba,
     /// Text on `accent.strong`, `accent.strong_hover` and `accent.strong_pressed`: white. Solid accent badges and
@@ -140,8 +140,9 @@ pub struct LineColors {
     pub border: Rgba,
     /// The boundary of a control that must be seen to be used (fields, checkboxes).
     pub control_edge: Rgba,
-    /// The edge of an outlined neutral control (an outline or soft button); follows `text.muted` unless pinned.
-    pub outline: Rgba,
+    /// The edge of a standard button (an outline or soft button), the counterpart of `line.primary_edge`; follows
+    /// `text.muted` unless pinned.
+    pub button_edge: Rgba,
     /// The outline of a `surface.knob` face; clear where the face stands out on its own (dark
     /// mode).
     pub knob_edge: Rgba,
@@ -168,10 +169,10 @@ pub struct LineColors {
 pub struct AccentColors {
     /// Solid fill: primary buttons, selected indicators.
     pub solid: Rgba,
-    /// Solid fill under the pointer.
-    pub hover: Rgba,
-    /// Solid fill while pressed.
-    pub pressed: Rgba,
+    /// `accent.solid` under the pointer.
+    pub solid_hover: Rgba,
+    /// `accent.solid` while pressed.
+    pub solid_pressed: Rgba,
     /// Solid fill under `text.on_strong`: `accent.solid` with its lightness moved away from that
     /// text only as far as the text needs to reach its minimum, and `accent.solid` itself where
     /// the text already does. Accent fills that carry text (solid badges, on states) use the strong
@@ -179,11 +180,11 @@ pub struct AccentColors {
     /// text (check marks, slider fills) use `accent.solid`.
     pub strong: Rgba,
     /// `accent.strong` under the pointer: its lightness moved away from `text.on_strong` (darker
-    /// under white text) by the distance `accent.hover` lies from `accent.solid`, so it always
+    /// under white text) by the distance `accent.solid_hover` lies from `accent.solid`, so it always
     /// differs from `accent.strong` and meets the text minimum wherever `accent.strong` does.
     pub strong_hover: Rgba,
     /// `accent.strong` while pressed: its lightness moved away from `text.on_strong` by the
-    /// distance `accent.pressed` lies from `accent.solid`, further than `accent.strong_hover`.
+    /// distance `accent.solid_pressed` lies from `accent.solid`, further than `accent.strong_hover`.
     pub strong_pressed: Rgba,
     /// Tinted background.
     pub soft: Rgba,
@@ -311,7 +312,7 @@ pub struct CaptionColors {
 
 /// Bevel colours, used when `shape.edge` is `Edge::Bevel`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct EdgeColors {
+pub struct BevelColors {
     /// The lit edge (top and left of a raised surface).
     pub light: Rgba,
     /// The shaded edge (bottom and right of a raised surface).
@@ -340,7 +341,7 @@ pub struct ColorTokens {
     /// Window caption.
     pub caption: CaptionColors,
     /// Bevel colours.
-    pub edge: EdgeColors,
+    pub bevel: BevelColors,
 }
 
 impl ColorTokens {
@@ -386,7 +387,7 @@ impl ColorTokens {
                 divider: c,
                 border: c,
                 control_edge: c,
-                outline: c,
+                button_edge: c,
                 knob_edge: c,
                 frame: c,
                 mark: c,
@@ -397,8 +398,8 @@ impl ColorTokens {
             },
             accent: AccentColors {
                 solid: c,
-                hover: c,
-                pressed: c,
+                solid_hover: c,
+                solid_pressed: c,
                 strong: c,
                 strong_hover: c,
                 strong_pressed: c,
@@ -437,7 +438,7 @@ impl ColorTokens {
             },
             data: DataColors { series: [c; 8], red: c, green: c, blue: c, luma: c, cyan: c, magenta: c, yellow: c, scope: c },
             caption: CaptionColors { close_hover: c, close_text: c },
-            edge: EdgeColors { light: c, dark: c },
+            bevel: BevelColors { light: c, dark: c },
         }
     }
 }
@@ -548,8 +549,8 @@ color_tokens! {
     LineBorder = "line.border" => line.border;
     /// `line.control_edge`
     LineControlEdge = "line.control_edge" => line.control_edge;
-    /// `line.outline`
-    LineOutline = "line.outline" => line.outline;
+    /// `line.button_edge`
+    LineButtonEdge = "line.button_edge" => line.button_edge;
     /// `line.knob_edge`
     LineKnobEdge = "line.knob_edge" => line.knob_edge;
     /// `line.frame`
@@ -566,10 +567,10 @@ color_tokens! {
     LinePrimaryEdge = "line.primary_edge" => line.primary_edge;
     /// `accent.solid`
     AccentSolid = "accent.solid" => accent.solid;
-    /// `accent.hover`
-    AccentHover = "accent.hover" => accent.hover;
-    /// `accent.pressed`
-    AccentPressed = "accent.pressed" => accent.pressed;
+    /// `accent.solid_hover`
+    AccentSolidHover = "accent.solid_hover" => accent.solid_hover;
+    /// `accent.solid_pressed`
+    AccentSolidPressed = "accent.solid_pressed" => accent.solid_pressed;
     /// `accent.strong`
     AccentStrong = "accent.strong" => accent.strong;
     /// `accent.strong_hover`
@@ -722,10 +723,10 @@ color_tokens! {
     CaptionCloseHover = "caption.close_hover" => caption.close_hover;
     /// `caption.close_text`
     CaptionCloseText = "caption.close_text" => caption.close_text;
-    /// `edge.light`
-    EdgeLight = "edge.light" => edge.light;
-    /// `edge.dark`
-    EdgeDark = "edge.dark" => edge.dark;
+    /// `bevel.light`
+    BevelLight = "bevel.light" => bevel.light;
+    /// `bevel.dark`
+    BevelDark = "bevel.dark" => bevel.dark;
 }
 
 impl ColorToken {

@@ -149,7 +149,7 @@ impl ToneTokens {
                 soft_fill: T::SurfaceSunken,
                 on_soft: T::TextNormal,
                 fg: T::TextNormal,
-                edge: T::LineOutline,
+                edge: T::LineButtonEdge,
                 solid: T::TextMuted,
                 solid_hover: T::TextMuted,
                 solid_pressed: T::TextNormal,

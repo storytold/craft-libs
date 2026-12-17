@@ -122,7 +122,7 @@ High contrast meets every minimum below: it moves pinned values that miss one. S
 | `text.on_selected` on `state.selected` and `state.selected_hover`; `text.on_inverse` on `surface.inverse` | 4.5 | 7 |
 | `accent.text` on `surface.panel`, `surface.raised` and `surface.sunken`; `accent.on_soft` on `accent.soft` | 4.5 | 7 |
 | Status text (`status.good.fg` ...) on `surface.panel`, `surface.raised` and its own `status.*.bg` | 4.5 | 7 |
-| `text.on_accent` on `accent.solid`, `accent.hover` and `accent.pressed`; `text.on_strong` on `accent.strong`, `accent.strong_hover` and `accent.strong_pressed`; `text.on_primary` on `surface.primary`, `surface.primary_hover` and `surface.primary_pressed`; `text.on_status` on the status solids and their hover and pressed steps | 4.5 | 7 |
+| `text.on_accent` on `accent.solid`, `accent.solid_hover` and `accent.solid_pressed`; `text.on_strong` on `accent.strong`, `accent.strong_hover` and `accent.strong_pressed`; `text.on_primary` on `surface.primary`, `surface.primary_hover` and `surface.primary_pressed`; `text.on_status` on the status solids and their hover and pressed steps | 4.5 | 7 |
 | `line.focus` on the surfaces; `accent.solid` on the control surfaces (panel, raised, sunken: checked and selected marks); `line.mark` (slider marks and ticks, the badge ring) on the control surfaces, `state.hover` and `state.pressed`; `overlay.stroke`, `overlay.cursor` and `overlay.caret` (the text caret of an editor on the canvas, which follows `overlay.stroke` unless a theme pins it) on `overlay.halo` over black and over white | 3 | 4.5 |
 | State cues: `accent.border` (the outline of a selected or on control) on the control surfaces; `overlay.handle_stroke` on `overlay.handle_fill` (a selected anchor against a hollow one); the data channel colours (`data.red` ... `data.yellow`) on `surface.sunken` (a curve editor's plot) | 0 (listed, never warned) | 4.5 |
 | The thumb of a canvas scroll bar (`text.faint`, `text.muted`) on its track (`surface.chrome`) | 0 (listed, never warned) | 3 |
@@ -143,7 +143,7 @@ rest of the text and a coloured one (a navy or blue selection) gets its own read
 `text.on_strong` is white, and `accent.strong` is `accent.solid` with only its OKLCH lightness
 moved, as far as white text needs to reach the minimum: the accent itself where white already
 reads on it, a slightly deeper accent where it doesn't (Pro's dark #378EF0 becomes #1B77D7). A
-`accent.strong_hover` and `accent.strong_pressed` are `accent.strong` with its lightness moved away from the text (darker under white text) by the distance `accent.hover` and `accent.pressed` lie from `accent.solid`, in every appearance, so the three fills differ and the variants read wherever `accent.strong` does. Accent fills that carry text use the strong pair; fills without text (check marks, slider fills) use `accent.solid`. A
+`accent.strong_hover` and `accent.strong_pressed` are `accent.strong` with its lightness moved away from the text (darker under white text) by the distance `accent.solid_hover` and `accent.solid_pressed` lie from `accent.solid`, in every appearance, so the three fills differ and the variants read wherever `accent.strong` does. Accent fills that carry text use the strong pair; fills without text (check marks, slider fills) use `accent.solid`. A
 pinned `accent.strong` stays in standard contrast; unpinned text on it turns black where white
 misses, as on the other solid fills, and pinned text that misses is reported.
 

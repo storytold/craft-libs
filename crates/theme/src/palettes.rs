@@ -319,7 +319,7 @@ fn build(scheme: Scheme, brightness: Brightness) -> Arc<ThemeDef> {
         (C::LineBorder, p.border),
         (C::LineDivider, p.divider),
         (C::LineControlEdge, p.field_edge),
-        (C::LineOutline, p.button_edge),
+        (C::LineButtonEdge, p.button_edge),
         (C::LineMark, p.button_edge),
         (C::LineFocus, p.accent),
         (C::AccentSolid, p.accent),
@@ -331,8 +331,8 @@ fn build(scheme: Scheme, brightness: Brightness) -> Arc<ThemeDef> {
         (C::StatePressed, p.pressed),
         (C::StateSelected, p.selected),
         (C::StateDisabledFill, p.darker),
-        (C::EdgeLight, p.button_edge),
-        (C::EdgeDark, p.shade),
+        (C::BevelLight, p.button_edge),
+        (C::BevelDark, p.shade),
     ]
     .into_iter()
     .map(|(token, hex)| (token, rgb(hex)))
