@@ -46,7 +46,7 @@ impl Limits {
         assets: 10_000,
         text_bytes: 64 << 20,
         runs: 1_000_000,
-        cells: 250_000,
+        cells: 1_000_000,
         bundle: ReadLimits { json_bytes: 128 << 20, compressed_asset_bytes: 1 << 30, expansion_bytes: 1 << 30 },
     };
 }
