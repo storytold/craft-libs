@@ -359,6 +359,27 @@ fn a_marquee_started_beside_a_heading_a_group_or_a_row_that_is_off_selects_the_k
     }
 }
 
+/// A marquee begun beside a row that is off ends at its release, also when the row turns on before the release and off
+/// again after it: a later click on a key selects that key alone, with no old marquee taking the selection back.
+#[trial]
+fn a_marquee_begun_beside_a_row_that_turns_on_and_off_again_ends_at_its_release() {
+    let off = Rc::new(std::cell::Cell::new(Some(1)));
+    let rows = vec![spec(1, "Scale Width", &[]), spec(2, "Position", &[(21, 2.0), (22, 4.0)]), spec(3, "Scale", &[(31, 2.0), (32, 8.0)])];
+    let (mut fixture, seen) = rows_with(rows, &[], 0.0, off.clone());
+    let (from, to, other) = {
+        let seen = seen.borrow();
+        (seen.key_at(1, 1.0), seen.key_at(3, 4.5), seen.key_at(3, 8.0))
+    };
+    fixture.drag_hold_at(from, to - from);
+    off.set(None);
+    fixture.frame(vec![pointer::moved(to)]);
+    fixture.release_at(to);
+    off.set(Some(1));
+    fixture.settle();
+    fixture.click_at(other).settle();
+    assert_eq!(seen.borrow().selected(), vec![32], "the click selects its key alone");
+}
+
 /// A detail row crosses both columns, is as tall as its content, and the rows under it follow it down.
 #[trial]
 fn a_detail_row_spans_both_columns_and_rows_below_follow_it() {
