@@ -384,6 +384,22 @@ even when the embedding binary disables defaults.
   `Param::number_with_units` row, whose menu is its own, now takes `Param::refuse_typed_decimal`. Such a row still
   ignores `whole_only`, so a pasted fraction there is not rounded.
 
+### craft-tablet: the egui adapter reads a browser pen's pressure
+
+- `egui::Tablet::start_web(ctx, canvas, options)` (wasm32) installs the browser pen reader on the page's egui canvas.
+  With `Options::frame_force` on, each frame gets the pen's pressure through `egui::pen_force` while the pen touches
+  the canvas, and the frame of its release gets it once more; a real 0 stays 0. The sink hears nothing in a browser.
+- The `egui` feature now turns on `web`. Its dependencies build on wasm32 only, so desktop builds are unchanged.
+- The reader's listeners (`web::install` and `start_web`) run in the capture phase, and read moves, releases and cancels
+  on the canvas's document, so a pen dragged off the canvas keeps reporting; only a press that starts on the canvas
+  counts. A pen's release the page never saw ends its press at the next move with no button down, and another pointer's
+  event on the canvas no longer makes a held pen's next 0 or 0.5 read as no pressure.
+- `web::install` keeps one reader per canvas: installing on a second canvas no longer silences the first, and `web::take`
+  gives the pressure of all of them (the last installed that has one wins). Installing again on the same canvas replaces
+  its reader.
+- Breaking, on wasm32 only: `egui::Tablet` is no longer `Send` or `Sync` there, as it holds the page's listeners. On macOS
+  and Windows it already stays on its thread.
+
 ### craft-tablet: the Wayland pen shows the UI's cursor image (breaking)
 
 - On native Wayland at display scale 1, the pen shows the cursor image the UI sets
