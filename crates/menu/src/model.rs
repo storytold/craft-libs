@@ -176,6 +176,9 @@ pub enum Node {
         /// fallback: the native macOS menu, context menus and a bar given no drawer show them, and a native submenu
         /// with none shows as a disabled row.
         custom: Option<String>,
+        /// A label colour for the submenu's own row, as [`Item::tint`] is an item's (a user's menu colours): the
+        /// in-window bar shades that row only, not the rows inside the submenu. The native macOS menu ignores it.
+        tint: Option<Srgba>,
     },
     /// A caption over the rows that follow it. Never a command.
     Heading(String),
@@ -223,6 +226,10 @@ pub struct Item {
     /// accessible description; the native macOS menu ignores it (muda has no handle on the
     /// `NSMenuItem`'s tool tip).
     pub tooltip: Option<String>,
+    /// Why the item can't be chosen. While the row is disabled, the in-window bar shows it as the row's tooltip (in
+    /// place of `tooltip`) and reports it as the row's accessible description, and the row stays a keyboard stop so
+    /// the reason can be read; an enabled row ignores it. The native macOS menu ignores it, as it ignores `tooltip`.
+    pub disabled_reason: Option<String>,
     /// The command the item runs instead while its modifiers are held as it is chosen.
     pub alternate: Option<Alternate>,
     /// A small painted sample shown in the row, its width `aspect` times the row's text height
@@ -286,6 +293,9 @@ pub enum ItemRole {
     Appearance,
     /// The app's language chooser, a submenu.
     Language,
+    /// The row ending a menu that has rows the user hid, which shows them again
+    /// ([`crate::Customization::apply_showing`]): it stays last in its menu.
+    ShowAllMenuItems,
 }
 
 /// The items AppKit provides.
@@ -404,6 +414,7 @@ impl Item {
             layout_shortcut: false,
             tint: None,
             tooltip: None,
+            disabled_reason: None,
             alternate: None,
             sample: None,
             swatch: None,
@@ -489,6 +500,13 @@ impl Item {
         self
     }
 
+    /// Say why the item can't be chosen: the in-window bar shows `text` while the row is disabled
+    /// ([`Item::disabled_reason`](Item#structfield.disabled_reason)).
+    pub fn disabled_reason(mut self, text: impl Into<String>) -> Item {
+        self.disabled_reason = Some(text.into());
+        self
+    }
+
     /// Show `face` in the row, painted by the in-window bar in a cell `aspect` times as wide as the row's text is high.
     pub fn sample(mut self, aspect: ThumbAspect, face: FacePaint) -> Item {
         self.sample = Some((aspect, face));
@@ -520,7 +538,18 @@ impl Node {
             open_with_disabled_children: false,
             key: None,
             custom: None,
+            tint: None,
         }
+    }
+
+    /// Give an item's or a submenu's own row a label colour ([`Item::tint`]); a submenu's rows keep theirs.
+    pub fn tint(mut self, color: impl Into<Srgba>) -> Node {
+        match &mut self {
+            Node::Item(it) => it.tint = Some(color.into()),
+            Node::Submenu { tint, .. } => *tint = Some(color.into()),
+            Node::Separator | Node::Heading(_) | Node::Standard { .. } => {}
+        }
+        self
     }
 
     /// Give an item or a submenu an automation key in the in-window bar.

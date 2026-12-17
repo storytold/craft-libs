@@ -238,6 +238,51 @@ fn a_flagged_range_marks_every_row_and_a_secondary_press_on_it_names_it() {
     );
 }
 
+#[trial]
+fn same_tone_flags_keep_distinct_marks_and_original_context_targets() {
+    let wrapped = format!("Résumé {}", "bc ".repeat(24));
+    let start = "Résumé ".chars().count();
+    let mut bed = notes_bed(&wrapped, vec![NotesFlag::new(0..start - 1, Tone::Bad), NotesFlag::new(start..wrapped.chars().count(), Tone::Bad)]);
+    let ink = bed.inks.get()[0];
+    let waves = |shapes: &[Shape]| {
+        shapes.iter().filter(|shape| matches!(shape, Shape::Path(path) if path.stroke.color == egui::epaint::ColorMode::Solid(ink))).count()
+    };
+    let lines = |shapes: &[Shape]| {
+        shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::LineSegment { points, stroke, .. } if stroke.color == ink => Some(points[0].y),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let legacy = bed.fixture.frame_shapes();
+    assert!(waves(&legacy) > 1 && lines(&legacy).is_empty(), "both legacy flags inherit waves");
+
+    bed.options.borrow_mut().flags[1] = NotesFlag::new(start..wrapped.chars().count(), Tone::Bad).mark(FlagMark::Straight);
+    let mixed = bed.fixture.frame_shapes();
+    let straight = lines(&mixed);
+    assert!(waves(&mixed) > 0, "the first flag still inherits the wave");
+    assert!(
+        straight.first().is_some_and(|first| straight.iter().any(|y| (y - first).abs() > 1.0)),
+        "the same-tone straight flag appears on multiple wrapped rows"
+    );
+
+    let wave_point = bed.point(&wrapped, 1);
+    let straight_point = bed.point(&wrapped, start + 1);
+    let wave = bed.context(wave_point, true);
+    let straight = bed.context(straight_point, true);
+    assert_eq!((wave.char, wave.flag), (1, Some(0)));
+    assert_eq!((straight.char, straight.flag), (start + 1, Some(1)));
+
+    bed.options.borrow_mut().policy = NotesFlagPolicy::OutsideCaret;
+    bed.fixture.click_at(wave_point).settle();
+    let under_caret = bed.fixture.frame_shapes();
+    assert_eq!(waves(&under_caret), 0, "the caret hides the inherited wave");
+    assert!(!lines(&under_caret).is_empty(), "the other flag keeps its original mark");
+    assert_eq!(bed.context(wave_point, true).flag, Some(0), "hidden marks remain context targets");
+}
+
 /// A focused editor reports keyboard context requests even when clipping skips its paint.
 #[trial]
 fn a_clipped_editor_reports_keyboard_context_at_its_caret() {

@@ -233,7 +233,7 @@ impl Frames {
     pub fn frame_shapes(&mut self, mut ui: impl FnMut(&mut Ui)) -> Vec<egui::Shape> {
         set_input(&self.ctx, self.input());
         self.tick();
-        fixture::run_frame_shapes(&self.ctx, self.time, self.screen, &mut ui)
+        fixture::run_frame_shapes(&self.ctx, self.time, self.screen, self.pixels_per_point, &mut ui)
     }
 
     /// The modifiers held in every following frame.
@@ -412,6 +412,11 @@ impl Frames {
     /// `None` when it asked for none.
     pub fn repaint_delay(&self) -> Option<Duration> {
         (self.repaint_delay != Duration::MAX).then_some(self.repaint_delay)
+    }
+
+    /// Whether the last frame asked for the next one: an immediate repaint, or a running animation's next frame.
+    pub fn next_frame_asked(&self) -> bool {
+        self.repaint_delay <= crate::runtime::egui::repaint::NEXT_FRAME
     }
 
     /// Whether anything asked for a pass since the last frame ended.

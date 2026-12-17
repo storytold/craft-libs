@@ -3,13 +3,14 @@
 use super::channels::{QUANTIZE_CELLS, channel_range, channel_step, quantized, settled, snapped, spoken};
 use super::ramp::Gamut;
 use crate::AreaMode;
-use craft_behavior::{Metrics, Mixed, Proposal, Sense};
+use craft_behavior::{EditEvent, Metrics, Mixed, Proposal, Sense};
 use craft_theme::{ModelValues, Srgba};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, MeasureCx, PaintUi, Props as _, Role, Sizing, WordSetCx as _,
 };
 use craft_ui::primitives::ContentPainterCx;
 use craft_ui::runtime::env::Label;
+use craft_ui::runtime::memory::Remember as _;
 use craft_ui::style::{ComponentStyle, MarkerLook, StyleColor, StyleCx};
 use craft_ui::value_drag::{PointMark, PointPicker};
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Stroke, Vec2, pos2};
@@ -86,6 +87,16 @@ pub struct ColorArea<'a> {
     /// until the colour changes otherwise (the Color Picker dialog's Only Web Colors field).
     #[prop]
     mark_at_pointer: bool,
+    pending_snap: Option<FieldSnap>,
+}
+
+/// The color reported for the last pointer proposal, before snapping can move the strip as well as the field.
+#[derive(Clone, Copy)]
+struct FieldSnap {
+    mode: AreaMode,
+    levels: usize,
+    point: [f64; 2],
+    color: Srgba,
 }
 
 /// The size of a [`ColorArea`] that does not fill its room.
@@ -118,6 +129,7 @@ impl<'a> ColorArea<'a> {
             gamut: None,
             hide_marker_while_pressed: false,
             mark_at_pointer: false,
+            pending_snap: None,
         }
         .label(label)
         .ltr_axis()
@@ -209,7 +221,18 @@ impl<'a> ColorArea<'a> {
                 values.values[down] = settled(model, down, point[1] as f32);
                 quantized(model, &values, levels)
             };
-            picker = picker.same(move |from, to| color(from) == color(to)).mark_at_pointer(self.mark_at_pointer).mark_context(context(mode, &base));
+            let pending = self.pending_snap.filter(|pending| pending.mode == mode && pending.levels == levels);
+            let shown_color = model.to_srgb(&base.values).to_rgba();
+            picker = picker
+                .same(move |from, to| color(from) == color(to))
+                .host_same(move |from, to| {
+                    if let Some(last) = pending.filter(|last| last.point == from) {
+                        return last.color.to_rgba() == shown_color;
+                    }
+                    color(from) == color(to)
+                })
+                .mark_at_pointer(self.mark_at_pointer)
+                .mark_context(context(mode, &base));
         }
         if field {
             picker
@@ -272,15 +295,45 @@ impl Component for ColorArea<'_> {
         access.value(format!("{}, {}", text(0), text(1)));
     }
 
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if self.levels().is_some() {
+            self.pending_snap = *cx.memory::<Option<FieldSnap>>();
+        }
+    }
+
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let shading = self.shading(&self.base(cx.value()), cx.style);
         let picker = self.picker(cx.value(), true, shading).label(cx.label()).hide_marker_while_pressed(self.hide_marker_while_pressed);
         let edit = ui.inner("picker", cx.rect, picker);
-        let start = ModelValues::new(self.mode.model().id(), &[]);
-        cx.adopt(&edit, &start, |point, mine| self.settle_into(mine, [0, 1].map(|axis| point[axis].same().copied())));
+        let model = self.mode.model();
+        let start = ModelValues::new(model.id(), &[]);
+        let held = self.pending_snap.filter(|held| held.mode == self.mode && Some(held.levels) == self.levels());
+        cx.adopt(&edit, &start, |point, mine| {
+            let point = point.each_ref().map(|axis| axis.same().copied());
+            // A release at the last proposed point keeps the already settled preview, even if its strip changed.
+            if !held.is_some_and(|held| held.point.map(Some) == point && held.color.to_rgba() == model.to_srgb(&mine.values).to_rgba()) {
+                self.settle_into(mine, point);
+            }
+        });
+        if let (Some(levels), Some(event)) = (self.levels(), edit.events.last()) {
+            self.pending_snap = match event {
+                EditEvent::Update { value, .. } => match value.each_ref().map(Mixed::same) {
+                    [Some(&x), Some(&y)] => {
+                        let mut settled = self.base(cx.value());
+                        self.settle_into(&mut settled, [Some(x), Some(y)]);
+                        Some(FieldSnap { mode: self.mode, levels, point: [x, y], color: model.to_srgb(&settled.values) })
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+        }
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> EditResponse<ModelValues> {
+    fn finish(self, mut cx: Cx<'_, Self>) -> EditResponse<ModelValues> {
+        if self.levels().is_some() || cx.recall::<Option<FieldSnap>>().is_some() {
+            *cx.memory::<Option<FieldSnap>>() = self.pending_snap;
+        }
         cx.edit_response()
     }
 }

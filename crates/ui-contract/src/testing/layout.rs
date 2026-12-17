@@ -153,6 +153,11 @@ pub fn scroll_area(ui: &Ui) -> Option<Id> {
     crate::runtime::env::Env::of(ui).view().lazy_view().map(|view| view.owner)
 }
 
+/// The visible content rect of the innermost scroll area, excluding scrollbar lanes and scroll strips.
+pub fn scroll_view(ui: &Ui) -> Option<egui::Rect> {
+    crate::runtime::env::Env::of(ui).view().lazy_view().map(|view| view.rect)
+}
+
 /// The child the scroll position of the scroll area `area` ([`scroll_area`]) is named by: the first child at or after
 /// the view's start in the last real run that laid the content out, which keeps what is in view in place while
 /// extents before it change.

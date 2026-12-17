@@ -11,7 +11,7 @@ use crate::contract::{
 };
 use crate::primitives::{IconSpec, TextRun, glyph};
 use crate::runtime::env::{Label, WordSet as _};
-use crate::style::{ComponentStyle, IconLook, Stateful, StyleCx, SurfaceLook, TextLook, TypeRole};
+use crate::style::{ComponentStyle, FocusLook, IconLook, Stateful, StyleCx, SurfaceLook, TextLook, TypeRole};
 use craft_behavior::{DisplayOrder, Flow, IconId, Insets, ItemSource, Metrics, Selection, Sense, SpanLayout};
 use craft_i18n::Format;
 use craft_theme::variant::Tone;
@@ -139,14 +139,16 @@ impl DisplayOrder<u64> for Findings<'_> {
 
 impl ItemSource<u64> for Findings<'_> {}
 
-/// The style of the list: the ground its app's [`LogListLook`] names.
-#[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
+/// The style of the list: the ground its app's [`LogListLook`] names, and the focus ring around the whole list.
+#[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct FindingsListStyle {
     #[style(metrics)]
     metrics: Metrics,
     #[style(surface)]
     surface: Option<SurfaceLook>,
+    #[style(focus)]
+    focus: FocusLook,
 }
 
 /// The list of findings: one selected finding, a click or Enter activates it (the app goes to what it is about), and an
@@ -188,7 +190,7 @@ impl Component for FindingsList<'_> {
     type Output = CollectionResponse<u64, RowEvent>;
 
     fn style(cx: &StyleCx<'_>, _: FindingsListStyleKey) -> FindingsListStyle {
-        FindingsListStyle { metrics: Metrics::default(), surface: LogListLook::surface(cx) }
+        FindingsListStyle { metrics: Metrics::default(), surface: LogListLook::surface(cx), focus: cx.focus_look() }
     }
 
     fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {
