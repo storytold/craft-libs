@@ -571,7 +571,7 @@ pub struct FontPickerSource<'a> {
     pub scripts: &'a [FontScript],
     /// The layout of the list's filter area.
     pub filter_layout: FilterLayout,
-    /// Whether the picker offers its Appearance property filters.
+    /// Whether the picker offers its Appearance property filters; they show only when `filters` is set.
     pub properties: bool,
     /// The host's font rows, listed above the catalogue families.
     pub host: &'a [HostFontGroup<'a>],
@@ -659,6 +659,7 @@ impl<'a> FontPickerSource<'a> {
     }
 
     /// Offer the picker's Appearance dropdowns for weight, width, height, contrast, case and figures.
+    /// The dropdowns show only when `filters` is also set; without filters, the picker hides its filter area.
     pub fn properties(mut self, properties: bool) -> Self {
         self.properties = properties;
         self
