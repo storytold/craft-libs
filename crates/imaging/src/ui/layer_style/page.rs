@@ -24,6 +24,7 @@ use egui::Ui;
 
 use super::blending::{BlendingOp, settle_unlisted, with_current};
 use super::contour::{ContourAction, ContourField, ContourKey, ContourRequest, ContourSampler, contour_source};
+use super::gradient::{GradientAction, GradientField, GradientPresetGroup, GradientRequest};
 use super::labels::LayerStyleWords;
 use crate::layer_style::{
     Contour, EffectField, EffectId, EffectInstance, EffectSpec, FieldKind, FieldUnit, GradientOffsetDrag, LayerStyle, LayerStyleDraft, StyleParams,
@@ -83,6 +84,8 @@ pub(super) struct PageInput<'a> {
     pub user_contours: &'a [Contour],
     pub sampler: Option<ContourSampler>,
     pub gradient_presets: &'a [(String, GradientStops)],
+    pub gradient_groups: &'a [GradientPresetGroup],
+    pub gradient_dialog: bool,
     pub words: &'a LayerStyleWords,
     pub units: &'a Units,
 }
@@ -99,6 +102,10 @@ pub(super) struct PageOutput {
     pub contour_action: Option<ContourAction>,
     /// A click on a contour field's thumbnail: the key `"{instance id}/{parameter key}"` and the contour.
     pub edit_contour: Option<ContourRequest>,
+    /// A click on a gradient field's thumbnail: the key `"{instance id}/{parameter key}"` and the gradient.
+    pub edit_gradient: Option<GradientRequest>,
+    /// A request for the host's gradient presets from a gradient field.
+    pub gradient_action: Option<GradientAction>,
     /// Make Default: the page's shown values (the defaults under the instance's), with Custom for a Method the instance lacks.
     pub make_default: Option<StyleParams>,
     /// Reset to Default was pressed.
@@ -130,7 +137,9 @@ pub(super) struct PageOutput {
 /// - `Choice`: a `Select` over the options; a missing value shows the first.
 /// - `Gradient`: a `GradientEditor` under a `Select` of the host's gradient presets (none without presets), with Custom
 ///   first while the stops match no preset; a pick is one edit of the stops, an editor click on a stop's colour reports
-///   `pick_color` keyed `"{instance id}/{parameter key}/{stop index}"`.
+///   `pick_color` keyed `"{instance id}/{parameter key}/{stop index}"`. With `gradient_dialog`, a [`GradientField`]
+///   instead, over the host's preset folders, with the `Check` field that follows it (Reverse) beside it: a pick is
+///   one edit of the stops, a click on the thumbnail reports `edit_gradient` keyed `"{instance id}/{parameter key}"`.
 /// - `GradientMethod`: Perceptual, Linear, Classic, Smooth, with Custom first while the value names none of them (an
 ///   imported gradient without a method, kept as it is until one is picked).
 /// - `Pattern`: a `PresetPicker` over `patterns`; an empty value shows the first pattern and reports it as
@@ -157,14 +166,10 @@ pub(super) fn effect_page(ui: &mut Ui, input: &PageInput<'_>) -> PageOutput {
         let shown = input.instance.params.over(&input.spec.defaults);
         let is_heading = |field: &EffectField| matches!(field.kind, FieldKind::Heading);
         let mut runs = input.spec.fields.split(is_heading);
-        for field in runs.next().unwrap_or_default().iter().filter(|field| input.spec.shows(&field.key, &shown)) {
-            field_row(ui, input, field, &shown, &mut out);
-        }
+        field_rows(ui, input, runs.next().unwrap_or_default(), &shown, &mut out);
         for (heading, rows) in input.spec.fields.iter().filter(|field| is_heading(field)).zip(runs) {
             Section::fixed(field_label(input, heading)).strength(HeaderStrength::Caption).id_salt(heading.key.as_ref()).show(ui, |ui, _| {
-                for field in rows.iter().filter(|field| input.spec.shows(&field.key, &shown)) {
-                    field_row(ui, input, field, &shown, &mut out);
-                }
+                field_rows(ui, input, rows, &shown, &mut out);
             });
         }
         Row::new().fill_width().align(RowAlign::End).wrap(true).show(ui, |ui, _| {
@@ -219,6 +224,73 @@ fn pick(ui: &mut Ui, salt: &str, label: &Label, current: &str, entries: &[Entry<
 /// [`pick`], with the row under the pointer in the open list proposed as the value when `preview` is on.
 fn pick_with(ui: &mut Ui, salt: &str, label: &Label, current: &str, entries: &[Entry<String>]) -> Option<EditResponse<String>> {
     Field::new(label.clone()).id_salt(salt).show(ui, |ui, _| Select::new(label.clone(), Bind::given(current.to_owned()), entries).show(ui)).inner
+}
+
+/// The rows of `fields` whose [`EffectSpec::shows`] rule holds. With `gradient_dialog`, a gradient field is a
+/// [`gradient_row`], taking the `Check` that follows it in the spec (Reverse) in beside it.
+fn field_rows(ui: &mut Ui, input: &PageInput<'_>, fields: &[EffectField], shown: &StyleParams, out: &mut PageOutput) {
+    let mut fields = fields.iter().peekable();
+    while let Some(field) = fields.next() {
+        let gradient = input.gradient_dialog && matches!(field.kind, FieldKind::Gradient);
+        let beside = if gradient { fields.next_if(|next| matches!(next.kind, FieldKind::Check)) } else { None };
+        if !input.spec.shows(&field.key, shown) {
+            continue;
+        }
+        if gradient {
+            let beside = beside.filter(|check| input.spec.shows(&check.key, shown));
+            gradient_row(ui, input, field, beside, shown, out);
+        } else {
+            field_row(ui, input, field, shown, out);
+        }
+    }
+}
+
+/// A [`GradientField`] for `field`, with the check box `beside` it after the arrow.
+fn gradient_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, beside: Option<&EffectField>, shown: &StyleParams, out: &mut PageOutput) {
+    let key = field.key.as_ref();
+    let label = field_label(input, field);
+    let id = input.instance.id;
+    let stops = match shown.get(key) {
+        Some(StyleValue::Gradient(stops)) => stops.clone(),
+        _ => GradientStops::default(),
+    };
+    // Presets given flat are one folder with no name: they list at the top level.
+    let flat;
+    let groups = if input.gradient_groups.is_empty() {
+        flat = [GradientPresetGroup::new("", input.gradient_presets.to_vec())];
+        &flat[..]
+    } else {
+        input.gradient_groups
+    };
+    let before = beside.map(|check| shown.bool(&check.key).unwrap_or(false));
+    let mut checked = before;
+    let shown_field = Field::new(label.clone())
+        .id_salt(key)
+        .show(ui, |ui, _| {
+            let mut gradient = GradientField::new(label.clone(), Bind::given(stops.clone()), groups);
+            if let Some(check) = beside {
+                gradient = gradient.reverse(field_label(input, check), Bind::bound(&mut checked));
+            }
+            gradient.show(ui)
+        })
+        .inner;
+    let Some(gradient) = shown_field else { return };
+    let param = |value: StyleValue| StyleOp::Param { id, key: key.to_owned(), value };
+    // A pick of the gradient the field already holds (the applied preset again, a double click's second click) is no edit.
+    let picks: EditEvents<GradientStops> = gradient.edit.events.iter().filter(|event| event.value() != Some(&stops)).cloned().collect();
+    push_edit(&mut out.edit, picks.map(|value| apply_op(&param(StyleValue::Gradient(value)), input.style).unwrap_or_else(|| input.style.clone())));
+    if let (Some(check), Some(on)) = (beside, checked.filter(|_| checked != before)) {
+        let op = StyleOp::Param { id, key: check.key.to_string(), value: StyleValue::Bool(on) };
+        push_edit(&mut out.edit, set_edit(input.style, &op, field_label(input, check).as_str()));
+    }
+    // A spec may hold more than one gradient: an idle field keeps what an earlier one asked for.
+    if let Some(mut asked) = gradient.edit_gradient {
+        asked.key = format!("{}/{key}", id.key());
+        out.edit_gradient = Some(asked);
+    }
+    if let Some(action) = gradient.action {
+        out.gradient_action = Some(action);
+    }
 }
 
 fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &StyleParams, out: &mut PageOutput) {
