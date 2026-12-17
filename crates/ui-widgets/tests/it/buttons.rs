@@ -507,7 +507,7 @@ fn a_click_on_a_buttons_picture_activates_the_button_which_stays_one_access_node
     let mut fixture = Fixture::new(move |ui| {
         let image = || sample_picture(3, [96, 48]);
         let shown = Button::new("Equation")
-            .picture(ThumbAspect::new(2, 1), Picture::new("Rendered equation", 3, &image))
+            .picture(ThumbAspect::new(2, 1), Picture::new("Rendered equation", 3, image))
             .arrangement(Arrangement::Stacked)
             .show(ui);
         seen.set(shown.response.id);

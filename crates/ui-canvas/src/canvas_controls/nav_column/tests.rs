@@ -82,6 +82,37 @@ fn travel(seen: &[(usize, NavDrag)]) -> Vec2 {
         .fold(Vec2::ZERO, |sum, delta| sum + delta)
 }
 
+/// Clicks and a drag at `gap`, between two buttons, and clicks at `padding`, with the primary and secondary buttons.
+fn press_off_the_buttons(shown: &mut ToolFixture<Recorder>, gap: Pos2, padding: Pos2) {
+    for at in [gap, padding] {
+        shown.fixture().frame(vec![moved(at)]).frame(vec![press(at)]).frame(vec![release(at)]).idle(1);
+    }
+    shown.fixture().frame(vec![moved(gap)]).frame(vec![press(gap)]).frame(vec![moved(gap + Vec2::new(0.0, 40.0))]);
+    shown.fixture().frame(vec![release(gap + Vec2::new(0.0, 40.0))]).idle(1);
+    for at in [gap, padding] {
+        shown.fixture().frame(vec![moved(at)]).frame(vec![secondary(at, true)]).frame(vec![secondary(at, false)]).idle(1);
+    }
+}
+
+/// The drag's phases run Begin once, then Updates, then Commit.
+fn assert_begin_updates_commit(drag: &[(usize, NavDrag)]) {
+    let order = phases(drag);
+    assert_eq!(order.first(), Some(&GesturePhase::Begin), "the drag begins first: {order:?}");
+    assert_eq!(order.last(), Some(&GesturePhase::Commit), "the drag commits last: {order:?}");
+    assert_eq!(order.iter().filter(|phase| **phase == GesturePhase::Begin).count(), 1, "the drag begins once: {order:?}");
+    assert!(order[1..order.len() - 1].iter().all(|phase| *phase == GesturePhase::Update), "updates run between: {order:?}");
+}
+
+/// A primary click, a secondary click, and secondary and middle drags of 40 points down, all from `start`.
+fn click_and_side_drags(shown: &mut ToolFixture<Recorder>, start: Pos2) {
+    shown.fixture().frame(vec![moved(start)]).frame(vec![press(start)]).frame(vec![release(start)]).idle(1);
+    shown.fixture().frame(vec![secondary(start, true)]).frame(vec![secondary(start, false)]).idle(1);
+    shown.fixture().frame(vec![moved(start)]).frame(vec![secondary(start, true)]).frame(vec![moved(start + Vec2::new(0.0, 40.0))]);
+    shown.fixture().frame(vec![secondary(start + Vec2::new(0.0, 40.0), false)]).idle(1);
+    shown.fixture().frame(vec![moved(start)]).frame(vec![middle(start, true)]).frame(vec![moved(start + Vec2::new(0.0, 40.0))]);
+    shown.fixture().frame(vec![middle(start + Vec2::new(0.0, 40.0), false)]).idle(1);
+}
+
 #[trial]
 fn a_press_anywhere_in_the_column_reaches_no_tool_and_a_drag_reports_its_phases() {
     let seen = Seen::default();
@@ -131,26 +162,14 @@ fn a_press_anywhere_in_the_column_reaches_no_tool_and_a_drag_reports_its_phases(
     // A click and a drag in the gap between two buttons, and a click in the padding, stay with the column.
     let gap = Pos2::new(orbit.center().x, (orbit.bottom() + pan.top()) / 2.0);
     let padding = Pos2::new(area.center().x, (area.top() + orbit.top()) / 2.0);
-    for at in [gap, padding] {
-        shown.fixture().frame(vec![moved(at)]).frame(vec![press(at)]).frame(vec![release(at)]).idle(1);
-    }
-    shown.fixture().frame(vec![moved(gap)]).frame(vec![press(gap)]).frame(vec![moved(gap + Vec2::new(0.0, 40.0))]);
-    shown.fixture().frame(vec![release(gap + Vec2::new(0.0, 40.0))]).idle(1);
-    for at in [gap, padding] {
-        shown.fixture().frame(vec![moved(at)]).frame(vec![secondary(at, true)]).frame(vec![secondary(at, false)]).idle(1);
-    }
+    press_off_the_buttons(&mut shown, gap, padding);
     assert_eq!(shown.tool().presses, reached, "no press in the column's gaps or padding reaches the tool");
     assert!(take().is_empty(), "a press off the buttons drags no button");
 
     // A click on a button, with no drag, reports nothing; neither does a click or a drag with the secondary or middle
     // button, and none of them reaches the tool.
     let start = orbit.center();
-    shown.fixture().frame(vec![moved(start)]).frame(vec![press(start)]).frame(vec![release(start)]).idle(1);
-    shown.fixture().frame(vec![secondary(start, true)]).frame(vec![secondary(start, false)]).idle(1);
-    shown.fixture().frame(vec![moved(start)]).frame(vec![secondary(start, true)]).frame(vec![moved(start + Vec2::new(0.0, 40.0))]);
-    shown.fixture().frame(vec![secondary(start + Vec2::new(0.0, 40.0), false)]).idle(1);
-    shown.fixture().frame(vec![moved(start)]).frame(vec![middle(start, true)]).frame(vec![moved(start + Vec2::new(0.0, 40.0))]);
-    shown.fixture().frame(vec![middle(start + Vec2::new(0.0, 40.0), false)]).idle(1);
+    click_and_side_drags(&mut shown, start);
     assert!(take().is_empty(), "a click and a secondary or middle press on a button report no drag");
     assert_eq!(shown.tool().presses, reached, "a secondary or middle press on a button reaches no tool");
 
@@ -164,11 +183,7 @@ fn a_press_anywhere_in_the_column_reaches_no_tool_and_a_drag_reports_its_phases(
     }
     shown.fixture().frame(vec![release(path[2])]).idle(1);
     let drag = take();
-    let order = phases(&drag);
-    assert_eq!(order.first(), Some(&GesturePhase::Begin), "the drag begins first: {order:?}");
-    assert_eq!(order.last(), Some(&GesturePhase::Commit), "the drag commits last: {order:?}");
-    assert_eq!(order.iter().filter(|phase| **phase == GesturePhase::Begin).count(), 1, "the drag begins once: {order:?}");
-    assert!(order[1..order.len() - 1].iter().all(|phase| *phase == GesturePhase::Update), "updates run between: {order:?}");
+    assert_begin_updates_commit(&drag);
     assert!(drag.iter().all(|(_, drag)| drag.button == 0), "every phase names the pressed button: {drag:?}");
     let begin = drag.first().map_or(Vec2::ZERO, |(_, drag)| drag.delta);
     assert!((begin - (began - start)).length() < 0.5, "the Begin carries the movement past slop: {begin:?} {:?}", began - start);

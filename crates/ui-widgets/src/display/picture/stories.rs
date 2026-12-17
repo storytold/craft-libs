@@ -17,16 +17,16 @@ fn gradient() -> ColorImage {
 
 #[story(Picture<'static>, covers = [Default], drive = Drive::Never)]
 fn picture(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    Picture::new("Gradient", 1, &gradient).show(ui).into()
+    Picture::new("Gradient", 1, gradient).show(ui).into()
 }
 
 #[story(Picture<'static>, covers = [], drive = Drive::Never)]
 fn picture_thumbnail(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     ui.horizontal(|ui| {
         for (key, step) in [(2, ThumbSize::Small), (3, ThumbSize::Medium), (4, ThumbSize::Large)] {
-            Picture::new("Gradient", key, &gradient).extent(PictureSize::Thumb(step)).show(ui);
+            Picture::new("Gradient", key, gradient).extent(PictureSize::Thumb(step)).show(ui);
         }
-        Picture::new("Gradient", 5, &gradient).extent(PictureSize::Icon).show(ui)
+        Picture::new("Gradient", 5, gradient).extent(PictureSize::Icon).show(ui)
     })
     .inner
     .into()
@@ -130,7 +130,7 @@ fn picture_fill(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
 /// A picture with the caller's outline and dot painted over it, as a preview marks what it shows.
 #[story(Picture<'static>, covers = [], drive = Drive::Never)]
 fn picture_with_overlay(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
-    Picture::new("Gradient", 1, &gradient)
+    Picture::new("Gradient", 1, gradient)
         .extent(PictureSize::Thumb(ThumbSize::Large))
         .over(|cx, rect| {
             cx.with_draw(|draw| {
@@ -192,7 +192,8 @@ fn picture_rendered_without_checker(ui: &mut Ui, _: &mut StoryData) -> StoryOutp
 #[story(Picture<'static>, covers = [], drive = Drive::Never)]
 fn picture_sized(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let checker = |side: usize| {
-        let pixels = (0..side * side).map(|at| if (at % side + at / side) % 2 == 0 { Color32::WHITE } else { Color32::from_gray(96) }).collect();
+        let pixels =
+            (0..side * side).map(|at| if (at % side + at / side).is_multiple_of(2) { Color32::WHITE } else { Color32::from_gray(96) }).collect();
         ColorImage::new([side, side], pixels)
     };
     ui.horizontal(|ui| {

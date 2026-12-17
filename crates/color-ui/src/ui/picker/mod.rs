@@ -965,7 +965,7 @@ pub(crate) mod tests {
 
     #[trial]
     fn a_close_host_color_in_a_different_rgb8_bucket_does_not_reuse_the_picker_color() {
-        let rules = Rules { web: false, constrain: None, exact_rgb: None };
+        let rules = Rules { web: false, constrain: None, exact_rgb: None, space: ShownSpace::Encoded };
         let original = Srgba::rgb(0.50004, 0.25, 0.8);
         let rounded_trip = Srgba::rgb(0.50005, 0.25, 0.8);
         let host_changed = Srgba::rgb(0.49996, 0.25, 0.8);
@@ -977,7 +977,7 @@ pub(crate) mod tests {
     #[trial]
     fn host_echo_signals_respect_channel_tolerance_and_exact_rgb() {
         let float_rgb = craft_theme::FloatRgbModel::raw();
-        let ordinary = Rules { web: false, constrain: None, exact_rgb: None };
+        let ordinary = Rules { web: false, constrain: None, exact_rgb: None, space: ShownSpace::Encoded };
         let exact = Rules { exact_rgb: Some(&float_rgb), ..ordinary.clone() };
         let original = Srgba::rgb(0.50004, 0.50004, 0.50004).with_alpha(0.50004);
         for channel in 0..4 {
