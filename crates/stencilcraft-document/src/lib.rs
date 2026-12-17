@@ -705,7 +705,7 @@ impl Document {
 
     /// The content of this document that a reader of the base version ([`FORMAT_VERSION`]) would
     /// lose, each as its name and the first version that holds it, from the rows of
-    /// [`FEATURES`]. Empty when the document uses only what the base version has.
+    /// `FEATURES`. Empty when the document uses only what the base version has.
     pub fn newer_format_features(&self) -> Vec<(&'static str, u64)> {
         FEATURES.iter().filter(|(_, _, used)| used(self)).map(|(name, since, _)| (*name, *since)).collect()
     }
