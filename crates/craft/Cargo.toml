@@ -551,7 +551,7 @@ font-catalog-system = ["font-catalog", "craft-font-catalog/system"]
 
 font-features = ["dep:craft-font-features"]
 
-font-manager = ["dep:craft-font-manager", "font-subset"]
+font-manager = ["dep:craft-font-manager"]
 
 font-os-windows = ["dep:craft-font-os-windows"]
 font-os-windows-test-support = ["font-os-windows", "craft-font-os-windows/test-support"]
