@@ -23,7 +23,7 @@ use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::runtime::keys;
 use craft_ui::runtime::overlay::CloseReason;
 use craft_ui::text::RangeAlert;
-use egui::{Pos2, Response, Ui};
+use egui::{Pos2, Response, Ui, Vec2};
 
 use super::panel::{BRUSH_THUMBS, picks_of};
 use super::settings::{BrushCardPart, BrushCardParts, BrushPickerSettings};
@@ -366,6 +366,9 @@ pub struct BrushPresetPicker<'a, K: Value + Eq + Hash + MemoProps> {
     /// Edge grips resize the popover, and the size the user leaves it at is saved under this key.
     #[prop]
     resizable: Option<SaveKey>,
+    /// With `resizable`, the size the popover opens with while none is saved; it hangs centred under the field.
+    #[prop]
+    centered_size: Option<Vec2>,
     opened_at: Option<(Pos2, Bind<'a, bool>)>,
     /// The compact form: the popover shows only the head (Size, Hardness for round tips, the tip widget), without the
     /// search row, the gear or the browser.
@@ -414,6 +417,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
             import: false,
             gear_rows: None,
             resizable: None,
+            centered_size: None,
             opened_at: None,
             compact: false,
             close_on_enter: false,
@@ -443,6 +447,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
             import,
             gear_rows,
             resizable,
+            centered_size,
             mut opened_at,
             compact,
             close_on_enter,
@@ -565,6 +570,9 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 .band(band);
             if let Some(key) = resizable.clone() {
                 picker = picker.resizable(key);
+            }
+            if let Some(size) = centered_size {
+                picker = picker.centered_size(size);
             }
             if let Some(paint) = tip_paint.clone() {
                 picker = picker.face_thumb(paint);

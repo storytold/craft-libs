@@ -260,6 +260,10 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// Edge grips resize the popover, and the size the user leaves it at is saved under this key.
     #[prop]
     resizable: Option<SaveKey>,
+    /// The size a resizable popover opens with while no size is saved, and the popover hangs centred under its field
+    /// instead of from the field's start edge.
+    #[prop]
+    centered_size: Option<Vec2>,
     /// How the closed field takes its width, over the form's (a field that fills its cell where the form fills its
     /// selects): `Sizing::Content` keeps it as wide as its widest preset name, so the buttons after it in a narrow row
     /// keep their line (FilmCraft's Label Color Presets).
@@ -318,6 +322,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             face_thumb: self.face_thumb.clone(),
             columns: self.columns,
             resizable: self.resizable.clone(),
+            centered_size: self.centered_size,
             face_sizing: self.face_sizing,
             opened_at: self.opened_at.as_mut().map(|(at, open)| (*at, open.reborrowed())),
             automation_key: self.automation_key.clone(),
@@ -372,6 +377,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             face_thumb: None,
             columns: 6,
             resizable: None,
+            centered_size: None,
             face_sizing: None,
             opened_at: None,
             automation_key: None,
@@ -435,6 +441,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             face_thumb,
             columns,
             resizable,
+            centered_size,
             face_sizing,
             mut opened_at,
             automation_key,
@@ -497,6 +504,12 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                     let floor = session.floor;
                     let popover = Popover::new(label.clone(), Bind::bound(&mut open)).opened_by(&edit.response).overlay(|overlay| {
                         let overlay = overlay.fit(crate::contract::Overlay::dropdown().fit);
+                        let overlay = match (centered_size, overlay.place.clone()) {
+                            (Some(size), Place::Anchored { anchor, .. }) => {
+                                overlay.place(Place::anchored(anchor, Side::Below, Align::Center)).size(size)
+                            }
+                            _ => overlay,
+                        };
                         match floor {
                             Some(floor) => overlay.cap_floor(floor),
                             None => overlay,

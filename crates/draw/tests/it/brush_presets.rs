@@ -329,6 +329,38 @@ fn the_picker_opened_at_a_point_sits_right_of_it_and_moves_up_only_as_needed() {
     assert!(!rect.contains(low), "the point stays beside it: {rect:?}");
 }
 
+/// Hung from its field with an opening size, the popover is that size while none is saved and its centre is the
+/// field's centre; a smaller size than the field's own width shows the centring.
+#[trial]
+fn a_picker_with_a_centered_size_hangs_centred_under_its_field_at_that_size() {
+    let host = Rc::new(RefCell::new(Host { current: Some(HARD), state: BrushPickerState::new(), picks: Vec::new() }));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        let Host { current, state, picks } = &mut *host;
+        ui.horizontal(|ui| {
+            ui.add_space(300.0);
+            let rows = PresetSource::new(state.parts, PresetFns::new(two_rows));
+            let values = BrushPickerValues::new(12.0, Some(1.0));
+            let out = BrushPresetPicker::new("Brush Preset picker", Bind::bound(current), &rows, Bind::bound(state), values)
+                .resizable(SaveKey::new("craft_draw_tests.brush_picker_centered"))
+                .centered_size(Vec2::new(280.0, 360.0))
+                .show(ui);
+            picks.extend(out.picks);
+        });
+    });
+    fixture.room(Vec2::new(900.0, 720.0));
+    fixture.settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the closed field shows");
+    fixture.click(&field);
+    fixture.idle(3);
+    let rect = popover(&fixture);
+    assert!((rect.center().x - field.rect.center().x).abs() < 2.0, "it is centred on the field: {:?} under {:?}", rect, field.rect);
+    assert!(rect.min.y >= field.rect.max.y - 1.0, "it hangs below the field: {:?} under {:?}", rect, field.rect);
+    // The head's own widgets set the least width, a little over the 280 asked for.
+    assert!((rect.height() - 360.0).abs() < 6.0 && rect.width() < 330.0, "it opens about the given size, not the field's dropdown: {rect:?}");
+}
+
 /// A resized popover keeps only its size: each opening places it from its field or point at that size. Its grips
 /// stand only on the edges its anchor leaves free.
 #[trial]
