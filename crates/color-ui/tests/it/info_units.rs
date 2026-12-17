@@ -103,9 +103,7 @@ fn the_info_units_triangle_points_down_beside_the_position() {
         assert_eq!(fixture.tree().role_of(opener.node), Some(Role::COMBO_BOX));
         let arrow_side = |point: egui::Pos2| opener.rect.contains(point) && point.x > opener.rect.center().x;
         let triangle = fixture.frame_shapes().iter().any(|shape| match shape {
-            egui::Shape::Mesh(mesh)
-                if mesh.texture_id == egui::TextureId::default() && mesh.indices.len() == 3 && mesh.vertices.len() == 3 =>
-            {
+            egui::Shape::Mesh(mesh) if mesh.texture_id == egui::TextureId::default() && mesh.indices.len() == 3 && mesh.vertices.len() == 3 => {
                 mesh.vertices.iter().all(|vertex| arrow_side(vertex.pos))
                     && mesh.vertices.iter().any(|tip| mesh.vertices.iter().filter(|vertex| vertex.pos.y < tip.pos.y).count() == 2)
             }
