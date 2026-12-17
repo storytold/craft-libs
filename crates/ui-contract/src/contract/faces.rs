@@ -16,6 +16,10 @@ impl<C: Component> FacesCx for Cx<'_, C> {
     fn document_face_bytes(&self, key: &str) -> Option<FaceBytes> {
         DocumentFaces::bytes(&self.core.ctx, key)
     }
+
+    fn faces_state<S: Default + Send + 'static, R>(&self, f: impl FnOnce(&mut S) -> R) -> R {
+        DocumentFaces::kept(&self.core.ctx, f)
+    }
 }
 
 impl<C: Component> FacesCx for MeasureCx<'_, C> {
@@ -28,5 +32,9 @@ impl<C: Component> FacesCx for MeasureCx<'_, C> {
 
     fn document_face_bytes(&self, key: &str) -> Option<FaceBytes> {
         DocumentFaces::bytes(self.ui.ctx(), key)
+    }
+
+    fn faces_state<S: Default + Send + 'static, R>(&self, f: impl FnOnce(&mut S) -> R) -> R {
+        DocumentFaces::kept(self.ui.ctx(), f)
     }
 }

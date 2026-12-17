@@ -7,8 +7,10 @@ use craft_layers::testing;
 use craft_layers::ui::mock::{FakeLayers, sub_row};
 use craft_layers::ui::options::LayersSettings;
 use craft_layers::ui::panel::{ActivateOn, LayerDrop, LayersEvent, LayersPanel, MaskMove};
-use craft_layers::ui::tree::{BlendIcon, LayerInfo, LayerKind, LayerPart, LayerRowKey, LayerSelection, MaskInfo, SubRow, SubRowGroup, SubRows};
-use craft_ui::contract::Tracked;
+use craft_layers::ui::tree::{
+    BlendIcon, LayerInfo, LayerKind, LayerPart, LayerProperties, LayerRowKey, LayerSelection, LayerTree, MaskInfo, SubRow, SubRowGroup, SubRows,
+};
+use craft_ui::contract::{Entry, PlainData, Tracked};
 use craft_ui::list::{ThumbPoints, ThumbSize};
 use craft_ui::style::DataColor;
 use craft_ui::testing::{Fixture, Target, pointer, trial};
@@ -442,6 +444,74 @@ fn a_smart_filter_row_dragged_onto_another_smart_object_moves_there() {
     assert_eq!(moved, [vec![SMART]], "{events:?}");
 }
 
+/// A host that keeps the trait's own rules: it answers only what every tree must.
+#[derive(PlainData)]
+struct DefaultRules(FakeLayers);
+
+impl LayerTree for DefaultRules {
+    type Id = u32;
+
+    fn children(&self, parent: Option<&u32>) -> Vec<u32> {
+        self.0.children(parent)
+    }
+
+    fn parent(&self, id: &u32) -> Option<u32> {
+        self.0.parent(id)
+    }
+
+    fn is_open(&self, id: &u32) -> bool {
+        self.0.is_open(id)
+    }
+
+    fn effects_open(&self, id: &u32) -> bool {
+        self.0.effects_open(id)
+    }
+
+    fn info(&self, id: &u32) -> LayerInfo {
+        self.0.info(id)
+    }
+
+    fn selection(&self) -> LayerSelection<u32> {
+        self.0.selection()
+    }
+
+    fn sub_rows(&self, id: &u32, group: SubRowGroup) -> Option<SubRows> {
+        self.0.sub_rows(id, group)
+    }
+
+    fn properties(&self) -> Option<LayerProperties> {
+        self.0.properties()
+    }
+
+    fn blend_modes(&self, group: bool, current: &str) -> Vec<Entry<String>> {
+        self.0.blend_modes(group, current)
+    }
+}
+
+/// The Smart Filter transfers (rows, target, copy) a panel over `tree` reports when the Gaussian Blur row is dragged
+/// to the row `onto` and released `share` of the way down it.
+fn filter_transfers<T: LayerTree<Id = u32> + 'static>(tree: T, onto: &str, share: f32) -> Vec<(Vec<LayerRowKey<u32>>, u32, bool)> {
+    let tree = Tracked::new(tree);
+    let events: Rc<RefCell<Vec<LayersEvent<u32>>>> = Rc::default();
+    let sink = Rc::clone(&events);
+    let mut fixture = Fixture::new(move |ui| sink.borrow_mut().extend(LayersPanel::new(&tree).show(ui).events));
+    fixture.room(PANEL);
+    fixture.settle();
+    let from = node(&fixture, "Gaussian Blur").center();
+    let row = node(&fixture, onto).rect;
+    let to = egui::pos2(row.center().x, row.top() + row.height() * share);
+    events.borrow_mut().clear();
+    fixture.drag_hold_at(from, to - from).release_at(to).idle(2);
+    events
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            LayersEvent::Drop(EditEvent::Set { after: LayerDrop::Transfer(t), .. }) => Some((t.rows.clone(), t.to, t.copy)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The transfers a drag of the "Gaussian Blur" Smart Filter row reports when released over the lower part of the row
 /// named `onto`.
 fn filter_transfers_onto(fixture: &mut Fixture, app: &Shared, onto: &str) -> Vec<(Vec<LayerRowKey<u32>>, u32, bool)> {
@@ -457,6 +527,33 @@ fn filter_transfers_onto(fixture: &mut Fixture, app: &Shared, onto: &str) -> Vec
             _ => None,
         })
         .collect()
+}
+
+/// A Smart Filter row dragged onto a pixel layer's row moves nothing by default (the trait's own rule), as only a
+/// smart object takes Smart Filters; once the tree takes them on that layer (`LayerTree::accepts_filter_drop`, an app
+/// that converts the layer on the drop), the same drag moves the filter there.
+#[trial]
+fn a_smart_filter_row_drops_on_a_pixel_layer_only_where_the_tree_takes_it() {
+    let mut tree = tree();
+    let photo = tree.add(None, LayerInfo::new("Photo", LayerKind::Pixel), false);
+    let refused = filter_transfers(DefaultRules(tree.clone()), "Photo", 0.75);
+    assert!(refused.is_empty(), "a pixel layer refuses by default: {refused:?}");
+    tree.filter_targets.push(photo);
+    let taken = filter_transfers(tree, "Photo", 0.75);
+    assert_eq!(taken, [(vec![LayerRowKey::Filters(SMART, Some(0))], photo, false)], "a layer the tree takes");
+}
+
+/// A Smart Filter row released on the top half of its own smart object's row stays on that layer, even where the tree
+/// takes Smart Filters on the layer above: that half means the gap above the row, which would hand the filter up.
+#[trial]
+fn a_smart_filter_row_released_on_its_own_layers_top_half_goes_nowhere_else() {
+    let mut tree = tree();
+    let title = 1;
+    tree.filter_targets.push(title);
+    let onto_title = filter_transfers(tree.clone(), "Title", 0.75);
+    assert_eq!(onto_title, [(vec![LayerRowKey::Filters(SMART, Some(0))], title, false)], "the tree takes the layer above");
+    let own = filter_transfers(tree, "Smart Object", 0.25);
+    assert!(own.is_empty(), "released on its own layer's top half: {own:?}");
 }
 
 /// A Smart Filter row dropped onto a pixel layer moves there only when the tree says that layer takes Smart Filters,

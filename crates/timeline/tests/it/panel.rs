@@ -1355,6 +1355,7 @@ fn track_select_picks_across_tracks_and_skips_locked_ones() {
     let on_v1 = panel.at(V1, 8.5);
     panel.fixture.drag_at(on_v1, by);
     assert_eq!(panel.committed_move(), Some(vec![ClipId(3), ClipId(6)]), "the clips from 8.5 s on, but the locked V2's, move");
+    assert_move_origin(&panel, V1);
 
     panel.clear();
     panel.fixture.hold(Modifiers::SHIFT);
@@ -2623,6 +2624,35 @@ fn a_drag_to_another_track_moves_the_clip_in_time_as_well() {
     let (delta, track_delta) = committed_shift(&panel).expect("the drag commits a move");
     assert_ne!(track_delta, 0, "premise: the drag reaches another track");
     assert_ne!(delta, Tick::ZERO, "premise: without Shift the pointer's time counts");
+}
+
+fn assert_move_origin(panel: &Panel, expected: TrackId) {
+    let events = panel.clip_events();
+    let updates: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            EditEvent::Update { value: ClipEdit::Move { origin_track, .. }, .. } => Some(*origin_track),
+            _ => None,
+        })
+        .collect();
+    assert!(!updates.is_empty(), "the move has a preview");
+    assert!(updates.iter().all(|origin| *origin == Some(expected)), "{updates:?}");
+    assert!(
+        events.iter().any(|event| {
+            matches!(event, EditEvent::Commit { after: ClipEdit::Move { origin_track, .. }, .. } if *origin_track == Some(expected))
+        })
+    );
+}
+
+#[trial]
+fn a_clip_move_keeps_its_origin_track_over_a_different_track() {
+    let mut panel = panel();
+    // The origin is the pressed row, not the first selected clip or the drop row.
+    panel.set(|sequence| sequence.selection = vec![ClipId(2), ClipId(1)]);
+    let (from, to) = up_and_later(&panel);
+    panel.fixture.drag_hold_at(from, to - from);
+    panel.fixture.release_at(to);
+    assert_move_origin(&panel, V1);
 }
 
 #[trial]

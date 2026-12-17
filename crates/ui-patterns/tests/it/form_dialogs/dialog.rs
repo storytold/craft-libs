@@ -1399,6 +1399,8 @@ fn enter_on_a_focused_cancel_cancels_the_form() {
 
 #[trial]
 fn enter_closes_an_opted_in_slider_before_it_accepts_the_form() {
+    use craft_ui::testing::focus::key_release;
+    use craft_ui::testing::input::key_press;
     use craft_ui::value_drag::SliderScale;
 
     let values = Rc::new(RefCell::new(DialogFields::new()));
@@ -1427,7 +1429,9 @@ fn enter_closes_an_opted_in_slider_before_it_accepts_the_form() {
     assert!((10.0..50.0).contains(&opacity), "the slider changed opacity to {opacity}");
     assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the slider stays open after changing the value");
 
-    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE)]);
+    assert!(fixture.next_frame_asked(), "closing the slider schedules the focus-restoration pass");
+    fixture.frame(vec![key_release(Key::Enter, Modifiers::NONE)]);
     assert_eq!(accepted.get(), None, "the first Enter only closes the slider");
     assert!(fixture.by_role(Role::SLIDER).is_empty());
     assert_eq!(values.borrow().number("opacity"), Some(opacity));

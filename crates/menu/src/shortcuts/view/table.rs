@@ -28,7 +28,7 @@ use craft_ui::style::{ComponentStyle, Ink, Stateful, StyleCx, TextLook, TypeRole
 use egui::{Pos2, Rect, Response, Ui, Vec2};
 
 use crate::shortcuts::recorder::{ChordRecorder, RecorderOutput};
-use crate::shortcuts::rows::{AreaId, Chip, FixedLine, Line, Row};
+use crate::shortcuts::rows::{self, AreaId, Chip, FixedLine, Line, Row};
 use crate::shortcuts::state::{DialogState, Env, Target};
 use crate::shortcuts::view::{area_key, recording_text};
 
@@ -686,7 +686,7 @@ pub(super) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogS
         cells_key: env.part_key("cell"),
     };
     let mut columns = vec![
-        ColumnSpec::new(COMMAND, words.command.clone(), ColumnWidth::fill(1.0)),
+        ColumnSpec::new(COMMAND, command_heading(env, state), ColumnWidth::fill(1.0)),
         ColumnSpec::new(SHORTCUT, words.shortcut.clone(), ColumnWidth::Content).at_most(SHORTCUT_MOST),
     ];
     if holds {
@@ -709,6 +709,14 @@ pub(super) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogS
     }
     let out = table.show_items(ui, &source, &mut |key, icx| CommandRow::new(&built.lines[*key], &row_env, icx.cells()));
     apply(env, state, now, &built.lines, out);
+}
+
+/// The command column's header: the shown entry's own, else the dialog's "Command".
+fn command_heading(env: &Env<'_>, state: &DialogState) -> Label {
+    match rows::app_area(env.options, &state.area).and_then(|area| area.heading) {
+        Some(heading) => Label::from(env.text.segment(heading).into_owned()),
+        None => env.text.words().command.clone(),
+    }
 }
 
 /// Applies what the table reported, in the order it happened.
