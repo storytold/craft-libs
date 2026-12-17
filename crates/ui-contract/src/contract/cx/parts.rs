@@ -6,7 +6,7 @@ use crate::contract::{Component, Tooltip};
 use crate::primitives::sensing::PartDecl;
 use crate::runtime::focus::FocusShape;
 use crate::runtime::memory::{MemoryStage, Slot};
-use craft_behavior::{Axis, Cursor, CursorIcon, Flow, HitLevel, HitPriority, HitShape, PartKey, PartRef, Roving, ScrollSpan, Sense};
+use craft_behavior::{Axis, Cursor, CursorIcon, Flow, HitLevel, HitPriority, HitShape, KeyRole, PartKey, PartRef, Roving, ScrollSpan, Sense};
 use craft_keymap::Mods;
 use craft_theme::Flags;
 use egui::{Id, Rect};
@@ -74,6 +74,9 @@ pub(crate) type PartKeys = smallvec::SmallVec<[(PartKey, Option<u64>); 2]>;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PartExtras {
     pub focusable: bool,
+    pub key_role: Option<KeyRole>,
+    /// The focus stop takes keys as a button does, not as its component does (`PartBuilder::button_keys`).
+    pub button_keys: bool,
     pub focus_shape: Option<FocusShape>,
     pub drag_cursor: Option<CursorIcon>,
     pub tooltip: Option<Tooltip>,
@@ -146,6 +149,21 @@ impl PartBuilder<'_> {
     /// The part is a focus stop.
     pub fn focusable(self) -> Self {
         self.declared.focusable = true;
+        self
+    }
+
+    /// The part's focus stop takes keys as a button does: Enter and Space activate it, whatever keys its component
+    /// takes. A chevron that is a stop of its own beside a text field opens its popup with them, where the field's
+    /// own stop commits its text on Enter.
+    pub fn button_keys(self) -> Self {
+        self.declared.button_keys = true;
+        self
+    }
+
+    /// Overrides the component's key role for this focus stop. The part's [`deletes`](Self::deletes) and
+    /// [`nudges`](Self::nudges) declarations still apply.
+    pub fn key_role(self, role: KeyRole) -> Self {
+        self.declared.key_role = Some(role);
         self
     }
 

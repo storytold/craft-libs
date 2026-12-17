@@ -398,8 +398,8 @@ fn show_tip(call: TipCall<'_>) {
         subject,
         describes,
     } = call;
-    // The host turned tooltips off: none shows, and one that was showing goes as it does when the pointer leaves.
-    let wants_input = wants_input && env.tooltips;
+    let independent = rich.is_some() && spec.is_some_and(|spec| spec.independent_rich_content);
+    let wants_input = wants_input && (env.tooltips || independent);
     let state_id = sub(id, "tip_state");
     let built = std::cell::OnceCell::new();
     let text = || built.get_or_init(build).as_deref().filter(|text| !text.is_empty());
@@ -478,6 +478,9 @@ fn show_tip(call: TipCall<'_>) {
     let mut rich = rich;
     overlay::host(ctx, &layer, &mut |ui| match rich.take() {
         Some(content) => content(ui),
+        // A rich tip that shows with plain tooltips off fades out empty once its host has none: the plain text the
+        // control takes back must not show in its layer.
+        None if !env.tooltips => {}
         None => {
             if let Some(text) = text() {
                 let tip = TipText { common: Common::default(), text }.id_salt(tip_id).show(ui);

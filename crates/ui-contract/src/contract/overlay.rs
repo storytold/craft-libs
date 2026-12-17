@@ -17,6 +17,7 @@ pub(crate) mod props;
 mod toggles;
 mod ui;
 
+pub use crate::runtime::env::PopupRegion;
 pub use container_open::{Popup, opened_from};
 pub(crate) use container_open::{opener_open, set_opener_open};
 pub use host::paint_frame_layers;
@@ -24,7 +25,7 @@ pub(crate) use host::{Layer, forget_layer, host, host_window};
 pub(crate) use opener::{LayerFloor, anchor_floor};
 pub use opener::{Opener, Trigger, offer_context_menu};
 pub use place::{Anchor, DragBounds, FloatPlace, OverlayFit, Place, Resize, ResizeEdges, SizeLimits, ViewportShare};
-pub use placement::{PopupRegion, layer_room};
+pub use placement::layer_room;
 pub(crate) use placement::{measuring_room, region_for, resolve_anchor, screen_for};
 pub(crate) use popups::dwell;
 pub use popups::{HOLD, Overlays, PopupHandle};

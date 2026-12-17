@@ -1,17 +1,19 @@
 //! `Node`: the one item type of a `NodeGraph`.
 
-use super::kind::{NodeEvent, NodeId, NodeKind, NodeShape, NodeTextBounds, PortDirection, PortLabels, PortRef, PortSide, WireDrag};
+use super::kind::{
+    NodeEvent, NodeFooter, NodeHeader, NodeId, NodeKind, NodeShape, NodeTextBounds, PortDirection, PortLabels, PortRef, PortSide, WireDrag,
+};
 use crate::contract::{
     Access, Common, Component, Cx, DragPreview, DropMark, DropOperation, DropTarget, ItemOutput, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx,
     Pointer as _, Props as _, Role, Styled as _,
 };
-use crate::primitives::{Draw, HAlign, PaintShape, StrokeWidth, TextRun};
+use crate::primitives::{Draw, HAlign, PaintShape, PaintSlot, StrokeWidth, TextRun};
 use crate::style::{
     ComponentStyle, Corners, DataColor, Flags, HandleLook, RuleKind, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TypeRole,
 };
 use craft_behavior::{CursorIcon, HitLevel, HitPriority, HitShape, Insets, Metrics, PartKey, PointerButton, PressPhase, PressState, Sense};
-use craft_theme::Rgba;
-use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
+use craft_theme::{Opacity, Rgba};
+use egui::{Color32, CornerRadius, Pos2, Rect, Response, Shape, Vec2};
 use std::any::Any;
 use std::sync::Arc;
 
@@ -19,6 +21,9 @@ pub(super) const PORT: PartKey = PartKey::new("port");
 
 /// A Dot's circle: it takes the presses a Card's root takes, so the rect's corners outside the circle take none.
 const BODY: PartKey = PartKey::new("body");
+
+/// How many strengths a dimmed node's veil is tried at, from the whole one down.
+const VEIL_STEPS: u8 = 16;
 
 /// The style of a node: a raised card that takes the accent edge when selected.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -50,6 +55,62 @@ pub struct NodeStyle {
     strike: StrokeWidth,
     /// The sizes of the title's and the footer's roles, which `NodeTextBounds` keeps on screen.
     text_sizes: (f32, f32),
+    /// The look of a dimmed node; `None` for one that is not.
+    dimmed: Option<DimmedLook>,
+}
+
+/// What a dimmed node paints apart from its own look: a veil over its surface, and the inks that read on the veiled
+/// surface, for what is painted over the veil.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DimmedLook {
+    /// The canvas under the theme's scrim, half opaque, so every colour under it moves halfway toward a dark neutral
+    /// and shows desaturated and darkened.
+    veil: StyleColor,
+    title: StyleColor,
+    footer: StyleColor,
+    /// The accent edge of a selected node, which is how the graph shows the node the keys are on.
+    ring: StyleColor,
+    failed: StyleColor,
+}
+
+impl DimmedLook {
+    fn new(cx: &StyleCx<'_>, raised: Color32) -> Self {
+        let color = &cx.tokens.color;
+        let (text, mark) = (craft_theme::text_contrast_min(cx.contrast()), craft_theme::non_text_contrast_min(cx.contrast()));
+        let shade = craft_theme::over(color.surface.scrim, color.surface.canvas);
+        // On a mid-grey surface no ink may reach the text minimum under the whole veil: it thins until one does.
+        let under = |veil: StyleColor| Rgba::from(raised.blend(veil.egui()));
+        let veil = (0..VEIL_STEPS)
+            .map(|step| cx.color(shade.faded((1.0 - Opacity::DISABLED) * (1.0 - f32::from(step) / f32::from(VEIL_STEPS)))))
+            .find(|veil| {
+                let ground = under(*veil);
+                craft_theme::contrast_ratio(craft_theme::ensure_contrast(color.text.normal, ground, text), ground) >= text
+            })
+            .unwrap_or(cx.color(Rgba::TRANSPARENT));
+        let ground = under(veil);
+        let ink = |ink: Rgba, least: f64| cx.color(craft_theme::ensure_contrast(ink, ground, least));
+        DimmedLook {
+            veil,
+            title: ink(color.text.normal, text),
+            footer: ink(color.text.muted, text),
+            ring: ink(color.accent.solid, mark),
+            failed: ink(color.status.bad.solid, mark),
+        }
+    }
+
+    /// The ink of a title on a header band of `tone`, as the veil shows the band: the app's `ink` pushed no further
+    /// than it read on the bare band or text needs to, or the theme's ink for the veiled band.
+    fn header_ink(&self, cx: &StyleCx<'_>, tone: DataColor, ink: Option<DataColor>) -> Color32 {
+        let bare = Rgba::from(tone.0);
+        let band = tone.0.blend(self.veil.egui());
+        match ink.map(|ink| Rgba::from(ink.0)) {
+            Some(ink) => {
+                let least = craft_theme::contrast_ratio(ink, bare).min(craft_theme::text_contrast_min(cx.contrast()));
+                cx.color(craft_theme::ensure_contrast(ink, Rgba::from(band), least)).egui()
+            }
+            None => cx.ink_on(DataColor::new(band)).egui(),
+        }
+    }
 }
 
 /// The output of a node: its response and what its kind reported.
@@ -95,6 +156,13 @@ pub struct Node<'r, E: 'static = ()> {
     /// A strike in the bad status colour, top-left to bottom-right; the node stays interactive.
     #[prop]
     bypassed: bool,
+    /// The node is painted in a desaturated, darkened tone under a veil, so the nodes the app highlights stand out; it
+    /// stays interactive and in the accessibility tree as it is. Its title, footer, port names and selected edge lie
+    /// over the veil in inks that read on it, and the card behind its inline controls is left bare, so they read as on
+    /// any node.
+    #[prop]
+    #[style_key]
+    dimmed: bool,
     /// The kind's shape is a Dot: its surface is the circle `paint` draws, not the card's.
     #[style_key]
     dot: bool,
@@ -122,6 +190,7 @@ impl<'r, E: 'static> Node<'r, E> {
             event: None,
             failed: false,
             bypassed: false,
+            dimmed: false,
             dot: kind.shape() == NodeShape::Dot,
             fed: None,
             port_labels: PortLabels::default(),
@@ -235,6 +304,151 @@ impl<E: 'static> DropTarget<WireDrag> for PortsTarget<'_, E> {
 }
 
 impl<E: 'static> Node<'_, E> {
+    /// Lays a dimmed node's `veil` over what it painted so far: the half of each port's handle that stands out past the
+    /// node's edge now, and the node's body through the slot returned (`fill_veil`), so no part lies under the veil
+    /// twice and what is painted from here on lies over it.
+    fn lay_veil(&self, ui: &PaintUi<'_>, rect: Rect, style: &NodeStyle, veil: StyleColor) -> PaintSlot {
+        let draw = ui.draw();
+        // A handle's edge strokes outside its circle.
+        let reach = style.handle.side / 2.0 + draw.width(StrokeWidth::Thin);
+        for port in 0..self.kind.port_count() {
+            let mut outside = Rect::EVERYTHING;
+            match self.kind.port_side(port) {
+                PortSide::Left => outside.max.x = rect.left(),
+                PortSide::Right => outside.min.x = rect.right(),
+                PortSide::Top => outside.max.y = rect.top(),
+                PortSide::Bottom => outside.min.y = rect.bottom(),
+            }
+            let handle = PaintShape::Circle(port_center(self.kind, rect, port), reach);
+            draw.clipped(outside, |draw| draw.fill(&handle, veil));
+        }
+        ui.reserve_slot(draw.clip_rect())
+    }
+
+    /// Fills the slot of `lay_veil` with the veil over the node's body: its circle, or its card around `live`, the
+    /// bounds of the inline controls it shows, which keep the bare card behind them.
+    fn fill_veil(&self, ctx: &egui::Context, slot: PaintSlot, rect: Rect, style: &NodeStyle, veil: StyleColor, live: Option<Rect>) {
+        let veil = veil.egui();
+        if self.dot {
+            slot.extend(ctx, vec![Shape::circle_filled(rect.center(), rect.width() / 2.0, veil)]);
+            return;
+        }
+        let radius = style.surface.radius;
+        // The bare part keeps inside the padding, clear of the card's rounded corners.
+        let inner = rect.shrink(style.pad.max(f32::from(radius.nw.max(radius.ne).max(radius.sw).max(radius.se))));
+        let Some(bare) = live.map(|live| live.expand(style.pad / 2.0).intersect(inner)).filter(Rect::is_positive) else {
+            slot.extend(ctx, vec![Shape::rect_filled(rect, radius, veil)]);
+            return;
+        };
+        let side = |from: f32, to: f32| Rect::from_min_max(Pos2::new(from, bare.top()), Pos2::new(to, bare.bottom()));
+        slot.extend(
+            ctx,
+            vec![
+                Shape::rect_filled(rect.with_max_y(bare.top()), CornerRadius { sw: 0, se: 0, ..radius }, veil),
+                Shape::rect_filled(side(rect.left(), bare.left()), CornerRadius::ZERO, veil),
+                Shape::rect_filled(side(bare.right(), rect.right()), CornerRadius::ZERO, veil),
+                Shape::rect_filled(rect.with_min_y(bare.bottom()), CornerRadius { nw: 0, ne: 0, ..radius }, veil),
+            ],
+        );
+    }
+
+    /// Paints the edge of a failed node, one weight wider than a selected one's and winning over it, or the selected
+    /// edge, which is clear at rest.
+    fn paint_mark(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>) {
+        let (rect, style) = (cx.rect, cx.style);
+        let edge = if self.dot { PaintShape::Circle(rect.center(), rect.width() / 2.0) } else { PaintShape::Rect(rect, style.surface.radius) };
+        if self.failed {
+            draw.stroke(&edge, StrokeWidth::Thick, style.dimmed.map_or(style.failed, |dimmed| dimmed.failed));
+        } else {
+            draw.stroke(&edge, StrokeWidth::Medium, cx.resolve(&style.ring));
+        }
+    }
+
+    /// Paints what a card reads: its header's icon, its title and its footer's caption. A Dot has none.
+    fn paint_texts(&self, ui: &PaintUi<'_>, cx: &Cx<'_, Self>, header: Option<&NodeHeader>, footer: Option<&NodeFooter<'_>>, hovered: bool) {
+        if self.dot {
+            return;
+        }
+        let (rect, style, variant) = (cx.rect, cx.style, cx.resolved.variant);
+        let draw = ui.draw();
+        let (bounds, zoom) = self.text;
+        let title_scale = bounds.scale(bounds.title, style.text_sizes.0, zoom);
+        let footer_scale = bounds.scale(bounds.footer, style.text_sizes.1, zoom);
+        let dimmed = style.dimmed.as_ref();
+        match header {
+            Some(header) => {
+                let band = Rect::from_min_size(rect.min, Vec2::new(rect.width(), header.height));
+                let cleared = header.overlay && hovered;
+                let mut title = band.shrink2(Vec2::new(style.pad, 0.0));
+                let mark = header
+                    .icon
+                    .as_ref()
+                    .map(|icon| (Rect::from_min_max(Pos2::new(title.right() - band.height(), band.top()), title.right_bottom()), icon));
+                // The title's room stays the same whether the band shows or clears, so it never moves on hover;
+                // a centred title gives up the icon's width on both sides, so it centres on the band.
+                if let Some((mark, _)) = &mark {
+                    title.max.x = mark.left();
+                    // A node too narrow for both widths gives up the left inset, so the room is never negative
+                    // and the title never starts over the icon.
+                    if header.centered && title.min.x + mark.width() <= title.max.x {
+                        title.min.x += mark.width();
+                    }
+                }
+                if let Some((mark, icon)) = mark.filter(|_| !cleared) {
+                    draw.icon(mark, icon);
+                }
+                if !cleared || header.keeps_title {
+                    let mut run = TextRun::new(self.kind.title()).role(style.role).size_scale(title_scale).elide();
+                    if header.centered {
+                        run = run.align(HAlign::Center);
+                    }
+                    let ink = ui.with_style(variant, |scx| match (dimmed.filter(|_| !cleared), header.ink) {
+                        (Some(dimmed), ink) => dimmed.header_ink(scx, header.tone, ink),
+                        (None, Some(ink)) => ink.0,
+                        (None, None) => scx.ink_on(header.tone).egui(),
+                    });
+                    if cleared {
+                        // A coarse shadow rings the title, so it reads on any picture: the theme's halo or the
+                        // mark that reads on it, whichever has the more contrast with the ink. The ring is one
+                        // title-scale unit wide, so it keeps its proportion to the title at any zoom.
+                        let shade = ui.with_style(variant, |scx| {
+                            let overlay = &scx.tokens.color.overlay;
+                            let ink = craft_theme::Rgba::from(ink);
+                            let mark = overlay.stroke.with_alpha(overlay.halo.a());
+                            let pick = if craft_theme::contrast_ratio(overlay.halo, ink) >= craft_theme::contrast_ratio(mark, ink) {
+                                overlay.halo
+                            } else {
+                                mark
+                            };
+                            scx.color(pick).egui()
+                        });
+                        let shadow = run.clone().data_color(DataColor::new(shade));
+                        let reach = title_scale;
+                        for (x, y) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
+                            draw.text(title.translate(Vec2::new(x, y) * reach), &shadow);
+                        }
+                    }
+                    draw.text(title, &run.data_color(DataColor::new(ink)));
+                }
+            }
+            None => {
+                let inner = rect.shrink(style.pad);
+                let title = Rect::from_min_size(inner.min, Vec2::new(inner.width(), style.title_height));
+                let run = TextRun::new(self.kind.title()).role(style.role).size_scale(title_scale);
+                draw.text(title, &dimmed.map_or(run.clone(), |dimmed| run.color(dimmed.title)));
+            }
+        }
+        if let Some(footer) = footer {
+            let band = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - footer.height), rect.max);
+            let caption = TextRun::new(footer.text)
+                .role(TypeRole::Caption)
+                .size_scale(footer_scale)
+                .color(dimmed.map_or_else(|| draw.role(|c| c.text.muted), |dimmed| dimmed.footer))
+                .align(HAlign::Center);
+            draw.text(band.shrink2(Vec2::new(style.pad, 0.0)), &caption.elide());
+        }
+    }
+
     /// Paints the name of each port beside it, inward, on a popup plate in the caption role.
     fn paint_port_labels(&self, draw: &Draw<'_>, rect: Rect, style: &NodeStyle) {
         paint_port_names(self.kind, draw, rect, (style.label_gap, style.label_pad), false);
@@ -296,7 +510,9 @@ impl<E: 'static> Component for Node<'_, E> {
                 .border(edge.clone(), cx.tokens.stroke.thin)
         };
         let handle = cx.handle();
-        let ring = Stateful::new(cx.color(Rgba::TRANSPARENT)).when(Flags::SELECTED, cx.color(color.accent.solid));
+        let dimmed = key.dimmed.then(|| DimmedLook::new(cx, raised.fill));
+        let ring_ink = dimmed.map_or(cx.color(color.accent.solid), |dimmed| dimmed.ring);
+        let ring = Stateful::new(cx.color(Rgba::TRANSPARENT)).when(Flags::SELECTED, ring_ink);
         NodeStyle {
             label_gap: handle.side / 2.0 + control.pad_x,
             label_pad: control.pad_x / 2.0,
@@ -313,6 +529,7 @@ impl<E: 'static> Component for Node<'_, E> {
             failed: cx.color(color.status.bad.solid),
             strike: StrokeWidth::Medium,
             text_sizes: (cx.tokens.typography.get(TypeRole::Label).size, cx.tokens.typography.get(TypeRole::Caption).size),
+            dimmed,
         }
     }
 
@@ -402,9 +619,7 @@ impl<E: 'static> Component for Node<'_, E> {
         });
         // A footer below the card is the graph's to paint (`NodeGraph::paint_body_over`), outside the card's clip.
         let footer = self.kind.footer().filter(|footer| !footer.below);
-        let (bounds, zoom) = self.text;
-        let title_scale = bounds.scale(bounds.title, style.text_sizes.0, zoom);
-        let footer_scale = bounds.scale(bounds.footer, style.text_sizes.1, zoom);
+        let dimmed = style.dimmed.as_ref();
         let hover_changes_paint = self.port_labels == PortLabels::OnHover || header.as_ref().is_some_and(|band| band.overlay);
         let hovered = hover_changes_paint
             && (cx.hit() || (self.dot && cx.part(BODY).hovered) || (0..self.kind.port_count()).any(|port| cx.part(PORT.at(port as u64)).hovered));
@@ -415,12 +630,8 @@ impl<E: 'static> Component for Node<'_, E> {
                 let circle = PaintShape::Circle(rect.center(), rect.width() / 2.0);
                 draw.fill(&circle, style.dot_fill);
                 ui.with_style(variant, |scx| self.kind.paint_body(&draw, rect, scx));
-                // A failed edge is one weight wider than the selected edge and wins over it.
-                if self.failed {
-                    draw.stroke(&circle, StrokeWidth::Thick, style.failed);
-                } else {
+                if !self.failed {
                     draw.stroke(&circle, StrokeWidth::Thin, cx.resolve(&style.edge));
-                    draw.stroke(&circle, StrokeWidth::Medium, cx.resolve(&style.ring));
                 }
             } else {
                 // The kind paints between the header band and the footer band, so its body never covers either; an
@@ -431,89 +642,23 @@ impl<E: 'static> Component for Node<'_, E> {
                     Pos2::new(rect.right(), rect.bottom() - footer.as_ref().map_or(0.0, |footer| footer.height)),
                 );
                 ui.with_style(variant, |scx| self.kind.paint_body(&draw, body, scx));
-                match &header {
-                    Some(header) => {
-                        let band = Rect::from_min_size(rect.min, Vec2::new(rect.width(), header.height));
-                        // An overlay header clears while the pointer is over the node, so the whole body shows.
-                        let cleared = header.overlay && hovered;
-                        let mut title = band.shrink2(Vec2::new(style.pad, 0.0));
-                        let mark = header
-                            .icon
-                            .as_ref()
-                            .map(|icon| (Rect::from_min_max(Pos2::new(title.right() - band.height(), band.top()), title.right_bottom()), icon));
-                        // The title's room stays the same whether the band shows or clears, so it never moves on hover;
-                        // a centred title gives up the icon's width on both sides, so it centres on the band.
-                        if let Some((mark, _)) = &mark {
-                            title.max.x = mark.left();
-                            // A node too narrow for both widths gives up the left inset, so the room is never negative
-                            // and the title never starts over the icon.
-                            if header.centered && title.min.x + mark.width() <= title.max.x {
-                                title.min.x += mark.width();
-                            }
-                        }
-                        if !cleared {
-                            let radius = CornerRadius { sw: 0, se: 0, ..style.surface.radius };
-                            draw.data_fill(&PaintShape::Rect(band, radius), header.tone);
-                            draw.rule(RuleKind::Divider, band.left_bottom(), band.right_bottom());
-                            if let Some((mark, icon)) = mark {
-                                draw.icon(mark, icon);
-                            }
-                        }
-                        if !cleared || header.keeps_title {
-                            let mut run = TextRun::new(self.kind.title()).role(style.role).size_scale(title_scale).elide();
-                            if header.centered {
-                                run = run.align(HAlign::Center);
-                            }
-                            let ink = match header.ink {
-                                Some(ink) => ink.0,
-                                None => ui.with_style(variant, |scx| scx.ink_on(header.tone)).egui(),
-                            };
-                            if cleared {
-                                // A coarse shadow rings the title, so it reads on any picture: the theme's halo or the
-                                // mark that reads on it, whichever has the more contrast with the ink. The ring is one
-                                // title-scale unit wide, so it keeps its proportion to the title at any zoom.
-                                let shade = ui.with_style(variant, |scx| {
-                                    let overlay = &scx.tokens.color.overlay;
-                                    let ink = craft_theme::Rgba::from(ink);
-                                    let mark = overlay.stroke.with_alpha(overlay.halo.a());
-                                    let pick = if craft_theme::contrast_ratio(overlay.halo, ink) >= craft_theme::contrast_ratio(mark, ink) {
-                                        overlay.halo
-                                    } else {
-                                        mark
-                                    };
-                                    scx.color(pick).egui()
-                                });
-                                let shadow = run.clone().data_color(DataColor::new(shade));
-                                let reach = title_scale;
-                                for (x, y) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
-                                    draw.text(title.translate(Vec2::new(x, y) * reach), &shadow);
-                                }
-                            }
-                            draw.text(title, &run.data_color(DataColor::new(ink)));
-                        }
-                        below.min.y = band.bottom() + style.pad;
+                if let Some(header) = &header {
+                    let band = Rect::from_min_size(rect.min, Vec2::new(rect.width(), header.height));
+                    // An overlay header clears while the pointer is over the node, so the whole body shows.
+                    if !(header.overlay && hovered) {
+                        let radius = CornerRadius { sw: 0, se: 0, ..style.surface.radius };
+                        draw.data_fill(&PaintShape::Rect(band, radius), header.tone);
+                        draw.rule(RuleKind::Divider, band.left_bottom(), band.right_bottom());
                     }
-                    None => {
-                        let title = Rect::from_min_size(inner.min, Vec2::new(inner.width(), style.title_height));
-                        draw.text(title, &TextRun::new(self.kind.title()).role(style.role).size_scale(title_scale));
-                    }
+                    below.min.y = band.bottom() + style.pad;
                 }
                 if let Some(footer) = &footer {
-                    let band = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - footer.height), rect.max);
-                    let caption = TextRun::new(footer.text)
-                        .role(TypeRole::Caption)
-                        .size_scale(footer_scale)
-                        .color(draw.role(|c| c.text.muted))
-                        .align(HAlign::Center);
-                    draw.text(band.shrink2(Vec2::new(style.pad, 0.0)), &caption.elide());
-                    below.max.y = below.max.y.min(band.top());
+                    below.max.y = below.max.y.min(rect.bottom() - footer.height);
                 }
-                let edge = PaintShape::Rect(rect, style.surface.radius);
-                if self.failed {
-                    draw.stroke(&edge, StrokeWidth::Thick, style.failed);
-                } else {
-                    draw.stroke(&edge, StrokeWidth::Medium, cx.resolve(&style.ring));
-                }
+            }
+            if dimmed.is_none() {
+                self.paint_texts(ui, cx, header.as_ref(), footer.as_ref(), hovered);
+                self.paint_mark(&draw, cx);
             }
             if self.bypassed {
                 draw.stroke(&PaintShape::Path(vec![rect.left_top(), rect.right_bottom()]), style.strike, style.failed);
@@ -526,16 +671,24 @@ impl<E: 'static> Component for Node<'_, E> {
                 }
                 draw.stroke(&circle, StrokeWidth::Thin, style.handle.stroke);
             }
-            // `PortLabels::Outside` is the graph's to paint, past the card's clip.
-            if self.port_labels == PortLabels::OnHover && hovered {
-                self.paint_port_labels(&draw, rect, style);
-            }
         }
-        if self.dot {
-            return;
+        let veil = dimmed.map(|dimmed| (self.lay_veil(ui, rect, style, dimmed.veil), dimmed.veil));
+        if dimmed.is_some() {
+            self.paint_texts(ui, cx, header.as_ref(), footer.as_ref(), hovered);
+            self.paint_mark(&ui.draw(), cx);
         }
-        if let Some(edit) = self.kind.controls(ui, below) {
+        // `PortLabels::Outside` is the graph's to paint, past the card's clip.
+        if self.port_labels == PortLabels::OnHover && hovered {
+            self.paint_port_labels(&ui.draw(), rect, style);
+        }
+        if !self.dot
+            && let Some(edit) = self.kind.controls(ui, below)
+        {
             self.event = Some(NodeEvent::Edit(edit));
+        }
+        if let Some((slot, veil)) = veil {
+            let ctx = &cx.response.ctx;
+            self.fill_veil(ctx, slot, rect, style, veil, ui.children_rect());
         }
     }
 

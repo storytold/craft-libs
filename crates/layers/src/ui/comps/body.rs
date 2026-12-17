@@ -254,7 +254,12 @@ pub(super) fn show_list(ui: &mut Ui, stack: &mut BodyCx<'_>, selected: &RefCell<
     ];
     for option in OPTIONS {
         let (name, _) = words_of(words, option);
-        columns.push(ColumnSpec::toggle(column_of(option), name.clone(), ToggleColumn::sweepable()).icon(IconId::new(icons_of(option).0)));
+        columns.push(
+            ColumnSpec::toggle(column_of(option), name.clone(), ToggleColumn::sweepable())
+                .icon(IconId::new(icons_of(option).0))
+                .header_icon(IconId::new(icons_of(option).0))
+                .tip(name.clone()),
+        );
     }
     // No `accepts` rule: a drop before Last Document State lands at index 0 and the row stays first, so every
     // spot is a drop target and `can_drag` keeps the fixed row out of the drag.

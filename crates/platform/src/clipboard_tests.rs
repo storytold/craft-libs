@@ -482,6 +482,31 @@ fn holds_ours_recognizes_a_png_first_bitmap_reencoded_by_the_backend() {
     assert!(memory.holds_ours(), "backends that store the caller's PNG verbatim still compare the PNG flavor");
 }
 
+// A bitmap that matches the written one in its first byte but differs later is another app's copy:
+// the signature covers every pixel, and the memory backend cannot tell ownership (`owns()` is None).
+#[test]
+fn holds_ours_tells_bitmaps_apart_past_their_first_byte() {
+    let ours = image(1);
+    let mut other = ours.clone();
+    other.rgba[9] ^= 0xff;
+    assert_eq!(ours.rgba[0], other.rgba[0]);
+    assert_ne!(image_signature(ours.width, ours.height, &ours.rgba), image_signature(other.width, other.height, &other.rgba));
+
+    let mut clipboard = Clipboard::new(MemoryClipboard::default());
+    assert_eq!(clipboard.backend_mut().owns(), None);
+    assert_eq!(clipboard.write_image(&ours).unwrap(), Written::Written);
+    assert!(clipboard.holds_ours());
+    assert!(!clipboard.is_ours(&other));
+
+    clipboard.backend_mut().write(&[Flavor::rgba8(&other)]).unwrap();
+    assert!(!clipboard.holds_ours(), "another app's bitmap of the same size is not ours");
+
+    // The same pixels in a new buffer, as a backend's own encoding decodes back, are still ours.
+    clipboard.backend_mut().write(&[Flavor::rgba8(&ClipboardImage { rgba: ours.rgba.to_vec(), ..ours.clone() })]).unwrap();
+    assert!(clipboard.holds_ours());
+    assert!(clipboard.is_ours(&image(1)));
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod reopen {
     use std::cell::Cell;

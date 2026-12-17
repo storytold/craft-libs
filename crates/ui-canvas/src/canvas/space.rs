@@ -5,7 +5,7 @@
 //! control reads it with [`canvas_space`]; the canvas's tool reads it with `ToolContext::space`, handed over by
 //! `CanvasOutput::space`.
 
-use super::{EaseToken, PasteboardColor};
+use super::{CoveredEdges, EaseToken, PasteboardColor};
 use crate::contract::{Component, Cx, Pointer as _};
 use crate::primitives::PaintSlot;
 use crate::runtime::env::{AppValues, EnvValue, EnvView, UnitKind, Units};
@@ -44,6 +44,8 @@ pub struct CanvasSpace {
     follows_pointer: bool,
     keys: BodyKeys,
     document: Option<Rect>,
+    /// The view's edges the canvas's chrome covers ([`ViewTarget::covered`](super::ViewTarget::covered)).
+    covered: CoveredEdges,
     rulers: Option<CanvasRulers>,
     background: BackgroundPress,
     /// The canvas's id, under which its controls claim keys on the focused canvas.
@@ -74,6 +76,7 @@ impl CanvasSpace {
             follows_pointer: false,
             keys: BodyKeys::default(),
             document: None,
+            covered: CoveredEdges::default(),
             rulers: None,
             background: BackgroundPress::default(),
             canvas: None,
@@ -200,6 +203,19 @@ impl CanvasSpace {
     pub fn with_document_bounds(mut self, bounds: Option<Rect>) -> Self {
         self.document = bounds;
         self
+    }
+
+    /// This space with the view's edges that the canvas's chrome covers.
+    #[must_use]
+    pub(crate) fn with_covered(mut self, covered: CoveredEdges) -> Self {
+        self.covered = covered;
+        self
+    }
+
+    /// The view's edges the canvas's chrome covers, as the canvas's target gave them: the part of the view a limit that
+    /// keeps the document in sight keeps it in. Nothing covered for a space built with [`new`](Self::new).
+    pub(crate) fn covered(&self) -> CoveredEdges {
+        self.covered
     }
 
     /// This space with the rulers `rulers` published.
