@@ -1,7 +1,7 @@
 //! The brush Size row ([`BrushSizeField`]): a number field over a log slider.
 
 use craft_behavior::{NumberCodec, Reader};
-use craft_ui::contract::{Bind, EditResponse, Outcome, Props as _, Show as _};
+use craft_ui::contract::{Bind, EditResponse, Outcome, Props as _, Show as _, Tooltip};
 use craft_ui::form::SliderField;
 use craft_ui::runtime::env::{Env, Label, UnitKind};
 use craft_ui::text::RangeAlert;
@@ -64,6 +64,9 @@ pub struct BrushSizeField<'a> {
     /// How the slider's track spreads 1 to the maximum; a log track without it. Field, typing and steps stay in pixels.
     #[prop]
     scale: Option<SliderScale>,
+    /// The tooltip of the field and the slider, when the host has one.
+    #[prop(into)]
+    controls_tooltip: Option<Tooltip>,
     /// Text that is no whole number ("8 30", "8x", "abc") is an invalid entry, not the number it starts with: the size
     /// stays and [`BrushSizeOutput::invalid_entry`] reports it.
     #[prop(flag)]
@@ -73,12 +76,12 @@ pub struct BrushSizeField<'a> {
 impl<'a> BrushSizeField<'a> {
     /// A Size row named `label` over `diameter` pixels, 1 to `max` (the app's engine limit).
     pub fn new(label: impl Into<Label>, diameter: Bind<'a, f64>, max: f64) -> Self {
-        Self { label: label.into(), diameter, max, restore: None, available: true, scale: None, invalid_entries: false }
+        Self { label: label.into(), diameter, max, restore: None, available: true, scale: None, controls_tooltip: None, invalid_entries: false }
     }
 
     /// Shows the row and reports the new diameter.
     pub fn show(self, ui: &mut Ui) -> BrushSizeOutput {
-        let BrushSizeField { label, diameter, max, restore, available, scale, invalid_entries } = self;
+        let BrushSizeField { label, diameter, max, restore, available, scale, controls_tooltip, invalid_entries } = self;
         let max = if max.is_finite() { max.max(1.0) } else { 1.0 };
         let diameter = match restore.filter(|original| original.is_finite()) {
             Some(original) => diameter.reset(original.clamp(1.0, max)),
@@ -107,6 +110,10 @@ impl<'a> BrushSizeField<'a> {
         });
         let field =
             SliderField::new(label, diameter, 1.0..=max).scale(scale).step(1.0).truncate_typed().unit_kind(UnitKind::Pixels).number_codec(codec);
+        let field = match controls_tooltip {
+            Some(tooltip) => field.controls_tooltip(tooltip),
+            None => field,
+        };
         let field = if invalid_entries { field.invalid_entries() } else { field };
         // A size-limited but available brush still shows its value while disabled.
         let field = if available { field } else { field.blank_when_disabled() };

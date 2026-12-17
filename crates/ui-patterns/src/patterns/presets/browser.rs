@@ -36,7 +36,9 @@ use crate::runtime::env::{Env, Label};
 use crate::runtime::memory::Remember as _;
 use crate::runtime::{drag, focus};
 use crate::text::TextField;
-use crate::tile_grid::{CaptionPlace, CardMark, CardText, GridEvent, GridZoom, GroupHeads, TailRow, Tile, TileGrid, TileGroup, TileZoom};
+use crate::tile_grid::{
+    BadgeKind, BadgeSlot, CaptionPlace, CardMark, CardText, GridEvent, GridZoom, GroupHeads, TailRow, Tile, TileBadge, TileGrid, TileGroup, TileZoom,
+};
 use craft_behavior::{
     ColumnKey, ColumnWidth, DisplayOrder, DropOperation, EditEvent, GesturePhase, IconId, ItemSource, Mixed, Selection, SelectionChange,
     SelectionModel,
@@ -558,6 +560,11 @@ pub struct PresetBrowser<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 's
     /// column across its width.
     #[prop(quantity = "aspect ratio: a cell's width over the row height")]
     list_columns: Option<f32>,
+    /// With [`list_columns`](Self::list_columns), a list with groups flows too: under each group's header its presets
+    /// wrap across as many cells as the width holds (`List::flow_groups`), and a cell too narrow for a name cuts it
+    /// with an ellipsis.
+    #[prop(flag)]
+    grouped_columns: bool,
 }
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'a, K> {
@@ -615,6 +622,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser
             no_match: None,
             mark: None,
             list_columns: None,
+            grouped_columns: false,
         }
     }
 
@@ -1021,6 +1029,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
             no_match,
             mark,
             list_columns,
+            grouped_columns,
         } = self;
 
         let env = Env::of(ui);
@@ -1159,6 +1168,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 card_mark,
                 columns,
                 list_columns,
+                grouped_columns,
                 max_rows,
                 min_rows,
                 reorder,
@@ -1318,6 +1328,7 @@ struct ListProps<'p, 'a, K: 'static> {
     card_mark: CardMark,
     columns: u16,
     list_columns: Option<f32>,
+    grouped_columns: bool,
     max_rows: Option<u16>,
     min_rows: u16,
     reorder: Option<PresetReorder>,
@@ -1551,6 +1562,9 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             if let Some(name) = &row.accessible_name {
                 tile = tile.accessible_name(name.clone());
             }
+            if let Some((icon, name)) = &row.badge {
+                tile = tile.badge(TileBadge::new(BadgeSlot::EndTop, BadgeKind::Glyph(icon.clone()), Tone::Neutral, Some(Label::from(name.clone()))));
+            }
             let draw = paint(row, icx.row.selected);
             tile.thumb(row.preview.as_ref().map_or(aspect, |preview| preview.aspect), move |cx, rect| draw(cx, rect))
         });
@@ -1591,6 +1605,9 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         }
         if let Some(aspect) = props.list_columns {
             list = list.flow_columns(aspect);
+            if props.grouped_columns {
+                list = list.flow_groups();
+            }
         }
         if reorder.is_some() {
             list = list.reorder(ReorderRule::new().into_groups());
