@@ -589,7 +589,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 .footer(PresetFooterOptions::new().new_group(false))
                 .browser_id(browser_id)
                 .head(head)
-                .close_with(&close_now)
+                .close_flag(&close_now)
                 .tools(tools)
                 .band(band);
             if let Some(key) = resizable.clone() {

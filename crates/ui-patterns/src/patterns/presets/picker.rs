@@ -222,7 +222,8 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// Close after a focused field commits with Enter and leaves the submit intent available.
     #[prop]
     close_on_enter: bool,
-    /// A flag the host's `head` sets to close the popover in that pass (as a pick does), then the picker clears.
+    /// A flag the host's `head` sets to close the popover in that pass (as a pick does); the picker clears it.
+    #[prop]
     close_flag: Option<&'a std::cell::Cell<bool>>,
     /// The popover stays open under a modal layer opened above it (`Popover::stays_under_modal`): a range alert its
     /// head's field raised shows over it, and it is still open after OK.
@@ -270,13 +271,6 @@ struct Session {
 }
 
 impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
-    /// The popover closes in the pass `flag` is set (by the host's [`head`](Self::head), which runs inside the
-    /// popover), as a pick closes it; the picker clears the flag.
-    pub fn close_with(mut self, flag: &'a std::cell::Cell<bool>) -> Self {
-        self.close_flag = Some(flag);
-        self
-    }
-
     /// A picker with the same settings that borrows this one, so a composite whose body runs more than once in a
     /// pass (a wrapping row measures before it shows) shows a fresh picker in each run, as [`Bind::reborrowed`]
     /// hands on a binding. Bindings and the host's closures are borrowed; the rest is copied.
