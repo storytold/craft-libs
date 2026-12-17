@@ -201,7 +201,7 @@ pub enum SegmentKind {
 /// How [`add_anchors`] spaces its anchors along a segment.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AnchorSpacing {
-    /// This many, evenly spaced by length.
+    /// Up to this many, evenly spaced by length across the segment.
     Count(usize),
     /// One every this many points from the segment's start, none on its end.
     Distance(f64),
@@ -223,11 +223,13 @@ pub fn add_anchors(sp: &SubPath, which: SegmentKind, spacing: AnchorSpacing, cap
             continue;
         }
         let (count, step) = match spacing {
-            AnchorSpacing::Count(n) => (n, len / (n as f64 + 1.0)),
-            AnchorSpacing::Distance(d) if d > 0.0 => (((len / d).ceil() as usize).saturating_sub(1), d),
+            AnchorSpacing::Count(n) => {
+                let count = n.min(cap);
+                (count, len / (count as f64 + 1.0))
+            }
+            AnchorSpacing::Distance(d) if d > 0.0 => (((len / d).ceil() as usize).saturating_sub(1).min(cap), d),
             AnchorSpacing::Distance(_) => (0, 0.0),
         };
-        let count = count.min(cap);
         room = room.checked_sub(count)?;
         hits.extend((1..=count).map(|k| (seg, inv_arclen(&c, step * k as f64, len))));
     }

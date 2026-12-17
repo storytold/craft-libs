@@ -150,6 +150,7 @@ pub(crate) fn leaves(b: &mut Preset) -> Vec<Leaf<'_>> {
         "base.size.ramp.groove" Num 0.25..=32.0 => s.ramp.groove;
         "base.size.pointer_tip.x" Num 0.0..=64.0 => s.pointer_tip.x;
         "base.size.pointer_tip.y" Num 0.0..=64.0 => s.pointer_tip.y;
+        "base.size.pointer_tip.corner" Num 0.0..=64.0 => s.pointer_tip.corner;
         "base.size.float.width" Num 64.0..=1024.0 => s.float.width;
         "base.size.float.height" Num 48.0..=1024.0 => s.float.height;
         "base.size.window.cascade" Num 8.0..=96.0 => s.window.cascade;

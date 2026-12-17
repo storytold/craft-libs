@@ -75,6 +75,25 @@ impl Lazy {
         })
     }
 
+    /// Marks where the next child in the flow of `ui` starts as this child, without showing one: it takes no room and
+    /// no gap, and `reveal` glides the scroll area there. It is for a jump to content that always runs, shown by the
+    /// caller after the mark. The estimate is not used, and outside a scroll area it does nothing.
+    pub fn mark(self, ui: &mut Ui) {
+        let env = Env::of(ui);
+        let Some(view) = env.view().lazy_view() else { return };
+        let ctx = ui.ctx().clone();
+        let id = self.id(ui, &env);
+        if self.reveal {
+            crate::contract::queue_child_reveal(&ctx, view.owner, id);
+        }
+        // Only a real run places the children of its scroll area.
+        if !ui.is_sizing_pass() && !crate::runtime::measure::active(&ctx) {
+            let start = at_start(flow_region(ui, &env), ui.layout().prefer_right_to_left(), Vec2::ZERO);
+            let at = Rect::from_min_size(start, Vec2::ZERO);
+            lazy::place(&ctx, &view, id, at, at);
+        }
+    }
+
     /// The id of the child in `ui`, whose children are placed under `env`: under its scroll area, or under `ui`'s scope
     /// outside every scroll area.
     pub(super) fn id(&self, ui: &Ui, env: &Env) -> egui::Id {
@@ -366,15 +385,16 @@ fn build_place(
     wrap_line: Option<crate::runtime::env::ViewLine>,
 ) -> Place {
     let access = crate::runtime::egui::access::builds_nodes(ctx);
+    let layer = ui.layer_id();
     Place {
         room,
         clip: ui.clip_rect(),
-        layer: ui.layer_id(),
+        layer,
         layout: *ui.layout(),
         pixels_per_point: ctx.pixels_per_point(),
         atlas: ctx.fonts(|fonts| fonts.atlas_generation()),
         access,
-        access_map: access.then(|| crate::runtime::egui::areas::to_parent(ctx, ui.layer_id())).flatten(),
+        access_map: access.then(|| crate::runtime::egui::areas::to_parent(ctx, layer)).flatten(),
         opacity: ui.opacity(),
         overlay_exiting: real && memo && crate::runtime::overlay::drawing_exiting(ctx),
         env: env.key,

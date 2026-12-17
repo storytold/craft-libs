@@ -75,6 +75,9 @@ pub struct PointerFrame {
     pub time: f64,
     /// The device.
     pub kind: PointerKind,
+    /// The device identified by the platform. `None` is unknown: in particular, the legacy
+    /// mouse fallback in `kind` does not prove a mouse when a tablet hook is unavailable.
+    pub verified_kind: Option<PointerKind>,
     /// Pressure and tilt of the current contact.
     pub sample: Option<PointerSample>,
     /// The two-finger gesture.
@@ -322,6 +325,9 @@ pub(crate) struct Shapes {
     /// running pass and the last: such a widget lies under every widget and shape on its layer and stands for none.
     this_grounds: IdSet,
     last_grounds: IdSet,
+    /// The components of the running pass and the last that are controls but take no press now (disabled, loading).
+    this_idle_controls: IdSet,
+    last_idle_controls: IdSet,
     /// The screen rects the running pass's components follow the pointer in ([`follows_pointer`]): a move there runs a
     /// pass whatever lies under it.
     this_follows: Vec<Rect>,
@@ -519,6 +525,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         multi_tap: tap,
         time: read.time,
         kind: read.kind,
+        verified_kind: read.verified_kind,
         sample: read.sample,
         multi_touch: read.multi_touch.map(|(translation, zoom, rotation, center)| MultiTouch::new(translation, zoom, rotation, center)),
         scroll,
@@ -546,7 +553,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
     // brings pointer events.
     if let Some(frame) = &pass_pointer.frame {
         inputs::observe(ctx, Input::Modifiers, frame.mods);
-        inputs::observe(ctx, Input::Pointer, (frame.pos, frame.buttons, pass_pointer.hover, pass_pointer.primary_down));
+        inputs::observe(ctx, Input::Pointer, (frame.pos, frame.buttons, pass_pointer.hover, pass_pointer.primary_down, frame.verified_kind));
         let events = frame.delta != Vec2::ZERO
             || frame.press.is_some()
             || frame.release.is_some()
@@ -585,6 +592,8 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         shapes.this_parents.clear();
         shapes.running.clear();
         shapes.this_follows.clear();
+        std::mem::swap(&mut shapes.last_idle_controls, &mut shapes.this_idle_controls);
+        shapes.this_idle_controls.clear();
         shapes.next = 0;
         shapes.hover = None;
         shapes.winner = None;
@@ -807,6 +816,7 @@ pub(crate) fn frame_raw(ctx: &Context) -> PointerFrame {
         multi_tap: None,
         time: 0.0,
         kind: PointerKind::Mouse,
+        verified_kind: None,
         sample: None,
         multi_touch: None,
         scroll: Vec2::ZERO,
@@ -1007,6 +1017,20 @@ pub(crate) fn record_layer_widget(ctx: &Context, widget: Id) {
     PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| {
         record.this_grounds.insert(widget);
     });
+}
+
+/// Records that the component `id` is a control that takes no press now (disabled, loading): its shapes only hover,
+/// yet they cover what lies beneath them.
+pub(crate) fn record_idle_control(ctx: &Context, id: Id) {
+    crate::runtime::replay::journal(ctx, || id, |ctx, &id| record_idle_control(ctx, id));
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| {
+        record.this_idle_controls.insert(id);
+    });
+}
+
+/// Whether last pass showed the component `id` as a control that takes no press ([`record_idle_control`]).
+pub(crate) fn idle_control(ctx: &Context, id: Id) -> bool {
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| record.last_idle_controls.contains(&id))
 }
 
 /// Holds `rect` on `ui`'s layer for the root `id`: a shape there takes a click and a drag, so the roots registered on
@@ -1526,6 +1550,15 @@ fn press_winners_with(ctx: &Context, at: Pos2, targets: PressTargets, button: Po
     let found = under.press;
     PerViewport::<Shapes>::with(ctx, viewport, |record| record.winner = Some((at, targets, button, mods, under)));
     found
+}
+
+/// What lies under `at` in the running pass's viewport for a primary press there with egui's press targets `targets`:
+/// the press winners, under the press's captured modifiers, the shape that hovers beside them and the roots there.
+pub(crate) fn under_at(ctx: &Context, at: Pos2, targets: PressTargets) -> Under {
+    let viewport = pass::current_viewport(ctx);
+    let held = frame_raw(ctx).mods;
+    let mods = PerViewport::<Memory>::with(ctx, viewport, |memory| memory.primary_press_mods.unwrap_or(held));
+    find_under(ctx, viewport, at, targets, Some((PointerButton::Primary, mods)))
 }
 
 /// The primary press's owner, or the predicted owner when queried without a primary press in this pass.

@@ -14,7 +14,7 @@ use crate::buttons::IconButton;
 use crate::contract::overlay::{Popup, Trigger};
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, CollectionEvent, Common, Component, Cx, Edit as _, EditResponse, Entry, Focus as _, InBar, LeadOnOpen, LeadSource,
-    MeasureCx, Numeric, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, PopupHandle, PopupKind, Props as _, Role, Show as _,
+    MeasureCx, Name, Numeric, Overlay, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _, PopupHandle, PopupKind, Props as _, Role, Show as _,
     ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _, lead_position, step_stop, step_stops,
 };
 use crate::display::{Divider, Shade, Text};
@@ -124,6 +124,29 @@ impl<'a, T> SearchKept<'a, T> {
     }
 }
 
+/// The accessible name of a select that names itself after the value its face shows: a filter's "{type} filter type".
+struct NamedBy<'a, T>(Box<dyn Fn(&T) -> Label + 'a>);
+
+impl<'a, T> NamedBy<'a, T> {
+    /// Names the select `named` gives for the value its face shows.
+    fn new(named: impl Fn(&T) -> Label + 'a) -> Self {
+        NamedBy(Box::new(named))
+    }
+}
+
+/// The tooltip text a select describes itself with for the value its face shows, or none: a filter's tooltip for one type.
+struct DescribedBy<'a, T>(Box<Describe<'a, T>>);
+
+/// The closure behind [`DescribedBy`].
+type Describe<'a, T> = dyn Fn(&T) -> Option<Label> + 'a;
+
+impl<'a, T> DescribedBy<'a, T> {
+    /// Describes the select with the text `described` gives for the value its face shows.
+    fn new(described: impl Fn(&T) -> Option<Label> + 'a) -> Self {
+        DescribedBy(Box::new(described))
+    }
+}
+
 /// The rows of the menu a select's popup header opens: the host's menu body.
 struct HeaderMenu<'a>(Box<HeaderRows<'a>>);
 
@@ -153,7 +176,9 @@ impl<'a> ListActions<'a> {
 /// arrow keys, Home and End step the pick through the stepped entries ([`Entry::stepped`]), and so does the wheel over
 /// the field, open or closed, one entry a notch; from a value that is none of them, forward lands on the first and back
 /// on the last; with [`no_wheel_when_focused`](Select::no_wheel_when_focused) the wheel steps it only while the select
-/// has no focus and its list is closed. The field is as wide as its widest entry, placeholder or mixed word, at least a
+/// has no focus and its list is closed, and [`no_wheel_picking`](Select::no_wheel_picking) disables wheel picks and
+/// previews on the face whether the list is open or closed. The open list still scrolls normally. The field is as wide
+/// as its widest entry, placeholder or mixed word, at least a
 /// field length, so it keeps its width whichever is shown. A content-sized select fits that widest face, up to a field
 /// length; a longer one elides. A [`number_cell`](Select::number_cell) select is one number cell wide, as a number
 /// field is. A wheel run over the closed field is one edit gesture, committed when the wheel gesture ends; over the
@@ -201,6 +226,9 @@ pub struct Select<'a, T: Value + 'static> {
     /// if supplied, receives the bound value. This adds no option to the list.
     #[prop(into)]
     unlisted_label: Option<Label>,
+    /// Shown, muted, and read as the accessible value while the value is mixed; the pickers' "Mixed" without it.
+    #[prop(into)]
+    mixed_label: Option<Label>,
     /// Adds the host's content to each entry's row.
     #[prop(func = "Fn(&T, ListRow<'a>) -> ListRow<'a>")]
     decorate: Option<RowDress<'a, T>>,
@@ -250,6 +278,16 @@ pub struct Select<'a, T: Value + 'static> {
     /// focus it steps the pick as usual. The keys still step it.
     #[prop(flag)]
     no_wheel_when_focused: bool,
+    /// While the pointer gave it focus (a pick from the list, a click), the field's focus edge takes `line.focus_pick`
+    /// in place of `line.focus`, at standard contrast: the colour an app pins for its reference look. Keyboard focus
+    /// and high contrast keep `line.focus`.
+    #[style_key]
+    #[prop(flag)]
+    pick_focus_edge: bool,
+    /// The wheel over the face does not pick or preview an entry, whether the list is open or closed. The open list
+    /// still scrolls normally; pointer and keyboard selection still work.
+    #[prop(flag)]
+    no_wheel_picking: bool,
     /// How the closed box looks and how wide it is.
     #[style_key]
     #[prop]
@@ -257,6 +295,24 @@ pub struct Select<'a, T: Value + 'static> {
     /// The glyph a [`SelectLook::Mark`] face shows after its text, in place of the chevron.
     #[prop]
     mark: Option<IconSpec<'static>>,
+    /// An icon the closed face shows before its text whichever entry is picked, in the chevron's ink (dimmed with it
+    /// while the select is disabled): a filter's magnifier. It takes the place of the picked entry's own icon on the
+    /// face, the box makes room for it, and the open list's rows keep their entries' icons.
+    #[prop(into)]
+    face_icon: Option<IconSpec<'static>>,
+    /// The accessible name for the value the face shows, given that value. It is read after this pass's keys, wheel
+    /// and AccessKit actions moved the pick, so the name follows the face in the same frame. It stands in for the
+    /// label (and an enclosing field label) as the node's name while the value is set; a mixed value keeps the label.
+    /// The label still names the edits and the open list.
+    #[prop(func = "Fn(&T) -> Label")]
+    named_by: Option<NamedBy<'a, T>>,
+    /// The tooltip text that describes the node for the value the face shows, given that value, or none. It is read
+    /// after this pass's keys, wheel and AccessKit actions moved the pick, as [`named_by`](Select::named_by) is, and
+    /// stands in for the tooltip as the description while the value is set: with text the node is described by it,
+    /// with none by its value, as a select without a tooltip is. Give the hover tooltip too, for the value before the
+    /// pass; the description follows the face in the frame the pick moves.
+    #[prop(func = "Fn(&T) -> Option<Label>")]
+    described_by: Option<DescribedBy<'a, T>>,
     /// The notches the wheel turned over the open list this pass, as a count and whether forward; the list steps them
     /// over the entries its search query leaves shown and leads with the entry they reach.
     wheeled: Option<(usize, bool)>,
@@ -278,6 +334,7 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             list_width: None,
             placeholder: None,
             unlisted_label: None,
+            mixed_label: None,
             decorate: None,
             picture: None,
             picture_only: false,
@@ -288,8 +345,13 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             list_actions: None,
             number_cell: false,
             no_wheel_when_focused: false,
+            pick_focus_edge: false,
+            no_wheel_picking: false,
             look: SelectLook::Field,
             mark: None,
+            face_icon: None,
+            named_by: None,
+            described_by: None,
             wheeled: None,
         }
         .label(label)
@@ -306,6 +368,11 @@ impl<'a, T: Value + 'static> Select<'a, T> {
         }
     }
 
+    /// The unresolved word a mixed value shows: the [`mixed_label`](Select::mixed_label), else the pickers' word.
+    fn mixed_word(&self, words: &PickerWords) -> Label {
+        self.mixed_label.clone().unwrap_or_else(|| words.mixed.clone())
+    }
+
     /// The unresolved face text and whether it stands in for a pick.
     fn shown<'s>(&'s self, value: Option<&T>, mixed: &'s Label) -> (Option<&'s Label>, bool) {
         match self.position(value) {
@@ -320,9 +387,14 @@ impl<'a, T: Value + 'static> Select<'a, T> {
         self.look.fits_pick() || fits(sizing, in_bar)
     }
 
-    /// The face of `text`, with the picture's room before it, or the picture alone, when the select has a picture.
+    /// The face of `text`, with the face icon's and the picture's room before it, or the picture alone, when the select
+    /// has a picture.
     fn sized_face(&self, text: Label, picture: bool, fit: bool) -> SelectFace<'static> {
         let face = self.marked(SelectFace::new(text).fit(fit).role(self.look.role()));
+        let face = match self.face_icon.clone() {
+            Some(icon) => face.leading(icon),
+            None => face,
+        };
         if self.picture.is_some() && picture { face.thumb(self.picture_aspect, |_, _| {}).name(!self.picture_only) } else { face }
     }
 
@@ -398,6 +470,23 @@ fn borderless(cx: &StyleCx<'_>, fill: craft_theme::Rgba) -> SurfaceLook {
     SurfaceLook::new(fill).radius(cx.surface(SurfaceKind::Well).radius).border(edge, cx.tokens.stroke.thin).border_replaces_edge()
 }
 
+/// `look` with its focus edge in `line.focus_pick` while the focus is not the keyboard's (no focus ring), at standard
+/// contrast; the keyboard's focus keeps `line.focus`.
+fn pick_focus_edge(cx: &StyleCx<'_>, mut look: SurfaceLook) -> SurfaceLook {
+    if cx.contrast() != craft_theme::Contrast::Standard {
+        return look;
+    }
+    let line = &cx.tokens.color.line;
+    let (focus, pick) = (cx.color(line.focus), cx.color(line.focus_pick));
+    if let Some(edge) = &mut look.border
+        && let Some(at) = edge.when.iter().position(|(mask, _)| mask.0 == Flags::FOCUSED)
+    {
+        edge.when[at].1 = pick;
+        edge.when.insert(at, ((Flags::FOCUSED | Flags::FOCUS_VISIBLE).into(), focus));
+    }
+    look
+}
+
 /// The closed box of a [`SelectLook::Mark`] select: no fill at rest, the hover fill under the pointer, and no edge, so
 /// the framework's focus ring marks keyboard focus.
 fn label_box(cx: &StyleCx<'_>) -> SurfaceLook {
@@ -443,6 +532,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             SelectLook::Filled => (borderless(cx, cx.tokens.color.surface.control), 0.0),
             SelectLook::Mark => (label_box(cx), 0.0),
         };
+        let surface = if key.pick_focus_edge { pick_focus_edge(cx, surface) } else { surface };
         let role = key.look.role();
         SelectStyle {
             surface,
@@ -464,7 +554,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
     /// cell's width with [`number_cell`](Select::number_cell). The widest face is kept across passes while the faces'
     /// texts and pictures stay the same (`MeasureCx::kept`).
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let mixed = cx.words::<PickerWords>().mixed.clone();
+        let mixed = self.mixed_word(&cx.words::<PickerWords>());
         let fit = self.fits(cx.resolved.sizing(), cx.env.get::<InBar>().0);
         let face = |(text, picture): (Label, bool)| cx.face(self.sized_face(text, picture, fit));
         let size = if self.look.fits_pick() {
@@ -476,7 +566,7 @@ impl<T: Value + 'static> Component for Select<'_, T> {
             let texts = entries.chain(unlisted.map(|text| (text, !muted))).chain(std::iter::once((&mixed, false)));
             let faces: Vec<(Label, bool)> = texts.map(|(text, picture)| (cx.env.resolve(text), picture)).collect();
             let picture = self.picture.is_some().then(|| (self.picture_only, self.picture_aspect.of(1.0).to_bits()));
-            let key = (faces.iter().map(|(text, picture)| (text.as_str(), *picture)).collect::<Vec<_>>(), fit, picture);
+            let key = (faces.iter().map(|(text, picture)| (text.as_str(), *picture)).collect::<Vec<_>>(), fit, picture, self.face_icon.is_some());
             cx.kept(key, || faces.iter().cloned().map(face).fold(Vec2::ZERO, Vec2::max))
         };
         let width = if self.number_cell { cx.style.cell } else { size.x.max(cx.style.least_width) };
@@ -521,9 +611,9 @@ impl<T: Value + 'static> Component for Select<'_, T> {
         // forward (as a combo box and a tab strip step). Closed, the notches are a run the gesture's end share, which
         // has no scroll, commits. Open, they only preview, as the keys do, and the list's pick, Tab, Escape or a press
         // outside ends the gesture; a run left from the closed field is committed first. A select that keeps the wheel
-        // out while it has focus takes the notches and drops them; a new gesture's start still commits a run left open,
-        // as does a start that is only part of a notch.
-        let wheel_held = self.no_wheel_when_focused && (cx.is_focused() || list.is_open(cx));
+        // out while it has focus takes the notches and drops them; no_wheel_picking does so whether open or closed.
+        // A new gesture's start still commits a run left open, as does a start that is only part of a notch.
+        let wheel_held = self.no_wheel_picking || (self.no_wheel_when_focused && (cx.is_focused() || list.is_open(cx)));
         if let Some(wheel) = cx.take_value_wheel() {
             let stepless = wheel.scroll.x == 0.0 && wheel.scroll.y == 0.0;
             if matches!(wheel.phase, WheelPhase::End) || ((wheel_held || stepless) && matches!(wheel.phase, WheelPhase::Start)) {
@@ -551,29 +641,56 @@ impl<T: Value + 'static> Component for Select<'_, T> {
     }
 
     /// The picked entry's place among the entries that can be picked, shown as its label, so AccessKit steps and sets it.
-    /// A value that names no entry reads as its unlisted label or placeholder, as shown on the face. Without a tooltip the
-    /// shown value is also the description, after `Common.description` when given.
+    /// A held entry that cannot be picked (a disabled one) has no place among them but still reads as its label. A value
+    /// that names no entry reads as its unlisted label or placeholder, and a mixed value as its mixed word, as shown on
+    /// the face. Without a tooltip (or with `described_by` giving none for it) the shown value of a set value is also the
+    /// description, after `Common.description` when given; `described_by`'s text describes it otherwise.
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let stops = step_stops(self.entries);
         let range = 0.0..=stops.len().saturating_sub(1) as f64;
         let held = self.position(cx.value());
-        let unlisted = self.unlisted_face().0.filter(|_| held.is_none() && cx.value().is_some());
-        let numeric = match held.and_then(|held| stops.iter().position(|&stop| stop == held)) {
-            Some(at) => Numeric::new(at as f64, range).text(cx.env.resolve(self.entries[stops[at]].label()).as_str()),
-            None => match unlisted {
+        let unheld = match cx.value() {
+            Some(_) => self.unlisted_face().0.cloned().filter(|_| held.is_none()),
+            None => Some(self.mixed_word(&cx.words::<PickerWords>())),
+        };
+        let numeric = match (held, held.and_then(|held| stops.iter().position(|&stop| stop == held))) {
+            (_, Some(at)) => Numeric::new(at as f64, range).text(cx.env.resolve(self.entries[stops[at]].label()).as_str()),
+            (Some(held), None) => Numeric::empty(range).text(cx.env.resolve(self.entries[held].label()).as_str()),
+            (None, None) => match &unheld {
                 Some(text) => Numeric::empty(range).text(cx.env.resolve(text).as_str()),
                 None => Numeric::empty(range),
             },
         };
+        let unlisted = unheld.as_ref().filter(|_| cx.value().is_some());
         // A select with a tooltip keeps it as its description, as every control does; one without describes its value.
-        if cx.resolved.tooltip.is_none()
-            && let Some(text) = held.map(|at| cx.env.resolve(self.entries[at].label())).or_else(|| unlisted.map(|label| cx.env.resolve(label)))
+        // `described_by` decides that for the value shown after this pass's input, in place of the tooltip given before it.
+        let tipped = match (&self.described_by, cx.value()) {
+            (Some(described), Some(value)) => match (described.0)(value) {
+                Some(tip) => {
+                    if cx.resolved.description.is_none() {
+                        access.description(cx.env.resolve(&tip).as_str().to_owned());
+                    }
+                    true
+                }
+                None => {
+                    // No text for this value: the hover tooltip given for the value before the pass does not describe it.
+                    access.untipped();
+                    false
+                }
+            },
+            _ => cx.resolved.tooltip.is_some(),
+        };
+        if !tipped && let Some(text) = held.map(|at| cx.env.resolve(self.entries[at].label())).or_else(|| unlisted.map(|label| cx.env.resolve(label)))
         {
             let value = text.as_str();
             let description = cx.resolved.description.map_or_else(|| value.to_owned(), |description| format!("{description}. {value}"));
             access.description(description);
         }
         access.numeric(numeric.step(1.0));
+        if let (Some(named), Some(value)) = (&self.named_by, cx.value()) {
+            // The name stands in for an enclosing field label too, which then describes the node.
+            access.name(Name::Text(cx.env.resolve(&(named.0)(value)).as_str().to_owned())).keeps_name();
+        }
     }
 
     /// The listbox: one option row per entry, a separator row for a separator, the picked entry's row selected. Each row the
@@ -736,11 +853,11 @@ impl<T: Value + 'static> Component for Select<'_, T> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let held = self.position(cx.value());
-        let mixed = cx.words::<PickerWords>().mixed.clone();
+        let mixed = self.mixed_word(&cx.words::<PickerWords>());
         let (text, muted) = self.shown(cx.value(), &mixed);
         let text = text.map_or(Label::Empty, |text| cx.env.resolve(text));
         let mut face = self.marked(SelectFace::new(text).fit(self.fits(cx.resolved.sizing(), cx.env.get::<InBar>().0)).role(self.look.role()));
-        if let Some(icon) = held.and_then(|at| self.entries[at].icon_spec()) {
+        if let Some(icon) = self.face_icon.as_ref().or_else(|| held.and_then(|at| self.entries[at].icon_spec())) {
             face = face.leading(icon.clone());
         }
         let pictured = held.and_then(|at| self.entries[at].value()).or(cx.value().filter(|_| !muted));

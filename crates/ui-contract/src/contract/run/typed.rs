@@ -373,7 +373,7 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
     }
 
     fn text(&mut self, ui: &mut Ui, step: &mut crate::contract::text::TextStep, keys: focus::KeyUse, rtl: bool, ink: egui::Color32, underline: f32) {
-        crate::contract::text::run(self.cx, ui, step, keys, rtl, (ink, underline));
+        crate::contract::text::run(self.cx, ui, step, keys, rtl, (ink, underline), self.comp.scrub());
     }
 
     fn editor(&mut self, ui: &mut Ui, step: &mut crate::contract::text::TextStep, keys: focus::KeyUse) {
@@ -799,7 +799,7 @@ pub(crate) fn paint_face<C: Show>(
     // A face shows its own inputs as `steps::state` reads them for a component: a checked check box takes the on
     // look, a selected face the selected one.
     let flags = part_state.flags | source.flags | steps::value_flags(&face, &cx);
-    let on = f32::from(u8::from(flags.intersects(crate::style::Flags::ON)));
+    let on = f32::from(u8::from(flags.intersects(crate::style::Flags::ON) || source.on_look));
     let state = StateSet::new(part_state.state, flags, crate::style::StateMix::new(part_state.t.hover, part_state.t.press, on));
     cx.core.state = state;
     cx.core.stated = true;
@@ -822,6 +822,7 @@ pub(crate) fn paint_face<C: Show>(
             text: None,
             muted: None,
             flags: crate::style::Flags::empty(),
+            on_look: false,
             enabled: step1.enabled && source.enabled,
             read_only: resolved.read_only,
             size: step1.size,
@@ -1039,7 +1040,7 @@ fn report_member(core: &CxCore<'_>, access: &Access, node: &MemberNode, role: cr
     };
     let mut sub = SubNode::new(node.part, access.role.unwrap_or(role));
     sub.name = name;
-    sub.description = access.description.clone();
+    sub.description = access.description.clone().or_else(|| core.resolved.description.map(str::to_owned));
     sub.value = access.value.clone();
     sub.color = access.color;
     sub.numeric = access.numeric.clone();

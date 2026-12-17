@@ -2,7 +2,7 @@
 
 use super::hit::{CaptionRegions, HitSink, with_exclusive};
 use super::native::{WindowAction, act};
-use super::placement::placement_of;
+use super::placement::{StandardRestart, placement_of};
 use super::shell::{base_shell, shell_of, window_info};
 use super::spec::frame_of;
 use super::{Record, keep_root_frame, shared};
@@ -72,6 +72,12 @@ impl WindowHost {
     /// The viewport the running pass is for.
     pub fn current(&self) -> ViewportId {
         pass::current_viewport(&self.ctx)
+    }
+
+    /// The number of the root window's frame, which a child window's pass shares.
+    #[doc(hidden)]
+    pub fn root_frame(&self) -> u64 {
+        pass::root_frame_nr(&self.ctx)
     }
 
     /// The shell as the running viewport sees it.
@@ -360,6 +366,13 @@ impl WindowHost {
         act(&self.ctx, viewport, action)
     }
 
+    /// The root's Standard placement before its current full-screen entry, available after the
+    /// integration has called `Context::on_exit`. An app can use it in its final save to restart
+    /// windowed. It is absent during ordinary saves or if the root had no observed Standard state.
+    pub fn standard_for_graceful_restart(&self) -> Option<StandardRestart> {
+        shared(&self.ctx, |shared| shared.standard_restart.for_graceful_restart())
+    }
+
     /// The system pointer in desktop points, as the platform tells it or, failing that, as the window a drag
     /// started in saw it.
     pub fn desktop_pointer(&self) -> Option<Pos2> {
@@ -431,6 +444,15 @@ impl WindowHost {
         placement_of(&self.ctx, &super::viewport::at_known(&self.ctx, viewport, facts), previous)
     }
 
+    /// The placement after the child's changed geometry is recorded, without overlaying commands queued earlier
+    /// in this root frame. Unchanged report axes retain their known values. Used to merge app edits with new OS
+    /// geometry before correcting commands already sent in this frame.
+    #[doc(hidden)]
+    pub fn observed_placement(&self, viewport: ViewportId, previous: Option<Placement>) -> Option<Placement> {
+        let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
+        placement_of(&self.ctx, &super::viewport::at_recorded(&self.ctx, viewport, facts, false), previous)
+    }
+
     /// The connected monitors, in desktop pixels; none where the platform does not list them.
     /// [`Monitor::points_at`] gives one in the points of a window ([`WindowFacts::scale`]).
     pub fn monitors(&self) -> Vec<Monitor> {
@@ -464,6 +486,24 @@ impl WindowHost {
         }
         sent &= act(&self.ctx, viewport, WindowAction::SetOuterPosition(outer.min));
         sent & act(&self.ctx, viewport, WindowAction::SetInnerSize(inner))
+    }
+
+    /// After `viewport`'s pass, sends its window to position `pos` and inner size `size`, within its size limits, where
+    /// they differ from its known place with the latest position and size sent in this root frame. `None` skips that
+    /// value. The host skips both while the window is minimized, maximized or full screen, or during a move gesture.
+    /// Returns the clamped size even when no size command goes out, or `None` if `size` was omitted.
+    #[doc(hidden)]
+    pub fn keep_merged(&self, viewport: ViewportId, pos: Option<Pos2>, size: Option<Vec2>) -> Option<Vec2> {
+        self.keep_merged_with_status(viewport, pos, size).1
+    }
+
+    /// Like [`Self::keep_merged`], returning whether all requested geometry was accepted alongside the clamped size.
+    /// An unknown or held window returns false. A request for a supported value the window already has succeeds
+    /// without a command. On a backend without window positions, a position request returns false and any requested
+    /// size is handled independently.
+    #[doc(hidden)]
+    pub fn keep_merged_with_status(&self, viewport: ViewportId, pos: Option<Pos2>, size: Option<Vec2>) -> (bool, Option<Vec2>) {
+        super::viewport::keep_merged(&self.ctx, viewport, pos, size)
     }
 
     /// The viewport of the container `id` while its window is open.

@@ -17,13 +17,13 @@ use craft_ui::contract::{
 };
 use craft_ui::display::Text;
 use craft_ui::layout_components::Row;
-use craft_ui::list::List;
-use craft_ui::runtime::env::{Env, Label};
+use craft_ui::list::{HoverTint, List, SelectedTint};
+use craft_ui::runtime::env::{Env, Label, with_env};
 use egui::Ui;
 
 use super::Session;
 use super::context::PanelContext;
-use super::drag::{LayersDrag, accepts_drop, accepts_gap, accepts_part_drop, clip_cursor, host_drop_place, layer_drop};
+use super::drag::{LayersDrag, accepts_drop, accepts_gap, accepts_part_drop, clip_cursor, host_drop_place, layer_drop, mask_release_event, own_mask};
 use super::events::{LayerDrop, LayerMove, LayersEvent};
 use super::row::{EYE, LOCK, NAME, build_row};
 use crate::ui::tree::{LayerRowKey, LayerTree};
@@ -104,19 +104,46 @@ pub(super) fn show_body<T: LayerTree>(
         list = list.reveal(key);
     }
     let mut hovered = None;
-    let out = list.show_items(ui, rows, &mut |key, item| {
-        if item.row.hovered
-            && let LayerRowKey::Layer(id) = key
-        {
-            hovered = Some(id.clone());
-        }
-        let row = build_row(cx, key).cells(item.cells()).state(item.row.clone());
-        match rows.rows().get(item.at) {
-            Some(shown) if shown.has_children => row.depth(shown.paint_depth).group(shown.open),
-            Some(shown) => row.depth(shown.paint_depth),
-            None => row,
-        }
-    });
+    // The rows shown while the panel's own mask thumbnail is dragged, to find the one under a release no target takes.
+    let mask_drag = craft_ui::runtime::drag::active::<LayersDrag<T::Id>>(&ctx).is_some_and(|drag| own_mask(list_id, &drag).is_some());
+    let mut mask_rows = Vec::new();
+    let show_rows = |ui: &mut Ui| {
+        list.show_items(ui, rows, &mut |key, item| {
+            if item.row.hovered
+                && let LayerRowKey::Layer(id) = key
+            {
+                hovered = Some(id.clone());
+            }
+            // The list may build a row more than once in a pass; the last build is where it shows.
+            if mask_drag {
+                mask_rows.retain(|(shown, _): &(LayerRowKey<T::Id>, egui::Rect)| shown != key);
+                mask_rows.push((key.clone(), item.rect));
+            }
+            let row = build_row(cx, key).cells(item.cells()).state(item.row.clone());
+            match rows.rows().get(item.at) {
+                Some(shown) if shown.has_children => row.depth(shown.paint_depth).group(shown.open),
+                Some(shown) => row.depth(shown.paint_depth),
+                None => row,
+            }
+        })
+    };
+    // A host's tints (LayersPanel::hover_tint, LayersPanel::selected_tint) stand on the rows' scope alone: other lists in
+    // the app keep the theme's fills. Without a tint the rows draw exactly as before.
+    let out = match (cx.hover_tint, cx.selected_tint) {
+        (None, None) => show_rows(ui),
+        (hover, selected) => with_env(
+            ui,
+            |overrides| {
+                if let Some(color) = hover {
+                    overrides.values.set(HoverTint::new(color));
+                }
+                if let Some(color) = selected {
+                    overrides.values.set(SelectedTint::new(color));
+                }
+            },
+            show_rows,
+        ),
+    };
 
     // The memoized order is the only filtering truth. Keep the list present even with no
     // rows: it owns selection, keys, drops, focus and the empty-area menu. This nonallocating,
@@ -149,7 +176,32 @@ pub(super) fn show_body<T: LayerTree>(
     };
     let selection_changed = out.events.iter().any(|event| matches!(event, CollectionEvent::Selection { .. }));
     let list_events = out.events;
-    map_events(cx, order, &parent_of, relaxed, lock_name, session, list_events, &mut events);
+    let primary_click = ui.ctx().input(|input| input.pointer.primary_pressed() || input.pointer.primary_released());
+    map_events(cx, order, &parent_of, relaxed, lock_name, session, list_events, primary_click, &mut events);
+    if mask_drag {
+        // A row counts where it shows: inside the list and its clip.
+        let shown = out.response.rect.intersect(ui.clip_rect());
+        // A pass that sees no pointer in the window (it left, and a release there reaches no position) keeps no rows, so
+        // such a release is over none. A touch lift or a pen leaving while pressed sends the release and the pointer's
+        // departure together, which clears the position: a release with a position, after a pass that had the pointer in
+        // the window, still counts as in it.
+        let (now_in, released_at) = ctx.input(|input| {
+            let released = input.events.iter().any(|event| matches!(event, egui::Event::PointerButton { pressed: false, .. }));
+            (input.pointer.latest_pos().is_some(), released)
+        });
+        let in_window = now_in || (released_at && session.mask_pointer_in);
+        session.mask_pointer_in = now_in;
+        session.mask_rows =
+            if in_window { mask_rows.into_iter().map(|(key, rect)| (key.layer().clone(), rect.intersect(shown))).collect() } else { Vec::new() };
+    } else if !session.mask_rows.is_empty() {
+        let layer = out.response.layer_id;
+        // A release over a layer above the list, a floating area or a modal, is not over the rows under it.
+        let released = craft_ui::runtime::drag::ended_with::<LayersDrag<T::Id>>(&ctx, layer).filter(|end| {
+            let screen = ctx.layer_transform_to_global(layer).map_or(end.at, |map| map * end.at);
+            ctx.layer_id_at(screen) == Some(layer)
+        });
+        events.extend(mask_release_event(list_id, released, &std::mem::take(&mut session.mask_rows)));
+    }
     if selection_changed {
         let mut layers: Vec<T::Id> = Vec::new();
         for key in &selection.items {

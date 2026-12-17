@@ -8,8 +8,8 @@ use craft_keymap::{Chord, Key as ChordKey, Mods, Overrides};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::{
     Autoscroll, Canvas, CanvasScrollbars, CanvasTool, ContextRequest, CropOverlay, HandTool, Momentary, MomentaryCommands, MomentaryKeys,
-    MomentaryTool, NavigationOptions, ScrollBounds, Snap, StandInKey, ToolAction, ToolClaims, ToolContext, ToolHost, ToolInput, ToolKey, ToolPath,
-    ToolPointer, ToolRegion, ViewTarget, canvas_space, tool_pass,
+    MomentaryTool, NavigationOptions, ReadoutCorner, ScrollBounds, Snap, StandInKey, ToolAction, ToolClaims, ToolContext, ToolHost, ToolHostResponse,
+    ToolInput, ToolKey, ToolPath, ToolPointer, ToolRegion, ViewTarget, canvas_space, tool_pass,
 };
 use craft_ui::canvas_controls::Measure;
 use craft_ui::contract::tooltip::DELAY;
@@ -461,12 +461,185 @@ impl CanvasTool for Band {
     }
 }
 
+#[derive(Default)]
+struct PointerScroller {
+    sampled: Vec<Point>,
+    inset: f32,
+    snaps: bool,
+}
+
+impl CanvasTool for PointerScroller {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.sampled.push(cx.space().expect("the document view").view.to_doc(pointer.pos));
+        if self.snaps {
+            let mut targets = SnapTargets::new();
+            targets.add(SnapTarget::new(Axis::Y, 100.0, SnapKind::LayerEdge));
+            let (_, lines) = targets.snap_rect(craft_behavior::kurbo::Rect::new(99.0, 0.0, 109.0, 10.0), 2.0);
+            cx.add_snapped(lines);
+        }
+    }
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn pointer_autoscroll_area(&self, mut view: Rect, _: &craft_ui::runtime::env::Env) -> Option<Rect> {
+        view.max -= Vec2::splat(self.inset);
+        Some(view)
+    }
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Freehand("the probe samples the pointer")
+    }
+}
+
+#[trial]
+fn pointer_autoscroll_samples_the_moved_view_and_steps_only_for_pointer_events() {
+    let tool = Rc::new(RefCell::new(PointerScroller::default()));
+    let (mut fixture, view) = scroll_canvas(Rc::clone(&tool), 0.0);
+    fixture.pixels_per_point(1.0).settle();
+    let initial = view.get().expect("the canvas ran");
+    let inside = Pos2::new(initial.rect.right() - 1.0, initial.rect.center().y);
+    let outside = Pos2::new(initial.rect.right() + 24.0, initial.rect.top() - 16.0);
+    fixture.frame(vec![pointer::moved(initial.rect.center()), pointer::press(initial.rect.center())]);
+    fixture.frame(vec![pointer::moved(inside)]).idle(2);
+    assert_eq!(view.get().unwrap().center, initial.center, "the inner edge is still inside the image area");
+    let sampled_before = tool.borrow().sampled.len();
+
+    fixture.frame(vec![pointer::moved(outside), pointer::moved(outside + Vec2::X)]);
+    let moved = view.get().unwrap();
+    assert!(moved.center.x > initial.center.x && moved.center.y < initial.center.y, "both axes step at the corner");
+    let move_step = initial.unmap_vec(Vec2::new(24.5, -16.0));
+    assert!((moved.center - initial.center - move_step).hypot() < 0.01, "both half-distance steps add in screen space");
+    assert_eq!(tool.borrow().sampled.len(), sampled_before + 2, "both moves reached the tool");
+    let sample = *tool.borrow().sampled.last().unwrap();
+    let expected = moved.to_doc(outside + Vec2::X);
+    assert!((sample - expected).hypot() < 0.3, "sample {sample:?} follows the published view {expected:?}");
+
+    fixture.idle(5);
+    assert_eq!(view.get().unwrap().center, moved.center, "idle passes must not pan");
+    assert_eq!(tool.borrow().sampled.len(), sampled_before + 2, "idle passes must not sample");
+
+    fixture.frame(vec![pointer::release(outside + Vec2::X)]);
+    let released = view.get().unwrap();
+    assert!(released.center.x > moved.center.x && released.center.y < moved.center.y, "release takes one final step");
+    let release_step = moved.unmap_vec(Vec2::new(12.5, -8.0));
+    assert!((released.center - moved.center - release_step).hypot() < 0.01, "release adds only one half-distance step");
+    assert_eq!(tool.borrow().sampled.len(), sampled_before + 3, "the scrolled release samples once");
+}
+
+#[trial]
+fn pointer_autoscroll_uses_the_tool_area_inside_the_canvas_and_respects_document_bounds() {
+    let inset = 24.0;
+    let tool = Rc::new(RefCell::new(PointerScroller { inset, ..Default::default() }));
+    let (mut fixture, view) = scroll_canvas(Rc::clone(&tool), 0.0);
+    fixture.pixels_per_point(1.0).settle();
+    let mut initial = view.get().expect("the canvas ran");
+    let right_limit = DOCUMENT.width - f64::from(initial.rect.width()) / (2.0 * initial.zoom);
+    initial.center.x = right_limit - 1.0;
+    view.set(Some(initial));
+
+    let center = initial.rect.center();
+    let inside = Pos2::new(initial.rect.right() - inset - 2.0, center.y);
+    let outside = Pos2::new(initial.rect.right() - 6.0, center.y);
+    assert!(initial.rect.contains(outside), "the pointer stays inside the canvas");
+    fixture.frame(vec![pointer::moved(center), pointer::press(center)]);
+    fixture.frame(vec![pointer::moved(inside)]);
+    let before = view.get().unwrap();
+    assert_eq!(before.center, initial.center, "the pointer is still inside the tool area");
+
+    fixture.frame(vec![pointer::moved(outside)]);
+    let moved = view.get().unwrap();
+    assert!(moved.center.x > before.center.x, "crossing the tool area scrolls inside the canvas");
+    assert!((moved.center.x - right_limit).abs() < 0.01, "scroll stops at the document edge");
+    let sampled = *tool.borrow().sampled.last().unwrap();
+    assert!((sampled - moved.to_doc(outside)).hypot() < 0.3, "sampling uses the clamped view");
+}
+
+#[trial]
+fn pointer_autoscroll_still_steps_a_turned_view_with_overscroll_on() {
+    let tool = Rc::new(RefCell::new(PointerScroller::default()));
+    let view = Rc::new(Cell::new(None::<CanvasView>));
+    let (shown_tool, shown_view) = (Rc::clone(&tool), Rc::clone(&view));
+    let mut navigation = NavigationOptions::default();
+    navigation.overscroll = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let current = shown_view.get().unwrap_or_else(|| {
+            let mut start = CanvasView::new(room, Point::new(600.0, 450.0), 4.0);
+            start.rotation = 90.0;
+            start
+        });
+        let mut reply = None;
+        let shown = Canvas::new("Document").document(DOCUMENT).navigation(navigation).view(current).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                reply = Some(ToolHost::new().run(ui, &pass, &mut *shown_tool.borrow_mut()));
+            }
+        });
+        shown_view.set(Some(reply.unwrap_or_default().view.or(shown.output.view).unwrap_or(current)));
+    });
+    fixture.pixels_per_point(1.0).settle();
+    let initial = view.get().expect("the canvas ran");
+    let center = initial.rect.center();
+    let outside = Pos2::new(initial.rect.right() + 24.0, center.y);
+    fixture.frame(vec![pointer::moved(center), pointer::press(center)]);
+    fixture.frame(vec![pointer::moved(outside)]);
+    let moved = view.get().unwrap();
+    let step = moved.map_vec(moved.center - initial.center);
+    assert!(step.x > 0.0 && step.y.abs() < 0.01, "the view steps toward the pointer on screen: {step:?}");
+    let sampled = *tool.borrow().sampled.last().expect("the move reached the tool");
+    assert!((sampled - moved.to_doc(outside)).hypot() < 0.3, "sampling uses the scrolled view");
+}
+
+#[trial]
+fn a_pointer_autoscroll_release_replaces_the_move_snap_lines_in_the_same_pass() {
+    let tool = Rc::new(RefCell::new(PointerScroller { snaps: true, ..Default::default() }));
+    let committed_lines = Rc::new(Cell::new(None));
+    let observed = Rc::clone(&committed_lines);
+    let (mut fixture, view) = scroll_canvas_observing(Rc::clone(&tool), 0.0, move |reply| {
+        if reply.gesture == Some(GesturePhase::Commit) {
+            observed.set(Some(reply.snapped.len()));
+        }
+    });
+    fixture.pixels_per_point(1.0).settle();
+    let initial = view.get().expect("the canvas ran");
+    let center = initial.rect.center();
+    let outside = Pos2::new(initial.rect.right() + 24.0, center.y);
+    fixture.frame(vec![pointer::moved(center), pointer::press(center)]);
+    // Report DragStart while the pointer is still inside. The next pass can then deliver
+    // both its move and release without deferring the release behind DragStart.
+    fixture.frame(vec![pointer::moved(center + Vec2::new(20.0, 0.0))]);
+    assert_eq!(view.get().unwrap().center, initial.center, "starting the drag inside does not scroll");
+    let before = tool.borrow().sampled.len();
+
+    fixture.frame(vec![pointer::moved(outside), pointer::release(outside + Vec2::X)]);
+    let released = view.get().expect("the canvas reported its released view");
+    let step = initial.unmap_vec(Vec2::new(24.5, 0.0));
+    assert!((released.center - initial.center - step).hypot() < 0.01, "move and release both scroll in this pass");
+    assert_eq!(tool.borrow().sampled.len(), before + 2, "the move and release both sampled");
+    assert_eq!(committed_lines.get(), Some(1), "only the final sample's snap line remains");
+}
+
 type BandCanvas = (Fixture, Rc<RefCell<Band>>, Rc<Cell<Option<CanvasView>>>);
 
 /// A canvas inset in the room, so the window has room outside it, shown as an app runs it: the document is zoomed in
 /// past the canvas, and the app moves its view by the host's `scroll`. The view starts turned by `rotation` degrees.
 /// Returns the fixture and the app's view.
 fn scroll_canvas<T: CanvasTool + 'static>(tool: Rc<RefCell<T>>, rotation: f64) -> (Fixture, Rc<Cell<Option<CanvasView>>>) {
+    scroll_canvas_observing(tool, rotation, |_| {})
+}
+
+fn scroll_canvas_observing<T: CanvasTool + 'static>(
+    tool: Rc<RefCell<T>>,
+    rotation: f64,
+    mut observe: impl FnMut(&ToolHostResponse) + 'static,
+) -> (Fixture, Rc<Cell<Option<CanvasView>>>) {
     let view = Rc::new(Cell::new(None::<CanvasView>));
     let shown_view = Rc::clone(&view);
     let mut fixture = Fixture::new(move |ui| {
@@ -483,6 +656,7 @@ fn scroll_canvas<T: CanvasTool + 'static>(tool: Rc<RefCell<T>>, rotation: f64) -
             }
         });
         let reply = reply.unwrap_or_default();
+        observe(&reply);
         let mut next = reply.view.or(shown.output.view).unwrap_or(current);
         if let Some(step) = reply.scroll
             && Autoscroll::scroll(&mut next, step, DOCUMENT).is_some()
@@ -1129,6 +1303,8 @@ fn a_held_space_ends_when_the_injected_input_is_cancelled() {
 struct PenProbe {
     pressures: Vec<f32>,
     kinds: Vec<PointerKind>,
+    verified_kinds: Vec<Option<PointerKind>>,
+    released_kind: Option<Option<PointerKind>>,
     clicks: Vec<u32>,
 }
 
@@ -1137,15 +1313,19 @@ impl CanvasTool for PenProbe {
         self.clicks.push(pointer.clicks);
         self.pressures.push(pointer.sample.pressure);
         self.kinds.push(pointer.kind);
+        self.verified_kinds.push(pointer.verified_kind);
         ToolAction::Claimed
     }
 
     fn drag(&mut self, pointer: &ToolPointer, _: &mut ToolContext<'_>) {
         self.pressures.push(pointer.sample.pressure);
         self.kinds.push(pointer.kind);
+        self.verified_kinds.push(pointer.verified_kind);
     }
 
-    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+    fn release(&mut self, pointer: &ToolPointer, _: &mut ToolContext<'_>) {
+        self.released_kind = Some(pointer.verified_kind);
+    }
 
     fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
 
@@ -1220,6 +1400,52 @@ fn an_injected_pen_reading_reaches_the_tool() {
     assert!(pressures.len() == 2 && (pressures[0] - 0.3).abs() < 1e-4 && (pressures[1] - 0.7).abs() < 1e-4, "{pressures:?}");
     let kinds = probe.borrow().kinds.clone();
     assert_eq!(kinds, [PointerKind::Pen, PointerKind::Pen], "the press and the drag of a pen reach the tool as a pen's");
+    assert_eq!(probe.borrow().verified_kinds, [Some(PointerKind::Pen), Some(PointerKind::Pen)]);
+}
+
+#[trial]
+fn an_unclassified_mouse_fallback_remains_unknown_at_the_tool() {
+    let probe = Rc::new(RefCell::new(PenProbe::default()));
+    let (mut fixture, _) = probe_fixture(&probe);
+    let at = fixture.by_role(Role::CANVAS)[0].rect.center();
+    fixture.frame(vec![pointer::moved(at), pointer::press(at)]);
+    fixture.frame(vec![pointer::moved(at + BY)]);
+    fixture.frame(vec![pointer::release(at + BY)]).settle();
+    let probe = probe.borrow();
+    assert!(!probe.kinds.is_empty());
+    assert!(probe.kinds.iter().all(|kind| *kind == PointerKind::Mouse));
+    assert!(probe.verified_kinds.iter().all(Option::is_none));
+    assert_eq!(probe.released_kind, Some(None));
+}
+
+#[trial]
+fn a_platform_verified_mouse_reaches_the_tool_press_drag_and_release() {
+    use craft_ui::runtime::pen::PenSource;
+    use craft_ui::testing::{Frames, install_spec};
+    let source = PenSource::default();
+    let mut frames = Frames::uninstalled();
+    craft_ui::install(&frames.ctx, install_spec().pen(source.clone())).expect("the runtime installs once");
+    let probe = RefCell::new(PenProbe::default());
+    let at = Cell::new(Pos2::ZERO);
+    let mut show = |ui: &mut egui::Ui| {
+        let room = ui.available_rect_before_wrap();
+        let shown = Canvas::new("Document").document(DOCUMENT).view(CanvasView::new(room, Point::new(600.0, 450.0), 1.0)).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                let _ = ToolHost::new().run(ui, &pass, &mut *probe.borrow_mut());
+            }
+        });
+        at.set(shown.output.response.rect.center());
+    };
+    frames.idle(3, &mut show);
+    let at = at.get();
+    for events in [vec![pointer::moved(at), pointer::press(at)], vec![pointer::moved(at + BY)], vec![pointer::release(at + BY)]] {
+        source.set_with_verified_kind(None, Some(PointerKind::Mouse));
+        frames.frame(events, &mut show);
+    }
+    let probe = probe.borrow();
+    assert!(!probe.verified_kinds.is_empty());
+    assert!(probe.verified_kinds.iter().all(|kind| *kind == Some(PointerKind::Mouse)));
+    assert_eq!(probe.released_kind, Some(Some(PointerKind::Mouse)));
 }
 
 /// A pass whose only news is a key or a modifier change hovers a still pointer and drags a still press once, in the
@@ -3973,6 +4199,46 @@ fn show_transformation_values_gates_the_readouts_paint_and_never_the_hud() {
     assert_eq!(readout_during_a_drag(true, Some(false)), (true, true), "a hud paints with Show Transformation Values off");
 }
 
+/// Where a drag of a `Measuring` tool paints its "123 px" under the root env's readout corner `corner`, and where the
+/// pointer is then.
+fn readout_rect_during_a_drag(hud: bool, corner: ReadoutCorner) -> (Rect, Pos2) {
+    let tool = RefCell::new(Measuring { hud });
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let _ = Canvas::new("Document").document(DOCUMENT).view(CanvasView::new(room, Point::new(600.0, 450.0), 0.5)).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                let _ = ToolHost::new().run(ui, &pass, &mut *tool.borrow_mut());
+            }
+        });
+    });
+    fixture.root_value(corner);
+    fixture.settle();
+    let centre = fixture.by_role(Role::CANVAS).into_iter().next().expect("a canvas").center();
+    fixture.frame(vec![pointer::moved(centre)]);
+    fixture.frame(vec![pointer::press(centre)]);
+    for step in 1..=4 {
+        fixture.frame(vec![pointer::moved(centre + BY * (step as f32 / 4.0))]);
+    }
+    let rect = fixture.texts().iter().find(|run| run.text.contains("123 px")).map(|run| run.rect).expect("the readout painted");
+    (rect, centre + BY)
+}
+
+#[trial]
+fn show_transformation_values_puts_the_readout_at_the_chosen_corner_and_leaves_the_hud_beside() {
+    let (rect, at) = readout_rect_during_a_drag(false, ReadoutCorner::Beside);
+    assert!(rect.min.x > at.x && rect.min.y > at.y, "by default the readout sits below right of the pointer: {rect:?} from {at:?}");
+    let (rect, at) = readout_rect_during_a_drag(false, ReadoutCorner::TopRight);
+    assert!(rect.min.x > at.x && rect.max.y < at.y, "Top Right: above, to the right: {rect:?} from {at:?}");
+    let (rect, at) = readout_rect_during_a_drag(false, ReadoutCorner::TopLeft);
+    assert!(rect.max.x < at.x && rect.max.y < at.y, "Top Left: above, to the left: {rect:?} from {at:?}");
+    let (rect, at) = readout_rect_during_a_drag(false, ReadoutCorner::BottomLeft);
+    assert!(rect.max.x < at.x && rect.min.y > at.y, "Bottom Left: below, to the left: {rect:?} from {at:?}");
+    let (rect, at) = readout_rect_during_a_drag(false, ReadoutCorner::BottomRight);
+    assert!(rect.min.x > at.x && rect.min.y > at.y, "Bottom Right: below, to the right: {rect:?} from {at:?}");
+    let (rect, at) = readout_rect_during_a_drag(true, ReadoutCorner::TopLeft);
+    assert!(rect.min.x > at.x && rect.min.y > at.y, "a hud keeps its place beside the pointer: {rect:?} from {at:?}");
+}
+
 /// The tip [`Tipping`] asks for.
 const TIP: &str = "Follow the link";
 
@@ -4067,6 +4333,124 @@ fn a_pointer_resting_after_a_handled_press_gets_the_tip_again() {
     fixture.settle();
     assert!(reported.get(), "the host reports the tip again with the pointer resting where the press was");
     assert!(fixture.texts().iter().any(|run| run.text == TIP), "the tip shows again once the pointer rested for the tooltip delay");
+}
+
+/// A tool that asks for a hud beside a fixed screen point on every drag step.
+struct Pinned {
+    at: Pos2,
+}
+
+impl CanvasTool for Pinned {
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, cx: &mut ToolContext<'_>) {
+        cx.hud_at(self.at, vec![(craft_ui::runtime::env::Label::from("W"), "123 px".to_owned())]);
+    }
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the Pinned command")
+    }
+}
+
+#[trial]
+fn a_hud_at_a_point_stays_there_while_the_pointer_drags() {
+    let reported = Rc::new(Cell::new(None));
+    let seen = Rc::clone(&reported);
+    let pinned = Rc::new(Cell::new(Pos2::ZERO));
+    let pin = Rc::clone(&pinned);
+    let tool = RefCell::new(Pinned { at: Pos2::ZERO });
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let mut reply = None;
+        tool.borrow_mut().at = pin.get();
+        let _ = Canvas::new("Document").document(DOCUMENT).view(CanvasView::new(room, Point::new(600.0, 450.0), 0.5)).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                reply = Some(ToolHost::new().run(ui, &pass, &mut *tool.borrow_mut()));
+            }
+        });
+        seen.set(reply.unwrap_or_default().readout.map(|readout| readout.at));
+    });
+    fixture.settle();
+    let centre = fixture.by_role(Role::CANVAS).into_iter().next().expect("a canvas").center();
+    pinned.set(centre);
+    fixture.frame(vec![pointer::moved(centre)]);
+    fixture.frame(vec![pointer::press(centre)]);
+    let mut places = Vec::new();
+    for step in 1..=4 {
+        fixture.frame(vec![pointer::moved(centre + BY * (step as f32 / 4.0))]);
+        let painted = fixture.texts().iter().find(|run| run.text.contains("123 px")).map(|run| run.rect.min);
+        places.push((reported.get(), painted));
+    }
+    assert!(places.iter().all(|(at, _)| *at == Some(centre)), "the host reports the hud at the pinned point: {places:?}");
+    assert!(places[0].1.is_some() && places.iter().all(|(_, painted)| *painted == places[0].1), "and paints it in one place: {places:?}");
+}
+
+/// A tool that asks on every pass for a hud, beside `at` when given and beside the pointer otherwise.
+struct Steady {
+    at: Option<Pos2>,
+}
+
+impl CanvasTool for Steady {
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        let rows = vec![(craft_ui::runtime::env::Label::from("W"), "123 px".to_owned())];
+        match self.at {
+            Some(at) => cx.hud_at(at, rows),
+            None => cx.hud(rows),
+        }
+    }
+
+    fn press(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) -> ToolAction {
+        ToolAction::Claimed
+    }
+
+    fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn release(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
+
+    fn cancel(&mut self, _: CancelReason, _: &mut ToolContext<'_>) {}
+
+    fn paint(&self, _: &Draw<'_>, _: &ToolContext<'_>) {}
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the Steady command")
+    }
+}
+
+/// The place the host reports a [`Steady`] tool's hud at, with no pointer ever over the canvas, and whether its box
+/// is painted.
+fn hud_with_no_pointer(at: Option<Pos2>) -> (Option<Pos2>, bool) {
+    let reported = Rc::new(Cell::new(None));
+    let seen = Rc::clone(&reported);
+    let tool = RefCell::new(Steady { at });
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let mut reply = None;
+        let _ = Canvas::new("Document").document(DOCUMENT).view(CanvasView::new(room, Point::new(600.0, 450.0), 0.5)).show(ui, |ui, body| {
+            if let Some(pass) = tool_pass(&body.env) {
+                reply = Some(ToolHost::new().run(ui, &pass, &mut *tool.borrow_mut()));
+            }
+        });
+        seen.set(reply.unwrap_or_default().readout.map(|readout| readout.at));
+    });
+    fixture.settle();
+    (reported.get(), fixture.texts().iter().any(|run| run.text.contains("123 px")))
+}
+
+/// A hud at a named place needs no pointer to stand beside, so it shows with none over the canvas; a hud beside the
+/// pointer has nowhere to go then.
+#[trial]
+fn a_hud_at_a_point_shows_without_a_pointer() {
+    let at = Pos2::new(120.0, 80.0);
+    assert_eq!(hud_with_no_pointer(Some(at)), (Some(at), true), "the hud stands at its point, painted");
+    assert_eq!(hud_with_no_pointer(None), (None, false), "a hud beside the pointer waits for one");
 }
 
 /// A tool that keeps the points of its gesture: the press and every drag.
