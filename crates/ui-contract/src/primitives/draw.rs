@@ -1271,7 +1271,9 @@ pub(super) fn faded_painter(painter: &Painter, share: f32) -> Painter {
 }
 
 /// The shapes of `look` over `rect` in `state`: the kind's surface (its edge and bevel) with the state fill, or the
-/// fill alone without a kind, then the state border.
+/// fill alone without a kind, then the state border. A bevel draws inside a border that shows at rest, so the border
+/// frames it, as Windows frames its default push button, and covers none of it; the geometry is the same in every
+/// state.
 pub(crate) fn surface_look_shapes(
     tokens: &UiTokens,
     look: &crate::style::SurfaceLook,
@@ -1283,7 +1285,13 @@ pub(crate) fn surface_look_shapes(
     let fill = state.resolve(&look.fill);
     let radius = look.corners.apply(look.radius, direction);
     let mut shapes = match look.kind_in(state) {
-        Some(kind) => Surface::shapes(&look.kind_style(tokens, kind), Some(fill.egui()), rect, look.corners, direction, ppp),
+        Some(kind) => {
+            let mut style = look.kind_style(tokens, kind);
+            let framed = look.border.as_ref().is_some_and(|border| border.off.rest.egui().a() > 0);
+            let inset = if framed && matches!(style.edge, crate::style::SurfaceEdge::Bevel { .. }) { look.border_width } else { 0.0 };
+            style.radius = shrink_radius(style.radius, inset);
+            Surface::shapes(&style, Some(fill.egui()), rect.shrink(inset), look.corners, direction, ppp)
+        }
         None => super::StateLayer::shapes(super::StateLayerKind::Fill, fill, rect, radius, 0.0),
     };
     if let Some(border) = &look.border {
@@ -1291,9 +1299,19 @@ pub(crate) fn surface_look_shapes(
     }
     if let Some(inner) = look.inner.as_ref().map(|inner| state.resolve(inner)).filter(|inner| inner.egui().a() > 0) {
         let inset = look.border_width;
-        let shrink = |r: u8| (f32::from(r) - inset).max(0.0).round() as u8;
-        let radius = CornerRadius { nw: shrink(radius.nw), ne: shrink(radius.ne), sw: shrink(radius.sw), se: shrink(radius.se) };
-        shapes.extend(super::StateLayer::shapes(super::StateLayerKind::Outline, inner, rect.shrink(inset), radius, look.border_width));
+        shapes.extend(super::StateLayer::shapes(
+            super::StateLayerKind::Outline,
+            inner,
+            rect.shrink(inset),
+            shrink_radius(radius, inset),
+            look.border_width,
+        ));
     }
     shapes
+}
+
+/// `radius` of a rect shrunk by `inset` on every side, so the inner shape follows the outer one's curve.
+fn shrink_radius(radius: CornerRadius, inset: f32) -> CornerRadius {
+    let shrink = |r: u8| (f32::from(r) - inset).max(0.0).round() as u8;
+    CornerRadius { nw: shrink(radius.nw), ne: shrink(radius.ne), sw: shrink(radius.sw), se: shrink(radius.se) }
 }

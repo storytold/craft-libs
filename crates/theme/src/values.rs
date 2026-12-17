@@ -141,6 +141,14 @@ pub enum ColorSource {
     },
     /// White or black, whichever has the higher lowest contrast on all of these tokens.
     OnSolid(&'static [ColorToken]),
+    /// Another token's value, its pin included: a role that refines another (`surface.primary` of `accent.strong`)
+    /// and is that token until the theme sets the role. Where the theme pins the other token, this one holds the pin
+    /// too; otherwise it starts from the other token's value where the contrast pass reaches its own rule, which then
+    /// moves it as the other token's rule moves that one.
+    Follows(ColorToken),
+    /// A disabled solid fill: another token dimmed towards `state.disabled_fill`, the way a disabled solid variant's
+    /// fill dims.
+    DisabledSolid(ColorToken),
 }
 
 /// Converts an alpha in 0..=1 to a channel value.
@@ -210,9 +218,12 @@ pub(super) fn panel_step(mode: Mode) -> usize {
 pub(super) fn follows_accent(token: ColorToken, mode: Mode) -> bool {
     match source(token, mode) {
         ColorSource::Accent(_) | ColorSource::AccentMix { .. } => true,
-        ColorSource::Same(other) | ColorSource::Faded(other, _) | ColorSource::SolidFrom(other) | ColorSource::ShiftedFrom { base: other, .. } => {
-            follows_accent(other, mode)
-        }
+        ColorSource::Same(other)
+        | ColorSource::Faded(other, _)
+        | ColorSource::SolidFrom(other)
+        | ColorSource::ShiftedFrom { base: other, .. }
+        | ColorSource::Follows(other)
+        | ColorSource::DisabledSolid(other) => follows_accent(other, mode),
         ColorSource::OnSolid(solids) => solids.iter().any(|&solid| follows_accent(solid, mode)),
         _ => false,
     }
@@ -221,7 +232,8 @@ pub(super) fn follows_accent(token: ColorToken, mode: Mode) -> bool {
 /// The default source of `token` in `mode`.
 pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
     use ColorSource::{
-        Accent, AccentMix, Anchored, Faded, Fixed, Lighting, Neutral, Oklch, OnSolid, Same, ShiftedFrom, SolidFrom, StateVariant, Status, StatusMix,
+        Accent, AccentMix, Anchored, DisabledSolid, Faded, Fixed, Follows, Lighting, Neutral, Oklch, OnSolid, Same, ShiftedFrom, SolidFrom,
+        StateVariant, Status, StatusMix,
     };
     use StatusKind::{Bad, Good, Info, Warn};
     let dark = mode == Mode::Dark;
@@ -244,6 +256,16 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::SurfaceSunken => Anchored(1),
         // A filled tile rests on the theme's own hover fill, so the pointer adds only its edge.
         T::SurfaceControl => Same(T::StateHover),
+        T::SurfacePrimary => Follows(T::AccentStrong),
+        // The rule `accent.strong_hover` and `accent.strong_pressed` take, on the primary fill and its text: unpinned,
+        // the inputs and so the values are theirs.
+        T::SurfacePrimaryHover => {
+            ShiftedFrom { base: T::SurfacePrimary, from: T::AccentSolid, to: T::AccentHover, away_from: T::TextOnPrimary, min: STRONG_HOVER_MIN }
+        }
+        T::SurfacePrimaryPressed => {
+            ShiftedFrom { base: T::SurfacePrimary, from: T::AccentSolid, to: T::AccentPressed, away_from: T::TextOnPrimary, min: STRONG_PRESSED_MIN }
+        }
+        T::SurfacePrimaryDisabled => DisabledSolid(T::SurfacePrimary),
         // Near white in both modes (dark: about 236/255), as macOS, GNOME and PhotoCraft knobs. A
         // knob face is not a background grey, so it stays on the curve.
         T::SurfaceKnob => Neutral(pick(12, 1)),
@@ -258,6 +280,7 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::TextDisabled => Neutral(9),
         T::TextOnAccent => OnSolid(&[T::AccentSolid]),
         T::TextOnStrong => Fixed(Rgba::WHITE),
+        T::TextOnPrimary => Follows(T::TextOnStrong),
         T::TextOnStatus => OnSolid(STATUS_SOLIDS),
         // `text.normal`'s step, so neutral selections look like the rest of the text.
         T::TextOnSelected => Neutral(12),
@@ -295,6 +318,8 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::LineFocusWeak => Faded(T::LineFocus, 0x80),
         // The focus line itself unless an app pins its reference look's colour; held to no minimum, as that look is.
         T::LineFocusPick => Same(T::LineFocus),
+        // No ring unless the theme draws one; a clear ring draws nothing.
+        T::LinePrimaryEdge => Fixed(Rgba::TRANSPARENT),
         T::AccentSolid => Accent(9),
         T::AccentHover => Accent(SOLID_HOVER),
         T::AccentPressed => AccentMix { from: pressed_from, to: pressed_to, t: pressed_t },
@@ -506,6 +531,13 @@ pub(super) const RULES: &[PairRule] = &[
     PairRule { on_solid: true, ..rule(&[T::TextOnStrong], &[Token(T::AccentStrong)], TEXT_MIN.0, TEXT_MIN.1) },
     // After the rule on `accent.strong`, which the variants start from.
     PairRule { on_solid: true, ..rule(&[T::TextOnStrong], &[Token(T::AccentStrongHover), Token(T::AccentStrongPressed)], TEXT_MIN.0, TEXT_MIN.1) },
+    // The primary pair after the strong pair it follows, in the same two steps, so a theme that sets no primary role
+    // gets the strong pair's values.
+    PairRule { on_solid: true, ..rule(&[T::TextOnPrimary], &[Token(T::SurfacePrimary)], TEXT_MIN.0, TEXT_MIN.1) },
+    PairRule {
+        on_solid: true,
+        ..rule(&[T::TextOnPrimary], &[Token(T::SurfacePrimaryHover), Token(T::SurfacePrimaryPressed)], TEXT_MIN.0, TEXT_MIN.1)
+    },
     PairRule {
         on_solid: true,
         ..rule(

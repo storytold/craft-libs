@@ -36,6 +36,7 @@ pub(crate) mod part_rings;
 pub(crate) mod pickers;
 pub(crate) mod picture;
 pub(crate) mod popover;
+pub(crate) mod primary_role;
 pub(crate) mod progress;
 pub(crate) mod runtime;
 pub(crate) mod segmented;

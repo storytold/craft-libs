@@ -42,6 +42,7 @@
     "line.border": "#808080",
     "line.control_edge": "{line.border}",
     "line.divider": "{line.border}",
+    "line.primary_edge": "{text.normal}",
     "state.hover": "#e2ded6",
     "state.pressed": "#bebab2",
     "state.selected": "{accent.solid}",
@@ -50,6 +51,10 @@
     "surface.canvas": "#808080",
     "surface.knob": "{surface.panel}",
     "surface.panel": "#d4d0c8",
+    "surface.primary": "{surface.raised}",
+    "surface.primary_disabled": "{surface.raised}",
+    "surface.primary_hover": "{state.hover}",
+    "surface.primary_pressed": "{state.pressed}",
     "surface.raised": "{surface.panel}",
     "surface.shadow": "#00000000",
     "surface.sunken": "#ffffff",
@@ -57,6 +62,7 @@
     "text.faint": "#4b4b4b",
     "text.muted": "#3c3c3c",
     "text.normal": "#000000",
+    "text.on_primary": "{text.normal}",
     "text.on_selected": "{text.on_accent}"
   },
   "apps": {

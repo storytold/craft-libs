@@ -139,7 +139,11 @@ pub fn step_color(ramps: &Ramps, seed: Seed, n: usize) -> Rgba {
 /// The role a rule reads, when it reads one rather than a scale step.
 fn rule_role(source: ColorSource) -> Option<ColorToken> {
     match source {
-        ColorSource::Faded(role, _) | ColorSource::Same(role) | ColorSource::SolidFrom(role) => Some(role),
+        ColorSource::Faded(role, _)
+        | ColorSource::Same(role)
+        | ColorSource::SolidFrom(role)
+        | ColorSource::Follows(role)
+        | ColorSource::DisabledSolid(role) => Some(role),
         ColorSource::ShiftedFrom { base, .. } => Some(base),
         ColorSource::Lighting(_) => Some(ColorToken::SurfacePanel),
         ColorSource::OnSolid(solids) => solids.first().copied(),

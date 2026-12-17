@@ -13,6 +13,9 @@ use std::hash::{Hash, Hasher};
 pub enum Emphasis {
     /// A solid tone fill.
     Solid,
+    /// The action a dialog or page leads with: in the accent tone, the primary fill and text (`surface.primary`,
+    /// `text.on_primary`) and the theme's ring around it (`line.primary_edge`); in another tone, as `Solid`.
+    Primary,
     /// A tinted fill with a tone edge and text.
     Soft,
     /// An outline, filled only by state.
@@ -188,6 +191,8 @@ pub(crate) fn variant_pairs() -> Vec<(ColorToken, ColorToken)> {
         let t = ToneTokens::of(tone);
         pairs.extend([(t.on_soft, t.soft_fill), (t.on_solid, t.solid), (t.on_solid, t.solid_hover), (t.on_solid, t.solid_pressed)]);
     }
+    use ColorToken::{SurfacePrimary, SurfacePrimaryHover, SurfacePrimaryPressed, TextOnPrimary};
+    pairs.extend([(TextOnPrimary, SurfacePrimary), (TextOnPrimary, SurfacePrimaryHover), (TextOnPrimary, SurfacePrimaryPressed)]);
     pairs
 }
 
@@ -237,33 +242,18 @@ impl VariantLook {
         // A neutral button without fill shows its secondary glyphs muted; a toned one keeps its tone.
         let muted = if tone == Tone::Neutral { text(c.text.muted) } else { text(fg) };
         match emphasis {
-            // A disabled solid button keeps its shape: its solid colour dimmed towards the disabled fill, which alone
-            // would match the panel and leave only the label.
-            Emphasis::Solid => {
-                // Dimmed towards the disabled fill until it differs from the enabled fill by
-                // `DISABLED_SOLID_SEPARATION`, so a dark theme's disabled button is not taken for an enabled one. A theme
-                // whose disabled fill is itself close to the solid colour dims towards black, then white, instead.
-                let dim = |to: Rgba| {
-                    let mut at = DISABLED_SOLID_DIM;
-                    let mut fill = crate::derive::mix(solid, to, at);
-                    while at < DISABLED_SOLID_DIM_MAX && crate::contrast::contrast_ratio(fill, solid) < DISABLED_SOLID_SEPARATION {
-                        at += 0.05;
-                        fill = crate::derive::mix(solid, to, at);
-                    }
-                    fill
-                };
-                let apart = |fill: Rgba| crate::contrast::contrast_ratio(fill, solid) >= DISABLED_SOLID_SEPARATION;
-                let dimmed = [c.state.disabled_fill, Rgba::BLACK, Rgba::WHITE]
-                    .into_iter()
-                    .map(dim)
-                    .find(|fill| apart(*fill))
-                    .unwrap_or_else(|| dim(c.state.disabled_fill));
-                // Its label is the disabled ink moved off the dimmed fill until it reads (4.5:1): the disabled grey alone
-                // is pale on a pale blue block and says nothing.
-                let label =
-                    crate::contrast::ensure_contrast(c.text.disabled, dimmed, crate::contrast::text_contrast_min(crate::theme::Contrast::Standard));
-                let text = States::new(on_solid, on_solid, on_solid, label);
-                VariantLook::new(States::new(solid, solid_hover, solid_pressed, dimmed), text).radius(button)
+            Emphasis::Primary if tone == Tone::Accent => {
+                let ring = c.line.primary_edge;
+                let look = solid_look(
+                    c,
+                    States::new(c.surface.primary, c.surface.primary_hover, c.surface.primary_pressed, c.surface.primary_disabled),
+                    c.text.on_primary,
+                );
+                // A clear ring draws nothing: a border in a clear colour would still leave anti-aliased traces.
+                if ring.a() > 0 { look.edge(States::new(ring, ring, ring, c.text.disabled)) } else { look }
+            }
+            Emphasis::Solid | Emphasis::Primary => {
+                solid_look(c, States::new(solid, solid_hover, solid_pressed, disabled_solid(solid, c.state.disabled_fill)), on_solid)
             }
             Emphasis::Soft => VariantLook::new(States::new(soft_fill, soft_fill, soft_fill, c.state.disabled_fill), text(on_soft))
                 .edge(States::new(edge, edge, edge, c.line.divider))
@@ -286,6 +276,32 @@ impl VariantLook {
             }
         }
     }
+}
+
+/// The look of a solid fill in `fill` under `on`. Its disabled label is the disabled ink moved off the disabled fill
+/// until it reads (4.5:1): the disabled grey alone is pale on a pale blue block and says nothing.
+fn solid_look(c: &crate::tokens::ColorTokens, fill: States<Rgba>, on: Rgba) -> VariantLook {
+    let label =
+        crate::contrast::ensure_contrast(c.text.disabled, fill.disabled, crate::contrast::text_contrast_min(crate::theme::Contrast::Standard));
+    VariantLook::new(fill, States::new(on, on, on, label)).radius(RadiusStep::Button)
+}
+
+/// A disabled solid fill: `solid` dimmed towards `disabled_fill`, so the button keeps its shape where the disabled
+/// fill alone would match the panel and leave only the label. It dims until it differs from `solid` by
+/// `DISABLED_SOLID_SEPARATION`, so a dark theme's disabled button is not taken for an enabled one; where
+/// `disabled_fill` is itself close to `solid`, it dims towards black, then white, instead.
+pub(crate) fn disabled_solid(solid: Rgba, disabled_fill: Rgba) -> Rgba {
+    let dim = |to: Rgba| {
+        let mut at = DISABLED_SOLID_DIM;
+        let mut fill = crate::derive::mix(solid, to, at);
+        while at < DISABLED_SOLID_DIM_MAX && crate::contrast::contrast_ratio(fill, solid) < DISABLED_SOLID_SEPARATION {
+            at += 0.05;
+            fill = crate::derive::mix(solid, to, at);
+        }
+        fill
+    };
+    let apart = |fill: Rgba| crate::contrast::contrast_ratio(fill, solid) >= DISABLED_SOLID_SEPARATION;
+    [disabled_fill, Rgba::BLACK, Rgba::WHITE].into_iter().map(dim).find(|fill| apart(*fill)).unwrap_or_else(|| dim(disabled_fill))
 }
 
 /// How far a disabled solid fill moves from its solid colour to the disabled fill.
@@ -378,8 +394,8 @@ pub enum Variant {
 }
 
 impl Variant {
-    /// Solid accent.
-    pub const PRIMARY: Variant = Variant::look(Emphasis::Solid, Tone::Accent);
+    /// Primary accent: the primary button.
+    pub const PRIMARY: Variant = Variant::look(Emphasis::Primary, Tone::Accent);
     /// Outline neutral.
     pub const SECONDARY: Variant = Variant::look(Emphasis::Outline, Tone::Neutral);
     /// Ghost neutral.

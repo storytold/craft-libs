@@ -25,7 +25,7 @@ const DASH_GAP: f32 = 1.0;
 
 /// The style of a progress bar.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-#[style(variants = [Variant::PRIMARY, Variant::look(Emphasis::Solid, Tone::Good), Variant::look(Emphasis::Solid, Tone::Warn), Variant::DANGER])]
+#[style(variants = [Variant::look(Emphasis::Solid, Tone::Accent), Variant::look(Emphasis::Solid, Tone::Good), Variant::look(Emphasis::Solid, Tone::Warn), Variant::DANGER])]
 #[non_exhaustive]
 pub struct ProgressStyle {
     #[style(metrics)]

@@ -677,7 +677,8 @@ impl<'a> StyleCx<'a> {
     /// The look of the instance's variant as style parts.
     pub fn variant_look(&self) -> VariantParts {
         let mut look: VariantLook = self.variant.resolve(self.tokens);
-        if let craft_theme::Variant::Look { emphasis: craft_theme::variant::Emphasis::Solid, .. } = self.variant
+        if let craft_theme::Variant::Look { emphasis: craft_theme::variant::Emphasis::Solid | craft_theme::variant::Emphasis::Primary, .. } =
+            self.variant
             && self.env::<super::look::DisabledSolidLook>() == super::look::DisabledSolidLook::Neutral
         {
             let neutral =

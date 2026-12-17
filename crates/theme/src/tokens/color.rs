@@ -75,6 +75,18 @@ pub struct SurfaceColors {
     /// The resting fill of a filled control (`Emphasis::Filled`): a neutral tile with no edge. Follows
     /// `state.hover` unless pinned.
     pub control: Rgba,
+    /// The fill of a primary button (`Emphasis::Primary`), the action a dialog or page leads with, under
+    /// `text.on_primary`. Follows `accent.strong`, its pins included, unless pinned.
+    pub primary: Rgba,
+    /// `surface.primary` under the pointer: moved away from `text.on_primary` as `accent.strong_hover` moves from
+    /// `accent.strong`.
+    pub primary_hover: Rgba,
+    /// `surface.primary` while pressed: moved away from `text.on_primary` as `accent.strong_pressed` moves from
+    /// `accent.strong`.
+    pub primary_pressed: Rgba,
+    /// A disabled primary button's fill: `surface.primary` dimmed towards `state.disabled_fill`, as a disabled solid
+    /// variant's fill dims, so the button keeps its shape.
+    pub primary_disabled: Rgba,
     /// The face of a knob that rides on a track: slider and switch thumbs. Light in both modes.
     pub knob: Rgba,
     /// Translucent cover behind modal surfaces.
@@ -99,13 +111,15 @@ pub struct TextColors {
     pub faint: Rgba,
     /// Disabled text; exempt from contrast minimums.
     pub disabled: Rgba,
-    /// Text on `accent.solid`, `accent.hover` and `accent.pressed`. The components'
-    /// accent fills that carry text use `accent.strong` and `text.on_strong` instead.
+    /// Text on `accent.solid`, `accent.hover` and `accent.pressed`: the lead row of a command menu. The other accent
+    /// fills that carry text use `accent.strong` and `text.on_strong`.
     pub on_accent: Rgba,
-    /// Text on `accent.strong`, `accent.strong_hover` and `accent.strong_pressed`: white. Every
-    /// accent fill that carries text (primary buttons, solid badges, active menu rows) uses this
-    /// pair.
+    /// Text on `accent.strong`, `accent.strong_hover` and `accent.strong_pressed`: white. Solid accent badges and
+    /// other accent fills that carry text use this pair; white ink over pictures uses it too.
     pub on_strong: Rgba,
+    /// Text on `surface.primary` and its hover and pressed fills. Follows `text.on_strong`, its pins included, unless
+    /// pinned.
+    pub on_primary: Rgba,
     /// Text on every `status.<s>.solid`, `solid_hover` and `solid_pressed`.
     pub on_status: Rgba,
     /// Text on `state.selected` and `state.selected_hover`.
@@ -145,6 +159,9 @@ pub struct LineColors {
     /// that asks for it (the Layers panel's filter-type select): `line.focus` unless an app pins the colour its
     /// reference look measures. Keyboard focus keeps `line.focus`.
     pub focus_pick: Rgba,
+    /// The ring around a primary button, inside its bounds and around its bevel under a bevel theme: clear (no ring)
+    /// unless pinned, as Windows draws its default push button framed.
+    pub primary_edge: Rgba,
 }
 
 /// The accent family.
@@ -158,9 +175,9 @@ pub struct AccentColors {
     pub pressed: Rgba,
     /// Solid fill under `text.on_strong`: `accent.solid` with its lightness moved away from that
     /// text only as far as the text needs to reach its minimum, and `accent.solid` itself where
-    /// the text already does. Accent fills that carry text (primary buttons, solid badges, active
-    /// menu rows) use the strong pair; fills without text (check marks, slider fills) use
-    /// `accent.solid`.
+    /// the text already does. Accent fills that carry text (solid badges, on states) use the strong
+    /// pair, and primary buttons follow it unless the theme sets `surface.primary`; fills without
+    /// text (check marks, slider fills) use `accent.solid`.
     pub strong: Rgba,
     /// `accent.strong` under the pointer: its lightness moved away from `text.on_strong` (darker
     /// under white text) by the distance `accent.hover` lies from `accent.solid`, so it always
@@ -379,12 +396,27 @@ impl ColorTokens {
                 raised: c,
                 sunken: c,
                 control: c,
+                primary: c,
+                primary_hover: c,
+                primary_pressed: c,
+                primary_disabled: c,
                 knob: c,
                 scrim: c,
                 inverse: c,
                 shadow: c,
             },
-            text: TextColors { normal: c, muted: c, faint: c, disabled: c, on_accent: c, on_strong: c, on_status: c, on_selected: c, on_inverse: c },
+            text: TextColors {
+                normal: c,
+                muted: c,
+                faint: c,
+                disabled: c,
+                on_accent: c,
+                on_strong: c,
+                on_primary: c,
+                on_status: c,
+                on_selected: c,
+                on_inverse: c,
+            },
             line: LineColors {
                 divider: c,
                 border: c,
@@ -397,6 +429,7 @@ impl ColorTokens {
                 focus: c,
                 focus_weak: c,
                 focus_pick: c,
+                primary_edge: c,
             },
             accent: AccentColors {
                 solid: c,
@@ -536,6 +569,14 @@ color_tokens! {
     SurfaceSunken = "surface.sunken" => surface.sunken;
     /// `surface.control`
     SurfaceControl = "surface.control" => surface.control;
+    /// `surface.primary`
+    SurfacePrimary = "surface.primary" => surface.primary;
+    /// `surface.primary_hover`
+    SurfacePrimaryHover = "surface.primary_hover" => surface.primary_hover;
+    /// `surface.primary_pressed`
+    SurfacePrimaryPressed = "surface.primary_pressed" => surface.primary_pressed;
+    /// `surface.primary_disabled`
+    SurfacePrimaryDisabled = "surface.primary_disabled" => surface.primary_disabled;
     /// `surface.knob`
     SurfaceKnob = "surface.knob" => surface.knob;
     /// `surface.scrim`
@@ -556,6 +597,8 @@ color_tokens! {
     TextOnAccent = "text.on_accent" => text.on_accent;
     /// `text.on_strong`
     TextOnStrong = "text.on_strong" => text.on_strong;
+    /// `text.on_primary`
+    TextOnPrimary = "text.on_primary" => text.on_primary;
     /// `text.on_status`
     TextOnStatus = "text.on_status" => text.on_status;
     /// `text.on_selected`
@@ -584,6 +627,8 @@ color_tokens! {
     LineFocusWeak = "line.focus_weak" => line.focus_weak;
     /// `line.focus_pick`
     LineFocusPick = "line.focus_pick" => line.focus_pick;
+    /// `line.primary_edge`
+    LinePrimaryEdge = "line.primary_edge" => line.primary_edge;
     /// `accent.solid`
     AccentSolid = "accent.solid" => accent.solid;
     /// `accent.hover`

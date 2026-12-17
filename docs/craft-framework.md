@@ -514,7 +514,7 @@ seeds -> ramps -> semantic tokens -> pins -> contrast pass -> resolved Tokens ->
 
 Semantic tokens fall in eight groups: surface, text, line, accent, status, state, canvas overlay and data. The tokens of each group are in [Appendix A](#semantic-colour-tokens).
 
-Accent fills that carry text use the strong pair: the accent moved in lightness only as far as white text needs.
+Accent fills that carry text use the strong pair: the accent moved in lightness only as far as white text needs. Primary buttons use the primary role (`surface.primary`, `text.on_primary`, `line.primary_edge`), which is the strong pair unless a theme sets it.
 
 A disabled component looks one of two ways (`Component::DISABLED`). A control whose look is chrome (a button, a field, a slider) takes its style's Disabled state: `text.disabled` ink and the disabled fills, and the data colours it shows (a tone dot on a picker, a swatch icon, a gradient ramp) paint at `Opacity::DISABLED`, so they dim and keep their hues: its `Draw` paints them so, and so do a content painter's data paths (`ContentPainterCx::data_shapes`, `picture`, `checker`, `ramp`). A component that shows data (a picture, a colour, a plot, a tile), or paints data with a content painter's bare `painter`, declares `DisabledLook::Faded`: step 13 paints its enabled look, faces included, at `Opacity::DISABLED`, so its data dims with the rest. The children it shows stay outside its fade and show their own disabled look.
 
@@ -605,7 +605,7 @@ Standard contrast follows each theme's design. Derived colours reach the minimum
 
 | Class | Pairs | Standard | High |
 | --- | --- | --- | --- |
-| Text | Text normal, muted, faint on surfaces and state fills; text on selected fills; accent text; status foregrounds; text on accent, strong accent and status solids | 4.5:1 | 7:1 |
+| Text | Text normal, muted, faint on surfaces and state fills; text on selected fills; accent text; status foregrounds; text on accent, strong accent, primary and status solids | 4.5:1 | 7:1 |
 | Non-text cue | Focus line; accent solid, check and radio marks on control surfaces; overlay stroke on its halo; marquee on its dash | 3:1 | 4.5:1 |
 | State cue | Accent border of selected controls; selected anchor outline on its fill; curve and channel colours on their plot | none | 4.5:1 |
 | Control edge | Field and button borders, slider tracks | none | 3:1 |
@@ -946,16 +946,16 @@ Maintainer reference. The rule is in [5.4 Dimensions](#54-dimensions): component
 
 | Group | Tokens |
 | --- | --- |
-| Surface | background, canvas, canvas pattern, chrome, panel, raised, sunken, knob, scrim, shadow |
-| Text | normal, muted, faint, disabled, on accent, on strong, on selected, on status |
-| Line | divider, border, control edge, knob edge, mark, focus |
+| Surface | background, canvas, canvas pattern, chrome, panel, raised, sunken, control, primary (+ hover, pressed, disabled), knob, scrim, shadow |
+| Text | normal, muted, faint, disabled, on accent, on strong, on primary, on selected, on status |
+| Line | divider, border, control edge, knob edge, mark, focus, primary edge |
 | Accent | solid, hover, pressed, strong (+ hover, pressed), soft, text |
 | Status | good, warn, bad, info, each with fg, bg, border, solid |
 | State | hover, pressed, selected, selected hover, disabled fill, stripe |
 | Canvas overlay | stroke, halo, handle, marquee, guide, grid |
 | Data | 8 series; histogram R, G, B, luma |
 
-The strong accent pair fills the menu highlight, primary buttons and solid accent badges.
+The strong accent pair fills solid accent badges and on states, and primary buttons unless the theme sets the primary role. The menu highlight fills its lead row with `accent.solid` under `text.on_accent`.
 
 ### Appearance settings
 

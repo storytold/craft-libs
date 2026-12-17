@@ -1,8 +1,9 @@
-//! Primary / accent buttons (`accent.strong`) must show hover and press in every built-in theme,
-//! in both modes, without the text on them dropping below the text minimum (wordcraft#7317 C7-14).
+//! Solid accent fills (`accent.strong`) and primary buttons (`surface.primary`) must show hover and press in every
+//! built-in theme, in both modes, without the text on them dropping below the text minimum (wordcraft#7317 C7-14). A
+//! state a theme sets is its own choice: Classic shows a press with its bevel.
 
 use craft_theme::contrast::contrast_ratio;
-use craft_theme::{Appearance, Contrast, Mode, Size, TextSize, Variants, builtins, resolve};
+use craft_theme::{Appearance, ColorToken, Contrast, Mode, Size, TextSize, Variants, builtins, resolve};
 
 /// Least OKLCH lightness change of hover and of press from rest. Below about 0.05 a fill change is
 /// hard to see next to a neighbouring control.
@@ -10,7 +11,12 @@ const HOVER_MIN: f64 = 0.05;
 const PRESSED_MIN: f64 = 0.08;
 
 #[test]
-fn strong_accent_hover_and_pressed_are_visible_and_keep_text_contrast() {
+fn strong_accent_and_primary_hover_and_pressed_are_visible_and_keep_text_contrast() {
+    use ColorToken as T;
+    let triples = [
+        (T::AccentStrong, T::AccentStrongHover, T::AccentStrongPressed, T::TextOnStrong),
+        (T::SurfacePrimary, T::SurfacePrimaryHover, T::SurfacePrimaryPressed, T::TextOnPrimary),
+    ];
     for theme in builtins() {
         let modes = match theme.variants {
             Variants::Both => vec![Mode::Light, Mode::Dark],
@@ -21,14 +27,18 @@ fn strong_accent_hover_and_pressed_are_visible_and_keep_text_contrast() {
             let appearance =
                 Appearance { mode, contrast: Contrast::Standard, size: Size::Comfortable, text_size: TextSize::Small, reduced_motion: false };
             let c = resolve(theme, appearance, None).tokens.color;
-            let (rest, hover, pressed) = (c.accent.strong, c.accent.strong_hover, c.accent.strong_pressed);
+            let pins = theme.pins.get(mode);
+            let pinned = |t: ColorToken| pins.colors.contains_key(&t) || pins.refs.contains_key(&t);
             let l = |x: craft_theme::color::Rgba| x.to_oklch().l;
-            let who = format!("{} {mode:?}", theme.name);
-            assert!((l(hover) - l(rest)).abs() >= HOVER_MIN, "{who}: hover barely differs from rest");
-            assert!((l(pressed) - l(rest)).abs() >= PRESSED_MIN, "{who}: pressed barely differs from rest");
-            for (state, fill) in [("rest", rest), ("hover", hover), ("pressed", pressed)] {
-                let ratio = contrast_ratio(c.text.on_strong, fill);
-                assert!(ratio >= 4.5, "{who}: text.on_strong on {state} is {ratio:.2}");
+            for (rest, hover, pressed, text) in triples {
+                let who = format!("{} {mode:?} {}", theme.name, rest.path());
+                let (rest, hover, pressed, text) = (c.get(rest), (hover, c.get(hover)), (pressed, c.get(pressed)), c.get(text));
+                assert!(pinned(hover.0) || (l(hover.1) - l(rest)).abs() >= HOVER_MIN, "{who}: hover barely differs from rest");
+                assert!(pinned(pressed.0) || (l(pressed.1) - l(rest)).abs() >= PRESSED_MIN, "{who}: pressed barely differs from rest");
+                for (state, fill) in [("rest", rest), ("hover", hover.1), ("pressed", pressed.1)] {
+                    let ratio = contrast_ratio(text, fill);
+                    assert!(ratio >= 4.5, "{who}: the text on {state} is {ratio:.2}");
+                }
             }
         }
     }

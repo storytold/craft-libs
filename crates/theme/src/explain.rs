@@ -131,6 +131,8 @@ fn source_words(source: ColorSource, anchored_on: Option<ColorToken>) -> String 
         ColorSource::Fixed(c) => format!("fixed {}", c.to_hex()),
         ColorSource::Oklch(l, c, h) => format!("oklch {l} {c} {h}"),
         ColorSource::Same(t) | ColorSource::SolidFrom(t) => format!("= {}", t.path()),
+        ColorSource::Follows(t) => format!("= {}, its pin included", t.path()),
+        ColorSource::DisabledSolid(t) => format!("= {} dimmed towards state.disabled_fill", t.path()),
         ColorSource::ShiftedFrom { base, from, to, away_from, min } => format!(
             "= {} moved away from {} as far as {} lies from {}, at least {min} lightness (toward it when there is no room)",
             base.path(),

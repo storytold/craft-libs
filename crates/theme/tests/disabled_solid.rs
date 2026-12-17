@@ -1,5 +1,6 @@
 //! A disabled solid button (primary, danger) keeps a readable label and stays clearly unlike the enabled one in every
-//! built-in theme and contrast setting (wordcraft#7978).
+//! built-in theme and contrast setting (wordcraft#7978): by its fill, or by its ring where the theme keeps the fill
+//! (Classic's default push button).
 
 use craft_theme::contrast::contrast_ratio;
 use craft_theme::{Appearance, Contrast, Mode, Size, TextSize, Variant, Variants, builtins, resolve};
@@ -25,7 +26,11 @@ fn disabled_solid_label_reads_and_the_button_is_not_the_enabled_one() {
                     let label = contrast_ratio(look.text.disabled, look.fill.disabled);
                     assert!(label >= 4.5, "{who}: disabled label is {label:.2}:1");
                     let apart = contrast_ratio(look.fill.disabled, look.fill.rest);
-                    assert!(apart >= FILL_SEPARATION, "{who}: disabled fill is {apart:.2}:1 from the enabled one");
+                    let ring = look.edge.map_or(1.0, |edge| contrast_ratio(edge.disabled, edge.rest));
+                    assert!(
+                        apart >= FILL_SEPARATION || ring >= FILL_SEPARATION,
+                        "{who}: disabled fill is {apart:.2}:1 and its ring {ring:.2}:1 from the enabled one"
+                    );
                 }
             }
         }

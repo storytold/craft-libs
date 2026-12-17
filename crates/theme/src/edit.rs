@@ -491,6 +491,8 @@ pub fn seed_of(source: ColorSource) -> Option<Seed> {
         | ColorSource::SolidFrom(_)
         | ColorSource::ShiftedFrom { .. }
         | ColorSource::OnSolid(_)
+        | ColorSource::Follows(_)
+        | ColorSource::DisabledSolid(_)
         | ColorSource::Fixed(_)
         | ColorSource::Oklch(..) => None,
     }

@@ -184,7 +184,10 @@ fn source_parents(origin: &ColorOrigin) -> Vec<Parent> {
         ColorSource::Status(kind, n) => vec![Parent::Step(status_seed(kind), n)],
         ColorSource::StatusMix { kind, from, to, .. } => vec![Parent::Step(status_seed(kind), from), Parent::Step(status_seed(kind), to)],
         ColorSource::Fixed(_) | ColorSource::Oklch(..) => Vec::new(),
-        ColorSource::Same(other) | ColorSource::Faded(other, _) | ColorSource::SolidFrom(other) => vec![Parent::Role(other)],
+        ColorSource::Same(other) | ColorSource::Faded(other, _) | ColorSource::SolidFrom(other) | ColorSource::Follows(other) => {
+            vec![Parent::Role(other)]
+        }
+        ColorSource::DisabledSolid(other) => vec![Parent::Role(other), Parent::Role(ColorToken::StateDisabledFill)],
         ColorSource::ShiftedFrom { base, away_from, .. } => vec![Parent::Role(base), Parent::Role(away_from)],
         ColorSource::OnSolid(solids) => solids.iter().map(|&s| Parent::Role(s)).collect(),
     }
