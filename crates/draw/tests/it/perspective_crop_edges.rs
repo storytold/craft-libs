@@ -119,3 +119,24 @@ fn an_edge_on_slanted_sides_snaps_its_midpoint_onto_the_bound_it_reached() {
     rig.drag((300.0, 250.0), (343.0, 293.0), Modifiers::NONE);
     assert!(!near(rig.quad(), want), "without snap the drag is projected: {:?}", rig.quad());
 }
+
+#[trial]
+fn an_edge_dropped_exactly_on_a_bound_keeps_its_midpoint_there() {
+    let slanted = [(50.0, 50.0), (150.0, 50.0), (350.0, 250.0), (250.0, 250.0)];
+    let mut rig = rig_with(slanted, Some(SnapOptions::default()));
+    rig.drag((300.0, 250.0), (343.0, 300.0), Modifiers::NONE);
+    assert!(near(rig.quad(), [(50.0, 50.0), (150.0, 50.0), (400.0, 300.0), (300.0, 300.0)]), "{:?}", rig.quad());
+}
+
+#[trial]
+fn a_snap_that_would_throw_the_edge_far_along_a_shallow_path_is_dropped() {
+    // The bottom edge's sides run almost upright, so reaching x 400 would carry the midpoint far down: the drag stays
+    // as it would without snap.
+    let steep = [(385.0, 10.0), (385.0, 110.0), (393.0, 290.0), (393.0, 190.0)];
+    let mut snapped = rig_with(steep, Some(SnapOptions::default()));
+    snapped.drag((393.0, 240.0), (398.0, 245.0), Modifiers::NONE);
+    let mut free = rig_with(steep, None);
+    free.drag((393.0, 240.0), (398.0, 245.0), Modifiers::NONE);
+    let (a, b) = (shown(&snapped), shown(&free));
+    assert!(a.iter().zip(b).all(|(p, q)| p.distance(q) < 1e-6), "snapped {a:?}, free {b:?}");
+}

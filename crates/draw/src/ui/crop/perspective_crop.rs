@@ -233,15 +233,46 @@ fn upright(q: &[Point; 4]) -> bool {
 /// The handle and box end reach eight screen points on each axis, at that axis's zoom, so a view whose document unit
 /// is not square reaches as far on screen along x as along y; new-box presses keep the canvas's usual reach.
 pub(super) fn snap_dragged_corner(point: Point, document: Option<Size>, view: &CanvasView) -> Point {
-    let Some(size) = document else { return point };
-    let axis = |position: f64, length: f64, reach: f64| {
-        if !length.is_finite() || length <= 0.0 {
-            return position;
-        }
-        let edge = if position <= length / 2.0 { 0.0 } else { length };
-        if (position - edge).abs() <= reach { edge } else { position }
-    };
-    Point::new(axis(point.x, size.width, 8.0 / view.zoom_x()), axis(point.y, size.height, view.doc_len(8.0)))
+    document.map_or(point, |size| BoundSnap { size, view }.point(point))
+}
+
+/// The document bounds a handle drag snaps to: the document's size, and the view that sets the reach.
+#[derive(Clone, Copy)]
+struct BoundSnap<'v> {
+    size: Size,
+    view: &'v CanvasView,
+}
+
+impl BoundSnap<'_> {
+    /// The reach along x and y in document units: eight screen points at each axis's zoom.
+    fn reach(&self) -> DocVec {
+        DocVec::new(8.0 / self.view.zoom_x(), self.view.doc_len(8.0))
+    }
+
+    /// The document edge each axis of `point` is within reach of, on that axis; `None` where it is not.
+    fn edges(&self, point: Point) -> [Option<f64>; 2] {
+        let reach = self.reach();
+        let axis = |position: f64, length: f64, reach: f64| {
+            if !length.is_finite() || length <= 0.0 {
+                return None;
+            }
+            let edge = if position <= length / 2.0 { 0.0 } else { length };
+            ((position - edge).abs() <= reach).then_some(edge)
+        };
+        [axis(point.x, self.size.width, reach.x), axis(point.y, self.size.height, reach.y)]
+    }
+
+    /// `point` on the edges it reaches.
+    fn point(&self, point: Point) -> Point {
+        let [x, y] = self.edges(point);
+        Point::new(x.unwrap_or(point.x), y.unwrap_or(point.y))
+    }
+
+    /// Whether `to` is within reach of `from` on both axes.
+    fn within(&self, from: Point, to: Point) -> bool {
+        let reach = self.reach();
+        (to.x - from.x).abs() <= reach.x && (to.y - from.y).abs() <= reach.y
+    }
 }
 
 /// Whether a handle drag with `mods` held at this step snaps to the document bounds, which needs View > Snap To >
@@ -266,12 +297,12 @@ fn handle_snaps(snap: &Snap, mods: Mods) -> bool {
 /// - Alt on a corner of an upright quad moves the two neighbouring corners one coordinate each, so it stays a
 ///   rectangle. The corners stay as they lie when the corner passes the opposite one, so the box flips. A skewed
 ///   quad's corner moves alone.
-fn dragged(drag: &Drag, to: Point, mods: Mods, snap: impl FnOnce(Point) -> Point) -> [Point; 4] {
+fn dragged(drag: &Drag, to: Point, mods: Mods, snap: Option<BoundSnap<'_>>) -> [Point; 4] {
     match drag.grab {
         Grab::Corner { index, offset } => {
             let from = drag.at_press[index];
             let raw = to - offset;
-            let mut target = snap(raw);
+            let mut target = snap.map_or(raw, |snap| snap.point(raw));
             if mods.shift {
                 if (raw.x - from.x).abs() >= (raw.y - from.y).abs() {
                     target.y = from.y;
@@ -295,7 +326,7 @@ fn dragged(drag: &Drag, to: Point, mods: Mods, snap: impl FnOnce(Point) -> Point
             let mid = edge_mid(&quad, index);
             let raw = mid + (to - drag.from);
             let path = if mods.shift { scale_path(&quad, index) } else { edge_path(&quad, index) };
-            let by = snapped_by(mid, raw, snap(raw), path);
+            let by = edge_by(mid, raw, path, snap);
             // Shift scales, Alt is symmetric; with both, Shift (not measured).
             if mods.shift {
                 scale_from_edge(quad, index, by)
@@ -365,19 +396,26 @@ fn scale_path(q: &[Point; 4], index: usize) -> Option<DocVec> {
     (length2.is_finite() && length2 > 1e-9).then_some(reach)
 }
 
-/// The drag of a midpoint at `mid` to `raw`, which the snap moved to `snapped`. The midpoint can only move along
-/// `path`, so a projection would lose part of the snap: on each axis the snap changed, the drag is the step along
-/// `path` that puts the midpoint on the snapped coordinate, the one nearest `snapped` when both axes snapped. With no
-/// snap, or no path, the drag is to `snapped` as it is.
-fn snapped_by(mid: Point, raw: Point, snapped: Point, path: Option<DocVec>) -> DocVec {
-    let Some(path) = path.filter(|_| snapped != raw) else { return snapped - mid };
-    let along = |moved: bool, to: f64, from: f64, step: f64| (moved && step.abs() > 1e-9).then(|| path * ((to - from) / step));
-    [along(snapped.x != raw.x, snapped.x, mid.x, path.x), along(snapped.y != raw.y, snapped.y, mid.y, path.y)]
+/// The drag of an edge whose midpoint at `mid` is dragged to `raw` and can only move along `path`.
+///
+/// - With no snap the drag is `raw - mid`, which the edge rules project on the path.
+/// - With no path (the edge moves straight) the midpoint snaps as a corner does.
+/// - Otherwise, on each axis where `raw` reaches a document edge, the candidate is the step along the path that puts
+///   the midpoint on that edge: a projection of the snapped point would lose part of the snap. A candidate farther
+///   than the snap reach from where the drag puts the midpoint unsnapped is dropped, so a path almost along the edge
+///   does not throw the edge far; of the rest the nearest wins, and with none the drag is not snapped.
+fn edge_by(mid: Point, raw: Point, path: Option<DocVec>, snap: Option<BoundSnap<'_>>) -> DocVec {
+    let Some(snap) = snap else { return raw - mid };
+    let Some(path) = path else { return snap.point(raw) - mid };
+    let free = mid + path * ((raw - mid).dot(path) / path.hypot2());
+    let [x, y] = snap.edges(raw);
+    let along = |edge: Option<f64>, from: f64, step: f64| edge.filter(|_| step.abs() > 1e-9).map(|edge| path * ((edge - from) / step));
+    [along(x, mid.x, path.x), along(y, mid.y, path.y)]
         .into_iter()
         .flatten()
-        .filter(|by| by.x.is_finite() && by.y.is_finite())
-        .min_by(|a, b| (mid + *a).distance(snapped).total_cmp(&(mid + *b).distance(snapped)))
-        .unwrap_or(snapped - mid)
+        .filter(|by| by.x.is_finite() && by.y.is_finite() && snap.within(free, mid + *by))
+        .min_by(|a, b| (mid + *a).distance(free).total_cmp(&(mid + *b).distance(free)))
+        .unwrap_or(raw - mid)
 }
 
 /// Shift on an edge drag: the whole quad scales by one factor about the centre of the opposite edge, the factor that
@@ -459,13 +497,8 @@ impl PerspectiveCropQuad<'_> {
 
     /// Follows the pointer at screen point `pos`, inside `bounds`.
     fn step(cx: &mut Cx<'_, Self>, space: &CanvasSpace, drag: &Drag, pos: Pos2, mods: Mods, bounds: Option<DocRect>) {
-        let snap = |point| {
-            if canvas_snap(&cx.env).is_some_and(|snap| handle_snaps(&snap, mods)) {
-                snap_dragged_corner(point, space.document(), &space.view)
-            } else {
-                point
-            }
-        };
+        let snaps = canvas_snap(&cx.env).is_some_and(|snap| handle_snaps(&snap, mods));
+        let snap = space.document().filter(|_| snaps).map(|size| BoundSnap { size, view: &space.view });
         let next = clamped(&drag.at_press, dragged(drag, space.view.to_doc(pos), mods, snap), drag.grab, bounds);
         if finite(&next) {
             cx.propose(Some(next));
