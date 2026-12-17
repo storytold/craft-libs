@@ -102,8 +102,10 @@ fn row_with_share(leaf: f32, props: FloorView) -> impl Fn(&mut Ui) -> Vec<Rect> 
 
 /// A filling leaf in a memoized view whose least reads the column around it takes a new least in the frame its view
 /// gets the new props, and lays out as a fresh context does; the frame after it with the same props runs one pass.
+/// A least changed again in the very next frame is a repeat change like any other: gated, it lays out fresh on
+/// the repaint pass after it instead of asking for its own discard pass.
 #[trial]
-fn a_filling_leaf_in_a_memoized_view_takes_a_new_least_in_the_same_frame() {
+fn a_filling_leaf_in_a_memoized_view_takes_a_new_least_by_the_next_frame() {
     let mut failures = Vec::new();
     let state = Cell::new((40.0, 10));
     let last = RefCell::new(Vec::new());
@@ -115,19 +117,59 @@ fn a_filling_leaf_in_a_memoized_view_takes_a_new_least_in_the_same_frame() {
     frames.idle(4, show);
     for (leaf, least) in [(60.0, 10), (60.0, 160), (60.0, 10)] {
         state.set((leaf, least));
-        frames.frame(vec![], show);
+        let changed_passes = frames.frame(vec![], show);
+        if changed_passes > 2 {
+            failures.push(format!("least {least}: the frame with the change ran {changed_passes} passes"));
+        }
+        let passes = frames.frame(vec![], show);
+        if passes != 1 {
+            failures.push(format!("least {least}: the settled frame after it ran {passes} passes"));
+        }
         let mut fresh_frames = Frames::new();
         let fresh = RefCell::new(Vec::new());
         fresh_frames.idle(4, |ui| *fresh.borrow_mut() = row_with_floor(leaf, least)(ui));
         if *last.borrow() != *fresh.borrow() {
             failures.push(format!("least {least}: {:?} vs fresh {:?}", last.borrow(), fresh.borrow()));
         }
-        let passes = frames.frame(vec![], show);
-        if passes != 1 {
-            failures.push(format!("least {least}: the settled frame after it ran {passes} passes"));
-        }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A least that changes on every frame behind its memoized view's boundary asks for its discard pass when it
+/// first changes and for none while it keeps changing — least mismatches are gated like any other change, so
+/// the ungated ask cannot repaint forever behind the boundary. A gated change still asks egui for one repaint
+/// pass, and once settled the leaf lands where a fresh measurement places it.
+#[trial]
+fn a_least_changing_every_frame_asks_once_and_settles_by_a_repaint_pass() {
+    let state = Cell::new((60.0, 10));
+    let last = RefCell::new(Vec::new());
+    let show = |ui: &mut Ui| {
+        let (leaf, least) = state.get();
+        *last.borrow_mut() = row_with_floor(leaf, least)(ui);
+    };
+    let mut frames = Frames::new();
+    frames.idle(4, show);
+
+    let mut alternating = Vec::new();
+    for least in [160, 10, 160, 10] {
+        state.set((60.0, least));
+        alternating.push(frames.frame(vec![], show));
+    }
+    assert!(alternating[0] <= 2, "the first change asks at most its discard pass: {alternating:?}");
+    assert!(alternating[1..].iter().all(|passes| *passes == 1), "consecutive changes ask for none: {alternating:?}");
+    assert!(frames.repaint_delay().is_some(), "a gated least change asks egui for one repaint pass");
+
+    for _ in 0..3 {
+        frames.frame(vec![], show);
+        if frames.repaint_delay().is_none() {
+            break;
+        }
+    }
+    let mut fresh_frames = Frames::new();
+    let fresh = RefCell::new(Vec::new());
+    fresh_frames.idle(4, |ui| *fresh.borrow_mut() = row_with_floor(60.0, 10)(ui));
+    assert_eq!(*last.borrow(), *fresh.borrow(), "once settled, the leaf lands where a fresh measurement places it");
+    assert_eq!(frames.repaint_delay(), None, "settled: no further repaint is requested");
 }
 
 /// A filling leaf in a memoized view whose least is a share of the column around it, where the column the real run

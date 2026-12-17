@@ -18,7 +18,7 @@ use crate::runtime::egui::{memory::FastHasher, sizing};
 use crate::runtime::frame::{self, PerViewport};
 use crate::runtime::inputs::Input;
 use crate::runtime::reads::BindKey;
-use craft_behavior::layout_memory::{SizeTween, measure_tolerance, measured_change_asks_for_discard, repeat_change_asks};
+use craft_behavior::layout_memory::{REPEAT_CHANGE_WINDOW, SizeTween, measure_tolerance, measured_change_asks_for_discard, repeat_change_asks};
 use craft_behavior::{Axis, Proposal};
 use egui::{Context, Id, IdMap, IdSet, Vec2};
 use smallvec::SmallVec;
@@ -424,11 +424,17 @@ pub(crate) struct Entries {
     verifying: IdMap<Arc<Transcript>>,
     /// The last frame a kept transcript moved (`Kept::moved`): before the frame after it, no body is unsettled.
     last_moved: Option<u64>,
-    /// The last time each changed key (a mismatched leaf, else a changed body) was found changed, for
-    /// [`Entries::ask_for_change`]. Retained only while recent (`end_hook`), like `entries`.
-    change_ask_last: IdMap<f64>,
-    /// The current pass's time, set by `with` before every access: the clock `ask_for_change` reads.
+    /// The last time and frame each changed key (a mismatched leaf, else a changed body) was found
+    /// changed, for [`Entries::ask_for_change`]. Retained only while recent (`end_hook`), like `entries`.
+    change_ask_last: IdMap<(f64, u64)>,
+    /// A change this pass was gated (its ask suppressed as a repeat): the end hook still asks egui
+    /// for one repaint pass, so the fresh run the dropped transcripts force is shown next frame
+    /// instead of whenever something else next schedules a pass.
+    gated: bool,
+    /// The current pass's time and frame, set by `with` before every access: the clock and frame
+    /// counter `ask_for_change` reads.
     now: f64,
+    frame: u64,
 }
 
 impl Entries {
@@ -439,32 +445,48 @@ impl Entries {
     }
 
     /// Whether a change found under `key` asks for the discard pass, stamping the key at the current
-    /// time either way (as `record` stamps a changed size): the first change and a change after
-    /// 60 ms without one ask ([`repeat_change_asks`]), a change sooner does not. Only
+    /// time and frame either way (as `record` stamps a changed size): the first change and a change
+    /// that is no longer a repeat ask ([`repeat_change_asks`]) — past
+    /// [`REPEAT_CHANGE_WINDOW`] with a frame without a change under the key since, or after a
+    /// nap-sized gap — while a change inside the window or in the next frame does not. Only
     /// changes stamp — a settled frame leaves the last stamp aging, so a one-off change after quiet
     /// asks in its own frame, while content changing every frame keeps re-stamping and stays gated.
+    /// A gated change drops its transcripts without the discard pass; the end hook asks egui for
+    /// one repaint pass (`gated`), so the fresh run still shows next frame.
     fn ask_for_change(&mut self, key: Id) -> bool {
-        let last = self.change_ask_last.insert(key, self.now);
-        repeat_change_asks(last, self.now)
+        let last = self.change_ask_last.insert(key, (self.now, self.frame));
+        repeat_change_asks(last, self.now, self.frame)
     }
 
-    /// Stamps `key` as changed at the current time without asking, so a later change found under the
-    /// same key by another path (`changed` for a body whose leaf `mismatch` just found) is a repeat.
+    /// Stamps `key` as changed at the current time and frame without asking, so a later change found
+    /// under the same key by another path (`changed` for a body whose leaf `mismatch` just found) is
+    /// a repeat.
     fn stamp_change(&mut self, key: Id) {
-        self.change_ask_last.insert(key, self.now);
+        self.change_ask_last.insert(key, (self.now, self.frame));
     }
 
-    /// Stamps every body the real run is inside, up to the first boundary, under both its container id
-    /// (the scope's) and its body id (`sub(body, "body")`, the hole path's): the same change is found at
-    /// different nesting levels on different frames (a hole's inner body one frame, its outer body the
-    /// next), and each level keys its ask on its own id — without the outward stamps each level asks
-    /// once in turn. A leaf change found below them does not stamp them (`mismatch` says so by not
-    /// calling this); only a body change does.
-    fn stamp_enclosing(&mut self) {
+    /// Stamps every body the real run is inside under both its container id (the scope's) and its body
+    /// id (`sub(body, "body")`, the hole path's): the same change is found at different nesting levels
+    /// on different frames (a hole's inner body one frame, its outer body the next), and each level
+    /// keys its ask on its own id — without the outward stamps each level asks once in turn. Stopping
+    /// at boundaries matches `invalidate_changed`'s, including its exception for a boundary between
+    /// the finding and `body`. Leaf mismatches stamp the enclosing bodies too (`mismatch` calls this):
+    /// a leaf change is a change of every body around it, and the levels above it must not each ask
+    /// for the same change on the next frame.
+    fn stamp_enclosing(&mut self, body: Option<Id>) {
+        let mut inside = match body {
+            Some(body) => self.scopes.iter().any(|scope| scope.body == Some(body)),
+            None => true,
+        };
         let mut bodies: Vec<Id> = Vec::new();
         for scope in self.scopes.iter().rev() {
-            bodies.extend(scope.body);
-            if scope.boundary {
+            if let Some(at) = scope.body {
+                bodies.push(at);
+                if inside {
+                    inside = body.is_some_and(|body| body != at);
+                }
+            }
+            if scope.boundary && !(body.is_some() && inside) {
                 break;
             }
         }
@@ -475,17 +497,24 @@ impl Entries {
     }
 
     /// A real run found the content changed: drops the kept transcripts as [`Entries::invalidate_changed`]
-    /// does, and asks for the discard pass unless the same body changed again within 60 ms
-    /// ([`Entries::ask_for_change`]). A gated ask still hole-keeps the enclosing transcripts, so the end
-    /// hook's unchecked-hole check can ask at the enclosing body's key in the next frame.
+    /// does, and asks for the discard pass unless the same change is a repeat
+    /// ([`Entries::ask_for_change`]). A gated change drops outright instead of hole-keeping, so the next
+    /// pass runs fresh; it sets `gated`, and the end hook asks egui for one repaint pass to show that
+    /// run. The enclosing bodies are stamped either way, so the same change found at an outer level
+    /// next frame is a repeat there too.
     fn changed(&mut self, frame: u64, body: Option<Id>) {
         let key = body.or_else(|| self.scopes.iter().rev().find_map(|scope| scope.body)).unwrap_or(Id::NULL);
         let ask = self.ask_for_change(key);
+        if !ask {
+            self.gated = true;
+        }
         if let Some(at) = body {
             self.stamp_change(at);
         }
-        self.stamp_enclosing();
-        self.invalidate_changed(frame, body, !ask);
+        self.stamp_enclosing(body);
+        // A gated body change hole-keeps here as a gated least mismatch does in `mismatch`: dropping
+        // would leave a memoized view inside serving its recorded output under the new allocation.
+        self.invalidate_changed(frame, body, !ask && body.is_none());
         if ask {
             self.ask_discard();
         }
@@ -493,8 +522,10 @@ impl Entries {
 
     /// Drops the kept transcript of `body` (else of the innermost body the real run is inside): each body
     /// further out, up to the first boundary, keeps its transcript with the changed body inside it as a hole
-    /// (`Kept::holes`) when the transcript holds that body, and drops it otherwise — unless `drop`, when it
-    /// drops them too. Asking is the caller's: `changed` gates it by body, `mismatch` by the leaf that differed.
+    /// (`Kept::holes`) when the transcript holds that body, and drops it otherwise — unless `drop` (a gated
+    /// repeat change), when every body out to the boundary drops outright so the next pass runs fresh
+    /// instead of serving around a hole. Asking is the caller's: `changed` gates it by body, `mismatch`
+    /// by the leaf that differed.
     fn invalidate_changed(&mut self, frame: u64, body: Option<Id>, drop: bool) {
         log::debug!(target: sizing::RERUN_LOG, "the content of {body:?} changed from its kept transcript");
         self.last_moved = Some(frame);
@@ -526,7 +557,6 @@ impl Entries {
                     }
                 } else if drop {
                     invalidate(&mut self.kept, at);
-                    path.push(at);
                 } else {
                     let held =
                         self.kept.get(&at).filter(|kept| kept.valid).and_then(|kept| path.iter().rev().find(|id| holds(&kept.transcript, **id)));
@@ -583,6 +613,11 @@ impl Entries {
                 self.invalidate(frame, &handed.bodies);
                 if self.ask_for_change(id) {
                     self.ask_discard();
+                } else {
+                    self.gated = true;
+                }
+                for body in &handed.bodies {
+                    self.stamp_change(*body);
                 }
             }
         }
@@ -781,16 +816,22 @@ impl Moment {
 }
 
 fn with<R>(ctx: &Context, moment: &Moment, f: impl FnOnce(&mut Entries) -> R) -> R {
-    let (out, asked) = PerViewport::<Entries>::with(ctx, moment.viewport, |memory| {
+    let (out, asked, gated) = PerViewport::<Entries>::with(ctx, moment.viewport, |memory| {
         memory.now = moment.now;
+        memory.frame = moment.frame;
         let asks = memory.asks;
+        let gated_before = memory.gated;
         let out = f(memory);
-        (out, memory.asks != asks)
+        (out, memory.asks != asks, !gated_before && memory.gated)
     });
     // The ask reaches egui only in the end hook, after the runs of the pass: the record open around the run that asked
-    // notes it here, as every other discard request is counted in egui's output (`replay::close`).
+    // notes it here, as every other discard request is counted in egui's output (`replay::close`). A gated
+    // change notes itself the same way, so the run that placed stale is never replayed.
     if asked {
         crate::runtime::replay::note_discard(ctx);
+    }
+    if gated {
+        crate::runtime::replay::note_gated(ctx);
     }
     out
 }
@@ -1787,8 +1828,9 @@ fn check(ctx: &Context, moment: &Moment, id: Id, made: &[Call], mut ask: impl Fn
 
 /// The real run found `what` changed from its kept transcript: drops that of `body` (the one that kept it, when that is
 /// not open around the run up to a boundary) and those the run is inside. The ask is gated by repeat changes of
-/// `what` ([`Entries::ask_for_change`]) — except a least mismatch (`body` set, `check_least`), which always asks:
-/// a new least must place its leaf in the same frame, past any boundary.
+/// `what` ([`Entries::ask_for_change`]), least mismatches (`body` set, `check_least`) included: a first least
+/// change still asks and places in the same frame, while a least changing every frame behind its boundary is a
+/// repeat like any other change and settles on the next pass the gated repaint schedules.
 fn mismatch(ctx: &Context, moment: &Moment, (what, body): (Id, Option<Id>), why: &str) {
     log::debug!(target: sizing::RERUN_LOG, "a kept transcript changed at {what:?}: {why}");
     #[cfg(feature = "testing")]
@@ -1796,12 +1838,19 @@ fn mismatch(ctx: &Context, moment: &Moment, (what, body): (Id, Option<Id>), why:
         eprintln!("layout memory: a kept transcript changed at {what:?}: {why}\n{}", std::backtrace::Backtrace::force_capture());
     }
     with(ctx, moment, |memory| {
-        let ask = memory.ask_for_change(what) || body.is_some();
+        let ask = memory.ask_for_change(what);
+        if !ask {
+            memory.gated = true;
+        }
         if let Some(at) = body {
             memory.stamp_change(at);
         }
-        memory.stamp_enclosing();
-        memory.invalidate_changed(moment.frame, body, !ask);
+        memory.stamp_enclosing(body);
+        // A gated least mismatch hole-keeps where a gated leaf mismatch drops: the body around the view
+        // keeps serving, with the view's body as a hole the next pass runs fresh, which re-notes the
+        // least and re-places the leaf — dropping the transcript instead would leave the view's own
+        // memoized output serving its stale rect under the new allocation.
+        memory.invalidate_changed(moment.frame, body, !ask && body.is_none());
         if ask {
             memory.ask_discard();
         }
@@ -2489,7 +2538,7 @@ pub(crate) fn keep(ctx: &Context, ids: &[Id]) {
 pub(crate) fn end_hook(ctx: &Context) {
     let moment = Moment::of(ctx);
     let tolerance = measure_tolerance(crate::runtime::egui::scale::pixels_per_point(ctx));
-    let (wanted, ask) = with(ctx, &moment, |memory| {
+    let (wanted, ask, gated) = with(ctx, &moment, |memory| {
         memory.settle_handed(moment.frame, tolerance);
         // A hole no run of the pass checked (its body did not measure: a row dropped it by the served layout) leaves
         // the transcript around it unproven: it measures again.
@@ -2505,9 +2554,12 @@ pub(crate) fn end_hook(ctx: &Context) {
                     kept.valid = false;
                     kept.moved = Some(moment.frame);
                 }
+                memory.stamp_change(id);
+                memory.gated = true;
             }
         }
         let wanted = std::mem::take(&mut memory.ask);
+        let gated = std::mem::take(&mut memory.gated);
         let ask = wanted && memory.asked != Some(moment.frame);
         if ask {
             memory.asked = Some(moment.frame);
@@ -2520,7 +2572,7 @@ pub(crate) fn end_hook(ctx: &Context) {
             }
         }
         memory.kept.retain(|_, kept| kept.touched + 1 >= moment.frame);
-        memory.change_ask_last.retain(|_, at| moment.now - *at <= 0.06);
+        memory.change_ask_last.retain(|_, (at, frame)| moment.now - *at <= REPEAT_CHANGE_WINDOW || moment.frame <= *frame + 1);
         memory.live.retain(|_, (frame, _)| *frame == moment.frame);
         memory.measured.clear();
         memory.served.clear();
@@ -2530,10 +2582,14 @@ pub(crate) fn end_hook(ctx: &Context) {
         memory.replaying.clear();
         memory.holes.clear();
         memory.verifying.clear();
-        (wanted, ask)
+        (wanted, ask, gated)
     });
     if ask {
         sizing::request_discard(ctx, sizing::Rerun::Layout);
+    } else if gated {
+        // A gated change dropped its transcripts without a discard pass: ask egui for one repaint
+        // pass so the fresh run they force is shown next frame, however quiet the app otherwise is.
+        ctx.request_repaint();
     }
     if wanted && !(ask && sizing::discardable(ctx)) {
         ctx.request_repaint();
