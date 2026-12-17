@@ -2858,7 +2858,7 @@ fn a_full_window_viewports_first_window_fits_the_work_area_of_its_openers_monito
     });
     let frame = || {
         windows.frame(vec![], vec![], |ui| {
-            Palette::full_window("Workspace").show(ui, |_, _| {});
+            Palette::full_window_with("Workspace", WindowSpec::dialog().chrome(WindowChrome::Native)).show(ui, |_, _| {});
         })
     };
     frame();

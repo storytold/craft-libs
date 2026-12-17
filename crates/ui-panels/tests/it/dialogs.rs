@@ -2891,7 +2891,16 @@ const WINDOW_CONTENT: Vec2 = Vec2::new(480.0, 120.0);
 /// A frame of `windows` that shows an "Options" dialog in a window of its own from a flow with no room left, resizable
 /// when `resizable`.
 fn options_window_frame(windows: &craft_ui_test_kit::windows::Windows, resizable: bool) -> craft_ui_test_kit::windows::Out {
-    windows.frame(vec![], vec![], |ui| {
+    options_window_frame_with(windows, resizable, vec![])
+}
+
+/// [`options_window_frame`] with `events` for the dialog's window.
+fn options_window_frame_with(
+    windows: &craft_ui_test_kit::windows::Windows,
+    resizable: bool,
+    events: Vec<egui::Event>,
+) -> craft_ui_test_kit::windows::Out {
+    windows.frame(vec![], events, |ui| {
         let full = Rect::from_min_size(ui.cursor().min, Vec2::ZERO);
         ui.scope_builder(egui::UiBuilder::new().max_rect(full), |ui| {
             let mut open = true;
@@ -2964,6 +2973,52 @@ fn a_dialog_window_that_is_not_resizable_is_fixed_at_its_content_size() {
                 assert_eq!(*size, opening, "the window stays fixed at its size: {command:?}");
             }
         }
+    }
+}
+
+/// On Linux with no frame decision installed, a dialog in a window of its own shows one title row, its own: the window
+/// has no system decorations, a drag beside the dialog's title moves the window, and a drag of its right edge resizes
+/// the window only when the dialog is resizable.
+#[trial]
+fn a_dialog_window_on_linux_has_one_title_row_that_moves_it_and_edges_only_when_resizable() {
+    for resizable in [true, false] {
+        let windows = craft_ui_test_kit::windows::Windows::new();
+        windows.child_info(window_at(Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(900.0, 700.0))));
+        let first = options_window_frame(&windows, resizable);
+        let (window, builder) =
+            first.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Options")).expect("the dialog opened a window");
+        let window = *window;
+        assert_eq!(builder.decorations, Some(false), "resizable {resizable}: the window has no system title bar");
+        let size = builder.inner_size.expect("the window opens at a size");
+        windows.child_info(window_at(Rect::from_min_size(Pos2::new(100.0, 100.0), size)));
+        let mut title = None;
+        for _ in 0..4 {
+            let out = options_window_frame(&windows, resizable);
+            title = out
+                .texts
+                .iter()
+                .find(|(id, _)| *id == window)
+                .and_then(|(_, texts)| texts.iter().find(|text| text.text == "Options"))
+                .map(|text| text.visible_bounds);
+        }
+        let title = title.expect("the dialog painted its title");
+        let drag = |at: Pos2, by: Vec2| {
+            let mut steps = vec![vec![pointer::moved(at)], vec![pointer::press(at)]];
+            steps.extend((1..=4).map(|step| vec![pointer::moved(at + by * (step as f32 / 4.0))]));
+            steps.push(vec![pointer::release(at + by)]);
+            steps.push(vec![]);
+            steps
+                .into_iter()
+                .flat_map(|events| options_window_frame_with(&windows, resizable, events).commands)
+                .filter(|(id, _)| *id == window)
+                .map(|(_, command)| command)
+                .collect::<Vec<_>>()
+        };
+        let sent = drag(Pos2::new(title.max.x + 16.0, title.center().y), vec2(40.0, 20.0));
+        assert!(sent.contains(&egui::ViewportCommand::StartDrag), "resizable {resizable}: a drag beside the title moves the window: {sent:?}");
+        let sent = drag(Pos2::new(size.x - 1.0, size.y / 2.0), vec2(30.0, 0.0));
+        let resized = sent.iter().any(|command| matches!(command, egui::ViewportCommand::BeginResize(_)));
+        assert_eq!(resized, resizable, "resizable {resizable}: a drag of the right edge resizes the window: {sent:?}");
     }
 }
 
