@@ -177,7 +177,8 @@ impl Track {
         gap_work(left, 1)?;
         let (lo, hi) = if place_order(&a.0, &b.0).is_le() { (a, b) } else { (b, a) };
         let (k0, k1) = (lo.0.0, hi.0.0);
-        let mut way = if k0 == k1 { self.part(k0, lo.0.1, hi.0.1) } else { lo.2 + self.lengths(k0 + 1, k1) + hi.1 };
+        // On one segment, the way is the difference of the lengths before each place on it.
+        let mut way = if k0 == k1 { (hi.1 - lo.1).abs() } else { lo.2 + self.lengths(k0 + 1, k1) + hi.1 };
         if self.closed {
             // The other way round: from `hi` to the end, then from the start to `lo`.
             way = way.min(hi.2 + self.lengths(k1 + 1, self.segs.len()) + self.lengths(0, k0) + lo.1);
