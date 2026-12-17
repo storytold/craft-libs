@@ -356,11 +356,15 @@ impl Default for DuckConfig {
 /// buffer in time; extra music frames pass at unity gain.
 ///
 /// The buffers may have different sample rates: sidechain frames are time-aligned to the
-/// music timeline (per-frame levels are linearly interpolated at the music frame times)
-/// instead of being indexed sample-for-sample, which would drift. Equal rates keep the
-/// direct indexing. A zero sample rate on either side cannot be aligned, so the music is
-/// returned unchanged. Non-finite sidechain samples are discarded before the per-frame
-/// channel maximum, so one bad channel cannot suppress a valid one.
+/// music timeline instead of being indexed sample-for-sample, which would drift. Equal
+/// rates keep the direct indexing. Only the sidechain prefix that overlaps the music is
+/// prepared. When the sidechain is denser than the music its envelope is followed at the
+/// sidechain rate and then sampled at the music frame times (decimating raw peaks first
+/// would drop transients shorter than a music frame); at other mixed rates per-frame
+/// levels are linearly interpolated and the envelope follows at the music rate. A zero
+/// sample rate on either side cannot be aligned, so the music is returned unchanged.
+/// Non-finite sidechain samples are discarded before the per-frame channel maximum, so
+/// one bad channel cannot suppress a valid one.
 pub fn duck_buffer(music: &AudioBuffer, sidechain: &AudioBuffer, config: DuckConfig) -> AudioBuffer {
     let rate = music.sample_rate;
     if rate == 0 || sidechain.sample_rate == 0 {
@@ -374,31 +378,41 @@ pub fn duck_buffer(music: &AudioBuffer, sidechain: &AudioBuffer, config: DuckCon
         let side_at_music = usize::try_from(side_at_music).unwrap_or(usize::MAX);
         music.frames().min(side_at_music)
     };
-    // Precompute per-frame sidechain levels only when resampling between rates; the
-    // equal-rate path reads the channels directly exactly as before.
-    let side_levels: Vec<f32> = if equal_rates { Vec::new() } else { (0..sidechain.frames()).map(|j| sidechain_level(sidechain, j)).collect() };
-    let level_at = |i: usize| -> f32 {
-        if equal_rates {
-            sidechain_level(sidechain, i)
-        } else if side_levels.is_empty() {
-            0.0
-        } else {
-            let pos = i as f64 * f64::from(sidechain.sample_rate) / f64::from(rate);
-            let j = (pos.floor() as usize).min(side_levels.len() - 1);
-            let frac = (pos - j as f64).clamp(0.0, 1.0) as f32;
-            let a = side_levels[j];
-            let b = if j + 1 < side_levels.len() { side_levels[j + 1] } else { a };
-            a + (b - a) * frac
-        }
+    // Only the sidechain prefix that maps onto the music timeline is prepared (plus the
+    // neighbour the last interpolation reads): a long sidechain under a short music
+    // buffer is never materialized in full.
+    let side_needed = if frames == 0 {
+        0
+    } else {
+        let last = (frames - 1) as u128 * u128::from(sidechain.sample_rate) / u128::from(rate);
+        usize::try_from(last.saturating_add(2)).unwrap_or(usize::MAX).min(sidechain.frames())
     };
+    let position = |i: usize| i as f64 * f64::from(sidechain.sample_rate) / f64::from(rate);
+    // A denser sidechain is followed at its own rate and the envelope is sampled at the
+    // music frame times: decimating raw peaks first would drop transients that fall
+    // between two music frames. Other rates interpolate raw levels and the envelope
+    // follows at the music rate.
+    let side_env: Vec<f64> = if !equal_rates && sidechain.sample_rate > rate {
+        let mut follower = EnvelopeFollower::new(sidechain.sample_rate, 2.0, config.release_ms);
+        (0..side_needed).map(|j| follower.process(sidechain_level(sidechain, j))).collect()
+    } else {
+        Vec::new()
+    };
+    let side_levels: Vec<f64> =
+        if equal_rates || !side_env.is_empty() { Vec::new() } else { (0..side_needed).map(|j| f64::from(sidechain_level(sidechain, j))).collect() };
     let mut env = EnvelopeFollower::new(rate, 2.0, config.release_ms);
     let open_coeff = env_coeff(rate, config.attack_ms);
     let close_coeff = env_coeff(rate, config.release_ms);
     let mut gain_db = 0.0f64;
     let mut gains: Vec<f64> = Vec::with_capacity(frames);
     for i in 0..frames {
-        let level = level_at(i);
-        let env_level = env.process(level);
+        let env_level = if equal_rates {
+            env.process(sidechain_level(sidechain, i))
+        } else if side_env.is_empty() {
+            env.process(sample_linear(&side_levels, position(i)) as f32)
+        } else {
+            sample_linear(&side_env, position(i))
+        };
         let env_db = if env_level > 0.0 { 20.0 * env_level.log10() } else { f64::NEG_INFINITY };
         let target = if env_db >= config.threshold_dbfs { -config.duck_db.max(0.0) } else { 0.0 };
         let coeff = if target < gain_db { open_coeff } else { close_coeff };
@@ -421,6 +435,19 @@ pub fn duck_buffer(music: &AudioBuffer, sidechain: &AudioBuffer, config: DuckCon
 /// Largest finite channel magnitude at `frame` (0.0 when no channel is finite there).
 fn sidechain_level(sidechain: &AudioBuffer, frame: usize) -> f32 {
     sidechain.channels.iter().filter_map(|c| c.get(frame).copied()).filter(|s| s.is_finite()).fold(0.0f32, |a, b| a.max(b.abs()))
+}
+
+/// Linearly interpolated value of `values` at fractional index `pos`, clamped to its end
+/// (0.0 for an empty slice).
+fn sample_linear(values: &[f64], pos: f64) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let j = (pos.floor() as usize).min(values.len() - 1);
+    let frac = (pos - j as f64).clamp(0.0, 1.0);
+    let a = values[j];
+    let b = values.get(j + 1).copied().unwrap_or(a);
+    a + (b - a) * frac
 }
 
 // --------------------------------------------------------------------------- phase & levels
@@ -751,6 +778,44 @@ mod tests {
         let during_in = rms_of(&music.channels[0][RATE as usize * 3 / 4..RATE as usize]);
         let during_out = rms_of(&ducked.channels[0][RATE as usize * 3 / 4..RATE as usize]);
         assert!(during_out < during_in * 0.45, "finite channel still ducks: {during_in} -> {during_out}");
+    }
+
+    #[test]
+    fn ducking_prepares_only_the_sidechain_prefix_over_the_music() {
+        // Music 0.25 s at 48 kHz, sidechain 2 s at 96 kHz. Only the first 0.25 s of the
+        // sidechain can align with the music, so a sidechain that keeps going loudly after
+        // the overlap must give exactly the same result as one trimmed to the overlap.
+        let music = buffer(vec![sine(220.0, 0.4, 0.25)]);
+        let mut voice = vec![0.0f32; 96_000 * 2];
+        for x in voice.iter_mut().skip(12_000).take(12_000) {
+            *x = 0.5;
+        }
+        let long = AudioBuffer { sample_rate: 96_000, channels: vec![voice.clone()] };
+        let overlap = AudioBuffer { sample_rate: 96_000, channels: vec![voice[..24_000].to_vec()] };
+        let cfg = DuckConfig { threshold_dbfs: -20.0, duck_db: 10.0, ..DuckConfig::default() };
+        assert_eq!(duck_buffer(&music, &long, cfg), duck_buffer(&music, &overlap, cfg), "the sidechain past the overlap must not be used");
+    }
+
+    #[test]
+    fn ducking_keeps_a_transient_between_music_frames_when_downsampling() {
+        // Sidechain 6x denser than the music: one loud sample sits between two music frame
+        // times, so sampling raw peaks at the music times never sees it. Following the
+        // envelope at the sidechain rate first keeps its release tail visible.
+        let music = AudioBuffer { sample_rate: 8_000, channels: vec![vec![0.5f32; 8_000]] };
+        let mut voice = vec![0.0f32; 48_000];
+        voice[24_003] = 1.0;
+        let side = AudioBuffer { sample_rate: 48_000, channels: vec![voice.clone()] };
+        let cfg = DuckConfig { threshold_dbfs: -45.0, duck_db: 10.0, ..DuckConfig::default() };
+        let ducked = duck_buffer(&music, &side, cfg);
+        // The transient is at 0.5 s; the duck engages after it and releases slowly.
+        let during_in = rms_of(&music.channels[0][4_300..4_700]);
+        let during_out = rms_of(&ducked.channels[0][4_300..4_700]);
+        assert!(during_out < during_in * 0.5, "transient still ducks: {during_in} -> {during_out}");
+        // Control: without the transient there is no duck at all.
+        let mut quiet = voice;
+        quiet[24_003] = 0.0;
+        let control = duck_buffer(&music, &AudioBuffer { sample_rate: 48_000, channels: vec![quiet] }, cfg);
+        assert!(rms_of(&control.channels[0][4_300..4_700]) > during_in * 0.99, "the transient causes the duck");
     }
 
     #[test]
