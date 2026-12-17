@@ -309,6 +309,16 @@ impl DataMode {
     }
 }
 
+/// How many ticks a grip's run of marks has, at every display scale: the dock's grips and a docked options bar's grip
+/// paint the same run ([`Draw::grip_ticks`], [`Draw::grip_ticks_along`]).
+pub const GRIP_TICK_COUNT: u16 = 11;
+/// How long a grip tick is across its run, in points.
+pub const GRIP_TICK_LENGTH: f32 = 5.0;
+/// How wide a grip tick is along its run, in points.
+pub const GRIP_TICK_WIDTH: f32 = 1.0;
+/// The space between two grip ticks, in points.
+pub const GRIP_TICK_GAP: f32 = 1.0;
+
 /// The content-paint API `PaintUi::draw` gives.
 pub struct Draw<'a> {
     painter: &'a Painter,
@@ -705,12 +715,21 @@ impl<'a> Draw<'a> {
     /// Paints `count` upright ticks of `look` centred on `centre`, side by side on a level line, `gap` points apart and
     /// `across` points tall (`Rule::ticks`): a grip's row of marks, `count` of them at every display scale.
     pub fn grip_ticks(&self, look: &crate::style::RuleLook, centre: Pos2, count: u16, gap: f32, across: f32) {
+        self.grip_ticks_along(look, centre, count, gap, across, craft_behavior::Axis::X);
+    }
+
+    /// Paints `count` ticks of `look` centred on `centre`, in a run along `axis`, `gap` points apart and `across`
+    /// points long across it (`Rule::ticks`): along [`Axis::X`](craft_behavior::Axis::X) a level row of upright ticks,
+    /// as [`grip_ticks`](Self::grip_ticks) paints; along [`Axis::Y`](craft_behavior::Axis::Y) an upright column of
+    /// level ticks, the same marks turned a quarter turn (an options bar's grip). `count` of them at every display scale.
+    pub fn grip_ticks_along(&self, look: &crate::style::RuleLook, centre: Pos2, count: u16, gap: f32, across: f32, axis: craft_behavior::Axis) {
         let ppp = self.painter.pixels_per_point().max(f32::EPSILON);
         let (side, gap_px) = (look.width.pixels(ppp), (gap * ppp).round().max(1.0));
         // The run `Rule::ticks` fits exactly `count` marks into: their sides, the gaps between them and the one free
         // pixel it keeps.
         let length = f32::from(count) * side + f32::from(count.saturating_sub(1)) * gap_px + 1.0;
-        let half = egui::vec2(length / ppp / 2.0, 0.0);
+        // Any axis but the upright one runs level, as `Rule::ticks` lays a slanted run level.
+        let half = if matches!(axis, craft_behavior::Axis::Y) { egui::vec2(0.0, length / ppp / 2.0) } else { egui::vec2(length / ppp / 2.0, 0.0) };
         self.ticked_rule_with(look, centre - half, centre + half, gap, across);
     }
 

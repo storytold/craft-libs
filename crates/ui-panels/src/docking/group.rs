@@ -17,7 +17,7 @@ use crate::contract::{
 use crate::display::{Shade, Text};
 use crate::layout_components::Row;
 use crate::menu::{GroupItem, Menu, PanelMenu, PanelRow};
-use crate::primitives::{IconSpec, PaintShape, StrokeWidth};
+use crate::primitives::{GRIP_TICK_COUNT, GRIP_TICK_GAP, GRIP_TICK_LENGTH, GRIP_TICK_WIDTH, IconSpec, PaintShape, StrokeWidth};
 use crate::runtime::commands::{self, CommandSet as _, CommandState, Commands as _};
 use crate::runtime::env::{EnvValue, Label};
 use crate::runtime::focus::{self, FocusRequest, FocusTarget};
@@ -60,15 +60,6 @@ pub enum DockGripMarks {
     /// zero high; a toolbar's grip and a floating panel's edge keep their hit areas.
     Hidden,
 }
-
-/// How many ticks a grip's row has, at every display scale.
-const GRIP_TICK_COUNT: u16 = 11;
-/// How tall a grip tick is, in points.
-const GRIP_TICK_LENGTH: f32 = 5.0;
-/// How wide a grip tick is, in points.
-const GRIP_TICK_WIDTH: f32 = 1.0;
-/// The space between two grip ticks, in points.
-const GRIP_TICK_GAP: f32 = 1.0;
 
 /// The row of marks a dock grip shows, centred on the grip, in the theme's `line.grip` (photocraft#16406: the
 /// references' 0.83 of the panel was almost invisible on our darker panels): upright ticks, [`GRIP_TICK_COUNT`] of

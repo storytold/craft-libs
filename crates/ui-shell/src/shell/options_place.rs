@@ -5,12 +5,13 @@ use super::canvas_shell::slots as keys;
 use super::words::ShellWords;
 use crate::contract::{
     Access, Bind, BodyLayout, Common, Component, Container, ContainerProps, Cx, DragPreview, DropMark, DropOperation, DropTarget, MeasureCx, Mount,
-    Name, Overlay, Pad, PaintUi, Pointer as _, Props as _, Role, Sizing, Styled as _, WordSetCx as _,
+    Name, Overlay, Pad, PaintUi, Pointer as _, Props as _, Role, Sizing, WordSetCx as _,
 };
-use crate::primitives::{IconSpec, PaintShape};
+use crate::docking::DockGripMarks;
+use crate::primitives::{GRIP_TICK_COUNT, GRIP_TICK_GAP, GRIP_TICK_LENGTH, GRIP_TICK_WIDTH, PaintShape};
 use crate::runtime::env::{Label, ShellEntry};
-use crate::style::{ComponentStyle, IconLook, Ink, StyleCx, SurfaceKind};
-use craft_behavior::{CursorIcon, CursorPriority, IconId, Metrics, PressPhase, Sense};
+use crate::style::{ComponentStyle, IconLook, Ink, RuleLook, RuleWidth, StyleColor, StyleCx, SurfaceKind};
+use craft_behavior::{Axis, CursorIcon, CursorPriority, Metrics, PressPhase, Sense};
 use craft_theme::Stateful;
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 
@@ -159,13 +160,20 @@ impl DropTarget<OptionsBarDrag> for PlaceTarget {
 pub struct BarGripStyle {
     #[style(metrics)]
     metrics: Metrics,
-    /// The side and the ink colour of the grip icon.
+    /// The side of the grip: a docked grip is this wide.
     #[style(icon)]
     icon: IconLook,
+    /// The ink of a docked grip's marks: the theme's `line.grip`, as the dock's grips.
+    marks_ink: StyleColor,
+    /// Whether a docked grip shows its marks: the dock's setting, so an app that hides the dock's grip marks hides
+    /// these too.
+    marks: DockGripMarks,
 }
 
 /// The grip of an options bar: a drag on it starts a drag session that moves the bar and docks or floats it on the
-/// release.
+/// release. Docked, it shows the dock's grip marks turned a quarter turn to lie across the bar: an upright column of
+/// level ticks in the theme's `line.grip`, centred in the grip, unless the app hides the dock's grip marks
+/// ([`DockGripMarks::Hidden`]). Floating, it is the bar's sunken drag strip.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct BarGrip {
     #[common]
@@ -196,11 +204,22 @@ impl Component for BarGrip {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: BarGripStyleKey) -> BarGripStyle {
-        BarGripStyle { metrics: Metrics::new(), icon: IconLook::new(cx.control().icon, Stateful::new(cx.ink(Ink::default()))) }
+        BarGripStyle {
+            metrics: Metrics::new(),
+            icon: IconLook::new(cx.control().icon, Stateful::new(cx.ink(Ink::default()))),
+            marks_ink: cx.color(cx.tokens.color.line.grip),
+            marks: cx.env::<DockGripMarks>(),
+        }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        cx.env.get::<FloatingBarGrip>().0.map_or_else(|| Vec2::splat(cx.style.icon.side), |(bar, strip_width)| vec2(strip_width, bar.height()))
+        cx.env.get::<FloatingBarGrip>().0.map_or_else(
+            || {
+                let side = cx.style.icon.side;
+                vec2(side, side.max(marks_length(cx.style.marks)))
+            },
+            |(bar, strip_width)| vec2(strip_width, bar.height()),
+        )
     }
 
     fn sense(&self) -> Sense {
@@ -240,14 +259,25 @@ impl Component for BarGrip {
             draw.fill(&PaintShape::Rect(cx.rect, CornerRadius::ZERO), draw.role(|colors| colors.surface.sunken));
             return;
         }
-        let mut spec = IconSpec::svg(IconId::new("grip"));
-        spec.color = Some(cx.resolve(&cx.style.icon.color));
-        ui.draw().icon(cx.content_rect, &spec);
+        if cx.style.marks == DockGripMarks::Hidden {
+            return;
+        }
+        let look = RuleLook { color: cx.style.marks_ink.egui(), width: RuleWidth::Points(GRIP_TICK_WIDTH) };
+        ui.draw().grip_ticks_along(&look, cx.content_rect.center(), GRIP_TICK_COUNT, GRIP_TICK_GAP, GRIP_TICK_LENGTH, Axis::Y);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
         cx.response.clone()
     }
+}
+
+/// How long a docked grip's column of marks runs along the grip, in points, with a point to spare for the pixel the
+/// run keeps free; none when the marks are hidden.
+fn marks_length(look: DockGripMarks) -> f32 {
+    if look == DockGripMarks::Hidden {
+        return 0.0;
+    }
+    f32::from(GRIP_TICK_COUNT) * GRIP_TICK_WIDTH + f32::from(GRIP_TICK_COUNT - 1) * GRIP_TICK_GAP + 1.0
 }
 
 /// The style of the floating options bar's layer: the surface comes from the container.
