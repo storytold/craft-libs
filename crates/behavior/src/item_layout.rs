@@ -534,7 +534,8 @@ impl SpanLayout {
     /// Rows that wrap into lines of cells `cell` wide and `gap` apart once the width holds two of them: the rows fill a
     /// line from the start edge, then the next line down, and a row `heads` marks (a group's head) takes a whole line
     /// of its own, so the rows under it start a new line. Narrower than two cells, the rows stack across the whole
-    /// width as before. A line is as tall as its tallest row. Arrows move through the lines as a ragged grid.
+    /// width as before. A line is as tall as its tallest row. Arrows move through the lines as a ragged grid, and a head
+    /// with rows under it opens and closes as a tree's group does (`NavShape::RaggedTree`).
     #[must_use]
     pub fn wrap_under_heads(mut self, cell: f32, gap: f32, heads: Vec<bool>) -> Self {
         let valid = cell.is_finite() && cell > 0.0 && gap.is_finite() && gap >= 0.0;
@@ -751,7 +752,7 @@ impl ItemLayout for SpanLayout {
 
     fn nav(&self) -> NavShape {
         if self.wrapping().is_some() {
-            return NavShape::RaggedGrid;
+            return NavShape::RaggedTree;
         }
         match self.flowing() {
             Some(flow) => NavShape::column_flow(flow.rows),
@@ -1247,7 +1248,7 @@ mod tests {
 
         let narrow = wrapping(381.0);
         assert_eq!(at(&narrow, 1).width(), 381.0, "under two cells the rows fill the width");
-        assert!(at(&narrow, 2).top() > at(&narrow, 1).top() && narrow.nav() != NavShape::RaggedGrid);
+        assert!(at(&narrow, 2).top() > at(&narrow, 1).top() && narrow.nav() != NavShape::RaggedTree);
 
         let three = wrapping(576.0);
         let (head, first, beside, third, next) = (at(&three, 0), at(&three, 1), at(&three, 2), at(&three, 3), at(&three, 4));
@@ -1267,7 +1268,7 @@ mod tests {
         let mut shown = Vec::new();
         three.visible(ScrollPos { x: 0.0, y: f64::from(first.top()) }, Vec2::new(576.0, 24.0), &mut shown);
         assert_eq!(shown, vec![1, 2, 3], "one line in view shows its rows");
-        assert_eq!(three.nav(), NavShape::RaggedGrid);
+        assert_eq!(three.nav(), NavShape::RaggedTree);
         let lines: Vec<usize> = (0..).map_while(|line| three.row_len(line)).collect();
         assert_eq!(lines, vec![1, 3, 2, 1, 2], "the lines: a head, three rows, two, a head, two");
     }
