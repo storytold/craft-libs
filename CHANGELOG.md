@@ -46,6 +46,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   widens the tabs to fit. An app can offer it as a preference. Large tabs and the other document tab looks are
   unaffected.
 
+### Font tags that break the OpenType tag rules no longer panic
+
+- Repinned egui at `2d57eb587d2aca5d58b965ff48a5a59e435f08cf` (storytold/egui#127), matching
+  `craft::egui_fork::REV`. A document face or a run whose variation coordinates carry an axis tag that breaks the
+  OpenType tag rules, such as an `fvar` tag that starts with a space, is laid out instead of panicking with "Invalid
+  variation axis tag" (`FaceBytes::coords`, `DocRun::coords`). The tag keeps its bytes, so it still sets the face's
+  axis with the same tag. The same holds for OpenType feature tags given as bytes. The winit pin does not change.
+
 ### A floating window answers a screenshot request
 
 - Repinned egui at `2bb73d8a200c75634e547460124e6ed1b280547f`, matching
