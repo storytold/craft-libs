@@ -115,11 +115,10 @@ fn a_mixed_light_wheel_requires_a_pointer_position_before_angle_only_edits() {
     });
     fixture.settle();
     let face = face(&fixture);
-    // Focus without choosing a position, then restore the mixed host value.
-    fixture.click_at(face.center() + Vec2::new(face.width() / 4.0, 0.0)).settle();
-    *value.borrow_mut() = Mixed::Mixed;
-    events.set(0);
-    fixture.settle();
+    // Focus by keyboard without choosing a position.
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(*value.borrow(), Mixed::Mixed);
+    assert_eq!(events.get(), 0);
     fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
     fixture.frame(vec![moved(face.center()), wheel_lines(1.0)]).advance(1.0).settle();
     fixture.frame(vec![set_value(owner.get().expect("the wheel owner"), 45.0)]).settle();
