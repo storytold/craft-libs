@@ -679,6 +679,7 @@ pub(crate) fn family_field_keyed(
                 .sets(source.sets)
                 .scripts(source.scripts)
                 .filter_layout(source.filter_layout)
+                .properties(source.properties)
                 .host(source.host);
             if let Some(key) = source.current_host.clone() {
                 field = field.current_host(key);
