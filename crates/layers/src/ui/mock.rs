@@ -1,7 +1,8 @@
 //! `FakeLayers`: a `LayerTree` for stories and tests.
 
+use craft_keymap::Mods;
 use craft_theme::LabelColor;
-use craft_ui::contract::{Entry, PlainData};
+use craft_ui::contract::{Entry, PlainData, ReorderMove};
 use craft_ui::list::LabelUnderline;
 use craft_ui::patterns::blend_keys::{BlendKeyEntry, BlendShortcut as S, blend_entries};
 use craft_ui::runtime::env::Label;
@@ -9,7 +10,7 @@ use craft_ui::style::DataColor;
 use egui::Color32;
 
 use super::filter::{EffectKind, FilterBy, LayerAttribute, LayerFilter, SmartKind, SmartSource};
-use super::panel::MenuTarget;
+use super::panel::{MenuTarget, RowTransfer};
 use super::tree::LayerRowKey;
 use super::tree::{
     LayerInfo, LayerKind, LayerLocks, LayerPart, LayerProperties, LayerSelection, LayerTree, LayerView, LayersFooterState, MaskInfo, SubRow,
@@ -57,6 +58,16 @@ pub struct FakeLayers {
     pub order: Option<u64>,
     /// The title the tree gives the row menu's label colour submenu on a group's row; `None` keeps the panel's.
     pub group_color_menu: Option<String>,
+    /// Only [`LayerKind::Layer`] rows may lie at the top level (VectorCraft).
+    pub layers_on_top: bool,
+    /// The layer that takes no drop inside it, as a locked one does.
+    pub refuses: Option<u32>,
+    /// The layers besides smart objects that take a Smart Filter drop, as layers an app's drop converts to a smart
+    /// object first ([`LayerTree::accepts_filter_drop`]).
+    pub filter_targets: Vec<u32>,
+    /// The layers besides smart objects that take dropped Smart Filter rows, as in an app that converts a layer to a
+    /// smart object as the filters land on it.
+    pub takes_filters: Vec<u32>,
 }
 
 impl FakeLayers {
@@ -502,6 +513,22 @@ impl LayerTree for FakeLayers {
             Some((_, label, _)) => Label::from(*label),
             None => Label::from("Pass Through"),
         })
+    }
+
+    fn accepts_drop(&self, mv: &ReorderMove<LayerRowKey<u32>>, _: Mods) -> bool {
+        self.refuses.is_none_or(|id| mv.parent != Some(LayerRowKey::Layer(id)))
+    }
+
+    fn takes_smart_filters(&self, to: &u32) -> bool {
+        self.takes_filters.contains(to) || self.info(to).kind == LayerKind::SmartObject
+    }
+
+    fn top_level_takes(&self, rows: &[LayerRowKey<u32>]) -> bool {
+        !self.layers_on_top || rows.iter().all(|row| self.info(row.layer()).kind == LayerKind::Layer)
+    }
+
+    fn accepts_filter_drop(&self, transfer: &RowTransfer<u32>) -> bool {
+        self.filter_targets.contains(&transfer.to) || self.takes_smart_filters(&transfer.to)
     }
 
     fn hovered(&self) -> Option<u32> {
