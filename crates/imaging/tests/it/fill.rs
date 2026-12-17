@@ -400,7 +400,7 @@ fn expand_and_contract_keys_edit_the_fill_area() {
 fn automation_lasso_uses_the_bars_edge_options() {
     let rig = Rig::new(FillSettings::default(), FillLimits::new(10, 100));
     let ctx = rig.fixture.ctx().clone();
-    let source: Arc<dyn FillSource> = Arc::new(Source);
+    let source: Arc<dyn FillSource> = Arc::new(Source(Arc::new(AtomicUsize::new(0))));
     let set = |field: &str, value: serde_json::Value| rig.with(|workspace| workspace.set_json_field(&ctx, &*source, field, value));
     let fields = rig.with(|workspace| workspace.json_fields(&*source)).expect("fields");
     assert_eq!((fields["lassoFeather"].as_f64(), fields["lassoAntiAlias"].as_bool()), (Some(0.0), Some(true)));
@@ -436,7 +436,7 @@ fn sampling_brush_modes_name_the_sampling_area() {
 fn fill_lasso_adds_by_default_and_carries_its_current_edge_options() {
     let mut rig = Rig::new(FillSettings::default(), FillLimits::new(10, 100));
     let ctx = rig.fixture.ctx().clone();
-    let source: Arc<dyn FillSource> = Arc::new(Source);
+    let source: Arc<dyn FillSource> = Arc::new(Source(Arc::new(AtomicUsize::new(0))));
     rig.with(|work| work.set_json_field(&ctx, &*source, "tool", serde_json::json!("lasso"))).unwrap();
     rig.fixture.settle();
     let draw = |rig: &mut Rig| {
