@@ -865,24 +865,28 @@ impl StyleSheet {
             drawn.push(text);
         }
         let style = para.props.style.as_deref();
-        for (run, text) in para.runs.iter_mut().zip(&drawn) {
-            if text.is_empty() {
-                continue;
-            }
-            let word = self.resolve_char_in(style, table, &CharProps { style: None, ..run.props.clone() });
-            let mut ours = self.resolve_char_in(style, table, &run.props);
+        let mark = |props: &mut CharProps, text: &str| {
+            let word = self.resolve_char_in(style, table, &CharProps { style: None, ..props.clone() });
+            let mut ours = self.resolve_char_in(style, table, props);
             // Right to left only by its character style: Word draws and orders the run as it does
             // one that says nothing (measured, Latin and Thai text).
             if ours.rtl && !word.rtl {
-                run.props.rtl = Some(false);
-                ours = self.resolve_char_in(style, table, &run.props);
+                props.rtl = Some(false);
+                ours = self.resolve_char_in(style, table, props);
             }
             if word.cs || word.rtl {
                 if !ours.cs && !ours.rtl {
-                    run.props.cs = Some(true);
+                    props.cs = Some(true);
                 }
             } else if !ours.rtl && (ours.cs || (!ours.cs_off && text.chars().any(is_complex_script))) {
-                run.props.cs = Some(false);
+                props.cs = Some(false);
+            }
+        };
+        for (run, text) in para.runs.iter_mut().zip(&drawn).filter(|(_, text)| !text.is_empty()) {
+            mark(&mut run.props, text);
+            // The formatting a tracked change replaced was drawn by the same rule.
+            if let Some(change) = run.props.fmt_change.as_mut() {
+                mark(&mut change.old, text);
             }
         }
     }

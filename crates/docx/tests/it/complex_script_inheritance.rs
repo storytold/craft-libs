@@ -225,3 +225,42 @@ fn a_split_pieces_tracked_change_keeps_how_both_versions_were_drawn() {
     assert!(now.contains("<w:bCs/>") && now.contains(r#"<w:szCs w:val="24"/>"#) && !now.contains("<w:iCs"), "{now}");
     assert!(before.contains("<w:iCs/>") && before.contains(r#"<w:szCs w:val="20"/>"#) && !before.contains("<w:bCs"), "{before}");
 }
+
+/// The right-to-left piece of `bytes`' first paragraph, as written.
+fn rtl_piece(bytes: &[u8]) -> String {
+    let mut xml = String::new();
+    std::io::Read::read_to_string(&mut zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap().by_name("word/document.xml").unwrap(), &mut xml)
+        .unwrap();
+    let piece = xml.split("<w:r>").skip(1).map(|r| r.split("</w:r>").next().unwrap()).find(|r| r.contains("<w:rtl/>"));
+    piece.expect("a right-to-left piece").to_string()
+}
+
+#[test]
+fn a_run_right_to_left_by_its_paragraph_style_keeps_its_complex_script_values() {
+    // The run says it isn't complex script, but its paragraph style makes it right to left, so it is
+    // drawn with the style's complex-script size: saving doesn't write its ordinary one over it.
+    let styles = r#"<w:style w:type="paragraph" w:styleId="Rtl"><w:name w:val="Rtl"/><w:rPr><w:rtl/><w:szCs w:val="36"/></w:rPr></w:style>"#;
+    let d = craft_docx::read(&package(r#"<w:sz w:val="20"/><w:cs w:val="0"/>"#, "", styles, r#"<w:pStyle w:val="Rtl"/>"#)).unwrap();
+    let size = |d: &Document| {
+        let p = paragraph(d);
+        d.styles.resolve_char(p.props.style.as_deref(), &p.runs[0].props).complex().size
+    };
+    assert_eq!(size(&d), 18.0);
+    let bytes = craft_docx::write(&d).unwrap();
+    assert!(!rtl_piece(&bytes).contains("<w:szCs"), "{}", rtl_piece(&bytes));
+    assert_eq!(size(&craft_docx::read(&bytes).unwrap()), 18.0);
+}
+
+#[test]
+fn a_tracked_change_s_before_copy_is_drawn_in_its_ordinary_formatting_too() {
+    // Neither version says it is complex script, so Word draws both in their ordinary sizes, not in
+    // the complex-script one the defaults give: rejecting the change shows 10 pt, not 18.
+    let run = r#"<w:sz w:val="24"/><w:rPrChange w:id="7" w:author="Synthetic Author" w:date="2026-10-11T00:00:00Z"><w:rPr><w:sz w:val="20"/></w:rPr></w:rPrChange>"#;
+    let d = craft_docx::read(&package(run, r#"<w:szCs w:val="36"/>"#, "", "")).unwrap();
+    let c = &paragraph(&d).runs[0].props;
+    assert_eq!((c.cs, c.fmt_change.as_ref().unwrap().old.cs), (Some(false), Some(false)));
+    let piece = rtl_piece(&craft_docx::write(&d).unwrap());
+    let (now, before) = piece.split_once("<w:rPrChange").unwrap();
+    assert!(now.contains(r#"<w:szCs w:val="24"/>"#), "{now}");
+    assert!(before.contains(r#"<w:szCs w:val="20"/>"#), "{before}");
+}

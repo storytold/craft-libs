@@ -87,7 +87,8 @@ fn direct(c: &mut CharProps, lang: Option<&String>, m: &CharProps) {
     }
     // A run that says it isn't complex script (`w:cs w:val="0"`) was drawn in its ordinary
     // formatting whatever its complex-script values say: those are written as the ordinary ones.
-    let off = m.cs == Some(false);
+    // Not in a run its paragraph style makes right to left, which is drawn with them all the same.
+    let off = m.cs == Some(false) && m.rtl != Some(true);
     if off || m.font_cs.is_none() {
         // It was drawn in its ordinary font, or the body font where nothing names one: not in the
         // complex-script font it inherits, nor in a complex-script theme slot, which isn't drawn
