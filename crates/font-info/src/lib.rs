@@ -53,10 +53,10 @@ const MAX_NAME_CHARS: usize = 256;
 /// Most characters decoded and handed out as names for one face, all together. A name is copied
 /// into every axis, instance and feature that refers to it, so a small font whose thousands of
 /// instances share one long name would otherwise return many megabytes of strings.
+const MAX_NAME_BUDGET: usize = 1 << 18;
 /// The name IDs a font defines for its own use: 256–32767 (`name` table spec).
 const MIN_FONT_NAME_ID: u16 = 256;
 const MAX_FONT_NAME_ID: u16 = 32767;
-const MAX_NAME_BUDGET: usize = 1 << 18;
 
 /// A variation axis of the face, from its `fvar` table.
 #[derive(Clone, Debug, PartialEq)]
