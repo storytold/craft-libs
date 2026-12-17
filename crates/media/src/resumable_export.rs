@@ -1,5 +1,5 @@
-//! Crash-safe resumable export: a segmented export is committed segment by segment, and an
-//! interrupted export is resumed from the last checkpoint instead of starting over.
+//! Resumable export: a segmented export is committed segment by segment, and an interrupted
+//! export is resumed from the last checkpoint instead of starting over.
 //!
 //! [`ResumableExportSession`] writes each finished segment (an `moof`+`mdat` fragment of a
 //! fragmented MP4, a GOP-sized chunk, or any other self-contained byte range of the final file) to
@@ -10,9 +10,22 @@
 //! (and any recorded segment whose bytes no longer match its length and checksum) and reports the
 //! exact next segment index and presentation time to continue from.
 //!
+//! A checkpoint has one live owner: opening a session takes an exclusive advisory lock on a
+//! sibling `<checkpoint file name>.lock` file, so a second handle over the same checkpoint (from
+//! [`resume`](ResumableExportSession::resume) or [`create`](ResumableExportSession::create)) is
+//! refused until the first is dropped, paused or finalized. The lock is an operating-system file
+//! lock released when the process exits, so a lock file left behind by a crash never blocks the
+//! next resume; it is inert state, not a claim that survives the process.
+//!
+//! Crash recovery is claimed where directory durability is implemented: on Unix, every segment
+//! and checkpoint rename is followed by a directory sync, so an interrupted export recovers to a
+//! committed prefix. On Windows the file contents are synced but directory entry updates are
+//! not, so recovery after a power loss is best effort (the latest rename may be lost or rolled
+//! back, costing the most recent segments); a process crash is still consistent because each
+//! file's bytes are complete before the checkpoint names them.
+//!
 //! Segments must be committed in order, with contiguous presentation-time ranges: no gaps and no
 //! repeats. The caller owns encoding; this module only owns durability of the bytes already made.
-//! One session directory is written by one process at a time.
 
 use std::fmt;
 use std::fs;
@@ -29,6 +42,9 @@ pub const CHECKPOINT_FILE_NAME: &str = "checkpoint.json";
 pub const SEGMENTS_DIR_NAME: &str = "segments";
 /// The checkpoint schema version this build writes and reads.
 pub const CHECKPOINT_VERSION: u32 = 1;
+/// Suffix of the sibling advisory-lock file that marks a checkpoint's live owner. Public so a
+/// caller recovering a crashed session can see (and, on platforms that need it, inspect) it.
+pub const OWNER_LOCK_SUFFIX: &str = ".lock";
 
 /// Largest checkpoint a resume will read. Journals past this are refused, not parsed.
 const MAX_CHECKPOINT_BYTES: u64 = 16 << 20;
@@ -537,6 +553,30 @@ fn checkpoint_parent(path: &Path) -> PathBuf {
     path.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// Sibling lock file path for a checkpoint: `<checkpoint file name><OWNER_LOCK_SUFFIX>`.
+fn owner_lock_path(checkpoint_path: &Path) -> PathBuf {
+    let mut name = checkpoint_path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(OWNER_LOCK_SUFFIX);
+    checkpoint_path.with_file_name(name)
+}
+
+/// Take the checkpoint's exclusive advisory lock, held by the returned file for the session's
+/// lifetime. The lock belongs to the open file, not the path, so the operating system releases it
+/// when the process exits (or the file is closed) and a lock file left by a crash is reusable.
+/// A second live handle fails here instead of running with a diverging in-memory journal.
+fn acquire_owner_lock(checkpoint_path: &Path) -> Result<fs::File> {
+    let path = owner_lock_path(checkpoint_path);
+    let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => Err(Error::Invalid(format!(
+            "the checkpoint at {} is owned by another live session; pause, finalize or drop it before resuming",
+            checkpoint_path.display()
+        ))),
+        Err(fs::TryLockError::Error(e)) => Err(Error::Io(e)),
+    }
+}
+
 /// Lexically normalized absolute form of `path` (`.` and `..` resolved without touching disk).
 fn absolute_normalized_path(path: &Path) -> PathBuf {
     let joined = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join(path) };
@@ -633,12 +673,16 @@ pub struct ResumableExportSession {
     /// journal and this in-memory one may disagree; the session must not write again. Dropping
     /// it and resuming reconciles from whatever the checkpoint file now holds.
     durability_uncertain: bool,
+    /// The exclusive advisory lock making this session the checkpoint's only live owner. Held
+    /// (never read) until the session is dropped; closing it releases the lock.
+    _owner: fs::File,
 }
 
 impl ResumableExportSession {
     /// Start a fresh export in `work_dir` (created if needed), with the checkpoint at
     /// `work_dir/checkpoint.json`. Refuses to start over an existing checkpoint: resume that one
-    /// instead, so a pause is never silently thrown away.
+    /// instead, so a pause is never silently thrown away. Refuses while another live session owns
+    /// the checkpoint.
     pub fn create(work_dir: impl AsRef<Path>) -> Result<Self> {
         let work_dir = work_dir.as_ref().to_path_buf();
         Self::create_at(work_dir.clone(), work_dir.join(CHECKPOINT_FILE_NAME))
@@ -654,6 +698,10 @@ impl ResumableExportSession {
         if resolved_path(&work_dir) != resolved_path(&checkpoint_parent(&checkpoint_path)) {
             return invalid("the checkpoint parent must be the session directory; resume derives it from the checkpoint path".to_string());
         }
+        ensure_dir_synced(&checkpoint_parent(&checkpoint_path))?;
+        // Take ownership before looking at the checkpoint, so two processes racing to create
+        // or resume the same path cannot both proceed.
+        let owner = acquire_owner_lock(&checkpoint_path)?;
         if checkpoint_path.exists() {
             return invalid("a checkpoint already exists there; resume it instead of creating over it".to_string());
         }
@@ -664,12 +712,16 @@ impl ResumableExportSession {
         // path, and that checkpoint does not exist yet, so these files cannot belong to a
         // paused session at another checkpoint path.
         clear_segment_files(&segments_dir)?;
-        let session = Self { work_dir, checkpoint_path, checkpoint: ExportCheckpoint::empty(), durability_uncertain: false };
+        let session = Self { work_dir, checkpoint_path, checkpoint: ExportCheckpoint::empty(), durability_uncertain: false, _owner: owner };
         session.write_checkpoint(&session.checkpoint)?;
         Ok(session)
     }
 
     /// Resume the export whose checkpoint is at `checkpoint_path`.
+    ///
+    /// Takes exclusive ownership of the checkpoint first: another live session over the same
+    /// checkpoint is refused, and a lock file left by a crashed one is reused (the operating
+    /// system dropped its lock when the process exited).
     ///
     /// Every recorded segment file is checked for length and checksum. The first segment that
     /// fails (missing, truncated, or altered) and everything after it are discarded: their files
@@ -680,6 +732,7 @@ impl ResumableExportSession {
     pub fn resume(checkpoint_path: impl AsRef<Path>) -> Result<Self> {
         let checkpoint_path = checkpoint_path.as_ref().to_path_buf();
         let work_dir = checkpoint_parent(&checkpoint_path);
+        let owner = acquire_owner_lock(&checkpoint_path)?;
         let text = read_checkpoint(&checkpoint_path)?;
         let mut checkpoint = ExportCheckpoint::from_json(&text)?;
         let segments_dir = segments_dir_for(&work_dir, &checkpoint_path);
@@ -702,11 +755,11 @@ impl ResumableExportSession {
             if let Some(next) = checkpoint.next_segment_index() {
                 let _ = fs::remove_file(segments_dir.join(segment_file_name(next)));
             }
-            let session = Self { work_dir, checkpoint_path, checkpoint, durability_uncertain: false };
+            let session = Self { work_dir, checkpoint_path, checkpoint, durability_uncertain: false, _owner: owner };
             session.write_checkpoint(&session.checkpoint)?;
             Ok(session)
         } else {
-            Ok(Self { work_dir, checkpoint_path, checkpoint, durability_uncertain: false })
+            Ok(Self { work_dir, checkpoint_path, checkpoint, durability_uncertain: false, _owner: owner })
         }
     }
 
@@ -893,6 +946,9 @@ impl ResumableExportSession {
         }
         let _ = fs::remove_dir(&segments_dir);
         let _ = fs::remove_file(&self.checkpoint_path);
+        // The session is over, so its lock file can go too. The OS lock is held until `self`
+        // drops; a crash instead leaves the file behind, and the next session locks it again.
+        let _ = fs::remove_file(owner_lock_path(&self.checkpoint_path));
         // The session directory goes too when it is ours and now empty; a caller checkpoint
         // outside it or other files leave it in place.
         let _ = fs::remove_dir(&self.work_dir);
@@ -1066,6 +1122,30 @@ mod tests {
             assert_eq!(s.next_pts(), Some(5), "{damage}");
             let _ = fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn a_second_live_handle_is_refused_and_a_dropped_one_resumes() {
+        let dir = craft_media_testkit::private_dir("resumable-owner");
+        let work = dir.join("session");
+        let ck_path = work.join(CHECKPOINT_FILE_NAME);
+        let mut first = ResumableExportSession::create(&work).unwrap();
+        first.commit_segment(0, PtsRange::new(0, 10), b"first").unwrap();
+        // While the first handle is live, a second one over the same checkpoint is refused:
+        // otherwise the two in-memory journals could diverge and the older one overwrite the
+        // newer one.
+        let err = ResumableExportSession::resume(&ck_path).unwrap_err();
+        assert!(matches!(err, Error::Invalid(ref m) if m.contains("owned by another live session")), "{err:?}");
+        // Simulated crash: drop without pause. The lock file stays but holds no OS lock, so
+        // the next resume reuses it and continues from the committed journal.
+        drop(first);
+        let mut resumed = ResumableExportSession::resume(&ck_path).unwrap();
+        assert_eq!(resumed.next_pts(), Some(10));
+        resumed.commit_segment(1, PtsRange::new(10, 20), b"second").unwrap();
+        let out = resumed.finalize(dir.join("out.bin")).unwrap();
+        assert_eq!(fs::read(&out).unwrap(), b"firstsecond");
+        assert!(!work.exists(), "finalize removes the session directory and its lock file");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1245,6 +1325,8 @@ mod tests {
         let seg1 = work.join(SEGMENTS_DIR_NAME).join(segment_file_name(1));
         fs::remove_file(&seg1).unwrap();
         fs::create_dir(&seg1).unwrap();
+        // The live handle owns the checkpoint; resume is attempted as a crashed export's would.
+        drop(s);
         assert!(matches!(ResumableExportSession::resume(&ck_path), Err(Error::Io(_))), "a read failure is not corruption");
         let text = fs::read_to_string(&ck_path).unwrap();
         assert_eq!(ExportCheckpoint::from_json(&text).unwrap().segments.len(), 2, "nothing was pruned");

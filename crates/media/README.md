@@ -440,10 +440,20 @@ checksum, and discards the first damaged segment and everything after it (includ
 segment file that was written but never journalled, and leftover temp files), rewriting the
 checkpoint to the valid prefix. It reports the exact `next_segment_index` / `next_pts` to continue
 from — no duplicated or missing ranges. A checkpoint that does not parse, or is from a newer
-schema, is an error and is left in place, never silently reset. `finalize(output_path)` re-checks
-every segment, assembles the output through a temporary sibling, and removes the session.
+schema, is an error and is left in place, never silently reset. One checkpoint has one live
+owner: a session holds an exclusive OS advisory lock on the sibling `checkpoint.json.lock` file,
+so a second `resume` or `create` over it is refused until the first is dropped, paused or
+finalized; the OS releases the lock when the process exits, so a lock file left by a crash is
+reused rather than blocking recovery. `finalize(output_path)` re-checks every segment, assembles
+the output through a temporary sibling, and removes the session (including the lock file).
 `pause()` is an explicit checked handoff that writes the checkpoint and consumes the session;
-dropping the session is equally resumable. One session directory is written by one process at a time.
+dropping the session is equally resumable.
+
+Crash recovery is claimed where directory durability is implemented: on Unix every segment and
+checkpoint rename is followed by a directory sync, so an interrupted export recovers to a
+committed prefix. On Windows file contents are synced but directory entries are not, so recovery
+after a power loss is best effort (the latest rename may be lost or rolled back); after a process
+crash the checkpoint still only names complete segment bytes.
 
 ## `matroska`
 
