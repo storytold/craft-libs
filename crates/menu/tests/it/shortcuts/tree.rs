@@ -104,3 +104,18 @@ fn the_top_level_menus_follow_the_apps_order() {
     let file = rig.named("File", Role::HEADING).rect;
     assert!(object.top() < file.top(), "Object comes first, as the app orders it");
 }
+
+/// Commands follow the rank the app gives, so a menu's items read in its menu order, not the catalog's.
+#[trial]
+fn commands_follow_the_apps_rank() {
+    let mut rig = Rig::tuned(Platform::Mac, |options| {
+        options.own_areas = true;
+        options.areas = vec![Area::new("menus", "Menus", |def| !is_tool(def)).tree_rank(|def| if def.command.id == "file.export" { 0 } else { 1 })];
+    });
+    rig.fixture.click(&rig.named("File", Role::HEADING));
+    rig.fixture.settle();
+    let shown = rows(&rig);
+    let export = shown.iter().position(|row| row.starts_with("Export")).expect("Export");
+    let save = shown.iter().position(|row| row.starts_with("Save")).expect("Save");
+    assert!(export < save, "Export ranks first: {shown:?}");
+}

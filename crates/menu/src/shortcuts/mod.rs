@@ -256,6 +256,9 @@ pub struct Area {
     /// The top-level menus of a tree in the order the app's menu bar shows them; a menu it leaves out follows them in
     /// catalog order. Empty: catalog order.
     pub tree_order: &'static [&'static str],
+    /// A command's place in the app's menus, smaller first: a tree lists its commands in this order, each menu where
+    /// its first command comes, so menus and commands read as the menu bar shows them. `None`: catalog order.
+    pub tree_rank: Option<fn(&CommandDef) -> usize>,
     /// A command's second and later shortcuts show on rows of their own below its row, with an empty command cell.
     pub key_rows: bool,
 }
@@ -263,7 +266,7 @@ pub struct Area {
 impl Area {
     /// An entry with the id `id`, shown as `label`, listing the catalog entries `rows` returns true for.
     pub const fn new(id: &'static str, label: &'static str, rows: fn(&CommandDef) -> bool) -> Self {
-        Area { id, label, rows, heading: None, search_hint: None, tree: false, tree_order: &[], key_rows: false }
+        Area { id, label, rows, heading: None, search_hint: None, tree: false, tree_order: &[], tree_rank: None, key_rows: false }
     }
 
     /// The entry with `heading` over the command column while it is shown.
@@ -292,6 +295,14 @@ impl Area {
     pub const fn tree_order(mut self, menus: &'static [&'static str]) -> Self {
         self.tree = true;
         self.tree_order = menus;
+        self
+    }
+
+    /// The entry listed as its menus' tree, its commands in the order `rank` gives ([`Area::tree_rank`]).
+    #[must_use]
+    pub const fn tree_rank(mut self, rank: fn(&CommandDef) -> usize) -> Self {
+        self.tree = true;
+        self.tree_rank = Some(rank);
         self
     }
 
