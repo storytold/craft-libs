@@ -474,6 +474,15 @@ property list (ISO 32000-2 §14.9.2), inline or named in the resources' `/Proper
 `begin_marked_content` and `actual_text`. It defaults to a no-op. Test:
 `marked_content_tests::a_sequences_language_reaches_the_device`.
 
+Text stroke pass, marked `Craft patch (extract)` in hayro-interpret `device.rs` and
+`interpret/text.rs`: a text-showing operator that fills and strokes (rendering modes 2 and 6)
+draws its glyphs in a fill pass and then a stroke pass; `Device::text_stroke_pass` is called with
+`true` before the stroke pass and `false` after it, so a device that extracts text (craft-pdf's
+`extract`) reads each glyph once. It defaults to a no-op. Test: craft-pdf
+`integration::extract::filled_and_stroked_text_reads_once_and_later_operators_still_read`.
+`Type3Glyph::font_cache_key` (`font/outline.rs`) is the cache key of a Type 3 glyph's font, so the
+device can tell the glyphs of different Type 3 fonts apart.
+
 Repair scan, ported from PdfCraft [4a0b1dd1](https://github.com/storytold/pdfcraft/commit/4a0b1dd15)
 (hayro-syntax patch 34, `xref.rs`, #5580): in a table rebuilt by scanning the file, an object whose
 header names a generation the reference does not (`3 99999 obj`, or `3 18446744073709551616 obj` as in

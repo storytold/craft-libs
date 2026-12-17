@@ -24,6 +24,8 @@ pub use link::safe_url;
 mod read;
 #[cfg(feature = "read")]
 pub use read::*;
+#[cfg(feature = "extract")]
+pub mod extract;
 #[cfg(feature = "paths")]
 pub mod paths;
 #[cfg(feature = "raster")]

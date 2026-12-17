@@ -9,6 +9,7 @@ No feature is enabled by default.
 | `read` | Bounded opening and the patched Hayro syntax types |
 | `interpret` | `read` plus an app-owned Device interpreter, fonts and CMaps |
 | `raster` | `interpret` plus premultiplied RGBA8 rendering |
+| `extract` | `interpret` plus a page's content as a neutral model: painted paths, RGBA8 images and lines of styled text (`extract::extract`) |
 | `write` | Guarded Krilla authoring; no shared reader dependency |
 | `write-svg` | `write` plus bounded SVG-to-PDF vector drawing |
 | `write-pdf` | `write` plus Krilla's embedded-PDF support |
