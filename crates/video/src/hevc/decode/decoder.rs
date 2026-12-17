@@ -277,8 +277,9 @@ impl Decoder {
     ///
     /// A failed call returns no pictures; later calls do, but while calls keep failing only the
     /// newest 32 of the pictures that became ready meanwhile are kept. With worker threads, an error
-    /// found while decoding a picture comes back from the call that starts the picture twice the
-    /// in-flight limit (the thread count plus two) after it, or from [`Decoder::take_error`] after
+    /// found while decoding a picture comes back from the call that starts decoding the picture
+    /// twice the in-flight limit (the thread count plus two) after it (a skipped picture does not
+    /// count), or from [`Decoder::take_error`] after
     /// [`Decoder::flush`]: which call depends on the input and the thread count, not on how fast
     /// the workers are, nor on whether the picture was split over several threads. When the errors
     /// of several pictures come back together, only the first is returned. A call that fails on its
