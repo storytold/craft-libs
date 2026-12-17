@@ -237,9 +237,14 @@ impl Chrome {
     /// The chrome from the URL query's first known `chrome=` value, else the canvas's `data-chrome`.
     /// Values are matched as written, not percent-decoded, like `?host=parent` in [`Mode::detect`].
     pub fn detect(query: &str, data_chrome: Option<&str>) -> Self {
-        let query = query.strip_prefix('?').unwrap_or(query);
-        let from_query = query.split('&').find_map(|pair| pair.strip_prefix("chrome=")).and_then(ChromeValue::parse);
+        let from_query = Self::first_known_query_value(query);
         from_query.or_else(|| data_chrome.and_then(ChromeValue::parse)).map_or(Self::FULL, ChromeValue::chrome)
+    }
+
+    /// The first `chrome=` value in the query that is a known value; unknown ones are skipped.
+    fn first_known_query_value(query: &str) -> Option<ChromeValue> {
+        let query = query.strip_prefix('?').unwrap_or(query);
+        query.split('&').filter_map(|pair| pair.strip_prefix("chrome=")).find_map(ChromeValue::parse)
     }
 
     /// The chrome for one `chrome` value. An unknown value keeps everything.
@@ -519,6 +524,8 @@ mod tests {
         assert_eq!(Chrome::detect("?chrome=nofiletab&chrome=none", None), ChromeValue::NoFileTab.chrome());
         assert_eq!(Chrome::detect("?chrome=notitlebar", Some("none")), ChromeValue::NoTitleBar.chrome(), "the query wins");
         assert_eq!(Chrome::detect("?chrome=bogus", Some("none")), ChromeValue::None.chrome(), "an unknown query value masks nothing");
+        assert_eq!(Chrome::detect("?chrome=bogus&chrome=none", None), ChromeValue::None.chrome(), "an unknown value is skipped");
+        assert_eq!(Chrome::detect("?chrome=bogus&chrome=notitlebar", Some("none")), ChromeValue::NoTitleBar.chrome());
         assert_eq!(Chrome::detect("?host=parent", Some("none")), ChromeValue::None.chrome());
         assert_eq!(Chrome::detect("", Some("notitlebar")), ChromeValue::NoTitleBar.chrome());
         assert_eq!(Chrome::detect("", Some("")), Chrome::FULL);
