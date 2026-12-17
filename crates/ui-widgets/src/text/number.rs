@@ -379,6 +379,11 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// every step. Only for a slider that keeps the last value ([`PopupSliderEscape::KeepLast`]).
     #[prop(flag)]
     popup_slider_escape_undoes_step: bool,
+    /// The popup slider's chevron is a focus stop of its own after the field, named after the field ("Opacity slider"),
+    /// and Enter or Space on it opens the slider. Without it the chevron is pointer only, named "Slider", and Alt+Down
+    /// on the field opens the slider.
+    #[prop(flag)]
+    popup_slider_focus_stop: bool,
     /// A typed value goes to the nearest multiple of the step when it commits.
     #[prop]
     snap_typed: bool,
@@ -647,6 +652,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             popup_slider_escape: PopupSliderEscape::KeepLast,
             popup_slider_tooltip: None,
             popup_slider_escape_undoes_step: false,
+            popup_slider_focus_stop: false,
             snap_typed: false,
             commit_typed: false,
             applies_on_commit: false,
@@ -1173,14 +1179,20 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         ruled.parse_tagged(&draft, current).ok()?.1.held.map(|typed| self.range_alert(typed, self.shown_number(cx.value())))
     }
 
-    /// The chevrons after the text, in order, with their parts and accessible names.
-    fn chevrons(&self, words: &TextWords) -> Vec<(PartKey, Label)> {
+    /// The chevrons after the text, in order, with their parts and accessible names. A slider chevron that is a focus
+    /// stop is named after the field, `field` being the field's label.
+    fn chevrons(&self, words: &TextWords, field: &str) -> Vec<(PartKey, Label)> {
         let mut chevrons = Vec::new();
         if self.presets.is_some() {
             chevrons.push((PRESETS, words.presets.clone()));
         }
         if self.popup_slider.is_some() {
-            chevrons.push((SLIDER, words.slider.clone()));
+            let name = if self.popup_slider_focus_stop && !field.is_empty() {
+                Label::from(words.slider_of.fill(&[("field", field)]))
+            } else {
+                words.slider.clone()
+            };
+            chevrons.push((SLIDER, name));
         }
         chevrons
     }
@@ -1556,7 +1568,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         if content {
             text.x = crate::layout::ambient_width(cx.ui.ctx(), &VALUES, text.x).map_or(text.x, |width| width.max(text.x));
         }
-        let chevrons = self.chevrons(&cx.words::<TextWords>());
+        let chevrons = self.chevrons(&cx.words::<TextWords>(), cx.resolved.label);
         self.leading = Self::before_text(cx, self.step_arrows);
         self.trailing = self.after_text(cx, &chevrons);
         let unit = &self.trailing[..self.chevron_range(chevrons.len()).start];
@@ -1574,7 +1586,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.settle(&cx.env);
         self.track = cx.tokens.size.length.track;
         let rtl = cx.flow.is_rtl();
-        let chevrons = self.chevrons(&cx.words::<TextWords>());
+        let chevrons = self.chevrons(&cx.words::<TextWords>(), cx.resolved.label);
         self.leading = Self::before_text(cx, self.step_arrows);
         self.trailing = self.after_text(cx, &chevrons);
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
@@ -1644,11 +1656,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         for ((key, _), at) in chevrons.iter().zip(chevron_rects) {
             let reason = if *key == PRESETS { "Alt+Down opens the list" } else { slider_reason };
             let popup = if *key == PRESETS { "presets" } else { "slider" };
-            cx.part(*key, *at)
-                .sense(Sense::CLICK | Sense::DRAG | Sense::KEEP_FOCUS)
-                .priority(HitPriority::new(HitLevel::Handle, 0))
-                .pointer_only(reason)
-                .toggles(popup);
+            let part = cx.part(*key, *at).sense(Sense::CLICK | Sense::DRAG | Sense::KEEP_FOCUS).priority(HitPriority::new(HitLevel::Handle, 0));
+            // A focus stop of its own takes Enter and Space as a button does, not as the field's text commit.
+            let part = if *key == SLIDER && self.popup_slider_focus_stop { part.focusable().button_keys() } else { part.pointer_only(reason) };
+            part.toggles(popup);
         }
     }
 
@@ -1938,7 +1949,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let rtl = cx.flow.is_rtl();
-        let chevrons = self.chevrons(&cx.words::<TextWords>());
+        let chevrons = self.chevrons(&cx.words::<TextWords>(), cx.resolved.label);
         let placed = self.laid_out(cx.style, cx.content_rect, rtl);
         if self.painted_unit(cx).is_some()
             && let (Some(unit), Some(at)) = (self.trailing.first(), placed.trailing.first())
