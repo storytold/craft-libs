@@ -414,13 +414,10 @@ fn mapped_glyph_id(font: &skrifa::FontRef<'_>, c: char) -> Option<skrifa::GlyphI
 /// mapped glyph for whitespace or invisible format characters).
 fn font_is_drawable_at(font: &skrifa::FontRef<'_>, c: char, location: skrifa::instance::LocationRef<'_>) -> bool {
     let Some(id) = mapped_glyph_id(font, c) else { return false };
-    if !draws(c) || has_outline_contour(font, id, location) {
-        return true;
-    }
+    let drawn = !draws(c) || has_outline_contour(font, id, location);
     #[cfg(feature = "color_fonts")]
-    return has_color_glyph(font, id, location) || has_bitmap_glyph(font, id);
-    #[cfg(not(feature = "color_fonts"))]
-    false
+    let drawn = drawn || has_color_glyph(font, id, location) || has_bitmap_glyph(font, id);
+    drawn
 }
 
 /// Whether `font` maps `c` to a non-`.notdef` glyph that the active renderer draws when
