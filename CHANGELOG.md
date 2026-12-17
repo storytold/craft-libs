@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-panels: a titled dock header drags its group from its empty room
+
+- A `DockGroup::titled` group has no tab row, whose empty room drags a tabbed group, so only the band at its header's
+  end dragged it. Now a drag anywhere on the header outside its buttons, title included, moves the group as the band
+  does, and a double click there minimizes it. A click there does nothing, the header's buttons keep their presses,
+  and the band stays the keyboard path. Tabbed headers are unchanged.
+
 ### craft-gcode
 
 - `Writer::scan_line` writes one scan line of a sweep or raster pass: a rapid start followed by
