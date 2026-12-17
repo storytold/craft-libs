@@ -62,6 +62,48 @@ fn one(types: &[DocumentType]) -> &DocumentType {
 }
 
 #[test]
+fn reads_utf8_xml_with_leading_whitespace() {
+    let parsed = parse_info_plist(b" \n\t<plist><dict><key>CFBundleIdentifier</key><string>org.example.editor</string></dict></plist>").unwrap();
+    assert_eq!(parsed.bundle_id.as_deref(), Some("org.example.editor"));
+}
+
+#[test]
+fn reads_bom_marked_utf16_xml_in_both_byte_orders() {
+    let text = "<plist><dict><key>CFBundleIdentifier</key><string>org.example.editor</string></dict></plist>";
+    for be in [false, true] {
+        let mut bytes = if be { vec![0xfe, 0xff] } else { vec![0xff, 0xfe] };
+        bytes.extend(text.encode_utf16().flat_map(|unit| if be { unit.to_be_bytes() } else { unit.to_le_bytes() }));
+        let parsed = parse_info_plist(&bytes).unwrap();
+        assert_eq!(parsed.bundle_id.as_deref(), Some("org.example.editor"));
+    }
+}
+
+#[test]
+fn an_extension_without_an_opening_role_is_not_a_handler() {
+    let entry = dict("<key>CFBundleTypeExtensions</key><array><string>txt</string></array>");
+    let parsed = parse_info_plist(&app("org.example.editor", &[entry])).unwrap();
+    assert!(one(&parsed.document_types).export_only);
+    assert!(parsed.unambiguous_handlers_for("txt").is_empty());
+}
+
+#[test]
+fn alternative_spellings_from_one_declaration_do_not_create_extra_claims() {
+    let entry = document_type("Text", "Editor", "Owner", &["TXT", ".txt", "txt"], &[]);
+    let parsed = parse_info_plist(&app("org.example.editor", &[entry])).unwrap();
+    assert_eq!(parsed.unambiguous_handlers_for("txt").len(), 1);
+    assert!(!parsed.is_ambiguous_for("txt"));
+}
+
+#[test]
+fn two_declarations_with_the_same_uti_do_not_make_the_extension_ambiguous() {
+    let editor = document_type("Text", "Editor", "Owner", &["txt"], &["public.plain-text"]);
+    let viewer = document_type("Text", "Viewer", "Alternate", &["txt"], &["public.plain-text"]);
+    let parsed = parse_info_plist(&app("org.example.editor", &[editor, viewer])).unwrap();
+    assert_eq!(parsed.unambiguous_handlers_for("txt").len(), 2);
+    assert!(!parsed.is_ambiguous_for("txt"));
+}
+
+#[test]
 fn wordcraft_docx_is_one_explicit_uti() {
     let plist = app(
         "ai.storyteller.wordcraft",

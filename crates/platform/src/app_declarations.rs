@@ -7,6 +7,8 @@
 //! Ambiguity is reported per extension, not resolved: two entries claiming `dxf` under different
 //! UTIs are one ambiguous extension, and no caller may silently pick one.
 
+use std::collections::BTreeMap;
+
 use craft_plist::{Limits, Value, parse_binary_with_options, parse_xml_with_token_limit};
 
 /// One entry of `CFBundleDocumentTypes`.
@@ -118,7 +120,7 @@ const MAX_TOKENS: usize = 100_000;
 pub fn parse_info_plist(data: &[u8]) -> Result<AppDeclarations, DeclarationError> {
     let value = if data.starts_with(b"bplist") {
         parse_binary_with_options(data, Limits::default(), Default::default())
-    } else if data.starts_with(b"<") || data.starts_with(b"\xef\xbb\xbf<") {
+    } else if looks_like_xml(data) {
         parse_xml_with_token_limit(data, Limits::default(), Default::default(), MAX_TOKENS)
     } else {
         return Err(DeclarationError::Unsupported("expected an XML or binary plist".into()));
@@ -134,6 +136,12 @@ pub fn parse_info_plist(data: &[u8]) -> Result<AppDeclarations, DeclarationError
     let mut app = AppDeclarations { bundle_id, document_types, warnings, ambiguities: Vec::new() };
     app.ambiguities = find_ambiguities(&app.document_types);
     Ok(app)
+}
+
+fn looks_like_xml(data: &[u8]) -> bool {
+    data.starts_with(b"\xff\xfe")
+        || data.starts_with(b"\xfe\xff")
+        || data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data).trim_ascii_start().starts_with(b"<")
 }
 
 fn document_types(value: Option<&Value>, warnings: &mut Vec<String>) -> Vec<DocumentType> {
@@ -172,7 +180,7 @@ fn parse_entry(entries: &[(String, Value)], warnings: &mut Vec<String>) -> Docum
     if role.is_none() {
         warnings.push("document type has no CFBundleTypeRole".into());
     }
-    let export_only = role.as_deref() == Some("Exporter") || (role.is_none() && !utis.is_empty() && extensions.is_empty());
+    let export_only = matches!(role.as_deref(), None | Some("Exporter" | "None"));
 
     DocumentType { utis, extensions, mime_types, role, handler_rank, display_name, export_only }
 }
@@ -198,42 +206,41 @@ fn normalize_extension(extension: &str) -> String {
 }
 
 fn find_ambiguities(types: &[DocumentType]) -> Vec<Ambiguity> {
-    let mut by_extension: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut by_extension = BTreeMap::<&str, Vec<usize>>::new();
     for (index, ty) in types.iter().enumerate() {
         for extension in &ty.extensions {
-            match by_extension.iter_mut().find(|(ext, _)| ext == extension) {
-                Some((_, entries)) => entries.push(index),
-                None => by_extension.push((extension.clone(), vec![index])),
+            let entries = by_extension.entry(extension).or_default();
+            if entries.last() != Some(&index) {
+                entries.push(index);
             }
         }
     }
 
-    let mut ambiguities = Vec::new();
-    for (extension, entries) in by_extension {
-        if entries.len() < 2 {
-            continue;
-        }
-        let mut evidence: Vec<Vec<String>> = entries
-            .iter()
-            .map(|i| {
-                let mut utis = types[*i].utis.clone();
-                utis.sort();
-                utis.dedup();
-                utis
-            })
-            .collect();
-        evidence.sort();
-        evidence.dedup();
-
-        let reason = if evidence.iter().all(Vec::is_empty) {
-            AmbiguityReason::DuplicateExtensionOnly
-        } else if evidence.len() == 2 && evidence.iter().any(Vec::is_empty) {
-            AmbiguityReason::MixedEvidence
-        } else {
-            AmbiguityReason::DistinctUtis
-        };
-
-        ambiguities.push(Ambiguity { extension, entries, reason });
-    }
-    ambiguities
+    let normalized_utis: Vec<_> = types
+        .iter()
+        .map(|ty| {
+            let mut utis: Vec<_> = ty.utis.iter().map(String::as_str).collect();
+            utis.sort_unstable();
+            utis.dedup();
+            utis
+        })
+        .collect();
+    by_extension
+        .into_iter()
+        .filter_map(|(extension, entries)| {
+            if entries.len() < 2 {
+                return None;
+            }
+            let mut evidence: Vec<_> = entries.iter().map(|&i| normalized_utis[i].as_slice()).collect();
+            evidence.sort_unstable();
+            evidence.dedup();
+            let reason = match evidence.as_slice() {
+                [[]] => AmbiguityReason::DuplicateExtensionOnly,
+                [_] => return None,
+                [[], _] => AmbiguityReason::MixedEvidence,
+                _ => AmbiguityReason::DistinctUtis,
+            };
+            Some(Ambiguity { extension: extension.to_owned(), entries, reason })
+        })
+        .collect()
 }
