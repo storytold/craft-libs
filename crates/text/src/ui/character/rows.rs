@@ -673,13 +673,13 @@ pub(crate) fn family_field_keyed(
     if let Some(source) = picker {
         let shown = Field::new(words.family.clone()).side(hidden_side()).show(ui, |ui, _| {
             let mut field = FontPicker::new(words.family.clone(), Bind::given(value.clone()), source.catalog)
+                .properties(source.properties)
                 .search_styles(source.search_styles)
                 .emoji_section(source.emoji_section)
                 .served(source.served)
                 .sets(source.sets)
                 .scripts(source.scripts)
                 .filter_layout(source.filter_layout)
-                .properties(source.properties)
                 .host(source.host);
             if let Some(key) = source.current_host.clone() {
                 field = field.current_host(key);
