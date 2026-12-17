@@ -167,6 +167,149 @@ fn a_row_range_bounds_the_list_and_it_scrolls_past_the_cap() {
     assert!(seen[0].range().start > first, "the capped list scrolls its rows under the wheel");
 }
 
+/// A list capped at more rows than it has shows them all and has nothing to scroll, so a key that moves its lead to a
+/// row below the panel's foot scrolls the panel just far enough to show that row, as for a list with the natural
+/// height: an arrow to the first hidden row, then Page Down to the last. With lead room, a list capped at its rows
+/// has a range from a row before 0 to 0 and still shows them all: the panel shows the row just the same.
+#[trial]
+fn a_capped_list_showing_all_its_rows_has_the_panel_show_its_lead() {
+    use craft_ui::contract::{ContainerProps, ContentAlign, Scroll, ScrollAnchor, ShowContainer as _};
+    use craft_ui::testing::layout::Block;
+    use craft_ui_test_kit::body::Slab;
+    const LEN: usize = 6;
+    let words = Count(LEN);
+    for (cap, lead_room) in [(None, false), (Some(20), false), (Some(20), true), (Some(LEN as u16), true)] {
+        let seen = Seen::default();
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("panel").show(ui, |ui, _| {
+                    Block::new(Vec2::new(VIEW.x, VIEW.y - 2.0 * ROW_H)).show(ui);
+                    let list = List::new(SelectMode::Single).rows(0, cap).placed(ScrollAnchor::Start, ContentAlign::Start, lead_room);
+                    seen.take(list.id_salt("list").show_items(ui, &words, &mut |_, _| Row::new()));
+                    Block::new(Vec2::new(VIEW.x, VIEW.y)).show(ui);
+                });
+            });
+        };
+        frames.idle(3, &mut show);
+        focus_list(&mut frames, &seen, &mut show);
+        let foot = ORIGIN.y + VIEW.y;
+        let before = seen.rect.get();
+        // The rows are ROW_H high from the list's top: the first two show, the third starts at the foot. A list capped
+        // above its rows grows by the lead room's empty row and shows it above them. One capped at its rows is as tall
+        // as they are, its range runs from a row before 0 to 0, and it starts at its first row.
+        let lead = if lead_room && cap.is_some_and(|c| usize::from(c) > LEN) { ROW_H } else { 0.0 };
+        let row_bottom = |list: Rect, at: usize| list.top() + lead + (at + 1) as f32 * ROW_H;
+        assert!(row_bottom(before, 2) > foot + SAME, "cap {cap:?}, lead room {lead_room}: the third row starts below the panel's foot: {before:?}");
+        for _ in 0..LEN {
+            if seen.leads().last() == Some(&2) {
+                break;
+            }
+            press(&mut frames, Key::ArrowDown, Modifiers::NONE, &mut show);
+        }
+        assert_eq!(seen.leads().last(), Some(&2), "cap {cap:?}, lead room {lead_room}: the arrows moved the lead to the third row");
+        frames.idle(10, &mut show);
+        let after = seen.rect.get();
+        assert!(row_bottom(after, 2) <= foot + SAME, "cap {cap:?}, lead room {lead_room}: the third row shows: {before:?}, then {after:?}");
+        assert!(
+            before.top() - after.top() < lead + 2.0 * ROW_H,
+            "cap {cap:?}, lead room {lead_room}: the panel moved no further than the row needs: {before:?}, then {after:?}"
+        );
+        press(&mut frames, Key::PageDown, Modifiers::NONE, &mut show);
+        frames.idle(10, &mut show);
+        assert_eq!(seen.leads().last(), Some(&(LEN - 1)), "cap {cap:?}, lead room {lead_room}: Page Down moved the lead to the last row");
+        let paged = seen.rect.get();
+        assert!(
+            row_bottom(paged, LEN - 1) <= foot + SAME,
+            "cap {cap:?}, lead room {lead_room}: Page Down shows the last row: {after:?}, then {paged:?}"
+        );
+    }
+}
+
+/// A list whose rows show through a transform reveals its lead where the row shows: a row moved one row down by the
+/// transform scrolls the panel far enough to show it there, capped at more rows than it has or not.
+#[trial]
+fn a_transformed_list_has_the_panel_show_its_lead_where_it_shows() {
+    use craft_behavior::CanvasTransform;
+    use craft_ui::contract::{ContainerProps, Scroll, ShowContainer as _};
+    use craft_ui::testing::layout::Block;
+    use craft_ui_test_kit::body::Slab;
+    const LEN: usize = 6;
+    let words = Count(LEN);
+    let shift = Vec2::new(0.0, ROW_H);
+    for cap in [None, Some(20)] {
+        let seen = Seen::default();
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+                Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("panel").show(ui, |ui, _| {
+                    Block::new(Vec2::new(VIEW.x, VIEW.y - 3.0 * ROW_H)).show(ui);
+                    let list = List::new(SelectMode::Single).rows(0, cap).transformed(CanvasTransform::new(1.0, shift)).id_salt("list");
+                    seen.take(list.show_items(ui, &words, &mut |_, _| Row::new()));
+                    Block::new(Vec2::new(VIEW.x, VIEW.y)).show(ui);
+                });
+            });
+        };
+        frames.idle(3, &mut show);
+        focus_list(&mut frames, &seen, &mut show);
+        let foot = ORIGIN.y + VIEW.y;
+        // The rows are ROW_H high from the list's top and show one row lower: the third one shows below the foot.
+        let shown_bottom = |list: Rect, at: usize| list.top() + (at + 1) as f32 * ROW_H + shift.y;
+        let before = seen.rect.get();
+        assert!(shown_bottom(before, 2) > foot + SAME, "cap {cap:?}: the third row shows below the panel's foot: {before:?}");
+        for _ in 0..LEN {
+            if seen.leads().last() == Some(&2) {
+                break;
+            }
+            press(&mut frames, Key::ArrowDown, Modifiers::NONE, &mut show);
+        }
+        assert_eq!(seen.leads().last(), Some(&2), "cap {cap:?}: the arrows moved the lead to the third row");
+        frames.idle(10, &mut show);
+        let after = seen.rect.get();
+        assert!(shown_bottom(after, 2) <= foot + SAME, "cap {cap:?}: the third row shows where the transform puts it: {before:?}, then {after:?}");
+    }
+}
+
+/// A row the transform puts wholly outside the list's rows is clipped by the list wherever the panel scrolls, so moving
+/// the lead to it leaves the panel where it is: the list hands the panel no row to show (review on #3712).
+#[trial]
+fn a_transformed_row_outside_the_list_leaves_the_panel_where_it_is() {
+    use craft_behavior::CanvasTransform;
+    use craft_ui::contract::{ContainerProps, Scroll, ShowContainer as _};
+    use craft_ui::testing::layout::Block;
+    use craft_ui_test_kit::body::Slab;
+    const LEN: usize = 6;
+    let words = Count(LEN);
+    // The rows show two lists' heights lower: below the list, which clips them, and below the panel's foot.
+    let shift = Vec2::new(0.0, 2.0 * LEN as f32 * ROW_H);
+    let seen = Seen::default();
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
+            Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("panel").show(ui, |ui, _| {
+                // The list runs past the panel's foot, so its own rect has more to show below.
+                Block::new(Vec2::new(VIEW.x, VIEW.y - 3.0 * ROW_H)).show(ui);
+                let list = List::new(SelectMode::Single).rows(0, Some(20)).transformed(CanvasTransform::new(1.0, shift)).id_salt("list");
+                seen.take(list.show_items(ui, &words, &mut |_, _| Row::new()));
+                Block::new(Vec2::new(VIEW.x, VIEW.y)).show(ui);
+            });
+        });
+    };
+    frames.idle(3, &mut show);
+    let before = seen.rect.get();
+    focus_list(&mut frames, &seen, &mut show);
+    for _ in 0..LEN {
+        if seen.leads().last() == Some(&2) {
+            break;
+        }
+        press(&mut frames, Key::ArrowDown, Modifiers::NONE, &mut show);
+    }
+    assert_eq!(seen.leads().last(), Some(&2), "the arrows moved the lead to the third row");
+    frames.idle(10, &mut show);
+    let after = seen.rect.get();
+    assert!((after.top() - before.top()).abs() <= SAME, "the panel stays where it was: {before:?}, then {after:?}");
+}
+
 /// An uncapped list without the natural height, shown inside a panel that scrolls along its rows, has no room of its
 /// own to scroll: it takes its natural height there, every row shown, and the app goes on.
 #[trial]

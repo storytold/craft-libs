@@ -235,6 +235,12 @@ impl<'a> List<'a> {
         self
     }
 
+    /// The rows shown through `transform` on their own layer.
+    pub fn transformed(mut self, transform: craft_behavior::CanvasTransform) -> Self {
+        self.props = self.props.transform(transform);
+        self
+    }
+
     /// Reset the list's unbound scroll when its containing overlay opens.
     pub fn reset_scroll_on_open(mut self, on: bool) -> Self {
         self.items.reset_scroll_on_open = on;
