@@ -6,6 +6,7 @@
 //! with the owner marker in it, on X11 as a native offer with the file list's paths prepared once,
 //! whose content the native reader compares to tell whether the copy is still ours.
 
+#[cfg(not(target_os = "linux"))]
 use std::io::Read;
 use std::path::PathBuf;
 #[cfg(target_os = "linux")]
@@ -499,10 +500,7 @@ fn wayland_read(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<
     if data_control_types(state).is_none()
         && let Some(wl) = state.wayland_clipboard()
     {
-        return wl.read(mime, limit).map_err(|error| match error {
-            WaylandReadError::TooLarge => ClipboardError::TooLarge { limit },
-            WaylandReadError::Failed(reason) => ClipboardError::Other(reason),
-        });
+        return wl.read(mime, limit).map_err(|error| wayland_read_error(error, limit));
     }
     let _ = state;
     let (pipe, _) = match get_contents(ClipboardType::Regular, Seat::Unspecified, paste::MimeType::Specific(mime)) {
@@ -510,12 +508,42 @@ fn wayland_read(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<
         Err(paste::Error::NoSeats | paste::Error::ClipboardEmpty | paste::Error::NoMimeType) => return Ok(None),
         Err(error) => return Err(ClipboardError::Other(error.to_string())),
     };
-    let mut out = Vec::new();
-    pipe.take(limit.saturating_add(1)).read_to_end(&mut out).map_err(|error| ClipboardError::Other(error.to_string()))?;
-    if out.len() as u64 > limit {
-        return Err(ClipboardError::TooLarge { limit });
+    #[cfg(target_os = "linux")]
+    return data_control_bytes(pipe, limit, craft_wayland::clipboard::READ_TIMEOUT, craft_wayland::clipboard::READ_STALL_TIMEOUT);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut out = Vec::new();
+        pipe.take(limit.saturating_add(1)).read_to_end(&mut out).map_err(|error| ClipboardError::Other(error.to_string()))?;
+        if out.len() as u64 > limit {
+            return Err(ClipboardError::TooLarge { limit });
+        }
+        Ok(Some(out))
     }
-    Ok(Some(out))
+}
+
+/// The bytes a data-control owner sends on `pipe`, at most `limit` of them, read with the `wl_data_device` reader's
+/// limits; `Ok(None)` when it stops sending for `stall` or has not closed the pipe within `total`, so an unfinished
+/// transfer reads as absent, as on X11.
+#[cfg(target_os = "linux")]
+pub(super) fn data_control_bytes(
+    pipe: impl std::os::fd::AsFd,
+    limit: u64,
+    total: std::time::Duration,
+    stall: std::time::Duration,
+) -> Result<Option<Vec<u8>>, ClipboardError> {
+    let bytes = craft_wayland::clipboard::read_pipe(pipe, limit, total, stall).map_err(|error| wayland_read_error(error, limit))?;
+    if bytes.is_none() {
+        log::debug!("the Wayland data-control owner did not finish sending the clipboard's data");
+    }
+    Ok(bytes)
+}
+
+#[cfg(target_os = "linux")]
+fn wayland_read_error(error: WaylandReadError, limit: u64) -> ClipboardError {
+    match error {
+        WaylandReadError::TooLarge => ClipboardError::TooLarge { limit },
+        WaylandReadError::Failed(reason) => ClipboardError::Other(reason),
+    }
 }
 
 /// `pixels` as PNG bytes for a native clipboard offer.

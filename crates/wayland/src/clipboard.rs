@@ -62,9 +62,9 @@ const IDLE_POLL: Timespec = Timespec { tv_sec: 0, tv_nsec: 100_000_000 };
 /// Poll interval while transfers or syncs are active.
 const ACTIVE_POLL: Timespec = Timespec { tv_sec: 0, tv_nsec: 20_000_000 };
 /// Total deadline for one external clipboard read.
-const READ_TIMEOUT: Duration = Duration::from_secs(5);
+pub const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// Idle stall deadline when a peer stops sending on an offer pipe.
-const READ_STALL_TIMEOUT: Duration = Duration::from_secs(2);
+pub const READ_STALL_TIMEOUT: Duration = Duration::from_secs(2);
 /// Deadline for serving one outgoing `wl_data_source.send` pipe.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Bounded wait for the `wl_display.sync` echo after `set_selection`.
@@ -791,26 +791,57 @@ fn read_offer(
     drop(write_fd);
     let _ = queue.flush();
 
-    let total_deadline = Instant::now() + READ_TIMEOUT;
-    let mut stall_deadline = Instant::now() + READ_STALL_TIMEOUT;
-    let mut out = Vec::new();
-    let mut buf = [0u8; READ_CHUNK];
-    loop {
+    let bytes = read_until_end(read_fd.as_fd(), limit, READ_TIMEOUT, READ_STALL_TIMEOUT, || {
         if stop.load(Ordering::SeqCst) {
             return Err(ReadError::Failed("Wayland clipboard worker stopped".to_owned()));
-        }
-        let now = Instant::now();
-        if now >= total_deadline || now >= stall_deadline {
-            return Err(ReadError::Failed("timed out reading Wayland clipboard offer".to_owned()));
-        }
-        match read_pipe_available(read_fd.as_fd(), &mut out, &mut buf, limit)? {
-            PipeRead::Done => return Ok(Some(out)),
-            PipeRead::Progress => stall_deadline = Instant::now() + READ_STALL_TIMEOUT,
-            PipeRead::WouldBlock => {}
         }
         if !pump_wayland_and_outgoing(queue, state, display, Some(read_fd.as_fd())) {
             return Err(ReadError::Failed("Wayland display connection closed".to_owned()));
         }
+        Ok(())
+    })?;
+    bytes.map(Some).ok_or_else(|| ReadError::Failed("timed out reading Wayland clipboard offer".to_owned()))
+}
+
+/// The bytes `pipe`'s writer sends until it closes the pipe, at most `limit` of them; `Ok(None)` when the writer sends
+/// nothing for `stall` or has not closed the pipe within `total`. The clipboard's own reads use [`READ_TIMEOUT`] and
+/// [`READ_STALL_TIMEOUT`]. `pipe` is made non-blocking.
+pub fn read_pipe(pipe: impl AsFd, limit: u64, total: Duration, stall: Duration) -> Result<Option<Vec<u8>>, ReadError> {
+    let fd = pipe.as_fd();
+    let flags = fcntl_getfl(fd).map_err(|e| ReadError::Failed(e.to_string()))?;
+    fcntl_setfl(fd, flags | OFlags::NONBLOCK).map_err(|e| ReadError::Failed(e.to_string()))?;
+    read_until_end(fd, limit, total, stall, || {
+        let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+        match poll(&mut fds, Some(&ACTIVE_POLL)) {
+            Ok(_) | Err(Errno::INTR) => Ok(()),
+            Err(e) => Err(ReadError::Failed(format!("pipe poll failed: {e}"))),
+        }
+    })
+}
+
+/// [`read_pipe`]'s loop over the non-blocking `fd`, with `wait` run between reads until `fd` may have more to read.
+fn read_until_end(
+    fd: std::os::fd::BorrowedFd<'_>,
+    limit: u64,
+    total: Duration,
+    stall: Duration,
+    mut wait: impl FnMut() -> Result<(), ReadError>,
+) -> Result<Option<Vec<u8>>, ReadError> {
+    let total_deadline = Instant::now() + total;
+    let mut stall_deadline = Instant::now() + stall;
+    let mut out = Vec::new();
+    let mut buf = [0u8; READ_CHUNK];
+    loop {
+        let now = Instant::now();
+        if now >= total_deadline || now >= stall_deadline {
+            return Ok(None);
+        }
+        match read_pipe_available(fd, &mut out, &mut buf, limit)? {
+            PipeRead::Done => return Ok(Some(out)),
+            PipeRead::Progress => stall_deadline = Instant::now() + stall,
+            PipeRead::WouldBlock => {}
+        }
+        wait()?;
     }
 }
 

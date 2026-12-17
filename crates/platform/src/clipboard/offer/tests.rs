@@ -715,6 +715,27 @@ fn synchronous_incr_wait_is_capped_shorter_than_deferred() {
     assert_eq!(state.pieces_wait(), Duration::from_secs(2));
 }
 
+// A data-control owner that sends part of its data and then neither sends more nor closes the pipe would block a
+// synchronous paste forever; the read ends at the stall limit and the unfinished data counts as absent.
+#[cfg(target_os = "linux")]
+#[test]
+fn data_control_read_ends_when_the_owner_stops_sending() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let (total, stall) = (Duration::from_millis(300), Duration::from_millis(50));
+
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(b"part").unwrap();
+    let started = Instant::now();
+    assert_eq!(super::unix::data_control_bytes(&reader, 1024, total, stall), Ok(None));
+    assert!(started.elapsed() < Duration::from_secs(1));
+
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    writer.write_all(b"whole").unwrap();
+    drop(writer);
+    assert_eq!(super::unix::data_control_bytes(&reader, 1024, total, stall), Ok(Some(b"whole".to_vec())));
+}
+
 // Lookups that share one list of the formats on offer ask the platform for it once, so a deferred
 // paste's checks ask an X11 owner for its targets once. A type the platform looks up by its own
 // format (PNG on Windows and macOS) takes that answer, even where the list names a bitmap
