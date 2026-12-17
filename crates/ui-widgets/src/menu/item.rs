@@ -218,11 +218,13 @@ impl Outcome for MenuItemOutput {
 }
 
 /// The widths of a row's columns and its trailing items, in points; zero for a column the row does not show. The lead
-/// column (marks and icons) includes the gap after it, the sample column the gap before it.
+/// column (marks and icons) includes the gap after it, the sample column the gap before it, the end slot
+/// ([`MenuGutters::Both`]) the gap before it.
 struct Columns {
     lead: f32,
     sample: f32,
     trail: f32,
+    end: f32,
 }
 
 /// Where the parts of a row's label line lie.
@@ -231,6 +233,7 @@ struct Placed {
     label: Rect,
     sample: Rect,
     trail: Rect,
+    end: Rect,
 }
 
 /// The label line of a row's content `area`: all of it but the detail line of height `detail` under it.
@@ -287,6 +290,25 @@ impl crate::runtime::env::EnvValue for MenuIcons {
     fn root() -> Self {
         MenuIcons::Shown
     }
+}
+
+/// Which slots at a menu row's two ends a level reserves. An app sets it once at its root (`RootEnv::values`); it holds
+/// for every menu (a menu bar's, a button's, a context menu's) and their submenus.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum MenuGutters {
+    /// A level reserves a lead slot only when one of its rows has a mark or an icon, and a submenu row's arrow ends
+    /// where the level's shortcuts end.
+    #[default]
+    Fit,
+    /// Every row keeps a slot at both ends, as a classic desktop menu does, so a level's labels start as far in from
+    /// one edge as its shortcuts end from the other: marks (or icons) in the start slot, whether or not a row of the
+    /// level has one, and a submenu row's arrow in the end slot, past the shortcuts. The slots are the row's inset
+    /// from the popup's padding: the row adds no `space.pad.regular` of its own. A level with a row that has both a
+    /// mark and an icon widens only its start side by the icon's slot, as a native menu widens only its check and
+    /// bitmap side; the end slot stays one arrow wide. PhotoCraft's.
+    Both,
 }
 
 /// The type a menu row's shortcut reads in. An app sets it once at its root (`RootEnv::values`); it holds for every
@@ -547,9 +569,10 @@ impl<'a> MenuItem<'a> {
     fn place(&self, columns: &Columns, line: Rect, rtl: bool, trail_gap: f32) -> Placed {
         let step = |width: f32, gap: f32| if width > 0.0 { width + gap } else { 0.0 };
         let (lead, flow) = Flow::new(line, rtl).take_start(columns.lead);
+        let (end, flow) = flow.take_end(columns.end);
         let (trail, flow) = flow.take_end(step(columns.trail, trail_gap));
         let (sample, flow) = flow.take_end(columns.sample);
-        Placed { lead, label: flow.rect(), sample, trail }
+        Placed { lead, label: flow.rect(), sample, trail, end }
     }
 
     fn register(&self, ctx: &Context, level: &MenuLevel, resolved: &Resolved<'_>) {
@@ -570,12 +593,29 @@ impl<'a> MenuItem<'a> {
 
     /// The row's lead column with the gap after each of its slots: a slot for a mark (a check, a radio or a swatch) or
     /// an icon, two for both, as wide as the column group of the menu body gives it (the widest of its rows, from this
-    /// pass's measuring run), or the row's own outside a group.
-    fn lead_column(&self, ctx: &Context, (side, gap): (f32, f32), command: Option<&ResolvedCommand>, level: &MenuLevel, icons: MenuIcons) -> f32 {
+    /// pass's measuring run), or the row's own outside a group. Under [`MenuGutters::Both`] a row has at least one slot.
+    fn lead_column(&self, ctx: &Context, (side, gap): (f32, f32), command: Option<&ResolvedCommand>, level: &MenuLevel, env: &EnvView<'_>) -> f32 {
         let marked = self.mark(command, level).is_some() || self.swatch.is_some();
-        let slots = u8::from(marked) + u8::from(self.lead_icon(command, icons).is_some());
+        let slots = u8::from(marked) + u8::from(self.lead_icon(command, env.get::<MenuIcons>()).is_some());
+        let slots = if env.get::<MenuGutters>() == MenuGutters::Both { slots.max(1) } else { slots };
         let own = f32::from(slots) * (side + gap);
         crate::layout::ambient_width(ctx, &LEADS, own).unwrap_or(own)
+    }
+
+    /// The row's end slot with the gap before it, where a submenu row's arrow sits: one slot under
+    /// [`MenuGutters::Both`], none otherwise.
+    fn end_column(env: &EnvView<'_>, (side, gap): (f32, f32)) -> f32 {
+        if env.get::<MenuGutters>() == MenuGutters::Both { gap + side } else { 0.0 }
+    }
+
+    /// The width of the trailing column a row's arrow or shortcut takes, given the width of its shortcut: the arrow's
+    /// slot for a submenu row unless the end slot holds the arrow.
+    fn trail_width(&self, side: f32, end: f32, shortcut: impl FnOnce() -> f32) -> f32 {
+        match (self.submenu, end > 0.0) {
+            (true, true) => 0.0,
+            (true, false) => side,
+            (false, _) => shortcut(),
+        }
     }
 
     /// The row's sample column with the gap before it: as wide as the column group of the menu body gives it (the
@@ -590,17 +630,16 @@ impl<'a> MenuItem<'a> {
     fn columns(&self, cx: &MeasureCx<'_, Self>, level: &MenuLevel, line: f32) -> Columns {
         let side = cx.icon();
         let command = cx.command();
-        let lead = self.lead_column(cx.ui.ctx(), (side, cx.gap()), command, level, cx.env.get::<MenuIcons>());
+        let lead = self.lead_column(cx.ui.ctx(), (side, cx.gap()), command, level, &cx.env);
         let sample = self.sample_column(cx.ui.ctx(), line, cx.style.shortcut_gap.max(cx.gap()));
-        let trail = if self.submenu {
-            side
-        } else {
+        let end = Self::end_column(&cx.env, (side, cx.gap()));
+        let trail = self.trail_width(side, end, || {
             self.keys(command, level, cx.style, &cx.env).map_or(0.0, |keys| {
                 let least = cx.proposal == Proposal::Min;
                 level.shortcut_width(cx.ui.ctx().cumulative_pass_nr(), cx.id, least, || cx.face(keys).x)
             })
-        };
-        Columns { lead, sample, trail }
+        });
+        Columns { lead, sample, trail, end }
     }
 
     /// The size of the detail line; zero without one.
@@ -639,9 +678,11 @@ impl Component for MenuItem<'_> {
         let ink =
             |base: Rgba| cx.command_row_ink(base).on(States::new(c(base), c(base), c(base), c(text.disabled))).when(Flags::SELECTED, c(chosen_ink));
         let control = cx.control();
-        // A row's content sits `space.pad.regular` in from the popup's own padding, so a label starts clear of the edge.
+        // A row's content sits `space.pad.regular` in from the popup's own padding, so a label starts clear of the edge;
+        // under `MenuGutters::Both` the slots at the row's two ends are that inset.
+        let inset = if cx.env::<MenuGutters>() == MenuGutters::Both { 0.0 } else { tokens.space.pad.regular };
         let mut metrics = control.metrics();
-        metrics.padding = Insets::new(tokens.space.pad.regular, tokens.space.pad.regular, metrics.padding.top, metrics.padding.bottom);
+        metrics.padding = Insets::new(inset, inset, metrics.padding.top, metrics.padding.bottom);
         // The text line sets a compact row's height, as in a classic menu; any other row stands a menu row high.
         metrics.min_size.y = if key.compact { 0.0 } else { cx.menu_row_height() };
         MenuItemStyle {
@@ -676,7 +717,7 @@ impl Component for MenuItem<'_> {
         let step = |width: f32, gap: f32| if width > 0.0 { width + gap } else { 0.0 };
         // A sample-only row's sample stands in the label's place: the label takes no width.
         let shown = if self.sample_replaces_label() { 0.0 } else { label.x };
-        let rest = shown.max(detail.x) + step(columns.trail, cx.style.shortcut_gap.max(gap));
+        let rest = shown.max(detail.x) + step(columns.trail, cx.style.shortcut_gap.max(gap)) + columns.end;
         // A row measured before the level's widest lead or sample read narrower columns: the body's group adds the
         // widest columns to what the rows reach past them.
         crate::layout::report_beyond(cx.ui.ctx(), &[LEADS, SAMPLES], padding.start + padding.end + rest);
@@ -841,7 +882,8 @@ impl Component for MenuItem<'_> {
         let level = cx.env.get::<MenuLevel>();
         let command = cx.command.as_deref();
         let icons = cx.env.get::<MenuIcons>();
-        let lead_column = self.lead_column(&cx.core.ctx, (side, gap), command, &level, icons);
+        let lead_column = self.lead_column(&cx.core.ctx, (side, gap), command, &level, &cx.env);
+        let end = Self::end_column(&cx.env, (side, gap));
         let text = Self::shown_label(cx.resolved, &cx.env);
         let mark = self.mark(command, &level);
         let draw = ui.draw();
@@ -849,11 +891,11 @@ impl Component for MenuItem<'_> {
         let detail_run =
             detail.as_ref().map(|detail| TextRun::new(detail.as_str()).role(cx.style.detail.role).color(cx.resolve(&cx.style.detail.color)));
         let detail_height = detail_run.as_ref().map_or(0.0, |run| draw.layout(run, f32::INFINITY).size().y);
-        let trail = if self.submenu { side } else { cx.part_if_declared(SHORTCUT).map_or(0.0, |part| part.rect.width()) };
+        let trail = self.trail_width(side, end, || cx.part_if_declared(SHORTCUT).map_or(0.0, |part| part.rect.width()));
         let line = label_line(cx.content_rect, detail_height);
         let sample_gap = cx.style.shortcut_gap.max(gap);
         let sample_column = self.sample_column(&cx.core.ctx, line.height(), sample_gap);
-        let columns = Columns { lead: lead_column, sample: sample_column, trail };
+        let columns = Columns { lead: lead_column, sample: sample_column, trail, end };
         let placed = self.place(&columns, line, rtl, cx.style.shortcut_gap.max(gap));
         let ink = cx.resolve(&cx.style.icon.color);
         let centred = |slot: Rect| Rect::from_center_size(slot.center(), Vec2::splat(side));
@@ -908,7 +950,8 @@ impl Component for MenuItem<'_> {
             face.paint(&ui.content_painter(cx), rect);
         }
         if self.submenu {
-            let slot = Flow::new(placed.trail, rtl).take_end(side).0;
+            // The arrow ends the row: in the end slot past the shortcuts when the row has one, else at the trailing column's end.
+            let slot = Flow::new(if columns.end > 0.0 { placed.end } else { placed.trail }, rtl).take_end(side).0;
             draw.icon(centred(slot), &crate::controls::disclosure::DisclosureGlyph::submenu().color(ink));
         } else if cx.part_if_declared(SHORTCUT).is_some()
             && let Some(keys) = self.keys(command, &level, cx.style, &cx.env)

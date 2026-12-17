@@ -501,7 +501,8 @@ pub(crate) fn button_of(button: egui::PointerButton) -> PointerButton {
 }
 
 /// Converts the running pass's pointer input. The pen's readings since the last drain pair with the pass's pointer
-/// moves (`PenPass::paired`); a touch's force pairs with its moves instead. A pen tip pressed with the barrel button
+/// moves (`PenPass::paired`); a touch's force pairs with its moves instead, unless the pen pressed the tablet in the
+/// pass: then the touch is the pen's own contact and its moves take the pen's readings. A pen tip pressed with the barrel button
 /// held is the secondary button until it lifts. A touch event without a force keeps its contact's last force
 /// ([`TouchForce`]), and a hovering pen's touch event leaves the pass's force as its contacts left it.
 ///
@@ -644,6 +645,9 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
         };
         for (nr, &at) in moves.iter().enumerate() {
             let paired = match &tablet {
+                // A pen that reports as touch (Windows) gives every coalesced frame of a pass its newest force; the
+                // tablet's own readings in the pass are per frame, so they pair with the moves (photocraft#13590).
+                Some(tablet) if touched && tablet.pressed() => tablet.paired(nr, moves.len()),
                 _ if touched => touch_sample,
                 Some(tablet) if pen_active => tablet.paired(nr, moves.len()),
                 _ => None,

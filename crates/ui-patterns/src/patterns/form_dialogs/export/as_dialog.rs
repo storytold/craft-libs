@@ -3,8 +3,8 @@
 //! reports the revision of the settings it wants a preview for and shows the answer the app gives back.
 
 use super::{
-    ExportAsResult, ExportFormat, ExportFormatDefaults, ExportMetadata, ExportOptions, ExportPreview, ExportProfile, ExportSize, ExportWords,
-    Revisions, ScaleRow, ScaleSize, SizeEstimate, export_file_name, size_error_label,
+    ExportAsResult, ExportAsset, ExportAssetOutput, ExportFormat, ExportFormatDefaults, ExportMetadata, ExportOptions, ExportPreview, ExportProfile,
+    ExportSize, ExportWords, Revisions, ScaleRow, ScaleSize, SizeEstimate, export_file_name, size_error_label,
 };
 use crate::buttons::{Button, IconButton};
 use crate::contract::clicked;
@@ -39,7 +39,7 @@ use crate::sections::Section;
 use crate::style::TypeRole;
 use crate::text::{NumberField, NumberPick};
 
-use craft_behavior::PixelSize;
+use craft_behavior::{Mixed, PixelSize};
 
 use craft_theme::variant::Tone;
 use egui::{Response, Ui};
@@ -138,6 +138,11 @@ struct Held {
     size_seen: Option<ExportSize>,
     /// The view of the preset picker.
     picker: PresetState<String>,
+    /// The asset list as the dialog opened with it: the ticks Reset restores. `None` without a list.
+    opened_assets: Option<Vec<ExportAsset>>,
+    /// What the save request asks a path for: the ticked asset ids of the last pass before the save dialog opened, `None`
+    /// without a list. Unset until a pass has run.
+    filed: Option<Option<Vec<String>>>,
 }
 
 impl Default for Held {
@@ -151,6 +156,8 @@ impl Default for Held {
             inexact: false,
             size_seen: None,
             picker: PresetState::default(),
+            opened_assets: None,
+            filed: None,
         }
     }
 }
@@ -207,13 +214,17 @@ impl Outcome for ExportAsOutput {
 /// - Keys: Tab walks the fields and Escape cancels; Enter does not export, only the Export button does. Holding Alt
 ///   turns Cancel into Reset, which restores the settings the dialog opened with. Export asks the app for a file
 ///   to write (`ExportAsOutput::requests`), or a folder with more than one Scale All row, and the dialog stays open
-///   until the app answers with the path. Without [`folder_export`](ExportAsDialog::folder_export), more than one row
-///   refuses Export with a note. An export of several files ([`files`](ExportAsDialog::files)) asks for a folder
+///   until the app answers with the path. Without [`folder_export`](ExportAsDialog::folder_export), more than one row,
+///   or more than one ticked asset, refuses Export with a note. An export of several files ([`files`](ExportAsDialog::files)) asks for a folder
 ///   too where the app can write one.
 /// - Settings: the dialog opens on the value in the bind, fitted to the document, and writes its edits back.
 /// - Previews: whenever the settings change, `wanted_preview` carries a new revision. The app encodes a proxy and
 ///   gives it back with `preview`; a size estimate shows at once ("≈ 1.2 MB"), and the app may follow with an exact
 ///   one for the same revision.
+/// - Assets: with [`assets`](ExportAsDialog::assets), a list beside the settings holds Select All and a tick box per
+///   asset (an artboard), named by the asset's name, with the size the asset is written at. The settings apply to
+///   every ticked asset at its own size ([`ExportOptions::asset_output_size`]); Export answers one entry per ticked
+///   asset, asks for a folder when more than one is ticked, and waits, with a note, while none is.
 #[must_use = "show the dialog with `show`"]
 #[derive(crate::contract::Pattern, crate::contract::Props)]
 pub struct ExportAsDialog<'a> {
@@ -239,7 +250,9 @@ pub struct ExportAsDialog<'a> {
     /// The app's preview and estimate.
     #[prop]
     preview: Option<ExportPreview>,
-    /// The host's answers to the requests of earlier passes: the path its save dialog picked.
+    /// The host's answers to the requests of earlier passes: the path its save dialog picked. A path answered for other
+    /// ticked assets than the request was filed for (the list changed while the save dialog was open) is dropped, and
+    /// the dialog stays open for Export to be pressed again.
     #[prop]
     answers: Vec<HostAnswer>,
     /// The app's save dialog is open: Export waits.
@@ -255,7 +268,7 @@ pub struct ExportAsDialog<'a> {
     /// pass (a field edited before the dialog was first shown is not the Reset target).
     #[prop]
     opening: Option<ExportOptions>,
-    /// Whether the app can write a folder of files, for more than one Scale All row; the default is true. A build
+    /// Whether the app can write a folder of files, for more than one Scale All row or ticked asset; the default is true. A build
     /// whose file dialog answers no folder (the browser) sets it off.
     #[prop]
     folder_export: bool,
@@ -263,6 +276,14 @@ pub struct ExportAsDialog<'a> {
     /// 1. With more than one and [`folder_export`](ExportAsDialog::folder_export), Export asks for a folder.
     #[prop]
     files: usize,
+    /// The assets the export can write as files of their own (the document's artboards), listed beside the settings
+    /// with a tick box each. Bound, so the ticks are kept: Export answers the ticked ones in
+    /// [`ExportAsResult::assets`]. Unset or empty: no list, and the export is of the document.
+    #[prop]
+    assets: Option<Bind<'a, Vec<ExportAsset>>>,
+    /// The ticked asset ids a hosted dialog filed its save request for, when it filed one outside a pass (automation's
+    /// OK): `Some(None)` for no list. Unset, the dialog keeps what its last pass before the save dialog showed.
+    filed: Option<Option<Vec<String>>>,
 }
 
 impl<'a> ExportAsDialog<'a> {
@@ -285,6 +306,8 @@ impl<'a> ExportAsDialog<'a> {
             opening: None,
             folder_export: true,
             files: 1,
+            assets: None,
+            filed: None,
         }
     }
 
@@ -307,6 +330,8 @@ impl<'a> ExportAsDialog<'a> {
             opening,
             folder_export,
             files,
+            mut assets,
+            filed: filed_outside,
         } = self;
         let env = Env::of(ui);
         let words = env.words::<ExportWords>();
@@ -314,6 +339,9 @@ impl<'a> ExportAsDialog<'a> {
         // of both passes (the first pass alone gets the frame's input).
         let library = presets.as_mut().map(|bind| RefCell::new(read_bind(bind).unwrap_or_default()));
         let events = RefCell::new(Vec::new());
+        // The asset list lives in a cell the passes share too, so a tick of the first pass shows in the second.
+        let asset_list = assets.as_mut().map(|bind| RefCell::new(read_bind(bind).unwrap_or_default()));
+        let listed = asset_list.as_ref().is_some_and(|list| !list.borrow().is_empty());
         let pass = Pass {
             formats: &formats,
             methods: &methods,
@@ -324,6 +352,7 @@ impl<'a> ExportAsDialog<'a> {
             defaults,
             library: library.as_ref(),
             events: &events,
+            assets: asset_list.as_ref().filter(|_| listed),
         };
 
         // Keep a remembered resize inside the current window after the host window itself shrinks.
@@ -334,7 +363,8 @@ impl<'a> ExportAsDialog<'a> {
         let reset = ResetFooter::new(ui, None, true);
         let wanted = RefCell::new(None::<PreviewRequest<ExportOptions>>);
         let latest = RefCell::new(None::<ExportOptions>);
-        let answered = RefCell::new(None::<PathBuf>);
+        // The path the host answered, with the asset list as it stood when the answer was taken.
+        let answered = RefCell::new(None::<(PathBuf, Vec<ExportAsset>)>);
         let mut dialog = FormDialog::new(title.unwrap_or_else(|| words.title.clone()), bound)
             .ok_label(words.export.clone())
             .ok_enabled(!saving)
@@ -355,30 +385,78 @@ impl<'a> ExportAsDialog<'a> {
             let last = remember.as_ref().and_then(|key| crate::runtime::memory::saved_value::<Option<ExportOptions>>(ui.ctx(), key));
             dialog = dialog.opening(opened_options(opening, last, &formats, &methods, source));
         }
+        // Reset puts the ticks back as the dialog opened with them, for the assets still listed.
+        // While the save dialog is open the ticks stay as the request was filed for.
+        dialog = dialog.on_reset(|cx| {
+            if saving {
+                return;
+            }
+            let Some(list) = asset_list.as_ref() else { return };
+            let Some(opened) = cx.memory::<Held>().opened_assets.clone() else { return };
+            if let Ok(mut list) = list.try_borrow_mut() {
+                for asset in list.iter_mut() {
+                    if let Some(was) = opened.iter().find(|was| was.id == asset.id) {
+                        asset.export = was.export;
+                    }
+                }
+            }
+        });
+        // A tick that differs from the opening is an edit too, so Reset is enabled when only the ticks changed.
+        dialog = dialog.kept_edited(|cx| {
+            let Some(list) = asset_list.as_ref() else { return false };
+            let Some(opened) = cx.memory::<Held>().opened_assets.clone() else { return false };
+            let Ok(list) = list.try_borrow() else { return false };
+            list.iter().any(|asset| opened.iter().any(|was| was.id == asset.id && was.export != asset.export))
+        });
         let shown = dialog.show(ui, |ui, form, values| {
             if form.first() {
                 let last = remember.as_ref().and_then(|key| form.saved::<Option<ExportOptions>>(key).clone());
                 *values = opened_options(values.clone(), last, &formats, &methods, source);
             }
+            // The ticked asset ids, `None` without a list.
+            let selection = || asset_list.as_ref().filter(|_| listed).map(|list| ticked_ids(&list.borrow()));
+            let filed = filed_outside.clone().or_else(|| form.memory::<Held>().filed.clone());
             for answer in form.take_answers() {
                 if let HostAnswer::Path { key, path } = answer
                     && key == SAVE_KEY
+                    // A path chosen for other assets than the ones ticked now is not used for these.
+                    && filed.as_ref().is_none_or(|filed| *filed == selection())
                 {
-                    *answered.borrow_mut() = Some(path);
+                    let list = asset_list.as_ref().filter(|_| listed).map(|list| list.borrow().clone()).unwrap_or_default();
+                    *answered.borrow_mut() = Some((path, list));
                     form.request_close_as(CloseReason::Activated);
                 }
             }
             let mut held = form.memory::<Held>().clone();
             held.adopt(preview.as_ref());
+            if form.first() {
+                held.opened_assets = asset_list.as_ref().filter(|_| listed).map(|list| list.borrow().clone());
+            }
             Row::new().fill().show(ui, |ui, _| {
+                if let Some(list) = asset_list.as_ref().filter(|_| listed) {
+                    // While the save dialog is open the ticks stay as the request was filed for.
+                    Stack::new().sizing(Sizing::FillHeight).scroll(Scroll::vertical()).id_salt("assets").show(ui, |ui, _| {
+                        ui.add_enabled_ui(!saving, |ui| pass.asset_list(ui, values, list.borrow_mut().as_mut_slice()));
+                    });
+                }
                 Stack::new().sizing(Sizing::FillHeight).scroll(Scroll::vertical()).id_salt("settings").show(ui, |ui, _| {
                     FieldGroup::new(words.title.clone()).show(ui, |ui, _| pass.settings(ui, values, &mut held));
                 });
                 Stack::new().fill().id_salt("preview").show(ui, |ui, _| pass.preview(ui, values, &mut held));
             });
-            let exportable = folder_export || values.scale_all.len() <= 1;
-            if !exportable {
+            let ticked_now = asset_list.as_ref().filter(|_| listed).map_or(0, |list| list.borrow().iter().filter(|asset| asset.export).count());
+            let sizes_fit = folder_export || values.scale_all.len() <= 1;
+            let assets_fit = folder_export || ticked_now <= 1;
+            if !sizes_fit {
                 Text::new(words.folder_needed.clone()).role(TypeRole::Caption).tone(Tone::Bad).show(ui);
+            }
+            if !assets_fit {
+                Text::new(words.folder_needed_assets.clone()).role(TypeRole::Caption).tone(Tone::Bad).show(ui);
+            }
+            let exportable = sizes_fit && assets_fit;
+            let chosen = !listed || ticked_now > 0;
+            if !chosen {
+                Text::new(words.no_assets.clone()).role(TypeRole::Caption).tone(Tone::Bad).show(ui);
             }
             // The layout can measure the row again. Publish the revision from the live form pass.
             if !crate::runtime::measure::active(ui.ctx())
@@ -386,19 +464,30 @@ impl<'a> ExportAsDialog<'a> {
             {
                 *wanted.borrow_mut() = Some(request);
             }
+            if !saving {
+                held.filed = Some(selection());
+            }
             *form.memory::<Held>() = held;
             *latest.borrow_mut() = Some(values.clone());
-            exportable
+            exportable && chosen
         });
 
         let FormOutput { response, closed, picked, accepted, mut requests, .. } = shown;
         let latest = latest.into_inner();
+        let asset_list = asset_list.map(RefCell::into_inner);
+        let ticked = asset_list.as_ref().map_or(0, |list| list.iter().filter(|asset| asset.export).count());
         if reset.pick(picked) == Some(ResetPick::Accept)
             && let Some(options) = &latest
         {
-            requests.request_path(save_request(&formats, options, &file_name, folder_export && files > 1, &words));
+            requests.request_path(save_request(&formats, options, &file_name, folder_export && (files > 1 || ticked > 1), &words));
         }
-        let result = accepted.zip(answered.into_inner()).map(|(options, path)| answer_of(options, source, path, remember));
+        let result = accepted.zip(answered.into_inner()).map(|(options, (path, list))| answer_of(options, source, path, remember, &list));
+        if let (Some(bind), Some(list)) = (assets.as_mut(), asset_list)
+            // A mixed or kept binding read as an empty list: it has no list of ours to replace.
+            && read_bind(bind).is_some_and(|held| held != list)
+        {
+            write_bind(bind, list);
+        }
         let events = events.into_inner();
         if !events.is_empty()
             && let (Some(bind), Some(cell)) = (presets.as_mut(), library)
@@ -422,12 +511,27 @@ fn save_request(formats: &[ExportFormat], options: &ExportOptions, file_name: &s
     PathRequest::save(SAVE_KEY, name, filters)
 }
 
-/// What Export answers with: the confirmed options, the chosen path, the output size, and the options to remember when
-/// the dialog has a key.
-fn answer_of(options: ExportOptions, source: PixelSize, path: PathBuf, remember: Option<SaveKey>) -> ExportAsResult {
+/// The ids of the ticked ones of `assets`, in the list's order.
+fn ticked_ids(assets: &[ExportAsset]) -> Vec<String> {
+    assets.iter().filter(|asset| asset.export).map(|asset| asset.id.clone()).collect()
+}
+
+/// What Export answers with: the confirmed options, the chosen path, the output size, the ticked ones of `assets` each
+/// at its own size, and the options to remember when the dialog has a key.
+fn answer_of(options: ExportOptions, source: PixelSize, path: PathBuf, remember: Option<SaveKey>, assets: &[ExportAsset]) -> ExportAsResult {
+    let assets = assets
+        .iter()
+        .filter(|asset| asset.export)
+        .map(|asset| ExportAssetOutput {
+            id: asset.id.clone(),
+            size: options.asset_output_size(source, asset.size),
+            outputs: options.asset_outputs(source, asset.size),
+        })
+        .collect();
     ExportAsResult {
         size: options.output_size(source),
         outputs: options.outputs(source),
+        assets,
         remember: remember.map(|key| (key, options.clone())),
         options,
         path,
@@ -470,6 +574,12 @@ pub struct HostedExportAs {
     path: Option<PathBuf>,
     folder_export: bool,
     files: usize,
+    /// The asset list with the ticks as the user or automation left them; empty for no list.
+    assets: Vec<ExportAsset>,
+    /// The host answered the save request and the dialog has not taken the answer yet: the ticks stay as they were.
+    answering: bool,
+    /// The ticked asset ids automation's OK filed the save request for (`Some(None)` for no list), until it is answered.
+    filed: Option<Option<Vec<String>>>,
     #[cfg(feature = "testing")]
     facts: crate::testing::StoryOutput,
 }
@@ -525,6 +635,9 @@ impl HostedExportAs {
             path: None,
             folder_export: true,
             files: 1,
+            assets: Vec::new(),
+            answering: false,
+            filed: None,
             #[cfg(feature = "testing")]
             facts: crate::testing::StoryOutput::default(),
         }
@@ -542,6 +655,23 @@ impl HostedExportAs {
     pub fn files(mut self, count: usize) -> Self {
         self.files = count;
         self
+    }
+
+    /// The assets the export can write as files of their own, with their opening ticks ([`ExportAsDialog::assets`]).
+    #[must_use]
+    pub fn assets(mut self, assets: Vec<ExportAsset>) -> Self {
+        self.assets = assets;
+        self
+    }
+
+    /// The asset list with the ticks as the user or automation left them; empty without a list.
+    pub fn asset_list(&self) -> &[ExportAsset] {
+        &self.assets
+    }
+
+    /// The number of ticked assets.
+    fn ticked(&self) -> usize {
+        self.assets.iter().filter(|asset| asset.export).count()
     }
 
     /// The formats the list offers.
@@ -597,6 +727,7 @@ impl HostedExportAs {
     /// Answers the save request `key` with the chosen path, which finishes the dialog.
     pub fn answer_path(&mut self, key: impl Into<String>, path: PathBuf) {
         self.saving = false;
+        self.answering = true;
         self.path = Some(path.clone());
         self.requests.answer_path(key, path);
     }
@@ -604,6 +735,8 @@ impl HostedExportAs {
     /// The host cancelled its save dialog: the request not taken yet is dropped and Export works again.
     pub fn cancel_requests(&mut self) {
         self.saving = false;
+        self.answering = false;
+        self.filed = None;
         self.requests.cancel();
     }
 }
@@ -617,19 +750,24 @@ impl StackDialog for HostedExportAs {
     /// Answers what the save answer answers. Without a path it asks for the save dialog as Export does and answers
     /// none until the app answers the path.
     fn confirm(&mut self, ctx: &egui::Context) -> Option<Self::Result> {
-        if !self.folder_export && self.options.scale_all.len() > 1 {
+        if !self.folder_export && (self.options.scale_all.len() > 1 || self.ticked() > 1) {
+            return None;
+        }
+        // A list with no asset ticked has nothing to write.
+        if !self.assets.is_empty() && self.ticked() == 0 {
             return None;
         }
         let Some(path) = self.path.clone() else {
             if !self.saving {
                 let words = Env::of_root(ctx).words::<ExportWords>();
-                let several_files = self.folder_export && self.files > 1;
+                let several_files = self.folder_export && (self.files > 1 || self.ticked() > 1);
                 self.requests.request_path(save_request(&self.formats, &self.options, &self.file_name, several_files, &words));
                 self.saving = true;
+                self.filed = Some((!self.assets.is_empty()).then(|| ticked_ids(&self.assets)));
             }
             return None;
         };
-        Some(answer_of(self.options.clone(), self.source, path, self.remember.clone()))
+        Some(answer_of(self.options.clone(), self.source, path, self.remember.clone(), &self.assets))
     }
 
     /// Waiting while the save dialog Export asked for is open.
@@ -637,22 +775,44 @@ impl StackDialog for HostedExportAs {
         self.saving.then_some(HeldOk::Waiting)
     }
 
-    /// The options by their serde keys, and the path (`path`, null until one was answered or set).
+    /// The options by their serde keys, the path (`path`, null until one was answered or set), and with an asset list
+    /// the ids of the ticked assets in the list's order (`assets`).
     fn json_fields(&self) -> Option<serde_json::Value> {
         let mut fields = serde_fields(&self.options)?;
         if let serde_json::Value::Object(map) = &mut fields {
             let path = self.path.as_ref().map_or(serde_json::Value::Null, |path| serde_json::Value::String(path.to_string_lossy().into_owned()));
             map.insert("path".to_owned(), path);
+            if !self.assets.is_empty() {
+                let ticked = self.assets.iter().filter(|asset| asset.export).map(|asset| serde_json::Value::String(asset.id.clone())).collect();
+                map.insert("assets".to_owned(), serde_json::Value::Array(ticked));
+            }
         }
         Some(fields)
     }
 
-    /// Sets an option as the serde round trip takes it, or the path to a string. A `resample` method the list does not
-    /// offer is refused.
+    /// Sets an option as the serde round trip takes it, the path to a string, or, with an asset list, the ticked assets
+    /// to a list of their ids. A `resample` method the list does not offer, and an id no asset has, are refused. A path
+    /// set here is used as given, without the save dialog: for an export of more than one file (several Scale All rows,
+    /// layers or ticked assets) it has to name a folder, as [`ExportAsResult::path`] says.
     fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
         if field == "path" {
             let path = value.as_str().filter(|path| !path.is_empty()).ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
             self.path = Some(PathBuf::from(path));
+            return Ok(());
+        }
+        if field == "assets" && !self.assets.is_empty() {
+            // The save request was filed for the ticks of then (a file or a folder): they stay while it is open and until
+            // the dialog has taken its answer.
+            if self.saving || self.answering {
+                return Err(FieldRefusal::Inactive.message(field));
+            }
+            let ids = serde_json::from_value::<Vec<String>>(value.clone()).map_err(|_| FieldRefusal::Rejects(&value).message(field))?;
+            if ids.iter().any(|id| !self.assets.iter().any(|asset| asset.id == *id)) {
+                return Err(FieldRefusal::Rejects(&value).message(field));
+            }
+            for asset in &mut self.assets {
+                asset.export = ids.contains(&asset.id);
+            }
             return Ok(());
         }
         if field == "resample"
@@ -685,9 +845,15 @@ impl StackDialog for HostedExportAs {
             opening: Some(self.opening.clone()),
             folder_export: self.folder_export,
             files: self.files,
+            assets: (!self.assets.is_empty()).then(|| Bind::bound(&mut self.assets)),
+            filed: self.filed.clone(),
             ..ExportAsDialog::new(self.file_name.clone(), self.source, Bind::bound(&mut self.options))
         };
         let mut shown = dialog.show(ui);
+        if !measuring && self.answering {
+            self.answering = false;
+            self.filed = None;
+        }
         #[cfg(feature = "testing")]
         {
             self.facts = crate::contract::Outcome::story_facts(&shown);
@@ -750,9 +916,41 @@ struct Pass<'p> {
     library: Option<&'p RefCell<PresetLibrary<ExportOptions>>>,
     /// Each preset edit of the frame.
     events: &'p RefCell<Vec<NamedPresetEvent<String>>>,
+    /// The asset list when one is shown: its ticked assets are what is written, not the document.
+    assets: Option<&'p RefCell<Vec<ExportAsset>>>,
 }
 
 impl Pass<'_> {
+    /// The asset list: Select All over every tick box (mixed while only some are ticked), then a tick box per asset,
+    /// named by the asset's name, with the size the asset is written at beside it.
+    fn asset_list(&self, ui: &mut Ui, options: &ExportOptions, assets: &mut [ExportAsset]) {
+        let words = self.words;
+        Section::fixed(words.assets.clone()).id_salt("assets").show(ui, |ui, _| {
+            let ticked = assets.iter().filter(|asset| asset.export).count();
+            let every = if ticked == 0 || ticked == assets.len() { Mixed::Same(ticked > 0) } else { Mixed::Mixed };
+            let all = Checkbox::new(Bind::given(every)).label(words.select_all.clone()).id_salt("select-all").show(ui);
+            if let Some(on) = all.value().copied() {
+                for asset in assets.iter_mut() {
+                    asset.export = on;
+                }
+            }
+            for (at, asset) in assets.iter_mut().enumerate() {
+                Row::new().id_salt(("asset", at)).show(ui, |ui, _| {
+                    let tick = Checkbox::new(Bind::given(asset.export)).label(asset.name.clone()).id_salt(("asset-tick", at)).show(ui);
+                    if let Some(on) = tick.value().copied() {
+                        asset.export = on;
+                    }
+                    let size = options.asset_output_size(self.source, asset.size);
+                    let dimensions = words.dimensions.fill(&[
+                        ("width", self.units.number(f64::from(size.width), 0..=0).as_str()),
+                        ("height", self.units.number(f64::from(size.height), 0..=0).as_str()),
+                    ]);
+                    Text::new(dimensions).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                });
+            }
+        });
+    }
+
     fn settings(&self, ui: &mut Ui, options: &mut ExportOptions, held: &mut Held) {
         let words = self.words;
         let mut format = None;
@@ -1067,10 +1265,16 @@ impl Pass<'_> {
         if let Some(error) = held.error {
             Text::new(size_error_label(words, error)).role(TypeRole::Caption).tone(Tone::Bad).show(ui);
         }
-        if let Some(limit) = format.max_side
-            && (size.width > limit || size.height > limit)
-        {
-            Text::new(words.ico_limit.clone()).role(TypeRole::Caption).tone(Tone::Warn).show(ui);
+        if let Some(limit) = format.max_side {
+            let over = |size: PixelSize| size.width > limit || size.height > limit;
+            // With an asset list the ticked assets are written, each at its own size, and the document is not.
+            let too_big = match self.assets.and_then(|list| list.try_borrow().ok()) {
+                Some(list) => list.iter().filter(|asset| asset.export).any(|asset| over(options.asset_output_size(source, asset.size))),
+                None => over(size),
+            };
+            if too_big {
+                Text::new(words.ico_limit.clone()).role(TypeRole::Caption).tone(Tone::Warn).show(ui);
+            }
         }
     }
 

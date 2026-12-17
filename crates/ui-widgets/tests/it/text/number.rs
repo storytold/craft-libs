@@ -799,6 +799,57 @@ fn a_drag_from_the_slider_chevron_moves_the_value_and_its_release_closes_the_sli
     assert!(fixture.by_role(Role::SLIDER).is_empty(), "the release closed the slider");
 }
 
+/// Enter commits the chevron-owned scrub while its pointer is still down; later movement and release cannot edit it again.
+#[trial]
+fn enter_closing_a_popup_slider_commits_its_held_chevron_scrub_once() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let value = Rc::new(Cell::new(Some(50.0)));
+    let proposed = Rc::new(Cell::new(None::<f64>));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown, latest, seen) = (value.clone(), proposed.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = shown.get();
+        let out = NumberField::new("Opacity", Bind::bound(&mut now).policy(craft_behavior::EditPolicy::OnCommit))
+            .range(0.0..=100.0)
+            .popup_slider(0.0..=100.0)
+            .popup_slider_close_on_enter(true)
+            .show(ui);
+        shown.set(now);
+        for event in &out.edit.events {
+            if let craft_behavior::EditEvent::Update { value: Some(value), .. } = event {
+                latest.set(Some(*value));
+            }
+        }
+        seen.borrow_mut().extend(out.edit.events.iter().map(step_name));
+    });
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the slider chevron");
+    let by = Vec2::new(30.0, 0.0);
+    fixture.drag_hold_at(chevron.center(), by).settle();
+    assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the held chevron drag opened the slider");
+    let held = proposed.get().expect("the held scrub proposed a preview value");
+    assert!(held > 50.0, "the held chevron scrub previewed a larger value: {held}");
+    assert_eq!(value.get(), Some(50.0), "OnCommit kept the consumer's value unchanged during the held scrub");
+
+    events.borrow_mut().clear();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(fixture.by_role(Role::SLIDER).is_empty(), "Enter closed the popup slider");
+    assert!(fixture.focused().is_some(), "the field's text receives focus after Enter");
+    assert_eq!(value.get(), Some(held), "OnCommit wrote the current preview on Enter");
+    assert_eq!(events.borrow().iter().filter(|event| **event == "commit").count(), 1, "the active scrub committed once");
+    assert_eq!(events.borrow().last().copied(), Some("commit"), "the commit is the gesture's terminal event");
+
+    events.borrow_mut().clear();
+    let after = chevron.center() + by + Vec2::new(40.0, 16.0);
+    fixture.frame(vec![Event::PointerMoved(after)]).settle();
+    fixture.release_at(after);
+    assert!(events.borrow().is_empty(), "later pointer movement and release did not edit a committed scrub");
+    assert_eq!(value.get(), Some(held), "later pointer movement and release kept the committed value");
+}
+
 /// How the popup slider is closed after a click near its track's end raised the value.
 #[derive(Clone, Copy, Debug)]
 enum SliderClose {
@@ -4943,6 +4994,43 @@ fn changing_a_number_fields_edit_target_discards_the_old_objects_undo_history() 
     }
     fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("5+8").key(Key::Enter, Modifiers::NONE).settle();
     assert_eq!((values[0].get(), values[1].get()), (Some(START), Some(13.0)), "the new object still accepts a fresh edit");
+}
+
+/// The app's Undo puts back the value a committed edit replaced. That is a host write, so it ends the field's typed
+/// history: refocused, Undo and Redo in the field cannot bring the reverted text back, and Enter commits nothing of it.
+#[trial]
+fn an_app_undo_then_refocus_cannot_reapply_the_reverted_value() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let model = Rc::new(Cell::new(Some(20.0)));
+    let shown = model.clone();
+    let mut other = Some(5.0);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut value = shown.get();
+        NumberField::new("Size", Bind::bound(&mut value)).id_salt("size").show(ui);
+        shown.set(value);
+        // Somewhere for Tab to take the focus.
+        NumberField::new("Other", Bind::bound(&mut other)).id_salt("other").show(ui);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the number field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("9+9").advance(2.0).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(model.get(), Some(18.0), "the focus loss commits the sum");
+    // The app's Undo takes the commit back.
+    model.set(Some(20.0));
+    fixture.advance(2.0).settle();
+    fixture.click(&field).settle();
+    for modifiers in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT] {
+        fixture.key(Key::Z, modifiers).settle();
+        assert!(
+            !fixture.texts().iter().any(|text| text.text == "18" || text.text.starts_with("9+9")),
+            "the field's Undo and Redo do not bring back the reverted value ({modifiers:?})"
+        );
+    }
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(model.get(), Some(20.0), "the app's Undo stands");
 }
 
 /// Reappearing after a hidden pass forgets the old object's editor history and composition, even for equal values.
