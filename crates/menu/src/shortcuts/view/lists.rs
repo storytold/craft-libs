@@ -10,6 +10,7 @@ use craft_ui::display::{Shade, Text};
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::list::{List, ListRow};
+use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::motion::Animate as _;
 use craft_ui::text::TextField;
 use egui::Ui;
@@ -92,15 +93,16 @@ fn categories(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
 fn commands(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
     let words = env.text.words();
     Text::new(words.commands.clone()).show(ui);
-    let (commands, labels): (Vec<CommandRef>, Vec<String>) = state
+    let (commands, rows): (Vec<CommandRef>, Vec<(String, Option<String>)>) = state
         .lines(env)
         .lines
         .iter()
         .filter_map(|line| match line {
-            Line::Row(row) => Some((row.command.clone(), row.label.clone())),
+            Line::Row(row) => Some((row.command.clone(), (row.label.clone(), row.icon.clone()))),
             _ => None,
         })
         .unzip();
+    let labels: Vec<String> = rows.iter().map(|(label, _)| label.clone()).collect();
     let at = state.selected.as_ref().and_then(|selected| commands.iter().position(|command| command == selected));
     let mut selection = Selection::new(at.into_iter().collect(), at, at);
     let stamp = stamp_of(&state.area, &state.query, &format!("{:?}", state.filter));
@@ -112,7 +114,15 @@ fn commands(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
         .selection(Bind::bound(&mut selection))
         .empty(empty)
         .rows_stamp(stamp)
-        .show_items(ui, &Titles(&labels), &mut |key, _| ListRow::new(labels[*key].clone()));
+        .show_items(ui, &Titles(&labels), &mut |key, _| {
+            // An area that shows icons (`Area::with_icons`) puts the command's icon before its label, as the table does.
+            let (label, icon) = &rows[*key];
+            let row = ListRow::new(label.clone());
+            match icon {
+                Some(icon) => row.icon(IconSpec::svg(craft_behavior::IconId::from(std::borrow::Cow::Owned(icon.clone())))),
+                None => row,
+            }
+        });
     for event in out.events {
         if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
             && let Some(command) = keys.last().and_then(|key| commands.get(*key))

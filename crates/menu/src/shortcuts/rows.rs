@@ -187,9 +187,17 @@ struct Key {
     platform: Platform,
     /// The keymap's holds: the switch changes the bindings without changing the overrides.
     holds: bool,
+    /// Each area's presentation, by id: its icons switch and its display order (the order function's address, which
+    /// tells one order function from another).
+    presentation: Vec<(&'static str, bool, Option<usize>)>,
 }
 
-/// The built lines, rebuilt only when the view, the keymap's overrides or its holds change.
+/// The areas' presentation settings, for [`Key::presentation`].
+fn presentation(options: &Options) -> Vec<(&'static str, bool, Option<usize>)> {
+    options.areas.iter().map(|a| (a.id, a.show_icons, a.order.map(|f| f as usize))).collect()
+}
+
+/// The built lines, rebuilt only when the view, the keymap's overrides or its holds, or an area's presentation change.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RowCache {
     key: Option<Key>,
@@ -208,6 +216,7 @@ impl RowCache {
                 && k.platform == keymap.platform()
                 && k.overrides == *keymap.overrides()
                 && k.holds == keymap.holds()
+                && k.presentation == presentation(options)
         });
         if !fresh {
             self.built = build(keymap, options, text, view);
@@ -221,6 +230,7 @@ impl RowCache {
                 overrides: keymap.overrides().clone(),
                 platform: keymap.platform(),
                 holds: keymap.holds(),
+                presentation: presentation(options),
             });
         }
         &self.built

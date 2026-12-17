@@ -110,3 +110,45 @@ fn duplicate_area_ids_include_rows_from_each_definition() {
     let rig = Rig::new(catalog(), opts, None);
     assert_eq!(visible_order(&rig), ["Second Tool", "First Tool"]);
 }
+
+/// Whether a texture is painted inside the row named `label`, left of where its label text starts.
+fn icon_before(rig: &mut Rig, label: &str) -> bool {
+    let texts = rig.fixture.texts();
+    let label_left = texts.iter().find(|text| text.text == label).expect("painted label").rect.left();
+    // A table row, or a list's row: an item or an option of a selectable list.
+    use craft_ui::contract::Role;
+    let role = [Role::ROW, Role::LIST_BOX_OPTION, Role::LIST_ITEM].into_iter().find(|role| rig.has_role(*role, label)).expect("the row");
+    let row = rig.named(label, role).rect;
+    rig.fixture.frame_shapes().iter().any(|shape| {
+        let rect = match shape {
+            egui::Shape::Rect(rect) if shape.texture_id() != egui::TextureId::default() => rect.rect,
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => mesh.calc_bounds(),
+            _ => return false,
+        };
+        row.contains(rect.center()) && rect.center().x < label_left
+    })
+}
+
+/// The command lists layout shows an area's icons too: before the label of a command that has one, and none before
+/// one that has none.
+#[trial]
+fn the_command_lists_show_an_areas_icons() {
+    let mut opts = options();
+    opts.own_areas = true;
+    opts.layout = craft_menu::shortcuts::Layout::CommandLists;
+    opts.areas = vec![Area::new("tools", "Tools", |_| true).order_by(rank).with_icons()];
+    let mut rig = Rig::new(catalog(), opts, None);
+    assert!(icon_before(&mut rig, "Second Tool"), "the command's icon is painted before its label");
+    assert!(!icon_before(&mut rig, "Extra Tool"), "a command without an icon paints none");
+}
+
+/// Changing an area's order or icons while the dialog is open shows at once, as opening it with them does.
+#[trial]
+fn a_presentation_change_in_an_open_dialog_shows_at_once() {
+    let mut rig = rig(false);
+    assert_eq!(visible_order(&rig), ["Extra Tool", "Second Tool", "Tied Tool", "First Tool", "Other Tool"]);
+    rig.shared.borrow_mut().options.areas[0] = Area::new("tools", "Tools", |_| true).order_by(rank).with_icons();
+    rig.pass();
+    assert_eq!(visible_order(&rig), ["First Tool", "Second Tool", "Tied Tool", "Extra Tool", "Other Tool"]);
+    assert!(icon_before(&mut rig, "Second Tool"), "the icon shows without reopening");
+}
