@@ -1,8 +1,8 @@
 //! A running primary press that holds the pointer: hidden, with endless motion, put back at the press point.
 //!
-//! The component asks on each pass of its press ([`hold_pointer`]). The end sweep of the pass ([`settle`]) takes the
+//! The component asks on each pass of its press ([`hold_pointer`]). The end sweep of the pass (`settle`) takes the
 //! hold when the press first asks, keeps it while it asks, and lets go in the first shown pass that has no ask. While
-//! the hold runs, the frame's input hook ([`rewrite`]) turns the system pointer's moves into the moves of an endless
+//! the hold runs, the frame's input hook (`rewrite`) turns the system pointer's moves into the moves of an endless
 //! pointer, so every press reads its usual positions and deltas and no window edge stops it.
 //!
 //! The hold is a fact about the OS pointer that spans frames (the grab, the press point, the put-back on its way), so

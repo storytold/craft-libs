@@ -858,8 +858,8 @@ impl LayerTree for RefusesGroup {
         self.tree.is_open(id)
     }
 
-    fn effects_open(&self, id: &u32) -> bool {
-        self.tree.effects_open(id)
+    fn sub_rows_open(&self, id: &u32, group: SubRowGroup) -> bool {
+        self.tree.sub_rows_open(id, group)
     }
 
     fn info(&self, id: &u32) -> LayerInfo {

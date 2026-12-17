@@ -787,9 +787,9 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                             }
                         }
                     }
-                    // The filter row ends in a line across the panel; it hides with the row.
-                    let _ = filter_rule::FilterRule::new().show(ui);
                 }
+                // The filter row ends in a line across the panel; it hides with the row.
+                let _ = filter_rule::FilterRule::new().show(ui);
             }
             let mut listed = held(&mut filter, stack).same().cloned().unwrap_or_default();
             if !filter_types.is_empty() {

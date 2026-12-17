@@ -111,7 +111,7 @@ fn controls_on_unordered_layers_of_the_modals_tier_are_disabled_and_the_modals_o
     let orders = [egui::Order::Background, egui::Order::Middle, egui::Order::Foreground];
     let mut show = |ui: &mut Ui| {
         for (at, (order, panel)) in orders.iter().zip(&panels).enumerate() {
-            egui::Area::new(Id::new(("panel", at))).order(*order).fixed_pos(egui::pos2(10.0, 10.0 + 40.0 * at as f32)).show(ui.ctx(), |ui| {
+            egui::Area::new(Id::unique(("panel", at))).order(*order).fixed_pos(egui::pos2(10.0, 10.0 + 40.0 * at as f32)).show(ui.ctx(), |ui| {
                 panel.set(AddLayer { common: Common::new() }.label("Add paint layer").id_salt(("panel", at)).show(ui).id);
             });
         }

@@ -11,14 +11,16 @@ fn view() -> CanvasView {
     CanvasView::new(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 400.0)), Point::new(100.0, 100.0), 2.0)
 }
 
+fn shift(mods: Mods) -> Mods {
+    Mods { shift: true, ..mods }
+}
+
 #[trial]
-fn command_drag_drives_level_and_angle_and_shift_takes_a_tenth_without_a_jump() {
+fn each_chord_set_maps_its_buttons_and_modifiers_to_the_axes_it_moves() {
     use PointerButton::{Primary, Secondary};
-    let shift = |mods: Mods| Mods { shift: true, ..mods };
     let with_alt = |mods: Mods| Mods { alt: true, ..mods };
     let ctrl_alt = Mods { ctrl: true, ..Mods::ALT };
 
-    // The chord table.
     let command = ResizeChords::CommandDrag;
     assert_eq!(command.axes(Secondary, Mods::CMD), Some(ResizeAxes::DiameterLevel));
     assert_eq!(command.axes(Secondary, shift(Mods::CMD)), Some(ResizeAxes::DiameterLevel), "Shift is the fine step");
@@ -43,7 +45,12 @@ fn command_drag_drives_level_and_angle_and_shift_takes_a_tenth_without_a_jump() 
     assert!(alt.takes(Secondary, Mods::ALT));
     assert!(!alt.takes(Secondary, Mods::NONE));
     assert!(!alt.takes(Secondary, shift(Mods::ALT)));
+}
 
+#[trial]
+fn command_drag_drives_level_and_angle_and_shift_takes_a_tenth_without_a_jump() {
+    use PointerButton::{Primary, Secondary};
+    let command = ResizeChords::CommandDrag;
     let view = view();
     let options = BrushResizeOptions::new(400.0).level(BrushLevel::Flow).chords(command);
     let start = BrushDimensions::new(80.0, 0.5).with_angle(10.0);

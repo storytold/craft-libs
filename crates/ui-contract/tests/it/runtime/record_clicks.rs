@@ -17,7 +17,7 @@ use std::cell::{Cell, RefCell};
 fn a_recording_component_takes_the_windows_button_presses_and_lets_a_plain_click_through() {
     let mut frames = Frames::new();
     let at = Pos2::new(100.0, 100.0);
-    let owner = egui::Id::new("click recorder");
+    let owner = egui::Id::unique("click recorder");
     let recording = Cell::new(true);
     let window_presses = Cell::new(0usize);
     let recorded = RefCell::new(Vec::new());

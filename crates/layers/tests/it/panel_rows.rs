@@ -488,8 +488,8 @@ impl LayerTree for DefaultRules {
         self.0.is_open(id)
     }
 
-    fn effects_open(&self, id: &u32) -> bool {
-        self.0.effects_open(id)
+    fn sub_rows_open(&self, id: &u32, group: SubRowGroup) -> bool {
+        self.0.sub_rows_open(id, group)
     }
 
     fn info(&self, id: &u32) -> LayerInfo {
