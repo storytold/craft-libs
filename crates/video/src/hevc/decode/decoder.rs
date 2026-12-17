@@ -280,7 +280,9 @@ impl Decoder {
     /// found while decoding a picture comes back from the call that starts the picture twice the
     /// in-flight limit (the thread count plus two) after it, or from [`Decoder::take_error`] after
     /// [`Decoder::flush`]: which call depends on the input and the thread count, not on how fast
-    /// the workers are, nor on whether the picture was split over several threads.
+    /// the workers are, nor on whether the picture was split over several threads. A call that
+    /// fails on its own input returns that error instead, and the picture's error comes from the
+    /// next call or from [`Decoder::take_error`].
     pub fn decode(&mut self, data: &[u8], pts: i64) -> Result<Vec<Picture>> {
         let nals = match self.nal_length_size {
             Some(n) => match length_prefixed_nals(data, n) {
@@ -301,8 +303,12 @@ impl Decoder {
             }
         }
         self.submit_pending();
-        if let Some(e) = self.take_error() {
-            result = result.and(Err(e));
+        // A call that fails on its own input returns that error; a picture's error collected
+        // meanwhile stays for the next call or `take_error`, rather than being dropped.
+        if result.is_ok()
+            && let Some(e) = self.take_error()
+        {
+            result = Err(e);
         }
         if result.is_err() {
             self.trim_queue_after_error();
@@ -986,11 +992,30 @@ mod tests {
     }
 
     /// A picture whose slice data is cut short: its header parses, and its decoding job fails.
-    #[cfg(feature = "threads")]
     fn cut_picture(poc: u32) -> Vec<u8> {
         let mut stream = crate::hevc::decode::synth_tests::missing_reference_picture(poc, &[]);
         stream.truncate(stream.len() - 4000);
         stream
+    }
+
+    #[test]
+    /// A picture's error found in a call that also fails on its own input is not lost: the call
+    /// returns its input error, and the picture's error is still there afterwards.
+    fn a_pictures_error_found_in_a_call_that_fails_on_its_input_is_kept() {
+        // one thread: the cut picture is decoded and collected within the call
+        let mut decoder = Decoder::with_threads(1);
+        let mut chunk = cut_picture(0);
+        // a VPS NAL (type 32) with a truncated payload fails to parse
+        chunk.extend_from_slice(&[0, 0, 1, 0x40, 0x01, 0xFF]);
+        assert!(decoder.decode(&chunk, 0).is_err());
+        assert!(decoder.take_error().is_some(), "the cut picture's error");
+        assert!(decoder.take_error().is_none());
+        // without `take_error`, the next call returns it
+        let mut decoder = Decoder::with_threads(1);
+        assert!(decoder.decode(&chunk, 0).is_err());
+        let next = crate::hevc::decode::synth_tests::missing_reference_picture(1, &[]);
+        assert!(decoder.decode(&next, 1).is_err(), "the cut picture's error");
+        assert!(decoder.decode(&[], 2).is_ok());
     }
 
     /// Keep every worker of `decoder`'s pool busy until the returned barrier is waited on, so the
