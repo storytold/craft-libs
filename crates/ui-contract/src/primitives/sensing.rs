@@ -886,8 +886,7 @@ pub(crate) fn sense_root(ui: &Ui, spec: RootSpec<'_>) -> RootResult {
     response::hover_flags(&mut response, outcome.hover.any(), outcome.contains);
     // The root's response reports the presses on the root and on every part of its own, whichever egui widget took
     // them; the part results say which part. A member reports in its own response.
-    let on_root = |hit: &Hit| hit.owner == spec.id;
-    response::press_flags(&mut response, press_view(&outcome, on_root, on_root));
+    response::press_flags(&mut response, press_view(&outcome, spec.id));
     let (activation, activated_member) = match outcome.activated {
         Some(hit) if hit.owner == spec.id => (true, None),
         // A press on a member's part is the part's activation; it does not pick the member.
@@ -1197,20 +1196,22 @@ pub(crate) fn member_response(ui: &Ui, id: Id) -> Option<Response> {
 fn member_view(outcome: &Outcome, id: Id, local: bool, pointer_pos: Option<Pos2>) -> MemberView {
     MemberView {
         hovered: outcome.hover.find(|hit| hit.owner == id).is_some(),
-        press: press_view(outcome, |hit| hit.owner == id, |hit| hit.owner == id && hit.part.is_none()),
+        press: press_view(outcome, id),
         pointer: pointer_pos.map(|at| if local { outcome.xf.map_or(at, |map| map.to_layer(at)) } else { at }),
     }
 }
 
-/// The press flags of the shapes `holds` takes, with the click of the shapes `clicks` takes.
-fn press_view(outcome: &Outcome, holds: impl Fn(&Hit) -> bool, clicks: impl Fn(&Hit) -> bool) -> PressView {
-    let phase = outcome.target.filter(|target| holds(target)).and(outcome.phase);
+/// The press flags of the shapes `owner` owns: its own shape and its parts. A root and an arena's member report
+/// alike, so a component clicks the same in a dock, whose area is an arena, as outside one.
+fn press_view(outcome: &Outcome, owner: Id) -> PressView {
+    let mine = |hit: &Hit| hit.owner == owner;
+    let phase = outcome.target.filter(|target| mine(target)).and(outcome.phase);
     PressView {
         pressed: phase.is_some_and(|phase| phase.button_down()),
         drag_started: matches!(phase, Some(PressPhase::DragStart { .. })),
         dragged: phase.is_some_and(|phase| phase.is_drag()),
         drag_stopped: matches!(phase, Some(PressPhase::Release { click: false, .. })),
-        clicked: outcome.activated.is_some_and(|hit| clicks(&hit)),
+        clicked: outcome.activated.is_some_and(|hit| mine(&hit)),
     }
 }
 

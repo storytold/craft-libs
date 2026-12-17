@@ -75,18 +75,25 @@ fn angle_dial_travel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     .into()
 }
 
-/// A master volume knob: the value lit along the sweep from the range's start, with no scale.
+/// A master volume knob: the value lit along the sweep from the range's start, with no scale. A plain click on the
+/// face moves nothing and comes out as the response's click, which a host can act on (a send that connects on a
+/// click); the readout counts them.
 #[story(AngleDial<'static>, covers = [], drive = Drive::Drag(Grip::new(FACE)), group = "Fills", title = "Lit arc from start")]
 fn angle_dial_fill_from_start(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
-    AngleDial::new(data.bind("volume", 0.8).reset(0.8))
+    let shown = AngleDial::new(data.bind("volume", 0.8).reset(0.8))
         .label("Volume")
         .range(LEVEL)
         .step(LEVEL_STEP)
         .drag(DialDrag::Relative)
         .sweep(KNOB_SWEEP)
         .fill(DialFill::FromStart)
-        .show(ui)
-        .into()
+        .show(ui);
+    let clicks = data.value("clicks", 0_u32);
+    if shown.events.is_empty() && crate::contract::clicked(&shown.response) {
+        *clicks += 1;
+    }
+    let readout = format!("Plain clicks: {clicks}");
+    StoryOutput::from(shown).readout(readout)
 }
 
 /// A master pitch knob: its default is the centre, so the value is lit from the middle of the sweep, over a scale of
