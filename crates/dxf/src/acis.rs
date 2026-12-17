@@ -180,7 +180,8 @@ pub struct Face {
 pub enum Surface {
     /// A plane. `normal` is the plane's normal as the data holds it, turned and scaled by the
     /// body's transform into drawing space, so it is not necessarily a unit vector, and its sign
-    /// does not follow the face's or the surface's sense. All its values are finite.
+    /// does not follow the face's or the surface's sense. All its values are finite and not all
+    /// zero. A transform that shears the body leaves a plane that stays flat with its normal.
     Plane { normal: [f64; 3] },
     /// Any other surface, one that is missing or damaged, or a plane whose normal can't be read.
     Other,
@@ -579,6 +580,14 @@ impl Xf {
         std::array::from_fn(|i| (p[0] * a[i] + p[1] * b[i] + p[2] * c[i]) * self.scale)
     }
 
+    /// The normal `n` of a plane, placed: through the matrix's cofactors (a normal turns with the
+    /// matrix but does not shear with it, so a plane that stays flat keeps its normal) and scaled.
+    fn normal(&self, n: P3) -> P3 {
+        let [a, b, c] = self.m;
+        let (bc, ca, ab) = (cross(b, c), cross(c, a), cross(a, b));
+        std::array::from_fn(|i| (n[0] * bc[i] + n[1] * ca[i] + n[2] * ab[i]) * self.scale)
+    }
+
     fn point(&self, p: P3) -> P3 {
         let v = self.vector(p);
         std::array::from_fn(|i| v[i] + self.t[i])
@@ -674,11 +683,12 @@ fn outline(m: &Model, max_elements: usize) -> Option<Outline> {
     ok.then_some(o)
 }
 
-/// The surface a face lies on, its plane's normal placed by `xf`.
+/// The surface a face lies on, its plane's normal placed by `xf`. A plane whose normal has no
+/// direction (all zeros, or placed by a transform that flattens it to nothing) is [`Surface::Other`].
 fn surface(m: &Model, face: &Rec, xf: &Xf) -> Surface {
-    let normal = m.get_is(face.ptr(4), "plane-surface").and_then(|r| p3(&r.nums(), 3)).map(|n| xf.vector(n));
+    let normal = m.get_is(face.ptr(4), "plane-surface").and_then(|r| p3(&r.nums(), 3)).map(|n| xf.normal(n));
     match normal {
-        Some(n) if n.iter().all(|c| c.is_finite()) => Surface::Plane { normal: n },
+        Some(n) if n.iter().all(|c| c.is_finite()) && n.iter().any(|c| *c != 0.0) => Surface::Plane { normal: n },
         _ => Surface::Other,
     }
 }

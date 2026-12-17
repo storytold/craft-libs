@@ -1005,6 +1005,7 @@ fn a_face_on_another_surface_or_a_plane_without_a_normal_is_other() {
         "sphere-surface $-1 -1 $-1 0 0 0 0 0 1 1 0 0",
         "plane-surface $-1 -1 $-1 0 0 0 1e999 0 1 1 0 0",
         "plane-surface $-1 -1 $-1 0 0 0",
+        "plane-surface $-1 -1 $-1 0 0 0 0 0 0 1 0 0",
     ] {
         assert_eq!(surfaces(&text.replace(PLANE, replaced)), [Surface::Other], "{replaced}");
     }
@@ -1012,7 +1013,9 @@ fn a_face_on_another_surface_or_a_plane_without_a_normal_is_other() {
     let none = text.replace("face $-1 -1 $-1 $-1 $6 $2 $-1 $4 forward", "face $-1 -1 $-1 $-1 $6 $2 $-1 $-1 forward");
     assert_eq!(surfaces(&none), [Surface::Other]);
     // The outline itself is read as before.
-    assert!(clean(&read_both(&text.replace(PLANE, "cone-surface $-1 -1 $-1 0 0 0 0 0 1 1 0 0"))[0]));
+    for o in read_both(&text.replace(PLANE, "cone-surface $-1 -1 $-1 0 0 0 0 0 1 1 0 0")) {
+        assert!(clean(&o), "{o:?}");
+    }
 }
 
 #[test]
@@ -1041,4 +1044,16 @@ fn a_body_transform_turns_and_scales_a_planes_normal_but_does_not_move_it() {
     // Placed so that its plane is vertical, the outline's loops lie on a line seen from above.
     let b = read_both(&text)[0].path.bounding_box();
     assert!(b.height() < 1e-9, "{b:?}");
+    // A transform with a zero scale leaves no direction.
+    let flat = sat(&[square(0.0, 10.0)], Some("1 0 0 0 1 0 0 0 1 0 0 0 0"));
+    assert_eq!(surfaces(&flat), [Surface::Other]);
+}
+
+#[test]
+fn a_shear_does_not_tilt_the_normal_of_a_plane_that_stays_flat() {
+    // Points go (x, y, z) to (x + z, y, z): the plane z = 0 stays where it is, so its normal stays +z
+    // (the matrix applied to the normal itself would tilt it to (1, 0, 1)).
+    let text = sat(&[square(0.0, 10.0)], Some("1 0 0 0 1 0 1 0 1 0 0 0 1"));
+    let [Surface::Plane { normal }] = surfaces(&text)[..] else { panic!("one plane") };
+    assert_eq!(direction(normal), [0.0, 0.0, 1.0]);
 }
