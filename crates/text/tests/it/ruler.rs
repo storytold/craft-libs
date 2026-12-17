@@ -6,7 +6,7 @@ use craft_text::ui::DocUnit;
 use craft_text::ui::ruler::{
     GapDrag, GapEdge, ParagraphModel, RulerItem, RulerNumbers, RulerValues, TabAlign, TabLeader, TabStop, TextRuler, TextRulerWords,
 };
-use craft_theme::ComponentSet;
+use craft_theme::{ComponentSet, Size};
 use craft_ui::buttons::Button;
 use craft_ui::canvas::Rulers;
 use craft_ui::contract::{Bind, Props as _, Role, Show as _, ShowContainer as _};
@@ -694,4 +694,132 @@ fn a_component_set_change_restyles_the_ruler_in_one_pass_and_then_rests() {
     fixture.idle(1);
     assert_eq!(fixture.passes(), 1);
     assert!(!fixture.repaint_requested(), "an idle frame after the change asks for no repaint");
+}
+
+/// The corner selector's mark stands well inside its box at both densities, whatever the kind, and each kind draws its own.
+#[trial]
+fn the_corner_tab_selector_mark_stands_well_inside_its_box_and_differs_per_kind() {
+    // Clear air each side of the mark in points: the old Left/Right mark left under 3, the pre-port one about 4.
+    const INSET: f32 = 3.5;
+    // The mark is at least this share of the box tall, so its stem reads.
+    const STEM: f32 = 0.3;
+    for density in [Size::Compact, Size::Comfortable] {
+        let mut marks = Vec::new();
+        for kind in [TabAlign::Left, TabAlign::Center, TabAlign::Right, TabAlign::Decimal, TabAlign::Bar] {
+            let values = Rc::new(RefCell::new(RulerValues::default()));
+            let corner_at: Rc<RefCell<Option<egui::Rect>>> = Rc::new(RefCell::new(None));
+            let seen = corner_at.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let stage = craft_ui::testing::stage(ui);
+                let (top, _, corner) = Rulers::strips(ui, stage);
+                *seen.borrow_mut() = Some(corner);
+                TextRuler::new("Ruler", Bind::bound(&mut *values.borrow_mut()), 300.0)
+                    .kind(kind)
+                    .corner(corner)
+                    .scale(1.0)
+                    .show_at(ui, top.union(corner));
+            });
+            fixture.density(density);
+            fixture.settle();
+            let shapes = fixture.frame_shapes();
+            let corner = corner_at.borrow().expect("the ruler showed");
+            let boxed = shapes
+                .iter()
+                .find_map(|shape| match shape {
+                    egui::Shape::Rect(r) if r.corner_radius != egui::CornerRadius::ZERO && corner.contains_rect(r.rect) => Some(r.rect),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{kind:?}: a rounded box in the corner"));
+            let mut mark: Vec<egui::Rect> =
+                shapes.iter().map(egui::Shape::visual_bounding_rect).filter(|r| r.is_finite() && boxed.contains_rect(*r) && *r != boxed).collect();
+            assert!(!mark.is_empty(), "{density:?} {kind:?}: a mark is painted");
+            let all = mark.iter().fold(mark[0], |a, r| a.union(*r));
+            let inset = (all.min - boxed.min).min(boxed.max - all.max).min_elem();
+            assert!(all.height() >= STEM * boxed.height(), "{density:?} {kind:?}: the mark {all:?} is too short for the box {boxed:?}");
+            if kind == TabAlign::Decimal {
+                let dot = shapes.iter().find_map(|shape| {
+                    matches!(shape, egui::Shape::Circle(_)).then(|| shape.visual_bounding_rect()).filter(|r| boxed.contains_rect(*r))
+                });
+                let dot = dot.expect("a decimal mark has a dot");
+                for other in mark.iter().filter(|r| **r != dot) {
+                    let gap = (other.min.x - dot.max.x).max(dot.min.x - other.max.x).max(other.min.y - dot.max.y).max(dot.min.y - other.max.y);
+                    assert!(gap >= 0.5, "{density:?}: the dot {dot:?} is clear of the stroke {other:?} (gap {gap})");
+                }
+            }
+            assert!(inset >= INSET, "{density:?} {kind:?}: the mark {all:?} stands only {inset} inside the box {boxed:?}");
+            mark.sort_by(|a, b| a.min.x.total_cmp(&b.min.x).then(a.min.y.total_cmp(&b.min.y)));
+            marks.push(mark.iter().map(|r| format!("{:.1?} {:.1?}", r.min - boxed.min, r.size())).collect::<Vec<_>>());
+        }
+        for (i, a) in marks.iter().enumerate() {
+            assert!(marks.iter().skip(i + 1).all(|b| a != b), "{density:?}: each kind paints a distinct mark: {marks:?}");
+        }
+    }
+}
+
+/// A corner the caller clips to no more than the tight gap leaves the selector no room: it is not painted, a click there
+/// does not cycle the kind and no button is announced. The whole corner does all three, so painting, the press and the
+/// accessibility node agree.
+#[trial]
+fn a_corner_clipped_to_the_tight_gap_is_neither_painted_nor_clickable_nor_announced() {
+    // The share of the tight gap the caller leaves of the corner's width; `None` leaves the whole corner.
+    let keep = Rc::new(Cell::new(None::<f32>));
+    let kind = Rc::new(Cell::new(TabAlign::Left));
+    let values = Rc::new(RefCell::new(RulerValues::default()));
+    let corner_at = Rc::new(Cell::new(None::<egui::Rect>));
+    let words = Rc::new(RefCell::new(None::<std::sync::Arc<TextRulerWords>>));
+    let discard = Rc::new(Cell::new(false));
+    let (shown_keep, shown_kind, shown_corner, shown_words, shown_discard) =
+        (keep.clone(), kind.clone(), corner_at.clone(), words.clone(), discard.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        if shown_discard.take() {
+            ui.ctx().request_discard("the selector release reruns its frame");
+        }
+        let tight = {
+            let env = craft_ui::runtime::env::Env::of(ui);
+            *shown_words.borrow_mut() = Some(env.words::<TextRulerWords>());
+            env.tokens.space.gap.tight
+        };
+        let stage = craft_ui::testing::stage(ui);
+        let (strip, _, corner) = Rulers::strips(ui, stage);
+        let mut band = strip.union(corner);
+        // The caller's rect cuts the corner down to a sliver beside the strip.
+        if let Some(share) = shown_keep.get() {
+            if corner.center().x < strip.center().x {
+                band.min.x = corner.max.x - share * tight;
+            } else {
+                band.max.x = corner.min.x + share * tight;
+            }
+        }
+        shown_corner.set(Some(corner.intersect(band)));
+        let out =
+            TextRuler::new("Ruler", Bind::bound(&mut *values.borrow_mut()), 300.0).kind(shown_kind.get()).corner(corner).scale(1.0).show_at(ui, band);
+        if let Some(next) = out.kind {
+            shown_kind.set(next);
+        }
+    });
+    for share in [None, Some(1.0), Some(0.5)] {
+        keep.set(share);
+        kind.set(TabAlign::Left);
+        fixture.settle();
+        let corner = corner_at.get().expect("the ruler showed");
+        assert!(corner.is_positive(), "{share:?}: the clipped corner is still there");
+        // The corner's own fill is a plain rect over it; anything else inside it is the selector's box or mark.
+        let painted = fixture.frame_shapes().iter().any(|shape| {
+            let bounds = shape.visual_bounding_rect();
+            !matches!(shape, egui::Shape::Rect(r) if r.corner_radius == egui::CornerRadius::ZERO)
+                && bounds.is_finite()
+                && corner.contains_rect(bounds)
+        });
+        let words = words.borrow().clone().expect("the ruler showed");
+        let announced = fixture.by_label(&words.tab_selector.fill(&[("kind", words.left_tab.as_str())])).is_some();
+        let at = corner.center();
+        fixture.frame(vec![pointer::moved(at)]);
+        fixture.frame(vec![pointer::press(at)]);
+        discard.set(true);
+        fixture.frame(vec![pointer::release(at)]).settle();
+        let cycled = kind.get() != TabAlign::Left;
+        assert_eq!(painted, share.is_none(), "{share:?}: the selector is painted only in the whole corner");
+        assert_eq!(cycled, painted, "{share:?}: a click cycles the kind exactly where the selector is painted");
+        assert_eq!(announced, painted, "{share:?}: the selector is announced exactly where it is painted");
+    }
 }

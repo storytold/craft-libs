@@ -70,7 +70,9 @@ fn balanced_demosaic_returns_constant_colour_on_the_sensor_scale() {
     let wbs = [DAYLIGHT, [1.3, 1.0, 3.1], [2.0, 1.2, 1.5], [1.0; 3]];
     let mut cases = layouts();
     for name in ["RGGB", "GBRG"] {
-        cases.push((format!("{name} Bilinear"), Cfa::bayer(name).unwrap(), Method::Bilinear));
+        for m in [Method::Bilinear, Method::Malvar] {
+            cases.push((format!("{name} {m:?}"), Cfa::bayer(name).unwrap(), m));
+        }
     }
     for (name, cfa, method) in &cases {
         for colour in colours {
@@ -96,7 +98,7 @@ fn every_sample_keeps_its_own_value() {
         [v * 0.6, v, v * 0.8]
     });
     let n = raw.normalized().unwrap();
-    for m in [Method::Ahd, Method::Ppg] {
+    for m in [Method::Ahd, Method::Ppg, Method::Malvar] {
         let out = raw.develop_balanced(m, DAYLIGHT).unwrap();
         for y in 0..32 {
             for x in 0..40 {
@@ -114,7 +116,7 @@ fn unsupported_white_balance_inputs_keep_the_plain_develop_result() {
         let v = if (x / 5 + y / 4) % 2 == 0 { 0.08 } else { 0.9 };
         [v, v * 0.9, v * 1.1]
     });
-    for method in [Method::Ahd, Method::Ppg] {
+    for method in [Method::Ahd, Method::Ppg, Method::Malvar] {
         let plain = raw.develop(method).unwrap();
         // multipliers count relative to green: equal ones are no white balance at all
         // (and finite multipliers whose ratios would overflow the scaled mosaic or the division back, review of #1328)
@@ -642,7 +644,7 @@ fn huge_float_samples_develop_unbalanced_rather_than_overflow() {
     raw.bits = 32;
     let bytes = craft_raw::write_dng(&raw, &craft_raw::DngWriteOptions::default()).unwrap();
     let decoded = craft_raw::decode(&bytes).unwrap();
-    for method in [Method::Ahd, Method::Ppg] {
+    for method in [Method::Ahd, Method::Ppg, Method::Malvar] {
         let plain = decoded.develop(method).unwrap();
         assert!(plain.data.iter().flatten().all(|v| v.is_finite()), "{method:?} unbalanced");
         for wb in [[64.0, 1.0, 1.0], [1.0, 1.0, 1.0 / 64.0], DAYLIGHT] {

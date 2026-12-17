@@ -263,10 +263,6 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for Table<'_, K> {
         &self.items
     }
 
-    fn shows_row_focus(&self) -> bool {
-        true
-    }
-
     fn selection(&mut self) -> Option<BindMut<'_, Selection<K>>> {
         self.selection.as_mut().map(Bind::reborrow)
     }
@@ -324,7 +320,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for Table<'_, K> {
     }
 
     fn rename_editor(&mut self, ui: &mut Ui, draft: Bind<'_, String>, label: Rect, name: &str) -> Option<EditResponse<String>> {
-        Some(crate::text::rename_field(draft, name).show_at(ui, label))
+        let field = crate::text::rename_field(draft, name);
+        let field = if self.items.rename_selects_name { field.select_name_on_focus() } else { field };
+        Some(field.show_at(ui, label))
     }
 
     fn hosts_header(&self, column: &ColumnKey) -> bool {

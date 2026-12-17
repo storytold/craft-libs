@@ -248,7 +248,7 @@ impl Host for LayerHost {
             overlay = mapped;
         }
         let screen = overlay::screen_for(&ctx, &env.view(), &overlay);
-        let placement = shown_placement(&ctx, id, self.save.as_ref(), &overlay, self.moving, screen, &env.tokens);
+        let mut placement = shown_placement(&ctx, id, self.save.as_ref(), &overlay, self.moving, screen, &env.tokens);
         // An anchored resizable layer has no position to seed: its default size is held as its minimum until the
         // user resizes it.
         if overlay.fit == overlay::OverlayFit::Resizable
@@ -256,9 +256,18 @@ impl Host for LayerHost {
             && let Some(size) = overlay.size
         {
             overlay.size_limits.min = overlay.size_limits.min.max(size);
+            // It opens at the raised minimum, so a layer whose own minimum is wider than the size is placed by the
+            // size it shows at.
+            if overlay.opens_at_size {
+                placement.size = Some(overlay.size_limits.min.into());
+            }
         }
         if let Some(pos) = placement.pos {
             overlay.place = Place::Float(FloatPlace::at(Pos2::from(pos)));
+        }
+        // The opening height holds a layer sized from its content; one the user or the caller sized keeps that size.
+        if placement.size.is_some() {
+            overlay.opening_height = None;
         }
         let sized = placement.size.map(Vec2::from);
         let at = placement.pos.zip(sized).map(|(pos, size)| ShowAt::Rect(Rect::from_min_size(Pos2::from(pos), size)));
@@ -403,6 +412,9 @@ impl Host for ViewportHost {
             position: placed.map(|rect| rect.min),
             resizable,
             moved_by_app: self.overlay.moved_by_app,
+            // A full-window container's opening size is the opener's: a maximized opener's would run off the screen.
+            fits_opener: full_window,
+            app_modal: self.overlay.rank.is_modal(),
         };
         let dismissed = &mut self.dismissed;
         windows::show_viewport(&ctx, &open, |ui| {

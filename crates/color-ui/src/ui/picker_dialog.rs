@@ -302,6 +302,7 @@ pub struct ColorPickerDialog {
     swatches: Option<PickerSwatches>,
     /// The swatch the current colour was picked from, while no other change has followed the click.
     picked_swatch: Option<PickedSwatch>,
+    restored_swatch: bool,
     eyedropper: bool,
     canvas_samples: bool,
     canvas: Option<Id>,
@@ -327,6 +328,8 @@ pub struct ColorPickerDialog {
     /// The request asked to open on the Color Swatches view ([`ColorRequest::on_swatches`]); it wins over the
     /// remembered view, once.
     on_swatches: bool,
+    /// Whether the hex fields also take `0x` digits, `rgb(r, g, b)` and three channel values.
+    hex_notations: bool,
     /// [`external`](Self::external).
     external: bool,
 }
@@ -338,6 +341,7 @@ struct TabbedBody<'a> {
     words: &'a ColorPickerDialogWords,
     standard: Option<&'a StandardColors>,
     compare: Option<Mixed<PickedColor>>,
+    hex_notations: bool,
     /// The compare block's current half shows no colour and restores nothing.
     no_current: bool,
 }
@@ -437,7 +441,8 @@ impl TabbedBody<'_> {
         let mut picker = ColorPicker::new(self.title.clone(), Bind::bound_mixed(held))
             .layout(ColorPickerLayout::Compact)
             .models(models)
-            .shown_model(Bind::bound(&mut model));
+            .shown_model(Bind::bound(&mut model))
+            .hex_notations(self.hex_notations);
         if let Some(compare) = self.compare {
             picker = picker.compare(compare).compare_none(self.no_current);
         }
@@ -493,6 +498,7 @@ impl ColorPickerDialog {
             gamut: None,
             swatches: None,
             picked_swatch: None,
+            restored_swatch: false,
             eyedropper: true,
             canvas_samples: true,
             external: false,
@@ -514,6 +520,7 @@ impl ColorPickerDialog {
             standard: None,
             tab: None,
             on_swatches: false,
+            hex_notations: false,
         }
     }
 
@@ -572,12 +579,11 @@ impl ColorPickerDialog {
     /// what the sRGB colour converts to (storytold/photocraft#4196).
     #[must_use]
     pub fn kept(mut self, values: craft_theme::ModelValues) -> ColorPickerDialog {
+        let keep_current = self.picked_swatch.is_none() || self.restored_swatch;
         if let Some(held) = &mut self.opening {
             held.model = Some(values);
         }
-        if self.picked_swatch.is_none()
-            && let Some(held) = &mut self.current
-        {
+        if keep_current && let Some(held) = &mut self.current {
             held.model = Some(values);
         }
         self
@@ -642,6 +648,7 @@ impl ColorPickerDialog {
     /// working space shows its own numbers, and [`kept`](Self::kept) values in it stay as given.
     #[must_use]
     pub fn working_rgb(mut self, model: impl ColorModel + Send + Sync + 'static) -> ColorPickerDialog {
+        let current = self.current;
         if model.channel_precision() == ChannelPrecision::Float32 {
             for held in [&mut self.opening, &mut self.current] {
                 *held = held.filter(|picked| [picked.color.r, picked.color.g, picked.color.b, picked.color.a].iter().all(|v| v.is_finite())).map(
@@ -657,7 +664,19 @@ impl ColorPickerDialog {
                 );
             }
         }
+        if self.current != current {
+            self.picked_swatch = None;
+            self.restored_swatch = false;
+        }
         self.working_rgb = Some(Box::new(model));
+        self
+    }
+
+    /// Whether the hex fields also take a colour written as `0x` digits, `rgb(r, g, b)` or three channel values, as
+    /// WordCraft's custom colour field did; off by default.
+    #[must_use]
+    pub fn hex_notations(mut self, on: bool) -> ColorPickerDialog {
+        self.hex_notations = on;
         self
     }
 
@@ -757,6 +776,7 @@ impl ColorPickerDialog {
             return;
         };
         self.current = Some(picked);
+        self.restored_swatch = false;
         self.color_set = true;
         self.picked_swatch = None;
     }
@@ -782,6 +802,20 @@ impl ColorPickerDialog {
         self.picked_swatch
     }
 
+    /// Restores a swatch selection while preserving the current and opening colors.
+    /// Returns `None` when the layout is not Full or the swatches view has no such swatch.
+    pub fn restore_swatch(&mut self, swatch: PickedSwatch) -> Option<()> {
+        if self.layout != ColorPickerDialogLayout::Full {
+            return None;
+        }
+        self.swatches.as_ref()?.libraries.get(swatch.library)?.swatches.get(swatch.index)?;
+        self.restored_swatch |= self.picked_swatch.is_none() && self.current == self.opening;
+        self.color_set = true;
+        self.memory.library = swatch.library;
+        self.picked_swatch = Some(swatch);
+        Some(())
+    }
+
     /// Picks `swatch` of the Color Swatches view as a click on it would, for automation and scripts: the colour becomes
     /// the swatch's and its library the one shown. `None` when the layout is not Full or the view has no such swatch.
     pub fn pick_swatch(&mut self, swatch: PickedSwatch) -> Option<()> {
@@ -790,6 +824,7 @@ impl ColorPickerDialog {
         }
         let (_, color) = self.swatches.as_ref()?.libraries.get(swatch.library)?.swatches.get(swatch.index)?;
         self.current = Some(self.constrain_color(PickedColor::rgb(*color))?);
+        self.restored_swatch = false;
         self.color_set = true;
         self.memory.library = swatch.library;
         self.picked_swatch = Some(swatch);
@@ -812,8 +847,8 @@ impl ColorPickerDialog {
 
     /// The alert for input the picker held to its range and replaced with the closest value, once, titled like the
     /// dialog: "A number between 000000 and ffffff is required. Closest value inserted." for the hex field, "An integer
-    /// between 0 and 255 is required. Closest value inserted." for a channel field (its range, without the unit). The
-    /// host opens it over the picker.
+    /// between 0 and 255 is required. Closest value inserted." for a channel field (its range, without the unit), or "A
+    /// number between ..." for one that takes decimals. The host opens it over the picker.
     pub fn take_range_alert(&mut self) -> Option<Alert<'static>> {
         let (title, message) = self.range_alert_words()?;
         self.pending_alert = None;
@@ -1016,6 +1051,7 @@ impl StackDialog for ColorPickerDialog {
             self.current,
             self.color_set,
             self.picked_swatch,
+            self.restored_swatch,
             self.memory.clone(),
             self.tab,
             self.on_swatches,
@@ -1023,8 +1059,18 @@ impl StackDialog for ColorPickerDialog {
         self.start_headless(ctx);
         for (field, value) in fields {
             if let Err(refusal) = self.set_field(field, value.clone()) {
-                (self.started, self.host, self.opening, self.current, self.color_set, self.picked_swatch, self.memory, self.tab, self.on_swatches) =
-                    before;
+                (
+                    self.started,
+                    self.host,
+                    self.opening,
+                    self.current,
+                    self.color_set,
+                    self.picked_swatch,
+                    self.restored_swatch,
+                    self.memory,
+                    self.tab,
+                    self.on_swatches,
+                ) = before;
                 return Err(refusal);
             }
         }
@@ -1086,6 +1132,7 @@ impl StackDialog for ColorPickerDialog {
         let arm = self.sampling.then_some(self.canvas).flatten();
         let keep_open = self.canvas;
         let screen = self.eyedropper && full && env.view().shell().caps.contains(Caps::SCREEN_CAPTURE);
+        let hex_notations = self.hex_notations;
         // The Full picker keeps a cell for the buttons; the tabbed body has none, so they stand in the side column, as in
         // Word's Colors dialog.
         let place = if full { ButtonPlace::Body } else { ButtonPlace::Side };
@@ -1150,6 +1197,7 @@ impl StackDialog for ColorPickerDialog {
                         standard: standard.as_ref(),
                         compare: compare_with,
                         no_current: *no_current,
+                        hex_notations,
                     };
                     body.show(ui, &mut *memory, &mut held);
                     return;
@@ -1183,6 +1231,7 @@ impl StackDialog for ColorPickerDialog {
                     .warnings(warnings)
                     .eyedropper(screen)
                     .eyedropper_busy(busy)
+                    .hex_notations(hex_notations)
                     .focus_lab_lightness(*focus_lab_lightness)
                     .lab_values_as_shown(*lab_values_as_shown);
                 if let Some(sampled) = sampled {
@@ -1209,8 +1258,10 @@ impl StackDialog for ColorPickerDialog {
             // A swatch click names the swatch; any other change to the colour leaves it picked from no swatch.
             if clicked.is_some() {
                 self.picked_swatch = clicked;
+                self.restored_swatch = false;
             } else if restored || sample_processed || after != self.current {
                 self.picked_swatch = None;
+                self.restored_swatch = false;
             }
             self.current = constrained;
         }
@@ -1233,6 +1284,7 @@ impl StackDialog for ColorPickerDialog {
         if !ok && picked == Some(1) && footer.resetting() {
             self.current = self.opening;
             self.picked_swatch = None;
+            self.restored_swatch = false;
             return None;
         }
         if picked.is_some() && picked == add_at {
