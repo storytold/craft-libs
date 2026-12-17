@@ -16,6 +16,18 @@
 //! the sidecar is the path that works with every container this crate writes. The JSON reader is
 //! hand-written, strict, and bounded; unknown keys are skipped so newer minor revisions stay
 //! readable.
+//!
+//! # Publication contract
+//!
+//! A sidecar may record the identity of the video it was written for ([`SourceBinding`],
+//! recorded by [`ExportPresetMetadata::write_sidecar_for`]). In that case
+//! [`read_for_video`](ExportPresetMetadata::read_for_video) verifies the video now at the path
+//! and refuses the sidecar with [`Error::Mismatch`] when it differs, instead of returning the
+//! previous export's settings for a replacement file.
+//!
+//! A sidecar without a binding keeps the legacy contract: the sidecar path name alone is the
+//! identity, and whoever publishes the sidecar is responsible for it describing the video at
+//! that path. The binding is optional so the schema version stays 1.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -30,6 +42,69 @@ pub const EXPORT_PRESET_VERSION: u32 = 1;
 
 /// Largest preset block a reader will parse.
 const MAX_PRESET_BYTES: usize = 1 << 20;
+
+/// Bytes sampled from each end of a video when binding a preset to it.
+#[cfg(not(target_arch = "wasm32"))]
+const SOURCE_SAMPLE_BYTES: u64 = 1 << 20;
+
+/// FNV-1a offset basis, used for the cheap source fingerprint.
+#[cfg(not(target_arch = "wasm32"))]
+const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+/// FNV-1a prime, used for the cheap source fingerprint.
+#[cfg(not(target_arch = "wasm32"))]
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn fnv1a(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    hash
+}
+
+/// Identity of the video an export preset describes: its size and a cheap fingerprint over its
+/// first and last MiB.
+///
+/// This catches a replaced or rewritten file at the same path; it is not a cryptographic
+/// digest, so a deliberate collision is possible.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceBinding {
+    /// Size of the video file in bytes.
+    pub size: u64,
+    /// Fingerprint over the first and last MiB (the whole file when it is smaller).
+    pub fingerprint: u64,
+}
+
+impl SourceBinding {
+    /// Bind to the video file at `path`, reading at most its first and last MiB.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn for_file(path: &Path) -> Result<Self> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut file = std::fs::File::open(path)?;
+        let size = file.metadata()?.len();
+        let sample = size.min(SOURCE_SAMPLE_BYTES);
+        let mut bytes = vec![0u8; sample as usize];
+        file.read_exact(&mut bytes)?;
+        let mut fingerprint = fnv1a(FNV_OFFSET_BASIS, &bytes);
+        file.seek(SeekFrom::Start(size - sample))?;
+        file.read_exact(&mut bytes)?;
+        fingerprint = fnv1a(fingerprint, &bytes);
+        Ok(Self { size, fingerprint })
+    }
+
+    /// Check this binding against the video now at `path`: [`Error::Mismatch`] when the file
+    /// differs or no longer exists, other I/O failures as [`Error::Io`].
+    #[cfg(not(target_arch = "wasm32"))]
+    fn verify(&self, path: &Path) -> Result<()> {
+        match Self::for_file(path) {
+            Ok(current) if current == *self => Ok(()),
+            Ok(_) => Err(Error::Mismatch),
+            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Err(Error::Mismatch),
+            Err(e) => Err(e),
+        }
+    }
+}
 
 /// The settings one export was made with.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -58,6 +133,9 @@ pub struct ExportPresetMetadata {
     pub target_bytes: Option<u64>,
     /// Loudness target the output was normalized to, in LUFS.
     pub loudness_target_lufs: Option<f64>,
+    /// Identity of the video this preset was written for, when recorded (see
+    /// [`ExportPresetMetadata::write_sidecar_for`]).
+    pub source: Option<SourceBinding>,
 }
 
 /// Preset metadata errors.
@@ -71,6 +149,8 @@ pub enum Error {
     UnsupportedVersion(u32),
     /// No preset metadata is stored with (or beside) the file.
     Missing,
+    /// The sidecar preset was written for a different video than the one at the path.
+    Mismatch,
 }
 
 impl fmt::Display for Error {
@@ -80,6 +160,7 @@ impl fmt::Display for Error {
             Error::Invalid(s) => write!(f, "invalid export preset metadata: {s}"),
             Error::UnsupportedVersion(v) => write!(f, "unsupported export preset version {v}"),
             Error::Missing => write!(f, "no export preset metadata found"),
+            Error::Mismatch => write!(f, "export preset sidecar was written for a different video"),
         }
     }
 }
@@ -161,6 +242,12 @@ impl ExportPresetMetadata {
         self
     }
 
+    /// Sets `source`.
+    pub fn with_source(mut self, source: SourceBinding) -> Self {
+        self.source = Some(source);
+        self
+    }
+
     /// The `(key, value)` pair to store in a container's named text metadata.
     pub fn metadata_entry(&self) -> (String, String) {
         (EXPORT_PRESET_METADATA_KEY.to_string(), self.to_json())
@@ -209,6 +296,9 @@ impl ExportPresetMetadata {
             out.push_str(&format!(",\"target_bytes\":{bytes}"));
         }
         push_opt_f64(&mut out, "loudness_target_lufs", self.loudness_target_lufs);
+        if let Some(source) = &self.source {
+            out.push_str(&format!(",\"source\":{{\"size\":{},\"fingerprint\":{}}}", source.size, source.fingerprint));
+        }
         out.push('}');
         out
     }
@@ -299,6 +389,16 @@ impl ExportPresetMetadata {
         }
     }
 
+    /// Record the identity of the video at `video_path` in this preset and write its sidecar
+    /// ([`write_sidecar`](Self::write_sidecar)). Only the video's first and last MiB are read,
+    /// so call this once the file is complete: a later rewrite makes
+    /// [`read_for_video`](Self::read_for_video) reject the sidecar with [`Error::Mismatch`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn write_sidecar_for(&self, video_path: &Path) -> Result<PathBuf> {
+        let source = SourceBinding::for_file(video_path)?;
+        self.clone().with_source(source).write_sidecar(video_path)
+    }
+
     /// Read the sidecar preset belonging to `video_path`. At most
     /// `MAX_PRESET_BYTES + 1` bytes are read, so an oversized sidecar is rejected without
     /// allocating for its full size (and a file growing during the read still hits the limit).
@@ -344,6 +444,10 @@ impl ExportPresetMetadata {
     /// embedded entry falls back to a readable sidecar). [`Error::Missing`] when neither
     /// exists; a missing video file still allows the sidecar-only path, but any other failure
     /// to open the video is an I/O error.
+    ///
+    /// A sidecar that records a [`SourceBinding`] is only accepted when the video now at the
+    /// path matches it; otherwise this returns [`Error::Mismatch`]. A sidecar without a
+    /// binding keeps the legacy publication contract (the path name is the identity).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_for_video(video_path: &Path) -> Result<Self> {
         #[cfg(feature = "isobmff")]
@@ -357,7 +461,13 @@ impl ExportPresetMetadata {
         };
         #[cfg(not(feature = "isobmff"))]
         let embedded: Result<Option<Self>> = Ok(None);
-        Self::recover_preset(embedded, Self::read_sidecar(video_path))
+        let sidecar = Self::read_sidecar(video_path).and_then(|preset| {
+            if let Some(source) = preset.source {
+                source.verify(video_path)?;
+            }
+            Ok(preset)
+        });
+        Self::recover_preset(embedded, sidecar)
     }
 }
 
@@ -644,6 +754,43 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Parse a `source` binding object: `size` and `fingerprint` are each required once;
+    /// unknown keys are skipped.
+    fn source_binding(&mut self) -> Result<SourceBinding> {
+        let mut size = None;
+        let mut fingerprint = None;
+        let mut seen: HashSet<String> = HashSet::new();
+        self.eat(b'{')?;
+        if self.peek()? == b'}' {
+            return invalid("empty source binding".to_string());
+        }
+        loop {
+            let key = self.string()?;
+            if !seen.insert(key.clone()) {
+                return Err(Error::Invalid(format!("duplicate source key {key:?}")));
+            }
+            self.eat(b':')?;
+            match key.as_str() {
+                "size" => size = Some(self.u64_value()?),
+                "fingerprint" => fingerprint = Some(self.u64_value()?),
+                _ => self.skip_value(0)?,
+            }
+            match self.peek()? {
+                b',' => self.pos += 1,
+                b'}' => {
+                    self.pos += 1;
+                    break;
+                }
+                _ => return Err(Error::Invalid("expected `,` or `}` in source binding".into())),
+            }
+        }
+        match (size, fingerprint) {
+            (Some(size), Some(fingerprint)) => Ok(SourceBinding { size, fingerprint }),
+            (None, _) => invalid("source binding has no size".to_string()),
+            (_, None) => invalid("source binding has no fingerprint".to_string()),
+        }
+    }
+
     fn preset(&mut self) -> Result<ExportPresetMetadata> {
         let mut p = ExportPresetMetadata::default();
         let mut seen: HashSet<String> = HashSet::new();
@@ -674,6 +821,7 @@ impl<'a> Parser<'a> {
                 "audio_bitrate_bps" => p.audio_bitrate_bps = Some(self.u32_value()?),
                 "target_bytes" => p.target_bytes = Some(self.u64_value()?),
                 "loudness_target_lufs" => p.loudness_target_lufs = Some(self.f64_value()?),
+                "source" => p.source = Some(self.source_binding()?),
                 _ => self.skip_value(0)?,
             }
             match self.peek()? {
@@ -919,6 +1067,89 @@ mod tests {
         assert!(written.exists());
         assert_eq!(ExportPresetMetadata::read_sidecar(&video).unwrap(), p);
         assert_eq!(ExportPresetMetadata::read_for_video(&video).unwrap(), p, "falls back to the sidecar");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn source_binding_round_trips_through_json_only_when_present() {
+        let p = full();
+        assert!(!p.to_json().contains("\"source\""), "an unbound preset writes no source");
+        let bound = p.clone().with_source(SourceBinding { size: 3, fingerprint: 7 });
+        let json = bound.to_json();
+        assert!(json.contains("\"source\""));
+        assert_eq!(ExportPresetMetadata::from_json(&json).unwrap(), bound);
+        // Unknown binding keys are skipped and the known ones may come in any order.
+        let parsed = ExportPresetMetadata::from_json(
+            "{\"version\":1,\"container\":\"mp4\",\"video_codec\":\"h264\",\"source\":{\"future\":true,\"fingerprint\":3,\"size\":1}}",
+        )
+        .unwrap();
+        assert_eq!(parsed.source, Some(SourceBinding { size: 1, fingerprint: 3 }));
+        for bad in [
+            "{\"version\":1,\"container\":\"mp4\",\"video_codec\":\"h264\",\"source\":5}",
+            "{\"version\":1,\"container\":\"mp4\",\"video_codec\":\"h264\",\"source\":{}}",
+            "{\"version\":1,\"container\":\"mp4\",\"video_codec\":\"h264\",\"source\":{\"size\":1}}",
+            "{\"version\":1,\"container\":\"mp4\",\"video_codec\":\"h264\",\"source\":{\"fingerprint\":1}}",
+            "{\"version\":1,\"container\":\"mp4\",\"video_codec\":\"h264\",\"source\":{\"size\":1,\"size\":2,\"fingerprint\":3}}",
+            "{\"version\":1,\"container\":\"mp4\",\"video_codec\":\"h264\",\"source\":{\"size\":-1,\"fingerprint\":3}}",
+        ] {
+            assert!(ExportPresetMetadata::from_json(bad).is_err(), "accepted hostile source: {bad:?}");
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn bound_sidecar_reads_only_for_the_video_it_was_written_for() {
+        let dir = craft_media_testkit::private_dir("preset-source-binding");
+        let video = dir.join("clip.mp4");
+        std::fs::write(&video, b"first export bytes").unwrap();
+        let p = full();
+        p.write_sidecar_for(&video).unwrap();
+        let bound = ExportPresetMetadata::read_sidecar(&video).unwrap();
+        assert_eq!(bound.source.map(|s| s.size), Some(std::fs::metadata(&video).unwrap().len()), "records the video size");
+        let mut back = ExportPresetMetadata::read_for_video(&video).unwrap();
+        assert_eq!(back, bound, "a matching binding reads");
+        back.source = None;
+        assert_eq!(back, p, "the recorded binding does not change the preset");
+
+        // Same path, same-length replacement: the fingerprint catches it.
+        std::fs::write(&video, b"second export byte").unwrap();
+        assert!(matches!(ExportPresetMetadata::read_for_video(&video), Err(Error::Mismatch)));
+        // A different size is also a mismatch.
+        std::fs::write(&video, b"changed").unwrap();
+        assert!(matches!(ExportPresetMetadata::read_for_video(&video), Err(Error::Mismatch)));
+        // A bound sidecar whose video is gone cannot be verified.
+        std::fs::remove_file(&video).unwrap();
+        assert!(matches!(ExportPresetMetadata::read_for_video(&video), Err(Error::Mismatch)));
+
+        // A legacy sidecar (no binding) keeps the old contract: the path name is the identity.
+        std::fs::write(&video, b"whatever is here now").unwrap();
+        let legacy = full().with_name("legacy");
+        legacy.write_sidecar(&video).unwrap();
+        assert!(ExportPresetMetadata::read_sidecar(&video).unwrap().source.is_none());
+        assert_eq!(ExportPresetMetadata::read_for_video(&video).unwrap(), legacy);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn source_binding_samples_only_the_ends_of_a_large_video() {
+        let dir = craft_media_testkit::private_dir("preset-source-sample");
+        let video = dir.join("big.mp4");
+        let len = 3 * (1 << 20);
+        let mut bytes = vec![0u8; len];
+        std::fs::write(&video, &bytes).unwrap();
+        let before = SourceBinding::for_file(&video).unwrap();
+        assert_eq!(before.size, len as u64);
+        bytes[len / 2] = 0xFF;
+        std::fs::write(&video, &bytes).unwrap();
+        assert_eq!(SourceBinding::for_file(&video).unwrap(), before, "the middle is not sampled");
+        bytes[0] = 0xFF;
+        std::fs::write(&video, &bytes).unwrap();
+        assert_ne!(SourceBinding::for_file(&video).unwrap(), before, "the first MiB is sampled");
+        bytes[0] = 0;
+        bytes[len - 1] = 0xFF;
+        std::fs::write(&video, &bytes).unwrap();
+        assert_ne!(SourceBinding::for_file(&video).unwrap(), before, "the last MiB is sampled");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
