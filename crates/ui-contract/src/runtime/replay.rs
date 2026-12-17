@@ -178,6 +178,10 @@ pub(crate) struct Facts {
     pub(crate) blocked: bool,
     /// The run asked for a discard pass: what it added is what the pass is thrown away for, so it is never replayed.
     pub(crate) discards: bool,
+    /// A layout change in the run was gated (its discard ask suppressed as a repeat): the run's
+    /// placement may be the kept transcript's rather than the new content's, so it is never replayed
+    /// until a clean run replaces it.
+    pub(crate) gated: bool,
     /// The components whose memory owners registered in the run (`memory::register_owner`): a replay needs their
     /// shown-tier state still kept (`memory::ended_since`).
     pub(crate) owners: Vec<egui::Id>,
@@ -349,6 +353,7 @@ pub(crate) fn close(ctx: &Context, layer: Layer) -> Record {
             outer.facts.unsettled |= open.facts.unsettled;
             outer.facts.blocked |= open.facts.blocked;
             outer.facts.discards |= open.facts.discards;
+            outer.facts.gated |= open.facts.gated;
             outer.facts.owners.extend(open.facts.owners.iter().copied());
             outer.facts.owner_registrations.extend(open.facts.owner_registrations.iter().copied());
             outer.facts.node_owners.extend(open.facts.node_owners.iter().copied());
@@ -807,6 +812,12 @@ pub(crate) fn block(ctx: &Context) {
 /// measured changes): every other request is counted in egui's output (`close`).
 pub(crate) fn note_discard(ctx: &Context) {
     with_open(ctx, |facts| facts.discards = true);
+}
+
+/// Notes that a layout change in the running code was gated (layout memory's repeat-change ask
+/// suppressed): what the run placed may be stale, so it is never replayed.
+pub(crate) fn note_gated(ctx: &Context) {
+    with_open(ctx, |facts| facts.gated = true);
 }
 
 /// Notes that the running code kept the layout memory entry and kept transcript of `id`: a replay of the records open

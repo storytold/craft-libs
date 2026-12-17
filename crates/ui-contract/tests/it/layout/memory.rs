@@ -84,8 +84,10 @@ fn a_settled_body_measures_each_leaf_once_and_a_changed_leaf_shows_in_its_frame(
 
 /// A leaf whose size changes on every frame (a ticking readout) asks for its discard pass when it first
 /// changes and for none while it keeps changing — the repeat-change rule the placement path already
-/// follows — so the app can idle instead of discarding and repainting forever. A settled frame re-arms
-/// the ask: a later one-off change discards in its own frame and shows its new size there.
+/// follows — so the app can idle instead of discarding and repainting forever. A gated change still
+/// asks egui for one repaint pass, so the fresh run it forces shows next frame even when nothing else
+/// schedules a pass. A settled frame re-arms the ask: a later one-off change discards in its own frame
+/// and shows its new size there.
 #[trial]
 fn a_leaf_changing_every_frame_asks_once_and_a_settled_change_asks_in_its_frame() {
     let size = Cell::new(Vec2::new(80.0, 20.0));
@@ -110,7 +112,10 @@ fn a_leaf_changing_every_frame_asks_once_and_a_settled_change_asks_in_its_frame(
     }
     assert_eq!(alternating[0], 2, "the first change asks for its discard pass: {alternating:?}");
     assert!(alternating[1..].iter().all(|passes| *passes == 1), "consecutive changes ask for none: {alternating:?}");
-    assert_eq!(frames.repaint_delay(), None, "no repaint is requested from the end hook while the leaf keeps changing");
+    assert!(frames.repaint_delay().is_some(), "a gated change asks egui for one repaint pass");
+    assert_eq!(frames.frame(vec![], show), 1, "the repaint pass runs one pass, with no input");
+    assert!((last.get().width() - 80.0).abs() < 0.5, "the gated change shows fresh on the repaint pass: {:?}", last.get());
+    assert_eq!(frames.repaint_delay(), None, "settled: no further repaint is requested");
 
     frames.idle(14, show);
     assert_eq!(frames.frame(vec![], show), 1, "settled");
@@ -147,11 +152,18 @@ fn a_hole_changing_every_frame_asks_once_and_places_fresh_once_settled() {
     }
     assert!(alternating[0] <= 2, "the first change asks at most its discard pass: {alternating:?}");
     assert!(alternating[1..].iter().all(|passes| *passes == 1), "consecutive changes ask for none: {alternating:?}");
-    assert_eq!(frames.repaint_delay(), None, "no repaint is requested from the end hook while the hole keeps changing");
+    assert!(frames.repaint_delay().is_some(), "a gated change asks egui for one repaint pass");
 
-    let settled = (0..10).any(|_| frames.frame(vec![], show) == 1);
-    assert!(settled, "the fixture settles to one pass once the leaf stops changing");
-    assert_eq!(*last.borrow(), fresh_rects(&layout, middle, 40.0), "once settled, every block lands where a fresh measurement places it");
+    let mut settled_fresh = false;
+    for _ in 0..10 {
+        frames.frame(vec![], show);
+        if *last.borrow() == fresh_rects(&layout, middle, 40.0) {
+            settled_fresh = true;
+            break;
+        }
+    }
+    assert!(settled_fresh, "once settled, every block lands where a fresh measurement places it: {:?}", last.borrow());
+    assert_eq!(frames.repaint_delay(), None, "settled: no further repaint is requested");
 }
 
 /// A container that fills a `Stack` body scrolling along y takes a share of the view through one draft run of its body.
