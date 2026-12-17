@@ -27,6 +27,10 @@ const TESS_MARKUP: u32 = 176;
 
 /// prc-rs: `origin` exists in a compressed tessellation from this version (pdf-issues #705).
 /// The WD documents the 8137 layout only [WD 7.8.9.7]; the three thresholds below are prc-rs's.
+/// Measured: a commercial CAD exporter writes `origin` at authoring 25065, and a widely used 3D
+/// PDF viewer rejects a `TESS_3D` at 8137 or 25065 that lacks `has_loops` or
+/// `must_recalculate_normals`. That viewer shows no file below 7094, so the three values are not
+/// measurable with it.
 const ORIGIN_FROM: u32 = 7031;
 /// prc-rs: `has_loops` exists from this file-structure authoring version.
 const HAS_LOOPS_FROM: u32 = 7039;
