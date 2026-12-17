@@ -873,9 +873,11 @@ fn escape_in_keyboard_move_returns_a_grown_centered_float_to_its_top() {
     row.set(80.0);
     frames.idle(4, &mut show);
     let grown = shown.get();
-    // The focus goes into the layer, where the mode needs it.
+    // The focus goes into the layer (a click, then Tab), where the mode needs it.
     let target = control.borrow().rect.center();
     pointer::click(&mut frames, target, &mut show);
+    frames.frame(vec![key_press(Key::Tab, Modifiers::NONE)], &mut show);
+    frames.idle(1, &mut show);
     assert!(commands::fire(&frames.ctx, WindowCommand::Move, FireSource::Menu), "the float is a window instance");
     frames.idle(2, &mut show);
     for _ in 0..3 {
