@@ -100,7 +100,8 @@ unit); the finished windows are copied into the picture state, where whichever t
 with `loop_filter_across_tiles` set are deblocked in full there instead); the
 thread finishing the last unit finishes the picture and reports it, collected like any other job.
 A unit that fails or panics counts as done
-(the picture then publishes grey rows), so readers never block. With 2 or 3 threads, frame-level
+(the picture then publishes grey rows), so readers never block. Of several errors in one picture,
+it reports that of its first unit (decoding before filtering), whichever thread fails first. With 2 or 3 threads, frame-level
 parallelism already keeps the threads busy and the split only adds its copies, so it is off
 (`Decoder::set_intra_picture_parallel` forces it for tests).
 
