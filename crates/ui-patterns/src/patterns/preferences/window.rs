@@ -7,21 +7,23 @@ pub(crate) mod stories;
 #[cfg(doc)]
 use super::model::PreferencesModel;
 use super::model::{Closed, PreferencesDraft, PreferencesOutput};
-use super::page::{PreferencesLayout, PreferencesPage};
-use super::words::PreferencesWords;
+use super::page::{PreferencesLayout, PreferencesPage, SuggestionMemory};
+use super::words::{PreferencesCaptionWords, PreferencesWords};
 use crate::buttons::Button;
-use crate::contract::{Bind, Props as _, SaveKey, Show as _, ShowContainer as _, clicked};
+use crate::contract::{Bind, Props as _, SaveKey, Scroll, Show as _, ShowContainer as _, clicked, reset_scroll};
 use crate::dialog::{ButtonPlace, Dialog, DialogOutput};
+use crate::display::{Shade, Text};
 use crate::layout_components::{Row, Stack};
 use crate::notices::{Notice, NoticeLayout};
 use crate::runtime::access::part_key;
 use crate::runtime::env::{Env, Label};
 use crate::runtime::frame::request_repaint;
-use crate::runtime::memory::StageAccess;
+use crate::runtime::memory::{Remember as _, StageAccess};
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::words::CommonWords;
 use crate::sections::{DialogRole, FooterButton};
-use craft_behavior::{EditEvent, Mixed};
+use crate::style::TypeRole;
+use craft_behavior::{EditEvent, Mixed, Proposal};
 use craft_theme::variant::Tone;
 use egui::{Ui, Vec2, vec2};
 use std::cell::RefCell;
@@ -41,6 +43,9 @@ const CLASSIC_SIZE: Vec2 = vec2(1030.0, 660.0);
 /// The size a [`PreferencesLayout::ClassicFooter`] window opens at: with no button column beside the page, it needs
 /// less width than [`CLASSIC_SIZE`].
 const CLASSIC_FOOTER_SIZE: Vec2 = vec2(900.0, 690.0);
+/// The width of a [`PreferencesLayout::Classic`] window's search field in its title bar: a desktop preferences
+/// dialog's.
+const CLASSIC_SEARCH_WIDTH: f32 = 275.0;
 
 /// The footer buttons' key parts: each button's identity for `on_pick`, and its automation key under the window's.
 const OK_PART: &str = "ok";
@@ -80,6 +85,18 @@ pub struct PreferencesState {
     pub scrolled_to: String,
     /// The message of a failed Apply, shown in the footer until the next edit or Apply.
     pub error: Option<String>,
+    /// The suggestion list under the field, keyed by the search text it last saw. Only
+    /// [`PreferencesLayout::Classic`] has the list.
+    pub(super) suggestions: SuggestionMemory,
+}
+
+impl PreferencesState {
+    /// Shows the page `page` as a pick from the suggestion list under the search field does: the typed search
+    /// stays, and the list closes until the text changes. A host's automation picks a page through it.
+    pub fn pick_page(&mut self, page: &str) {
+        page.clone_into(&mut self.selected);
+        self.suggestions.close_at(&self.search);
+    }
 }
 
 /// The preferences window: a search field over a page list and the shown page, with OK, Cancel and Apply under them.
@@ -90,7 +107,9 @@ pub struct PreferencesState {
 ///
 /// - **Pages and search.** The host builds the pages each pass; the window lists the pages that match the search (the
 ///   empty ones dimmed) and shows the picked one, or the first listed when the search hides it. Typing in the search
-///   field filters; Up, Down and Enter in it go to the page list.
+///   field filters; Up, Down and Enter in it go to the page list. [`PreferencesLayout::Classic`] shows the field in
+///   the title bar, left of the close button, reading "Search Preferences", wherever the window draws its own title
+///   bar; under an OS title bar it stays over the page list.
 /// - **Rows.** Each row is the library's control for its `RowKind`; an edit goes to [`PreferencesModel::set`] and
 ///   nothing is saved before OK or Apply. Reset Section resets the shown page's rows in the draft.
 /// - **Buttons.** OK applies and closes, Apply applies and stays (enabled while the draft differs), Cancel drops the
@@ -110,6 +129,10 @@ pub struct PreferencesState {
 ///   list. They are keyed `prev` and `next` under the window's key. A window of cards, which scrolls from page to
 ///   page, does not show them, and [`PreferencesLayout::Classic`] shows its own Prev and Next instead: footer buttons
 ///   under OK and Cancel, keyed the same, which wrap from the last listed page to the first and back.
+/// - **Descriptions.** With [`descriptions`](PreferencesWindow::descriptions), the line under the page shows the
+///   description of the row with a visible focus ring or the row under the pointer, in that order. The line includes
+///   disabled rows and rows the host draws. The live region announces a description each time focus enters its row.
+///   By default, each description shows under its control.
 /// - **Nested dialogs.** While [`PreferencesModel::nested_open`] is true the window takes no input and refuses to
 ///   close; [`PreferencesModel::nested`] draws the nested dialogs with the body's `Ui`, inside the window's own
 ///   viewport.
@@ -158,6 +181,16 @@ pub struct PreferencesWindow<'a> {
     /// and Next.
     #[prop(flag)]
     page_steps: bool,
+    /// Shows the description ([`RowSpec::description`](super::RowSpec::description)) under the page and above the
+    /// buttons. The line names the row with a visible focus ring or the row under the pointer, in that order. Text
+    /// wraps and scrolls beyond three caption lines or one third of the page's available height, whichever is less.
+    /// Scrolling starts at the top whenever the description changes.
+    /// The line keeps naming that row while the pointer is between rows or off them. It clears when the row is no
+    /// longer shown or the line names a row without a description. The live region announces the description once
+    /// each time focus enters its row, regardless of whether the ring shows. By default, each description shows
+    /// under its control after the help.
+    #[prop(flag)]
+    descriptions: bool,
 }
 
 /// What the body, the footer and the buttons' guard share during one pass: the host, the window's state as the pass
@@ -175,6 +208,15 @@ struct Session<'h, 'b, H: ?Sized> {
     applied: bool,
     /// The footer's Reset… was pressed in this pass: the shown page resets once the body has drawn.
     reset: bool,
+}
+
+/// The memory part of the description line under the page.
+const DESCRIPTION_PART: &str = "description line";
+
+/// The text last shown by the caption, whose scroll identity stays the same as the text changes.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct DescriptionMemory {
+    text: Option<Label>,
 }
 
 impl<H: PreferencesDraft + ?Sized> Session<'_, '_, H> {
@@ -260,13 +302,26 @@ impl<'a> PreferencesWindow<'a> {
             help: None,
             automation_key: None,
             page_steps: false,
+            descriptions: false,
         }
     }
 
     /// Shows the window for this pass over `host`. The output's `closed` tells the host to stop showing it.
     pub fn show<H: PreferencesDraft + ?Sized>(self, ui: &mut Ui, host: &mut H) -> PreferencesOutput {
-        let PreferencesWindow { state, title, embedded, remember, mode, layout, size: asked, escape_keeps_typing, help, automation_key, page_steps } =
-            self;
+        let PreferencesWindow {
+            state,
+            title,
+            embedded,
+            remember,
+            mode,
+            layout,
+            size: asked,
+            escape_keeps_typing,
+            help,
+            automation_key,
+            page_steps,
+            descriptions,
+        } = self;
         // Cards scroll from page to page, and a classic window has its own Prev and Next.
         let page_steps = page_steps && !matches!(layout, PreferencesLayout::Cards | PreferencesLayout::Classic);
         let env = Env::of(ui);
@@ -299,9 +354,10 @@ impl<'a> PreferencesWindow<'a> {
             buttons.push(FooterButton::new(common.cancel.clone(), DialogRole::Cancel).enabled(!nested).key(CANCEL_PART));
         }
         if classic {
-            // A desktop preferences dialog steps through its pages instead of applying in place.
+            // A desktop preferences dialog steps through its pages instead of applying in place. Alt+N and Alt+P are
+            // the access keys of Next and Prev: the footer takes them even while the search field holds the keys.
             let step = |label: &Label, part| FooterButton::new(label.clone(), DialogRole::Other).enabled(!nested).stays_open(true).key(part);
-            buttons.extend([step(&words.prev, PREV_PART), step(&words.next, NEXT_PART)]);
+            buttons.extend([step(&words.prev, PREV_PART).letter('P'), step(&words.next, NEXT_PART).letter('N')]);
         }
 
         let (size, least) = match layout {
@@ -346,7 +402,7 @@ impl<'a> PreferencesWindow<'a> {
             })
             .close_guard(|button, cx| live || button.role() != DialogRole::Accept || session.borrow_mut().apply(cx));
         if classic {
-            dialog = dialog.button_place(ButtonPlace::Side);
+            dialog = dialog.button_place(ButtonPlace::Side).title_room(CLASSIC_SEARCH_WIDTH);
         }
         if !embedded {
             dialog = dialog.viewport();
@@ -419,19 +475,45 @@ impl<'a> PreferencesWindow<'a> {
                 let mut guard = session.borrow_mut();
                 let session = &mut *guard;
                 session.begin(cx);
+                let search_slot = Dialog::title_slot(cx, ui);
                 // While a nested dialog is open only the page is disabled: the nested dialog drawn after it takes input.
-                let (mut color_request, mut page, mut pages) = (None, None, Vec::new());
-                Stack::new().fill().enabled(!nested).show(ui, |ui, _| {
-                    let shown_page = PreferencesPage::new(Bind::bound(&mut session.work)).layout(layout);
+                let (mut color_request, mut page, mut pages, mut escaped) = (None, None, Vec::new(), false);
+                // The page fills the space above the description. Both layout passes use the last description.
+                let last = cx.memory_at::<DescriptionMemory>(DESCRIPTION_PART).clone();
+                let caption_id = cx.key(DESCRIPTION_PART);
+                let mut description = None;
+                Stack::new().fill().enabled(!nested).show(ui, |ui, body| {
+                    let mut shown_page = PreferencesPage::new(Bind::bound(&mut session.work)).layout(layout);
+                    if descriptions {
+                        shown_page = shown_page.descriptions();
+                    }
+                    let shown_page = match search_slot {
+                        Some(slot) => shown_page.search_in(slot),
+                        None => shown_page,
+                    };
                     let shown_page = match &automation_key {
                         Some(key) => shown_page.automation_key(key.clone()),
                         None => shown_page,
                     };
                     let shown = shown_page.show(ui, &mut *session.host);
                     (color_request, page, pages) = (shown.pick_color, shown.page, shown.pages);
+                    escaped = shown.escaped;
+                    description = shown.description;
+                    if let Some(text) = last.text.as_ref().filter(|_| descriptions) {
+                        let three_lines = Text::new("M\nM\nM").role(TypeRole::Caption).measure_in(ui, Proposal::Ideal).y;
+                        let height = three_lines.min(body.rect.height().max(0.0) / 3.0);
+                        let caption = Stack::new().id(caption_id).label(env.words::<PreferencesCaptionWords>().label.clone());
+                        caption.fill_width().scroll(Scroll::vertical()).room_height(height).show(ui, |ui, _| {
+                            Text::new(text.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                        });
+                    }
                 });
                 if let Some(request) = color_request {
                     pick_color = Some(request);
+                }
+                // Escape the search's suggestion list took cancels the window, as it does with no list open.
+                if escaped && !nested {
+                    cx.request_close();
                 }
                 session.host.nested(ui);
                 // Each pass applies its own edits; a successful apply clears differs before any second pass.
@@ -443,6 +525,10 @@ impl<'a> PreferencesWindow<'a> {
                 }
                 session.page = page;
                 session.commit(cx);
+                if description != last.text && !ui.is_sizing_pass() {
+                    cx.remember_when_shown(DESCRIPTION_PART, DescriptionMemory { text: description }, move |ctx| reset_scroll(ctx, caption_id));
+                    request_repaint(ui.ctx());
+                }
             });
 
         let Session { host, page, applied, reset, .. } = session.into_inner();

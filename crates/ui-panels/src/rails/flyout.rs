@@ -39,7 +39,8 @@ pub enum FlyoutReleaseAway {
 
 /// The face over the whole button.
 const FACE: PartKey = PartKey::new("face");
-/// Tool slots reveal their flyout after 150 ms; other popup holds keep the shared default.
+/// Tool slots reveal their flyout after 150 ms, and a held second press is told from a click by
+/// the same deadline; other popup holds keep the shared default.
 const TOOL_HOLD: f64 = 0.15;
 /// The corner mark: a press on it opens the flyout at once, and releasing over a row picks it.
 const MARK: PartKey = PartKey::new("mark");
@@ -122,9 +123,53 @@ impl<T: Value> Outcome for FlyoutOutput<T> {
     }
 }
 
-/// Whether the press that is ongoing opened the flyout by a hold.
+/// Whether the ongoing press opened the flyout, including its row/bar release routing.
 #[derive(Clone, Copy, Default)]
 struct Held(bool);
+
+/// Whether the second press of an ongoing double-click opened the flyout, so its release still activates as a click.
+#[derive(Clone, Copy, Default)]
+struct DoubleOpen {
+    click_opening: bool,
+}
+
+impl DoubleOpen {
+    /// Whether this pass is the second press of a plain primary double-click on an `eligible` button, which opens the
+    /// flyout whether or not the first click selected the tool.
+    fn opens(&mut self, phase: PressPhase, plain: bool, eligible: bool) -> bool {
+        let opens = matches!(
+            phase,
+            PressPhase::Down { start, .. } if start.button == PointerButton::Primary && plain && start.clicks == 2 && eligible
+        );
+        if matches!(phase, PressPhase::Down { .. }) {
+            self.click_opening = opens;
+        }
+        if !plain
+            || matches!(
+                phase,
+                PressPhase::Idle
+                    | PressPhase::Hover
+                    | PressPhase::Cancel { .. }
+                    | PressPhase::DragStart { .. }
+                    | PressPhase::Drag { .. }
+                    | PressPhase::Release { click: false, .. }
+            )
+        {
+            self.click_opening = false;
+        }
+        opens
+    }
+
+    /// A double-click opens on press but still activates on a click release. A real hold or drag
+    /// loses that exception. Only a pass with the button still `down` times the hold: a quick release
+    /// the press machine delivers in a later pass must not become a hold by that delay.
+    fn activates_as_click(&mut self, phase: PressPhase, down: bool, now: f64, hold_delay: f64) -> bool {
+        if down && phase.start().is_some_and(|start| now >= start.time + hold_delay) {
+            self.click_opening = false;
+        }
+        self.click_opening
+    }
+}
 
 /// What the parts step resolved for the tools this pass.
 struct Laid {
@@ -142,7 +187,9 @@ struct Laid {
 /// at once; after a press that opened it, releasing over a row picks it. Rows are the tools' commands, the shown tool
 /// with a check mark and the others with none. A hold selects the shown tool unless `hold_selects` is off, as for a
 /// command button. An Alt-click selects the next enabled tool of the slot, wrapping, and opens no flyout. With a `click` command, a click fires that command and selects nothing, and the
-/// release that ends a hold fires nothing. A modified press is never a double click.
+/// release that ends a hold fires nothing. With `double_click_opens` a double-click opens the flyout on its second press,
+/// a one-row flyout on a one-tool button, and still activates as a click on release. A modified press is never a double
+/// click.
 ///
 /// With `tear_off` a bar runs down the flyout's end edge, named by `RailWords::tear_off`: a press on it dragged past
 /// the press slop, a click on it, or the release over it of the press that opened the flyout closes the flyout and
@@ -160,6 +207,10 @@ pub struct FlyoutButton<'a, T: Value + 'static> {
     common: Common,
     tools: &'a [RailTool<T>],
     shown: &'a T,
+    /// An ordinary double-click opens the flyout on its second press, also when the first click selected the tool.
+    /// Off by default; click, hold, context and double-click output are unchanged.
+    #[prop]
+    double_click_opens: bool,
     /// Whether holding the press also selects the shown tool.
     #[prop]
     hold_selects: bool,
@@ -234,6 +285,7 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
             common: Common::new(),
             tools,
             shown,
+            double_click_opens: false,
             hold_selects: true,
             opens: Side::End,
             edit: None,
@@ -264,6 +316,12 @@ impl<'a, T: Value + 'static> FlyoutButton<'a, T> {
     /// Whether the button has a flyout: two tools or more, or a lead row.
     fn has_flyout(&self) -> bool {
         self.edit.is_none() && (self.lead_row.is_some() || self.tools.len() > 1)
+    }
+
+    /// Whether the flyout can show: the button has one, or it is a one-tool button whose double-click opens a one-row
+    /// flyout, as the reference application's Zoom tool does. Only the double-click opens that one.
+    fn can_open(&self) -> bool {
+        self.has_flyout() || (self.double_click_opens && self.edit.is_none() && !self.tools.is_empty())
     }
 
     /// The icon of the lead row, of the idle face, and of the selected face of a button with no tools.
@@ -413,6 +471,17 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         let Some(laid) = &self.laid else { return };
         let shown_at = laid.shown;
         let enabled = self.lead(laid).is_some_and(|resolved| resolved.enabled);
+        let phase = cx.press().phase;
+        let plain = cx.press().mods.is_none();
+        // The flyout reaches every tool, so a slot opens on a double-click while any of its tools is enabled, also when
+        // the shown one is not; activation below still needs the shown tool enabled.
+        let any_enabled = laid.resolved.iter().flatten().any(|resolved| resolved.enabled);
+        let eligible = self.double_click_opens && any_enabled;
+        let double_open = cx.memory::<DoubleOpen>().opens(phase, plain, eligible);
+        let input = crate::runtime::pointer::press_state(&cx.ctx);
+        let down = input.buttons.contains(craft_behavior::Buttons::PRIMARY);
+        let now = crate::runtime::frame::clock(&cx.ctx);
+        let click_opening = cx.memory::<DoubleOpen>().activates_as_click(phase, down, now, TOOL_HOLD);
         let alt = self.has_flyout() && cx.activation().is_some_and(|activation| !activation.by_key && activation.mods.alt);
         let stepped = if alt {
             let len = self.tools.len();
@@ -423,10 +492,12 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             None
         };
         let mut open = false;
-        if self.has_flyout() {
+        if self.can_open() {
             let menu = cx.popup("menu");
-            menu.trigger_hold(TOOL_HOLD, cx);
-            menu.trigger(Trigger::Context, cx);
+            if self.has_flyout() {
+                menu.trigger_hold(TOOL_HOLD, cx);
+                menu.trigger(Trigger::Context, cx);
+            }
             let away = match cx.press().phase {
                 PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } => {
                     start.button == PointerButton::Primary && !cx.rect.contains(pos)
@@ -435,7 +506,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
             };
             // A reveal of another tool than the shown one opens the flyout on its row; it selects nothing.
             let reveal = self.reveal_row.is_some_and(|at| at != shown_at);
-            if (away || reveal) && !menu.is_open(cx) {
+            if (away || reveal || double_open) && !menu.is_open(cx) {
                 menu.open(cx);
             }
             open = menu.is_open(cx);
@@ -459,7 +530,8 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         self.open = open;
         self.held = held;
         self.double = cx.press().double_pressed() && cx.press().mods.is_none();
-        self.activated = activated && !held;
+        // The second click of a double-click that opened the flyout is still a click, not a hold.
+        self.activated = activated && (!held || click_opening);
         if alt {
             // The release that ends a hold or a drag away fires nothing, with Alt held or not.
             if let Some(at) = stepped.filter(|_| !held) {
@@ -467,7 +539,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
                 cx.fire(tool.command.clone(), FireSource::Pointer);
                 self.picked = Some(tool.id.clone());
             }
-        } else if activated && enabled && !(held && (!self.hold_selects || self.click.is_some())) {
+        } else if activated && enabled && !(held && !click_opening && (!self.hold_selects || self.click.is_some())) {
             if let Some(click) = &self.click {
                 let shift = cx.activation().is_some_and(|activation| !activation.by_key && activation.mods == craft_keymap::Mods::SHIFT);
                 let command = if shift { self.shift_click.as_ref().unwrap_or(click) } else { click };
@@ -492,7 +564,7 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
     /// none, and with `tear_off` the bar beside the rows. Running a row reports its tool and closes the flyout; tearing
     /// it off by the bar reports the pointer and closes it.
     fn overlay(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>) {
-        if !self.has_flyout() {
+        if !self.can_open() {
             return;
         }
         // A right click selects the shown tool too: the request is recorded after `update`, so it is read here.
