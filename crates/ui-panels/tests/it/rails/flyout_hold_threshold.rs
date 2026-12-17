@@ -1,5 +1,6 @@
 //! Tool slots use their measured hold deadline; other popup holds retain the shared deadline.
 
+use craft_host::target::Os;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Role, Show as _, ShowContainer as _, Trigger};
 use craft_ui::menu::{Menu, MenuItem};
@@ -13,7 +14,7 @@ use egui::{Event, Rect};
 use super::{REDO, UNDO, tools};
 
 /// The tool slot's hold deadline: 300 ms on Linux, where a touchpad tap holds the button, 150 ms elsewhere.
-const TOOL_HOLD: f64 = if cfg!(target_os = "linux") { 0.3 } else { 0.15 };
+const TOOL_HOLD: f64 = if matches!(Os::current(), Os::Linux) { 0.3 } else { 0.15 };
 
 fn rail_frame(frames: &mut Frames, events: Vec<Event>, click: bool, selected: &mut Vec<u8>) -> Rect {
     let mut rect = Rect::NOTHING;
@@ -81,9 +82,11 @@ fn a_tool_slot_held_to_155_ms_opens_before_selection_and_respects_its_release_mo
     }
 }
 
-#[cfg(target_os = "linux")]
 #[trial]
 fn on_linux_a_tool_slot_held_200_ms_opens_no_flyout_and_350_ms_does() {
+    if !matches!(Os::current(), Os::Linux) {
+        return;
+    }
     let mut frames = Frames::new();
     frames.still_clock();
     let mut selected = Vec::new();
