@@ -169,13 +169,14 @@ impl StreamCopyPlan {
 ///
 /// The planner is stateless; one instance can plan any number of files. GOP boundaries are the
 /// presentation times of video keyframes. A verbatim range is a maximal run of whole GOPs fully
-/// inside a request: it starts at the latest first keyframe at or after the request start among
-/// the tracks with packets in the request, and ends at the latest end at or before the request
-/// end that every one of those tracks certifies as an end of a GOP (one of its keyframes, or at
-/// or past its media end). One track's keyframe or media end never certifies another track's
-/// partial GOP. The head before that keyframe and the tail after the certified end are re-encode
-/// ranges. Audio-only material (no video packets at all) copies verbatim throughout; video with
-/// no keyframe in the request is planned for re-encoding, never mistaken for audio-only.
+/// inside a request: it starts at the earliest keyframe at or after the request start that is
+/// decode-safe for every track with packets in the request (no track starts mid-GOP), and ends
+/// at the latest end at or before the request end that every one of those tracks certifies as
+/// an end of a GOP (one of its keyframes, or at or past its media end). One track's keyframe or
+/// media end never certifies another track's partial GOP. The head before that keyframe and the
+/// tail after the certified end are re-encode ranges. Audio-only material (no video packets at
+/// all) copies verbatim throughout; video with no keyframe in the request is planned for
+/// re-encoding, never mistaken for audio-only.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StreamCopyPlanner;
 
@@ -239,11 +240,17 @@ impl VideoTrackPlan {
     fn certifies_end(&self, end: i64) -> bool {
         end >= self.media_end_ns || self.boundaries.binary_search(&end).is_ok()
     }
+}
 
-    /// This track's first keyframe at or after `time`.
-    fn first_keyframe_at_or_after(&self, time: i64) -> Option<i64> {
-        self.boundaries.iter().copied().find(|&k| k >= time)
+/// Whether copying this track's packets from `start` is decode-safe: `start` is one of its
+/// keyframes, or no packet of the track lies between `start` and its next keyframe (so the
+/// first copied packet is that keyframe).
+fn track_start_is_safe(packets: &[PacketTiming], track: &VideoTrackPlan, start: i64, req_end: i64) -> bool {
+    if track.boundaries.binary_search(&start).is_ok() {
+        return true;
     }
+    let upto = track.boundaries.iter().copied().find(|&k| k >= start).unwrap_or(req_end);
+    !packets.iter().any(|p| p.track == track.track && p.pts_ns >= start && p.pts_ns < upto)
 }
 
 fn video_tracks(packets: &[PacketTiming]) -> Vec<VideoTrackPlan> {
@@ -314,18 +321,27 @@ fn plan_request(out: &mut Vec<PlannedSegment>, packets: &[PacketTiming], tracks:
         return push_segment(out, kind, &req, req.in_start_ns, req.in_end_ns);
     }
     // Every constraining track must certify the verbatim range on its own GOPs: one track's
-    // keyframe or media end must not certify another track's partial GOP. The range starts on
-    // the latest of their first keyframes after the request start and ends on the latest point
-    // all of them certify as an end of a GOP.
-    let verbatim_start = constraining.iter().try_fold(i64::MIN, |start, t| t.first_keyframe_at_or_after(req.in_start_ns).map(|k| start.max(k)));
-    let verbatim_end = verbatim_start.and_then(|start| certified_verbatim_end(&constraining, start, req.in_end_ns));
-    match (verbatim_start, verbatim_end) {
-        (Some(v_start), Some(v_end)) if v_end > v_start => {
+    // keyframe or media end must not certify another track's partial GOP. A candidate start
+    // must be decode-safe for every constraining track (one of its keyframes, or a point with
+    // no packet of the track before its next keyframe), and the range ends on the latest point
+    // all of them certify as an end of a GOP. The earliest safe start with a certified end wins.
+    let mut candidates: Vec<i64> =
+        constraining.iter().flat_map(|t| t.boundaries.iter().copied()).filter(|&k| k >= req.in_start_ns && k < req.in_end_ns).collect();
+    candidates.sort_unstable();
+    candidates.dedup();
+    let verbatim = candidates.into_iter().find_map(|start| {
+        if !constraining.iter().all(|t| track_start_is_safe(packets, t, start, req.in_end_ns)) {
+            return None;
+        }
+        certified_verbatim_end(&constraining, start, req.in_end_ns).map(|end| (start, end))
+    });
+    match verbatim {
+        Some((v_start, v_end)) => {
             push_segment(out, PlannedKind::Reencode, &req, req.in_start_ns, v_start)?;
             push_segment(out, PlannedKind::CopyVerbatim, &req, v_start, v_end)?;
             push_segment(out, PlannedKind::Reencode, &req, v_end, req.in_end_ns)?;
         }
-        _ => push_segment(out, PlannedKind::Reencode, &req, req.in_start_ns, req.in_end_ns)?,
+        None => push_segment(out, PlannedKind::Reencode, &req, req.in_start_ns, req.in_end_ns)?,
     }
     Ok(())
 }
@@ -362,6 +378,45 @@ fn ticks_to_ns(ticks: i64, timescale: u32) -> i64 {
     }
     let ns = i128::from(ticks) * 1_000_000_000 / i128::from(timescale);
     ns.clamp(i64::MIN as i128, i64::MAX as i128) as i64
+}
+
+/// Whether an MP4 track's edit list is exactly the start offset
+/// [`Track::edit_offset`](crate::isobmff::Track::edit_offset) describes: at most one non-empty
+/// edit, at normal speed. A single normal-speed edit is representable - its start is the offset,
+/// and its duration only bounds what the track presents, which selection applies. Several
+/// non-empty edits, or a dwell/rate change, are not.
+#[cfg(feature = "isobmff")]
+fn mp4_edit_is_representable(track: &crate::isobmff::Track) -> bool {
+    let mut non_empty = track.edits.iter().filter(|e| e.media_time != -1);
+    match non_empty.next() {
+        Some(first) => first.media_rate == 0x1_0000 && non_empty.next().is_none(),
+        None => true,
+    }
+}
+
+/// End of an MP4 track's presentation interval in track ticks, from its first non-empty edit:
+/// the leading empty edits plus the edit's `segment_duration`, both in the movie timescale.
+/// `None` when no edit bounds it (`segment_duration` 0 counts as unbounded, like the chapter
+/// reader).
+#[cfg(feature = "isobmff")]
+fn mp4_edit_end_ticks(movie_timescale: u32, track: &crate::isobmff::Track) -> Option<i64> {
+    if movie_timescale == 0 || track.timescale == 0 {
+        return None;
+    }
+    let mut empty: i128 = 0;
+    for e in &track.edits {
+        if e.media_time == -1 {
+            empty += i128::from(e.segment_duration);
+            continue;
+        }
+        if e.segment_duration == 0 {
+            return None;
+        }
+        let ticks = empty * i128::from(track.timescale) / i128::from(movie_timescale)
+            + i128::from(e.segment_duration) * i128::from(track.timescale) / i128::from(movie_timescale);
+        return Some(ticks.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64);
+    }
+    None
 }
 
 #[cfg(feature = "isobmff")]
@@ -448,12 +503,21 @@ fn pcm_frame_pres_ns(pres_ns: i64, duration_ns: i64, total_frames: usize, index:
 
 impl SmartRemuxer {
     /// Packet timings for every track of an MP4/MOV file, in presentation nanoseconds.
+    ///
+    /// Samples outside the first non-empty edit's presentation interval are omitted: the edit
+    /// list bounds what the file presents, and a sample past that end is not part of it. An
+    /// edit layout this mapping cannot represent (several non-empty edits or a rate change) is
+    /// left unfiltered here; [`remux_mp4`](Self::remux_mp4) refuses it when it selects samples.
     #[cfg(feature = "isobmff")]
     pub fn mp4_packets(file: &crate::isobmff::Mp4File) -> Vec<PacketTiming> {
         let mut out = Vec::new();
         for (track, t) in file.tracks.iter().enumerate() {
+            let edit_end = if mp4_edit_is_representable(t) { mp4_edit_end_ticks(file.timescale, t) } else { None };
             for (index, s) in t.samples.iter().enumerate() {
                 let pres = s.pts.saturating_add(t.edit_offset);
+                if edit_end.is_some_and(|end| pres >= end) {
+                    continue;
+                }
                 out.push(PacketTiming {
                     track,
                     index,
@@ -502,6 +566,9 @@ impl SmartRemuxer {
     /// composition offsets the writer records (signed, `ctts` version 1), so reordered pictures
     /// keep their ordinary negative offsets; a position outside the signed 32-bit range is
     /// refused.
+    /// The first non-empty edit bounds what each track presents: samples at or after that end are
+    /// not copied, and an edit layout with several non-empty edits or a rate change is refused
+    /// when it would select samples.
     /// PCM chunks crossing a cut are sliced to whole audio frames (the writer derives PCM
     /// durations from frame counts), with silence padding any gap before a sliced chunk.
     #[cfg(feature = "isobmff")]
@@ -537,6 +604,12 @@ impl SmartRemuxer {
                     track.entries.len()
                 )));
             }
+            // A finite edit bounds what the track presents: samples at or after it are not
+            // part of the source presentation and are dropped. An edit layout the start offset
+            // cannot express is refused as soon as it would select a sample.
+            let edit_representable = mp4_edit_is_representable(track);
+            let edit_end_ticks = if edit_representable { mp4_edit_end_ticks(file.timescale, track) } else { None };
+            let edit_end_ns = edit_end_ticks.map(|t| ticks_to_ns(t, track.timescale));
             let mut mine: Vec<(i64, u32, i32, bool, Vec<u8>)> = Vec::new();
             let pcm_frame_bytes: Option<u32> = track.entries.first().and_then(|entry| match &entry.codec {
                 crate::isobmff::CodecConfig::Pcm(p) => Some(p.bytes_per_frame()),
@@ -555,7 +628,11 @@ impl SmartRemuxer {
                 let fb = frame_bytes as usize;
                 let mut cum_frames: i128 = 0;
                 for (i, s) in track.samples.iter().enumerate() {
-                    let pres_ns = ticks_to_ns(s.pts.saturating_add(track.edit_offset), track.timescale);
+                    let pres_ticks = s.pts.saturating_add(track.edit_offset);
+                    if edit_end_ticks.is_some_and(|end| pres_ticks >= end) {
+                        continue;
+                    }
+                    let pres_ns = ticks_to_ns(pres_ticks, track.timescale);
                     let dur_ns = ticks_to_ns(i64::from(s.duration), track.timescale);
                     let chunk_end = i128::from(pres_ns) + i128::from(dur_ns.max(0));
                     let overlapping: Vec<&PlannedSegment> = plan
@@ -565,6 +642,9 @@ impl SmartRemuxer {
                         .collect();
                     if overlapping.is_empty() {
                         continue;
+                    }
+                    if !edit_representable {
+                        return Err(Error::Unsupported(format!("track {} has an edit list that stream copy cannot represent", track.id)));
                     }
                     if dur_ns <= 0 {
                         return Err(Error::Unsupported(format!(
@@ -578,7 +658,10 @@ impl SmartRemuxer {
                     }
                     let total_frames = data.len() / fb;
                     for seg in overlapping {
-                        let (first, last) = pcm_frame_range(pres_ns, dur_ns, total_frames, seg.in_start_ns, seg.in_end_ns);
+                        // The edit end bounds what the source presents even when the request
+                        // extends past it, so frames after it are not selected.
+                        let seg_end = edit_end_ns.map_or(seg.in_end_ns, |end| end.min(seg.in_end_ns));
+                        let (first, last) = pcm_frame_range(pres_ns, dur_ns, total_frames, seg.in_start_ns, seg_end);
                         if last <= first {
                             continue;
                         }
@@ -634,10 +717,18 @@ impl SmartRemuxer {
                 // outside the signed 32-bit range is refused.
                 let mut cum_dts_ticks: i128 = 0;
                 for (i, s) in track.samples.iter().enumerate() {
-                    let pres_ns = ticks_to_ns(s.pts.saturating_add(track.edit_offset), track.timescale);
+                    let pres_ticks = s.pts.saturating_add(track.edit_offset);
+                    if edit_end_ticks.is_some_and(|end| pres_ticks >= end) {
+                        continue;
+                    }
+                    let pres_ns = ticks_to_ns(pres_ticks, track.timescale);
                     let Some(seg) = plan.segment_at(pres_ns) else { continue };
+                    if !edit_representable {
+                        return Err(Error::Unsupported(format!("track {} has an edit list that stream copy cannot represent", track.id)));
+                    }
                     let dur_ns = ticks_to_ns(i64::from(s.duration), track.timescale);
-                    let clamped = clamp_duration_ns(pres_ns, dur_ns, seg.in_end_ns);
+                    let seg_end = edit_end_ns.map_or(seg.in_end_ns, |end| end.min(seg.in_end_ns));
+                    let clamped = clamp_duration_ns(pres_ns, dur_ns, seg_end);
                     let mut dur_ticks = ns_to_ticks_round(clamped, track.timescale);
                     if s.duration > 0 && dur_ticks <= 0 {
                         dur_ticks = 1;
@@ -1118,6 +1209,39 @@ mod tests {
     }
 
     #[test]
+    fn planner_does_not_start_a_copy_inside_another_tracks_gop() {
+        // Track A keys at 0/500 (its media ends at 600), track B at 0/400/1000. In [400,1000)
+        // the candidate keyframes are B's 400 and A's 500: starting at 500 would be mid-GOP for
+        // B (its next keyframe is 1000), with its reference pictures left in the re-encoded head.
+        let mut packets: Vec<PacketTiming> = Vec::new();
+        for i in 0..6i64 {
+            packets.push(packet(0, i as usize, i * 100, true, i % 5 == 0));
+        }
+        for i in 0..11i64 {
+            packets.push(packet(1, i as usize, i * 100, true, i == 0 || i == 4 || i == 10));
+        }
+        let plan = StreamCopyPlanner.plan(&packets, &[req(400, 1000, 0)]).unwrap();
+        assert!(plan.segments.iter().all(|s| s.kind == PlannedKind::Reencode), "a track cannot start copying mid-GOP: {:?}", plan.segments);
+    }
+
+    #[test]
+    fn planner_copies_when_a_late_track_has_nothing_before_its_keyframe() {
+        // Track A runs from 0 (keys at 0/500), track B only starts at 500 on its keyframe.
+        // Starting the copy at 0 is decode-safe for both, so nothing needs re-encoding.
+        let mut packets: Vec<PacketTiming> = Vec::new();
+        for i in 0..10i64 {
+            packets.push(packet(0, i as usize, i * 100, true, i % 5 == 0));
+        }
+        for i in 0..5i64 {
+            packets.push(packet(1, i as usize, 500 + i * 100, true, i == 0));
+        }
+        let plan = StreamCopyPlanner.plan(&packets, &[req(0, 1000, 0)]).unwrap();
+        assert!(!plan.needs_reencode(), "B has no packet before its first keyframe, so 0 is safe: {:?}", plan.segments);
+        assert_eq!(plan.segments.len(), 1);
+        assert_eq!(plan.segments[0].kind, PlannedKind::CopyVerbatim);
+    }
+
+    #[test]
     fn planner_does_not_mistake_video_without_keyframes_for_audio_only() {
         let packets: Vec<PacketTiming> = (0..6i64).map(|i| packet(0, i as usize, i * 100, true, false)).collect();
         let plan = StreamCopyPlanner.plan(&packets, &[req(100, 400, 0)]).unwrap();
@@ -1242,6 +1366,77 @@ mod tests {
             assert_eq!(audio.len(), 8);
             assert_eq!(audio[0], vec![0xA0; 6]);
             assert_eq!(audio[4], vec![0xA8; 6]);
+        }
+
+        #[test]
+        fn samples_after_a_finite_edit_are_not_remuxed() {
+            let (bytes, mut file) = source();
+            // The audio edit presents only its first second of 1.2 s of media (movie timescale
+            // 1000), as encoder-delay edits do. Samples at or after that end are not part of the
+            // source presentation, so a request reaching past it must not copy them.
+            file.tracks[1].edits = vec![crate::isobmff::Edit { segment_duration: 1000, media_time: 0, media_rate: 0x1_0000 }];
+            let plan = StreamCopyPlanner.plan(&SmartRemuxer::mp4_packets(&file), &[req(0, 1_200_000_000, 0)]).unwrap();
+            let out = SmartRemuxer.remux_mp4(bytes.as_slice(), &file, &plan, Cursor::new(Vec::new()), None).unwrap().into_inner();
+            let got = crate::isobmff::open(out.as_slice()).unwrap();
+            let audio = payloads(&got, &out, 1);
+            assert_eq!(audio.len(), 10, "the two samples past the edit end are not presented by the source");
+            assert_eq!(audio[0], vec![0xA0; 6]);
+            assert_eq!(audio[9], vec![0xA9; 6]);
+            // No output edit is needed: the unpresented samples are simply absent.
+            assert!(got.tracks[1].edits.is_empty());
+        }
+
+        #[test]
+        fn edit_layouts_that_cannot_be_represented_are_refused_when_selected() {
+            let (bytes, mut file) = source();
+            // Two non-empty edits: the start offset alone cannot describe what is presented, so
+            // selecting their samples is refused instead of silently copying a prefix.
+            file.tracks[1].edits = vec![
+                crate::isobmff::Edit { segment_duration: 500, media_time: 0, media_rate: 0x1_0000 },
+                crate::isobmff::Edit { segment_duration: 500, media_time: 0, media_rate: 0x1_0000 },
+            ];
+            let plan = StreamCopyPlanner.plan(&SmartRemuxer::mp4_packets(&file), &[req(0, 400_000_000, 0)]).unwrap();
+            let err = SmartRemuxer.remux_mp4(bytes.as_slice(), &file, &plan, Cursor::new(Vec::new()), None);
+            assert!(matches!(err, Err(Error::Unsupported(_))), "{err:?}");
+            // The same samples under a normal-speed single edit are fine: the layout, not the
+            // request, is what is refused.
+            file.tracks[1].edits = vec![crate::isobmff::Edit { segment_duration: 500, media_time: 0, media_rate: 0x1_0000 }];
+            let plan = StreamCopyPlanner.plan(&SmartRemuxer::mp4_packets(&file), &[req(0, 400_000_000, 0)]).unwrap();
+            assert!(SmartRemuxer.remux_mp4(bytes.as_slice(), &file, &plan, Cursor::new(Vec::new()), None).is_ok());
+            // A dwell edit (rate 0) is likewise not representable.
+            let (bytes, mut file) = source();
+            file.tracks[1].edits = vec![crate::isobmff::Edit { segment_duration: 1000, media_time: 0, media_rate: 0 }];
+            let plan = StreamCopyPlanner.plan(&SmartRemuxer::mp4_packets(&file), &[req(0, 400_000_000, 0)]).unwrap();
+            let err = SmartRemuxer.remux_mp4(bytes.as_slice(), &file, &plan, Cursor::new(Vec::new()), None);
+            assert!(matches!(err, Err(Error::Unsupported(_))), "{err:?}");
+        }
+
+        #[test]
+        fn pcm_frames_after_a_finite_edit_are_not_written() {
+            use crate::isobmff::PcmConfig;
+            // One second of 48 kHz stereo 16-bit PCM in a single sample: frame i is its index.
+            let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+            let entry = SampleEntry::pcm(PcmConfig { bits: 16, float: false, big_endian: false, signed: true, channels: 2, sample_rate: 48_000.0 });
+            let a = w.add_track(TrackConfig::new(entry, 48_000)).unwrap();
+            let mut pcm: Vec<u8> = Vec::with_capacity(48_000 * 4);
+            for i in 0..48_000u32 {
+                pcm.extend_from_slice(&i.to_le_bytes());
+            }
+            w.write_sample(a, WriteSample { data: &pcm, duration: 48_000, composition_offset: 0, is_sync: true }).unwrap();
+            let bytes = w.finish().unwrap().into_inner();
+            let mut file = crate::isobmff::open(bytes.as_slice()).unwrap();
+            // Only half a second is presented, though the chunk holds a whole second.
+            file.tracks[0].edits = vec![crate::isobmff::Edit { segment_duration: 500, media_time: 0, media_rate: 0x1_0000 }];
+            let plan = StreamCopyPlanner.plan(&SmartRemuxer::mp4_packets(&file), &[req(0, 1_000_000_000, 0)]).unwrap();
+            let out = SmartRemuxer.remux_mp4(bytes.as_slice(), &file, &plan, Cursor::new(Vec::new()), None).unwrap().into_inner();
+            let got = crate::isobmff::open(out.as_slice()).unwrap();
+            let mut audio: Vec<u8> = Vec::new();
+            for i in 0..got.tracks[0].samples.len() {
+                audio.extend_from_slice(&got.read_sample(out.as_slice(), 0, i).unwrap());
+            }
+            assert_eq!(audio.len(), 24_000 * 4, "only the frames inside the edit were written");
+            assert_eq!(&audio[..4], &0u32.to_le_bytes());
+            assert_eq!(&audio[audio.len() - 4..], &23_999u32.to_le_bytes());
         }
 
         #[test]
