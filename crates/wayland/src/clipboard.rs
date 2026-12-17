@@ -10,9 +10,9 @@
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::os::fd::{AsFd, OwnedFd};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -36,20 +36,24 @@ use wayland_client::protocol::wl_seat::{self, Capability, WlSeat};
 use wayland_client::protocol::wl_touch::{self, WlTouch};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, event_created_child};
 
-/// Maximum MIME types of one selection: an offer is recorded up to this many, to bound memory on hostile peers, and a
-/// write refuses more, so that the compositor's offer of our own copy is recorded whole.
+/// Maximum MIME types a write offers, besides our source's marker. An offer is recorded up to one more than this, to
+/// bound memory on hostile peers, so that the compositor's offer of our own copy is recorded whole.
 const MAX_OFFER_MIMES: usize = 512;
 /// An offer also carries our source's marker, which is not one of the formats a caller sees.
 const MAX_RECORDED_OFFER_MIMES: usize = MAX_OFFER_MIMES + 1;
-/// Every source of ours offers one format with this prefix and a name no other source can have: a copy from another
-/// program or window with the same format names still lacks it, so the marker alone tells our echo from such a copy.
+/// Every source of ours offers one format with this prefix and a name no other source has by chance: a copy from
+/// another program or window with the same format names still lacks it, so the marker tells our echo from such a copy.
+/// A client that receives our offer, such as a clipboard manager, can see the name and offer it again, but then it
+/// serves only our own bytes.
 const SOURCE_MARKER_PREFIX: &str = "application/x-craft-wayland-source-";
 static SOURCE_MARKER_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// A marker with an opaque random part, chosen once per process, so it shows nothing about the process or the copy.
 fn new_source_marker() -> String {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    static TOKEN: OnceLock<u64> = OnceLock::new();
+    let token = *TOKEN.get_or_init(|| std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), 0u8));
     let count = SOURCE_MARKER_COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("{SOURCE_MARKER_PREFIX}{}-{nanos:x}-{count}", std::process::id())
+    format!("{SOURCE_MARKER_PREFIX}{token:016x}-{count}")
 }
 
 fn is_source_marker(mime: &str) -> bool {
@@ -367,11 +371,12 @@ struct OutgoingWrite {
 struct SourceEntry {
     source: WlDataSource,
     payload: Vec<(String, Arc<[u8]>)>,
-    /// The format only this source offers besides its payload, which no other program can reproduce.
+    /// The format only this source offers besides its payload, with a name no other source has by chance.
     marker: String,
     /// The sync after set_selection, or None once a later selection has superseded local reads.
     local_read_sync: Option<u64>,
-    /// The compositor offered exactly these formats and this marker back before that sync: it published this source.
+    /// The compositor offered exactly these formats and this source's marker back before that sync: it published this
+    /// source.
     /// Any later selection except a refocus selection with these formats replaced it, and clears this.
     published: bool,
 }
@@ -380,7 +385,7 @@ struct CurrentOffer {
     offer: WlDataOffer,
     mimes: Vec<String>,
     expired: bool,
-    /// The refocus selection after our write's sync, offering exactly the formats of our source, which the
+    /// The refocus selection after our write's sync, offering exactly the formats and the marker of our source, which the
     /// compositor published and has neither cancelled nor replaced: its echo of our copy, sent again on each
     /// refocus. While it is expired (no focus) our source still answers.
     own_echo: bool,
@@ -717,6 +722,10 @@ fn check_owns(
     owner_token: &[u8],
     stop: &AtomicBool,
 ) -> Option<bool> {
+    // The marker is no owner format: it is never offered to callers.
+    if is_source_marker(owner_mime) {
+        return Some(false);
+    }
     let seat_id = state.active_seat_key()?;
     if let Some(entry) = state.seat_published_source(seat_id) {
         return Some(entry.payload.iter().find(|(m, _)| m == owner_mime).is_some_and(|(_, bytes)| bytes.as_ref() == owner_token));
@@ -1879,6 +1888,8 @@ mod tests {
         assert!(captured.iter().any(|(m, d)| m == "text/html" && d == large_html.as_bytes()));
         assert!(captured.iter().any(|(m, d)| is_source_marker(m) && d.is_empty()), "{captured:?}");
         assert!(clip.formats().unwrap().iter().all(|m| !is_source_marker(m)));
+        let marker = captured.iter().find(|(m, _)| is_source_marker(m)).map(|(m, _)| m.clone()).unwrap();
+        assert_eq!(clip.owns(&marker, b"").unwrap(), Some(false));
 
         // External selection replaces ours and flips ownership back to false.
         *shared.push_external.lock().unwrap_or_else(PoisonError::into_inner) =
