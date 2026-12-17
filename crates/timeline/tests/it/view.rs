@@ -481,6 +481,28 @@ fn a_fitted_strip_from_an_origin_shows_its_span_with_a_sliver_at_each_end() {
     assert!(whole.points_per_second < exact.points_per_second, "the plain fit shows more time");
 }
 
+/// A fitted strip whose host re-hands its own fit each pass, dropping the strip's written-back fit (a monitor
+/// strip that keeps no view of its own), settles: the zoom ease runs toward the fitted bound every pass, instead
+/// of toward the handed bound at the top of the pass and the fitted bound later in it, forever.
+#[trial]
+fn a_fitted_strip_rehanded_its_hosts_fit_settles() {
+    let mut fitted = true;
+    let mut fixture = Fixture::new(move |ui| {
+        let mut view = TimeView::new(Tick::ZERO, 100.0);
+        let _ = TimelineView::new("Time", Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_30), seconds(30.0))
+            .strip()
+            .fitted(Bind::bound(&mut fitted))
+            .show(ui, |ui, _| {
+                ui.allocate_space(vec2(ui.available_width(), 20.0));
+            });
+    });
+    fixture.room(vec2(600.0, 80.0));
+    for _ in 0..6 {
+        fixture.frame(vec![]);
+    }
+    assert_eq!(fixture.repaint_delay(), None, "a re-handed fitted strip asks for no repaint once settled");
+}
+
 /// A host's command scoped around the time area, bound to a Cmd arrow the area does not act on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
 #[command(prefix = "host", scope = "trial.time")]
