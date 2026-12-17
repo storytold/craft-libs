@@ -186,7 +186,9 @@ egui::Panel::top("menu-bar").show(ui, |ui| {
   to the menu's end. When that row runs, the
   host builds the bar again with that menu as `full` and reopens it with `.open_menu(index)` for one
   pass. `MenuBarOutput::command_opened` names the menu whose title a ⌘-click (Ctrl+click) opened,
-  which the host shows whole for that open.
+  which the host shows whole for that open; `MenuBarOutput::open_title` names the menu open
+  when the pass ends, so the host ends that once the user moves to another menu. A menu folded into
+  "…" reopens as the overflow menu, which holds it as a submenu.
 - **Mouse and keys inside the menus** are `craft_ui::menu::MenuBar`'s. `craft_ui::menu::any_open(ctx)`
   is true while any menu is open; `craft_ui::menu::bar::is_open(ctx)` and `is_focused(ctx)` answer
   for the bar alone.

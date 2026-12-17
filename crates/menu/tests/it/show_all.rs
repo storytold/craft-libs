@@ -9,7 +9,9 @@ use craft_host::target::Os;
 use craft_menu::{
     CommandRef, Customization, Item, ItemRole, LayoutOptions, Menu, MenuBar, MenuBarUi, MenuRole, Node, Row, Target, desktop_layout, from_items,
 };
+use craft_ui::contract::ShowContainer as _;
 use craft_ui::contract::Tracked;
+use craft_ui::layout_components::Stack;
 use craft_ui::testing::{Fixture, trial};
 
 fn rows() -> Vec<Row> {
@@ -247,4 +249,46 @@ fn the_pass_of_a_pick_reports_the_menu_closed() {
     fixture.frame(vec![button(true)]);
     fixture.frame(vec![button(false)]);
     assert!(!seen.get(), "the pass that runs Copy reports Edit closed");
+}
+
+#[trial]
+fn the_open_title_follows_a_switch() {
+    let bar = two_menus();
+    let seen = Rc::new(Cell::new(None));
+    let out = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| out.set(MenuBarUi::new(&bar).show(ui).open_title));
+    fixture.os(Os::Linux).settle();
+    let (file, edit) = (fixture.by_label("File").expect("File title"), fixture.by_label("Edit").expect("Edit title"));
+    fixture.click(&edit).settle();
+    assert_eq!(seen.get(), Some(1), "Edit is open");
+    fixture.frame(vec![egui::Event::PointerMoved(file.center())]).settle();
+    assert_eq!(seen.get(), Some(0), "hovering File switches to it");
+    fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+    assert_eq!(seen.get(), None, "nothing is open");
+}
+
+#[trial]
+fn a_folded_menu_reopens_through_the_overflow_menu() {
+    let titles = ["File", "Edit", "Image", "Layer", "Select", "Filter", "View", "Window"];
+    let bar = Tracked::new(MenuBar::new(
+        titles.iter().map(|t| Menu::new(*t, vec![Item::new(CommandRef::new(format!("{t}.row")), format!("{t} row")).into()])).collect(),
+    ));
+    let open = Rc::new(Cell::new(None::<usize>));
+    let request = Rc::clone(&open);
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().show(ui, |ui, _| {
+            let mut shown = MenuBarUi::new(&bar);
+            if let Some(at) = request.get() {
+                shown = shown.open_menu(at);
+            }
+            if shown.show(ui).open {
+                request.set(None);
+            }
+        });
+    });
+    fixture.os(Os::Linux).room(egui::vec2(200.0, 400.0)).settle();
+    assert!(fixture.by_label("Window").is_none(), "Window is folded into the overflow menu");
+    open.set(Some(7));
+    fixture.settle();
+    assert!(fixture.by_label("Window").is_some(), "the overflow menu opens and lists Window");
 }

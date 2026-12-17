@@ -296,6 +296,9 @@ pub struct MenuBarOutput {
     /// The title (its position among the titles) whose menu a press with the command modifier (⌘ on macOS, Ctrl
     /// elsewhere) on it opened in this pass: an app can show that menu differently for this open.
     pub command_opened: Option<usize>,
+    /// The title (its position among the titles) whose menu is open once the pass ends; none while no menu or the
+    /// overflow menu is open. A switch to another title changes it.
+    pub open_title: Option<usize>,
 }
 
 impl Outcome for MenuBarOutput {
@@ -394,7 +397,8 @@ pub struct MenuBar<'a> {
     #[prop]
     in_view: bool,
     /// The title (its position among the titles) whose menu opens in this pass, closing any other: the app reopens a
-    /// menu it changed (a menu that shows its hidden rows). A title in the overflow menu opens nothing.
+    /// menu it changed (a menu that shows its hidden rows). For a title folded into "…" the overflow menu opens, which
+    /// holds it as a submenu.
     #[prop]
     open_menu: Option<usize>,
     open: bool,
@@ -623,10 +627,14 @@ impl Component for MenuBar<'_> {
             press.is_some_and(|press| matches!(press.phase, PressPhase::Down { .. }) && press.mods.cmd)
                 && Self::popup(cx, Open::Title(*at), found).is_open(cx)
         });
-        if let Some(at) = self.open_menu.filter(|at| *at < found.shown)
-            && opened != Some(Open::Title(at))
+        let request = self.open_menu.and_then(|at| match at < found.shown {
+            true => Some(Open::Title(at)),
+            false => (at < self.titles.len() && found.more).then_some(Open::More),
+        });
+        if let Some(target) = request
+            && opened != Some(target)
         {
-            Self::open_only(cx, &slots, found, Open::Title(at));
+            Self::open_only(cx, &slots, found, target);
         }
         let opened = Self::opened(cx, &slots, found);
         for key in keys {
@@ -844,7 +852,12 @@ impl Component for MenuBar<'_> {
     fn finish(self, mut cx: Cx<'_, Self>) -> MenuBarOutput {
         let found = declared(&cx);
         // The overlay may have closed the menu since `update` (a press outside it, a pick): the state it leaves.
-        let open = Self::opened(&mut cx, &Self::slots(found), found).is_some();
+        let shown = Self::opened(&mut cx, &Self::slots(found), found);
+        let open = shown.is_some();
+        let open_title = match shown {
+            Some(Open::Title(at)) => Some(at),
+            _ => None,
+        };
         let texts = self.texts(&cx.env);
         // A title in the overflow menu has no part rect, so it records nothing.
         for (at, title) in self.titles.iter().enumerate().take(found.shown) {
@@ -857,6 +870,14 @@ impl Component for MenuBar<'_> {
         let rects = Self::slots(found).into_iter().filter_map(|slot| cx.part_if_declared(Self::slot_part(slot)).map(|result| result.rect));
         let start = if cx.flow.is_rtl() { cx.rect.right_top() } else { cx.rect.left_top() };
         let titles = rects.reduce(Rect::union).unwrap_or_else(|| Rect::from_min_size(start, Vec2::ZERO));
-        MenuBarOutput { response: cx.response.clone(), open, titles, natural: self.natural, opened: self.opened, command_opened: self.command_opened }
+        MenuBarOutput {
+            response: cx.response.clone(),
+            open,
+            titles,
+            natural: self.natural,
+            opened: self.opened,
+            command_opened: self.command_opened,
+            open_title,
+        }
     }
 }

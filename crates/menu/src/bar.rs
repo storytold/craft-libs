@@ -71,6 +71,9 @@ pub struct MenuBarOutput {
     pub opened: bool,
     /// A menu of the bar is open at the end of this pass ([`craft_ui::menu::MenuBarOutput::open`]).
     pub open: bool,
+    /// The menu (its position in [`MenuBar::menus`]) open at the end of this pass; none while no menu or "…" is open
+    /// ([`craft_ui::menu::MenuBarOutput::open_title`]).
+    pub open_title: Option<usize>,
     /// The menu (its position in [`MenuBar::menus`]) whose title a press with the command modifier (⌘ on macOS, Ctrl
     /// elsewhere) opened in this pass ([`craft_ui::menu::MenuBarOutput::command_opened`]): the app can show every row
     /// of it for this open.
@@ -206,8 +209,8 @@ impl<'a> MenuBarUi<'a> {
     }
 
     /// Opens the menu at `menu` (its position in [`MenuBar::menus`]) in this pass, closing any other: the app reopens a
-    /// menu whose rows it changed, as Show All Menu Items does. Give it for one pass; a menu folded into "…" opens
-    /// nothing.
+    /// menu whose rows it changed, as Show All Menu Items does. Give it until the bar reports the menu open; for a menu
+    /// folded into "…" the overflow menu opens, with the menu as its submenu.
     pub fn open_menu(mut self, menu: usize) -> MenuBarUi<'a> {
         self.open_menu = Some(menu);
         self
@@ -238,6 +241,7 @@ impl<'a> MenuBarUi<'a> {
             natural: 0.0,
             opened: false,
             open: false,
+            open_title: None,
             command_opened: None,
         })
     }
@@ -293,7 +297,14 @@ fn show_bar(props: &mut BarProps<'_>, ui: &mut Ui) -> MenuBarOutput {
         bar = bar.help(MenuHelp::new(menu, &entries));
     }
     let shown = bar.show(ui);
-    MenuBarOutput { titles: shown.titles, natural: shown.natural, opened: shown.opened, open: shown.open, command_opened: shown.command_opened }
+    MenuBarOutput {
+        titles: shown.titles,
+        natural: shown.natural,
+        opened: shown.opened,
+        open: shown.open,
+        open_title: shown.open_title,
+        command_opened: shown.command_opened,
+    }
 }
 
 /// What the kept text of a bar is made of: the model, the platform that names its shortcuts, the preferred mnemonics,
