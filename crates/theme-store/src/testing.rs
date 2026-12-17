@@ -17,7 +17,8 @@ pub const SAMPLE_THEME_JSON: &str = r##"{
   "id": "sample.navy-cream",
   "name": "Navy and cream",
   "version": 3,
-  "author": { "name": "Craft test fixtures", "url": null },
+  "author": "Craft test fixtures",
+  "credits": { "name": "Craft test fixtures", "url": null },
   "variants": "both",
   "seeds": {
     "accent": "#1F4E9C",

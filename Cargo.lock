@@ -4684,9 +4684,20 @@ name = "craft-theme-editor"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
+ "craft-host",
+ "craft-platform",
+ "craft-quit",
+ "craft-settings",
  "craft-theme",
+ "craft-theme-editor",
+ "craft-theme-store",
+ "craft-tracked",
  "craft-ui",
- "egui",
+ "craft-ui-macros",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "web-time",
 ]
 
 [[package]]
@@ -4694,14 +4705,17 @@ name = "craft-theme-store"
 version = "0.1.0"
 dependencies = [
  "craft-atomic",
- "craft-behavior",
+ "craft-settings",
  "craft-theme",
+ "craft-tracked",
  "craft-ui",
+ "craft-ui-macros",
  "dirs",
- "egui",
  "serde",
  "serde_json",
  "tempfile",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
@@ -4893,8 +4907,6 @@ dependencies = [
  "craft-table",
  "craft-text",
  "craft-theme",
- "craft-theme-editor",
- "craft-theme-store",
  "craft-timeline",
  "craft-ui",
  "craft-update",
