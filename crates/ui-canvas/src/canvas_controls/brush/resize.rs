@@ -1,6 +1,7 @@
 //! Photoshop's on-canvas brush resize.
 
 use super::{FalloffPreview, TipFalloff};
+use crate::canvas::ToolContext;
 use crate::canvas_controls::CanvasControlWords;
 use crate::runtime::env::{Label, UnitKind, Units};
 use crate::style::DataColor;
@@ -136,13 +137,16 @@ pub struct BrushResizeOptions {
     pub tint: Option<DataColor>,
     /// The chord set that starts a resize; [`ResizeChords::CommandDrag`] also gives Shift its fine steps.
     pub chords: ResizeChords,
+    /// Whether a resize keeps the fraction its diameter computes at a zoom other than 100 %, or rounds it to whole
+    /// document pixels. Off is today's behaviour: every app that has not asked for it keeps whole pixels.
+    pub fractional: bool,
     /// Classify each pointer movement by its dominant axis and clamp the level after each movement.
     pub step_by_axis: bool,
 }
 
 impl BrushResizeOptions {
-    /// Hardness, `max_diameter`, [`RESIZE_TRAVEL`], the themed tint, [`ResizeChords::AltDrag`] and both axes
-    /// measured from the press.
+    /// Hardness, `max_diameter`, [`RESIZE_TRAVEL`], the themed tint, [`ResizeChords::AltDrag`], whole-pixel diameters
+    /// ([`fractional`](Self::fractional) off) and both axes measured from the press.
     pub fn new(max_diameter: f64) -> Self {
         BrushResizeOptions {
             level: BrushLevel::Hardness,
@@ -150,6 +154,7 @@ impl BrushResizeOptions {
             travel: RESIZE_TRAVEL,
             tint: None,
             chords: ResizeChords::AltDrag,
+            fractional: false,
             step_by_axis: false,
         }
     }
@@ -186,6 +191,16 @@ impl BrushResizeOptions {
     #[must_use]
     pub fn tint(mut self, tint: DataColor) -> Self {
         self.tint = Some(tint);
+        self
+    }
+
+    /// Whether the diameter a resize reports keeps the fraction the zoom gives it (on) or is rounded to whole document
+    /// pixels (off, today's behaviour and the default). Opt-in only: no in-framework brush host (the Fill tool's
+    /// sampling brush, Liquify, Select Mask) asks for it, and an app that keeps fractional brush sizes - one that
+    /// resizes at a zoom other than 100 % - sets it in its own repository. The readout shows whole pixels either way.
+    #[must_use]
+    pub const fn fractional(mut self, fractional: bool) -> Self {
+        self.fractional = fractional;
         self
     }
 }
@@ -287,7 +302,8 @@ impl ResizeRun {
         match self.axes {
             ResizeAxes::DiameterLevel => {
                 let max = self.options.max_diameter.max(MIN_DIAMETER);
-                let diameter = (self.start.diameter + 2.0 * tx / zoom).round().clamp(MIN_DIAMETER, max);
+                let computed = self.start.diameter + 2.0 * tx / zoom;
+                let diameter = if self.options.fractional { computed } else { computed.round() }.clamp(MIN_DIAMETER, max);
                 BrushDimensions { diameter, level: level_by(ty), angle: self.start.angle }
             }
             ResizeAxes::LevelAngle => {
@@ -310,7 +326,8 @@ fn wrap_degrees(degrees: f64) -> f64 {
 /// [`ResizeAxes`]: for [`ResizeAxes::DiameterLevel`] right makes the diameter bigger and down the level higher; for
 /// [`ResizeAxes::LevelAngle`] right makes the level higher and up turns the angle anticlockwise. The circle stays
 /// where the press was, tinted by the tip's falloff ([`preview`](Self::preview)); the tool hides the pointer while
-/// [`active`](Self::active), and the readout ([`readout_rows`](Self::readout_rows)) follows the pointer.
+/// [`active`](Self::active), and the readout ([`show_readout`](Self::show_readout)) sits beside the circle's centre,
+/// so it stays put while the pointer sets the values.
 ///
 /// The gesture reports [`ResizeStep`]s. It has no keyboard path (Photoshop has none): the bracket keys and the
 /// Shift bracket keys are the app's size and hardness commands.
@@ -369,8 +386,9 @@ impl BrushResize {
 
     /// The pointer moved to `at` (screen) with `mods` held. Each call adds the screen travel since the previous one
     /// (a tenth of it while Shift is held under [`ResizeChords::CommandDrag`]). With `t` the travel so far:
-    /// - [`ResizeAxes::DiameterLevel`]: `diameter = start + 2 t.x / zoom`, rounded, clamped to 1 through
-    ///   `max_diameter`; `level = start + t.y / travel`.
+    /// - [`ResizeAxes::DiameterLevel`]: `diameter = start + 2 t.x / zoom`, clamped to 1 through `max_diameter` and,
+    ///   unless [`fractional`](BrushResizeOptions::fractional) is on, rounded to whole document pixels;
+    ///   `level = start + t.y / travel`.
     /// - [`ResizeAxes::LevelAngle`]: `level = start + t.x / travel`; `angle = start - t.y` at half a degree per
     ///   point, wrapped into -180 up to (not including) 180; the diameter stays.
     ///
@@ -428,9 +446,9 @@ impl BrushResize {
         })
     }
 
-    /// The rows of the readout beside the pointer, for the axes the resize moves: the diameter in whole pixels and
-    /// the level, or the level and the angle in whole degrees. The level (hardness, opacity, density or flow) is in
-    /// whole percents. No rows when no resize runs. The tool hands them to `ToolContext::readout`.
+    /// The rows of the readout, for the axes the resize moves: the diameter in whole pixels and the level, or the
+    /// level and the angle in whole degrees. The level (hardness, opacity, density or flow) is in whole percents. No
+    /// rows when no resize runs. The tool hands them to [`show_readout`](Self::show_readout).
     pub fn readout_rows(&self, units: &Units, words: &CanvasControlWords) -> Vec<(Label, String)> {
         let Some(run) = &self.run else { return Vec::new() };
         let label = match run.options.level {
@@ -449,6 +467,21 @@ impl BrushResize {
                 let angle = units.text(UnitKind::Degrees, run.now.angle, 0..=0);
                 vec![level, (words.angle.clone(), angle)]
             }
+        }
+    }
+
+    /// Asks `cx` for `rows` as a hud beside the press point, the circle's centre, so the readout stays put while the
+    /// pointer moves away from it to set the values. Beside the pointer when the canvas has no view or the press point
+    /// does not map to the screen. Nothing when no resize runs or `rows` is empty.
+    pub fn show_readout(&self, cx: &mut ToolContext<'_>, rows: Vec<(Label, String)>) {
+        let Some(run) = &self.run else { return };
+        if rows.is_empty() {
+            return;
+        }
+        let at = cx.space().map(|space| space.view.to_screen(run.anchor)).filter(|at| at.x.is_finite() && at.y.is_finite());
+        match at {
+            Some(at) => cx.hud_at(at, rows),
+            None => cx.hud(rows),
         }
     }
 }

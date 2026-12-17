@@ -101,6 +101,48 @@ pub enum CommandHighlight {
     Hover,
 }
 
+/// The fill of a hovered and of a highlighted (`ListRow::highlight`) row, as the host tints it. A host sets it on the
+/// scope of its list (`with_env`); the default `None` keeps the theme's hover token (`state.hover`) everywhere.
+#[derive(Clone, Copy, Debug, Default, PartialEq, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+pub struct HoverTint(Option<DataColor>);
+
+impl HoverTint {
+    /// The host's tint for the hovered and the highlighted row.
+    pub const fn new(color: DataColor) -> Self {
+        HoverTint(Some(color))
+    }
+}
+
+impl std::hash::Hash for HoverTint {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        // (a colour folded into the style key by its four bytes)
+        self.0.map(|color| color.0.to_array()).hash(state);
+    }
+}
+
+/// A colour from data laid over the selection's fill of a selected row, as the host tints it (photocraft#17796: in Quick
+/// Mask the active layer row takes the overlay colour at its opacity). The colour's alpha is how much of it covers the
+/// selection's fill. A host sets it on the scope of its list (`with_env`); the default `None` keeps the theme's
+/// selection fill (`state.selected`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+pub struct SelectedTint(Option<DataColor>);
+
+impl SelectedTint {
+    /// The host's tint over the selected rows' fill.
+    pub const fn new(color: DataColor) -> Self {
+        SelectedTint(Some(color))
+    }
+}
+
+impl std::hash::Hash for SelectedTint {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        // (a colour folded into the style key by its four bytes)
+        self.0.map(|color| color.0.to_array()).hash(state);
+    }
+}
+
 /// How the chosen row of a listbox (a select's or a combo box's open list) shows it. An app sets it once at its root
 /// (`RootEnv::values`); the default is the selection's fill, as a list's selected row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
@@ -183,17 +225,27 @@ pub(super) fn fill_of(cx: &StyleCx<'_>, key: FillKey) -> Stateful<StyleColor> {
     let state = &cx.tokens.color.state;
     let clear = Rgba::TRANSPARENT;
     let rest = if key.striped { state.stripe } else { clear };
-    let hover = state.hover;
+    // A host's tint (`HoverTint`) stands in for the theme's hover token on the scope it set it on; `None` keeps the token.
+    let hover = match cx.env::<HoverTint>().0 {
+        Some(tint) => Rgba(tint.0.to_array()),
+        None => state.hover,
+    };
     let c = |rgba: Rgba| cx.color(rgba);
     // `over` keeps the alpha of what is under it, so over a clear rest the tint is the token itself.
     let tinted = if rest.a() == 0 { hover } else { over(hover, rest) };
     let pressed = if rest.a() == 0 { state.pressed } else { over(state.pressed, rest) };
-    let selected_hover = if key.layer { state.selected } else { state.selected_hover };
+    // A host's tint (`SelectedTint`) lies over the selection's fills on the scope it set it on; `None` keeps them.
+    let selection = |token: Rgba| match cx.env::<SelectedTint>().0 {
+        Some(tint) => over(Rgba(tint.0.to_srgba_unmultiplied()), token),
+        None => token,
+    };
+    let selected = selection(state.selected);
+    let selected_hover = if key.layer { selected } else { selection(state.selected_hover) };
     let mut fill = Stateful::new(c(rest)).off(States::new(c(rest), c(tinted), c(pressed), c(rest))).on(States::new(
-        c(state.selected),
+        c(selected),
         c(selected_hover),
         c(selected_hover),
-        c(state.selected),
+        c(selected),
     ));
     if key.form != RowForm::List {
         // A command row and an option are active by their lead alone: the pointer moves the lead, so the pointer
@@ -208,7 +260,7 @@ pub(super) fn fill_of(cx: &StyleCx<'_>, key: FillKey) -> Stateful<StyleColor> {
     for rule in flag_rules(key.form, cx.env::<CommandHighlight>(), chosen) {
         let rgba = match rule.fill {
             RuleFill::Tinted => tinted,
-            RuleFill::Selected => state.selected,
+            RuleFill::Selected => selected,
             RuleFill::SelectedHover => selected_hover,
             RuleFill::Accent => cx.tokens.color.accent.solid,
             RuleFill::Hover => hover,

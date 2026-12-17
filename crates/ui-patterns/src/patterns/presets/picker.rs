@@ -116,7 +116,7 @@ pub struct PresetPickerOutput<K> {
     pub closed_as: Option<CloseReason>,
     /// Whether the popover is open after this pass.
     pub open: bool,
-    /// The thumbnail of the face was pressed (with `edit_face`): the host opens its editor.
+    /// The thumbnail of the face was activated (with `edit_face`, by click or keyboard): the host opens its editor.
     pub edit_requested: bool,
     /// The index, among the `action_rows`, of the row chosen in this pass; the popover has closed.
     pub action: Option<usize>,
@@ -1072,11 +1072,15 @@ impl<K: Value + Eq + Hash + 'static> Component for PickerFace<'_, K> {
             }
         }
         if self.edit_face {
+            let words = cx.words::<PresetWords>();
+            let edit_name =
+                if cx.resolved.label.is_empty() { words.edit.as_str().to_owned() } else { words.edit_named.fill(&[("name", cx.resolved.label)]) };
             let (thumb, _) = cx.flow.take_start(cx.content_rect.height());
             cx.part(THUMB, thumb)
-                .sense(Sense::CLICK | Sense::HOVER)
+                .sense(Sense::CLICK | Sense::HOVER | Sense::FOCUS | Sense::TAKE_FOCUS)
                 .priority(HitPriority::new(HitLevel::Body, 2))
-                .pointer_only("the host's edit command opens the editor");
+                .focusable()
+                .node(Role::BUTTON, edit_name);
         }
     }
 
@@ -1085,18 +1089,21 @@ impl<K: Value + Eq + Hash + 'static> Component for PickerFace<'_, K> {
     }
 
     /// A click on the face, Enter and Space toggle the popover; Alt+Down opens it. A card's clear or reset part
-    /// reports its activation and leaves the popover and the value as they are.
+    /// reports its activation and leaves the popover and the value as they are. With `edit_face`, activating the
+    /// focusable thumbnail button asks the host for its editor without toggling the popover.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         let card = self.field == PickerField::Card;
         self.cleared = card && self.clear.is_some() && cx.part_activated(CLEAR).is_some();
         self.reset_fired = card && self.reset == Some(true) && cx.part_activated(RESET).is_some();
+        if self.edit_face && cx.part_activated(THUMB).is_some() {
+            self.edit_requested = true;
+            self.toggle = false;
+            return;
+        }
         let clicked = matches!(cx.part(FACE).press.phase, PressPhase::Release { click: true, .. });
         let keyed = cx.activation().is_some_and(|activation| activation.by_key);
         let opens = !self.open && cx.intents().take(Intent::Open);
         self.toggle = !self.cleared && !self.reset_fired && (clicked || keyed || opens);
-        if self.edit_face && matches!(cx.part(THUMB).press.phase, PressPhase::Release { click: true, .. }) {
-            self.edit_requested = true;
-        }
     }
 
     /// The current preset's name as the field's value, and whether the popover is open after this pass's toggle.

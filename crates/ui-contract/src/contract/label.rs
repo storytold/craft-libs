@@ -10,7 +10,7 @@ mod place;
 mod props;
 mod step;
 
-pub(crate) use column::{CaptionWidth, caption_column};
+pub(crate) use column::{CaptionWidth, caption_column, caption_width};
 #[doc(hidden)]
 pub use leaf::colon_of;
 pub(crate) use place::{control_after, label_gap};

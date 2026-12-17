@@ -482,6 +482,31 @@ fn holds_ours_recognizes_a_png_first_bitmap_reencoded_by_the_backend() {
     assert!(memory.holds_ours(), "backends that store the caller's PNG verbatim still compare the PNG flavor");
 }
 
+// A bitmap that matches the written one in its first byte but differs later is another app's copy:
+// the signature covers every pixel, and the memory backend cannot tell ownership (`owns()` is None).
+#[test]
+fn holds_ours_tells_bitmaps_apart_past_their_first_byte() {
+    let ours = image(1);
+    let mut other = ours.clone();
+    other.rgba[9] ^= 0xff;
+    assert_eq!(ours.rgba[0], other.rgba[0]);
+    assert_ne!(image_signature(ours.width, ours.height, &ours.rgba), image_signature(other.width, other.height, &other.rgba));
+
+    let mut clipboard = Clipboard::new(MemoryClipboard::default());
+    assert_eq!(clipboard.backend_mut().owns(), None);
+    assert_eq!(clipboard.write_image(&ours).unwrap(), Written::Written);
+    assert!(clipboard.holds_ours());
+    assert!(!clipboard.is_ours(&other));
+
+    clipboard.backend_mut().write(&[Flavor::rgba8(&other)]).unwrap();
+    assert!(!clipboard.holds_ours(), "another app's bitmap of the same size is not ours");
+
+    // The same pixels in a new buffer, as a backend's own encoding decodes back, are still ours.
+    clipboard.backend_mut().write(&[Flavor::rgba8(&ClipboardImage { rgba: ours.rgba.to_vec(), ..ours.clone() })]).unwrap();
+    assert!(clipboard.holds_ours());
+    assert!(clipboard.is_ours(&image(1)));
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod reopen {
     use std::cell::Cell;
@@ -622,6 +647,36 @@ mod reopen {
         };
         assert!(cb.get(Asker::User, || clock.now(), open, name).is_none());
         assert_eq!(attempts.get(), 1, "no retry straight after a slow failure");
+    }
+
+    #[test]
+    fn a_retired_handle_waits_and_a_failed_reopen_waits_longer() {
+        static LOGGED: AtomicBool = AtomicBool::new(false);
+        let (clock, attempts) = (Clock::new(), Cell::new(0));
+        let mut cb = Reopen::new(&LOGGED);
+        // Retiring a handle that isn't open sets no wait.
+        cb.retire(clock.now(), "lost");
+        assert_eq!(cb.get(Asker::Probe, || clock.now(), || Ok(5), name).copied(), Some(5));
+        cb.retire(clock.now(), "lost");
+        assert!(cb.opened().is_none() && cb.failed());
+        assert!(!LOGGED.load(Ordering::Relaxed), "a retirement is not an outage");
+        let mut ask = |by| {
+            clock.advance(by);
+            let open = || {
+                attempts.set(attempts.get() + 1);
+                fail()
+            };
+            cb.get(Asker::Probe, || clock.now(), open, name).is_some()
+        };
+        assert!(!ask(FIRST_WAIT / 2));
+        assert_eq!(attempts.get(), 0, "no reopen before the wait is over");
+        assert!(!ask(FIRST_WAIT / 2));
+        assert_eq!(attempts.get(), 1);
+        // The failed reopen doubles the wait it started from.
+        assert!(!ask(FIRST_WAIT));
+        assert_eq!(attempts.get(), 1);
+        assert!(!ask(FIRST_WAIT));
+        assert_eq!(attempts.get(), 2);
     }
 
     #[test]

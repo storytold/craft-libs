@@ -455,7 +455,12 @@ impl Component for RangeSlider<'_> {
             .active_part()
             .filter(|part| part.key == LOWER || part.key == UPPER || (self.form == RangeSliderForm::Span && part.key == TRACK))
             .map(|part| part.key == UPPER);
-        let wheel = cx.take_wheel().filter(|_| !running);
+        let wheel = if running {
+            let _ = cx.take_wheel();
+            None
+        } else {
+            cx.take_value_wheel()
+        };
         let lower_key = if self.form == RangeSliderForm::Span { TRACK } else { LOWER };
         while let Some(request) = cx.intents().take_access_where(|request| {
             matches!(request.action, AccessAction::Increment | AccessAction::Decrement)

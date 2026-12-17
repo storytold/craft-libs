@@ -30,7 +30,15 @@
 //!
 //! [`Decoder`]: crate::decoder::Decoder
 
-#![deny(trivial_casts, trivial_numeric_casts, rust_2018_idioms, clippy::cast_lossless, clippy::doc_markdown, missing_docs, broken_intra_doc_links)]
+#![deny(
+    trivial_casts,
+    trivial_numeric_casts,
+    rust_2018_idioms,
+    clippy::cast_lossless,
+    clippy::doc_markdown,
+    missing_docs,
+    broken_intra_doc_links
+)]
 #![forbid(unsafe_code)]
 // TODO: remove once rustc 1.35 is our MSRV
 #![allow(clippy::manual_range_contains)]

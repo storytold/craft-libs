@@ -44,6 +44,8 @@ pub(super) struct Body<'a> {
     pub eyedropper_busy: bool,
     /// Compact only: the "More" menu at the hex row's end, which copies the shown colour.
     pub copy: bool,
+    /// The hex field also takes `0x` digits, `rgb(r, g, b)` and three channel values.
+    pub hex_notations: bool,
     pub keeps_incomplete_hex: bool,
     pub incomplete_hex_note: Option<Label>,
     /// The first show leaves the hex field unfocused (`ColorPicker::hex_unfocused`).
@@ -118,7 +120,7 @@ impl<'a> Body<'a> {
                     let mut row = ChannelRow::new(
                         channel_name(model, i, &visible),
                         Bind::given(pass.shows(f64::from(values.values[i]))),
-                        ChannelRule::in_model(model, channel),
+                        ChannelRule::in_scope(ui, model, channel),
                     )
                     .short(channel.label)
                     .unit(ChannelUnit::of(channel.unit));
@@ -244,8 +246,9 @@ impl<'a> Body<'a> {
     pub(super) fn hex_field(&self, ui: &mut Ui, pass: &Pass<'a>, words: &ColorPickerWords, sizing: Option<Sizing>, got: &mut Collected) {
         let full = self.layout == ColorPickerLayout::Full;
         let mut held = None;
-        let field =
-            TextField::hex(words.hex.as_str().to_owned(), Bind::given(pass.shows(pass.shown.hex(&pass.rules)))).empty(pass.shown.hex(&pass.rules));
+        let field = TextField::hex(words.hex.as_str().to_owned(), Bind::given(pass.shows(pass.shown.hex(&pass.rules))))
+            .empty(pass.shown.hex(&pass.rules))
+            .notations(self.hex_notations);
         let field = if full { field.short_input(true).lower_case(true).held_into(&mut held) } else { field.submits() };
         let field = if self.keeps_incomplete_hex { field.keeps_rejected() } else { field };
         let field = if let Some(key) = &self.key { field.automation_key(format!("{key}.hex")) } else { field };

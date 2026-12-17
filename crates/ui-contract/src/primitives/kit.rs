@@ -115,6 +115,18 @@ pub enum TickRank {
     Major,
 }
 
+impl TickRank {
+    /// The length of a tick of this rank in a strip `depth` points deep, in points: a major one is as long as the strip
+    /// is deep, the shorter ones have one length whatever the depth.
+    pub const fn length(self, depth: f32) -> f32 {
+        match self {
+            TickRank::Minor => TICK_MINOR,
+            TickRank::Mid => TICK_MID,
+            TickRank::Major => depth,
+        }
+    }
+}
+
 /// The length of a minor tick, in points. The same in every density, as in the apps' rulers.
 const TICK_MINOR: f32 = 3.0;
 
@@ -148,11 +160,7 @@ impl Tick {
             TickEdge::Bottom | TickEdge::Top => rect.height(),
             TickEdge::Left | TickEdge::Right => rect.width(),
         };
-        let length = match self.rank {
-            TickRank::Minor => TICK_MINOR,
-            TickRank::Mid => TICK_MID,
-            TickRank::Major => depth,
-        };
+        let length = self.rank.length(depth);
         match (face, edge) {
             (RulerFace::Edge, TickEdge::Bottom) => (pos2(rect.left() + self.at, rect.bottom()), pos2(rect.left() + self.at, rect.bottom() - length)),
             (RulerFace::Edge, TickEdge::Top) => (pos2(rect.left() + self.at, rect.top()), pos2(rect.left() + self.at, rect.top() + length)),

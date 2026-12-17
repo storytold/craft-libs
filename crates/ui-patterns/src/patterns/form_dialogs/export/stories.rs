@@ -1,8 +1,8 @@
 //! Stories of the export dialogs.
 
 use super::{
-    ExportAsDialog, ExportOptions, ExportOptionsKind, ExportPreview, FormatOptions, FormatOptionsDialog, HostedExportAs, HostedFormatOptions,
-    JpegOptions, OutputPathRow, SizeEstimate, TargaOptions,
+    ExportAsDialog, ExportAsset, ExportOptions, ExportOptionsKind, ExportPreview, FormatOptions, FormatOptionsDialog, HostedExportAs,
+    HostedFormatOptions, JpegOptions, OutputPathRow, SizeEstimate, TargaOptions,
 };
 use crate::dialog::stories::{hosted, hosted_with};
 use crate::patterns::form_dialogs::PreviewState;
@@ -124,6 +124,19 @@ fn export_as_with_presets(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             let _ = library.add(&GroupPath::root(), name, options);
         }
         HostedExportAs::new("Poster", DOCUMENT, ExportOptions::default()).presets(library)
+    })
+}
+
+/// Export As over a document of three artboards, the third left unticked.
+#[story(ExportAsDialog<'static>, covers = [], drive = Drive::Never)]
+fn export_as_artboards(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    hosted(ui, data, (), || {
+        let assets = vec![
+            ExportAsset::new("a1", "Artboard 1", PixelSize::new(1920, 1080)),
+            ExportAsset::new("a2", "Artboard 2", PixelSize::new(1080, 1920)),
+            ExportAsset::new("a3", "Artboard 3", PixelSize::new(1080, 1080)).export(false),
+        ];
+        HostedExportAs::new("Poster", DOCUMENT, ExportOptions::default()).assets(assets)
     })
 }
 

@@ -5,6 +5,7 @@ pub(crate) mod closed;
 pub(crate) mod footer_keys;
 pub(crate) mod footer_order;
 pub(crate) mod footer_row;
+pub(crate) mod footer_width;
 pub(crate) mod group_box;
 pub(crate) mod header_gates;
 pub(crate) mod jump_tabs;

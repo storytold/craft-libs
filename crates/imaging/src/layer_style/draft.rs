@@ -5,16 +5,20 @@ use super::drag::{GradientOffsetDrag, ShadowDrag};
 use super::model::{EffectId, EffectInstance, EffectKind, LayerStyle, LayerStylePage, StyleParams, StyleValue};
 use super::spec::EffectSpec;
 
-/// What the Layer Style dialog edits: the [`LayerStyle`] and the dialog's view state (the page,
-/// the Blend If channel shown, the Preview check, a shadow drag in progress).
+/// The parameter that keeps an effect's own angle while Use Global Light shows the shared one.
+const LOCAL_ANGLE: &str = "localAngle";
+
+/// What the Layer Style dialog edits: the [`LayerStyle`], the text of its Name field when the host
+/// shows one, and the dialog's view state (the page, the Blend If channel shown, the Preview check,
+/// a shadow drag in progress).
 ///
 /// The app owns the draft for as long as the dialog is open. The dialog reports the style as the
 /// value of its edits (`EditEvent<LayerStyle>`) and the view state beside them (the page, the
 /// Blend If channel and Preview as `Option`s of what changed); the app keeps both, previews the
 /// style while [`preview`](Self::preview) is on, applies [`style`](Self::style) as one history
 /// step on OK and drops it on Cancel. Only the style is recorded by `Dialog::history`, so Undo
-/// never moves the view, the view state never reaches the document, and
-/// [`render_hash`](Self::render_hash) ignores it: a page change re-renders nothing.
+/// never moves the view or the name, the view state never reaches the document, and
+/// [`render_hash`](Self::render_hash) ignores both: a page change or a new name re-renders nothing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayerStyleDraft {
     /// The effect and blending values being edited.
@@ -22,7 +26,9 @@ pub struct LayerStyleDraft {
     /// The page shown.
     pub page: LayerStylePage,
     /// The Blend If entry shown on the Blending Options page, an index into
-    /// `style.blending.blend_if`.
+    /// `style.blending.blend_if`. When the host lists the entries (`LayerStyleDialog::blend_if_entries`)
+    /// and leaves this one out, the page shows the first listed entry instead, and this field keeps
+    /// the unlisted index until the user picks an entry.
     pub blend_if_channel: usize,
     /// The Preview check box: whether the host shows the draft on the canvas. On by default.
     pub preview: bool,
@@ -30,6 +36,9 @@ pub struct LayerStyleDraft {
     pub shadow_drag: Option<ShadowDrag>,
     /// The Gradient Overlay offset drag in progress, from its press to its release.
     pub gradient_drag: Option<GradientOffsetDrag>,
+    /// The text of the Name field above the effect list: the host fills it with the layer's name and
+    /// renames the layer on OK. `None`, the default, shows no Name field.
+    pub name: Option<String>,
 }
 
 impl Default for LayerStyleDraft {
@@ -45,7 +54,7 @@ impl LayerStyleDraft {
     // first instance).
     pub fn new(style: LayerStyle) -> LayerStyleDraft {
         let page = style.effects.first().map_or(LayerStylePage::Blending, |e| LayerStylePage::Effect(e.id));
-        LayerStyleDraft { style, page, blend_if_channel: 0, preview: true, shadow_drag: None, gradient_drag: None }
+        LayerStyleDraft { style, page, blend_if_channel: 0, preview: true, shadow_drag: None, gradient_drag: None, name: None }
     }
 
     /// Whether a drag on the image moves the selected effect's gradient offset now: a Gradient
@@ -99,7 +108,8 @@ impl LayerStyleDraft {
     }
 
     /// Opens on `kind`'s page (Layer › Layer Style › Drop Shadow…): its first instance, turned on,
-    /// or a new instance when the layer has none.
+    /// or a new instance when the layer has none. It never adds one beside an instance, so a kind
+    /// at its [`max_instances`](EffectSpec::max_instances) gets no more from here.
     // pc: crates/ui-egui/src/dialogs/layer_style.rs:549-567 (`select` names a kind).
     pub fn open_on(&mut self, kind: EffectKind) {
         let first = self.style.instances(kind).next();
@@ -121,17 +131,40 @@ impl LayerStyleDraft {
         }
     }
 
+    /// Whether the dialog may add another instance of `spec`'s kind: the style holds fewer than
+    /// the spec's [`max_instances`](EffectSpec::max_instances), or the spec sets no limit. The list
+    /// greys the kind's `+` while this is false.
+    pub fn can_add(&self, spec: &EffectSpec) -> bool {
+        spec.max_instances.is_none_or(|max| self.style.instances(spec.kind).count() < max)
+    }
+
+    /// The dialog's add (`+`, the `+` key, a click on an absent effect's row): an
+    /// [`add_instance`](Self::add_instance) of `spec`'s kind with its defaults while
+    /// [`can_add`](Self::can_add) holds. At the limit it adds nothing, leaves the page alone and
+    /// returns `None`; a style that already holds more keeps them all.
+    pub fn try_add_instance(&mut self, spec: &EffectSpec) -> Option<EffectId> {
+        self.can_add(spec).then(|| self.add_instance(spec.kind, &spec.defaults))
+    }
+
     /// Adds an instance of `kind`, turned on, with `defaults` (the kind's spec defaults) and,
-    /// when its `useGlobalLight` is on, `angle` set to the shared light angle. The id is one past
+    /// when its `useGlobalLight` is on, `angle` set to the shared light angle; the instance then
+    /// keeps its own angle as `localAngle` (the defaults' `localAngle`, else their `angle`), which
+    /// [`set_param`](Self::set_param) shows when Use Global Light is turned off. The id is one past
     /// the highest `fxN` in the style (the lowest free number if that overflows). It goes right
     /// after the last instance of its kind (at the end when there is none), so the render order
-    /// keeps the layer's effect order, and its page is selected.
+    /// keeps the layer's effect order, and its page is selected. It sets no limit: the dialog adds
+    /// through [`try_add_instance`](Self::try_add_instance).
     // pc: crates/ui-egui/src/dialogs/layer_style.rs:449-460 `next_id`, :463-473 `add_instance`,
     // :82-88 `fresh_params`.
     pub fn add_instance(&mut self, kind: EffectKind, defaults: &StyleParams) -> EffectId {
         let id = self.next_id();
         let mut params = defaults.clone();
         if params.bool("useGlobalLight") == Some(true) {
+            if params.number(LOCAL_ANGLE).is_none()
+                && let Some(own) = params.number("angle")
+            {
+                params.set(LOCAL_ANGLE, StyleValue::Number(own));
+            }
             params.set("angle", StyleValue::Number(f64::from(self.style.global_light)));
         }
         let at = self.style.effects.iter().rposition(|e| e.kind == kind).map_or(self.style.effects.len(), |i| i + 1);
@@ -146,6 +179,17 @@ impl LayerStyleDraft {
         let Some(at) = self.style.effects.iter().position(|effect| effect.id == source) else { return };
         let mut copy = self.style.effects[at].clone();
         copy.id = self.next_id();
+        self.page = LayerStylePage::Effect(copy.id);
+        self.style.effects.insert(at, copy);
+    }
+
+    /// Adds a copy of instance `source`, with all its values and a new id, where [`Self::add_instance`] puts a new
+    /// instance of its kind (after the last one), and selects the copy.
+    #[cfg(feature = "ui")]
+    pub(crate) fn add_copy(&mut self, source: EffectId) {
+        let Some(mut copy) = self.style.effect(source).cloned() else { return };
+        copy.id = self.next_id();
+        let at = self.style.effects.iter().rposition(|e| e.kind == copy.kind).map_or(self.style.effects.len(), |i| i + 1);
         self.page = LayerStylePage::Effect(copy.id);
         self.style.effects.insert(at, copy);
     }
@@ -196,6 +240,11 @@ impl LayerStyleDraft {
     /// the instance's `useGlobalLight` is on, or `key` is `useGlobalLight` turned on, the angle
     /// (the new one, or the shared one) becomes `style.global_light` and every instance with
     /// `useGlobalLight` on, disabled ones included, takes it as its `angle`.
+    ///
+    /// The instance's own angle, `localAngle`, stays apart from the shared one: turning
+    /// `useGlobalLight` on keeps the angle shown until then as `localAngle`, and turning it off
+    /// shows `localAngle` again as `angle` (an instance without one keeps the shared angle). The
+    /// shared light angle does not move when it is turned off.
     // pc: crates/ui-egui/src/dialogs/layer_style.rs:415-446 `set_param`.
     pub fn set_param(&mut self, id: EffectId, key: &str, value: StyleValue) {
         let Some(instance) = self.style.effect(id) else {
@@ -208,6 +257,19 @@ impl LayerStyleDraft {
             _ => None,
         };
         if let Some(e) = self.style.effect_mut(id) {
+            match (key, &value) {
+                ("useGlobalLight", StyleValue::Bool(true)) if !lit => {
+                    if let Some(own) = e.params.number("angle") {
+                        e.params.set(LOCAL_ANGLE, StyleValue::Number(own));
+                    }
+                }
+                ("useGlobalLight", StyleValue::Bool(false)) if lit => {
+                    if let Some(own) = e.params.number(LOCAL_ANGLE) {
+                        e.params.set("angle", StyleValue::Number(own));
+                    }
+                }
+                _ => {}
+            }
             e.params.set(key, value);
         }
         if let Some(angle) = shared {
@@ -331,7 +393,7 @@ impl LayerStyleDraft {
     }
 
     /// The style's [`render_hash`](LayerStyle::render_hash); the page, the Blend If channel,
-    /// the Preview check and the drag don't count.
+    /// the Preview check, the drag and the name don't count.
     pub fn render_hash(&self) -> u64 {
         self.style.render_hash()
     }

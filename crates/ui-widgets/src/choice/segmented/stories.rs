@@ -216,3 +216,19 @@ fn segmented_fill_width(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let shown: StoryOutput = Segmented::new("Source and sequence", picked_at.bind(&mut *picked), &entries).sizing(Sizing::FillWidth).show(ui).into();
     shown.readout(format!("Selected: {}", if *picked == 0 { "Source" } else { "Sequence" }))
 }
+
+/// A strip whose "Add" entry is marked as modified, as a view's tab strip marks a channel with changes: a dot in the
+/// entry's ink follows its label, and its accessible name ends with ", modified".
+#[story(Segmented<'static, u8>, covers = [], drive = Drive::Custom(pick_add), group = "Text", title = "Modified")]
+fn segmented_modified(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries: Vec<Entry<u8>> = modes(3)
+        .into_iter()
+        .map(|entry| {
+            let add = entry.value() == Some(&1);
+            entry.marked(add)
+        })
+        .collect();
+    let (picked, picked_at) = data.value_at("mode", 0u8);
+    let shown: StoryOutput = Segmented::new("Combine (modified)", picked_at.bind(&mut *picked), &entries).show(ui).into();
+    shown.readout(format!("Selected: {}", MODES[usize::from(*picked)]))
+}

@@ -3,7 +3,7 @@
 use super::placement::{Placed, Sizes, StatusMeasure, action_link};
 use super::show::{LINK, STATUS_ACTION, TEXT_CELL, TOGGLE};
 use super::style::{ListRowStyle, RowForm, row_ink_of};
-use super::thumb::{RowThumb, ThumbTargetLook, target_at};
+use super::thumb::{RowThumb, ThumbPaint, ThumbTargetLook, target_at};
 use super::trailing::{TrailingFace, TrailingItem, cell_key, disabled_run, field_key, trailing_run};
 use super::{LabelUnderline, ListRow, ProgressLayout, RowRun, StripeLook, ThumbTarget};
 use crate::buttons::{IconButton, ToggleButton};
@@ -12,10 +12,10 @@ use crate::contract::{Bind, Cx, PaintUi, Pointer as _, Props as _, Role, Styled 
 use crate::controls::disclosure::Disclosure;
 use crate::list::toggle::{ToggleFace, ToggleState};
 use crate::notices::tone_icon;
-use crate::primitives::{DocText, Draw, IconSpec, PaintShape, RectSide, RuleKind, Span, StrokeWidth, TextRun, Wrap};
-use crate::style::{Flags, GlyphRole, Ink, State, StateMix, StateSet, StyleColor};
+use crate::primitives::{ContentPainterCx, DocText, Draw, IconSpec, PaintShape, RectSide, RuleKind, Span, StrokeWidth, TextRun, Wrap};
+use crate::style::{DataColor, Flags, GlyphRole, Ink, State, StateMix, StateSet, StyleColor};
 use craft_behavior::{Flow, IconId, Mixed, PartRef};
-use craft_theme::{ControlSize, Stateful, States};
+use craft_theme::{ControlSize, Rgba, Stateful, States, over};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
 
 impl ListRow<'_> {
@@ -55,7 +55,8 @@ impl ListRow<'_> {
                         item.show(ui, field_key(at), Rect::from_center_size(slot.center(), Vec2::new(slot.width(), height)));
                     }
                 }
-                TrailingItem::Part { part, face, name, enabled, revealed } => {
+                // `rests_on`: the part rests in full ink ([`ListRow::part_on`]); `on`: a toggle face that is on.
+                TrailingItem::Part { part, face, name, enabled, revealed, on: rests_on } => {
                     let key = part.part();
                     let on = matches!(face, TrailingFace::Toggle { on: true, .. });
                     if !Self::part_shown(cx, key, *revealed, on, selected, self.menu_open) {
@@ -68,8 +69,10 @@ impl ListRow<'_> {
                             icon.color.get_or_insert(cx.resolve(&cx.style.trailing_icon.color));
                             ui.draw().icon(shape, &icon);
                         }
+                        // A part that shows a state that holds rests in the control's ink, a rail action in the faint one.
                         TrailingFace::Icon(icon) => {
-                            ui.face(key, IconButton::new(icon.clone()).focusable(false).enabled(*enabled).glyphs(GlyphRole::PanelRail))
+                            let role = if *rests_on { GlyphRole::Control } else { GlyphRole::PanelRail };
+                            ui.face(key, IconButton::new(icon.clone()).focusable(false).enabled(*enabled).glyphs(role))
                         }
                         TrailingFace::Disclosure { open } => ui.face(key, Disclosure::new(Bind::given(*open)).node(false).enabled(*enabled)),
                         TrailingFace::Strong(text) => {
@@ -111,6 +114,22 @@ impl ListRow<'_> {
                     ui.face(part, Checkbox::new(Bind::given(value)).size(ControlSize::Sm));
                 }
                 ToggleFace::Icons { on, off } => {
+                    if toggle.outlined_off && toggle.state == ToggleState::Off {
+                        let ink = if self.toggle_closed(toggle) {
+                            glyph_ink(cx, part, false)
+                        } else {
+                            let row_fill = Rgba::from(cx.resolve(&cx.style.surface.fill).egui());
+                            ui.with_style(cx.resolved.variant, |scx| {
+                                let ground = Rgba::from(scx.surface(cx.env.surface()).fill);
+                                let row = over(row_fill, ground);
+                                let background = toggle.fill.map_or(row, |fill| over(Rgba::from(fill.0), row));
+                                scx.icon_ink_on(DataColor::new(scx.color(background).egui()))
+                            })
+                        };
+                        let outline = PaintShape::Rect(Rect::from_center_size(cell.center(), Vec2::splat(icon)), CornerRadius::ZERO);
+                        ui.draw().stroke(&outline, StrokeWidth::Hairline, ink);
+                        continue;
+                    }
                     if toggle.off_box && toggle.state == ToggleState::Off {
                         let r = PaintShape::Rect(Rect::from_center_size(cell.center(), Vec2::splat(icon)), CornerRadius::ZERO);
                         let draw = ui.draw();
@@ -143,19 +162,32 @@ impl ListRow<'_> {
         }
     }
 
-    pub(super) fn paint_thumbs(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed, ink: StyleColor) {
+    /// Paints the thumbnails, their frames and the target marks in `ink`; an inked first thumbnail gets `icon_ink`, the
+    /// ink the row's icon is drawn in unless the icon has a colour of its own.
+    pub(super) fn paint_thumbs(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>, placed: &Placed, ink: StyleColor, icon_ink: StyleColor) {
         let style = cx.style;
         let frame = style.sizes.thumb_frame;
         let outset = style.sizes.tight;
         let arm = style.sizes.gap;
         let rects: Vec<Rect> = placed.first.into_iter().chain(placed.extras.iter().map(|(thumb, _)| *thumb)).collect();
-        let mut paints = self.first.take().into_iter().map(Some).chain(self.extras.iter_mut().map(|extra| extra.paint.take()));
+        // Whether the first thumbnail's slot gets its frame: an inked painter says so.
+        let first_framed = std::cell::Cell::new(true);
+        let first = match self.first_inked.take() {
+            Some(inked) => {
+                let framed = &first_framed;
+                Some(Box::new(move |painter: &ContentPainterCx, rect: Rect| framed.set(inked(painter, rect, icon_ink))) as ThumbPaint<'_>)
+            }
+            None => self.first.take(),
+        };
+        let mut paints = first.into_iter().map(Some).chain(self.extras.iter_mut().map(|extra| extra.paint.take()));
         for (at, thumb) in rects.iter().enumerate() {
             if let Some(Some(paint)) = paints.next() {
                 let _ = ui.child(("thumb", at), thumb.shrink(frame), RowThumb::new(paint));
             }
             // The frame is the slot's square edge, and the picture fills the slot inside it.
-            ui.draw().stroke(&PaintShape::Rect(*thumb, CornerRadius::ZERO), StrokeWidth::Thin, style.thumb_frame);
+            if at > 0 || first_framed.get() {
+                ui.draw().stroke(&PaintShape::Rect(*thumb, CornerRadius::ZERO), StrokeWidth::Thin, style.thumb_frame);
+            }
         }
         // Adjacent targets are one target together (a frame and its content): one set of brackets frames them all.
         let mut at = 0;
@@ -334,7 +366,8 @@ impl ListRow<'_> {
                     draw.doc(Rect::from_min_size(Pos2::new(label.left(), top + (sizes.label_line - height) / 2.0), Vec2::new(width, height)), &text);
                 }
                 _ => {
-                    let run = self.label_run(cx.resolved.label).role(look.role).color(ink).elide();
+                    let cut = if self.elide_middle { Wrap::ElideMiddle } else { Wrap::Elide };
+                    let run = self.label_run(cx.resolved.label).role(look.role).color(ink).wrap(cut);
                     let room = Rect::from_min_size(Pos2::new(label.left(), top), Vec2::new(width, sizes.label_line));
                     let after = self.detail_after_label();
                     if self.underline == LabelUnderline::Dashed || after.is_some() {

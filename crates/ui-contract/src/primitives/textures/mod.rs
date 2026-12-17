@@ -1,6 +1,8 @@
 //! `TextureCache`, the icon texture path, and beside it the keyed `TextureStore` with its background
 //! `TextureLoader`.
 
+mod asset_revision;
+pub use asset_revision::AssetRevision;
 mod limits;
 mod loader;
 mod store;

@@ -196,9 +196,22 @@ fn resting_placement(
         // it the rule keeps inside, as it does while the user moves the layer, so a place a drag left past an edge puts
         // back what the rule keeps. A layer hung from its anchor stores no place: the one a drag left it at in this
         // opening is where the drag's limits kept it.
-        if let (Some(pos), Place::Float(_)) = (placement.pos, &overlay.place) {
-            let rect = Rect::from_min_size(Pos2::from(pos), Vec2::from(size));
-            placement.pos = Some(overlay.drag_bounds.keep(rect, region, tokens).min.into());
+        if let (Some(pos), Place::Float(float)) = (placement.pos, &overlay.place) {
+            let saved_size = Vec2::from(size);
+            let fit_saved = overlay.fit_saved_layer_size_to_room && overlay.fit == OverlayFit::Resizable;
+            let size = if fit_saved {
+                let room = float.room_in(region, (region.size() - Vec2::splat(2.0 * tokens.space.inset.screen)).max(Vec2::ZERO));
+                saved_size.min(overlay.size_limits.max.unwrap_or(Vec2::INFINITY)).min(room)
+            } else {
+                saved_size
+            };
+            let fitted = size != saved_size;
+            if fitted {
+                placement.size = Some(size.into());
+            }
+            let rect = Rect::from_min_size(Pos2::from(pos), size);
+            let at = if fit_saved { crate::contract::body::keep_inside(rect, region) } else { overlay.drag_bounds.keep(rect, region, tokens) };
+            placement.pos = Some(at.min.into());
         }
         return placement;
     }

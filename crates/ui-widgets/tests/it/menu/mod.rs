@@ -2,6 +2,8 @@
 
 pub(crate) mod bar;
 
+pub(crate) mod above_palettes;
+
 pub(crate) mod anchor_gap;
 
 pub(crate) mod closed;

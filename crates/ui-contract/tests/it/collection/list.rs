@@ -438,11 +438,13 @@ fn space_previews_and_ctrl_space_toggles_the_lead() {
     let previewed = seen.events.borrow().iter().any(|event| matches!(event, CollectionEvent::Preview(key) if *key == lead));
     assert!(previewed, "Space previews the lead");
     assert_eq!(selection.borrow().items, vec![0], "Space leaves the selection");
-    press(&mut frames, Key::Space, Modifiers::CTRL, &mut show);
+    let platform = craft_keymap::egui::platform(&frames.ctx);
+    let (key, mods) = craft_behavior::keys::COLLECTION_TOGGLE_CHORD.to_egui_input(platform);
+    press(&mut frames, key, mods, &mut show);
     let mut items = selection.borrow().items.clone();
     items.sort_unstable();
     assert_eq!(items, vec![0, lead], "Ctrl+Space adds the lead");
-    press(&mut frames, Key::Space, Modifiers::CTRL, &mut show);
+    press(&mut frames, key, mods, &mut show);
     assert_eq!(selection.borrow().items, vec![0], "Ctrl+Space again takes it out");
 }
 

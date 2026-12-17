@@ -2,7 +2,7 @@
 
 use craft_behavior::{ColumnKey, DropOperation, EditEvent, Mixed, SelectionChange};
 use craft_keymap::Mods;
-use craft_ui::contract::{CollectionEvent, ContextMenuRequest, OpenChange, commit_rename, request_rename};
+use craft_ui::contract::{CollectionEvent, ContextMenuRequest, LeadSource, OpenChange, commit_rename, request_rename};
 use craft_ui::list::{ListRow, RowEvent, ThumbTarget, TrailingPart};
 use craft_ui::runtime::env::Label;
 use egui::{Rect, Ui};
@@ -27,10 +27,12 @@ pub(super) fn map_events<T: LayerTree>(
     cx: &PanelContext<'_, T>,
     order: &[LayerRowKey<T::Id>],
     parent_of: &dyn Fn(&T::Id) -> Option<T::Id>,
+    relaxed: bool,
     filtered: bool,
     lock_name: &Label,
     session: &mut Session<T::Id>,
     list: Vec<CollectionEvent<LayerRowKey<T::Id>, RowEvent>>,
+    primary_click: bool,
     events: &mut Vec<LayersEvent<T::Id>>,
 ) {
     let tree = cx.tree;
@@ -55,7 +57,7 @@ pub(super) fn map_events<T: LayerTree>(
     let mut toggle_label: Arc<str> = Arc::from("");
     for event in list {
         match event {
-            CollectionEvent::Selection { change, mods, .. } => {
+            CollectionEvent::Selection { change, by, mods } => {
                 // A set of one effects or Smart Filter row names that row; a set of several rows (Select All, a range)
                 // names none, so it selects layers only; a toggle acts on its layer only.
                 let (row, named, mapped) = match change {
@@ -88,6 +90,9 @@ pub(super) fn map_events<T: LayerTree>(
                 }
                 let mut select = LayerSelect::new(mapped, part);
                 select.mods = mods;
+                // A pick by the pointer in a frame the primary button went down or up in is a row click; a right-click,
+                // a marquee and an access action pick by the pointer too, without that button.
+                select.click = by == LeadSource::Pointer && primary_click;
                 if named && let Some(row) = &row {
                     select = select.on_row(row);
                 }
@@ -139,7 +144,7 @@ pub(super) fn map_events<T: LayerTree>(
             CollectionEvent::EmptyContextMenu { at, .. } => {
                 session.menu = Some(OpenMenu::Row { target: MenuTarget::new(None), at: MenuAt::Point(at) });
             }
-            CollectionEvent::Reorder(edit) => events.extend(drop_event(edit, order, parent_of, &reorderable(tree), filtered)),
+            CollectionEvent::Reorder(edit) => events.extend(drop_event(edit, order, parent_of, &reorderable(tree), relaxed)),
             CollectionEvent::Dropped { at, op, payload, .. } => match payload.get::<LayersDrag<T::Id>>() {
                 Some(drag) => events.extend(part_drop_event(cx.list, drag, &at, op, Arc::from(cx.words.list.as_str()))),
                 // Only the host's payload type is taken besides the panel's own drag.
@@ -217,7 +222,7 @@ pub(super) fn map_events<T: LayerTree>(
                 LayersEvent::ThumbClick { layer: row.layer().clone(), part, mods: *mods }
             }
             _ => {
-                let mut select = LayerSelect::new(SelectionChange::Set(vec![row.layer().clone()]), part).on_row(row);
+                let mut select = LayerSelect::new(SelectionChange::Set(vec![row.layer().clone()]), part).on_row(row).by_click();
                 select.mods = *mods;
                 LayersEvent::Select(select)
             }

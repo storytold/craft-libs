@@ -2,17 +2,32 @@
 //! its phases from each pass's own input.
 #![allow(clippy::panic, clippy::expect_used, reason = "trials assert by panicking")]
 
-use super::{NavColumn, NavColumnButton, NavDrag};
+// The trials compile only with the suite (`#[trial]` is gated on it), so the names only they use are imported under
+// the same gate: a `testing` build without the suite has no use for them.
+use super::NavDrag;
+#[cfg(any(test, feature = "suite"))]
+use super::{NavColumn, NavColumnButton};
+#[cfg(any(test, feature = "suite"))]
 use crate::canvas::testing::tool_fixture::ToolFixture;
-use crate::canvas::{CanvasTool, ToolAction, ToolContext, ToolPath, ToolPointer, tool_pass};
+#[cfg(any(test, feature = "suite"))]
+use crate::canvas::tool_pass;
+use crate::canvas::{CanvasTool, ToolAction, ToolContext, ToolPath, ToolPointer};
+#[cfg(any(test, feature = "suite"))]
 use crate::contract::Show as _;
 use crate::primitives::Draw;
+#[cfg(any(test, feature = "suite"))]
 use crate::testing::pointer::{middle, moved, press, release, secondary};
 use crate::testing::{Fixture, Target, trial};
-use craft_behavior::{CancelReason, GesturePhase, IconId, PointerButton, Proposal};
+use craft_behavior::{CancelReason, GesturePhase, PointerButton};
+#[cfg(any(test, feature = "suite"))]
+use craft_behavior::{IconId, Proposal};
 use craft_keymap::Mods;
-use egui::{Key, Modifiers, Pos2, Rect, Vec2};
-use std::cell::{Cell, RefCell};
+use egui::Vec2;
+#[cfg(any(test, feature = "suite"))]
+use egui::{Key, Modifiers, Pos2, Rect};
+#[cfg(any(test, feature = "suite"))]
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 /// The column's distance from the canvas's top and end edges, in points.

@@ -16,7 +16,9 @@ use craft_host::Wake;
 /// One monitor's capture.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScreenImage {
-    /// Where the monitor sits in the virtual desktop, in physical pixels.
+    /// Where the monitor sits in the virtual desktop, in physical pixels. macOS lays displays out in points, so there it
+    /// is the display's origin in points times its own `scale`: with displays at different scales these pixel rects can
+    /// overlap, and `origin / scale` (the rect in points) tells which display holds a point.
     pub origin: [i32; 2],
     /// Pixels per row and rows.
     pub size: [u32; 2],

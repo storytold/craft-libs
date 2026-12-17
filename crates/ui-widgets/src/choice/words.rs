@@ -10,6 +10,7 @@ craft_ui::words! {
         show_all: "choice.showAll" = "Show all";
         inverted: "choice.inverted" = "Inverted";
         swatch_split: template "choice.swatchSplit" = "{before} / {after}";
+        modified: template "choice.modified" = "{name}, modified";
         stars: count "choice.ratingStars" = "{n} star" | "{n} stars";
     }
 }

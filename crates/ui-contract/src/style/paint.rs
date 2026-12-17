@@ -58,6 +58,8 @@ impl RuleWidth {
 pub enum RuleKind {
     /// A separator between neighbours: `line.divider`, `stroke.thin` wide.
     Divider,
+    /// A menu separator adjusted to the theme's non-text contrast minimum.
+    EmphasizedDivider,
     /// The edge of a surface or region: `line.border`, `stroke.thin` wide.
     Edge,
     /// A grid line: `overlay.grid`, one physical pixel wide.
@@ -71,6 +73,11 @@ pub(crate) fn rule_look(tokens: &UiTokens, kind: RuleKind) -> RuleLook {
     let thin = RuleWidth::Points(tokens.stroke.thin);
     match kind {
         RuleKind::Divider => RuleLook { color: color(c.line.divider), width: thin },
+        RuleKind::EmphasizedDivider => {
+            let ink = c.line.divider.with_alpha(u8::MAX);
+            let minimum = craft_theme::non_text_contrast_min(tokens.contrast());
+            RuleLook { color: color(craft_theme::ensure_contrast(ink, c.surface.panel, minimum)), width: thin }
+        }
         RuleKind::Edge => RuleLook { color: color(c.line.border), width: thin },
         // A grid over the document stays finer than the chrome around it.
         RuleKind::Grid => RuleLook { color: color(c.overlay.grid), width: RuleWidth::Hairline },
@@ -248,10 +255,14 @@ pub(crate) fn scroll_bar_look(tokens: &UiTokens, rest: super::ScrollBarRest) -> 
     }
 }
 
-/// A bar of `kind` at the app's `rest`: under [`ScrollBarRest::Solid`](super::ScrollBarRest) a docked bar (a
+/// A bar of `kind` at the app's `rest` and `size`: under [`ScrollBarRest::Solid`](super::ScrollBarRest) a docked bar (a
 /// timeline's zoom bar) lies on the same tinted track as a scroll area's bar, so the app's bars share one track.
-pub(crate) fn scroll_bar_look_at(tokens: &UiTokens, kind: ScrollBarKind, rest: super::ScrollBarRest) -> ScrollBarLook {
-    let look = scroll_bar_look_of(tokens, kind);
+pub(crate) fn scroll_bar_look_at(tokens: &UiTokens, kind: ScrollBarKind, rest: super::ScrollBarRest, size: super::ScrollBarSize) -> ScrollBarLook {
+    let mut look = scroll_bar_look_of(tokens, kind);
+    if (kind, size) == (ScrollBarKind::Docked, super::ScrollBarSize::Slim) {
+        let thickness = (tokens.size.icon.sm + tokens.size.icon.md) / 2.0;
+        look = ScrollBarLook { thickness, thumb_width: Stateful::new(thickness), ..look };
+    }
     match (kind, rest) {
         (ScrollBarKind::Docked, super::ScrollBarRest::Solid) => ScrollBarLook { track: solid_track(tokens), ..look },
         _ => look,

@@ -32,6 +32,7 @@ use std::path::PathBuf;
 /// ```ignore
 /// let mut web = HostedSaveForWeb::new("poster.psd", PixelSize::new(1200, 800), original).animation(Animation::new(12, 24.0));
 /// // each pass: for want in web.wanted_variants() { encode(want) -> web.set_variant(variant) }
+/// // when web.frame() changed: web.set_original(picture of that frame)
 /// // host.take_color_request() -> picker -> host.answer_color(id, MATTE_COLOR_KEY, color)
 /// // web.pick_path() -> file dialog -> web.answer_path(key, path)
 /// ```
@@ -64,6 +65,7 @@ pub struct HostedSaveForWeb {
     marks: TableMarks,
     browser: BrowserPreview,
     optimize: bool,
+    table_files: bool,
     ok_label: Option<Label>,
     /// The next confirm answers Done: the settings with no path.
     done: bool,
@@ -131,6 +133,14 @@ impl HostedSaveForWeb {
     #[must_use]
     pub fn optimize(mut self) -> Self {
         self.optimize = true;
+        self
+    }
+
+    /// Shows Save Color Table… and Load Color Table… in the table menu; each comes back from `take_table_events` as a
+    /// [`ColorTableEdit::Save`] or [`ColorTableEdit::Load`] event, and the host asks for the file.
+    #[must_use]
+    pub fn table_files(mut self) -> Self {
+        self.table_files = true;
         self
     }
 
@@ -225,6 +235,7 @@ impl HostedSaveForWeb {
             marks: TableMarks::default(),
             browser: BrowserPreview::default(),
             optimize: false,
+            table_files: false,
             ok_label: None,
             done: false,
             inputs: Vec::new(),
@@ -277,14 +288,15 @@ impl HostedSaveForWeb {
         self.frame
     }
 
+    /// Shows `original` in the Original pane from the next pass, for example the document at a new
+    /// [`frame`](Self::frame) of its animation.
+    pub fn set_original(&mut self, original: SizedTexture) {
+        self.pictures.original = Some(original);
+    }
+
     /// The panes to encode when they changed since the last call.
     pub fn wanted_variants(&mut self) -> Vec<WantedVariant> {
         std::mem::take(&mut self.wanted)
-    }
-
-    /// The Original pane's picture from the next pass, for a document the app has rendered anew.
-    pub fn set_original(&mut self, original: SizedTexture) {
-        self.pictures.original = Some(original);
     }
 
     /// An encoded pane; one for an older revision than the last asked for is dropped.
@@ -534,6 +546,7 @@ impl StackDialog for HostedSaveForWeb {
             color_tables: &self.color_tables,
             marks: Some(&self.marks),
             optimize: self.optimize,
+            table_files: self.table_files,
             browser_preview: self.browser.clone(),
             optimize_start: if measuring { None } else { self.optimize_start.take() },
             optimize_answer: if measuring { None } else { self.optimize_answer.take() },

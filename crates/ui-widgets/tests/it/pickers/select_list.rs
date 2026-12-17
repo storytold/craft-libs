@@ -329,22 +329,68 @@ fn step_name<V>(event: &craft_behavior::EditEvent<V>) -> &'static str {
     }
 }
 
-/// The wheel over the field steps the pick with the list open too, one entry per line a turn carries, and takes over
-/// the row the keys previewed: the run commits once when the wheel stops, with nothing put back.
+/// The wheel over the field steps the pick with the list open too, one entry per line a turn carries, on from the row
+/// the keys previewed. It only previews: the wheel's end leaves the list open and adds no history step, Enter then
+/// commits the stepped entry once, and Escape puts the value back.
 #[trial]
-fn the_wheel_steps_the_open_select_a_line_an_entry_and_commits_when_it_stops() {
+fn the_wheel_previews_the_open_select_a_line_an_entry_and_leaves_the_commit_to_a_pick() {
     use craft_behavior::GESTURE_GAP;
     use craft_ui::testing::pointer::{moved, wheel_lines};
     use std::cell::RefCell;
     use std::rc::Rc;
+    for (close, kept) in [(Key::Enter, true), (Key::Escape, false)] {
+        let value = Rc::new(RefCell::new(1u8));
+        let steps: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+        let (held, seen) = (value.clone(), steps.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let entries =
+                [Entry::new(1u8, "One"), Entry::new(2u8, "Two"), Entry::new(3u8, "Three"), Entry::new(4u8, "Four"), Entry::new(5u8, "Five")];
+            let mut guard = held.borrow_mut();
+            let out = Select::new("Pick", Bind::bound(&mut *guard), &entries).show(ui);
+            seen.borrow_mut().extend(out.events.iter().map(step_name));
+        });
+        fixture.settle();
+        fixture.key(Key::Tab, Modifiers::NONE);
+        fixture.key(Key::ArrowDown, Modifiers::ALT);
+        fixture.settle();
+        assert!(list_open(&mut fixture), "Alt+Down opens the list");
+        let face = fixture.by_role(Role::COMBO_BOX).first().expect("the field").rect;
+        fixture.key(Key::ArrowDown, Modifiers::NONE);
+        fixture.settle();
+        assert_eq!(*value.borrow(), 2, "the keys preview Two");
+        fixture.frame(vec![moved(face.center())]);
+        fixture.frame(vec![wheel_lines(-2.0)]);
+        assert_eq!(*value.borrow(), 4, "a turn of two lines down steps two entries on from the previewed one");
+        fixture.advance(GESTURE_GAP * 2.0).idle(3);
+        assert!(list_open(&mut fixture), "the wheel's end leaves the list open");
+        assert!(!steps.borrow().iter().any(|step| *step == "commit" || *step == "cancel"), "nor ends the preview: {:?}", steps.borrow());
+        fixture.key(close, Modifiers::NONE);
+        fixture.settle();
+        assert!(!list_open(&mut fixture), "{close:?} closes the list");
+        let steps = steps.borrow();
+        let commits = steps.iter().filter(|step| **step == "commit").count();
+        if kept {
+            assert_eq!(commits, 1, "Enter commits the stepped entry once: {steps:?}");
+            assert_eq!(*value.borrow(), 4);
+        } else {
+            assert_eq!(commits, 0, "Escape commits nothing: {steps:?}");
+            assert_eq!(*value.borrow(), 1, "and puts the value back");
+        }
+    }
+}
+
+/// A wheel turn and an arrow key in one pass over the open list leave one previewed entry: the one the list leads
+/// with, so Enter commits the value the field showed.
+#[trial]
+fn a_wheel_turn_and_an_arrow_in_one_pass_preview_the_entry_enter_picks() {
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    use std::cell::RefCell;
     let value = Rc::new(RefCell::new(1u8));
-    let steps: Rc<RefCell<Vec<&'static str>>> = Rc::default();
-    let (held, seen) = (value.clone(), steps.clone());
+    let held = value.clone();
     let mut fixture = Fixture::new(move |ui| {
         let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two"), Entry::new(3u8, "Three"), Entry::new(4u8, "Four"), Entry::new(5u8, "Five")];
         let mut guard = held.borrow_mut();
-        let out = Select::new("Pick", Bind::bound(&mut *guard), &entries).show(ui);
-        seen.borrow_mut().extend(out.events.iter().map(step_name));
+        Select::new("Pick", Bind::bound(&mut *guard), &entries).show(ui);
     });
     fixture.settle();
     fixture.key(Key::Tab, Modifiers::NONE);
@@ -354,16 +400,124 @@ fn the_wheel_steps_the_open_select_a_line_an_entry_and_commits_when_it_stops() {
     let face = fixture.by_role(Role::COMBO_BOX).first().expect("the field").rect;
     fixture.key(Key::ArrowDown, Modifiers::NONE);
     fixture.settle();
-    assert_eq!(*value.borrow(), 2, "the keys preview Two");
     fixture.frame(vec![moved(face.center())]);
-    fixture.frame(vec![wheel_lines(-2.0)]);
-    assert_eq!(*value.borrow(), 4, "a turn of two lines down steps two entries on from the previewed one");
-    assert!(!steps.borrow().contains(&"commit"), "nothing commits while the wheel turns: {:?}", steps.borrow());
-    fixture.advance(GESTURE_GAP * 2.0).idle(3);
-    let steps = steps.borrow();
-    assert_eq!(steps.iter().filter(|step| **step == "commit").count(), 1, "the wheel's end commits the run once: {steps:?}");
-    assert!(!steps.contains(&"cancel"), "and puts nothing back: {steps:?}");
-    assert_eq!(*value.borrow(), 4);
+    fixture.frame(vec![wheel_lines(-2.0), key_press(Key::ArrowDown, Modifiers::NONE)]);
+    fixture.frame(vec![key_release(Key::ArrowDown, Modifiers::NONE)]);
+    let previewed = *value.borrow();
+    assert!(previewed > 2, "the pass steps on from Two: {previewed}");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    assert!(!list_open(&mut fixture), "Enter closes the list");
+    assert_eq!(*value.borrow(), previewed, "Enter picks the entry the field previewed");
+}
+
+/// A wheel turn and typed text in one pass over the open list leave one previewed entry, as with an arrow key.
+#[trial]
+fn a_wheel_turn_and_typed_text_in_one_pass_preview_the_entry_enter_picks() {
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    use std::cell::RefCell;
+    let value = Rc::new(RefCell::new(1u8));
+    let held = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two"), Entry::new(3u8, "Three"), Entry::new(4u8, "Four"), Entry::new(5u8, "Five")];
+        let mut guard = held.borrow_mut();
+        Select::new("Pick", Bind::bound(&mut *guard), &entries).show(ui);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::ALT);
+    fixture.settle();
+    assert!(list_open(&mut fixture), "Alt+Down opens the list");
+    let face = fixture.by_role(Role::COMBO_BOX).first().expect("the field").rect;
+    fixture.key(Key::ArrowDown, Modifiers::NONE);
+    fixture.settle();
+    fixture.frame(vec![moved(face.center())]);
+    // "o" leads back to One; the wheel steps on from Two.
+    fixture.frame(vec![wheel_lines(-2.0), egui::Event::Text("o".into())]);
+    fixture.settle();
+    let previewed = *value.borrow();
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    assert!(!list_open(&mut fixture), "Enter closes the list");
+    assert_eq!(*value.borrow(), previewed, "Enter picks the entry the field previewed");
+}
+
+/// Over a list a search query narrows, the wheel steps over the entries the query leaves shown: a notch passes the
+/// hidden ones, so the wheel keeps moving, and Enter picks the entry the field shows.
+#[trial]
+fn the_wheel_over_a_narrowed_list_steps_over_the_entries_the_query_hides() {
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    use std::cell::RefCell;
+    let value = Rc::new(RefCell::new(1u8));
+    let held = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two"), Entry::new(3u8, "Three"), Entry::new(4u8, "Four"), Entry::new(5u8, "Five")];
+        let mut guard = held.borrow_mut();
+        let select = Select::new("Pick", Bind::bound(&mut *guard), &entries).searchable();
+        // The search field holds focus; a free wheel scope still routes the notches over the field to the select.
+        with_env(
+            ui,
+            |set| set.wheel = Some(WheelScope::Free),
+            |ui| {
+                let _ = select.show(ui);
+            },
+        );
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::ALT);
+    fixture.settle();
+    assert!(list_open(&mut fixture), "Alt+Down opens the list");
+    let face = fixture.by_role(Role::COMBO_BOX).first().expect("the field").rect;
+    // "e" leaves One, Three and Five shown and hides Two and Four.
+    fixture.frame(vec![egui::Event::Text("e".into())]);
+    fixture.settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE);
+    fixture.settle();
+    assert_eq!(*value.borrow(), 1, "the keys preview One, the first match");
+    fixture.frame(vec![moved(face.center())]);
+    fixture.frame(vec![wheel_lines(-1.0)]);
+    fixture.settle();
+    assert_eq!(*value.borrow(), 3, "a notch down passes the hidden Two and previews Three");
+    fixture.frame(vec![wheel_lines(-1.0)]);
+    fixture.settle();
+    let shown = *value.borrow();
+    assert_eq!(shown, 5, "the next notch passes the hidden Four too");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    assert!(!list_open(&mut fixture), "Enter closes the list");
+    assert_eq!(*value.borrow(), shown, "Enter picks the entry the field showed");
+}
+
+/// A wheel notch on the pass Alt+Down opens the list steps on from the held entry, and the list leads with the
+/// entry it reached, so Enter picks it.
+#[trial]
+fn a_wheel_notch_on_the_pass_that_opens_the_list_previews_the_entry_enter_picks() {
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    use std::cell::RefCell;
+    let value = Rc::new(RefCell::new(2u8));
+    let held = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two"), Entry::new(3u8, "Three"), Entry::new(4u8, "Four"), Entry::new(5u8, "Five")];
+        let mut guard = held.borrow_mut();
+        Select::new("Pick", Bind::bound(&mut *guard), &entries).show(ui);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.settle();
+    let face = fixture.by_role(Role::COMBO_BOX).first().expect("the field").rect;
+    fixture.frame(vec![moved(face.center())]);
+    fixture.frame(vec![key_press(Key::ArrowDown, Modifiers::ALT), wheel_lines(-1.0)]);
+    fixture.frame(vec![key_release(Key::ArrowDown, Modifiers::ALT)]);
+    fixture.settle();
+    assert!(list_open(&mut fixture), "Alt+Down opens the list");
+    let previewed = *value.borrow();
+    assert!(previewed > 2, "the notch steps on from Two: {previewed}");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    assert!(!list_open(&mut fixture), "Enter closes the list");
+    assert_eq!(*value.borrow(), previewed, "Enter picks the entry the field previewed");
 }
 
 /// What an open list shows: the window, the select's field, the popup, the list, its option rows and

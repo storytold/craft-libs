@@ -75,7 +75,7 @@ pub(super) struct LabelLeaf {
     pub(super) differs: bool,
     /// The reset value as the control words it, which the dot's tooltip names; `None` names no default.
     pub(super) default: Option<String>,
-    /// The width the dot's slot takes at the end of the label, 0 without one.
+    /// The width the dot's slot takes at the end of the label ([`reset_slot`]), 0 without one.
     slot: f32,
     pub(super) icon: Option<IconSpec<'static>>,
     /// The colour the name and the glyph read in, in place of their tone; a disabled control keeps `text.disabled`.
@@ -110,6 +110,8 @@ pub(super) struct LabelLeaf {
     pub(super) named: bool,
     /// The words a short label stands for: its accessible name; `None` names it by the text it shows.
     pub(super) words: Option<String>,
+    /// The access key the name underlines while Alt is held (`SideLabel::access_key`).
+    pub(super) access_key: Option<(char, Option<usize>)>,
     double_click: bool,
     dot_click: bool,
     activated: bool,
@@ -118,6 +120,19 @@ pub(super) struct LabelLeaf {
 impl LabelLeaf {
     fn detail_run<'a>(&self, detail: &'a Label, ink: StyleColor) -> TextRun<'a> {
         TextRun::new(detail.as_str()).color(ink).wrap(Wrap::Wrap)
+    }
+
+    /// The character of the name its access key underlines in this pass: only while Alt is held, never on macOS, whose
+    /// Option types characters. The given index where the character there types the letter, else the first that does.
+    fn shown_access_key(&self, cx: &Cx<'_, Self>) -> Option<usize> {
+        let (letter, at) = self.access_key?;
+        let ctx = &cx.core.ctx;
+        if !crate::runtime::pointer::mods(ctx).alt || crate::runtime::windows::os_of(ctx).is_mac() {
+            return None;
+        }
+        let types = |c: char| c.to_uppercase().eq(letter.to_uppercase());
+        let text = cx.core.resolved.label;
+        at.filter(|at| text.chars().nth(*at).is_some_and(types)).or_else(|| text.chars().position(types))
     }
 
     /// The width the trailing content and its gap take at the end of the label.
@@ -137,6 +152,11 @@ impl LabelLeaf {
     /// Whether an icon-sized mark (the info mark or the icon) sits on the label's first line.
     fn has_lead(&self) -> bool {
         self.info.is_some() || self.icon.is_some()
+    }
+
+    /// The cell of the dot in `flow`, the label's rect: the slot without the `gap` that sets it off the text.
+    fn mark_cell(&self, flow: Flow, gap: f32) -> Rect {
+        flow.take_end((self.slot - gap).max(0.0)).0
     }
 
     fn sample() -> Self {
@@ -166,6 +186,7 @@ impl LabelLeaf {
             trailing: Vec2::ZERO,
             named: true,
             words: None,
+            access_key: None,
             double_click: false,
             dot_click: false,
             activated: false,
@@ -339,13 +360,13 @@ impl Component for LabelLeaf {
 
     fn parts(&mut self, _rect: Rect, cx: &mut PartsCx<'_, Self>) {
         if self.slot > 0.0 && self.differs {
-            let (slot, _) = cx.flow.take_end(self.slot);
+            let mark = self.mark_cell(cx.flow, cx.style.gap);
             let words = cx.env.words::<CommonWords>();
             let tip = match &self.default {
                 Some(value) => words.reset_to_value.fill(&[("value", value.as_str())]),
                 None => words.reset_to_default.as_str().to_owned(),
             };
-            cx.part(DOT, slot).sense(Sense::CLICK).state_layer().tooltip(tip).pointer_only("the Reset command");
+            cx.part(DOT, mark).sense(Sense::CLICK).state_layer().tooltip(tip).pointer_only("the Reset command");
         }
         if let Some(info) = self.info.clone() {
             // A hover-only part: it shows its tooltip and senses no press, so it needs no stop of its own; the
@@ -364,7 +385,8 @@ impl Component for LabelLeaf {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let flow = Flow::new(cx.rect, cx.core.env.direction().is_rtl());
-        let (slot, mut rest) = flow.take_end(self.slot);
+        let mark = self.mark_cell(flow, cx.style.gap);
+        let mut rest = flow.take_end(self.slot).1;
         // A hue inks the name and the glyph in place of their tone, read against the surface the label sits on; a
         // disabled control keeps `text.disabled`.
         let hue = self
@@ -391,7 +413,7 @@ impl Component for LabelLeaf {
         if !self.named {
             // The content is the label: the step shows it in the label's rect.
             if self.slot > 0.0 {
-                draw.reset_mark(&cx.style.reset, slot.center(), self.differs);
+                draw.reset_mark(&cx.style.reset, mark.center(), self.differs);
             }
             return;
         }
@@ -433,7 +455,7 @@ impl Component for LabelLeaf {
             let named = if self.link && underline.is_none() {
                 TextRun::spans(vec![Span::new(cx.core.resolved.label).underline()])
             } else {
-                TextRun::new(cx.core.resolved.label)
+                TextRun::mnemonic(cx.core.resolved.label, self.shown_access_key(cx))
             };
             let run = named.role(cx.style.name.role).color(name_ink);
             let run = if wrapped { run.wrap(Wrap::Wrap) } else { run.elide() };
@@ -470,7 +492,7 @@ impl Component for LabelLeaf {
             }
         }
         if self.slot > 0.0 {
-            draw.reset_mark(&cx.style.reset, slot.center(), self.differs);
+            draw.reset_mark(&cx.style.reset, mark.center(), self.differs);
         }
     }
 
@@ -484,6 +506,17 @@ impl Component for LabelLeaf {
             activated: self.activated,
         }
     }
+}
+
+/// The width the reset dot's slot takes at the end of the label of `side`: `space.gap.inline`, which sets the dot off
+/// the text, and the dot's cell. 0 for a label that shows no dot.
+pub(super) fn reset_slot(env: &Env, side: &SideLabel, resettable: bool) -> f32 {
+    if resettable && side.reset_dot { env.tokens.space.gap.inline + env.tokens.size.handle.sm } else { 0.0 }
+}
+
+/// The width of the reset dot's own cell in a [`reset_slot`] of `slot`: the slot without its gap, 0 without a dot.
+pub(super) fn reset_cell(env: &Env, slot: f32) -> f32 {
+    (slot - env.tokens.space.gap.inline).max(0.0)
 }
 
 /// The colon a beside label draws after its shown text in a form (`LabelScheme::Form`), unless that text ends in one:

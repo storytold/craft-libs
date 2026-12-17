@@ -13,10 +13,10 @@ use crate::buttons::face::{self, FaceLook, FaceSpec};
 use crate::buttons::icon_button::{MarkerStyle, paint_marker_on};
 use crate::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Entry, MeasureCx, Name, OverlayUi, Overlays as _, PaintUi, PartsCx,
-    Props as _, Role, SetPosition, Sizing, TooltipSpec, WordSetCx as _,
+    Props as _, Role, SetPosition, Sizing, Styled as _, TooltipSpec, WordSetCx as _,
 };
 use crate::menu::Menu;
-use crate::primitives::IconSpec;
+use crate::primitives::{IconSpec, PaintShape};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, Flags, FocusLook, Hue, IconLook, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole, UiTokens};
 use craft_behavior::{Flow, IconId, Metrics, NavShape, PartKey, PartRef, Proposal, Roving, Sense, Value};
@@ -132,9 +132,10 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
         self.position_of(value).is_some() && value != self.none.as_ref()
     }
 
-    /// The face segment `entry` wears: icon only when the entry has an icon, its word in the entry's hue.
+    /// The face segment `entry` wears: icon only when the entry has an icon, its word in the entry's hue, and the
+    /// modified dot of a [marked](Entry::marked) entry.
     fn face(entry: &Entry<T>) -> Segment {
-        Segment::new(entry.label().clone(), entry.icon_spec().cloned()).hue(entry.hue_of()).enabled(entry.is_enabled())
+        Segment::new(entry.label().clone(), entry.icon_spec().cloned()).hue(entry.hue_of()).marked(entry.is_marked()).enabled(entry.is_enabled())
     }
 
     /// The gap between neighbouring segments on a line: a strip whose segments are all icon-only packs its squares at
@@ -381,7 +382,10 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
         let count = self.segments().count();
         for (slot, (at, entry)) in self.segments().enumerate() {
             let node = access.node(Self::part(at), Role::RADIO_BUTTON);
-            node.name = Name::Text(cx.env.resolve(entry.label()).as_str().to_owned());
+            let name = cx.env.resolve(entry.label()).as_str().to_owned();
+            // A marked entry says so after its name, as its dot shows it.
+            let name = if entry.is_marked() { cx.words::<ChoiceWords>().modified.fill(&[("name", name.as_str())]) } else { name };
+            node.name = Name::Text(name);
             if let Some(description) = entry.description_text().filter(|_| entry.is_enabled()) {
                 node.description = Some(cx.env.resolve(description).as_str().to_owned());
             }
@@ -430,6 +434,10 @@ struct SegmentStyle {
     #[style(icon)]
     icon: IconLook,
     face: FaceLook,
+    /// The side of a marked segment's modified dot.
+    mark: f32,
+    /// Between a marked segment's face and its dot.
+    mark_gap: f32,
 }
 
 /// What a segment of a `Segmented` shows: a label, or an icon with the label as its tooltip and name.
@@ -445,6 +453,8 @@ struct Segment {
     icon_only: bool,
     /// The hue the word reads in while the segment is not picked.
     hue: Option<Hue>,
+    /// The segment's entry is marked as modified: a dot in the segment's ink follows its face.
+    marked: bool,
 }
 
 impl Segment {
@@ -453,12 +463,22 @@ impl Segment {
     }
 
     fn new(label: Label, icon: Option<IconSpec<'static>>) -> Self {
-        Segment { common: Common::new(), icon_only: icon.is_some(), icon, hue: None }.label(label)
+        Segment { common: Common::new(), icon_only: icon.is_some(), icon, hue: None, marked: false }.label(label)
     }
 
     fn hue(mut self, hue: Option<Hue>) -> Self {
         self.hue = hue;
         self
+    }
+
+    fn marked(mut self, marked: bool) -> Self {
+        self.marked = marked;
+        self
+    }
+
+    /// The room a marked segment keeps after its face for the dot: the gap and the dot's side; none unmarked.
+    fn mark_room(&self, style: &SegmentStyle) -> f32 {
+        if self.marked { style.mark_gap + style.mark } else { 0.0 }
     }
 
     fn spec<'s>(&'s self, label: &'s str) -> FaceSpec<'s> {
@@ -527,21 +547,35 @@ impl Component for Segment {
             text: TextLook::new(TypeRole::Label, ink.clone()),
             icon: IconLook::new(control.icon, ink),
             face: FaceLook::of(cx),
+            mark: cx.tokens.size.handle.sm,
+            mark_gap: cx.tokens.space.gap.tight,
         }
     }
 
+    /// The face's measure, and for a marked segment the dot and its gap after it.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        face::measure(cx, &self.spec(cx.resolved.label), cx.style.icon.side)
+        face::measure(cx, &self.spec(cx.resolved.label), cx.style.icon.side) + vec2(self.mark_room(&cx.style), 0.0)
     }
 
     /// A hued segment's word reads in its hue at rest, under the pointer and pressed while it is not picked; the picked
     /// ink and the disabled ink stay the style's.
+    /// A marked segment's face keeps the end of its content for the modified dot, which takes the word's ink.
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let spec = self.spec(cx.resolved.label);
+        let (dot, content) = Flow::new(cx.content_rect, cx.flow.is_rtl()).take_end(self.mark_room(&cx.style));
+        let content = if self.marked { content.rect() } else { cx.content_rect };
+        let paint_dot = |ui: &mut PaintUi<'_>, color: &Stateful<crate::style::StyleColor>| {
+            if self.marked {
+                let side = cx.style.mark.min(dot.height());
+                let center = Flow::new(dot, cx.flow.is_rtl()).take_end(side).0.center();
+                ui.draw().fill(&PaintShape::Circle(center, side / 2.0), cx.resolve(color));
+            }
+        };
         // The hue is no style key (it has no `Eq` or `Hash`), so its ink is read here, against the surface the
         // unpicked segment shows, which has no fill of its own.
         let Some(hue) = self.hue.filter(|_| cx.resolved.enabled) else {
-            face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &spec, cx.content_rect);
+            face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &spec, content);
+            paint_dot(ui, &cx.style.text.color);
             return;
         };
         let ink = ui.with_style(cx.resolved.variant, |scx| scx.hue_ink(hue, Rgba::from(scx.surface(cx.env.surface()).fill)));
@@ -550,7 +584,8 @@ impl Component for Segment {
         let (mut text, mut icon) = (cx.style.text.clone(), cx.style.icon.clone());
         text.color = color.clone();
         icon.color = color;
-        face::paint(ui, cx, (&text, &icon), &cx.style.face, &spec, cx.content_rect);
+        face::paint(ui, cx, (&text, &icon), &cx.style.face, &spec, content);
+        paint_dot(ui, &text.color);
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> egui::Response {

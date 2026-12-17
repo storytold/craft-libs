@@ -7,8 +7,8 @@ pub(crate) mod stories;
 use super::{NumberField, NumberOutput};
 use crate::buttons::ToggleButton;
 use crate::contract::{
-    Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, GlyphLabel, LabelKind, MeasureCx, Outcome, PaintUi, Props as _,
-    Remember as _, Role, SideLabel, WordSetCx as _,
+    Bind, BindMut, ColumnLead, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, GlyphLabel, LabelKind, MeasureCx, Outcome, PaintUi,
+    Props as _, Remember as _, Role, SideLabel, WordSetCx as _,
 };
 use crate::form::{FieldDecimals, SliderField, SliderFieldLayout, SliderFieldOutput};
 use crate::runtime::env::{Label, LengthUnits, UnitKind};
@@ -602,6 +602,24 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         // In the gutter layout every caption keeps the link and the gap free before it; a field without one starts past them.
         let lead = if self.layout == LinkedLayout::Gutter && self.link_room() { link_cell.width() + cx.style.metrics.gap } else { 0.0 };
         let bare = |cell: Rect| Rect::from_min_max(pos2((cell.min.x + lead).min(cell.max.x), cell.min.y), cell.max);
+        // Captions stacked in one column of cells share the widest one's width, so their fields start at one edge.
+        let widths: Vec<f32> = (0..cells.len())
+            .map(|at| {
+                let (i, scale) = self.view(lines, at);
+                match (scale, self.shown_captions()) {
+                    (Some((_, caption)), _) => ui.label_width(("scale", i), caption, &self.caption_side(None, caption)),
+                    (None, Some(captions)) => ui.label_width(("field", i), &captions[i], &self.caption_side(Some(i), &captions[i])),
+                    (None, None) => 0.0,
+                }
+            })
+            .collect();
+        let leads: Vec<ColumnLead> = cells
+            .iter()
+            .map(|cell| {
+                let stacked = cells.iter().zip(&widths).filter(|(other, _)| other.min.x == cell.min.x);
+                ColumnLead::new(lead).column(lead + stacked.fold(0.0, |widest: f32, (_, width)| widest.max(*width)))
+            })
+            .collect();
 
         // The fields are shown first, so the Tab order is the fields, then the link. The link's own pipeline reads,
         // applies and records its edit; the fields follow the state it shows after the pass, so their edits are
@@ -610,28 +628,28 @@ impl<const N: usize> Component for LinkedFields<'_, N> {
         let children: Vec<Part> = cells
             .into_iter()
             .enumerate()
-            .map(|(i, cell)| {
-                let (i, scale) = self.view(lines, i);
+            .map(|(at, cell)| {
+                let (i, scale) = self.view(lines, at);
                 if let Some((base, caption)) = scale {
                     let side = self.caption_side(None, caption);
                     if sliders {
                         let line = self.scale_slider(i, base, caption, shown[i]);
-                        Part::Slider(ui.labelled_in_column_after(("scale", i), place(cell), lead, caption.clone(), side, line))
+                        Part::Slider(ui.labelled_in_column_after(("scale", i), place(cell), leads[at], caption.clone(), side, line))
                     } else {
                         let field = self.scale_field(i, base, caption, shown[i]).scrub_by_label();
-                        Part::Number(ui.labelled_in_column_after(("scale", i), place(cell), lead, caption.clone(), side, field))
+                        Part::Number(ui.labelled_in_column_after(("scale", i), place(cell), leads[at], caption.clone(), side, field))
                     }
                 } else {
                     match (self.shown_captions(), sliders) {
                         (Some(captions), true) => {
                             let line = self.slider(i, &group, &words, cx.format(), shown[i]);
                             let side = self.caption_side(Some(i), &captions[i]);
-                            Part::Slider(ui.labelled_in_column_after(("field", i), place(cell), lead, captions[i].clone(), side, line))
+                            Part::Slider(ui.labelled_in_column_after(("field", i), place(cell), leads[at], captions[i].clone(), side, line))
                         }
                         (Some(captions), false) => {
                             let field = self.field(i, &group, &words, cx.format(), shown[i]).scrub_by_label();
                             let side = self.caption_side(Some(i), &captions[i]);
-                            Part::Number(ui.labelled_in_column_after(("field", i), place(cell), lead, captions[i].clone(), side, field))
+                            Part::Number(ui.labelled_in_column_after(("field", i), place(cell), leads[at], captions[i].clone(), side, field))
                         }
                         (None, true) => {
                             Part::Slider(ui.child(("field", i), place(bare(cell)), self.slider(i, &group, &words, cx.format(), shown[i])))

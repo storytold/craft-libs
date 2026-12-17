@@ -60,8 +60,8 @@ pub enum RowPreview {
     /// The text in a badge by the pointer.
     #[default]
     Badge,
-    /// The text inside the region a drop would take, where the target marks one ([`DragPreview::Named`]); nothing
-    /// by the pointer.
+    /// The text on a chip inside the region a drop would take, or beside it, where the target marks one
+    /// ([`DragPreview::Named`]); nothing without a mark.
     ///
     /// [`DragPreview::Named`]: crate::runtime::drag::DragPreview::Named
     Named,
@@ -255,6 +255,9 @@ pub struct CollectionProps {
     /// A plain click on the label of the only selected item, with no second click within the double-click interval,
     /// opens its rename editor (Finder and Bridge on a tile's caption).
     pub slow_click_rename: bool,
+    /// The rename editor selects the name without its extension, the text before its last dot, as a file browser
+    /// renames a file; off, it selects the whole name.
+    pub rename_selects_name: bool,
     /// A double click on the label of a renamable item opens its rename editor instead of activating it; a double
     /// click elsewhere on the row activates it, on the release.
     pub label_double_click_rename: bool,
@@ -377,6 +380,16 @@ pub struct CollectionProps {
     /// The scroll range of a collection that scrolls its own rows begins with empty room before the first row, as tall
     /// as the first row: room a drop past the first row lands in (a timeline's new track above its top video track).
     pub lead_room: bool,
+    /// The scroll bar of a collection that scrolls its own rows is docked ([`ScrollBarKind::Docked`]): a wide bar in a
+    /// gutter that cuts the rows, as a timeline's zoom bar is.
+    ///
+    /// [`ScrollBarKind::Docked`]: crate::style::ScrollBarKind::Docked
+    pub docked_bar: bool,
+    /// The docked scroll bar always shows, and dragging an end of its thumb zooms the rows: the collection reports
+    /// [`CollectionEvent::BarZoom`](super::CollectionEvent::BarZoom), and the app makes its rows taller or shorter by it.
+    pub bar_zooms: bool,
+    /// Reset the collection's unbound scroll when its containing overlay opens.
+    pub reset_scroll_on_open: bool,
 }
 
 type Payload = Arc<dyn Any + Send + Sync>;
@@ -407,11 +420,14 @@ impl DragPayload {
     }
 }
 
+/// The type-erased map a [`DragPicture`] holds: a drag of the collection's keys to the picture it shows.
+type PictureMap = Arc<dyn Fn(&dyn Any) -> Option<egui::TextureId> + Send + Sync>;
+
 /// A mapping from a row drag to the picture an item drag shows by the pointer (`RowPreview::Item`); a row the map gives
 /// `None` for shows the name chip.
 #[derive(Clone)]
 pub struct DragPicture {
-    map: Arc<dyn Fn(&dyn Any) -> Option<egui::TextureId> + Send + Sync>,
+    map: PictureMap,
 }
 
 impl DragPicture {
@@ -476,6 +492,7 @@ impl CollectionProps {
             rename: false,
             rename_column: None,
             slow_click_rename: false,
+            rename_selects_name: false,
             label_double_click_rename: false,
             rename_on_name_only: false,
             columns: Vec::new(),
@@ -522,6 +539,9 @@ impl CollectionProps {
             scroll_anchor: ScrollAnchor::Start,
             content_align: ContentAlign::Start,
             lead_room: false,
+            docked_bar: false,
+            bar_zooms: false,
+            reset_scroll_on_open: false,
         }
     }
 
@@ -543,6 +563,20 @@ impl CollectionProps {
     #[must_use]
     pub const fn lead_room(mut self, on: bool) -> Self {
         self.lead_room = on;
+        self
+    }
+
+    /// Whether the scroll bar is docked (`docked_bar`).
+    #[must_use]
+    pub const fn docked_bar(mut self, on: bool) -> Self {
+        self.docked_bar = on;
+        self
+    }
+
+    /// Whether the ends of the docked scroll bar's thumb zoom the rows (`bar_zooms`).
+    #[must_use]
+    pub const fn bar_zooms(mut self, on: bool) -> Self {
+        self.bar_zooms = on;
         self
     }
 
@@ -622,6 +656,13 @@ impl CollectionProps {
     #[must_use]
     pub const fn slow_click_rename(mut self, on: bool) -> Self {
         self.slow_click_rename = on;
+        self
+    }
+
+    /// The rename editor selects the name without its extension: the text before its last dot.
+    #[must_use]
+    pub const fn rename_selects_name(mut self, on: bool) -> Self {
+        self.rename_selects_name = on;
         self
     }
 

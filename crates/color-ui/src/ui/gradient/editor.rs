@@ -1,6 +1,5 @@
 //! [`GradientEditor`]: a gradient's stop bar with the fields of the selected marker under it.
 
-use std::marker::PhantomData;
 use std::sync::Arc;
 
 use crate::ui::{ColorPicker, ScreenPickGesture, ShownSpace};
@@ -126,10 +125,11 @@ pub struct GradientEditor<'a, P: Clone + Send + Sync + 'static = ()> {
     picker: Option<PickerSetup<'a>>,
     shared_selection: Option<Bind<'a, Option<StopRef>>>,
     sampled: Option<Srgba>,
-    drop_target: bool,
+    drop_filter: Option<Box<DropFilter<'a, P>>>,
     enabled: bool,
-    payload: PhantomData<fn() -> P>,
 }
+
+type DropFilter<'a, P> = dyn Fn(&P) -> bool + 'a;
 
 impl<'a> GradientEditor<'a> {
     /// An editor named `label` ("Gradient") of `stops`.
@@ -148,9 +148,8 @@ impl<'a> GradientEditor<'a> {
             picker: None,
             shared_selection: None,
             sampled: None,
-            drop_target: false,
+            drop_filter: None,
             enabled: true,
-            payload: PhantomData,
         }
     }
 }
@@ -235,6 +234,11 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
     /// Takes drops of `Q` payloads: while one hovers, a line marks the place; the release is reported in
     /// `dropped` and the host applies it.
     pub fn drop_target<Q: Clone + Send + Sync + 'static>(self) -> GradientEditor<'a, Q> {
+        self.drop_target_where(|_| true)
+    }
+
+    /// Takes only the `Q` payloads that `accepts` allows. The same rule controls the hover mark and the release.
+    pub fn drop_target_where<Q: Clone + Send + Sync + 'static>(self, accepts: impl Fn(&Q) -> bool + 'a) -> GradientEditor<'a, Q> {
         let GradientEditor {
             label,
             stops,
@@ -266,9 +270,8 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
             picker,
             shared_selection,
             sampled,
-            drop_target: true,
+            drop_filter: Some(Box::new(accepts)),
             enabled,
-            payload: PhantomData,
         }
     }
 
@@ -288,7 +291,7 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
             picker,
             shared_selection: mut selected,
             sampled,
-            drop_target,
+            drop_filter,
             enabled,
             ..
         } = self;
@@ -311,8 +314,8 @@ impl<'a, P: Clone + Send + Sync + 'static> GradientEditor<'a, P> {
             if let Some(sampler) = sampler {
                 bar = bar.sampler(sampler);
             }
-            if drop_target {
-                bar = bar.drop_target();
+            if let Some(accepts) = drop_filter.as_deref() {
+                bar = bar.accepts_drop(accepts);
             }
             let bar = bar.show(ui);
             let mut edit = bar.edit;

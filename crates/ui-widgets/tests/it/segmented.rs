@@ -317,3 +317,26 @@ fn text_segments_show_and_announce_their_own_descriptions() {
         }
     }
 }
+
+/// The accessible name and rect of the "Add" segment of a strip whose "Add" entry is `marked` or not.
+fn add_segment(marked: bool) -> (Option<Rect>, Option<Rect>) {
+    let mut fixture = Fixture::new(move |ui| {
+        let entries: Vec<Entry<u8>> = (0..).zip(&NAMES[..3]).map(|(at, name)| Entry::new(at, *name).marked(marked && at == 1)).collect();
+        let _ = Segmented::new("Combine", Bind::given(0_u8), &entries).layout(SegmentedLayout::Row).show(ui);
+    });
+    fixture.room(Vec2::new(600.0, 200.0)).settle();
+    (fixture.by_label("Add").map(|node| node.rect), fixture.by_label("Add, modified").map(|node| node.rect))
+}
+
+/// A marked entry's segment says ", modified" after its name and is at least as wide as the same segment unmarked,
+/// which keeps its plain name.
+#[trial]
+fn a_marked_segment_names_itself_modified_and_is_no_narrower() {
+    let (plain, plain_modified) = add_segment(false);
+    let (marked_plain, marked) = add_segment(true);
+    let plain = plain.expect("the unmarked segment is named by its label alone");
+    assert!(plain_modified.is_none(), "an unmarked segment has no modified suffix");
+    let marked = marked.expect("the marked segment's name ends with \", modified\"");
+    assert!(marked_plain.is_none(), "the marked segment is not named by its label alone");
+    assert!(marked.width() >= plain.width() - 0.5, "the marked segment is no narrower: {marked:?} against {plain:?}");
+}
