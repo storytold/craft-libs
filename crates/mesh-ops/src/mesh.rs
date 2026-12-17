@@ -105,7 +105,7 @@ const FAST_CROSS_MARGIN: f64 = 1.0 / (1u64 << 30) as f64;
 /// computed again from the corners with [`exact_cross_component`], so a component the rounded
 /// edges lose keeps its sign: for corners `(2^80, 2^80, 0)`, `(2^-80, 0, 0)` and `(1, 1, 0)` every
 /// pair of edges rounds to one direction, and the exact product `-1 + 2^-80` gives -Z.
-fn face_cross(a: Vec3, b: Vec3, c: Vec3) -> DVec3 {
+pub(crate) fn face_cross(a: Vec3, b: Vec3, c: Vec3) -> DVec3 {
     let (da, db, dc) = (a.as_dvec3(), b.as_dvec3(), c.as_dvec3());
     let (ab, bc, ca) = (db - da, dc - db, da - dc);
     let (ab2, bc2, ca2) = (ab.length_squared(), bc.length_squared(), ca.length_squared());
@@ -166,7 +166,7 @@ fn exact_cross_component(corners: [[f32; 3]; 3], i: usize, j: usize) -> f64 {
 
 /// `a + b` rounded, and the error of that rounding: the two add up to `a + b` exactly (Knuth's
 /// two-sum).
-fn two_sum(a: f64, b: f64) -> (f64, f64) {
+pub(crate) fn two_sum(a: f64, b: f64) -> (f64, f64) {
     let sum = a + b;
     let b_part = sum - a;
     let a_part = sum - b_part;

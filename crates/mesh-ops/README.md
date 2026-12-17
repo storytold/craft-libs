@@ -62,6 +62,34 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
   Sphere and torus seam endpoints have identical positions and retain distinct UV endpoints.
   Cylinder caps share exact rim positions with the side, and rounded-box faces share exact boundary positions.
   Lathe profile lengths and direction normalization use `f64` before the UVs and normals are stored as `f32`.
+- **Shapes.** `primitives::try_shape` builds a `ShapeKind` (cuboid, sphere, plane, torus, cone or
+  cylinder) from `ShapeParams`, with normals, UVs and tangents. It returns `GeomError::Invalid` for
+  a size that is not finite and positive or whose half is 0 in `f32`, a torus tube not smaller than
+  its radius or so thin that its cross-section rounds flat in `f32`, coordinates that overflow
+  `f32`, a shape with a triangle that rounds to no area or turns against its normals in `f32`,
+  and fewer than 3 segments,
+  2 sphere rings or 3 torus tube sides, or more than `primitives::MAX_SHAPE_SEGMENTS` (2,048).
+- **Triangulation.** `triangulate::triangulate` takes an outer contour and its holes as `[f64; 2]`
+  points and returns `u32` triangles over the contours in order, by ear clipping as in Eberly's
+  *Triangulation by Ear Clipping*
+  (<https://www.geometrictools.com/Documentation/TriangulationByEarClipping.pdf>). A vertex where
+  a contour goes straight on becomes a triangle without area, so every contour edge is an edge of
+  one triangle. Contours that cross or touch, a hole outside the outer contour or inside another
+  hole, repeated points, contours without area, a span over 1e150 and input past
+  `triangulate::MAX_OUTLINE_VERTICES` (1,000,000 points), `MAX_OUTLINE_CONTOURS` (10,000) or
+  `MAX_OUTLINE_WORK` (2^30 steps) return `GeomError::Invalid`. Every side-of-line decision takes
+  the exact sign of the cross product unless a product of coordinate differences falls below the
+  normal `f64` range. `triangulate::signed_area` gives twice the signed area of a contour.
+- **Outlines.** `outline::group_contours` groups closed contours into `Outline`s by nesting depth;
+  `outline::group_largest_contours` keeps the 10,000 largest instead of returning an error for
+  more. A hole may touch its outer contour when grouped, and `extrude` rejects it, so such a hole
+  has to be moved off it or merged into it first. `outline::extrude` builds a beveled solid from
+  outlines in a y-down plane: the front cap at z = 0 facing -z, the back cap at the depth facing
+  +z, with a `BevelStyle` bevel. `extrude_surfaces` splits it by `OutlineSurface`, and the
+  `_stacked` forms move it `outline::STACK_GAP` (0.02) per level towards -z before the conversion
+  to `f32`. Caps and walls share positions, so the solid is closed when welded by position. A
+  bevel that turns a cap inside out, geometry that collapses once converted to `f32`, and an
+  output over `MAX_TRIANGLES` vertices or triangles return `GeomError::Invalid`.
 - **BVH.** `Bvh` is a binned SAH tree on all three axes with a median split when no split beats a
   leaf. It answers closest-hit, any-hit and filtered ray casts, nearest-point queries and box
   queries. Ray and triangle tests run in double precision and sum a value exactly when it is too
@@ -86,7 +114,7 @@ crate has no UI, does no file or network I/O and has no `unsafe` code. File form
 `GeomError` is the error type: `OutOfMemory` for a failed reservation in an operation
 whose docs name it, and `Invalid` for every other failure. It is `#[non_exhaustive]`, so a
 `match` on it needs a `_` arm. `rayon` parallelizes the UV G-buffer, and `serde` serializes
-`OrbitCamera`; both are always on.
+`OrbitCamera` and `outline::BevelStyle`; both are always on.
 
 ## Origin
 
@@ -94,6 +122,7 @@ whose docs name it, and `Invalid` for every other failure. It is `#[non_exhausti
 |---|---|
 | `mesh.rs`, `bvh.rs`, `primitives.rs`, `gbuffer.rs`, `unwrap.rs`, `camera.rs` and their tests | TextureCraft `crates/geom` at [386630e](https://github.com/storytold/texturecraft/commit/386630ee85cb22679295b24013575d1aecb39ad2) |
 | `Mesh::subdivided` and `subdivision_shares_edge_midpoints` | MaterialCraft `crates/geom/src/mesh.rs` at [3133062](https://github.com/storytold/materialcraft/commit/3133062968b8a1566eda12a357cb06062db16687) |
+| `triangulate.rs`, `outline.rs`, `try_shape` and their moved tests | EffectCraft `crates/model/src/triangulate.rs`, `extrude.rs`, `prim.rs` and `tests.rs` at [fae7ad7](https://github.com/storytold/effectcraft/commit/fae7ad76412f29b104a4f070373020f70bd9b479) |
 
 MikkTSpace comes from the `mikktspace` crate; its notice is in [ATTRIBUTION.md](ATTRIBUTION.md).
 
@@ -103,3 +132,4 @@ MikkTSpace comes from the `mikktspace` crate; its notice is in [ATTRIBUTION.md](
 |---|---|
 | TextureCraft | `texturecraft-geom` is the source. The app switches to this crate in its own pull request. |
 | MaterialCraft | `materialcraft-geom` is the source of `subdivided`. The app switches in its own pull request. |
+| EffectCraft | `effectcraft-model`'s `triangulate`, `extrude` and `prim` modules are the source of `triangulate`, `outline` and `try_shape`. The app switches in its own pull request. |

@@ -430,6 +430,21 @@ pub enum CaretStop {
     Paragraph,
 }
 
+/// How the editor fills its selection over the host's text, which it does not draw again. An app sets it once at its
+/// root (`RootEnv::values`); the default fills it in the theme's text selection colour as it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui::runtime::env::EnvValue, craft_ui::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum EditorSelectionFill {
+    /// The theme's text selection colour (`state.text_selection`) as it is.
+    #[default]
+    Token,
+    /// The text selection colour faded to [`Opacity::SELECTION_OVER`](craft_theme::Opacity::SELECTION_OVER), so the
+    /// selected letters read through an opaque selection colour. FilmCraft's, whose themes set an opaque selection for
+    /// its fields.
+    ReadThrough,
+}
+
 /// The style of the editor: the selection fill, the caret's two strokes and the marked text's underline.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -566,7 +581,8 @@ impl Outcome for TextEditorOutput {
 ///   line, Cmd+Up and Cmd+Down to the text's start or end, Home and End to the line's edges, Shift extends any of
 ///   them. Backspace and Delete by char, Alt by word, Cmd+Backspace to the line start. Cmd+A all, Cmd+C, Cmd+X and
 ///   Cmd+V the clipboard. The host may give Tab and Shift+Tab, the word and paragraph stops, the word deletes and
-///   Copy's HTML its own rules ([`TextEditorHost::tab_keys`] and the hooks after it). Enter a line break; Cmd+Enter commits; Esc commits or cancels; Cmd+. cancels;
+///   Copy's HTML its own rules ([`TextEditorHost::tab_keys`] and the hooks after it). Enter a line break; Cmd+Enter commits, and so does a distinct physical keypad Enter when the host asks for it
+///   ([`keypad_enter_commits`](Self::keypad_enter_commits)); Esc commits or cancels; Cmd+. cancels;
 ///   Cmd+T asks the host for its Character panel. In a form field ([`mode`](Self::mode)) Tab and Shift+Tab end the
 ///   session toward the next or previous field, a press that moves focus away commits, and in a one-line field Enter commits. The
 ///   [`TextEditorCommand`]s format. In vertical text the arrows turn with the flow, the formatting keys too: Alt+Up
@@ -595,6 +611,10 @@ pub struct TextEditor<'a> {
     /// field again.
     #[prop]
     returns_focus: bool,
+    /// Whether a physical keypad Enter, where the backend reports it apart from Return, commits a canvas session
+    /// instead of breaking the line (off by default: Enter is a line break whichever key sent it). Form fields ignore it.
+    #[prop]
+    keypad_enter_commits: bool,
     /// What the editor is: the canvas text editor, or a one-line or multi-line form field.
     #[prop]
     mode: EditorMode,
@@ -625,6 +645,7 @@ impl<'a> TextEditor<'a> {
             smart_quotes: None,
             esc_commits: true,
             returns_focus: true,
+            keypad_enter_commits: false,
             mode: EditorMode::Canvas,
             click_runs: ClickRuns::Lines,
             masked: false,
@@ -738,6 +759,7 @@ fn apply_steps(
     edits: &mut Edits<'_>,
     steps: Vec<EditorStep<TextEditorCommand>>,
     mode: EditorMode,
+    keypad_enter_commits: bool,
     masked: bool,
     pasted: Option<&str>,
     fallback: Rect,
@@ -775,6 +797,9 @@ fn apply_steps(
                 ending = edits.session.preedit.clone();
             }
             EditorInput::Text(text) => edits.done.changed |= edits.insert_typed(&text),
+            EditorInput::Newline { keypad: true, .. } if keypad_enter_commits && mode == EditorMode::Canvas => {
+                edits.command(TextEditorCommand::Commit, &mut character_panel);
+            }
             EditorInput::Newline { .. } if edits.session.preedit.is_none() && mode.multiline() => {
                 edits.done.changed |= edits.insert_text("\n", EditKind::Typed);
             }
@@ -838,17 +863,25 @@ impl Component for TextEditor<'_> {
         if self.returns_focus { Self::FOCUS_SCOPE } else { FocusPolicy::NONE }
     }
 
-    /// The canvas editor of a host without Tab keys types Tab, and Shift+Tab moves the focus out of it.
+    /// The canvas editor of a host without Tab keys types Tab, and Shift+Tab moves the focus out of it. A lone Alt in the
+    /// canvas editor does nothing (`KeyUse::quiet_alt`): Alt is a modifier of its own keys, so a tap of it refuses
+    /// nothing and plays no alert. A form field's lone Alt still alerts, as in the other fields that hold drafts.
     fn keys(&self) -> KeyUse {
-        if self.mode.takes_tab() && !self.host_tabs { Self::KEYS.with_shift_tab_leaves() } else { Self::KEYS }
+        let keys = if self.mode == EditorMode::Canvas { Self::KEYS.with_quiet_alt() } else { Self::KEYS };
+        if self.mode.takes_tab() && !self.host_tabs { keys.with_shift_tab_leaves() } else { keys }
     }
 
     fn style(cx: &StyleCx<'_>, _: TextEditorStyleKey) -> TextEditorStyle {
         let overlay = &cx.tokens.color.overlay;
         TextEditorStyle {
             metrics: Metrics::new(),
-            selection: cx.color(cx.tokens.color.state.text_selection),
-            caret: cx.color(overlay.stroke),
+            // The selection is filled over the host's text, which the editor does not draw again: an app whose
+            // selection colour is opaque fades it so the selected letters read through it.
+            selection: cx.color(match cx.env::<EditorSelectionFill>() {
+                EditorSelectionFill::Token => cx.tokens.color.state.text_selection,
+                EditorSelectionFill::ReadThrough => cx.tokens.color.state.text_selection.faded(craft_theme::Opacity::SELECTION_OVER),
+            }),
+            caret: cx.color(overlay.caret),
             halo: cx.color(overlay.halo),
             underline: cx.color(cx.tokens.color.accent.solid),
         }
@@ -856,6 +889,12 @@ impl Component for TextEditor<'_> {
 
     fn sense(&self) -> Sense {
         Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK | Sense::FOCUS | Sense::TAKE_FOCUS
+    }
+
+    /// The caret's halo is centred on the caret, which stands on the rect's edge at either end of a line: in a text box
+    /// at a point, a rect with no width, the caret is all there is to draw.
+    fn paint_outset(tokens: &craft_ui::style::UiTokens) -> f32 {
+        tokens.stroke.thick / 2.0
     }
 
     fn measure(&mut self, _cx: &MeasureCx<'_, Self>) -> Vec2 {
@@ -886,7 +925,7 @@ impl Component for TextEditor<'_> {
         let press = *cx.press();
         let now = cx.now();
         let pasted = pasted_text(cx, &steps);
-        let (mode, masked) = (self.mode, self.masked);
+        let (mode, masked, keypad_enter_commits) = (self.mode, self.masked, self.keypad_enter_commits);
         let mut session = std::mem::take(cx.memory::<Session>());
         let mut edits = Edits {
             host: &mut *self.host,
@@ -896,13 +935,15 @@ impl Component for TextEditor<'_> {
             esc_commits: self.esc_commits,
             done: Default::default(),
         };
+        // The host's text changed since the last pass by an edit from outside the editor (an undo, a command).
+        let edited_outside = edits.session.seen.is_some_and(|seen| seen != fingerprint(edits.host.text()));
         edits.reconcile();
         if edits.session.last_selection.is_some_and(|last| last != before) {
             edits.end_composition();
         }
         let fallback = space.doc_rect(cx.rect);
 
-        let (copied, character_panel) = apply_steps(&mut edits, steps, mode, masked, pasted.as_deref(), fallback);
+        let (copied, character_panel) = apply_steps(&mut edits, steps, mode, keypad_enter_commits, masked, pasted.as_deref(), fallback);
         // runtime::pointer::begin feeds only this pass's presses, so a second pass repeats no click. A press is the
         // pass's last pointer event (H0), after its editor input.
         match press.phase {
@@ -916,11 +957,6 @@ impl Component for TextEditor<'_> {
         // A primary press elsewhere on the canvas keeps the marked text as typed, as a press on the text does. A
         // secondary press leaves the session open: the canvas menu it opens acts on the live edit.
         if canvas_space(&cx.env).is_some_and(|space| space.background().pressed == Some(craft_behavior::PointerButton::Primary)) {
-            edits.end_composition();
-            edits.session.dragging = None;
-            edits.done.commit = true;
-        }
-        if mode != EditorMode::Canvas && cx.editor_commit_requested() {
             edits.end_composition();
             edits.session.dragging = None;
             edits.done.commit = true;
@@ -947,6 +983,15 @@ impl Component for TextEditor<'_> {
                 }
             }
         }
+        // A commit asked from outside the editor (a chord fired at the app, a close) commits the draft, unless a key of
+        // the pass already ended the session: an Escape that cancels or a Tab that moves on ends it as it says, though
+        // a chord in the same frame asked for a commit, as a text part's own end outranks an asked commit.
+        let key_ended = edits.done.cancel || edits.done.next || edits.done.previous;
+        if mode != EditorMode::Canvas && cx.editor_commit_requested() && !key_ended {
+            edits.end_composition();
+            edits.session.dragging = None;
+            edits.done.commit = true;
+        }
         // The canvas editor of a host with its own Tab keeps Shift+Tab beside the Tab it types, for the host to take (an
         // outdent); it never moves the focus out of the session.
         if mode.takes_tab() && self.host_tabs {
@@ -961,9 +1006,14 @@ impl Component for TextEditor<'_> {
         }
         let selection = edits.selection;
         let done = edits.done;
-        if done.changed || selection != before {
+        // Any edit restarts the blink, the editor's own or one from outside; so do a session's first pass and a pass
+        // that gains the focus, so a new caret shows at once rather than in whatever phase the pass clock is in.
+        let focused = cx.is_focused();
+        let gained = focused && !edits.session.focused;
+        if done.changed || edited_outside || selection != before || edits.session.last_selection.is_none() || gained {
             edits.session.blink_start = now;
         }
+        edits.session.focused = focused;
         edits.session.seen = Some(fingerprint(edits.host.text()));
         edits.session.last_selection = Some(selection);
         let vertical = edits.host.vertical();
@@ -974,7 +1024,8 @@ impl Component for TextEditor<'_> {
         }
         show_i_beam(cx, &press.phase, vertical);
         if done.changed {
-            cx.propose(selection);
+            // Every text change is an `Update`, also one that leaves the selection where it was.
+            cx.propose_changed(selection);
         } else if selection != before {
             if cx.gesture().is_some_and(|phase| matches!(phase, GesturePhase::Begin | GesturePhase::Update)) {
                 cx.propose(selection);

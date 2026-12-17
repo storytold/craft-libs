@@ -1,7 +1,6 @@
 //! The Select and Mask canvas tool: the gesture state, the edits it builds and the `CanvasTool` impl.
 
 use craft_behavior::geometry::draft::{DraftEvent, DraftKind, DraftPoint, DraftReach, OutlineDraft};
-use craft_behavior::geometry::turn_to_45;
 use craft_behavior::kurbo::Point;
 use craft_behavior::{CancelReason, Cursor, CursorBadge, CursorIcon, GestureId, PaintedCursor, PointerButton};
 use craft_keymap::Mods;
@@ -288,15 +287,13 @@ impl SelectMaskCanvasTool<'_> {
         }
     }
 
-    /// The resize's readout beside the pointer. Only the Brush has a hardness to show.
+    /// The resize's readout beside the circle's centre. Only the Brush has a hardness to show.
     fn resize_readout(&self, cx: &mut ToolContext<'_>) {
         if self.tool != SelectMaskTool::Brush {
             return;
         }
         let rows = self.canvas.resize.readout_rows(&cx.units(), &cx.words::<CanvasControlWords>());
-        if !rows.is_empty() {
-            cx.hud(rows);
-        }
+        self.canvas.resize.show_readout(cx, rows);
     }
 
     fn begin_resize(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
@@ -472,13 +469,8 @@ impl CanvasTool for SelectMaskCanvasTool<'_> {
         // polygon's rubber band).
         let Some(space) = cx.space() else { return };
         let Some(draft) = self.canvas.polygon.as_mut() else { return };
-        let mut at = DraftPoint::new(space.view.to_doc(pointer.pos), pointer.mods, space.view.zoom);
-        if pointer.mods.shift
-            && !pointer.mods.alt
-            && let Some(&last) = draft.points().last()
-        {
-            at.at = turn_to_45(last, at.at);
-        }
+        // The draft applies Shift's step itself, as it does for the press.
+        let at = DraftPoint::new(space.view.to_doc(pointer.pos), pointer.mods, space.view.zoom);
         if draft.hover(at).is_some() {
             cx.request_repaint();
         }

@@ -2,7 +2,7 @@
 
 use super::hit::{CaptionRegions, HitSink, with_exclusive};
 use super::native::{WindowAction, act};
-use super::placement::placement_of;
+use super::placement::{StandardRestart, placement_of};
 use super::shell::{base_shell, shell_of, window_info};
 use super::spec::frame_of;
 use super::{Record, keep_root_frame, shared};
@@ -18,6 +18,7 @@ use craft_host::target::{Caps, ShellInfo, WindowKind, WindowState};
 use craft_keymap::{Chord, Key, Mods};
 use craft_window::desktop::Desktop;
 use craft_window::policy::{Decision, Frame, LayoutWatch};
+use craft_window::system::HeldButtons;
 use egui::{Context, Id, Pos2, Rect, Vec2, ViewportId};
 
 /// What the OS tells about a window, in desktop points.
@@ -43,8 +44,13 @@ pub struct WindowFacts {
 pub enum KeyEquivalent {
     /// The press of `chord`. The platform delivers the key-up itself.
     Press(Chord),
-    /// A press and its release of `chord`: a click that stands for the key, so no key-up follows.
+    /// A press and its release of `chord`: a click that stands for the key, or a key equivalent whose key-up never
+    /// reaches egui (AppKit took its key-down, and egui-winit passes on no key-up of a key-down it didn't deliver).
+    /// A key-up of the key already in the input stands for the release.
     Tap(Chord),
+    /// A [`KeyEquivalent::Tap`] whose press is the auto-repeat of the held key, so the key stage's repeat rules apply
+    /// to it.
+    Repeat(Chord),
     /// The platform's copy command: egui's copy event.
     Copy,
     /// The platform's cut command: egui's cut event.
@@ -66,6 +72,12 @@ impl WindowHost {
     /// The viewport the running pass is for.
     pub fn current(&self) -> ViewportId {
         pass::current_viewport(&self.ctx)
+    }
+
+    /// The number of the root window's frame, which a child window's pass shares.
+    #[doc(hidden)]
+    pub fn root_frame(&self) -> u64 {
+        pass::root_frame_nr(&self.ctx)
     }
 
     /// The shell as the running viewport sees it.
@@ -96,9 +108,14 @@ impl WindowHost {
         viewports::current(&self.ctx).visible
     }
 
-    /// Runs and paints the next pass even while the window is hidden; holds for one frame.
+    /// Runs and paints the next pass even while the window is hidden; holds for one frame. On macOS it also orders
+    /// the app's windows to the front without activating the app, so the painted window is on screen while the
+    /// focus stays with the app the user is in.
     pub fn paint_while_hidden(&self) {
         viewports::paint_while_hidden(&self.ctx, crate::runtime::egui::pass::current_viewport(&self.ctx));
+        // Whether the windows came forward changes nothing here: the pass runs either way. The function does nothing
+        // off macOS, as craft-window's other `mac` calls.
+        let _ = craft_window::mac::order_front_without_activating();
     }
 
     /// Issues one screenshot of `viewport`: a fresh slot bounded to `max_image_bytes` for its one image, and a pass of
@@ -156,12 +173,17 @@ impl WindowHost {
     /// `None` while AccessKit is off or before the viewport has run.
     pub fn access_tree(&self, viewport: ViewportId) -> Option<std::sync::Arc<crate::runtime::egui::access::AccessTree>> {
         crate::runtime::egui::access::settled_tree(&self.ctx, viewport)
-            .map(|update| std::sync::Arc::new(crate::runtime::egui::access::AccessTree::new(update)))
     }
 
-    /// Queues the release of what `released` names, at `at` or where the injected pointer is.
+    /// Queues the release of what `released` names, at `at` or where the injected pointer is: a button, a key,
+    /// `Released::Files` (the held file hover ends with no drop) or `Released::All` (everything, the hover too).
     pub fn inject_release(&self, viewport: ViewportId, at: Option<Pos2>, released: Released) {
         injected::inject_release(&self.ctx, viewport, at, released);
+    }
+
+    /// The paths of the file hover `viewport` holds, as of its running pass (empty when none).
+    pub fn injected_files(&self, viewport: ViewportId) -> Vec<std::path::PathBuf> {
+        injected::injected_files(&self.ctx, viewport)
     }
 
     /// Queues one pointer step in `viewport` as a device would send it, one pass per event, with the pen's reading
@@ -231,7 +253,10 @@ impl WindowHost {
     }
 
     /// Hovers the files over `at` and, with `drop`, drops them in the following injected step, through the same
-    /// hovered and dropped file input a window's drag session fills.
+    /// hovered and dropped file input a window's drag session fills. Without `drop` the hover is held: every pass of
+    /// `viewport` reads the paths as hovered files until a drop, [`inject_release`](Self::inject_release) of
+    /// `Released::Files` or `Released::All`, a focus loss or the end of injection. `drop` with no path drops the held
+    /// hover; with nothing held, no path queues nothing.
     pub fn inject_files(&self, viewport: ViewportId, at: Option<Pos2>, paths: Vec<std::path::PathBuf>, drop: bool) {
         injected::inject_files(&self.ctx, viewport, at, paths, drop);
     }
@@ -341,6 +366,13 @@ impl WindowHost {
         act(&self.ctx, viewport, action)
     }
 
+    /// The root's Standard placement before its current full-screen entry, available after the
+    /// integration has called `Context::on_exit`. An app can use it in its final save to restart
+    /// windowed. It is absent during ordinary saves or if the root had no observed Standard state.
+    pub fn standard_for_graceful_restart(&self) -> Option<StandardRestart> {
+        shared(&self.ctx, |shared| shared.standard_restart.for_graceful_restart())
+    }
+
     /// The system pointer in desktop points, as the platform tells it or, failing that, as the window a drag
     /// started in saw it.
     pub fn desktop_pointer(&self) -> Option<Pos2> {
@@ -352,6 +384,18 @@ impl WindowHost {
     pub fn main_window_handle(&self) -> Option<std::num::NonZeroIsize> {
         // The root window's OS window comes from eframe's handle (`route_root`), read through `HasWindowHandle`.
         PerViewport::<Record>::with(&self.ctx, ViewportId::ROOT, |record| record.native.clone())?.raw_handle()
+    }
+
+    /// The Win32 HWND of the given viewport's window, for owning a native dialog. Returns
+    /// `None` if the viewport has no native window handle.
+    pub fn native_window_handle(&self, viewport: ViewportId) -> Option<std::num::NonZeroIsize> {
+        if viewport == ViewportId::ROOT {
+            return self.main_window_handle();
+        }
+        if !self.is_open(viewport) {
+            return None;
+        }
+        super::native::native_of(&self.ctx, viewport)?.raw_handle()
     }
 
     /// Moves the system pointer to `to` in desktop points; false where the platform cannot.
@@ -371,13 +415,13 @@ impl WindowHost {
     /// takes from the windows (a native menu's key equivalent) belongs to it, or to the main window
     /// ([`key_equivalent_window`](Self::key_equivalent_window)).
     pub fn key_window(&self) -> ViewportId {
-        viewports::key_window(&self.ctx)
+        let key = viewports::key_window(&self.ctx);
+        PerViewport::<Record>::with_existing(&self.ctx, key, |record| record.opener.filter(|_| record.lifted)).flatten().unwrap_or(key)
     }
 
-    /// Whether a text field has the keys in [`key_window`](Self::key_window), as its last pass ended: the focused
-    /// stop types text, or egui focus is on a text edit the app drew itself.
+    /// Whether a text field has the keys in [`key_window`](Self::key_window), as its last pass ended.
     pub fn typing(&self) -> bool {
-        crate::runtime::focus::typing(&self.ctx, self.key_window())
+        crate::runtime::focus::typing_in_field(&self.ctx, self.key_window())
     }
 
     /// The window a native menu's key equivalent goes to as a key press: the [`key_window`](Self::key_window), except
@@ -391,12 +435,22 @@ impl WindowHost {
     }
 
     /// `previous` (or a new record) updated to where `viewport`'s window is, recorded as an app window's saved
-    /// placement is: where it last reported itself, or where the app last sent it. A caller that places the window at
-    /// this placement sends it nothing. `None` before the window has reported its rect and scale.
+    /// placement is: where it last reported itself, or where the app last sent it. Its sizes and points are egui's, at
+    /// the interface zoom, where the placement store keeps an app window's at zoom 1. A caller that places the window
+    /// at this placement sends it nothing. `None` before the window has reported its rect and scale.
     #[doc(hidden)]
     pub fn placement(&self, viewport: ViewportId, previous: Option<Placement>) -> Option<Placement> {
         let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
         placement_of(&self.ctx, &super::viewport::at_known(&self.ctx, viewport, facts), previous)
+    }
+
+    /// The placement after the child's changed geometry is recorded, without overlaying commands queued earlier
+    /// in this root frame. Unchanged report axes retain their known values. Used to merge app edits with new OS
+    /// geometry before correcting commands already sent in this frame.
+    #[doc(hidden)]
+    pub fn observed_placement(&self, viewport: ViewportId, previous: Option<Placement>) -> Option<Placement> {
+        let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
+        placement_of(&self.ctx, &super::viewport::at_recorded(&self.ctx, viewport, facts, false), previous)
     }
 
     /// The connected monitors, in desktop pixels; none where the platform does not list them.
@@ -434,6 +488,24 @@ impl WindowHost {
         sent & act(&self.ctx, viewport, WindowAction::SetInnerSize(inner))
     }
 
+    /// After `viewport`'s pass, sends its window to position `pos` and inner size `size`, within its size limits, where
+    /// they differ from its known place with the latest position and size sent in this root frame. `None` skips that
+    /// value. The host skips both while the window is minimized, maximized or full screen, or during a move gesture.
+    /// Returns the clamped size even when no size command goes out, or `None` if `size` was omitted.
+    #[doc(hidden)]
+    pub fn keep_merged(&self, viewport: ViewportId, pos: Option<Pos2>, size: Option<Vec2>) -> Option<Vec2> {
+        self.keep_merged_with_status(viewport, pos, size).1
+    }
+
+    /// Like [`Self::keep_merged`], returning whether all requested geometry was accepted alongside the clamped size.
+    /// An unknown or held window returns false. A request for a supported value the window already has succeeds
+    /// without a command. On a backend without window positions, a position request returns false and any requested
+    /// size is handled independently.
+    #[doc(hidden)]
+    pub fn keep_merged_with_status(&self, viewport: ViewportId, pos: Option<Pos2>, size: Option<Vec2>) -> (bool, Option<Vec2>) {
+        super::viewport::keep_merged(&self.ctx, viewport, pos, size)
+    }
+
     /// The viewport of the container `id` while its window is open.
     pub fn viewport_of(&self, id: Id) -> Option<ViewportId> {
         let viewport = viewports::viewport_id(id);
@@ -447,13 +519,17 @@ impl WindowHost {
     }
 
     /// The shown windows under the desktop point `at`, the topmost first (the order of [`Self::viewport_at`]). A
-    /// minimized window, a window the app's state hides and a window waiting for its first pass are not listed.
+    /// minimized window, a window the app's state hides and a window waiting for its first pass are not listed, and
+    /// neither is one that only shows a layer of another window above the palettes.
     pub fn viewports_at(&self, at: Pos2) -> Vec<ViewportId> {
         let stacking = shared(&self.ctx, |shared| shared.stacking.clone());
         let mut under: Vec<(ViewportId, WindowFacts)> = viewports::reported(&self.ctx)
             .into_iter()
             .filter(|(viewport, _)| {
-                !PerViewport::<Record>::with_existing(&self.ctx, *viewport, |record| record.hidden || record.awaiting_first_paint).unwrap_or(false)
+                !PerViewport::<Record>::with_existing(&self.ctx, *viewport, |record| {
+                    record.is_hidden() || record.awaiting_first_paint || record.lifted
+                })
+                .unwrap_or(false)
             })
             .filter_map(|(viewport, _)| self.facts(viewport).map(|facts| (viewport, facts)))
             .filter(|(_, facts)| facts.state != WindowState::Minimized && facts.outer.unwrap_or(facts.inner).contains(at))
@@ -515,7 +591,10 @@ impl WindowHost {
     /// resize and caption hits. The window's move and resize parts still register, as the exclusive parts the sink
     /// reads, and a press on them starts no app move.
     pub fn install_hit_sink(&self, viewport: ViewportId) -> HitSink {
-        PerViewport::<Record>::with(&self.ctx, viewport, |record| record.sink.get_or_insert_with(|| HitSink::linked(&self.ctx, viewport)).clone())
+        PerViewport::<Record>::with(&self.ctx, viewport, |record| {
+            let lifted = record.lifted;
+            record.sink.get_or_insert_with(|| HitSink::linked(&self.ctx, viewport, lifted)).clone()
+        })
     }
 
     /// The desktop pointer in the coordinates of `viewport`, when it lies inside that window.
@@ -541,6 +620,25 @@ impl WindowHost {
     pub(crate) fn desktop_in(&self, viewport: ViewportId, desktop: Pos2) -> Option<Pos2> {
         let inner = self.inner_on_desktop(viewport)?;
         inner.contains(desktop).then(|| Pos2::ZERO + (desktop - inner.min))
+    }
+
+    /// The native pointer in this window's coordinates, using the window's scale when the system gave pixels.
+    pub(crate) fn system_pointer_in(&self, viewport: ViewportId) -> Option<Pos2> {
+        let pixels = shared(&self.ctx, |shared| shared.system_pointer_pixels);
+        let desktop = match pixels {
+            Some(pixels) => {
+                let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
+                let zoom = facts.zoom.unwrap_or_else(|| self.ctx.zoom_factor());
+                pixels / (desktop_scale_of(&self.ctx, &facts) * zoom)
+            }
+            None => system_pointer(&self.ctx)?,
+        };
+        self.desktop_in(viewport, desktop)
+    }
+
+    /// Whether the system sampled the pointer, including when only its physical pixels are available.
+    pub(crate) fn has_system_pointer(&self) -> bool {
+        shared(&self.ctx, |shared| shared.system_pointer.is_some() || shared.system_pointer_pixels.is_some())
     }
 
     /// The inner rect of `viewport`'s window on the desktop, as the window last reported it.
@@ -600,8 +698,6 @@ pub(crate) fn note_source_pointer(ctx: &Context, viewport: ViewportId, local: Op
     }
 }
 
-/// Records the desktop pointer of a move the app runs of `viewport`'s window: the pressed point of the window where the
-/// move last put it. `None` once the move ends.
 /// The system's pointer in desktop points as the pass began, `None` where the platform does not tell it. Unlike
 /// [`WindowHost::desktop_pointer`] it never falls back to a drag's own pointer, so a window moved after it does not
 /// feed its own place back into the move.
@@ -609,8 +705,25 @@ pub(crate) fn system_pointer(ctx: &Context) -> Option<Pos2> {
     shared(ctx, |shared| shared.system_pointer)
 }
 
+/// Whether the system reported the primary button down as the pass began; `false` where the platform does not tell.
+pub(crate) fn system_primary_held(ctx: &Context) -> bool {
+    shared(ctx, |shared| shared.system_buttons.is_some_and(|held| held.contains(HeldButtons::PRIMARY)))
+}
+
+/// Records the desktop pointer of a move the app runs of `viewport`'s window: the pressed point of the window where the
+/// move last put it. `None` once the move ends.
 pub(crate) fn note_moved_pointer(ctx: &Context, viewport: ViewportId, desktop: Option<Pos2>) {
     PerViewport::<Record>::with(ctx, viewport, |record| record.moved_pointer = desktop);
+}
+
+/// Ends a tracked OS move of `viewport`'s window ([`Shared::tracked_move`](super::Shared::tracked_move)) when the
+/// window's move gesture ends.
+pub(crate) fn end_tracked_move(ctx: &Context, viewport: ViewportId) {
+    shared(ctx, |shared| {
+        if shared.tracked_move == Some(viewport) {
+            shared.tracked_move = None;
+        }
+    });
 }
 
 /// Forgets the drag's pointer once the session ends.

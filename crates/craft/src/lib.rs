@@ -32,6 +32,8 @@ pub use craft_audio as audio;
 pub use craft_audio_dsp as audio_dsp;
 #[cfg(feature = "automation")]
 pub use craft_automation as automation;
+#[cfg(feature = "avid-media-composer")]
+pub use craft_avid_media_composer as avid_media_composer;
 pub use craft_behavior as behavior;
 #[cfg(feature = "ber")]
 pub use craft_ber as ber;
@@ -113,6 +115,8 @@ pub use craft_ease as ease;
 pub use craft_ecproj_format as ecproj_format;
 #[cfg(feature = "elf")]
 pub use craft_elf as elf;
+#[cfg(feature = "embroidery")]
+pub use craft_embroidery as embroidery;
 #[cfg(feature = "eps")]
 pub use craft_eps as eps;
 #[cfg(feature = "epub")]
@@ -137,12 +141,18 @@ pub use craft_figma_rest as figma_rest;
 pub use craft_file_formats as file_formats;
 #[cfg(feature = "file-import")]
 pub use craft_file_import as file_import;
+#[cfg(feature = "fill-blend")]
+pub use craft_fill_blend as fill_blend;
 #[cfg(feature = "flags")]
 pub use craft_flags as flags;
 #[cfg(feature = "flow")]
 pub use craft_flow as flow;
 #[cfg(feature = "font-catalog")]
 pub use craft_font_catalog as font_catalog;
+#[cfg(feature = "font-features")]
+pub use craft_font_features as font_features;
+#[cfg(feature = "font-info")]
+pub use craft_font_info as font_info;
 #[cfg(feature = "font-manager")]
 pub use craft_font_manager as font_manager;
 #[cfg(feature = "font-os-windows")]
@@ -203,6 +213,8 @@ pub use craft_image_codecs as image_codecs;
 pub use craft_imaging as imaging;
 #[cfg(feature = "indd")]
 pub use craft_indd as indd;
+#[cfg(feature = "insv")]
+pub use craft_insv as insv;
 #[cfg(feature = "ipc")]
 pub use craft_ipc as ipc;
 #[cfg(feature = "ipp")]
@@ -267,6 +279,10 @@ pub use craft_metafile as metafile;
 pub use craft_midi as midi;
 #[cfg(feature = "mime")]
 pub use craft_mime as mime;
+#[cfg(feature = "naming")]
+pub use craft_naming as naming;
+#[cfg(feature = "nest")]
+pub use craft_nest as nest;
 #[cfg(feature = "nightly")]
 pub use craft_nightly as nightly;
 #[cfg(feature = "odf")]
@@ -323,12 +339,16 @@ pub use craft_prc as prc;
 pub use craft_prepress as prepress;
 #[cfg(feature = "press-print")]
 pub use craft_press_print as press_print;
+#[cfg(feature = "preview-policy")]
+pub use craft_preview_policy as preview_policy;
 #[cfg(feature = "print")]
 pub use craft_print as print;
 #[cfg(feature = "proof")]
 pub use craft_proof as proof;
 #[cfg(feature = "proto")]
 pub use craft_proto as proto;
+#[cfg(feature = "prproj")]
+pub use craft_prproj as prproj;
 #[cfg(feature = "ps")]
 pub use craft_ps as ps;
 #[cfg(feature = "psd")]

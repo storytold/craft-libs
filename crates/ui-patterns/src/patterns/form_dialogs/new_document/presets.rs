@@ -23,6 +23,7 @@ const DEFAULT_RESOLUTION: f64 = 300.0;
 const DEFAULT_SIZE: PixelSize = PixelSize::new(2100, 1500);
 /// The least and greatest resolution, in pixels per inch.
 const RESOLUTION_LIMIT: f64 = 30_000.0;
+const MILLIMETRES_PER_INCH: f64 = 25.4;
 
 /// The units the Width and Height lists offer (Photoshop's New Document has no percent).
 pub(super) const SIZE_UNITS: [UnitKind; 6] =
@@ -166,6 +167,10 @@ pub struct DocumentOptions {
     /// `NewDocumentDialog::custom_pixel_aspects`.
     #[serde(default = "square_pixels")]
     pub pixel_aspect: String,
+    /// The paper, `[width, height]` in inches, that the size was rounded from: an ISO preset's page. The size fields
+    /// show it exactly while the pixels still round from it; `None` for every other size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper: Option<[f64; 2]>,
 }
 
 impl Default for DocumentOptions {
@@ -183,6 +188,7 @@ impl Default for DocumentOptions {
             background: BackgroundContents::White,
             artboard: false,
             pixel_aspect: square_pixels(),
+            paper: None,
         }
     }
 }
@@ -227,7 +233,8 @@ impl DocumentOptions {
 
     /// The fields that show these settings: the size, resolution and units, with `points_per_inch` points in an inch.
     pub(super) fn linked(&self, points_per_inch: f64) -> LinkedSize {
-        let mut linked = LinkedSize::new(self.size).opening_resolution(self.pixels_per_inch).points_per_inch(points_per_inch).chain(false);
+        let mut linked =
+            LinkedSize::new(self.size).opening_resolution(self.pixels_per_inch).points_per_inch(points_per_inch).chain(false).paper(self.paper);
         linked.set_unit(self.unit);
         linked.set_resolution_unit(self.resolution_unit);
         linked
@@ -247,6 +254,7 @@ impl DocumentOptions {
         self.pixels_per_inch = linked.pixels_per_inch();
         self.unit = linked.unit();
         self.resolution_unit = linked.resolution_unit();
+        self.paper = linked.paper_size();
     }
 }
 
@@ -268,12 +276,15 @@ pub struct DocumentPreset {
     pub artboard: bool,
     /// A print preset sized in pixels (a pixel grid): it shows and applies its pixels, at the app's print resolution.
     pub pixel_sized: bool,
+    /// The paper, `[width, height]` in inches, that the pixels are rounded from; see
+    /// [`millimetres`](Self::millimetres).
+    pub paper: Option<[f64; 2]>,
 }
 
 impl DocumentPreset {
     /// The card `id`, named `name` in English, for a page of `width` x `height` pixels at `pixels_per_inch`.
     pub const fn new(id: &'static str, name: &'static str, width: u32, height: u32, pixels_per_inch: f64) -> Self {
-        Self { id, name, width, height, pixels_per_inch, artboard: false, pixel_sized: false }
+        Self { id, name, width, height, pixels_per_inch, artboard: false, pixel_sized: false, paper: None }
     }
 
     /// The card turns Artboards on when picked.
@@ -288,6 +299,14 @@ impl DocumentPreset {
     #[must_use]
     pub const fn pixel_sized(mut self) -> Self {
         self.pixel_sized = true;
+        self
+    }
+
+    /// The card's paper is `width` x `height` millimetres, which its pixels are rounded from: the fields show the paper
+    /// exactly, and another print resolution rounds the pixels from the paper.
+    #[must_use]
+    pub const fn millimetres(mut self, width: f64, height: f64) -> Self {
+        self.paper = Some([width / MILLIMETRES_PER_INCH, height / MILLIMETRES_PER_INCH]);
         self
     }
 
@@ -309,7 +328,7 @@ impl DocumentPreset {
         if self.width == self.height || (self.height > self.width) == portrait {
             return self.clone();
         }
-        DocumentPreset { width: self.height, height: self.width, ..self.clone() }
+        DocumentPreset { width: self.height, height: self.width, paper: self.paper.map(|[width, height]| [height, width]), ..self.clone() }
     }
 
     /// The preset as settings: the unit (inches for print, pixels for screen and pixel-sized presets) and the
@@ -317,13 +336,16 @@ impl DocumentPreset {
     /// preset's pixels.
     pub fn options(&self, print_ppi: f64, screen_ppi: f64) -> DocumentOptions {
         let inches = self.in_inches();
+        let paper = self.paper.filter(|_| inches);
         let wanted = if self.is_print() { print_ppi } else { screen_ppi };
         let (width, height, pixels_per_inch) = if !(wanted.is_finite() && wanted > 0.0) {
             (self.width, self.height, self.pixels_per_inch)
         } else if inches {
             let scale = wanted / self.pixels_per_inch;
-            let pixels = |side: u32| (f64::from(side) * scale).round().clamp(1.0, MAX_DOCUMENT_SIDE) as u32;
-            (pixels(self.width), pixels(self.height), wanted)
+            let pixels = |side: u32, paper: Option<f64>| {
+                paper.map_or(f64::from(side) * scale, |inches| inches * wanted).round().clamp(1.0, MAX_DOCUMENT_SIDE) as u32
+            };
+            (pixels(self.width, paper.map(|[width, _]| width)), pixels(self.height, paper.map(|[_, height]| height)), wanted)
         } else {
             (self.width, self.height, wanted)
         };
@@ -331,6 +353,7 @@ impl DocumentPreset {
             size: PixelSize::new(width, height),
             pixels_per_inch,
             unit: if inches { UnitKind::Inches } else { UnitKind::Pixels },
+            paper,
             ..DocumentOptions::default()
         }
     }
@@ -382,17 +405,17 @@ impl PresetCategory<DocumentPreset> {
                     DocumentPreset::new("letter", "Letter", 2550, 3300, 300.0),
                     DocumentPreset::new("legal", "Legal", 2550, 4200, 300.0),
                     DocumentPreset::new("tabloid", "Tabloid", 3300, 5100, 300.0),
-                    DocumentPreset::new("a4", "A4", 2480, 3508, 300.0),
-                    DocumentPreset::new("a6", "A6", 1240, 1748, 300.0),
-                    DocumentPreset::new("a5", "A5", 1748, 2480, 300.0),
-                    DocumentPreset::new("a3", "A3", 3508, 4961, 300.0),
-                    DocumentPreset::new("b5", "B5", 2079, 2953, 300.0),
-                    DocumentPreset::new("b4", "B4", 2953, 4169, 300.0),
-                    DocumentPreset::new("b3", "B3", 4169, 5906, 300.0),
-                    DocumentPreset::new("c4", "C4", 2705, 3827, 300.0),
-                    DocumentPreset::new("c5", "C5", 1913, 2705, 300.0),
-                    DocumentPreset::new("c6", "C6", 1346, 1913, 300.0),
-                    DocumentPreset::new("dl", "DL", 1299, 2598, 300.0),
+                    DocumentPreset::new("a4", "A4", 2480, 3508, 300.0).millimetres(210.0, 297.0),
+                    DocumentPreset::new("a6", "A6", 1240, 1748, 300.0).millimetres(105.0, 148.0),
+                    DocumentPreset::new("a5", "A5", 1748, 2480, 300.0).millimetres(148.0, 210.0),
+                    DocumentPreset::new("a3", "A3", 3508, 4961, 300.0).millimetres(297.0, 420.0),
+                    DocumentPreset::new("b5", "B5", 2079, 2953, 300.0).millimetres(176.0, 250.0),
+                    DocumentPreset::new("b4", "B4", 2953, 4169, 300.0).millimetres(250.0, 353.0),
+                    DocumentPreset::new("b3", "B3", 4169, 5906, 300.0).millimetres(353.0, 500.0),
+                    DocumentPreset::new("c4", "C4", 2705, 3827, 300.0).millimetres(229.0, 324.0),
+                    DocumentPreset::new("c5", "C5", 1913, 2705, 300.0).millimetres(162.0, 229.0),
+                    DocumentPreset::new("c6", "C6", 1346, 1913, 300.0).millimetres(114.0, 162.0),
+                    DocumentPreset::new("dl", "DL", 1299, 2598, 300.0).millimetres(110.0, 220.0),
                 ],
             ),
             PresetCategory::new(

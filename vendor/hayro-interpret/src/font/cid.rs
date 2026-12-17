@@ -1,6 +1,6 @@
 use crate::font::blob::{CffFontBlob, OpenTypeFontBlob, Type1FontBlob};
 use crate::font::generated::glyph_names;
-use crate::font::standard_font::select_standard_font;
+use crate::font::standard_font::{COMPOSITE_GLYPH_BASE, composed_outline, composite_id, select_standard_font};
 use crate::font::{
     FallbackFontQuery, FontFlags, FontQuery, read_to_unicode, stretch_glyph, strip_subset_prefix,
 };
@@ -66,6 +66,8 @@ pub(crate) struct Type0Font {
     /// gives glyph indexes in the author's font, which numbers its first 258 glyphs in the
     /// standard Macintosh order of the TrueType `post` table (#5889, #6449).
     mac_glyph_order: bool,
+    /// Whether a non-embedded stand-in chosen from the font name or descriptor is italic/oblique.
+    substitute_italic: bool,
 }
 
 impl Type0Font {
@@ -102,7 +104,7 @@ impl Type0Font {
             .get::<Name<'_>>(SUBTYPE)
             .is_some_and(|s| s.deref() == CID_FONT_TYPE2);
 
-        let (font_type, fallback, _is_standard_fallback) = match FontType::new(&font_descriptor) {
+        let (font_type, fallback, substitute_italic) = match FontType::new(&font_descriptor) {
             Some(ft) => (ft, false, false),
             None => {
                 let standard = select_standard_font(dict, &font_descriptor).map(|(s, _)| s);
@@ -111,9 +113,9 @@ impl Type0Font {
                 // `ArialMT` of collection `PDFAUTOCAD-Indentity0`). Asked for by the standard
                 // font its name stands for, the resolver could not answer with that font; the
                 // fallback query carries the standard font for when it has none.
-                let (query, is_standard) = match standard {
+                let (query, substitute_italic) = match standard {
                     Some(standard) if adobe_collection || !true_type => {
-                        (FontQuery::Standard(standard), true)
+                        (FontQuery::Standard(standard), standard.is_italic())
                     }
                     standard => {
                         // PdfCraft patch: the style comes from the descendant's descriptor.
@@ -121,6 +123,8 @@ impl Type0Font {
                             FallbackFontQuery::with_descriptor(dict, Some(font_descriptor.clone()));
                         query.character_collection = character_collection.clone();
                         query.standard_font = standard;
+                        // The stand-in when the resolver has no face by this name.
+                        let is_italic = standard.map_or(query.is_italic, |s| s.is_italic());
 
                         warn!(
                             "unable to load CID font {} ({:?}), attempting fallback",
@@ -128,7 +132,7 @@ impl Type0Font {
                             dict.obj_id()
                         );
 
-                        (FontQuery::Fallback(query), false)
+                        (FontQuery::Fallback(query), is_italic)
                     }
                 };
 
@@ -136,7 +140,7 @@ impl Type0Font {
                 let blob = OpenTypeFontBlob::new(data.clone(), index)
                     .map(FontType::OpenType)
                     .or_else(|| CffFontBlob::new(data).map(FontType::Cff))?;
-                (blob, true, is_standard)
+                (blob, true, substitute_italic)
             }
         };
 
@@ -228,6 +232,7 @@ impl Type0Font {
             vertical_forms,
             identity_to_unicode,
             mac_glyph_order,
+            substitute_italic,
         })
     }
 
@@ -369,6 +374,14 @@ impl Type0Font {
                 // U+00AD, which ISO 32000-2 Annex D.2 calls typographically the same as the
                 // hyphen; without this the CID, taken as a glyph index, drew an unrelated glyph.
                 by_name(character).or_else(|| (character == '\u{00ad}').then(|| by_name('-')).flatten())
+                    .or_else(|| {
+                        // An explicit Latin scalar in an unembedded Arial/Times CID font can
+                        // name a letter missing from the substitute (PdfCraft #8924).
+                        if !self.mac_glyph_order || c.is_cid() || selector.is_some() {
+                            return None;
+                        }
+                        composite_id(u32::from(character), glyph_names::get_reverse(character)?, |name| c.glyph_index_by_name(name))
+                    })
             }
             FontType::Type1(_) => {
                 // We could in theory map to a glyph via AFL and then look up
@@ -415,7 +428,22 @@ impl Type0Font {
     pub(crate) fn outline_glyph(&self, glyph: GlyphId, code: u32) -> BezPath {
         let path = match &self.font_type {
             FontType::OpenType(t) => t.outline_glyph(glyph),
-            FontType::Cff(c) => c.outline_glyph(glyph),
+            FontType::Cff(c) => {
+                let italic = if self.fallback {
+                    self.substitute_italic
+                } else {
+                    self.is_italic()
+                };
+                if let Some(character) = glyph.to_u32().checked_sub(COMPOSITE_GLYPH_BASE).and_then(char::from_u32)
+                    && let Some(name) = glyph_names::get_reverse(character)
+                    && let Some(path) = composed_outline(name, italic, |part| {
+                        c.glyph_index_by_name(part).map(|g| c.outline_glyph(g))
+                    })
+                {
+                    return path;
+                }
+                c.outline_glyph(glyph)
+            }
             FontType::Type1(t) => t.outline_glyph(glyph),
         };
 
@@ -482,7 +510,7 @@ impl Type0Font {
         }
         match &self.font_type {
             FontType::OpenType(t) => t.font_ref().attributes().style != Style::Normal,
-            FontType::Cff(_) | FontType::Type1(_) => false,
+            FontType::Cff(_) | FontType::Type1(_) => self.substitute_italic,
         }
     }
 

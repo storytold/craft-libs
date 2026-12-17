@@ -57,8 +57,8 @@ fn a_fallible_later_read_over_a_limit_is_too_large() {
     assert!(matches!(make(), Err(ClipboardError::TooLarge { limit: 16 })), "over the image limit");
 }
 
-/// A clipboard shared by every handle made from it, counting the bitmap reads and the RTF, SVG, PDF, EPS and PNG reads
-/// that reach it.
+/// A clipboard shared by every handle made from it, counting the bitmap reads and the RTF, SVG, PDF, PNG, EMF and EPS
+/// reads that reach it.
 #[derive(Clone)]
 struct CountedClipboard {
     held: Arc<std::sync::Mutex<MemoryClipboard>>,
@@ -80,7 +80,7 @@ impl ClipboardBackend for CountedClipboard {
                     return Err(ClipboardError::Busy);
                 }
             }
-            if matches!(mime, RTF | SVG | PDF | EPS | PNG) {
+            if matches!(mime, RTF | SVG | PDF | PNG | EMF | EPS | URI_LIST) {
                 self.encoded_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
             if let Some(flavor) = self.held.lock().unwrap().read(&[mime], limit)? {
@@ -98,12 +98,52 @@ impl ClipboardBackend for CountedClipboard {
     fn has(&mut self, mimes: &[&str]) -> bool {
         self.held.lock().unwrap().has(mimes)
     }
+    fn try_read_later_with_text(&mut self, mimes: &[&str], limit: u64, _text_limit: u64) -> Result<Option<TryLaterReadWithText>, ClipboardError> {
+        let held = Arc::clone(&self.held);
+        let mimes: Vec<_> = mimes.iter().map(|mime| (*mime).to_owned()).collect();
+        Ok(Some(Box::new(move || {
+            let mimes: Vec<_> = mimes.iter().map(String::as_str).collect();
+            let mut held = held.lock().unwrap();
+            let Some(flavor) = held.read(&mimes, limit)? else { return Ok(None) };
+            let text = held.read(&[TEXT], u64::MAX)?.map(|text| text.data);
+            Ok(Some(FlavorWithText { flavor, text }))
+        })))
+    }
 }
 
 fn counted(flavors: &[Flavor]) -> CountedClipboard {
     let mut clipboard = CountedClipboard { held: Arc::default(), bitmap_reads: Arc::default(), encoded_reads: Arc::default(), busy: false };
     clipboard.write(flavors).unwrap();
     clipboard
+}
+
+#[test]
+fn a_later_read_carries_the_text_from_acquisition_and_checks_both_limits() {
+    let limits = ClipboardLimits { text_bytes: 8, image_bytes: 64, ..ClipboardLimits::DEFAULT };
+    let mut backend = counted(&[Flavor::rgba8(&image(1)), Flavor::text("initial")]);
+    let mut clipboard = Clipboard::new(Box::new(backend.clone()) as Box<dyn ClipboardBackend>).limits(limits);
+    let later = clipboard.try_read_later_with_text(&[BITMAP]).unwrap().unwrap();
+    backend.write(&[Flavor::rgba8(&image(2)), Flavor::text("acquired")]).unwrap();
+    let read = std::thread::spawn(later).join().unwrap().unwrap().unwrap();
+    assert_eq!(read.flavor.data, Flavor::rgba8(&image(2)).data);
+    assert_eq!(read.text.as_deref(), Some(b"acquired".as_slice()));
+
+    backend.write(&[Flavor::rgba8(&image(2)), Flavor::text("over the text limit")]).unwrap();
+    let read = clipboard.try_read_later_with_text(&[BITMAP]).unwrap().unwrap()().unwrap().unwrap();
+    assert!(read.text.is_none());
+
+    let mut clipboard = clipboard.limits(ClipboardLimits { image_bytes: 16, ..limits });
+    let read = clipboard.try_read_later_with_text(&[BITMAP]).unwrap().unwrap();
+    assert!(matches!(read(), Err(ClipboardError::TooLarge { limit: 16 })));
+}
+
+#[test]
+fn a_backend_without_acquisition_text_can_still_read_a_flavor() {
+    let mut clipboard = Clipboard::new(MemoryClipboard::default());
+    clipboard.backend_mut().write(&[Flavor::rgba8(&image(1)), Flavor::text("initial")]).unwrap();
+    let read = clipboard.try_read_later_with_text(&[BITMAP]).unwrap().unwrap()().unwrap().unwrap();
+    assert_eq!(read.flavor.data, Flavor::rgba8(&image(1)).data);
+    assert!(read.text.is_none());
 }
 
 fn read_later_counted(clipboard: &mut CountedClipboard, mimes: &[&str]) -> Option<TryLaterRead> {
@@ -163,16 +203,27 @@ fn a_later_read_leaves_svg_to_the_closure() {
     assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
-// Paste of copied EPS: on macOS, where it is read, the call on the UI thread transfers no EPS bytes and the closure
-// reads them; elsewhere EPS is read now, which finds nothing on a system clipboard, and the read goes on to the
-// bitmap.
+// Paste of a copied metafile or EPS: the call on the UI thread transfers neither; the closure, run on another
+// thread, reads the first one held.
 #[test]
-fn a_later_read_leaves_eps_to_the_closure_on_macos() {
+fn a_later_read_leaves_emf_and_eps_to_the_closure() {
+    for mime in [EMF, EPS] {
+        let mut clipboard = counted(&[Flavor::new(mime, b"art".to_vec()), Flavor::text("words")]);
+        let make = read_later_counted(&mut clipboard, &[EMF, EPS, TEXT]).unwrap();
+        assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 0, "{mime}: read on the calling thread");
+        let flavor = std::thread::spawn(make).join().unwrap().unwrap().unwrap();
+        assert_eq!((flavor.mime.as_ref(), flavor.data.as_slice()), (mime, b"art".as_slice()));
+    }
+}
+
+// Paste of copied EPS ahead of a bitmap: the call on the UI thread transfers no EPS bytes and the closure reads them,
+// on every platform.
+#[test]
+fn a_later_read_leaves_eps_before_a_bitmap_to_the_closure() {
     let eps = b"%!PS-Adobe-3.0 EPSF-3.0\n".to_vec();
     let mut clipboard = counted(&[Flavor::new(EPS, eps.clone()), Flavor::rgba8(&image(7))]);
     let make = read_later_counted(&mut clipboard, &[EPS, BITMAP]).unwrap();
-    let now = clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(now, usize::from(!cfg!(target_os = "macos")), "read on the calling thread");
+    assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 0, "read on the calling thread");
     let flavor = std::thread::spawn(make).join().unwrap().unwrap().unwrap();
     assert_eq!((flavor.mime.as_ref(), flavor.data.as_slice()), (EPS, eps.as_slice()));
     assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -189,6 +240,23 @@ fn a_later_read_leaves_rtf_to_the_closure() {
     let flavor = std::thread::spawn(make).join().unwrap().unwrap().unwrap();
     assert_eq!(flavor.data, rtf.data);
     assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_later_read_leaves_uri_list_transfers_to_the_closure() {
+    let files = Flavor::new(URI_LIST, b"file:///a%0D\r\n".to_vec());
+    let mut clipboard = counted(&[files.clone(), Flavor::text("names")]);
+    let make = read_later_counted(&mut clipboard, &[URI_LIST, TEXT]).unwrap();
+    assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let flavor = std::thread::spawn(make).join().unwrap().unwrap().unwrap();
+    assert_eq!(flavor, files);
+    assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    let mut clipboard = counted(&[Flavor::text("names")]);
+    let make = read_later_counted(&mut clipboard, &[URI_LIST, TEXT]).unwrap();
+    assert_eq!(make().unwrap().map(|flavor| flavor.data), Some(b"names".to_vec()));
+    assert_eq!(clipboard.encoded_reads.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
 // A format ahead of the bitmap is read now and wins; with no bitmap held, the formats after it are read now. An
@@ -319,6 +387,124 @@ fn a_held_uri_list_reads_as_files() {
     let files = clipboard.read_files().unwrap().unwrap();
     assert_eq!(files.len(), 2);
     assert!(files[0].ends_with("a b.txt") && files[1].ends_with("c.csv"));
+}
+
+// GNOME Files' own list reads as copied files when no text/uri-list names a local file, and a
+// list of more files than the limit (10,000 by default) reads as too large.
+#[test]
+fn a_gnome_list_reads_as_files_and_a_long_list_is_too_large() {
+    let held = |flavors: &[Flavor]| {
+        let mut clipboard = Clipboard::new(MemoryClipboard::default());
+        clipboard.backend_mut().write(flavors).unwrap();
+        clipboard
+    };
+    let gnome = Flavor::new(GNOME_COPIED_FILES, b"copy\nfile:///tmp/a.svg\nfile:///tmp/b.png".to_vec());
+    let files = held(std::slice::from_ref(&gnome)).read_files().unwrap().unwrap();
+    assert_eq!(files, [PathBuf::from("/tmp/a.svg"), PathBuf::from("/tmp/b.png")]);
+    let remote = Flavor::new(URI_LIST, b"file://server/a.svg\r\n".to_vec());
+    assert_eq!(held(&[remote, gnome]).read_files().unwrap().unwrap().len(), 2);
+    assert_eq!(ClipboardLimits::DEFAULT.files, 10_000);
+    let list = |n: usize| (0..n).map(|i| format!("file:///tmp/f{i}.svg\r\n")).collect::<String>().into_bytes();
+    assert_eq!(held(&[Flavor::new(URI_LIST, list(10_000))]).read_files().unwrap().unwrap().len(), 10_000);
+    let too_many = held(&[Flavor::new(URI_LIST, list(10_001))]).read_files();
+    assert_eq!(too_many, Err(ClipboardError::TooManyFiles { limit: 10_000 }));
+    assert_eq!(too_many.unwrap_err().to_string(), "What's on the clipboard is too large to paste (more than 10000 files).");
+}
+
+// With no display to reach, a read of copied files answers Unavailable, as other reads do, not nothing.
+#[cfg(all(feature = "clipboard-system", unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+#[test]
+fn copied_files_without_a_display_are_unavailable() {
+    if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return;
+    }
+    let mut clipboard = SystemClipboard::new();
+    assert_eq!(clipboard.read_files(16), Err(ClipboardError::Unavailable));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn holds_ours_recognizes_a_png_first_bitmap_reencoded_by_the_backend() {
+    struct ReencodingPngBackend {
+        held_image: Option<ClipboardImage>,
+        held_png: Option<Vec<u8>>,
+        written_image: Option<u64>,
+    }
+
+    impl ClipboardBackend for ReencodingPngBackend {
+        fn write(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+            if flavors.iter().any(|flavor| flavor.mime == PNG) {
+                let pixels = image(1);
+                self.written_image = Some(image_signature(pixels.width, pixels.height, &pixels.rgba));
+                self.held_image = Some(pixels);
+                // Simulates X11/Windows arboard offering its own PNG encoding instead of the caller's bytes.
+                self.held_png = Some(b"backend-reencoded-png".to_vec());
+                return Ok(0);
+            }
+            self.written_image = None;
+            self.held_image = None;
+            self.held_png = None;
+            Ok(0)
+        }
+        fn read(&mut self, mimes: &[&str], _limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+            if mimes.contains(&PNG)
+                && let Some(png) = &self.held_png
+            {
+                return Ok(Some(Flavor::new(PNG, png.clone())));
+            }
+            Ok(None)
+        }
+        fn read_image(&mut self, _limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+            Ok(self.held_image.clone())
+        }
+        fn read_files(&mut self, _limit: usize) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
+            Ok(None)
+        }
+        fn has(&mut self, mimes: &[&str]) -> bool {
+            mimes.contains(&PNG) && self.held_png.is_some()
+        }
+        fn written_image_signature(&self) -> Option<u64> {
+            self.written_image
+        }
+    }
+
+    let mut clipboard = Clipboard::new(ReencodingPngBackend { held_image: None, held_png: None, written_image: None });
+    assert_eq!(clipboard.write(&[Flavor::new(PNG, b"caller-png".to_vec())]).unwrap(), Written::Written);
+    assert!(clipboard.holds_ours(), "PNG-first bitmap copy is recognized via pixels when ownership cannot be told");
+    assert!(clipboard.is_ours(&image(1)));
+
+    // Another app replacing the clipboard with a different bitmap or text invalidates holds_ours.
+    clipboard.backend_mut().write(&[Flavor::text("other")]).unwrap();
+    assert!(!clipboard.holds_ours());
+
+    let mut memory = Clipboard::new(MemoryClipboard::default());
+    assert_eq!(memory.write(&[Flavor::new(PNG, b"caller-png".to_vec())]).unwrap(), Written::Written);
+    assert!(memory.holds_ours(), "backends that store the caller's PNG verbatim still compare the PNG flavor");
+}
+
+// A bitmap that matches the written one in its first byte but differs later is another app's copy:
+// the signature covers every pixel, and the memory backend cannot tell ownership (`owns()` is None).
+#[test]
+fn holds_ours_tells_bitmaps_apart_past_their_first_byte() {
+    let ours = image(1);
+    let mut other = ours.clone();
+    other.rgba[9] ^= 0xff;
+    assert_eq!(ours.rgba[0], other.rgba[0]);
+    assert_ne!(image_signature(ours.width, ours.height, &ours.rgba), image_signature(other.width, other.height, &other.rgba));
+
+    let mut clipboard = Clipboard::new(MemoryClipboard::default());
+    assert_eq!(clipboard.backend_mut().owns(), None);
+    assert_eq!(clipboard.write_image(&ours).unwrap(), Written::Written);
+    assert!(clipboard.holds_ours());
+    assert!(!clipboard.is_ours(&other));
+
+    clipboard.backend_mut().write(&[Flavor::rgba8(&other)]).unwrap();
+    assert!(!clipboard.holds_ours(), "another app's bitmap of the same size is not ours");
+
+    // The same pixels in a new buffer, as a backend's own encoding decodes back, are still ours.
+    clipboard.backend_mut().write(&[Flavor::rgba8(&ClipboardImage { rgba: ours.rgba.to_vec(), ..ours.clone() })]).unwrap();
+    assert!(clipboard.holds_ours());
+    assert!(clipboard.is_ours(&image(1)));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -461,6 +647,36 @@ mod reopen {
         };
         assert!(cb.get(Asker::User, || clock.now(), open, name).is_none());
         assert_eq!(attempts.get(), 1, "no retry straight after a slow failure");
+    }
+
+    #[test]
+    fn a_retired_handle_waits_and_a_failed_reopen_waits_longer() {
+        static LOGGED: AtomicBool = AtomicBool::new(false);
+        let (clock, attempts) = (Clock::new(), Cell::new(0));
+        let mut cb = Reopen::new(&LOGGED);
+        // Retiring a handle that isn't open sets no wait.
+        cb.retire(clock.now(), "lost");
+        assert_eq!(cb.get(Asker::Probe, || clock.now(), || Ok(5), name).copied(), Some(5));
+        cb.retire(clock.now(), "lost");
+        assert!(cb.opened().is_none() && cb.failed());
+        assert!(!LOGGED.load(Ordering::Relaxed), "a retirement is not an outage");
+        let mut ask = |by| {
+            clock.advance(by);
+            let open = || {
+                attempts.set(attempts.get() + 1);
+                fail()
+            };
+            cb.get(Asker::Probe, || clock.now(), open, name).is_some()
+        };
+        assert!(!ask(FIRST_WAIT / 2));
+        assert_eq!(attempts.get(), 0, "no reopen before the wait is over");
+        assert!(!ask(FIRST_WAIT / 2));
+        assert_eq!(attempts.get(), 1);
+        // The failed reopen doubles the wait it started from.
+        assert!(!ask(FIRST_WAIT));
+        assert_eq!(attempts.get(), 1);
+        assert!(!ask(FIRST_WAIT));
+        assert_eq!(attempts.get(), 2);
     }
 
     #[test]

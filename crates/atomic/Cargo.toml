@@ -16,3 +16,12 @@ workspace = true
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
+
+# The checked write's steps through the open folder (`openat`, `renameat`, `fstat`), and on Linux the
+# replaced file's POSIX access ACL (`fs`).
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))'.dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
+
+# The volume serial number, file index and link count of an open file (`GetFileInformationByHandle`).
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1.11"
