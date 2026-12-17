@@ -12,10 +12,12 @@ use egui::{Key, Modifiers};
 use std::cell::Cell;
 use std::rc::Rc;
 
-/// Regression (L-208, journey 6): a switch, an angle dial and a number field kept a Tab stop each inside a row that is
-/// one roving stop, so Tab never got past a rack row to the steps. Tab enters the row once and the next Tab leaves it.
+/// Regression (L-208, journey 6): a switch, an angle dial and a readout number field kept a Tab stop each inside a row
+/// that is one roving stop, so Tab never got past a rack row to the steps. Tab enters the row once and the next Tab
+/// leaves it.
 #[trial]
-fn a_switch_a_dial_and_a_number_field_are_members_of_a_roving_row() {
+fn a_switch_a_dial_and_a_readout_are_members_of_a_roving_row() {
+    use craft_ui::text::NumberFace;
     let after = Rc::new(Cell::new(None));
     let seen = after.clone();
     let mut fixture = Fixture::new(move |ui| {
@@ -23,7 +25,7 @@ fn a_switch_a_dial_and_a_number_field_are_members_of_a_roving_row() {
         Row::new().roving(Roving::new(NavShape::Flat)).show(ui, |ui, _| {
             Switch::new(Bind::given(true)).label("Audible").show(ui);
             AngleDial::new(Bind::given(0.0)).label("Panning").range(-1.0..=1.0).show(ui);
-            NumberField::new("Volume", Bind::given(Some(0.5))).show(ui);
+            NumberField::new("Volume", Bind::given(Some(0.5))).face(NumberFace::Readout).show(ui);
         });
         seen.set(Some(Button::new("After").show(ui).id));
     });
@@ -39,34 +41,32 @@ fn a_switch_a_dial_and_a_number_field_are_members_of_a_roving_row() {
     assert_eq!(fixture.focused_stop().map(|(id, _)| id), after.get(), "the next Tab leaves the row for the button after it");
 }
 
-/// Regression (journey 6): Right stopped on a number field in a roving row, which kept Left and Right for its caret
-/// outside an edit too. Outside an edit the arrows move along the row; in one (a typed draft) they stay the caret's.
+/// Regression (fw-r16a, craft-draw's paint bar and craft-color-ui's picker): a number field that takes typed text
+/// joined the roving group around it (a tool bar, a radio group's body), so Tab passed over it and the group took the
+/// Up it steps by. It is a text field: Tab reaches it from the group, Up steps it and keeps the focus on it.
 #[trial]
-fn right_moves_past_a_number_field_in_a_roving_row_unless_it_is_in_an_edit() {
+fn a_typed_number_field_in_a_roving_row_keeps_its_tab_stop_and_its_steps() {
+    let value = Rc::new(Cell::new(Some(3.0)));
+    let shown = value.clone();
     let mut fixture = Fixture::new(move |ui| {
         Row::new().roving(Roving::new(NavShape::Flat)).show(ui, |ui, _| {
             Switch::new(Bind::given(true)).label("Audible").show(ui);
-            NumberField::new("Insert", Bind::given(Some(3.0))).show(ui);
+            let mut now = shown.get();
+            NumberField::new("Amount", Bind::bound(&mut now)).range(0.0..=10.0).show(ui);
+            shown.set(now);
             Button::new("Last").show(ui);
         });
     });
     fixture.settle();
-    let field = fixture.by_label("Insert").expect("the number field");
-    fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &field).settle();
-    let on_field = fixture.focused_stop();
-    fixture.key(Key::ArrowRight, Modifiers::NONE);
-    fixture.settle();
-    let moved = fixture.focused_stop();
-    assert!(on_field.is_some() && moved != on_field, "Right leaves the field for the next member: {on_field:?} then {moved:?}");
-
-    fixture.key(Key::ArrowLeft, Modifiers::NONE);
-    fixture.settle();
-    assert_eq!(fixture.focused_stop(), on_field, "Left comes back to the field");
-    fixture.type_text("4");
-    fixture.settle();
-    fixture.key(Key::ArrowRight, Modifiers::NONE);
-    fixture.settle();
-    assert_eq!(fixture.focused_stop(), on_field, "in an edit Right moves the caret and the focus stays");
+    let audible = fixture.by_label("Audible").expect("the switch");
+    let field = fixture.by_label("Amount").expect("the number field");
+    fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &audible).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(fixture.tree().focused_key(), field.node, "Tab goes from the row's member to the field");
+    let before = value.get();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert!(value.get() > before, "Up steps the field: {before:?} then {:?}", value.get());
+    assert_eq!(fixture.tree().focused_key(), field.node, "Up keeps the focus on the field");
 }
 
 /// Regression (journey 6): a readout number field (a rack's dial readout, scrubbed upward) in a roving row kept a text

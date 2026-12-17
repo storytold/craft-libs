@@ -780,8 +780,9 @@ fn text_holder(id: Id, parts: &PartsStep, base: focus::KeyUse, drafting: bool) -
 /// `keys`, those of the component's text part, with the edits it cannot run now inactive (`text_adapter::with_idle`),
 /// read after the text step, so they are as the pass's edits left the selection and the undo steps. The text part's
 /// keys are read again from `base` with the draft the text step left, which decides whether a rewriting Tab is kept.
-/// The single-line text part of a member of a roving group (`member`, a number box in a rack row) keeps Left and Right
-/// only in an edit, while it holds a draft: outside one they move in the group, as they do on its other members.
+/// The single-line text part of a member of a roving group (`member`, a component with a text part that joins it)
+/// keeps Left and Right only in an edit, while it holds a draft: outside one they move in the group, as they do on its
+/// other members.
 fn idle_keys(
     ctx: &Context,
     (id, member): (Id, bool),

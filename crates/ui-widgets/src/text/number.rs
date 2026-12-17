@@ -151,6 +151,7 @@ pub enum NumberFace {
     SplitFraction,
     /// A display you drag: one centred run of the display text in a sunken well with no step arrows. A press focuses
     /// without text edit, a body drag scrubs and Up and Down step; typing, click and double click never enter edit.
+    /// Unlike a typed face it is a member of a roving group around it.
     Readout,
 }
 
@@ -1909,8 +1910,14 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     /// a typed draft first), or from 0 kept in the range while the field is blank. A wheel run is one edit gesture that
     /// the wheel gesture's end commits; a key or an AccessKit set during the run commits it first and steps from the
     /// value it showed.
+    ///
+    /// A readout joins the roving group around it, as the other value controls do (a rack row is one Tab stop). A
+    /// field that takes typed text is a text field: like `TextField` it keeps its own Tab stop and its Up and Down
+    /// steps in a tool bar or a radio group's body, whose groups are for their own items.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        cx.join_roving();
+        if self.face == NumberFace::Readout {
+            cx.join_roving();
+        }
         // A stepped text is forgotten once the draft is no longer that text: a commit, Escape or an edit.
         if let Some((text, _)) = cx.recall::<SteppedDraft>().0
             && cx.text(&text_part::<V>()).and_then(|outcome| outcome.draft.as_deref()) != Some(text.as_str())
