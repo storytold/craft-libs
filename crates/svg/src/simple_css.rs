@@ -40,7 +40,8 @@ struct Rule {
     tag: Option<String>,
     classes: Vec<String>,
     id: Option<String>,
-    specificity: u32,
+    /// Id, class and type counts, compared in that order.
+    specificity: (u32, u32, u32),
     order: usize,
     /// Index into [`StyleSheet::blocks`]: every selector of a comma list shares one block.
     block: usize,
@@ -182,7 +183,12 @@ pub fn parse(css: &str, sheet: &mut StyleSheet) -> Result<(), Error> {
     }
     let css = strip_comments(css);
     let mut rest = css.as_str();
-    while let Some(open) = rest.find('{') {
+    loop {
+        if let Some(after) = after_statement_at_rule(rest) {
+            rest = after;
+            continue;
+        }
+        let Some(open) = rest.find('{') else { break };
         let sel = rest[..open].trim();
         if sel.starts_with('@') {
             // Skip the whole at-rule block, matching nested braces by depth.
@@ -231,14 +237,45 @@ pub fn parse(css: &str, sheet: &mut StyleSheet) -> Result<(), Error> {
                 i
             });
             let (tag, classes, id) = parse_compound(one);
-            let specificity = (id.is_some() as u32 * 100)
-                .saturating_add(u32::try_from(classes.len()).unwrap_or(u32::MAX).saturating_mul(10))
-                .saturating_add(tag.is_some() as u32);
+            let specificity = (u32::from(id.is_some()), u32::try_from(classes.len()).unwrap_or(u32::MAX), u32::from(tag.is_some()));
             let order = sheet.rules.len();
             sheet.rules.push(Rule { tag, classes, id, specificity, order, block });
         }
     }
     Ok(())
+}
+
+/// The text after an at-rule that starts `text` and ends at a `;` before any block
+/// (`@import "a.css";`), or `None` when `text` starts with no such at-rule.
+fn after_statement_at_rule(text: &str) -> Option<&str> {
+    let text = text.trim_start();
+    if !text.starts_with('@') {
+        return None;
+    }
+    let mut quote = None;
+    let mut escaped = false;
+    let mut parens = 0usize;
+    for (i, c) in text.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+        } else {
+            match c {
+                '"' | '\'' => quote = Some(c),
+                '(' => parens = parens.saturating_add(1),
+                ')' => parens = parens.saturating_sub(1),
+                ';' if parens == 0 => return Some(&text[i + 1..]),
+                '{' => return None,
+                _ => {}
+            }
+        }
+    }
+    None
 }
 
 impl StyleSheet {
@@ -321,6 +358,39 @@ mod tests {
         assert_eq!(sheet.rules.len(), 1);
         assert_eq!(sheet.rules[0].classes, vec!["e".to_string()]);
     }
+    #[test]
+    fn a_rule_after_an_at_rule_ending_at_a_semicolon_is_kept() {
+        let mut sheet = StyleSheet::default();
+        let css = r#"@charset "utf-8"; @import url(data:text/css;base64,eA==); @import "a;b{.css"; .a{fill:red}"#;
+        parse(css, &mut sheet).unwrap();
+        assert_eq!(sheet.rules.len(), 1);
+        assert_eq!(sheet.rules[0].classes, vec!["a".to_string()]);
+        let mut sheet = StyleSheet::default();
+        parse("@import 'x.css'; @media print { .b{} } .c{fill:red}", &mut sheet).unwrap();
+        assert_eq!(sheet.rules.len(), 1);
+        assert_eq!(sheet.rules[0].classes, vec!["c".to_string()]);
+    }
+
+    #[test]
+    fn many_semicolon_at_rules_parse_in_linear_time() {
+        for css in ["@a;".repeat(160_000) + ".b{fill:red}", "@a({}".repeat(160_000) + ".b{fill:red}"] {
+            let start = std::time::Instant::now();
+            parse(&css, &mut StyleSheet::default()).unwrap();
+            assert!(start.elapsed() < std::time::Duration::from_secs(1), "{:?}", start.elapsed());
+        }
+    }
+
+    #[test]
+    fn an_id_outranks_any_number_of_classes() {
+        let mut sheet = StyleSheet::default();
+        parse("#x{fill:blue;stroke:blue} .a.b.c.d.e.f.g.h.i.j.k{fill:red} .a.b.c.d.e.f.g.h.i.j{stroke:red}", &mut sheet).unwrap();
+        sheet.index();
+        let mut result = HashMap::new();
+        sheet.apply("rect", Some("x"), "a b c d e f g h i j k", &mut result, |_| true);
+        assert_eq!(result.get("fill").map(String::as_str), Some("blue"));
+        assert_eq!(result.get("stroke").map(String::as_str), Some("blue"));
+    }
+
     #[test]
     fn specificity_order_and_duplicate_classes_match_once() {
         let mut sheet = StyleSheet::default();
