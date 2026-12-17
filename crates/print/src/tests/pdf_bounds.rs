@@ -105,10 +105,7 @@ fn object_stream_and_parsed_container_budgets_are_job_wide() {
 fn a_spent_budget_on_a_huge_page_tree_is_reported_as_a_limit() {
     let pages = 30_000usize;
     let kids: String = (0..pages).map(|i| format!("{} 0 R ", i + 3)).collect();
-    let mut objects = vec![
-        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-        format!("<< /Type /Pages /Kids [{kids}] /Count {pages} >>"),
-    ];
+    let mut objects = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string(), format!("<< /Type /Pages /Kids [{kids}] /Count {pages} >>")];
     for _ in 0..pages {
         objects.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 << /Type /Font >> >> >> >>".to_string());
     }
