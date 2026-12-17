@@ -179,6 +179,16 @@ egui::Panel::top("menu-bar").show(ui, |ui| {
 // The commands chosen arrive in `FrameOutput.fired`.
 ```
 
+- **Show All Menu Items:** `Customization::apply_showing(&mut rows, full, show_all)` hides the
+  user's hidden rows as `apply` does, except in the top-level menu `full`, and ends each other menu
+  that lost a row with a separator and the row `show_all` makes for its path. Tagged
+  `ItemRole::ShowAllMenuItems`, the row stays last when a layout adds Preferences, Exit or About
+  to the menu's end. When that row runs, the
+  host builds the bar again with that menu as `full` and reopens it with `.open_menu(index)` for one
+  pass. `MenuBarOutput::command_opened` names the menu whose title a ⌘-click (Ctrl+click) opened,
+  which the host shows whole for that open; `MenuBarOutput::open_title` names the menu open
+  when the pass ends, so the host ends that once the user moves to another menu. A menu folded into
+  "…" reopens as the overflow menu, which holds it as a submenu.
 - **Mouse and keys inside the menus** are `craft_ui::menu::MenuBar`'s. `craft_ui::menu::any_open(ctx)`
   is true while any menu is open; `craft_ui::menu::bar::is_open(ctx)` and `is_focused(ctx)` answer
   for the bar alone.
@@ -201,6 +211,10 @@ egui::Panel::top("menu-bar").show(ui, |ui| {
   chord, else the item's own shortcut, in the shell's names (⌘ glyphs on a Mac). `.target(..)`
   chooses the platform that names the keys of a web build.
 - **Tint and tooltip:** an item's tint shades its row, and its tooltip is the row's tooltip.
+- **Disabled reason:** `Item::disabled_reason(text)` says why a row can't be chosen. While the row is disabled, whether by
+  the item, by its command (the alternate's while its modifiers are held) or by the scope around it, the in-window bar shows
+  `text` as the row's tooltip and its accessible description, and the row stays a keyboard stop so the reason can be read.
+  An enabled row ignores it, and the native macOS menu does too.
 - **Context menus:** `Menu::context(label, &response).show(ui, |ui, _| craft_menu::context::rows(ui, &nodes))`
   shows model rows as command rows.
 - **Quit and Minimize:** without an app Quit item, the Windows and Linux layouts add

@@ -1,0 +1,191 @@
+//! photocraft#19623: command-origin readout, with unchanged transform geometry.
+use craft_behavior::geometry::quad::BoxState;
+use craft_behavior::kurbo::Rect;
+use craft_behavior::{EditEvent, Mixed};
+use craft_draw::ui::transform::{TransformBar, TransformEdit, TransformPreset, TransformSession, TransformSettings};
+use craft_ui::{
+    contract::Bind,
+    testing::{Fixture, trial},
+};
+use egui::{Key, Modifiers};
+use std::{cell::RefCell, rc::Rc};
+const FRAME: Rect = Rect::new(100.0, 100.0, 400.0, 300.0);
+struct Host {
+    fixture: Fixture,
+    session: Rc<RefCell<TransformSession>>,
+}
+fn host(opt_in: bool) -> Host {
+    let mut session = TransformSession::new(FRAME);
+    if opt_in {
+        session = session.paired_quarter_turn_readout();
+    }
+    let session = Rc::new(RefCell::new(session));
+    let shown = session.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let out = TransformBar::new("Transform", &*shown.borrow(), Bind::given(TransformSettings::default())).show(ui);
+        for edit in out.edits {
+            shown.borrow_mut().apply(edit, 0.0);
+        }
+        shown.borrow_mut().settle(0.0, false);
+    });
+    fixture.window(egui::vec2(2400.0, 600.0)).settle();
+    Host { fixture, session }
+}
+fn value(h: &Host, label: &str) -> f64 {
+    let node = h.fixture.by_label(label).unwrap();
+    let text = h.fixture.tree().value_of(node.node).unwrap();
+    text.trim_end_matches(['%', '°']).trim().parse().unwrap()
+}
+fn readout(h: &Host) -> [f64; 3] {
+    [value(h, "Width"), value(h, "Height"), value(h, "Angle")]
+}
+fn preset(h: &mut Host, p: TransformPreset) {
+    h.session.borrow_mut().apply(TransformEdit::Preset(p), 0.0);
+    h.session.borrow_mut().settle(0.0, false);
+    h.fixture.settle();
+}
+fn type_into(h: &mut Host, label: &str, text: &str) {
+    let target = h.fixture.by_label(label).unwrap();
+    h.fixture.click(&target).key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Tab, Modifiers::NONE).settle();
+}
+#[trial]
+fn paired_quarter_turns_both_signs_use_signed_scales_only_on_the_second_click() {
+    for (p, sign) in [(TransformPreset::Rotate90Clockwise, 1.0), (TransformPreset::Rotate90CounterClockwise, -1.0)] {
+        let mut h = host(true);
+        let mut expected = BoxState::from_rect(FRAME);
+        for i in 1..=4 {
+            let (x, y, a) = p.scale_and_turn();
+            expected = expected.scaled_about_pivot(x, y).turned_about_pivot(a);
+            preset(&mut h, p);
+            assert_eq!(*h.session.borrow().state(), expected, "readout never changes the preset quad");
+            let want = match i {
+                1 => [100.0, 100.0, sign * 90.0],
+                2 => [-100.0, -100.0, 0.0],
+                3 => [100.0, 100.0, -sign * 90.0],
+                _ => [100.0, 100.0, 0.0],
+            };
+            for (got, want) in readout(&h).into_iter().zip(want) {
+                assert!((got - want).abs() < 0.01, "turn{i}: {got}/{want}");
+            }
+        }
+    }
+}
+#[trial]
+fn direct_and_dragged_half_turns_and_default_sessions_keep_conventional_readout() {
+    for opt_in in [false, true] {
+        let mut direct = host(opt_in);
+        preset(&mut direct, TransformPreset::Rotate180);
+        assert_eq!([value(&direct, "Width"), value(&direct, "Height")], [100.0, 100.0]);
+        assert!((value(&direct, "Angle").abs() - 180.0).abs() < 0.01);
+        let mut dragged = host(opt_in);
+        let state = dragged.session.borrow().state().turned_about_pivot(std::f64::consts::PI);
+        dragged.session.borrow_mut().apply(TransformEdit::Box(EditEvent::set(Mixed::Mixed, state, "Rotate".into(), None)), 0.0);
+        dragged.fixture.settle();
+        assert_eq!([value(&dragged, "Width"), value(&dragged, "Height")], [100.0, 100.0]);
+        assert!((value(&dragged, "Angle").abs() - 180.0).abs() < 0.01);
+    }
+    let mut old = host(false);
+    preset(&mut old, TransformPreset::Rotate90Clockwise);
+    preset(&mut old, TransformPreset::Rotate90Clockwise);
+    assert_eq!([value(&old, "Width"), value(&old, "Height")], [100.0, 100.0]);
+}
+#[trial]
+fn paired_turn_hint_follows_undo_redo_and_is_reset_by_a_box_edit() {
+    let mut h = host(true);
+    preset(&mut h, TransformPreset::Rotate90Clockwise);
+    preset(&mut h, TransformPreset::Rotate90Clockwise);
+    assert_eq!(readout(&h), [-100.0, -100.0, 0.0]);
+    assert!(h.session.borrow_mut().undo());
+    h.fixture.settle();
+    assert_eq!(readout(&h), [100.0, 100.0, 90.0]);
+    assert!(h.session.borrow_mut().redo());
+    h.fixture.settle();
+    assert_eq!(readout(&h), [-100.0, -100.0, 0.0]);
+    let state = *h.session.borrow().state();
+    h.session.borrow_mut().apply(TransformEdit::Box(EditEvent::set(Mixed::Mixed, state, "Box edit".into(), None)), 0.0);
+    h.fixture.settle();
+    assert_eq!([value(&h, "Width"), value(&h, "Height")], [100.0, 100.0]);
+    assert!((value(&h, "Angle").abs() - 180.0).abs() < 0.01);
+}
+#[trial]
+fn unchanged_fields_preserve_exact_quad_and_edits_use_the_displayed_scale_branch() {
+    let mut h = host(true);
+    preset(&mut h, TransformPreset::Rotate90Clockwise);
+    preset(&mut h, TransformPreset::Rotate90Clockwise);
+    let before = *h.session.borrow().state();
+    for (label, text) in [("Width", "-100"), ("Height", "-100"), ("Angle", "0")] {
+        type_into(&mut h, label, text);
+        assert_eq!(*h.session.borrow().state(), before);
+    }
+    type_into(&mut h, "Width", "-50");
+    assert_eq!(value(&h, "Width"), -50.0);
+    assert_eq!(value(&h, "Angle"), 0.0);
+    let before_angle = *h.session.borrow().state();
+    type_into(&mut h, "Angle", "45");
+    assert_eq!(value(&h, "Angle"), 45.0);
+    assert_eq!(*h.session.borrow().state(), before_angle.turned_about_pivot(45.0_f64.to_radians()), "one displayed angle edit is one rotation");
+    let after = *h.session.borrow().state();
+    assert_ne!(after, before);
+    let mut flip = host(true);
+    preset(&mut flip, TransformPreset::Rotate90Clockwise);
+    preset(&mut flip, TransformPreset::Rotate90Clockwise);
+    let before_flip = *flip.session.borrow().state();
+    type_into(&mut flip, "Width", "100");
+    assert_eq!(readout(&flip), [100.0, -100.0, 0.0], "changing a displayed sign does not leave a stale inverted readout");
+    assert_eq!(*flip.session.borrow().state(), before_flip.scaled_about_pivot(-1.0, 1.0), "the single width sign edit reflects only its axis");
+    match h.session.borrow_mut().commit() {
+        craft_draw::ui::transform::TransformRequest::Apply(result) => assert_eq!(result.state, after),
+        other => panic!("{other:?}"),
+    };
+}
+#[trial]
+fn flip_vertical_keeps_its_signed_height_and_later_presets_clear_the_pair_hint() {
+    let mut h = host(true);
+    preset(&mut h, TransformPreset::FlipVertical);
+    assert_eq!(readout(&h), [100.0, -100.0, 0.0]);
+    let mut pair = host(true);
+    preset(&mut pair, TransformPreset::Rotate90Clockwise);
+    preset(&mut pair, TransformPreset::Rotate90Clockwise);
+    preset(&mut pair, TransformPreset::FlipVertical);
+    let raw = pair.session.borrow().state().parts(FRAME, 0.0);
+    for (got, want) in readout(&pair).into_iter().zip([raw.w * 100.0, raw.h * 100.0, raw.angle]) {
+        assert!((got - want).abs() < 0.01);
+    }
+}
+
+#[trial]
+fn cancelled_box_gesture_restores_origin_and_new_session_does_not_inherit_it() {
+    let mut h = host(true);
+    preset(&mut h, TransformPreset::Rotate90Clockwise);
+    preset(&mut h, TransformPreset::Rotate90Clockwise);
+    let state = *h.session.borrow().state();
+    let id = craft_behavior::GestureId::new(17);
+    h.session.borrow_mut().apply(TransformEdit::Box(EditEvent::begin(id, Mixed::Same(state), "Rotate".into(), None)), 0.0);
+    h.session.borrow_mut().apply(TransformEdit::Box(EditEvent::update(id, state.turned_about_pivot(0.2))), 0.0);
+    h.session
+        .borrow_mut()
+        .apply(TransformEdit::Box(EditEvent::cancel(id, craft_behavior::CancelReason::UndoDuringGesture, Some(Mixed::Same(state)))), 0.0);
+    h.fixture.settle();
+    assert_eq!(*h.session.borrow().state(), state);
+    assert_eq!(readout(&h), [-100.0, -100.0, 0.0]);
+    *h.session.borrow_mut() = TransformSession::with_state(FRAME, state).paired_quarter_turn_readout();
+    h.fixture.settle();
+    assert_eq!([value(&h, "Width"), value(&h, "Height")], [100.0, 100.0]);
+    assert!((value(&h, "Angle").abs() - 180.0).abs() < 0.01);
+}
+#[trial]
+fn grouped_quarter_turns_read_the_pair_and_undo_together_to_the_start() {
+    let mut h = host(true);
+    for _ in 0..2 {
+        h.session.borrow_mut().apply_grouped_preset(TransformPreset::Rotate90Clockwise);
+        h.session.borrow_mut().settle(0.0, false);
+        h.fixture.settle();
+    }
+    assert_eq!(readout(&h), [-100.0, -100.0, 0.0], "a grouped pair reads like an ordinary pair");
+    assert!(h.session.borrow_mut().undo());
+    h.fixture.settle();
+    assert_eq!(readout(&h), [100.0, 100.0, 0.0], "one undo takes back the whole run");
+    assert!(h.session.borrow_mut().redo());
+    h.fixture.settle();
+    assert_eq!(readout(&h), [-100.0, -100.0, 0.0], "redo brings back the pair's readout");
+}

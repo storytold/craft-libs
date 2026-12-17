@@ -381,6 +381,10 @@ fn heart(depth: f64, round: f64, at: &dyn Fn(f64, f64) -> Point) -> SubPath {
 /// A place on a closed subpath: segment `k` at parameter `t` (0 up to 1).
 type Spot = (usize, f64);
 
+/// How far past either end of its segment (in segment parameter) a ray hit still counts as on
+/// it: rounding error at a corner.
+const ON_SEGMENT: f64 = 1e-12;
+
 /// Segment `k` of `sp`: a line when it has no handles, else a cubic.
 fn piece(sp: &SubPath, k: usize) -> PathSeg {
     let c = sp.segment(k);
@@ -389,18 +393,26 @@ fn piece(sp: &SubPath, k: usize) -> PathSeg {
 
 /// Where the ray from the origin along `dir` crosses closed `sp` (the farthest crossing), or
 /// `None` when it misses. `reach` is longer than any point of `sp` is from the origin.
+///
+/// The intersection also reports hits up to 1e-9 past either end of a segment. Near a corner
+/// such a hit on the extension of one side can lie farther along the ray than the real crossing
+/// on the next side, so a hit more than [`ON_SEGMENT`] past its segment counts only when no
+/// hit lies on its segment.
 fn crossing(sp: &SubPath, dir: Vec2, reach: f64) -> Option<Spot> {
     let n = sp.segment_count();
     let ray = Line::new(Point::ZERO, (dir.normalize() * reach).to_point());
-    let mut best: Option<(f64, Spot)> = None;
+    // The farthest hit on its segment and the farthest past one: (where along the ray, spot).
+    let mut on: Option<(f64, Spot)> = None;
+    let mut past: Option<(f64, Spot)> = None;
     for k in 0..n {
         for hit in piece(sp, k).intersect_line(ray) {
+            let best = if (-ON_SEGMENT..=1.0 + ON_SEGMENT).contains(&hit.segment_t) { &mut on } else { &mut past };
             if best.is_none_or(|(far, _)| hit.line_t > far) {
-                best = Some((hit.line_t, (k, hit.segment_t.clamp(0.0, 1.0))));
+                *best = Some((hit.line_t, (k, hit.segment_t.clamp(0.0, 1.0))));
             }
         }
     }
-    let (_, (k, t)) = best?;
+    let (_, (k, t)) = on.or(past)?;
     // The end of one segment is the start of the next.
     Some(if t >= 1.0 { ((k + 1) % n, 0.0) } else { (k, t) })
 }
@@ -556,6 +568,11 @@ pub fn fingerprint(path: &PathData) -> u64 {
 /// stretched along its own axes at most. The shape's outline starts at its own first anchor, so
 /// the path's anchors may come in a different order.
 pub fn recognise(path: &PathData) -> Option<ParametricShape> {
+    recognise_with_order(path).map(|(shape, _)| shape)
+}
+
+/// Recognize a shape and return the original anchor index at each outline index.
+pub fn recognise_with_order(path: &PathData) -> Option<(ParametricShape, Vec<usize>)> {
     let [sp] = path.subpaths.as_slice() else { return None };
     let n = sp.anchors.len();
     if !sp.closed || !(3..=MAX_COUNT as usize).contains(&n) {
@@ -572,15 +589,18 @@ pub fn recognise(path: &PathData) -> Option<ParametricShape> {
     // The path read from each anchor in turn, either way round.
     for reversed in [false, true] {
         let mut sp = sp.clone();
+        let mut order: Vec<usize> = (0..n).collect();
         if reversed {
             sp.reverse();
+            order.reverse();
         }
         for _ in 0..n {
             let candidate = PathData::single(sp.clone());
             if let Some(s) = kinds.iter().find_map(|k| unit(*k).recover(&candidate)) {
-                return Some(s);
+                return Some((s, order));
             }
             sp.anchors.rotate_left(1);
+            order.rotate_left(1);
         }
     }
     None
@@ -771,6 +791,20 @@ mod tests {
             let s = sliced(ShapeKind::Star, start, end);
             assert!(!s.sliced());
             assert_eq!(s.path(), shape(ShapeKind::Star).path(), "{start} {end}");
+        }
+    }
+
+    #[test]
+    fn a_hairline_slice_through_a_corner_stays_a_hairline() {
+        // Across the rectangle's corners (45°, 135°, ...) and the points of the other kinds.
+        let area = |p: &PathData| p.subpaths.iter().map(|s| s.signed_area()).sum::<f64>().abs();
+        for kind in ShapeKind::ALL.into_iter().filter(|k| k.slices()) {
+            let whole = area(&shape(kind).path().unwrap());
+            for at in [0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0] {
+                let (start, end) = ((at - 1e-8_f64).rem_euclid(360.0), at + 1e-8);
+                let p = sliced(kind, start, end).path().unwrap();
+                assert!(area(&p) < 1e-6 * whole, "{kind:?} at {at}°: {} of {whole}", area(&p));
+            }
         }
     }
 

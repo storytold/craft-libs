@@ -79,9 +79,11 @@ fn damaged_documents_import_or_fail_without_panicking() {
 
 #[test]
 fn damaged_project_files_import_or_fail_without_panicking() {
-    let xml = crate::mapping::linked_av_xml();
-    hammer(&HammerConfig::new("prproj import xml", 2_000), xml.as_bytes(), |data| {
-        let mut report = Report::default();
-        let _ = import(data, &ImportOptions { base_dir: None, name: None, catalog: &Standard, namespace: "" }, &mut report);
-    });
+    let seeds = [("prproj import xml", crate::mapping::linked_av_xml()), ("prproj import old xml", crate::old_format::old_format_xml())];
+    for (label, xml) in seeds {
+        hammer(&HammerConfig::new(label, 2_000), xml.as_bytes(), |data| {
+            let mut report = Report::default();
+            let _ = import(data, &ImportOptions { base_dir: None, name: None, catalog: &Standard, namespace: "" }, &mut report);
+        });
+    }
 }

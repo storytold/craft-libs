@@ -6,7 +6,7 @@ use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Entry, FormControls, Role, Show as _, ShowContainer as _};
 use craft_ui::form::{Field, FieldGroup};
-use craft_ui::list::ThumbAspect;
+use craft_ui::list::{ThumbAspect, ThumbPoints, ThumbSize};
 use craft_ui::patterns::presets::{PickerField, PresetFns, PresetPicker, PresetRow, PresetSource, PresetState, PresetView};
 use craft_ui::pickers::Select;
 use craft_ui::popover::Popover;
@@ -305,4 +305,110 @@ fn a_content_sized_picker_keeps_its_names_width_in_a_filling_form() {
     };
     let (filled, content) = (shown(false), shown(true));
     assert!(content.width() + 100.0 < filled.width(), "the content-sized picker stays narrow: {content:?} against {filled:?}");
+}
+
+/// A thumbnail-only field given a thumbnail smaller than the default (`face_thumb_size`) measures to that thumbnail:
+/// none of the faces it measures keeps the default's size.
+#[trial]
+fn a_thumbnail_field_with_a_smaller_thumbnail_is_smaller() {
+    let shown = |size: Option<ThumbSize>| {
+        let rows = PresetSource::new((), PresetFns::new(|_, _| vec![pictured(PresetRow::item(CORAL, "Coral", 0))]));
+        let mut state = PresetState::<u32>::new();
+        let mut fixture = Fixture::new(move |ui| {
+            let picker = PresetPicker::new("Tile", Bind::given(Some(CORAL)), &rows, Bind::bound(&mut state))
+                .field(PickerField::Thumbnail)
+                .face_sizing(craft_ui::contract::Sizing::Content);
+            let picker = match size {
+                Some(size) => picker.face_thumb_size(size),
+                None => picker,
+            };
+            let _ = picker.show(ui);
+        });
+        fixture.room(Vec2::new(600.0, 400.0));
+        fixture.settle();
+        fixture.by_role(Role::COMBO_BOX).into_iter().map(|target| target.rect).next().expect("the picker shows")
+    };
+    let (plain, small) = (shown(None), shown(Some(ThumbSize::Custom(ThumbPoints::new(ThumbPoints::MIN)))));
+    assert!(small.width() < plain.width(), "the smaller thumbnail makes a narrower field: {small:?} against {plain:?}");
+}
+
+/// With `edit_face`, the thumbnail is a focusable button in the accessibility tree: Tab reaches it and Enter or Space
+/// asks the host for its editor without opening the presets popover, while Enter on the combo box still opens presets.
+#[trial]
+fn edit_face_exposes_a_keyboard_reachable_edit_button() {
+    let edits = Rc::new(Cell::new(0usize));
+    let opened = Rc::new(Cell::new(false));
+    let edits_in = Rc::clone(&edits);
+    let opened_in = Rc::clone(&opened);
+    let rows = PresetSource::new((), PresetFns::new(|_, _| vec![pictured(PresetRow::item(CORAL, "Linear", 0))]));
+    let mut value = Some(CORAL);
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let out =
+            PresetPicker::new("Contour", Bind::bound(&mut value), &rows, Bind::bound(&mut state)).field(PickerField::Thumbnail).edit_face().show(ui);
+        if out.edit_requested {
+            edits_in.set(edits_in.get() + 1);
+        }
+        opened_in.set(out.open);
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+
+    let edit_button = fixture.by_label("Edit Contour").expect("the edit button shows");
+    assert!(fixture.by_role(Role::BUTTON).iter().any(|t| t.node == edit_button.node), "the edit button exposes Role::BUTTON");
+    assert_eq!(fixture.by_role(Role::COMBO_BOX).len(), 1, "the combo box shows beside the edit button");
+
+    // Tab moves focus across the picker's stops until the edit button is focused, then Enter requests the editor.
+    let mut focused_edit = false;
+    for _ in 0..4 {
+        fixture.key(Key::Tab, Modifiers::NONE);
+        fixture.idle(2);
+        if fixture.tree().focused_key() == edit_button.node {
+            focused_edit = true;
+            break;
+        }
+    }
+    assert!(focused_edit, "Tab reaches the edit button: focused={:?}", fixture.tree().focused_key());
+
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.idle(2);
+    assert_eq!(edits.get(), 1, "Enter on the edit button requests the editor");
+    assert!(!opened.get(), "Enter on the edit button does not open the presets popover");
+    assert!(fixture.by_role(Role::DIALOG).is_empty(), "no popover opens");
+
+    fixture.key(Key::Space, Modifiers::NONE);
+    fixture.idle(2);
+    assert_eq!(edits.get(), 2, "Space on the edit button also requests the editor");
+    assert!(!opened.get(), "Space on the edit button does not open the presets popover");
+
+    // Clicking the edit button still requests the editor without opening the popover.
+    fixture.click(&edit_button);
+    fixture.idle(2);
+    assert_eq!(edits.get(), 3, "a click on the edit button requests the editor");
+    assert!(!opened.get(), "a click on the edit button does not open the presets popover");
+}
+
+/// Escape in the popover's search field does not stop at clearing the text: one Escape closes the picker, and the next
+/// opening starts with an empty search.
+#[trial]
+fn escape_in_the_search_field_closes_the_popover_and_the_next_opening_has_no_search() {
+    let rows = PresetSource::new((), PresetFns::new(|_, _| (100..110).map(|key| PresetRow::item(key, format!("Preset {key}"), 0)).collect()));
+    let host = Rc::new(RefCell::new((Some(100u32), PresetState::<u32>::new())));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut host = shown.borrow_mut();
+        let (value, state) = &mut *host;
+        let _ = PresetPicker::new("Preset", Bind::bound(value), &rows, Bind::bound(state)).view(PresetView::List).toolbar(true).show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 800.0)).settle();
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the field shows");
+    fixture.click(&field);
+    fixture.idle(3);
+    fixture.type_text("Preset 10");
+    fixture.idle(3);
+    assert_eq!(host.borrow().1.filter, "Preset 10", "the search field has the typed text");
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.idle(3);
+    assert!(fixture.by_role(Role::DIALOG).is_empty(), "one Escape closes the popover");
+    assert_eq!(host.borrow().1.filter, "", "and the search is empty for the next opening");
+    assert_eq!(host.borrow().0, Some(100), "the value stays");
 }

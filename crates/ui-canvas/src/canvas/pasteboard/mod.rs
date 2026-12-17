@@ -9,8 +9,8 @@ pub(crate) mod stories;
 use super::space::canvas_space;
 use crate::contract::overlay::{Dismiss, LayerRole, Outside};
 use crate::contract::{
-    Access, Bind, Common, Component, Cx, MeasureCx, Name, NoValue, Outcome, Overlay, OverlayUi, Overlays as _, POPUP_PAD, PaintUi, PartsCx,
-    Pointer as _, Props as _, Rename, Role, Show as _,
+    Access, Bind, Common, Component, Cx, MeasureCx, Name, NoValue, Outcome, Overlay, OverlayUi, Overlays as _, Pad, PaintUi, PartsCx, Pointer as _,
+    Props as _, Rename, Role, Show as _,
 };
 use crate::primitives::{Checker, CheckerArea, PaintShape, PaintSlot, Rule, StrokeColor, StrokeWidth, TextRun, paint_surround};
 use crate::runtime::env::Label;
@@ -245,6 +245,8 @@ pub struct Pasteboard<'a> {
     /// The size of each page's name, measured in `parts`; `None` for a page without one and for one whose page is
     /// narrower than the name's readable least.
     name_sizes: Vec<Option<Vec2>>,
+    /// The visible pasteboard pieces, shared by the hit regions and painting.
+    visible_quads: Vec<[Pos2; 4]>,
     /// The page whose name is being renamed, read from the rename's memory in `update`.
     renaming_at: Option<usize>,
     name_clicked: Option<(usize, Mods)>,
@@ -263,6 +265,7 @@ impl<'a> Pasteboard<'a> {
             uncovered: &[],
             shows_outside: false,
             name_sizes: Vec::new(),
+            visible_quads: Vec::new(),
             renaming_at: None,
             name_clicked: None,
             rename: None,
@@ -430,8 +433,9 @@ impl Component for Pasteboard<'_> {
                 .priority(HitPriority::new(HitLevel::Body, 0))
                 .pointer_only("the application's artboard list selects the same page");
         }
-        let visible = Self::quads(&space.view, self.pages, self.uncovered).into_iter().filter(|quad| bounds(quad).intersects(space.view.rect));
-        for (at, quad) in visible.enumerate() {
+        self.visible_quads = Self::quads(&space.view, self.pages, self.uncovered);
+        self.visible_quads.retain(|quad| bounds(quad).intersects(space.view.rect));
+        for (at, quad) in self.visible_quads.iter().enumerate() {
             cx.part(QUAD.at(at as u64), HitShape::Polygon(quad.to_vec()))
                 .sense(Sense::empty())
                 .holds_drafts()
@@ -487,12 +491,11 @@ impl Component for Pasteboard<'_> {
         let fill = space.pasteboard().fill();
         let look = style.surround.shown(cx.env.canvas_pattern());
         let surround = || {
-            let visible = Self::quads(&view, self.pages, self.uncovered).into_iter().filter(|quad| bounds(quad).intersects(view.rect));
             if let Some(color) = fill {
-                let pieces: Vec<_> = visible.map(|quad| quad.to_vec()).collect();
+                let pieces: Vec<_> = self.visible_quads.iter().map(|quad| quad.to_vec()).collect();
                 draw.data_fill_tiled(&pieces, color);
             } else {
-                for quad in visible {
+                for &quad in &self.visible_quads {
                     paint_surround(&edges.painter, CheckerArea::Quad(quad), &look);
                 }
             }
@@ -598,11 +601,12 @@ impl Component for Pasteboard<'_> {
             // Typing needs room beyond a name cut to its page: the field is as wide as the page.
             Some(Rect::from_min_size(rect.min, Vec2::new(rect.width().max(bounds(&space.view.quad(page.rect)).width()), rect.height())))
         });
+        // The layer has no padding: the field fills it and lies over the name's row.
         let layer = Overlay::popover()
             .dismiss(Dismiss::new().outside(Outside::Keep))
             .focus(FocusPolicy::POPUP.initial(Initial::First))
             .role(LayerRole::InPlaceEditor)
-            .pad(POPUP_PAD);
+            .pad(Pad::None);
         let layer = match field.or(state.shown) {
             Some(rect) => layer.placed(rect),
             None => layer,

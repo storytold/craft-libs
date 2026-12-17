@@ -54,6 +54,29 @@ pub(crate) fn read_capped(path: &Path, max: u64, expected: FileStamp) -> Result<
     Ok(bytes)
 }
 
+/// Face `index` of the font file (a single font or a collection) at `path` as a single font at index 0 of at most
+/// `max` bytes, read from only the face's table directory and tables, so a face of a collection hundreds of megabytes
+/// large costs the size of its own tables. The file is opened without waiting for a writer and must be a regular file;
+/// one that changes while it is read is an error. For a face the catalog lists, [`Catalog::load_single`] also handles
+/// suitcases and fonts added as bytes.
+///
+/// # Errors
+///
+/// When the file can't be opened or read, isn't a plain sfnt font or collection (a WOFF file, a suitcase), has no face
+/// `index`, its face's tables are larger than `max`, or it changes while it is read.
+pub fn read_single_face(path: &Path, index: u32, max: u64) -> Result<Vec<u8>, FontFileError> {
+    let file = scan::open_nonblocking(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(FontFileError::NotAFont);
+    }
+    let font = crate::single_face::read(&mut &file, meta.len(), index, max)?;
+    if FileStamp::of(&file.metadata()?) != FileStamp::of(&meta) {
+        return Err(std::io::Error::other("the font file changed while it was being loaded").into());
+    }
+    Ok(font)
+}
+
 /// Why a font file or font data wasn't added or loaded.
 #[derive(Debug, thiserror::Error)]
 pub enum FontFileError {
@@ -551,6 +574,8 @@ pub struct Catalog {
     /// The bytes of each file read, while a face of it is loaded. A file's own lock is held while it is read, so faces of
     /// one collection loading on several threads read it once and share the bytes.
     files: Mutex<HashMap<PathBuf, FileSlot>>,
+    on_ready: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
+    on_scan_failure: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
 }
 
 /// One file's shared bytes while any face of it is loaded, with the file's size and modification time when it was
@@ -813,6 +838,8 @@ impl Catalog {
             pending: AtomicBool::new(false),
             loaded: Mutex::new(HashMap::new()),
             files: Mutex::new(HashMap::new()),
+            on_ready: Mutex::new(Vec::new()),
+            on_scan_failure: Mutex::new(Vec::new()),
         }
     }
 
@@ -919,8 +946,59 @@ impl Catalog {
         let thread = std::thread::Builder::new().name("font-catalog-scan".into()).spawn(move || me.background_scan());
         if thread.is_err() {
             self.scanning.store(false, Ordering::Release);
+            self.drain_on_scan_failure();
         }
         thread.ok()
+    }
+
+    /// Runs `f` once the initial background scan is ready (immediately if already ready).
+    #[doc(hidden)]
+    pub fn notify_when_ready(&self, f: impl FnOnce() + Send + 'static) {
+        if self.is_ready() {
+            f();
+            return;
+        }
+        let mut waiters = lock(&self.on_ready);
+        if self.is_ready() {
+            drop(waiters);
+            f();
+            return;
+        }
+        waiters.push(Box::new(f));
+    }
+
+    /// Runs `f` if a running background scan ends without setting readiness (for retry wakeups).
+    #[doc(hidden)]
+    pub fn notify_scan_failure(&self, f: impl FnOnce() + Send + 'static) {
+        if self.is_ready() {
+            return;
+        }
+        let mut waiters = lock(&self.on_scan_failure);
+        if self.is_ready() {
+            return;
+        }
+        waiters.push(Box::new(f));
+    }
+
+    fn drain_on_ready(&self) {
+        if !self.is_ready() {
+            return;
+        }
+        lock(&self.on_scan_failure).clear();
+        let waiters = std::mem::take(&mut *lock(&self.on_ready));
+        for waiter in waiters {
+            waiter();
+        }
+    }
+
+    fn drain_on_scan_failure(&self) {
+        if self.is_ready() {
+            return;
+        }
+        let waiters = std::mem::take(&mut *lock(&self.on_scan_failure));
+        for waiter in waiters {
+            waiter();
+        }
     }
 
     /// The background thread's scan. A scan that panics leaves the catalog unscanned and not
@@ -929,8 +1007,11 @@ impl Catalog {
         struct Done<'a>(&'a Catalog);
         impl Drop for Done<'_> {
             fn drop(&mut self) {
-                if self.0.ready.get().is_none() {
+                if self.0.is_ready() {
+                    self.0.drain_on_ready();
+                } else {
                     self.0.scanning.store(false, Ordering::Release);
+                    self.0.drain_on_scan_failure();
                 }
             }
         }
@@ -939,9 +1020,14 @@ impl Catalog {
     }
 
     fn ensure(&self) {
+        let mut first = false;
         self.ready.get_or_init(|| {
+            first = true;
             self.scan_now(false);
         });
+        if first {
+            self.drain_on_ready();
+        }
     }
 
     /// Whether the first scan has finished: lookups won't wait.
@@ -959,7 +1045,9 @@ impl Catalog {
             first = true;
             self.scan_now(false);
         });
-        if !first {
+        if first {
+            self.drain_on_ready();
+        } else {
             self.scan_now(true);
         }
         self.snapshot().faces.len()
@@ -1235,6 +1323,19 @@ impl Catalog {
             return Ok(FontData { bytes: font.into(), index: 0 });
         }
         Ok(FontData { bytes: self.file_bytes(path, face)?, index: face.index })
+    }
+
+    /// `face` as a single font in bytes of its own, for a caller that keeps only a part of it (a subset). For a face of
+    /// a font file, only the face's table directory and tables are read, rebuilt as a font of their own at index 0, so
+    /// a face of a collection hundreds of megabytes large costs the size of its own tables, at most the 512 MiB
+    /// [`Catalog::load`] reads. The file is opened without waiting for a writer (a path that names a FIFO is not a font), and one that
+    /// changes while it is read is an error. A suitcase font's face and a face added as bytes are [`Catalog::load`]'s.
+    pub fn load_single(&self, face: &FaceInfo) -> Result<FontData, FontFileError> {
+        let Some(path) = face.path.as_deref().filter(|_| face.blob.is_none()) else { return self.load(face) };
+        if crate::suitcase::is_suitcase(path) {
+            return self.load(face);
+        }
+        Ok(FontData { bytes: read_single_face(path, face.index, MAX_LOAD)?.into(), index: 0 })
     }
 
     /// [`Catalog::load`] as [`FaceData`]: a face added with [`Catalog::add_static`] uses its static bytes, without

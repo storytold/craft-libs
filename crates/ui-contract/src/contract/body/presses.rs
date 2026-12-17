@@ -137,10 +137,21 @@ impl BodyHooks<'_> {
     }
 
     /// Records for the container's header hooks whether the second press of a double click went down on the move
-    /// band in this pass (`BodyCx::band_double_pressed`).
+    /// band in this pass (`BodyCx::band_double_pressed`). The band senses drags only, so a press on a control over it
+    /// (a button, which takes clicks) still starts its press: the double click is the band's only where no other root
+    /// takes the click and no control that takes no press (disabled, loading) lies on top. A shape that only hovers (a
+    /// title, a label with a tooltip) leaves it the band's.
     pub(super) fn band_double(&self, core: &mut CxCore<'_>) {
         let Some(band) = core.results.get(&(MOVE_BAND, None)) else { return };
-        let double = band.press.double_pressed();
+        let ctx = core.ctx.clone();
+        let double = band.press.double_pressed() && {
+            let pass = pointer::pass_pointer(&ctx);
+            pass.frame.as_ref().and_then(|frame| frame.press).is_some_and(|press| {
+                let under = pointer::under_at(&ctx, press.origin, pass.press_targets);
+                under.press.click.is_none_or(|(_, root)| root == core.id)
+                    && under.hover_top.is_none_or(|(winner, _)| !pointer::idle_control(&ctx, winner.owner))
+            })
+        };
         core.memory.shown::<BandDouble>(sub(sub(core.id, "body"), "band_double")).0 = double;
     }
 }

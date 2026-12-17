@@ -5,6 +5,7 @@ extern crate craft_ui_panels as craft_ui;
 
 pub(crate) mod access;
 pub(crate) mod arrange;
+pub(crate) mod arrange_tile;
 pub(crate) mod body;
 pub(crate) mod dialog_lines;
 pub(crate) mod dialogs;
