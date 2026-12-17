@@ -350,7 +350,8 @@ impl Ctx<'_, '_> {
     /// `TESS_3D_Compressed` (173) after its type code [WD 7.8.9.7]: rebuilt into a mesh when
     /// its arrays fit, else read past to its end. The field order is the WD's table [WD
     /// 7.8.9.7]; prc-rs: the version gate for `origin`, which the WD, documenting 8137 only,
-    /// does not give.
+    /// does not give. Measured: a commercial CAD exporter writes `origin` at authoring 25065
+    /// and a widely used 3D PDF viewer reads it there; that viewer shows no file below 7094.
     ///
     /// Sizes the WD leaves unstated, measured as the ones that leave every later array
     /// aligned: the face count is the largest face index + 1, `normal_is_reversed` is one bit
