@@ -349,8 +349,8 @@ impl Ctx<'_, '_> {
 
     /// `TESS_3D_Compressed` (173) after its type code [WD 7.8.9.7]: rebuilt into a mesh when
     /// its arrays fit, else read past to its end. The field order is the WD's table [WD
-    /// 7.8.9.7]; prc-rs: the version gates for `origin`, `has_loops` and
-    /// `must_recalculate_normals`, which the WD, documenting 8137 only, does not give.
+    /// 7.8.9.7]; prc-rs: the version gate for `origin`, which the WD, documenting 8137 only,
+    /// does not give.
     ///
     /// Sizes the WD leaves unstated, measured as the ones that leave every later array
     /// aligned: the face count is the largest face index + 1, `normal_is_reversed` is one bit
