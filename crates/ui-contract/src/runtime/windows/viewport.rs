@@ -264,14 +264,14 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         // lowering must leave in an earlier frame than the dialog's reveal.
         frame == since || (frame < since.saturating_add(PALETTES_LOWER_WITHIN) && palette_on_top(ctx, viewport))
     });
-    let (reveal, changed) = PerViewport::<Record>::with(ctx, viewport, |record| {
+    let (reveal, changed, first_paint) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let changed = std::mem::replace(&mut record.hidden, hidden) != hidden;
         if waiting_to_reveal {
-            return (false, changed);
+            return (false, changed, false);
         }
         record.awaits_palettes_since = None;
         let first = std::mem::take(&mut record.awaiting_first_paint);
-        (first || changed, changed)
+        (first || changed, changed, first)
     });
     if waiting_to_reveal {
         ctx.request_repaint_of(ViewportId::ROOT);
@@ -290,6 +290,15 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             PerViewport::<Record>::with(ctx, viewport, |record| record.focus_back = Some((to, due)));
         }
         viewports::set_visible(ctx, viewport, true);
+        // X11 window managers may ignore a level requested before the window is mapped.
+        // Reapply the current standing after showing a palette whose first paint was hidden.
+        if first_paint
+            && os == Os::Linux
+            && shell_of(ctx, viewport).backend == Backend::X11
+            && PerViewport::<Record>::with(ctx, viewport, |record| record.level == Some(WindowLevel::Palette))
+        {
+            viewports::command(ctx, viewport, egui::ViewportCommand::WindowLevel(standing.level));
+        }
     }
     PerViewport::<Record>::with(ctx, viewport, |record| {
         let leveled = record.stood_at.replace(standing.level) != Some(standing.level);
