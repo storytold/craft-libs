@@ -138,8 +138,8 @@ fn huffman_leaves(b: &mut Lsb<'_>, nbits: u32, signed: bool) -> Result<HashMap<(
 
 /// One element: code bits, most significant first, until a leaf matches.
 fn huffman_symbol(b: &mut Lsb<'_>, codes: &HashMap<(u32, u32), i32>) -> Result<i32, PrcError> {
-    // The stored code's first bit read is its root bit, as the WD's example codes read
-    // [WD 12.2]; prc-rs reads it the same way.
+    // prc-rs: the stored code's first bit read is its root bit. The WD 12.2 writer stores
+    // the code bits but leaves which end is the root open.
     let (mut code, mut len) = (0u32, 0u32);
     while len < MAX_CODE_BITS {
         code = (code << 1) | b.bit()?;
