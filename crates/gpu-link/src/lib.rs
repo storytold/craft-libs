@@ -2,6 +2,7 @@
 //! the video and the GPU resources used to place the finished foreground.
 #![cfg(not(target_arch = "wasm32"))]
 
+pub mod budget;
 #[cfg(feature = "host")]
 mod client;
 #[cfg(feature = "host")]
