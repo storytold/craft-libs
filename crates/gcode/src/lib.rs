@@ -23,7 +23,8 @@ use std::fmt::Write as _;
 
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum Error {
-    /// A setting or power no machine should be sent. Names the knob and the value.
+    /// A setting, a power or a move list no machine should be sent (a feed too large to write,
+    /// a scan line that does not start with a rapid). Names what is wrong and the value.
     #[error("{0}")]
     Settings(String),
     #[error("a vertex is not finite")]
@@ -115,8 +116,11 @@ fn check_feed(feed_mm_per_min: f64) -> Result<(), Error> {
     // Written to three decimals: a smaller rate would come out as `F0`, which Grbl rejects.
     // It is also scaled by 1000 to round to those decimals, so a rate whose product overflows
     // would be written as `Finf`.
-    if !feed_mm_per_min.is_finite() || feed_mm_per_min < 0.001 || !(feed_mm_per_min * 1000.0).is_finite() {
+    if !feed_mm_per_min.is_finite() || feed_mm_per_min < 0.001 {
         return Err(Error::Settings(format!("feed rate {feed_mm_per_min} mm/min is not a finite rate of at least 0.001")));
+    }
+    if !(feed_mm_per_min * 1000.0).is_finite() {
+        return Err(Error::Settings(format!("feed rate {feed_mm_per_min} mm/min is too large to write to three decimals")));
     }
     Ok(())
 }
@@ -139,6 +143,7 @@ pub fn check_power(what: &str, power: u32) -> Result<(), Error> {
 
 /// One motion of a scan line, for [`Writer::scan_line`].
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum ScanMove {
     /// Travel with the laser off.
     Rapid { to: (f64, f64) },
@@ -406,6 +411,15 @@ mod tests {
         w.contour(&[(0.0, 0.0), (1.0, 0.0)], false, 5).unwrap();
         assert_eq!(w.finish(), "G21\nG90\nG17\nM5\nG0 X0 Y0\nM3 S5\nG1 X1 Y0 F1000\nM5\nG0 X0 Y0\nM3 S5\nG1 X1 Y0 F1000\nM5\nG0 X0 Y0\n");
         assert!(matches!(Writer::bare(Settings { passes: 0, ..Settings::default() }), Err(Error::Settings(_))));
+    }
+
+    #[test]
+    fn a_feed_too_large_to_write_says_so() {
+        let mut w = Writer::new(Settings::default(), "").unwrap();
+        let Err(Error::Settings(msg)) = w.set_feed(f64::MAX) else { panic!("f64::MAX must be refused") };
+        assert!(msg.contains("too large"), "{msg}");
+        let Err(Error::Settings(msg)) = w.set_feed(f64::NAN) else { panic!("NaN must be refused") };
+        assert!(!msg.contains("too large"), "{msg}");
     }
 
     #[test]

@@ -10,6 +10,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   feed moves (`ScanMove`), repeated once per pass. Rapids are always dark, every feed move carries
   its own `S` and `F` words, and a feed move at power 0 keeps the head at speed with the laser off
   for overscan. A line that is refused leaves the program unchanged.
+- `Writer::new`, `Writer::bare`, `Writer::set_feed` and `Settings::validate` now refuse a feed rate too
+  large to write to three decimals (about 1.8e305 mm/min and up). It used to be accepted and written
+  as `Finf`, which is not a valid program.
 
 ### craft-font-manager: the font list takes the room of the hidden class column
 
