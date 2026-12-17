@@ -380,6 +380,8 @@ pub struct DockGroupStyle {
     focus: FocusLook,
     /// The rule across the top of the body of the dock's current group: `line.focus`.
     current: StyleColor,
+    /// The neutral rule across the top of a group body: `line.border`.
+    content_separator: StyleColor,
     header: f32,
     sizes: DockSizes,
 }
@@ -454,6 +456,9 @@ pub struct DockGroup<'a, P: Clone + Hash + Send + Sync + 'static> {
     /// The group is the dock's current one (`DockConfig::current_outline`): its body shows the current outline.
     #[prop(flag)]
     current: bool,
+    /// The group has a neutral rule below its tab row (`DockConfig::content_separator`).
+    #[prop(flag)]
+    content_separator: bool,
     /// The shown panel's body is the app's own egui code (`PanelSpec::host_body`): a press on the body is the app's,
     /// and its widgets take egui focus themselves, so the press does not focus the group's tabs.
     #[prop(flag)]
@@ -542,6 +547,7 @@ impl<'a, P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> DockGroup<
             zones: ZoneRule::Fraction,
             in_window: false,
             current: false,
+            content_separator: false,
             host_body: false,
             menu: None,
             tab_menu: Vec::new(),
@@ -733,7 +739,14 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
 
     fn style(cx: &StyleCx<'_>, _: DockGroupStyleKey<P>) -> DockGroupStyle {
         let sizes = DockSizes::style(cx);
-        DockGroupStyle { metrics: Metrics::new(), focus: cx.focus_look(), current: cx.color(cx.tokens.color.line.focus), header: sizes.strip, sizes }
+        DockGroupStyle {
+            metrics: Metrics::new(),
+            focus: cx.focus_look(),
+            current: cx.color(cx.tokens.color.line.focus),
+            content_separator: cx.color(cx.tokens.color.line.border),
+            header: sizes.strip,
+            sizes,
+        }
     }
 
     fn sense(&self) -> Sense {
@@ -887,7 +900,7 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             ui.face(CLOSE, Self::close_face(panel, &cx.words::<DockWords>()));
         }
         ui.draw().surface(cx.rect, SurfaceKind::Frame, Corners::None);
-        if self.current && !self.minimized {
+        if (self.current || self.content_separator) && !self.minimized {
             let header = self.centered_header_height.unwrap_or(cx.style.header);
             let body = Rect::from_min_max(Pos2::new(cx.rect.left(), cx.rect.top() + header), cx.rect.max);
             // A rule across the body's top edge, under the tab row, as production marked its focused panel: a band just
@@ -896,7 +909,8 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
             if body.is_positive() {
                 let draw = ui.draw();
                 let band = Rect::from_min_max(body.left_top(), Pos2::new(body.right(), body.top() + draw.width(StrokeWidth::Thin)));
-                draw.fill(&PaintShape::Rect(band, egui::CornerRadius::ZERO), cx.style.current);
+                let ink = if self.current { cx.style.current } else { cx.style.content_separator };
+                draw.fill(&PaintShape::Rect(band, egui::CornerRadius::ZERO), ink);
             }
         }
     }

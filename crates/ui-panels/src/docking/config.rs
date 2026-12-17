@@ -155,6 +155,9 @@ pub struct DockConfig {
     /// group that last held key focus), shows a `line.focus` rule across the top of its body, under its tab row and
     /// over the panel's own content.
     pub current_outline: bool,
+    /// Expanded groups show a neutral rule across the top of the body, below the tab row. When the current group's
+    /// outline is enabled, it keeps its `line.focus` rule in place of this rule. Minimized groups have no body rule.
+    pub content_separator: bool,
     /// Where a panel menu lists the dock's own rows: after the host's rows ([`DockMenuOrder::HostFirst`]), or before
     /// them, closing first ([`DockMenuOrder::DockFirst`]).
     pub menu_order: DockMenuOrder,
@@ -209,6 +212,7 @@ impl Default for DockConfig {
             panel_menu_glyphs: GlyphRole::Control,
             iconic_mode: IconicMode::Flyouts,
             current_outline: false,
+            content_separator: false,
             menu_order: DockMenuOrder::HostFirst,
             rail_active_look: None,
         }
@@ -234,6 +238,13 @@ impl DockConfig {
     #[must_use]
     pub fn current_outline(mut self, on: bool) -> Self {
         self.current_outline = on;
+        self
+    }
+
+    /// The neutral rule between expanded groups' tab rows and bodies on or off (`content_separator`).
+    #[must_use]
+    pub fn content_separator(mut self, on: bool) -> Self {
+        self.content_separator = on;
         self
     }
 
