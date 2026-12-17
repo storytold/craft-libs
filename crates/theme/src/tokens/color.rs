@@ -68,7 +68,8 @@ pub struct SurfaceColors {
     /// The strip a dialog's title stands on (a flat dialog header), a step lighter than the dialog's own surface.
     /// Follows `raised` unless pinned.
     pub title: Rgba,
-    /// Popups, menus and dialogs.
+    /// Cards and raised plates on a panel: preference and form cards, revision and comment cards, mixer strips, key
+    /// caps, graph nodes, tile cards and raised segments. Popups, menus and dialogs fill with `surface.panel`.
     pub raised: Rgba,
     /// Fields and wells.
     pub sunken: Rgba,
@@ -138,7 +139,8 @@ pub struct LineColors {
     pub divider: Rgba,
     /// Container borders.
     pub border: Rgba,
-    /// The boundary of a control that must be seen to be used (fields, checkboxes).
+    /// The boundary of a control that must be seen to be used: fields and wells, colour swatches, slider grooves and
+    /// docked scroll bar thumbs. Check boxes, radio buttons and switches outline in `text.faint`.
     pub control_edge: Rgba,
     /// The edge of a standard button (an outline or soft button), the counterpart of `line.primary_edge`; follows
     /// `text.muted` unless pinned.
@@ -167,7 +169,8 @@ pub struct LineColors {
 /// The accent family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AccentColors {
-    /// Solid fill: primary buttons, selected indicators.
+    /// The accent fill of check boxes, radio rings and other indicators that carry no text, and the colour the other
+    /// accent roles start from.
     pub solid: Rgba,
     /// `accent.solid` under the pointer.
     pub solid_hover: Rgba,
@@ -177,7 +180,7 @@ pub struct AccentColors {
     /// text only as far as the text needs to reach its minimum, and `accent.solid` itself where
     /// the text already does. Accent fills that carry text (solid badges, on states) use the strong
     /// pair, and primary buttons follow it unless the theme sets `surface.primary`; fills without
-    /// text (check marks, slider fills) use `accent.solid`.
+    /// text (check boxes, rings and indicators) use `accent.solid`.
     pub strong: Rgba,
     /// `accent.strong` under the pointer: its lightness moved away from `text.on_strong` (darker
     /// under white text) by the distance `accent.solid_hover` lies from `accent.solid`, so it always

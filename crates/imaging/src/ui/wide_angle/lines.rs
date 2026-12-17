@@ -137,7 +137,7 @@ impl Component for ConstraintLines<'_> {
         let tokens = cx.tokens;
         ConstraintLinesStyle {
             metrics: Metrics::new(),
-            free: cx.color(tokens.color.accent.solid),
+            free: cx.color(tokens.color.overlay.line),
             horizontal: cx.color(tokens.color.status.warn.fg),
             vertical: cx.color(tokens.color.status.bad.fg),
             drawing: cx.color(tokens.color.accent.soft),

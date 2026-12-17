@@ -122,7 +122,7 @@ impl Component for Avatar {
             metrics: Metrics::new().min_size(Vec2::splat(control.height)),
             focus: cx.focus_look(),
             accent: cx.color(colors.accent.solid),
-            on_accent: cx.color(colors.text.on_strong),
+            on_accent: cx.color(colors.text.on_accent),
             ring: cx.color(colors.accent.solid),
             side: control.height,
         }

@@ -512,7 +512,7 @@ seeds -> ramps -> semantic tokens -> pins -> contrast pass -> resolved Tokens ->
 - **Anchoring.** Unpinned background greys keep their distance from the theme's panel colour, so they follow a pinned panel. Text greys stay on the curve.
 - **Contrast pass.** Derived colours move to the minimums in [5.7](#57-appearance-and-contrast).
 
-Semantic tokens fall in eight groups: surface, text, line, accent, status, state, canvas overlay and data. The tokens of each group are in [Appendix A](#semantic-colour-tokens).
+Semantic colour tokens fall in ten groups: surface, text, line, accent, status, state, canvas overlay, data, window caption and bevel. Every token, with where it shows, is in [color-tokens.md](color-tokens.md), generated from `ColorToken::ALL` ([Appendix A](#semantic-colour-tokens)).
 
 Accent fills that carry text use the strong pair: the accent moved in lightness only as far as white text needs. Primary buttons use the primary role (`surface.primary`, `text.on_primary`, `line.primary_edge`), which is the strong pair unless a theme sets it.
 
@@ -944,18 +944,11 @@ Maintainer reference. The rule is in [5.4 Dimensions](#54-dimensions): component
 
 ### Semantic colour tokens
 
-| Group | Tokens |
-| --- | --- |
-| Surface | background, canvas, canvas pattern, chrome, panel, raised, sunken, control, primary (+ hover, pressed, disabled), knob, scrim, shadow |
-| Text | normal, muted, faint, disabled, on accent, on strong, on primary, on selected, on status |
-| Line | divider, border, control edge, knob edge, mark, focus, primary edge |
-| Accent | solid, hover, pressed, strong (+ hover, pressed), soft, text |
-| Status | good, warn, bad, info, each with fg, bg, border, solid |
-| State | hover, pressed, selected, selected hover, disabled fill, stripe |
-| Canvas overlay | stroke, halo, handle, marquee, guide, grid |
-| Data | 8 series; histogram R, G, B, luma |
+Every colour token, by group, with where it shows: [color-tokens.md](color-tokens.md). The token tests generate it from `ColorToken::ALL` and `where_it_shows` (crates/theme/src/shows.rs), so it lists exactly the tokens a theme file can pin.
 
 The strong accent pair fills solid accent badges and on states, and primary buttons unless the theme sets the primary role. The menu highlight fills its lead row with `accent.solid` under `text.on_accent`.
+
+`surface.raised` fills cards and raised plates on a panel (preference and form cards, comment cards, mixer strips, key caps, graph nodes, tile cards). Popups, menus, dialogs, floating windows and tool palettes fill with `surface.panel`. Text and marks over pictures, scrims and data-coloured bodies read in `text.on_picture`, white in every theme.
 
 ### Appearance settings
 

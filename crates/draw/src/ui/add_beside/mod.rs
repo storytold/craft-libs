@@ -210,7 +210,7 @@ impl Component for AddBesideHandles<'_> {
             accent: cx.color(tokens.color.accent.solid),
             fill: cx.color(tokens.color.surface.raised),
             hot_fill: cx.color(tokens.color.accent.solid),
-            hot_plus: cx.color(tokens.color.text.on_strong),
+            hot_plus: cx.color(tokens.color.text.on_accent),
         }
     }
 
