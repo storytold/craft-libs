@@ -37,6 +37,15 @@ use std::path::{Path, PathBuf};
 pub const EXPORT_PRESET_METADATA_KEY: &str = "com.craft.export-preset";
 /// Suffix of the sidecar file written next to an exported video.
 pub const EXPORT_PRESET_SIDECAR_SUFFIX: &str = ".craft-export.json";
+
+/// Serializes sidecar verification-and-publication within the process: a paused save resuming
+/// while a newer save runs must not slip its rename between the other's check and its own.
+/// Across processes the rename stays atomic (last writer wins).
+#[cfg(not(target_arch = "wasm32"))]
+fn publish_gate() -> &'static std::sync::Mutex<()> {
+    static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    &GATE
+}
 /// The preset JSON schema version this build writes and reads.
 pub const EXPORT_PRESET_VERSION: u32 = 1;
 
@@ -398,13 +407,20 @@ impl ExportPresetMetadata {
             let _ = std::fs::remove_file(&tmp);
             return Err(e.into());
         }
+        // Verification and publication are one critical section per process: a paused save
+        // resuming while a newer save runs must not slip its rename between the other's
+        // check and its own. Across processes the rename stays atomic (last writer wins).
+        let gate = publish_gate().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(expected) = expected
             && let Err(e) = expected.verify(video_path)
         {
+            drop(gate);
             let _ = std::fs::remove_file(&tmp);
             return Err(e);
         }
-        match std::fs::rename(&tmp, &path) {
+        let renamed = std::fs::rename(&tmp, &path);
+        drop(gate);
+        match renamed {
             Ok(()) => Ok(path),
             Err(e) => {
                 let _ = std::fs::remove_file(&tmp);
