@@ -3219,6 +3219,16 @@ fn restoring_invalid_numbers_keeps_fraction_and_range_behavior() {
     }
 }
 
+/// English source words with an explicitly selected number format.
+fn alert_format_host(tag: &str) -> std::sync::Arc<craft_host::Host> {
+    let (i18n, problems) = craft_i18n::I18n::from_owned([("de".to_owned(), String::new(), "@id	trial.save	Speichern".to_owned())], &["de"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    i18n.set_format(craft_i18n::Format::from_tag(tag));
+    std::sync::Arc::new(
+        craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(std::sync::Arc::new(i18n)).build(),
+    )
+}
+
 // Fractional bounds remain visible in the hosted invalid-entry alert, with and without an explicit precision.
 #[trial]
 fn invalid_number_alert_preserves_fractional_bounds() {
@@ -3239,6 +3249,7 @@ fn invalid_number_alert_preserves_fractional_bounds() {
                 host.open(alert);
             }
         });
+        fixture.host(alert_format_host("en"));
         fixture.room(Vec2::new(1200.0, 900.0));
         let mut remembered = DialogFields::new();
         remembered.set("value", FieldValue::Number(0.6));
@@ -3285,6 +3296,7 @@ fn invalid_length_alert_uses_displayed_bounds() {
                 host.open(alert);
             }
         });
+        fixture.host(alert_format_host("en"));
         fixture.room(Vec2::new(1200.0, 900.0));
         let mut remembered = DialogFields::new();
         remembered.set("value", FieldValue::Number(43.2));
