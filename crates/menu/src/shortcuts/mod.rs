@@ -478,6 +478,9 @@ pub struct Options {
     pub cell_edit: CellEdit,
     /// With [`CellEdit::Pending`]: the app's warning for a free chord waiting in a shortcut cell.
     pub pending_note: Option<PendingNote>,
+    /// With [`CellEdit::Pending`]: the app's warning, on its own lines under the conflict message, for a chord waiting in
+    /// a shortcut cell that other commands hold; `None` (or a rule that returns `None`) adds nothing.
+    pub conflict_note: Option<PendingNote>,
     /// `None`: no instructions. Otherwise this text, already translated, is shown under the table while no shortcut
     /// cell is being edited.
     pub instructions: Option<String>,
@@ -520,6 +523,7 @@ impl Default for Options {
             undo: UndoButtons::History,
             cell_edit: CellEdit::Immediate,
             pending_note: None,
+            conflict_note: None,
             instructions: None,
         }
     }

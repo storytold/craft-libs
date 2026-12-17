@@ -350,3 +350,24 @@ fn the_stored_key_rule_changes_the_chord_before_it_is_checked() {
     rig.click("Accept");
     assert_eq!(rig.bindings("file.save"), ["Shift+F11"], "a command that is not a tool keeps the chord as pressed");
 }
+
+/// The app's conflict note goes under the conflict message of a chord other commands hold, and a rule that returns
+/// nothing leaves the message as it was.
+#[trial]
+fn the_conflict_note_goes_under_the_conflict_message() {
+    const CONFLICT_NOTE: &str = "the app's note on a key in use";
+    let mut rig = Rig::tuned(Platform::Windows, |options| {
+        options.cell_edit = CellEdit::Pending;
+        options.conflict_note = Some(Box::new(|def, _| (def.command.id == "file.export").then(|| CONFLICT_NOTE.to_owned())));
+    });
+    rig.click("Export…: Ctrl+E");
+    rig.press(Modifiers::COMMAND, Key::S);
+    assert!(says(&rig, "is used by Save"), "the conflict is still named");
+    assert!(says(&rig, CONFLICT_NOTE), "the note is under it");
+    rig.press(Modifiers::NONE, Key::Escape);
+
+    rig.click("Save: Ctrl+S");
+    rig.press(Modifiers::COMMAND, Key::E);
+    assert!(says(&rig, "is used by"), "the conflict is named");
+    assert!(!says(&rig, CONFLICT_NOTE), "a rule that returns nothing adds nothing");
+}
