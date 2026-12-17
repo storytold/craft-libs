@@ -299,7 +299,7 @@ fn format_label(format: FontFormat, words: &FontPickerWords) -> Label {
 /// The filter toggles above the list: the class column's collapse button, variable fonts, favourites and similar
 /// fonts, and Clear.
 /// The `Toolbar` filter row: the class column, Variable, Favorites and Similar toggles, a Script select when the host
-/// offers scripts, and Clear, a push button in the look a dialog's Cancel takes, as tall as the toggles beside it.
+/// offers scripts, and Clear, a standard push button (the app's `PushButtonLook`, no variant of its own), as tall as the toggles beside it.
 fn filter_bar(ui: &mut egui::Ui, filters: &mut FontFilters, hide_classes: &mut bool, current: &str, scripts: &[FontScript], words: &FontPickerWords) {
     Row::new().show(ui, |ui, _| {
         let icon = if *hide_classes { "chevrons_right" } else { "chevrons_left" };

@@ -2512,8 +2512,8 @@ fn the_toolbar_script_select_names_a_kept_script_the_host_does_not_offer() {
 }
 
 /// The `Toolbar` filter row's Clear (storytold/photocraft#10084): it reads "Clear", stands as tall as the filter
-/// toggles beside it and is the push button a dialog's Cancel is, not the flat ghost, under the outline and the filled
-/// push looks; a click on it turns every filter off.
+/// toggles beside it and is the standard push button that asks for no variant, not the flat ghost, under the outline and
+/// the filled push looks; a click on it turns every filter off.
 #[trial]
 fn the_toolbar_clear_button_is_the_standard_push_button_as_tall_as_the_toggles() {
     let words = FontPickerWords::default();
@@ -2527,7 +2527,7 @@ fn the_toolbar_clear_button_is_the_standard_push_button_as_tall_as_the_toggles()
         let mut fx = Fixture::new(move |ui| {
             let mut filters = kept.borrow_mut();
             FontPicker::new("Font family", Bind::bound(&mut family), &catalog).filters(Bind::bound(&mut filters)).show(ui);
-            // A dialog's Cancel: the push button that asks for no variant.
+            // A plain standard push button: it asks for no variant.
             let _ = Button::new("Cancel").show(ui);
         });
         fx.root_value(look);
@@ -2546,7 +2546,10 @@ fn the_toolbar_clear_button_is_the_standard_push_button_as_tall_as_the_toggles()
         let seen: Vec<Variant> = fx.styles_of(std::any::type_name::<Button<'static>>()).iter().map(|style| style.variant).collect();
         assert!(!seen.is_empty(), "{look:?}: the push buttons' styles are recorded");
         assert!(!seen.contains(&Variant::GHOST), "{look:?}: Clear is not the flat ghost button: {seen:?}");
-        assert!(seen.windows(2).all(|pair| pair[0] == pair[1]), "{look:?}: Clear takes the look a dialog's Cancel takes: {seen:?}");
+        assert!(
+            seen.windows(2).all(|pair| pair[0] == pair[1]),
+            "{look:?}: Clear takes the look of the standard push button that asks for no variant: {seen:?}"
+        );
         fx.click(&clear).settle();
         assert!(!filters.borrow().any(), "{look:?}: Clear turns every filter off");
     }
