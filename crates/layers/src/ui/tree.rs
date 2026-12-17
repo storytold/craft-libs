@@ -217,6 +217,11 @@ pub struct LayerInfo {
     /// on its name reports [`ActivateOn::Row`](super::panel::ActivateOn::Row)) and greys blend,
     /// opacity and fill.
     pub background: bool,
+    /// The app's own words on what the layer's own lock means, for a lock the user may not read as a full one
+    /// (PhotoCraft's Background: its pixels can still be painted, and the lock converts it to a normal layer). The
+    /// lock indicator's tooltip and screen-reader name give them after "Unlock {row}". Read only while `locks` has a
+    /// lock; `None` (the default) or an empty text names the indicator "Unlock {row}" alone.
+    pub lock_hint: Option<String>,
     /// Whether a double click or F2 renames the layer in place.
     pub renamable: bool,
     /// Clipped to the layer below: the row's clip arrow and indent.
@@ -313,6 +318,7 @@ impl LayerInfo {
             locks: LayerLocks::default(),
             inherited_lock: false,
             background: false,
+            lock_hint: None,
             renamable: true,
             clipped: false,
             linked: false,

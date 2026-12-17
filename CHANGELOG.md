@@ -107,6 +107,13 @@ even when the embedding binary disables defaults.
 - Smart Filter rows released on the top half of their own layer's row now stay on that layer. That half means the gap
   above the row, which handed them to the layer above when it took them.
 
+### craft-layers: an app's hint on a layer row's lock
+
+- New `LayerInfo::lock_hint`, `None` by default, so existing rows are unchanged. With a text, the row's lock indicator
+  is named "Unlock {row}: {hint}" (new word `layersPanel.unlockHint`) for screen readers and its tooltip, so an app can
+  say what a partial lock means: PhotoCraft's Background, whose pixels can still be painted and whose lock converts it
+  to a normal layer (storytold/photocraft#6740). An empty hint keeps the plain "Unlock {row}".
+
 ### craft-i18n: upper case that keeps Georgian as written
 
 - New `to_display_upper`, `str::to_uppercase` with Georgian left as written, and `Folder::to_upper` uses it. Unicode maps

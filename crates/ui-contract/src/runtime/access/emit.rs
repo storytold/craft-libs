@@ -309,7 +309,7 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
         .or(own.description)
         .or(own.validity)
         .or(own.hint)
-        .or_else(|| own.tooltip.filter(|tip| own.display || name.text.as_deref() != Some(*tip)));
+        .or_else(|| own.tooltip.filter(|_| !access.untipped).filter(|tip| own.display || name.text.as_deref() != Some(*tip)));
     // A cut text the name and the description do not already read (a select's picked entry, cut on its face) is read
     // in full after the description, or is the description where there is none, as the tooltip a sighted user sees
     // shows it (`contract::tooltip`).

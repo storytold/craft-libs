@@ -8,6 +8,7 @@ mod body;
 mod context;
 mod drag;
 mod events;
+mod filter_rule;
 mod footer;
 mod menu;
 mod row;
@@ -60,6 +61,7 @@ craft_ui::words! {
         visibility: "layersPanel.visibility" = "Visibility {row}";
         lock_cell: "layersPanel.lockCell" = "Lock {row}";
         unlock: "layersPanel.unlock" = "Unlock {row}";
+        unlock_hint: "layersPanel.unlockHint" = "Unlock {row}: {hint}";
         unlock_layer: "layersPanel.unlockLayer" = "Unlock Layer";
         link_mask: "layersPanel.linkMask" = "Link {mask} of {layer}";
         unlink_mask: "layersPanel.unlinkMask" = "Unlink {mask} of {layer}";
@@ -231,8 +233,8 @@ pub enum RenameOn {
 /// ```
 ///
 /// Top to bottom: the filter bar ([`LayerFilterBar`], while Show Filters is on and
-/// [`filter_bar`](Self::filter_bar) is not off), the blend, Opacity, Lock and Fill rows
-/// ([`BlendRows`] over `tree.properties()`), the rows (a [`List`](craft_ui::list::List) in tree
+/// [`filter_bar`](Self::filter_bar) is not off, with a line in `surface.background` under it), the blend,
+/// Opacity, Lock and Fill rows ([`BlendRows`] over `tree.properties()`), the rows (a [`List`](craft_ui::list::List) in tree
 /// mode filling the height left), the footer. Row heights and thumbnail sizes come from the control
 /// size and the Panel Options' thumbnail size.
 ///
@@ -785,6 +787,8 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                             }
                         }
                     }
+                    // The filter row ends in a line across the panel; it hides with the row.
+                    let _ = filter_rule::FilterRule::new().show(ui);
                 }
             }
             let mut listed = held(&mut filter, stack).same().cloned().unwrap_or_default();
