@@ -301,9 +301,34 @@ fn form_data_sprms_follow_the_chpx_then_the_piece_prm() {
     let twice = grpprl(&[(0x6A03, &at(10)), (0x0806, &[1]), (0x6A03, &at(30))]);
     assert_eq!(crate::form_sprms(&twice, PrmRef::None, &work), (true, Some(30)));
     assert_eq!(crate::pic_location(&twice), Some(30));
-    // Once the budget is spent, a Prm1 grpprl is skipped and the CHPX alone counts.
+    // Once the budget is spent, a Prm1 grpprl is skipped: the CHPX's flag counts, but its location
+    // is not trusted (see the next test).
     let spent = crate::Work::new(0);
-    assert_eq!(crate::form_sprms(&on, PrmRef::Grpprl { index: 0, grpprl: Some(&off) }, &spent), (true, Some(10)));
+    assert_eq!(crate::form_sprms(&on, PrmRef::Grpprl { index: 0, grpprl: Some(&off) }, &spent), (true, None));
+}
+
+/// When the budget can't pay to read the piece's Prm1, which would apply after the CHPX, the
+/// record the CHPX names is not attached: the Prm1 might name another one. The marker stays a form
+/// field's, without settings, even though the budget left could decode the CHPX's record.
+#[test]
+fn an_unread_prm1_attaches_no_ff_data() {
+    use crate::piece::PrmRef;
+    let record = Ff { bits: CHECK_BOX | (1 << 2), hps: 20, name: "Chpx", ..Default::default() }.record();
+    let mut data = vec![0u8; 16];
+    data.extend_from_slice(&record);
+    let chpx = grpprl(&[(0x0806, &[1]), (0x6A03, &16u32.to_le_bytes())]);
+    // The Prm1 moves the location to a record further on; it costs more than the CHPX's record.
+    let mut prm = grpprl(&[(0x6A03, &4096u32.to_le_bytes())]);
+    prm.extend(std::iter::repeat_n(grpprl(&[(0x0800, &[0])]), 4096).flatten());
+    let work = crate::Work::new(8192);
+    assert!(prm.len() > 8192);
+    let (on, at) = crate::form_sprms(&chpx, PrmRef::Grpprl { index: 0, grpprl: Some(&prm) }, &work);
+    assert!(on, "still a form field's marker, not a picture");
+    assert_eq!(at, None, "the CHPX's record is not taken for the field's");
+    assert!(crate::form_xml(&data, 16, &work).is_some(), "the budget left could have decoded the CHPX's record");
+    // Read, the same Prm1 picks its own record.
+    let work = crate::Work::new(1 << 20);
+    assert_eq!(crate::form_sprms(&chpx, PrmRef::Grpprl { index: 0, grpprl: Some(&prm) }, &work), (true, Some(4096)));
 }
 
 /// A Prm0 with isprm 0x47 is `sprmCFData` ([MS-DOC] Prm0): it turns the flag on for a CHPX that

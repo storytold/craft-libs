@@ -1011,10 +1011,13 @@ fn form_data(ctx: &WalkCtx<'_>, field: Option<&mut FieldBuild>, chpx: &[u8], prm
 
 /// `sprmCFData` (on or off) and `sprmCPicLocation` of a character: those of its CHPX `grpprl`,
 /// then those of its piece's `prm`, which apply after the CHPX's; the last one of each wins, as
-/// in [`apply_prm`]. A Prm1 grpprl is charged to `work`, and skipped once that is spent.
+/// in [`apply_prm`]. A Prm1 grpprl is charged to `work`, and skipped once that is spent; the
+/// location is then `None`, since the skipped grpprl might have named another record than the
+/// CHPX's, and the field keeps no settings rather than those of the wrong record.
 fn form_sprms(chpx: &[u8], prm: PrmRef<'_>, work: &Work) -> (bool, Option<u32>) {
     let mut on = false;
     let mut at = None;
+    let mut resolved = true;
     let mut apply = |prl: &Prl<'_>| match prl.op {
         C_F_DATA => on = prl.operand.first().is_some_and(|b| *b & 1 != 0),
         C_PIC_LOCATION => at = location(prl.operand),
@@ -1030,11 +1033,13 @@ fn form_sprms(chpx: &[u8], prm: PrmRef<'_>, work: &Work) -> (bool, Option<u32>) 
         PrmRef::Grpprl { grpprl: Some(g), .. } => {
             if work.charge(g.len() as u64, Cost::FormField) {
                 sprm::iter(g).for_each(|prl| apply(&prl));
+            } else {
+                resolved = false;
             }
         }
         PrmRef::None | PrmRef::Grpprl { grpprl: None, .. } => {}
     }
-    (on, at)
+    (on, at.filter(|_| resolved))
 }
 
 /// The `w:ffData` of the FFData at `at` in the Data stream, charged to `work` as
