@@ -11,8 +11,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A session holding a basic folder declares `format_version` 4, so readers up to v3 refuse it with
   `SessionError::Version`. Existing v1 through v3 requirements are unchanged for sessions without a basic folder.
 - Breaking: `TrackKind` gains a variant, so exhaustive matches on it need an arm, and `TrackKind::ALL` changes type
-  from `[TrackKind; 8]` to `[TrackKind; 9]`. Affected app: SoundCraft (one exhaustive match in
-  `crates/ui-egui/src/mix_window.rs`; `TrackKind::ALL` feeds its New Tracks dialog).
+  from `[TrackKind; 8]` to `[TrackKind; 9]`. `Track::is_folder()` is now also true for a basic folder, so a caller
+  that took it to mean a routing folder (one with a bus) must check `kind == TrackKind::Folder`. Affected app:
+  SoundCraft (one exhaustive match in `crates/ui-egui/src/mix_window.rs`; `TrackKind::ALL` feeds its New Tracks
+  dialog).
 
 ### craft-ui-canvas: a raster display that samples without filtering
 
