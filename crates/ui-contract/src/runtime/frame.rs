@@ -1079,6 +1079,9 @@ pub(crate) fn begin_pass(ui: &mut Ui) {
         style::set_theme_visuals(&ctx, ui, input.root.effective_mode(&ctx), fills);
     }
     Env::set_root(&ctx, viewport, env.clone());
+    if viewport == ViewportId::ROOT {
+        windows::follow_app_icon(&ctx, env.view().app_icon());
+    }
     drop(Env::install_for(ui, env));
     // H7: focus moves and the press classification, then the pass's intents, then the wheel split.
     focus::begin(&ctx, input.root.tab_all_controls || windows::os_of(&ctx) != Os::Mac, input.root.dialog_tab, input.root.dialog_focus);
