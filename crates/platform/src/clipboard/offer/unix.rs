@@ -895,9 +895,18 @@ pub(super) fn x11_target<'a>(offered: &'a [String], cut: bool, mime: &'a str) ->
     offered_name(offered, mime).or_else(|| cut.then_some(mime))
 }
 
-/// Whether an X11 offer may hold a list of copied files: `offered` names one, or `cut` is true.
-pub(super) fn x11_may_hold_file_list(offered: &[String], cut: bool) -> bool {
-    [URI_LIST, GNOME_COPIED_FILES].into_iter().any(|mime| x11_target(offered, cut, mime).is_some())
+/// Whether X11 requests `mime` even when the owner's `TARGETS` reply was longer than the part read ([`x11_target`]):
+/// a list of copied files ([`file_list`]) or an app type ([`app`]). [`holds_encoded`] answers for these types as their
+/// reads find them, so a check and a read agree.
+fn read_past_cut(mime: &str) -> bool {
+    mime == URI_LIST || is_app_type(mime)
+}
+
+/// Whether an X11 offer may hold `mime`, a type [`read_past_cut`] names, as its read finds it: [`x11_target`] gives a
+/// target for it, or for a list of copied files one for `text/uri-list` or GNOME Files' list.
+pub(super) fn x11_may_hold(offered: &[String], cut: bool, mime: &str) -> bool {
+    let held = |name: &str| x11_target(offered, cut, name).is_some();
+    if mime == URI_LIST { held(URI_LIST) || held(GNOME_COPIED_FILES) } else { held(mime) }
 }
 
 /// A list of copied files under `mime`, read as [`encoded`] reads a type. On X11 the type is
@@ -968,9 +977,9 @@ pub(super) fn formats(state: &mut State) -> Vec<String> {
     offered_for(state, Asker::User).formats
 }
 
-/// `None` for every type but [`URI_LIST`] on X11: [`encoded`] reads only a type that [`formats`]
-/// lists, so that list answers for it. A list of copied files on X11 is looked up as [`file_list`]
-/// reads it, so one past the targets [`formats`] lists still counts.
+/// `None` for every type but [`URI_LIST`] and app types on X11: [`encoded`] reads only a type that [`formats`]
+/// lists, so that list answers for it. A list of copied files or an app type on X11 is looked up as [`file_list`]
+/// and [`app`] read it ([`x11_may_hold`]), so one past the targets [`formats`] lists still counts.
 pub(super) fn holds_encoded(state: &mut State, mime: &str) -> Option<bool> {
     holds_encoded_for(state, mime, Asker::User)
 }
@@ -981,11 +990,11 @@ pub(super) fn probe_holds_encoded(state: &mut State, mime: &str) -> Option<bool>
 }
 
 fn holds_encoded_for(state: &mut State, mime: &str, asker: Asker) -> Option<bool> {
-    if mime != URI_LIST || wayland_types(state).is_some() {
+    if !read_past_cut(mime) || wayland_types(state).is_some() {
         return None;
     }
     let (offered, cut) = state.targets_for(asker).map(x11::Targets::offered_and_cut).unwrap_or_default();
-    Some(x11_may_hold_file_list(&offered, cut))
+    Some(x11_may_hold(&offered, cut, mime))
 }
 
 pub(super) fn owns(state: &mut State, owner: &[u8]) -> Option<bool> {

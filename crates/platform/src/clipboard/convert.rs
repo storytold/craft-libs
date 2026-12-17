@@ -121,15 +121,22 @@ pub(super) fn file_uri_bytes(uri: &str, network_hosts: bool) -> Option<Vec<u8>> 
 
 /// `files` as a `text/uri-list` (CRLF line ends, RFC 2483). With `windows`, separators turn to `/`, a drive path
 /// becomes `file:///C:/Users/…` (the drive kept) and a network path `\\server\share\f` becomes
-/// `file://server/share/f` (RFC 8089, appendix E.3.1).
+/// `file://server/share/f` (RFC 8089, appendix E.3.1). A network path on a server named `localhost` becomes
+/// `file:////localhost/share/f` (appendix E.3.2), since `file://localhost/…` names this machine. A verbatim path
+/// goes in its plain form ([`plain_windows_path`]).
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 pub(crate) fn uri_list(files: &[PathBuf], windows: bool) -> String {
     let mut list = String::new();
     for file in files {
         let path = file.to_string_lossy();
         let path = if windows {
-            let path = path.replace('\\', "/");
-            std::borrow::Cow::Owned(path.strip_prefix("//").map_or_else(|| format!("/{path}"), str::to_owned))
+            let path = plain_windows_path(&path).unwrap_or_else(|| path.into_owned()).replace('\\', "/");
+            let local_host = |network: &str| network.split('/').next().is_some_and(|host| host.eq_ignore_ascii_case("localhost"));
+            std::borrow::Cow::Owned(match path.strip_prefix("//") {
+                Some(network) if !local_host(network) => network.to_owned(),
+                Some(_) => path,
+                None => format!("/{path}"),
+            })
         } else {
             path
         };
@@ -144,6 +151,26 @@ pub(crate) fn uri_list(files: &[PathBuf], windows: bool) -> String {
         list.push_str("\r\n");
     }
     list
+}
+
+/// The plain form of a Windows verbatim path, which `CF_HDROP` readers don't take: `\\?\C:\…` is `C:\…` and
+/// `\\?\UNC\server\share\…` is `\\server\share\…` (either separator in the prefix). `None` for any other path,
+/// a verbatim path with neither a drive nor a server (`\\?\Volume{…}\…`) among them.
+#[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
+fn plain_windows_path(path: &str) -> Option<String> {
+    let is_separator = |byte: u8| byte == b'\\' || byte == b'/';
+    let (prefix, rest) = path.split_at_checked(4)?;
+    let &[first, second, b'?', last] = prefix.as_bytes() else { return None };
+    if ![first, second, last].into_iter().all(is_separator) {
+        return None;
+    }
+    match *rest.as_bytes() {
+        [drive, b':', separator, ..] if drive.is_ascii_alphabetic() && is_separator(separator) => Some(rest.to_owned()),
+        [u, n, c, separator, server, ..] if [u, n, c].eq_ignore_ascii_case(b"UNC") && is_separator(separator) && !is_separator(server) => {
+            Some(format!(r"\\{}", rest.get(4..)?))
+        }
+        _ => None,
+    }
 }
 
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32"), not(all(unix, not(target_os = "macos")))))]
@@ -225,14 +252,21 @@ mod tests {
     }
 
     // A Windows network path goes out as `file://server/share/f` and comes back as the same path, as does the
-    // four-slash form other apps write; a drive path keeps its drive.
+    // four-slash form other apps write and a server named `localhost` goes out as; a drive path keeps its drive, and a
+    // verbatim path comes back in its plain form.
     #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
     #[test]
     fn a_windows_network_path_round_trips_through_a_uri_list() {
         use std::path::PathBuf;
-        let list = super::uri_list(&[PathBuf::from(r"\\server\share\a b.svg"), PathBuf::from(r"C:\Users\a.svg")], true);
-        let back: Vec<_> = list.lines().map(|uri| uri_path(uri, true)).collect();
-        assert_eq!(back, [Some(PathBuf::from("//server/share/a b.svg")), Some(PathBuf::from("C:/Users/a.svg"))]);
+        let files =
+            [r"\\server\share\a b.svg", r"C:\Users\a.svg", r"\\localhost\share\f", r"\\LocalHost\share\f", r"\\?\C:\x", r"\\?\UNC\server\share\f"]
+                .map(PathBuf::from);
+        let back: Vec<_> = super::uri_list(&files, true).lines().map(|uri| uri_path(uri, true)).collect();
+        assert_eq!(
+            back,
+            ["//server/share/a b.svg", "C:/Users/a.svg", "//localhost/share/f", "//LocalHost/share/f", "C:/x", "//server/share/f"]
+                .map(|path| Some(PathBuf::from(path)))
+        );
         assert_eq!(uri_path("file:////server/share/f", true), Some(PathBuf::from("//server/share/f")));
     }
 

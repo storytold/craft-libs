@@ -700,8 +700,8 @@ impl ClipboardBackend for SystemClipboard {
     }
 
     /// Whether the clipboard holds the last copy any `SystemClipboard` of this process wrote: by the owner token on
-    /// Windows and Wayland, by the pasteboard's change count on macOS, and on X11 by a read of the first flavour written, compared with what was written
-    /// (a read that times out answers `Some(false)`).
+    /// Windows and Wayland, by the pasteboard's change count on macOS, and on X11 by reads of the first flavour written and of the write's text
+    /// and HTML, compared with what was written (a read that times out answers `Some(false)`).
     fn owns(&mut self) -> Option<bool> {
         offer::owns(&mut self.offer, owner_token())
     }

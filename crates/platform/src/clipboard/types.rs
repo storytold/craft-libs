@@ -420,8 +420,9 @@ pub enum ClipboardError {
         /// The limit that was exceeded, in files.
         limit: usize,
     },
-    /// None of the flavours written can be put on this clipboard (only SVG or PDF on the system
-    /// clipboard, or an image the platform can't take).
+    /// None of the flavours written can be put on this clipboard: on the system clipboard, a copy of
+    /// only EPS (read only), EMF anywhere but Windows, or MIME types that are neither registered as a
+    /// [`ClipFormat`] nor named by this crate.
     NoFormat,
     /// A bitmap whose pixels don't match its size ([`ClipboardImage::is_whole`]).
     BadImage,

@@ -521,22 +521,24 @@ fn a_gnome_file_list_alone_is_found_as_copied_files() {
     assert!(!offered_has(&["application/x-kde-cutselection".to_string()], URI_LIST, false));
 }
 
-// On X11 a file list past the targets read is still requested and counts as held when the owner's
+// On X11 a file list or an app type past the targets read is still requested and counts as held when the owner's
 // reply was cut; a whole reply that does not name it, even one of exactly 128 names, is not.
 #[cfg(all(unix, not(target_os = "macos")))]
 #[test]
-fn an_x11_file_list_past_the_targets_read_is_still_requested() {
-    use super::unix::{x11_may_hold_file_list, x11_target};
-    use crate::clipboard::types::URI_LIST;
+fn an_x11_file_list_or_app_type_past_the_targets_read_is_still_requested() {
+    use super::unix::{x11_may_hold, x11_target};
+    use crate::clipboard::types::{CRAFT_OBJECTS, URI_LIST};
     let full: Vec<String> = (0..128).map(|i| format!("application/x-type-{i}")).collect();
-    assert_eq!(x11_target(&full, true, URI_LIST), Some(URI_LIST));
-    assert_eq!(x11_target(&full[..120], true, URI_LIST), Some(URI_LIST));
-    assert_eq!(x11_target(&full, false, URI_LIST), None);
-    assert!(x11_may_hold_file_list(&full, true));
-    assert!(!x11_may_hold_file_list(&full, false));
+    for mime in [URI_LIST, CRAFT_OBJECTS.mime] {
+        assert_eq!(x11_target(&full, true, mime), Some(mime));
+        assert_eq!(x11_target(&full[..120], true, mime), Some(mime));
+        assert_eq!(x11_target(&full, false, mime), None);
+        assert!(x11_may_hold(&full, true, mime), "{mime}");
+        assert!(!x11_may_hold(&full, false, mime), "{mime}");
+    }
     let listed = ["TARGETS".to_string(), "Text/URI-List".to_string()];
     assert_eq!(x11_target(&listed, false, URI_LIST), Some("Text/URI-List"));
-    assert!(x11_may_hold_file_list(&["x-special/gnome-copied-files".to_string()], false));
+    assert!(x11_may_hold(&["x-special/gnome-copied-files".to_string()], false, URI_LIST));
 }
 
 // A Wayland offer keeps the file-list types it lists past the first 128 types, and a long offer

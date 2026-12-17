@@ -297,10 +297,11 @@ impl Clipboard {
     /// it with what was written (an image by [`image_signature`]); for a pasted image the app
     /// already read, [`is_ours`](Self::is_ours) answers without another read.
     ///
-    /// The check runs synchronously. After an X11 write, `SystemClipboard` reads back the text,
-    /// HTML, file list or PNG it wrote with one read capped at the short wait for incremental
-    /// transfers, and compares a PNG by its decoded size and pixels. If that read times out or
-    /// fails, this method returns `false` without another read. The fallback read runs only when
+    /// The check runs synchronously. After an X11 write, `SystemClipboard` reads back the first
+    /// part it wrote and, when the write also held text or HTML, those too: up to three reads,
+    /// each capped at the short wait for incremental transfers. A PNG it encoded from pixels is
+    /// compared by its decoded size and pixels. The first read that differs, times out or fails
+    /// makes this method return `false` without the reads after it. The fallback read runs only when
     /// the backend cannot tell ownership itself ([`ClipboardBackend::holds_write`], or [`ClipboardBackend::owns`] on a
     /// backend that doesn't number its writes, returns `None`), and it
     /// reads the flavor written last through the backend's normal read path.

@@ -22,14 +22,17 @@
 //! on Windows, Wayland and X11 (encoded here) and as TIFF on macOS. Reading another program's RTF, SVG and PDF works
 //! on all four.
 //!
-//! App types ([`ClipFormat`](crate::clipboard::ClipFormat): any MIME type this crate doesn't name) are parts like the
+//! App types (the MIME types registered as a [`ClipFormat`](crate::clipboard::ClipFormat)) are parts like the
 //! others, written as given, in the caller's order, and alone too: a copy of app types only is a whole write. Each
 //! goes under one name, the same for a write and a read:
 //!
-//! - macOS: the registered format's pasteboard type (`ClipFormat::macos`, a UTI-style name), else the MIME type.
-//! - Windows: the registered format's clipboard format name (`ClipFormat::windows`), else the MIME type. A read may
-//!   get a few zero bytes past the bytes written, where Windows rounds up the block.
+//! - macOS: the format's pasteboard type (`ClipFormat::macos`, a UTI-style name).
+//! - Windows: the format's clipboard format name (`ClipFormat::windows`). A read may get a few zero bytes past the
+//!   bytes written, where Windows rounds up the block.
 //! - Wayland and X11: the MIME type, served by the native X11 owner as a target.
+//!
+//! A flavour of a MIME type that is neither registered nor one this crate names is left out of a write, and a read
+//! of it finds nothing.
 //!
 //! `formats` lists a registered format's native name and its MIME type.
 
@@ -594,8 +597,9 @@ pub(super) fn has(offer: &mut Offer, mimes: &[&str]) -> bool {
 }
 
 /// Whether the offer holds `mime`. [`RTF`], [`SVG`], [`PDF`], [`PNG`] and app types on Windows and macOS, are looked up by the one format [`read_rtf`], [`read_encoded`] or [`read_app`] reads, so a bitmap in another format does not count as PNG, and a
-/// format past the fixed count [`formats`] lists is still found. Any other type is looked up in [`formats`], which
-/// is asked once and kept in `offered` for the next lookup.
+/// format past the fixed count [`formats`] lists is still found. On X11 a list of copied files and an app type are
+/// looked up as their reads request them, so one past the targets [`formats`] lists still counts. Any other type is
+/// looked up in [`formats`], which is asked once and kept in `offered` for the next lookup.
 pub(super) fn holds(offer: &mut Offer, mime: &str, offered: &mut Option<Offered>) -> bool {
     let encoded = platform::holds_encoded(&mut offer.state, mime);
     #[cfg(all(unix, not(target_os = "macos")))]
