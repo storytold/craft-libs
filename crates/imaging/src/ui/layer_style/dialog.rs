@@ -20,7 +20,7 @@ use super::contour::{ContourAction, ContourRequest, ContourSampler};
 use super::gradient::{GradientAction, GradientPresetGroup, GradientRequest};
 use super::labels::LayerStyleWords;
 use super::list::{LayerStyleCommand, ListAction, effect_list};
-use super::page::{PageInput, effect_page, push_edit};
+use super::page::{PageInput, PatternPickerFn, effect_page, push_edit};
 use super::styles::styles_page;
 use craft_behavior::{EditEvent, EditEvents, Mixed};
 
@@ -155,12 +155,15 @@ pub struct LayerStyleDialog<'a> {
     blending_options_modes: Option<&'a [Entry<String>]>,
     patterns: Option<&'a PresetSource<'a, String>>,
     pattern_preset_creation: Option<&'a (dyn Fn(&str) -> bool + Send + Sync)>,
+    pattern_picker: Option<&'a PatternPickerFn<'a>>,
+    group_titles: Option<&'a HashMap<EffectKind, Label>>,
     user_contours: &'a [Contour],
     sampler: Option<ContourSampler>,
     style_presets: Option<&'a PresetSource<'a, String>>,
     gradient_presets: &'a [(String, GradientStops)],
     gradient_groups: &'a [GradientPresetGroup],
     gradient_dialog: bool,
+    blend_if_ramp_ends: &'a [Srgba],
 }
 
 impl<'a> LayerStyleDialog<'a> {
@@ -181,12 +184,15 @@ impl<'a> LayerStyleDialog<'a> {
             blending_options_modes: None,
             patterns: None,
             pattern_preset_creation: None,
+            pattern_picker: None,
+            group_titles: None,
             user_contours: &[],
             sampler: None,
             style_presets: None,
             gradient_presets: &[],
             gradient_groups: &[],
             gradient_dialog: false,
+            blend_if_ramp_ends: &[],
         }
     }
 
@@ -211,6 +217,14 @@ impl<'a> LayerStyleDialog<'a> {
     /// checks keep the channel names either way.
     pub fn blend_if_entries(mut self, entries: &'a [Entry<usize>]) -> Self {
         self.blend_if_entries = Some(entries);
+        self
+    }
+
+    /// The colour each Blend If entry's bars ramp to from black, by the entry's position in the style's Blend If
+    /// list (white, red, green, blue for Gray, Red, Green, Blue in an RGB document). An entry past the end of `colors`
+    /// ramps to white, as every entry does by default.
+    pub fn blend_if_ramp_ends(mut self, colors: &'a [Srgba]) -> Self {
+        self.blend_if_ramp_ends = colors;
         self
     }
 
@@ -275,6 +289,20 @@ impl<'a> LayerStyleDialog<'a> {
         self
     }
 
+    /// The host's settings for the picker of every Pattern field ([`PatternPickerFn`]): a gear menu, the field's
+    /// thumbnail size, groups closed until the user opens one. Without them the picker keeps its defaults.
+    pub fn pattern_picker(mut self, adjust: &'a PatternPickerFn<'a>) -> Self {
+        self.pattern_picker = Some(adjust);
+        self
+    }
+
+    /// The title of an effect page's group by effect, in place of the effect's name that heads the page above it
+    /// (Pattern Overlay's group titled "Pattern"); an effect without one keeps its name.
+    pub fn group_titles(mut self, titles: &'a HashMap<EffectKind, Label>) -> Self {
+        self.group_titles = Some(titles);
+        self
+    }
+
     /// The host's contour library, after the built-in presets in every contour picker.
     pub fn user_contours(mut self, contours: &'a [Contour]) -> Self {
         self.user_contours = contours;
@@ -310,12 +338,15 @@ impl<'a> LayerStyleDialog<'a> {
             blending_options_modes,
             patterns,
             pattern_preset_creation,
+            pattern_picker,
+            group_titles,
             user_contours,
             sampler,
             style_presets,
             gradient_presets,
             gradient_groups,
             gradient_dialog,
+            blend_if_ramp_ends,
         } = self;
         let env = Env::of(ui);
         let words = env.words::<LayerStyleWords>();
@@ -367,6 +398,8 @@ impl<'a> LayerStyleDialog<'a> {
                     blending_options_modes: blending_options_modes.unwrap_or(blend_modes),
                     patterns,
                     pattern_preset_creation,
+                    pattern_picker,
+                    group_titles,
                     user_contours,
                     sampler,
                     gradient_presets,
@@ -375,6 +408,7 @@ impl<'a> LayerStyleDialog<'a> {
                     channel_names,
                     blend_if_names,
                     blend_if_entries,
+                    blend_if_ramp_ends,
                     words: &words,
                     units: &units,
                 };
@@ -493,6 +527,8 @@ struct PageEnv<'a> {
     blending_options_modes: &'a [Entry<String>],
     patterns: &'a PresetSource<'a, String>,
     pattern_preset_creation: Option<&'a (dyn Fn(&str) -> bool + Send + Sync)>,
+    pattern_picker: Option<&'a PatternPickerFn<'a>>,
+    group_titles: Option<&'a HashMap<EffectKind, Label>>,
     user_contours: &'a [Contour],
     sampler: Option<ContourSampler>,
     gradient_presets: &'a [(String, GradientStops)],
@@ -501,6 +537,7 @@ struct PageEnv<'a> {
     channel_names: &'a [String],
     blend_if_names: Option<&'a [String]>,
     blend_if_entries: Option<&'a [Entry<usize>]>,
+    blend_if_ramp_ends: &'a [Srgba],
     words: &'a LayerStyleWords,
     units: &'a craft_ui::runtime::env::Units,
 }
@@ -611,6 +648,7 @@ impl Work {
                     blend_if_names: env.blend_if_names,
                     blend_if_entries: env.blend_if_entries,
                     blend_modes: env.blending_options_modes,
+                    blend_if_ramp_ends: env.blend_if_ramp_ends,
                 };
                 let out = blending_page(ui, &input);
                 push_edit(&mut self.edit, out.edit);
@@ -630,6 +668,8 @@ impl Work {
                     blend_modes: env.blend_modes,
                     patterns: env.patterns,
                     pattern_preset_creation: env.pattern_preset_creation,
+                    pattern_picker: env.pattern_picker,
+                    group_title: env.group_titles.and_then(|titles| titles.get(&instance.kind)),
                     user_contours: env.user_contours,
                     sampler: env.sampler,
                     gradient_presets: env.gradient_presets,

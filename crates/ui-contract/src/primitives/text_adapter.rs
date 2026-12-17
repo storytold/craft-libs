@@ -250,6 +250,7 @@ pub(crate) struct AdapterIn<'a> {
     pub shown: &'a str,
     pub options: &'a TextOptions,
     pub arrow_only_step_separator: bool,
+    pub escape_leaves: bool,
     pub filter_draft: &'a dyn Fn(&str) -> String,
     /// Whether a typed key reaches the text (`Codec::takes_key`), for `TextOptions::refuse_keys`.
     pub takes_key: &'a dyn Fn(char) -> bool,
@@ -934,7 +935,12 @@ fn handle_escape(state: &mut TextState, input: &mut AdapterIn<'_>, base: &str, w
     // With `RootEnv::escape_leaves_fields` a field takes Escape with nothing to revert too, and gives up the focus;
     // A dialog reached by Escape keeps the field's focus, whether modal or modeless.
     let in_closing_dialog = focused_before && crate::runtime::focus::escape_reaches_dialog(ctx);
-    let leaves = !clear && !in_closing_dialog && (keep || input.options.enter_leaves || crate::runtime::env::Env::of(input.ui).escape_leaves_fields);
+    let leaves = !clear
+        && !in_closing_dialog
+        && (keep
+            || input.options.enter_leaves
+            || (input.escape_leaves && input.enabled && !input.read_only && state.preedit.is_none())
+            || crate::runtime::env::Env::of(input.ui).escape_leaves_fields);
     // A part that restores its value on Escape takes Escape with nothing typed too (after steps), and leaves.
     let restores = input.options.restore_on_escape && !clear && !keep && !keep_on_escape && !in_closing_dialog && input.enabled && !input.read_only;
     state.escape_restores = restores;
@@ -942,6 +948,23 @@ fn handle_escape(state: &mut TextState, input: &mut AdapterIn<'_>, base: &str, w
     let takes_escape =
         keep_on_escape || if clear { !base.is_empty() || state.preedit.is_some() } else { draft_takes || state.preedit.is_some() || leaves };
     let list_first = input.list_open && !clear;
+    // An opted-in field (`text_escape_leaves`) leaves the Escape to its open list, which closes on it, and gives up the
+    // focus on the same press, dropping its typing (committing it under `EscapeRule::Keep`).
+    if list_first
+        && input.escape_leaves
+        && input.enabled
+        && !input.read_only
+        && !in_closing_dialog
+        && focused_before
+        && !state.completions.open
+        && state.preedit.is_none()
+        && input.intents.untaken(&Intent::Cancel)
+    {
+        if state.draft.is_some() {
+            state.end = Some(if keep { End::Blur } else { End::Escape });
+        }
+        crate::runtime::focus::apply(ctx, vec![crate::runtime::focus::Act::Surrender(widget)]);
+    }
     if focused_before && takes_escape && !state.completions.open && !list_first && input.intents.take(Intent::Cancel) {
         // Escape over a composition alone ends the composition and leaves the text.
         if state.draft.is_some() || state.preedit.is_none() {
