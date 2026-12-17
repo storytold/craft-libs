@@ -1,10 +1,17 @@
 //! The Perspective Crop quad's edge midpoint handles and its turn outside the quad (photocraft#11801), and the edge
 //! drag's snap to the document bounds (photocraft#18081), through the tool's canvas.
 
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use craft_behavior::CanvasView;
 use craft_behavior::geometry::SnapOptions;
-use craft_behavior::kurbo::Point;
-use craft_ui::testing::trial;
-use egui::Modifiers;
+use craft_behavior::kurbo::{Point, Size};
+use craft_draw::ui::crop::PerspectiveCropQuad;
+use craft_ui::canvas::Canvas;
+use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::testing::{Fixture, trial};
+use egui::{Event, Modifiers, PointerButton, Vec2};
 
 use super::perspective_crop::{ALT, Rig, SHIFT, near};
 
@@ -139,4 +146,41 @@ fn a_snap_that_would_throw_the_edge_far_along_a_shallow_path_is_dropped() {
     free.drag((393.0, 240.0), (398.0, 245.0), Modifiers::NONE);
     let (a, b) = (shown(&snapped), shown(&free));
     assert!(a.iter().zip(b).all(|(p, q)| p.distance(q) < 1e-6), "snapped {a:?}, free {b:?}");
+}
+
+#[trial]
+fn a_middle_drag_outside_the_quad_pans_the_canvas_and_turns_nothing() {
+    // A document much larger than the room, so the view has room to pan; the quad sits at its middle.
+    let quad = Rc::new(RefCell::new(Some(UPRIGHT.map(|(x, y)| Point::new(x + 1800.0, y + 1350.0)))));
+    let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 1500.0), 1.0)));
+    let (shown_quad, shown_view) = (Rc::clone(&quad), Rc::clone(&view));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut given = shown_view.get();
+        given.rect = ui.available_rect_before_wrap();
+        let canvas = Canvas::new("Document").document(Size::new(4000.0, 3000.0)).view(given).show(ui, |ui, body| {
+            let mut quad = shown_quad.borrow_mut();
+            let _ = PerspectiveCropQuad::new("Perspective crop", Bind::bound(&mut *quad)).show_at(ui, body.rect);
+        });
+        shown_view.set(canvas.output.view.unwrap_or(given));
+    });
+    fixture.settle();
+    let (before, turned) = (view.get().center, *quad.borrow());
+    // Outside the quad, away from its corners and edges.
+    let from = view.get().rect.center() + Vec2::new(-120.0, -90.0);
+    for modifiers in [Modifiers::NONE, Modifiers::CTRL] {
+        fixture.hold(modifiers);
+        fixture.frame(vec![Event::PointerMoved(from)]);
+        fixture.frame(vec![Event::PointerButton { pos: from, button: PointerButton::Middle, pressed: true, modifiers }]);
+        for step in 1..=4 {
+            fixture.frame(vec![Event::PointerMoved(from + Vec2::new(10.0 * step as f32, 0.0))]);
+        }
+        let end = from + Vec2::new(40.0, 0.0);
+        fixture.frame(vec![Event::PointerButton { pos: end, button: PointerButton::Middle, pressed: false, modifiers }]);
+        fixture.hold(Modifiers::NONE);
+        fixture.frame(Vec::new());
+        let panned = view.get().center.x - before.x;
+        assert!(panned < -1.0, "a middle drag outside the quad pans the view (held {modifiers:?}): moved {panned}");
+        view.set(CanvasView::new(view.get().rect, before, 1.0));
+    }
+    assert_eq!(*quad.borrow(), turned, "the middle drag turned nothing");
 }

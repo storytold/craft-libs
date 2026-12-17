@@ -39,10 +39,18 @@ const INSIDE: PartKey = PartKey::new("quad");
 const CORNER: PartKey = PartKey::new("corner");
 /// The midpoint handle of an edge: `EDGE.at(i)` for the edge from corner `i` to the next.
 const EDGE: PartKey = PartKey::new("edge");
-/// Everything outside the quad: a drag there turns it.
+/// Everything outside the quad: a drag there turns it. `OUTSIDE.at(i)` takes the primary presses with the modifiers
+/// `outside_mods(i)`, so a press of another button passes to the canvas below.
 const OUTSIDE: PartKey = PartKey::new("outside");
 
 const CORNERS: u64 = 4;
+/// The outside parts: one for each set of the four modifiers.
+const OUTSIDE_PARTS: u64 = 16;
+
+/// The modifiers the outside part `at` takes a primary press with: each bit of `at` is one modifier.
+fn outside_mods(at: u64) -> Mods {
+    Mods { cmd: at & 1 != 0, ctrl: at & 2 != 0, alt: at & 4 != 0, shift: at & 8 != 0 }
+}
 
 /// The style of the perspective crop quad.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -599,10 +607,15 @@ impl Component for PerspectiveCropQuad<'_> {
                 .cursor(PaintedCursor::arrow(false))
                 .focusable();
         }
-        cx.part(OUTSIDE, HitShape::Rect(rect))
-            .sense(Sense::DRAG)
-            .priority(HitPriority::new(HitLevel::Background, u8::MAX))
-            .pointer_only("the corners' arrow keys reshape the quad; the app's command sets its corners");
+        // One part per modifier set, each taking only primary presses with those modifiers: a middle press (the
+        // canvas's pan) reaches the background below, and a turn starts with any modifiers held.
+        for at in 0..OUTSIDE_PARTS {
+            cx.part(OUTSIDE.at(at), HitShape::Rect(rect))
+                .sense(Sense::DRAG)
+                .priority(HitPriority::new(HitLevel::Background, u8::MAX))
+                .primary_modifiers(outside_mods(at))
+                .pointer_only("the corners' arrow keys reshape the quad; the app's command sets its corners");
+        }
         cx.roving(Roving::new(NavShape::Flat).page(Some(1)));
     }
 
@@ -612,8 +625,9 @@ impl Component for PerspectiveCropQuad<'_> {
         let view = space.view;
         let bounds = self.bounds;
         let mut live = cx.memory::<Live>().clone();
-        let grabs = [(PartRef::from(INSIDE), Pressed::Inside), (PartRef::from(OUTSIDE), Pressed::Outside)]
+        let grabs = [(PartRef::from(INSIDE), Pressed::Inside)]
             .into_iter()
+            .chain((0..OUTSIDE_PARTS).map(|at| (OUTSIDE.at(at), Pressed::Outside)))
             .chain((0..CORNERS).map(|at| (CORNER.at(at), Pressed::Corner(at as usize))))
             .chain((0..CORNERS).map(|at| (EDGE.at(at), Pressed::Edge(at as usize))));
         let mut turn_at = None;
@@ -632,8 +646,8 @@ impl Component for PerspectiveCropQuad<'_> {
                 PressPhase::Drag { pos, .. } => {
                     if let Some(drag) = live.drag {
                         Self::step(cx, &space, &drag, pos, mods, bounds);
+                        turn_at = turn_at.or(matches!(drag.grab, Grab::Turn).then_some(pos));
                     }
-                    turn_at = turn_at.or(matches!(pressed, Pressed::Outside).then_some(pos));
                 }
                 PressPhase::Release { start, pos, click: false, .. } => {
                     // A press that moved and ended before a pass saw it start still drags from where it was pressed.
@@ -652,7 +666,8 @@ impl Component for PerspectiveCropQuad<'_> {
             }
         }
         // The turn pointer bends round the corner nearest the pointer outside the quad, and stays during a turn.
-        if let Some(at) = cx.hover_pos(OUTSIDE).or(turn_at) {
+        let hovered = (0..OUTSIDE_PARTS).find_map(|at| cx.hover_pos(OUTSIDE.at(at)));
+        if let Some(at) = hovered.or(turn_at) {
             let screen = quad.map(|p| view.to_screen(p));
             let nearest = screen.into_iter().min_by(|a, b| a.distance(at).total_cmp(&b.distance(at)));
             if let Some(corner) = nearest {
