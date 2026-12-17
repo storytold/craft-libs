@@ -506,6 +506,17 @@ impl CommandRow<'_> {
             );
             area = band(&flow, area, side + cx.style.gap, (area.width() - side - cx.style.gap).max(0.0));
         }
+        if let Some(icon) = &line.icon {
+            let flow = Flow::new(area, cx.env.direction().is_rtl());
+            let side = cx.style.icon;
+            let slot = flow.span(0.0, side);
+            ui.child(
+                "command_icon",
+                Rect::from_center_size(slot.center(), Vec2::splat(side)),
+                Icon::new(IconSpec::svg(craft_behavior::IconId::from(std::borrow::Cow::Owned(icon.clone())))),
+            );
+            area = band(&flow, area, side + cx.style.gap, (area.width() - side - cx.style.gap).max(0.0));
+        }
         let mut spans = Vec::new();
         for part in &line.prefix {
             spans.push(Span::new(part.as_str()).muted());
