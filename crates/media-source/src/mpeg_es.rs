@@ -32,9 +32,10 @@
 //!   primaries at 576 and 288 lines and 525-line ones otherwise; BT.709 from 720 lines). The range
 //!   is limited: MPEG video has no full-range flag. A later sequence with another size decodes
 //!   at that size, but the pictures around the change may be lost and are then errors.
-//! - **Limits.** 4:4:4 is refused, as by the decoder; a coded frame above
-//!   [`MAX_UNIT_BYTES`](craft_media::mpegts::MAX_UNIT_BYTES) is an error when it is read; the
-//!   decoder refuses pictures above its memory budget.
+//! - **Limits.** 4:4:4 is refused, as by the decoder, and so is a stream with more coded frames
+//!   than [`craft_media::mpegts::open_video_es`] indexes, rather than shown in part; a coded
+//!   frame above [`MAX_UNIT_BYTES`](craft_media::mpegts::MAX_UNIT_BYTES) is an error when it is
+//!   read; the decoder refuses pictures above its memory budget.
 //!
 //! Written from ITU-T H.262 | ISO/IEC 13818-2 (02/2000) §6.2 and §6.3 and ISO/IEC 11172-2 (1993)
 //! §2.4; the decoding is craft-video's.
@@ -299,7 +300,8 @@ fn average_bitrate(bytes: u64, fields: u32, field_rate: FrameRate) -> Option<u64
 impl MpegEsSource {
     /// Index the coded frames of the elementary stream in `source` without loading it. A file
     /// that does not start with a sequence header is [`MediaError::Unsupported`], and so is a
-    /// sequence the decoder does not take (4:4:4, or a picture size beyond its limit).
+    /// sequence the decoder does not take (4:4:4, or a picture size beyond its limit) and a
+    /// stream with more coded frames than the index holds.
     pub fn open(name: &str, source: SharedBytes) -> Result<Self> {
         let len = source.len();
         let head = read_range(&*source, 0, HEAD_LEN).map_err(|e| MediaError::Io(format!("{name}: {e}")))?;
@@ -312,6 +314,11 @@ impl MpegEsSource {
             return Err(MediaError::Unsupported(format!("{name}: MPEG video 4:4:4")));
         }
         let es = mpegts::open_video_es(&*source).map_err(|e| es_error(name, e))?;
+        // A scan warning (today only that the index stopped early) means part of the stream
+        // would be missing from a timeline that looks whole.
+        if let Some(warning) = es.warnings.first() {
+            return Err(MediaError::Unsupported(format!("{name}: {warning}")));
+        }
         let Timeline { shown, coded, fields } = timeline(&es.units, seq.progressive_sequence);
         if shown.is_empty() {
             return Err(MediaError::Decode(format!("{name}: no MPEG video picture to show")));
