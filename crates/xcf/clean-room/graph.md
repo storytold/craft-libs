@@ -68,10 +68,23 @@ python -I graph-probe.py /path/to/gegl > /path/outside/checkout/local-results.js
 ```
 
 The first line identifies the executable and start time. The remaining
-lines follow the input order in the program. Inspect both output streams
-when checking usage information. A successful exit alone does not establish
-that a chain was valid. The original exploratory executable could not be
-identified by release, so use the versioned build below for reproduction.
+lines follow the input order in the program. For runs 1 and 2, the probe
+records whether either stream contained usage information and whether
+stderr was nonempty. The JSONL omits the stream contents.
+
+To inspect the streams separately, run the same two commands directly
+from a private directory outside the checkout. Set `GEGL` to the absolute
+path of the same executable used for the probe.
+
+```sh
+"$GEGL" --version > version.stdout 2> version.stderr
+"$GEGL" --help > help.stdout 2> help.stderr
+```
+
+Check both files for each command, even if one is empty. A successful
+exit alone does not establish that a chain was valid. The original
+exploratory executable could not be identified by release, so use the
+versioned build below for reproduction.
 
 The [review decision requested for this PR](https://github.com/storytold/craft-libs/pull/3250#pullrequestreview-6383100528)
 concerns retention of tool-derived measurements. Without independent
