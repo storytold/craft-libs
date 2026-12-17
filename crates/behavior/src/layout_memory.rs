@@ -20,16 +20,32 @@ pub fn measured_change_asks_for_discard(recorded: Option<Vec2>, real: Vec2, chan
     }
 }
 
-/// Whether a repeat change asks for a discard pass, given the last time the same key changed (`None`
-/// when it never did) and the current time. A first change, and a change more than 60 ms
-/// after the last one, asks. A change sooner asks for none: a transcript mismatch invalidates the kept
-/// transcript, the following passes run fresh and then served again across nested bodies, so content
-/// that changes every frame is checked only in bursts several passes apart — a time window covers that
-/// cycle at any pass rate, and a nap longer than the window re-arms the ask. The placement path's rule is
-/// [`measured_change_asks_for_discard`], the same rule with the stamp read as a boolean (its callers
-/// stamp every frame a size differs, so one frame suffices there).
-pub fn repeat_change_asks(last_changed_time: Option<f64>, time: f64) -> bool {
-    last_changed_time.is_none_or(|last| time - last > 0.06)
+/// How long after a change under a key a further change is still a repeat of it, in seconds of the
+/// same clock the stamps read. Production mismatch bursts recur every 20-50 ms, so 60 ms keeps an
+/// every-frame change gated while a settled change asks in its own frame.
+pub const REPEAT_CHANGE_WINDOW: f64 = 0.06;
+
+/// How long a gap resets the repeat relation on its own, in seconds: a nap that froze the frame
+/// counter for this long re-arms the ask on the next frame even though that frame follows the last
+/// changed one directly.
+const REPEAT_CHANGE_NAP: f64 = 1.0;
+
+/// Whether a repeat change asks for a discard pass, given the last change under the same key as
+/// (time, frame) (`None` when it never changed), the current time and frame. A first change asks.
+/// A later change asks only once it is no longer a repeat: more than [`REPEAT_CHANGE_WINDOW`]
+/// after the last one, and either a frame has passed without a change under the key or the gap is
+/// nap-sized. A change sooner, or in the very next frame, asks for none: a transcript mismatch
+/// invalidates the kept transcript, the following passes run fresh and then served again across
+/// nested bodies, so content that changes every frame is checked only in bursts several passes
+/// apart. The window covers high pass rates (bursts recur inside it whatever the frame count)
+/// and the next-frame relation covers low ones (frames further apart than the window). The
+/// placement path's rule is [`measured_change_asks_for_discard`], the same rule with the stamp
+/// read as a boolean (its callers stamp every frame a size differs, so one frame suffices there).
+pub fn repeat_change_asks(last_changed: Option<(f64, u64)>, time: f64, frame: u64) -> bool {
+    last_changed.is_none_or(|(at, last_frame)| {
+        let elapsed = time - at;
+        elapsed > REPEAT_CHANGE_WINDOW && (frame > last_frame + 1 || elapsed > REPEAT_CHANGE_NAP)
+    })
 }
 
 /// A size that moves from one value to another over a duration, evaluated at the reader's clock.
@@ -69,18 +85,25 @@ impl SizeTween {
 
 #[cfg(test)]
 mod tests {
-    use super::repeat_change_asks;
+    use super::{REPEAT_CHANGE_WINDOW, repeat_change_asks};
 
     #[test]
     fn a_first_change_and_a_change_after_settled_time_asks() {
-        assert!(repeat_change_asks(None, 10.0));
-        assert!(repeat_change_asks(Some(9.8), 10.0), "a settled 60 ms asks again");
+        assert!(repeat_change_asks(None, 10.0, 0));
+        assert!(repeat_change_asks(Some((9.8, 40)), 10.0, 42), "a settled frame past the window asks again");
     }
 
     #[test]
     fn a_change_following_a_change_asks_for_none() {
-        assert!(!repeat_change_asks(Some(10.0), 10.0), "the same moment");
-        assert!(!repeat_change_asks(Some(9.95), 10.0), "checked fresh in between");
-        assert!(!repeat_change_asks(Some(9.96), 10.0), "still inside the window");
+        assert!(!repeat_change_asks(Some((10.0, 40)), 10.0, 40), "the same moment");
+        assert!(!repeat_change_asks(Some((9.95, 39)), 10.0, 40), "checked fresh in between");
+        assert!(!repeat_change_asks(Some((9.96, 38)), 10.0, 40), "still inside the window");
+        assert!(!repeat_change_asks(Some((0.0, 40)), REPEAT_CHANGE_WINDOW, 42), "exactly at the window edge");
+    }
+
+    #[test]
+    fn the_next_frame_is_a_repeat_at_any_pass_rate() {
+        assert!(!repeat_change_asks(Some((10.0, 40)), 10.2, 41), "a change in the very next frame, past the window");
+        assert!(repeat_change_asks(Some((0.0, 40)), 5.0, 41), "a nap-sized gap re-arms on the next frame");
     }
 }
