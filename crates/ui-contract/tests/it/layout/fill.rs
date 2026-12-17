@@ -866,6 +866,85 @@ fn a_reveal_of_a_rect_in_a_scroll_bodys_view_runs_no_second_pass() {
     }
 }
 
+thread_local! {
+    /// The rects of the two lists of `two_lists`, of its last block and of row 5 of each list, as their last run showed
+    /// them.
+    static TWO_LISTS: &'static [Cell<Rect>; 5] = Box::leak(Box::new(std::array::from_fn(|_| Cell::new(Rect::NOTHING))));
+}
+
+/// A view whose content is the filling `Stack` of `two_lists`.
+#[derive(MemoProps)]
+struct TwoLists {
+    version: u32,
+}
+
+fn two_lists_view(_: &mut TwoLists, ui: &mut egui::Ui) {
+    two_lists(ui);
+}
+
+/// A filling `Stack` holding a block, a list of 40 rows that fills, a block, a second such list and a block.
+fn two_lists(ui: &mut egui::Ui) {
+    let seen = TWO_LISTS.with(|seen| *seen);
+    Panel::new().sizing(Sizing::Fill).id_salt("stack").show(ui, |ui, _| {
+        Block::new(Vec2::new(40.0, 20.0)).show(ui);
+        let first = List::new(SelectMode::None).id_salt("first").show_items(ui, &Count(40), &mut |key, _| {
+            if *key == 5 { ListRow::new().record_rect(&seen[2]) } else { ListRow::new() }
+        });
+        seen[0].set(first.response.rect);
+        Block::new(Vec2::new(40.0, 20.0)).show(ui);
+        let second = List::new(SelectMode::None).id_salt("second").show_items(ui, &Count(40), &mut |key, _| {
+            if *key == 5 { ListRow::new().record_rect(&seen[3]) } else { ListRow::new() }
+        });
+        seen[1].set(second.response.rect);
+        seen[4].set(Block::new(Vec2::new(40.0, 20.0)).show(ui).rect);
+    });
+}
+
+/// The view, the two lists, the last block and row 5 of each list (in view before and after a 60 px scroll), in a 200-wide `Stack` body `height` tall that
+/// scrolls along y and holds `two_lists`, through a memoized view when `memo`; after the frames settle and after a wheel
+/// over the first list.
+fn two_lists_in_scrolled_body(memo: bool, height: f32) -> ([Rect; 6], [Rect; 6]) {
+    let view = Rc::new(Cell::new(Rect::NOTHING));
+    let shown = Rc::clone(&view);
+    let mut fixture = Fixture::new(move |ui| {
+        let body = Slab::new(ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical())).id_salt("view").show(ui, |ui, _| {
+            if memo {
+                let _ = MemoView::new("lists", TwoLists { version: 0 }, two_lists_view).show(ui);
+            } else {
+                two_lists(ui);
+            }
+        });
+        shown.set(body.output.rect);
+    });
+    fixture.room(Vec2::new(200.0, height)).settle();
+    let read = || TWO_LISTS.with(|seen| [view.get(), seen[0].get(), seen[1].get(), seen[4].get(), seen[2].get(), seen[3].get()]);
+    let settled = read();
+    fixture.frame(vec![pointer::moved(settled[1].center())]);
+    fixture.frame(vec![pointer::wheel(-60.0)]).settle();
+    (settled, read())
+}
+
+/// Two lists that fill a `Stack` share the room the blocks beside them leave, inside a memoized view in a body that
+/// scrolls as directly, and each scrolls its own rows. In a room shorter than the blocks and the lists' least, every
+/// part still follows the one before it.
+#[trial]
+fn two_filling_lists_in_a_stack_share_its_room_and_scroll_their_own_rows() {
+    for memo in [false, true] {
+        let ([view, first, second, last, first_row, second_row], [_, _, _, _, first_row_after, second_row_after]) =
+            two_lists_in_scrolled_body(memo, 400.0);
+        let dump = format!("memo {memo}: view {view:?}, lists {first:?} {second:?}, last block {last:?}");
+        assert!(first.height() > 60.0 && (first.height() - second.height()).abs() < 1.0, "the lists share the room: {dump}");
+        assert!(view.contains_rect(first) && view.contains_rect(second), "both lists show in the view: {dump}");
+        assert!(second.top() >= first.bottom() && last.top() >= second.bottom(), "each part follows the one before it: {dump}");
+        assert!(view.contains_rect(last), "the last block shows in the view: {dump}");
+        assert!(first_row_after.top() < first_row.top(), "the wheel scrolls the first list's rows: {first_row:?} then {first_row_after:?} ({dump})");
+        assert_eq!(second_row_after, second_row, "the second list's rows stay where they were: {dump}");
+        let ([view, first, second, last, ..], _) = two_lists_in_scrolled_body(memo, 50.0);
+        let dump = format!("memo {memo}, short room: view {view:?}, lists {first:?} {second:?}, last block {last:?}");
+        assert!(second.top() >= first.bottom() - 0.5 && last.top() >= second.bottom() - 0.5, "nothing overlaps: {dump}");
+    }
+}
+
 #[trial]
 fn an_out_of_view_lazy_unit_keeps_its_extent_when_the_row_shrinks() {
     let first = Rc::new(RefCell::new(Seen::default()));
