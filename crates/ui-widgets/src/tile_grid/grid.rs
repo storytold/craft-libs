@@ -1,4 +1,4 @@
-//! `TileGrid`: a collection of `Tile`s in wrapped cards or justified rows, under optional group headers. The item step
+//! `TileGrid`: a collection of `Tile`s in wrapped cards, justified rows or Waterfall columns, under optional group headers. The item step
 //! does the work: virtualisation, lead and selection rules, arrow, Home, End and page keys over the layout, type-ahead,
 //! drag with drop marks, OS file drops, the rename lifecycle and the context-menu request. The grid adds the layout,
 //! the pinned group headers and the tail rows after the tiles, which are rows of the grid's outline (section rows of
@@ -10,8 +10,8 @@ pub(crate) mod stories;
 
 use super::headers::Outline;
 use super::layout::{
-    Around, ArrangeSpacing, GridLayout, HeaderScroll, Slot, TailRow, TileGroup, Tiling, arrange, aspects_of, columns_in, fit_candidates,
-    normalize_columns, slot_at,
+    Around, ArrangeSpacing, GridLayout, HeaderScroll, Slot, TailRow, TileGroup, Tiling, WaterfallRecipe, arrange, aspects_of, columns_in,
+    fit_candidates, normalize_columns, slot_at,
 };
 use super::tile::{AroundPicture, PictureLook};
 use super::{CaptionPlace, CaptionType, CardMark, CardText, PictureEdge, Tile, TileActionPlace, TilePartEvent, TileZoom, ZoomStep};
@@ -298,9 +298,9 @@ const WHEEL_SHARE: f32 = 1.0 / 3.0;
 /// The picture side is `zoom` times the thumbnail side (the card thumbnail unless `thumb_size` names one): a factor the
 /// app holds, or one the grid steps itself through a binding (`GridZoom`). A card is the
 /// picture plus what the tile adds around it, whatever the layout. Pictures are `aspect` wide over high; with
-/// `justified` the tiles keep their own aspects (the source's `ItemSource::size_hint` as `SizeHint::Aspect`) and fill
-/// rows. `groups` put headers over runs of tiles; a header stays pinned at the top while its group scrolls, unless
-/// `header_scroll` has the headers scroll with their tiles. The grid
+/// `justified` or `waterfall`, the tiles keep their own aspects (from the source's `ItemSource::size_hint`) in rows
+/// or columns. `groups` put headers over runs of tiles; a header stays pinned at the top while its group scrolls,
+/// unless `header_scroll` has the headers scroll with their tiles. The grid
 /// decides where every tile's caption goes and whether the cards hold a detail line.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(collection, probe(TileGrid<'static, usize>))]
@@ -320,7 +320,11 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Tiles keep their own aspect and fill rows, instead of equal cards.
     #[prop(flag)]
     justified: bool,
-    /// How equal cards make their columns; justified tiles ignore this rule.
+    /// Tiles keep their own aspect in equal-width columns. Takes precedence over `justified` and `column_rule`.
+    /// With `rows_stamp`, change the stamp when the source's aspects change so the column index is rebuilt.
+    #[prop(flag)]
+    waterfall: bool,
+    /// How equal cards make their columns; justified and waterfall tiles ignore this rule.
     #[prop]
     column_rule: ColumnRule,
     /// Group headers rename in place; Enter or focus loss commits, Escape cancels.
@@ -524,7 +528,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
 
     /// Queries the grid arrangement in the supplied room through the same style and column rule.
     pub fn layout_in(&self, source: &dyn ItemSource<K>, room: Vec2, env: &crate::runtime::env::Env, ctx: &egui::Context) -> GridLayout {
-        self.laid_out(source, room, None, &StyleCx::of_env(ctx, env))
+        self.laid_out(None, source, room, None, &StyleCx::of_env(ctx, env))
     }
 
     /// A grid named `label`, with multiple selection and equal square cards of the card thumbnail. Space picks the lead and
@@ -538,6 +542,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             selection: None,
             reveal: None,
             justified: false,
+            waterfall: false,
             column_rule: Default::default(),
             can_rename_groups: Default::default(),
             can_move_groups: Default::default(),
@@ -706,7 +711,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
     }
 
     /// A card is the picture plus what the tile adds around it in every tiling.
-    fn laid_out(&self, source: &dyn ItemSource<K>, room: Vec2, item: Option<Vec2>, cx: &StyleCx<'_>) -> GridLayout {
+    fn laid_out(&self, previous: Option<GridLayout>, source: &dyn ItemSource<K>, room: Vec2, item: Option<Vec2>, cx: &StyleCx<'_>) -> GridLayout {
         let width = room.x.max(1.0);
         let style = GridSizes::of(cx, self);
         let mut spacing = self.arrange_spacing(&style);
@@ -716,8 +721,31 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
         let aspect = self.picture_aspect(item, around);
         let tail_height = self.items.row_height.of(cx);
         let groups = self.shown_groups();
-        let rule = if self.justified { ColumnRule::Zoom } else { self.column_rule };
-        let arranged = self.justified || !self.groups.is_empty() || !self.tail.is_empty() || rule != ColumnRule::Zoom;
+        // A rule has nothing to pin.
+        let header_scroll = if self.group_heads == GroupHeads::Rule { HeaderScroll::WithTiles } else { self.header_scroll };
+        let waterfall_recipe = if self.waterfall {
+            let content = (self.items.rows_stamp, source.revision());
+            (content.0.is_some() || content.1.is_some()).then(|| WaterfallRecipe {
+                content,
+                width,
+                tiles: source.len(),
+                side,
+                around,
+                spacing,
+                header_scroll,
+                groups: groups.iter().map(|group| (group.start, group.count, group.open)).collect(),
+                tail: (self.tail.len(), tail_height),
+            })
+        } else {
+            None
+        };
+        if let (Some(previous), Some(recipe)) = (previous, &waterfall_recipe)
+            && previous.matches_waterfall(recipe)
+        {
+            return previous;
+        }
+        let rule = if self.justified || self.waterfall { ColumnRule::Zoom } else { self.column_rule };
+        let arranged = self.waterfall || self.justified || !self.groups.is_empty() || !self.tail.is_empty() || rule != ColumnRule::Zoom;
         let aspects = if arranged { aspects_of(source) } else { Vec::new() };
         let mut columns = None;
         let mut fitted = false;
@@ -759,8 +787,10 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
                 }
             }
         }
-        if self.justified || !self.groups.is_empty() || !self.tail.is_empty() || columns.is_some() {
-            let tiling = if self.justified {
+        if self.waterfall || self.justified || !self.groups.is_empty() || !self.tail.is_empty() || columns.is_some() {
+            let tiling = if self.waterfall {
+                Tiling::waterfall(side)
+            } else if self.justified {
                 Tiling::justified(side)
             } else if let Some(columns) = columns {
                 Tiling::columns(side, aspect, columns)
@@ -769,8 +799,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             };
             let mut arrangement = arrange(&aspects, &groups, width, tiling, spacing, around);
             arrangement.add_tail(self.tail.len(), tail_height, width, spacing);
-            // A rule has nothing to pin.
-            arrangement.header_scroll = if self.group_heads == GroupHeads::Rule { HeaderScroll::WithTiles } else { self.header_scroll };
+            arrangement.header_scroll = header_scroll;
             if fitted {
                 let occupied = columns.unwrap_or(1) as f32 * (side + around.width()) + columns.unwrap_or(1).saturating_sub(1) as f32 * spacing.gap;
                 let by = vec2((width - occupied).max(0.0) / 2.0, (room.y - arrangement.height).max(0.0) / 2.0);
@@ -787,7 +816,11 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
                 }
                 arrangement.height += by.y;
             }
-            GridLayout::arranged(arrangement, width, around)
+            let layout = GridLayout::arranged(arrangement, width, around);
+            match waterfall_recipe {
+                Some(recipe) => layout.with_waterfall_recipe(recipe),
+                None => layout,
+            }
         } else {
             GridLayout::equal(source, width, spacing.inset, style.card(side, aspect, around), spacing.gap)
         }
@@ -960,10 +993,14 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
         // Headers and tail rows end at the scroll bar while it shows, so a header's detail stays clear of it.
         let clear = cx.rows_view().unwrap_or(view);
         let clear_of_bar = |rect: Rect| Rect::from_x_y_ranges(rect.min.x.max(clear.min.x)..=rect.max.x.min(clear.max.x), rect.y_range());
-        for (group, header) in arrangement.headers.iter().enumerate() {
+        let top = clip.top() - shift.y;
+        let bottom = clip.bottom() - shift.y;
+        let headers = arrangement.headers_between(top, bottom);
+        let outside = pinned.filter(|(group, _)| !headers.contains(group));
+        for group in outside.into_iter().map(|(group, _)| group).chain(headers) {
             let (rect, held) = match pinned {
                 Some((at, lifted)) if at == group => (lifted, true),
-                _ => (*header, false),
+                _ => (arrangement.headers[group], false),
             };
             let rect = clear_of_bar(Self::group_rect(rect.translate(shift), view, rtl));
             let Some(declared) = self.groups.get(group) else { continue };
@@ -992,8 +1029,9 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
                 cx.part(TOGGLE.at(group as u64), column).sense(Sense::CLICK).priority(priority).over().pointer_only(HEADER_KEYS);
             }
         }
-        for (at, (row, rect)) in self.tail.iter().zip(&arrangement.tails).enumerate() {
-            let rect = clear_of_bar(Self::group_rect(rect.translate(shift), view, rtl));
+        for at in arrangement.tails_between(top, bottom) {
+            let Some(row) = self.tail.get(at) else { continue };
+            let rect = clear_of_bar(Self::group_rect(arrangement.tails[at].translate(shift), view, rtl));
             if rect.width() <= 0.0 || !rect.intersects(clip) {
                 continue;
             }
@@ -1341,7 +1379,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
 
     /// A bound zoom takes the wheel's zoom share; a fixed one is the host's.
     fn zooms(&self) -> bool {
-        matches!(self.zoom, GridZoom::Bound(..)) && (self.justified || !matches!(self.column_rule, ColumnRule::FitToView { .. }))
+        matches!(self.zoom, GridZoom::Bound(..)) && (self.justified || self.waterfall || !matches!(self.column_rule, ColumnRule::FitToView { .. }))
     }
 
     /// While the zoom is bound: the point of this pass's wheel or pinch zoom, else the pointer a zoom chord was taken
@@ -1359,7 +1397,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
     }
 
     fn item_layout(&self, source: &dyn ItemSource<K>, width: f32, cx: &StyleCx<'_>) -> GridLayout {
-        let layout = self.laid_out(source, vec2(width, f32::INFINITY), None, cx);
+        let layout = self.laid_out(None, source, vec2(width, f32::INFINITY), None, cx);
         *self.laid.borrow_mut() = Some(layout.clone());
         layout
     }
@@ -1417,13 +1455,13 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for TileGrid<'_, K
 
     fn item_layout_in_room(
         &self,
-        _previous: Option<GridLayout>,
+        previous: Option<GridLayout>,
         source: &dyn ItemSource<K>,
         room: Vec2,
         item: Option<Vec2>,
         cx: &StyleCx<'_>,
     ) -> GridLayout {
-        let layout = self.laid_out(source, room, item, cx);
+        let layout = self.laid_out(previous, source, room, item, cx);
         *self.laid.borrow_mut() = Some(layout.clone());
         layout
     }
