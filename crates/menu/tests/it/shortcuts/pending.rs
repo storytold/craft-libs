@@ -362,8 +362,9 @@ fn the_conflict_note_goes_under_the_conflict_message() {
     });
     rig.click("Export…: Ctrl+E");
     rig.press(Modifiers::COMMAND, Key::S);
-    assert!(says(&rig, "is used by Save"), "the conflict is still named");
-    assert!(says(&rig, CONFLICT_NOTE), "the note is under it");
+    let lines: Vec<String> = [Role::STATUS, Role::ALERT].into_iter().flat_map(|role| rig.names_with(role, CONFLICT_NOTE)).collect();
+    let under = lines.iter().any(|line| line.find("is used by Save").zip(line.find(CONFLICT_NOTE)).is_some_and(|(used, note)| used < note));
+    assert!(under, "the conflict is still named, with the note under it: {lines:?}");
     rig.press(Modifiers::NONE, Key::Escape);
 
     rig.click("Save: Ctrl+S");
