@@ -33,6 +33,7 @@ pub(crate) mod crop_orientation_shared;
 pub(crate) mod crop_size;
 pub(crate) mod crop_tool;
 pub(crate) mod perspective_crop;
+pub(crate) mod perspective_crop_edges;
 
 // draw-artboard
 pub(crate) mod artboard;
@@ -46,6 +47,7 @@ pub(crate) mod stroke_button;
 pub(crate) mod stroke_editor;
 
 // draw-brush-presets
+pub(crate) mod brush_picker_tooltips;
 pub(crate) mod brush_presets;
 pub(crate) mod brush_sections;
 pub(crate) mod brush_size;

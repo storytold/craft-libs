@@ -48,5 +48,6 @@ pub use gradient::{
 pub use hosted::{HostedLayerStyle, LayerStyleAnswer, LayerStyleAsk};
 pub use labels::LayerStyleWords;
 pub use list::LayerStyleCommand;
+pub use page::PatternPickerFn;
 
 pub use crate::layer_style::LayerStylePage;

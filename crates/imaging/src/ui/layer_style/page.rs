@@ -6,7 +6,7 @@ use craft_color_ui::ui::gradient::GradientEditor;
 use craft_theme::variant::Tone;
 use craft_theme::{Srgba, TypeRole};
 use craft_ui::buttons::Button;
-use craft_ui::choice::{Checkbox, Swatch};
+use craft_ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use craft_ui::contract::{Bind, EditResponse, Entry, Props as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::Text;
 use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
@@ -37,6 +37,21 @@ const WHOLE: usize = 0;
 const ANGLE_RANGE: std::ops::RangeInclusive<f64> = -180.0..=180.0;
 /// One turn, in degrees.
 const TURN: f64 = 360.0;
+
+/// A host's settings for the picker of every Pattern field: it takes the picker the page builds and returns it with
+/// the host's props, such as a gear menu in the browser's toolbar (`tools`), the field's thumbnail size
+/// (`face_thumb_size`), groups closed until the user opens one (`default_open`) or a click that keeps them open
+/// (`keep_open`). The page keeps the value, the presets and the edits.
+///
+/// The page uses only the picker's value edit. The rest of the picker's output has no effect here: props that report
+/// through it (`action_rows`, `edit_face`, a row menu, the browser's rename, delete and footer events) get no result
+/// back. The gear menu through `tools` is not affected, as it runs the host's own closure.
+///
+/// `'f` is how long the closure lives: a borrowing closure for [`LayerStyleDialog::pattern_picker`], `'static` for the
+/// hosted dialog, which keeps it.
+///
+/// [`LayerStyleDialog::pattern_picker`]: super::LayerStyleDialog::pattern_picker
+pub type PatternPickerFn<'f> = dyn for<'p> Fn(PresetPicker<'p, String>) -> PresetPicker<'p, String> + Send + Sync + 'f;
 
 /// What a part of the dialog did to the style: the operation an event replays on the style it started from.
 #[derive(Clone, Debug)]
@@ -81,6 +96,9 @@ pub(super) struct PageInput<'a> {
     pub style: &'a LayerStyle,
     pub blend_modes: &'a [Entry<String>],
     pub patterns: &'a PresetSource<'a, String>,
+    pub pattern_picker: Option<&'a PatternPickerFn<'a>>,
+    /// The title of the page's group in place of the effect's name.
+    pub group_title: Option<&'a Label>,
     pub user_contours: &'a [Contour],
     pub sampler: Option<ContourSampler>,
     pub gradient_presets: &'a [(String, GradientStops)],
@@ -117,7 +135,7 @@ pub(super) struct PageOutput {
     pub range_alert: Option<(RangeAlert, egui::Id)>,
 }
 
-/// Draws the page body: each field of `input.spec` in order, showing the spec's defaults under the instance's values
+/// Draws the page body in a group titled `group_title`, else the effect's name: each field of `input.spec` in order, showing the spec's defaults under the instance's values
 /// ([`StyleParams::over`]), so only real edits reach the instance. A field whose [`EffectSpec::show_when`] rules fail
 /// for the shown values is left out, checked on every pass. By [`FieldKind`]:
 ///
@@ -135,6 +153,7 @@ pub(super) struct PageOutput {
 ///   pointer in the open list is proposed (an `Update`), as the keys' lead is, and closing the list without a pick
 ///   cancels it.
 /// - `Choice`: a `Select` over the options; a missing value shows the first.
+/// - `Radio`: a `RadioGroup` of the options in one row; a missing value selects the first.
 /// - `Gradient`: a `GradientEditor` under a `Select` of the host's gradient presets (none without presets), with Custom
 ///   first while the stops match no preset; a pick is one edit of the stops, an editor click on a stop's colour reports
 ///   `pick_color` keyed `"{instance id}/{parameter key}/{stop index}"`. With `gradient_dialog`, a [`GradientField`]
@@ -142,19 +161,21 @@ pub(super) struct PageOutput {
 ///   one edit of the stops, a click on the thumbnail reports `edit_gradient` keyed `"{instance id}/{parameter key}"`.
 /// - `GradientMethod`: Perceptual, Linear, Classic, Smooth, with Custom first while the value names none of them (an
 ///   imported gradient without a method, kept as it is until one is picked).
-/// - `Pattern`: a `PresetPicker` over `patterns`; an empty value shows the first pattern and reports it as
-///   `fill_default`, not as an edit.
+/// - `Pattern`: a `PresetPicker` over `patterns`, with the host's `pattern_picker` settings; an empty value shows the
+///   first pattern and reports it as `fill_default`, not as an edit.
 /// - `Contour`: a [`ContourField`] with the Anti-aliased check of the field's `anti_alias` key.
 /// - `Check`: a `Checkbox`.
-/// - `Heading`: a fixed caption `Section` titled with the row's label, holding the rows up to the next heading; rows
-///   before the first heading stand on the page.
+/// - `Group`: a `Section` around a `FieldGroup` titled with the group's word ([`LayerStyleWords::group`], else the row's
+///   label), holding the rows up to the next `Group` or `Heading`.
+/// - `Heading`: a fixed caption `Section` titled with the row's label, holding the rows up to the next `Group` or
+///   heading; rows before the first of either stand on the page.
 ///
 /// Under the fields, Make Default and Reset to Default at the trailing end. A value of the wrong type for its field
 /// (only reachable when the host builds a bad draft) shows one line, [`LayerStyleWords::invalid_value`] naming the
 /// first such field, instead of the fields, and the value stays as it is.
 pub(super) fn effect_page(ui: &mut Ui, input: &PageInput<'_>) -> PageOutput {
     let mut out = PageOutput::default();
-    let title = input.words.effect(input.instance.kind).clone();
+    let title = input.group_title.cloned().unwrap_or_else(|| input.words.effect(input.instance.kind).clone());
     FieldGroup::new(title).id_salt(("effectPage", input.instance.id.0)).show(ui, |ui, _| {
         if let Some(field) = first_invalid(input.spec, &input.instance.params) {
             let name = field_label(input, field);
@@ -164,13 +185,25 @@ pub(super) fn effect_page(ui: &mut Ui, input: &PageInput<'_>) -> PageOutput {
             return;
         }
         let shown = input.instance.params.over(&input.spec.defaults);
-        let is_heading = |field: &EffectField| matches!(field.kind, FieldKind::Heading);
-        let mut runs = input.spec.fields.split(is_heading);
-        field_rows(ui, input, runs.next().unwrap_or_default(), &shown, &mut out);
-        for (heading, rows) in input.spec.fields.iter().filter(|field| is_heading(field)).zip(runs) {
-            Section::fixed(field_label(input, heading)).strength(HeaderStrength::Caption).id_salt(heading.key.as_ref()).show(ui, |ui, _| {
-                field_rows(ui, input, rows, &shown, &mut out);
-            });
+        let is_break = |field: &EffectField| matches!(field.kind, FieldKind::Group | FieldKind::Heading);
+        let fields = input.spec.fields.as_slice();
+        let (lead, mut sections) = fields.split_at(fields.iter().position(is_break).unwrap_or(fields.len()));
+        field_rows(ui, input, lead, &shown, &mut out);
+        while let Some((title, rest)) = sections.split_first() {
+            let (members, next) = rest.split_at(rest.iter().position(is_break).unwrap_or(rest.len()));
+            if matches!(title.kind, FieldKind::Group) {
+                let name = input.words.group(&title.key).cloned().unwrap_or_else(|| Label::from(title.label.to_string()));
+                Section::fixed(name.clone()).strength(HeaderStrength::Caption).id_salt(title.key.as_ref()).show(ui, |ui, _| {
+                    FieldGroup::new(name.clone()).show(ui, |ui, _| {
+                        field_rows(ui, input, members, &shown, &mut out);
+                    });
+                });
+            } else {
+                Section::fixed(field_label(input, title)).strength(HeaderStrength::Caption).id_salt(title.key.as_ref()).show(ui, |ui, _| {
+                    field_rows(ui, input, members, &shown, &mut out);
+                });
+            }
+            sections = next;
         }
         Row::new().fill_width().align(RowAlign::End).wrap(true).show(ui, |ui, _| {
             if clicked(&Button::new(input.words.reset_to_default.clone()).id_salt("reset").show(ui)) {
@@ -421,6 +454,24 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 push_edit(&mut out.edit, style_edit(&response, input.style, |v| param(StyleValue::Text(v.clone()))));
             }
         }
+        FieldKind::Radio(choices) => {
+            let Some(first) = choices.first() else { return };
+            let current = text_of(shown.get(key)).unwrap_or(&first.value).to_owned();
+            let group = Field::new(label.clone()).id_salt(key).show(ui, |ui, _| {
+                RadioGroup::new(label.clone(), Bind::given(current.clone())).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        for c in choices.iter() {
+                            let name = words.choice(&c.value).cloned().unwrap_or_else(|| Label::from(c.label.to_string()));
+                            Radio::new(c.value.to_string()).label(name).show(ui);
+                        }
+                    });
+                })
+            });
+            if let Some(group) = group.inner {
+                push_edit(&mut out.edit, style_edit(&group.output, input.style, |v| param(StyleValue::Text(v.clone()))));
+            }
+        }
+        FieldKind::Group => {}
         FieldKind::Gradient => {
             let stops = match shown.get(key) {
                 Some(StyleValue::Gradient(stops)) => stops.clone(),
@@ -484,7 +535,13 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             let current = stored.map(str::to_owned).or(first.clone());
             let picker = Field::new(label.clone())
                 .id_salt(key)
-                .show(ui, |ui, _| PresetPicker::new(label.clone(), Bind::given(current.clone()), input.patterns, Bind::kept()).show(ui).edit)
+                .show(ui, |ui, _| {
+                    let picker = PresetPicker::new(label.clone(), Bind::given(current.clone()), input.patterns, Bind::kept());
+                    match input.pattern_picker {
+                        Some(adjust) => adjust(picker).show(ui).edit,
+                        None => picker.show(ui).edit,
+                    }
+                })
                 .inner;
             if let Some(edit) = picker {
                 if edit.events.is_empty() && stored.is_none() && first.is_some() {
@@ -621,7 +678,7 @@ fn dial_from_stored(ui: &Ui, mut dial: EditResponse<f64>, pointed: f64, stored: 
 }
 
 /// The first field of `spec` whose value in `params` has the wrong type: a slider or angle not a number, a check not a
-/// bool, a colour not a colour, a contour not a contour, a choice, blend or pattern not text. Missing keys are fine
+/// bool, a colour not a colour, a contour not a contour, a choice, radio, blend or pattern not text. Missing keys are fine
 /// (the defaults show), and so are rows the page hides ([`EffectSpec::shows`]). A contour's Anti-aliased key is held
 /// to a bool as well.
 fn first_invalid<'s>(spec: &'s EffectSpec, params: &StyleParams) -> Option<&'s EffectField> {
@@ -633,13 +690,13 @@ fn first_invalid<'s>(spec: &'s EffectSpec, params: &StyleParams) -> Option<&'s E
         FieldKind::Check => wrong(&field.key, |v| matches!(v, StyleValue::Bool(_))),
         FieldKind::Color => wrong(&field.key, |v| matches!(v, StyleValue::Color(_))),
         FieldKind::Gradient => wrong(&field.key, |v| matches!(v, StyleValue::Gradient(_))),
-        FieldKind::Blend | FieldKind::Choice(_) | FieldKind::GradientMethod | FieldKind::Pattern => {
+        FieldKind::Blend | FieldKind::Choice(_) | FieldKind::Radio(_) | FieldKind::GradientMethod | FieldKind::Pattern => {
             wrong(&field.key, |v| matches!(v, StyleValue::Text(_)))
         }
         FieldKind::Contour { anti_alias } => {
             wrong(&field.key, |v| matches!(v, StyleValue::Contour(_)))
                 || anti_alias.as_deref().is_some_and(|k| wrong(k, |v| matches!(v, StyleValue::Bool(_))))
         }
-        FieldKind::Heading => false,
+        FieldKind::Group | FieldKind::Heading => false,
     })
 }
