@@ -165,17 +165,32 @@ impl ToneTokens {
                 solid_pressed: T::AccentStrongPressed,
                 on_solid: T::TextOnStrong,
             },
-            Tone::Info => {
-                status(T::StatusInfoFg, T::StatusInfoBg, T::StatusInfoBorder, T::StatusInfoSolid, T::StatusInfoSolidHover, T::StatusInfoSolidPressed)
-            }
-            Tone::Good => {
-                status(T::StatusGoodFg, T::StatusGoodBg, T::StatusGoodBorder, T::StatusGoodSolid, T::StatusGoodSolidHover, T::StatusGoodSolidPressed)
-            }
-            Tone::Warn => {
-                status(T::StatusWarnFg, T::StatusWarnBg, T::StatusWarnBorder, T::StatusWarnSolid, T::StatusWarnSolidHover, T::StatusWarnSolidPressed)
-            }
+            Tone::Info => status(
+                T::StatusInfoText,
+                T::StatusInfoSoft,
+                T::StatusInfoBorder,
+                T::StatusInfoSolid,
+                T::StatusInfoSolidHover,
+                T::StatusInfoSolidPressed,
+            ),
+            Tone::Good => status(
+                T::StatusGoodText,
+                T::StatusGoodSoft,
+                T::StatusGoodBorder,
+                T::StatusGoodSolid,
+                T::StatusGoodSolidHover,
+                T::StatusGoodSolidPressed,
+            ),
+            Tone::Warn => status(
+                T::StatusWarnText,
+                T::StatusWarnSoft,
+                T::StatusWarnBorder,
+                T::StatusWarnSolid,
+                T::StatusWarnSolidHover,
+                T::StatusWarnSolidPressed,
+            ),
             Tone::Bad => {
-                status(T::StatusBadFg, T::StatusBadBg, T::StatusBadBorder, T::StatusBadSolid, T::StatusBadSolidHover, T::StatusBadSolidPressed)
+                status(T::StatusBadText, T::StatusBadSoft, T::StatusBadBorder, T::StatusBadSolid, T::StatusBadSolidHover, T::StatusBadSolidPressed)
             }
         }
     }

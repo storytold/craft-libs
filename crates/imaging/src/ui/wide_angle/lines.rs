@@ -138,8 +138,8 @@ impl Component for ConstraintLines<'_> {
         ConstraintLinesStyle {
             metrics: Metrics::new(),
             free: cx.color(tokens.color.overlay.line),
-            horizontal: cx.color(tokens.color.status.warn.fg),
-            vertical: cx.color(tokens.color.status.bad.fg),
+            horizontal: cx.color(tokens.color.status.warn.text),
+            vertical: cx.color(tokens.color.status.bad.text),
             drawing: cx.color(tokens.color.accent.soft),
             halo: cx.color(tokens.color.surface.panel),
             end: tokens.size.handle.sm,

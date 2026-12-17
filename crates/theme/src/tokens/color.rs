@@ -206,12 +206,12 @@ pub struct AccentColors {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct StatusColors {
     /// Text and icons.
-    pub fg: Rgba,
+    pub text: Rgba,
     /// Status text on neutral row surfaces, including hover.
     pub on_neutral: Rgba,
     /// Tinted background.
-    pub bg: Rgba,
-    /// Border around a `bg` area.
+    pub soft: Rgba,
+    /// Border around a `soft` area.
     pub border: Rgba,
     /// Solid fill (badges, destructive buttons).
     pub solid: Rgba,
@@ -350,7 +350,7 @@ pub struct ColorTokens {
 impl ColorTokens {
     /// Every colour set to `c`; the starting point that derivation overwrites.
     pub(crate) const fn splat(c: Rgba) -> ColorTokens {
-        let status = StatusColors { fg: c, on_neutral: c, bg: c, border: c, solid: c, solid_hover: c, solid_pressed: c };
+        let status = StatusColors { text: c, on_neutral: c, soft: c, border: c, solid: c, solid_hover: c, solid_pressed: c };
         ColorTokens {
             surface: SurfaceColors {
                 background: c,
@@ -460,7 +460,7 @@ macro_rules! color_tokens {
             /// Every colour token, in declaration order.
             pub const ALL: &'static [ColorToken] = &[$(ColorToken::$var),*];
 
-            /// The dotted path, e.g. `"surface.panel"` or `"status.bad.fg"`.
+            /// The dotted path, e.g. `"surface.panel"` or `"status.bad.text"`.
             pub const fn path(self) -> &'static str {
                 match self { $(ColorToken::$var => $path,)* }
             }
@@ -588,12 +588,12 @@ color_tokens! {
     AccentText = "accent.text" => accent.text;
     /// `accent.on_soft`
     AccentOnSoft = "accent.on_soft" => accent.on_soft;
-    /// `status.good.fg`
-    StatusGoodFg = "status.good.fg" => status.good.fg;
+    /// `status.good.text`
+    StatusGoodText = "status.good.text" => status.good.text;
     /// `status.good.on_neutral`
     StatusGoodOnNeutral = "status.good.on_neutral" => status.good.on_neutral;
-    /// `status.good.bg`
-    StatusGoodBg = "status.good.bg" => status.good.bg;
+    /// `status.good.soft`
+    StatusGoodSoft = "status.good.soft" => status.good.soft;
     /// `status.good.border`
     StatusGoodBorder = "status.good.border" => status.good.border;
     /// `status.good.solid`
@@ -602,12 +602,12 @@ color_tokens! {
     StatusGoodSolidHover = "status.good.solid_hover" => status.good.solid_hover;
     /// `status.good.solid_pressed`
     StatusGoodSolidPressed = "status.good.solid_pressed" => status.good.solid_pressed;
-    /// `status.warn.fg`
-    StatusWarnFg = "status.warn.fg" => status.warn.fg;
+    /// `status.warn.text`
+    StatusWarnText = "status.warn.text" => status.warn.text;
     /// `status.warn.on_neutral`
     StatusWarnOnNeutral = "status.warn.on_neutral" => status.warn.on_neutral;
-    /// `status.warn.bg`
-    StatusWarnBg = "status.warn.bg" => status.warn.bg;
+    /// `status.warn.soft`
+    StatusWarnSoft = "status.warn.soft" => status.warn.soft;
     /// `status.warn.border`
     StatusWarnBorder = "status.warn.border" => status.warn.border;
     /// `status.warn.solid`
@@ -616,12 +616,12 @@ color_tokens! {
     StatusWarnSolidHover = "status.warn.solid_hover" => status.warn.solid_hover;
     /// `status.warn.solid_pressed`
     StatusWarnSolidPressed = "status.warn.solid_pressed" => status.warn.solid_pressed;
-    /// `status.bad.fg`
-    StatusBadFg = "status.bad.fg" => status.bad.fg;
+    /// `status.bad.text`
+    StatusBadText = "status.bad.text" => status.bad.text;
     /// `status.bad.on_neutral`
     StatusBadOnNeutral = "status.bad.on_neutral" => status.bad.on_neutral;
-    /// `status.bad.bg`
-    StatusBadBg = "status.bad.bg" => status.bad.bg;
+    /// `status.bad.soft`
+    StatusBadSoft = "status.bad.soft" => status.bad.soft;
     /// `status.bad.border`
     StatusBadBorder = "status.bad.border" => status.bad.border;
     /// `status.bad.solid`
@@ -630,12 +630,12 @@ color_tokens! {
     StatusBadSolidHover = "status.bad.solid_hover" => status.bad.solid_hover;
     /// `status.bad.solid_pressed`
     StatusBadSolidPressed = "status.bad.solid_pressed" => status.bad.solid_pressed;
-    /// `status.info.fg`
-    StatusInfoFg = "status.info.fg" => status.info.fg;
+    /// `status.info.text`
+    StatusInfoText = "status.info.text" => status.info.text;
     /// `status.info.on_neutral`
     StatusInfoOnNeutral = "status.info.on_neutral" => status.info.on_neutral;
-    /// `status.info.bg`
-    StatusInfoBg = "status.info.bg" => status.info.bg;
+    /// `status.info.soft`
+    StatusInfoSoft = "status.info.soft" => status.info.soft;
     /// `status.info.border`
     StatusInfoBorder = "status.info.border" => status.info.border;
     /// `status.info.solid`

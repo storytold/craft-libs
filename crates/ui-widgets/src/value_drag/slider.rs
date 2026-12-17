@@ -454,7 +454,7 @@ impl Component for Slider<'_> {
             thumb,
             band: cx.tokens.size.ramp.bar,
             length,
-            trim: cx.color(cx.tokens.color.status.warn.fg),
+            trim: cx.color(cx.tokens.color.status.warn.text),
             cap,
         }
     }

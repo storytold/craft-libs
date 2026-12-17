@@ -17,7 +17,9 @@
     }
   },
   "shape": {
-    "button_radius": 6.0
+    "radius": {
+      "button": 6.0
+    }
   },
   "light": {
     "accent.border": "#6c5ce778",
@@ -61,8 +63,8 @@
     "state.pressed": "#38383e",
     "state.selected": "{accent.soft}",
     "state.selected_hover": "{accent.soft}",
-    "status.bad.fg": "#f06060",
-    "status.warn.fg": "#f0be5a",
+    "status.bad.text": "#f06060",
+    "status.warn.text": "#f0be5a",
     "surface.background": "#111112",
     "surface.canvas": "#0e0e0f",
     "surface.canvas_pattern": "#2e2e32",
@@ -78,7 +80,9 @@
   "apps": {
     "filmcraft": {
       "shape": {
-        "button_radius": 4.0
+        "radius": {
+          "button": 4.0
+        }
       },
       "light": {
         "accent.soft": "#e8e5fa",
@@ -108,13 +112,13 @@
         "state.stripe": "#212121",
         "state.text_selection": "#2f6bdf",
         "state.text_selection_ink": "#ffffff",
-        "status.info.bg": "#202b40",
         "status.info.border": "#5794ec6e",
-        "status.info.fg": "#5794ec",
         "status.info.on_neutral": "#5794ec",
+        "status.info.soft": "#202b40",
         "status.info.solid": "#5794ec",
         "status.info.solid_hover": "#69a1ef",
         "status.info.solid_pressed": "#7badf1",
+        "status.info.text": "#5794ec",
         "status.warn.solid": "#f0f04f",
         "surface.background": "#000000",
         "surface.canvas": "#1d1d1d",

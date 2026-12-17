@@ -189,9 +189,8 @@ fn resolve_concrete(theme: &ThemeDef, appearance: Appearance, app: Option<&AppId
     sizes.apply_base(appearance.size, &mut preset);
 
     let seed = theme.shape_for(app);
-    let radius = seed.and_then(|s| s.radius).unwrap_or(preset.radius);
+    let radius = seed.and_then(|s| s.radius).map_or(preset.radius, |r| r.apply(preset.radius));
     let radius = seed.and_then(|s| s.radius_offset).map_or(radius, |o| o.apply(radius));
-    let radius = RadiusSet { button: seed.and_then(|s| s.button_radius).unwrap_or(radius.button), ..radius };
     let edge = seed.and_then(|s| s.edge).map_or(preset.edge, |e| e.resolve(&color));
 
     // Geometry per use, colour per theme: every cast shadow has `surface.shadow`'s alpha.

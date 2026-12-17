@@ -7,9 +7,18 @@ use super::ramp::Mode;
 use super::tokens::{ColorToken, ColorTokens, Edge, KnobShape, RadiusSet, Status, WellShape};
 use crate::{AppIconSetId, AppId, IconPackId, ThemeId};
 
-/// Inks whose default follows the accent but whose pin is a theme's own colour, not an accent shade: a user's accent
-/// ([`ThemeDef::with_accent`]) leaves their pins as they are.
-const PINS_OUTLAST_ACCENT: [ColorToken; 3] = [ColorToken::OverlayCursor, ColorToken::OverlayGhost, ColorToken::OverlayCaret];
+/// Colours whose default follows the accent but whose pin is a theme's own colour, not an accent shade: a user's accent
+/// ([`ThemeDef::with_accent`]) leaves their pins as they are. The pointer and canvas inks, and the primary-button fills
+/// a theme sets in place of the strong accent (Classic's grey default buttons).
+const PINS_OUTLAST_ACCENT: [ColorToken; 7] = [
+    ColorToken::OverlayCursor,
+    ColorToken::OverlayGhost,
+    ColorToken::OverlayCaret,
+    ColorToken::SurfacePrimary,
+    ColorToken::SurfacePrimaryHover,
+    ColorToken::SurfacePrimaryPressed,
+    ColorToken::SurfacePrimaryDisabled,
+];
 
 /// A theme: seeds to derive from, values that override the derivation, and an optional shape.
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
@@ -287,13 +296,11 @@ pub enum PinLayer {
 /// A theme's own shape. Fields left `None` come from the Size preset.
 #[derive(Clone, Copy, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct ShapeSeed {
-    /// Replaces every radius of the preset.
-    pub radius: Option<RadiusSet>,
-    /// Added to the control, surface, window and panel radii in force (the preset's, or `radius`), so a
+    /// Replaces the preset's radii, each key its own radius.
+    pub radius: Option<RadiusSeed>,
+    /// Added to the control, surface, window and panel radii in force (the preset's, or `radius`'s), so a
     /// theme keeps its own shape at every Size. A result below 0 is 0; a "full" radius stays full.
     pub radius_offset: Option<RadiusOffset>,
-    /// Replaces the button radius in force (the preset's, or `radius`'s); 999 gives pills.
-    pub button_radius: Option<f32>,
     /// Replaces the preset's edge style.
     pub edge: Option<EdgeSeed>,
     /// The knob shape; round when unset.
@@ -303,21 +310,64 @@ pub struct ShapeSeed {
 }
 
 impl ShapeSeed {
-    /// This shape over `base`, field by field: each field this shape sets wins, and `radius_offset` merges tier by
-    /// tier. `radius` and `edge` are taken whole.
+    /// This shape over `base`, field by field: each field this shape sets wins, and `radius` and `radius_offset` merge
+    /// key by key. `edge` is taken whole.
     #[must_use]
     pub fn over(self, base: ShapeSeed) -> ShapeSeed {
+        let radius = match (self.radius, base.radius) {
+            (Some(own), Some(base)) => Some(own.over(base)),
+            (own, base) => own.or(base),
+        };
         let radius_offset = match (self.radius_offset, base.radius_offset) {
             (Some(own), Some(base)) => Some(own.over(base)),
             (own, base) => own.or(base),
         };
-        ShapeSeed {
-            radius: self.radius.or(base.radius),
-            radius_offset,
-            button_radius: self.button_radius.or(base.button_radius),
-            edge: self.edge.or(base.edge),
-            knob: self.knob.or(base.knob),
-            wells: self.wells.or(base.wells),
+        ShapeSeed { radius, radius_offset, edge: self.edge.or(base.edge), knob: self.knob.or(base.knob), wells: self.wells.or(base.wells) }
+    }
+}
+
+/// A theme's own corner radii, in logical pixels. A key left `None` keeps the Size preset's radius, and an app's shape
+/// leaves the theme's value for it in force.
+#[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
+pub struct RadiusSeed {
+    /// Replaces `control`.
+    pub control: Option<f32>,
+    /// Replaces `surface`.
+    pub surface: Option<f32>,
+    /// Replaces `window`.
+    pub window: Option<f32>,
+    /// Replaces `panel`.
+    pub panel: Option<f32>,
+    /// Replaces `button`; `"full"` gives pills.
+    pub button: Option<f32>,
+    /// Replaces `pill`.
+    pub pill: Option<f32>,
+}
+
+impl RadiusSeed {
+    /// `radius` with each radius this seed sets replaced.
+    pub fn apply(self, radius: RadiusSet) -> RadiusSet {
+        RadiusSet {
+            control: self.control.unwrap_or(radius.control),
+            surface: self.surface.unwrap_or(radius.surface),
+            window: self.window.unwrap_or(radius.window),
+            panel: self.panel.unwrap_or(radius.panel),
+            button: self.button.unwrap_or(radius.button),
+            pill: self.pill.unwrap_or(radius.pill),
+            ..radius
+        }
+    }
+
+    /// These radii with each key they leave unset taken from `base`.
+    #[must_use]
+    pub fn over(self, base: RadiusSeed) -> RadiusSeed {
+        RadiusSeed {
+            control: self.control.or(base.control),
+            surface: self.surface.or(base.surface),
+            window: self.window.or(base.window),
+            panel: self.panel.or(base.panel),
+            button: self.button.or(base.button),
+            pill: self.pill.or(base.pill),
         }
     }
 }

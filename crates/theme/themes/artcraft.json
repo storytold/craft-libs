@@ -69,7 +69,9 @@
   "apps": {
     "wordcraft": {
       "shape": {
-        "button_radius": 4
+        "radius": {
+          "button": 4
+        }
       },
       "light": {
         "accent.soft": "#dde3f8",

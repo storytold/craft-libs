@@ -183,12 +183,12 @@ fn filmcraft_studio_dark_info_tone_follows_its_blue_accent() {
     let appearance =
         Appearance { mode: Mode::Dark, contrast: Contrast::Standard, size: Size::default(), text_size: TextSize::default(), reduced_motion: false };
     let (own, plain) = (resolve(theme, appearance, Some(app)).tokens, resolve(theme, appearance, None).tokens);
-    for token in [ColorToken::StatusInfoFg, ColorToken::StatusInfoOnNeutral, ColorToken::StatusInfoSolid, ColorToken::StatusInfoSolidPressed] {
+    for token in [ColorToken::StatusInfoText, ColorToken::StatusInfoOnNeutral, ColorToken::StatusInfoSolid, ColorToken::StatusInfoSolidPressed] {
         let [r, g, b, _] = own.color(token).0;
         assert!(b > g && g > r, "{token:?} is blue, not the lavender seed: {r},{g},{b}");
         assert_ne!(own.color(token), plain.color(token), "{token:?} differs from the theme's own info");
     }
-    assert!(contrast_ratio(own.color(ColorToken::StatusInfoFg), own.color(ColorToken::SurfacePanel)) >= 4.5);
+    assert!(contrast_ratio(own.color(ColorToken::StatusInfoText), own.color(ColorToken::SurfacePanel)) >= 4.5);
     for solid in [ColorToken::StatusInfoSolid, ColorToken::StatusInfoSolidHover, ColorToken::StatusInfoSolidPressed] {
         assert!(contrast_ratio(own.color(ColorToken::TextOnStatus), own.color(solid)) >= 4.5, "text on {solid:?}");
     }

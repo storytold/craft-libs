@@ -2,8 +2,8 @@
 
 use super::edit::*;
 use crate::format::ErrorKind;
-use crate::theme::{EdgeSeed, RadiusOffset};
-use crate::{AppId, ColorToken, ContrastIntent, IconPackId, KnobShape, Mode, ModePins, RadiusSet, Rgba, ThemeDef, Variants, WellShape, builtins};
+use crate::theme::{EdgeSeed, RadiusOffset, RadiusSeed};
+use crate::{AppId, ColorToken, ContrastIntent, IconPackId, KnobShape, Mode, ModePins, Rgba, ThemeDef, Variants, WellShape, builtins};
 
 fn builtin(id: &str) -> ThemeDef {
     builtins().iter().find(|t| t.id.as_str() == format!("craft.{id}")).unwrap().clone()
@@ -157,7 +157,7 @@ fn an_edit_names_the_key_diff_reports_for_it() {
     base.icon_pack = Some(IconPackId::parse("craft.tabler").unwrap());
     let pinned =
         apply(&base, &Edit::SetPin { slot: slot.clone(), mode: Mode::Light, token: ColorToken::TextMuted, color: Rgba::rgb(1, 2, 3) }).unwrap();
-    let radius = RadiusSet { sm: 0.0, control: 3.0, surface: 5.0, window: 7.0, panel: 2.0, button: 3.0, pill: 9.0 };
+    let radius = RadiusSeed { control: Some(3.0), surface: Some(5.0), window: Some(7.0), panel: Some(2.0), button: Some(3.0), pill: Some(9.0) };
     let edits = [
         (&base, Edit::SetSeed { seed: Seed::Warn, color: Rgba::rgb(250, 200, 10) }),
         (&base, Edit::SetModeSeed { mode: Mode::Light, seed: Seed::Info, color: Some(Rgba::rgb(10, 100, 250)) }),
@@ -172,7 +172,7 @@ fn an_edit_names_the_key_diff_reports_for_it() {
             &base,
             Edit::SetShape(ShapeValue::RadiusOffset(Some(RadiusOffset { control: Some(1.0), surface: Some(2.0), window: Some(3.0), panel: None }))),
         ),
-        (&base, Edit::SetShape(ShapeValue::ButtonRadius(Some(999.0)))),
+        (&base, Edit::SetShape(ShapeValue::Radius(Some(RadiusSeed { button: Some(999.0), ..RadiusSeed::default() })))),
         (&base, Edit::SetShape(ShapeValue::Edge(Some(EdgeSeed::Bevel { width: 2.0 })))),
         (&base, Edit::SetShape(ShapeValue::Knob(Some(KnobShape::Tab)))),
         (&base, Edit::SetShape(ShapeValue::Wells(Some(WellShape::Round)))),
@@ -200,7 +200,9 @@ fn clearing_the_last_pin_keeps_a_section_with_a_shape_or_controls() {
     let slot = PinSlot { app: Some(app()), high_contrast: false };
     let set = Edit::SetPin { slot: slot.clone(), mode: Mode::Light, token: ColorToken::AccentSolid, color: Rgba::rgb(20, 90, 200) };
     let clear = Edit::ClearPin { slot, mode: Mode::Light, token: ColorToken::AccentSolid };
-    let shaped = apply(&bare(), &Edit::SetAppShape { app: app(), value: ShapeValue::ButtonRadius(Some(4.0)) }).unwrap();
+    let shaped =
+        apply(&bare(), &Edit::SetAppShape { app: app(), value: ShapeValue::Radius(Some(RadiusSeed { button: Some(4.0), ..RadiusSeed::default() })) })
+            .unwrap();
     let derived = apply(&bare(), &Edit::SetAppControls { app: app(), controls: crate::ControlDerivation::Distinct }).unwrap();
     for base in [shaped, derived] {
         let cleared = apply(&apply(&base, &set).unwrap(), &clear).unwrap();
@@ -216,7 +218,7 @@ fn app_keys_read_write_diff_and_revert() {
     let edits = [
         Edit::AddApp(app()),
         Edit::SetAppControls { app: app(), controls: crate::ControlDerivation::Distinct },
-        Edit::SetAppShape { app: app(), value: ShapeValue::ButtonRadius(Some(4.0)) },
+        Edit::SetAppShape { app: app(), value: ShapeValue::Radius(Some(RadiusSeed { button: Some(4.0), ..RadiusSeed::default() })) },
     ];
     let mut draft = saved.clone();
     for edit in &edits {
@@ -225,7 +227,7 @@ fn app_keys_read_write_diff_and_revert() {
     }
     let changes = diff(&saved, &draft);
     let keys: Vec<_> = changes.iter().map(|c| c.key.clone()).collect();
-    for key in [Key::AppControls(app()), Key::AppShape(app(), ShapeField::ButtonRadius)] {
+    for key in [Key::AppControls(app()), Key::AppShape(app(), ShapeField::Radius)] {
         assert!(keys.contains(&key), "{key:?} is listed");
     }
     assert!(!keys.contains(&Key::AppSection(app())), "a section is listed by its content");

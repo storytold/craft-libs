@@ -58,7 +58,7 @@ fn round_trip_keeps_values_and_unknown_keys() {
     assert_eq!(t.icon_pack.as_ref().map(IconPackId::as_str), Some("craft.tabler"));
     assert_eq!(t.seeds.accent, hex("#78adf6"));
     let shape = t.shape.unwrap();
-    assert_eq!(shape.radius.unwrap().button, 999.0);
+    assert_eq!(shape.radius.unwrap().button, Some(999.0));
     assert_eq!(shape.edge, Some(EdgeSeed::Bevel { width: 1.0 }));
     assert_eq!(shape.knob, Some(KnobShape::Tab));
     assert_eq!(shape.wells, Some(WellShape::Round));
@@ -113,7 +113,7 @@ fn builtin(id: &str) -> &'static ThemeDef {
 fn an_apps_shape_merges_over_the_themes_key_by_key() {
     let mut v = full();
     v["shape"] = json!({ "wells": "round", "radius_offset": { "control": 1 } });
-    v["apps"]["photocraft"]["shape"] = json!({ "button_radius": 4, "radius_offset": { "panel": 2 } });
+    v["apps"]["photocraft"]["shape"] = json!({ "radius": { "button": 4 }, "radius_offset": { "panel": 2 } });
     let file = parse_value(&v).unwrap();
     let id = AppId::parse("photocraft").unwrap();
     let own = shape_at(&file.theme, Some(&id), Size::Comfortable);
@@ -122,9 +122,9 @@ fn an_apps_shape_merges_over_the_themes_key_by_key() {
     assert_eq!((own.radius.control, own.wells), (7.0, WellShape::Round), "the theme's values the app leaves unset");
     assert_eq!((theirs.radius.button, theirs.radius.panel), (crate::scale::Radius::Full.px(), 0.0), "other apps keep the theme's");
     let written: Value = serde_json::from_str(&format::write(&file).unwrap()).unwrap();
-    assert_eq!(written.pointer("/apps/photocraft/shape"), Some(&json!({ "button_radius": 4.0, "radius_offset": { "panel": 2.0 } })));
+    assert_eq!(written.pointer("/apps/photocraft/shape"), Some(&json!({ "radius": { "button": 4.0 }, "radius_offset": { "panel": 2.0 } })));
     let mut bad = full();
-    bad["apps"]["photocraft"]["shape"] = json!({ "button_radius": -1 });
+    bad["apps"]["photocraft"]["shape"] = json!({ "radius": { "button": -1 } });
     assert!(!errors(&bad).is_empty(), "an app's shape is checked as a theme's");
 
     let artcraft = builtin("craft.artcraft");

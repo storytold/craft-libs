@@ -51,7 +51,7 @@ impl VanishingPointStyle {
             questionable: cx.tone(Tone::Warn),
             invalid: cx.tone(Tone::Bad),
             valid_grid: cx.color(colors.overlay.line.faded(GRID_FADE)),
-            questionable_grid: cx.color(colors.status.warn.fg.faded(GRID_FADE)),
+            questionable_grid: cx.color(colors.status.warn.text.faded(GRID_FADE)),
             node_fill: cx.color(colors.overlay.handle_fill),
             halo: cx.color(colors.overlay.halo),
             ink: cx.color(colors.overlay.stroke),

@@ -110,3 +110,27 @@ fn a_primary_ring_is_the_primary_looks_edge() {
     assert_eq!(edge.disabled, tokens.color.text.disabled);
     assert_eq!(Variant::look(Emphasis::Solid, Tone::Accent).resolve(&tokens).edge, None, "solid accents have none");
 }
+
+/// A user's accent recolours Classic's accent roles (selection, badges) and leaves its primary buttons as the theme set
+/// them: grey with black text.
+#[test]
+fn a_users_accent_leaves_classics_primary_buttons_grey() {
+    let classic = builtins().iter().find(|t| t.id.as_str() == "craft.classic").unwrap();
+    let plum = Rgba::rgb(0x8e, 0x24, 0xaa);
+    let own = classic.with_accents(craft_theme::AccentSeeds { light: plum, dark: plum });
+    let shown = |theme: &ThemeDef| resolve(theme, appearance(Mode::Light, Contrast::Standard), None).tokens;
+    let (before, after) = (shown(classic), shown(&own));
+    for token in [
+        ColorToken::SurfacePrimary,
+        ColorToken::SurfacePrimaryHover,
+        ColorToken::SurfacePrimaryPressed,
+        ColorToken::SurfacePrimaryDisabled,
+        ColorToken::TextOnPrimary,
+        ColorToken::LinePrimaryEdge,
+    ] {
+        assert_eq!(after.color(token), before.color(token), "{} keeps Classic's value under a user's accent", token.path());
+    }
+    for token in [ColorToken::AccentSolid, ColorToken::AccentStrong, ColorToken::StateSelected] {
+        assert_ne!(after.color(token), before.color(token), "{} takes the user's accent", token.path());
+    }
+}

@@ -14,9 +14,10 @@ use crate::format::FormatErrors;
 use crate::id::{AppIconSetId, AppId, IconPackId, ThemeId};
 use crate::ramp::Mode;
 use crate::theme::{
-    AppOverrides, BasedOn, Contrast, ContrastIntent, EdgeSeed, ModePins, Pins, RadiusOffset, SeedOverrides, Seeds, ShapeSeed, ThemeDef, Variants,
+    AppOverrides, BasedOn, Contrast, ContrastIntent, EdgeSeed, ModePins, Pins, RadiusOffset, RadiusSeed, SeedOverrides, Seeds, ShapeSeed, ThemeDef,
+    Variants,
 };
-use crate::tokens::{ColorToken, KnobShape, RadiusSet, StatusKind, WellShape};
+use crate::tokens::{ColorToken, KnobShape, StatusKind, WellShape};
 use crate::values::{ColorSource, ControlDerivation};
 
 /// One of the six seed colours.
@@ -132,11 +133,9 @@ impl PinSlot {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ShapeValue {
     /// [`ShapeSeed::radius`].
-    Radius(Option<RadiusSet>),
+    Radius(Option<RadiusSeed>),
     /// [`ShapeSeed::radius_offset`].
     RadiusOffset(Option<RadiusOffset>),
-    /// [`ShapeSeed::button_radius`].
-    ButtonRadius(Option<f32>),
     /// [`ShapeSeed::edge`].
     Edge(Option<EdgeSeed>),
     /// [`ShapeSeed::knob`].
@@ -152,8 +151,6 @@ pub enum ShapeField {
     Radius,
     /// [`ShapeSeed::radius_offset`].
     RadiusOffset,
-    /// [`ShapeSeed::button_radius`].
-    ButtonRadius,
     /// [`ShapeSeed::edge`].
     Edge,
     /// [`ShapeSeed::knob`].
@@ -164,14 +161,12 @@ pub enum ShapeField {
 
 impl ShapeField {
     /// Every shape field, in the order a theme file lists them.
-    pub const ALL: [ShapeField; 6] =
-        [ShapeField::Radius, ShapeField::RadiusOffset, ShapeField::ButtonRadius, ShapeField::Edge, ShapeField::Knob, ShapeField::Wells];
+    pub const ALL: [ShapeField; 5] = [ShapeField::Radius, ShapeField::RadiusOffset, ShapeField::Edge, ShapeField::Knob, ShapeField::Wells];
 
     pub(crate) fn get(self, s: &ShapeSeed) -> ShapeValue {
         match self {
             ShapeField::Radius => ShapeValue::Radius(s.radius),
             ShapeField::RadiusOffset => ShapeValue::RadiusOffset(s.radius_offset),
-            ShapeField::ButtonRadius => ShapeValue::ButtonRadius(s.button_radius),
             ShapeField::Edge => ShapeValue::Edge(s.edge),
             ShapeField::Knob => ShapeValue::Knob(s.knob),
             ShapeField::Wells => ShapeValue::Wells(s.wells),
@@ -185,7 +180,6 @@ impl ShapeValue {
         match self {
             ShapeValue::Radius(_) => ShapeField::Radius,
             ShapeValue::RadiusOffset(_) => ShapeField::RadiusOffset,
-            ShapeValue::ButtonRadius(_) => ShapeField::ButtonRadius,
             ShapeValue::Edge(_) => ShapeField::Edge,
             ShapeValue::Knob(_) => ShapeField::Knob,
             ShapeValue::Wells(_) => ShapeField::Wells,
@@ -197,7 +191,6 @@ impl ShapeValue {
         match field {
             ShapeField::Radius => ShapeValue::Radius(None),
             ShapeField::RadiusOffset => ShapeValue::RadiusOffset(None),
-            ShapeField::ButtonRadius => ShapeValue::ButtonRadius(None),
             ShapeField::Edge => ShapeValue::Edge(None),
             ShapeField::Knob => ShapeValue::Knob(None),
             ShapeField::Wells => ShapeValue::Wells(None),
@@ -208,7 +201,6 @@ impl ShapeValue {
         match self {
             ShapeValue::Radius(v) => v.is_some(),
             ShapeValue::RadiusOffset(v) => v.is_some(),
-            ShapeValue::ButtonRadius(v) => v.is_some(),
             ShapeValue::Edge(v) => v.is_some(),
             ShapeValue::Knob(v) => v.is_some(),
             ShapeValue::Wells(v) => v.is_some(),
@@ -219,7 +211,6 @@ impl ShapeValue {
         match self {
             ShapeValue::Radius(v) => s.radius = v,
             ShapeValue::RadiusOffset(v) => s.radius_offset = v,
-            ShapeValue::ButtonRadius(v) => s.button_radius = v,
             ShapeValue::Edge(v) => s.edge = v,
             ShapeValue::Knob(v) => s.knob = v,
             ShapeValue::Wells(v) => s.wells = v,
@@ -227,7 +218,7 @@ impl ShapeValue {
     }
 }
 
-pub(crate) const NO_SHAPE: ShapeSeed = ShapeSeed { radius: None, radius_offset: None, button_radius: None, edge: None, knob: None, wells: None };
+pub(crate) const NO_SHAPE: ShapeSeed = ShapeSeed { radius: None, radius_offset: None, edge: None, knob: None, wells: None };
 
 /// A theme's name, variants, contrast intent, icon pack or app-icon set.
 #[derive(Clone, Debug, PartialEq)]

@@ -73,6 +73,7 @@ impl Check {
                 for (key, v) in
                     [("control", r.control), ("surface", r.surface), ("window", r.window), ("panel", r.panel), ("button", r.button), ("pill", r.pill)]
                 {
+                    let Some(v) = v else { continue };
                     c.at(key, |c| c.length(v));
                 }
             });
@@ -88,9 +89,6 @@ impl Check {
                     });
                 }
             });
-        }
-        if let Some(r) = shape.button_radius {
-            self.at("button_radius", |c| c.length(r));
         }
         if let Some(e) = shape.edge {
             self.at("edge", |c| c.edge(e));

@@ -338,22 +338,21 @@ impl std::error::Error for FormatErrors {}
 mod shape_json_tests {
     use super::{shape_json, shape_value};
     use crate::edit::{ShapeField, ShapeValue};
-    use crate::theme::{EdgeSeed, RadiusOffset};
-    use crate::tokens::{KnobShape, RadiusSet, WellShape};
+    use crate::theme::{EdgeSeed, RadiusOffset, RadiusSeed};
+    use crate::tokens::{KnobShape, WellShape};
 
     #[test]
     fn shape_json_inverts_shape_value() {
-        let radius = |pill| RadiusSet { sm: 0.0, control: 2.0, surface: 4.0, window: 6.0, panel: 5.0, button: 3.0, pill };
+        let radius = |pill| RadiusSeed { control: Some(2.0), surface: Some(4.0), window: Some(6.0), panel: Some(5.0), button: Some(3.0), pill };
         let values = [
             ShapeValue::Radius(None),
-            ShapeValue::Radius(Some(radius(crate::scale::Radius::Full.px()))),
-            ShapeValue::Radius(Some(radius(7.0))),
+            ShapeValue::Radius(Some(radius(None))),
+            ShapeValue::Radius(Some(radius(Some(7.0)))),
+            ShapeValue::Radius(Some(RadiusSeed { button: Some(crate::scale::Radius::Full.px()), ..RadiusSeed::default() })),
+            ShapeValue::Radius(Some(RadiusSeed::default())),
             ShapeValue::RadiusOffset(None),
             ShapeValue::RadiusOffset(Some(RadiusOffset::default())),
             ShapeValue::RadiusOffset(Some(RadiusOffset { control: Some(1.5), surface: None, window: Some(-2.0), panel: None })),
-            ShapeValue::ButtonRadius(None),
-            ShapeValue::ButtonRadius(Some(0.0)),
-            ShapeValue::ButtonRadius(Some(crate::scale::Radius::Full.px())),
             ShapeValue::Edge(None),
             ShapeValue::Edge(Some(EdgeSeed::Flat)),
             ShapeValue::Edge(Some(EdgeSeed::Bevel { width: 2.0 })),

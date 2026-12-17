@@ -79,30 +79,30 @@ A theme pins a token by its path in its `light` and `dark` maps ([suite-themes.m
 
 | Token | Shows |
 | --- | --- |
-| `status.good.fg` | status text and icons |
+| `status.good.text` | status text and icons |
 | `status.good.on_neutral` | status text in rows |
-| `status.good.bg` | status banners and badges |
+| `status.good.soft` | status banners and badges |
 | `status.good.border` | borders of status banners |
 | `status.good.solid` | solid badges, danger buttons |
 | `status.good.solid_hover` | status fills under pointer |
 | `status.good.solid_pressed` | status fills while pressed |
-| `status.warn.fg` | status text and icons |
+| `status.warn.text` | status text and icons |
 | `status.warn.on_neutral` | status text in rows |
-| `status.warn.bg` | status banners and badges |
+| `status.warn.soft` | status banners and badges |
 | `status.warn.border` | borders of status banners |
 | `status.warn.solid` | solid badges, danger buttons |
 | `status.warn.solid_hover` | status fills under pointer |
 | `status.warn.solid_pressed` | status fills while pressed |
-| `status.bad.fg` | status text and icons |
+| `status.bad.text` | status text and icons |
 | `status.bad.on_neutral` | status text in rows |
-| `status.bad.bg` | status banners and badges |
+| `status.bad.soft` | status banners and badges |
 | `status.bad.border` | borders of status banners |
 | `status.bad.solid` | solid badges, danger buttons |
 | `status.bad.solid_hover` | status fills under pointer |
 | `status.bad.solid_pressed` | status fills while pressed |
-| `status.info.fg` | status text and icons |
+| `status.info.text` | status text and icons |
 | `status.info.on_neutral` | status text in rows |
-| `status.info.bg` | status banners and badges |
+| `status.info.soft` | status banners and badges |
 | `status.info.border` | borders of status banners |
 | `status.info.solid` | solid badges, danger buttons |
 | `status.info.solid_hover` | status fills under pointer |

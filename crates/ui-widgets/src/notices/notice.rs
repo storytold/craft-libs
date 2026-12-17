@@ -746,10 +746,10 @@ impl Component for Notice<'_> {
                 let colors = &cx.tokens.color;
                 let ink = if key.tone == Tone::Neutral { normal } else { cx.color(key.tone.on_soft(cx.tokens)) };
                 let fill = match key.tone {
-                    Tone::Info => colors.status.info.bg,
-                    Tone::Good => colors.status.good.bg,
-                    Tone::Warn => colors.status.warn.bg,
-                    Tone::Bad => colors.status.bad.bg,
+                    Tone::Info => colors.status.info.soft,
+                    Tone::Good => colors.status.good.soft,
+                    Tone::Warn => colors.status.warn.soft,
+                    Tone::Bad => colors.status.bad.soft,
                     Tone::Accent => colors.accent.soft,
                     _ => colors.surface.panel,
                 };

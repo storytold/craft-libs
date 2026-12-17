@@ -35,10 +35,8 @@ pub(super) const STATUS: &str = "status";
 /// The keys of `seeds.status`, in the order a file lists them.
 pub(super) const STATUS_KEYS: [&str; 4] = ["good", "warn", "bad", "info"];
 
-/// The keys of `shape.radius` but `pill`, in the order `RadiusSet` lists them.
-pub(super) const RADIUS_KEYS: [&str; 5] = ["control", "surface", "window", "panel", "button"];
-/// `shape.radius.pill`: optional, fully round when absent.
-pub(super) const PILL: &str = "pill";
+/// The keys of `shape.radius`, in the order `RadiusSeed` lists them; each is optional.
+pub(super) const RADIUS_KEYS: [&str; 6] = ["control", "surface", "window", "panel", "button", "pill"];
 /// The keys of `shape.radius_offset`; each is optional.
 pub(super) const RADIUS_OFFSET_KEYS: [&str; 4] = ["control", "surface", "window", "panel"];
 
@@ -94,7 +92,6 @@ spelled! {
     SHAPE_FIELDS: ShapeField {
         "radius" => ShapeField::Radius,
         "radius_offset" => ShapeField::RadiusOffset,
-        "button_radius" => ShapeField::ButtonRadius,
         "edge" => ShapeField::Edge,
         "knob" => ShapeField::Knob,
         "wells" => ShapeField::Wells,

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use super::keys::{
-    ACCENT, BEVEL, CONTRAST_INTENT, CONTROLS, FLAT, FULL, KNOB, NEUTRAL, PILL, RADIUS_KEYS, RADIUS_OFFSET_KEYS, SHAPE_FIELDS, STATUS, STATUS_KEYS,
+    ACCENT, BEVEL, CONTRAST_INTENT, CONTROLS, FLAT, FULL, KNOB, NEUTRAL, RADIUS_KEYS, RADIUS_OFFSET_KEYS, SHAPE_FIELDS, STATUS, STATUS_KEYS,
     VARIANTS, WELLS, WIDTH, lookup,
 };
 use super::{
@@ -16,9 +16,10 @@ use crate::color::Rgba;
 use crate::edit::{NO_SHAPE, ShapeField, ShapeValue};
 use crate::scale::Radius;
 use crate::theme::{
-    AppOverrides, BasedOn, ContrastIntent, EdgeSeed, ModePins, ModeSeeds, Pins, RadiusOffset, SeedOverrides, Seeds, ShapeSeed, ThemeDef, Variants,
+    AppOverrides, BasedOn, ContrastIntent, EdgeSeed, ModePins, ModeSeeds, Pins, RadiusOffset, RadiusSeed, SeedOverrides, Seeds, ShapeSeed, ThemeDef,
+    Variants,
 };
-use crate::tokens::{ColorToken, RadiusSet, Status};
+use crate::tokens::{ColorToken, Status};
 use crate::{AppIconSetId, AppId, IconPackId, IdError, ThemeId, app_icons, icon_pack};
 
 /// Parses and validates a theme file. Unknown keys are allowed anywhere except in colour maps, and
@@ -375,7 +376,7 @@ impl Parser {
         };
         match field {
             ShapeField::Radius => match v {
-                Value::Object(r) => self.radius_set(r).map(|r| ShapeValue::Radius(Some(r))),
+                Value::Object(r) => self.radius_seed(r).map(|r| ShapeValue::Radius(Some(r))),
                 _ => {
                     self.fail(ErrorKind::WrongType { expected: "an object" });
                     None
@@ -388,7 +389,6 @@ impl Parser {
                     None
                 }
             },
-            ShapeField::ButtonRadius => self.length(v).map(|r| ShapeValue::ButtonRadius(Some(r))),
             ShapeField::Edge => self.edge(v).map(|e| ShapeValue::Edge(Some(e))),
             ShapeField::Knob => {
                 let knob = v.as_str().and_then(|s| lookup(&KNOB, s));
@@ -407,23 +407,14 @@ impl Parser {
         }
     }
 
-    /// The radii; all but `pill` are required, and `pill` defaults to fully round.
-    fn radius_set(&mut self, r: &Map<String, Value>) -> Option<RadiusSet> {
-        let mut get = |key: &str| {
-            self.at(key, |p| match r.get(key) {
-                None | Some(Value::Null) => {
-                    p.fail(ErrorKind::Missing);
-                    None
-                }
-                Some(v) => p.length(v),
-            })
+    /// The radii; each key is optional, and a missing one keeps the Size preset's.
+    fn radius_seed(&mut self, r: &Map<String, Value>) -> Option<RadiusSeed> {
+        let mut get = |key: &str| match r.get(key) {
+            None | Some(Value::Null) => Some(None),
+            Some(v) => self.at(key, |p| p.length(v)).map(Some),
         };
-        let [control, surface, window, panel, button] = RADIUS_KEYS.map(&mut get);
-        let pill = match r.get(PILL) {
-            None | Some(Value::Null) => Radius::Full.px(),
-            Some(v) => self.at(PILL, |p| p.length(v))?,
-        };
-        Some(RadiusSet { sm: 0.0, control: control?, surface: surface?, window: window?, panel: panel?, button: button?, pill })
+        let [control, surface, window, panel, button, pill] = RADIUS_KEYS.map(&mut get);
+        Some(RadiusSeed { control: control?, surface: surface?, window: window?, panel: panel?, button: button?, pill: pill? })
     }
 
     /// The radius offsets; each key is optional, and a missing one is not set.

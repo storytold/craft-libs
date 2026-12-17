@@ -353,7 +353,6 @@ fn build(scheme: Scheme, brightness: Brightness) -> Arc<ThemeDef> {
         shape: Some(ShapeSeed {
             radius: None,
             radius_offset: None,
-            button_radius: None,
             edge: Some(if is_quiet { EdgeSeed::Bevel { width: 0.5 } } else { EdgeSeed::Flat }),
             knob: None,
             wells: None,

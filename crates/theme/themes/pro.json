@@ -58,8 +58,8 @@
     "state.hover": "#424242",
     "state.pressed": "#4e4e4e",
     "state.selected": "#525252",
-    "status.bad.fg": "#ec5b62",
-    "status.warn.fg": "#e8b046",
+    "status.bad.text": "#ec5b62",
+    "status.warn.text": "#e8b046",
     "surface.background": "#1e1e1e",
     "surface.canvas": "#282828",
     "surface.panel": "#323232",
@@ -72,7 +72,9 @@
   "apps": {
     "filmcraft": {
       "shape": {
-        "button_radius": 4.0
+        "radius": {
+          "button": 4.0
+        }
       },
       "light": {
         "accent.soft": "#c7d2e6",

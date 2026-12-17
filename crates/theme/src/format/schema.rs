@@ -3,7 +3,7 @@
 use serde_json::{Map, Value, json};
 
 use super::keys::{
-    ACCENT, BEVEL, CONTRAST_INTENT, CONTROLS, FLAT, FULL, KNOB, NEUTRAL, PILL, RADIUS_KEYS, RADIUS_OFFSET_KEYS, SHAPE_FIELDS, STATUS, STATUS_KEYS,
+    ACCENT, BEVEL, CONTRAST_INTENT, CONTROLS, FLAT, FULL, KNOB, NEUTRAL, RADIUS_KEYS, RADIUS_OFFSET_KEYS, SHAPE_FIELDS, STATUS, STATUS_KEYS,
     VARIANTS, WELLS, WIDTH,
 };
 use super::{MAX_THEME_BYTES, SCHEMA, SCHEMA_VERSION};
@@ -138,8 +138,7 @@ fn defs() -> Value {
     let length = || json!({ "anyOf": [{ "type": "number", "minimum": 0 }, { "const": FULL }] });
     let optional_keys =
         |keys: &[&str], def: &str| -> Map<String, Value> { keys.iter().map(|k| ((*k).to_owned(), nullable(reference(def)))).collect() };
-    let mut radius = optional_keys(&RADIUS_KEYS, "length");
-    radius.insert(PILL.to_owned(), nullable(reference("length")));
+    let radius = optional_keys(&RADIUS_KEYS, "length");
     let mut shape = Map::new();
     let edge = json!({ "anyOf": [
         { "const": FLAT },
@@ -147,9 +146,8 @@ fn defs() -> Value {
     ] });
     for (key, field) in SHAPE_FIELDS {
         let schema = match field {
-            ShapeField::Radius => json!({ "type": "object", "properties": radius, "required": RADIUS_KEYS }),
+            ShapeField::Radius => json!({ "type": "object", "properties": radius }),
             ShapeField::RadiusOffset => json!({ "type": "object", "properties": optional_keys(&RADIUS_OFFSET_KEYS, "number") }),
-            ShapeField::ButtonRadius => reference("length"),
             ShapeField::Edge => edge.clone(),
             ShapeField::Knob => names(&KNOB),
             ShapeField::Wells => names(&WELLS),
@@ -225,7 +223,7 @@ mod tests {
         agree(&with(r##","light":{"text.normal":"#11223380"}"##), true);
         agree(&with(r##","shape":null,"based_on":null,"light":null"##), true);
         agree(&with(r##","light":{"seeds":{"accent":"#112233","status":{"bad":"#ff0000"}}}"##), true);
-        agree(&with(r##","shape":{"edge":{"bevel":{"width":2}},"knob":"tab","wells":"square","button_radius":"full"}"##), true);
+        agree(&with(r##","shape":{"edge":{"bevel":{"width":2}},"knob":"tab","wells":"square","radius":{"button":"full"}}"##), true);
         agree(&with(r##","apps":{"photocraft":{"controls":"distinct","dark":{"text.normal":"#000000"}}}"##), true);
         // Refusals.
         agree(&with(r##","light":{"no.such.role":"#112233"}"##), false);

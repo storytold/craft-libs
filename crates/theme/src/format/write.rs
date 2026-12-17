@@ -3,7 +3,7 @@
 use serde_json::{Map, Number, Value};
 
 use super::keys::{
-    ACCENT, BEVEL, DISTINCT, FLAT, FULL, NEUTRAL, PILL, RADIUS_KEYS, RADIUS_OFFSET_KEYS, SHAPE_FIELDS, STATUS, STATUS_KEYS, Spelled, TOP_ORDER, WIDTH,
+    ACCENT, BEVEL, DISTINCT, FLAT, FULL, NEUTRAL, RADIUS_KEYS, RADIUS_OFFSET_KEYS, SHAPE_FIELDS, STATUS, STATUS_KEYS, Spelled, TOP_ORDER, WIDTH,
 };
 use super::{Embedded, ErrorKind, FormatError, FormatErrors, MAX_SHARED_THEME_BYTES, MAX_THEME_BYTES, SCHEMA, SCHEMA_VERSION, ThemeFile};
 use crate::edit::{ShapeField, ShapeValue};
@@ -128,7 +128,7 @@ fn update_shape(shape: &mut Map<String, Value>, s: &ShapeSeed) {
             }
             // The two object fields keep keys a file has beyond the ones written.
             Value::Object(new) if matches!(field, ShapeField::Radius | ShapeField::RadiusOffset) => with_object(shape, key, |old| {
-                for k in RADIUS_KEYS.iter().chain(&RADIUS_OFFSET_KEYS).chain([&PILL]) {
+                for k in RADIUS_KEYS.iter().chain(&RADIUS_OFFSET_KEYS) {
                     old.remove(*k);
                 }
                 old.extend(new);
@@ -144,16 +144,14 @@ fn update_shape(shape: &mut Map<String, Value>, s: &ShapeSeed) {
 pub fn shape_json(field: ShapeField, value: &ShapeValue) -> Value {
     debug_assert_eq!(field, value.field());
     match *value {
-        ShapeValue::Radius(None) | ShapeValue::RadiusOffset(None) | ShapeValue::ButtonRadius(None) | ShapeValue::Edge(None) => Value::Null,
+        ShapeValue::Radius(None) | ShapeValue::RadiusOffset(None) | ShapeValue::Edge(None) => Value::Null,
         ShapeValue::Knob(None) | ShapeValue::Wells(None) => Value::Null,
         ShapeValue::Radius(Some(r)) => {
             let mut m = Map::new();
-            for (key, v) in RADIUS_KEYS.into_iter().zip([r.control, r.surface, r.window, r.panel, r.button]) {
-                m.insert(key.to_owned(), length(v));
-            }
-            // `pill` defaults to full, so only a set value is written.
-            if r.pill != Radius::Full.px() {
-                m.insert(PILL.to_owned(), length(r.pill));
+            for (key, v) in RADIUS_KEYS.into_iter().zip([r.control, r.surface, r.window, r.panel, r.button, r.pill]) {
+                if let Some(v) = v {
+                    m.insert(key.to_owned(), length(v));
+                }
             }
             Value::Object(m)
         }
@@ -166,7 +164,6 @@ pub fn shape_json(field: ShapeField, value: &ShapeValue) -> Value {
             }
             Value::Object(m)
         }
-        ShapeValue::ButtonRadius(Some(r)) => length(r),
         ShapeValue::Edge(Some(e)) => edge(e),
         ShapeValue::Knob(Some(k)) => k.spelling().into(),
         ShapeValue::Wells(Some(w)) => w.spelling().into(),

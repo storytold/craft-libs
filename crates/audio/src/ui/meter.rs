@@ -552,7 +552,7 @@ impl Component for MeterBridge<'_> {
             accent: Stateful::new(cx.ink(Ink::Accent)),
             // The readout is text on the panel, so an over-limit value takes the bad tone's text colour, not the text
             // that reads on its solid fill.
-            bad: Stateful::new(cx.color(cx.tokens.color.status.bad.fg)),
+            bad: Stateful::new(cx.color(cx.tokens.color.status.bad.text)),
             gap: control.gap,
             hairline: cx.tokens.stroke.thin,
             thinnest: cx.tokens.stroke.heavy,
