@@ -57,7 +57,7 @@ pub(crate) fn resolve(payload: &mut Payload) -> Report {
     let mut stories: Vec<Report> = payload.stories.iter_mut().map(story).collect();
     let hosts = table_hosts(&payload.stories);
     add_inline_tables(&mut stories, &payload.inline_tables, &hosts, &payload.assets);
-    let mut resolver = Resolver { assets: &payload.assets, stories: &stories, to_fallbacks: Vec::new() };
+    let mut resolver = Resolver { assets: &payload.assets, stories: &stories, to_fallbacks: Vec::new(), reported: vec![false; stories.len()] };
     resolver.to_fallbacks = resolver.stories_to_fallbacks(&payload.nodes, &payload.stories);
     let nodes = std::mem::take(&mut payload.nodes);
     payload.nodes = resolver.nodes(nodes, &mut report);
@@ -99,7 +99,7 @@ fn table_hosts(stories: &[Story]) -> HashMap<NodeId, (usize, usize)> {
 /// Add each inline table's unknown values and requirements (its own and its cells' stories') to the
 /// unknown values of the story that holds it.
 fn add_inline_tables(stories: &mut [Report], inline_tables: &[Node], hosts: &HashMap<NodeId, (usize, usize)>, assets: &Assets) {
-    let probe = Resolver { assets, stories: &*stories, to_fallbacks: Vec::new() };
+    let probe = Resolver { assets, stories: &*stories, to_fallbacks: Vec::new(), reported: Vec::new() };
     let found: Vec<(usize, Report)> = inline_tables
         .iter()
         .filter_map(|node| {
@@ -117,11 +117,14 @@ fn add_inline_tables(stories: &mut [Report], inline_tables: &[Node], hosts: &Has
 
 struct Resolver<'a> {
     assets: &'a Assets,
-    /// The unknown values of each story, already set to their defaults.
+    /// The unknown values of each story, already set to their defaults. They count as the values
+    /// of each of its frames, but go in the report once ([`Resolver::report_story`]).
     stories: &'a [Report],
     /// Whether each story's frames become their fallbacks or are left out: one of its frames is
     /// replaced by its fallback or left out.
     to_fallbacks: Vec<bool>,
+    /// Whether each story's unknown values are in the report.
+    reported: Vec<bool>,
 }
 
 impl Resolver<'_> {
@@ -175,7 +178,8 @@ impl Resolver<'_> {
     /// values or a clip region that is left out.
     fn goes(&self, node: &Node) -> bool {
         let (unknown, undrawable) = self.probe(node);
-        undrawable || ((!unknown.is_empty() || self.lost_clip_region(node).is_some()) && self.has_usable_fallback(node))
+        let unknown = !unknown.is_empty() || self.unknown_story(node).is_some();
+        undrawable || ((unknown || self.lost_clip_region(node).is_some()) && self.has_usable_fallback(node))
     }
 
     /// The clip region of a clip group that [`Resolver::node`] leaves out. With a fallback this crate
@@ -230,8 +234,25 @@ impl Resolver<'_> {
 
     /// Whether the node is a text node whose story's frames become their fallbacks or are left out.
     fn story_to_fallbacks(&self, node: &Node) -> bool {
-        let NodeKind::Text(text) = &node.kind else { return false };
-        usize::try_from(text.story.0).ok().and_then(|i| self.to_fallbacks.get(i)).is_some_and(|&to| to)
+        story_index(node).and_then(|i| self.to_fallbacks.get(i)).is_some_and(|&to| to)
+    }
+
+    /// The index of the text node's story, when the story has unknown values.
+    fn unknown_story(&self, node: &Node) -> Option<usize> {
+        story_index(node).filter(|&i| self.stories.get(i).is_some_and(|story| !story.is_empty()))
+    }
+
+    /// Add the unknown values of `story` to the report, unless they are in it already: a story
+    /// can run through many frames.
+    fn report_story(&mut self, story: Option<usize>, report: &mut Report) {
+        if let Some(i) = story
+            && let Some(reported) = self.reported.get_mut(i)
+            && !*reported
+            && let Some(unknown) = self.stories.get(i)
+        {
+            *reported = true;
+            report.merge(unknown);
+        }
     }
 
     /// Whether this crate can draw `fallback`: nodes, or a PNG whose size it can read.
@@ -247,19 +268,22 @@ impl Resolver<'_> {
         self.assets.get(asset).filter(|a| a.mime == "image/png").and_then(|a| png_size(&a.bytes))
     }
 
-    fn nodes(&self, nodes: Vec<Node>, report: &mut Report) -> Vec<Node> {
+    fn nodes(&mut self, nodes: Vec<Node>, report: &mut Report) -> Vec<Node> {
         nodes.into_iter().filter_map(|node| self.node(node, report)).collect()
     }
 
-    fn node(&self, mut node: Node, report: &mut Report) -> Option<Node> {
+    fn node(&mut self, mut node: Node, report: &mut Report) -> Option<Node> {
         let mut unknown = Report::default();
         let undrawable = self.own_values(&mut node, &mut unknown);
+        let story = self.unknown_story(&node);
         let whole_story = self.story_to_fallbacks(&node);
-        let lost_clip = self.lost_clip_region(&node).map(|region| self.probe(region).0);
-        if !unknown.is_empty() || whole_story || lost_clip.is_some() {
+        let lost_clip = self.lost_clip_region(&node).map(|region| (self.probe(region).0, self.unknown_story(region)));
+        if !unknown.is_empty() || story.is_some() || whole_story || lost_clip.is_some() {
             report.merge(&unknown);
-            if let Some(lost) = &lost_clip {
-                report.merge(lost);
+            self.report_story(story, report);
+            if let Some((lost, story)) = lost_clip {
+                report.merge(&lost);
+                self.report_story(story, report);
             }
             if self.replace(&mut node, report) {
                 return Some(node);
@@ -283,9 +307,10 @@ impl Resolver<'_> {
         Some(node)
     }
 
-    /// Set the unknown values in the node's own fields (and a text node's story) to their defaults
-    /// and note them in `unknown`. Returns whether the node has something with no default (an
-    /// unknown requirement, kind or image format), so that without a fallback it is left out.
+    /// Set the unknown values in the node's own fields (and a table's cells' stories) to their
+    /// defaults and note them in `unknown`; a text node's story's are in [`Resolver::stories`].
+    /// Returns whether the node has something with no default (an unknown requirement, kind or
+    /// image format), so that without a fallback it is left out.
     fn own_values(&self, node: &mut Node, unknown: &mut Report) -> bool {
         let mut undrawable = false;
         for name in node.requires.iter().filter(|name| !KNOWN_REQUIREMENTS.contains(&name.as_str())) {
@@ -305,12 +330,7 @@ impl Resolver<'_> {
                     clip_path(clip, unknown);
                 }
             }
-            NodeKind::Text(text) => {
-                text_values(text, unknown);
-                if let Some(story) = usize::try_from(text.story.0).ok().and_then(|i| self.stories.get(i)) {
-                    unknown.merge(story);
-                }
-            }
+            NodeKind::Text(text) => text_values(text, unknown),
             NodeKind::Table(table) => {
                 table_values(table, unknown);
                 for story in table.cells.iter().filter_map(|cell| cell.story) {
@@ -328,7 +348,7 @@ impl Resolver<'_> {
     }
 
     /// Replace the node's kind by its fallback, if it has one this crate can draw.
-    fn replace(&self, node: &mut Node, report: &mut Report) -> bool {
+    fn replace(&mut self, node: &mut Node, report: &mut Report) -> bool {
         let kind = match node.fallback.take() {
             None => return false,
             Some(Fallback::Nodes(nodes)) => NodeKind::Group(Group { children: self.nodes(nodes, report), ..Group::default() }),
@@ -407,13 +427,19 @@ fn prune_stories(payload: &mut Payload, to_fallbacks: &[bool], cell_stories: &Ha
     }
 }
 
+/// The index of the story of a text node.
+fn story_index(node: &Node) -> Option<usize> {
+    let NodeKind::Text(text) = &node.kind else { return None };
+    usize::try_from(text.story.0).ok()
+}
+
 /// Visit the index of the story of every text node among `nodes`, outside fallbacks (they hold
 /// no text).
 fn frame_stories(nodes: &[Node], visit: &mut impl FnMut(usize)) {
     for node in nodes {
         match &node.kind {
-            NodeKind::Text(text) => {
-                if let Ok(story) = usize::try_from(text.story.0) {
+            NodeKind::Text(_) => {
+                if let Some(story) = story_index(node) {
                     visit(story);
                 }
             }

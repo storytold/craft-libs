@@ -1169,6 +1169,12 @@ const FEATURE_NAMES: [(Feature, &str); 62] = [
 ];
 
 impl Feature {
+    /// Longest name, in bytes, that decoding keeps for a requirement or node kind this crate does
+    /// not know: a longer one is cut there, at a character boundary, as it is read. Such names
+    /// only go in the report, so the cut bounds the work a payload's names cost while each still
+    /// shows which feature was dropped.
+    pub const MAX_NAME_LEN: usize = 256;
+
     /// The feature's name in snake case, as it is serialized.
     pub fn name(&self) -> &str {
         match self {

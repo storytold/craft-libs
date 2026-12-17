@@ -1066,6 +1066,24 @@ fn an_inline_table_with_unknown_values_takes_its_story_to_its_fallbacks_or_goes_
 }
 
 #[test]
+fn a_long_unknown_name_in_a_story_of_many_frames_is_cut_and_reported_once() {
+    // The inline table lists a 64 KiB requirement name, and its story runs through 2,000 frames.
+    let long = format!("x{}", "é".repeat(32 * 1024));
+    let mut doc = inline_document();
+    doc["nodes"][1]["requires"] = json!([long]);
+    let frames: Vec<u32> = std::iter::once(1).chain(10..2009).collect();
+    for &id in &frames[1..] {
+        doc["nodes"].as_array_mut().unwrap().push(text_node(id, 0));
+    }
+    doc["roots"] = json!(frames);
+    doc["stories"][0]["frames"] = json!(frames);
+    let Decoded { payload, report: dropped } = decode_json(&doc).unwrap();
+    assert_eq!(payload.nodes.len(), 2_000, "the story keeps its text in every frame");
+    let cut = &long[..Feature::MAX_NAME_LEN - 1];
+    assert_eq!(dropped, report(&[Feature::Other(cut.into()), Feature::InlineTable]), "the name is cut at a character boundary");
+}
+
+#[test]
 fn lifting_an_inline_table_leaves_the_story_without_it_for_the_app_to_place() {
     let mut payload = decode_json(&inline_document()).unwrap().payload;
     let mut dropped = Report::default();

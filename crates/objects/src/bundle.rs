@@ -25,9 +25,9 @@ use crate::budget::{self, Budget, Counted};
 use crate::error::Error;
 use crate::limits::{Limit, Limits};
 use crate::model::{
-    Asset, AssetId, Assets, BlendMode, CellBorders, CharAttrs, CharStyle, CharStyleId, ClipMode, Colour, Fallback, FirstBaseline, Font, FontId,
-    Frame, Generator, Group, Image, Insets, KNOWN_REQUIREMENTS, Leading, Node, NodeId, NodeKind, Paint, ParaAttrs, ParaStyle, ParaStyleId, Paragraph,
-    Path, Payload, Profile, Report, Source, Story, StoryId, Stroke, SubPath, Swatch, SwatchId, Table, Text, VERSION, Version,
+    Asset, AssetId, Assets, BlendMode, CellBorders, CharAttrs, CharStyle, CharStyleId, ClipMode, Colour, Fallback, Feature, FirstBaseline, Font,
+    FontId, Frame, Generator, Group, Image, Insets, KNOWN_REQUIREMENTS, Leading, Node, NodeId, NodeKind, Paint, ParaAttrs, ParaStyle, ParaStyleId,
+    Paragraph, Path, Payload, Profile, Report, Source, Story, StoryId, Stroke, SubPath, Swatch, SwatchId, Table, Text, VERSION, Version,
 };
 use crate::wire::{Tagged, is_default, is_false, is_one, is_true, one, rest, skip, tagged, yes};
 
@@ -187,6 +187,16 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Decoded, Error> {
     Ok(Decoded { payload, report })
 }
 
+/// `name` cut to [`Feature::MAX_NAME_LEN`].
+fn feature_name(name: &str) -> String {
+    name[..name.floor_char_boundary(Feature::MAX_NAME_LEN)].to_owned()
+}
+
+/// Requirement names, each cut to [`Feature::MAX_NAME_LEN`].
+fn feature_names<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    Ok(Vec::<String>::deserialize(deserializer)?.iter().map(|name| feature_name(name)).collect())
+}
+
 fn unknown_requirement(names: &[String]) -> Option<&str> {
     names.iter().map(String::as_str).find(|name| !KNOWN_REQUIREMENTS.contains(name))
 }
@@ -325,7 +335,7 @@ enum KindOut<'a> {
 #[derive(Deserialize)]
 struct HeadIn {
     version: Version,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "feature_names")]
     requires: Vec<String>,
 }
 
@@ -380,7 +390,7 @@ struct NodeIn {
     blend: BlendMode,
     #[serde(default)]
     transform: Option<Affine>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "feature_names")]
     requires: Vec<String>,
     #[serde(default)]
     fallback: Option<FallbackIn>,
@@ -441,11 +451,11 @@ impl Tagged for KindIn {
                         map.next_value::<IgnoredAny>()?;
                     }
                 }
-                Self::Unknown(kind.as_ref().and_then(Value::as_str).unwrap_or("unknown").to_owned())
+                Self::Unknown(feature_name(kind.as_ref().and_then(Value::as_str).unwrap_or("unknown")))
             }
             _ => {
                 skip(map)?;
-                Self::Unknown(name.to_owned())
+                Self::Unknown(feature_name(name))
             }
         })
     }
