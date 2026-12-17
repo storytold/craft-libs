@@ -1005,6 +1005,35 @@ mod tests {
         }
     }
 
+    /// A file whose bytes do not match its CRC-32 checksum is refused, and so is one saved without checksums
+    /// (`torch.serialization.set_crc32_options(False)` writes zeros): the numbers are never read unchecked.
+    #[test]
+    fn storages_that_do_not_match_their_checksums_are_refused() {
+        let pkl = pickle(&[("w", "0", 0, &[2, 3])]);
+        let numbers = floats(&[1., 2., 3., 4., 5., 6.]);
+        let archive = zip(&[("ck/data.pkl", &pkl), ("ck/byteorder", b"little"), ("ck/data/0", &numbers)]);
+        let read = |a: Vec<u8>| read_state_dict_from(std::io::Cursor::new(a));
+        assert_eq!(read(archive.clone()).unwrap()["w"].data, vec![1., 2., 3., 4., 5., 6.], "the checksums written match");
+        // one number changed after the checksum was taken
+        let mut changed = archive.clone();
+        let at = changed.windows(numbers.len()).position(|w| w == numbers).unwrap();
+        changed[at + 5] ^= 0x40;
+        assert!(matches!(read(changed), Err(Error::Archive(_))));
+        // no checksums: the local and central headers of the storage hold zeros
+        let mut unchecked = archive;
+        let name = b"ck/data/0";
+        let at: Vec<usize> = unchecked.windows(name.len()).enumerate().filter(|(_, w)| *w == name).map(|(i, _)| i).collect();
+        for i in at {
+            let crc = match () {
+                _ if i >= 30 && unchecked[i - 30..i - 26] == 0x0403_4b50u32.to_le_bytes() => i - 30 + 14,
+                _ if i >= 46 && unchecked[i - 46..i - 42] == 0x0201_4b50u32.to_le_bytes() => i - 46 + 16,
+                _ => continue,
+            };
+            unchecked[crc..crc + 4].fill(0);
+        }
+        assert!(matches!(read(unchecked), Err(Error::Archive(_))));
+    }
+
     /// Python sets items of a tensor, or of the storage it is made from, as it reads them: the numbers stored are then
     /// not the tensor's.
     #[test]
