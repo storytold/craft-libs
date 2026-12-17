@@ -952,3 +952,93 @@ fn a_shared_spline_is_charged_for_its_spans_at_each_use() {
     // About 5,000 faces of a few records each are far from 1,000,000 records, but 200 spans each are not.
     assert!(text_outline(&shared(MAX_VISITS / spans + 100)).is_none());
 }
+
+/// `text` read as text data and as binary data: the outline of each.
+fn read_both(text: &str) -> [Outline; 2] {
+    let e = vec![(0, "REGION".to_string()), (5, "2A".into()), (8, "0".into()), (100, "AcDbModelerGeometry".into()), (290, "0".into())];
+    let binary = only(&drawing("AC1032", &e, &acds(&sab(text)))).unwrap();
+    [text_outline(text).unwrap(), binary]
+}
+
+/// The surfaces of the faces of both readings, which must agree.
+fn surfaces(text: &str) -> Vec<Surface> {
+    let [t, b] = read_both(text);
+    let (t, b): (Vec<_>, Vec<_>) = (t.faces.into_iter().map(|f| f.surface).collect(), b.faces.into_iter().map(|f| f.surface).collect());
+    assert_eq!(t, b, "text and binary data read alike");
+    t
+}
+
+const PLANE: &str = "plane-surface $-1 -1 $-1 0 0 0 0 0 1 1 0 0";
+
+/// The unit-length part of a normal: its direction.
+fn direction(n: [f64; 3]) -> [f64; 3] {
+    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    n.map(|c| c / len)
+}
+
+#[test]
+fn a_face_on_a_plane_says_its_normal() {
+    // The plane's own normal is +z, so the normal comes back as +z.
+    let [Surface::Plane { normal }] = surfaces(&sat(&[square(0.0, 10.0)], None))[..] else { panic!("one plane") };
+    assert_eq!(direction(normal), [0.0, 0.0, 1.0]);
+    // A plane's normal is read from its own record, not assumed: a tilted one comes back tilted.
+    let tilted = sat(&[square(0.0, 10.0)], None).replace(PLANE, "plane-surface $-1 -1 $-1 0 0 0 0 3 4 1 0 0");
+    let [Surface::Plane { normal }] = surfaces(&tilted)[..] else { panic!("one plane") };
+    assert!(normal[2] > normal[1] && normal[1] > 0.0 && normal[0] == 0.0, "{normal:?}");
+    assert!((direction(normal)[1] - 0.6).abs() < 1e-12, "{normal:?}");
+}
+
+#[test]
+fn a_face_on_a_vertical_plane_has_a_normal_without_a_z_part() {
+    let text = sat(&[square(0.0, 10.0)], None).replace(PLANE, "plane-surface $-1 -1 $-1 0 0 0 1 0 0 0 0 1");
+    let [Surface::Plane { normal }] = surfaces(&text)[..] else { panic!("one plane") };
+    assert_eq!(direction(normal), [1.0, 0.0, 0.0]);
+}
+
+#[test]
+fn a_face_on_another_surface_or_a_plane_without_a_normal_is_other() {
+    let text = sat(&[square(0.0, 10.0)], None);
+    // The same numbers on a cone, a sphere, a surface that is not there, and a plane whose
+    // normal is not a number or has too few values.
+    for replaced in [
+        "cone-surface $-1 -1 $-1 0 0 0 0 0 1 1 0 0",
+        "sphere-surface $-1 -1 $-1 0 0 0 0 0 1 1 0 0",
+        "plane-surface $-1 -1 $-1 0 0 0 1e999 0 1 1 0 0",
+        "plane-surface $-1 -1 $-1 0 0 0",
+    ] {
+        assert_eq!(surfaces(&text.replace(PLANE, replaced)), [Surface::Other], "{replaced}");
+    }
+    // A face whose surface pointer names nothing.
+    let none = text.replace("face $-1 -1 $-1 $-1 $6 $2 $-1 $4 forward", "face $-1 -1 $-1 $-1 $6 $2 $-1 $-1 forward");
+    assert_eq!(surfaces(&none), [Surface::Other]);
+    // The outline itself is read as before.
+    assert!(clean(&read_both(&text.replace(PLANE, "cone-surface $-1 -1 $-1 0 0 0 0 0 1 1 0 0"))[0]));
+}
+
+#[test]
+fn every_face_of_the_region_is_listed_in_the_order_the_path_takes_them() {
+    // A second face on a vertical plane, after the first, which is on a horizontal one. It shares
+    // the first's loop, as a face of another body would have its own.
+    let text = sat(&[square(0.0, 10.0)], None);
+    let records = text.lines().filter(|l| !l.is_empty()).count() - 4;
+    let (second, plane) = (records, records + 1);
+    let text = text
+        .replace("face $-1 -1 $-1 $-1 $6", &format!("face $-1 -1 $-1 ${second} $6"))
+        .replace("End-of-ACIS-data", &format!("face $-1 -1 $-1 $-1 $6 $2 $-1 ${plane} forward single #\nplane-surface $-1 -1 $-1 0 0 0 0 1 0 1 0 0 forward_v I I I I #\nEnd-of-ACIS-data"));
+    let found = surfaces(&text);
+    let [Surface::Plane { normal: first }, Surface::Plane { normal: second }] = found[..] else { panic!("two planes: {found:?}") };
+    assert_eq!(direction(first), [0.0, 0.0, 1.0]);
+    assert_eq!(direction(second), [0.0, 1.0, 0.0]);
+}
+
+#[test]
+fn a_body_transform_turns_and_scales_a_planes_normal_but_does_not_move_it() {
+    // Rows 1 0 0 / 0 0 1 / 0 -1 0 turn +z to -y; the scale doubles it; the translation (5, 6, 7)
+    // does not change a direction.
+    let text = sat(&[square(0.0, 10.0)], Some("1 0 0 0 0 1 0 -1 0 5 6 7 2"));
+    let [Surface::Plane { normal }] = surfaces(&text)[..] else { panic!("one plane") };
+    assert_eq!(normal, [0.0, -2.0, 0.0]);
+    // Placed so that its plane is vertical, the outline's loops lie on a line seen from above.
+    let b = read_both(&text)[0].path.bounding_box();
+    assert!(b.height() < 1e-9, "{b:?}");
+}
