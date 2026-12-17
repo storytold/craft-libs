@@ -246,6 +246,49 @@ fn captions_beside_the_fields_join_the_groups_label_column() {
     }
 }
 
+/// Outside a field group, and as the control of a labelled field, fields stacked under captions of different widths
+/// start at one edge in each of their columns, the captions ending at one edge before them, in both directions.
+#[trial]
+fn stacked_captions_of_different_widths_line_their_fields_up() {
+    let captions = ["Top", "Bottom", "Left", "Right"];
+    for (layout, columns) in [(LinkedLayout::Columns, 2), (LinkedLayout::Column, 4), (LinkedLayout::Gutter, 4)] {
+        for (in_field, rtl) in [(false, false), (true, false), (false, true)] {
+            let mut fixture = Fixture::new(move |ui| {
+                let sides = || {
+                    LinkedFields::new("Bleed", Bind::given(Mixed::each([Some(1.0); 4])), Bind::given(true))
+                        .captions(captions)
+                        .mode(LinkMode::Equal)
+                        .layout(layout)
+                };
+                if in_field {
+                    Field::new("Bleed").show(ui, |ui, _| sides().show(ui));
+                } else {
+                    sides().show(ui);
+                }
+            });
+            if rtl {
+                fixture.direction(craft_i18n::Direction::Rtl);
+            }
+            fixture.settle();
+            let field = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name:?} names a field")).rect;
+            let start = |name: &str| if rtl { field(name).max.x } else { field(name).min.x };
+            let caption = |name: &str| {
+                let drawn = fixture.texts().iter().find(|run| run.text.trim_matches(':') == name).map(|run| run.rect);
+                let rect = drawn.unwrap_or_else(|| panic!("the caption {name:?} is painted"));
+                if rtl { rect.min.x } else { rect.max.x }
+            };
+            let case = format!("{layout:?}, in a field {in_field}, right to left {rtl}");
+            for stacked in captions.chunks(columns) {
+                for name in &stacked[1..] {
+                    let (first, at) = (start(stacked[0]), start(name));
+                    assert!((first - at).abs() <= 0.5, "{case}: {name:?} starts at {at}, {:?} at {first}", stacked[0]);
+                    assert!((caption(stacked[0]) - caption(name)).abs() <= 1.0, "{case}: {name:?}'s caption sits against its field");
+                }
+            }
+        }
+    }
+}
+
 /// In a cell too narrow for the group's label column beside a field's least, a caption keeps its own width beside the
 /// field instead of stacking above it: the field stays on the caption's line, at its full height.
 #[trial]

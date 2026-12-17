@@ -55,6 +55,46 @@ fn unreliable_copy_driver_uses_the_qualified_devmode_profile() {
     }
     assert!(!offered(&caps(OTHER, profile)).software_copies);
     assert!(!offered("<unreadable").software_copies);
+    // It multiplies the copies of a one-page job too.
+    let caps = offered(&caps(&format!("{base}KONICA_MINOLTA Universal PCL/1.0.0.1/"), profile));
+    let job = Job { copies: 2, ..Job::default() };
+    assert!(arranges_copies(&ticket_xml(&job, false), &job, 1, caps));
+}
+
+/// PrintCapabilities whose copy count goes up to `most`, with or without collation.
+fn copies_caps(most: u32, collations: &[&str]) -> Offered {
+    let def = format!(
+        r#"<psf:ParameterDef name="psk:JobCopiesAllDocuments"><psf:Property name="psf:DefaultValue"><psf:Value>1</psf:Value></psf:Property><psf:Property name="psf:MaxValue"><psf:Value> {most} </psf:Value></psf:Property></psf:ParameterDef></psf:PrintCapabilities>"#
+    );
+    offered(&capabilities_xml(true, COLOR, collations).replace("</psf:PrintCapabilities>", &def))
+}
+
+#[trial]
+fn a_driver_that_prints_the_copies_is_left_to_print_them() {
+    let job = |copies, collate| Job { copies, collate, ..Job::default() };
+    let arranged = |job: &Job, pages, offered| arranges_copies(&ticket_xml(job, false), job, pages, offered);
+    for collate in [true, false] {
+        assert!(!arranged(&job(148, collate), 1, copies_caps(9999, COLLATE)));
+        assert!(!arranged(&job(148, collate), 4, copies_caps(9999, COLLATE)));
+        assert!(!arranged(&job(2, collate), 4, copies_caps(2, COLLATE)), "as many as it prints");
+        // Without collation only the order of several pages is arranged.
+        assert!(!arranged(&job(148, collate), 1, copies_caps(9999, &[])));
+        assert!(arranged(&job(148, collate), 4, copies_caps(9999, &[])));
+    }
+}
+
+#[trial]
+fn copies_past_a_drivers_limit_are_arranged() {
+    let caps = copies_caps(1, COLLATE);
+    assert_eq!(caps.most_copies, Some(1));
+    let job = Job { copies: 3, ..Job::default() };
+    let single = Job::default();
+    for pages in [1, 4] {
+        assert!(arranges_copies(&ticket_xml(&job, false), &job, pages, caps), "the ticket keeps a count the driver doesn't print");
+        assert!(arranges_copies(&ticket_xml(&single, false), &job, pages, copies_caps(9999, COLLATE)), "the driver dropped the count");
+        assert!(!arranges_copies(&ticket_xml(&single, false), &single, pages, caps));
+    }
+    assert_eq!(offered(&capabilities_xml(true, COLOR, COLLATE)).most_copies, None);
 }
 
 #[cfg(windows)]

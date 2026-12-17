@@ -41,12 +41,15 @@ pub struct ToolPointer {
     pub time: f64,
     /// Mouse, pen or touch, from the pass's pointer frame.
     pub kind: PointerKind,
+    /// The platform's verified device kind; unknown when the input route cannot distinguish it.
+    /// Unlike `kind`, this never infers a mouse from absent tablet data.
+    pub verified_kind: Option<PointerKind>,
 }
 
 impl ToolPointer {
     /// A mouse sample of `button` at `pos` and `time`, with no modifiers and no press.
     pub const fn new(pos: Pos2, button: PointerButton, time: f64) -> Self {
-        ToolPointer { pos, mods: Mods::NONE, sample: PointerSample::new(1.0), button, clicks: 0, time, kind: PointerKind::Mouse }
+        ToolPointer { pos, mods: Mods::NONE, sample: PointerSample::new(1.0), button, clicks: 0, time, kind: PointerKind::Mouse, verified_kind: None }
     }
 
     /// The modifiers held.
@@ -67,6 +70,13 @@ impl ToolPointer {
     #[must_use]
     pub const fn kind(mut self, kind: PointerKind) -> Self {
         self.kind = kind;
+        self
+    }
+
+    /// Sets a device kind explicitly established by the input route, or leaves it unknown.
+    #[must_use]
+    pub const fn verified_kind(mut self, kind: Option<PointerKind>) -> Self {
+        self.verified_kind = kind;
         self
     }
 
@@ -245,10 +255,12 @@ pub(crate) struct ToolRequests {
     pub(crate) autoscroll_at: Option<Pos2>,
     /// The pan's scroll-all-windows choice, from [`ToolContext::pan_view`].
     pub(crate) pan: Option<bool>,
+    /// An absolute angle produced by a Rotate View drag, from [`ToolContext::rotate_view`].
+    pub(crate) rotation: Option<f64>,
     /// A valid discrete Zoom click, including a source view that is already at its limit.
     pub(crate) zoom_step: Option<super::ViewZoomStep>,
-    /// Rows the Show Transformation Values gate never silences, from [`ToolContext::hud`].
-    pub(crate) hud: Option<Vec<(Label, String)>>,
+    /// Rows the Show Transformation Values gate never silences, from [`ToolContext::hud`] or [`ToolContext::hud_at`].
+    pub(crate) hud: Option<HudRequest>,
     /// The content a tool handed to a drag session, from [`ToolContext::start_drag`].
     pub(crate) drag: Option<DragRequest>,
     /// The pointer tip, from [`ToolContext::tip`].
@@ -262,6 +274,9 @@ pub(crate) struct DragRequest {
     pub(crate) also: Option<Arc<dyn Any + Send + Sync>>,
     pub(crate) preview: DragPreview,
 }
+
+/// A hud's rows and the screen point they sit beside instead of the pointer, from [`ToolContext::hud_at`].
+pub(crate) type HudRequest = (Vec<(Label, String)>, Option<Pos2>);
 
 /// What a tool sees and may ask for during a call.
 #[non_exhaustive]
@@ -366,7 +381,7 @@ impl<'a> ToolContext<'a> {
     /// Fit on Screen under this canvas's fit policy, margins and zoom scheme.
     pub fn fit_view(&self) -> Option<CanvasView> {
         let space = self.space?;
-        let target = self.view_target.or_else(|| space.document().map(ViewTarget::new))?;
+        let target = self.view_target.or_else(|| space.document_bounds().map(ViewTarget::over))?;
         let mut view = space.target();
         ViewCommands::FitOnScreen.apply(&mut view, &target, None, space.pixels_per_point, &space.zoom_scheme());
         Some(view)
@@ -504,6 +519,7 @@ impl<'a> ToolContext<'a> {
     pub fn set_view(&mut self, view: CanvasView) {
         self.requests.view = Some(view);
         self.requests.ease = None;
+        self.requests.rotation = None;
         if let Some(space) = self.space.as_mut() {
             space.set_view(view);
         }
@@ -515,8 +531,8 @@ impl<'a> ToolContext<'a> {
     /// view the tool samples through is the one the host keeps. A canvas without a document, and a turned view, are left
     /// as they are.
     pub fn limit_to_scroll_range(&self, view: &mut CanvasView) {
-        if let Some(document) = self.space.and_then(|space| space.document()) {
-            super::CanvasScrollbars::clamp_overscroll(view, kurbo::Rect::from_origin_size(Point::ZERO, document));
+        if let Some(document) = self.space.and_then(|space| space.document_bounds()) {
+            super::CanvasScrollbars::clamp_overscroll(view, document);
         }
         if let Some(navigation) = &self.navigation {
             *view = super::clamped(*view, self.view_target, navigation);
@@ -642,6 +658,13 @@ impl<'a> ToolContext<'a> {
         self.requests.pan = Some(scroll_all);
     }
 
+    /// Sets the view during a Rotate View drag and reports its absolute angle to the app. Direct field edits,
+    /// Escape and view commands use [`set_view`](Self::set_view), so apps can synchronize only tool drags.
+    pub fn rotate_view(&mut self, view: CanvasView) {
+        self.set_view(view);
+        self.requests.rotation = Some(view.rotation);
+    }
+
     /// A canvas control the tool shows asks the app to scroll: the host reports `past_edge` for `pointer` through the
     /// tool's drag rule.
     pub fn autoscroll_at(&mut self, pointer: Pos2) {
@@ -722,7 +745,13 @@ impl<'a> ToolContext<'a> {
     /// Labelled values to show beside the pointer this pass, never gated by Show Transformation Values (brush size
     /// readouts). The last request of a pass wins. A hud asked for in the same pass as a readout replaces it.
     pub fn hud(&mut self, rows: Vec<(Label, String)>) {
-        self.requests.hud = Some(rows);
+        self.requests.hud = Some((rows, None));
+    }
+
+    /// [`hud`](Self::hud) beside the screen point `at` instead of the pointer: values tied to a place that stays put
+    /// while the pointer moves, such as a brush resize's circle.
+    pub fn hud_at(&mut self, at: Pos2, rows: Vec<(Label, String)>) {
+        self.requests.hud = Some((rows, Some(at)));
     }
 
     /// Hands `payload` to a drag session shown with `preview`: the content of the gesture the tool runs. The gesture
@@ -848,12 +877,23 @@ impl ToolClaims {
 pub struct ToolRegion {
     /// The corners in order, in document units.
     pub points: Vec<Point>,
+    /// A recorded primary-button qualifier. Hover follows held modifiers; presses use button-down modifiers.
+    pub primary_modifiers: Option<Mods>,
 }
 
 impl ToolRegion {
+    /// Qualifies this predeclared region for primary presses with exactly `mods`. Its geometry is recorded
+    /// before a press arrives; a same-batch modifier release cannot give that press to a canvas control.
+    /// Hover uses held modifiers. Other buttons and nonmatching presses keep the ordinary controls.
+    #[must_use]
+    pub fn primary_modifiers(mut self, mods: Mods) -> Self {
+        self.primary_modifiers = Some(mods);
+        self
+    }
+
     /// The polygon with the corners `points`, in document units.
     pub fn polygon(points: Vec<Point>) -> Self {
-        ToolRegion { points }
+        ToolRegion { points, primary_modifiers: None }
     }
 }
 
@@ -900,7 +940,8 @@ pub trait CanvasTool {
     /// reach). The app asks it before it shows the canvas and hands the result to
     /// [`Canvas::tool_regions`](super::Canvas::tool_regions); a press there is the canvas's background press. A tool
     /// that runs a gesture from a press in a region keeps claiming that region until the release: a region that is
-    /// gone in the next pass takes the press with it. Default: none.
+    /// gone in the next pass takes the press with it. For a modifier-dependent override, predeclare the geometry
+    /// with [`ToolRegion::primary_modifiers`] instead of adding it only after a modifier event arrives. Default: none.
     fn regions(&self) -> Vec<ToolRegion> {
         Vec::new()
     }
@@ -952,6 +993,13 @@ pub trait CanvasTool {
     /// lassos, brushes, crop: yes; the Hand and Zoom tools: no). Default: `true`.
     fn autoscrolls(&self) -> bool {
         true
+    }
+
+    /// The image area for drag autoscroll on pointer moves and release, instead of on the pass clock.
+    /// The host steps outside this area and delivers the drag with the resulting view, including a final drag if
+    /// release scrolls. Default: no event-driven autoscroll.
+    fn pointer_autoscroll_area(&self, _view: Rect, _env: &Env) -> Option<Rect> {
+        None
     }
 
     /// Whether, in its state after [`each_pass`](Self::each_pass), the tool asks the app to scroll the view while the
@@ -1059,6 +1107,10 @@ impl<T: CanvasTool + ?Sized> CanvasTool for &mut T {
         (**self).autoscrolls()
     }
 
+    fn pointer_autoscroll_area(&self, view: Rect, env: &Env) -> Option<Rect> {
+        (**self).pointer_autoscroll_area(view, env)
+    }
+
     fn autoscrolls_on_hover(&self) -> bool {
         (**self).autoscrolls_on_hover()
     }
@@ -1111,5 +1163,49 @@ impl CanvasTool for NoTool {
 
     fn command_form(&self) -> ToolPath {
         ToolPath::Freehand("the canvas has no tool, so there is nothing to do by keyboard")
+    }
+}
+
+#[cfg(feature = "suite")]
+pub(crate) mod rotation_request_trials {
+    use super::ToolContext;
+    use crate::testing::trial;
+    use craft_behavior::CanvasView;
+    use craft_behavior::kurbo::Point;
+    use egui::Rect;
+
+    #[trial]
+    fn a_local_view_supersedes_the_drag_angle_requested_in_the_same_call() {
+        let view = CanvasView::new(Rect::NOTHING, Point::ZERO, 1.0);
+        let mut cx = ToolContext::new(Rect::NOTHING, None);
+        cx.rotate_view(view.rotation(30.0));
+        cx.set_view(view);
+        let asked = cx.take_requests();
+        assert_eq!(asked.view.map(|view| view.rotation), Some(0.0));
+        assert_eq!(asked.rotation, None, "the local view supersedes the earlier shared drag angle");
+
+        cx.set_view(view);
+        cx.rotate_view(view.rotation(-45.0));
+        let asked = cx.take_requests();
+        assert_eq!(asked.view.map(|view| view.rotation), Some(-45.0));
+        assert_eq!(asked.rotation, Some(-45.0), "a later drag still reports its absolute angle");
+    }
+
+    #[trial]
+    fn local_rotation_overrides_and_zoom_click_receipts_remain_independent() {
+        let view = CanvasView::new(Rect::NOTHING, Point::ZERO, 1.0);
+        let mut cx = ToolContext::new(Rect::NOTHING, None);
+        cx.zoom_step(true);
+        cx.rotate_view(view.rotation(30.0));
+        cx.set_view(view);
+        let asked = cx.take_requests();
+        assert_eq!(asked.rotation, None, "the later local view replaces shared rotation");
+        assert_eq!(asked.zoom_step.map(|step| step.out), Some(true), "a valid discrete click stays a receipt");
+
+        cx.rotate_view(view.rotation(-45.0));
+        cx.zoom_step(false);
+        let asked = cx.take_requests();
+        assert_eq!(asked.rotation, Some(-45.0), "a receipt alone does not replace the view");
+        assert_eq!(asked.zoom_step.map(|step| step.out), Some(false));
     }
 }

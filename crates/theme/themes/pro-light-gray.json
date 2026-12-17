@@ -43,7 +43,14 @@
   "apps": {
     "photocraft": {
       "light": {
+        "line.focus": "#0054b3",
+        "line.focus_pick": "#1473e6",
         "overlay.cursor": "#ffffff"
+      }
+    },
+    "vectorcraft": {
+      "light": {
+        "state.text_selection": "#378ef08c"
       }
     }
   }
