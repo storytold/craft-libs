@@ -629,7 +629,7 @@ impl StackDialog for HostedSaveForWeb {
             let accepted = match (action, shown.result.take()) {
                 (FinishAction::Done, Some(result)) if result.path.is_none() => Some(result),
                 (FinishAction::Save, Some(result)) if result.path.is_some() => Some(result),
-                (FinishAction::Save, _) if self.optimize_state.is_some() => None,
+                (FinishAction::Save, _) if self.optimize_state.is_some() && self.path.is_none() => None,
                 _ => self.finish(action),
             };
             if let Some(result) = accepted {

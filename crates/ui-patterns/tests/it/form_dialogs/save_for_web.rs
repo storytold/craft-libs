@@ -864,24 +864,35 @@ fn automation_waits_through_a_deferred_done_and_sees_acceptance_before_close() {
 }
 
 #[trial]
-fn automation_deferred_save_is_refused_if_optimize_is_open_when_the_variant_resolves() {
-    let (host, mut fixture) = ready_four_up(WebFormat::Png24);
-    let pane = variant_target(&fixture, "Optimized 3: ");
-    fixture.click(&pane);
-    let id = {
+fn optimize_blocks_a_deferred_picker_but_allows_a_preset_destination() {
+    for destination in [None, Some("poster.gif")] {
+        let (host, mut fixture) = ready_four_up(WebFormat::Png24);
+        let pane = variant_target(&fixture, "Optimized 3: ");
+        fixture.click(&pane);
+        let id = {
+            let mut host = host.borrow_mut();
+            let id = host.get_mut::<HostedSaveForWeb>().expect("open").id();
+            if let Some(path) = destination {
+                host.set_json_field(fixture.ctx(), id, "path", path.into()).unwrap();
+            }
+            assert!(!host.confirm_by_id(fixture.ctx(), id));
+            assert_eq!(host.held_state(id), Some(craft_ui::dialog::HeldOk::Waiting));
+            host.set_json_field(fixture.ctx(), id, "optimizeOpen", true.into()).unwrap();
+            id
+        };
+        fixture.advance(1.0).settle();
         let mut host = host.borrow_mut();
-        let id = host.get_mut::<HostedSaveForWeb>().expect("open").id();
-        assert!(!host.confirm_by_id(fixture.ctx(), id));
-        assert_eq!(host.held_state(id), Some(craft_ui::dialog::HeldOk::Waiting));
-        host.set_json_field(fixture.ctx(), id, "optimizeOpen", true.into()).unwrap();
-        id
-    };
-    fixture.advance(1.0).settle();
-    let mut host = host.borrow_mut();
-    assert_eq!(host.held_state(id), None);
-    let web = host.get_mut::<HostedSaveForWeb>().expect("open");
-    assert_eq!(web.current().format, WebFormat::Gif, "the variant still applies");
-    assert!(web.pick_path().is_none(), "Optimize blocks the deferred picker");
+        if let Some(path) = destination {
+            let saved = host.take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("Save uses the supplied destination");
+            assert_eq!(saved.path, Some(PathBuf::from(path)));
+            assert_eq!(saved.options.format, WebFormat::Gif);
+            continue;
+        }
+        assert_eq!(host.held_state(id), None);
+        let web = host.get_mut::<HostedSaveForWeb>().expect("open");
+        assert_eq!(web.current().format, WebFormat::Gif, "the variant still applies");
+        assert!(web.pick_path().is_none(), "Optimize blocks the deferred picker");
+    }
 }
 
 #[trial]
@@ -914,6 +925,10 @@ fn save_and_done_resolve_pending_selection_first() {
         let pane = variant_target(&fixture, "Optimized 3: ");
         let finish = fixture.by_label(label).expect("footer action");
         fixture.click(&pane).click(&finish);
+        if label == "Done" {
+            let save = fixture.by_label("Save…").expect("Save footer action");
+            fixture.click(&save);
+        }
         assert_eq!(current(&host).format, WebFormat::Png24, "the click window has not expired");
         let path = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").pick_path();
         assert!(path.is_none(), "the picker must wait for the selected format");
@@ -929,6 +944,7 @@ fn save_and_done_resolve_pending_selection_first() {
         }
         let saved = host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("the deferred action finishes");
         assert_eq!(saved.options.format, WebFormat::Gif);
+        assert_eq!(saved.path.is_some(), label == "Save…");
     }
 }
 

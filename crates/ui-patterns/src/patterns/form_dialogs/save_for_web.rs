@@ -961,7 +961,7 @@ impl<'a> SaveForWebDialog<'a> {
                     return None;
                 }
                 if let Some(picked) = picked {
-                    *deferred = Some(picked);
+                    deferred.get_or_insert(picked);
                 }
                 if live.pending_variant.is_some() {
                     return None;
