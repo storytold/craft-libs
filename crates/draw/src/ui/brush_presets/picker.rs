@@ -491,6 +491,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
             let next_search = Cell::new(before.search);
             let next_recent_row = Cell::new(before.recent_row);
             let on_recent = Cell::new(false);
+            let recent_picked = Cell::new(false);
             let tool_picks: RefCell<Vec<BrushPick<K>>> = RefCell::new(Vec::new());
             let (mut diameter, mut hardness, mut tip) = (EditEvents::new(), EditEvents::new(), EditEvents::new());
             let mut out_of_range = None;
@@ -571,7 +572,11 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 }
                 let out = row.show(ui);
                 on_recent.set(out.response.contains_pointer());
-                out.events.into_iter().filter(|event| matches!(event, PresetEvent::Select { .. } | PresetEvent::Activate { .. })).collect()
+                let picks: Vec<_> =
+                    out.events.into_iter().filter(|event| matches!(event, PresetEvent::Select { .. } | PresetEvent::Activate { .. })).collect();
+                // A pick of the row's own (the pointer or the focus is on it), not the row following the brush.
+                recent_picked.set(recent_picked.get() || (!picks.is_empty() && (on_recent.get() || out.response.has_focus())));
+                picks
             };
             let mut picker = PresetPicker::new(words.picker.clone(), current.reborrowed(), source, Bind::bound(&mut browser))
                 .field(PickerField::Chip)
@@ -628,7 +633,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 settings = (after.settings() != before.settings()).then(|| after.settings());
             }
             let (reverted, reverted_preset, first_pick) =
-                escape_revert(cx.memory::<Option<Opened<K>>>(), values, &held, &out, [&diameter, &hardness], &tip);
+                escape_revert(cx.memory::<Option<Opened<K>>>(), values, &held, &out, recent_picked.get(), [&diameter, &hardness], &tip);
             BrushPresetPickerOutput {
                 response: out.edit.response.clone(),
                 edit: Some(out.edit),
@@ -835,6 +840,7 @@ fn escape_revert<K: Clone>(
     values: BrushPickerValues,
     preset: &Option<K>,
     out: &craft_ui::patterns::presets::PresetPickerOutput<K>,
+    from_recent: bool,
     [diameter, hardness]: [&EditEvents<f64>; 2],
     tip: &EditEvents<TipAngle>,
 ) -> (Option<BrushPickerValues>, Option<Option<K>>, bool) {
@@ -850,8 +856,10 @@ fn escape_revert<K: Clone>(
         if now != values {
             held.typed = now;
         }
-        first_pick = out.picked.is_some() && !held.picked;
-        held.picked |= out.picked.is_some();
+        // A pick from the recent row starts over from what it brings, as before: Escape keeps it.
+        let picked = out.picked.is_some() && !from_recent;
+        first_pick = picked && !held.picked;
+        held.picked |= picked;
         if out.closed_as == Some(CloseReason::Escape) {
             if held.picked {
                 // A pick replaced the values the head set, so everything goes back to the opening. The app puts back
@@ -864,7 +872,7 @@ fn escape_revert<K: Clone>(
             }
         }
     }
-    if !out.open {
+    if !out.open || (from_recent && out.picked.is_some()) {
         *opened = None;
     }
     (reverted, reverted_preset, first_pick)

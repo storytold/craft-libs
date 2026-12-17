@@ -799,6 +799,8 @@ fn reopened_on_soft(at_point: bool) -> (Fixture, Rc<RefCell<Opened>>) {
     fixture.key(Key::Escape, Modifiers::NONE);
     fixture.idle(3);
     host.borrow_mut().current = Some(1);
+    // The tiles of the recent row carry the presets' names too; the tests pick from the list.
+    host.borrow_mut().state.recent_row = false;
     if at_point {
         host.borrow_mut().open = true;
     } else {
@@ -915,4 +917,23 @@ fn text_that_is_no_number_in_size_or_hardness_is_an_invalid_entry_that_closes_th
     assert_eq!((host.borrow().invalid.len(), host.borrow().alerts.len(), host.borrow().open), (0, 1, true), "out of range stays a range alert");
     type_and_leave(&mut fixture, "Size", "30", Key::Tab);
     assert_eq!((host.borrow().values.diameter, host.borrow().invalid.len()), (30.0, 0), "a number in range is taken");
+}
+
+/// A pick from the recent row starts over from what it brings, as before the picker put back a clicked preset: Escape
+/// afterwards keeps it.
+#[trial]
+fn escape_after_a_recent_row_pick_keeps_the_pick() {
+    let (mut fixture, host) = reopened_on_soft(true);
+    host.borrow_mut().state.recent_row = true;
+    host.borrow_mut().state.recent = vec![HARD, 1];
+    fixture.idle(3);
+    let row = fixture.by_label("Recent brushes").expect("the recent row shows");
+    fixture.click_at(row.rect.left_top() + Vec2::new(12.0 + row.rect.height(), 12.0));
+    fixture.idle(3);
+    assert_eq!(host.borrow().current, Some(HARD), "the recent tile picks Hard Round");
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.idle(3);
+    let host = host.borrow();
+    assert_eq!(host.reverted_preset, None, "Escape sets no preset back after a recent-row pick");
+    assert_eq!(host.current, Some(HARD), "and the pick stays");
 }
