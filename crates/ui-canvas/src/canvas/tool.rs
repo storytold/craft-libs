@@ -8,7 +8,7 @@ use super::{CanvasSpace, EaseToken, MARCH_SECONDS, MARCH_TICK, NavigationOptions
 use crate::canvas_controls::Measure;
 use crate::contract::{DragPreview, Pattern, PatternKind, PatternProbe, Politeness, Tooltip};
 use crate::primitives::{ContentPainterCx, Draw};
-use crate::runtime::egui::repaint::Waker;
+use crate::runtime::Waker;
 use crate::runtime::env::{Direction, Env, Label, MotionPolicy, PointSize, UnitWords, Units, WordSet, Words};
 use crate::runtime::keys::HeldKeys;
 use crate::runtime::motion::loop_phase;

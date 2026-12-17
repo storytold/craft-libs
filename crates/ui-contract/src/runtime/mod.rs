@@ -44,6 +44,8 @@ pub mod wheel;
 pub mod windows;
 pub mod words;
 
+/// A pass of one viewport asked for from outside a pass: a component or tool keeps it instead of a context.
+pub use self::egui::repaint::Waker;
 pub use ::egui::RecordShift;
 pub use install::{InstallError, InstallSpec, LinkOpener, install};
 #[doc(hidden)]

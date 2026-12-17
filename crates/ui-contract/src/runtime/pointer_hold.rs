@@ -13,7 +13,7 @@ use crate::runtime::egui::{pass, repaint, viewports};
 use crate::runtime::{cursor, frame, measure, replay, windows};
 use craft_behavior::{Cursor, CursorPriority, PaintedCursor};
 use craft_host::target::{Backend, Os, Runtime, ShellInfo};
-use egui::{Context, CursorGrab, Event, Pos2, RawInput, ViewportCommand, ViewportId};
+use egui::{Context, CursorGrab, Event, Pos2, ViewportCommand, ViewportId};
 use std::any::TypeId;
 
 /// Points from the press point within which a system pointer move is the put-back arriving: the system rounds it to
@@ -242,14 +242,13 @@ impl Holds {
     }
 }
 
-/// The frame's input hook stage: while a hold runs in `input`'s window, the system pointer's moves become moves of the
+/// The frame's input hook stage: while a hold runs in the window `viewport`, the system pointer's moves in `events` become moves of the
 /// endless pointer the passes see, and a press or release happens where that pointer is. A hold that let go shows the
 /// pointer back at the press point first. egui runs the hook for every pass, but a later pass of a frame carries no
 /// events, and a hold lets go only in a frame's last pass ([`settle`]), so each event is rewritten once.
-pub(crate) fn rewrite(ctx: &Context, input: &mut RawInput) {
-    let viewport = input.viewport_id;
+pub(crate) fn rewrite(ctx: &Context, viewport: ViewportId, events: &mut Vec<Event>) {
     let zoom = ctx.zoom_factor().max(f32::EPSILON);
-    Service::<Holds>::run(ctx, |holds| holds.rewrite(viewport, zoom, &mut input.events));
+    Service::<Holds>::run(ctx, |holds| holds.rewrite(viewport, zoom, events));
 }
 
 /// The end sweep of a pass: settles the hold ([`Holds::settle`]) once per shown frame. A pass egui runs again settles
@@ -260,9 +259,7 @@ fn settle(ctx: &Context) {
     }
     let viewport = pass::current_viewport(ctx);
     let pass_nr = pass::pass_nr(ctx, viewport);
-    let (pointer, press) = ctx.input(|input| {
-        ((input.pointer.press_origin(), input.pointer.latest_pos()), (input.pointer.primary_down(), input.pointer.press_start_time()))
-    });
+    let (pointer, press) = crate::runtime::egui::input::hold_pointer_read(ctx);
     let settled = Service::<Holds>::run(ctx, |holds| holds.settle(viewport, pass_nr, pointer, press));
     for command in settled.commands {
         viewports::command(ctx, viewport, command);

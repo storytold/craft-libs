@@ -75,11 +75,20 @@ pub enum SegmentedLayout {
     Wrap,
     /// One line while it fits; otherwise one icon button with a marker dot that opens the entries in a menu (an
     /// optional row ends with "Show all"). The fit is decided at measure from the room, by the line's segments: a
-    /// [menu-only](Entry::menu_only) entry takes no room on the line and shows only in the menu.
+    /// [menu-only](Entry::menu_only) entry takes no room on the line and shows only in the menu ([`SegmentedLayout::fold`]).
+    #[non_exhaustive]
     Fold {
         /// The icon of the button the strip folds into.
         icon: IconId,
     },
+}
+
+impl SegmentedLayout {
+    /// One line while it fits, else one icon button showing `icon` that opens the entries in a menu
+    /// ([`SegmentedLayout::Fold`]).
+    pub const fn fold(icon: IconId) -> Self {
+        SegmentedLayout::Fold { icon }
+    }
 }
 
 impl<'a, T: Value + 'static> Segmented<'a, T> {
@@ -135,7 +144,8 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
     /// The face segment `entry` wears: icon only when the entry has an icon, its word in the entry's hue, and the
     /// modified dot of a [marked](Entry::marked) entry.
     fn face(entry: &Entry<T>) -> Segment {
-        Segment::new(entry.label().clone(), entry.icon_spec().cloned()).hue(entry.hue_of()).marked(entry.is_marked()).enabled(entry.is_enabled())
+        Segment { hue: entry.hue_of(), marked: entry.is_marked(), ..Segment::new(entry.label().clone(), entry.icon_spec().cloned()) }
+            .enabled(entry.is_enabled())
     }
 
     /// The gap between neighbouring segments on a line: a strip whose segments are all icon-only packs its squares at
@@ -464,16 +474,6 @@ impl Segment {
 
     fn new(label: Label, icon: Option<IconSpec<'static>>) -> Self {
         Segment { common: Common::new(), icon_only: icon.is_some(), icon, hue: None, marked: false }.label(label)
-    }
-
-    fn hue(mut self, hue: Option<Hue>) -> Self {
-        self.hue = hue;
-        self
-    }
-
-    fn marked(mut self, marked: bool) -> Self {
-        self.marked = marked;
-        self
     }
 
     /// The room a marked segment keeps after its face for the dot: the gap and the dot's side; none unmarked.

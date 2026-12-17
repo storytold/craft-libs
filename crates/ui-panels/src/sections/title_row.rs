@@ -345,14 +345,18 @@ pub struct TitleRow<'a> {
     /// the pointer, a handle mark at its end.
     #[prop]
     handle: bool,
-    /// The container's open state, which a disclosure lead edits.
+    /// A disclosure lead bound to the container's open state.
+    #[prop(must_use, name = "disclosure")]
     open: Option<Bind<'a, bool>>,
-    /// The container's gate, shown by the check box lead or the end switch (`gate_look`).
+    /// The container's gate: a check box lead, or the end switch as `gate_look` says.
+    #[prop(must_use)]
     gate: Option<Bind<'a, bool>>,
     /// Whether the gate's value is mixed: the check box lead or the switch shows the mixed face.
     #[prop]
     gate_mixed: bool,
-    /// How the gate looks.
+    /// How the gate looks: `Switch` makes it an end switch that alone flips the gate, while a title click still folds;
+    /// `Check` (the default) keeps the check box lead.
+    #[prop(must_use)]
     gate_look: GateLook,
     /// Where the title stands; a centred title runs no note after it.
     #[prop]
@@ -440,28 +444,6 @@ impl<'a> TitleRow<'a> {
             placed: None,
         }
         .label(title)
-    }
-
-    /// The container's gate: a check box lead, or the end switch as `gate_look` says.
-    #[must_use]
-    pub fn gate(mut self, gate: Bind<'a, bool>) -> Self {
-        self.gate = Some(gate);
-        self
-    }
-
-    /// How the gate looks: `Switch` makes it an end switch that alone flips the gate, while a title click still folds;
-    /// `Check` (the default) keeps the check box lead.
-    #[must_use]
-    pub fn gate_look(mut self, look: GateLook) -> Self {
-        self.gate_look = look;
-        self
-    }
-
-    /// A disclosure lead bound to the container's open state.
-    #[must_use]
-    pub fn disclosure(mut self, open: Bind<'a, bool>) -> Self {
-        self.open = Some(open);
-        self
     }
 
     /// What the lead slot holds.

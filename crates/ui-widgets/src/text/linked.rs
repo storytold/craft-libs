@@ -198,7 +198,10 @@ pub struct LinkedFields<'a, const N: usize> {
     decimals: Option<usize>,
     /// The target of the fields' edits ([`NumberField::edit_target`]), set by [`edit_target`](Self::edit_target).
     edit_target: Option<egui::IdSalt>,
-    /// Whether the fields show their link toggle ([`linkable`](Self::linkable)).
+    /// Whether the fields show their link toggle (the default). Without it they are never linked: each field moves
+    /// alone, whatever `link` holds, and the output reports no link edit. In the `Sliders` layout the lines keep the
+    /// link's room, so their tracks end where a linked pair's do.
+    #[prop(must_use)]
     linkable: bool,
 }
 
@@ -236,15 +239,6 @@ impl<'a, const N: usize> LinkedFields<'a, N> {
             linkable: true,
         }
         .label(label)
-    }
-
-    /// Whether the fields show their link toggle (the default). Without it they are never linked: each field moves
-    /// alone, whatever `link` holds, and the output reports no link edit. In the `Sliders` layout the lines keep the
-    /// link's room, so their tracks end where a linked pair's do.
-    #[must_use]
-    pub fn linkable(mut self, linkable: bool) -> Self {
-        self.linkable = linkable;
-        self
     }
 
     /// Shows the link toggle at `rect`, keeping its edit and shown state for `finish`, and returns whether it shows

@@ -190,6 +190,7 @@ pub(crate) fn gamma_from(values: &[f64], x: f64) -> f64 {
 
 /// When a levels editor shows its number fields.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LevelsFields {
     /// The fields always show.
     #[default]
@@ -203,6 +204,7 @@ pub enum LevelsFields {
 
 /// How far the output thumbs may travel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LevelsOutputs {
     /// The output thumbs may cross.
     #[default]

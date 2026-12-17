@@ -437,7 +437,7 @@ struct PagedPanels {
 
 impl DockPanels<usize> for PagedPanels {
     fn strip(&mut self, _: &usize, ui: &mut Ui, cx: &mut BodyCx<'_>) {
-        self.jumped = JumpTabs::new(&self.sections).label("Sections").show(ui, cx).jumped;
+        self.jumped = JumpTabs::new(&self.sections).label("Sections").show_in_strip(ui, cx).jumped;
     }
 
     fn body(&mut self, _: &usize, ui: &mut Ui, _: &mut BodyCx<'_>) {

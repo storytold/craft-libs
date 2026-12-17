@@ -177,7 +177,7 @@ fn a_folded_row_opens_its_entries_and_show_all_clears() {
     const NARROW: f32 = 100.0;
     let id = Id::unique("folded segmented");
     let picked = Rc::new(Cell::new(Some(1_u8)));
-    let mut fixture = optional_row(&picked, sizes_one_disabled, SegmentedLayout::Fold { icon: IconId::new("funnel") }, id);
+    let mut fixture = optional_row(&picked, sizes_one_disabled, SegmentedLayout::fold(IconId::new("funnel")), id);
     fixture.room(Vec2::new(NARROW, 300.0)).settle();
     let fold = |fixture: &Fixture| fixture.part(id, PartKey::new("fold"));
     let button: Target = fold(&fixture).expect("a room narrower than the line folds the row into one button");
@@ -217,8 +217,7 @@ fn fold_row(picked: &Rc<Cell<u8>>, menu_only: Option<&'static str>, id: Id) -> F
             entries.push(Entry::new(SIZES.len() as u8, name).menu_only(true));
         }
         let mut value = held.get();
-        let _ =
-            Segmented::new("Size", Bind::bound(&mut value), &entries).layout(SegmentedLayout::Fold { icon: IconId::new("funnel") }).id(id).show(ui);
+        let _ = Segmented::new("Size", Bind::bound(&mut value), &entries).layout(SegmentedLayout::fold(IconId::new("funnel"))).id(id).show(ui);
         held.set(value);
     })
 }
@@ -265,7 +264,7 @@ fn icon_segments_are_square_so_a_strip_of_them_fits_its_squares_and_gaps() {
     let id = Id::unique("icon segmented");
     let mut fixture = Fixture::new(move |ui| {
         let entries: Vec<Entry<u8>> = (0..ICONS).map(|at| Entry::new(at, format!("Type {at}")).icon(IconId::new("funnel"))).collect();
-        let _ = Segmented::new("Type", Bind::given(0_u8), &entries).layout(SegmentedLayout::Fold { icon: IconId::new("funnel") }).id(id).show(ui);
+        let _ = Segmented::new("Type", Bind::given(0_u8), &entries).layout(SegmentedLayout::fold(IconId::new("funnel"))).id(id).show(ui);
     });
     let (side, tight, item) =
         craft_ui::style::StyleCx::with_root(fixture.ctx(), |cx| (cx.control().height, cx.tokens.space.gap.tight, cx.tokens.space.gap.item));

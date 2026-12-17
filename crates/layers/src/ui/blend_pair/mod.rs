@@ -72,8 +72,12 @@ pub struct BlendPair {
     modes: Vec<Entry<String>>,
     mode: String,
     opacity: f64,
+    /// Sets how the two controls sit; stacked by default.
+    #[prop(must_use)]
     arrangement: BlendArrangement,
     off: bool,
+    /// Names the controls after `owner`, what the pair belongs to.
+    #[prop(must_use, into, name = "name")]
     owner: Option<String>,
     /// The sizes the select and the field measured, which `paint` places them by.
     sizes: [Vec2; 2],
@@ -121,24 +125,10 @@ impl BlendPair {
         .sizing(Sizing::FillWidth)
     }
 
-    /// Sets how the two controls sit; stacked by default.
-    #[must_use]
-    pub fn arrangement(mut self, a: BlendArrangement) -> Self {
-        self.arrangement = a;
-        self
-    }
-
     /// Shows the pair as off: both controls disabled with the off word.
     #[must_use]
     pub fn off(mut self) -> Self {
         self.off = true;
-        self
-    }
-
-    /// Names the controls after `owner`, what the pair belongs to.
-    #[must_use]
-    pub fn name(mut self, owner: &str) -> Self {
-        self.owner = Some(owner.to_owned());
         self
     }
 

@@ -1476,6 +1476,15 @@ pub(crate) fn held_press_read(ctx: &Context) -> (bool, Option<Pos2>) {
     ctx.input(|input| (input.pointer.any_pressed(), if input.pointer.any_down() { input.pointer.press_origin() } else { None }))
 }
 
+/// The primary pointer as a pointer hold settles it: where the press began and the latest position, and whether the
+/// primary button is down and when its press began.
+pub(crate) type HoldPointerRead = ((Option<Pos2>, Option<Pos2>), (bool, Option<f64>));
+
+/// Reads the primary pointer for a pointer hold ([`HoldPointerRead`]).
+pub(crate) fn hold_pointer_read(ctx: &Context) -> HoldPointerRead {
+    ctx.input(|input| ((input.pointer.press_origin(), input.pointer.latest_pos()), (input.pointer.primary_down(), input.pointer.press_start_time())))
+}
+
 /// A point far enough from the held native press to end it without a click.
 pub(crate) fn cancelled_click_position(ctx: &Context, viewport: ViewportId) -> Option<Pos2> {
     let distance = ctx.options(|options| options.input_options.max_click_dist) + 1.0;

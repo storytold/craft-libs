@@ -6,7 +6,6 @@ mod library;
 
 pub use library::{GroupPath, PresetChange, PresetError, PresetGroup, PresetId, PresetItem, PresetKey, PresetLibrary, PresetNames};
 
-use crate::contract::{MemoKey, MemoProps};
 use crate::list::ThumbAspect;
 use crate::primitives::{FacePaint, IconSpec};
 use crate::tile_grid::TileBadge;
@@ -101,7 +100,7 @@ impl<'a, K> ThumbInfo<'a, K> {
 }
 
 /// A second band of a list row, in list view only: the brush's stroke preview.
-#[derive(Clone)]
+#[derive(Clone, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub struct Preview {
     /// Width over height of the band.
@@ -117,7 +116,7 @@ impl fmt::Debug for Preview {
 }
 
 /// Whether a row is a group (or a folder inside one) or a preset.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub enum PresetKind {
     /// A group or folder: a header row with children.
@@ -127,8 +126,8 @@ pub enum PresetKind {
 }
 
 /// One entry of the host's flat display list: a group (or folder) or a preset. `K` is one type for both, so a
-/// canvas that takes drops matches the variant it wants.
-#[derive(Clone, Debug)]
+/// canvas that takes drops matches the variant it wants. Its memo key is everything it shows or is found by.
+#[derive(Clone, Debug, crate::contract::MemoProps)]
 #[non_exhaustive]
 pub struct PresetRow<K> {
     /// The key events name the row by.
@@ -183,39 +182,6 @@ pub enum PresetRowMenu {
     Host,
     /// No row menu.
     Off,
-}
-
-/// By everything a row shows or is found by: its key, name, depth, kind, count, caption, icon, picture (by its key
-/// and aspect), faded look, tooltip, accessible name, search name, keywords, mark, tag, automation key, trailing icons
-/// and badges.
-impl<K: MemoProps> MemoProps for PresetRow<K> {
-    fn key(&self, key: &mut MemoKey) {
-        self.key.key(key);
-        self.label.key(key);
-        self.depth.key(key);
-        (self.kind == PresetKind::Item).key(key);
-        self.count.key(key);
-        self.caption.key(key);
-        self.icon.key(key);
-        self.preview.as_ref().map(|preview| (preview.paint.key(), preview.aspect)).key(key);
-        self.dimmed.key(key);
-        self.tooltip.key(key);
-        self.accessible_name.key(key);
-        self.search_name.key(key);
-        self.keywords.key(key);
-        self.mark.key(key);
-        self.tag.key(key);
-        self.automation_key.as_deref().key(key);
-        self.trailing.len().key(key);
-        for (icon, name) in &self.trailing {
-            icon.key(key);
-            name.key(key);
-        }
-        self.badges.len().key(key);
-        for badge in &self.badges {
-            badge.key(key);
-        }
-    }
 }
 
 impl<K> PresetRow<K> {

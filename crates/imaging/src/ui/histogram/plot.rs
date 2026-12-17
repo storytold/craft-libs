@@ -38,6 +38,7 @@ const GUIDE_LABELS: [&str; 5] = ["0", "0.25", "0.5", "0.75", "1"];
 
 /// The quarter rules a histogram draws under its bars, as divider rules: the curve graph's quarter grid.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum QuarterGuides {
     /// No rules.
     #[default]

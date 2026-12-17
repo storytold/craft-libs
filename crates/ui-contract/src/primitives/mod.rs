@@ -35,6 +35,7 @@ pub(crate) mod text_adapter;
 mod text_input;
 pub mod textures;
 mod tool;
+mod wrap;
 
 pub use auto_scroll_mark::AutoScrollMark;
 pub use color_ranges::{COLORED_TEXT_LIMIT, ColorRange, ColorRanges, RangeInk};

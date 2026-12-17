@@ -82,7 +82,13 @@ pub struct Field<'a> {
     /// Whether the field is a readout (`Field::value`) and follows the app's `ReadoutHeight`.
     #[style_key]
     readout: bool,
-    /// The controls at the row's end edge (`Field::trailing`).
+    /// Pins `group` to the end edge of the row, after the control and outside the body, not in the body's fit, so the
+    /// trailing controls of the fields in a column (an inspector's keyframe buttons) stand one under another. Its stops
+    /// follow the control's in Tab order. The group gets the field's body context. Inside an open column group (a
+    /// `FieldGroup`) the fields share one trailing width, the widest group's: every row's control ends at one edge, a
+    /// row with a narrower group or none leaving the rest of the width before it. Outside a group the row takes the
+    /// group's own width.
+    #[prop(must_use, boxed = "FnMut(&mut Ui, &mut BodyCx<'_>) + 'a")]
     trailing: Option<TrailingFn<'a>>,
     /// The control in the lead slot before the label (`Field::leading`).
     leading: Option<TrailingFn<'a>>,
@@ -160,18 +166,6 @@ impl<'a> Field<'a> {
             None => side,
         };
         self.props.label = Some(if self.level > 0 { side.level(self.level) } else { side });
-        self
-    }
-
-    /// Pins `group` to the end edge of the row, after the control and outside the body, not in the body's fit, so the
-    /// trailing controls of the fields in a column (an inspector's keyframe buttons) stand one under another. Its stops
-    /// follow the control's in Tab order. The group gets the field's body context. Inside an open column group (a
-    /// `FieldGroup`) the fields share one trailing width, the widest group's: every row's control ends at one edge, a
-    /// row with a narrower group or none leaving the rest of the width before it. Outside a group the row takes the
-    /// group's own width.
-    #[must_use]
-    pub fn trailing(mut self, group: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
-        self.trailing = Some(Box::new(group));
         self
     }
 

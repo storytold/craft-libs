@@ -192,8 +192,9 @@ fn picture_rendered_without_checker(ui: &mut Ui, _: &mut StoryData) -> StoryOutp
 #[story(Picture<'static>, covers = [], drive = Drive::Never)]
 fn picture_sized(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let checker = |side: usize| {
-        let pixels =
-            (0..side * side).map(|at| if (at % side + at / side).is_multiple_of(2) { Color32::WHITE } else { Color32::from_gray(96) }).collect();
+        let pixels = (0..side * side)
+            .map(|at| if (at % side + at / side).is_multiple_of(2) { Color32::from_gray(255) } else { Color32::from_gray(96) })
+            .collect();
         ColorImage::new([side, side], pixels)
     };
     ui.horizontal(|ui| {

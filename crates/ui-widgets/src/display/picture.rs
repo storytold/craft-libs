@@ -105,10 +105,13 @@ pub struct Picture<'a> {
     /// a picture that is a mask on the surface it sits on, such as an equation.
     #[prop]
     checker: bool,
-    /// The caller's decoration painted over the picture's rect after the picture, whatever its source draws.
+    /// Paints `paint` over the picture's full rect after the picture, for every source, including an SVG that draws
+    /// nothing; measure, sense and access are unchanged.
+    #[prop(must_use, boxed = "Fn(&ContentPainterCx, Rect) + 'a")]
     over: Option<Paint<'a>>,
-    /// How urgently a rendered picture's render is asked for: `Priority::VISIBLE` by default; a picture that should
-    /// overtake the tiles around it (a hover preview) asks for more.
+    /// Asks for a rendered picture's render at `priority` instead of `Priority::VISIBLE`, so it is made before the
+    /// pictures asked for at less: a hover preview over the tiles of its list. Other sources ignore it.
+    #[prop(must_use)]
     priority: Priority,
     /// Paints `text` muted, in the body type, centred in the picture's rect, over what the content paints, and gives it to a
     /// screen reader as the image's description: a picture with nothing of its own to show ("Audio only").
@@ -164,22 +167,6 @@ impl<'a> Picture<'a> {
     /// oversized SVG draws nothing. `label` names it for a screen reader; an empty one leaves it decorative.
     pub fn svg(label: impl Into<Label>, svg: &'static [u8]) -> Self {
         Picture::from_source(label, Source::Svg(svg))
-    }
-
-    /// Asks for a rendered picture's render at `priority` instead of `Priority::VISIBLE`, so it is made before the
-    /// pictures asked for at less: a hover preview over the tiles of its list. Other sources ignore it.
-    #[must_use]
-    pub fn priority(mut self, priority: Priority) -> Self {
-        self.priority = priority;
-        self
-    }
-
-    /// Paints `paint` over the picture's full rect after the picture, for every source, including an SVG that draws
-    /// nothing; measure, sense and access are unchanged.
-    #[must_use]
-    pub fn over(mut self, paint: impl Fn(&ContentPainterCx, Rect) + 'a) -> Self {
-        self.over = Some(Box::new(paint));
-        self
     }
 
     fn from_source(label: impl Into<Label>, source: Source<'a>) -> Self {

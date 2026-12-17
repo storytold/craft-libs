@@ -90,7 +90,8 @@ pub struct Section<'a> {
     strength: HeaderStrength,
     /// The gate that enables the body while it is on.
     gate: Option<Bind<'a, bool>>,
-    /// How the header's gate looks.
+    /// How the header's gate looks, forwarded to its title row.
+    #[prop(must_use)]
     gate_look: GateLook,
     /// The rows of the menu the header's Menu action, a right click, the Menu key and Shift+F10 open.
     #[prop(func = "FnMut(&mut Ui, &mut BodyCx<'_>)")]
@@ -100,8 +101,13 @@ pub struct Section<'a> {
     taken: Option<HeaderAction>,
     menu_opener: Option<Id>,
     nudged: Option<reorder::ItemMove>,
-    /// How many levels the section sits under the section it belongs to (`Section::level`).
+    /// Makes the section a sub-section `level` levels under the section it belongs to (a Tile Generator's Pattern
+    /// under its Parameters): its rule, header and body start [`child_inset`] in from the start edge, the inset a child
+    /// field's label takes (`Field::level`). 0 is a section of its own.
+    ///
+    /// [`child_inset`]: crate::contract::child_inset
     #[style_key]
+    #[prop(must_use)]
     level: u8,
     /// The section's resolved key, which its header's disclosure carries under `SectionKeyOn::Disclosure`.
     key: Option<std::sync::Arc<str>>,
@@ -140,30 +146,12 @@ impl<'a> Section<'a> {
         .label(title)
     }
 
-    /// Makes the section a sub-section `level` levels under the section it belongs to (a Tile Generator's Pattern
-    /// under its Parameters): its rule, header and body start [`child_inset`] in from the start edge, the inset a child
-    /// field's label takes (`Field::level`). 0 is a section of its own.
-    ///
-    /// [`child_inset`]: crate::contract::child_inset
-    #[must_use]
-    pub fn level(mut self, level: u8) -> Self {
-        self.level = level;
-        self
-    }
-
     /// A gate for the section: the body is disabled while it is off, as a `GroupBox`'s gate does. A collapsible
     /// section's disclosure holds the header's lead slot, so its gate shows as the end switch whatever its look.
     #[must_use]
     pub fn gate(mut self, gate: Bind<'a, bool>) -> Self {
         self.props = self.props.gates();
         self.gate = Some(gate);
-        self
-    }
-
-    /// How the header's gate looks, forwarded to its title row.
-    #[must_use]
-    pub fn gate_look(mut self, look: GateLook) -> Self {
-        self.gate_look = look;
         self
     }
 

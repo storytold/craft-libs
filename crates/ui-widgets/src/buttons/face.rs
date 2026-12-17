@@ -415,6 +415,7 @@ pub(super) fn on_surface(cx: &StyleCx<'_>, off: &VariantParts, on: &VariantParts
 }
 
 /// The look of a button that shows only its icon: an icon button, or a toggle button that is `icon_only`.
+#[non_exhaustive]
 pub struct IconFace {
     /// The plate the icon sits on.
     pub surface: SurfaceLook,

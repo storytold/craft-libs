@@ -307,7 +307,9 @@ pub struct IconicColumn<'a, P: Value + Hash + 'static> {
     /// columns do ([`Flyout::docked`], [`DockConfig::flush_docks`](super::DockConfig::flush_docks)).
     #[prop]
     framed: bool,
-    /// A pointer that opens a flyout leaves the key focus where it was ([`Flyout::pointer_keeps_focus`]).
+    /// Whether a pointer that opens a flyout leaves the key focus where it was, on the icon, instead of moving it to the
+    /// flyout's first control ([`Flyout::pointer_keeps_focus`]). Off by default.
+    #[prop(must_use)]
     pointer_keeps_focus: bool,
     open: Bind<'a, Option<P>>,
     view: Option<FlyoutView<'a, P>>,
@@ -418,14 +420,6 @@ impl<'a, P: Value + Hash + Debug + 'static> IconicColumn<'a, P> {
             icon_picked: None,
         }
         .label(label)
-    }
-
-    /// Whether a pointer that opens a flyout leaves the key focus where it was, on the icon, instead of moving it to the
-    /// flyout's first control ([`Flyout::pointer_keeps_focus`]). Off by default.
-    #[must_use]
-    pub fn pointer_keeps_focus(mut self, on: bool) -> Self {
-        self.pointer_keeps_focus = on;
-        self
     }
 
     /// The rows of the menu of `panel`'s icon: the host's rows, then Expand Panels (Collapse to Icons beside a rail's

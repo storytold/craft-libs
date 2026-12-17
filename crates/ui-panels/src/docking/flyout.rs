@@ -91,7 +91,12 @@ pub struct Flyout {
     sized: bool,
     /// The flyout stands as a docked column does: [`docked`](Flyout::docked).
     docked: bool,
-    /// A pointer that opens the flyout leaves the key focus where it was: [`pointer_keeps_focus`](Flyout::pointer_keeps_focus).
+    /// Where the key focus goes when a pointer opens the flyout. Off (the default): every opening moves the focus to
+    /// the first control of the panel's body, not a text field, so the app's shortcuts keep working. On: a press or
+    /// click on the icon that opens it leaves the focus where it was (on the icon), so the flyout stands beside what
+    /// the user works on and a bare Tab is not a move inside it; the keyboard, an accessibility action and the app
+    /// opening it still move the focus to the body's first control ([`Initial::FirstUnlessPointed`]).
+    #[prop(must_use)]
     pointer_keeps_focus: bool,
     placed: Option<PlacementChange>,
 }
@@ -118,17 +123,6 @@ impl Flyout {
             pointer_keeps_focus: false,
             placed: None,
         }
-    }
-
-    /// Where the key focus goes when a pointer opens the flyout. Off (the default): every opening moves the focus to
-    /// the first control of the panel's body, not a text field, so the app's shortcuts keep working. On: a press or
-    /// click on the icon that opens it leaves the focus where it was (on the icon), so the flyout stands beside what
-    /// the user works on and a bare Tab is not a move inside it; the keyboard, an accessibility action and the app
-    /// opening it still move the focus to the body's first control ([`Initial::FirstUnlessPointed`]).
-    #[must_use]
-    pub fn pointer_keeps_focus(mut self, on: bool) -> Self {
-        self.pointer_keeps_focus = on;
-        self
     }
 
     /// The flyout stands as a docked column does, in place of a popup's raised surface: square on `surface.panel`, with

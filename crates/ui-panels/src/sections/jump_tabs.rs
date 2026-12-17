@@ -107,7 +107,7 @@ impl<'a, K: Clone + Eq + Hash + Debug + Send + Sync + 'static> JumpTabs<'a, K> {
     /// closure's context. The click arrives as the tab strip's selection event, which egui's input gives the first pass
     /// of a frame only: a second pass in the same frame reports no jump, keeps the pin and lights it, as the next frame
     /// does.
-    pub fn show(self, ui: &mut Ui, cx: &BodyCx<'_>) -> JumpTabsOutput<K> {
+    pub fn show_in_strip(self, ui: &mut Ui, cx: &BodyCx<'_>) -> JumpTabsOutput<K> {
         let sections = self.sections;
         let shows = self.shows;
         let keys: Vec<K> = sections.iter().map(|section| section.key.clone()).collect();

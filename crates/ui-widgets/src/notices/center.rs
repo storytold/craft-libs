@@ -35,8 +35,9 @@ pub struct PostedNotice {
     /// Stays until dismissed, whatever the center's timeout (an error the user must read).
     #[prop(flag)]
     sticky: bool,
-    /// Seconds the notice shows before it hides by itself, in place of the center's timeout; `None` takes the
-    /// center's own. A sticky notice ignores it.
+    /// Hides the notice after `seconds` in place of the center's timeout, as a plain notice and an error last
+    /// differently long; `None` takes the center's. A sticky notice stays whatever this says.
+    #[prop(must_use, optional, quantity = "seconds")]
     timeout: Option<f32>,
     /// How far the job has got, between 0 and 1: the card shows a progress bar and the percentage.
     #[prop(quantity = "fraction done")]
@@ -75,14 +76,6 @@ impl PostedNotice {
             action_key: "action",
             kind: ToastKind::Passing,
         }
-    }
-
-    /// Hides the notice after `seconds` in place of the center's timeout, as a plain notice and an error last
-    /// differently long; `None` takes the center's. A sticky notice stays whatever this says.
-    #[must_use]
-    pub fn timeout(mut self, seconds: Option<f32>) -> Self {
-        self.timeout = seconds;
-        self
     }
 
     /// The notice asks the user to decide (a fallback mode with a way back): it shows as a floating card with its

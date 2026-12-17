@@ -164,7 +164,7 @@ impl Lazy {
             replay::note_input(&ctx, crate::runtime::inputs::Input::Scroll);
             let settled_top_row = real && memo && env.grid_top && crate::layout::next_grid_row(&ctx, &env).is_some();
             let at = visibility_rect(ui, &env, (id, key), content_room);
-            let estimate = view.estimate(self.estimate.unwrap_or_else(|| env.tokens.tokens().size.panel_header));
+            let estimate = view.estimate(self.estimate.unwrap_or(env.tokens.size.panel_header));
             if self.reveal {
                 crate::contract::queue_child_reveal(&ctx, view.owner, id);
             }

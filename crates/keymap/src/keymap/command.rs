@@ -32,6 +32,13 @@ pub enum CommandKind {
     Gesture,
 }
 
+impl CommandKind {
+    /// Whether the command is a pointer gesture ([`CommandKind::Gesture`]): its bindings are clicks.
+    pub const fn is_gesture(&self) -> bool {
+        matches!(self, CommandKind::Gesture)
+    }
+}
+
 /// Who runs a command's keys.
 ///
 /// A command the app runs itself keeps its place in the catalog and its bindings: menus, tooltips, rails and buttons

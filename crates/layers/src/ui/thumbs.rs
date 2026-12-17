@@ -48,6 +48,7 @@ pub enum LayerThumbKind {
     /// A frame's content.
     FrameContent,
     /// The picture of a sub-row: the `index`-th item of `group`.
+    #[non_exhaustive]
     SubRow {
         /// The sub-row group.
         group: SubRowGroup,

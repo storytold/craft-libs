@@ -41,10 +41,17 @@ pub struct GroupBox<'a> {
     gate: Option<Bind<'a, bool>>,
     strength: HeaderStrength,
     header_fill: bool,
-    /// How the header's gate looks.
+    /// How the header's gate looks, forwarded to its title row.
+    #[prop(must_use)]
     gate_look: GateLook,
-    /// How many levels the group sits under the group it belongs to (`GroupBox::level`).
+    /// Makes the group a child `level` levels under the group or row it belongs to: its header and body start
+    /// [`child_inset`] in from the start edge, the inset a child field's label (`Field::level`) and a sub-section
+    /// (`Section::level`) take. A framed box keeps its frame across the width it is offered, and its title and body
+    /// step in inside it. 0 is a group of its own.
+    ///
+    /// [`child_inset`]: crate::contract::child_inset
     #[style_key]
+    #[prop(must_use)]
     level: u8,
     /// The header shows a disclosure that folds the body (`GroupBox::foldable`).
     foldable: bool,
@@ -83,25 +90,6 @@ impl<'a> GroupBox<'a> {
             foldable: false,
         }
         .label(label)
-    }
-
-    /// Makes the group a child `level` levels under the group or row it belongs to: its header and body start
-    /// [`child_inset`] in from the start edge, the inset a child field's label (`Field::level`) and a sub-section
-    /// (`Section::level`) take. A framed box keeps its frame across the width it is offered, and its title and body
-    /// step in inside it. 0 is a group of its own.
-    ///
-    /// [`child_inset`]: crate::contract::child_inset
-    #[must_use]
-    pub fn level(mut self, level: u8) -> Self {
-        self.level = level;
-        self
-    }
-
-    /// How the header's gate looks, forwarded to its title row.
-    #[must_use]
-    pub fn gate_look(mut self, look: GateLook) -> Self {
-        self.gate_look = look;
-        self
     }
 
     /// Makes the box foldable: the header leads with a disclosure that folds and unfolds the body, open at first when

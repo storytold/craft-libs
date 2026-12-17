@@ -413,15 +413,18 @@ fn middle_autoscroll(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     shown.output.into()
 }
 
+/// How far each of the four moves of the story's middle drag carries the pointer to the right, in points.
+const MIDDLE_DRAG_STEP: f32 = 20.0;
+
 /// Middle-drags from the canvas's centre to the right.
 fn middle_drag_centre(fixture: &mut Fixture) {
     let Some(at) = canvas_centre(fixture) else { return };
     fixture.frame(vec![pointer::moved(at)]);
     fixture.frame(vec![pointer::middle(at, true)]);
     for step in 1..=4 {
-        fixture.frame(vec![pointer::moved(at + vec2(20.0 * step as f32, 0.0))]);
+        fixture.frame(vec![pointer::moved(at + vec2(MIDDLE_DRAG_STEP * step as f32, 0.0))]);
     }
-    fixture.frame(vec![pointer::middle(at + vec2(80.0, 0.0), false)]);
+    fixture.frame(vec![pointer::middle(at + vec2(MIDDLE_DRAG_STEP * 4.0, 0.0), false)]);
 }
 
 /// The story's tool for a canvas that leaves the middle button to its tool: a middle drag zooms the view about its

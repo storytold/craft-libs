@@ -7,8 +7,7 @@ use craft_keymap::editor::{self, ClickRecorded, DOUBLE_PRESS, EditSession, Recor
 use craft_keymap::import::{self, ForeignEntry, ForeignSet, ImportOptions, ImportPlan, ImportReport, Start};
 use craft_keymap::profiles::{Builtins, ProfileError, Profiles, set_name};
 use craft_keymap::{
-    AssignError, Assigned, Binding, BindingError, Chord, CommandKind, CommandRef, Holder, Key, Keymap, Overrides, ParseError, Platform, Policy,
-    Scope, Trigger,
+    AssignError, Assigned, Binding, BindingError, Chord, CommandRef, Holder, Key, Keymap, Overrides, ParseError, Platform, Policy, Scope, Trigger,
 };
 use craft_ui::primitives::ChordText;
 use craft_ui::runtime::pointer::RecordedClick;
@@ -705,7 +704,7 @@ impl DialogState {
         for click in clicks {
             let Some(rec) = &mut self.recording else { return };
             let Target::ClickCell { command, .. } = &rec.target else { return };
-            let plain_binds = env.keymap.bindable(command).is_some_and(|b| b.kind == CommandKind::Gesture);
+            let plain_binds = env.keymap.bindable(command).is_some_and(|b| b.kind.is_gesture());
             match self.recorder.click(&layout, click.mods, &click.held, click.button, plain_binds) {
                 ClickRecorded::Click(recorded) => self.commit_recorded(env, Trigger::Click(recorded)),
                 ClickRecorded::TooMany => rec.too_many = true,
@@ -1324,7 +1323,7 @@ impl DialogState {
         }
         // A gesture's default clicks are its own: restoring them takes them from the commands that hold them now, in
         // the same step.
-        let gesture = env.keymap.bindable(command).is_some_and(|b| b.kind == CommandKind::Gesture);
+        let gesture = env.keymap.bindable(command).is_some_and(|b| b.kind.is_gesture());
         self.edit_command(env, command, |s, km| {
             s.edit(km, |km| {
                 let mut changed = km.reset(command);

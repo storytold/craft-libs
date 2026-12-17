@@ -36,7 +36,7 @@ fn jumping(rows: [usize; 4], estimate: Option<f32>, seen: &Seen) -> Fixture {
         let pass = ui.ctx().current_pass_index();
         Panel::new("Properties")
             .strip(|ui, cx| {
-                let out = JumpTabs::new(&sections).label("Sections").show(ui, cx);
+                let out = JumpTabs::new(&sections).label("Sections").show_in_strip(ui, cx);
                 seen.lit.set(out.lit);
                 if let Some(key) = out.jumped {
                     seen.jumps.borrow_mut().push((pass, key));
@@ -140,7 +140,7 @@ fn icon_jump_tabs_keep_a_named_tab_for_every_section_in_a_narrow_strip() {
             (0_u8..).zip(TITLES).map(|(key, title)| JumpSection::new(key, title, IconSpec::svg(IconId::new("settings")))).collect();
         Panel::new("Properties")
             .strip(|ui, cx| {
-                let _ = JumpTabs::new(&sections).shows(TabShows::Icon).label("Sections").show(ui, cx);
+                let _ = JumpTabs::new(&sections).shows(TabShows::Icon).label("Sections").show_in_strip(ui, cx);
             })
             .show(ui, |ui, _| {
                 for section in &sections {

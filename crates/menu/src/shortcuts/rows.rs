@@ -513,7 +513,7 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
         let chips = list.iter().filter(|x| !x.trigger.is_hold() && !(click_column && x.trigger.is_click())).map(chip).collect();
         let hold_chips = list.iter().filter(|x| x.trigger.is_hold()).map(chip).collect();
         let click_chips = if click_column { list.iter().filter(|x| x.trigger.is_click()).map(chip).collect() } else { Vec::new() };
-        let gesture = b.kind == CommandKind::Gesture;
+        let gesture = b.kind.is_gesture();
         let cycles = match &b.kind {
             CommandKind::Tool { group } => list.iter().filter(|x| !x.trigger.is_hold()).any(|x| {
                 tool_keys.get(&(group.as_deref().filter(|_| !keymap.shares_tool_keys()), x.trigger.effective(platform))).is_some_and(|n| *n > 1)

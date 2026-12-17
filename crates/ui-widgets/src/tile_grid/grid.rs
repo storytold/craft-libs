@@ -449,7 +449,8 @@ pub struct TileGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// The section editor placed by the collection in this pass.
     renaming_group: Option<usize>,
     events: Vec<GridEvent<K>>,
-    /// The body below the tail rows, set by `tail_body`.
+    /// Shows `body` below the last tile and tail row inside the grid's scroll (`Collection::show_tail_body`).
+    #[prop(must_use, boxed = "FnMut(&mut Ui) + 'a")]
     tail_body: Option<TailBody<'a>>,
 }
 
@@ -588,13 +589,6 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> TileGrid<'a, K> {
             tail_body: None,
         }
         .label(label)
-    }
-
-    /// Shows `body` below the last tile and tail row inside the grid's scroll (`Collection::show_tail_body`).
-    #[must_use]
-    pub fn tail_body(mut self, body: impl FnMut(&mut Ui) + 'a) -> Self {
-        self.tail_body = Some(Box::new(body));
-        self
     }
 
     /// The side of a card's picture at the grid's zoom, from its style in the env of `ui`: the side a host asks its

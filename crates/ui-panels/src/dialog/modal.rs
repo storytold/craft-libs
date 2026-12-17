@@ -290,6 +290,7 @@ impl<'a> Dialog<'a> {
     /// (`Overlay::body_size`): for a body that fills its room (a split area), which gives the dialog no size of its own.
     /// The size the user leaves it at is saved and wins, as for every resizable dialog.
     #[must_use]
+    // design: allow[props/point-size](the host's first size for a body that fills its room and has none of its own)
     pub fn default_body_size(self, size: Vec2) -> Self {
         self.overlay(|overlay| overlay.body_size(size))
     }

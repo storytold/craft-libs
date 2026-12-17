@@ -322,17 +322,29 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// top of the presets, for a value that is a default the user rarely comes back to.
     #[prop]
     reveal_current: bool,
-    /// The host's open state; without it the picker keeps its own.
+    /// The one open-state binding: a host `true` opens the popover this pass and every close writes `false`; unbound,
+    /// the picker keeps its own open state.
+    #[prop]
     opened: Option<Bind<'a, bool>>,
-    /// The point the popover opens at, in the parent's layer space, with no field.
+    /// Places the popover at a point in the parent's layer space, and shows no field; the open state goes
+    /// through [`opened`](Self::opened). The popover sits just after the point in reading order, its top at the
+    /// point's height, and moves up only as far as the window needs.
+    #[prop]
     at: Option<Pos2>,
-    /// The least width of the popover, in points (`PresetPicker::width`).
+    /// Makes the popover at least this many points wide: a picker placed with [`at`](Self::at) under a toolbar hangs at
+    /// the toolbar's width. A browser wider than that keeps its own width.
+    #[prop(must_use, quantity = "points, the width of the host's toolbar")]
     width: Option<f32>,
-    /// The muted line under the name of a card face.
+    /// A line of detail text on the card face.
+    #[prop(into)]
     detail: Option<Label>,
-    /// The name of a card's clear part, set while the value can be cleared.
+    /// Adds the card's clear part under this name; its activation sets `cleared` and neither opens the popover nor changes
+    /// the value.
+    #[prop(into)]
     clear_part: Option<Label>,
-    /// A card's reset part: whether the value differs from its default, which enables it.
+    /// Adds the card's reset part, enabled while the value is `true` (the value differs from its default); its
+    /// activation sets `reset`.
+    #[prop]
     reset_part: Option<bool>,
     /// The size a resizable popover opens with while no size is saved, and the popover hangs centred under its field
     /// instead of from the field's start edge.
@@ -481,48 +493,6 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             face_sizing: None,
             automation_key: None,
         }
-    }
-
-    /// The one open-state binding: a host `true` opens the popover this pass and every close writes `false`; unbound,
-    /// the picker keeps its own open state.
-    pub fn opened(mut self, open: Bind<'a, bool>) -> Self {
-        self.opened = Some(open);
-        self
-    }
-
-    /// Places the popover at `at`, a point in the parent's layer space, and shows no field; the open state goes
-    /// through [`opened`](Self::opened). The popover sits just after the point in reading order, its top at the
-    /// point's height, and moves up only as far as the window needs.
-    pub fn at(mut self, at: Pos2) -> Self {
-        self.at = Some(at);
-        self
-    }
-
-    /// Makes the popover at least `width` points wide: a picker placed with [`at`](Self::at) under a toolbar hangs at
-    /// the toolbar's width. A browser wider than that keeps its own width.
-    #[must_use]
-    pub fn width(mut self, width: f32) -> Self {
-        self.width = Some(width);
-        self
-    }
-
-    /// A line of detail text on the card face.
-    pub fn detail(mut self, text: impl Into<Label>) -> Self {
-        self.detail = Some(text.into());
-        self
-    }
-
-    /// Adds the card's clear part named `name`; its activation sets `cleared` and neither opens the popover nor changes
-    /// the value.
-    pub fn clear_part(mut self, name: impl Into<Label>) -> Self {
-        self.clear_part = Some(name.into());
-        self
-    }
-
-    /// Adds the card's reset part, enabled while `changed`; its activation sets `reset`.
-    pub fn reset_part(mut self, changed: bool) -> Self {
-        self.reset_part = Some(changed);
-        self
     }
 
     /// The presets the picker chooses among.

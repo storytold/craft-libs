@@ -170,13 +170,10 @@ fn segmented_folded(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let mut sizes = optional_sizes().to_vec();
     sizes.push(Entry::new(Some(4), "Huge").menu_only(true).disabled_reason("Not offered yet"));
     crate::testing::memory::scoped(ui, |ui| {
-        let shown: StoryOutput = Segmented::new("Combine (folded)", data.bind("mode", 2u8), &modes)
-            .layout(SegmentedLayout::Fold { icon: IconId::new("funnel") })
-            .show(ui)
-            .into();
-        let _ = Segmented::optional("Size (folded)", data.bind("size", None::<u8>), &sizes)
-            .layout(SegmentedLayout::Fold { icon: IconId::new("funnel") })
-            .show(ui);
+        let shown: StoryOutput =
+            Segmented::new("Combine (folded)", data.bind("mode", 2u8), &modes).layout(SegmentedLayout::fold(IconId::new("funnel"))).show(ui).into();
+        let _ =
+            Segmented::optional("Size (folded)", data.bind("size", None::<u8>), &sizes).layout(SegmentedLayout::fold(IconId::new("funnel"))).show(ui);
         shown
     })
 }

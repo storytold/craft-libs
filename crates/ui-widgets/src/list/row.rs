@@ -465,8 +465,10 @@ pub struct ListRow<'a> {
     #[style_key]
     pub(super) sub_row: bool,
     pub(super) sub_steps: usize,
-    /// How narrow the label may get (`label_least`).
+    /// How narrow the label may get before the trailing items narrow and an optional one drops; three control heights
+    /// by default.
     #[style_key]
+    #[prop(must_use)]
     pub(super) label_least: LabelLeast,
     /// The divider under the row: off where the next row is a sub-row that continues it (`RowState::continued`) and
     /// under a collection's last row (`RowState::last`), since dividers fall between rows.
@@ -496,9 +498,13 @@ pub struct ListRow<'a> {
     /// in a run of rows.
     #[prop]
     pub(super) run: Option<RowRun>,
-    /// An outline inside the row's rect in its tone's ink (`outline`): a soloed layer.
+    /// An outline inside the row's rect in the ink of `tone`, drawn after the selection fill and before the focus ring.
+    #[prop(must_use)]
     pub(super) outline: Option<Tone>,
-    /// The row's status look (`status_tone`): its tone's tint under the content and a thin border in its ink.
+    /// Marks the whole row with the status `tone` (an outdated resource with `Tone::Bad`): the tone's tint fills the row
+    /// under its content and a thin border in the tone's ink runs inside its rect. The icon's tone is `tone`'s own
+    /// prop. Colour is not the only signal: the row says its state in its text or description.
+    #[prop(must_use)]
     pub(super) status_tone: Option<Tone>,
     /// The six-dot grip in the leading slot (`grip`): its drag is the row's, its click asks for the row's menu.
     pub(super) grip: bool,
@@ -661,7 +667,9 @@ pub struct ListRow<'a> {
     pub(super) thumb_names: Vec<(ThumbTarget, Label, Option<Label>)>,
     /// The thumbnails that act as buttons (`thumb_button`), each once, with the expanded state of what they open.
     pub(super) thumb_buttons: Vec<(ThumbTarget, Option<bool>)>,
-    /// The status badge at the first thumbnail's end-bottom corner (`thumb_status`).
+    /// A tone badge at the first thumbnail's end-bottom corner with the tip `status.tip`; it does not change the row's
+    /// height and does nothing for a row without a thumbnail.
+    #[prop(must_use)]
     pub(super) thumb_status: Option<CellStatus>,
     /// How the targets are framed: corner brackets unless set.
     #[prop(name = "thumb_target_look")]
@@ -884,14 +892,6 @@ impl<'a> ListRow<'a> {
         row
     }
 
-    /// How narrow the label may get before the trailing items narrow and an optional one drops; three control heights
-    /// by default.
-    #[must_use]
-    pub fn label_least(mut self, least: LabelLeast) -> Self {
-        self.label_least = least;
-        self
-    }
-
     /// The row is its thumbnails and their link glyphs, with no label band, and as wide and high as they are: it is
     /// sized to its content (`Sizing::Content`), so a collection's row takes no more of its width than they do. The
     /// label stays the accessible name.
@@ -956,13 +956,6 @@ impl<'a> ListRow<'a> {
         self
     }
 
-    /// An outline inside the row's rect in the ink of `tone`, drawn after the selection fill and before the focus ring.
-    #[must_use]
-    pub fn outline(mut self, tone: Tone) -> Self {
-        self.outline = Some(tone);
-        self
-    }
-
     /// A six-dot grip in the leading slot, in the icon's place, with the grab cursor: a drag on it moves the row as a
     /// drag on the row does (the list's reorder, when the list reorders), and a click on it asks for the row's menu,
     /// hung from the grip, as the row's "More" button does (`CollectionEvent::ContextMenu`); the app offers Move up and
@@ -974,29 +967,12 @@ impl<'a> ListRow<'a> {
         self
     }
 
-    /// Marks the whole row with the status `tone` (an outdated resource with `Tone::Bad`): the tone's tint fills the row
-    /// under its content and a thin border in the tone's ink runs inside its rect. The icon's tone is `tone`'s own
-    /// prop. Colour is not the only signal: the row says its state in its text or description.
-    #[must_use]
-    pub fn status_tone(mut self, tone: Tone) -> Self {
-        self.status_tone = Some(tone);
-        self
-    }
-
     /// An outline round the thumbnail `target` in the ink of `tone`, drawn after the selection fill and before the
     /// focus ring.
     #[must_use]
     pub fn thumb_outline(mut self, target: ThumbTarget, tone: Tone) -> Self {
         self.thumb_outlines.retain(|(held, _)| *held != target);
         self.thumb_outlines.push((target, tone));
-        self
-    }
-
-    /// A tone badge at the first thumbnail's end-bottom corner with the tip `status.tip`; it does not change the row's
-    /// height and does nothing for a row without a thumbnail.
-    #[must_use]
-    pub fn thumb_status(mut self, status: CellStatus) -> Self {
-        self.thumb_status = Some(status);
         self
     }
 

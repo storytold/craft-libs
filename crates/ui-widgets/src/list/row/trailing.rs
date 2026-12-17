@@ -43,6 +43,7 @@ pub enum TrailingFace {
     Strong(Label),
     /// A toggle in `ToggleButton`'s icon face: `icon` while off and `on_icon` (else `icon`) while `on`. A press reports
     /// `RowEvent::Trailing` and the part reads as a toggle to a screen reader.
+    #[non_exhaustive]
     Toggle {
         /// The icon while off, and while on when `on_icon` is `None`.
         icon: IconSpec<'static>,

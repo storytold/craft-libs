@@ -1,6 +1,6 @@
 //! Building `TextEdit` and its state: the one caller of egui's text editing.
 
-use crate::primitives::{COLORED_TEXT_LIMIT, ColorRange, ColorRanges, RangeInk, Wrap};
+use crate::primitives::{COLORED_TEXT_LIMIT, ColorRange, ColorRanges, RangeInk};
 use crate::runtime::env::Env;
 use crate::runtime::text_budget::utf16_insert;
 use craft_behavior::CursorPriority;
@@ -69,14 +69,20 @@ pub(crate) struct Edit<'a> {
     pub line_break: egui::Modifiers,
     /// The app's colour ranges of the text (`TextOptions::color_ranges`).
     pub colors: Option<&'a ColorRanges>,
-    /// Where a single line that does not fit is cut (`TextOptions::elide`), for a line no one is editing; `None` lays
+    /// How a single line that does not fit is cut (`TextOptions::elide`), for a line no one is editing; `None` lays
     /// the whole line out and lets the widget scroll it.
-    pub cut: Option<Wrap>,
+    pub cut: Option<LineCut<'a>>,
     /// The part has no focus, draft, composition, selection change or press this pass, and AccessKit builds no nodes:
     /// a single line the widget last ran over under the same conditions is drawn where that run put it, without
     /// running the widget ([`show_idle`]).
     pub idle: bool,
 }
+
+/// Cuts a single line to its room: given the line's job, the room's width, whether the paragraph runs right to left and
+/// the widget's layouter, it gives the laid-out line and whether it was cut. The caller supplies the cut of its wrap
+/// (`text::cut_line_job`).
+pub(crate) type LineCut<'a> =
+    &'a dyn Fn(&LayoutJob, f32, bool, &dyn Fn(LayoutJob) -> std::sync::Arc<egui::Galley>) -> (std::sync::Arc<egui::Galley>, bool);
 
 /// What the widget did in one pass.
 pub(crate) struct Shown {
@@ -203,14 +209,14 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
             crate::runtime::measure::count_text_layout(ui.ctx());
             ui.fonts_mut(|fonts| crate::runtime::egui::text_layout::layout_with(fonts, job))
         };
-        let Some(wrap) = cut else {
+        let Some(cut_line) = cut else {
             return lay(job);
         };
         // The widget hands a single line the width inside its margins; a line drawn without the widget (`show_idle`)
         // gets the width its last run had.
         let width = if wrap_width.is_finite() { wrap_width } else { rect.width() };
         room.set(width);
-        let (galley, cut) = crate::primitives::text::cut_line_job(&job, wrap, width, rtl, &lay);
+        let (galley, cut) = cut_line(&job, width, rtl, &lay);
         elided.set(cut);
         galley
     };

@@ -90,7 +90,10 @@ pub struct ChordRecorder {
     shown: Label,
     chords: Vec<Chord>,
     started: bool,
-    /// Records clicks too while recording: `Some(plain_binds)`, whether a plain primary click is a binding.
+    /// While recording, the field also takes every button press in the window ([`pointer::record_clicks`]) and
+    /// reports it in [`RecorderOutput::clicks`]; with `false` a plain primary press stays the control's under
+    /// the pointer and is reported as passed on.
+    #[prop(must_use, name = "clicks")]
     click_mode: Option<bool>,
     clicks: Vec<RecordedClick>,
     /// Whether a recording may take focus when the field does not have it.
@@ -175,15 +178,6 @@ impl ChordRecorder {
             take_focus: true,
         }
         .label(label)
-    }
-
-    /// While recording, the field also takes every button press in the window ([`pointer::record_clicks`]) and
-    /// reports it in [`RecorderOutput::clicks`]; with `plain_binds` false a plain primary press stays the control's under
-    /// the pointer and is reported as passed on.
-    #[must_use]
-    pub fn clicks(mut self, plain_binds: bool) -> Self {
-        self.click_mode = Some(plain_binds);
-        self
     }
 
     /// The width the field has under a component's measure, as [`ChordRecorder::child`] will show it.

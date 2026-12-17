@@ -924,7 +924,7 @@ fn button_picture_face(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         let image = || sample_picture(9, [96, 96]);
         let picture = Picture::new("", 9, image).extent(PictureSize::Thumb(ThumbSize::Large));
         let pressed = Button::new("Enlarge preview").picture_face(picture).selected(*open).show(ui);
-        if pressed.clicked() {
+        if crate::contract::clicked(&pressed) {
             *open = !*open;
         }
         Stack::new().show(ui, |ui, _| {

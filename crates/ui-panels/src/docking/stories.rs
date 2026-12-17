@@ -215,7 +215,7 @@ fn a_group_with_a_strip(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .collect();
     let jumped = std::cell::Cell::new(None);
     DockGroup::new(PROPERTIES, Titles::from_content(panels.clone()), panels[0].key)
-        .strip(|ui, cx| jumped.set(JumpTabs::new(&sections).label("Sections").show(ui, cx).jumped))
+        .strip(|ui, cx| jumped.set(JumpTabs::new(&sections).label("Sections").show_in_strip(ui, cx).jumped))
         .show(ui, |ui, _| {
             let jump = jumped.get();
             for section in &sections {

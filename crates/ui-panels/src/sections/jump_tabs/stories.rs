@@ -35,7 +35,7 @@ fn jump_panel_showing(ui: &mut Ui, sections_shown: usize, jump: Option<u8>, show
     let shown = Panel::new("Properties")
         .past_end(PastEnd::WhenScrolling)
         .strip(|ui, cx| {
-            let out = JumpTabs::new(&sections).shows(shows).label("Sections").show(ui, cx);
+            let out = JumpTabs::new(&sections).shows(shows).label("Sections").show_in_strip(ui, cx);
             if out.jumped.is_some() {
                 jumped.set(out.jumped);
             }
