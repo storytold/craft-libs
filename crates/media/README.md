@@ -441,11 +441,14 @@ segment file that was written but never journalled, and leftover temp files), re
 checkpoint to the valid prefix. It reports the exact `next_segment_index` / `next_pts` to continue
 from — no duplicated or missing ranges. A checkpoint that does not parse, or is from a newer
 schema, is an error and is left in place, never silently reset. One checkpoint has one live
-owner: a session holds an exclusive OS advisory lock on the sibling `checkpoint.json.lock` file,
-so a second `resume` or `create` over it is refused until the first is dropped, paused or
-finalized; the OS releases the lock when the process exits, so a lock file left by a crash is
-reused rather than blocking recovery. `finalize(output_path)` re-checks every segment, assembles
-the output through a temporary sibling, and removes the session (including the lock file).
+owner: a session holds an exclusive OS advisory lock on a file in its `locks/` directory (kept
+apart from checkpoint paths, so a checkpoint can never occupy another checkpoint's lock), so a
+second `resume` or `create` over it is refused until the first is dropped, paused or finalized;
+the OS releases the lock when the process exits, so a lock file left by a crash is reused rather
+than blocking recovery. `finalize(output_path)` re-checks every segment, assembles the output
+through a temporary sibling, and removes the session (including the lock file); it refuses an
+output path that is the checkpoint, its owner lock or inside the session's segment or lock
+directories, since cleanup would remove or replace it.
 `pause()` is an explicit checked handoff that writes the checkpoint and consumes the session;
 dropping the session is equally resumable.
 

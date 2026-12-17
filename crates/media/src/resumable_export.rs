@@ -11,11 +11,12 @@
 //! exact next segment index and presentation time to continue from.
 //!
 //! A checkpoint has one live owner: opening a session takes an exclusive advisory lock on a
-//! sibling `<checkpoint file name>.lock` file, so a second handle over the same checkpoint (from
+//! file in the session's `locks` directory, so a second handle over the same checkpoint (from
 //! [`resume`](ResumableExportSession::resume) or [`create`](ResumableExportSession::create)) is
-//! refused until the first is dropped, paused or finalized. The lock is an operating-system file
-//! lock released when the process exits, so a lock file left behind by a crash never blocks the
-//! next resume; it is inert state, not a claim that survives the process.
+//! refused until the first is dropped, paused or finalized. Locks live apart from checkpoint
+//! paths, so no checkpoint can occupy another checkpoint's lock. The lock is an
+//! operating-system file lock released when the process exits, so a lock file left behind by a
+//! crash never blocks the next resume; it is inert state, not a claim that survives the process.
 //!
 //! Crash recovery is claimed where directory durability is implemented: on Unix, every segment
 //! and checkpoint rename is followed by a directory sync, so an interrupted export recovers to a
@@ -27,6 +28,7 @@
 //! Segments must be committed in order, with contiguous presentation-time ranges: no gaps and no
 //! repeats. The caller owns encoding; this module only owns durability of the bytes already made.
 
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -40,16 +42,23 @@ pub const CHECKPOINT_FILE_NAME: &str = "checkpoint.json";
 /// inside the session directory. A checkpoint at any other path gets a directory bound to its
 /// file name, so sessions sharing a directory cannot clear each other's segments.
 pub const SEGMENTS_DIR_NAME: &str = "segments";
+/// Directory holding the advisory-lock files that mark each checkpoint's live owner, inside the
+/// session directory. Locks live apart from checkpoint paths, so a checkpoint can never occupy
+/// another checkpoint's lock.
+pub const LOCKS_DIR_NAME: &str = "locks";
 /// The checkpoint schema version this build writes and reads.
 pub const CHECKPOINT_VERSION: u32 = 1;
-/// Suffix of the sibling advisory-lock file that marks a checkpoint's live owner. Public so a
-/// caller recovering a crashed session can see (and, on platforms that need it, inspect) it.
+/// Suffix of the advisory-lock file that marks a checkpoint's live owner, inside the session's
+/// [`LOCKS_DIR_NAME`] directory. Public so a caller recovering a crashed session can recognise
+/// it.
 pub const OWNER_LOCK_SUFFIX: &str = ".lock";
 
 /// Largest checkpoint a resume will read. Journals past this are refused, not parsed.
 const MAX_CHECKPOINT_BYTES: u64 = 16 << 20;
 /// Most segments one export may commit.
 const MAX_SEGMENTS: usize = 1_000_000;
+/// Attempts to open and lock the owner lock before giving up on a path that keeps changing.
+const MAX_LOCK_ATTEMPTS: usize = 128;
 
 /// A half-open presentation-time range `[start, end)` in the caller's timeline (for example the
 /// movie timescale, or nanoseconds): the presentation times the segment's samples cover.
@@ -553,11 +562,39 @@ fn checkpoint_parent(path: &Path) -> PathBuf {
     path.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// Sibling lock file path for a checkpoint: `<checkpoint file name><OWNER_LOCK_SUFFIX>`.
+/// Raw platform bytes of the checkpoint's file name. Unlike `to_string_lossy`, this keeps
+/// distinct non-UTF-8 names distinct, so storage derived from it is never shared by two
+/// checkpoints.
+fn checkpoint_name_bytes(checkpoint_path: &Path) -> &[u8] {
+    checkpoint_path.file_name().unwrap_or(checkpoint_path.as_os_str()).as_encoded_bytes()
+}
+
+/// A readable prefix for a checkpoint's storage names; the checksum of
+/// [`checkpoint_name_bytes`] is what actually separates distinct checkpoints.
+fn sanitized_checkpoint_name(checkpoint_path: &Path) -> String {
+    checkpoint_path
+        .file_name()
+        .unwrap_or(checkpoint_path.as_os_str())
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '-' })
+        .take(32)
+        .collect()
+}
+
+/// The directory holding a checkpoint's advisory lock, inside the checkpoint's parent.
+fn lock_dir_for(checkpoint_path: &Path) -> PathBuf {
+    checkpoint_parent(checkpoint_path).join(LOCKS_DIR_NAME)
+}
+
+/// Lock file path for a checkpoint: a name bound to the checkpoint's raw file name inside
+/// [`LOCKS_DIR_NAME`]. A checkpoint must be directly in the session directory, so it can never
+/// occupy a path inside the lock directory.
 fn owner_lock_path(checkpoint_path: &Path) -> PathBuf {
-    let mut name = checkpoint_path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    let mut name =
+        OsString::from(format!("{}-{:016x}", sanitized_checkpoint_name(checkpoint_path), segment_checksum(checkpoint_name_bytes(checkpoint_path))));
     name.push(OWNER_LOCK_SUFFIX);
-    checkpoint_path.with_file_name(name)
+    lock_dir_for(checkpoint_path).join(name)
 }
 
 /// Take the checkpoint's exclusive advisory lock, held by the returned file for the session's
@@ -566,14 +603,55 @@ fn owner_lock_path(checkpoint_path: &Path) -> PathBuf {
 /// A second live handle fails here instead of running with a diverging in-memory journal.
 fn acquire_owner_lock(checkpoint_path: &Path) -> Result<fs::File> {
     let path = owner_lock_path(checkpoint_path);
-    let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(fs::TryLockError::WouldBlock) => Err(Error::Invalid(format!(
-            "the checkpoint at {} is owned by another live session; pause, finalize or drop it before resuming",
-            checkpoint_path.display()
-        ))),
-        Err(fs::TryLockError::Error(e)) => Err(Error::Io(e)),
+    ensure_dir_synced(&lock_dir_for(checkpoint_path))?;
+    for _ in 0..MAX_LOCK_ATTEMPTS {
+        let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path)?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(Error::Invalid(format!(
+                    "the checkpoint at {} is owned by another live session; pause, finalize or drop it before resuming",
+                    checkpoint_path.display()
+                )));
+            }
+            Err(fs::TryLockError::Error(e)) => return Err(Error::Io(e)),
+        }
+        // A finalizer unlinks the lock file while still holding it; a contender that opened the
+        // old file before that unlink and locks it only afterwards would otherwise own an
+        // orphaned inode while a new session owns the file now at `path`.
+        if lock_file_is_current(&file, &path)? {
+            return Ok(file);
+        }
+    }
+    Err(Error::Invalid(format!(
+        "could not take exclusive ownership of the checkpoint at {}: its lock file keeps being replaced",
+        checkpoint_path.display()
+    )))
+}
+
+/// Whether `path` still names the file `file` locked.
+///
+/// On Unix the lock file can be unlinked and recreated while a contender holds an old handle, so
+/// identity is checked exactly (device and inode). On Windows an unlinked but open file stays
+/// delete-pending until every handle closes, so a replacement cannot be created at the path while
+/// this handle is open and the locked file is necessarily the path's file; other platforms are
+/// treated the same way.
+fn lock_file_is_current(file: &fs::File, path: &Path) -> Result<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let current = match fs::metadata(path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e.into()),
+        };
+        let owned = file.metadata()?;
+        Ok(current.dev() == owned.dev() && current.ino() == owned.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (file, path);
+        Ok(true)
     }
 }
 
@@ -615,16 +693,15 @@ fn resolved_path(path: &Path) -> PathBuf {
 }
 
 /// The segments directory name bound to a checkpoint file: the ordinary `checkpoint.json` keeps
-/// [`SEGMENTS_DIR_NAME`], any other checkpoint name gets its own directory, so one session can
-/// never clear segments owned by a paused checkpoint at a different path.
+/// [`SEGMENTS_DIR_NAME`], any other checkpoint name gets its own directory. The name is bound to
+/// the checkpoint's raw file name bytes (not a lossy display form), so two distinct checkpoints
+/// can never clear each other's segments.
 fn segments_dir_name_for(checkpoint_path: &Path) -> String {
     let file_name = checkpoint_path.file_name();
     if file_name.is_some_and(|n| n == CHECKPOINT_FILE_NAME) {
         return SEGMENTS_DIR_NAME.to_string();
     }
-    let raw = file_name.map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| checkpoint_path.to_string_lossy().into_owned());
-    let sanitized: String = raw.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '-' }).take(32).collect();
-    format!("segments-{sanitized}-{:016x}", segment_checksum(raw.as_bytes()))
+    format!("segments-{}-{:016x}", sanitized_checkpoint_name(checkpoint_path), segment_checksum(checkpoint_name_bytes(checkpoint_path)))
 }
 
 fn segments_dir_for(work_dir: &Path, checkpoint_path: &Path) -> PathBuf {
@@ -873,16 +950,20 @@ impl ResumableExportSession {
         if self.checkpoint.segments.is_empty() {
             return invalid("cannot finalize an export with no committed segments".to_string());
         }
-        // Cleanup removes the checkpoint and the segments directory; an output at either place
-        // would be published and then deleted, returning a path that does not exist. Output
-        // directly in the work directory (not the checkpoint) stays allowed.
+        // Cleanup removes the checkpoint, the owner lock and the segments directory; an output
+        // at any of those places would be published and then deleted (or would replace the lock's
+        // identity), returning success for a path that does not exist or is no longer ours.
+        // Output directly in the work directory (not the checkpoint) stays allowed.
         let resolved_output = resolved_path(&output_path);
         let segments_dir = self.segments_dir();
+        let lock_dir = lock_dir_for(&self.checkpoint_path);
         if resolved_output == resolved_path(&self.checkpoint_path)
             || resolved_output == resolved_path(&segments_dir)
             || resolved_output.starts_with(resolved_path(&segments_dir))
+            || resolved_output == resolved_path(&owner_lock_path(&self.checkpoint_path))
+            || resolved_output.starts_with(resolved_path(&lock_dir))
         {
-            return invalid("the output path is inside the session storage that finalize cleans up".to_string());
+            return invalid("the output path is the checkpoint, its owner lock, or inside the session storage finalize cleans up".to_string());
         }
         for s in &self.checkpoint.segments {
             if !segment_intact(&segments_dir.join(segment_file_name(s.index)), s)? {
@@ -948,7 +1029,12 @@ impl ResumableExportSession {
         let _ = fs::remove_file(&self.checkpoint_path);
         // The session is over, so its lock file can go too. The OS lock is held until `self`
         // drops; a crash instead leaves the file behind, and the next session locks it again.
-        let _ = fs::remove_file(owner_lock_path(&self.checkpoint_path));
+        // A contender that locked the unlinked file detects the replacement on acquisition.
+        let lock_path = owner_lock_path(&self.checkpoint_path);
+        let _ = fs::remove_file(&lock_path);
+        if let Some(lock_dir) = lock_path.parent() {
+            let _ = fs::remove_dir(lock_dir);
+        }
         // The session directory goes too when it is ours and now empty; a caller checkpoint
         // outside it or other files leave it in place.
         let _ = fs::remove_dir(&self.work_dir);
@@ -1311,6 +1397,109 @@ mod tests {
         assert_eq!(s.next_pts(), Some(5), "rejections left the session resumable");
         let out = s.finalize(work.join("out.bin")).unwrap();
         assert_eq!(fs::read(&out).unwrap(), b"inner", "output directly in the work directory is allowed");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finalize_refuses_the_owner_lock_path_as_output_and_stays_resumable() {
+        let dir = craft_media_testkit::private_dir("resumable-lock-output");
+        let work = dir.join("session");
+        let ck_path = work.join(CHECKPOINT_FILE_NAME);
+        let mut s = ResumableExportSession::create(&work).unwrap();
+        s.commit_segment(0, PtsRange::new(0, 5), b"bytes").unwrap();
+        assert!(matches!(s.finalize(owner_lock_path(&ck_path)), Err(Error::Invalid(_))), "the owner lock path itself");
+        let s = ResumableExportSession::resume(&ck_path).unwrap();
+        assert_eq!(s.next_pts(), Some(5), "the rejection left the session resumable");
+        let out = s.finalize(dir.join("out.bin")).unwrap();
+        assert_eq!(fs::read(&out).unwrap(), b"bytes");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_session_does_not_take_a_custom_checkpoint_at_the_ordinary_lock_name() {
+        let dir = craft_media_testkit::private_dir("resumable-lock-name");
+        let work = dir.join("session");
+        // Under a sibling `<checkpoint>.lock` scheme this path is exactly the ordinary
+        // checkpoint's lock file.
+        let custom = work.join("checkpoint.json.lock");
+        {
+            let mut a = ResumableExportSession::create_at(&work, &custom).unwrap();
+            a.commit_segment(0, PtsRange::new(0, 10), b"custom").unwrap();
+            a.pause().unwrap();
+        }
+        let mut b = ResumableExportSession::create(&work).unwrap();
+        b.commit_segment(0, PtsRange::new(0, 1), b"other").unwrap();
+        b.finalize(dir.join("other.bin")).unwrap();
+        let a = ResumableExportSession::resume(&custom).unwrap();
+        assert_eq!(a.next_segment_index(), Some(1));
+        assert_eq!(a.next_pts(), Some(10), "finalizing another export preserved the paused checkpoint");
+        let out = a.finalize(dir.join("custom.bin")).unwrap();
+        assert_eq!(fs::read(&out).unwrap(), b"custom");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn distinct_non_utf8_checkpoint_names_do_not_share_storage() {
+        let (a, b) = non_utf8_checkpoint_names();
+        assert_eq!(a.to_string_lossy(), b.to_string_lossy(), "the names differ only in bytes the display form loses");
+        let work = Path::new("work");
+        assert_ne!(
+            segments_dir_name_for(&work.join(&a)),
+            segments_dir_name_for(&work.join(&b)),
+            "segment storage is bound to the raw name, not its lossy display"
+        );
+        assert_ne!(owner_lock_path(&work.join(&a)), owner_lock_path(&work.join(&b)), "lock identities are distinct too");
+    }
+
+    #[cfg(unix)]
+    fn non_utf8_checkpoint_names() -> (OsString, OsString) {
+        use std::os::unix::ffi::OsStringExt;
+        (OsString::from_vec(b"clip-\xFF.json".to_vec()), OsString::from_vec(b"clip-\xFE.json".to_vec()))
+    }
+
+    #[cfg(windows)]
+    fn non_utf8_checkpoint_names() -> (OsString, OsString) {
+        use std::os::windows::ffi::OsStringExt;
+        // Unpaired surrogates: distinct UTF-16 units, one replacement character when displayed.
+        let name = |unit: u16| OsString::from_wide(&[0x63, 0x6C, 0x69, 0x70, 0x2D, unit, 0x2E, 0x6A, 0x73, 0x6F, 0x6E]);
+        (name(0xD800), name(0xDC00))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_on_a_replaced_owner_file_is_not_accepted() {
+        let dir = craft_media_testkit::private_dir("resumable-lock-identity");
+        let work = dir.join("session");
+        let ck_path = work.join(CHECKPOINT_FILE_NAME);
+        let first = ResumableExportSession::create(&work).unwrap();
+        let lock_path = owner_lock_path(&ck_path);
+        // A contender opens the lock file; a finalizer then unlinks it while still holding it,
+        // and a new session creates a fresh file at the same path.
+        let stale = fs::OpenOptions::new().read(true).write(true).open(&lock_path).unwrap();
+        fs::remove_file(&lock_path).unwrap();
+        let replacement = fs::OpenOptions::new().read(true).write(true).create_new(true).open(&lock_path).unwrap();
+        replacement.try_lock().unwrap();
+        drop(first);
+        stale.try_lock().unwrap();
+        assert!(!lock_file_is_current(&stale, &lock_path).unwrap(), "the stale handle does not own the file now at the path");
+        assert!(lock_file_is_current(&replacement, &lock_path).unwrap());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_does_not_own_a_path_that_names_another_file() {
+        let dir = craft_media_testkit::private_dir("resumable-lock-other");
+        let a_path = dir.join("a.lock");
+        let b_path = dir.join("b.lock");
+        let a = fs::OpenOptions::new().read(true).write(true).create_new(true).open(&a_path).unwrap();
+        let b = fs::OpenOptions::new().read(true).write(true).create_new(true).open(&b_path).unwrap();
+        a.try_lock().unwrap();
+        b.try_lock().unwrap();
+        assert!(lock_file_is_current(&a, &a_path).unwrap());
+        assert!(!lock_file_is_current(&a, &b_path).unwrap(), "a lock on one file does not own another path");
+        assert!(!lock_file_is_current(&a, &dir.join("missing.lock")).unwrap(), "a vanished path is not owned");
         let _ = fs::remove_dir_all(&dir);
     }
 
