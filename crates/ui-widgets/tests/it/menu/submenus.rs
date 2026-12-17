@@ -96,6 +96,25 @@ fn a_script_click_on_a_later_submenu_row_keeps_its_submenu_open_with_focus_on_th
     assert!(report.rect.is_positive(), "the submenu's row is on screen: {report:?}");
 }
 
+/// With the focus on a submenu row that a click opened, each Escape closes one level: the first the submenu, leaving
+/// the menu open with the focus on the row, the second the menu. Guards against an Escape that reached no level while
+/// the focus sat on the row below the open submenu, so the menu stayed open and swallowed the next click (craft-review
+/// comments: the filter's Checkmark submenu).
+#[trial]
+fn each_escape_at_a_clicked_submenu_row_closes_one_level() {
+    use egui::{Key, Modifiers};
+    let mut fixture = open_menu();
+    let recent = fixture.by_label("Recent").expect("the menu is open");
+    fixture.click(&recent).settle();
+    assert!(fixture.by_label("Report.txt").is_some(), "the click opens the submenu");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Report.txt").is_none(), "the first Escape closes the submenu");
+    assert!(fixture.by_label("Recent").is_some(), "the first Escape leaves the menu open");
+    assert_eq!(fixture.tree().name_of(fixture.tree().focused_key()), Some("Recent"), "the focus stays on the submenu's row");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Recent").is_none(), "the second Escape closes the menu");
+}
+
 /// A script's click on a submenu row keeps its submenu open while the pointer rests, unmoved since an earlier move,
 /// over another row of the menu: only the pointer's motion takes the level over. Guards against a resting pointer's
 /// row that shut the clicked row's submenu on the next frame (LoopCraft journey 2: Tools, then Transpose).
