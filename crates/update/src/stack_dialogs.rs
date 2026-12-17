@@ -180,7 +180,7 @@ impl Subject {
                         UpdateHeadLook::Icon => PictureSize::Icon,
                         UpdateHeadLook::Thumbnail => PictureSize::Thumb(ThumbSize::Medium),
                     };
-                    Picture::new("", self.icon_key(), &|| image.clone()).extent(extent).show(ui);
+                    Picture::new("", self.icon_key(), || image.clone()).extent(extent).show(ui);
                 }
                 None => {
                     let initial = self.name.chars().next().map_or_else(|| "A".to_owned(), String::from);

@@ -129,6 +129,9 @@ pub struct List<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// The rows' labels are document text at the document's font, size and alignment; UI text keeps its tokens.
     #[prop(name = "document_rows")]
     document: Option<DocumentRows>,
+    /// Shows `body` below the last row inside the list's scroll (`Collection::show_tail_body`).
+    #[prop(must_use, boxed = "FnMut(&mut Ui) + 'a")]
+    tail_body: Option<crate::tile_grid::grid::TailBody<'a>>,
     /// Once the list is as wide as two cells `aspect` times as wide as its first row is high, a tight token gap
     /// (`space.gap.tight`) apart, its rows keep that width and flow into columns: down a column as tall as the list
     /// shows, then on to the next column to the right; a column takes more rows only where the columns the width holds
@@ -192,6 +195,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
             ranked: false,
             group_heads: crate::tile_grid::GroupHeads::Titled,
             document: None,
+            tail_body: None,
             flow: None,
             flow_groups: false,
         }
@@ -480,6 +484,16 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Collection for List<'_, K> {
 
     fn accepts(&self, drag: &ListDrag<K>, over: Option<&K>, insert: usize) -> bool {
         self.accepts.as_ref().is_none_or(|test| test.passes(drag, over, insert))
+    }
+
+    fn has_tail_body(&self) -> bool {
+        self.tail_body.is_some()
+    }
+
+    fn show_tail_body(&mut self, ui: &mut Ui) {
+        if let Some(body) = self.tail_body.as_mut() {
+            body(ui);
+        }
     }
 
     fn accepts_move(&self, mv: &ReorderMove<K>) -> bool {

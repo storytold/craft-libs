@@ -33,7 +33,7 @@ pub use board::note_unfocused_keys_layer;
 pub(crate) use board::observe_fired;
 pub(crate) use board::publish as publish_for;
 pub(crate) use board::take as take_for_instance;
-pub(crate) use board::{app_runs_now, hold_runs_now, runs_now};
+pub(crate) use board::{app_runs_now, binds_now, hold_runs_now, runs_now, typing_keeps};
 pub(crate) use board::{
     begin, binds_scoped, edit_chords, end, install, note_focus, register_instance, set_input, take_declined, take_delivered, take_dimmed, take_fired,
     window_shortcuts,

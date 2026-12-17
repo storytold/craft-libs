@@ -274,6 +274,13 @@ pub struct EyedropperRing {
 
 /// The pipette icon's tip, in the icon's own 24-unit box.
 pub(super) const HOTSPOT: [f32; 2] = [2.0, 22.0];
+
+/// The one eyedropper tool cursor, with its hotspot: the eyedropper tool, the dropper and the armed screen picker show
+/// it.
+pub fn eyedropper_cursor() -> PaintedCursor {
+    PaintedCursor::tool(IconId::new("eyedropper"), Vec2::from(HOTSPOT), None)
+}
+
 /// The radius of the ring's see-through centre in points.
 const RING_INNER_RADIUS: f32 = 71.0;
 /// Where the colour band ends and the grey band starts, in points.
@@ -509,7 +516,7 @@ impl CanvasTool for EyedropperTool<'_> {
         if self.crosshair || cx.precise() {
             return PaintedCursor::Crosshair.into();
         }
-        PaintedCursor::tool(IconId::new("eyedropper"), Vec2::from(HOTSPOT), None).into()
+        eyedropper_cursor().into()
     }
 
     /// The drag scrolls by itself, one step per pointer move ([`CanvasTool::drag`]), not by the host's timer.

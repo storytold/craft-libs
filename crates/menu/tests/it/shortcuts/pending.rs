@@ -329,9 +329,11 @@ fn the_stored_key_rule_changes_the_chord_before_it_is_checked() {
     let mut rig = Rig::tuned(Platform::Windows, |options| {
         options.cell_edit = CellEdit::Pending;
         options.stored_key = Some(Box::new(|def, mut binding| {
-            let mods = &mut binding.trigger.chord.mods;
-            if matches!(def.kind, craft_keymap::CommandKind::Tool { .. }) && mods.shift && !mods.cmd && !mods.ctrl && !mods.alt {
-                mods.shift = false;
+            if let craft_keymap::Trigger::Keys { chord, .. } = &mut binding.trigger {
+                let mods = &mut chord.mods;
+                if matches!(def.kind, craft_keymap::CommandKind::Tool { .. }) && mods.shift && !mods.cmd && !mods.ctrl && !mods.alt {
+                    mods.shift = false;
+                }
             }
             binding
         }));
