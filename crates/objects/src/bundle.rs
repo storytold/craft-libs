@@ -16,6 +16,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use craft_document_bundle::Spec;
 use kurbo::{Affine, Rect, Size};
+use serde::de::value::{MapAccessDeserializer, MapDeserializer};
+use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -123,49 +125,43 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Decoded, Error> {
     if !craft_document_bundle::starts_with_mimetype(bytes, SPEC) {
         return Err(Error::NotObjects);
     }
-    let package = craft_document_bundle::read_with_limits(bytes, VERSION.major, SPEC, limits.bundle).map_err(|e| match e {
+    let package = craft_document_bundle::read_raw_with_limits(bytes, VERSION.major, SPEC, limits.bundle).map_err(|e| match e {
         craft_document_bundle::Error::TooNew(major) => Error::Major(major),
         e => Error::Bundle(e),
     })?;
-    let mut document = package.document;
-    let object = document.as_object_mut().ok_or_else(|| Error::Json("the document is not an object".into()))?;
-    let version: Version = serde_json::from_value(object.remove("version").unwrap_or_default())?;
-    if version.major != VERSION.major {
-        return Err(Error::Major(version.major.into()));
+    if package.document.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(Error::Json("the document is not an object".into()));
     }
-    let requires: Vec<String> = serde_json::from_value(object.remove("requires").unwrap_or_else(|| Value::Array(Vec::new())))?;
-    if let Some(name) = unknown_requirement(&requires) {
+    // The version and requirements are read on their own first, so a document of another major
+    // version or with an unknown requirement is refused as such whatever else it holds.
+    let head: HeadIn = serde_json::from_slice(&package.document)?;
+    if head.version.major != VERSION.major {
+        return Err(Error::Major(head.version.major.into()));
+    }
+    if let Some(name) = unknown_requirement(&head.requires) {
         return Err(Error::UnknownRequirement(name.to_owned()));
     }
-    let nodes = match object.remove("nodes") {
-        Some(Value::Array(nodes)) => nodes,
-        None => Vec::new(),
-        Some(_) => return Err(Error::Json("nodes is not a list".into())),
-    };
-    within(Limit::Nodes, nodes.len(), limits.nodes)?;
-    let stories = match object.remove("stories") {
-        Some(Value::Array(stories)) => stories,
-        None => Vec::new(),
-        Some(_) => return Err(Error::Json("stories is not a list".into())),
-    };
-    let header: DocumentIn = serde_json::from_value(document)?;
-    within(Limit::Assets, header.assets.len(), limits.assets)?;
-    let stories = parse_stories(stories, limits)?;
-    let table = parse_nodes(nodes, limits.anchors)?;
-    let assets = collect_assets(header.assets, package.assets)?;
-    let (nodes, unreached) = build_tree(table, &header.roots, limits.depth)?;
+    let document: DocumentIn = serde_json::from_slice(&package.document)?;
+    drop(package.document);
+    within(Limit::Nodes, document.nodes.len(), limits.nodes)?;
+    within(Limit::Assets, document.assets.len(), limits.assets)?;
+    story_limits(&document.stories, limits)?;
+    anchor_limit(&document.nodes, limits.anchors)?;
+    let DocumentIn { generator, source, page, bounds, profiles, swatches, fonts, char_styles, para_styles, stories, assets, roots, nodes } = document;
+    let assets = collect_assets(assets, package.assets)?;
+    let (nodes, unreached) = build_tree(nodes, &roots, limits.depth)?;
     let mut payload = Payload {
-        version,
-        requires,
-        generator: header.generator,
-        source: header.source,
-        page: header.page,
-        bounds: header.bounds,
-        profiles: header.profiles,
-        swatches: header.swatches,
-        fonts: header.fonts,
-        char_styles: header.char_styles,
-        para_styles: header.para_styles,
+        version: head.version,
+        requires: head.requires,
+        generator,
+        source,
+        page,
+        bounds,
+        profiles,
+        swatches,
+        fonts,
+        char_styles,
+        para_styles,
         stories,
         nodes,
         assets,
@@ -310,6 +306,14 @@ enum KindOut<'a> {
 }
 
 #[derive(Deserialize)]
+struct HeadIn {
+    version: Version,
+    #[serde(default)]
+    requires: Vec<String>,
+}
+
+/// The document past its [`HeadIn`], whose fields it skips.
+#[derive(Deserialize)]
 struct DocumentIn {
     generator: Generator,
     #[serde(default)]
@@ -332,6 +336,10 @@ struct DocumentIn {
     assets: BTreeMap<AssetId, AssetIn>,
     #[serde(default)]
     roots: Vec<NodeId>,
+    #[serde(default)]
+    stories: Vec<Story>,
+    #[serde(default)]
+    nodes: Vec<NodeIn>,
 }
 
 #[derive(Deserialize)]
@@ -339,6 +347,7 @@ struct AssetIn {
     mime: String,
 }
 
+/// One entry of the flat node list, with its members still as ids.
 #[derive(Deserialize)]
 struct NodeIn {
     id: NodeId,
@@ -357,8 +366,8 @@ struct NodeIn {
     #[serde(default)]
     requires: Vec<String>,
     #[serde(default)]
-    fallback: Option<Value>,
-    kind: Value,
+    fallback: Option<FallbackIn>,
+    kind: KindIn,
 }
 
 #[derive(Deserialize)]
@@ -393,44 +402,91 @@ enum KindIn {
     Unknown(String),
 }
 
-enum FallbackRef {
+impl KindIn {
+    /// The kind named `name`, read from the rest of its object. A name this crate does not know is
+    /// kept for the report; `unknown` names its kind in its `kind` field.
+    fn read<'de, A: MapAccess<'de>>(name: &str, mut map: A) -> Result<Self, A::Error> {
+        fn rest<'de, T: Deserialize<'de>, A: MapAccess<'de>>(map: A) -> Result<T, A::Error> {
+            T::deserialize(MapAccessDeserializer::new(map))
+        }
+        Ok(match name {
+            "group" => Self::Group(rest(map)?),
+            "path" => Self::Path(rest(map)?),
+            "image" => Self::Image(rest(map)?),
+            "text" => Self::Text(rest(map)?),
+            "unknown" => {
+                let mut kind = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "kind" {
+                        kind = Some(map.next_value::<Value>()?);
+                    } else {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+                Self::Unknown(kind.as_ref().and_then(Value::as_str).unwrap_or("unknown").to_owned())
+            }
+            _ => {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Self::Unknown(name.to_owned())
+            }
+        })
+    }
+}
+
+/// A kind is read as it streams when `type` is its first key, as this crate writes it. Otherwise
+/// that one kind object is buffered to find its `type`.
+impl<'de> Deserialize<'de> for KindIn {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Kind;
+        impl<'de> Visitor<'de> for Kind {
+            type Value = KindIn;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a node kind object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<KindIn, A::Error> {
+                let mut object = serde_json::Map::new();
+                if let Some(first) = map.next_key::<String>()? {
+                    let value: Value = map.next_value()?;
+                    if let ("type", Some(name)) = (first.as_str(), value.as_str()) {
+                        return KindIn::read(name, map);
+                    }
+                    object.insert(first, value);
+                }
+                while let Some((key, value)) = map.next_entry::<String, Value>()? {
+                    object.insert(key, value);
+                }
+                let name =
+                    object.get("type").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| de::Error::custom("the node kind has no type"))?;
+                KindIn::read(&name, MapDeserializer::new(object.into_iter())).map_err(de::Error::custom)
+            }
+        }
+        deserializer.deserialize_map(Kind)
+    }
+}
+
+/// A node's fallback. A fallback is known by its key; any other form is one this crate does not
+/// know, and counts as none.
+enum FallbackIn {
     Nodes(Vec<NodeId>),
     Image { asset: AssetId, transform: Affine },
+    Unknown,
 }
 
-/// One entry of the flat node list, with its members still as ids.
-struct Entry {
-    head: NodeIn,
-    kind: KindIn,
-    fallback: Option<FallbackRef>,
-}
-
-impl Entry {
-    fn parse(value: Value) -> Result<Self, Error> {
-        let mut head: NodeIn = serde_json::from_value(value)?;
-        let kind = std::mem::take(&mut head.kind);
-        let name = kind.get("type").and_then(Value::as_str).map(str::to_owned);
-        let name = name.ok_or_else(|| Error::Json(format!("node {} has no kind type", head.id)))?;
-        let kind = match name.as_str() {
-            "group" => KindIn::Group(serde_json::from_value(kind)?),
-            "path" => KindIn::Path(serde_json::from_value(kind)?),
-            "image" => KindIn::Image(serde_json::from_value(kind)?),
-            "text" => KindIn::Text(serde_json::from_value(kind)?),
-            "unknown" => KindIn::Unknown(kind.get("kind").and_then(Value::as_str).unwrap_or("unknown").to_owned()),
-            _ => KindIn::Unknown(name),
-        };
-        // A fallback is known by its key; any other form is one this crate does not know, and counts as none.
-        let fallback = match head.fallback.take() {
-            Some(value) if value.get("nodes").is_some() => Some(FallbackRef::Nodes(serde_json::from_value::<NodesFallbackIn>(value)?.nodes)),
-            Some(value) if value.get("asset").is_some() => {
-                let image: ImageFallbackIn = serde_json::from_value(value)?;
-                Some(FallbackRef::Image { asset: image.asset, transform: image.transform.unwrap_or(Affine::IDENTITY) })
-            }
-            _ => None,
-        };
-        Ok(Self { head, kind, fallback })
+impl<'de> Deserialize<'de> for FallbackIn {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        Ok(if value.get("nodes").is_some() {
+            Self::Nodes(serde_json::from_value::<NodesFallbackIn>(value).map_err(de::Error::custom)?.nodes)
+        } else if value.get("asset").is_some() {
+            let image: ImageFallbackIn = serde_json::from_value(value).map_err(de::Error::custom)?;
+            Self::Image { asset: image.asset, transform: image.transform.unwrap_or(Affine::IDENTITY) }
+        } else {
+            Self::Unknown
+        })
     }
+}
 
+impl NodeIn {
     fn anchors(&self) -> usize {
         let subpaths = match &self.kind {
             KindIn::Path(path) => path.subpaths.as_slice(),
@@ -449,7 +505,7 @@ impl Entry {
             _ => &[],
         };
         let fallback = match &self.fallback {
-            Some(FallbackRef::Nodes(nodes)) => nodes.as_slice(),
+            Some(FallbackIn::Nodes(nodes)) => nodes.as_slice(),
             _ => &[],
         };
         children.iter().chain(fallback).copied()
@@ -469,54 +525,46 @@ impl Entry {
             KindIn::Unknown(kind) => NodeKind::Unknown { kind },
         };
         let fallback = match self.fallback {
-            None => None,
-            Some(FallbackRef::Nodes(nodes)) => Some(Fallback::Nodes(nodes.into_iter().map(&mut *take).collect::<Result<_, _>>()?)),
-            Some(FallbackRef::Image { asset, transform }) => Some(Fallback::Image { asset, transform }),
+            None | Some(FallbackIn::Unknown) => None,
+            Some(FallbackIn::Nodes(nodes)) => Some(Fallback::Nodes(nodes.into_iter().map(&mut *take).collect::<Result<_, _>>()?)),
+            Some(FallbackIn::Image { asset, transform }) => Some(Fallback::Image { asset, transform }),
         };
-        let h = self.head;
         Ok(Node {
-            id: h.id,
-            name: h.name,
-            visible: h.visible,
-            locked: h.locked,
-            opacity: h.opacity,
-            blend: h.blend,
-            transform: h.transform,
-            requires: h.requires,
+            id: self.id,
+            name: self.name,
+            visible: self.visible,
+            locked: self.locked,
+            opacity: self.opacity,
+            blend: self.blend,
+            transform: self.transform,
+            requires: self.requires,
             fallback,
             kind,
         })
     }
 }
 
-/// Parse the flat node list one node at a time, refusing it once its anchors pass `max_anchors`.
-fn parse_nodes(nodes: Vec<Value>, max_anchors: usize) -> Result<Vec<Entry>, Error> {
+/// Refuse the flat node list once its anchors pass `max_anchors`.
+fn anchor_limit(nodes: &[NodeIn], max_anchors: usize) -> Result<(), Error> {
     let mut anchors = 0usize;
-    let mut table = Vec::with_capacity(nodes.len());
-    for value in nodes {
-        let entry = Entry::parse(value)?;
-        anchors = anchors.saturating_add(entry.anchors());
+    for node in nodes {
+        anchors = anchors.saturating_add(node.anchors());
         within(Limit::Anchors, anchors, max_anchors)?;
-        table.push(entry);
     }
-    Ok(table)
+    Ok(())
 }
 
-/// Parse the stories one at a time, refusing them once their text bytes pass
-/// [`Limits::text_bytes`] or their runs and paragraphs pass [`Limits::runs`]. Each story's counts
-/// are read from its JSON before the story is built.
-fn parse_stories(stories: Vec<Value>, limits: &Limits) -> Result<Vec<Story>, Error> {
+/// Refuse the stories once their text bytes pass [`Limits::text_bytes`] or their runs and
+/// paragraphs pass [`Limits::runs`].
+fn story_limits(stories: &[Story], limits: &Limits) -> Result<(), Error> {
     let (mut text_bytes, mut runs) = (0usize, 0usize);
-    let mut parsed = Vec::with_capacity(stories.len());
-    for value in stories {
-        let len = |key: &str| value.get(key).and_then(Value::as_array).map_or(0, Vec::len);
-        text_bytes = text_bytes.saturating_add(value.get("text").and_then(Value::as_str).map_or(0, str::len));
-        runs = runs.saturating_add(len("runs")).saturating_add(len("paragraphs"));
+    for story in stories {
+        text_bytes = text_bytes.saturating_add(story.text.len());
+        runs = runs.saturating_add(story.runs.len()).saturating_add(story.paragraphs.len());
         within(Limit::TextBytes, text_bytes, limits.text_bytes)?;
         within(Limit::Runs, runs, limits.runs)?;
-        parsed.push(serde_json::from_value(value)?);
     }
-    Ok(parsed)
+    Ok(())
 }
 
 fn collect_assets(declared: BTreeMap<AssetId, AssetIn>, read: Vec<(String, Vec<u8>)>) -> Result<Assets, Error> {
@@ -533,11 +581,11 @@ fn collect_assets(declared: BTreeMap<AssetId, AssetIn>, read: Vec<(String, Vec<u
 /// once, so the nodes reached form a tree; nodes nothing lists (members of an unknown kind or of a
 /// fallback of an unknown form) are left out, and their ids returned. Depth is checked while
 /// walking, before any node is built.
-fn build_tree(table: Vec<Entry>, roots: &[NodeId], max_depth: usize) -> Result<(Vec<Node>, HashSet<NodeId>), Error> {
+fn build_tree(table: Vec<NodeIn>, roots: &[NodeId], max_depth: usize) -> Result<(Vec<Node>, HashSet<NodeId>), Error> {
     let mut index = HashMap::with_capacity(table.len());
     for (i, entry) in table.iter().enumerate() {
-        if index.insert(entry.head.id, i).is_some() {
-            return Err(Error::DuplicateNode(entry.head.id));
+        if index.insert(entry.id, i).is_some() {
+            return Err(Error::DuplicateNode(entry.id));
         }
     }
     let mut listed = vec![false; table.len()];
@@ -561,9 +609,9 @@ fn build_tree(table: Vec<Entry>, roots: &[NodeId], max_depth: usize) -> Result<(
             stack.push((claim(id)?, depth + 1));
         }
     }
-    let unreached = table.iter().zip(&listed).filter(|(_, seen)| !**seen).map(|(entry, _)| entry.head.id).collect();
+    let unreached = table.iter().zip(&listed).filter(|(_, seen)| !**seen).map(|(entry, _)| entry.id).collect();
     // Members come after their owner in `order`, so building it backwards builds them first.
-    let mut entries: Vec<Option<Entry>> = table.into_iter().map(Some).collect();
+    let mut entries: Vec<Option<NodeIn>> = table.into_iter().map(Some).collect();
     let mut built: Vec<Option<Node>> = std::iter::repeat_with(|| None).take(entries.len()).collect();
     let take = |built: &mut Vec<Option<Node>>, id: NodeId| {
         index.get(&id).and_then(|i| built.get_mut(*i)).and_then(Option::take).ok_or(Error::MissingNode(id))

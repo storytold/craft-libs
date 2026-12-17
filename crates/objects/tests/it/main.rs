@@ -102,6 +102,18 @@ fn each_limit_refuses_a_payload_over_it() {
     assert!(matches!(decode(&bytes, &tight), Err(Error::Bundle(_))));
 }
 
+#[test]
+fn text_limits_count_a_story_written_as_a_list() {
+    let mut doc = text_document();
+    let story = doc["stories"][0].clone();
+    doc["stories"] = json!([[story["text"], story["paragraphs"], story["runs"], story["frames"]]]);
+    let bytes = bundle_bytes(&serde_json::to_vec(&doc).unwrap(), 1, &[("0", fixtures::PNG_1X1)]);
+    assert!(decode(&bytes, &Limits::DEFAULT).is_ok(), "a story as a list decodes");
+    for (limit, limits) in [(Limit::TextBytes, Limits { text_bytes: 3, ..Limits::DEFAULT }), (Limit::Runs, Limits { runs: 3, ..Limits::DEFAULT })] {
+        assert_eq!(decode(&bytes, &limits), Err(Error::Limit { limit, max: 3 }));
+    }
+}
+
 /// `depth` groups, each inside the one before, around one path.
 fn nested_groups(depth: u32) -> Payload {
     let mut node = Node::new(
