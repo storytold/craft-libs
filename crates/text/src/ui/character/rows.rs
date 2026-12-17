@@ -675,6 +675,7 @@ pub(crate) fn family_field_keyed(
             let mut field = FontPicker::new(words.family.clone(), Bind::given(value.clone()), source.catalog)
                 .search_styles(source.search_styles)
                 .emoji_section(source.emoji_section)
+                .escape_leaves(source.escape_leaves)
                 .served(source.served)
                 .sets(source.sets)
                 .scripts(source.scripts)
