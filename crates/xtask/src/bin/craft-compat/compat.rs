@@ -85,6 +85,8 @@ pub struct TestSummary {
     pub executed_tests: BTreeSet<String>,
     pub harnesses_started: usize,
     pub harnesses_completed: usize,
+    failed_harnesses: usize,
+    cargo_failed_targets: Option<usize>,
     pub build_failed: bool,
 }
 
@@ -365,8 +367,7 @@ pub fn parse_test_summary(output: &[u8]) -> TestSummary {
     let text = String::from_utf8_lossy(output);
     let mut summary = TestSummary { build_failed: text.lines().any(|line| line.starts_with("error: could not compile ")), ..Default::default() };
 
-    // Parse individual failed test lines: "test tests::my_test ... FAILED"
-    // Libtest consistently formats failed test executions with this exact prefix and suffix.
+    // Libtest prints ignored tests too, but only passed and failed tests executed.
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("running ") && (trimmed.ends_with(" tests") || trimmed.ends_with(" test")) {
@@ -374,7 +375,7 @@ pub fn parse_test_summary(output: &[u8]) -> TestSummary {
         }
         if let Some(rest) = trimmed.strip_prefix("test ")
             && let Some((name, result)) = rest.rsplit_once(" ... ")
-            && matches!(result, "ok" | "FAILED" | "ignored")
+            && matches!(result, "ok" | "FAILED")
         {
             let identity = if summary.harnesses_started == 0 { name.to_string() } else { format!("{}:{name}", summary.harnesses_started) };
             summary.executed_tests.insert(identity.clone());
@@ -384,6 +385,16 @@ pub fn parse_test_summary(output: &[u8]) -> TestSummary {
         }
         if trimmed.starts_with("test result:") {
             summary.harnesses_completed += 1;
+            if trimmed.starts_with("test result: FAILED.") {
+                summary.failed_harnesses += 1;
+            }
+        }
+        if let Some(count) =
+            trimmed.strip_prefix("error: ").and_then(|line| line.strip_suffix(" targets failed:")).and_then(|count| count.parse().ok())
+        {
+            summary.cargo_failed_targets = Some(count);
+        } else if trimmed.starts_with("error: test failed, to rerun pass ") {
+            summary.cargo_failed_targets = Some(1);
         }
     }
 
@@ -438,7 +449,10 @@ pub fn classify_outcome_with_status(
 
 /// Reject aborted harnesses and partial failure-identity extraction.
 fn complete_summary(summary: &TestSummary) -> bool {
-    !summary.build_failed && summary.harnesses_started == summary.harnesses_completed && summary.failed_tests.len() == summary.failed
+    !summary.build_failed
+        && summary.harnesses_started == summary.harnesses_completed
+        && summary.failed_tests.len() == summary.failed
+        && summary.cargo_failed_targets.is_none_or(|count| count == summary.failed_harnesses)
 }
 
 pub fn classify_outcome(baseline: Option<&TestSummary>, candidate: &TestSummary) -> CompatStatus {
@@ -609,22 +623,27 @@ impl Run<'_> {
         Ok((checkout, false))
     }
 
-    fn prepare(&mut self, row: &mut ConsumerReport, crates: &BTreeMap<String, CandidateCrate>) -> Result<PathBuf, PhaseError> {
+    fn prepare(&mut self, row: &mut ConsumerReport, crates: &BTreeMap<String, CandidateCrate>) -> Result<(), PhaseError> {
         row.consumer_commit = resolve_commit(&self.config.consumer, "HEAD").map_err(infrastructure)?;
         let lock = git_output(&self.config.consumer, &["show", &format!("{}:Cargo.lock", row.consumer_commit)]).map_err(infrastructure)?;
         row.pinned_craft_crates = parse_pinned_craft_crates(&lock);
         let contents = generate_patch_config(&row.pinned_craft_crates, crates).map_err(|missing| incomplete_patch(missing.join(", ")))?;
         fs::write(self.dir.join("patch.toml"), contents).map_err(|e| infrastructure(format!("write patch configuration: {e}")))?;
-        let checkout = self.dir.join("consumer");
-        self.worktrees.create(&self.config.consumer, &checkout, &row.consumer_commit).map_err(infrastructure)?;
+        Ok(())
+    }
+
+    fn consumer_checkout(&mut self, name: &str, commit: &str) -> Result<PathBuf, PhaseError> {
+        let checkout = self.dir.join(name);
+        self.worktrees.create(&self.config.consumer, &checkout, commit).map_err(infrastructure)?;
         Ok(checkout)
     }
 
-    fn baseline(&self, checkout: &Path, row: &mut ConsumerReport) -> Result<Option<Phase>, PhaseError> {
+    fn baseline(&mut self, row: &mut ConsumerReport) -> Result<Option<Phase>, PhaseError> {
         if self.config.skip_baseline {
             return Ok(None);
         }
-        let baseline = Phase::run(checkout, &self.config.target_package, &self.dir.join("target"), None).map_err(|detail| {
+        let checkout = self.consumer_checkout("baseline-consumer", &row.consumer_commit)?;
+        let baseline = Phase::run(&checkout, &self.config.target_package, &self.dir.join("target"), None).map_err(|detail| {
             row.baseline_result = CompatStatus::InfrastructureFailure.to_string();
             infrastructure(detail)
         })?;
@@ -632,10 +651,11 @@ impl Run<'_> {
         Ok(Some(baseline))
     }
 
-    fn candidate(&self, checkout: &Path, row: &ConsumerReport, crates: &BTreeMap<String, CandidateCrate>) -> Result<Phase, PhaseError> {
+    fn candidate(&mut self, row: &ConsumerReport, crates: &BTreeMap<String, CandidateCrate>) -> Result<Phase, PhaseError> {
+        let checkout = self.consumer_checkout("candidate-consumer", &row.consumer_commit)?;
         let patch = self.dir.join("patch.toml");
-        self.verify(checkout, &patch, row, crates)?;
-        Phase::run(checkout, &self.config.target_package, &self.dir.join("target"), Some(&patch)).map_err(infrastructure)
+        self.verify(&checkout, &patch, row, crates)?;
+        Phase::run(&checkout, &self.config.target_package, &self.dir.join("target"), Some(&patch)).map_err(infrastructure)
     }
 
     fn verify(&self, checkout: &Path, patch: &Path, row: &ConsumerReport, crates: &BTreeMap<String, CandidateCrate>) -> Result<(), PhaseError> {
@@ -647,9 +667,9 @@ impl Run<'_> {
     }
 
     fn compare(&mut self, row: &mut ConsumerReport, crates: &BTreeMap<String, CandidateCrate>) -> Result<CompatStatus, PhaseError> {
-        let checkout = self.prepare(row, crates)?;
-        let baseline = self.baseline(&checkout, row)?;
-        let candidate = self.candidate(&checkout, row, crates)?;
+        self.prepare(row, crates)?;
+        let baseline = self.baseline(row)?;
+        let candidate = self.candidate(row, crates)?;
         row.candidate(&candidate);
         Ok(classify_outcome_with_status(
             baseline.as_ref().map(|phase| &phase.summary),
@@ -1184,6 +1204,67 @@ craft-ui v0.1.0 (/path/to/candidate/crates/ui)
     }
 
     #[test]
+    fn candidate_cannot_turn_an_executed_test_into_an_ignored_test() {
+        let base = parse_test_summary(b"running 2 tests\ntest a ... ok\ntest b ... ok\ntest result: ok. 2 passed; 0 failed; 0 ignored");
+        for ignored in ["ignored", "ignored, skipped by configuration"] {
+            let candidate = parse_test_summary(
+                format!("running 2 tests\ntest a ... ok\ntest b ... {ignored}\ntest result: ok. 1 passed; 0 failed; 1 ignored").as_bytes(),
+            );
+            assert_eq!(candidate.ignored, 1);
+            assert_eq!(classify_outcome_with_status(Some(&base), true, &candidate, true), CompatStatus::InfrastructureFailure);
+        }
+    }
+
+    #[test]
+    fn candidate_checkout_is_unaffected_by_baseline_fixture_writes() {
+        let root = reserve_run_dir(&std::env::temp_dir()).unwrap();
+        let consumer = root.join("consumer");
+        let scratch = root.join("run");
+        fs::create_dir_all(consumer.join("src")).unwrap();
+        fs::create_dir(&scratch).unwrap();
+        fs::write(consumer.join("Cargo.toml"), "[workspace]\n[package]\nname = \"compat-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n")
+            .unwrap();
+        fs::write(consumer.join("fixture.txt"), "original").unwrap();
+        fs::write(
+            consumer.join("src/lib.rs"),
+            r#"#[test] fn updates_fixture() {
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixture.txt");
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
+                std::fs::write(path, "changed").unwrap();
+            }"#,
+        )
+        .unwrap();
+        assert!(Command::new("cargo").current_dir(&consumer).args(["generate-lockfile", "--offline"]).output().unwrap().status.success());
+        for args in [
+            vec!["init"],
+            vec!["add", "."],
+            vec!["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-m", "fixture"],
+        ] {
+            assert!(Command::new("git").current_dir(&consumer).args(args).output().unwrap().status.success());
+        }
+        let config = CompatConfig {
+            candidate_revision: "HEAD".into(),
+            consumer: consumer.clone(),
+            target_package: "compat-fixture".into(),
+            skip_baseline: false,
+            json_output: false,
+            output_file: None,
+        };
+        let mut run = super::Run { dir: &scratch, config: &config, worktrees: WorktreeGuard::new() };
+        let mut row = super::ConsumerReport::new(&config);
+        row.consumer_commit = super::resolve_commit(&consumer, "HEAD").unwrap();
+        let baseline = run.baseline(&mut row).unwrap().unwrap();
+        let candidate_checkout = run.consumer_checkout("candidate-consumer", &row.consumer_commit).unwrap();
+        let candidate = super::Phase::run(&candidate_checkout, "compat-fixture", &scratch.join("target"), None).unwrap();
+        assert!(run.cleanup().is_empty());
+        assert_eq!(fs::read_to_string(consumer.join("fixture.txt")).unwrap(), "original");
+        fs::remove_dir_all(root).unwrap();
+        assert!(baseline.success);
+        assert!(candidate.success);
+        assert_eq!(candidate.summary.executed_tests, baseline.summary.executed_tests);
+    }
+
+    #[test]
     fn real_cargo_runs_later_executables_after_a_failure() {
         let parent = std::env::temp_dir().join("craft-compat-cargo-fixtures");
         fs::create_dir_all(&parent).unwrap();
@@ -1208,6 +1289,36 @@ craft-ui v0.1.0 (/path/to/candidate/crates/ui)
             assert_eq!(classify_outcome_with_status(Some(&summary), false, &summary, false), CompatStatus::BaselineFailure);
         }
         fs::remove_dir_all(&fixture).unwrap();
+    }
+
+    #[test]
+    fn a_silent_executable_failure_is_not_a_known_baseline_failure() {
+        let root = reserve_run_dir(&std::env::temp_dir()).unwrap();
+        fs::create_dir(root.join("src")).unwrap();
+        fs::create_dir(root.join("tests")).unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\n[package]\nname = \"compat-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[[test]]\nname = \"custom\"\nharness = false\n",
+        )
+        .unwrap();
+        fs::write(root.join("src/lib.rs"), "#[test] fn known_failure() { panic!(\"known failure\"); }").unwrap();
+        let custom = root.join("tests/custom.rs");
+        fs::write(&custom, "fn main() {}").unwrap();
+        assert!(Command::new("cargo").current_dir(&root).args(["generate-lockfile", "--offline"]).output().unwrap().status.success());
+        let baseline = super::Phase::run(&root, "compat-fixture", &root.join("target"), None).unwrap();
+        fs::write(&custom, "fn main() { std::process::exit(1); }").unwrap();
+        let candidate = super::Phase::run(&root, "compat-fixture", &root.join("target"), None).unwrap();
+        fs::remove_dir_all(root).unwrap();
+
+        assert!(!baseline.success);
+        assert!(!candidate.success);
+        assert_eq!(baseline.summary.failed_tests, candidate.summary.failed_tests);
+        assert_eq!(baseline.summary.cargo_failed_targets, Some(1), "{:?}", baseline.diagnostic);
+        assert_eq!(candidate.summary.cargo_failed_targets, Some(2), "{:?}", candidate.diagnostic);
+        assert_eq!(
+            classify_outcome_with_status(Some(&baseline.summary), baseline.success, &candidate.summary, candidate.success),
+            CompatStatus::InfrastructureFailure,
+        );
     }
 
     #[test]
