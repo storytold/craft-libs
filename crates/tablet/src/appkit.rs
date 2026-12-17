@@ -118,6 +118,8 @@ pub struct State {
     pub wheels: bool,
     /// The tools in proximity, by `deviceID`.
     tools: [Option<(usize, Tool)>; TOOLS],
+    /// Only observed rotation evidence for this tool visit; zero alone is unknown.
+    rotations: [Option<(usize, bool)>; TOOLS],
 }
 
 /// How many tools near at once keep their own kind; past that, one is forgotten and its points read as the last tool
@@ -132,6 +134,23 @@ enum Tool {
 }
 
 impl State {
+    /// [`State::handle`] with rotation evidence scoped to the same device and proximity visit.
+    /// AppKit exposes no rotation capability bit, so a finite zero alone stays unknown.
+    pub fn handle_reading(&mut self, e: &RawEvent) -> crate::ReadingUpdate {
+        match self.handle(e) {
+            Update::Keep => crate::ReadingUpdate::Keep,
+            Update::Set(sample) => crate::ReadingUpdate::Set(sample.map(|sample| {
+                // An invalid point is unavailable now, but cannot erase confirmed ability for this visit.
+                let available = if e.rotation.is_finite() {
+                    self.rotations.iter().flatten().find(|(id, _)| *id == e.device_id).map(|(_, available)| *available)
+                } else {
+                    Some(false)
+                };
+                crate::Reading::new(sample, available)
+            })),
+        }
+    }
+
     /// Map one event.
     pub fn handle(&mut self, e: &RawEvent) -> Update {
         use event_type::{
@@ -165,6 +184,17 @@ impl State {
             if matches!(e.kind, LEFT_MOUSE_UP | RIGHT_MOUSE_UP | OTHER_MOUSE_UP) {
                 return Update::Keep;
             }
+            if e.rotation.is_finite() && e.rotation != 0.0 {
+                let available = true;
+                if let Some(slot) = self.rotations.iter_mut().find(|slot| slot.is_some_and(|(id, _)| id == e.device_id)) {
+                    *slot = Some((e.device_id, available));
+                } else if let Some(slot) = self.rotations.iter_mut().find(|slot| slot.is_none()) {
+                    *slot = Some((e.device_id, available));
+                } else {
+                    self.rotations.rotate_left(1);
+                    self.rotations[TOOLS - 1] = Some((e.device_id, available));
+                }
+            }
             self.wheels |= e.tangential.is_finite() && e.tangential != 0.0;
             let mut sample = self.sample(e).sample();
             // -1..1 → 0..1; a value that is not a number is half way.
@@ -176,6 +206,7 @@ impl State {
 
     fn proximity(&mut self, e: &RawEvent) -> Update {
         self.wheels = false;
+        self.rotations.iter_mut().filter(|slot| slot.is_some_and(|(id, _)| id == e.device_id)).for_each(|slot| *slot = None);
         self.tools.iter_mut().filter(|t| t.is_some_and(|(id, _)| id == e.device_id)).for_each(|t| *t = None);
         if !e.entering {
             self.eraser = false;
@@ -187,6 +218,9 @@ impl State {
             _ => Tool::Pen,
         };
         if self.tools.iter().all(Option::is_some) {
+            if let Some((forgotten, _)) = self.tools[0] {
+                self.rotations.iter_mut().filter(|slot| slot.is_some_and(|(id, _)| id == forgotten)).for_each(|slot| *slot = None);
+            }
             self.tools.rotate_left(1);
             self.tools[TOOLS - 1] = None;
         }

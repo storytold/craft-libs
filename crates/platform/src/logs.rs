@@ -39,8 +39,8 @@ use std::io::Write;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
-use web_time::SystemTime;
 
+use craft_host::time::SystemTime;
 use log::LevelFilter;
 
 /// How many previous logs are kept (`<app>.1.log` … `<app>.<KEEP>.log`), and how many
@@ -413,7 +413,7 @@ fn prune_instance_logs(dir: &Path, names: LogNames, protected: Option<&Path>) {
     let own = std::process::id();
     for entry in entries.flatten() {
         if entry.file_name().to_str().is_some_and(|n| names.is_retired_log(n)) {
-            let modified = entry.metadata().and_then(|m| m.modified()).unwrap_or(web_time::UNIX_EPOCH);
+            let modified = entry.metadata().and_then(|m| m.modified()).unwrap_or(craft_host::time::UNIX_EPOCH);
             retired.push((modified, entry.path()));
             continue;
         }
@@ -428,7 +428,7 @@ fn prune_instance_logs(dir: &Path, names: LogNames, protected: Option<&Path>) {
         // replacement never started, and its log is pruned like any other.
         let restarting = marker_is_fresh(&dir.join(names.restart_marker(pid)));
         if !running && !restarting {
-            let modified = entry.metadata().and_then(|m| m.modified()).unwrap_or(web_time::UNIX_EPOCH);
+            let modified = entry.metadata().and_then(|m| m.modified()).unwrap_or(craft_host::time::UNIX_EPOCH);
             finished.push((modified, pid));
         }
     }
@@ -518,7 +518,7 @@ impl Sink {
 /// [`craft_i18n::DateTime::from_unix`], which also converts years past chrono's range.
 pub fn timestamp(t: SystemTime) -> String {
     // pc: apps/photocraft/src/logging.rs:96
-    let since = t.duration_since(web_time::UNIX_EPOCH).unwrap_or_default();
+    let since = t.duration_since(craft_host::time::UNIX_EPOCH).unwrap_or_default();
     let secs = i64::try_from(since.as_secs()).unwrap_or(i64::MAX);
     let at = craft_i18n::DateTime::from_unix(secs, craft_i18n::TimeZone::Utc);
     let (y, m, d) = (at.date.year, at.date.month, at.date.day);

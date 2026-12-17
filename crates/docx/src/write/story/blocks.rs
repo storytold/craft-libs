@@ -11,6 +11,10 @@ impl Writer<'_> {
             w.raw("<w:p>");
             w.raw(&run);
             w.raw("</w:p>");
+        } else if depth == 0
+            && let Some(id) = self.trailing_para_id.take()
+        {
+            w.empty("w:p", &[("w14:paraId", id.as_str()), ("w14:textId", "77777777")]);
         } else {
             w.raw("<w:p/>");
         }
@@ -133,7 +137,8 @@ impl Writer<'_> {
                 }
                 w.open("w:tc", &[]);
                 let cell_changes = self.table_changes(c.props.ins, c.props.del, c.props.fmt_change.as_ref().map(|ch| ch.rev), None);
-                tcpr(w, &c.props, &cell_changes);
+                let merge = c.props.merge_change.map(|m| self.change_attrs(m.rev));
+                tcpr(w, &c.props, &cell_changes, merge.as_ref());
                 let span = c.span();
                 let text = style.as_ref().map(|st| cell_text(st, t, (ri, nrows), (g, span, cols)));
                 let outer = std::mem::replace(&mut self.table_text, text);

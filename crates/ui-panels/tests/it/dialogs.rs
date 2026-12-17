@@ -1971,6 +1971,29 @@ fn typing_in_a_freshly_opened_dialog_replaces_its_first_field() {
     assert_eq!(typed_into, [Some("7".to_owned()), Some("7".to_owned())]);
 }
 
+/// A dialog that opens on a field that selects the name selects only the name, so typing keeps a file name's extension.
+#[trial]
+fn a_dialog_opening_on_a_name_field_selects_the_name_without_its_extension() {
+    let name = Rc::new(RefCell::new("Area.js".to_owned()));
+    let held = name.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = true;
+        Dialog::new("Rename")
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                let mut text = held.borrow().clone();
+                TextField::new("Name", Bind::bound(&mut text)).select_name_on_focus().show(ui);
+                *held.borrow_mut() = text;
+            });
+    });
+    fixture.settle();
+    assert!(fixture.focused().is_some(), "the name field has the focus");
+    fixture.type_text("Region");
+    fixture.idle(2);
+    assert_eq!(*name.borrow(), "Region.js", "typing replaced the name and kept the extension");
+}
+
 /// A dialog that opens on a single-line field whose text is longer than the field shows the text's start, as a field
 /// nobody has touched does, while the whole text stays selected so typing replaces it.
 #[trial]
@@ -2162,6 +2185,67 @@ fn a_dialog_takes_its_padding_and_footer_button_height_from_the_dialog_sizes() {
         (follows.0 - dialog.0).abs() < 0.5 && (follows.1 - dialog.1).abs() < 0.5,
         "both follow the panel padding and the push button: {follows:?} and {dialog:?}"
     );
+}
+
+/// A field with the options bar's keys (`NumberKeys::Bar`) in a dialog that Escape closes: the Escape is the dialog's,
+/// and the field's typing ends as a plain field's does (back to the value from before the typing), not with the value
+/// the field took the focus with; the dialog's Cancel discards the rest.
+#[trial]
+fn escape_in_a_closing_dialog_ends_a_bar_fields_typing_as_a_plain_fields() {
+    use craft_ui::text::{NumberField, NumberKeys};
+    let radius = Rc::new(Cell::new(Some(1.0)));
+    let held = Rc::clone(&radius);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut open = true;
+        Dialog::new("Blur")
+            .opened(Bind::bound(&mut open))
+            .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                let mut value = held.get();
+                NumberField::new("Radius", Bind::bound(&mut value)).keys(NumberKeys::Bar).show(ui);
+                held.set(value);
+            });
+    });
+    fixture.settle();
+    assert!(fixture.focused().is_some(), "the field has the focus");
+    fixture.key(egui::Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(radius.get(), Some(2.0), "a step applies at once");
+    fixture.key(egui::Key::A, Modifiers::COMMAND).type_text("7").settle();
+    fixture.key(egui::Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(radius.get(), Some(2.0), "Escape drops the typing back to the value before it");
+}
+
+/// A field with the options bar's keys (`NumberKeys::Bar`) in a dialog that Escape closes keeps the focus after Enter, as
+/// a plain field does: the dialog keeps today's keys. Enter here is the field's alone (`NumberEnter::Commits`), so the
+/// dialog stays open and the next arrow key steps the same field.
+#[trial]
+fn enter_in_a_closing_dialog_keeps_a_bar_fields_focus() {
+    use craft_ui::text::{NumberEnter, NumberField, NumberKeys};
+    let radius = Rc::new(Cell::new(Some(1.0)));
+    let open = Rc::new(Cell::new(true));
+    let (held, shown) = (Rc::clone(&radius), Rc::clone(&open));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut is_open = shown.get();
+        Dialog::new("Blur")
+            .opened(Bind::bound(&mut is_open))
+            .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+            .show(ui, |ui, _| {
+                let mut value = held.get();
+                NumberField::new("Radius", Bind::bound(&mut value)).keys(NumberKeys::Bar).show(ui);
+                held.set(value);
+            });
+        shown.set(is_open);
+    });
+    let mut root = craft_ui::runtime::env::RootEnv::new();
+    root.values.set(NumberEnter::Commits);
+    fixture.root(root).settle();
+    assert!(fixture.focused().is_some(), "the field has the focus");
+    fixture.key(egui::Key::A, Modifiers::COMMAND).type_text("7").key(egui::Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(radius.get(), Some(7.0), "Enter commits the typed value");
+    assert!(open.get(), "the field's Enter leaves the dialog open");
+    assert!(fixture.focused().is_some(), "the field keeps the focus after Enter");
+    fixture.key(egui::Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(radius.get(), Some(8.0), "the next arrow key steps the field");
 }
 
 /// A resizable dialog whose body is a pick list (`LeastWidth::ListDialog`) opens at least `size.dialog.list` wide over a

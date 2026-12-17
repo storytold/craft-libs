@@ -7,6 +7,7 @@ use std::sync::Arc;
 use craft_behavior::{
     CursorIcon, EditEvent, GestureId, Granularity, HitLevel, HitPriority, HitShape, Intent, Mixed, PartKey, PartRef, PointerButton, PressPhase, Sense,
 };
+use craft_keymap::Mods;
 use craft_ui::contract::{Access, Component, ContentPainter, Cx, Focus as _, Name, PaintUi, PartsCx, Pointer as _, Remember as _, Role, Styled as _};
 use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::access::{Numeric, part_key};
@@ -67,7 +68,7 @@ pub struct ValueLineEvents {
     pub edit: Option<EditEvent<ValueLineEdit>>,
     /// A key asked for its menu: its time, a rect at the place to open it and the pointer's position.
     pub context: Option<(Tick, Rect, Option<Pos2>)>,
-    /// A primary click on the line that the line did not use (not `adding`): its modifiers and its press origin. The
+    /// A primary click on the line that the line did not use: its modifiers and its press origin. The
     /// host applies it as a click on what lies under the line at that origin, so the line's rank does not swallow a
     /// click on the clip body.
     pub passed: Option<(craft_keymap::Mods, Pos2)>,
@@ -263,7 +264,7 @@ fn tiny_volume_paths_keep_endpoints_and_turns() {
 ///   it. A secondary click on a key reports [`ValueLineEvents::context`].
 /// - A drag is one gesture (`Begin`, `Update`, `Commit`, or `Cancel` with the edit it began from); an added or a
 ///   deleted key is one `Set` whose `before` is the inverse edit.
-/// - A click with no drag changes nothing, except a primary click on the line while `adding`, which adds a key.
+/// - A primary click adds a key while `adding` or with just Cmd/Ctrl or Alt/Option on a clip line. Other clicks pass through.
 /// - The phases come from the host's press, one per pass; a second pass in a frame gets no new input, so it reports no
 ///   new press or release, and a drag reports an `Update` only when its edit changes: a resting drag reports nothing.
 pub struct ValueLine<'a> {
@@ -511,12 +512,18 @@ impl<'a> ValueLine<'a> {
             && start.button == PointerButton::Primary
         {
             let at = axis.format.rate.snap_nearest(axis.tick_at(start.origin.x, self.band.left()));
-            let position = self.position_of(start.origin.y);
-            events.edit = Some(EditEvent::set(Mixed::Same(ValueLineEdit::DeleteKey { at }), ValueLineEdit::AddKey { at, position }, label(), None));
+            // A click near a key can snap to its frame. DeleteKey is only a valid inverse if this edit creates a new key.
+            if keys.binary_search_by_key(&at, |key| key.at).is_err() {
+                let position = self.position_of(start.origin.y);
+                events.edit =
+                    Some(EditEvent::set(Mixed::Same(ValueLineEdit::DeleteKey { at }), ValueLineEdit::AddKey { at, position }, label(), None));
+            }
         }
         if let Some(press) = cx.part_if_declared(self.line_part()).map(|result| result.press)
             && press.phase.start().is_some_and(|start| start.button == PointerButton::Primary)
         {
+            // A modified click on a clip uses the Pen's frame and interpolated level. A drag still moves the line.
+            let add_key = adding || (matches!(self.owner, LineOwner::Clip(_)) && matches!(press.mods, Mods::CMD | Mods::ALT));
             match press.phase {
                 PressPhase::DragStart { start, .. } => {
                     let t = axis.tick_at(start.origin.x, self.band.left());
@@ -525,9 +532,14 @@ impl<'a> ValueLine<'a> {
                     let grab = Grab::Level { between, position, y: start.origin.y };
                     events.edit = Some(self.begin(cx, grab, ValueLineEdit::Level { between, position }, label()));
                 }
-                PressPhase::Release { start, click: true, .. } if !adding => events.passed = Some((press.mods, start.origin)),
-                PressPhase::Release { start, click: true, .. } if adding => {
+                PressPhase::Release { start, click: true, .. } if !add_key => events.passed = Some((press.mods, start.origin)),
+                PressPhase::Release { start, click: true, .. } => {
                     let at = axis.format.rate.snap_nearest(axis.tick_at(start.origin.x, self.band.left()));
+                    // At high zoom a click outside the handle can still snap to its frame.
+                    // DeleteKey is only a valid inverse if this edit creates a new key.
+                    if keys.binary_search_by_key(&at, |key| key.at).is_ok() {
+                        return events;
+                    }
                     let position = self.position_at(at).unwrap_or_else(|| self.position_of(start.origin.y));
                     let before = ValueLineEdit::DeleteKey { at };
                     events.edit = Some(EditEvent::set(Mixed::Same(before), ValueLineEdit::AddKey { at, position }, label(), None));
