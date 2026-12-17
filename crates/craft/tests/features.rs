@@ -53,6 +53,13 @@ fn forwarded_to_all(members: &[Member], feature: &str) -> Vec<String> {
     members.iter().filter(|m| m.features.contains_key(feature)).map(|m| forward(m, feature)).collect()
 }
 
+/// Whether `m` depends on `craft-<dep>` on every target. A dependency `m` has only on some targets stays out of the
+/// facade feature of `m`: the facade's own dependency on it is not target-specific, so enabling it there would build it
+/// on every target, and `m` enables its own where it builds.
+fn on_every_target(m: &Member, dep: &str) -> bool {
+    m.manifest.get("dependencies").and_then(|d| d.as_table()).is_some_and(|deps| deps.contains_key(&format!("craft-{dep}")))
+}
+
 fn expected(members: &[Member]) -> String {
     let optional = |dir: &str| members.iter().any(|m| m.dir == dir && !m.always_on());
     let mut out = String::from("[features]\n");
@@ -97,7 +104,9 @@ fn expected(members: &[Member]) -> String {
             let mut items = vec![format!("dep:craft-{}", m.dir)];
             for entry in m.features.get("ui").into_iter().flatten() {
                 match common::crate_of(entry) {
-                    Some(dep) if dep != m.dir && optional(dep) && dep != "ui" && !items.contains(&dep.to_owned()) => items.push(dep.to_owned()),
+                    Some(dep) if dep != m.dir && optional(dep) && dep != "ui" && on_every_target(m, dep) && !items.contains(&dep.to_owned()) => {
+                        items.push(dep.to_owned())
+                    }
                     _ => {}
                 }
             }

@@ -243,6 +243,10 @@ pub struct SliderField<'a> {
     /// in a whole-number field is 2. A slider drag or a step is unchanged.
     #[prop(flag)]
     truncate_typed: bool,
+    /// The number field reports an entry it cannot take as a number ([`NumberField::invalid_entries`]) in
+    /// [`SliderFieldOutput::invalid_entry`].
+    #[prop(flag)]
+    invalid_entries: bool,
     /// The target of the number field's edit ([`NumberField::edit_target`]), set by [`edit_target`](Self::edit_target).
     edit_target: Option<egui::IdSalt>,
     /// Leave the number field empty and omit the slider thumb and fill while this row is disabled.
@@ -255,6 +259,8 @@ pub struct SliderField<'a> {
     out_of_range: Option<RangeAlert>,
     /// The field refused a typed entry that is not a number this pass, which `finish` reports.
     rejected: bool,
+    /// The field's invalid entry of this pass, which `finish` reports.
+    invalid_entry: Option<RangeAlert>,
     /// The number field's draft is no value this pass, which `finish` reports.
     invalid: bool,
     /// The field's emptied entry of this pass, which `finish` reports.
@@ -279,6 +285,9 @@ pub struct SliderFieldOutput {
     /// The field's text was emptied and committed (Enter, Tab, focus loss), in that pass; the value stays. The alert
     /// words the field's range, with `typed` and `kept` the value kept.
     pub emptied: Option<RangeAlert>,
+    /// With [`invalid_entries`](SliderField::invalid_entries): the committed text held more than a number or was no
+    /// number, in that pass. `kept` is the value before the entry; the host drops the edit of the pass.
+    pub invalid_entry: Option<RangeAlert>,
 }
 
 impl Deref for SliderFieldOutput {
@@ -345,6 +354,7 @@ impl<'a> SliderField<'a> {
             after_slider: AfterSlider::Stay,
             explicit_plus: false,
             truncate_typed: false,
+            invalid_entries: false,
             edit_target: None,
             blank_when_disabled: false,
             field_size: Vec2::ZERO,
@@ -352,6 +362,7 @@ impl<'a> SliderField<'a> {
             rejected: false,
             invalid: false,
             emptied: None,
+            invalid_entry: None,
         }
         .label(label)
     }
@@ -426,6 +437,7 @@ impl<'a> SliderField<'a> {
             select_on_focus: self.select_on_focus,
             explicit_plus: self.explicit_plus,
             truncate_typed: self.truncate_typed,
+            invalid_entries: self.invalid_entries,
             edit_target: self.edit_target,
             blank: false,
         }
@@ -479,6 +491,7 @@ struct Look {
     select_on_focus: bool,
     explicit_plus: bool,
     truncate_typed: bool,
+    invalid_entries: bool,
     edit_target: Option<egui::IdSalt>,
     blank: bool,
 }
@@ -667,6 +680,7 @@ impl Look {
         let field = if self.select_on_focus { field.select_on_focus() } else { field };
         let field = if self.explicit_plus { field.explicit_plus() } else { field };
         let field = if self.truncate_typed { field.truncate_typed() } else { field };
+        let field = if self.invalid_entries { field.invalid_entries() } else { field };
         let field = field.look(self.field_look);
         let field = match self.edit_target {
             Some(target) => field.edit_target(target),
@@ -873,6 +887,7 @@ impl Component for SliderField<'_> {
         self.rejected = typed.rejected;
         self.invalid = typed.invalid;
         self.emptied = typed.emptied.clone();
+        self.invalid_entry = typed.invalid_entry.clone();
         let start = *self.range.start();
         cx.adopt(&typed, &start, |value, mine| {
             if let Some(value) = value {
@@ -898,6 +913,7 @@ impl Component for SliderField<'_> {
             rejected: self.rejected,
             invalid: self.invalid,
             emptied: self.emptied,
+            invalid_entry: self.invalid_entry,
         }
     }
 }

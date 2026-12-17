@@ -1688,7 +1688,7 @@ pub(super) fn rows_height(layout: &impl ItemLayout, len: usize, rows: u16, row: 
             let last = laid.saturating_sub(1) * columns..count;
             (laid, last.map(|at| layout.rect(at, ScrollPos::default()).max.y).fold(0.0_f32, f32::max))
         }
-        NavShape::RaggedGrid => {
+        NavShape::RaggedGrid | NavShape::RaggedTree => {
             let (mut at, mut laid, mut built) = (0, 0, 0.0_f32);
             let mut index = 0;
             while at < len && laid < rows {

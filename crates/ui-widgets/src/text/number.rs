@@ -379,6 +379,11 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// every step. Only for a slider that keeps the last value ([`PopupSliderEscape::KeepLast`]).
     #[prop(flag)]
     popup_slider_escape_undoes_step: bool,
+    /// The popup slider's chevron is a focus stop of its own after the field, named after the field ("Opacity slider"),
+    /// and Enter or Space on it opens the slider. Without it the chevron is pointer only, named "Slider", and Alt+Down
+    /// on the field opens the slider.
+    #[prop(flag)]
+    popup_slider_focus_stop: bool,
     /// A typed value goes to the nearest multiple of the step when it commits.
     #[prop]
     snap_typed: bool,
@@ -504,6 +509,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// [`NumberOutput::invalid_entry`], instead of reading as a group mark or leaving the field as it was.
     #[prop(flag)]
     strict_decimal: bool,
+    /// Text that is no number is an invalid entry ([`NumberOutput::invalid_entry`]): the field lets it go when focus
+    /// leaves it or Enter commits it, and the value goes back.
+    invalid_entries: bool,
     /// A leading `+` sets an absolute number without changing the displayed sign. Off by default.
     #[prop]
     leading_plus_absolute: bool,
@@ -644,6 +652,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             popup_slider_escape: PopupSliderEscape::KeepLast,
             popup_slider_tooltip: None,
             popup_slider_escape_undoes_step: false,
+            popup_slider_focus_stop: false,
             snap_typed: false,
             commit_typed: false,
             applies_on_commit: false,
@@ -670,6 +679,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             fixed_decimals: None,
             explicit_plus: false,
             strict_decimal: false,
+            invalid_entries: false,
             leading_plus_absolute: false,
             whole_percent_typing: false,
             name_number: None,
@@ -721,6 +731,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// (`CancelReason::Refused`) and the field shows its value again, so the host can say the entry was refused.
     #[must_use]
     pub fn cancel_rejected_submit(mut self) -> Self {
+        self.options.cancel_rejected_submit = true;
+        self
+    }
+
+    /// Text that is no number is an invalid entry in [`NumberOutput::invalid_entry`]: the field lets go of it when
+    /// focus leaves it or Enter commits it, so the value goes back.
+    #[must_use]
+    pub fn invalid_entries(mut self) -> Self {
+        self.invalid_entries = true;
         self.options.cancel_rejected_submit = true;
         self
     }
@@ -1160,14 +1179,20 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         ruled.parse_tagged(&draft, current).ok()?.1.held.map(|typed| self.range_alert(typed, self.shown_number(cx.value())))
     }
 
-    /// The chevrons after the text, in order, with their parts and accessible names.
-    fn chevrons(&self, words: &TextWords) -> Vec<(PartKey, Label)> {
+    /// The chevrons after the text, in order, with their parts and accessible names. A slider chevron that is a focus
+    /// stop is named after the field, `field` being the field's label.
+    fn chevrons(&self, words: &TextWords, field: &str) -> Vec<(PartKey, Label)> {
         let mut chevrons = Vec::new();
         if self.presets.is_some() {
             chevrons.push((PRESETS, words.presets.clone()));
         }
         if self.popup_slider.is_some() {
-            chevrons.push((SLIDER, words.slider.clone()));
+            let name = if self.popup_slider_focus_stop && !field.is_empty() {
+                Label::from(words.slider_of.fill(&[("field", field)]))
+            } else {
+                words.slider.clone()
+            };
+            chevrons.push((SLIDER, name));
         }
         chevrons
     }
@@ -1543,7 +1568,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         if content {
             text.x = crate::layout::ambient_width(cx.ui.ctx(), &VALUES, text.x).map_or(text.x, |width| width.max(text.x));
         }
-        let chevrons = self.chevrons(&cx.words::<TextWords>());
+        let chevrons = self.chevrons(&cx.words::<TextWords>(), cx.resolved.label);
         self.leading = Self::before_text(cx, self.step_arrows);
         self.trailing = self.after_text(cx, &chevrons);
         let unit = &self.trailing[..self.chevron_range(chevrons.len()).start];
@@ -1561,7 +1586,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         self.settle(&cx.env);
         self.track = cx.tokens.size.length.track;
         let rtl = cx.flow.is_rtl();
-        let chevrons = self.chevrons(&cx.words::<TextWords>());
+        let chevrons = self.chevrons(&cx.words::<TextWords>(), cx.resolved.label);
         self.leading = Self::before_text(cx, self.step_arrows);
         self.trailing = self.after_text(cx, &chevrons);
         let names = self.names(|row| cx.env.resolve(&row.label().clone()));
@@ -1631,11 +1656,10 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         for ((key, _), at) in chevrons.iter().zip(chevron_rects) {
             let reason = if *key == PRESETS { "Alt+Down opens the list" } else { slider_reason };
             let popup = if *key == PRESETS { "presets" } else { "slider" };
-            cx.part(*key, *at)
-                .sense(Sense::CLICK | Sense::DRAG | Sense::KEEP_FOCUS)
-                .priority(HitPriority::new(HitLevel::Handle, 0))
-                .pointer_only(reason)
-                .toggles(popup);
+            let part = cx.part(*key, *at).sense(Sense::CLICK | Sense::DRAG | Sense::KEEP_FOCUS).priority(HitPriority::new(HitLevel::Handle, 0));
+            // A focus stop of its own takes Enter and Space as a button does, not as the field's text commit.
+            let part = if *key == SLIDER && self.popup_slider_focus_stop { part.focusable().button_keys() } else { part.pointer_only(reason) };
+            part.toggles(popup);
         }
     }
 
@@ -1925,7 +1949,7 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let rtl = cx.flow.is_rtl();
-        let chevrons = self.chevrons(&cx.words::<TextWords>());
+        let chevrons = self.chevrons(&cx.words::<TextWords>(), cx.resolved.label);
         let placed = self.laid_out(cx.style, cx.content_rect, rtl);
         if self.painted_unit(cx).is_some()
             && let (Some(unit), Some(at)) = (self.trailing.first(), placed.trailing.first())
@@ -1966,10 +1990,12 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // entry too, with the number it went back to (not a number while it holds none: blank or mixed); focus that
         // leaves such text lets it go silently, as before.
         let refused = self.strict_decimal && self.options.cancel_rejected_submit && edit.rejected && !edit.text_lost_focus;
+        // A field that reports every invalid entry also reports the focus that leaves text that is no number.
+        let unreadable = self.invalid_entries && edit.rejected;
         let invalid_entry = committed
             .filter(|note| note.wrong_decimal)
             .map(|note| self.range_alert(note.held.or(kept).unwrap_or_default(), kept))
-            .or_else(|| refused.then(|| self.range_alert(kept.unwrap_or(f64::NAN), kept)));
+            .or_else(|| (refused || unreadable).then(|| self.range_alert(kept.unwrap_or(f64::NAN), kept)));
         let proposed = edit.events.iter().any(|event| matches!(event, EditEvent::Update { .. }));
         let live_out_of_range = (committed.is_none() && proposed && !self.stepped).then(|| self.live_alert(&cx)).flatten();
         let emptied = (text.is_some() && self.picked.is_none())
