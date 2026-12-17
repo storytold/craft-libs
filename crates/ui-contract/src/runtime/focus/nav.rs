@@ -5,7 +5,7 @@ use super::{Act, BeginIn, DialogFocus, FocusOrigin, FocusTarget, Initial, Picked
 use crate::runtime::egui::focus as egui_focus;
 use crate::runtime::egui::memory::FastMap;
 use craft_behavior::nav::step;
-use craft_behavior::{Arrows, MoveMods, NavMove, NavOutline, NavStep, ScopeKind};
+use craft_behavior::{Arrows, MoveMods, NavMove, NavOutline, NavShape, NavStep, ScopeKind};
 use egui::{Context, Id};
 use std::collections::HashSet;
 
@@ -741,8 +741,17 @@ impl State {
     /// A roving move of the group of `from`: focus moves to the member the navigation core picks. A one-line text
     /// stop in the body of a group that moves with Up and Down only, which it did not join, hands the group those
     /// keys: they enter the group at its first or last member. A move a nested group does not take passes to its
-    /// parent, which steps from the nested group as one member and enters a nested group at its arrival member.
-    fn roving_move(&mut self, from: StopKey, mv: NavMove, mods: MoveMods, horizontal: bool, bounds: &StopBounds) -> Option<Vec<Act>> {
+    /// parent, which steps from the nested group as one member and enters a nested group at its arrival member. A
+    /// spatial move also weighs the members of the children of a scroll area beside the one `from` is in that did not
+    /// run (`beside`), as that child's members stand moved to their place; one it picks runs and takes the focus at
+    /// that member's place (`awaited_child`).
+    fn roving_move(
+        &mut self,
+        from: StopKey,
+        (mv, mods, horizontal): (NavMove, MoveMods, bool),
+        bounds: &StopBounds,
+        beside: Option<&crate::runtime::lazy::Beside>,
+    ) -> Option<Vec<Act>> {
         let current = self.find_stop(from)?;
         let (mut group, member) = match current.stop.group {
             Some(group) => (self.group(group)?, true),
@@ -797,7 +806,7 @@ impl State {
             return Some(self.row_owner(&group).map(|rec| self.focus_stop(rec)).unwrap_or_default());
         }
         // A member's place: a stop's own bounds, a nested group's the union of its stops'.
-        let rects = members
+        let rects: Vec<_> = members
             .iter()
             .map(|slot| match slot {
                 Slot::Stop(rec) => bounds.get(&rec.stop.key()).copied(),
@@ -809,10 +818,25 @@ impl State {
                     .reduce(|all, next| all.union(next)),
             })
             .collect();
-        let outline = Members { len: members.len(), first_column: group.roving.first_column, rects };
-        let mut state = group.roving.state(at);
+        // Home and End go to the group's ends among its members, not past them.
+        let unbuilt = match (group.roving.shape, beside) {
+            (NavShape::Spatial, Some(beside)) if !matches!(mv, NavMove::Start | NavMove::End) => self.unbuilt_members(&members, &rects, beside),
+            _ => Vec::new(),
+        };
+        // The unbuilt members come first, so a member that stands where one of them would (a fixed strip beside the
+        // scrolled ones) does not skip the child in between.
+        let skip = unbuilt.len();
+        let rects = unbuilt.iter().map(|(rect, ..)| Some(*rect)).chain(rects).collect();
+        let outline = Members { len: skip + members.len(), first_column: group.roving.first_column, rects };
+        let mut state = group.roving.state(at.map(|at| at + skip));
         match step(group.roving.shape, &outline, &mut state, mv, mods) {
+            NavStep::Moved(to) if to < skip => {
+                let (_, child, place) = unbuilt[to];
+                self.awaited_child = Some((child, place));
+                Some(Vec::new())
+            }
             NavStep::Moved(to) => {
+                let to = to - skip;
                 let arrival = match &members[to] {
                     Slot::Stop(rec) => Some(rec.clone()),
                     Slot::Group(id) => self.group(*id).and_then(|nested| self.arrival(&nested)),
@@ -822,6 +846,24 @@ impl State {
             NavStep::Stay if group.roving.hands_back => None,
             _ => Some(Vec::new()),
         }
+    }
+
+    /// The members a spatial move weighs in the children `beside` names that did not run: each member of the group the
+    /// child holding the moving stop registered, with its place moved by how far each such child lies from that one,
+    /// that child, and the member's place among the child's stops. A nested group stands as its first stop there.
+    fn unbuilt_members(&self, members: &[Slot], rects: &[Option<egui::Rect>], beside: &crate::runtime::lazy::Beside) -> Vec<(egui::Rect, Id, usize)> {
+        let place = |key: StopKey| beside.stops.iter().position(|stop| *stop == key);
+        let mut unbuilt = Vec::new();
+        for (slot, rect) in members.iter().zip(rects) {
+            let first = match slot {
+                Slot::Stop(rec) => place(rec.stop.key()),
+                Slot::Group(id) => self.last_stops.iter().filter(|rec| rec.stop.group == Some(*id)).find_map(|rec| place(rec.stop.key())),
+            };
+            if let (Some(rect), Some(first)) = (rect, first) {
+                unbuilt.extend(beside.unbuilt.iter().map(|(child, by)| (rect.translate(*by), *child, first)));
+            }
+        }
+        unbuilt
     }
 
     /// Up or Down from `current` in `row`, a row of the grid `grid` (`Roving::grid`): focus moves to the member at the
@@ -1307,7 +1349,8 @@ pub(super) fn end(state: &mut State, focused: Option<Id>, on_app_widget: bool, f
 /// group does not take the move; the caller then routes the move to the component.
 pub(crate) fn roving_move(ctx: &Context, from: StopKey, mv: NavMove, mods: MoveMods, horizontal: bool) -> Option<()> {
     let bounds = crate::runtime::pointer::stop_bounds(ctx);
-    let acts = super::with(ctx, |state| state.roving_move(from, mv, mods, horizontal, &bounds))?;
+    let beside = crate::runtime::lazy::beside(ctx, from);
+    let acts = super::with(ctx, |state| state.roving_move(from, (mv, mods, horizontal), &bounds, beside.as_ref()))?;
     super::apply(ctx, acts);
     Some(())
 }
