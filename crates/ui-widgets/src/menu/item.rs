@@ -675,7 +675,7 @@ impl Component for MenuItem<'_> {
         surface.fill =
             surface.fill.off(States::new(rest, rest, rest, rest)).on(States::new(rest, rest, rest, clear)).when(Flags::SELECTED, c(chosen));
         // A checked row keeps its base ink: its mark shows the check.
-        // A tinted row's disabled ink is moved until it reads on the tint.
+        // A tinted row's disabled ink is moved until it reads on the tint; the `on` look draws the row without it.
         let greyed = tint.map_or(text.disabled, |tint| {
             craft_theme::ensure_contrast(
                 craft_theme::over(text.disabled, tint.fill),
@@ -686,7 +686,7 @@ impl Component for MenuItem<'_> {
         let ink = |base: Rgba| {
             cx.command_row_ink(base)
                 .off(States::new(c(base), c(base), c(base), c(greyed)))
-                .on(States::new(c(base), c(base), c(base), c(greyed)))
+                .on(States::new(c(base), c(base), c(base), c(text.disabled)))
                 .when(Flags::SELECTED, c(chosen_ink))
         };
         let control = cx.control();
