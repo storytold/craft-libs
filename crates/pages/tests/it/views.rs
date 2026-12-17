@@ -15,7 +15,7 @@ use craft_ui::canvas::{
     CanvasTool, CropOverlay, HandTool, NavigationOptions, ToolAction, ToolContext, ToolHost, ToolKey, ToolPath, ToolPointer, WheelScheme,
 };
 use craft_ui::contract::{Bind, Role, Show as _};
-use craft_ui::primitives::textures::{Revision, TextureState, ThumbRender, ThumbRequest, ThumbSource};
+use craft_ui::primitives::textures::{Revision, TextureState, ThumbRender, ThumbRequest, ThumbSource, texture_side};
 
 use craft_ui::primitives::textures::TextureStoreOptions;
 use craft_ui::primitives::{Draw, EditorPurpose};
@@ -156,10 +156,31 @@ fn raster_page_placement_aligns_its_origin_and_hit_geometry_to_device_pixels() {
     }
 }
 
+/// Each picture painted as a textured mesh in the fixture's frame: its rect on screen and the texels it maps.
+fn textured_pictures(fixture: &mut Fixture) -> Vec<(egui::Rect, egui::Vec2)> {
+    let shapes = fixture.frame_shapes();
+    let textures = fixture.ctx().tex_manager();
+    let textures = textures.read();
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => {
+                let size = textures.meta(mesh.texture_id)?.size;
+                let span = |pick: fn(&egui::epaint::Vertex) -> egui::Pos2| {
+                    mesh.vertices.iter().fold(egui::Rect::NOTHING, |r, v| r.union(egui::Rect::from_pos(pick(v))))
+                };
+                let uv = span(|v| v.uv);
+                Some((span(|v| v.pos), vec2(uv.width() * size[0] as f32, uv.height() * size[1] as f32)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 #[trial]
 fn a_page_picture_maps_texel_for_texel_onto_device_pixels() {
     // A zoom whose page side is not a whole multiple of 16 pixels at any of these scales (storytold/pdfcraft#8820).
-    for ppp in [1.0, 1.25, 2.0] {
+    for ppp in [1.0, 1.25, 1.5, 1.75, 2.0] {
         let pages = DemoPages::new(1);
         let mut state = state_with(|s| {
             s.fit = Fit::None;
@@ -228,7 +249,7 @@ fn gapless_page_pictures_cover_their_shared_edges() {
     // matching gapless pages stay texel for texel.
     let mut saw_short_texture = false;
     let mut saw_exact_match = false;
-    for ppp in [1.0, 1.25, 1.5, 2.0] {
+    for ppp in [1.0, 1.25, 1.5, 1.75, 2.0] {
         for zoom in [0.43, 0.501, 0.537] {
             let pages = DemoPages::new(4);
             let mut state = state_with(|s| {
@@ -307,6 +328,111 @@ fn gapless_page_pictures_cover_their_shared_edges() {
     }
     assert!(saw_short_texture, "test should exercise a gapless page whose texture is narrower than its snapped rect");
     assert!(saw_exact_match, "test should also exercise a gapless page whose texture matches its snapped rect");
+}
+
+/// Screen densities the texel grid must hold at: whole, the fractional scales of Windows and Linux desktops and
+/// laptops, and dense high-DPI screens.
+const PPPS: [f32; 9] = [1.0, 1.25, 1.3333334, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0];
+
+/// Page shapes in points: A4 portrait and landscape, US Letter, a large CAD sheet and a square.
+const PAGE_SIZES: [(f64, f64); 5] = [(595.0, 842.0), (842.0, 595.0), (612.0, 792.0), (1684.0, 2384.0), (500.0, 500.0)];
+
+/// Asserts the picture drawn in `drawn` maps `texels` one for one onto physical pixels at `ppp`: its size in pixels
+/// is the texture's size and its corner sits on the pixel grid. Past the device's texture side a page cannot be
+/// shown whole; there the picture is scaled from a texture at the limit itself, never one rounded down to 16.
+fn assert_texel_exact(drawn: egui::Rect, texels: egui::Vec2, ppp: f32, side: u32, what: &str) {
+    for edge in [drawn.left(), drawn.top()] {
+        assert!((edge * ppp - (edge * ppp).round()).abs() < 0.01, "{what} at {ppp}x starts between device pixels");
+    }
+    let pixels = drawn.size() * ppp;
+    if (pixels - texels).length() < 0.01 {
+        return;
+    }
+    assert!(
+        (texels.max_elem() - side as f32).abs() < 0.5,
+        "{what} at {ppp}x drew {texels:?} texels over {pixels:?} device pixels, and its texture is not at the {side}-texel limit"
+    );
+}
+
+/// The largest picture the fixture paints: the page of a preview, past its header and pager.
+fn largest_picture(fixture: &mut Fixture) -> (egui::Rect, egui::Vec2) {
+    textured_pictures(fixture)
+        .into_iter()
+        .max_by(|(a, _), (b, _)| (a.width() * a.height()).total_cmp(&(b.width() * b.height())))
+        .expect("a page picture is painted")
+}
+
+#[trial]
+fn reading_view_pictures_map_texel_for_texel_onto_device_pixels() {
+    for ppp in PPPS {
+        let pages = DemoPages::new(1);
+        let mut state = ReadingState::default();
+        let mut fixture = Fixture::new(move |ui| {
+            let all = ui.available_rect_before_wrap();
+            ReadingView::new("Document", &pages, &mut state, PAPER).zoom(0.75).show_at(ui, all);
+        });
+        fixture.pixels_per_point(ppp).room(vec2(900.0, 1400.0)).settle();
+        let side = texture_side(fixture.ctx());
+        let pictures = textured_pictures(&mut fixture);
+        assert_eq!(pictures.len(), 1, "the reading view paints one page picture at {ppp}x");
+        let (drawn, texels) = pictures[0];
+        assert_texel_exact(drawn, texels, ppp, side, "the reading page");
+    }
+}
+
+#[trial]
+fn reading_view_holds_the_texel_grid_across_page_shapes_and_density_changes() {
+    for (width, height) in PAGE_SIZES {
+        let pages = DemoPages::sized(1, width, height);
+        let mut state = ReadingState::default();
+        let mut fixture = Fixture::new(move |ui| {
+            let all = ui.available_rect_before_wrap();
+            ReadingView::new("Document", &pages, &mut state, PAPER).zoom(0.75).show_at(ui, all);
+        });
+        fixture.room(vec2(900.0, 1400.0)).settle();
+        // One instance across a move between screens of different densities: each density re-renders at its own side.
+        for ppp in [1.0, 1.5, 2.0, 1.25] {
+            fixture.pixels_per_point(ppp).idle(3);
+            let side = texture_side(fixture.ctx());
+            let pictures = textured_pictures(&mut fixture);
+            assert_eq!(pictures.len(), 1, "the reading view paints one page picture of {width}x{height} at {ppp}x");
+            let (drawn, texels) = pictures[0];
+            assert_texel_exact(drawn, texels, ppp, side, "the reading page");
+        }
+    }
+}
+
+#[trial]
+fn preview_pictures_map_texel_for_texel_onto_device_pixels() {
+    for ppp in PPPS {
+        let pages = DemoPages::new(1);
+        let mut at = 0_usize;
+        let mut fixture = Fixture::new(move |ui| {
+            PagePreview::new(&pages, &[0], &mut at, PAPER).show(ui);
+        });
+        fixture.pixels_per_point(ppp).room(vec2(900.0, 600.0)).settle();
+        let side = texture_side(fixture.ctx());
+        let (drawn, texels) = largest_picture(&mut fixture);
+        assert_texel_exact(drawn, texels, ppp, side, "the preview page");
+    }
+}
+
+#[trial]
+fn preview_holds_the_texel_grid_across_page_shapes_and_density_changes() {
+    for (width, height) in PAGE_SIZES {
+        let pages = DemoPages::sized(1, width, height);
+        let mut at = 0_usize;
+        let mut fixture = Fixture::new(move |ui| {
+            PagePreview::new(&pages, &[0], &mut at, PAPER).show(ui);
+        });
+        fixture.room(vec2(900.0, 600.0)).settle();
+        for ppp in [1.0, 1.5, 2.0, 1.25] {
+            fixture.pixels_per_point(ppp).idle(3);
+            let side = texture_side(fixture.ctx());
+            let (drawn, texels) = largest_picture(&mut fixture);
+            assert_texel_exact(drawn, texels, ppp, side, "the preview page");
+        }
+    }
 }
 
 #[trial]
