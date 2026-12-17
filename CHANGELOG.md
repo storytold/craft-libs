@@ -137,6 +137,28 @@ even when the embedding binary disables defaults.
   listed entry. The Channels check boxes keep the channel names. Without it nothing changes
   (storytold/photocraft#14858).
 
+### craft-behavior, craft-ui-widgets, craft-text: an invalid Character size entry is reported
+
+- `NumberCodec::strict_decimal` and `NumberField::strict_decimal`, off by default, read the locale's decimal mark
+  strictly: where it is `.` or `,`, the other one is never a digit-group mark, so "12.345" under a decimal comma is read
+  as the number in front of the mark and flagged as an entry with the other mark, instead of 12345, and with
+  `share_of_start` "12.345%" is no share but that flagged entry too. Other fields read as before.
+- `NumberOutput::invalid_entry` carries the range alert for such an entry, and for text that is no number in a strict
+  field that cancels a rejected Enter (`cancel_rejected_submit`), with the value the field keeps.
+- The Character panel's size field reads strictly under a decimal-comma locale, and
+  `CharacterControlsOutput::invalid_size` reports an invalid entry ("abc", "0.004", "12.345") on Enter, with no size
+  edit, so the host can show its invalid-entry alert (storytold/photocraft#17865). Under a decimal point the field
+  reads as before and reports nothing. There the field keeps typed sizes until they commit, so the valid start of an
+  invalid entry is not applied while it is typed; a scrub applies a valid typed size before it starts, and a preset
+  pick ends it. A host that reuses `CharacterControls` across selections must set `CharacterControls::edit_target`:
+  without it a size typed under a decimal comma and not yet committed can apply to the next selected text of the same
+  size. While the selection mixes sizes and the entry is no number, the report's `typed` and `kept` are NaN.
+- The scrub and preset behaviour above is in shared code, so it also holds for every other `NumberField` with
+  `commit_typed(true)` (the Layers Opacity and Fill fields, the color picker's channel fields, `SliderField` with
+  `commit_typed`): a drag that starts on a scrub source, such as the side label of a field with `scrub_by_label()`,
+  first applies a valid typed but uncommitted value as its own edit, so the scrub steps from it and not from the
+  applied value, and a preset pick ends a typed but uncommitted entry. Fields without `commit_typed` are unchanged.
+
 ### craft-ui-contract: a layer that resizes by its corners only
 
 - New `Resize::corners_only` field and `Overlay::resize_corners_only`, off by default, so existing layers are
