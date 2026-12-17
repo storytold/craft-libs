@@ -141,7 +141,8 @@ impl<K: Value> Outcome for PresetPickerOutput<K> {
 /// - **Popover.** A `Popover` container: it hangs from the field, as tall as its presets up to a dropdown's share of
 ///   the window (a select's list), or from a point with [`open_at`](Self::open_at), and with
 ///   [`resizable`](Self::resizable) its edge grips resize it and the size is saved. It opens with the focus
-///   in the toolbar's search field, so typing filters the presets; without one, on its first stop.
+///   in the toolbar's search field, so typing filters the presets; without one, on its first stop. Escape in the
+///   search field closes the popover too, text or not, and the next opening starts with an empty search.
 ///
 /// ```ignore
 /// let out = PresetPicker::new("Contour", Bind::bound(&mut shape), &rows, Bind::bound(&mut state)).field(PickerField::ThumbnailAndName).show(ui);
@@ -222,6 +223,9 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// Close after a focused field commits with Enter and leaves the submit intent available.
     #[prop]
     close_on_enter: bool,
+    /// A flag the host's `head` sets to close the popover in that pass (as a pick does); the picker clears it.
+    #[prop]
+    close_flag: Option<&'a std::cell::Cell<bool>>,
     /// The popover stays open under a modal layer opened above it (`Popover::stays_under_modal`): a range alert its
     /// head's field raised shows over it, and it is still open after OK.
     #[prop(flag)]
@@ -302,6 +306,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             head: self.head.as_mut().map(|head| PickerHead::new(move |ui, body| (head.0)(ui, body))),
             keep_open: self.keep_open,
             close_on_enter: self.close_on_enter,
+            close_flag: self.close_flag,
             stays_under_modal: self.stays_under_modal,
             footer: self.footer.clone(),
             thumb_range: self.thumb_range,
@@ -357,6 +362,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             head: None,
             keep_open: false,
             close_on_enter: false,
+            close_flag: None,
             stays_under_modal: false,
             footer: None,
             thumb_range: TileZoom::Ladder,
@@ -420,6 +426,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             mut head,
             keep_open,
             close_on_enter,
+            close_flag,
             stays_under_modal,
             footer,
             thumb_range,
@@ -525,7 +532,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                     .thumb_range(thumb_range)
                     .columns(columns)
                     .actions(action_labels.clone())
-                    .search_first();
+                    .search_first()
+                    .search_passes_escape();
                 if let Some(options) = footer.as_ref() {
                     browser = browser.footer(options.clone());
                 }
@@ -552,7 +560,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 None => popover,
             };
             let popup = popover.show(ui, |ui, body| {
-                let out: PresetOutput<K> = Stack::new()
+                let out: Option<PresetOutput<K>> = Stack::new()
                     .fill()
                     .header(|ui, cx| {
                         if let Some(head) = head.as_mut() {
@@ -561,19 +569,36 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                     })
                     .show(ui, |ui, _| show_browser.then(|| browse(ui)))
                     .inner
-                    .flatten()?;
+                    .flatten();
+                // The head can ask to close with no browser shown, and a preset event closing too still clears the ask.
+                let host_close = close_flag.is_some_and(|flag| flag.take());
+                let Some(out) = out else {
+                    if host_close {
+                        body.request_close_as(CloseReason::Activated);
+                    }
+                    return None;
+                };
                 let closing = out.events.iter().any(|event| match event {
                     PresetEvent::Select { .. } => !keep_open,
                     PresetEvent::Activate { .. } => true,
                     PresetEvent::Action(at) => *at < actions.len(),
                     _ => false,
                 });
-                if closing {
+                if closing || host_close {
                     body.request_close_as(CloseReason::Activated);
                 }
                 Some(out)
             });
             let closed_as = popup.output.closed;
+            // Escape closes the popover with the search kept by the field; the next opening starts with an empty search.
+            if closed_as == Some(CloseReason::Escape)
+                && let Some(Mixed::Same(mut held)) = state.reborrow().read(cx)
+                && !held.filter.is_empty()
+            {
+                let before = held.clone();
+                held.filter.clear();
+                let _ = state.reborrow().write(cx, &EditEvent::set(Mixed::Same(before), held, Arc::clone(&name), None));
+            }
             let open_after = popup.output.open;
             // The dropdown is as tall as it is less the room its presets' view had to spare around the row it keeps
             // (the one being renamed, else the lead): where its fixed parts leave the presets less than that row, the

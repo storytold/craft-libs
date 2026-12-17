@@ -504,6 +504,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// [`NumberOutput::invalid_entry`], instead of reading as a group mark or leaving the field as it was.
     #[prop(flag)]
     strict_decimal: bool,
+    /// Text that is no number is an invalid entry ([`NumberOutput::invalid_entry`]): the field lets it go when focus
+    /// leaves it or Enter commits it, and the value goes back.
+    invalid_entries: bool,
     /// A leading `+` sets an absolute number without changing the displayed sign. Off by default.
     #[prop]
     leading_plus_absolute: bool,
@@ -670,6 +673,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             fixed_decimals: None,
             explicit_plus: false,
             strict_decimal: false,
+            invalid_entries: false,
             leading_plus_absolute: false,
             whole_percent_typing: false,
             name_number: None,
@@ -721,6 +725,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     /// (`CancelReason::Refused`) and the field shows its value again, so the host can say the entry was refused.
     #[must_use]
     pub fn cancel_rejected_submit(mut self) -> Self {
+        self.options.cancel_rejected_submit = true;
+        self
+    }
+
+    /// Text that is no number is an invalid entry in [`NumberOutput::invalid_entry`]: the field lets go of it when
+    /// focus leaves it or Enter commits it, so the value goes back.
+    #[must_use]
+    pub fn invalid_entries(mut self) -> Self {
+        self.invalid_entries = true;
         self.options.cancel_rejected_submit = true;
         self
     }
@@ -1966,10 +1979,12 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         // entry too, with the number it went back to (not a number while it holds none: blank or mixed); focus that
         // leaves such text lets it go silently, as before.
         let refused = self.strict_decimal && self.options.cancel_rejected_submit && edit.rejected && !edit.text_lost_focus;
+        // A field that reports every invalid entry also reports the focus that leaves text that is no number.
+        let unreadable = self.invalid_entries && edit.rejected;
         let invalid_entry = committed
             .filter(|note| note.wrong_decimal)
             .map(|note| self.range_alert(note.held.or(kept).unwrap_or_default(), kept))
-            .or_else(|| refused.then(|| self.range_alert(kept.unwrap_or(f64::NAN), kept)));
+            .or_else(|| (refused || unreadable).then(|| self.range_alert(kept.unwrap_or(f64::NAN), kept)));
         let proposed = edit.events.iter().any(|event| matches!(event, EditEvent::Update { .. }));
         let live_out_of_range = (committed.is_none() && proposed && !self.stepped).then(|| self.live_alert(&cx)).flatten();
         let emptied = (text.is_some() && self.picked.is_none())
