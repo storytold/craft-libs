@@ -516,10 +516,17 @@ impl<'b> BodyHooks<'b> {
         match (overlay_of(props), self.fixed) {
             (Some(overlay), false) => {
                 let overlay = &overlay.opened_in(env);
-                let room = Self::layer_room(ui.ctx(), env, overlay).size();
+                let ctx = ui.ctx();
+                let to_screen = areas::layer_to_screen(ctx, ui.layer_id());
+                let mapped = overlay.in_screen(to_screen);
+                let region = crate::contract::overlay::region_for(env, &mapped);
+                let moving = overlay.movable.then(|| self.mode.running_move(ctx, id)).flatten();
+                if let Some(screen) = super::placement::content_layer_screen(ctx, id, props.save.as_ref(), &mapped, region, moving) {
+                    return mapped.positioned_content_room(screen, tokens.space.inset.screen);
+                }
+                let room = Self::layer_room(ctx, env, overlay).size();
                 // An anchored layer's body runs in the room the anchor leaves on the side it takes, as the host
                 // offers it: a body taller than that scrolls instead of covering the anchor.
-                let ctx = ui.ctx();
                 let own = Rect::from_min_max(ui.cursor().min, ui.cursor().min);
                 let rtl = env.layer_direction().is_rtl();
                 match crate::contract::overlay::measuring_room(

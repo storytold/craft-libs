@@ -159,21 +159,23 @@ pub fn visible_part_on_appkit_screens(
     let to_desktop = |rect: Rect| desktop(rect.translate(inner.min - content.min));
     let available = region.map_or(window, |region| window.intersect(to_desktop(content.intersect(region))));
     let preferred = preferred.filter(|rect| rect.is_positive()).map(to_desktop);
-    let (preferred_area, _, work) = screens
+    let preferred_area = |area| preferred.map(|rect| rect.intersect(area)).filter(Rect::is_positive).map_or(0.0, |rect| rect.area());
+    let (in_work_area, in_frame, _, work) = screens
         .iter()
         .filter_map(|screen| {
             let overlap = available.intersect(screen.frame);
             let visible = overlap.intersect(screen.work_area);
             (overlap.is_positive() && visible.is_positive()).then(|| {
-                let preferred_overlap = preferred.map_or(Rect::NOTHING, |rect| rect.intersect(visible));
-                let preferred_area = if preferred_overlap.is_positive() { preferred_overlap.area() } else { 0.0 };
-                (preferred_area, overlap.area(), screen.work_area)
+                let in_work_area = preferred_area(visible);
+                // A request under a menu bar or Dock still belongs to that display.
+                let in_frame = if in_work_area == 0.0 { preferred_area(overlap) } else { 0.0 };
+                (in_work_area, in_frame, overlap.area(), screen.work_area)
             })
         })
-        .max_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)))?;
+        .max_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)).then_with(|| a.2.total_cmp(&b.2)))?;
     // Clip the original content once, in window coordinates, to avoid shrinking it through rounding.
     let work = (work / zoom).translate(content.min - inner.min);
-    Some(if region.is_some() || preferred_area > 0.0 { content.intersect(work) } else { trusted(content, work) })
+    Some(if region.is_some() || in_work_area > 0.0 || in_frame > 0.0 { content.intersect(work) } else { trusted(content, work) })
 }
 
 /// `content` cut to `usable`, unless that leaves too little to be a sensible guess.

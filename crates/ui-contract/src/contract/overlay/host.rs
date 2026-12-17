@@ -37,6 +37,8 @@ pub(crate) struct Layer<'a> {
     pub size: Option<egui::Vec2>,
     /// The screen rect the layer is contained in (see [`region_for`]): placement, scrim, clip and input blocking stop at it.
     pub region: Option<Rect>,
+    /// A content-sized layer's work area, chosen using the same placement request as its measuring run.
+    pub screen: Option<Rect>,
 }
 
 /// What the host reports.
@@ -179,7 +181,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         (Place::Float(float), Some(size)) => float.top_left(size).map(|at| Rect::from_min_size(at, size)),
         _ => None,
     };
-    let bounds = areas::safe_rect_for_overlay(ctx, preferred, layer.region, overlay.bounds);
+    let bounds = layer.screen.unwrap_or_else(|| areas::safe_rect_for_overlay(ctx, preferred, layer.region, overlay.bounds));
     let anchor = anchor_rect(ctx, layer, bounds, &mut memory);
     let area = area_id(layer.id);
     let min_width = overlay.least_width(anchor.width());

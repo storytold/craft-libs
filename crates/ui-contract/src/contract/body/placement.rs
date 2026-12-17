@@ -1,6 +1,6 @@
 //! Where a container on a layer sits: its remembered placement and the overlay and opener of its mount.
 
-use crate::contract::overlay::{OverlayFit, Place};
+use crate::contract::overlay::{FloatPlace, OverlayFit, Place};
 use crate::contract::{ContainerProps, Mount};
 use crate::runtime::egui::areas;
 use crate::runtime::memory::{MemoryStage, SaveKey, sub};
@@ -92,6 +92,35 @@ fn placement_of(ctx: &Context, id: Id, save: Option<&SaveKey>) -> Placement {
         Some(key) => MemoryStage::peek_saved(ctx, key),
         None => MemoryStage::peek(ctx, placement_id(id)),
     }
+}
+
+/// The work area for a content-sized float, selected before either measuring or placing it. Its requested
+/// position and corner decide the preference, since its measured size depends on this work area.
+pub(crate) fn content_layer_screen(
+    ctx: &Context,
+    id: Id,
+    save: Option<&SaveKey>,
+    overlay: &crate::contract::Overlay,
+    region: Option<Rect>,
+    moving: Option<Rect>,
+) -> Option<Rect> {
+    if !cfg!(target_os = "macos") || windows::popup_room(ctx).is_some() {
+        return None;
+    }
+    let placement = Placement::given(overlay).unwrap_or_else(|| placement_of(ctx, id, save));
+    if placement.size.is_some() || (overlay.fit == OverlayFit::Resizable && overlay.size.is_some() && placement.pos.is_none()) {
+        return None;
+    }
+    let pos = moving.map(|rect| rect.min).or_else(|| placement.pos.map(Pos2::from));
+    let float = match (pos, &overlay.place) {
+        (Some(pos), _) => FloatPlace::at(pos),
+        (None, Place::Float(float)) => *float,
+        _ => return None,
+    };
+    // A small rectangle extends from the request in the direction the float will grow, even at a display seam.
+    let unit = Vec2::splat(1.0);
+    let preferred = Rect::from_min_size(float.top_left(unit)?, unit);
+    Some(areas::safe_rect_for_overlay(ctx, Some(preferred), region, overlay.bounds))
 }
 
 /// The placement a layer is shown at: the caller's `placed` rect or `placed_at` position, else the saved or session placement, else for a

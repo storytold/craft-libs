@@ -1,7 +1,7 @@
 //! The mount host (16.2): where steps 6 to 16 of a container run. `Inline` runs in the parent's `Ui`; the others
 //! open a `Ui` of their own and call `pass` once for each pass that `Ui` gets.
 
-use super::body::shown_placement;
+use super::body::{content_layer_screen, shown_placement};
 use super::container::PaneEdge;
 use super::overlay::{self, FloatPlace, Layer, Outside, Overlay, Place, ResizeEdges};
 use super::run::{Host, HostCx, HostPass, Inline, ShowAt};
@@ -247,7 +247,8 @@ impl Host for LayerHost {
         if let Some(mapped) = mapped {
             overlay = mapped;
         }
-        let screen = overlay::screen_for(&ctx, env, &overlay);
+        let content_screen = content_layer_screen(&ctx, id, self.save.as_ref(), &overlay, region, self.moving);
+        let screen = content_screen.unwrap_or_else(|| overlay::screen_for(&ctx, env, &overlay));
         let mut placement = shown_placement(&ctx, id, self.save.as_ref(), &overlay, self.moving, screen, &env.tokens);
         // An anchored resizable layer has no position to seed: its default size is held as its minimum until the
         // user resizes it.
@@ -291,6 +292,7 @@ impl Host for LayerHost {
             fade: self.fade,
             size: Some(size),
             region,
+            screen: content_screen,
         };
         let out = overlay::host(&ctx, &layer, &mut |ui| {
             // A layer the user sized with no position of its own shows at that size where the host placed it from its
@@ -332,7 +334,18 @@ impl Host for FullWindowHost {
         let region = overlay::region_for(env, &overlay);
         let window = region.unwrap_or_else(|| ctx.content_rect());
         let overlay = overlay.place(Place::Float(FloatPlace::at(window.min)));
-        let layer = Layer { id, owner: id, overlay: &overlay, anchor: Rect::ZERO, env, exiting: self.exiting, fade: self.fade, size: None, region };
+        let layer = Layer {
+            id,
+            owner: id,
+            overlay: &overlay,
+            anchor: Rect::ZERO,
+            env,
+            exiting: self.exiting,
+            fade: self.fade,
+            size: None,
+            region,
+            screen: None,
+        };
         // The body is shown at the window's rect, which takes no room in the layer; the layer claims the window, so its
         // recorded rect is the window's.
         let out = overlay::host(&ctx, &layer, &mut |ui| {
@@ -444,6 +457,7 @@ impl Host for ViewportHost {
                     fade: 1.0,
                     size: None,
                     region: None,
+                    screen: None,
                 };
                 *dismissed = overlay::host_window(&ctx, &layer, window).dismissed;
             }

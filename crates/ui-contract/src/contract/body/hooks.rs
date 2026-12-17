@@ -2675,6 +2675,7 @@ impl BodyHooks<'_> {
             save: self.save.clone(),
             layer: self.layer,
             fixed: self.fixed,
+            mode: self.mode.clone(),
             open_bound: self.open_bound,
             scroll_bound: self.scroll_bound,
             last_extent: self.last_extent,

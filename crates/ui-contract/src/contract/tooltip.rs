@@ -474,7 +474,7 @@ fn show_tip(call: TipCall<'_>) {
         Place::anchored(Anchor::Rect(rect), Side::Below, Align::Start)
     };
     let tooltip = Overlay::tooltip().place(place);
-    let layer = Layer { id: tip_id, owner, overlay: &tooltip, anchor, env, exiting: !show, fade: presence.t, size: None, region: None };
+    let layer = Layer { id: tip_id, owner, overlay: &tooltip, anchor, env, exiting: !show, fade: presence.t, size: None, region: None, screen: None };
     let mut rich = rich;
     overlay::host(ctx, &layer, &mut |ui| match rich.take() {
         Some(content) => content(ui),

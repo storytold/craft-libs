@@ -150,6 +150,12 @@ impl Overlay {
     pub(crate) fn room_in(&self, bounds: Rect, room: egui::Vec2) -> egui::Vec2 {
         self.place.room_in(within_bounds(self, bounds), room)
     }
+
+    /// The body room of an explicitly positioned float on its chosen display.
+    pub(crate) fn positioned_content_room(&self, bounds: Rect, gap: f32) -> egui::Vec2 {
+        let cap = self.capped_size(bounds.size(), gap);
+        self.room_in(bounds, cap).min(within_bounds(self, bounds).size()).max(egui::Vec2::ZERO)
+    }
 }
 
 pub(super) fn anchor_rect(ctx: &Context, layer: &Layer<'_>, bounds: Rect, memory: &mut LayerMemory) -> Rect {

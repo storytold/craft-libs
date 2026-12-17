@@ -1003,11 +1003,14 @@ pub(crate) fn feather_reach(ctx: &Context, layer: LayerId) -> f32 {
 #[cfg(all(target_os = "macos", feature = "suite"))]
 pub(crate) mod work_area_trials {
     use super::{AppKitScreens, TEST_APPKIT_SCREENS, safe_rect, safe_rect_for_overlay};
-    use crate::contract::{MemoView, Show as _};
+    use crate::contract::{
+        Common, Component, Container, ContainerProps, Cx, MemoView, Mount, Overlay, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing,
+    };
+    use crate::style::{ComponentStyle, StyleCx};
     use crate::testing::layout::Block;
-    use crate::testing::{Frames, MemoRun, last_frame_memo_runs, trial};
+    use crate::testing::{Frames, MemoRun, last_frame_memo_runs, pointer, trial};
     use craft_window::desktop::AppKitScreen;
-    use egui::{Context, RawInput, Rect, Ui, ViewportId, pos2, vec2};
+    use egui::{Context, Event, RawInput, Rect, Response, Ui, ViewportId, pos2, vec2};
 
     fn displays(left_work_top: f32) -> AppKitScreens {
         let left = Rect::from_min_size(pos2(0.0, 0.0), vec2(1512.0, 982.0));
@@ -1016,11 +1019,11 @@ pub(crate) mod work_area_trials {
         [AppKitScreen { frame: left, work_area: left_work }, AppKitScreen { frame: right, work_area: right }].into()
     }
 
-    fn spanning_frame(ctx: &Context, screens: &AppKitScreens, draw: impl FnMut(&mut Ui)) {
+    fn spanning_frame(ctx: &Context, screens: &AppKitScreens, events: Vec<Event>, draw: impl FnMut(&mut Ui)) {
         let size = vec2(1440.0, 920.0);
         let screen_rect = Rect::from_min_size(pos2(0.0, 0.0), size);
         let inner = Rect::from_min_size(pos2(1320.0, 53.0), size);
-        let mut input = RawInput { screen_rect: Some(screen_rect), ..RawInput::default() };
+        let mut input = RawInput { screen_rect: Some(screen_rect), events, ..RawInput::default() };
         input.viewports.entry(ViewportId::ROOT).or_default().inner_rect = Some(inner);
         TEST_APPKIT_SCREENS.set(screens, || ctx.run_ui(input, draw).drop_without_applying_deltas());
     }
@@ -1032,7 +1035,7 @@ pub(crate) mod work_area_trials {
     #[trial]
     fn an_overlay_outside_its_embedded_region_keeps_room_on_the_regions_display() {
         let frames = Frames::new();
-        spanning_frame(&frames.ctx, &displays(0.0), |ui| {
+        spanning_frame(&frames.ctx, &displays(0.0), Vec::new(), |ui| {
             let region = Rect::from_min_max(pos2(240.0, 0.0), ui.ctx().content_rect().max);
             let overlay = preferred();
             assert!(!region.intersects(overlay), "the requested position is on the other display");
@@ -1065,7 +1068,7 @@ pub(crate) mod work_area_trials {
         let overlay = Overlay::floating().place(Place::Float(FloatPlace::at(requested.min))).bounds(placement_bounds);
         let mut shown = Rect::NOTHING;
         for _ in 0..4 {
-            spanning_frame(&frames.ctx, &screens, |ui| {
+            spanning_frame(&frames.ctx, &screens, Vec::new(), |ui| {
                 let id = ui.scope_id().with("floating overlay with placement bounds");
                 let env = Env::of(ui);
                 let layer = Layer {
@@ -1078,6 +1081,7 @@ pub(crate) mod work_area_trials {
                     fade: 1.0,
                     size: Some(requested.size()),
                     region: None,
+                    screen: None,
                 };
                 host(ui.ctx(), &layer, &mut |ui| {
                     let at = ui.cursor().min;
@@ -1087,6 +1091,89 @@ pub(crate) mod work_area_trials {
             });
         }
         assert!(shown.is_positive() && placement_bounds.contains_rect(shown), "the overlay should stay inside its bounds: {shown:?}");
+    }
+
+    #[derive(Clone, Debug, PartialEq, ComponentStyle)]
+    struct ScrollingFloatStyle {
+        #[style(metrics)]
+        metrics: craft_behavior::Metrics,
+    }
+
+    #[derive(Component)]
+    #[component(container, unregistered)]
+    struct ScrollingFloat {
+        #[common]
+        common: Common,
+        #[container]
+        props: ContainerProps,
+    }
+
+    impl Component for ScrollingFloat {
+        const ROLE: Role = Role::GROUP;
+        type Style = ScrollingFloatStyle;
+        type Output = Response;
+
+        fn style(_: &StyleCx<'_>, _: ScrollingFloatStyleKey) -> ScrollingFloatStyle {
+            ScrollingFloatStyle { metrics: craft_behavior::Metrics::new() }
+        }
+
+        fn finish(self, cx: Cx<'_, Self>) -> Response {
+            cx.response.clone()
+        }
+    }
+
+    impl Container for ScrollingFloat {}
+
+    #[trial]
+    fn a_tall_float_can_scroll_its_last_control_into_view_on_the_shorter_display() {
+        let frames = Frames::new();
+        let screens = displays(90.0);
+        let requested = preferred().translate(vec2(0.0, -120.0));
+        let overlay = Overlay::floating().placed_at(requested.min);
+        let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content).scroll(Scroll::vertical());
+        let frame = |events| {
+            let mut layer = Rect::NOTHING;
+            let mut target = Rect::NOTHING;
+            let mut clip = Rect::NOTHING;
+            let mut usable = Rect::NOTHING;
+            let mut viewport = Rect::NOTHING;
+            let mut clicked = false;
+            spanning_frame(&frames.ctx, &screens, events, |ui| {
+                viewport = safe_rect(ui.ctx());
+                usable = safe_rect_for_overlay(ui.ctx(), Some(requested), None, None);
+                layer = ScrollingFloat { common: Common::new(), props: props.clone() }
+                    .id_salt("tall panel")
+                    .show(ui, |ui, _| {
+                        Block::new(vec2(70.0, 1300.0)).show(ui);
+                        let last = ui.button("Last control");
+                        target = last.rect;
+                        clicked |= last.clicked();
+                        clip = ui.clip_rect();
+                    })
+                    .output
+                    .rect;
+            });
+            (layer, target, clip, usable, viewport, clicked)
+        };
+        for _ in 0..4 {
+            frame(Vec::new());
+        }
+        let (layer, initial, _, usable, viewport, _) = frame(Vec::new());
+        assert!(layer.is_positive() && initial.bottom() > usable.bottom(), "the body should overflow its display: {layer:?} {initial:?} {usable:?}");
+        assert!(requested.top() < usable.top() && usable.right() < viewport.right(), "the request is under the menu bar on the left display");
+        frame(vec![pointer::moved(usable.intersect(layer).center())]);
+        for _ in 0..4 {
+            frame(vec![pointer::wheel(-100_000.0)]);
+        }
+        let (layer, target, clip, usable, _, _) = frame(Vec::new());
+        assert!(
+            target.is_positive() && usable.intersect(clip).expand(1.0).contains_rect(target),
+            "scrolling to the end should show the last control: layer={layer:?}, control={target:?}, clip={clip:?}, work area={usable:?}"
+        );
+        let at = target.center();
+        frame(vec![pointer::moved(at)]);
+        frame(vec![pointer::press(at)]);
+        assert!(frame(vec![pointer::release(at)]).5, "the last control accepts a click at the end of the scroll");
     }
 
     #[trial]
@@ -1100,7 +1187,7 @@ pub(crate) mod work_area_trials {
         let frame = |left_work_top| {
             let mut viewport_bounds = Rect::NOTHING;
             let mut overlay_bounds = None;
-            spanning_frame(&frames.ctx, &displays(left_work_top), |ui| {
+            spanning_frame(&frames.ctx, &displays(left_work_top), Vec::new(), |ui| {
                 viewport_bounds = safe_rect(ui.ctx());
                 overlay_bounds = MemoView::new("overlay work area", (), read_bounds).show(ui);
             });
