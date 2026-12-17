@@ -28,6 +28,9 @@ pub struct DocumentTab<D> {
     pub label: Label,
     /// Unsaved changes: the tab shows the modified mark.
     pub modified: bool,
+    /// The modified mark after the whole label is set off from it by a space (`Title *`, not `Title*`); the mark after
+    /// a name part and the marker dot are unchanged. Off by default.
+    pub spaced_mark: bool,
     /// The length in bytes of the label's name part (the document's name before its zoom and colour mode): the
     /// modified mark follows the name, not the whole label. `None`: the label is all name.
     pub name_len: Option<usize>,
@@ -70,6 +73,7 @@ impl<D> DocumentTab<D> {
             id,
             label: label.into(),
             modified: false,
+            spaced_mark: false,
             name_len: None,
             closable: true,
             progress: None,
@@ -86,6 +90,13 @@ impl<D> DocumentTab<D> {
     #[must_use]
     pub fn modified(mut self, on: bool) -> Self {
         self.modified = on;
+        self
+    }
+
+    /// Whether a space sets the modified mark off from the label it follows.
+    #[must_use]
+    pub fn spaced_mark(mut self, on: bool) -> Self {
+        self.spaced_mark = on;
         self
     }
 
@@ -205,7 +216,9 @@ pub enum DocumentTabsEvent<D> {
         /// The tab they go before.
         before: Option<D>,
     },
-    /// The strip's empty room after the tabs was double-clicked: the host opens a new document there.
+    /// The strip's empty room after the tabs was double-clicked: the host opens a new document there. Not reported for
+    /// a strip on a window's active move band, whose empty room moves the window and acts on a double click as the band
+    /// does. A strip in a native-frame title bar still reports this event.
     EmptyDoubleClick,
 }
 
@@ -250,6 +263,7 @@ pub struct DocumentTabs<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug
     large: bool,
     takes_files: bool,
     wheel_selects: bool,
+    keeps_focus: bool,
     key: Option<std::sync::Arc<str>>,
     leading: Option<Area<'a>>,
     trailing: Option<Area<'a>>,
@@ -270,6 +284,7 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
             large: false,
             takes_files: false,
             wheel_selects: false,
+            keeps_focus: false,
             key: None,
             leading: None,
             trailing: None,
@@ -346,6 +361,14 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
         self
     }
 
+    /// With `on`, a pointer press on a tab leaves key focus where it is, so the shown document's keys (an arrow nudge,
+    /// the tool keys) keep working after a click on its tab: passed to `TabStrip::keeps_focus`. The keyboard still
+    /// reaches the strip by Tab.
+    pub fn keeps_focus(mut self, on: bool) -> Self {
+        self.keeps_focus = on;
+        self
+    }
+
     /// The strip's automation key, which goes to the `TabStrip` the pattern builds; its overflow button is
     /// `<key>.more`, the overflow list's entries `<key>.list.<list key>` (`DocumentTab::list_key`), and a tab without
     /// a key of its own `<key>.<index>`.
@@ -367,6 +390,7 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
             large,
             takes_files,
             wheel_selects,
+            keeps_focus,
             key: strip_key,
             sizing,
             closes,
@@ -387,6 +411,9 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
             }
             if wheel_selects {
                 strip = strip.wheel_selects();
+            }
+            if keeps_focus {
+                strip = strip.keeps_focus();
             }
             if takes_files {
                 strip = strip.takes_drop(DropKind::new(DropPlace::Between, |_: &OsFiles, _| true));
@@ -437,6 +464,9 @@ impl<'a, D: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> Documen
                 }
                 if document.modified {
                     tab = tab.modified();
+                }
+                if document.spaced_mark {
+                    tab = tab.spaced_mark();
                 }
                 if let Some(len) = document.name_len {
                     tab = tab.name_len(len);

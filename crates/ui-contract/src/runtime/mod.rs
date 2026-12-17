@@ -36,6 +36,7 @@ pub(crate) mod replay;
 pub mod requests;
 pub mod sampler;
 pub(crate) mod shift;
+pub(crate) mod text_budget;
 pub mod toast;
 pub(crate) mod toggle_sweep;
 pub mod wheel;

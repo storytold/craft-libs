@@ -3,7 +3,7 @@
 use super::BodyHooks;
 use super::placement::overlay_of;
 use super::regions::{RegionSizes, end_full_height, footer_in_body, footer_in_end, least_of};
-use super::scroll::scroll_of;
+use super::scroll::{overflow_inset, scroll_of};
 use crate::contract::run::ShowAt;
 use crate::contract::{ContainerProps, Mount, PadEdges, PaneEdge, ShellPane, Sizing};
 use crate::layout;
@@ -11,10 +11,20 @@ use crate::runtime::egui::areas;
 use crate::runtime::env::Env;
 use crate::runtime::layout_memory;
 use crate::runtime::memory::sub;
-use crate::style::UiTokens;
+use crate::style::{UiTokens, scroll_bar_thickness};
+use craft_behavior::OwnerClass;
 use craft_behavior::layout_memory::measure_tolerance;
+use craft_behavior::overlay::Side;
 use egui::{Context, Id, Rect, Ui, Vec2};
 use std::sync::Arc;
+
+/// A submenu measured at its natural size can need a shorter, vertical slot when the host places it.
+pub(super) fn submenu_in_vertical_slot(props: &ContainerProps, ctx: &Context, id: Id) -> bool {
+    overlay_of(props).is_some_and(|overlay| {
+        overlay.keys == OwnerClass::Menu && matches!(overlay.place, crate::contract::overlay::Place::Anchored { side: Side::Start | Side::End, .. })
+    }) && crate::runtime::overlay::drawing_parent(ctx) == Some(id)
+        && matches!(crate::runtime::overlay::placed_side(ctx, id), Some(Side::Above | Side::Below))
+}
 
 /// The inputs a body's measuring run measures under, the content version of the memoized view it runs in among them
 /// (`EnvFacts::view`). A later pass offering the same takes the body's kept transcript (`layout_memory::kept_serves`);
@@ -39,12 +49,12 @@ pub(super) struct MeasureKey {
 }
 
 impl MeasureKey {
-    /// Whether `other` was measured under the same props, with the footer in the same orientation and at the same line
-    /// length: a content-sized column that settles wider than the line length sweeps again with its width as the line
+    /// Whether `other` was measured under the same props, use of width, footer orientation and line length.
+    /// A content-sized column that settles wider than the line length sweeps again with its width as the line
     /// (`layout::run_column`), and a container whose paragraphs or wrapping rows broke at the old line measures again
-    /// across the new one.
+    /// across the new one. A content-width record cannot serve a row that now fills its room, even at the same width.
     pub(super) fn same_layout(&self, other: &Self) -> bool {
-        self.props == other.props && self.squeezed == other.squeezed && self.env.measure == other.env.measure
+        self.props == other.props && self.wide == other.wide && self.squeezed == other.squeezed && self.env.measure == other.env.measure
     }
 }
 
@@ -159,7 +169,11 @@ impl<'b> BodyHooks<'b> {
     /// too: the line is a fixed cross extent, and the container fills it (a bar in a shell slot). A container that
     /// fills its height where its parent sizes from its content is capped (`capped`), and `given_room` decides whether
     /// it is given its room.
-    pub(super) fn given_axes(&self, props: &ContainerProps, env: &Env, at: ShowAt) -> (bool, bool) {
+    ///
+    /// `width` is the width a measure asks at (`Proposal::Width`): an inline container that fills its width is given
+    /// it, also where its parent sizes from its content (a dock group measured in a flyout), as it is in the rect of
+    /// that width its caller then shows it in.
+    pub(super) fn given_axes(&self, props: &ContainerProps, env: &Env, at: ShowAt, width: Option<f32>) -> (bool, bool) {
         let sizing = self.sizing(props);
         let fills_line = sizing == Sizing::FillWidth && unwrapped_row(props) && env.row_line.is_some();
         let fits_bar = props.content_in_bar && env.values.get::<crate::contract::InBar>().0;
@@ -169,7 +183,7 @@ impl<'b> BodyHooks<'b> {
         let role = sizing.role_width().is_some() && !(sizing.role_width_narrows() && env.least);
         match (at, &props.mount) {
             (ShowAt::Rect(_), _) => (true, true),
-            (ShowAt::Flow, Mount::Inline) => (x && (role || env.gives_width()), y && !env.content.1),
+            (ShowAt::Flow, Mount::Inline) => (x && (role || width.is_some_and(f32::is_finite) || env.gives_width()), y && !env.content.1),
             (ShowAt::Flow, _) => (x, y),
         }
     }
@@ -348,6 +362,66 @@ impl<'b> BodyHooks<'b> {
             && row.is_none_or(|row| self.regions_size(props, body, header, row, end).x + frame.x <= across + 0.5);
     }
 
+    /// Decides from this pass's measures how much room a ruled stacked header keeps round its row: its whole
+    /// `HeaderRoom` share while the header, the footer, the end region and a control row of the body
+    /// (`size.control.md`), or the whole body when it is shorter, fit the room inside the container's frame `frame`,
+    /// else its least share (`HeaderPlace::short`). On a short screen the body then keeps a row in view and the footer
+    /// stays in the room. A body that scrolls over content taller than its view takes the room the header gives up, up
+    /// to that content and its horizontal scrollbar lane (`BodyHooks::header_freed`); a collection body, whose content
+    /// the container does not measure, takes all of it.
+    pub(super) fn fit_header_room(&mut self, props: &ContainerProps, frame: f32, tokens: &UiTokens) {
+        self.header_freed = 0.0;
+        self.header_view_capped = false;
+        if self.header_room.give <= 0.0 || !self.room.y.is_finite() {
+            return;
+        }
+        let (header, end) = (self.measured_header.unwrap_or(Vec2::ZERO), self.measured_end.unwrap_or(Vec2::ZERO));
+        // A body that scrolls measures at most its room: its content height follows the extent it scrolls over. A
+        // collection that owns its scroll measures only its view, so its content counts as unbounded.
+        let content = self.measured_body.map_or(0.0, |body| body.y);
+        let content = if props.collection_body {
+            f32::INFINITY
+        } else if let Some(scroll) = scroll_of(props) {
+            // The measured body includes its horizontal bar. The extent does not: reserve the lane too before
+            // capping growth, or the real view will take that height away from otherwise-fitting content.
+            let extent = Vec2::new(self.last_extent.0, self.last_extent.1);
+            let measured = self.measured_body.unwrap_or(Vec2::ZERO);
+            let lane = overflow_inset(scroll, extent, measured, scroll_bar_thickness(tokens)).y;
+            content.max(extent.y + lane)
+        } else {
+            content
+        };
+        let body = self.shown_body(Vec2::new(0.0, content.min(tokens.size.control.md)));
+        if self.regions_size(props, body, header, self.measured_footer, end).y + frame > self.room.y {
+            let full = self.header_space(header.y);
+            self.header_room = self.header_room.short();
+            // A body that scrolls measured at most the room the whole header left it: it takes the room the header
+            // gave up, up to its content and horizontal scrollbar lane, so the footer stays under its view.
+            let freed = (full - self.header_space(header.y)).max(0.0);
+            let measured = self.measured_body.map_or(0.0, |body| body.y);
+            self.header_freed = freed.min((content - measured).max(0.0));
+            self.header_view_capped = self.header_freed < freed;
+        }
+    }
+
+    /// What of a body of size `body` shows this pass: all of it while a closed layer fades out, its presence's share
+    /// while it shows, and nothing while it is collapsed.
+    pub(super) fn shown_body(&self, body: Vec2) -> Vec2 {
+        if self.shown_closed {
+            body
+        } else if self.presence.visible {
+            Vec2::new(body.x, body.y * self.presence.t)
+        } else {
+            Vec2::ZERO
+        }
+    }
+
+    /// The height the body takes this pass before its presence scales it: what it measured, and the room a header gave
+    /// up for it (`BodyHooks::header_freed`).
+    pub(super) fn body_height(&self) -> f32 {
+        self.measured_body.map_or(0.0, |body| body.y) + self.header_freed
+    }
+
     /// The size the regions take together, from what the body, header, footer and end region took (zero for a region
     /// the container lacks or that took the whole room). An inline header shares the line; a footer in the end region
     /// stacks with its content; a full-height end region stands beside the body and the footer.
@@ -412,8 +486,9 @@ impl<'b> BodyHooks<'b> {
     }
 
     /// The room a content-sized body runs in: what the mount offers, less the padding.
-    pub(super) fn room_size(&self, rect: Rect, inner: Rect) -> Vec2 {
-        self.room - (inner.min - rect.min) * 2.0
+    pub(super) fn room_size(&self, props: &ContainerProps, ctx: &Context, id: Id, rect: Rect, inner: Rect) -> Vec2 {
+        let room = if submenu_in_vertical_slot(props, ctx, id) { self.room.min(rect.size()) } else { self.room };
+        room - (inner.min - rect.min) * 2.0
     }
 
     /// The room the mount offers: a layer's room, unless the host gives it a rect of its own size, else the rect the
@@ -484,12 +559,13 @@ impl<'b> BodyHooks<'b> {
                     // shrink step gave it, never wider than the role's;
                     // in the row's least measure it runs in the unbounded room, so its content takes its least.
                     let sizing = self.sizing(props);
-                    // Under `RowUnitCount::Asked` what is left of the line in the counting sweep of a row given its
-                    // width is no room a unit of it was given: the row counts the unit at the width it asks for, as a
-                    // leaf reports its ideal in no room, and narrows it after. A row sized from its content counts it in
-                    // the room that row runs in, and so does every row under `RowUnitCount::Room` (the default).
+                    // Under `RowUnitCount::Asked`, and for a unit that carries a rank, what is left of the line in the
+                    // counting sweep of a row given its width is no room a unit of it was given: the row counts the unit
+                    // at the width it asks for, as a leaf reports its ideal in no room, and narrows it or leaves it out
+                    // after. A row sized from its content counts it in the room that row runs in, and so does every row
+                    // under `RowUnitCount::Room` (the default).
                     let counted = matches!(env.shrink, Some(crate::layout::Shrink::Count(_))) && !env.content.0;
-                    let counting = counted && env.values.get::<crate::layout::RowUnitCount>() == crate::layout::RowUnitCount::Asked;
+                    let counting = crate::layout::counts_in_no_room(env, props.fit_rank.is_some());
                     let x = match sizing.role_width() {
                         Some(_) if sizing.role_width_narrows() && env.least => room.x,
                         Some(role) if sizing.role_width_narrows() => {
@@ -527,13 +603,7 @@ impl<'b> BodyHooks<'b> {
     /// for a float placed by its top share, no taller than the room below its top.
     fn layer_room(ctx: &Context, env: &Env, overlay: &crate::contract::Overlay) -> Rect {
         let bounds = crate::contract::overlay::screen_for(ctx, env, overlay);
-        let room = match overlay.fit {
-            crate::contract::overlay::OverlayFit::ContentCapped(share) => {
-                Vec2::new(bounds.width() * share.x, overlay.capped_height(share.y, bounds.height()))
-            }
-            _ => bounds.size(),
-        };
-        Rect::from_min_size(bounds.min, overlay.room_in(bounds, room))
+        Rect::from_min_size(bounds.min, overlay.room_in(bounds, overlay.capped_size(bounds.size(), env.tokens.space.inset.screen)))
     }
 }
 

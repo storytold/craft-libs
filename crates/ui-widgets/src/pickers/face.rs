@@ -1,7 +1,7 @@
 //! `SelectFace`: the closed box of a dropdown picker, the text and a trailing chevron.
 
 use crate::contract::{Common, Component, Cx, MeasureCx, PaintUi, Pointer as _, PopupHandle, Props as _, Role, Styled as _};
-use crate::list::{RowThumb, ThumbAspect, ThumbPaint};
+use crate::list::{RowThumb, ThumbAspect, ThumbPaint, ThumbSize};
 use crate::primitives::{ContentPainterCx, IconSpec, Span, TextRun};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, IconLook, Ink, StyleCx, TextLook, TypeRole};
@@ -27,7 +27,8 @@ pub struct SelectFaceStyle {
     /// The chevron.
     #[style(icon)]
     chevron: IconLook,
-    /// The height of the thumbnail: `size.thumb.sm`; its width follows the aspect.
+    /// The height of the thumbnail: `size.thumb.sm`, a chip's `size.icon.sm`, or the face's `thumb_size`; its width
+    /// follows the aspect.
     thumb: f32,
     /// The line under the thumbnail.
     #[style(text)]
@@ -93,6 +94,11 @@ pub struct SelectFace<'a> {
     #[style_key]
     #[prop]
     kind: FaceKind,
+    /// The thumbnail's side in place of the one `kind` gives: a field whose picture is the point of the pick (a
+    /// pattern's tile). `ThumbSize::None` keeps the kind's side.
+    #[style_key]
+    #[prop]
+    thumb_size: Option<ThumbSize>,
     /// The type role of the text and the placeholder: `TypeRole::Body` unless the host's look names another.
     #[style_key]
     #[prop]
@@ -112,6 +118,7 @@ impl<'a> SelectFace<'a> {
             name: true,
             fit: false,
             kind: FaceKind::Field,
+            thumb_size: None,
             role: TypeRole::Body,
         }
         .label(text)
@@ -198,7 +205,11 @@ impl Component for SelectFace<'_> {
             text: TextLook::new(key.role, cx.host_ink(ink.clone())),
             placeholder: TextLook::new(key.role, cx.host_muted_ink(Stateful::new(muted).off(States::new(muted, muted, muted, off)))),
             chevron: IconLook::new(field.glyph().side, cx.host_ink(ink)),
-            thumb: if chip { cx.tokens.size.icon.sm } else { cx.tokens.size.thumb.sm },
+            thumb: match key.thumb_size.filter(|size| *size != ThumbSize::None) {
+                Some(size) => size.pick([cx.tokens.size.thumb.sm, cx.tokens.size.thumb.md, cx.tokens.size.thumb.lg]),
+                None if chip => cx.tokens.size.icon.sm,
+                None => cx.tokens.size.thumb.sm,
+            },
             caption: TextLook::new(TypeRole::Caption, cx.host_muted_ink(Stateful::new(caption).off(States::new(caption, caption, caption, off)))),
             caption_gap: cx.tokens.space.gap.tight,
             marked: field.clone().glyph_side(cx.tokens.size.icon.md),
