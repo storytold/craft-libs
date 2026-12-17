@@ -1517,29 +1517,45 @@ pub(crate) fn take_fired(ctx: &Context) -> Vec<Fired> {
 /// other viewports' or passes' commands, `QuitCommand` and `ToolWindowCommand` in the frame output, which acts on
 /// them. Each taken command is recorded as delivered.
 pub fn take_key_fired(ctx: &Context) -> Vec<Fired> {
+    take_key_fired_from(ctx, false)
+}
+
+/// Takes the app-scope commands fired by key events in the running viewport's pass, as [`take_key_fired`] does, but
+/// only from the front of the frame output's pending commands, which hold every viewport's and every pass's commands
+/// since the last `frame::take_output`. The take stops at the first command [`take_key_fired`] would leave: a non-key
+/// command, another viewport's or an earlier pass's command, `QuitCommand`, `ToolWindowCommand`, or a key command
+/// with no place among the pass's events (a hold that settled by its deadline or a modifier change, a release after
+/// the window lost focus). That command and every command after it stay pending in the order they fired, so a host
+/// that runs the taken commands at once runs them before every command left pending, as they fired. A later
+/// [`take_key_fired`] in the same pass, such as a canvas editor's `ToolPass::editor_steps`, still takes the key-fired
+/// commands after that point. Returns nothing in a measuring run. Each taken command is recorded as delivered.
+pub fn take_leading_key_fired(ctx: &Context) -> Vec<Fired> {
+    take_key_fired_from(ctx, true)
+}
+
+/// [`take_key_fired`], or with `leading` [`take_leading_key_fired`].
+fn take_key_fired_from(ctx: &Context, leading: bool) -> Vec<Fired> {
     if crate::runtime::measure::active(ctx) {
         return Vec::new();
     }
     let viewport = pass::current_viewport(ctx);
     let pass_nr = pass::pass_nr(ctx, viewport);
     with(ctx, |board| {
-        let mut taken = Vec::new();
-        let mut keep = Vec::with_capacity(board.out.len());
-        for (entry_viewport, entry_pass, fired) in std::mem::take(&mut board.out) {
-            if entry_viewport == viewport
-                && entry_pass == pass_nr
+        let takeable = |(entry_viewport, entry_pass, fired): &(ViewportId, u64, Fired)| {
+            *entry_viewport == viewport
+                && *entry_pass == pass_nr
                 && fired.source == FireSource::Key
                 && fired.place.is_some()
                 && QuitCommand::from_ref(&fired.command).is_none()
                 && ToolWindowCommand::from_ref(&fired.command).is_none()
-            {
-                board.delivered.push(fired.clone());
-                taken.push(fired);
-            } else {
-                keep.push((entry_viewport, entry_pass, fired));
-            }
-        }
-        board.out = keep;
+        };
+        let taken: Vec<Fired> = if leading {
+            let run = board.out.iter().take_while(|entry| takeable(entry)).count();
+            board.out.drain(..run).map(|(_, _, fired)| fired).collect()
+        } else {
+            board.out.extract_if(.., |entry| takeable(entry)).map(|(_, _, fired)| fired).collect()
+        };
+        board.delivered.extend(taken.iter().cloned());
         taken
     })
 }

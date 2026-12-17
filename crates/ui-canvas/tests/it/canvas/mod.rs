@@ -37,6 +37,8 @@ pub(crate) mod overscroll_off_one_axis;
 
 pub(crate) mod overscroll_off_limit;
 
+pub(crate) mod overscroll_one_axis_pan;
+
 pub(crate) mod page_step_overlap;
 
 pub(crate) mod pan_whole_pixels;
