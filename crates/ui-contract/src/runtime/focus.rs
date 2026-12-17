@@ -300,6 +300,10 @@ pub(crate) struct State {
     /// The stop a request of the running pass named before any pass registered it: it takes the focus when it
     /// registers later in the pass. A component asks for its own focus from `update`, and its stops register after.
     pub(super) awaited: Option<StopKey>,
+    /// A child of a scroll area that a spatial roving move of the running pass went into before it ran (`lazy::Beside`),
+    /// and the place, in its run's stops, of the member the move goes to: the child runs in this pass, in view or not,
+    /// and that stop takes the focus once it registered (`arrive_in_child`).
+    pub(super) awaited_child: Option<(Id, usize)>,
     /// The window the window cycle landed on in the running pass, by its pane's owner and key, until the owner takes it.
     pub(super) brought: Option<(Id, u64)>,
     /// The pane whose window the window cycle brought forward in the running pass: its first stop takes the focus at the
@@ -694,6 +698,21 @@ impl Transcript {
         self.stops.iter().map(|rec| rec.stop.id)
     }
 
+    /// The keys of the stops, in registration order.
+    pub(crate) fn stop_keys(&self) -> impl Iterator<Item = StopKey> + '_ {
+        self.stops.iter().map(|rec| rec.stop.key())
+    }
+
+    /// Whether the run registered the stop `key`.
+    pub(crate) fn holds(&self, key: StopKey) -> bool {
+        self.stops.iter().any(|rec| rec.stop.key() == key)
+    }
+
+    /// How many stops the run registered.
+    pub(crate) fn stop_count(&self) -> usize {
+        self.stops.len()
+    }
+
     /// The transcript as a replay registers it with `outer` the innermost open scope: a record under the scope that
     /// was open around the run goes under `outer`, a replayed scope is no new scope (`entering` is false), and its
     /// opener is the focus service's, not the run's (`opener`).
@@ -822,6 +841,28 @@ pub(crate) fn replay(ctx: &Context, transcript: &Transcript) {
 /// reveal. The focused stop, not the egui widget: the members of an arena share their root widget.
 pub(crate) fn targets(ctx: &Context) -> [Option<Id>; 2] {
     [focused_stop(ctx).map(|key| key.0), with(ctx, |state| state.revealed.map(|key| key.0))]
+}
+
+/// The child of a scroll area a spatial roving move of the running pass went into before it ran: it runs in this pass.
+pub(crate) fn awaited_child(ctx: &Context) -> Option<Id> {
+    with(ctx, |state| state.awaited_child.map(|(child, _)| child))
+}
+
+/// After a real run of the child `child` of a scroll area that registered `ran`: when a spatial roving move awaits the
+/// child, its stop at the place the move named takes the focus (its last stop when the run registered fewer), and the
+/// stop is revealed as any focus move's is.
+pub(crate) fn arrive_in_child(ctx: &Context, child: Id, ran: &Transcript) {
+    let acts = with(ctx, |state| {
+        let (_, at) = state.awaited_child.filter(|(awaited, _)| *awaited == child)?;
+        state.awaited_child = None;
+        let rec = ran.stops.get(at).or(ran.stops.last())?.clone();
+        Some(state.focus_stop(rec))
+    });
+    if let Some(acts) = acts {
+        apply(ctx, acts);
+        // The stop ran before it took the focus: its reveal is asked for in the next pass.
+        crate::runtime::egui::repaint::request(ctx);
+    }
 }
 
 /// Whether the component `id` registered a stop this pass that Tab or a request can reach, its own or one of its
@@ -1645,6 +1686,7 @@ pub(crate) fn begin(ctx: &Context, tab_all_controls: bool, dialog_tab: TabReach,
     let (acts, announcements, host_focus) = with(ctx, |state| {
         state.own_arrival = None;
         state.awaited = None;
+        state.awaited_child = None;
         state.last_drafts = std::mem::take(&mut state.drafts);
         let host_focus = state.record.host_focus;
         let (acts, announcements) = nav::begin(state, input);

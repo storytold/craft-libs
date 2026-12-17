@@ -1036,6 +1036,66 @@ fn left_and_right_move_between_the_faders_of_a_strip_row_and_up_and_down_step_th
     assert_eq!(fixture.tree().focused_key(), second, "Right comes back to the second fader");
 }
 
+/// L-239: a desk row of twenty strips, its master fixed, in a spatial roving row too narrow for most of them. Right
+/// walks the faders to the last strip and Left back to the master, each fader in view once it has the focus. Guards
+/// against a move that saw only the strips the row built, so Right from the last strip in view fell to its own mute.
+#[trial]
+fn left_and_right_walk_the_faders_of_strips_the_row_has_not_built() {
+    use craft_behavior::Roving;
+    use craft_behavior::nav::NavShape;
+    use egui::{Key, Modifiers};
+    const STRIPS: usize = 20;
+    let ids: Vec<u64> = (0..STRIPS as u64).collect();
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+            Row::new().roving(Roving::new(NavShape::Spatial)).show(ui, |ui, _| {
+                StripRow::new("Mixer").automation_key("mixer").fixed(1).show(ui, &ids, |ui, index| {
+                    let key = move |what: &str| format!("mixer.{index}.{what}");
+                    ChannelStrip::new("Strip", format!("Insert {index}"))
+                        .layout(StripLayout::Desk)
+                        .width(if index == 0 { StripWidth::MasterNarrow } else { StripWidth::Narrow })
+                        .switches(move |ui, _| {
+                            let _ = Switch::new(Bind::given(true)).look(SwitchLook::Lamp).label("Audible").automation_key(key("mute")).show(ui);
+                        })
+                        .fader_meter(fader_meter(
+                            move |ui| {
+                                let _ = Fader::new("Volume", Bind::given(0.0), -60.0..=6.0).automation_key(key("volume")).show(ui);
+                            },
+                            |_| {},
+                        ))
+                        .show(ui);
+                });
+            });
+        });
+    });
+    fixture.room(Vec2::new(300.0, 400.0)).settle();
+    assert!(keyed(&fixture, "mixer.19.volume").is_none(), "the last strip starts unbuilt");
+    let master = fixture.tree().find_key("mixer.0.volume").first().copied().expect("the master's fader shows");
+    let target = fixture.target(master).expect("the master's fader");
+    fixture.access(AccessActionKind::Focus, &target).settle();
+    let focused_in_view = |fixture: &Fixture, index: usize| {
+        let key = format!("mixer.{index}.volume");
+        let node = fixture.tree().find_key(&key).first().copied().unwrap_or_else(|| panic!("{key} shows"));
+        assert_eq!(fixture.tree().focused_key(), node, "{key} holds the focus");
+        let fader = keyed(fixture, &key).expect("the focused fader has a node");
+        let view = if index == 0 {
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 400.0))
+        } else {
+            keyed(fixture, "mixer.scroll").expect("the strips' view")
+        };
+        assert!(view.expand(0.5).contains(fader.center()), "{key} shows in the view: {fader:?} in {view:?}");
+    };
+    focused_in_view(&fixture, 0);
+    for index in 1..STRIPS {
+        fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+        focused_in_view(&fixture, index);
+    }
+    for index in (0..STRIPS - 1).rev() {
+        fixture.key(Key::ArrowLeft, Modifiers::NONE).settle();
+        focused_in_view(&fixture, index);
+    }
+}
+
 /// What a docked desk's strip 1 showed in the last real run: its fader region with the fader's least length, and the
 /// stack that holds the row.
 struct DockedDesk {
