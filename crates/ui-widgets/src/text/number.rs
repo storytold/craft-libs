@@ -357,6 +357,9 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// value at once, as far as the slider would, and the release closes the slider.
     #[prop]
     popup_slider: Option<RangeInclusive<f64>>,
+    /// Accessible and painted name of the popup slider chevron. Defaults to the localized slider word.
+    #[prop(into)]
+    popup_slider_label: Option<Label>,
     /// Where the popup slider opens: aligned to the field (the default) or as a strip with its opening thumb under
     /// the chevron ([`PopupSliderPlace::UnderThumb`]).
     #[prop]
@@ -638,6 +641,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             preview_presets: false,
             preset_click: PresetClick::Caret,
             popup_slider: None,
+            popup_slider_label: None,
             popup_slider_place: PopupSliderPlace::FieldAligned,
             popup_slider_close_on_enter: false,
             snap_popup_slider: true,
@@ -1167,7 +1171,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             chevrons.push((PRESETS, words.presets.clone()));
         }
         if self.popup_slider.is_some() {
-            chevrons.push((SLIDER, words.slider.clone()));
+            chevrons.push((SLIDER, self.popup_slider_label.clone().unwrap_or_else(|| words.slider.clone())));
         }
         chevrons
     }

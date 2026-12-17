@@ -5598,3 +5598,32 @@ fn a_strict_field_that_cancels_a_rejected_enter_reports_text_that_is_no_number()
     let (_, reports) = rejected_entered("abc", false);
     assert!(reports.is_empty(), "a field that keeps the rejected draft reports nothing: {reports:?}");
 }
+
+/// A named popup chevron keeps the default for other fields and can be reached and opened with the keyboard.
+#[trial]
+fn popup_slider_chevron_name_defaults_and_can_be_overridden() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::access::name;
+    use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput};
+
+    fn named(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+        NumberField::new("Opacity", data.bind("value", Some(50.0)))
+            .range(0.0..=100.0)
+            .popup_slider(0.0..=100.0)
+            .popup_slider_label("Opacity slider")
+            .show(ui)
+            .into()
+    }
+
+    for (story, expected) in [(Story::new("default_slider", with_slider), "Slider"), (Story::new("named_slider", named), "Opacity slider")] {
+        let mut fixture = Fixture::story(&story);
+        fixture.settle();
+        let buttons = fixture.by_role(Role::BUTTON);
+        let button = buttons.first().expect("the slider chevron");
+        assert_eq!(name(fixture.tree(), button.node).as_deref(), Some(expected));
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert!(fixture.focused().is_some(), "Tab reaches the number field");
+        fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+        assert!(!fixture.by_role(Role::SLIDER).is_empty(), "Alt+Down opens the slider from the field");
+    }
+}
