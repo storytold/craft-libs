@@ -3324,7 +3324,8 @@ fn invalid_length_alert_uses_displayed_bounds() {
         assert_eq!(on_dialog(&host, |dialog| dialog.fields().number("value")).flatten(), Some(28.8));
         let messages = messages.borrow();
         assert_eq!(messages.len(), 1);
-        let expected = if explicit { ("0.10", "0.90") } else { ("0.1", "0.9") };
+        let expected = if explicit { ("0.10 in", "0.90 in") } else { ("0.1 in", "0.9 in") };
         assert!(messages[0].contains(expected.0) && messages[0].contains(expected.1), "{}", messages[0]);
+        assert!(!messages[0].contains("7.2 pt") && !messages[0].contains("64.8 pt"), "{}", messages[0]);
     }
 }
