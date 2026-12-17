@@ -29,7 +29,7 @@ presence is reported). There is no writer.
 
 The tile range checks derive from the [published XCF format specification](https://developer.gimp.org/core/standards/xcf/),
 using the sections “XCF file”, “Basic data types”, “Pixel data: Tiles”, “The hierarchy structure” and “Levels”
-as available on December 9, 2026. The first level lists a tile offset for each grid position and ends with a zero.
+as recorded in the [independent derivation](clean-room/independent-framing.md). The first level lists a tile offset for each grid position and ends with a zero.
 A drawable's ordered tile data occupies one contiguous region and can appear before or after its level structure.
 The reader protects the parsed hierarchy header and the active level structure, including the tile table terminator.
 Dummy levels remain unused.

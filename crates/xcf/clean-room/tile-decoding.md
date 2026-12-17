@@ -1,6 +1,32 @@
 # First-level tile framing and zlib decoding
 
-## Scope and process
+## Current framing and inflater review
+
+The [December 17 isolated derivation](independent-framing.md) supersedes
+the proposed framing implementation and fixtures from December 9.
+The earlier source lookup cannot be dated or attributed reliably from
+the available history. In particular the December 7 disclosure does not
+establish the time of exposure. The later compiler diagnostics described
+below are a separate event. No earlier tree is claimed as pre-exposure.
+
+1. **Framing.** The replacement session received the callable interface,
+   safety requirements and behavioral coverage requests. It used the
+   published XCF specification and generated original fixtures outside
+   the checkout, without the old implementation, tests or review history.
+   The integration step applied workspace formatting and put the raw
+   fixture into the crate test module. The hashes in the derivation
+   identify the standalone files before formatting and insertion.
+   The original caller and its dimension checks remain in place.
+   Please assess this replacement independently of the withdrawn framing.
+2. **Zlib.** Keep the implementation from `56a9fd307fc7` and fallible
+   scratch allocation from `a9267267e962` for separate review under the
+   source record below. The framing replacement changes neither.
+   Pixel comparisons measure interoperability only.
+
+Both decisions remain with the independent reviewer. Neither covers
+the wrapper decoder in #3246.
+
+## Historical scope and process at 56a9fd307fc7
 
 The first-level table reader in [tile_framing.rs](../src/tile_framing.rs) was
 already on this branch. I derived the constraints below from the public XCF
@@ -57,7 +83,7 @@ the trailer to distinguish an oversized stream from a long input slice.
 
 ## Validation and limits
 
-The new in-memory cases use original synthetic bytes. The framing test packs
+The in-memory cases at `56a9fd307fc7` used original synthetic bytes. The former framing test packed
 a 65 × 2 grayscale drawable between a level table and a hierarchy with no gaps,
 for both pointer widths. The zlib tests use flate2 to encode a three-byte
 sequence twice in succession and a full tile of repeated samples. They check
@@ -185,7 +211,7 @@ zlib work has its own process record above. These pixel results establish
 behavior only. An independent maintainer still needs to record a disposition
 on the framing and decoder history, separately from the wrapper work in #3246.
 
-### Author assessment of the two changes
+### Historical author assessment before the independent framing replacement
 
 - [Framing, 4128a394](https://github.com/storytold/craft-libs/commit/4128a394ff575aa9c68f7fa5b9038a391fcdecaa).
   The column/row count, absolute ordered offsets and final zero are
