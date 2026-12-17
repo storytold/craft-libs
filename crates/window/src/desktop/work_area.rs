@@ -102,64 +102,78 @@ pub fn visible_part_on_monitors(content: Rect, inner: Rect, pixels_per_point: f3
     Some(trusted(content, work.translate(content.min - inner.min)))
 }
 
-/// The visible part of a macOS window, using AppKit's desktop layout and each screen's work area.
-/// An explicitly positioned overlay can prefer the display under its window-local rectangle.
+/// A macOS display's bounds and usable area, in desktop points at UI zoom 1, with y down.
 #[cfg(all(feature = "appkit", target_os = "macos"))]
-pub fn visible_part_on_appkit_screens(content: Rect, inner: Rect, zoom: f32, preferred: Option<Rect>) -> Option<Rect> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AppKitScreen {
+    /// Full display bounds.
+    pub frame: Rect,
+    /// The bounds available to windows, excluding the menu bar and Dock.
+    pub work_area: Rect,
+}
+
+/// The current AppKit desktop layout. An empty list means no native geometry was available.
+#[cfg(all(feature = "appkit", target_os = "macos"))]
+pub fn appkit_screens() -> Vec<AppKitScreen> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSScreen;
 
-    let screens = NSScreen::screens(MainThreadMarker::new()?);
-    let primary = screens.firstObject()?.frame();
-    visible_part_in_appkit_layout(
-        content,
-        inner,
-        zoom,
-        preferred,
-        primary.origin.y + primary.size.height,
-        screens.iter().map(|screen| (screen.frame(), screen.visibleFrame())),
-    )
+    let Some(main_thread) = MainThreadMarker::new() else { return Vec::new() };
+    let screens = NSScreen::screens(main_thread);
+    let Some(primary) = screens.firstObject() else { return Vec::new() };
+    let primary = primary.frame();
+    let top = primary.origin.y + primary.size.height;
+    screens
+        .iter()
+        .map(|screen| AppKitScreen { frame: appkit_rect(screen.frame(), top), work_area: appkit_rect(screen.visibleFrame(), top) })
+        .collect()
 }
 
 #[cfg(all(feature = "appkit", target_os = "macos"))]
-fn visible_part_in_appkit_layout(
+fn appkit_rect(rect: objc2_foundation::NSRect, primary_top: f64) -> Rect {
+    // winit flips AppKit's y axis about the primary screen.
+    Rect::from_min_size(
+        pos2(rect.origin.x as f32, (primary_top - rect.origin.y - rect.size.height) as f32),
+        vec2(rect.size.width as f32, rect.size.height as f32),
+    )
+}
+
+/// The visible part of a macOS window, using AppKit's desktop layout and each screen's work area.
+/// An explicitly positioned overlay can prefer the display under its window-local rectangle.
+/// An embedded region restricts which portion of the window can contribute to display selection.
+#[cfg(all(feature = "appkit", target_os = "macos"))]
+pub fn visible_part_on_appkit_screens(
     content: Rect,
     inner: Rect,
     zoom: f32,
     preferred: Option<Rect>,
-    primary_top: f64,
-    screens: impl Iterator<Item = (objc2_foundation::NSRect, objc2_foundation::NSRect)>,
+    region: Option<Rect>,
+    screens: &[AppKitScreen],
 ) -> Option<Rect> {
     if !inner.is_finite() || !inner.is_positive() || !zoom.is_finite() || zoom <= 0.0 {
         return None;
     }
-    // winit flips AppKit's y axis about the primary screen. egui divides those desktop
-    // points by its zoom factor when it reports the viewport's inner rect.
-    let appkit_rect = |rect: objc2_foundation::NSRect| {
-        Rect::from_min_size(
-            pos2(rect.origin.x as f32, (primary_top - rect.origin.y - rect.size.height) as f32),
-            vec2(rect.size.width as f32, rect.size.height as f32),
-        )
-    };
+    // egui divides desktop points by its zoom factor when it reports the viewport's inner rect.
     let desktop = |rect: Rect| Rect::from_min_max(rect.min * zoom, rect.max * zoom);
     let window = desktop(inner);
-    let preferred = preferred.filter(|rect| rect.is_positive()).map(|rect| desktop(rect.translate(inner.min - content.min)));
+    let to_desktop = |rect: Rect| desktop(rect.translate(inner.min - content.min));
+    let available = region.map_or(window, |region| window.intersect(to_desktop(content.intersect(region))));
+    let preferred = preferred.filter(|rect| rect.is_positive()).map(to_desktop);
     let (preferred_area, _, work) = screens
-        .filter_map(|(screen, work)| {
-            let screen = appkit_rect(screen);
-            let overlap = window.intersect(screen);
-            let work = appkit_rect(work);
-            let visible = window.intersect(work);
+        .iter()
+        .filter_map(|screen| {
+            let overlap = available.intersect(screen.frame);
+            let visible = overlap.intersect(screen.work_area);
             (overlap.is_positive() && visible.is_positive()).then(|| {
                 let preferred_overlap = preferred.map_or(Rect::NOTHING, |rect| rect.intersect(visible));
                 let preferred_area = if preferred_overlap.is_positive() { preferred_overlap.area() } else { 0.0 };
-                (preferred_area, overlap.area(), work)
+                (preferred_area, overlap.area(), screen.work_area)
             })
         })
         .max_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)))?;
     // Clip the original content once, in window coordinates, to avoid shrinking it through rounding.
     let work = (work / zoom).translate(content.min - inner.min);
-    Some(if preferred_area > 0.0 { content.intersect(work) } else { trusted(content, work) })
+    Some(if region.is_some() || preferred_area > 0.0 { content.intersect(work) } else { trusted(content, work) })
 }
 
 /// `content` cut to `usable`, unless that leaves too little to be a sensible guess.
@@ -191,12 +205,13 @@ mod tests {
         let primary = rect(0.0, 0.0, 1512.0, 982.0);
         let external = rect(1512.0, -98.0, 1920.0, 1080.0);
         let work = rect(1512.0, -58.0, 1920.0, 1018.0);
+        let screens = [
+            AppKitScreen { frame: appkit_rect(primary, 982.0), work_area: appkit_rect(primary, 982.0) },
+            AppKitScreen { frame: appkit_rect(external, 982.0), work_area: appkit_rect(work, 982.0) },
+        ];
         for zoom in [1.0, 1.25] {
             let (content, inner) = window(1793.0 / zoom, 53.0 / zoom, 1440.0 / zoom, 920.0 / zoom);
-            assert_eq!(
-                visible_part_in_appkit_layout(content, inner, zoom, None, 982.0, [(primary, primary), (external, work)].into_iter()),
-                Some(content)
-            );
+            assert_eq!(visible_part_on_appkit_screens(content, inner, zoom, None, None, &screens), Some(content));
         }
     }
 
@@ -208,10 +223,13 @@ mod tests {
         let rect = |x, y, w, h| NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
         let primary = rect(0.0, 0.0, 1512.0, 982.0);
         let external = rect(1512.0, -98.0, 1920.0, 1080.0);
-        let screens = [(primary, primary), (external, external)];
+        let screens = [primary, external].map(|rect| {
+            let rect = appkit_rect(rect, 982.0);
+            AppKitScreen { frame: rect, work_area: rect }
+        });
         let (content, inner) = window(1320.0, 53.0, 1440.0, 920.0);
         let overlay = |x| Rect::from_min_size(pos2(x, 132.0), vec2(52.0, 368.0));
-        let visible = |hint| visible_part_in_appkit_layout(content, inner, 1.0, hint, 982.0, screens.into_iter()).unwrap();
+        let visible = |hint| visible_part_on_appkit_screens(content, inner, 1.0, hint, None, &screens).unwrap();
 
         assert!(!visible(None).contains_rect(overlay(10.0)));
         assert!(visible(Some(overlay(10.0))).contains_rect(overlay(10.0)));

@@ -538,6 +538,58 @@ pub(crate) fn layer_rect(ctx: &Context, id: Id) -> Option<Rect> {
     ctx.memory(|memory| memory.area_rect(id))
 }
 
+#[cfg(target_os = "macos")]
+type AppKitScreens = std::sync::Arc<[craft_window::desktop::AppKitScreen]>;
+
+#[cfg(target_os = "macos")]
+impl crate::runtime::frame::Stored for Option<AppKitScreens> {}
+
+#[cfg(all(target_os = "macos", feature = "suite"))]
+scoped_tls::scoped_thread_local!(static TEST_APPKIT_SCREENS: AppKitScreens);
+
+/// One native layout for all the safe rects read in this viewport pass.
+#[cfg(target_os = "macos")]
+fn appkit_screens(ctx: &Context) -> AppKitScreens {
+    use crate::runtime::egui::pass;
+    use crate::runtime::frame::{PerViewport, Stamped};
+
+    let viewport = pass::current_viewport(ctx);
+    PerViewport::<Stamped<Option<AppKitScreens>>>::with_pass(
+        ctx,
+        viewport,
+        pass::pass_nr(ctx, viewport),
+        |screens, _| *screens = None,
+        |screens| {
+            std::sync::Arc::clone(screens.get_or_insert_with(|| {
+                #[cfg(feature = "suite")]
+                if TEST_APPKIT_SCREENS.is_set() {
+                    return TEST_APPKIT_SCREENS.with(std::sync::Arc::clone);
+                }
+                craft_window::desktop::appkit_screens().into()
+            }))
+        },
+    )
+}
+
+/// The geometry an overlay can use to choose a display, even if the viewport's safe rect is unchanged.
+#[cfg(target_os = "macos")]
+#[derive(PartialEq)]
+pub(crate) struct AppKitWorkAreas {
+    screens: AppKitScreens,
+    inner: Rect,
+    zoom: f32,
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn appkit_work_areas(ctx: &Context) -> Option<AppKitWorkAreas> {
+    let inner = ctx.input(|input| {
+        let viewport = input.viewport();
+        if viewport.fullscreen == Some(true) { None } else { viewport.inner_rect }
+    })?;
+    let screens = appkit_screens(ctx);
+    (!screens.is_empty()).then(|| AppKitWorkAreas { screens, inner, zoom: ctx.zoom_factor() })
+}
+
 /// The viewport's safe rect: the room overlays must stay inside, the part of the content rect the user can see on
 /// the monitor and above its taskbar. Without a known monitor size it is the whole content rect. A tracked input
 /// (`Input::Shell`), which the frame's root env observes.
@@ -548,28 +600,29 @@ pub(crate) fn safe_rect(ctx: &Context) -> Rect {
 
 /// `safe_rect` without noting the read: for the root env, which moves `Input::Shell` by it.
 pub(crate) fn safe_rect_raw(ctx: &Context) -> Rect {
-    safe_rect_for_overlay_raw(ctx, None)
+    safe_rect_for_overlay_raw(ctx, None, None)
 }
 
-/// As `safe_rect`, preferring the display that contains an explicitly placed overlay.
-pub(crate) fn safe_rect_for_overlay(ctx: &Context, preferred: Option<Rect>) -> Rect {
+/// As `safe_rect`, preferring the display that contains an explicitly placed overlay inside its allowed region.
+pub(crate) fn safe_rect_for_overlay(ctx: &Context, preferred: Option<Rect>, region: Option<Rect>) -> Rect {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Shell);
-    safe_rect_for_overlay_raw(ctx, preferred)
+    let safe = safe_rect_for_overlay_raw(ctx, preferred, preferred.and(region));
+    region.map_or(safe, |region| region.intersect(safe))
 }
 
-fn safe_rect_for_overlay_raw(ctx: &Context, _preferred: Option<Rect>) -> Rect {
+fn safe_rect_for_overlay_raw(ctx: &Context, _preferred: Option<Rect>, _region: Option<Rect>) -> Rect {
     let content = ctx.content_rect();
+    #[cfg(target_os = "macos")]
+    if let Some(layout) = appkit_work_areas(ctx)
+        && let Some(visible) =
+            craft_window::desktop::visible_part_on_appkit_screens(content, layout.inner, layout.zoom, _preferred, _region, &layout.screens)
+    {
+        return visible;
+    }
     let (size, inner, state) = ctx.input(|input| {
         let viewport = input.viewport();
         (viewport.monitor_size, viewport.inner_rect, craft_window::desktop::WindowState::of(viewport))
     });
-    #[cfg(target_os = "macos")]
-    if state != craft_window::desktop::WindowState::FullScreen
-        && let Some(window) = inner
-        && let Some(visible) = craft_window::desktop::visible_part_on_appkit_screens(content, window, ctx.zoom_factor(), _preferred)
-    {
-        return visible;
-    }
     if state != craft_window::desktop::WindowState::FullScreen
         && let Some(window) = inner
         && let Some(visible) = craft_window::desktop::visible_part_on_monitors(
@@ -942,4 +995,81 @@ pub(crate) fn feather_reach(ctx: &Context, layer: LayerId) -> f32 {
     }
     let pixels_per_point = (ctx.pixels_per_point() * layer_scale(ctx, layer)).max(f32::EPSILON);
     options.feathering_size_in_pixels.max(0.0) / pixels_per_point
+}
+
+#[cfg(all(target_os = "macos", feature = "suite"))]
+pub(crate) mod work_area_trials {
+    use super::{AppKitScreens, TEST_APPKIT_SCREENS, safe_rect, safe_rect_for_overlay};
+    use crate::contract::{MemoView, Show as _};
+    use crate::testing::layout::Block;
+    use crate::testing::{Frames, MemoRun, last_frame_memo_runs, trial};
+    use craft_window::desktop::AppKitScreen;
+    use egui::{Context, RawInput, Rect, Ui, ViewportId, pos2, vec2};
+
+    fn displays(left_work_top: f32) -> AppKitScreens {
+        let left = Rect::from_min_size(pos2(0.0, 0.0), vec2(1512.0, 982.0));
+        let right = Rect::from_min_size(pos2(1512.0, 0.0), vec2(1920.0, 1080.0));
+        let left_work = Rect::from_min_max(pos2(left.left(), left_work_top), left.max);
+        [AppKitScreen { frame: left, work_area: left_work }, AppKitScreen { frame: right, work_area: right }].into()
+    }
+
+    fn spanning_frame(ctx: &Context, screens: &AppKitScreens, draw: impl FnMut(&mut Ui)) {
+        let size = vec2(1440.0, 920.0);
+        let screen_rect = Rect::from_min_size(pos2(0.0, 0.0), size);
+        let inner = Rect::from_min_size(pos2(1320.0, 53.0), size);
+        let mut input = RawInput { screen_rect: Some(screen_rect), ..RawInput::default() };
+        input.viewports.entry(ViewportId::ROOT).or_default().inner_rect = Some(inner);
+        TEST_APPKIT_SCREENS.set(screens, || ctx.run_ui(input, draw).drop_without_applying_deltas());
+    }
+
+    fn preferred() -> Rect {
+        Rect::from_min_size(pos2(10.0, 132.0), vec2(52.0, 368.0))
+    }
+
+    #[trial]
+    fn an_overlay_outside_its_embedded_region_keeps_room_on_the_regions_display() {
+        let frames = Frames::new();
+        spanning_frame(&frames.ctx, &displays(0.0), |ui| {
+            let region = Rect::from_min_max(pos2(240.0, 0.0), ui.ctx().content_rect().max);
+            let overlay = preferred();
+            assert!(!region.intersects(overlay), "the requested position is on the other display");
+            let unrestricted = safe_rect_for_overlay(ui.ctx(), Some(overlay), None);
+            assert!(
+                unrestricted.contains_rect(overlay) && unrestricted.right() <= region.left(),
+                "without a region, the overlay chooses the display across the seam: {unrestricted:?}"
+            );
+            let bounds = safe_rect_for_overlay(ui.ctx(), Some(overlay), Some(region));
+            assert!(bounds.is_positive() && region.contains_rect(bounds), "the embedded layer should have usable room inside its region: {bounds:?}");
+        });
+    }
+
+    #[trial]
+    fn a_retained_overlay_refreshes_when_only_its_display_work_area_changes() {
+        fn read_bounds(_: &mut (), ui: &mut Ui) -> Rect {
+            Block::new(vec2(32.0, 20.0)).show(ui);
+            safe_rect_for_overlay(ui.ctx(), Some(preferred()), None)
+        }
+
+        let frames = Frames::new();
+        let frame = |left_work_top| {
+            let mut viewport_bounds = Rect::NOTHING;
+            let mut overlay_bounds = None;
+            spanning_frame(&frames.ctx, &displays(left_work_top), |ui| {
+                viewport_bounds = safe_rect(ui.ctx());
+                overlay_bounds = MemoView::new("overlay work area", (), read_bounds).show(ui);
+            });
+            let runs = last_frame_memo_runs(&frames.ctx).into_iter().map(|(_, _, run)| run).collect::<Vec<_>>();
+            (viewport_bounds, overlay_bounds, runs)
+        };
+        for _ in 0..8 {
+            frame(0.0);
+        }
+        let (viewport, initial, runs) = frame(0.0);
+        assert_eq!(runs, [MemoRun::Replayed], "the settled view replays with unchanged work areas");
+        let (after_viewport, after_overlay, runs) = frame(90.0);
+        assert_eq!(after_viewport, viewport, "the display used by the viewport did not change");
+        assert!(runs.contains(&MemoRun::Ran), "the display used by the overlay changed: {runs:?}");
+        assert!(after_overlay.zip(initial).is_some_and(|(after, before)| after.top() > before.top()), "the overlay avoids the new reserved area");
+        assert_eq!(frame(90.0).2, [MemoRun::Replayed], "the new bounds can be replayed");
+    }
 }

@@ -179,8 +179,7 @@ pub(crate) fn host(ctx: &Context, layer: &Layer<'_>, body: &mut dyn FnMut(&mut U
         (Place::Float(float), Some(size)) => float.top_left(size).map(|at| Rect::from_min_size(at, size)),
         _ => None,
     };
-    let safe = areas::safe_rect_for_overlay(ctx, preferred);
-    let bounds = layer.region.map_or(safe, |region| region.intersect(safe));
+    let bounds = areas::safe_rect_for_overlay(ctx, preferred, layer.region);
     let anchor = anchor_rect(ctx, layer, bounds, &mut memory);
     let area = area_id(layer.id);
     let min_width = overlay.least_width(anchor.width());

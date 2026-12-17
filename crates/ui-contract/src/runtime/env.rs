@@ -1020,7 +1020,11 @@ impl Env {
         let keyboard = Arc::new(crate::runtime::keys::layout_of(ctx));
         // The window facts, the safe rect and the layout are tracked inputs: a view that read them runs when they change.
         let safe = crate::runtime::egui::areas::safe_rect_raw(ctx);
-        crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Shell, ((*shell).clone(), safe));
+        let shell_facts = ((*shell).clone(), safe);
+        // A floating layer can use a display other than the one that determines the viewport's safe rect.
+        #[cfg(target_os = "macos")]
+        let shell_facts = (shell_facts, crate::runtime::egui::areas::appkit_work_areas(ctx));
+        crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Shell, shell_facts);
         crate::runtime::inputs::observe(ctx, crate::runtime::inputs::Input::Keyboard, (*keyboard).clone());
         let words = host_words(ctx, host.as_ref());
         let key = EnvKey::new(tokens.key(), root.direction, scale, os, active, root.values.style_hash())
