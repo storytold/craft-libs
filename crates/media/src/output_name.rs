@@ -210,8 +210,10 @@ pub fn sanitize_file_name(raw: &str) -> String {
 }
 
 /// Whether the part of `name` before the first dot is a Windows reserved device name.
+/// Windows ignores trailing spaces when it recognizes a device (`CON .txt` names `CON`), so
+/// the base is trimmed before the comparison.
 fn is_reserved_name(name: &str) -> bool {
-    let base = name.split('.').next().unwrap_or(name);
+    let base = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
     RESERVED.iter().any(|r| r.eq_ignore_ascii_case(base))
 }
 
@@ -430,16 +432,43 @@ fn token_value(name: &str, pad_width: usize, ctx: &OutputNameContext) -> Result<
 }
 
 /// Whether `path` names something, including a dangling symlink (`Path::exists` follows links
-/// and reports a broken link as absent, but the name is still occupied). `None` when the
-/// filesystem could not tell us (for example a component over the length limit, or one we may
-/// not inspect): callers must not treat that as a free name.
+/// and reports a broken link as absent, but the name is still occupied). `Ok(true)`/`Ok(false)`
+/// when the filesystem answered; `Err` with its own error when it could not tell us (for
+/// example a component over the length limit, or one we may not inspect): callers must not
+/// treat that as a free name. A path through a regular file is an error too: Windows reports it
+/// as `NotFound`, the same kind a free name gets, so the ancestors are checked to tell them
+/// apart.
 #[cfg(not(target_arch = "wasm32"))]
-fn path_occupied(path: &Path) -> Option<bool> {
+fn path_occupied(path: &Path) -> std::io::Result<bool> {
     match path.symlink_metadata() {
-        Ok(_) => Some(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(false),
-        Err(_) => None,
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => match non_dir_ancestor(path) {
+            Some(ancestor) => Err(std::io::Error::new(
+                std::io::ErrorKind::NotADirectory,
+                format!("cannot inspect whether {} exists: {} is not a directory", path.display(), ancestor.display()),
+            )),
+            None => Ok(false),
+        },
+        Err(e) => Err(e),
     }
+}
+
+/// The nearest existing ancestor of `path` when it is not a directory: nothing below a regular
+/// file (or other non-directory) can exist, and on Windows inspecting such a path fails with
+/// `NotFound`, indistinguishable from a free name.
+#[cfg(not(target_arch = "wasm32"))]
+fn non_dir_ancestor(path: &Path) -> Option<PathBuf> {
+    let mut ancestor = path.parent();
+    while let Some(dir) = ancestor {
+        match dir.metadata() {
+            Ok(meta) => {
+                return if meta.is_dir() { None } else { Some(dir.to_path_buf()) };
+            }
+            // A missing (or unreadable) ancestor does not block by itself: keep looking up.
+            Err(_) => ancestor = dir.parent(),
+        }
+    }
+    None
 }
 
 /// The first free variant of `path`: itself when it does not exist, otherwise `stem_1.ext`,
@@ -447,13 +476,13 @@ fn path_occupied(path: &Path) -> Option<bool> {
 /// candidate stays within 255 bytes, the common filesystem component limit.
 ///
 /// A name the filesystem cannot inspect is never reported as free: `Err` comes back instead,
-/// for the candidate that could not be inspected and for a path whose extension alone leaves
-/// no room for a stem and suffix (no unique name can be made to fit). An original path that
-/// cannot be inspected does not stop the search by itself: its first numbered candidate is
-/// tried, and returned when that one is inspected and absent.
+/// carrying the filesystem's own error for the candidate that could not be inspected, and for a
+/// path whose extension alone leaves no room for a stem and suffix (no unique name can be made
+/// to fit). An original path that cannot be inspected does not stop the search by itself: its
+/// first numbered candidate is tried, and returned when that one is inspected and absent.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn resolve_collision(path: &Path) -> std::io::Result<PathBuf> {
-    if path_occupied(path) == Some(false) {
+    if matches!(path_occupied(path), Ok(false)) {
         return Ok(path.to_path_buf());
     }
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -471,16 +500,12 @@ pub fn resolve_collision(path: &Path) -> std::io::Result<PathBuf> {
         let stem = truncate_str_to_boundary(&stem, avail);
         let candidate = path.with_file_name(format!("{stem}{suffix}{ext_part}"));
         match path_occupied(&candidate) {
-            Some(false) => return Ok(candidate),
-            Some(true) => continue,
+            Ok(false) => return Ok(candidate),
+            Ok(true) => continue,
             // Cannot tell whether it exists: do not claim it is free, and stop instead of
-            // retrying every number against an unreadable name.
-            None => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    format!("cannot inspect whether {} exists", candidate.display()),
-                ));
-            }
+            // retrying every number against an unreadable name. Hand back the filesystem's
+            // own error rather than inventing a different failure.
+            Err(e) => return Err(e),
         }
     }
     Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free name among 2^32 candidates"))
@@ -572,6 +597,10 @@ mod tests {
         assert_eq!(sanitize_file_name("COM1"), "_COM1");
         assert_eq!(sanitize_file_name("lpt9"), "_lpt9");
         assert_eq!(sanitize_file_name("console"), "console", "only the exact base name is reserved");
+        // Windows ignores trailing spaces before the extension when recognizing a device.
+        assert_eq!(sanitize_file_name("CON .txt"), "_CON .txt");
+        assert_eq!(sanitize_file_name("con .mp4"), "_con .mp4");
+        assert_eq!(sanitize_file_name("CONN .txt"), "CONN .txt", "trimming does not invent a reserved base");
         // The superscript device names are reserved too, extensions included.
         assert_eq!(sanitize_file_name("COM\u{00B9}"), "_COM\u{00B9}");
         assert_eq!(sanitize_file_name("com\u{00B2}.txt"), "_com\u{00B2}.txt");
@@ -737,6 +766,23 @@ mod tests {
             matches!(&meta, Err(e) if e.kind() == std::io::ErrorKind::NotFound),
             "the returned candidate must be inspectable and absent: {resolved:?} {meta:?}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A path through a regular file can never exist, and Windows reports its leaf as
+    /// `NotFound` just like a free name: the resolver must not hand it back as available.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_file_ancestor_is_not_a_free_name() {
+        let dir = craft_media_testkit::private_dir("name-tokens-ancestor-file");
+        let blocker = dir.join("blocker.txt");
+        std::fs::write(&blocker, b"x").unwrap();
+        let path = blocker.join("clip.mp4");
+        let err = resolve_collision(&path).expect_err("a path through a file is never free");
+        assert_eq!(err.kind(), std::io::ErrorKind::NotADirectory, "the failure category is kept: {err}");
+        let t = OutputNameTemplate::parse("{project}").unwrap();
+        let c = OutputNameContext { project: Some("clip".into()), ..Default::default() };
+        assert!(t.render_unique_path(&c, &blocker, "mp4").is_err(), "the template API propagates the failure");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
