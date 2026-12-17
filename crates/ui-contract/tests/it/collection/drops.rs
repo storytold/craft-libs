@@ -5,6 +5,7 @@ use craft_ui::contract::{
     CollectionEvent, CollectionResponse, DropAt, DropKind, DropMark, DropPlace, ListDrag, PendingDrop, Props as _, SelectMode, ShowCollection as _,
 };
 use craft_ui::runtime::drag;
+use craft_ui::runtime::env::{Direction, with_env};
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Frames, trial};
@@ -340,24 +341,30 @@ fn the_line_mark_stops_short_of_the_scroll_bar() {
     release_at(&mut frames, gap, &mut show);
 }
 
-/// A drop over rows that scroll in a list narrower than its scroll bar shows its line inside the list: the rows in
-/// sight are empty, and the line shrinks to nothing across them.
+/// A drop over rows that scroll in a list narrower than its scroll bar shows its line inside the list, in either
+/// direction: the rows in sight are empty, and the line shrinks to nothing across them.
 #[trial]
 fn a_drop_over_rows_narrower_than_the_bar_marks_nothing_past_them() {
-    let (few, many) = (Words::flat(&["a", "b"]), Words::flat(&MANY));
-    let (source, target) = (Run::default(), Run::default());
-    let region = Rect::from_min_size(Pos2::new(200.0, 10.0), Vec2::new(3.0, SIZE.y));
-    let mut frames = Frames::new();
-    let mut show = |ui: &mut Ui| {
-        let from = List::new(SelectMode::Single).drag_payload(|drag: &ListDrag<usize>| Some(Photo(drag.grabbed)));
-        show(ui, from, "source", Pos2::new(10.0, 10.0), &few, &source);
-        let between = DropKind::new(DropPlace::Between, |_: &Photo, _: &DropAt<usize>| true);
-        show_in(ui, List::new(SelectMode::Single).takes_drop(between), "target", region, &many, &target);
-    };
-    frames.idle(3, &mut show);
-    let at = target.row(1).center();
-    drag_to(&mut frames, source.row(0).center(), at, &mut show);
-    let Some(DropMark::Line { from, to, .. }) = drag::mark(&frames.ctx) else { panic!("the gap is marked") };
-    assert!(region.x_range().contains(from.x) && from.x == to.x, "the line is empty across the rows: {from:?}-{to:?} in {region:?}");
-    release_at(&mut frames, at, &mut show);
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let (few, many) = (Words::flat(&["a", "b"]), Words::flat(&MANY));
+        let (source, target) = (Run::default(), Run::default());
+        let region = Rect::from_min_size(Pos2::new(200.0, 10.0), Vec2::new(3.0, SIZE.y));
+        let mut frames = Frames::new();
+        let mut show = |ui: &mut Ui| {
+            let from = List::new(SelectMode::Single).drag_payload(|drag: &ListDrag<usize>| Some(Photo(drag.grabbed)));
+            show(ui, from, "source", Pos2::new(10.0, 10.0), &few, &source);
+            let between = DropKind::new(DropPlace::Between, |_: &Photo, _: &DropAt<usize>| true);
+            let into = List::new(SelectMode::Single).takes_drop(between);
+            with_env(ui, |o| o.direction = Some(direction), |ui| show_in(ui, into, "target", region, &many, &target));
+        };
+        frames.idle(3, &mut show);
+        let at = target.row(1).center();
+        drag_to(&mut frames, source.row(0).center(), at, &mut show);
+        let Some(DropMark::Line { from, to, .. }) = drag::mark(&frames.ctx) else { panic!("{direction:?}: the gap is marked") };
+        assert!(
+            region.x_range().contains(from.x) && from.x == to.x,
+            "{direction:?}: the line is empty across the rows: {from:?}-{to:?} in {region:?}"
+        );
+        release_at(&mut frames, at, &mut show);
+    }
 }

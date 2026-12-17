@@ -1144,8 +1144,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let tokens = cx.core.env.shared_tokens();
         // `rect` is on the screen already, as the marks are: a body transform moves the rows, not the collection's rect.
         let clear = self.clear_of_bar(rect, bar_look(&tokens, cx.core.env, docked).thickness, rtl);
-        // Rows narrower than the bar leave an empty view, never an inverted one, which `clamp` cannot take.
-        let view = Rect::from_min_max(clear.min, clear.max.max(clear.min));
+        // Rows narrower than the bar leave an empty view at their start edge, never an inverted one, which `clamp`
+        // cannot take: the bar takes no more than the rows' width, so the view stays inside `rect` in either direction.
+        let view = Rect::from_min_max(clear.min.min(rect.max), clear.max.max(rect.min));
         let mut line_view = view;
         if clear != rect {
             let reach = mark_half(&tokens, cx.core.ctx.pixels_per_point());
