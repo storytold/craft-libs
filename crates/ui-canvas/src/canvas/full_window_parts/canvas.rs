@@ -125,7 +125,7 @@ type ControlsFn<'a> = Box<dyn FnMut(&mut Ui, Rect) + 'a>;
 ///   then each [`RasterOverlay`] in the order given (they paint and have no AccessKit node of their own); then the canvas controls of [`controls`](Self::controls); then
 ///   the tool's own painting and cursor.
 /// - **View.** [`FullWindowView`], bound by the app, fits the image on the first pass and keeps fitting it until the
-///   user zooms or pans. The canvas settles it on the rect its body fills and writes it back. The inner `Canvas`
+///   user zooms or pans. The inner `Canvas` fits it on the rect its body fills and writes it back. The canvas
 ///   moves the view as every document canvas does: the wheel, pinch and two-finger scroll follow the user's
 ///   [`NavigationOptions`], zooming about the pointer; the middle button pans; Overscroll off keeps the image in view;
 ///   a tool's eased zoom eases. Space-drag and the momentary Zoom (Cmd+Space, Alt+Space) run in the tool host
@@ -216,10 +216,13 @@ impl<'a> FullWindowCanvas<'a> {
             let shown = given.settled(rect, size, ppp, &scheme);
             // What the tool host did; none in a measuring run, where it does not run.
             let mut hosted = None;
-            let canvas = Canvas::new(label.clone()).view(shown.view()).document(shown.size()).navigation(navigation).outer_view_commands().show_at(
-                ui,
-                rect,
-                |ui, body| {
+            let canvas = Canvas::new(label.clone())
+                .view(shown.view())
+                .fitted(shown.is_fit())
+                .document(shown.target())
+                .navigation(navigation)
+                .outer_view_commands()
+                .show_at(ui, rect, |ui, body| {
                     if let Some(controls) = controls.as_mut() {
                         controls(ui, body.rect);
                     }
@@ -263,8 +266,7 @@ impl<'a> FullWindowCanvas<'a> {
                         }
                         display.show_at(ui, body.rect);
                     }
-                },
-            );
+                });
             let output = canvas.output;
             let hosted: ToolHostResponse = hosted.unwrap_or_default();
             // The host's view is the tool's, else the canvas's own (the wheel, a middle-button pan, the clamp).

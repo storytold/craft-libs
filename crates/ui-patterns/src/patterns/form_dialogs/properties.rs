@@ -9,6 +9,7 @@ use crate::buttons::Button;
 use crate::contract::{Bind, CollectionEvent, NoValue, Outcome, Props as _, Remember as _, Sampler as _, Show as _, ShowCollection as _, clicked};
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id};
 use crate::display::Text;
+use crate::form::AfterSlider;
 use crate::list::ListRow;
 use crate::notices::{Notice, NoticeLayout};
 use crate::runtime::env::{Env, Label};
@@ -16,7 +17,7 @@ use crate::runtime::overlay::CloseReason;
 use crate::runtime::requests::{ColorRequest, HostAnswer};
 use crate::runtime::words::CommonWords;
 use crate::sections::{DialogRole, FooterButton};
-use crate::tabs::{Tab, TabKind, TabStrip};
+use crate::tabs::{DialogTabLook, Tab, TabStrip};
 use craft_behavior::{DisplayOrder, ItemSource, SelectionChange};
 use craft_theme::variant::Tone;
 use egui::{Context, Response, Ui};
@@ -413,7 +414,8 @@ impl<'a> PropertiesDialog<'a> {
             }
             let mut show_rows = |ui: &mut Ui, current: usize| {
                 if let Some(params) = per_tab.get(current) {
-                    let mut tab_rows = ParamRows::new(title.clone(), params, Bind::bound(&mut *fields)).read_only(read_only);
+                    let mut tab_rows =
+                        ParamRows::new(title.clone(), params, Bind::bound(&mut *fields)).read_only(read_only).after_slider(AfterSlider::FocusNumber);
                     if let Some(canvas) = canvas {
                         tab_rows = tab_rows.canvas(canvas);
                     }
@@ -429,10 +431,11 @@ impl<'a> PropertiesDialog<'a> {
                     current = picked.map_or(current, |key| key.min(last));
                 }
                 (true, TabLayout::Strip) => {
-                    let strip = TabStrip::new(title.clone())
-                        .kind(TabKind::Text)
-                        .shown(current)
-                        .show_items(ui, &titles, &mut |key, _| Tab::new(title_of(key)));
+                    let strip = TabStrip::new(title.clone()).kind(Env::of(ui).get::<DialogTabLook>().kind()).shown(current).show_items(
+                        ui,
+                        &titles,
+                        &mut |key, _| Tab::new(title_of(key)),
+                    );
                     for event in strip.response.events {
                         if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
                             && let Some(key) = keys.into_iter().last()
@@ -686,6 +689,10 @@ impl StackDialog for HostedPropertiesDialog {
 
     fn key(&self) -> Option<&str> {
         Some(&self.key)
+    }
+
+    fn confirms_accepted(&self) -> bool {
+        true
     }
 
     fn held_state(&self) -> Option<HeldOk> {

@@ -13,15 +13,17 @@ use std::sync::Arc;
 use super::browser::{BrowserBand, BrowserTools, PresetBrowser, TipFn};
 use super::event::{PresetEvent, PresetOutput};
 use super::footer::PresetFooterOptions;
-use super::model::{CellShape, PresetRow, PresetRowMenu};
+use super::model::{CellShape, PresetListStyle, PresetRow, PresetRowMenu};
 use super::source::PresetSource;
 use super::state::{DefaultOpen, PresetState, PresetView};
 use super::words::PresetWords;
+use crate::contract::overlay::{Anchor, Place};
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, MemoProps, Outcome, PaintUi, PartsCx,
     Pointer as _, Props as _, Remember as _, Role, SaveKey, Show as _, ShowContainer as _, Tooltip, WordSetCx as _,
 };
 use crate::layout_components::Stack;
+use crate::list::ThumbSize;
 use crate::pickers::{FaceKind, SelectFace};
 use crate::popover::Popover;
 use crate::primitives::FacePaint;
@@ -31,13 +33,25 @@ use crate::runtime::memory::StageAccess;
 use crate::runtime::overlay::CloseReason;
 use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceLook, UiTokens};
 use crate::tile_grid::TileZoom;
+use craft_behavior::overlay::{Align, Side};
 use craft_behavior::{
     EditEvent, EditEvents, HitLevel, HitPriority, Intent, Metrics, Mixed, NumberCodec, PartKey, PressPhase, Selection, Sense, Value,
 };
 use craft_keymap::Mods;
-use egui::{Pos2, Response, Ui, Vec2};
+use egui::{Pos2, Rect, Response, Ui, Vec2};
 use std::hash::Hash;
 use std::ops::RangeInclusive;
+
+/// The space between the point and the near edge of a picker opened at it (`open_at`).
+const POINT_GAP: f32 = 8.0;
+
+/// Where a picker opened at `at` sits: after the point in reading order, `POINT_GAP` from it, its top at the point's
+/// height, moved up only as far as the window needs. It never covers the point: where the gap would put it over the
+/// point (it took the other side at the window's edge), it stays without the gap.
+fn at_point_place(at: Pos2, rtl: bool) -> Place {
+    let gap = if rtl { -POINT_GAP } else { POINT_GAP };
+    Place::anchored(Anchor::Point(at), Side::End, Align::Start).offset(Vec2::new(gap, 0.0)).clear_of(Rect::from_min_max(at, at))
+}
 
 /// The face under the whole field.
 const FACE: PartKey = PartKey::new("face");
@@ -107,12 +121,10 @@ pub struct PresetPickerOutput<K> {
     pub closed_as: Option<CloseReason>,
     /// Whether the popover is open after this pass.
     pub open: bool,
-    /// The thumbnail of the face was pressed (with `edit_face`): the host opens its editor.
+    /// The thumbnail of the face was activated (with `edit_face`, by click or keyboard): the host opens its editor.
     pub edit_requested: bool,
-    /// The row `PresetPicker::create_row` added was chosen in this pass; the popover has closed.
-    pub create: bool,
-    /// The row `PresetPicker::detach_row` added was chosen in this pass; the popover has closed.
-    pub detach: bool,
+    /// The index, among the `action_rows`, of the row chosen in this pass; the popover has closed.
+    pub action: Option<usize>,
     /// The modifiers the pick carried; `Mods::NONE` when nothing was picked.
     pub mods: Mods,
 }
@@ -136,10 +148,14 @@ impl<K: Value> Outcome for PresetPickerOutput<K> {
 /// - **Value.** The binding holds the picked preset's key, or none while the value is no preset of `rows`; the field
 ///   then shows `placeholder`, "Custom" by default.
 /// - **State.** `state` is the browser's view settings; bind it with `Bind::bound`.
-/// - **Thumbnails.** Each row's `preview` paints its thumbnail, in the field and in the browser.
-/// - **Popover.** A `Popover` container: it hangs from the field, or from a point with [`open_at`](Self::open_at),
-///   and with [`resizable`](Self::resizable) its edge grips resize it and the size is saved. It opens with the focus
-///   in the toolbar's search field, so typing filters the presets; without one, on its first stop.
+/// - **Thumbnails.** Each row's `preview` paints its thumbnail, in the field and in the browser. When no preset has a
+///   `preview` and the source paints no thumbnails, the browser lists the names with no thumbnail slots, whatever
+///   `view` says.
+/// - **Popover.** A `Popover` container: it hangs from the field, as tall as its presets up to a dropdown's share of
+///   the window (a select's list), or from a point with [`open_at`](Self::open_at), and with
+///   [`resizable`](Self::resizable) its edge grips resize it and the size is saved. It opens with the focus
+///   in the toolbar's search field, so typing filters the presets; without one, on its first stop. Escape in the
+///   search field closes the popover too, text or not, and the next opening starts with an empty search.
 ///
 /// ```ignore
 /// let out = PresetPicker::new("Contour", Bind::bound(&mut shape), &rows, Bind::bound(&mut state)).field(PickerField::ThumbnailAndName).show(ui);
@@ -160,6 +176,14 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// How the browser shows the presets.
     #[prop]
     view: PresetView,
+    /// How the browser's list view shows its rows (`PresetBrowser::list_style`).
+    #[prop]
+    list_style: PresetListStyle,
+    /// The list view's rows flow into cells `aspect` times as wide as a row is high once the popover is as wide as two
+    /// of them, groups and all (`PresetBrowser::list_columns` with `grouped_columns`): a wider popover or a smaller
+    /// thumbnail shows more columns.
+    #[prop(quantity = "aspect ratio: a cell's width over the row height")]
+    list_columns: Option<f32>,
     /// Which groups of the browser are open before the user toggles any.
     #[prop]
     default_open: DefaultOpen,
@@ -214,6 +238,12 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// A click on a preset picks it and keeps the popover open; a double click or Enter picks it and closes.
     #[prop(flag)]
     keep_open: bool,
+    /// Close after a focused field commits with Enter and leaves the submit intent available.
+    #[prop]
+    close_on_enter: bool,
+    /// A flag the host's `head` sets to close the popover in that pass (as a pick does); the picker clears it.
+    #[prop]
+    close_flag: Option<&'a std::cell::Cell<bool>>,
     /// The popover stays open under a modal layer opened above it (`Popover::stays_under_modal`): a range alert its
     /// head's field raised shows over it, and it is still open after OK.
     #[prop(flag)]
@@ -228,30 +258,43 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// rest of the field opens the list.
     #[prop(flag)]
     edit_face: bool,
-    /// The label of the action row after the presets that creates a preset.
-    #[prop(into)]
-    create_row: Option<Label>,
-    /// The label of the action row after the presets that detaches the value from its preset.
-    #[prop(into)]
-    detach_row: Option<Label>,
+    action_rows: Vec<Label>,
     /// Paints the thumbnail of the closed field in place of the picked preset's `preview`, whatever is picked: the
     /// value the host holds when it is more than a preset (a brush's current tip). Without it the field shows the
     /// picked preset's preview.
     #[prop]
     face_thumb: Option<FacePaint>,
+    /// The side of the closed field's thumbnail in place of `size.thumb.sm`, or of `size.icon.sm` on a chip field
+    /// (`SelectFace::thumb_size`): a field whose picture is the point of the pick, such as a pattern's tile.
+    #[prop]
+    face_thumb_size: Option<ThumbSize>,
     /// The columns of the popover's grid: the popover is as wide as this many tiles, at least its field.
     #[prop]
     columns: u16,
     /// Edge grips resize the popover, and the size the user leaves it at is saved under this key.
     #[prop]
     resizable: Option<SaveKey>,
+    /// The size a resizable popover opens with while no size is saved, and the popover hangs centred under its field
+    /// instead of from the field's start edge.
+    #[prop(quantity = "points")]
+    centered_size: Option<Vec2>,
+    /// How the closed field takes its width, over the form's (a field that fills its cell where the form fills its
+    /// selects): `Sizing::Content` keeps it as wide as its widest preset name, so the buttons after it in a narrow row
+    /// keep their line (FilmCraft's Label Color Presets).
+    #[prop]
+    face_sizing: Option<crate::contract::Sizing>,
     opened_at: Option<(Pos2, Bind<'a, bool>)>,
+    /// Names the picker field for automation.
+    #[prop(into)]
+    automation_key: Option<Arc<str>>,
 }
 
-/// The picker's state while its field is shown: the popover's open state (without `open_at`).
+/// The picker's state while its field is shown: the popover's open state (without `open_at`), and the least height
+/// of the field's dropdown (`Overlay::cap_floor`) that keeps a row of presets in view, from the last pass.
 #[derive(Clone, Default)]
 struct Session {
     open: bool,
+    floor: Option<f32>,
 }
 
 impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
@@ -267,6 +310,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             field: self.field,
             cell_shape: self.cell_shape,
             view: self.view,
+            list_style: self.list_style,
+            list_columns: self.list_columns,
             default_open: self.default_open,
             browser: self.browser,
             toolbar: self.toolbar,
@@ -283,17 +328,29 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             tooltip: self.tooltip.clone(),
             head: self.head.as_mut().map(|head| PickerHead::new(move |ui, body| (head.0)(ui, body))),
             keep_open: self.keep_open,
+            close_on_enter: self.close_on_enter,
+            close_flag: self.close_flag,
             stays_under_modal: self.stays_under_modal,
             footer: self.footer.clone(),
             thumb_range: self.thumb_range,
             edit_face: self.edit_face,
-            create_row: self.create_row.clone(),
-            detach_row: self.detach_row.clone(),
+            action_rows: self.action_rows.clone(),
             face_thumb: self.face_thumb.clone(),
+            face_thumb_size: self.face_thumb_size,
             columns: self.columns,
             resizable: self.resizable.clone(),
+            centered_size: self.centered_size,
+            face_sizing: self.face_sizing,
             opened_at: self.opened_at.as_mut().map(|(at, open)| (*at, open.reborrowed())),
+            automation_key: self.automation_key.clone(),
         }
+    }
+
+    /// Rows after the presets, below a divider; choosing one sets [`PresetPickerOutput::action`] to its index and closes.
+    #[must_use]
+    pub fn action_rows(mut self, rows: impl IntoIterator<Item = Label>) -> Self {
+        self.action_rows = rows.into_iter().collect();
+        self
     }
 
     /// A picker of patterns, built as [`new`](PresetPicker::new) is: the face shows the picked pattern's tile.
@@ -311,6 +368,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             field: PickerField::default(),
             cell_shape: CellShape::default(),
             view: PresetView::Grid,
+            list_style: PresetListStyle::Zoom,
+            list_columns: None,
             default_open: DefaultOpen::All,
             browser: true,
             toolbar: false,
@@ -327,21 +386,27 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             tooltip: None,
             head: None,
             keep_open: false,
+            close_on_enter: false,
+            close_flag: None,
             stays_under_modal: false,
             footer: None,
             thumb_range: TileZoom::Ladder,
             edit_face: false,
-            create_row: None,
-            detach_row: None,
+            action_rows: Vec::new(),
             face_thumb: None,
+            face_thumb_size: None,
             columns: 6,
             resizable: None,
+            centered_size: None,
+            face_sizing: None,
             opened_at: None,
+            automation_key: None,
         }
     }
 
     /// Opens the popover at `at`, a point in the parent's layer space, while `open` is true, and shows no field: the
-    /// app opens it (a right-click on the canvas) and every close writes `false`.
+    /// app opens it (a right-click on the canvas) and every close writes `false`. The popover sits just after the point
+    /// in reading order, its top at the point's height, and moves up only as far as the window needs.
     pub fn open_at(mut self, at: Pos2, open: Bind<'a, bool>) -> Self {
         self.opened_at = Some((at, open));
         self
@@ -370,6 +435,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             field,
             cell_shape,
             view,
+            list_style,
+            list_columns,
             default_open,
             browser: show_browser,
             toolbar,
@@ -386,25 +453,37 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             tooltip,
             mut head,
             keep_open,
+            close_on_enter,
+            close_flag,
             stays_under_modal,
             footer,
             thumb_range,
             edit_face,
-            create_row,
-            detach_row,
+            action_rows,
             face_thumb,
+            face_thumb_size,
             columns,
             resizable,
+            centered_size,
+            face_sizing,
             mut opened_at,
+            automation_key,
         } = self;
         let name: Arc<str> = Arc::from(label.as_str());
-        let shown = Stack::new().show(ui, |ui, cx| {
+        // The face is the picker's control: where a label's cell fills a select (an inspector's row, a form's under
+        // `FormControls::Fill`), the picker and its face fill it as a select does; the `Stack` ends that fill.
+        let fills = crate::layout::cell_fills(ui, Role::COMBO_BOX) && face_sizing != Some(crate::contract::Sizing::Content);
+        let stack = if fills { Stack::new().fill_width() } else { Stack::new() };
+        let shown = stack.show(ui, |ui, cx| {
             let mut session = cx.memory::<Session>().clone();
             // Without the field (`open_at`) the face does not run, so no field shows in the tree; the popover hangs
             // from the point instead of from the face.
             let mut open = session.open;
             let (popover, face_edit, edit_requested) = match opened_at.as_mut() {
-                Some((at, bind)) => (Popover::new(label.clone(), bind.reborrowed()).at_point(*at), None, false),
+                Some((at, bind)) => {
+                    let place = at_point_place(*at, Env::of(ui).layer_direction().is_rtl());
+                    (Popover::new(label.clone(), bind.reborrowed()).overlay(|overlay| overlay.place(place)), None, false)
+                }
                 None => {
                     let kept = source.rows(ui.ctx(), &Env::of(ui));
                     let face = PickerFace {
@@ -418,12 +497,22 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                         caption: caption.clone(),
                         caption_range: caption_range.clone(),
                         face_thumb: face_thumb.clone(),
+                        face_thumb_size,
                         edit_face,
                         open,
                         toggle: false,
                         edit_requested: false,
                     }
                     .label(label.clone());
+                    let face = match face_sizing {
+                        Some(sizing) => face.sizing(sizing),
+                        None if fills => face.sizing(crate::contract::Sizing::FillWidth),
+                        None => face,
+                    };
+                    let face = match automation_key.clone() {
+                        Some(key) => face.automation_key(key),
+                        None => face,
+                    };
                     let face = match tooltip.clone() {
                         Some(tooltip) => face.tooltip(tooltip),
                         None => face,
@@ -432,7 +521,24 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                     if toggle {
                         open = !open;
                     }
-                    let popover = Popover::new(label.clone(), Bind::bound(&mut open)).opened_by(&edit.response);
+                    // Hanging from its field, the popover is the field's dropdown: as tall as its presets up to the
+                    // dropdown's share of the window, as a select's list, and it scrolls beyond. Where its fixed parts
+                    // (a head, the toolbar, a band, the footer) take that share, the share gives way to them and a row
+                    // of presets, so a rename or a reveal has its row to show and focus.
+                    let floor = session.floor;
+                    let popover = Popover::new(label.clone(), Bind::bound(&mut open)).opened_by(&edit.response).overlay(|overlay| {
+                        let overlay = overlay.fit(crate::contract::Overlay::dropdown().fit);
+                        let overlay = match (centered_size, overlay.place.clone()) {
+                            (Some(size), Place::Anchored { anchor, .. }) => {
+                                overlay.place(Place::anchored(anchor, Side::Below, Align::Center)).opening_size(size)
+                            }
+                            _ => overlay,
+                        };
+                        match floor {
+                            Some(floor) => overlay.cap_floor(floor),
+                            None => overlay,
+                        }
+                    });
                     (popover, Some(edit), edit_requested)
                 }
             };
@@ -443,13 +549,20 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             };
             // The actions follow the presets as rows of the browser's collection, set off by a divider, as the
             // preset menu lists them.
-            let actions: Vec<(Label, bool)> =
-                [create_row.clone().map(|label| (label, true)), detach_row.clone().map(|label| (label, false))].into_iter().flatten().collect();
-            let action_labels = actions.iter().map(|(label, _)| label.clone());
+            let actions = &action_rows;
+            let action_labels = actions.iter().cloned();
+            // The id the browser takes, which names its presets' view.
+            let shown_browser = std::cell::Cell::new(None);
             let mut browse = |ui: &mut Ui| {
+                shown_browser.set(Some(browser_id.unwrap_or_else(|| ui.scope_id())));
+                // Presets with no picture are known by their names: a grid of them is blank tiles.
+                let pictured =
+                    source.paints_thumbs() || source.rows(ui.ctx(), &Env::of(ui)).iter().any(|row| !row.is_group() && row.preview.is_some());
+                let (view, list_style) = if pictured { (view, list_style) } else { (PresetView::List, PresetListStyle::TextOnly) };
                 let mut browser = PresetBrowser::new(label.clone(), state.reborrowed(), source)
                     .cell_shape(cell_shape)
                     .view_lock(view)
+                    .list_style(list_style)
                     .default_open(default_open)
                     .toolbar(toolbar)
                     .search(search)
@@ -457,7 +570,11 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                     .thumb_range(thumb_range)
                     .columns(columns)
                     .actions(action_labels.clone())
-                    .search_first();
+                    .search_first()
+                    .search_passes_escape();
+                if let Some(aspect) = list_columns {
+                    browser = browser.list_columns(aspect).grouped_columns();
+                }
                 if let Some(options) = footer.as_ref() {
                     browser = browser.footer(options.clone());
                 }
@@ -478,13 +595,13 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 }
                 browser.show(ui)
             };
-            let popover = popover.collection_body().initial_focus(Initial::Default);
+            let popover = popover.collection_body().initial_focus(Initial::Default).close_on_enter(close_on_enter);
             let popover = match resizable.clone() {
                 Some(key) => popover.resizable(true).remember(key),
                 None => popover,
             };
             let popup = popover.show(ui, |ui, body| {
-                let out: PresetOutput<K> = Stack::new()
+                let out: Option<PresetOutput<K>> = Stack::new()
                     .fill()
                     .header(|ui, cx| {
                         if let Some(head) = head.as_mut() {
@@ -493,20 +610,56 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                     })
                     .show(ui, |ui, _| show_browser.then(|| browse(ui)))
                     .inner
-                    .flatten()?;
+                    .flatten();
+                // The head can ask to close with no browser shown, and a preset event closing too still clears the ask.
+                let host_close = close_flag.is_some_and(|flag| flag.take());
+                let Some(out) = out else {
+                    if host_close {
+                        body.request_close_as(CloseReason::Activated);
+                    }
+                    return None;
+                };
                 let closing = out.events.iter().any(|event| match event {
                     PresetEvent::Select { .. } => !keep_open,
                     PresetEvent::Activate { .. } => true,
                     PresetEvent::Action(at) => *at < actions.len(),
                     _ => false,
                 });
-                if closing {
+                if closing || host_close {
                     body.request_close_as(CloseReason::Activated);
                 }
                 Some(out)
             });
             let closed_as = popup.output.closed;
+            // Escape closes the popover with the search kept by the field; the next opening starts with an empty search.
+            if closed_as == Some(CloseReason::Escape)
+                && let Some(Mixed::Same(mut held)) = state.reborrow().read(cx)
+                && !held.filter.is_empty()
+            {
+                let before = held.clone();
+                held.filter.clear();
+                let _ = state.reborrow().write(cx, &EditEvent::set(Mixed::Same(before), held, Arc::clone(&name), None));
+            }
             let open_after = popup.output.open;
+            // The dropdown is as tall as it is less the room its presets' view had to spare around the row it keeps
+            // (the one being renamed, else the lead): where its fixed parts leave the presets less than that row, the
+            // cap gives way by what the row lacks; with room to spare the floor stays under the share. Presets left
+            // no room at all show nothing and report nothing, so the cap gives way by a control's height for them to
+            // show in: when the popover opens, and while a rename asked of them waits.
+            if face_edit.is_some() {
+                let height = popup.output.response.rect.height();
+                let browser = shown_browser.get().filter(|_| open_after);
+                let slack = browser.and_then(|browser| super::browser::presets_slack(ui.ctx(), browser));
+                let waits = browser.is_some_and(|browser| super::browser::presets_rename_pending(ui.ctx(), browser));
+                let unshown = open_after && (session.floor.is_none() || waits) && !source.rows(ui.ctx(), &Env::of(ui)).is_empty();
+                session.floor = match slack {
+                    Some(slack) => Some(height - slack),
+                    None if unshown => Some(height + Env::of(ui).tokens.size.control.md),
+                    None if open_after => session.floor,
+                    None => None,
+                }
+                .filter(|floor| floor.is_finite() && *floor > 0.0);
+            }
             let browsed = popup.inner.flatten();
 
             let mut edit = face_edit.unwrap_or_else(|| EditResponse::lifted(popup.output.response.clone(), EditEvents::new(), None));
@@ -518,8 +671,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 closed_as,
                 open: open_after,
                 edit_requested,
-                create: false,
-                detach: false,
+                action: None,
                 mods: Mods::NONE,
             };
             let mut pick: Option<(K, bool)> = None;
@@ -535,11 +687,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                             out.mods = mods;
                         }
                         PresetEvent::Open(_) | PresetEvent::Selection(_) => {}
-                        PresetEvent::Action(at) => match actions.get(at) {
-                            Some(&(_, true)) => out.create = true,
-                            Some(&(_, false)) => out.detach = true,
-                            None => {}
-                        },
+                        PresetEvent::Action(at) if at < actions.len() => out.action = Some(at),
                         other => out.events.push(other),
                     }
                 }
@@ -571,8 +719,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 closed_as: None,
                 open: false,
                 edit_requested: false,
-                create: false,
-                detach: false,
+                action: None,
                 mods: Mods::NONE,
             },
         }
@@ -596,6 +743,7 @@ struct PickerFace<'a, K: Value + Eq + Hash + 'static> {
     caption: Option<Label>,
     caption_range: Option<(RangeInclusive<f64>, usize)>,
     face_thumb: Option<FacePaint>,
+    face_thumb_size: Option<ThumbSize>,
     edit_face: bool,
     open: bool,
     toggle: bool,
@@ -654,6 +802,15 @@ impl<K: Value + Eq + Hash + 'static> PickerFace<'_, K> {
         self.captioned(face.thumb(self.cell_shape.aspect(), |_, _| {}).name(!self.thumb_only()), caption)
     }
 
+    /// A face showing `text`, at the host's `face_thumb_size` when it gave one.
+    fn sized_face(&self, text: Label) -> SelectFace<'static> {
+        let face = SelectFace::new(text);
+        match self.face_thumb_size {
+            Some(size) => face.thumb_size(size),
+            None => face,
+        }
+    }
+
     /// The caption the field measures with: the widest number of `caption_range`, else the caption.
     fn measured_caption(&self, env: &EnvView<'_>) -> Option<Label> {
         let Some((range, decimals)) = &self.caption_range else { return self.caption.clone() };
@@ -664,7 +821,7 @@ impl<K: Value + Eq + Hash + 'static> PickerFace<'_, K> {
     /// without, the muted look of a mixed value or a placeholder, which a thumbnail-only field shows as an empty
     /// thumbnail. The measured candidates and the painted face are both built here.
     fn face_of(&self, text: Label, row: Option<&PresetRow<K>>, paint: bool, caption: Option<&Label>) -> SelectFace<'static> {
-        let face = SelectFace::new(text);
+        let face = self.sized_face(text);
         if let Some(thumb) = self.face_thumb.as_ref().filter(|_| self.field != PickerField::Name) {
             let face = if row.is_some() { face } else { face.placeholder() };
             let draw = paint.then(|| thumb.clone());
@@ -729,7 +886,7 @@ impl<K: Value + Eq + Hash + 'static> Component for PickerFace<'_, K> {
         let words = cx.words::<PresetWords>();
         let caption = self.measured_caption(&cx.env);
         let caption = caption.as_ref();
-        let empty = SelectFace::new(Label::Empty);
+        let empty = self.sized_face(Label::Empty);
         let empty = if self.field == PickerField::Name { empty } else { self.empty_thumb(empty, caption) };
         let rows = self.rows.iter().filter(|row| !row.is_group());
         let faces = rows.map(|row| {
@@ -747,11 +904,15 @@ impl<K: Value + Eq + Hash + 'static> Component for PickerFace<'_, K> {
             .priority(HitPriority::new(HitLevel::Body, 0))
             .pointer_only("Enter, Space and Alt+Down open the presets");
         if self.edit_face {
+            let words = cx.words::<PresetWords>();
+            let edit_name =
+                if cx.resolved.label.is_empty() { words.edit.as_str().to_owned() } else { words.edit_named.fill(&[("name", cx.resolved.label)]) };
             let (thumb, _) = cx.flow.take_start(cx.content_rect.height());
             cx.part(THUMB, thumb)
-                .sense(Sense::CLICK | Sense::HOVER)
+                .sense(Sense::CLICK | Sense::HOVER | Sense::FOCUS | Sense::TAKE_FOCUS)
                 .priority(HitPriority::new(HitLevel::Body, 1))
-                .pointer_only("the host's edit command opens the editor");
+                .focusable()
+                .node(Role::BUTTON, edit_name);
         }
     }
 
@@ -759,15 +920,17 @@ impl<K: Value + Eq + Hash + 'static> Component for PickerFace<'_, K> {
         Some(self.value.reborrow())
     }
 
-    /// A click on the face, Enter and Space toggle the popover; Alt+Down opens it.
+    /// A click on the face, Enter and Space toggle the popover; Alt+Down opens it. With `edit_face`, activating the
+    /// focusable thumbnail button asks the host for its editor without toggling the popover.
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if self.edit_face && cx.part_activated(THUMB).is_some() {
+            self.edit_requested = true;
+            return;
+        }
         let clicked = matches!(cx.part(FACE).press.phase, PressPhase::Release { click: true, .. });
         let keyed = cx.activation().is_some_and(|activation| activation.by_key);
         let opens = !self.open && cx.intents().take(Intent::Open);
         self.toggle = clicked || keyed || opens;
-        if self.edit_face && matches!(cx.part(THUMB).press.phase, PressPhase::Release { click: true, .. }) {
-            self.edit_requested = true;
-        }
     }
 
     /// The current preset's name as the field's value, and whether the popover is open after this pass's toggle.

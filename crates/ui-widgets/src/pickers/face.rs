@@ -1,7 +1,7 @@
 //! `SelectFace`: the closed box of a dropdown picker, the text and a trailing chevron.
 
 use crate::contract::{Common, Component, Cx, MeasureCx, PaintUi, Pointer as _, PopupHandle, Props as _, Role, Styled as _};
-use crate::list::{RowThumb, ThumbAspect, ThumbPaint};
+use crate::list::{RowThumb, ThumbAspect, ThumbPaint, ThumbSize};
 use crate::primitives::{ContentPainterCx, IconSpec, Span, TextRun};
 use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, IconLook, Ink, StyleCx, TextLook, TypeRole};
@@ -27,7 +27,8 @@ pub struct SelectFaceStyle {
     /// The chevron.
     #[style(icon)]
     chevron: IconLook,
-    /// The height of the thumbnail: `size.thumb.sm`; its width follows the aspect.
+    /// The height of the thumbnail: `size.thumb.sm`, a chip's `size.icon.sm`, or the face's `thumb_size`; its width
+    /// follows the aspect.
     thumb: f32,
     /// The line under the thumbnail.
     #[style(text)]
@@ -36,6 +37,9 @@ pub struct SelectFaceStyle {
     caption_gap: f32,
     /// The field look the chevron is placed by.
     field: FieldStyle,
+    /// The field look a mark is placed by: its glyph at `size.icon.md`, the size of the icons beside it in an app's
+    /// header, where the chevron keeps the control's glyph size.
+    marked: FieldStyle,
 }
 
 /// How a select face is sized.
@@ -68,6 +72,10 @@ pub struct SelectFace<'a> {
     /// The picked entry's icon, drawn before the text in the chevron's ink.
     #[prop]
     leading: Option<IconSpec<'static>>,
+    /// A glyph in place of the chevron, in the chevron's ink and place: a select whose face reads as a label with a
+    /// mark of what it picks (`SelectLook::Mark`).
+    #[prop]
+    mark: Option<IconSpec<'static>>,
     /// A short line centred under the thumbnail (a brush's size), in tabular figures, so a number's width follows its
     /// digit count only; it shows only with a thumbnail.
     #[prop(into)]
@@ -86,6 +94,15 @@ pub struct SelectFace<'a> {
     #[style_key]
     #[prop]
     kind: FaceKind,
+    /// The thumbnail's side in place of the one `kind` gives: a field whose picture is the point of the pick (a
+    /// pattern's tile). `ThumbSize::None` keeps the kind's side.
+    #[style_key]
+    #[prop]
+    thumb_size: Option<ThumbSize>,
+    /// The type role of the text and the placeholder: `TypeRole::Body` unless the host's look names another.
+    #[style_key]
+    #[prop]
+    role: TypeRole,
 }
 
 impl<'a> SelectFace<'a> {
@@ -96,10 +113,13 @@ impl<'a> SelectFace<'a> {
             placeholder: false,
             thumb: None,
             leading: None,
+            mark: None,
             thumb_caption: None,
             name: true,
             fit: false,
             kind: FaceKind::Field,
+            thumb_size: None,
+            role: TypeRole::Body,
         }
         .label(text)
     }
@@ -134,8 +154,17 @@ impl<'a> SelectFace<'a> {
         self.leading.iter().map(|icon| Adornment::glyph(icon.clone())).collect()
     }
 
-    fn chevron(arrow: crate::controls::disclosure::DropdownArrow) -> Adornment {
-        Adornment::glyph(crate::controls::disclosure::DisclosureGlyph::dropdown_of(arrow))
+    /// The field look the trailing glyph is placed by: the mark's, else the chevron's.
+    fn trailing_field<'s>(&self, style: &'s SelectFaceStyle) -> &'s FieldStyle {
+        if self.mark.is_some() { &style.marked } else { &style.field }
+    }
+
+    /// The trailing glyph: the mark, else the chevron.
+    fn chevron(&self, arrow: crate::controls::disclosure::DropdownArrow) -> Adornment {
+        match &self.mark {
+            Some(mark) => Adornment::glyph(mark.clone()),
+            None => Adornment::glyph(crate::controls::disclosure::DisclosureGlyph::dropdown_of(arrow)),
+        }
     }
 }
 
@@ -173,12 +202,17 @@ impl Component for SelectFace<'_> {
         let ink = Stateful::new(ink).off(States::new(ink, ink, ink, off));
         SelectFaceStyle {
             metrics,
-            text: TextLook::new(TypeRole::Body, cx.host_ink(ink.clone())),
-            placeholder: TextLook::new(TypeRole::Body, cx.host_muted_ink(Stateful::new(muted).off(States::new(muted, muted, muted, off)))),
+            text: TextLook::new(key.role, cx.host_ink(ink.clone())),
+            placeholder: TextLook::new(key.role, cx.host_muted_ink(Stateful::new(muted).off(States::new(muted, muted, muted, off)))),
             chevron: IconLook::new(field.glyph().side, cx.host_ink(ink)),
-            thumb: if chip { cx.tokens.size.icon.sm } else { cx.tokens.size.thumb.sm },
+            thumb: match key.thumb_size.filter(|size| *size != ThumbSize::None) {
+                Some(size) => size.pick([cx.tokens.size.thumb.sm, cx.tokens.size.thumb.md, cx.tokens.size.thumb.lg]),
+                None if chip => cx.tokens.size.icon.sm,
+                None => cx.tokens.size.thumb.sm,
+            },
             caption: TextLook::new(TypeRole::Caption, cx.host_muted_ink(Stateful::new(caption).off(States::new(caption, caption, caption, off)))),
             caption_gap: cx.tokens.space.gap.tight,
+            marked: field.clone().glyph_side(cx.tokens.size.icon.md),
             field,
         }
     }
@@ -205,7 +239,7 @@ impl Component for SelectFace<'_> {
             (Some(_), false) => cx.style.thumb,
             (Some(_), true) => cx.style.thumb + cx.style.caption_gap + caption.y,
         };
-        let beside = self.lead(cx.style, caption.x) + reserve(&cx.style.field, &self.leading_glyphs(), &[Self::chevron(cx.env.get())]);
+        let beside = self.lead(cx.style, caption.x) + reserve(self.trailing_field(cx.style), &self.leading_glyphs(), &[self.chevron(cx.env.get())]);
         if self.fit && self.name {
             // A fitted box is at most a field length, padding included; a longer text elides, down to its readable
             // least.
@@ -217,7 +251,7 @@ impl Component for SelectFace<'_> {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let chevron = Self::chevron(cx.env.get());
+        let chevron = self.chevron(cx.env.get());
         let rtl = cx.flow.is_rtl();
         let mut flow = Flow::new(cx.content_rect, rtl);
         let caption = self.caption_run(&cx.style.caption).map(|run| ui.draw().layout(&run.color(cx.resolve(&cx.style.caption.color)), f32::INFINITY));
@@ -237,7 +271,7 @@ impl Component for SelectFace<'_> {
             flow = if self.name { rest.take_start(cx.style.field.metrics().gap).1 } else { rest };
         }
         let leading = self.leading_glyphs();
-        let placed = place(flow.rect(), &cx.style.field, &leading, std::slice::from_ref(&chevron), rtl);
+        let placed = place(flow.rect(), self.trailing_field(cx.style), &leading, std::slice::from_ref(&chevron), rtl);
         let look = if self.placeholder { &cx.style.placeholder } else { &cx.style.text };
         if let (Some(rect), Some(icon)) = (placed.leading.first(), leading.first()) {
             icon.paint(ui, *rect, cx.resolve(&cx.style.chevron.color), look.role);

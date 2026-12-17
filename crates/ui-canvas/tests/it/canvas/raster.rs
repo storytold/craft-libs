@@ -3,7 +3,7 @@
 use craft_behavior::geometry::quad::Homography;
 use craft_behavior::kurbo::{Point, Rect as Rect64};
 use craft_behavior::{CanvasView, PixelSize};
-use craft_ui::canvas::{AppPaint, Canvas, Extent, PageBorder, PageFrame, Pasteboard, PixelRect, RasterDisplay, RasterSource};
+use craft_ui::canvas::{AppPaint, Canvas, DetailPlan, Extent, PageBorder, PageFrame, Pasteboard, PixelRect, RasterDisplay, RasterSource};
 use craft_ui::canvas_controls::PixelGrid;
 use craft_ui::contract::{Show as _, ShowContainer as _};
 use craft_ui::primitives::{Checker, MAX_TEXTURE, Revision};
@@ -373,6 +373,45 @@ fn overlapping_wrapped_details_blend_once() {
         assert!(view.rect.contains(at), "the overlapping details are visible at {at:?}");
         let alpha = picture_alpha_at(&shapes, at, 0.5);
         assert!((alpha - 0.5).abs() < 1e-6, "overlapping details at {point:?} blend once, not to {alpha}");
+    }
+}
+
+#[trial]
+fn wrapped_detail_stripes_sample_only_their_own_cropped_edges() {
+    const PERIOD: usize = 16;
+    const LONG: usize = 8192;
+    for cropped in 0..2 {
+        let mut dims = [PERIOD; 2];
+        dims[cropped] = LONG;
+        let document = Document::new(dims[0] as u32, dims[1] as u32);
+        let center = Point::new(dims[0] as f64 * 0.5, dims[1] as f64 * 0.5);
+        let view = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), center, 1.1);
+        let mut fixture = Fixture::new(move |ui| {
+            Canvas::new("Document").view(view).show(ui, |ui, body| {
+                RasterDisplay::new("Picture", &*document).extent(Extent::Tiled).uncapped(true).show_at(ui, body.rect);
+            });
+        });
+        fixture.room(CANVAS).settle();
+        let shapes = fixture.frame_shapes();
+        let manager = fixture.ctx().tex_manager();
+        let textures = manager.read();
+        let repeated = 1 - cropped;
+        let (stripe, texels) = textured(&shapes)
+            .into_iter()
+            .find_map(|mesh| {
+                let meta = textures.meta(mesh.texture_id)?;
+                (meta.options.wrap_mode == egui::TextureWrapMode::Repeat && meta.size[repeated] == PERIOD && meta.size[cropped] < LONG)
+                    .then_some((mesh, meta.size[cropped]))
+            })
+            .expect("the canvas draws a repeating detail stripe");
+        let half_texel = 0.5 / texels as f32;
+        let texel_centers = (half_texel - 1e-6)..=(1.0 - half_texel + 1e-6);
+        let axis = |uv: Pos2, at| if at == 0 { uv.x } else { uv.y };
+        for vertex in &stripe.vertices {
+            let value = axis(vertex.uv, cropped);
+            assert!(texel_centers.contains(&value), "cropped axis {cropped} samples across its edge at {value}");
+        }
+        assert!(stripe.vertices.iter().any(|vertex| axis(vertex.uv, repeated) > 2.0), "the full-period axis still repeats");
     }
 }
 
@@ -924,6 +963,31 @@ fn encloses(points: &[Pos2], at: Pos2) -> bool {
     edges.filter(|(a, b)| (a.y > at.y) != (b.y > at.y) && at.x < a.x + (at.y - a.y) / (b.y - a.y) * (b.x - a.x)).count() % 2 == 1
 }
 
+/// A provided picture's host is asked with the size the picture is laid out at in the pass: a closer view asks a larger
+/// frame, so a monitor decodes at the size shown.
+#[trial]
+fn a_provided_picture_asks_its_frame_at_the_size_it_is_laid_out() {
+    let zoom = Rc::new(Cell::new(1.0));
+    let sizes = Rc::new(RefCell::new(Vec::new()));
+    let (current, seen) = (zoom.clone(), sizes.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(50.0, 50.0), current.get());
+        Canvas::new("Document").view(view).show(ui, |ui, body| {
+            RasterDisplay::provided("Picture", PixelSize::new(100, 100), |size| {
+                seen.borrow_mut().push(size);
+                None
+            })
+            .show_at(ui, body.rect);
+        });
+    });
+    fixture.room(CANVAS).settle();
+    let before = sizes.borrow().last().copied().expect("the provider is asked");
+    zoom.set(2.0);
+    fixture.frame(Vec::new());
+    let after = sizes.borrow().last().copied().expect("the provider is asked after the zoom");
+    assert!(after.x > before.x && after.y > before.y, "the closer view asks a larger frame: {before:?} then {after:?}");
+}
+
 /// A canvas at `pixels_per_point` showing a display of `document`, with no checkerboard, through whatever view `view`
 /// holds at each frame.
 fn sampling_canvas(document: Rc<Document>, view: Rc<Cell<CanvasView>>, pixels_per_point: f32) -> Fixture {
@@ -1052,4 +1116,212 @@ fn a_zoom_into_the_other_sampling_reads_the_texture_again_once() {
     assert_eq!(frame(1.5), (vec![Linear], vec![]), "150 %: the same sampling, kept");
     assert_eq!(frame(2.0), (vec![Nearest], vec![(whole, 1)]), "200 %: read again, sharp");
     assert_eq!(frame(3.0), (vec![Nearest], vec![]), "300 %: the same sampling, kept");
+}
+
+/// A canvas showing a display of `document` through whatever view `view` holds at each frame, unfiltered while
+/// `unfiltered` holds true, with no checkerboard.
+fn filtering_canvas(document: Rc<Document>, view: Rc<Cell<CanvasView>>, unfiltered: Rc<Cell<bool>>) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| {
+        Canvas::new("Document").view(view.get()).show(ui, |ui, body| {
+            RasterDisplay::new("Picture", &*document).unfiltered(unfiltered.get()).show_at(ui, body.rect);
+        });
+    });
+    fixture.room(CANVAS);
+    fixture.settle();
+    fixture
+}
+
+/// How each texture a frame of `fixture` draws is sampled, in paint order: magnified, shrunk, and whether shrinking
+/// blends mip levels.
+fn samplers(fixture: &mut Fixture) -> Vec<(TextureFilter, TextureFilter, bool)> {
+    let shapes = fixture.frame_shapes();
+    let textures = fixture.ctx().tex_manager();
+    let textures = textures.read();
+    textured(&shapes)
+        .iter()
+        .map(|mesh| {
+            let options = textures.meta(mesh.texture_id).expect("a drawn texture is allocated").options;
+            (options.magnification, options.minification, options.mipmap_mode.is_some())
+        })
+        .collect()
+}
+
+/// storytold/photocraft#9831: zoomed out, a display shrinks the document linearly, so a picture of only black and white
+/// pixels (a threshold preview) shows grey where they mix. An unfiltered display samples its texture nearest, shrunk
+/// and magnified, with no mip levels to average, at any zoom: each screen pixel shows one document pixel.
+#[trial]
+fn an_unfiltered_display_samples_nearest_at_any_zoom() {
+    use TextureFilter::{Linear, Nearest};
+    let document = Document::new(400, 300);
+    for device_zoom in [0.175, 0.5, 1.0, 1.083, 1.5, 3.0] {
+        for flip in [false, true] {
+            let view = Rc::new(Cell::new(view_at(&document, device_zoom, 1.0).flip_x(flip)));
+            let mut filtered = filtering_canvas(Rc::clone(&document), Rc::clone(&view), Rc::new(Cell::new(false)));
+            let shrunk: Vec<TextureFilter> = samplers(&mut filtered).iter().map(|(_, shrunk, _)| *shrunk).collect();
+            assert_eq!(shrunk, [Linear], "{device_zoom}×, flipped {flip}: shrunk linearly by default");
+            let mut unfiltered = filtering_canvas(Rc::clone(&document), view, Rc::new(Cell::new(true)));
+            assert_eq!(samplers(&mut unfiltered), [(Nearest, Nearest, false)], "{device_zoom}×, flipped {flip}: unfiltered");
+        }
+    }
+}
+
+/// An unfiltered display samples nearest whatever texture it draws: a large document's reduced whole and the detail
+/// over it, and a mapped picture's texture.
+#[trial]
+fn an_unfiltered_display_samples_every_texture_nearest() {
+    use TextureFilter::Nearest;
+    // Past any device's texture side, so the whole document is reduced and a detail is added zoomed in.
+    let large = Document::new(MAX_TEXTURE * 3, 300);
+    let small = Document::new(400, 300);
+    let corners = [Point::new(0.0, 0.0), Point::new(800.0, 0.0), Point::new(800.0, 600.0), Point::new(0.0, 600.0)];
+    let frame = Homography::unit_to_quad(corners).expect("a rectangle");
+    for device_zoom in [0.175, 1.083, 2.0] {
+        for flip in [false, true] {
+            let view = view_at(&large, device_zoom, 1.0).flip_x(flip);
+            let mut fixture = filtering_canvas(Rc::clone(&large), Rc::new(Cell::new(view)), Rc::new(Cell::new(true)));
+            let sampled = samplers(&mut fixture);
+            assert!(!sampled.is_empty(), "{device_zoom}×, flipped {flip}: the large document is drawn");
+            assert!(sampled.iter().all(|s| *s == (Nearest, Nearest, false)), "{device_zoom}×, flipped {flip}: large, not {sampled:?}");
+
+            let view = view_at(&small, device_zoom, 1.0).flip_x(flip);
+            let shown = Rc::clone(&small);
+            let mut fixture = Fixture::new(move |ui| {
+                Canvas::new("Document").view(view).show(ui, |ui, body| {
+                    RasterDisplay::new("Picture", &*shown).mapped(frame, 4).unfiltered(true).show_at(ui, body.rect);
+                });
+            });
+            fixture.room(CANVAS);
+            fixture.settle();
+            let sampled = samplers(&mut fixture);
+            assert!(!sampled.is_empty(), "{device_zoom}×, flipped {flip}: the mapped picture is drawn");
+            assert!(sampled.iter().all(|s| *s == (Nearest, Nearest, false)), "{device_zoom}×, flipped {flip}: mapped, not {sampled:?}");
+        }
+    }
+}
+
+/// Turning unfiltered on or off moves the texture to the other sampling: it is read again once, and kept while the
+/// setting stays.
+#[trial]
+fn turning_unfiltered_on_and_off_reads_the_texture_again_once() {
+    use TextureFilter::{Linear, Nearest};
+    let document = Document::new(400, 300);
+    let whole = PixelRect::new(0, 0, 400, 300);
+    let view = Rc::new(Cell::new(view_at(&document, 0.5, 1.0)));
+    let unfiltered = Rc::new(Cell::new(false));
+    let mut fixture = filtering_canvas(Rc::clone(&document), view, Rc::clone(&unfiltered));
+    let mut frame = |on: bool| {
+        unfiltered.set(on);
+        document.reads.borrow_mut().clear();
+        let shrunk: Vec<TextureFilter> = samplers(&mut fixture).iter().map(|(_, shrunk, _)| *shrunk).collect();
+        (shrunk, document.reads.borrow().clone())
+    };
+    assert_eq!(frame(false), (vec![Linear], vec![]), "filtered: as shown");
+    assert_eq!(frame(true), (vec![Nearest], vec![(whole, 1)]), "unfiltered: read again, sampled nearest");
+    assert_eq!(frame(true), (vec![Nearest], vec![]), "unfiltered again: kept");
+    assert_eq!(frame(false), (vec![Linear], vec![(whole, 1)]), "filtered again: read again");
+}
+
+/// photocraft#21699: a pan that moves the detail region by a step reads only what the old region did not hold, not the
+/// whole new region again: the reads lie right of what was in view before and are a small part of what is in view now.
+#[trial]
+fn a_pan_reads_only_the_strip_the_detail_did_not_hold() {
+    let document = Document::new(9000, 6000);
+    let view = Rc::new(Cell::new(view_at(&document, 1.0, 1.0)));
+    let mut fixture = sampling_canvas(Rc::clone(&document), Rc::clone(&view), 1.0);
+    let before = view.get().visible();
+    let moved = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), Point::new(4800.0, 3000.0), view.get().zoom);
+    view.set(moved);
+    document.reads.borrow_mut().clear();
+    fixture.frame(Vec::new());
+    let reads = document.reads.borrow().clone();
+    let detail: Vec<PixelRect> = reads.iter().filter(|(_, factor)| *factor == 1).map(|(region, _)| *region).collect();
+    assert!(!detail.is_empty(), "the pan moved the detail region past a step: {reads:?}");
+    let area = |r: &PixelRect| i64::from(r.width()) * i64::from(r.height());
+    let shown = moved.visible();
+    let read: i64 = detail.iter().map(area).sum();
+    assert!((read as f64) * 2.0 < shown.area(), "the reads are a small part of the view ({} px): {detail:?}", shown.area());
+    assert!(detail.iter().all(|r| f64::from(r.x0) >= before.x1 - 4.0), "the reads lie right of the old view {before:?}: {detail:?}");
+}
+
+/// A document whose texel at each point is a colour of that point (its first column and row), so a texel reads the
+/// same in any region that holds it.
+struct Gradient {
+    size: PixelSize,
+    /// The pixels read so far.
+    read: Cell<i64>,
+}
+
+impl Gradient {
+    fn texel(x: i32, y: i32) -> Color32 {
+        Color32::from_rgba_premultiplied(x as u8, (x >> 8) as u8, y as u8, (y >> 8) as u8)
+    }
+}
+
+impl RasterSource for Gradient {
+    fn size(&self) -> PixelSize {
+        self.size
+    }
+
+    fn revision(&self) -> Revision {
+        Revision::new(1)
+    }
+
+    fn damage(&self, _since: Revision) -> Option<PixelRect> {
+        Some(PixelRect::default())
+    }
+
+    fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
+        self.read.set(self.read.get() + i64::from(region.width()) * i64::from(region.height()));
+        let (width, f) = (out.width(), factor as i32);
+        for (i, texel) in out.pixels.iter_mut().enumerate() {
+            *texel = Gradient::texel(region.x0 + (i % width) as i32 * f, region.y0 + (i / width) as i32 * f);
+        }
+    }
+}
+
+/// photocraft#21699: the detail texture a pan puts together from the texels it kept and the strip it read has the
+/// texels a whole read of the new region gives, at full resolution and at one texel per two pixels, up to the
+/// document's last, partial texels.
+#[trial]
+fn a_detail_rebuilt_after_a_pan_has_the_texels_of_a_whole_read() {
+    let probe = Fixture::new(|_| {});
+    let side = u32::try_from(probe.ctx().input(|input| input.max_texture_side)).unwrap_or(u32::MAX).clamp(1, MAX_TEXTURE);
+    for (device_zoom, factor) in [(1.0, 1_u32), (0.5, 2)] {
+        let document = Rc::new(Gradient { size: PixelSize::new(9001, 6001), read: Cell::new(0) });
+        let start = Point::new(8400.0, 5550.0);
+        let view = Rc::new(Cell::new(CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), start, device_zoom)));
+        let (shown, seen) = (Rc::clone(&document), Rc::clone(&view));
+        let mut fixture = Fixture::new(move |ui| {
+            Canvas::new("Document").view(seen.get()).show(ui, |ui, body| {
+                RasterDisplay::new("Picture", &*shown).show_at(ui, body.rect);
+            });
+        });
+        fixture.room(CANVAS).record_paint();
+        fixture.settle();
+        if let Some(mut paint) = fixture.take_paint() {
+            paint.textures_delta.clear();
+        }
+        // On to the document's far corner, where the last texels are partial at one texel per two pixels.
+        let moved = CanvasView::new(Rect::from_min_size(Pos2::ZERO, CANVAS), Point::new(8700.0, 5800.0), device_zoom);
+        view.set(moved);
+        document.read.set(0);
+        fixture.frame(Vec::new());
+        let read = document.read.get();
+        let plan = DetailPlan::in_view(&moved, PixelRect::of_size(document.size), side, 1.0).expect("a detail plan");
+        assert_eq!(plan.factor, factor, "the detail reads at one texel per {factor} pixels");
+        let extent = [plan.region.width(), plan.region.height()].map(|n| (n as u32).div_ceil(factor) as usize);
+        let mut whole = ColorImage::filled(extent, Color32::TRANSPARENT);
+        document.read(plan.region, factor, &mut whole);
+        let mut paint = fixture.take_paint().expect("paint is recorded");
+        let put = paint.textures_delta.set.values().flatten().find_map(|delta| match &delta.image {
+            egui::ImageData::Color(image) if delta.pos.is_none() && image.size == extent => Some(Arc::clone(image)),
+            _ => None,
+        });
+        // A renderer applies the deltas; the test only reads them.
+        paint.textures_delta.clear();
+        let put = put.unwrap_or_else(|| panic!("the pan puts a detail texture of {extent:?} texels"));
+        let region = i64::from(plan.region.width()) * i64::from(plan.region.height());
+        assert!(read < region, "factor {factor}: the pan read only part of the new region: {read} of {region} pixels");
+        assert!(put.pixels == whole.pixels, "factor {factor}: the rebuilt detail has the texels of a whole read");
+    }
 }

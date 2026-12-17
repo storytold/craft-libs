@@ -1,6 +1,6 @@
 [package]
 name = "craft-metafile"
-description = "Windows Metafile (WMF), Enhanced Metafile (EMF) and EMF+ reader into a neutral vector model, and EMF, WMF and QuickDraw PICT writers."
+description = "Windows Metafile (WMF), Enhanced Metafile (EMF), EMF+, QuickDraw PICT and binary CGM reader into a neutral vector model, and EMF, WMF and QuickDraw PICT writers."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

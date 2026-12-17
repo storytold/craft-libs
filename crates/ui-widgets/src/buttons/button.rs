@@ -10,7 +10,7 @@ use crate::list::ThumbAspect;
 use crate::primitives::{HAlign, IconSpec, PaintShape, Wrap};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, DataColor, FocusLook, IconLook, Ink, StyleColor, StyleCx, SurfaceLook, TextLook, TypeRole};
+use crate::style::{ComponentStyle, DataColor, FocusLook, IconLook, Ink, StyleColor, StyleCx, SurfaceLook, TextInk, TextLook, TypeRole};
 use craft_behavior::{Insets, Metrics, PartKey, PointerButton, PressPhase, Proposal, Sense};
 use craft_host::target::Os;
 use craft_keymap::{Mods, Trigger};
@@ -37,7 +37,7 @@ const SIDE_MENU_DISABLED_ALPHA: u8 = 110;
 
 /// The style of a push button.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
-#[style(variants = [Variant::SECONDARY, Variant::PRIMARY, Variant::GHOST, Variant::DANGER, Variant::look(Emphasis::Outline, Tone::Accent), super::FILLED])]
+#[style(variants = [Variant::SECONDARY, Variant::PRIMARY, Variant::GHOST, Variant::DANGER, Variant::look(Emphasis::Outline, Tone::Accent), Variant::look(Emphasis::Ghost, Tone::Accent), super::FILLED])]
 #[non_exhaustive]
 pub struct ButtonStyle {
     #[style(surface)]
@@ -214,6 +214,16 @@ pub struct Button<'a> {
     #[style_key]
     #[prop]
     arrangement: Arrangement,
+    /// How strongly the label reads while the button is enabled: `Muted` for an item that stays on and usable but
+    /// is set aside (a bypassed effect's slot). Disabled still reads as disabled; `Normal` keeps the variant's ink.
+    #[style_key]
+    #[prop]
+    ink: TextInk,
+    /// The frame the button draws: the variant's face, or the closed box of a dropdown for a slot that opens the menu
+    /// that changes what it holds.
+    #[style_key]
+    #[prop]
+    frame: super::ButtonFrame,
     /// The face pads its label by the tight gap at each side and is at least as wide as it is high: a bar's short
     /// painted label ("F1", "+") packs as its icon buttons do.
     #[style_key]
@@ -241,6 +251,8 @@ impl<'a> Button<'a> {
             popup: None,
             expanded: None,
             arrangement: Arrangement::default(),
+            ink: TextInk::Normal,
+            frame: super::ButtonFrame::Face,
             tight: false,
         }
         .label(label)
@@ -271,6 +283,17 @@ impl<'a> Button<'a> {
     /// The face as it shows `label` in `style`, with `chord` after it: the painted text in its place when set.
     fn spec<'s>(&'s self, label: &'s str, style: &ButtonStyle, chord: Option<&'s str>) -> FaceSpec<'s> {
         self.face_of(self.painted.as_ref().map_or(label, Label::as_str), style, chord)
+    }
+
+    /// The character of the label its access key underlines in this pass: only while Alt is held, never on macOS,
+    /// whose Option types characters, and not over a painted text, which marks its own. The first character that
+    /// types the letter.
+    fn shown_access_key(&self, cx: &Cx<'_, Self>) -> Option<usize> {
+        let letter = cx.resolved.access_key().filter(|_| self.painted.is_none())?;
+        if !cx.modifiers().alt || cx.env.shell().os.is_mac() {
+            return None;
+        }
+        cx.resolved.label.chars().position(|c| c.to_uppercase().eq(letter.to_uppercase()))
     }
 
     /// The face showing `label` as it is, with `chord` after it: in the label role, unless `style` names another (a
@@ -362,6 +385,14 @@ impl Component for Button<'_> {
             // A dialog's footer button stands a dialog button high.
             if matches!(least, LeastWidth::DialogButton | LeastWidth::DialogSideButton) && key.arrangement == Arrangement::Inline {
                 style.metrics.min_size.y = cx.dialog_button_height();
+                // A scope's own footer button size ([`DialogButtonSize`]) over the size set's.
+                let asked = cx.env::<super::DialogButtonSize>();
+                if asked.width() > 0.0 {
+                    style.metrics.min_size.x = style.metrics.min_size.x.max(asked.width());
+                }
+                if asked.height() > 0.0 {
+                    style.metrics.min_size.y = asked.height();
+                }
             }
         }
         if cx.env::<super::ControlPlace>() == super::ControlPlace::CallToAction {
@@ -373,6 +404,20 @@ impl Component for Button<'_> {
             let padding = &mut style.metrics.padding;
             style.metrics.min_size.y = style.metrics.min_size.y.max(page.button);
             (padding.start, padding.end) = (padding.start.max(page.button_side), padding.end.max(page.button_side));
+        }
+        if cx.env::<super::ControlPlace>() == super::ControlPlace::PageCommit && key.arrangement == Arrangement::Inline {
+            let (pad, padding) = (&cx.tokens.space.pad, &mut style.metrics.padding);
+            style.metrics.min_size.y = style.metrics.min_size.y.max(cx.tokens.size.control.md + pad.control);
+            (padding.start, padding.end) = (padding.start.max(pad.roomy), padding.end.max(pad.roomy));
+            style.text.role = TypeRole::BodyStrong;
+        }
+        // A rack's row: the caption text, a caption line and the tight gap high, its glyphs no taller than its text.
+        if cx.env::<super::ControlPlace>() == super::ControlPlace::Rack && key.arrangement == Arrangement::Inline {
+            let line = cx.tokens.typography.get(TypeRole::Caption).line_height;
+            style.text.role = TypeRole::Caption;
+            style.metrics.min_size.y = line + cx.tokens.space.gap.tight;
+            (style.metrics.padding.top, style.metrics.padding.bottom) = (0.0, 0.0);
+            style.icon.side = style.icon.side.min(line);
         }
         // A side menu's row: the large body text, padded as a list row of places, not as a control.
         if cx.env::<super::ControlPlace>() == super::ControlPlace::SideMenu && key.arrangement == Arrangement::Inline {
@@ -389,15 +434,66 @@ impl Component for Button<'_> {
             style.metrics.gap = style.face.gap;
             style.surface.fill = fill;
         }
+        // A dropdown's closed box in place of the neutral push face, read as a select reads: the field's well and the
+        // panel ink, the disabled ink off. A button that asks for another variant keeps it, as under `PushButtonLook`.
+        // A button carries no value, so the field's invalid and recording edges do not apply.
+        let neutral = match cx.env::<super::PushButtonLook>() {
+            super::PushButtonLook::Filled => super::FILLED,
+            _ => Variant::SECONDARY,
+        };
+        let dropdown = key.frame == super::ButtonFrame::Dropdown && cx.variant == neutral;
+        if dropdown {
+            let mut surface = cx.dropdown();
+            if let Some(edge) = &mut surface.border {
+                edge.when.clear();
+            }
+            surface.inner = None;
+            style.surface = surface;
+            let (ink, off) = (cx.ink(Ink::OnPanel), cx.color(cx.tokens.color.text.disabled));
+            let look = Stateful::new(ink).off(craft_theme::States::new(ink, ink, ink, off));
+            style.text.color = look.clone();
+            style.icon.color = look;
+        }
+        // A set-aside item's label (and its icons, which read with it) in the shared text ink, in every enabled state;
+        // disabled keeps the variant's disabled ink.
+        // The muted ink is the variant's own (`VariantLook::muted`): muted on a neutral face without fill, the label's
+        // colour where muted ink would not read (a solid fill), so a set-aside label always reads; in a dropdown's box
+        // it is the field's `text.muted`. Dimmed is the faint text where the muted ink reads.
+        if key.ink != TextInk::Normal {
+            let muted = if dropdown {
+                let muted = cx.color(cx.tokens.color.text.muted);
+                craft_theme::States::new(muted, muted, muted, muted)
+            } else {
+                cx.variant_look().muted.off
+            };
+            let label = style.text.color.off.rest;
+            let reads = muted.rest != label;
+            let faint = cx.color(cx.tokens.color.text.faint);
+            let disabled = cx.color(cx.tokens.color.text.disabled);
+            let ink = |muted: StyleColor| match key.ink {
+                TextInk::Dimmed if reads => faint,
+                TextInk::Disabled if reads => disabled,
+                _ => muted,
+            };
+            let set_aside = |look: &Stateful<StyleColor>| {
+                let mut look = look.clone();
+                (look.off.rest, look.off.hover, look.off.pressed) = (ink(muted.rest), ink(muted.hover), ink(muted.pressed));
+                look.when.clear();
+                look
+            };
+            style.text.color = set_aside(&style.text.color);
+            style.icon.color = set_aside(&style.icon.color);
+        }
         style
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let chord = self.chord_text(cx.command(), || (cx.env.shell().os, cx.words::<DisplayWords>()));
+        let chord = self.chord_text(cx.command(), || (cx.env.os(), cx.words::<DisplayWords>()));
         let spec = self.spec(cx.resolved.label, cx.style, chord.as_deref());
-        let shown = face::measure(cx, &spec);
+        let icon_side = cx.style.icon.side;
+        let shown = face::measure(cx, &spec, icon_side);
         let mut size = match &self.room_for {
-            Some(room) => shown.max(face::measure(cx, &self.face_of(room.as_str(), cx.style, chord.as_deref()))),
+            Some(room) => shown.max(face::measure(cx, &self.face_of(room.as_str(), cx.style, chord.as_deref()), icon_side)),
             None => shown,
         };
         if cx.proposal == Proposal::Min
@@ -428,7 +524,7 @@ impl Component for Button<'_> {
                 cx.part(SPINNER, rect);
             }
         } else if self.picture.is_some() {
-            let chord = self.chord_text(cx.command(), || (cx.env.shell().os, cx.words::<DisplayWords>()));
+            let chord = self.chord_text(cx.command(), || (cx.env.os(), cx.words::<DisplayWords>()));
             let lead = face::lead_rect(cx, &self.spec(cx.resolved.label, cx.style, chord.as_deref()), &cx.style.face, cx.style.icon.side, area, rtl);
             if let Some(rect) = lead {
                 cx.part(PICTURE, rect);
@@ -469,15 +565,10 @@ impl Component for Button<'_> {
             ui.draw().data_fill(&shape, DataColor::new(Color32::from(craft_theme::Srgba::from(tint))));
             ui.draw().fill(&shape, cx.resolve(&cx.style.overlay));
         }
-        let chord = self.chord_text(cx.command.as_deref(), || (cx.env.shell().os, cx.words::<DisplayWords>()));
-        face::paint(
-            ui,
-            cx,
-            (&cx.style.text, &cx.style.icon),
-            &cx.style.face,
-            &self.spec(cx.resolved.label, cx.style, chord.as_deref()),
-            cx.content_rect,
-        );
+        let chord = self.chord_text(cx.command.as_deref(), || (cx.env.os(), cx.words::<DisplayWords>()));
+        let mut spec = self.spec(cx.resolved.label, cx.style, chord.as_deref());
+        spec.mnemonic = self.shown_access_key(cx);
+        face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &spec, cx.content_rect);
         if cx.part_if_declared(SPINNER).is_some() {
             ui.face(SPINNER, Spinner::new().size(cx.resolved.size));
         }

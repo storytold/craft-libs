@@ -1047,7 +1047,9 @@ mod tests {
             static N: AtomicUsize = AtomicUsize::new(0);
             let n = N.fetch_add(1, Ordering::Relaxed);
             let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-            let dir = std::env::temp_dir().join(format!("craft-testkit-oracle-{tag}-{}-{nanos:x}-{n}", std::process::id()));
+            // A relative TMPDIR would give relative paths, which `search` rejects.
+            let temp = std::path::absolute(std::env::temp_dir()).unwrap();
+            let dir = temp.join(format!("craft-testkit-oracle-{tag}-{}-{nanos:x}-{n}", std::process::id()));
             std::fs::create_dir(&dir).unwrap();
             Self(dir)
         }
@@ -1172,6 +1174,8 @@ mod tests {
         assert_eq!(ffmpeg_version_in(""), None);
         assert_eq!(ffmpeg_version_in("ffprobe version 6.1"), None);
         assert_eq!(ffmpeg_version_in("ffmpeg version "), None);
+        assert_eq!(ffmpeg_version_in("ffmpeg versioning 1.0"), None);
+        assert_eq!(ffmpeg_version_in("ffmpeg version\t6.1"), Some("6.1".to_string()));
         assert_eq!(ffmpeg_version_in("ffmpeg versioning unavailable"), None);
     }
 

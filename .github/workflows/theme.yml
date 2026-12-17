@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['crates/theme/**', 'crates/theme-store/**', 'crates/atomic/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/theme.yml']
+    paths: ['crates/theme/**', 'crates/theme-store/**', 'crates/atomic/**', 'vendor/kurbo/**', 'vendor/linesweeper/**', 'vendor/skrifa/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/theme.yml']
   pull_request:
-    paths: ['crates/theme/**', 'crates/theme-store/**', 'crates/atomic/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/theme.yml']
+    paths: ['crates/theme/**', 'crates/theme-store/**', 'crates/atomic/**', 'vendor/kurbo/**', 'vendor/linesweeper/**', 'vendor/skrifa/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/theme.yml']
 
 concurrency:
   # A pull request and main each have one group, so a newer push cancels the queued or running run
