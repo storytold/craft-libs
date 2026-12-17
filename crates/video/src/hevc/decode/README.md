@@ -66,10 +66,10 @@ reconstructs into private planes, deblocks CTB row r once row r+1 is decoded, ap
 once row r+1 is deblocked, and publishes final rows (samples + 16x16 compressed motion for TMVP)
 into the shared `Frame` (`OnceLock` per CTB row). Motion compensation of later pictures blocks per
 row on exactly the reference rows it reads. The calling thread collects the jobs in the order they
-started, twice the in-flight limit later (or in `flush`), and returns their errors from that call
-(a call that fails on its own input returns that error and leaves theirs for the next call or
-`take_error`): which call reports a damaged picture depends on the input and the thread count, not
-on timing. A failed call keeps every picture the last successful call left queued (still being decoded), and
+started, twice the in-flight limit later (or in `flush`), and returns the first of their errors
+from that call (a call that fails on its own input returns that error and leaves theirs for the next
+call or `take_error`): which call reports a damaged picture depends on the input and the thread
+count, not on timing. A failed call keeps every picture the last successful call left queued (still being decoded), and
 the newest 32 of those that became ready since. Samples are stored as `u8` for 8-bit pictures (half
 the memory traffic in prediction reads, in-loop filters and output) and as `u16` above 8 bits: the
 slice decoder and the filters are generic over the sample type (`picture::Sample`), monomorphised

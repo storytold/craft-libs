@@ -280,9 +280,10 @@ impl Decoder {
     /// found while decoding a picture comes back from the call that starts the picture twice the
     /// in-flight limit (the thread count plus two) after it, or from [`Decoder::take_error`] after
     /// [`Decoder::flush`]: which call depends on the input and the thread count, not on how fast
-    /// the workers are, nor on whether the picture was split over several threads. A call that
-    /// fails on its own input returns that error instead, and the picture's error comes from the
-    /// next call or from [`Decoder::take_error`].
+    /// the workers are, nor on whether the picture was split over several threads. When the errors
+    /// of several pictures come back together, only the first is returned. A call that fails on its
+    /// own input returns that error instead, and the picture's error comes from the next call or
+    /// from [`Decoder::take_error`].
     pub fn decode(&mut self, data: &[u8], pts: i64) -> Result<Vec<Picture>> {
         let nals = match self.nal_length_size {
             Some(n) => match length_prefixed_nals(data, n) {
@@ -350,7 +351,7 @@ impl Decoder {
         }
         // Every job has reported after this (rows are published before the report, so waiting for
         // the rows alone can read the statistics and the error too early): `take_error` has the
-        // errors of all of them.
+        // first error among them that no call returned.
         while self.collect_oldest() {}
         // no picture is in flight now; the cache refills with the next picture
         #[cfg(feature = "threads")]
@@ -372,8 +373,9 @@ impl Decoder {
     }
 
     /// The first error found while decoding a picture that no call has returned yet (a failed
-    /// [`Decoder::decode`] returns it). After [`Decoder::flush`] every picture has been decoded, so
-    /// no error is still to come.
+    /// [`Decoder::decode`] returns it); errors of other pictures collected before it is returned
+    /// are not kept. After [`Decoder::flush`] every picture has been decoded, so no error is still
+    /// to come.
     pub fn take_error(&mut self) -> Option<Error> {
         self.error.take()
     }
