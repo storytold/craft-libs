@@ -13,8 +13,8 @@ use craft_font_manager::picker::{
     FontPreviewSize, FontScript, HostFontGroup, HostFontRow, IndicFontPreset, MissingAdvice, NameClick, SIMILAR_COUNT, SampleText, family_rows,
 };
 use craft_font_manager::{Catalog, FontEnv};
-use craft_theme::{Contrast, Mode};
-use craft_ui::buttons::ControlPlace;
+use craft_theme::{Contrast, Mode, Variant};
+use craft_ui::buttons::{Button, ControlPlace, PushButtonLook};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::runtime::env::{Label, with_env};
@@ -1454,6 +1454,129 @@ fn escape_restores_the_selected_family_after_keyboard_font_preview() {
     }
 }
 
+/// A real picker plus a following keyboard stop, with the opt-in varied independently of its value.
+fn escape_focus_rig(on: bool, room: Room) -> (Fixture, Rc<RefCell<Seen>>) {
+    let catalog = catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR]);
+    let seen = Rc::new(RefCell::new(Seen { family: "Inter".into(), ..Seen::default() }));
+    let shown = seen.clone();
+    let mut fx = Fixture::new(move |ui| {
+        let mut seen = shown.borrow_mut();
+        let out = FontPicker::new("Font family", Bind::bound(&mut seen.family), &catalog).escape_leaves(on).show(ui);
+        seen.id = Some(out.edit.response.id);
+        if let Some(family) = out.picked {
+            seen.picks.push((family, out.picked_style));
+        }
+        craft_ui::buttons::Button::new("Following control").show(ui);
+    });
+    fx.in_room(room).settle();
+    (fx, seen)
+}
+
+fn picker_has_focus(fx: &Fixture, seen: &Rc<RefCell<Seen>>) -> bool {
+    seen.borrow().id.is_some_and(|id| craft_ui::runtime::focus::has(fx.ctx(), id))
+}
+
+fn family_shows(fx: &Fixture, text: &str) -> bool {
+    let rect = fx.by_label("Font family").expect("the family field").rect;
+    fx.texts().iter().any(|painted| rect.contains_rect(painted.rect) && painted.text == text)
+}
+
+#[trial]
+fn opted_in_font_escape_restores_filter_and_leaves_both_open_and_closed_field_focus() {
+    for closed in [false, true] {
+        let (mut fx, seen) = escape_focus_rig(true, Room::Window);
+        fx.click(&fx.by_label("Font family").expect("the field")).settle();
+        if closed {
+            // A normal choice closes the popup but returns key focus to its family field.
+            fx.click(&fx.by_label("Hack").expect("a normal family row")).settle();
+            assert_eq!(seen.borrow().family, "Hack");
+        } else {
+            fx.type_text("qzz").settle();
+            assert!(family_shows(&fx, "qzz"));
+        }
+        assert!(picker_has_focus(&fx, &seen), "the tested Escape starts at the actual family field, closed={closed}");
+        let before = seen.borrow().family.clone();
+        let picks = seen.borrow().picks.clone();
+        fx.key(Key::Escape, Modifiers::NONE).settle();
+        assert!(!picker_has_focus(&fx, &seen), "the first Escape leaves, closed={closed}");
+        assert!(family_shows(&fx, &before), "the merged filter restoration is retained");
+        fx.key(Key::Q, Modifiers::NONE).type_text("q").settle();
+        assert!(family_shows(&fx, &before), "the following native Q/text is no longer the field's input");
+        assert_eq!(seen.borrow().family, before);
+        assert_eq!(seen.borrow().picks, picks, "Escape and the following Q do not choose a family");
+    }
+}
+
+#[trial]
+fn default_font_escape_keeps_focus_in_window_and_dialog_clients() {
+    for room in [Room::Window, Room::Dialog] {
+        let (mut fx, seen) = escape_focus_rig(false, room);
+        fx.click(&fx.by_label("Font family").expect("the field")).type_text("qzz").settle();
+        assert!(picker_has_focus(&fx, &seen));
+        fx.key(Key::Escape, Modifiers::NONE).settle();
+        assert!(picker_has_focus(&fx, &seen), "the default client keeps its existing focus policy");
+        assert!(family_shows(&fx, "Inter"));
+        assert!(seen.borrow().picks.is_empty());
+    }
+}
+
+#[trial]
+fn default_font_escape_inside_a_real_dialog_closes_only_its_popup_first() {
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::dialog::Dialog;
+    use craft_ui::sections::{DialogRole, FooterButton};
+    let catalog = catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR]);
+    let family = Rc::new(RefCell::new(String::from("Inter")));
+    let open = Rc::new(Cell::new(true));
+    let field = Rc::new(Cell::new(None));
+    let (shown_family, shown_open, shown_field) = (family.clone(), open.clone(), field.clone());
+    let mut fx = Fixture::new(move |ui| {
+        if !shown_open.get() {
+            return;
+        }
+        let out = Dialog::new("Font settings").buttons([FooterButton::new("Cancel", DialogRole::Cancel)]).show(ui, |ui, _| {
+            let out = FontPicker::new("Font family", Bind::bound(&mut *shown_family.borrow_mut()), &catalog).show(ui);
+            shown_field.set(Some(out.edit.response.id));
+        });
+        if out.closed.is_some() {
+            shown_open.set(false);
+        }
+    });
+    fx.settle();
+    fx.click(&fx.by_label("Font family").expect("the dialog's family field")).type_text("qzz").settle();
+    fx.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(open.get(), "the first Escape dismisses only the font popup");
+    assert!(field.get().is_some_and(|id| craft_ui::runtime::focus::has(fx.ctx(), id)), "the default dialog field retains focus");
+    assert!(family_shows(&fx, "Inter"));
+    assert_eq!(*family.borrow(), "Inter");
+    fx.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(!open.get(), "the next Escape still reaches normal dialog Cancel");
+}
+
+#[trial]
+fn opted_in_font_escape_policy_leaves_enter_and_tab_traversal_unchanged() {
+    let (mut fx, seen) = escape_focus_rig(true, Room::Window);
+    fx.click(&fx.by_label("Font family").expect("the field")).type_text("Hack").settle();
+    fx.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(seen.borrow().family, "Hack");
+    assert!(picker_has_focus(&fx, &seen), "Enter retains the existing font-picker behavior");
+    fx.key(Key::Tab, Modifiers::NONE).settle();
+    assert!(!picker_has_focus(&fx, &seen));
+    assert!(craft_ui::runtime::focus::has_any(fx.ctx()), "Tab moves to a following stop instead of dropping focus");
+}
+
+#[trial]
+fn opted_in_font_escape_during_ime_keeps_composition_focus_and_family() {
+    let (mut fx, seen) = escape_focus_rig(true, Room::Window);
+    fx.click(&fx.by_label("Font family").expect("the field")).settle();
+    fx.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "n".into(), active_range_chars: None })]);
+    assert!(picker_has_focus(&fx, &seen));
+    fx.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(picker_has_focus(&fx, &seen), "the composition owns the first Escape");
+    assert_eq!(seen.borrow().family, "Inter");
+    assert!(seen.borrow().picks.is_empty());
+}
+
 /// A `Plain` picker over `family` with `recent` families, `actions` rows and the face `shown_as`.
 fn plain_rig(
     catalog: Arc<Catalog>,
@@ -2776,7 +2899,7 @@ fn east_asian_script_filter_keeps_cjk_faces_and_narrows_a_plain_picker() {
     }
 
     let words = FontPickerWords::default();
-    assert!(!present(&fx, words.clear_all.as_str()), "plain picker keeps the filter bar hidden");
+    assert!(!present(&fx, words.clear.as_str()), "plain picker keeps the filter bar hidden");
     assert!(present(&fx, "Noto Sans CJK SC"), "plain picker with East Asian filter lists CJK font");
     assert!(!present(&fx, "Inter"), "plain picker with East Asian filter excludes Latin font");
     assert!(!present(&fx, "Sarabun"), "plain picker with East Asian filter excludes Thai font");
@@ -2839,6 +2962,50 @@ fn the_toolbar_script_select_names_a_kept_script_the_host_does_not_offer() {
     fx.settle();
     open(&mut fx);
     assert!(present(&fx, "Thai"), "the closed select names the kept script");
+}
+
+/// The `Toolbar` filter row's Clear (storytold/photocraft#10084): it reads "Clear", stands as tall as the filter
+/// toggles beside it and is the standard push button that asks for no variant, not the flat ghost, under the outline and
+/// the filled push looks; a click on it turns every filter off.
+#[trial]
+fn the_toolbar_clear_button_is_the_standard_push_button_as_tall_as_the_toggles() {
+    let words = FontPickerWords::default();
+    for look in [PushButtonLook::Outline, PushButtonLook::Filled] {
+        let catalog = catalog_of(&[INTER_REGULAR]);
+        let mut favorites = FontFilters::default();
+        favorites.favorites = true;
+        let filters = Rc::new(RefCell::new(favorites));
+        let kept = Rc::clone(&filters);
+        let mut family = "Inter".to_owned();
+        let mut fx = Fixture::new(move |ui| {
+            let mut filters = kept.borrow_mut();
+            FontPicker::new("Font family", Bind::bound(&mut family), &catalog).filters(Bind::bound(&mut filters)).show(ui);
+            // A plain standard push button: it asks for no variant.
+            let _ = Button::new("Cancel").show(ui);
+        });
+        fx.root_value(look);
+        fx.in_room(Room::Window);
+        fx.settle();
+        open(&mut fx);
+        assert!(fx.by_label("Clear All").is_none(), "{look:?}: the button reads Clear, not Clear All");
+        let clear = fx.by_label(words.clear.as_str()).expect("the filter row shows Clear");
+        let toggle = fx.by_label(words.variable_tip.as_str()).expect("the filter row shows the variable fonts toggle");
+        assert!(
+            (clear.rect.height() - toggle.rect.height()).abs() < 0.5,
+            "{look:?}: Clear is as tall as the toggles beside it: {} against {}",
+            clear.rect.height(),
+            toggle.rect.height()
+        );
+        let seen: Vec<Variant> = fx.styles_of(std::any::type_name::<Button<'static>>()).iter().map(|style| style.variant).collect();
+        assert!(!seen.is_empty(), "{look:?}: the push buttons' styles are recorded");
+        assert!(!seen.contains(&Variant::GHOST), "{look:?}: Clear is not the flat ghost button: {seen:?}");
+        assert!(
+            seen.windows(2).all(|pair| pair[0] == pair[1]),
+            "{look:?}: Clear takes the look of the standard push button that asks for no variant: {seen:?}"
+        );
+        fx.click(&clear).settle();
+        assert!(!filters.borrow().any(), "{look:?}: Clear turns every filter off");
+    }
 }
 
 #[trial]
