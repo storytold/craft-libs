@@ -1,10 +1,11 @@
 //! `PresetPicker`: the popover hangs under its field at its grid's width; a click on a preset in it picks it and
 //! closes; Escape closes and keeps the value; inside a popover, the picker's own popover nests in the parent, which
-//! stays open through the pick.
+//! stays open through the pick. A host can open it at a size of its own, centred under its field.
 
+use craft_behavior::overlay::Align;
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::Button;
-use craft_ui::contract::{Bind, Entry, FormControls, Role, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Entry, FormControls, Role, SaveKey, Show as _, ShowContainer as _};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::list::ThumbAspect;
 use craft_ui::patterns::presets::{PickerField, PresetFns, PresetPicker, PresetRow, PresetSource, PresetState, PresetView};
@@ -360,4 +361,83 @@ fn edit_face_exposes_a_keyboard_reachable_edit_button() {
     fixture.idle(2);
     assert_eq!(edits.get(), 3, "a click on the edit button requests the editor");
     assert!(!opened.get(), "a click on the edit button does not open the presets popover");
+}
+
+/// The size a centred picker's popover opens at until the user resizes it.
+const OPENING: Vec2 = Vec2::new(280.0, 360.0);
+/// The window the centred pickers show in.
+const WINDOW: Vec2 = Vec2::new(1200.0, 800.0);
+
+/// A resizable picker of many pictured presets whose field stands `inset` from the window's start, opening centred
+/// under its field at [`OPENING`] until the user resizes it.
+fn centred_rig(inset: f32) -> Fixture {
+    let rows =
+        PresetSource::new((), PresetFns::new(|_, _| (100..160).map(|key| pictured(PresetRow::item(key, format!("Preset {key}"), 0))).collect()));
+    let mut state = PresetState::<u32>::new();
+    let mut value = Some(100u32);
+    let mut fixture = Fixture::new(move |ui| {
+        ui.horizontal(|ui| {
+            ui.add_space(inset);
+            let _ = PresetPicker::new("Brush", Bind::bound(&mut value), &rows, Bind::bound(&mut state))
+                .resizable(SaveKey::new("trial.centred_picker"))
+                .default_size(OPENING)
+                .popover_align(Align::Center)
+                .show(ui);
+        });
+    });
+    fixture.room(WINDOW).settle();
+    fixture
+}
+
+/// Opens the picker from its field and returns the field's rect and the popover's.
+fn opened(fixture: &mut Fixture) -> (egui::Rect, egui::Rect) {
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the field shows");
+    fixture.click(&field);
+    fixture.idle(3);
+    let popover = fixture.by_role(Role::DIALOG).first().map(|popover| popover.rect).expect("the popover shows");
+    (field.rect, popover)
+}
+
+/// With nothing saved, a centred picker opens at the size its host gives, its centre under its field's centre.
+#[trial]
+fn a_centred_picker_opens_at_its_default_size_centred_under_its_field() {
+    let mut fixture = centred_rig(400.0);
+    let (field, popover) = opened(&mut fixture);
+    assert!((popover.size() - OPENING).abs().max_elem() < 1.0, "it opens at the default size: {popover:?}");
+    assert!((popover.center().x - field.center().x).abs() < 1.0, "its centre is under the field's: {popover:?} {field:?}");
+    assert!(popover.top() >= field.bottom() - 1.0, "it hangs under its field: {popover:?} {field:?}");
+}
+
+/// A resized centred picker opens again at the size the user left it at, centred under its field again.
+#[trial]
+fn a_resized_centred_picker_reopens_at_its_size_centred_under_its_field() {
+    let mut fixture = centred_rig(400.0);
+    let (field, first) = opened(&mut fixture);
+    fixture.drag_at(first.right_bottom() - Vec2::splat(1.0), Vec2::new(120.0, 80.0));
+    fixture.idle(3);
+    let resized = fixture.by_role(Role::DIALOG).first().map(|popover| popover.rect).expect("the popover shows");
+    assert!(resized.width() > first.width() + 60.0 && resized.height() > first.height() + 40.0, "the corner grip resizes: {first:?} -> {resized:?}");
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.idle(3);
+    assert!(fixture.by_role(Role::DIALOG).is_empty(), "Escape closes the popover");
+
+    let (_, reopened) = opened(&mut fixture);
+    assert!((reopened.size() - resized.size()).abs().max_elem() < 1.0, "it reopens at the size it was left at: {resized:?} -> {reopened:?}");
+    assert!((reopened.center().x - field.center().x).abs() < 1.0, "centred under its field again: {reopened:?} {field:?}");
+}
+
+/// By either edge of the window, a centred picker stays inside it, as near centred under its field as that allows.
+#[trial]
+fn a_centred_picker_by_the_windows_edge_stays_inside_it() {
+    let mut fixture = centred_rig(4.0);
+    let (field, popover) = opened(&mut fixture);
+    assert!(popover.left() >= -0.5, "it stays inside the window's start edge: {popover:?}");
+    assert!(popover.left() < field.left() - 1.0, "it moves toward the centred line, past the field's start: {popover:?} {field:?}");
+
+    let mut fixture = centred_rig(WINDOW.x - 120.0);
+    let (field, popover) = opened(&mut fixture);
+    assert!(field.right() <= WINDOW.x, "the field stands inside the window: {field:?}");
+    assert!(popover.right() <= WINDOW.x + 0.5, "it stays inside the window's end edge: {popover:?}");
+    assert!((popover.size() - OPENING).abs().max_elem() < 1.0, "it keeps its size: {popover:?}");
+    assert!(popover.center().x < field.center().x, "it moves in from the centred line: {popover:?} {field:?}");
 }

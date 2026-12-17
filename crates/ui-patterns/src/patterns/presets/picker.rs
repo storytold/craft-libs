@@ -17,9 +17,10 @@ use super::model::{CellShape, PresetListStyle, PresetRow, PresetRowMenu};
 use super::source::PresetSource;
 use super::state::{DefaultOpen, PresetState, PresetView};
 use super::words::PresetWords;
+use crate::contract::overlay::Place;
 use crate::contract::{
-    Access, Bind, BindMut, BodyCx, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, MemoProps, Outcome, PaintUi, PartsCx,
-    Pointer as _, Props as _, Remember as _, Role, SaveKey, Show as _, ShowContainer as _, Tooltip, WordSetCx as _,
+    Access, Bind, BindMut, BodyCx, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, MemoProps, Outcome, Overlay, PaintUi,
+    PartsCx, Pointer as _, Props as _, Remember as _, Role, SaveKey, Show as _, ShowContainer as _, Tooltip, WordSetCx as _,
 };
 use crate::layout_components::Stack;
 use crate::pickers::{FaceKind, SelectFace};
@@ -31,6 +32,7 @@ use crate::runtime::memory::StageAccess;
 use crate::runtime::overlay::CloseReason;
 use crate::style::{ComponentStyle, FocusLook, StyleCx, SurfaceLook, UiTokens};
 use crate::tile_grid::TileZoom;
+use craft_behavior::overlay::Align;
 use craft_behavior::{
     EditEvent, EditEvents, HitLevel, HitPriority, Intent, Metrics, Mixed, NumberCodec, PartKey, PressPhase, Selection, Sense, Value,
 };
@@ -252,18 +254,57 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     /// keep their line (FilmCraft's Label Color Presets).
     #[prop]
     face_sizing: Option<crate::contract::Sizing>,
+    /// The size a [`resizable`](Self::resizable) popover opens at until the user resizes it; from then on it opens at
+    /// the size the user left it at. Without it the popover takes its grid's width and the room below its field.
+    #[prop(quantity = "points, the app's opening size for the popover, which the user's resize replaces")]
+    default_size: Option<Vec2>,
+    /// How the popover lines up under its field: its start edge with the field's (`Align::Start`, the default), its
+    /// centre with the field's centre (`Align::Center`), or its end edge with the field's (`Align::End`). It stays
+    /// inside the window, so near the window's edge it moves in from the line. A centred popover keeps the place it
+    /// opened at while the user resizes it and is centred again at its next opening. Not used with
+    /// [`open_at`](Self::open_at).
+    #[prop]
+    popover_align: Align,
     opened_at: Option<(Pos2, Bind<'a, bool>)>,
     /// Names the picker field for automation.
     #[prop(into)]
     automation_key: Option<Arc<str>>,
 }
 
-/// The picker's state while its field is shown: the popover's open state (without `open_at`), and the least height
-/// of the field's dropdown (`Overlay::cap_floor`) that keeps a row of presets in view, from the last pass.
+/// The picker's state while its field is shown: the popover's open state (without `open_at`), the least height
+/// of the field's dropdown (`Overlay::cap_floor`) that keeps a row of presets in view, from the last pass, and for a
+/// centred popover its width in the last pass it showed and the width a press in this opening held it centred by.
 #[derive(Clone, Default)]
 struct Session {
     open: bool,
     floor: Option<f32>,
+    shown_width: Option<f32>,
+    held_width: Option<f32>,
+}
+
+/// `overlay`, hung below a field `field` wide, lined up with it as `align` says. A centred popover `width` wide hangs
+/// from the field's start edge shifted back by half the width it has beyond the field's, so its centre is the field's;
+/// the placement's own clamp keeps it inside the window. A start edge keeps the grip at its far edge, as the
+/// default's does. Without a width yet, it hangs from the start edge for this pass.
+fn lined_up(mut overlay: Overlay, align: Align, field: f32, width: Option<f32>, rtl: bool) -> Overlay {
+    match align {
+        Align::Center => match width {
+            Some(width) => {
+                let shift = (field - width) / 2.0;
+                let shift = if rtl { -shift } else { shift };
+                let place = overlay.place.clone().offset(Vec2::new(shift, 0.0));
+                overlay.place(place)
+            }
+            None => overlay,
+        },
+        Align::End => {
+            if let Place::Anchored { align, .. } = &mut overlay.place {
+                *align = Align::End;
+            }
+            overlay
+        }
+        _ => overlay,
+    }
 }
 
 impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
@@ -306,6 +347,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             columns: self.columns,
             resizable: self.resizable.clone(),
             face_sizing: self.face_sizing,
+            default_size: self.default_size,
+            popover_align: self.popover_align,
             opened_at: self.opened_at.as_mut().map(|(at, open)| (*at, open.reborrowed())),
             automation_key: self.automation_key.clone(),
         }
@@ -360,6 +403,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             columns: 6,
             resizable: None,
             face_sizing: None,
+            default_size: None,
+            popover_align: Align::Start,
             opened_at: None,
             automation_key: None,
         }
@@ -422,6 +467,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             columns,
             resizable,
             face_sizing,
+            default_size,
+            popover_align,
             mut opened_at,
             automation_key,
         } = self;
@@ -435,6 +482,9 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
             // Without the field (`open_at`) the face does not run, so no field shows in the tree; the popover hangs
             // from the point instead of from the face.
             let mut open = session.open;
+            // A centred popover is centred by the width a press held, else the width it had in the last pass it
+            // showed, else the width it opens at.
+            let centre_width = session.held_width.or(session.shown_width).or(default_size.map(|size| size.x));
             let (popover, face_edit, edit_requested) = match opened_at.as_mut() {
                 Some((at, bind)) => (Popover::new(label.clone(), bind.reborrowed()).at_point(*at), None, false),
                 None => {
@@ -478,12 +528,19 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                     // (a head, the toolbar, a band, the footer) take that share, the share gives way to them and a row
                     // of presets, so a rename or a reveal has its row to show and focus.
                     let floor = session.floor;
+                    let field_width = edit.response.rect.width();
+                    let rtl = Env::of(ui).layer_direction().is_rtl();
                     let popover = Popover::new(label.clone(), Bind::bound(&mut open)).opened_by(&edit.response).overlay(|overlay| {
                         let overlay = overlay.fit(crate::contract::Overlay::dropdown().fit);
-                        match floor {
+                        let overlay = match floor {
                             Some(floor) => overlay.cap_floor(floor),
                             None => overlay,
-                        }
+                        };
+                        let overlay = match default_size {
+                            Some(size) => overlay.opening_size(size),
+                            None => overlay,
+                        };
+                        lined_up(overlay, popover_align, field_width, centre_width, rtl)
                     });
                     (popover, Some(edit), edit_requested)
                 }
@@ -584,6 +641,22 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                     None => None,
                 }
                 .filter(|floor| floor.is_finite() && *floor > 0.0);
+            }
+            // A centred popover follows its width until a press comes while it is open (a grip's, say): from then it
+            // keeps its place until it closes, and its next opening is centred by the width it was left at.
+            if face_edit.is_some() && popover_align == Align::Center {
+                let width = popup.output.response.rect.width();
+                if !open_after {
+                    session.held_width = None;
+                } else if width.is_finite() && width > 0.0 {
+                    if session.held_width.is_none() && session.open && ui.input(|input| input.pointer.any_pressed()) {
+                        session.held_width = centre_width;
+                    }
+                    if session.held_width.is_none() && centre_width.is_none_or(|centred| (centred - width).abs() > 0.5) {
+                        ui.ctx().request_repaint();
+                    }
+                    session.shown_width = Some(width);
+                }
             }
             let browsed = popup.inner.flatten();
 

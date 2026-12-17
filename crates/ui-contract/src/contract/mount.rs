@@ -264,7 +264,13 @@ impl Host for LayerHost {
         if placement.size.is_some() {
             overlay.opening_height = None;
         }
-        let sized = placement.size.map(Vec2::from);
+        // An anchored resizable layer with an opening size takes it, within its limits, as it would a size the user
+        // left it at, until the user resizes it.
+        let opening = match (&overlay.place, overlay.fit, overlay.opening_size) {
+            (Place::Anchored { .. }, overlay::OverlayFit::Resizable, Some(size)) => Some(overlay.size_limits.clamp(size)),
+            _ => None,
+        };
+        let sized = placement.size.map(Vec2::from).or(opening);
         let at = placement.pos.zip(sized).map(|(pos, size)| ShowAt::Rect(Rect::from_min_size(Pos2::from(pos), size)));
         // Without an opener, an anchor given as a rect or point is in the parent's layer, and `Response` is the
         // parent's cursor.

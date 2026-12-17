@@ -389,6 +389,14 @@ pub struct BrushPresetPicker<'a, K: Value + Eq + Hash + MemoProps> {
     /// shows tips whatever parts the presets below show. Without it the row takes the picker's source.
     #[prop]
     recent_source: Option<&'a PresetSource<'a, K>>,
+    /// The size a [`resizable`](Self::resizable) popover opens at until the user resizes it
+    /// ([`PresetPicker::default_size`]).
+    #[prop(quantity = "points, the app's opening size for the popover, which the user's resize replaces")]
+    default_size: Option<egui::Vec2>,
+    /// How the popover lines up under the chip ([`PresetPicker::popover_align`]): its start edge with the chip's by
+    /// default, or centred under it.
+    #[prop]
+    popover_align: craft_behavior::overlay::Align,
 }
 
 /// The app's rows under the picker's head.
@@ -421,6 +429,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
             app_rows: None,
             tip: None,
             recent_source: None,
+            default_size: None,
+            popover_align: craft_behavior::overlay::Align::Start,
         }
     }
 
@@ -450,6 +460,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
             mut app_rows,
             tip: tip_paint,
             recent_source,
+            default_size,
+            popover_align,
         } = self;
         let env = Env::of(ui);
         let words = env.words::<BrushPresetWords>();
@@ -566,6 +578,10 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
             if let Some(key) = resizable.clone() {
                 picker = picker.resizable(key);
             }
+            if let Some(size) = default_size {
+                picker = picker.default_size(size);
+            }
+            picker = picker.popover_align(popover_align);
             if let Some(paint) = tip_paint.clone() {
                 picker = picker.face_thumb(paint);
             }

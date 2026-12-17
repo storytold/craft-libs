@@ -181,6 +181,10 @@ pub struct Overlay {
     pub popup: PopupKind,
     /// The size an `OverlayFit::Resizable` layer has before the user resizes it; `None` sizes it from its content.
     pub size: Option<Vec2>,
+    /// The size an anchored `OverlayFit::Resizable` layer opens at until the user resizes it, as a size the user left
+    /// it at would size it (within its size limits and the room its anchor leaves). `size` instead holds such a layer
+    /// at least that large. `None` leaves it to `size` and its content.
+    pub opening_size: Option<Vec2>,
     /// The least an `OverlayFit::Resizable` layer and the most a movable or resizable layer may be resized to.
     pub size_limits: SizeLimits,
     /// Whether a remembered resizable layer shrinks to the current room for this pass, without replacing its saved size.
@@ -275,6 +279,7 @@ impl Overlay {
             opener: None,
             popup: PopupKind::Dialog,
             size: None,
+            opening_size: None,
             size_limits: SizeLimits::default(),
             fit_saved_layer_size_to_room: false,
             placed: None,
@@ -523,6 +528,12 @@ impl Overlay {
     /// Sets the size a resizable layer has before the user resizes it.
     pub fn size(mut self, size: Vec2) -> Overlay {
         self.size = Some(size);
+        self
+    }
+
+    /// Sets the size an anchored resizable layer opens at until the user resizes it, as the `opening_size` field says.
+    pub fn opening_size(mut self, size: Vec2) -> Overlay {
+        self.opening_size = Some(size);
         self
     }
 
