@@ -24,7 +24,7 @@ use crate::runtime::focus::{self, FocusRequest, FocusTarget};
 use crate::runtime::layout_memory;
 use crate::runtime::memory::{Remember as _, sub};
 use crate::sections::FooterBar;
-use crate::style::{ComponentStyle, Corners, FocusLook, GlyphRole, RuleLook, RuleWidth, StyleColor, StyleCx, SurfaceKind, TypeRole};
+use crate::style::{ComponentStyle, Corners, FocusLook, GlyphRole, StyleColor, StyleCx, SurfaceKind, TypeRole};
 use crate::tabs::{PanelTabLook, Tab, TabKind, TabStrip, TornOff};
 use craft_behavior::{CursorIcon, CursorPriority, DockSide, IconId, Metrics, PartKey, PressPhase, Sense, keyed};
 use craft_theme::{ControlSize, Tokens};
@@ -53,7 +53,7 @@ pub struct GroupGripStyle {
 #[env(style)]
 #[non_exhaustive]
 pub enum DockGripMarks {
-    /// Each grip shows a row of upright ticks in the theme's `line.grip`.
+    /// Each grip shows the six-dot handle in the theme's `line.grip`.
     #[default]
     Shown,
     /// No marks. The grip strips stay, with their drag, their focus ring and the height they have when the marks are
@@ -61,21 +61,18 @@ pub enum DockGripMarks {
     Hidden,
 }
 
-/// How many ticks a grip's row has, at every display scale.
-const GRIP_TICK_COUNT: u16 = 11;
-/// How tall a grip tick is, in points.
-const GRIP_TICK_LENGTH: f32 = 5.0;
-/// How wide a grip tick is, in points.
-const GRIP_TICK_WIDTH: f32 = 1.0;
-/// The space between two grip ticks, in points.
-const GRIP_TICK_GAP: f32 = 1.0;
+/// How far a grip dot's centre stands from the grip's middle across it, in points.
+const GRIP_DOT_ACROSS: f32 = 2.3;
+/// How far a grip dot's centre stands from the grip's middle along it, in points.
+const GRIP_DOT_ALONG: f32 = 4.0;
+/// A grip dot's radius, in points.
+const GRIP_DOT_RADIUS: f32 = 1.15;
 
-/// The row of marks a dock grip shows, centred on the grip, in the theme's `line.grip` (photocraft#16406: the
-/// references' 0.83 of the panel was almost invisible on our darker panels): upright ticks, [`GRIP_TICK_COUNT`] of
-/// them, the same in every app and theme. The marks keep their ink under the pointer. A toolbar's grip under its column
-/// bar and the grip above each icon group of a collapsed column paint the same marks, unless the app separates icon
-/// groups by a rule (`IconGroupSeparator::Rule`), where the groups have no grip strips, or hides them
-/// ([`DockGripMarks::Hidden`]).
+/// The handle a dock grip shows, centred on the grip, in the theme's `line.grip`: six dots in two
+/// columns of three, the same in every app and theme. The marks keep their ink under the pointer. A
+/// toolbar's grip under its column bar and the grip above each icon group of a collapsed column paint
+/// the same handle, unless the app separates icon groups by a rule (`IconGroupSeparator::Rule`), where
+/// the groups have no grip strips, or hides them ([`DockGripMarks::Hidden`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct GripMarks {
     ink: StyleColor,
@@ -94,20 +91,24 @@ impl GripMarks {
         self.paint(ui, strip.center() + Vec2::new(0.0, GRIP_ABOVE / 2.0));
     }
 
-    /// Paints the row centred on `centre`.
+    /// Paints the six-dot handle centred on `centre`.
     fn paint(&self, ui: &PaintUi<'_>, centre: Pos2) {
         if self.look == DockGripMarks::Hidden {
             return;
         }
-        let look = RuleLook { color: self.ink.egui(), width: RuleWidth::Points(GRIP_TICK_WIDTH) };
-        ui.draw().grip_ticks(&look, centre, GRIP_TICK_COUNT, GRIP_TICK_GAP, GRIP_TICK_LENGTH);
+        let draw = ui.draw();
+        for across in [-GRIP_DOT_ACROSS, GRIP_DOT_ACROSS] {
+            for along in [-GRIP_DOT_ALONG, 0.0, GRIP_DOT_ALONG] {
+                draw.fill(&PaintShape::Circle(centre + Vec2::new(across, along), GRIP_DOT_RADIUS), self.ink);
+            }
+        }
     }
 }
 
-/// How tall a grip's row of marks is, in points; none when they are hidden.
+/// How tall a grip's handle of marks is, in points; none when they are hidden.
 fn marks_height(look: DockGripMarks) -> f32 {
     match look {
-        DockGripMarks::Shown => GRIP_TICK_LENGTH,
+        DockGripMarks::Shown => 2.0 * GRIP_DOT_ALONG + 2.0 * GRIP_DOT_RADIUS,
         DockGripMarks::Hidden => 0.0,
     }
 }

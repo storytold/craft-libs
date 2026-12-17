@@ -41,7 +41,16 @@ fn register(ctx: &Context) {
     DockTargets::register(ctx, dock, DockSpot::tab(TOP_GROUP, 1), rect(at(100.0, 0.0), Vec2::new(100.0, 24.0)));
     DockTargets::register(ctx, dock, DockSpot::tab(TOP_GROUP, 2), rect(at(0.0, 0.0), Vec2::new(24.0, 24.0)));
     DockTargets::register(ctx, dock, DockSpot::group(LOWER_GROUP, DockSide::Center), rect(at(0.0, 200.0), Vec2::new(COLUMN_WIDTH, 100.0)));
-    DockTargets::register(ctx, dock, DockSpot::<u32>::NewDock(DockSide::End), rect(at(380.0, 0.0), Vec2::new(20.0, 300.0)));
+    // The new-dock band at the end edge, as the dock registers it: a 20-point band on the edge line
+    // at x=400, taking drops within a 36-point reach of the line.
+    DockTargets::register_band(
+        ctx,
+        dock,
+        DockSpot::<u32>::NewDock(DockSide::End),
+        rect(at(380.0, 0.0), Vec2::new(20.0, 300.0)),
+        Rect::from_x_y_ranges(400.0..=400.0, 0.0..=300.0),
+        36.0,
+    );
 }
 
 /// Resolves a drop of `unit` at `pointer` in the pass after the spots were registered.
@@ -64,6 +73,20 @@ fn drop_of(unit: DragUnit<u32>, pointer: Pos2, permissions: impl Fn(&u32) -> Per
 
 fn open(_: &u32) -> Permissions {
     Permissions::default()
+}
+
+/// A floating panel pulled to the window's side docks at the new dock there without the pointer
+/// landing exactly on the thin edge band: the band takes the drop within its reach of the line.
+#[trial]
+fn a_drop_near_the_outer_edge_docks_there_without_touching_the_line() {
+    let action = drop_of(DragUnit::Panel(TOP_GROUP), at(350.0, 150.0), open);
+    assert_eq!(
+        action,
+        Some(Action::move_panel(TOP_GROUP, craft_behavior::dock::Target::new_dock(DockEdge::End))),
+        "a pointer 30 points inside the band's inner edge still docks at the end edge"
+    );
+    let floated = drop_of(DragUnit::Panel(TOP_GROUP), at(300.0, 150.0), open);
+    assert_eq!(floated, None, "well inside the window no spot takes the drop");
 }
 
 #[trial]

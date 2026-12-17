@@ -888,45 +888,51 @@ fn icon_groups_take_the_drops_of_an_expanded_columns_groups() {
     assert_eq!(found[4], Some(DockSpot::group(3, DockSide::Bottom)), "the foot under the icons stacks below the last group");
 }
 
-/// The ticks of a grip strip in `shapes`: the quads of the one mesh that lies inside `strip`, and their colour.
-pub(crate) fn grip_ticks(shapes: &[egui::Shape], strip: Rect) -> Option<(Vec<Rect>, egui::Color32)> {
-    shapes.iter().find_map(|shape| {
-        let egui::Shape::Mesh(mesh) = shape else { return None };
-        let quads: Vec<Rect> = mesh.vertices.chunks(4).map(|quad| Rect::from_points(&quad.iter().map(|v| v.pos).collect::<Vec<_>>())).collect();
-        let inside = !quads.is_empty() && quads.iter().all(|quad| strip.expand(EPS).contains_rect(*quad));
-        inside.then(|| (quads, mesh.vertices.first().map_or(egui::Color32::TRANSPARENT, |v| v.color)))
-    })
+/// The dots of a grip strip in `shapes`: the circles that lie inside `strip`, as rects, and their colour.
+pub(crate) fn grip_dots(shapes: &[egui::Shape], strip: Rect) -> Option<(Vec<Rect>, egui::Color32)> {
+    let dots: Vec<(Rect, egui::Color32)> = shapes
+        .iter()
+        .filter_map(|shape| {
+            let egui::Shape::Circle(circle) = shape else { return None };
+            let rect = Rect::from_center_size(circle.center, Vec2::splat(2.0 * circle.radius));
+            strip.expand(EPS).contains_rect(rect).then_some((rect, circle.fill))
+        })
+        .collect();
+    let ink = dots.first().map_or(egui::Color32::TRANSPARENT, |(_, ink)| *ink);
+    (!dots.is_empty()).then(|| (dots.into_iter().map(|(rect, _)| rect).collect(), ink))
 }
 
-/// Checks the marks of a grip strip: several upright ticks of one size, evenly apart, centred on the strip and in the
-/// theme's `grip` ink, which stands apart from the panel `panel` (photocraft#16406).
-pub(crate) fn assert_grip_ticks(ticks: &[Rect], ink: egui::Color32, strip: Rect, panel: craft_theme::Rgba, grip: craft_theme::Rgba, what: &str) {
-    assert!(ticks.len() > 1, "{what}: a row of marks: {ticks:?}");
-    let first = ticks[0];
-    assert!(first.height() > first.width(), "{what}: the ticks stand upright: {ticks:?}");
-    for tick in ticks {
-        assert!(
-            equals_token(tick.width(), first.width()) && equals_token(tick.height(), first.height()),
-            "{what}: the marks are one size: {ticks:?}"
-        );
+/// Checks the marks of a grip strip: six dots of one size in two columns of three, centred on the
+/// strip and in the theme's `grip` ink, which stands apart from the panel `panel` (photocraft#16406).
+pub(crate) fn assert_grip_dots(dots: &[Rect], ink: egui::Color32, strip: Rect, panel: craft_theme::Rgba, grip: craft_theme::Rgba, what: &str) {
+    assert_eq!(dots.len(), 6, "{what}: a handle of six dots: {dots:?}");
+    let first = dots[0];
+    for dot in dots {
+        assert!(equals_token(dot.width(), first.width()) && equals_token(dot.height(), first.height()), "{what}: the dots are one size: {dots:?}");
     }
-    let gap = ticks[1].min.x - ticks[0].max.x;
-    assert!(gap > 0.0 && ticks.windows(2).all(|w| equals_token(w[1].min.x - w[0].max.x, gap)), "{what}: evenly apart: {ticks:?}");
-    let run = ticks.iter().fold(Rect::NOTHING, |run, tick| run.union(*tick));
+    let mut xs: Vec<f32> = dots.iter().map(|dot| dot.center().x).collect();
+    xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    xs.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+    assert_eq!(xs.len(), 2, "{what}: two columns of dots: {dots:?}");
+    let mut ys: Vec<f32> = dots.iter().map(|dot| dot.center().y).collect();
+    ys.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    ys.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+    assert_eq!(ys.len(), 3, "{what}: three rows of dots: {dots:?}");
+    let run = dots.iter().fold(Rect::NOTHING, |run, dot| run.union(*dot));
     assert!((run.center().x - strip.center().x).abs() <= 0.5, "{what}: centred across the strip: {run:?} in {strip:?}");
     assert!(
         (run.center().y - (strip.center().y + GRIP_ABOVE / 2.0)).abs() <= 0.5,
         "{what}: below the strip's middle, keeping more room above: {run:?} in {strip:?}"
     );
     let [r, g, b, a] = grip.0;
-    assert_eq!(ink, egui::Color32::from_rgba_unmultiplied(r, g, b, a), "{what}: the ticks are in the theme's line.grip {grip:?}");
+    assert_eq!(ink, egui::Color32::from_rgba_unmultiplied(r, g, b, a), "{what}: the dots are in the theme's line.grip {grip:?}");
     assert_ne!(grip.0[..3], panel.0[..3], "{what}: the grip ink {grip:?} stands apart from the panel {panel:?}");
 }
 
-/// The grip above each icon group is the references' row of upright ticks, not a line: ten separate marks in the
-/// theme's grip ink, the same under the pointer.
+/// The grip above each icon group is the six-dot handle, not a line: separate dots in the theme's
+/// grip ink, the same under the pointer.
 #[trial]
-fn a_groups_grip_is_a_row_of_upright_ticks_in_the_grip_ink() {
+fn a_groups_grip_is_a_six_dot_handle_in_the_grip_ink() {
     let mut fixture =
         Fixture::hosted(|ui| {
             let mut column = Column::new(vec![Group::new(vec![1, 2], 0), Group::new(vec![3], 0)]);
@@ -944,8 +950,8 @@ fn a_groups_grip_is_a_row_of_upright_ticks_in_the_grip_ink() {
     for group in [0, 1] {
         let strip = fixture.part_rect(id, GRIP.at(group)).expect("each group has its grip");
         let shapes = fixture.frame_shapes();
-        let (ticks, ink) = grip_ticks(&shapes, strip).expect("the grip paints its ticks");
-        assert_grip_ticks(&ticks, ink, strip, panel, grip, &format!("group {group}"));
+        let (ticks, ink) = grip_dots(&shapes, strip).expect("the grip paints its dots");
+        assert_grip_dots(&ticks, ink, strip, panel, grip, &format!("group {group}"));
         let run = ticks.iter().fold(Rect::NOTHING, |run, tick| run.union(*tick));
         let (above, below) = (run.top() - strip.top(), strip.bottom() - run.bottom());
         assert!(
@@ -954,8 +960,8 @@ fn a_groups_grip_is_a_row_of_upright_ticks_in_the_grip_ink() {
         );
         fixture.frame(vec![egui::Event::PointerMoved(strip.center())]);
         let hovered = fixture.frame_shapes();
-        let (_, hover_ink) = grip_ticks(&hovered, strip).expect("the grip paints its ticks under the pointer");
-        assert_eq!(hover_ink, ink, "group {group}: the ticks keep their ink under the pointer");
+        let (_, hover_ink) = grip_dots(&hovered, strip).expect("the grip paints its dots under the pointer");
+        assert_eq!(hover_ink, ink, "group {group}: the dots keep their ink under the pointer");
     }
 }
 
@@ -988,11 +994,11 @@ fn hidden_grip_marks_paint_nothing_and_the_strip_still_drags() {
     };
     let (mut shown, shown_strip) = build(DockGripMarks::Shown);
     let shapes = shown.frame_shapes();
-    assert!(grip_ticks(&shapes, shown_strip).is_some_and(|(ticks, _)| !ticks.is_empty()), "the default paints marks");
+    assert!(grip_dots(&shapes, shown_strip).is_some_and(|(ticks, _)| !ticks.is_empty()), "the default paints marks");
 
     let (mut hidden, strip) = build(DockGripMarks::Hidden);
     let shapes = hidden.frame_shapes();
-    assert!(grip_ticks(&shapes, strip).is_none(), "Hidden paints no marks");
+    assert!(grip_dots(&shapes, strip).is_none(), "Hidden paints no marks");
     assert!(
         strip.height() > 0.0 && strip.height() <= shown_strip.height() + EPS,
         "the strip stays, no taller than with marks: {strip:?} against {shown_strip:?}"
@@ -1059,7 +1065,7 @@ fn icon_groups_apart_by_a_rule_show_one_level_rule_between_them() {
     let (top, lower) = (band(0), band(1));
     assert!(first.top() < gripped_first.top(), "the first icon {first:?} stands higher than under a grip strip {gripped_first:?}");
     for (group, band) in [top, lower].into_iter().enumerate() {
-        assert!(grip_ticks(&shapes, band).is_none(), "group {group}: the band shows no marks");
+        assert!(grip_dots(&shapes, band).is_none(), "group {group}: the band shows no marks");
     }
     assert!(
         near(top.top(), first.top()) && top.bottom() > first.top() && top.bottom() < first.center().y,

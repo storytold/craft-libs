@@ -761,7 +761,9 @@ impl<P: Clone + PartialEq + Debug + Send + Sync + 'static> DockTargets<P> {
 
     /// Registers a band `spot` (an edge, seam, column edge or new dock) over `band`, whose drop line is `line`: over a
     /// tab strip the band takes the drop only within `reach` of the line (`DockSizes::strip_reach`), and the rest of
-    /// the strip joins its group.
+    /// the strip joins its group. An outer edge or new-dock band takes the drop `reach` beyond the band as well, so
+    /// pulling a floating panel to the window's side docks it there without landing the pointer exactly on the thin
+    /// edge line; its mark still applies to the band itself.
     pub fn register_band(ctx: &Context, dock: Id, spot: DockSpot<P>, band: Rect, line: Rect, reach: f32) {
         if !crate::runtime::measure::effect(ctx, "dock::register_target") {
             return;
@@ -774,7 +776,8 @@ impl<P: Clone + PartialEq + Debug + Send + Sync + 'static> DockTargets<P> {
             },
         );
         let near = line.expand(reach).intersect(band);
-        Self::with_dock(ctx, dock, |targets| targets.add(spot, band, band, near));
+        let hit = if matches!(spot, DockSpot::Edge(_) | DockSpot::NewDock(_)) { band.expand(reach) } else { band };
+        Self::with_dock(ctx, dock, |targets| targets.add(spot, hit, band, near));
     }
 
     /// Registers `room`, the rect the dock `dock` lays its panels out in this pass: the docked tree's rect for a dock
