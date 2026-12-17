@@ -285,6 +285,17 @@ impl<'a> Button<'a> {
         self.face_of(self.painted.as_ref().map_or(label, Label::as_str), style, chord)
     }
 
+    /// The character of the label its access key underlines in this pass: only while Alt is held, never on macOS,
+    /// whose Option types characters, and not over a painted text, which marks its own. The first character that
+    /// types the letter.
+    fn shown_access_key(&self, cx: &Cx<'_, Self>) -> Option<usize> {
+        let letter = cx.resolved.access_key().filter(|_| self.painted.is_none())?;
+        if !cx.modifiers().alt || cx.env.shell().os.is_mac() {
+            return None;
+        }
+        cx.resolved.label.chars().position(|c| c.to_uppercase().eq(letter.to_uppercase()))
+    }
+
     /// The face showing `label` as it is, with `chord` after it: in the label role, unless `style` names another (a
     /// side menu's row).
     fn face_of<'s>(&'s self, label: &'s str, style: &ButtonStyle, chord: Option<&'s str>) -> FaceSpec<'s> {
@@ -555,14 +566,9 @@ impl Component for Button<'_> {
             ui.draw().fill(&shape, cx.resolve(&cx.style.overlay));
         }
         let chord = self.chord_text(cx.command.as_deref(), || (cx.env.shell().os, cx.words::<DisplayWords>()));
-        face::paint(
-            ui,
-            cx,
-            (&cx.style.text, &cx.style.icon),
-            &cx.style.face,
-            &self.spec(cx.resolved.label, cx.style, chord.as_deref()),
-            cx.content_rect,
-        );
+        let mut spec = self.spec(cx.resolved.label, cx.style, chord.as_deref());
+        spec.mnemonic = self.shown_access_key(cx);
+        face::paint(ui, cx, (&cx.style.text, &cx.style.icon), &cx.style.face, &spec, cx.content_rect);
         if cx.part_if_declared(SPINNER).is_some() {
             ui.face(SPINNER, Spinner::new().size(cx.resolved.size));
         }

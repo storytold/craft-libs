@@ -7,18 +7,17 @@
 //! tabs ([`PaintChip::pattern_editor`], [`PaintChip::picture_editor`]: craft-draw's
 //! `PatternFillEditor` and `PictureFillEditor`).
 
-use std::collections::HashMap;
-
 use craft_behavior::Mixed;
 use craft_behavior::{Axis, EditEvent, EditEvents, Metrics, PartKey};
 use craft_cms::convert::CmykConverter;
 use craft_keymap::Mods;
 use craft_theme::Srgba;
 use craft_ui::buttons::{Button, PopupMark};
-use craft_ui::choice::{ChoiceWords, Segmented, Swatch, SwatchStyle, paint_ring, paint_ring_edges, ring_band};
+use craft_ui::choice::{ChoiceWords, RingWell, Segmented, Swatch, SwatchStyle, paint_ring, paint_ring_edges};
 use craft_ui::contract::{
     Access, Activation, Bind, Common, Component, Cx, DisabledLook, Edit as _, EditResponse, Entry, Meta as _, Outcome, Overlay, OverlayUi,
-    Overlays as _, Pages, PaintUi, PartsCx, Pointer as _, PopupKind, Props as _, Remember as _, Role, Show as _, ShowContainer as _, WordSetCx as _,
+    Overlays as _, Pages, PaintUi, PartsCx, Pointer as _, PopupKind, Props as _, Remember as _, Role, Show as _, ShowContainer as _, Validity,
+    WordSetCx as _,
 };
 use craft_ui::controls::disclosure::DisclosureGlyph;
 use craft_ui::layout_components::Row;
@@ -28,14 +27,13 @@ use craft_ui::primitives::{ContentPainterCx, FacePaint, MixedMark, PaintShape, S
 use craft_ui::rails::RailDensity;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::runtime::requests::ColorRequest;
-use craft_ui::style::{
-    ComponentStyle, DataColor, Flags, FocusLook, State, StateMix, StateSet, StyleColor, StyleCx, SurfaceEdge, SurfaceStyle, UiTokens,
-};
+use craft_ui::style::{ComponentStyle, DataColor, Flags, FocusLook, State, StateMix, StateSet, StyleColor, StyleCx, SurfaceEdge, SurfaceStyle};
 use egui::{Color32, Pos2, Rect, Response, Ui, pos2, vec2};
 
 use super::popover::compact_picker;
-use super::{PickedColor, ScreenPickGesture, SwatchKey, SwatchPalette, swatch_source};
-use crate::palette::{SwatchColor, SwatchGroup};
+use super::swatches::library::{swatch_source_with_none, visible_entries};
+use super::{PickedColor, ScreenPickGesture, SwatchKey, SwatchPalette};
+use crate::palette::{SwatchColor, SwatchGroup, SwatchPaint};
 
 pub(crate) mod paint_list;
 #[cfg(feature = "suite")]
@@ -309,6 +307,8 @@ struct Shown {
     /// A recent colour or a swatch was picked: its colour, before the paint's alpha is applied.
     picked: Option<Srgba>,
     swatch_color: Option<SwatchColor>,
+    /// A None swatch was picked: the paint switches to No Color.
+    none: bool,
     /// The Color Picker… button was pressed.
     full_picker: bool,
 }
@@ -369,6 +369,11 @@ pub(crate) fn paint_well(ui: &mut PaintUi<'_>, cx: &Cx<'_, impl craft_ui::contra
         paint_ring(&ui.draw(), well, *color, &style.swatch, &rest, style.radius);
         return;
     }
+    // The paint under a ring fills the well the outlines are drawn round, on whole pixels.
+    let ring = style.ring.then(|| RingWell::new(&ui.draw(), well));
+    // `paint_ring_edges` takes the well as given, so its band is the one `ring` holds.
+    let given = well;
+    let well = ring.map_or(well, |ring| ring.well);
     let shape = PaintShape::Rect(well, style.radius);
     let painter = ui.content_painter(cx);
     match paint {
@@ -397,18 +402,18 @@ pub(crate) fn paint_well(ui: &mut PaintUi<'_>, cx: &Cx<'_, impl craft_ui::contra
             }
         }
     }
-    if style.ring {
-        let band = ring_band(well);
-        // The hole's corners are concentric with the well's, as `paint_ring_edges` outlines them.
-        let radius = UiTokens::corner((f32::from(style.radius.nw) - band).max(0.0));
-        let ground = ui.with_style(cx.resolved.variant, |scope| SurfaceStyle {
-            edge: SurfaceEdge::None,
-            shadow: None,
-            radius,
-            ..scope.surface(cx.env.surface())
-        });
-        ui.draw().surface_styled(well.shrink(band), &ground);
-        paint_ring_edges(&ui.draw(), well, None, &style.swatch, &rest, style.radius);
+    if let Some(ring) = ring {
+        if let Some(hole) = ring.hole {
+            let radius = ring.hole_corners(style.radius);
+            let ground = ui.with_style(cx.resolved.variant, |scope| SurfaceStyle {
+                edge: SurfaceEdge::None,
+                shadow: None,
+                radius,
+                ..scope.surface(cx.env.surface())
+            });
+            ui.draw().surface_styled(hole, &ground);
+        }
+        paint_ring_edges(&ui.draw(), given, None, &style.swatch, &rest, style.radius);
     } else {
         ui.draw().stroke(&shape, StrokeWidth::Thin, style.edge);
     }
@@ -534,7 +539,8 @@ impl<'a> PaintChip<'a> {
     pub const COLOR_KEY: &'static str = "paintChip";
 
     /// The swatches the popover lists (from `swatch_source`) beside the picker: the groups the Swatches panel takes,
-    /// so a host builds no library copy each pass.
+    /// so a host builds no library copy each pass. A None swatch sets No Color; without the No Color tab
+    /// ([`none_allowed`](Self::none_allowed) off) the list leaves None swatches out.
     #[must_use]
     pub fn swatches(mut self, groups: &'a [SwatchGroup], state: Bind<'a, PresetState<SwatchKey>>) -> Self {
         self.swatches = Some((groups, state));
@@ -774,6 +780,7 @@ impl Component for PaintChip<'_> {
         let solid_now = if let Paint::Solid(color) = &paint { Some(*color) } else { None };
         let last_picker_color = cx.memory::<LastPickerColor>().0;
         let kinds = self.kinds();
+        let none_allowed = kinds.contains(&FillKind::None);
         let entries: Vec<Entry<FillKind>> = kinds.iter().map(|kind| Entry::new(*kind, kind_label(&words, *kind))).collect();
         // Each tab's page shows the paint a switch to it would set, so a hidden page measures as it will show.
         let page_paints: Vec<(FillKind, Paint)> =
@@ -809,10 +816,7 @@ impl Component for PaintChip<'_> {
                             shown.picked = row.picked;
                         }
                         if let Some((groups, state)) = swatches.as_mut() {
-                            let groups: &[SwatchGroup] = groups;
-                            let source = swatch_source(groups, cmyk);
-                            let colors: HashMap<&str, &SwatchColor> =
-                                groups.iter().flat_map(|g| g.entries.iter().filter_map(|e| e.color().map(|c| (e.name.as_str(), c)))).collect();
+                            let source = swatch_source_with_none(groups, cmyk, none_allowed);
                             let out = PresetBrowser::new(words.swatches.clone(), state.reborrowed(), &source)
                                 .toolbar(false)
                                 .row_menu(PresetRowMenu::Off)
@@ -820,11 +824,15 @@ impl Component for PaintChip<'_> {
                                 .room_height(Env::of(ui).tokens.size.control.sm * SWATCH_ROWS)
                                 .show(ui);
                             for event in out.events {
-                                if let PresetEvent::Select { key: SwatchKey::Swatch(name), .. } = event
-                                    && let Some(color) = colors.get(name.as_str())
-                                {
-                                    shown.picked = Some(color.to_srgb(cmyk));
-                                    shown.swatch_color = Some(**color);
+                                let PresetEvent::Select { key: SwatchKey::Swatch(name), .. } = event else { continue };
+                                // The last listed entry of a name is picked, as its thumbnail draws it.
+                                if let Some(entry) = groups.iter().flat_map(|g| visible_entries(g, none_allowed)).filter(|e| e.name == name).last() {
+                                    if let Some(color) = entry.color() {
+                                        shown.picked = Some(color.to_srgb(cmyk));
+                                        shown.swatch_color = Some(*color);
+                                    } else if matches!(entry.paint, SwatchPaint::None) {
+                                        shown.none = true;
+                                    }
                                 }
                             }
                         }
@@ -835,6 +843,9 @@ impl Component for PaintChip<'_> {
                 }
                 shown
             });
+            if shown.none {
+                kind = FillKind::None;
+            }
             shown.kind = (kind != current).then_some(kind);
             shown.full_picker = full_picker_pressed;
             shown
@@ -843,12 +854,24 @@ impl Component for PaintChip<'_> {
         self.screen_pick = shown.screen_pick;
         if shown.full_picker {
             self.pick_color = Some(ColorRequest::new(Self::COLOR_KEY, solid_now).title(name.clone()));
-            cx.popup("picker").close(cx);
+            popup.close(cx);
         }
         if let Some(kind) = shown.kind {
             cx.memory::<LastPickerColor>().0 = None;
             let next = self.switched(kind, solid);
             cx.set(next);
+            // A None swatch pick closes the popover and returns focus to the chip whenever No Color lands, even with a
+            // warning or error; a refused or substituted pick keeps it open.
+            if shown.none
+                && matches!(cx.value(), Some(Paint::None))
+                && match self.paint.reborrow().validity(&Paint::None) {
+                    Validity::Refuse(_) => false,
+                    Validity::Fix(paint) => matches!(paint, Paint::None),
+                    _ => true,
+                }
+            {
+                popup.close(cx);
+            }
         } else if let (Some(rgb), Some(current)) = (shown.picked, solid_now) {
             cx.memory::<LastPickerColor>().0 = None;
             self.swatch_color = shown.swatch_color;

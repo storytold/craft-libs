@@ -369,8 +369,13 @@ pub struct KeyUse {
     /// first entry they begin.
     pub type_ahead: bool,
     /// The component is a text field whose draft a press on a part declared `holds_drafts`, or on a popup layer above
-    /// it, leaves unapplied; a lone Alt in the field only alerts and a window deactivation does not commit the draft.
+    /// it, leaves unapplied; a lone Alt in the field only alerts (or does nothing, with `quiet_alt`) and a window
+    /// deactivation does not commit the draft.
     pub holds_drafts: bool,
+    /// With `holds_drafts`, a lone Alt in the component does nothing where it otherwise alerts: it still does not focus
+    /// the menu bar, so the draft keeps the focus. For a canvas text editor, whose Alt is a modifier of its own keys
+    /// (Alt with the arrows kerns) and where a tap of it refuses nothing.
+    pub quiet_alt: bool,
     /// While the component types, chords with the platform's command modifier and function keys still run the app's
     /// commands whatever the app's typing rule, as under `TypingRule::CommandKeysOnly`; the text editing chords stay
     /// the component's. For a canvas tool's text editor whose app runs its commands while typing.
@@ -427,6 +432,7 @@ impl KeyUse {
         session: false,
         type_ahead: false,
         holds_drafts: false,
+        quiet_alt: false,
         command_keys: false,
         shift_tab_leaves: false,
     };
@@ -473,6 +479,7 @@ impl KeyUse {
             session: false,
             type_ahead: false,
             holds_drafts: false,
+            quiet_alt: false,
             command_keys: false,
             shift_tab_leaves: false,
         }
@@ -487,6 +494,12 @@ impl KeyUse {
     /// The same use declaring that a press that would apply the focused draft leaves it unapplied (`holds_drafts`).
     pub const fn with_holds_drafts(mut self) -> Self {
         self.holds_drafts = true;
+        self
+    }
+
+    /// The same use letting a lone Alt do nothing where its held draft would make it alert (`quiet_alt`).
+    pub const fn with_quiet_alt(mut self) -> Self {
+        self.quiet_alt = true;
         self
     }
 

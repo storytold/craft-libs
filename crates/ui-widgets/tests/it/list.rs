@@ -62,6 +62,36 @@ fn a_disabled_trailing_part_takes_no_press_and_is_no_focus_stop() {
     assert!(!seen.borrow().iter().any(|event| matches!(event, CollectionEvent::Item(_, RowEvent::Trailing { .. }))));
 }
 
+/// A focused trailing part that the host disables before the next Enter takes no key press: Enter on it while enabled
+/// reports a press, and the same Enter once it is disabled reports none.
+#[trial]
+fn a_focused_part_disabled_before_enter_takes_no_key_press() {
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    use egui::{Key, Modifiers};
+    use std::cell::Cell;
+    thread_local!(static ENABLED: Cell<bool> = const { Cell::new(true) });
+    ENABLED.with(|enabled| enabled.set(true));
+    let (mut fixture, seen) = rows_rig(Vec2::new(320.0, 200.0), |key| {
+        let part = TrailingPart::new(0);
+        ListRow::new(NAMES[key])
+            .trailing_part(part, TrailingFace::disclosure(false), format!("Action {key}"))
+            .part_enabled(part, ENABLED.with(Cell::get))
+    });
+    let pressed = |seen: &Events| seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::Item(_, RowEvent::Trailing { .. }))).count();
+    let row = fixture.by_label(NAMES[0]).expect("the row is exposed");
+    let action = fixture.by_label("Action 0").expect("the action is exposed");
+    fixture.click(&row).key(Key::ArrowRight, Modifiers::NONE).settle();
+    assert_eq!(craft_ui::testing::access::focused_key(fixture.tree()), action.node, "Forward enters the action");
+    seen.borrow_mut().clear();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(pressed(&seen), 1, "Enter presses the enabled action");
+    assert_eq!(craft_ui::testing::access::focused_key(fixture.tree()), action.node, "the action keeps the focus");
+    seen.borrow_mut().clear();
+    ENABLED.with(|enabled| enabled.set(false));
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(pressed(&seen), 0, "Enter presses no action disabled before it");
+}
+
 /// A wrapped label field and the leading column each contribute to the row's height.
 #[trial]
 fn a_leading_column_and_a_label_field_set_the_row_height() {
@@ -545,6 +575,43 @@ fn the_named_thumbnail_sizes_keep_their_row_heights() {
     }
 }
 
+/// The ink an inked thumbnail of a row gets, with `hue` aimed at a part of the row, or none.
+fn thumb_ink(hue: Option<craft_ui::list::HueTarget>) -> craft_ui::style::StyleColor {
+    use craft_ui::list::ThumbSize;
+    use craft_ui::style::DataColor;
+    use std::cell::Cell;
+    let seen = Rc::new(Cell::new(None));
+    let held = seen.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Bookmarks").show_items(ui, &source, &mut |key, _| {
+            let held = held.clone();
+            let row = ListRow::new(NAMES[*key]).thumb_inked(ThumbSize::Medium, move |_, _, ink| {
+                held.set(Some(ink));
+                true
+            });
+            match hue {
+                Some(target) => row.hue(DataColor::new(egui::Color32::from_rgb(0xd0, 0x30, 0x30)), target),
+                None => row,
+            }
+        });
+    });
+    fixture.room(Vec2::new(300.0, 400.0));
+    fixture.settle();
+    seen.get().unwrap_or_else(|| panic!("the inked thumbnail was painted"))
+}
+
+/// An inked thumbnail takes the ink of the row's own icon, so a data hue aimed at the icon inks a glyph painted in it
+/// too, and a hue aimed at the label leaves it alone.
+#[trial]
+fn an_inked_thumbnail_takes_the_hue_aimed_at_the_rows_icon() {
+    use craft_ui::list::HueTarget;
+    let plain = thumb_ink(None);
+    assert_ne!(thumb_ink(Some(HueTarget::Icon)), plain, "a hue aimed at the icon inks the thumbnail's glyph");
+    assert_eq!(thumb_ink(Some(HueTarget::Label)), plain, "a hue aimed at the label leaves the thumbnail's glyph in the row's ink");
+}
+
 /// The text the rename field of `row` opens with.
 fn opened_with(draft: fn(&usize) -> Option<String>, row: usize) -> Option<String> {
     let (mut fixture, seen) = rig(draft);
@@ -736,6 +803,87 @@ fn a_thumbnails_only_row_is_as_wide_as_its_thumbnails_and_named_by_its_label() {
     let texts = fixture.texts();
     assert!(!texts.iter().any(|text| text.text == NAMES[0]), "the row paints no label");
     assert!(texts.iter().any(|text| text.text == NAMES[1]), "the plain row paints its label");
+}
+
+/// A thumbnails-only row keeps room round its thumbnails for the frame of its targeted thumbnail, which lies outside
+/// the thumbnail: the four corner brackets, or the ring, are drawn whole inside the row's clip, for the first
+/// thumbnail and for an extra one, including fractional slot sizes in both directions. A row with no visible target
+/// keeps no room.
+#[trial]
+fn a_thumbnails_only_row_draws_its_target_frame_whole_inside_its_clip() {
+    use craft_ui::list::{ThumbSize, ThumbTarget, ThumbTargetLook};
+    use egui::Rect;
+    use std::cell::Cell;
+    let framed = |target: Option<ThumbTarget>, look: ThumbTargetLook, scale: f32, rtl: bool| {
+        let thumbs = Rc::new(Cell::new([Rect::NOTHING; 2]));
+        let held = thumbs.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize];
+            let source = keyed(&keys, |key: &usize| *key);
+            let _ = List::new("Masks").show_items(ui, &source, &mut |_, _| {
+                let (first, extra) = (held.clone(), held.clone());
+                let row = ListRow::new(NAMES[0])
+                    .thumbnails_only()
+                    .thumb(ThumbSize::Large, move |_, rect| first.set([rect, first.get()[1]]))
+                    .extra_thumb(move |_, rect| extra.set([extra.get()[0], rect]))
+                    .thumb_target_look(look)
+                    .thumb_scale(scale);
+                match target {
+                    Some(target) => row.thumb_target(target),
+                    None => row,
+                }
+            });
+        });
+        if rtl {
+            fixture.direction(craft_i18n::Direction::Rtl);
+        }
+        fixture.room(Vec2::new(300.0, 200.0));
+        fixture.settle();
+        let row = fixture.by_label(NAMES[0]).expect("the row").rect;
+        let [first, extra] = thumbs.get();
+        // A thumbnail's frame lies just outside its picture; a target's frame lies outside that.
+        let targeted = match target {
+            Some(ThumbTarget::Extra(_)) => extra,
+            _ => first,
+        }
+        .expand(2.0);
+        let near = targeted.expand(8.0);
+        let marks: Vec<(Rect, Rect)> = fixture
+            .frame_clipped_shapes()
+            .into_iter()
+            .filter(|(_, shape)| {
+                let bounds = shape.visual_bounding_rect();
+                let bracket = matches!(shape, egui::Shape::Path(path) if !path.closed && path.points.len() == 3);
+                let ring = matches!(shape, egui::Shape::Rect(_)) && bounds.contains_rect(targeted) && bounds.width() > targeted.width() + 1.0;
+                near.contains_rect(bounds) && (bracket || ring)
+            })
+            .map(|(clip, shape)| (clip, shape.visual_bounding_rect()))
+            .collect();
+        (row, first.union(extra), marks)
+    };
+    for target in [ThumbTarget::First, ThumbTarget::Extra(0)] {
+        for (look, count) in [(ThumbTargetLook::Brackets, 4), (ThumbTargetLook::Ring, 1)] {
+            for (scale, rtl) in [(1.0, false), (0.703125, false), (0.72, false), (0.51, false), (0.703125, true), (0.72, true)] {
+                let (row, _, marks) = framed(Some(target), look, scale, rtl);
+                let case = format!("{target:?} {look:?}, scale {scale}, right to left {rtl}");
+                assert_eq!(marks.len(), count, "{case}: the target's frame is drawn: {marks:?}");
+                for (clip, bounds) in &marks {
+                    assert!(clip.contains_rect(*bounds), "{case}: the frame {bounds:?} is drawn whole inside the clip {clip:?}");
+                    assert!(row.contains_rect(*bounds), "{case}: the frame {bounds:?} lies inside the row {row:?}");
+                }
+            }
+        }
+    }
+    for target in [None, Some(ThumbTarget::Extra(8))] {
+        let (row, pictures, marks) = framed(target, ThumbTargetLook::Brackets, 1.0, false);
+        assert!(marks.is_empty(), "a row with no visible target draws no frame: {marks:?}");
+        // The pictures lie inside their slots' frames, a thin line on each side.
+        let slots = pictures.expand(1.0);
+        assert!(
+            (row.width() - slots.width()).abs() < 0.5 && (row.height() - slots.height()).abs() < 0.5,
+            "a row with no visible target is as large as its thumbnails: {row:?} {slots:?}"
+        );
+    }
 }
 
 /// A thumbnails-only row keeps its width in the frames that place it without measuring it, and a press past its
@@ -2061,6 +2209,72 @@ fn an_edge_press_takes_the_alt_click_on_the_line_it_accepts() {
     assert!(events.iter().any(|event| matches!(event, CollectionEvent::Selection { .. })), "the row takes the click: {events:?}");
 }
 
+/// A pen or finger tapping the line with Alt held: its lift releases the button and leaves the window in the same
+/// frame, as egui reports a lifted contact, and the line still takes the click.
+#[trial]
+fn an_edge_press_takes_a_pen_tap_that_lifts_out_of_the_window() {
+    use egui::{Event, Modifiers, PointerButton, Pos2};
+    let (mut fixture, seen) = edge_rig(true);
+    let rect = fixture.by_label(NAMES[0]).expect("the row").rect;
+    let line = Pos2::new(rect.center().x, rect.bottom() - 1.0);
+    let button = |pressed| Event::PointerButton { pos: line, button: PointerButton::Primary, pressed, modifiers: Modifiers::ALT };
+    fixture.hold(Modifiers::ALT);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(line)]).idle(1);
+    fixture.frame(vec![button(true)]);
+    fixture.frame(vec![button(false), craft_ui::testing::pointer::gone()]).settle();
+    fixture.hold(Modifiers::NONE);
+    let events = seen.borrow();
+    assert!(events.iter().any(|event| matches!(event, CollectionEvent::EdgePressed { above: 0, below: 1, .. })), "{events:?}");
+    assert!(!events.iter().any(|event| matches!(event, CollectionEvent::Selection { .. })), "no row is picked: {events:?}");
+}
+
+/// A tap whose press, lift and leaving all come in one frame: the press machine reports the click a frame later,
+/// with the pointer gone, and the line it went down on still takes it.
+#[trial]
+fn an_edge_press_takes_a_tap_that_lands_and_lifts_in_one_frame() {
+    use egui::{Event, Modifiers, PointerButton, Pos2};
+    let (mut fixture, seen) = edge_rig(true);
+    let rect = fixture.by_label(NAMES[0]).expect("the row").rect;
+    let line = Pos2::new(rect.center().x, rect.bottom() - 1.0);
+    let button = |pressed| Event::PointerButton { pos: line, button: PointerButton::Primary, pressed, modifiers: Modifiers::ALT };
+    fixture.hold(Modifiers::ALT);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(line)]).idle(1);
+    fixture.frame(vec![button(true), button(false), craft_ui::testing::pointer::gone()]).settle();
+    fixture.hold(Modifiers::NONE);
+    let events = seen.borrow();
+    assert!(events.iter().any(|event| matches!(event, CollectionEvent::EdgePressed { above: 0, below: 1, .. })), "{events:?}");
+    assert!(!events.iter().any(|event| matches!(event, CollectionEvent::Selection { .. })), "no row is picked: {events:?}");
+}
+
+/// The primary press lifts on the line it took while a secondary press lifts on another line in the same frame, as
+/// the pointer leaves: the click goes to the line where the primary press lifted.
+#[trial]
+fn an_edge_press_reads_where_the_primary_press_lifted() {
+    use egui::{Event, Modifiers, PointerButton, Pos2};
+    let (mut fixture, seen) = edge_rig(true);
+    let line = |fixture: &Fixture, row: &str| {
+        let rect = fixture.by_label(row).expect("the row").rect;
+        Pos2::new(rect.center().x, rect.bottom() - 1.0)
+    };
+    let (first, second) = (line(&fixture, NAMES[0]), line(&fixture, NAMES[1]));
+    let button = |pos, button, pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::ALT };
+    fixture.hold(Modifiers::ALT);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(first)]).idle(1);
+    fixture.frame(vec![button(first, PointerButton::Primary, true)]).idle(1);
+    fixture.frame(vec![button(first, PointerButton::Secondary, true)]).idle(1);
+    fixture
+        .frame(vec![
+            button(first, PointerButton::Primary, false),
+            craft_ui::testing::pointer::moved(second),
+            button(second, PointerButton::Secondary, false),
+            craft_ui::testing::pointer::gone(),
+        ])
+        .settle();
+    fixture.hold(Modifiers::NONE);
+    let events = seen.borrow();
+    assert!(events.iter().any(|event| matches!(event, CollectionEvent::EdgePressed { above: 0, below: 1, .. })), "{events:?}");
+}
+
 /// A list without an edge press is unchanged: an Alt-click on the line between two rows picks a row.
 #[trial]
 fn a_list_without_an_edge_press_gives_the_line_to_the_rows() {
@@ -2898,6 +3112,43 @@ fn a_rename_editor_selects_the_name_once_keeps_the_caret_and_escape_cancels() {
     assert_eq!(edits(&seen), [(0, String::from("Özet"))], "typing replaces the whole multibyte name");
 }
 
+/// With `rename_selects_name`, the rename field selects a name without its extension, so typing keeps the extension; a
+/// name with no dot, or with only a leading one, is selected whole. Without it, the whole name is selected.
+#[trial]
+fn a_rename_editor_can_select_the_name_without_its_extension() {
+    use egui::{Key, Modifiers};
+    const FILES: [&str; 3] = ["Area.js", "Notes", ".hidden"];
+    let renamed = |selects_name: bool, at: usize| -> Option<String> {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let held = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize, 1, 2];
+            let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(FILES[*key]));
+            let list = List::new("Files").id(list_id()).rename(true).rename_selects_name(selects_name);
+            let out = list.show_items(ui, &source, &mut |key, _| ListRow::new(FILES[*key]));
+            held.borrow_mut().extend(out.events);
+        });
+        fixture.room(Vec2::new(300.0, 200.0));
+        fixture.settle();
+        request_rename(fixture.ctx(), list_id(), &at);
+        fixture.settle();
+        fixture.type_text("Region").key(Key::Enter, Modifiers::NONE).settle();
+        let names: Vec<String> = seen
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                CollectionEvent::Rename(EditEvent::Commit { after, .. }) => Some(after.name.clone()),
+                _ => None,
+            })
+            .collect();
+        names.last().cloned()
+    };
+    assert_eq!(renamed(true, 0).as_deref(), Some("Region.js"), "the name is selected, its extension kept");
+    assert_eq!(renamed(true, 1).as_deref(), Some("Region"), "a name with no dot is selected whole");
+    assert_eq!(renamed(true, 2).as_deref(), Some("Region"), "a leading dot is part of the name");
+    assert_eq!(renamed(false, 0).as_deref(), Some("Region"), "without the option, the whole name is selected");
+}
+
 /// A part revealed on a hovered or selected row is exposed only while it shows: a screen reader finds the part of
 /// the hovered row, and no part of the rows that hide theirs.
 #[trial]
@@ -3471,6 +3722,84 @@ fn a_field_label_row_keeps_a_detail_after_the_label_on_its_second_line() {
     assert!((row.height() - below.height()).abs() < 0.5, "the row keeps its two-line height: {row:?} {below:?}");
 }
 
+/// Where the text `label` is drawn in `shapes`.
+fn text_rect(shapes: &[egui::Shape], label: &str) -> Option<egui::Rect> {
+    shapes.iter().find_map(|shape| match shape {
+        egui::Shape::Vec(inner) => text_rect(inner, label),
+        egui::Shape::Text(shown) if shown.galley.text() == label => Some(shown.visual_bounding_rect()),
+        _ => None,
+    })
+}
+
+/// A trailing `fx` part that drags is no drag handle once disabled: a primary drag from it reports no `PartDrag`,
+/// while the same part enabled starts one.
+#[trial]
+fn a_disabled_trailing_part_starts_no_drag() {
+    use craft_ui::list::{RowDragSpot, TrailingFace, TrailingPart};
+    use craft_ui::testing::pointer;
+    let drags = |disabled: bool| {
+        let seen: Events = Rc::new(RefCell::new(Vec::new()));
+        let held = seen.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize];
+            let source = keyed(&keys, |key: &usize| *key);
+            let out = List::new("Layers").show_items(ui, &source, &mut |key, _| {
+                let part = TrailingPart::new(0);
+                let row = ListRow::new(NAMES[*key])
+                    .trailing_part(part, TrailingFace::Strong("fx".into()), "Effects")
+                    .part_drag(RowDragSpot::Trailing(part), 7_u32);
+                if disabled { row.part_enabled(part, false) } else { row }
+            });
+            held.borrow_mut().extend(out.events);
+        });
+        fixture.room(Vec2::new(300.0, 200.0));
+        fixture.settle();
+        let from = text_rect(&fixture.frame_shapes(), "fx").expect("the part paints its text").center();
+        seen.borrow_mut().clear();
+        fixture.frame(vec![pointer::moved(from)]);
+        fixture.frame(vec![pointer::press(from)]);
+        for step in 1..=4 {
+            fixture.frame(vec![pointer::moved(from + Vec2::new(0.0, 10.0 * step as f32))]);
+        }
+        fixture.frame(vec![pointer::release(from + Vec2::new(0.0, 40.0))]);
+        fixture.settle();
+        seen.borrow().iter().filter(|event| matches!(event, CollectionEvent::Item(_, RowEvent::PartDrag(_)))).count()
+    };
+    assert!(drags(false) > 0, "the enabled part starts its drag");
+    assert_eq!(drags(true), 0, "the disabled part starts none");
+}
+
+/// A disabled `Strong` part paints its text in the disabled ink, as a disabled row's label, and its node is disabled;
+/// an enabled one keeps its ink and an enabled node.
+#[trial]
+fn a_disabled_strong_part_paints_the_disabled_ink_and_has_a_disabled_node() {
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    let part = TrailingPart::new(0);
+    let scene = move |ui: &mut egui::Ui| {
+        let rows = [
+            ListRow::new("Alpha").trailing_part(part, TrailingFace::Strong("fx".into()), "Effects"),
+            ListRow::new("Beta").trailing_part(part, TrailingFace::Strong("fy".into()), "More effects").part_enabled(part, false),
+            ListRow::new("Gamma").enabled(false),
+        ];
+        for (at, row) in rows.into_iter().enumerate() {
+            ui.push_id(at, |ui| craft_ui::testing::show_as_only_item(ui, row));
+        }
+    };
+    let mut frames = craft_ui::testing::Frames::new();
+    frames.idle(4, scene);
+    let shapes = frames.frame_shapes(scene);
+    let (enabled, disabled, row) = (ink_of(&shapes, "fx"), ink_of(&shapes, "fy"), ink_of(&shapes, "Gamma"));
+    assert_eq!(disabled, row, "the disabled part's text takes the disabled ink");
+    assert_ne!(enabled, disabled, "the enabled part's text keeps its own ink");
+    let (fixture, _) = rows_rig(Vec2::new(300.0, 200.0), |key| {
+        let row = ListRow::new(NAMES[key]).trailing_part(TrailingPart::new(0), TrailingFace::Strong("fx".into()), format!("Effects {key}"));
+        if key == 1 { row.part_enabled(TrailingPart::new(0), false) } else { row }
+    });
+    let node = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name} has a node")).node;
+    assert!(fixture.tree().is_disabled_key(node("Effects 1")), "the disabled part's node is disabled");
+    assert!(!fixture.tree().is_disabled_key(node("Effects 0")), "an enabled part's node is enabled");
+}
+
 /// The shapes of `shapes`, nested lists opened, drawn wholly inside `rect`.
 fn shapes_in(shapes: &[egui::Shape], rect: egui::Rect) -> Vec<egui::Shape> {
     let mut found = Vec::new();
@@ -3727,4 +4056,177 @@ fn a_thumbnail_shape_from_a_size_needs_two_positive_sides() {
     for (width, height) in [(-20.0, -10.0), (-20.0, 10.0), (20.0, 0.0), (f32::NAN, 10.0), (20.0, f32::INFINITY)] {
         assert_eq!(ThumbAspect::of_size(width, height), ThumbAspect::SQUARE, "{width} by {height} is square");
     }
+}
+
+/// A trailing part that shows a state that holds (a layer's lock, photocraft#12662) rests in `text.normal`, not in the
+/// `text.faint` a rail action beside it rests in, so it does not read as disabled.
+#[trial]
+fn an_on_trailing_part_rests_in_full_ink_beside_a_faint_action() {
+    use craft_ui::list::{TrailingFace, TrailingPart};
+    use craft_ui::primitives::IconSpec;
+    use craft_ui::runtime::env::Env;
+    use egui::Color32;
+    use std::cell::Cell;
+    let inks = Rc::new(Cell::new((Color32::TRANSPARENT, Color32::TRANSPARENT)));
+    let held = inks.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let text = Env::of(ui).tokens.tokens().color.text;
+        let color = |[r, g, b, a]: [u8; 4]| Color32::from_rgba_unmultiplied(r, g, b, a);
+        held.set((color(text.normal.0), color(text.faint.0)));
+        let keys = [0_usize];
+        let source = keyed(&keys, |key: &usize| *key);
+        let _ = List::new("Layers").show_items(ui, &source, &mut |key, _| {
+            let (lock, action) = (TrailingPart::new(0), TrailingPart::new(1));
+            ListRow::new(NAMES[*key])
+                .trailing_part(action, TrailingFace::Icon(IconSpec::svg(craft_behavior::IconId::new("settings"))), "Action")
+                .trailing_part(lock, TrailingFace::Icon(IconSpec::svg(craft_behavior::IconId::new("lock"))), "Unlock")
+                .part_on(lock, true)
+        });
+    });
+    fixture.room(Vec2::new(320.0, 200.0));
+    fixture.settle();
+    let (normal, faint) = inks.get();
+    let lock = fixture.by_label("Unlock").expect("the lock is exposed").rect;
+    let action = fixture.by_label("Action").expect("the action is exposed").rect;
+    let shapes = fixture.frame_shapes();
+    let tints = |rect: egui::Rect| {
+        let mut tints: Vec<Color32> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Mesh(mesh) if rect.contains(mesh.calc_bounds().center()) => Some(mesh.vertices.iter().map(|vertex| vertex.color)),
+                _ => None,
+            })
+            .flatten()
+            .filter(|color| color.a() > 0)
+            .collect();
+        tints.dedup();
+        tints
+    };
+    let (lock, action) = (tints(lock), tints(action));
+    assert!(!action.is_empty() && action.iter().all(|tint| *tint == faint), "the action rests in text.faint {faint:?}: {action:?}");
+    assert!(!lock.is_empty() && lock.iter().all(|tint| *tint == normal), "the on lock rests in text.normal {normal:?}: {lock:?}");
+}
+
+/// A label too long for its row is cut in the middle under `elide_middle`, keeping its start and its end, and at its
+/// end otherwise; either way the shown text fits the row.
+#[trial]
+fn a_long_label_is_cut_in_the_middle_under_elide_middle_and_at_the_end_otherwise() {
+    const NAME: &str = "Start of a layer name that runs on far past the width of its row to its final end";
+    let shown = |middle: bool| {
+        let held = Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
+        let list = held.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let keys = [0_usize];
+            let source = keyed(&keys, |key: &usize| *key);
+            // The default case leaves the option unset, so it checks `ListRow::new`'s own default.
+            let row = || if middle { ListRow::new(NAME).elide_middle(true) } else { ListRow::new(NAME) };
+            let out = List::new("Layers").show_items(ui, &source, &mut |_, _| row());
+            list.set(out.response.rect);
+        });
+        fixture.room(Vec2::new(200.0, 100.0));
+        fixture.settle();
+        let text = fixture
+            .frame_shapes()
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(text) if text.galley.job.text.starts_with("Start") => Some(text.clone()),
+                _ => None,
+            })
+            .expect("the label paints");
+        (text.galley.job.text.clone(), text.visual_bounding_rect(), held.get())
+    };
+    let (middle, rect, list) = shown(true);
+    assert!(list.contains_rect(rect), "the cut label fits the row: {rect:?} in {list:?}");
+    assert!(middle.contains('\u{2026}'), "the cut shows an ellipsis: {middle:?}");
+    assert!(middle.starts_with("Start"), "the cut keeps the name's start: {middle:?}");
+    assert!(middle.ends_with("end"), "the cut keeps the name's end: {middle:?}");
+    assert!(middle.chars().count() < NAME.chars().count(), "the cut is shorter than the name: {middle:?}");
+    let (end, rect, list) = shown(false);
+    assert!(list.contains_rect(rect), "the cut label fits the row: {rect:?} in {list:?}");
+    assert!(end.starts_with("Start") && end.ends_with('\u{2026}'), "a row cuts its label at the end by default: {end:?}");
+}
+
+/// How many row heights wide the cells of `flowing_rows` are.
+const FLOW_ASPECT: f32 = 8.0;
+
+/// The rects of the 21 rows of a list whose rows flow into columns of cells `FLOW_ASPECT` rows wide, in `room`, and
+/// the rig.
+fn flowing_rows(room: Vec2) -> (Fixture, Vec<egui::Rect>) {
+    let (fixture, rects) = flowing_rows_of(room, None, &[]);
+    (fixture, rects.into_iter().map(|rect| rect.expect("every row has a node")).collect())
+}
+
+/// As `flowing_rows`, with the list capped at `max_rows` and the rows at `sections` section headings; a row the list
+/// does not build has no rect.
+fn flowing_rows_of(room: Vec2, max_rows: Option<u16>, sections: &'static [usize]) -> (Fixture, Vec<Option<egui::Rect>>) {
+    use craft_behavior::{DisplayOrder, ItemSource};
+    use std::borrow::Cow;
+    /// 21 flat rows, the ones at `sections` section headings at depth 0 with no children.
+    struct Rows(&'static [usize]);
+    impl DisplayOrder<usize> for Rows {
+        fn len(&self) -> usize {
+            21
+        }
+        fn key(&self, at: usize) -> usize {
+            at
+        }
+        fn is_section(&self, at: usize) -> bool {
+            self.0.contains(&at)
+        }
+        fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+            Some(Cow::Owned(format!("Preset {at}")))
+        }
+    }
+    impl ItemSource<usize> for Rows {}
+    let mut fixture = Fixture::new(move |ui| {
+        let list = List::new("Presets").flow_columns(FLOW_ASPECT);
+        let list = match max_rows {
+            Some(rows) => list.max_rows(rows),
+            None => list,
+        };
+        list.show_items(ui, &Rows(sections), &mut |key, _| ListRow::new(format!("Preset {key}")));
+    });
+    fixture.room(room).settle();
+    let rects = (0..21).map(|key| fixture.by_label(&format!("Preset {key}")).map(|node| node.rect)).collect();
+    (fixture, rects)
+}
+
+/// Narrower than two cells the rows stack across the width; wider, they keep the cell width and fill a column top to
+/// bottom before the next, and Right takes the keyboard focus to the same row of the next column.
+#[trial]
+fn rows_that_flow_into_columns_keep_the_cell_width_and_take_the_focus_across() {
+    use egui::{Key, Modifiers};
+    let (_, narrow) = flowing_rows(Vec2::new(300.0, 900.0));
+    assert!(
+        narrow[0].width() > FLOW_ASPECT * narrow[0].height() && narrow[1].top() > narrow[0].top(),
+        "one column across the width: {:?}",
+        narrow[0]
+    );
+
+    let (mut fixture, wide) = flowing_rows(Vec2::new(600.0, 200.0));
+    let (first, second) = (wide[0], wide[1]);
+    assert!(first.width() < 300.0 && second.left() == first.left() && second.top() > first.top(), "row 2 sits under row 1: {second:?}");
+    let next = (1..21).find(|&at| wide[at].top() == first.top()).expect("a second column");
+    assert!(wide[next].left() > first.right() && (1..next).all(|at| wide[at].left() == first.left()), "the first column fills first");
+
+    fixture.click(&fixture.by_label("Preset 0").expect("the first row")).settle();
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    let focused = craft_ui::testing::access::focused_key(fixture.tree());
+    let target = fixture.by_label(&format!("Preset {next}")).expect("the row beside");
+    assert_eq!(focused, target.node, "Right moves the focus to the row beside in the next column");
+}
+
+/// A list capped at five rows flows into columns of five however tall its room, and a flat list with section headings
+/// keeps its rows stacked across the width.
+#[trial]
+fn flowing_rows_follow_the_row_cap_and_sections_keep_one_column() {
+    let (_, capped) = flowing_rows_of(Vec2::new(1000.0, 900.0), Some(5), &[]);
+    let first = capped[0].expect("the first row");
+    let next = (1..21).find(|&at| capped[at].is_some_and(|rect| rect.top() == first.top())).expect("a second column under the cap");
+    assert!(capped[next].is_some_and(|rect| rect.left() > first.right()), "the second column sits right of the first: {:?}", capped[next]);
+
+    let (_, sectioned) = flowing_rows_of(Vec2::new(600.0, 200.0), None, &[0, 11]);
+    let sectioned: Vec<egui::Rect> = sectioned.into_iter().flatten().collect();
+    assert!(sectioned[0].width() > 300.0 && sectioned[1].top() > sectioned[0].top(), "one column across the width: {:?}", sectioned[0]);
+    assert!(sectioned.iter().all(|rect| rect.left() == sectioned[0].left()), "no row moves to a second column");
 }

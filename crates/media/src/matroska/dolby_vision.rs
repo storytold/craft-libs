@@ -2,16 +2,45 @@
 //! in the `BlockAddIDExtraData` of a `BlockAdditionMapping` (RFC 9559 §5.1.4.1.17), whose
 //! `BlockAddIDType` is `dvcC`, `dvvC` or `dvwC` (the Block Additional Mappings of the Matroska codec
 //! specifications). It is the record ISO BMFF keeps in a box of the same name, so it is read into
-//! the same [`DolbyVisionSummary`], with the same length limits.
+//! the same [`DolbyVisionSummary`], with the same length limits, and an ISO BMFF configuration is
+//! written as that mapping.
 
 use crate::dolby_vision::{DolbyVisionSummary, RECORD_TYPES};
+#[cfg(feature = "isobmff")]
+use crate::isobmff::DolbyVisionConfig;
 use crate::matroska::ebml::{Children, Elem, uint};
 use crate::matroska::ids::{BLOCK_ADD_ID_EXTRA_DATA, BLOCK_ADD_ID_TYPE, BLOCK_ADDITION_MAPPING};
+#[cfg(feature = "isobmff")]
+use crate::matroska::mux::BlockAdditionMapping;
 
-/// The `BlockAddIDType`s of a Dolby Vision configuration: the codes of [`RECORD_TYPES`], read as
-/// big-endian unsigned integers, as the registry lists them.
-const DOLBY_VISION_TYPES: [u64; 3] =
-    [u32::from_be_bytes(RECORD_TYPES[0]) as u64, u32::from_be_bytes(RECORD_TYPES[1]) as u64, u32::from_be_bytes(RECORD_TYPES[2]) as u64];
+/// The `BlockAddIDType` of a four-character code: its bytes read as a big-endian unsigned integer,
+/// as the registry lists the codes of [`RECORD_TYPES`].
+const fn block_add_id_type(code: [u8; 4]) -> u64 {
+    u32::from_be_bytes(code) as u64
+}
+
+/// The `BlockAddIDType`s of a Dolby Vision configuration: the codes of [`RECORD_TYPES`].
+const DOLBY_VISION_TYPES: [u64; 3] = [block_add_id_type(RECORD_TYPES[0]), block_add_id_type(RECORD_TYPES[1]), block_add_id_type(RECORD_TYPES[2])];
+
+/// True when `id_type` is the `BlockAddIDType` of a Dolby Vision configuration. The reader reads
+/// no configuration from a track with two such mappings, and the writer refuses that track, so
+/// both decide by this one test.
+pub(crate) fn is_dolby_vision_type(id_type: u64) -> bool {
+    DOLBY_VISION_TYPES.contains(&id_type)
+}
+
+#[cfg(feature = "isobmff")]
+impl BlockAdditionMapping {
+    /// The mapping that carries `config` in a Matroska track entry: its `BlockAddIDType` is the
+    /// config's box type (`dvcC`, `dvvC` or `dvwC`) as a big-endian integer, and its
+    /// `BlockAddIDExtraData` the record, byte for byte. It has no value, since the configuration
+    /// describes the whole track rather than block additions, and no name.
+    /// [`Track::dolby_vision`](crate::matroska::Track::dolby_vision) reads it back as the config's
+    /// [`summary`](DolbyVisionConfig::summary).
+    pub fn dolby_vision(config: &DolbyVisionConfig) -> Self {
+        Self::new(block_add_id_type(config.box_kind().0), config.record())
+    }
+}
 
 /// The one item of `items`, or `None` when it has none or more than one.
 fn only<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
@@ -45,8 +74,7 @@ fn whole(e: &Elem<'_>) -> bool {
 /// could make a Dolby Vision type, so only whole, decoded content shows anything.
 fn may_be_dolby_vision(mapping: &Elem<'_>) -> bool {
     let may_be_type = |e: Elem<'_>| {
-        e.id == BLOCK_ADD_ID_TYPE
-            && ((e.truncated && e.data.len() < 8) || (whole(&e) && uint(e.data).is_some_and(|id| DOLBY_VISION_TYPES.contains(&id))))
+        e.id == BLOCK_ADD_ID_TYPE && ((e.truncated && e.data.len() < 8) || (whole(&e) && uint(e.data).is_some_and(is_dolby_vision_type)))
     };
     mapping.id == BLOCK_ADDITION_MAPPING && (!whole(mapping) || children(mapping.data).is_none_or(|mut c| c.any(may_be_type)))
 }

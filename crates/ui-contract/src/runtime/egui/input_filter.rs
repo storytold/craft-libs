@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use egui::{Context, Event, ViewportId};
 
-use super::injected::{egui_modifiers, key_press, key_release, key_repeat};
+use super::injected::{key_press, key_release, key_repeat};
 use super::memory::Service;
 use super::repaint;
 use crate::runtime::frame::WindowInput;
@@ -37,16 +37,18 @@ fn repeat_running_pass(ctx: &Context, viewport: ViewportId, reason: &'static str
 }
 
 /// The input hook's filter step: drops every viewport's input under [`WindowInput::Dropped`], then adds the queued
-/// key equivalents of `input.viewport_id` to `input.events` when window input is live.
-pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) {
+/// key equivalents of `input.viewport_id` when live. Returns whether the window's button events were admitted.
+pub(crate) fn input_hook(ctx: &Context, input: &mut egui::RawInput) -> bool {
     drop_window_input(ctx, input);
-    dismiss_input(ctx, input);
+    let dismissed = dismiss_input(ctx, input);
     let queued = Service::<Pending>::run(ctx, |pending| pending.by_viewport.remove(&input.viewport_id));
     if crate::runtime::frame::window_input(ctx) == WindowInput::Dropped {
-        return;
+        return false;
     }
-    let Some(queued) = queued else { return };
-    insert_equivalents(input, queued, craft_keymap::egui::platform(ctx));
+    if let Some(queued) = queued {
+        insert_equivalents(input, queued, craft_keymap::egui::platform(ctx));
+    }
+    !dismissed
 }
 
 /// Adds `queued` to `input.events`. A key press takes the first key-up of its key that the window delivered and no
@@ -71,7 +73,7 @@ fn insert_equivalents(input: &mut egui::RawInput, queued: Vec<KeyEquivalent>, pl
             KeyEquivalent::Press(chord) => (chord, false),
             KeyEquivalent::Tap(chord) | KeyEquivalent::Repeat(chord) => (chord, true),
         };
-        let (key, modifiers) = (chord.key.to_egui(), egui_modifiers(chord.mods, platform));
+        let (key, modifiers) = chord.to_egui_input(platform);
         let press = if matches!(equivalent, KeyEquivalent::Repeat(_)) { key_repeat(key, modifiers) } else { key_press(key, modifiers) };
         let release =
             input.events.iter().zip(&taken).position(|(e, taken)| !taken && matches!(e, Event::Key { key: up, pressed: false, .. } if *up == key));
@@ -174,13 +176,13 @@ pub(crate) fn take_menu_close(ctx: &Context, viewport: ViewportId) -> bool {
 /// The input hook's dismiss step: a press or Escape in `input` asks the platform's menu to close, and while one is
 /// open (and not already taken from the window once) the pointer and Escape events are dropped, since they belong
 /// to the menu. Pointer moves stay.
-fn dismiss_input(ctx: &Context, input: &mut egui::RawInput) {
+fn dismiss_input(ctx: &Context, input: &mut egui::RawInput) -> bool {
     let dismissing = input
         .events
         .iter()
         .any(|e| matches!(e, Event::PointerButton { pressed: true, .. } | Event::Key { key: egui::Key::Escape, pressed: true, .. }));
     if !dismissing {
-        return;
+        return false;
     }
     let drop = Service::<Menus>::run(ctx, |menus| {
         let state = menus.by_viewport.entry(input.viewport_id).or_default();
@@ -192,4 +194,5 @@ fn dismiss_input(ctx: &Context, input: &mut egui::RawInput) {
     if drop {
         input.events.retain(|e| !matches!(e, Event::PointerButton { .. } | Event::Key { key: egui::Key::Escape, .. }));
     }
+    drop
 }

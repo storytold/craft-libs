@@ -1,7 +1,7 @@
 //! `Codec`: how a text part turns a value into text and text into a value (18.2), with the library codecs of this
 //! crate.
 
-use crate::quantity::Reader;
+use crate::quantity::{Reader, StrictReadError};
 use std::borrow::Cow;
 use std::fmt;
 use std::ops::RangeInclusive;
@@ -21,6 +21,9 @@ pub struct ParseNote {
     pub held: Option<f64>,
     /// The text held more than the codec reads; the value is what came before the cut.
     pub cut: bool,
+    /// A strict decimal codec ([`NumberCodec::strict_decimal`]) read the other decimal mark after a number: the
+    /// entry is invalid, and the value is the number in front of the mark.
+    pub wrong_decimal: bool,
 }
 
 /// Where the caret goes when the part takes focus.
@@ -55,6 +58,12 @@ pub trait Codec {
     /// Whether `text` applies as soon as it is typed rather than on commit.
     fn applies_as_typed(&self, _text: &str) -> bool {
         false
+    }
+
+    /// Whether `text` holds nothing the user typed: a text part whose emptied draft does not apply as typed puts back
+    /// the value from before the typing. A codec that writes a unit or a `#` into the text counts that alone as empty.
+    fn is_blank(&self, text: &str) -> bool {
+        text.trim().is_empty()
     }
 
     /// Whether a rewrite (`TypingRun::rewrite`: a Tab or a press that holds the draft) writes `text` in its normal
@@ -130,6 +139,10 @@ impl<C: Codec + ?Sized> Codec for &C {
         (**self).applies_as_typed(text)
     }
 
+    fn is_blank(&self, text: &str) -> bool {
+        (**self).is_blank(text)
+    }
+
     fn rewrites(&self, text: &str) -> bool {
         (**self).rewrites(text)
     }
@@ -195,13 +208,15 @@ impl Codec for PlainText {
 /// A caller's text-to-number reader.
 type Custom = Arc<dyn Fn(&str) -> Option<f64> + Send + Sync>;
 
-/// An optional number: empty text is `None`; anything else reads through a [`Reader`] unless overridden with [`NumberCodec::parse_with`].
+/// An optional number: empty text is `None` (or the value set with [`NumberCodec::empty_as`]); anything else reads
+/// through a [`Reader`] unless overridden with [`NumberCodec::parse_with`].
 #[derive(Clone)]
 pub struct NumberCodec {
     reader: Reader,
     decimals: usize,
     /// Every decimal place is written, trailing zeros included.
     fixed: bool,
+    truncate_display: Option<usize>,
     /// The fewest decimal places written, trailing zeros included up to them ([`NumberCodec::at_least`]).
     least: Option<usize>,
     custom: Option<Custom>,
@@ -217,12 +232,21 @@ pub struct NumberCodec {
     round_trip_f32: bool,
     /// A positive value is written with its `+` ([`NumberCodec::explicit_plus`]).
     plus: bool,
+    /// The value empty text reads as ([`NumberCodec::empty_as`]); `None` reads it as no value.
+    empty: Option<f64>,
     /// Only decimal digits, the locale decimal mark and a minus may be inserted.
     numeric_only: bool,
+    /// Letters are refused on insertion; digits, the locale decimal mark and `+ - * /` are kept ([`NumberCodec::refuse_letters`]).
+    refuse_letters: bool,
+    /// With `refuse_letters`, the characters of the reader's unit spellings and spaces are kept too
+    /// ([`NumberCodec::refuse_letters_but_units`]).
+    keep_unit_text: bool,
     /// A leading plus is an absolute sign when reading typed values.
     absolute_plus: bool,
     /// Whole-percent typed keys, plus `+` when the reader explicitly treats it as an absolute sign.
     whole_percent: bool,
+    /// The other decimal mark is never a group mark ([`NumberCodec::strict_decimal`]).
+    strict: bool,
 }
 
 impl fmt::Debug for NumberCodec {
@@ -231,6 +255,7 @@ impl fmt::Debug for NumberCodec {
             .field("reader", &self.reader)
             .field("decimals", &self.decimals)
             .field("fixed", &self.fixed)
+            .field("truncate_display", &self.truncate_display)
             .field("least", &self.least)
             .field("zoom", &self.zoom)
             .field("share", &self.share)
@@ -238,11 +263,15 @@ impl fmt::Debug for NumberCodec {
             .field("colon_ratio", &self.colon_ratio)
             .field("round_trip_f32", &self.round_trip_f32)
             .field("numeric_only", &self.numeric_only)
+            .field("refuse_letters", &self.refuse_letters)
+            .field("keep_unit_text", &self.keep_unit_text)
             .field("plus", &self.plus)
             .field("absolute_plus", &self.absolute_plus)
             .field("whole_percent", &self.whole_percent)
+            .field("strict", &self.strict)
             .field("custom", &self.custom.is_some())
             .field("primary", &self.primary.is_some())
+            .field("empty", &self.empty)
             .finish()
     }
 }
@@ -262,6 +291,7 @@ impl PartialEq for NumberCodec {
         self.reader == other.reader
             && self.decimals == other.decimals
             && self.fixed == other.fixed
+            && self.truncate_display == other.truncate_display
             && self.least == other.least
             && self.zoom == other.zoom
             && self.share == other.share
@@ -269,9 +299,13 @@ impl PartialEq for NumberCodec {
             && self.colon_ratio == other.colon_ratio
             && self.round_trip_f32 == other.round_trip_f32
             && self.numeric_only == other.numeric_only
+            && self.refuse_letters == other.refuse_letters
+            && self.keep_unit_text == other.keep_unit_text
             && self.plus == other.plus
+            && self.empty.map(f64::to_bits) == other.empty.map(f64::to_bits)
             && self.absolute_plus == other.absolute_plus
             && self.whole_percent == other.whole_percent
+            && self.strict == other.strict
             && same_custom
             && same_primary
     }
@@ -320,6 +354,7 @@ impl NumberCodec {
             reader,
             decimals,
             fixed: false,
+            truncate_display: None,
             least: None,
             custom: None,
             primary: None,
@@ -329,9 +364,13 @@ impl NumberCodec {
             colon_ratio: false,
             round_trip_f32: false,
             plus: false,
+            empty: None,
             numeric_only: false,
+            refuse_letters: false,
+            keep_unit_text: false,
             absolute_plus: false,
             whole_percent: false,
+            strict: false,
         }
     }
 
@@ -365,6 +404,13 @@ impl NumberCodec {
         self
     }
 
+    /// Cuts the written value toward zero at `places`. The codec's normal precision, parser and round-trip f32 writing stay unchanged.
+    #[must_use]
+    pub fn truncate_display(mut self, places: usize) -> Self {
+        self.truncate_display = Some(places.min(12));
+        self
+    }
+
     /// Limits inserted text to supported decimal digits, the reader's decimal mark and minus.
     /// Parsing itself still accepts expressions and units for callers that set values directly.
     #[must_use]
@@ -373,10 +419,53 @@ impl NumberCodec {
         self
     }
 
+    /// The same codec reading the locale's decimal mark only ([`Reader::read_tagged_strict`]): in a dot or comma
+    /// locale the other of the two marks is never a group mark. Text with that mark after a number reads as the number
+    /// in front of it, with [`ParseNote::wrong_decimal`] set, so the field can report an invalid entry ("1,5" and
+    /// "1,500" are 1 where the decimal mark is the dot); other text the strict reader refuses is no value. Zoom typing
+    /// and an authoritative [`parse_with`](Self::parse_with) reader keep their own reading.
+    #[must_use]
+    pub fn strict_decimal(mut self) -> Self {
+        self.strict = true;
+        self
+    }
+
+    /// Whether the codec reads with [`strict_decimal`](Self::strict_decimal).
+    #[must_use]
+    pub const fn is_strict_decimal(&self) -> bool {
+        self.strict
+    }
+
     /// Whether inserted characters use the numeric-only alphabet.
     #[must_use]
     pub const fn is_numeric_only(&self) -> bool {
         self.numeric_only
+    }
+
+    /// Limits inserted text to supported decimal digits, the reader's decimal mark, minus and the arithmetic operators
+    /// `+`, `*` and `/`, so letters are refused while typed arithmetic ("100/2", "10+5", "3*4") still reaches the parser.
+    /// Parsing is unchanged. [`numeric_only`](Self::numeric_only) and zoom typing, when also set, keep their own narrower
+    /// alphabets.
+    #[must_use]
+    pub fn refuse_letters(mut self) -> Self {
+        self.refuse_letters = true;
+        self
+    }
+
+    /// Whether inserted characters use the letter-refusing alphabet of [`refuse_letters`](Self::refuse_letters).
+    #[must_use]
+    pub const fn refuses_letters(&self) -> bool {
+        self.refuse_letters
+    }
+
+    /// [`refuse_letters`](Self::refuse_letters) for a field that reads unit text: the characters of the reader's unit
+    /// spellings (`c`, `m` and `p`, `x` where `cm` and `px` are registered) and spaces are kept too, so "12 cm" still
+    /// types, while a letter no unit spells (`q`) is refused. Parsing is unchanged.
+    #[must_use]
+    pub fn refuse_letters_but_units(mut self) -> Self {
+        self.refuse_letters = true;
+        self.keep_unit_text = true;
+        self
     }
 
     /// The same codec writing at least `decimals` decimal places (at most its own), trailing zeros up to them included,
@@ -469,9 +558,24 @@ impl NumberCodec {
         self
     }
 
+    /// The same codec reading empty (or blank) text as `value` instead of as no value, as a field does whose cleared
+    /// text means a number ("0"). A value that is not finite is ignored: empty text stays no value.
+    ///
+    /// A `NumberField` hands blank text to its codec only when its value can be blank (an `Option<f64>` binding, as a
+    /// form's Number row has) and it is not showing mixed values. It has no effect on a field whose value has no blank
+    /// (such as `f32` or `NamedOr`) or that shows mixed values: the field's ruled codec rejects empty text before this
+    /// codec reads it, and the field keeps what it held. Where it applies, the field reads the value in the unit it
+    /// shows, so the field's scale, `positive_only` and range apply to it as to a typed number. With
+    /// [`round_trip_f32`](Self::round_trip_f32) the value is read as its f32, as a typed number is.
+    pub fn empty_as(mut self, value: f64) -> Self {
+        self.empty = value.is_finite().then_some(value);
+        self
+    }
+
     /// The same codec with an authoritative reader for the complete, trimmed, non-empty input. It replaces the
     /// reader's expressions/relative input, zoom parsing and `or_parse`: `None` or a non-finite result rejects the
-    /// input without fallback. Empty text still means `None`. Formatting and the character filter are unchanged.
+    /// input without fallback. Empty text still means `None` (or the [`NumberCodec::empty_as`] value). Formatting and
+    /// the character filter are unchanged.
     ///
     /// Use this when a domain's existing grammar must own the whole value, rather than adding a word with `or_parse`.
     pub fn parse_with(mut self, parse: impl Fn(&str) -> Option<f64> + Send + Sync + 'static) -> Self {
@@ -505,7 +609,19 @@ impl NumberCodec {
         {
             return start.map(|start| (Some(start * share_of_start), ParseNote::default())).ok_or(NotAValue);
         }
-        match self.reader.read_tagged(trimmed, if absolute_plus { None } else { start }) {
+        let start = if absolute_plus { None } else { start };
+        let read = if self.strict {
+            match self.reader.read_tagged_strict(trimmed, start) {
+                Ok(read) => Ok(read),
+                Err(StrictReadError::WrongDecimalSeparator { leading }) => {
+                    return Ok((Some(leading), ParseNote { wrong_decimal: true, ..ParseNote::default() }));
+                }
+                Err(_) => Err(NotAValue),
+            }
+        } else {
+            self.reader.read_tagged(trimmed, start)
+        };
+        match read {
             Ok((number, tag)) => Ok((Some(number), ParseNote { unit: tag, ..ParseNote::default() })),
             Err(rejected) => self.custom.as_ref().and_then(|parse| parse(trimmed)).map(|number| (Some(number), ParseNote::default())).ok_or(rejected),
         }
@@ -515,18 +631,19 @@ impl NumberCodec {
     /// the last decimal inside it ("100" and "99.9" over 0 to 100 at one decimal), so a field over the range is sized
     /// for any value it shows in it.
     pub fn widest(&self, range: &RangeInclusive<f64>) -> String {
-        let (low, high) = (*range.start(), *range.end());
-        let place = 10f64.powi(-i32::try_from(self.decimals).unwrap_or(i32::MAX));
-        let inside = |end: f64, other: f64| (self.decimals > 0 && (other - end).abs() >= place).then(|| end + place.copysign(other - end));
-        [Some(low), Some(high), inside(low, high), inside(high, low)]
-            .into_iter()
-            .flatten()
-            .map(|number| self.format(&Some(number)))
-            .max_by_key(|text| text.chars().count())
-            .unwrap_or_default()
+        self.range_samples(range).max_by_key(|text| text.chars().count()).unwrap_or_default()
     }
 
-    /// The most decimal places the codec writes.
+    /// The formatted candidates for sizing a range. Callers can measure these in the field's own font.
+    pub fn range_samples(&self, range: &RangeInclusive<f64>) -> impl Iterator<Item = String> + '_ {
+        let (low, high) = (*range.start(), *range.end());
+        let decimals = if self.round_trip_f32 { self.decimals } else { self.truncate_display.unwrap_or(self.decimals) };
+        let place = 10f64.powi(-i32::try_from(decimals).unwrap_or(i32::MAX));
+        let inside = |end: f64, other: f64| (decimals > 0 && (other - end).abs() >= place).then(|| end + place.copysign(other - end));
+        [Some(low), Some(high), inside(low, high), inside(high, low)].into_iter().flatten().map(move |number| self.format(&Some(number)))
+    }
+
+    /// The codec's normal precision, before any display-only truncation.
     pub fn decimals(&self) -> usize {
         self.decimals
     }
@@ -562,8 +679,22 @@ impl Codec for NumberCodec {
             let shown = number.to_string().replace('.', &self.reader.decimal_separator().to_string());
             return if self.plus && number > 0.0 { format!("+{shown}") } else { shown };
         }
-        let written = format!("{number:.*}", self.decimals);
-        // A value that rounds to zero at these decimals carries no sign.
+        let truncate = self.truncate_display.filter(|_| number.is_finite());
+        let places = truncate.unwrap_or(self.decimals);
+        let written = if truncate.is_some() {
+            // Cut the shortest decimal spelling so binary scaling cannot turn 0.29 into 0.28.
+            let plain = number.to_string();
+            let (integer, fraction) = plain.split_once('.').unwrap_or((&plain, ""));
+            if places == 0 {
+                integer.to_owned()
+            } else {
+                let fraction = &fraction[..fraction.len().min(places)];
+                format!("{integer}.{fraction:0<places$}")
+            }
+        } else {
+            format!("{number:.places$}")
+        };
+        // A value that displays as zero at these decimals carries no sign.
         let fixed = match written.strip_prefix('-') {
             Some(digits) if digits.bytes().all(|byte| matches!(byte, b'0' | b'.')) => digits,
             _ => &written,
@@ -572,7 +703,7 @@ impl Codec for NumberCodec {
             fixed
         } else if let Some(point) = fixed.find('.') {
             // Trailing zeros go down to the least places the codec writes, and the mark with them when that is none.
-            let least = self.least.unwrap_or(0).min(self.decimals);
+            let least = self.least.unwrap_or(0).min(places);
             let kept = point + 1 + least;
             let cut = fixed[kept..].trim_end_matches('0').len();
             let end = kept + cut;
@@ -593,10 +724,9 @@ impl Codec for NumberCodec {
     /// read it. With zoom typing the note's `cut` says a second decimal separator cut the text.
     fn parse_tagged(&self, text: &str, start: &Option<f64>) -> Result<(Option<f64>, ParseNote), NotAValue> {
         let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return Ok((None, ParseNote::default()));
-        }
-        let (value, note) = if let Some(parse) = &self.primary {
+        let (value, note) = if trimmed.is_empty() {
+            (self.empty, ParseNote::default())
+        } else if let Some(parse) = &self.primary {
             let number = parse(trimmed).filter(|number| number.is_finite()).ok_or(NotAValue)?;
             (Some(number), ParseNote::default())
         } else {
@@ -616,6 +746,13 @@ impl Codec for NumberCodec {
     fn filter(&self, c: char) -> bool {
         if self.numeric_only {
             return crate::quantity::digit(c).is_some() || c == '-' || c == self.reader.decimal_separator();
+        }
+        // Zoom typing's own alphabet already refuses letters and keeps its narrower set of signs.
+        if self.refuse_letters && !self.zoom {
+            return crate::quantity::digit(c).is_some()
+                || matches!(c, '+' | '-' | '*' | '/')
+                || c == self.reader.decimal_separator()
+                || (self.keep_unit_text && (c == ' ' || self.reader.spells_unit_with(c)));
         }
         !self.zoom
             || crate::quantity::digit(c).is_some()
@@ -640,6 +777,23 @@ impl Codec for NumberCodec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_strict_codec_reads_the_other_decimal_mark_as_an_invalid_entry_with_its_leading_number() {
+        for (decimal, group) in [('.', ','), (',', '.')] {
+            let reader = Reader::new().decimal(decimal).group(group);
+            let (lenient, strict) = (NumberCodec::new(reader.clone(), 3), NumberCodec::new(reader, 3).strict_decimal());
+            let read = |codec: &NumberCodec, text: &str| codec.parse_tagged(text, &Some(4.0)).map(|(value, note)| (value, note.wrong_decimal));
+            for typed in ["1{g}5", "1{g}500", "1{g}000"] {
+                let typed = typed.replace("{g}", &group.to_string());
+                assert_eq!(read(&strict, &typed), Ok((Some(1.0), true)), "{decimal}: {typed} keeps its leading number, flagged");
+            }
+            assert_eq!(read(&lenient, &format!("1{group}500")), Ok((Some(1500.0), false)), "{decimal}: the lenient codec still groups");
+            let decimal_text = format!("12{decimal}5");
+            assert_eq!(read(&strict, &decimal_text), Ok((Some(12.5), false)), "{decimal}: the region's mark is a decimal");
+            assert_eq!(read(&strict, "abc"), Err(NotAValue), "{decimal}: text with no number stays no value");
+        }
+    }
 
     #[test]
     fn whole_percent_plus_requires_the_absolute_reader_opt_in() {
@@ -696,8 +850,32 @@ mod tests {
         assert_eq!(NumberCodec::new(Reader::new(), 2).format(&Some(1.5)), "1.5", "without a floor the codec trims as before");
     }
 
-    /// A step kept as an `f32` (a model's 0.1 dB) carries its float noise into `f64`; it still needs only the places it
-    /// was written with, and a tiny step still needs all of its own.
+    /// Display truncation changes the formatted value and width samples while leaving the written input readable at full precision.
+    #[test]
+    fn truncating_the_display_keeps_decimal_boundaries_and_leaves_parsing_alone() {
+        let whole = NumberCodec::new(Reader::new(), 3).truncate_display(0);
+        let two = NumberCodec::new(Reader::new(), 3).truncate_display(2);
+        assert_eq!(whole.decimals(), 3, "the written precision does not replace the normal codec precision");
+        assert_eq!(whole.format(&Some(7.68)), "7");
+        assert_eq!(two.format(&Some(0.5296)), "0.52");
+        assert_eq!(two.format(&Some(-0.5296)), "-0.52");
+        assert_eq!(two.format(&Some(0.29)), "0.29");
+        assert_eq!(two.clone().fixed().format(&Some(0.5)), "0.50");
+        assert_eq!(two.parse("0.5296", &None), Ok(Some(0.5296)));
+
+        let one = NumberCodec::new(Reader::new(), 1);
+        let three = one.clone().truncate_display(3);
+        assert_eq!(three.decimals(), 1);
+        assert_eq!(three.format(&Some(0.123)), "0.123");
+        assert_eq!(three.widest(&(0.0..=10.0)), "9.999");
+        assert_eq!(one.widest(&(0.0..=10.0)), "9.9");
+
+        let signed = three.explicit_plus();
+        let samples: Vec<_> = signed.range_samples(&(-0.001..=0.001)).collect();
+        assert_eq!(samples, ["-0.001", "+0.001", "0", "0"]);
+        assert_eq!(signed.format(&Some(-0.0009)), "0");
+    }
+
     #[test]
     fn a_single_precision_step_needs_the_places_it_was_written_with() {
         let tenth = f64::from(0.1_f32);
@@ -805,6 +983,24 @@ mod review_tests {
         assert_eq!(codec.parse(&format!("{long}--(2+3)"), &Some(10.0)), Ok(Some(5.0)));
         assert_eq!(codec.parse(&long, &Some(10.0)), Err(NotAValue));
     }
+
+    #[test]
+    fn empty_text_reads_as_the_empty_value_when_one_is_set() {
+        let plain = NumberCodec::new(Reader::new(), 0);
+        assert_eq!(plain.parse("", &Some(100.0)), Ok(None), "by default empty text is no value");
+        assert_eq!(plain.parse("   ", &Some(100.0)), Ok(None));
+
+        let percent = |text: &str| text.strip_suffix('%').and_then(|digits| digits.trim().parse::<f64>().ok());
+        let opacity = NumberCodec::new(Reader::new(), 0).or_parse(percent).empty_as(0.0);
+        assert_eq!(opacity.parse("", &Some(100.0)), Ok(Some(0.0)), "empty text reads as the empty value");
+        assert_eq!(opacity.parse("  ", &Some(100.0)), Ok(Some(0.0)), "blank text too");
+        assert_eq!(opacity.parse("50%", &Some(100.0)), Ok(Some(50.0)), "the second reader still runs");
+        assert_eq!(opacity.parse("42", &Some(100.0)), Ok(Some(42.0)));
+        assert_eq!(opacity.parse("abc", &Some(100.0)), Err(NotAValue), "other text is still rejected");
+
+        assert_eq!(NumberCodec::new(Reader::new(), 0).empty_as(f64::NAN).parse("", &None), Ok(None), "a NaN empty value is ignored");
+        assert_ne!(plain, NumberCodec::new(Reader::new(), 0).empty_as(0.0), "the empty value is part of equality");
+    }
 }
 
 #[cfg(test)]
@@ -842,5 +1038,15 @@ mod float_number_tests {
         assert!(primary.parse("0.1234567", &None).is_err(), "the primary grammar cannot fall through to the default reader");
         assert!(primary.parse("raw:1e100", &None).is_err(), "a finite primary result cannot overflow f32");
         assert_eq!(NumberCodec::new(Reader::new(), 0).format(&Some(0.1234567)), "0", "the default remains decimal");
+    }
+
+    /// An exact f32 codec reads empty text as its empty value cast to f32, as it reads every other number.
+    #[test]
+    fn exact_float_text_reads_empty_text_as_the_f32_empty_value() {
+        let codec = NumberCodec::new(Reader::new(), 0).round_trip_f32(true).empty_as(0.1);
+        assert_eq!(codec.parse("", &Some(1.0)), Ok(Some(f64::from(0.1_f32))));
+        assert_eq!(codec.parse("  ", &Some(1.0)), Ok(Some(f64::from(0.1_f32))), "blank text too");
+        let past = NumberCodec::new(Reader::new(), 0).round_trip_f32(true).empty_as(1e100);
+        assert_eq!(past.parse("", &None), Err(NotAValue), "an empty value past finite f32 is rejected, as typed text is");
     }
 }

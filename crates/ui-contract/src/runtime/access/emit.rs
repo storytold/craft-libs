@@ -42,6 +42,9 @@ pub(crate) struct Own<'a> {
     /// `Common.selected`: the component's chosen state outside a collection; for a button, else its two-state value.
     pub selected: Option<bool>,
     pub enabled: bool,
+    /// The node's control takes no input: the inner component it stands for is disabled, or the component's own
+    /// text part is declared disabled.
+    pub input_disabled: bool,
     pub read_only: bool,
     pub focusable: bool,
     pub clickable: bool,
@@ -395,8 +398,8 @@ pub(crate) fn report(ctx: &Context, own: &Own<'_>) {
             description: spec.description.clone(),
             unnamed,
             inner_stop: None,
-            focusable: own.focusable || crate::runtime::focus::has_reachable_stop(ctx, own.id),
-            disabled: !own.enabled,
+            focusable: scope::is_focusable(ctx, own.id, own.focusable),
+            disabled: !own.enabled || own.input_disabled,
             arranged: false,
             display: own.display,
         },
@@ -449,8 +452,8 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
     spec.author_id = node.key.clone();
     spec.rect = Some(node.bounds.unwrap_or(decl.rect));
     spec.clip = decl.clip;
-    spec.label = name.text.clone();
-    spec.labelled_by = name.labelled_by.clone();
+    spec.label = name.text;
+    spec.labelled_by = name.labelled_by;
     spec.description = node.description.clone();
     spec.numeric = numeric.cloned();
     // The composite's declared value and colour win; else the face painted for the part gives its own.
@@ -486,7 +489,7 @@ pub fn report_sub(ctx: &Context, decl: &SubDecl<'_>) {
         ctx,
         decl.component,
         &RoleRule::new(role)
-            .named(name.text.is_some() || !name.labelled_by.is_empty())
+            .named(spec.label.is_some() || !spec.labelled_by.is_empty())
             .range(numeric.map(|numeric| &numeric.range))
             .positioned(node.position.is_some())
             .leveled(spec.level.is_some())

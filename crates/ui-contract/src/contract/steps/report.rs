@@ -1,9 +1,9 @@
 //! Step 16, report: the AccessKit node and its sub-nodes.
 
 use super::stops::takes_focus;
-use crate::contract::Validity;
 use crate::contract::cx::{CxCore, Decls, PartExtras};
 use crate::contract::run::{ErasedPass, TypeFacts};
+use crate::contract::{Resolved, Validity};
 use crate::primitives::FaceRecord;
 use crate::primitives::sensing::PartDecl;
 use crate::runtime::access::{self, Access, FaceFacts, Own, Politeness, Role, SetPosition, SubDecl, SubNode, scope};
@@ -20,6 +20,8 @@ use std::collections::{HashMap, HashSet};
 pub(crate) struct ReportIn<'a> {
     pub decls: &'a Decls,
     pub sense: Sense,
+    /// The component's text part is declared enabled (`TextOptions::enabled`), or it has none.
+    pub text_enabled: bool,
     /// The container's `ContainerProps.live`.
     pub live: Option<Politeness>,
     /// The axes the container's body scrolls on.
@@ -127,6 +129,11 @@ fn fill_from_pass(core: &CxCore<'_>, input: &ReportIn<'_>, access: &mut Access) 
     }
 }
 
+/// Whether the component's root takes key focus: with its own focus sense, or for an inner component `folded` into it.
+fn root_focusable(resolved: &Resolved<'_>, sense: Sense, folded: bool) -> bool {
+    takes_focus(resolved) && (sense.contains(Sense::FOCUS) || folded)
+}
+
 /// `validity` is the validity message as text: the node's description when the component gives none.
 fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>, validity: Option<String>) {
     let core = p.core_ref();
@@ -177,6 +184,11 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         return;
     };
     if !core.node {
+        if core.in_scope {
+            let display = facts.input == craft_behavior::Input::Display;
+            let control = scope::PointerControl { id, enabled: resolved.enabled, text_enabled: input.text_enabled, display };
+            scope::register_pointer_focus(ctx, &control, |folded| root_focusable(resolved, input.sense, folded));
+        }
         return;
     }
     // Facts that only a node shows are built after the node check.
@@ -196,7 +208,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
     if access.value.is_none() {
         access.value = folded.as_ref().and_then(|folded| folded.value.clone());
     }
-    let focusable = takes_focus(resolved) && (input.sense.contains(Sense::FOCUS) || folded.is_some());
+    let focusable = root_focusable(resolved, input.sense, folded.is_some());
     // A button over a two-state value (a shown `bool`, a toggle command's checked state) is pressed or not, and says
     // so off as well as on.
     let two_state = (role == crate::runtime::egui::access::NodeRole::Button)
@@ -231,6 +243,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         flags,
         selected: resolved.selected.or(two_state),
         enabled: resolved.enabled,
+        input_disabled: !input.text_enabled || folded.as_ref().is_some_and(|folded| folded.disabled),
         read_only: resolved.read_only,
         focusable,
         // A component kept enabled for another action (a split button's independent menu) offers no Click while its
@@ -255,8 +268,10 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         access::hide(ctx, id);
         scope::leave(ctx, id);
         // Disabled with its own inner component as well, so the state reaches every owner of a nested `inner`.
-        let disabled =
-            !resolved.enabled || folded.as_ref().is_some_and(|folded| folded.disabled) || text_facts.as_ref().is_some_and(|facts| facts.disabled);
+        let disabled = !resolved.enabled
+            || !input.text_enabled
+            || folded.as_ref().is_some_and(|folded| folded.disabled)
+            || text_facts.as_ref().is_some_and(|facts| facts.disabled);
         access::fold::offer(ctx, owner, access::fold::Folded { inner: id, value: access.value.clone(), disabled });
         if flags.contains(Flags::FOCUSED) {
             access::set_focus(ctx, owner);
@@ -303,7 +318,7 @@ fn report_access(p: &dyn ErasedPass<'_>, facts: &TypeFacts, input: &ReportIn<'_>
         };
     }
     let parent = access::fold::owner_of(ctx, id).unwrap_or(id);
-    report_parts(core, input.decls, &access.nodes, &paint.faces, parent);
+    report_parts(core, input.decls, &mut access.nodes, &paint.faces, parent);
 }
 
 /// The declaration and the painted face of each of a component's parts, by part. For a part declared or painted more
@@ -352,15 +367,16 @@ impl<'a> PartIndex<'a> {
 
 /// The sub-nodes of a component's parts: the nodes its `access` declared, each with the face painted for it, then a
 /// node for every other face. `parent` is the node a part attaches to unless it names one (`SubNode::under`).
-pub(crate) fn report_parts(core: &CxCore<'_>, decls: &Decls, nodes: &[SubNode], faces: &[FaceRecord], parent: Id) {
+pub(crate) fn report_parts(core: &CxCore<'_>, decls: &Decls, nodes: &mut [SubNode], faces: &[FaceRecord], parent: Id) {
     let index = PartIndex::new(decls, faces);
     let mut seen = HashSet::with_capacity(nodes.len());
     for node in nodes {
         seen.insert(node.part);
-        report_sub(core, &index, node, index.face(node.part), parent);
+        let face = index.face(node.part);
+        report_sub(core, &index, node, face, parent);
     }
     for face in faces.iter().filter(|face| !seen.contains(&face.part)) {
-        report_sub(core, &index, &SubNode::new(face.part, face.role), Some(face), parent);
+        report_sub(core, &index, &mut SubNode::new(face.part, face.role), Some(face), parent);
     }
     for (decl, extras) in decls {
         let part = PartRef { key: decl.key, index: decl.index };
@@ -373,7 +389,7 @@ pub(crate) fn report_parts(core: &CxCore<'_>, decls: &Decls, nodes: &[SubNode], 
         if let Some(key) = &extras.node_key {
             node.full_key(key.clone());
         }
-        report_sub(core, &index, &node, None, parent);
+        report_sub(core, &index, &mut node, None, parent);
     }
     #[cfg(feature = "testing")]
     crate::runtime::measure::count_part_reads(&core.ctx, index.reads.get());
@@ -389,11 +405,11 @@ fn item_share(core: &CxCore<'_>, id: Id, rect: Rect) -> Rect {
     if shown.is_positive() { shown } else { rect }
 }
 
-fn report_sub(core: &CxCore<'_>, index: &PartIndex<'_>, node: &SubNode, face: Option<&FaceRecord>, parent: Id) {
+fn report_sub(core: &CxCore<'_>, index: &PartIndex<'_>, node: &mut SubNode, face: Option<&FaceRecord>, parent: Id) {
     let key = (node.part.key, node.part.index);
     let result = core.results.get(&key);
     let declared = index.decl(node.part);
-    let mut node = node.clone();
+    // This is the last consumer of this pass's nodes. Attach the resolved facts in place.
     node.flags |= result.map_or(Flags::empty(), |result| result.flags);
     // A key set whole (`SubNode::full_key`) stays; a part name joins the owner's key, and an owner with none gives none.
     if node.key.is_none() {
@@ -412,7 +428,7 @@ fn report_sub(core: &CxCore<'_>, index: &PartIndex<'_>, node: &SubNode, face: Op
     let decl = SubDecl {
         owner: core.id,
         component: "",
-        node: &node,
+        node,
         rect,
         clip: crate::runtime::egui::areas::out_of_sublayer(&core.ctx, core.response.layer_id, core.clip),
         enabled: core.resolved.enabled && node.enabled && face.is_none_or(|face| face.enabled),
@@ -469,6 +485,7 @@ pub(crate) fn report_inert(core: &CxCore<'_>, facts: &TypeFacts) {
             flags: Flags::empty(),
             selected: None,
             enabled: core.resolved.enabled,
+            input_disabled: false,
             read_only: core.resolved.read_only,
             focusable: false,
             clickable: false,

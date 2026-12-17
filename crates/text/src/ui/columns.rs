@@ -750,6 +750,10 @@ impl StackDialog for TextColumnsDialog {
         self.settle(changes)
     }
 
+    fn confirms_accepted(&self) -> bool {
+        true
+    }
+
     fn held_state(&self) -> Option<HeldOk> {
         self.held.state()
     }

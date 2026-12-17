@@ -741,15 +741,18 @@ impl PassRead {
     }
 }
 
-/// A new press reads its event's modifiers; held and moving gestures read the current modifiers.
+/// A new press reads its event's modifiers, and a release those its button-up event carried, also when the press
+/// reports it in a later pass; held and moving gestures read the current modifiers. A drag whose button came up in the
+/// pass that starts it reads the release's.
 fn phase_mods(frame: Option<&pointer::PointerFrame>, phase: Option<PressPhase>) -> Mods {
     let Some(frame) = frame else { return Mods::NONE };
-    if let Some(PressPhase::Down { start, .. }) = phase
-        && frame.press.is_some_and(|press| press.button == start.button)
-    {
-        return frame.press_mods.unwrap_or(frame.mods);
+    match phase {
+        Some(PressPhase::Down { start, .. }) if frame.press.is_some_and(|press| press.button == start.button) => frame.press_mods,
+        Some(PressPhase::DragStart { start, .. }) if frame.releases.iter().any(|up| up.button == start.button) => frame.release_mods.of(start.button),
+        Some(PressPhase::Release { start, .. }) => frame.release_mods.of(start.button),
+        _ => None,
     }
-    frame.mods
+    .unwrap_or(frame.mods)
 }
 
 /// Steps the press machine of the root `id` before its measuring run, from what last pass registered: the root rect,

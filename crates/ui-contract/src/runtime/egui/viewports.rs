@@ -63,6 +63,7 @@ pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, spec: &Spec<'_>, 
         .with_resizable(spec.resizable)
         .with_taskbar(spec.taskbar)
         .with_tool_window(spec.tool_window)
+        .with_mouse_passthrough(spec.passes_pointer)
         .with_window_level(spec.level);
     if let Some((maximized, fullscreen)) = spec.window_state {
         builder = builder.with_maximized(maximized).with_fullscreen(fullscreen);
@@ -76,9 +77,7 @@ pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, spec: &Spec<'_>, 
     if !spec.active {
         builder = builder.with_active(false);
     }
-    if spec.passes_pointer {
-        builder = builder.with_mouse_passthrough(true);
-    }
+
     // Always set, so a window that stops being transparent becomes opaque again.
     builder = builder.with_transparent(spec.transparent);
     if !spec.app_id.is_empty() {
@@ -218,6 +217,13 @@ pub(crate) fn raise_above(ctx: &Context, viewport: ViewportId, level: WindowLeve
     command(ctx, viewport, ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
     command(ctx, viewport, ViewportCommand::WindowLevel(level));
     ctx.request_repaint_of(viewport);
+}
+
+/// Brings `viewport`'s window, one that stands above every ordinary window, in front of the others that do, without
+/// giving it focus: it leaves their level and comes back to it, as a window system ignores a level a window has.
+pub(crate) fn restack(ctx: &Context, viewport: ViewportId) {
+    command(ctx, viewport, ViewportCommand::WindowLevel(WindowLevel::Normal));
+    command(ctx, viewport, ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
 }
 
 /// Cancels an OS close request of the running viewport so the owner can decide.
