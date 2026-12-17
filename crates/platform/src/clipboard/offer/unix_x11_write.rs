@@ -1,4 +1,7 @@
 //! A native offer serialized once, before claiming the selection.
+//!
+//! The owner answers `TARGETS`, `TIMESTAMP` (the server time it took the selection at), `MULTIPLE` (ICCCM section
+//! 2.6.2) and each type it offers.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -7,12 +10,16 @@ use std::time::{Duration, Instant};
 use x11rb::connection::{Connection as _, RequestConnection as _};
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{
-    AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Property, SelectionNotifyEvent, WindowClass,
+    Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Property, SelectionNotifyEvent, Timestamp,
+    Window, WindowClass,
 };
 use x11rb::rust_connection::{PollMode, Stream as _};
 use x11rb::wrapper::ConnectionExt as _;
 
 use super::x11_wire::{Connection, connect};
+
+/// The most pairs of a `MULTIPLE` request answered (untrusted data).
+const MAX_PAIRS: usize = 64;
 
 pub(super) struct NativeOffer {
     stop: Arc<AtomicBool>,
@@ -104,13 +111,16 @@ impl NativeOffer {
             0,
             WindowClass::INPUT_ONLY,
             x11rb::COPY_FROM_PARENT,
-            &CreateWindowAux::new(),
+            &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
         )
         .ok()?
         .check()
         .ok()?;
         let selection = conn.intern_atom(false, b"CLIPBOARD").ok()?.reply().ok()?.atom;
         let targets = conn.intern_atom(false, b"TARGETS").ok()?.reply().ok()?.atom;
+        let timestamp = conn.intern_atom(false, b"TIMESTAMP").ok()?.reply().ok()?.atom;
+        let multiple = conn.intern_atom(false, b"MULTIPLE").ok()?.reply().ok()?.atom;
+        let atom_pair = conn.intern_atom(false, b"ATOM_PAIR").ok()?.reply().ok()?.atom;
         let mut data = Vec::new();
         for (mime, bytes) in parts {
             let target = conn.intern_atom(false, mime.as_bytes()).ok()?.reply().ok()?.atom;
@@ -126,10 +136,16 @@ impl NativeOffer {
         std::thread::Builder::new()
             .name("craft-x11-offer".to_owned())
             .spawn(move || {
-                let owned = conn.set_selection_owner(window, selection, x11rb::CURRENT_TIME).ok().and_then(|cookie| cookie.check().ok()).is_some()
+                let time = server_time(&conn, window, selection);
+                let owned = time
+                    .is_some_and(|time| conn.set_selection_owner(window, selection, time).ok().and_then(|cookie| cookie.check().ok()).is_some())
                     && conn.get_selection_owner(selection).ok().and_then(|cookie| cookie.reply().ok()).is_some_and(|reply| reply.owner == window);
-                if send.send(owned).is_ok() && owned {
-                    serve(conn, Names { window, selection, targets, incr, manager, save_targets }, &data, &stopped, saves);
+                if send.send(owned).is_ok()
+                    && owned
+                    && let Some(time) = time
+                {
+                    let names = Names { window, selection, targets, timestamp, multiple, atom_pair, incr, manager, save_targets, time };
+                    serve(conn, names, &data, &stopped, saves);
                 }
             })
             .ok()?;
@@ -144,13 +160,33 @@ impl NativeOffer {
     }
 }
 
+/// The server's time now, from the property change event of an empty append to `window`'s `property`; `None` when the
+/// event does not come before the connection's deadline.
+fn server_time(conn: &Connection, window: Window, property: Atom) -> Option<Timestamp> {
+    conn.change_property8(PropMode::APPEND, window, property, AtomEnum::STRING, &[]).ok()?;
+    conn.flush().ok()?;
+    loop {
+        if let Event::PropertyNotify(event) = conn.wait_for_event().ok()?
+            && event.window == window
+            && event.atom == property
+        {
+            return Some(event.time);
+        }
+    }
+}
+
 struct Names {
     window: u32,
     selection: u32,
     targets: u32,
+    timestamp: u32,
+    multiple: u32,
+    atom_pair: u32,
     incr: u32,
     manager: u32,
     save_targets: u32,
+    /// When the selection was taken.
+    time: Timestamp,
 }
 
 #[derive(Default)]
@@ -193,7 +229,7 @@ fn serve(
     stop: &AtomicBool,
     saves: std::sync::mpsc::Receiver<std::sync::mpsc::SyncSender<()>>,
 ) {
-    let Names { window, selection, targets, incr, manager, save_targets } = names;
+    let Names { window, selection, manager, save_targets, .. } = names;
     let mut saving: Option<(Instant, std::sync::mpsc::SyncSender<()>)> = None;
     let chunk = conn.maximum_request_bytes().saturating_sub(64).min(64 * 1024);
     let mut transfers = Transfers::default();
@@ -245,34 +281,8 @@ fn serve(
                 if owns && !stop.load(Ordering::Acquire) && request.selection == selection && request.owner == window =>
             {
                 let property = if request.property == x11rb::NONE { request.target } else { request.property };
-                let sent = if request.target == targets {
-                    let offered: Vec<_> = std::iter::once(targets).chain(data.iter().map(|(target, _)| *target)).collect();
-                    conn.change_property32(PropMode::REPLACE, request.requestor, property, AtomEnum::ATOM, &offered).map(drop).is_ok()
-                } else if let Some(index) = data.iter().position(|(target, _)| *target == request.target) {
-                    let (target, bytes) = &data[index];
-                    if bytes.len() <= chunk {
-                        conn.change_property8(PropMode::REPLACE, request.requestor, property, *target, bytes).map(drop).is_ok()
-                    } else if transfers.start((request.requestor, property), index, Instant::now()) {
-                        if let Ok(cookie) =
-                            conn.change_window_attributes(request.requestor, &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE))
-                        {
-                            drop(cookie);
-                        }
-                        conn.change_property32(
-                            PropMode::REPLACE,
-                            request.requestor,
-                            property,
-                            incr,
-                            &[u32::try_from(bytes.len()).unwrap_or(u32::MAX)],
-                        )
-                        .map(drop)
-                        .is_ok()
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                };
+                let mut answer = Answer { conn: &conn, names: &names, data, chunk, transfers: &mut transfers };
+                let sent = answer.write(request.requestor, property, request.target);
                 let _ = conn.send_event(
                     false,
                     request.requestor,
@@ -299,5 +309,65 @@ fn serve(
         if conn.flush().is_err() {
             break;
         }
+    }
+}
+
+/// What one request is answered from.
+struct Answer<'a> {
+    conn: &'a Connection,
+    names: &'a Names,
+    data: &'a [(u32, Vec<u8>)],
+    chunk: usize,
+    transfers: &'a mut Transfers,
+}
+
+impl Answer<'_> {
+    /// Writes `target` to `requestor`'s `property`; false when it is not offered or the write failed.
+    fn write(&mut self, requestor: u32, property: u32, target: u32) -> bool {
+        let Names { targets, timestamp, multiple, incr, time, .. } = *self.names;
+        let conn = self.conn;
+        if target == targets {
+            let offered: Vec<_> = [targets, timestamp, multiple].into_iter().chain(self.data.iter().map(|(target, _)| *target)).collect();
+            return conn.change_property32(PropMode::REPLACE, requestor, property, AtomEnum::ATOM, &offered).map(drop).is_ok();
+        }
+        if target == timestamp {
+            return conn.change_property32(PropMode::REPLACE, requestor, property, AtomEnum::INTEGER, &[time]).map(drop).is_ok();
+        }
+        if target == multiple {
+            return self.write_multiple(requestor, property);
+        }
+        let Some(index) = self.data.iter().position(|(offered, _)| *offered == target) else { return false };
+        let bytes = &self.data[index].1;
+        if bytes.len() <= self.chunk {
+            return conn.change_property8(PropMode::REPLACE, requestor, property, target, bytes).map(drop).is_ok();
+        }
+        if !self.transfers.start((requestor, property), index, Instant::now()) {
+            return false;
+        }
+        if let Ok(cookie) = conn.change_window_attributes(requestor, &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE)) {
+            drop(cookie);
+        }
+        conn.change_property32(PropMode::REPLACE, requestor, property, incr, &[u32::try_from(bytes.len()).unwrap_or(u32::MAX)]).map(drop).is_ok()
+    }
+
+    /// Answers each target and property pair of a `MULTIPLE` request in `requestor`'s `property`; a pair that is not
+    /// answered gets no property.
+    fn write_multiple(&mut self, requestor: u32, property: u32) -> bool {
+        let Names { multiple, atom_pair, .. } = *self.names;
+        let Some(reply) =
+            self.conn.get_property(false, requestor, property, atom_pair, 0, (MAX_PAIRS * 2) as u32).ok().and_then(|cookie| cookie.reply().ok())
+        else {
+            return false;
+        };
+        let Some(values) = reply.value32() else { return false };
+        let mut pairs: Vec<u32> = values.collect();
+        pairs.truncate(pairs.len().min(MAX_PAIRS * 2) & !1);
+        for pair in pairs.chunks_exact_mut(2) {
+            // Neither a list inside itself nor a pair with no property.
+            if pair[0] == multiple || pair[1] == x11rb::NONE || !self.write(requestor, pair[1], pair[0]) {
+                pair[1] = x11rb::NONE;
+            }
+        }
+        self.conn.change_property32(PropMode::REPLACE, requestor, property, atom_pair, &pairs).map(drop).is_ok()
     }
 }

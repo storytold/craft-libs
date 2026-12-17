@@ -1175,6 +1175,96 @@ fn native_x11_formats_and_grab_recovery() {
     worker.join().unwrap();
     native_app_type_is_served();
     native_concurrent_publication();
+    native_owner_answers_timestamp_and_multiple();
+}
+
+/// The native owner lists `TIMESTAMP` and `MULTIPLE` among its targets, answers `TIMESTAMP` with a time between
+/// before and after the copy, and answers each pair of a `MULTIPLE` request; a pair it can't answer gets no property.
+fn native_owner_answers_timestamp_and_multiple() {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, CreateWindowAux, EventMask, PropMode, WindowClass};
+    use x11rb::wrapper::ConnectionExt as _;
+
+    let (conn, screen) = x11rb::rust_connection::RustConnection::connect(None).unwrap();
+    let window = conn.generate_id().unwrap();
+    conn.create_window(
+        x11rb::COPY_DEPTH_FROM_PARENT,
+        window,
+        conn.setup().roots[screen].root,
+        0,
+        0,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_ONLY,
+        x11rb::COPY_FROM_PARENT,
+        &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+    )
+    .unwrap()
+    .check()
+    .unwrap();
+    let atom = |name: &[u8]| conn.intern_atom(false, name).unwrap().reply().unwrap().atom;
+    let [clipboard, targets, timestamp, multiple, atom_pair, utf8, svg, first, second, third, answer] = [
+        &b"CLIPBOARD"[..],
+        b"TARGETS",
+        b"TIMESTAMP",
+        b"MULTIPLE",
+        b"ATOM_PAIR",
+        b"UTF8_STRING",
+        crate::clipboard::SVG.as_bytes(),
+        b"CRAFT_TEST_FIRST",
+        b"CRAFT_TEST_SECOND",
+        b"CRAFT_TEST_THIRD",
+        b"CRAFT_TEST_ANSWER",
+    ]
+    .map(atom);
+    let next_event = |wanted: &dyn Fn(&Event) -> bool| {
+        let end = Instant::now() + Duration::from_secs(2);
+        loop {
+            match conn.poll_for_event().unwrap() {
+                Some(event) if wanted(&event) => return event,
+                Some(_) => {}
+                None if Instant::now() >= end => panic!("no answer from the X server"),
+                None => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    };
+    let server_time = || {
+        conn.change_property8(PropMode::APPEND, window, answer, AtomEnum::STRING, &[]).unwrap();
+        conn.flush().unwrap();
+        match next_event(&|event| matches!(event, Event::PropertyNotify(e) if e.window == window && e.atom == answer)) {
+            Event::PropertyNotify(event) => event.time,
+            _ => unreachable!(),
+        }
+    };
+    let convert = |target: Atom, property: Atom| {
+        conn.convert_selection(window, clipboard, target, property, x11rb::CURRENT_TIME).unwrap();
+        conn.flush().unwrap();
+        match next_event(&|event| matches!(event, Event::SelectionNotify(e) if e.requestor == window && e.target == target)) {
+            Event::SelectionNotify(event) => event.property,
+            _ => unreachable!(),
+        }
+    };
+    let take = |property: Atom| conn.get_property(true, window, property, AtomEnum::ANY, 0, 1024).unwrap().reply().unwrap();
+
+    let before = server_time();
+    super::x11_write::NativeOffer::publish(vec![("UTF8_STRING", b"text".to_vec())]).unwrap();
+    let after = server_time();
+
+    assert_eq!(convert(targets, answer), answer);
+    let listed: Vec<Atom> = take(answer).value32().unwrap().collect();
+    assert!(listed.contains(&timestamp) && listed.contains(&multiple) && listed.contains(&utf8));
+
+    assert_eq!(convert(timestamp, answer), answer);
+    let taken: Vec<u32> = take(answer).value32().unwrap().collect();
+    assert!(taken.len() == 1 && before <= taken[0] && taken[0] <= after, "{before} <= {taken:?} <= {after}");
+
+    conn.change_property32(PropMode::REPLACE, window, answer, atom_pair, &[utf8, first, svg, second, multiple, third]).unwrap();
+    assert_eq!(convert(multiple, answer), answer);
+    let pairs: Vec<Atom> = take(answer).value32().unwrap().collect();
+    assert_eq!(pairs, [utf8, first, svg, x11rb::NONE, multiple, x11rb::NONE]);
+    assert_eq!(take(first).value, b"text");
 }
 
 /// A copy of an app type alone is offered by the native owner under its MIME type and read back by another handle,
