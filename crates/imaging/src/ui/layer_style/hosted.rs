@@ -209,6 +209,7 @@ pub struct HostedLayerStyle {
     gradient_presets: Vec<(String, GradientStops)>,
     gradient_groups: Vec<GradientPresetGroup>,
     gradient_dialog: bool,
+    blend_if_ramp_ends: Vec<Srgba>,
     canvas: Option<egui::Id>,
     preview_thumb: Option<Arc<PreviewPaint>>,
     asks: Vec<LayerStyleAsk>,
@@ -245,6 +246,7 @@ impl HostedLayerStyle {
             gradient_presets: Vec::new(),
             gradient_groups: Vec::new(),
             gradient_dialog: false,
+            blend_if_ramp_ends: Vec::new(),
             canvas: None,
             preview_thumb: None,
             asks: Vec::new(),
@@ -353,6 +355,13 @@ impl HostedLayerStyle {
         self
     }
 
+    /// [`LayerStyleDialog::blend_if_ramp_ends`].
+    #[must_use]
+    pub fn blend_if_ramp_ends(mut self, colors: Vec<Srgba>) -> Self {
+        self.blend_if_ramp_ends = colors;
+        self
+    }
+
     /// The painter of the preview swatch: `paint` draws the draft's style into the swatch rect. Without one the footer
     /// has no swatch.
     #[must_use]
@@ -453,6 +462,7 @@ impl StackDialog for HostedLayerStyle {
             gradient_presets,
             gradient_groups,
             gradient_dialog,
+            blend_if_ramp_ends,
             canvas,
             preview_thumb,
             asks,
@@ -493,7 +503,8 @@ impl StackDialog for HostedLayerStyle {
                     .user_contours(user_contours.as_slice())
                     .gradient_presets(gradient_presets.as_slice())
                     .gradient_groups(gradient_groups.as_slice())
-                    .gradient_dialog(*gradient_dialog);
+                    .gradient_dialog(*gradient_dialog)
+                    .blend_if_ramp_ends(blend_if_ramp_ends.as_slice());
                 if let Some(names) = blend_if_names.as_deref() {
                     body = body.blend_if_names(names);
                 }
