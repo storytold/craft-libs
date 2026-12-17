@@ -998,23 +998,17 @@ fn edit_label<'a>(change: &Change, words: &'a AnnotateWords) -> &'a str {
     }
 }
 
-/// Paints the path eraser's swath: the path's buffered outline as disjoint filled pieces
-/// (see the call site in `paint` for the geometry).
+/// Paints the path eraser's swath: the buffered outline of the path as disjoint filled pieces, so
+/// its opacity lands once per covered pixel and nothing is painted past the eraser's reach. Each
+/// segment is a quad clipped at its ends to the join's bisector: the two quads at a turn share the
+/// bisector segment (its outside end on the radius circle, its inside end at the miter point where
+/// the offset lines meet), their outer boundaries following the offset lines and the radius arc.
+/// Turns sharper than 120 degrees put the miter point too far out, so there the inside boundary
+/// follows the radius arc to the circle point instead. An exact reversal
+/// (the path folds back on itself, where the band overlaps itself either way) takes a disc.
+/// Semicircle fans close the two ends. Never one wide stroke over the whole path: tessellating
+/// that through the path's own reversals threw long spikes across the page.
 fn paint_eraser_swath(draw: &Draw<'_>, screen_points: Vec<Pos2>, radius: f32) {
-    // The swath the eraser rubs, as wide on screen as its reach at any zoom: one flat grey
-    // band, the buffered outline of the path, painted as disjoint filled pieces so its
-    // opacity lands once per covered pixel. It is never one wide stroke over the whole path:
-    // tessellating that through the path's own reversals threw long spikes across the page
-    // (a large eraser scrubbed back and forth covered the window in a grey fan).
-    //
-    // Each segment is a quad clipped at its ends to the join's bisector: the two quads at a
-    // turn share the bisector segment through the turn point (its ends on the radius circle),
-    // so their interiors are disjoint on both sides of the turn — no r-by-r double-painted
-    // square inside, unlike butt-ended segment rectangles. Outside the quads, sector fans
-    // about the turn point cover both sides to the full radius: on the outside diagonal a
-    // fan reaches the radius where a triangle wedge fell short, and no piece reaches past
-    // it (a miter point would). Only an exact reversal, where the path folds back on itself
-    // and the band overlaps itself either way, takes a disc. Semicircle fans close the ends.
     let color = DataColor::new(Color32::from_rgba_unmultiplied(0x80, 0x80, 0x80, 0xA0));
     let points: Vec<Pos2> = screen_points.into_iter().fold(Vec::new(), |mut kept, point| {
         if kept.last() != Some(&point) {
@@ -1024,123 +1018,175 @@ fn paint_eraser_swath(draw: &Draw<'_>, screen_points: Vec<Pos2>, radius: f32) {
     });
     let rot90 = |v: egui::Vec2| egui::vec2(-v.y, v.x);
     let rotate = |v: egui::Vec2, angle: f32| egui::vec2(v.x * angle.cos() - v.y * angle.sin(), v.x * angle.sin() + v.y * angle.cos());
-    // The points of the arc a normal sweeps turning by the signed `angle`, from (excluding)
-    // its start to (including) its end, in steps of at most 15 degrees.
+    // The points of the arc a normal sweeps turning by the signed `angle`, from (excluding) its
+    // start to (including) its end, in steps of at most 15 degrees.
     let arc = |from: egui::Vec2, angle: f32| -> Vec<egui::Vec2> {
         let steps = ((angle.abs() / (std::f32::consts::PI / 12.0)).ceil() as usize).max(1);
         (1..=steps).map(|step| rotate(from, angle * step as f32 / steps as f32)).collect()
     };
+    // Where the inside offset lines of adjacent segments meet: the inside miter point.
+    let meet = |a: Pos2, da: egui::Vec2, b: Pos2, db: egui::Vec2| -> Option<Pos2> {
+        let cross = |x: egui::Vec2, y: egui::Vec2| x.x * y.y - x.y * y.x;
+        let denom = cross(da, -db);
+        if denom.abs() < 1e-9 {
+            return None;
+        }
+        let point = a + da * (cross(b - a, -db) / denom);
+        point.is_finite().then_some(point)
+    };
     if points.len() == 1 {
         draw.data_fill(&PaintShape::Circle(points[0], radius), color);
-    } else if points.len() > 1 {
-        let dirs: Vec<egui::Vec2> = points.windows(2).map(|pair| (pair[1] - pair[0]).normalized()).collect();
-        // What a turn at an interior point needs: the bisector segment's ends on the
-        // radius circle (shared by the neighbouring quads), and the sector fans on both
-        // sides. A reversal takes a disc.
-        struct Join {
-            disc: bool,
-            at: Pos2,
-            inside_sign: f32,
-            out_circle: Pos2,
-            in_circle: Pos2,
-            outside: Vec<Pos2>,
-            inside: Vec<Pos2>,
-        }
-        let mut joins: Vec<Option<Join>> = Vec::with_capacity(points.len());
-        joins.push(None);
-        for index in 1..points.len() - 1 {
-            let (p, d1, d2) = (points[index], dirs[index - 1], dirs[index]);
-            let cross = d1.x * d2.y - d1.y * d2.x;
-            let dot = d1.dot(d2);
-            if cross == 0.0 && dot > 0.0 {
-                joins.push(None);
-                continue;
-            }
-            if cross == 0.0 && dot < 0.0 {
-                joins.push(Some(Join { disc: true, at: p, inside_sign: 1.0, out_circle: p, in_circle: p, outside: Vec::new(), inside: Vec::new() }));
-                continue;
-            }
-            let inside_sign = cross.signum();
-            let angle = cross.atan2(dot);
-            let (n1, n2) = (rot90(d1), rot90(d2));
-            let (out1, out2) = (-inside_sign * n1, -inside_sign * n2);
-            let (in1, in2) = (inside_sign * n1, inside_sign * n2);
-            // The bisector segment's ends: on the radius circle toward the outside and
-            // the inside of the turn, where the offset lines' miter points would have
-            // passed outside the reach.
-            let out_circle = p + (out1 + out2).normalized() * radius;
-            let in_circle = p + (in1 + in2).normalized() * radius;
-            let mut outside = vec![p + out1 * radius];
-            outside.extend(arc(out1, angle).iter().map(|normal| p + *normal * radius));
-            outside.push(out_circle);
-            let mut inside = vec![p + in1 * radius];
-            inside.extend(arc(in1, angle).iter().map(|normal| p + *normal * radius));
-            inside.push(in_circle);
-            joins.push(Some(Join { disc: false, at: p, inside_sign, out_circle, in_circle, outside, inside }));
-        }
-        joins.push(None);
-        // Each segment's quad: at a turn the boundary runs from the offset line to the
-        // bisector's circle point, so the quad gains that corner and the two quads at a
-        // turn share the whole bisector segment. Boundary order is start-plus, end-plus,
-        // end-minus, start-minus; each corner contributes its circle point on the side
-        // the boundary reaches it.
-        let mut quad: Vec<Pos2> = Vec::with_capacity(8);
-        for (index, dir) in dirs.iter().enumerate() {
-            let n = rot90(*dir);
-            quad.clear();
-            for (at, side, join, bisector_first) in [
-                (points[index], 1.0, joins[index].as_ref(), true),
-                (points[index + 1], 1.0, joins[index + 1].as_ref(), false),
-                (points[index + 1], -1.0, joins[index + 1].as_ref(), true),
-                (points[index], -1.0, joins[index].as_ref(), false),
-            ] {
-                let butt = at + n * (side * radius);
-                let circle = join.filter(|join| !join.disc).map(|join| if side == join.inside_sign { join.in_circle } else { join.out_circle });
-                match circle {
-                    Some(circle) if bisector_first => {
-                        quad.push(circle);
-                        quad.push(butt);
-                    }
-                    Some(circle) => {
-                        quad.push(butt);
-                        quad.push(circle);
-                    }
-                    None => quad.push(butt),
-                }
-            }
-            draw.data_fill(&PaintShape::Polygon(quad.clone()), color);
-        }
-        for join in joins.iter().flatten() {
-            if join.disc {
-                draw.data_fill(&PaintShape::Circle(join.at, radius), color);
-                continue;
-            }
-            if !join.outside.is_empty() {
-                draw.data_fill(&PaintShape::Polygon(join.outside.clone()), color);
-            }
-            if !join.inside.is_empty() {
-                draw.data_fill(&PaintShape::Polygon(join.inside.clone()), color);
-            }
-        }
-        // The outward semicircle closing an end of the band at `center`, in the direction
-        // `outward` the path leaves it: a fan centred on `outward` (angles around it from
-        // -90° to +90°), disjoint from the end segment's butt edge.
-        let fan = |center: Pos2, outward: egui::Vec2| {
-            if outward.length_sq() == 0.0 {
-                return;
-            }
-            let dir = outward.normalized();
-            let side = rot90(dir);
-            let mut polygon = vec![center];
-            for step in 0..=8 {
-                let angle = (step as f32 / 8.0 - 0.5) * std::f32::consts::PI;
-                polygon.push(center + (dir * angle.cos() + side * angle.sin()) * radius);
-            }
-            draw.data_fill(&PaintShape::Polygon(polygon), color);
-        };
-        fan(points[0], points[0] - points[1]);
-        fan(*points.last().unwrap(), points[points.len() - 1] - points[points.len() - 2]);
+        return;
     }
+    if points.len() < 2 {
+        return;
+    }
+    let dirs: Vec<egui::Vec2> = points.windows(2).map(|pair| (pair[1] - pair[0]).normalized()).collect();
+    // What a turn at an interior point needs: the bisector segment's ends (the circle point
+    // outside, the miter or circle point inside) and the arc halves on both sides (the quads
+    // carry the arcs as their boundaries). A reversal takes a disc.
+    struct Join {
+        disc: bool,
+        at: Pos2,
+        inside_sign: f32,
+        out_circle: Pos2,
+        in_circle: Pos2,
+        miter: Option<Pos2>,
+        sharp: bool,
+        arc_in: Vec<Pos2>,
+        arc_out: Vec<Pos2>,
+        arc_i_in: Vec<Pos2>,
+        arc_i_out: Vec<Pos2>,
+    }
+    let mut joins: Vec<Option<Join>> = Vec::with_capacity(points.len());
+    joins.push(None);
+    for index in 1..points.len() - 1 {
+        let (p, d1, d2) = (points[index], dirs[index - 1], dirs[index]);
+        let cross = d1.x * d2.y - d1.y * d2.x;
+        let dot = d1.dot(d2);
+        if cross == 0.0 && dot > 0.0 {
+            joins.push(None);
+            continue;
+        }
+        if cross == 0.0 && dot < 0.0 {
+            joins.push(Some(Join {
+                disc: true,
+                at: p,
+                inside_sign: 1.0,
+                out_circle: p,
+                in_circle: p,
+                miter: None,
+                sharp: false,
+                arc_in: Vec::new(),
+                arc_out: Vec::new(),
+                arc_i_in: Vec::new(),
+                arc_i_out: Vec::new(),
+            }));
+            continue;
+        }
+        let inside_sign = cross.signum();
+        let angle = cross.atan2(dot);
+        let (n1, n2) = (rot90(d1), rot90(d2));
+        let (out1, out2) = (-inside_sign * n1, -inside_sign * n2);
+        let (in1, in2) = (inside_sign * n1, inside_sign * n2);
+        let out_circle = p + (out1 + out2).normalized() * radius;
+        let in_circle = p + (in1 + in2).normalized() * radius;
+        let miter = meet(p + in1 * radius, d1, p + in2 * radius, d2);
+        // Beyond 120 degrees the miter point passes twice the radius out.
+        let sharp = dot <= -0.5;
+        let arc_in: Vec<Pos2> = arc(out1, angle / 2.0).iter().map(|normal| p + *normal * radius).collect();
+        let arc_out: Vec<Pos2> = arc(rotate(out1, angle / 2.0), angle / 2.0).iter().map(|normal| p + *normal * radius).collect();
+        let arc_i_in: Vec<Pos2> = arc(in1, angle / 2.0).iter().map(|normal| p + *normal * radius).collect();
+        let arc_i_out: Vec<Pos2> = arc(rotate(in1, angle / 2.0), angle / 2.0).iter().map(|normal| p + *normal * radius).collect();
+        joins.push(Some(Join { disc: false, at: p, inside_sign, out_circle, in_circle, miter, sharp, arc_in, arc_out, arc_i_in, arc_i_out }));
+    }
+    joins.push(None);
+    // The inside corner point of a join: the miter where the offset lines meet, or the circle
+    // point where the turn is too sharp for the miter to stay within reach.
+    let inside_point = |join: &Join| -> Pos2 { if join.sharp { join.in_circle } else { join.miter.unwrap_or(join.in_circle) } };
+    // One end of a segment side's boundary: at the traversal's start a turn arrives via the
+    // bisector at its circle point, follows the arc back to the offset line and runs along it; at
+    // the traversal's end it runs along the offset line to the butt point, follows the arc to the
+    // circle point and leaves via the bisector. Inside corners are the single inside point.
+    // `incoming` names the segment before the turn at that vertex.
+    let mut quad: Vec<Pos2> = Vec::with_capacity(16);
+    for (index, dir) in dirs.iter().enumerate() {
+        let n = rot90(*dir);
+        quad.clear();
+        for (at, side, join, incoming, at_start) in [
+            (points[index], 1.0, joins[index].as_ref(), false, true),
+            (points[index + 1], 1.0, joins[index + 1].as_ref(), true, false),
+            (points[index + 1], -1.0, joins[index + 1].as_ref(), true, true),
+            (points[index], -1.0, joins[index].as_ref(), false, false),
+        ] {
+            let butt = at + n * (side * radius);
+            match join {
+                // Inside corners: the miter point where the offset lines meet, or — sharp — the
+                // offset butt point, the inside arc to the circle point.
+                Some(join) if !join.disc && side == join.inside_sign => {
+                    if !join.sharp {
+                        quad.push(inside_point(join));
+                    } else if at_start && incoming {
+                        quad.push(join.in_circle);
+                        quad.extend(join.arc_i_in[..join.arc_i_in.len().saturating_sub(1)].iter().rev());
+                        quad.push(butt);
+                    } else if at_start {
+                        quad.push(join.in_circle);
+                        quad.extend(join.arc_i_out.iter());
+                    } else if incoming {
+                        quad.push(butt);
+                        quad.extend(join.arc_i_in.iter());
+                    } else {
+                        quad.push(butt);
+                        quad.extend(join.arc_i_out[..join.arc_i_out.len().saturating_sub(1)].iter().rev());
+                        quad.push(join.in_circle);
+                    }
+                }
+                Some(join) if !join.disc => {
+                    if at_start && incoming {
+                        quad.push(join.out_circle);
+                        quad.extend(join.arc_in[..join.arc_in.len().saturating_sub(1)].iter().rev());
+                        quad.push(butt);
+                    } else if at_start {
+                        quad.push(join.out_circle);
+                        quad.extend(join.arc_out.iter());
+                    } else if incoming {
+                        quad.push(butt);
+                        quad.extend(join.arc_in.iter());
+                    } else {
+                        quad.push(butt);
+                        quad.extend(join.arc_out[..join.arc_out.len().saturating_sub(1)].iter().rev());
+                        quad.push(join.out_circle);
+                    }
+                }
+                _ => quad.push(butt),
+            }
+        }
+        draw.data_fill(&PaintShape::Polygon(quad.clone()), color);
+    }
+    for join in joins.iter().flatten() {
+        if join.disc {
+            draw.data_fill(&PaintShape::Circle(join.at, radius), color);
+        }
+    }
+    // The outward semicircle closing an end of the band at `center`, in the direction `outward`
+    // the path leaves it: a fan centred on `outward` (angles around it from -90° to +90°),
+    // disjoint from the end segment's butt edge.
+    let fan = |center: Pos2, outward: egui::Vec2| {
+        if outward.length_sq() == 0.0 {
+            return;
+        }
+        let dir = outward.normalized();
+        let side = rot90(dir);
+        let mut polygon = vec![center];
+        for step in 0..=8 {
+            let angle = (step as f32 / 8.0 - 0.5) * std::f32::consts::PI;
+            polygon.push(center + (dir * angle.cos() + side * angle.sin()) * radius);
+        }
+        draw.data_fill(&PaintShape::Polygon(polygon), color);
+    };
+    fan(points[0], points[0] - points[1]);
+    fan(*points.last().unwrap(), points[points.len() - 1] - points[points.len() - 2]);
 }
 
 impl CanvasTool for AnnotateTool {

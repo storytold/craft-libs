@@ -714,23 +714,39 @@ fn new_lines_arrows_and_poly_sides_honour_shift_lock() {
     assert!((d.x - d.y).abs() < 0.5 && d.x > 50.0, "default Angle45 snaps near-diagonal to 45 degrees: {:?}", made[0].points);
 }
 
+/// How many painted swath pieces cover `at`: a point inside the swath must be covered once.
+fn swath_cover_count(shapes: &[Shape], at: Pos2, radius: f32) -> usize {
+    shapes
+        .iter()
+        .filter(|shape| match shape {
+            Shape::Circle(circle) => (circle.radius - radius).abs() < 0.1 && (circle.center - at).length() <= radius + 0.6,
+            Shape::Mesh(mesh) => mesh.indices.chunks(3).any(|tri| {
+                tri.len() == 3
+                    && swath_in_triangle(
+                        at,
+                        mesh.vertices[tri[0] as usize].pos,
+                        mesh.vertices[tri[1] as usize].pos,
+                        mesh.vertices[tri[2] as usize].pos,
+                    )
+            }),
+            _ => false,
+        })
+        .count()
+}
+
+/// Whether `at` lies in triangle `a`-`b`-`c` (edges included).
+fn swath_in_triangle(at: Pos2, a: Pos2, b: Pos2, c: Pos2) -> bool {
+    let sign = |p: Pos2, q: Pos2, r: Pos2| (p.x - r.x) * (q.y - r.y) - (q.x - r.x) * (p.y - r.y);
+    let (d1, d2, d3) = (sign(at, a, b), sign(at, b, c), sign(at, c, a));
+    let negative = d1 < -0.01 || d2 < -0.01 || d3 < -0.01;
+    let positive = d1 > 0.01 || d2 > 0.01 || d3 > 0.01;
+    !(negative && positive)
+}
+
 /// Whether `at` lies inside a painted swath shape: a filled mesh triangle's interior,
 /// or a disc's circle.
 fn swath_covered(shapes: &[Shape], at: Pos2, radius: f32) -> bool {
-    let in_triangle = |a: Pos2, b: Pos2, c: Pos2| -> bool {
-        let sign = |p: Pos2, q: Pos2, r: Pos2| (p.x - r.x) * (q.y - r.y) - (q.x - r.x) * (p.y - r.y);
-        let (d1, d2, d3) = (sign(at, a, b), sign(at, b, c), sign(at, c, a));
-        let negative = d1 < -0.01 || d2 < -0.01 || d3 < -0.01;
-        let positive = d1 > 0.01 || d2 > 0.01 || d3 > 0.01;
-        !(negative && positive)
-    };
-    shapes.iter().any(|shape| match shape {
-        Shape::Circle(circle) if (circle.radius - radius).abs() < 0.1 => (circle.center - at).length() <= radius + 0.6,
-        Shape::Mesh(mesh) => mesh.indices.chunks(3).any(|tri| {
-            tri.len() == 3 && in_triangle(mesh.vertices[tri[0] as usize].pos, mesh.vertices[tri[1] as usize].pos, mesh.vertices[tri[2] as usize].pos)
-        }),
-        _ => false,
-    })
+    swath_cover_count(shapes, at, radius) > 0
 }
 
 /// Place drags (TextBox and Callout) and Eraser drags (both Path swath and Strokes marching ants) paint their live
@@ -871,6 +887,13 @@ fn path_eraser_swath_covers_turns_within_its_radius() {
     assert!(covered(&held, sb + egui::vec2(25.0, -25.0)), "the outside sector reaches the full radius on the diagonal");
     assert!(covered(&held, sb + egui::vec2(-25.0, 25.0)), "the inside of the turn is covered to its miter");
     assert!(covered(&held, sb + egui::vec2(-20.0, 10.0)), "beside the inside corner stays covered");
+    for probe in [egui::vec2(24.0, -20.0), egui::vec2(20.0, -24.0), egui::vec2(-24.0, 20.0), egui::vec2(-20.0, 24.0)] {
+        assert_eq!(
+            swath_cover_count(&held, sb + probe, radius),
+            1,
+            "the turn at {probe:?} is covered by exactly one swath piece (no double opacity)"
+        );
+    }
     assert!(!covered(&held, sb + egui::vec2(34.0, -32.0)), "nothing past the radius at the outside corner");
     assert!(!covered(&held, sb + egui::vec2(40.0, -40.0)), "nothing past the radius outside the turn");
     assert!(!covered(&held, sb + egui::vec2(-40.0, 40.0)), "nothing past the radius inside the turn either");
@@ -893,6 +916,13 @@ fn path_eraser_swath_covers_turns_within_its_radius() {
     let held = sharp_rig.fixture().frame_shapes();
     assert!(covered(&held, sb + egui::vec2(34.0, 10.0)), "the sharp turn's outside sector covers its reach");
     assert!(covered(&held, sb + egui::vec2(-25.0, -25.0)), "the sharp turn's inside sector covers its reach");
+    for probe in [egui::vec2(34.0, 10.0), egui::vec2(-15.0, -30.0)] {
+        assert_eq!(
+            swath_cover_count(&held, sb + probe, radius),
+            1,
+            "the sharp turn at {probe:?} is covered by exactly one swath piece (no double opacity)"
+        );
+    }
     assert!(!covered(&held, sb + egui::vec2(40.0, 14.0)), "nothing past the radius at the sharp turn");
     release_drag(&mut sharp_rig, Point::new(140.0, 20.0), Modifiers::NONE);
 }
