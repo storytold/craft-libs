@@ -61,26 +61,40 @@ pub fn point_count(c: &Chart) -> usize {
 }
 
 /// Most slots one cache may hold.
-const MAX_CACHE_POINTS: usize = 100_000;
+pub(crate) const MAX_CACHE_POINTS: usize = 100_000;
+
+/// Most series one plot group may hold.
+const MAX_GROUP_SERIES: usize = 1000;
+
+struct Budget {
+    left: usize,
+    cut: bool,
+}
 
 /// String values from `c:cat`/`c:tx` (str or num refs, caches or literals). Every slot returned
 /// is taken from `budget`; once it runs out the values are cut short.
-fn strings(e: &El, budget: &mut usize) -> Vec<String> {
-    let cap = MAX_CACHE_POINTS.min(*budget);
-    let out = strings_capped(e, cap);
-    *budget = budget.saturating_sub(out.len());
+fn strings(e: &El, budget: &mut Budget) -> Vec<String> {
+    let cap = MAX_CACHE_POINTS.min(budget.left);
+    let (out, cut) = strings_capped(e, cap);
+    budget.cut |= cut;
+    budget.left = budget.left.saturating_sub(out.len());
     out
 }
 
-fn strings_capped(e: &El, cap: usize) -> Vec<String> {
+fn strings_capped(e: &El, cap: usize) -> (Vec<String>, bool) {
     let cache =
         e.find(Local("strCache")).or_else(|| e.find(Local("numCache"))).or_else(|| e.find(Local("strLit"))).or_else(|| e.find(Local("numLit")));
     if let Some(c) = cache {
-        let n = (c.child(Local("ptCount")).and_then(|p| p.attr_local("val").and_then(value::to_u32_lossy)).unwrap_or(0) as usize).min(cap);
+        let declared = c.child(Local("ptCount")).and_then(|p| p.attr_local("val").and_then(value::to_u32_lossy)).unwrap_or(0) as usize;
+        let n = declared.min(cap);
+        // Only a dropped `c:pt` is a cut; a declared count above the cap with every point kept loses nothing.
+        let mut cut = false;
         let mut out = vec![String::new(); n];
-        for pt in c.children(Local("pt")).take(MAX_CACHE_POINTS) {
+        let mut points = c.children(Local("pt"));
+        for pt in points.by_ref().take(MAX_CACHE_POINTS) {
             let i = pt.attr_local("idx").and_then(value::to_u32_lossy).unwrap_or(0) as usize;
             if i >= cap {
+                cut = true;
                 continue;
             }
             let v = pt.child(Local("v")).map(|v| v.deep_text()).unwrap_or_default();
@@ -91,23 +105,27 @@ fn strings_capped(e: &El, cap: usize) -> Vec<String> {
                 *s = v;
             }
         }
-        return out;
+        cut |= points.next().is_some();
+        return (out, cut);
     }
     if let Some(ml) = e.find(Local("multiLvlStrCache")) {
         // Use the innermost level.
         if let Some(l) = ml.child(Local("lvl")) {
-            return l.children(Local("pt")).take(cap).map(|p| p.child(Local("v")).map(|v| v.deep_text()).unwrap_or_default()).collect();
+            let mut points = l.children(Local("pt"));
+            let out = points.by_ref().take(cap).map(|p| p.child(Local("v")).map(|v| v.deep_text()).unwrap_or_default()).collect();
+            return (out, points.next().is_some());
         }
     }
     if cap > 0
         && let Some(v) = e.child(Local("v"))
     {
-        return vec![v.deep_text()];
+        return (vec![v.deep_text()], false);
     }
-    vec![]
+    // Only a value dropped because the cap is 0 reaches here with a `c:v`.
+    (vec![], e.child(Local("v")).is_some())
 }
 
-fn numbers(e: &El, budget: &mut usize) -> Vec<Option<f64>> {
+fn numbers(e: &El, budget: &mut Budget) -> Vec<Option<f64>> {
     strings(e, budget).into_iter().map(|s| s.trim().parse::<f64>().ok().filter(|v| v.is_finite())).collect()
 }
 
@@ -129,7 +147,7 @@ pub fn chart_from(root: &El) -> Option<Chart> {
 }
 
 /// [`chart_from`] decoding at most `budget` data slots in all.
-fn chart_within(root: &El, mut budget: usize) -> Option<Chart> {
+fn chart_within(root: &El, budget: usize) -> Option<Chart> {
     let ch = root.child(Local("chart"))?;
     let pa = ch.child(Local("plotArea"))?;
     let mut c = Chart { categories: vec![], series: vec![], title: None, legend: None, gridlines: false, ..Default::default() };
@@ -137,17 +155,17 @@ fn chart_within(root: &El, mut budget: usize) -> Option<Chart> {
     if let Some(t) = ch.child(Local("title")) {
         c.title = Some(rich_text(t).unwrap_or_else(|| "Chart Title".into()));
     }
-    if ch.child(Local("autoTitleDeleted")).and_then(|a| a.attr_local("val").and_then(value::to_bool)) == Some(true) {
+    if on(ch.child(Local("autoTitleDeleted"))) {
         c.title = None;
     }
     c.legend = ch.child(Local("legend")).map(|l| l.child(Local("legendPos")).and_then(|c| c.attr_local("val")).unwrap_or("r").to_string());
-    c.legend_overlay =
-        ch.child(Local("legend")).and_then(|l| l.child(Local("overlay"))).and_then(|o| o.attr_local("val").and_then(value::to_bool)).unwrap_or(false);
+    c.legend_overlay = on(ch.child(Local("legend")).and_then(|l| l.child(Local("overlay"))));
     c.legend_entries = legend_entries(ch.child(Local("legend")));
     c.chart_fill = simple_fill(root.child(Local("spPr")));
     c.plot_fill = simple_fill(pa.child(Local("spPr")));
 
     let mut kinds: Vec<ChartType> = vec![];
+    let mut budget = Budget { left: budget, cut: false };
     // The value axis the first plot group uses is the primary one; a group on another value axis
     // (a combo chart's line on the right) is on the secondary axis.
     let val_map: std::collections::HashMap<&str, bool> = pa
@@ -173,10 +191,17 @@ fn chart_within(root: &El, mut budget: usize) -> Option<Chart> {
         kinds.push(kind);
         let val_axis = group_value_axis(&val_map, g);
         let secondary = val_axis.is_some() && val_axis != primary_val;
-        for s in g.children(Local("ser")).take(1000) {
+        let mut sers = g.children(Local("ser"));
+        for s in sers.by_ref().take(MAX_GROUP_SERIES) {
+            let needs_categories = c.categories.is_empty();
             let ser = read_series(s, g, (kind, secondary, group_labels), &mut c.categories, &mut budget);
+            if needs_categories && !c.categories.is_empty() {
+                c.category_format = category_format(pa, g, s);
+            }
             c.series.push(ser);
         }
+        // A series past the limit is dropped, so the chart is kept as read like a cut cache.
+        budget.cut |= sers.next().is_some();
     }
     // `autoTitleDeleted val="0"` without `c:title`: PowerPoint and LibreOffice draw the series name as the title of a single-series chart.
     if ch.child(Local("title")).is_none()
@@ -187,6 +212,12 @@ fn chart_within(root: &El, mut budget: usize) -> Option<Chart> {
     }
     let first = *kinds.first()?;
     c.kind = if kinds.iter().any(|k| *k != first) { ChartType::Combo } else { first };
+    if budget.cut {
+        c.verbatim = true;
+        log::warn!(
+            "chart data is past the limits ({MAX_CACHE_POINTS} points per cache, {MAX_CHART_POINTS} per chart, {MAX_GROUP_SERIES} series per plot group); the chart is kept as read"
+        );
+    }
     if c.kind != ChartType::Combo {
         for s in &mut c.series {
             s.kind = None;
@@ -194,6 +225,8 @@ fn chart_within(root: &El, mut budget: usize) -> Option<Chart> {
         }
     }
     c.lang = root.child(Local("lang")).and_then(|c| c.attr_local("val")).map(str::to_string);
+    // A bare `<c:date1904/>` means true, as in the schema's default.
+    c.date_1904 = root.child(Local("date1904")).is_some_and(|d| d.attr_local("val").and_then(value::to_bool).unwrap_or(true));
     c.pivot_source = root.path(&[Local("pivotSource"), Local("name")]).map(|n| n.deep_text().trim().to_string()).filter(|n| !n.is_empty());
     c.data_table = pa.child(Local("dTable")).map(|t| {
         let flag = |name: &str| t.child(Local(name)).is_some_and(|e| e.attr_local("val").and_then(value::to_bool).unwrap_or(true));
@@ -329,7 +362,7 @@ fn label_number_format(s: &El, g: &El) -> Option<String> {
 }
 
 /// Error bars on the values: a scatter chart's y bars, any other chart's only ones.
-fn read_error_bars(s: &El, kind: ChartType, budget: &mut usize) -> Option<ErrorBars> {
+fn read_error_bars(s: &El, kind: ChartType, budget: &mut Budget) -> Option<ErrorBars> {
     let e = s.children(Local("errBars")).find(|e| {
         e.child(Local("errDir")).and_then(|c| c.attr_local("val")).is_none_or(|d| d == "y" || !matches!(kind, ChartType::Scatter | ChartType::Bubble))
     })?;
@@ -345,19 +378,19 @@ fn read_error_bars(s: &El, kind: ChartType, budget: &mut usize) -> Option<ErrorB
             .unwrap_or(d.value),
         plus: e.child(Local("plus")).map(|p| numbers(p, budget)).unwrap_or_default(),
         minus: e.child(Local("minus")).map(|p| numbers(p, budget)).unwrap_or_default(),
-        end_cap: e.child(Local("noEndCap")).and_then(|v| v.attr_local("val").and_then(value::to_bool)) != Some(true),
+        end_cap: !on(e.child(Local("noEndCap"))),
     })
 }
 
 /// One `c:ser` of group `g`. `group` is (chart type, on the secondary axis, the group's data-label
 /// setting); the first series with categories sets `categories`.
-fn read_series(s: &El, g: &El, group: (ChartType, bool, Option<bool>), categories: &mut Vec<String>, budget: &mut usize) -> Series {
+fn read_series(s: &El, g: &El, group: (ChartType, bool, Option<bool>), categories: &mut Vec<String>, budget: &mut Budget) -> Series {
     let (kind, secondary, group_labels) = group;
     let mut ser = Series {
         name: s.child(Local("tx")).map(|t| strings(t, budget)).and_then(|v| v.into_iter().next()).unwrap_or_default(),
         fill: simple_fill(s.child(Local("spPr"))),
         line: simple_line(s.child(Local("spPr"))),
-        smooth: s.child(Local("smooth")).and_then(|v| v.attr_local("val").and_then(value::to_bool)).unwrap_or(false),
+        smooth: on(s.child(Local("smooth"))),
         marker: s.path(&[Local("marker"), Local("symbol")]).and_then(|m| m.attr_local("val")).filter(|m| *m != "none").map(String::from),
         kind: Some(kind),
         secondary_axis: secondary,
@@ -449,11 +482,10 @@ fn read_axes<'a>(c: &mut Chart, pa: &'a El, primary_val: &Option<String>) -> (Op
         Some(n) if n.attr_local("sourceLinked") != Some("1") => n.attr_local("formatCode").map(str::to_string),
         n => source_format(a).or_else(|| n.and_then(|n| n.attr_local("formatCode")).map(str::to_string)),
     };
-    // `c:tickLblPos val="none"` hides the labels just as `c:delete` does.
-    let deleted = |a: &El| {
-        a.child(Local("delete")).and_then(|d| d.attr_local("val").and_then(value::to_bool)) == Some(true)
-            || a.child(Local("tickLblPos")).and_then(|c| c.attr_local("val")) == Some("none")
-    };
+    // `c:delete` removes the axis; `c:tickLblPos val="none"` keeps it but hides its labels.
+    // Either way it shows no labels (`deleted`), and only the first is the axis deleted.
+    let axis_deleted = |a: &El| on(a.child(Local("delete")));
+    let deleted = |a: &El| axis_deleted(a) || a.child(Local("tickLblPos")).and_then(|c| c.attr_local("val")) == Some("none");
     // A gridline whose `c:spPr/a:ln` has `a:noFill` is not drawn, though the element is there.
     let grid = |a: &El, k: &str| {
         a.child(Local(k))
@@ -471,7 +503,15 @@ fn read_axes<'a>(c: &mut Chart, pa: &'a El, primary_val: &Option<String>) -> (Op
             c.y2_hidden = deleted(a);
         }
     }
-    let cat_ax = pa.child(Local("catAx")).or_else(|| pa.child(Local("dateAx"))).or_else(|| pa.children(Local("valAx")).find(|a| !vertical(a)));
+    // The category axis is the one the primary value axis crosses: a combo chart's secondary
+    // pair has a category axis of its own (often deleted), which may come first.
+    let cross = val_ax.and_then(|v| v.child(Local("crossAx")).and_then(|c| c.attr_local("val")));
+    let is_cat = |a: &&El| matches!(a.local(), "catAx" | "dateAx") || (a.is(Local("valAx")) && !vertical(a));
+    let cat_ax = cross
+        .and_then(|id| pa.elements().filter(is_cat).find(|a| a.child(Local("axId")).and_then(|c| c.attr_local("val")) == Some(id)))
+        .or_else(|| pa.child(Local("catAx")))
+        .or_else(|| pa.child(Local("dateAx")))
+        .or_else(|| pa.children(Local("valAx")).find(|a| !vertical(a)));
     if let Some(v) = val_ax {
         c.gridlines = grid(v, "majorGridlines");
         c.minor_gridlines = grid(v, "minorGridlines");
@@ -488,13 +528,51 @@ fn read_axes<'a>(c: &mut Chart, pa: &'a El, primary_val: &Option<String>) -> (Op
             .filter(|b: &f64| b.is_finite() && *b >= 2.0);
         c.y_format = format_code(v);
         c.y_hidden = deleted(v);
+        c.y_deleted = axis_deleted(v);
     }
     if let Some(a) = cat_ax {
+        c.cat_hidden = deleted(a);
+        c.cat_deleted = axis_deleted(a);
         c.cat_reversed =
             a.child(Local("scaling")).and_then(|s| s.child(Local("orientation")).and_then(|c| c.attr_local("val"))).is_some_and(|o| o == "maxMin");
         c.axis_titles.0 = a.child(Local("title")).map(|t| rich_text(t).unwrap_or_else(|| "Axis Title".into()));
     }
     (val_ax, cat_ax)
+}
+
+/// The number format of the category labels, for categories that are numbers or dates: the category
+/// axis' own format, unless it is linked to the source (`sourceLinked`, or no `c:numFmt`), in which
+/// case the format code of the category cells. `None` when the categories are text (their cached
+/// strings show as they are) or the file gives only General.
+fn category_format(pa: &El, group: &El, series: &El) -> Option<String> {
+    // Called only when the budgeted series read first supplies categories. Never rescan caches
+    // or take a format from a skipped series or another plot group's axis.
+    let cat = series.child(Local("cat")).or_else(|| series.child(Local("xVal")))?;
+    let ids: Vec<&str> = group.children(Local("axId")).filter_map(|id| id.attr_local("val")).collect();
+    let cat_ax = pa
+        .elements()
+        .find(|axis| {
+            matches!(axis.local(), "catAx" | "dateAx")
+                && axis.child(Local("axId")).and_then(|id| id.attr_local("val")).is_some_and(|id| ids.contains(&id))
+        })
+        .or_else(|| {
+            pa.children(Local("valAx")).find(|axis| {
+                matches!(axis.child(Local("axPos")).and_then(|pos| pos.attr_local("val")), Some("b" | "t"))
+                    && axis.child(Local("axId")).and_then(|id| id.attr_local("val")).is_some_and(|id| ids.contains(&id))
+            })
+        });
+    if cat.find(Local("strCache")).or_else(|| cat.find(Local("strLit"))).is_some() {
+        return None;
+    }
+    let cache = cat.find(Local("numCache")).or_else(|| cat.find(Local("numLit")))?;
+    let source = cache.child(Local("formatCode")).map(|f| f.deep_text()).filter(|f| !f.is_empty() && f != "General");
+    let numfmt = cat_ax.and_then(|a| a.child(Local("numFmt")));
+    let own = numfmt.and_then(|n| n.attr_local("formatCode")).filter(|f| !f.is_empty()).map(str::to_string);
+    match numfmt {
+        // An explicit format wins, "General" included (serial numbers, not dates).
+        Some(n) if n.attr_local("sourceLinked").and_then(value::to_bool) != Some(true) => own.or(source),
+        _ => source.or(own.filter(|f| f != "General")),
+    }
 }
 
 /// Text sizes and colours as the file sets them.
@@ -508,6 +586,12 @@ fn read_text_styles(c: &mut Chart, root: &El, ch: &El, val_ax: Option<&El>, cat_
     c.title_size = ch
         .child(Local("title"))
         .and_then(|t| text_size(t.child(Local("tx")).and_then(|x| x.child(Local("rich")))).or_else(|| text_size(t.child(Local("txPr")))));
+}
+
+/// A `CT_Boolean` element: on when it is there, with `val` true or no `val` (the schema's
+/// default is true); off when it is missing or its `val` is false.
+fn on(e: Option<&El>) -> bool {
+    e.is_some_and(|e| e.attr_local("val").and_then(value::to_bool).unwrap_or(true))
 }
 
 fn trend_num(e: &El, k: &str) -> Option<f64> {
@@ -540,8 +624,8 @@ fn trendline(e: &El) -> Option<Trendline> {
         forward: trend_num(e, "forward"),
         backward: trend_num(e, "backward"),
         intercept: trend_num(e, "intercept"),
-        disp_eq: e.child(Local("dispEq")).and_then(|d| d.attr_local("val").and_then(value::to_bool)).unwrap_or(false),
-        disp_r_sqr: e.child(Local("dispRSqr")).and_then(|d| d.attr_local("val").and_then(value::to_bool)).unwrap_or(false),
+        disp_eq: on(e.child(Local("dispEq"))),
+        disp_r_sqr: on(e.child(Local("dispRSqr"))),
     })
 }
 
@@ -569,19 +653,27 @@ fn text_color(e: Option<&El>) -> Option<crate::style::ColorRef> {
 /// Legend entries read from one chart; a legend lists at most one per series or category.
 const MAX_LEGEND_ENTRIES: usize = 1024;
 
-/// The legend's entries with text of their own (`c:legendEntry/c:txPr`), over the legend's.
+/// The legend's entries it leaves out (`c:legendEntry/c:delete`) or that have text of their own
+/// (`c:legendEntry/c:txPr`), over the legend's.
 fn legend_entries(legend: Option<&El>) -> Vec<crate::chart::LegendEntry> {
     legend
         .into_iter()
         .flat_map(|l| l.children(Local("legendEntry")))
         .take(MAX_LEGEND_ENTRIES)
         .filter_map(|e| {
+            let idx = e.child(Local("idx")).and_then(|i| i.attr_local("val")).and_then(|v| v.parse().ok())?;
+            // `c:delete` and `c:txPr` are a choice: a deleted entry has no text to set. A bare
+            // `c:delete` deletes (CT_Boolean's `val` defaults to true).
+            if e.child(Local("delete")).is_some_and(|d| d.attr_local("val").and_then(value::to_bool).unwrap_or(true)) {
+                return Some(crate::chart::LegendEntry { idx, deleted: true, ..Default::default() });
+            }
             // The paragraph's own run properties first, then the list style's defaults
             // (`a:lstStyle` comes before `a:p`, and is the less specific of the two).
             let tx = e.child(Local("txPr"));
             let para = tx.and_then(|t| t.child(Local("p")));
             let entry = crate::chart::LegendEntry {
-                idx: e.child(Local("idx")).and_then(|i| i.attr_local("val")).and_then(|v| v.parse().ok())?,
+                idx,
+                deleted: false,
                 size: text_size(para).or_else(|| text_size(tx)),
                 bold: text_bold(para).or_else(|| text_bold(tx)),
                 color: text_color(para).or_else(|| text_color(tx)),
@@ -636,6 +728,66 @@ fn text_size(e: Option<&El>) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_cut_keeps_original_data_when_edited() {
+        let xml = format!(
+            r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:ser><c:val><c:numRef><c:numCache><c:ptCount val="{}"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="{}"><c:v>4242.5</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#,
+            MAX_CACHE_POINTS + 1,
+            MAX_CACHE_POINTS
+        );
+        let mut chart = read_chart_xml(xml.as_bytes()).unwrap();
+        chart.title = Some("Edited".into());
+        let saved = crate::chart::write::chart_xml(&chart).0;
+        assert!(String::from_utf8_lossy(&saved).contains("4242.5"));
+    }
+
+    #[test]
+    fn a_declared_count_past_the_cap_with_every_point_kept_is_not_verbatim() {
+        let xml = format!(
+            r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:ser><c:val><c:numRef><c:numCache><c:ptCount val="{}"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="5"><c:v>2</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#,
+            MAX_CACHE_POINTS * 10
+        );
+        let mut chart = read_chart_xml(xml.as_bytes()).unwrap();
+        assert!(!chart.verbatim, "no point was dropped, so the chart is modelled and edits apply");
+        chart.title = Some("Edited".into());
+        let saved = crate::chart::write::chart_xml(&chart).0;
+        assert!(String::from_utf8_lossy(&saved).contains("Edited"));
+    }
+
+    #[test]
+    fn a_written_chart_past_the_cap_keeps_every_written_point_when_edited() {
+        let mut chart = Chart { kind: ChartType::Bar, ..Default::default() };
+        chart.series.push(crate::chart::Series { values: vec![Some(1.0); MAX_CACHE_POINTS + 1], ..Default::default() });
+        let written = crate::chart::write::chart_xml(&chart).0;
+        let points = |xml: &[u8]| String::from_utf8_lossy(xml).matches("<c:pt ").count();
+        assert!(points(&written) > MAX_CACHE_POINTS, "the writer does not cut a chart the reader would cut");
+        let mut back = read_chart_xml(&written).unwrap();
+        assert!(back.verbatim, "the reader cut the cache, so the chart is kept as read");
+        back.title = Some("Edited".into());
+        let edited = crate::chart::write::chart_xml(&back).0;
+        assert_eq!(points(&edited), points(&written), "the edited save writes every point the first save wrote");
+    }
+
+    #[test]
+    fn series_past_the_group_limit_keep_the_original_when_edited() {
+        let mut chart = Chart { kind: ChartType::Bar, ..Default::default() };
+        chart.series = vec![crate::chart::Series { values: vec![Some(1.0)], ..Default::default() }; MAX_GROUP_SERIES + 5];
+        let written = crate::chart::write::chart_xml(&chart).0;
+        let sers = |xml: &[u8]| String::from_utf8_lossy(xml).matches("<c:ser>").count();
+        let mut back = read_chart_xml(&written).unwrap();
+        assert!(back.verbatim, "dropped series flag the chart as kept as read");
+        back.title = Some("Edited".into());
+        let edited = crate::chart::write::chart_xml(&back).0;
+        assert_eq!(sers(&edited), sers(&written), "the edited save keeps every series");
+    }
+
+    #[test]
+    fn small_chart_round_trip_is_not_verbatim() {
+        let chart = Chart::sample(ChartType::Bar);
+        let back = read_chart_xml(&crate::chart::write::chart_xml(&chart).0).unwrap();
+        assert!(!back.verbatim);
+    }
 
     #[test]
     fn point_count_charges_every_retained_vector() {
@@ -868,6 +1020,29 @@ mod tests {
         assert_eq!((t[2].kind, t[2].period), (TrendlineType::MovingAvg, Some(3)));
     }
 
+    /// A `CT_Boolean` element with no `val` is on, as `val="1"` is: the schema's default is
+    /// true (#3828).
+    #[test]
+    fn a_bare_boolean_element_reads_as_true() {
+        // Every flag element below gets the same `val` (or none).
+        let xml = |v: &str| {
+            format!(
+                r#"<c:chartSpace xmlns:c="{NS_C}" xmlns:a="{NS_A}"><c:chart><c:title><c:tx><c:rich><a:p><a:r><a:t>Mine</a:t></a:r></a:p></c:rich></c:tx></c:title><c:autoTitleDeleted{v}/><c:plotArea><c:lineChart><c:grouping val="standard"/><c:ser><c:idx val="0"/><c:trendline><c:trendlineType val="linear"/><c:dispRSqr{v}/><c:dispEq{v}/></c:trendline><c:errBars><c:errBarType val="plus"/><c:errValType val="percentage"/><c:noEndCap{v}/><c:val val="20"/></c:errBars><c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt></c:numLit></c:val><c:smooth{v}/></c:ser><c:axId val="1"/><c:axId val="2"/></c:lineChart><c:catAx><c:axId val="1"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:delete{v}/><c:crossAx val="1"/></c:valAx></c:plotArea><c:legend><c:legendPos val="r"/><c:overlay{v}/></c:legend></c:chart></c:chartSpace>"#
+            )
+        };
+        // The part's own XML, kept for an unedited save, differs; nothing read from it may.
+        let read = |v: &str| Chart { raw: None, ..read_chart_xml(xml(v).as_bytes()).unwrap() };
+        let flags = |c: &Chart| {
+            let s = &c.series[0];
+            let e = s.error_bars.as_ref().unwrap();
+            let t = &s.trendlines[0];
+            [c.title.is_none(), c.legend_overlay, s.smooth, !e.end_cap, t.disp_eq, t.disp_r_sqr, c.y_hidden]
+        };
+        assert_eq!(flags(&read(r#" val="1""#)), [true; 7], "val=\"1\" turns each on");
+        assert_eq!(flags(&read(r#" val="0""#)), [false; 7], "val=\"0\" turns each off");
+        assert_eq!(read(""), read(r#" val="1""#), "a bare element reads as val=\"1\"");
+    }
+
     const NS_C: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
     const NS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 
@@ -914,6 +1089,112 @@ mod tests {
     fn explicit_vary_colors_is_respected() {
         assert!(read_chart_xml(vary_xml(r#"<c:varyColors val="0"/>"#).as_bytes()).is_some_and(|c| !c.vary_colors));
         assert!(read_chart_xml(vary_xml(r#"<c:varyColors val="1"/>"#).as_bytes()).is_some_and(|c| c.vary_colors));
+    }
+    /// A line chart over `cat` (a `c:cat` body) with the category axis element `ax` (a `c:dateAx`
+    /// or `c:catAx` body) and `extra` after `c:chart`'s siblings (`c:date1904`).
+    fn category_chart(cat: &str, ax: &str, extra: &str) -> Chart {
+        let xml = format!(
+            r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">{extra}<c:chart><c:plotArea><c:lineChart><c:ser><c:idx val="0"/><c:cat>{cat}</c:cat><c:val><c:numRef><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:lineChart>{ax}<c:valAx><c:axId val="2"/><c:axPos val="l"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#
+        );
+        read_chart_xml(xml.as_bytes()).unwrap()
+    }
+
+    fn num_cat(format_code: &str) -> String {
+        let code = if format_code.is_empty() { String::new() } else { format!("<c:formatCode>{format_code}</c:formatCode>") };
+        format!(
+            r#"<c:numRef><c:numCache>{code}<c:ptCount val="2"/><c:pt idx="0"><c:v>45292</c:v></c:pt><c:pt idx="1"><c:v>45323</c:v></c:pt></c:numCache></c:numRef>"#
+        )
+    }
+
+    #[test]
+    fn date_categories_use_the_cell_format_and_the_axis_format() {
+        // category cache format, axis element, Excel shows (first category, second category)
+        let own = r#"<c:dateAx><c:axId val="1"/><c:numFmt formatCode="mmm-yy" sourceLinked="0"/></c:dateAx>"#;
+        let linked = r#"<c:dateAx><c:axId val="1"/><c:numFmt formatCode="General" sourceLinked="1"/></c:dateAx>"#;
+        let bare = r#"<c:dateAx><c:axId val="1"/></c:dateAx>"#;
+        let general = r#"<c:dateAx><c:axId val="1"/><c:numFmt formatCode="General" sourceLinked="0"/></c:dateAx>"#;
+        for (cell, ax, excel) in [
+            ("m/d/yyyy", own, ("Jan-24", "Feb-24")),
+            ("", own, ("Jan-24", "Feb-24")),
+            ("m/d/yyyy", linked, ("1/1/2024", "2/1/2024")),
+            ("m/d/yyyy", bare, ("1/1/2024", "2/1/2024")),
+            ("mmmm d", linked, ("January 1", "February 1")),
+            // an axis that says General shows the serial numbers, whatever the cells say
+            ("m/d/yyyy", general, ("45292", "45323")),
+            // nothing says a date: the cached text, as before
+            ("", bare, ("45292", "45323")),
+            ("General", linked, ("45292", "45323")),
+            ("", linked, ("45292", "45323")),
+        ] {
+            let c = category_chart(&num_cat(cell), ax, "");
+            assert_eq!((c.category_label(0).as_str(), c.category_label(1).as_str()), excel, "cell {cell:?}, axis {ax}");
+            // the cached categories are kept as the file has them
+            assert_eq!(c.categories, ["45292", "45323"]);
+        }
+        // a category index past the data has no label
+        assert_eq!(category_chart(&num_cat("m/d/yyyy"), bare, "").category_label(5), "");
+    }
+
+    #[test]
+    fn the_category_format_comes_from_the_series_that_gave_the_categories() {
+        // The first series has multi-level text categories, the second numeric dates.
+        let xml = format!(
+            r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:lineChart><c:ser><c:idx val="0"/><c:cat><c:multiLvlStrRef><c:multiLvlStrCache><c:ptCount val="1"/><c:lvl><c:pt idx="0"><c:v>2024</c:v></c:pt></c:lvl></c:multiLvlStrCache></c:multiLvlStrRef></c:cat><c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser><c:ser><c:idx val="1"/><c:cat>{}</c:cat><c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:lineChart><c:dateAx><c:axId val="1"/></c:dateAx><c:valAx><c:axId val="2"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#,
+            num_cat("m/d/yyyy")
+        );
+        let c = read_chart_xml(xml.as_bytes()).unwrap();
+        assert_eq!(c.categories, ["2024"]);
+        assert_eq!(c.category_format, None);
+        assert_eq!(c.category_label(0), "2024");
+    }
+
+    #[test]
+    fn category_formats_follow_the_retained_series_and_its_plot_axis() {
+        let skipped = format!(r#"<c:ser><c:idx val="1000"/><c:cat>{}</c:cat></c:ser>"#, num_cat("m/d/yyyy"));
+        let over_budget = format!("{}{}", r#"<c:ser><c:idx val="0"/></c:ser>"#.repeat(1000), skipped);
+        let text = r#"<c:strLit><c:ptCount val="1"/><c:pt idx="0"><c:v>2024</c:v></c:pt></c:strLit>"#;
+        for (first, second, expected) in [(String::new(), num_cat("m/d/yyyy"), "Jan-24"), (over_budget, text.to_string(), "2024")] {
+            let xml = format!(
+                r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart>{first}<c:axId val="1"/><c:axId val="2"/></c:barChart><c:lineChart><c:ser><c:idx val="0"/><c:cat>{second}</c:cat></c:ser><c:axId val="3"/><c:axId val="4"/></c:lineChart><c:catAx><c:axId val="1"/><c:numFmt formatCode="0.00" sourceLinked="0"/></c:catAx><c:valAx><c:axId val="2"/><c:axPos val="l"/></c:valAx><c:dateAx><c:axId val="3"/><c:numFmt formatCode="mmm-yy" sourceLinked="0"/></c:dateAx><c:valAx><c:axId val="4"/><c:axPos val="r"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#
+            );
+            let c = read_chart_xml(xml.as_bytes()).unwrap();
+            assert_eq!(c.category_label(0), expected);
+        }
+    }
+
+    #[test]
+    fn scatter_category_format_uses_the_horizontal_axis_regardless_of_id_order() {
+        let xml = format!(
+            r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:scatterChart><c:ser><c:idx val="0"/><c:xVal>{}</c:xVal></c:ser><c:axId val="4"/><c:axId val="3"/></c:scatterChart><c:valAx><c:axId val="4"/><c:axPos val="l"/><c:numFmt formatCode="0.00" sourceLinked="0"/></c:valAx><c:valAx><c:axId val="3"/><c:axPos val="b"/><c:numFmt formatCode="mmm-yy" sourceLinked="0"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#,
+            num_cat("m/d/yyyy")
+        );
+        let c = read_chart_xml(xml.as_bytes()).unwrap();
+        assert_eq!(c.category_label(0), "Jan-24");
+    }
+
+    #[test]
+    fn text_categories_ignore_the_axis_number_format() {
+        let strs = r#"<c:strRef><c:strCache><c:ptCount val="2"/><c:pt idx="0"><c:v>2024</c:v></c:pt><c:pt idx="1"><c:v>Q2</c:v></c:pt></c:strCache></c:strRef>"#;
+        let ax = r#"<c:catAx><c:axId val="1"/><c:numFmt formatCode="0.00" sourceLinked="0"/></c:catAx>"#;
+        let c = category_chart(strs, ax, "");
+        assert_eq!(c.category_format, None);
+        assert_eq!((c.category_label(0).as_str(), c.category_label(1).as_str()), ("2024", "Q2"));
+    }
+
+    #[test]
+    fn the_1904_date_system_is_read_from_the_chart() {
+        let cat = r#"<c:numRef><c:numCache><c:formatCode>m/d/yyyy</c:formatCode><c:ptCount val="1"/><c:pt idx="0"><c:v>43830</c:v></c:pt></c:numCache></c:numRef>"#;
+        let ax = r#"<c:dateAx><c:axId val="1"/></c:dateAx>"#;
+        // Excel shows 1/1/2024 for 43830 in a 1904 workbook, 12/31/2019 in a 1900 one.
+        for (extra, date_1904, excel) in [
+            ("", false, "12/31/2019"),
+            (r#"<c:date1904 val="0"/>"#, false, "12/31/2019"),
+            (r#"<c:date1904 val="1"/>"#, true, "1/1/2024"),
+            ("<c:date1904/>", true, "1/1/2024"),
+        ] {
+            let c = category_chart(cat, ax, extra);
+            assert_eq!((c.date_1904, c.category_label(0).as_str()), (date_1904, excel), "{extra}");
+        }
     }
 
     #[test]

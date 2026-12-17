@@ -20,7 +20,7 @@ version 4, entries of `INLINE_MAX` (8 KiB) or more follow the JSON after `BLOB_M
 | Member | Type | Written |
 |---|---|---|
 | `format` | `String` | `"vectorcraft"`, or `"drawcraft"` in versions 1 and 2 |
-| `version` | `u32` | 1 to `VERSION` (4) |
+| `version` | `u32` | 1 to `VERSION` (5); live stars in the document from `LIVE_STAR_SINCE` (5) |
 | `generator` | `Option<String>` | `"VectorCraft <app version>"` |
 | `preview` | `Option<Image>` | a PNG of the first artboard, at most `PREVIEW_MAX` (256) pixels on its longer side |
 | `profiles` | `BTreeMap<String, Image>` | ICC files by profile name, when there are any |
@@ -97,7 +97,7 @@ let pdf = file.pdf.map(|p| entries.bytes(&p)).transpose()?.flatten();
 - `base64::decode` does not check the unused bits before the padding: `Zh==` decodes like `Zg==`,
   as in VectorCraft's own decoder.
 - `File::tail()`, or `Tail::new(version)`, places each entry with `Tail::image`: after the JSON
-  for version 4 and entries of at least `INLINE_MAX` bytes, inline otherwise. `Tail::write_to`
+  for version 4 or later and entries of at least `INLINE_MAX` bytes, inline otherwise. `Tail::write_to`
   writes the marker and the entries.
 - `base64::encode`, `decode` and `decoded_len` handle the `data` members.
 - `Image::len_with_check` and `bytes_at_most_with_check` accept a fallible checkpoint called
@@ -109,14 +109,12 @@ Size limits on the JSON and on decompression stay with each reader.
 
 ## Testing
 
-`cargo test -p craft-vectorcraft-format` runs `tests/envelope.rs`, which compares files written
-through `File` and `Tail` with JSON written out by hand in VectorCraft's layout (compact and
-pretty, version 4 with data after the JSON, version 2 under the former name), reads them back,
-and checks `split_tail`, `marker_at`, `sniff` on plain, gzip and truncated gzip input, the limits
-`Entries` and `Image::bytes` put on the bytes copied, members of the wrong shape or repeated, the
-array form, the format and version checks of `File::read` and `Contents::read`, and the base64
-vectors of RFC 4648. The doctests check that the public structs and `ReadError` cannot be built or
-matched exhaustively from another crate.
+`cargo test -p craft-vectorcraft-format` runs `tests/envelope.rs`, which reads back files written
+through `File` and `Tail` (compact and pretty, version 4 with data after the JSON, version 2
+under the former name) and checks `split_tail`, `sniff` on plain, gzip and truncated gzip input,
+the limits `Entries` and `Image::bytes` put on the bytes copied, the array form, and the format
+and version checks of `File::read` and `Contents::read`. A unit test in `src/base64.rs` checks the
+base64 vectors of RFC 4648.
 
 `.github/workflows/vectorcraft-format.yml` runs fmt, clippy and the tests on Linux and Windows,
 and a `wasm32-unknown-unknown` check.

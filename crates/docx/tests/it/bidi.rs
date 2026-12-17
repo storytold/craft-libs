@@ -500,7 +500,7 @@ fn a_tracked_changes_before_copy_is_marked_by_its_own_formatting() {
     let cs = |on: bool| CharProps { cs: Some(on), ..Default::default() };
     sheet.upsert(Style { id: "Normal".into(), name: "Normal".into(), kind: StyleKind::Paragraph, chr: cs(true), ..Default::default() });
     sheet.upsert(Style { id: "CsOff".into(), name: "CsOff".into(), kind: StyleKind::Character, chr: cs(false), ..Default::default() });
-    d.revisions.push(Revision { kind: RevisionKind::Insert, author: "A".into(), date: String::new(), move_name: None });
+    d.revisions.push(Revision { kind: RevisionKind::Insert, author: "A".into(), date: String::new(), move_name: None, date_utc: None });
     let run = CharProps { style: Some("CsOff".into()), fmt_change: PropChange::boxed(0, CharProps::default()), ..Default::default() };
     d.body = vec![para_block(Paragraph::with_text("ABC", run))];
     let xml = document_xml(&craft_docx::write(&d).unwrap());
@@ -536,7 +536,7 @@ fn a_tracked_changes_before_copy_is_marked_where_only_it_needs_it() {
         chr: CharProps { cs: Some(true), ..Default::default() },
         ..Default::default()
     });
-    d.revisions.push(Revision { kind: RevisionKind::Insert, author: "A".into(), date: String::new(), move_name: None });
+    d.revisions.push(Revision { kind: RevisionKind::Insert, author: "A".into(), date: String::new(), move_name: None, date_utc: None });
     let before = CharProps { style: Some("CsOn".into()), ..Default::default() };
     let run = CharProps { fmt_change: PropChange::boxed(0, before), ..Default::default() };
     d.body = vec![para_block(Paragraph::with_text("\u{0E17} ABC", run))];
@@ -607,7 +607,7 @@ fn marked_thai_keeps_the_font_size_bold_and_italic_it_was_drawn_with() {
     let mut d = Document::new();
     std::sync::Arc::make_mut(&mut d.styles).default_chr.size = Some(14.0);
     std::sync::Arc::make_mut(&mut d.styles).default_chr.size_cs = None;
-    d.revisions.push(Revision { kind: RevisionKind::Insert, author: "A".into(), date: String::new(), move_name: None });
+    d.revisions.push(Revision { kind: RevisionKind::Insert, author: "A".into(), date: String::new(), move_name: None, date_utc: None });
     let direct = CharProps { font: Some("Leelawadee UI".into()), bold: Some(true), italic: Some(true), ..Default::default() };
     let tracked = CharProps { fmt_change: PropChange::boxed(0, CharProps { size: Some(20.0), ..Default::default() }), ..Default::default() };
     d.body = vec![para_block(Paragraph::with_text("ตัวหนา", direct)), para_block(Paragraph::with_text("ติดตาม", tracked))];
