@@ -161,7 +161,9 @@ fn assert_article_blocks(ps: &[Para]) {
     assert!(ps.iter().any(|p| p.text() == "    println!(\"{}\", 1 % 2);"));
     assert_eq!(find("A table.").align, Some(Align::Center));
     let second = ps.iter().find(|p| p.text().starts_with("A second")).unwrap();
-    assert!(second.text().contains("footnote (The note.) and a link."), "{}", second.text());
+    assert!(second.text().contains("footnote and a link."), "{}", second.text());
+    let note = second.inlines.iter().find_map(|i| if let Inline::Note { blocks, .. } = i { Some(blocks) } else { None });
+    assert!(matches!(note.map(Vec::as_slice), Some([FBlock::Para(p)]) if p.text() == "The note."), "{note:?}");
     assert!(second.inlines.iter().any(|i| matches!(i, Inline::Text(t, f) if t == "link" && f.link.as_deref() == Some("https://example.com"))));
     assert!(!second.text().contains("comment"));
 }
@@ -699,4 +701,50 @@ fn a_starred_line_break_shows_no_star() {
     let Some(FBlock::Table(t)) = flow.blocks.first() else { panic!("{:?}", flow.blocks) };
     assert_eq!(t.rows.len(), 2, "{t:?}");
     assert_eq!(t.rows[1].iter().map(|c| c.text().trim().to_string()).collect::<Vec<_>>(), ["c", "d"]);
+}
+
+/// The note's paragraphs, from the first paragraph holding a note.
+fn note_paras(src: &str) -> Vec<String> {
+    let ps = paras(src);
+    let blocks = ps.iter().flat_map(|p| &p.inlines).find_map(|i| if let Inline::Note { blocks, .. } = i { Some(blocks.clone()) } else { None });
+    blocks.unwrap_or_default().iter().filter_map(|b| if let FBlock::Para(p) = b { Some(p.text()) } else { None }).collect()
+}
+
+#[test]
+fn a_footnote_is_read_as_a_note() {
+    let ps = paras(r"Main text.\footnote{A note with $x^2$.} More text.");
+    assert_eq!(ps[0].text(), "Main text. More text.");
+    assert_eq!(note_paras(r"Main text.\footnote{A note with $x^2$.} More text."), ["A note with x^2."]);
+    // A margin note has no note of its own in the flow: it stays in parentheses.
+    assert_eq!(texts(r"Main\marginpar{side} text."), ["Main (side) text."]);
+}
+
+#[test]
+fn notes_are_written_as_footnotes() {
+    let tex = export(&import(br"Main text.\footnote{A \textbf{bold} note with $x^2$.\par Its second paragraph.} More text."));
+    assert!(tex.contains(r"Main text.\footnote{A \textbf{bold} note with $x^2$.\par"), "{tex}");
+    assert!(tex.contains(r"Its second paragraph.} More text."), "{tex}");
+    let back = note_paras(&tex);
+    assert_eq!(back, ["A bold note with x^2.", "Its second paragraph."]);
+    assert!(tex.contains("\\usepackage{hyperref}"), "{tex}");
+}
+
+#[test]
+fn notes_in_tables_and_headings_follow_them() {
+    let tex = export(&import(br"\begin{tabular}{l}A\footnote{In a cell.} \\ \end{tabular}"));
+    assert!(tex.contains(r"A\footnotemark{}"), "{tex}");
+    assert!(tex.contains(r"\usepackage[hyperfootnotes=false]{hyperref}"), "{tex}");
+    assert!(tex.contains("\\end{tabular}\n\\addtocounter{footnote}{-1}\n\\stepcounter{footnote}\\footnotetext{In a cell.}"), "{tex}");
+    let tex = export(&import(br"\section{Intro\footnote{One.\par Two.}} Body."));
+    assert!(
+        tex.contains("\\section*{Intro\\footnotemark{}}\n\\addtocounter{footnote}{-1}\n\\stepcounter{footnote}\\footnotetext{One.\\par"),
+        "{tex}"
+    );
+}
+
+#[test]
+fn notes_in_notes_titles_and_authors_stay_text() {
+    assert_eq!(note_paras(r"A\footnote{Outer\footnote{Inner.} done.} b"), ["Outer (Inner.) done."]);
+    let flow = parse(r"\title{T\footnote{x}}\author{Ann\footnote{Univ X.}}\begin{document}\maketitle\end{document}");
+    assert_eq!((flow.meta.title.as_str(), flow.meta.author.as_str()), ("T (x)", "Ann (Univ X.)"));
 }
