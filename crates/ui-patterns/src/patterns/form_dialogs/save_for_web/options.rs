@@ -10,13 +10,13 @@ use crate::runtime::requests::ColorRequest;
 
 use crate::buttons::{Button, IconButton};
 use crate::choice::{CellMarks, Checkbox, Swatch, SwatchTable};
-use crate::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger, clicked};
+use crate::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, clicked};
 
 use crate::display::{Shade, Text};
 use crate::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 
 use super::model::set_pixels;
-use crate::layout_components::Row;
+use crate::layout_components::{Row, Stack};
 use crate::menu::{Menu, MenuItem};
 use crate::patterns::form_dialogs::{LinkedSize, Resample, resize_from_scale};
 use crate::patterns::presets::{
@@ -134,29 +134,35 @@ pub(super) struct Asked {
 pub(super) fn show(ui: &mut Ui, kit: &Kit<'_>, options: &mut SaveForWebOptions, live: &mut Live, asked: &mut Asked) {
     let Kit { words, sizing, units, has_slices, document, .. } = *kit;
     let vector = matches!(document, WebDocument::Vector { .. });
-    FieldGroup::new(words.settings.clone()).show(ui, |ui, _| {
-        preset_row(ui, kit, options, live, asked);
-        if kit.optimize {
-            optimize_rows(ui, kit, options, live, asked);
-        }
-        format_row(ui, kit, options);
-        format_options(ui, kit, options);
+    FieldGroup::new(words.settings.clone()).gap(Gap::Section).show(ui, |ui, _| {
+        Stack::new().sizing(Sizing::FillWidth).id_salt("presets").show(ui, |ui, _| {
+            preset_row(ui, kit, options, live, asked);
+            if kit.optimize {
+                optimize_rows(ui, kit, options, live, asked);
+            }
+        });
+        Stack::new().sizing(Sizing::FillWidth).id_salt("encoding").show(ui, |ui, _| {
+            format_row(ui, kit, options);
+            format_options(ui, kit, options);
+        });
         if options.format.indexed() {
             color_table_section(ui, kit, live, asked);
         }
-        if options.has_matte() {
-            matte_row(ui, words, options, &mut asked.color);
-        }
-        if let Some(on) = check(ui, &words.convert_srgb, "srgb", options.convert_srgb) {
-            options.convert_srgb = on;
-        }
-        metadata_row(ui, words, options);
-        if vector {
-            output_row(ui, words, options);
-        }
-        if has_slices {
-            slices_rows(ui, words, options, vector);
-        }
+        Stack::new().sizing(Sizing::FillWidth).id_salt("output").show(ui, |ui, _| {
+            if options.has_matte() {
+                matte_row(ui, words, options, &mut asked.color);
+            }
+            if let Some(on) = check(ui, &words.convert_srgb, "srgb", options.convert_srgb) {
+                options.convert_srgb = on;
+            }
+            metadata_row(ui, words, options);
+            if vector {
+                output_row(ui, words, options);
+            }
+            if has_slices {
+                slices_rows(ui, words, options, vector);
+            }
+        });
         size_section(ui, words, sizing, units, &mut live.link, options, document);
     });
 }

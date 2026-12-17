@@ -1158,11 +1158,9 @@ impl<'a> ClipLane<'a> {
             }
         }
         if !self.locked {
-            if !self.transitions.is_empty() {
-                events.transitions = self.spans().update(Self::transition_row(lane, look), axis, look, cx);
-                // A span's own secondary click (`TransitionSpanEvents::context`) opens the transition's menu.
-                events.context = events.transitions.context.map(|(id, rect, pointer)| (ContextTarget::Transition(id), rect, pointer));
-            }
+            events.transitions = self.spans().update(Self::transition_row(lane, look), axis, look, cx);
+            // A span's own secondary click (`TransitionSpanEvents::context`) opens the transition's menu.
+            events.context = events.transitions.context.map(|(id, rect, pointer)| (ContextTarget::Transition(id), rect, pointer));
             self.run_lines(cx, axis, look, &geometry, &mut events);
         }
         self.run_picks(cx, &geometry, &mut events);

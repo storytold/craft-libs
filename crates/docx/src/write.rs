@@ -18,13 +18,13 @@ pub(crate) use story::written_toc_span;
 mod watermark;
 mod wordart;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use craft_wordmodel::ParaProps;
 use craft_wordmodel::numbering::{Level, LevelSuffix};
 use craft_wordmodel::props::VAlign;
 use craft_wordmodel::styles::{Style, StyleKind, TablePart};
-use craft_wordmodel::{Blocks, Document, PartKind};
+use craft_wordmodel::{Blocks, Document, InlineObject, PartKind};
 
 use crate::package::{MAX_VBA_RELATED, VBA_PROJECT_PART, VBA_RELATED, rt, zip_entries};
 use crate::xml::{self, W};
@@ -107,6 +107,92 @@ pub(crate) fn stacking(doc: &Document) -> (u32, BTreeMap<u32, u32>) {
     (zmap.values().last().copied().unwrap_or(FIRST_Z), zmap)
 }
 
+/// The annotations' `w:id`s (ISO/IEC 29500-1 §17.13.4–§17.13.6), one number space for every kind.
+/// Comments keep the model's own ids, and so do editable ranges unless a comment has the same one.
+/// Revisions, move ranges, bookmarks and those editable ranges get fresh ids from the numbers left
+/// free, so no two annotations of different kinds share an id (#3307).
+pub(crate) struct AnnotationIds {
+    /// The ids the document's comments and editable ranges keep.
+    kept: BTreeSet<u32>,
+    /// The lowest number a fresh id may take; past `u32::MAX` when none is left.
+    next: u64,
+    /// Editable ranges' fresh ids, by model id, for those whose id a comment has.
+    perms: BTreeMap<u32, u32>,
+}
+
+impl AnnotationIds {
+    pub(crate) fn new(doc: &Document) -> Self {
+        let comments: BTreeSet<u32> = doc.comments.keys().copied().collect();
+        let mut kept = comments.clone();
+        // Every story the writer writes: the body, the parts (headers, notes, comments, text
+        // boxes), the note separators and the building blocks.
+        let separators = [&doc.footnote_separators, &doc.endnote_separators]
+            .into_iter()
+            .flat_map(|s| [&s.separator, &s.continuation_separator, &s.continuation_notice])
+            .flatten();
+        let stories =
+            std::iter::once(&doc.body).chain(doc.parts.values().map(|p| &p.blocks)).chain(separators).chain(doc.glossary.iter().map(|e| &e.blocks));
+        let mut perms = BTreeSet::new();
+        for b in stories.flat_map(|blocks| blocks.iter()) {
+            craft_wordmodel::walk::each_para(b, 0, &mut |p| {
+                for o in &p.objects {
+                    if let InlineObject::PermStart { id, .. } | InlineObject::PermEnd { id } = o {
+                        perms.insert(*id);
+                    }
+                }
+            });
+        }
+        kept.extend(perms.iter().copied());
+        // Fresh ids start at 1, where revisions were numbered before #3307.
+        let mut ids = Self { kept, next: 1, perms: BTreeMap::new() };
+        // Kept above, so no fresh id takes the number either kind has.
+        let clashing: Vec<u32> = ids.kept.iter().copied().filter(|id| comments.contains(id) && perms.contains(id)).collect();
+        for id in clashing {
+            let fresh = ids.fresh();
+            ids.perms.insert(id, fresh);
+        }
+        ids
+    }
+
+    /// The `w:id` an editable range is written with.
+    pub(crate) fn perm(&self, id: u32) -> u32 {
+        self.perms.get(&id).copied().unwrap_or(id)
+    }
+
+    /// A fresh id: the lowest number from 1 that no comment, editable range or earlier fresh id has. In the
+    /// unreachable case of every `u32` being used, `u32::MAX` again rather than a wrapped id.
+    pub(crate) fn fresh(&mut self) -> u32 {
+        while let Ok(id) = u32::try_from(self.next) {
+            self.next += 1;
+            if !self.kept.contains(&id) {
+                return id;
+            }
+        }
+        u32::MAX
+    }
+}
+
+/// Which runs can still supply the note's number. Use the same classification when looking
+/// ahead and when writing: an insertion that was itself deleted belongs to neither view.
+#[derive(Default)]
+struct NoteMarks {
+    unchanged: bool,
+    inserted: bool,
+    deleted: bool,
+    transient: bool,
+}
+
+impl NoteMarks {
+    fn slot(&mut self, props: &craft_wordmodel::props::CharProps) -> &mut bool {
+        match (props.ins, props.del) {
+            (None, None) => &mut self.unchanged,
+            (Some(_), None) => &mut self.inserted,
+            (None, Some(_)) => &mut self.deleted,
+            (Some(_), Some(_)) => &mut self.transient,
+        }
+    }
+}
+
 pub(crate) struct Writer<'d> {
     doc: &'d Document,
     /// Numbered display equations written so far (automatic numbers are written as text).
@@ -114,7 +200,8 @@ pub(crate) struct Writer<'d> {
     /// Media key → file name under `word/media/`.
     media_files: BTreeMap<String, String>,
     bookmarks: HashMap<String, u32>,
-    next_rev_id: u32,
+    /// The `w:id`s revisions, move ranges and bookmarks are given (see [`AnnotationIds`]).
+    ids: AnnotationIds,
     /// Move ranges open in the output: (revision, range `w:id`, destination?).
     open_moves: Vec<(u32, String, bool)>,
     docpr: u32,
@@ -144,10 +231,13 @@ pub(crate) struct Writer<'d> {
     pending_watermark: Option<String>,
     /// Paragraphs that need a `w14:paraId` (last paragraph of each comment), by address.
     para_ids: HashMap<usize, String>,
+    /// The `w14:paraId` for the paragraph added after a comment that doesn't end in one.
+    trailing_para_id: Option<String>,
     /// A note reference mark to put at the start of the next paragraph.
     pending_mark: Option<&'static str>,
-    /// The note being written (is footnote, part id): its reference to itself is the mark above.
+    /// The note being written (is footnote, part id) and its remaining reference marks.
     current_note: Option<(bool, u32)>,
+    note_marks: NoteMarks,
     /// Writing a TOC heading: its TOC field is held back so the entries become the field's result.
     toc_hold_end: bool,
     /// The held TOC field and its run props, opened in the first entry as Word does.
@@ -170,6 +260,13 @@ pub(crate) struct Writer<'d> {
     /// Linked text boxes: part id → (`wps:txbx`/`wps:linkedTxbx` id, seq; 0 for the box holding
     /// the text).
     txbx_links: HashMap<u32, (u32, u32)>,
+    /// The deletion of the shape whose `wps:wsp` is written next: its text box goes with it, so
+    /// the box's text is written deleted by the same revision. Taken by `wsp`.
+    box_del: Option<u32>,
+    /// The deletion of the group whose members are being written: a member shape's text box
+    /// goes with the group, so `write_group_members` arms `box_del` from it before each member
+    /// shape. Set by `write_group` for the duration of its member writing.
+    group_del: Option<u32>,
 }
 
 const CT_WML: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
@@ -240,8 +337,12 @@ impl Writer<'_> {
     }
 
     fn bookmark_id(&mut self, name: &str) -> String {
-        let n = self.bookmarks.len() as u32;
-        self.bookmarks.entry(name.to_string()).or_insert(n).to_string()
+        if let Some(id) = self.bookmarks.get(name) {
+            return id.to_string();
+        }
+        let id = self.ids.fresh();
+        self.bookmarks.insert(name.to_string(), id);
+        id.to_string()
     }
 
     fn note_id(&mut self, part: u32, foot: bool) -> String {
@@ -278,29 +379,56 @@ impl Writer<'_> {
         self.para_ids.get(&(p as *const _ as usize)).cloned()
     }
 
+    fn note_mark(foot: bool) -> &'static str {
+        if foot { "w:footnoteRef" } else { "w:endnoteRef" }
+    }
+
+    /// Match the note's own references to their runs in one pass, including in table cells.
+    fn find_note_marks(&mut self, p: &craft_wordmodel::Paragraph) {
+        if self.note_marks.unchanged || p.objects.is_empty() {
+            return;
+        }
+        let mut runs = p.run_ranges().peekable();
+        for (at, o) in p.objects_with_offsets() {
+            let craft_wordmodel::InlineObject::NoteRef { kind, id, .. } = o else { continue };
+            if self.current_note != Some((*kind == craft_wordmodel::para::NoteKind::Footnote, *id)) {
+                continue;
+            }
+            while runs.peek().is_some_and(|(r, _)| r.end <= at) {
+                runs.next();
+            }
+            let Some((_, props)) = runs.peek() else { break };
+            *self.note_marks.slot(props) = true;
+            if self.note_marks.unchanged {
+                break;
+            }
+        }
+    }
+
     /// Whether the note being written is cited only with a custom mark, which its text holds as
     /// plain text.
     fn custom_marked_note(&self) -> bool {
         self.current_note.is_some_and(|note| !self.numbered_notes.contains(&note))
     }
 
-    /// Whether `p` holds a reference to the note being written.
-    fn holds_own_ref(&self, p: &craft_wordmodel::Paragraph) -> bool {
-        let Some((foot, id)) = self.current_note else { return false };
-        p.objects.iter().any(|o| match o {
-            craft_wordmodel::InlineObject::NoteRef { kind, id: nid, .. } => {
-                *nid == id && (*kind == craft_wordmodel::para::NoteKind::Footnote) == foot
-            }
-            _ => false,
-        })
-    }
-
-    /// Note stories: the first paragraph starts with the note's own reference mark, unless the
-    /// note is cited only with a custom mark.
+    /// An unchanged mark serves both the original and final text. Otherwise keep the first
+    /// deletion and insertion separately, so rejecting or accepting changes keeps the number
+    /// in its paragraph. Keep a transient mark only if it is the only kind present.
     fn note_blocks(&mut self, w: &mut W, blocks: &Blocks, rels: &mut PartRels, foot: bool, part: u32) {
-        self.pending_mark = Some(if foot { "w:footnoteRef" } else { "w:endnoteRef" });
         self.current_note = Some((foot, part));
+        for b in blocks {
+            craft_wordmodel::walk::each_para(b, 0, &mut |p| self.find_note_marks(p));
+        }
+        let marks = &mut self.note_marks;
+        if marks.unchanged {
+            *marks = NoteMarks { unchanged: true, ..Default::default() };
+        } else if marks.inserted || marks.deleted {
+            marks.transient = false;
+        } else if !marks.transient && !self.custom_marked_note() {
+            self.pending_mark = Some(Self::note_mark(foot));
+        }
         self.blocks(w, blocks, rels, false, 0);
+        self.note_marks = NoteMarks::default();
         self.current_note = None;
         self.pending_mark = None;
     }

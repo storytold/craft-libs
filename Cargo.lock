@@ -1784,9 +1784,11 @@ dependencies = [
  "craft-figma-rest",
  "craft-file-formats",
  "craft-file-import",
+ "craft-fill-blend",
  "craft-flags",
  "craft-flow",
  "craft-font-catalog",
+ "craft-font-features",
  "craft-font-manager",
  "craft-font-os-windows",
  "craft-font-store",
@@ -1818,6 +1820,7 @@ dependencies = [
  "craft-image-codecs",
  "craft-imaging",
  "craft-indd",
+ "craft-insv",
  "craft-ipc",
  "craft-ipp",
  "craft-java-class",
@@ -2432,6 +2435,7 @@ dependencies = [
 name = "craft-develop"
 version = "0.1.0"
 dependencies = [
+ "craft-cms",
  "craft-color",
  "craft-color-transform",
  "craft-crop-geom",
@@ -2804,6 +2808,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-fill-blend"
+version = "0.1.0"
+
+[[package]]
 name = "craft-flags"
 version = "0.1.0"
 dependencies = [
@@ -2827,6 +2835,7 @@ name = "craft-font-catalog"
 version = "0.1.0"
 dependencies = [
  "craft-font-os-windows",
+ "encoding_rs",
  "fontique",
  "harfrust 0.13.3",
  "kurbo",
@@ -2837,6 +2846,10 @@ dependencies = [
  "windows-registry",
  "write-fonts 0.54.1",
 ]
+
+[[package]]
+name = "craft-font-features"
+version = "0.1.0"
 
 [[package]]
 name = "craft-font-manager"
@@ -3126,6 +3139,7 @@ dependencies = [
  "brotli 9.1.1",
  "brotli-decompressor 6.3.1",
  "chrono",
+ "craft-testkit",
  "fixed_decimal",
  "icu_calendar",
  "icu_collator",
@@ -3144,6 +3158,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "sys-locale",
  "unicode-bidi",
+ "wasmi",
  "windows-registry",
  "writeable",
 ]
@@ -3252,6 +3267,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-insv"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+]
+
+[[package]]
 name = "craft-ipc"
 version = "0.1.0"
 dependencies = [
@@ -3335,6 +3357,7 @@ dependencies = [
  "craft-settings",
  "craft-tracked",
  "craft-ui-macros",
+ "craft-win32",
  "craft-xml",
  "egui",
  "global-hotkey",
@@ -3375,6 +3398,7 @@ name = "craft-layers"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
+ "craft-host",
  "craft-i18n",
  "craft-keymap",
  "craft-theme",
@@ -3961,7 +3985,6 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
  "web-sys",
- "web-time",
  "winapi-util",
  "windows",
  "wl-clipboard-rs",
@@ -4595,6 +4618,7 @@ dependencies = [
  "craft-behavior",
  "craft-font-manager",
  "craft-host",
+ "craft-i18n",
  "craft-keymap",
  "craft-theme",
  "craft-ui",
@@ -14707,7 +14731,7 @@ dependencies = [
 [[package]]
 name = "winprint"
 version = "0.2.1"
-source = "git+https://github.com/storytold/winprint.rs?rev=ec99944368d268c88e65fa9372312e7d89b3db2a#ec99944368d268c88e65fa9372312e7d89b3db2a"
+source = "git+https://github.com/storytold/winprint.rs?rev=953f1ae5e4316d864585b89f69fbf0fab57db7c5#953f1ae5e4316d864585b89f69fbf0fab57db7c5"
 dependencies = [
  "fmt-derive",
  "scopeguard",

@@ -32,6 +32,7 @@ use std::path::PathBuf;
 /// ```ignore
 /// let mut web = HostedSaveForWeb::new("poster.psd", PixelSize::new(1200, 800), original).animation(Animation::new(12, 24.0));
 /// // each pass: for want in web.wanted_variants() { encode(want) -> web.set_variant(variant) }
+/// // when web.frame() changed: web.set_original(picture of that frame)
 /// // host.take_color_request() -> picker -> host.answer_color(id, MATTE_COLOR_KEY, color)
 /// // web.pick_path() -> file dialog -> web.answer_path(key, path)
 /// ```
@@ -287,14 +288,15 @@ impl HostedSaveForWeb {
         self.frame
     }
 
+    /// Shows `original` in the Original pane from the next pass, for example the document at a new
+    /// [`frame`](Self::frame) of its animation.
+    pub fn set_original(&mut self, original: SizedTexture) {
+        self.pictures.original = Some(original);
+    }
+
     /// The panes to encode when they changed since the last call.
     pub fn wanted_variants(&mut self) -> Vec<WantedVariant> {
         std::mem::take(&mut self.wanted)
-    }
-
-    /// The Original pane's picture from the next pass, for a document the app has rendered anew.
-    pub fn set_original(&mut self, original: SizedTexture) {
-        self.pictures.original = Some(original);
     }
 
     /// An encoded pane; one for an older revision than the last asked for is dropped.
