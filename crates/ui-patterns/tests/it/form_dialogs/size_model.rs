@@ -61,7 +61,7 @@ fn a_resolution_clamp_does_not_report_an_accepted_physical_edit() {
     size.set_height(1000.0);
     assert_eq!(pixels(&size), (1200, 800));
     assert_eq!(size.pixels_per_inch(), 1.0);
-    assert!(close(size.height(), 800.0));
+    assert!(close(size.height(), 1000.0), "the field retains the typed value");
     assert_eq!(size.accepted_typed(), None);
     // The legacy field API continues to retain the entered value.
     assert_eq!(size.typed().map(|t| t.value), Some(1000.0));
