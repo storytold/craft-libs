@@ -31,7 +31,9 @@ pub use preview::{
 
 mod size_model;
 
-pub use size_model::{LinkedSize, MAX_DOCUMENT_SIDE, SizeError, resize_from_scale, resize_from_side};
+pub use size_model::{
+    EXPORT_MAX_SCALE, LinkedSize, MAX_DOCUMENT_SIDE, SizeError, TypedSide, resize_from_scale, resize_from_scale_up_to, resize_from_side,
+};
 
 pub(crate) mod bug_report;
 pub(crate) mod list_manager;
@@ -97,10 +99,11 @@ pub use navigator_options::{NAVIGATOR_PROXY_COLOR_KEY, NavigatorOptionsDialog, N
 pub(crate) mod export;
 
 pub use export::{
-    DdsCompression, DdsOptions, ExportAsDialog, ExportAsOutput, ExportAsResult, ExportFormat, ExportFormatDefaults, ExportMetadata, ExportOptions,
-    ExportOptionsKind, ExportOutput, ExportPreview, ExportProfile, ExportSize, ExportWords, FormatOptions, FormatOptionsDialog, FormatOptionsOutput,
-    FormatOptionsWords, HostedExportAs, HostedFormatOptions, JpegFormat, JpegOptions, JpegPreset, OutputPathOutput, OutputPathRow, OutputPathWords,
-    ScaleRow, ScaleSize, SizeEstimate, TargaOptions, TiffCompression, TiffOptions, jpeg_quality_percent,
+    DdsCompression, DdsOptions, ExportAsDialog, ExportAsOutput, ExportAsResult, ExportAsset, ExportAssetOutput, ExportFormat, ExportFormatDefaults,
+    ExportMetadata, ExportOptions, ExportOptionsKind, ExportOutput, ExportPreview, ExportProfile, ExportSize, ExportWords, FormatOptions,
+    FormatOptionsDialog, FormatOptionsOutput, FormatOptionsWords, HostedExportAs, HostedFormatOptions, JpegFormat, JpegOptions, JpegPreset,
+    OutputPathOutput, OutputPathRow, OutputPathWords, ScaleRow, ScaleSize, SizeEstimate, TargaOptions, TiffCompression, TiffOptions,
+    jpeg_quality_percent,
 };
 
 // Save PDF.

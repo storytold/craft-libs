@@ -1,15 +1,15 @@
 //! [`PerspectiveCropQuad`]: the Perspective Crop tool's quad, a canvas control. Its corners and its inside are parts in
 //! the canvas's arena; the perspective grid shows while the quad can be committed.
 
-use craft_behavior::geometry::{Homography, screen_step};
-use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
+use craft_behavior::geometry::{Homography, SnapSuspend, screen_step};
+use craft_behavior::kurbo::{Point, Rect as DocRect, Size, Vec2 as DocVec};
 use craft_behavior::{
     CanvasView, CursorIcon, HitLevel, HitPriority, HitShape, Intent, Metrics, NavShape, PaintedCursor, PartKey, PartRef, PointerButton, PressPhase,
     Roving, Sense,
 };
 use craft_keymap::Mods;
 use craft_theme::variant::Tone;
-use craft_ui::canvas::{CanvasSpace, CropShield, NUDGE, NUDGE_FAR, canvas_space, paint_outside};
+use craft_ui::canvas::{CanvasSpace, CropShield, NUDGE, NUDGE_FAR, Snap, canvas_snap, canvas_space, paint_outside};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props as _, Remember as _, Role, Styled as _, WordSetCx as _,
@@ -116,6 +116,10 @@ struct Report {
 ///
 /// - The corner nearest the pointer within its reach moves alone, keeping the press offset; inside moves the quad. A
 ///   press elsewhere reaches the tool.
+/// - While the canvas snaps to document bounds, a dragged corner within eight screen points of a document edge on an
+///   axis lands on that edge instead of keeping the press offset there; the reach is measured on screen along each
+///   axis, so it is the same on a view whose document unit is not square. Ctrl (⌘ on the Mac) held at a step inverts
+///   View > Snap for that step; it changes nothing else about the drag.
 /// - Shift on a corner drag keeps the axis the pointer moved less along; Alt on a corner of an upright quad moves the
 ///   neighbouring corners too, so it stays a rectangle.
 /// - With a `shield` the document outside a valid quad is dimmed, under the grid.
@@ -204,6 +208,36 @@ fn upright(q: &[Point; 4]) -> bool {
     same(q[0].y, q[1].y) && same(q[1].x, q[2].x) && same(q[2].y, q[3].y) && same(q[3].x, q[0].x)
 }
 
+/// Snaps the dragged corner of a Perspective Crop to the nearest document edge on each axis.
+/// The handle and box end reach eight screen points on each axis, at that axis's zoom, so a view whose document unit
+/// is not square reaches as far on screen along x as along y; new-box presses keep the canvas's usual reach.
+pub(super) fn snap_dragged_corner(point: Point, document: Option<Size>, view: &CanvasView) -> Point {
+    let Some(size) = document else { return point };
+    let axis = |position: f64, length: f64, reach: f64| {
+        if !length.is_finite() || length <= 0.0 {
+            return position;
+        }
+        let edge = if position <= length / 2.0 { 0.0 } else { length };
+        if (position - edge).abs() <= reach { edge } else { position }
+    };
+    Point::new(axis(point.x, size.width, 8.0 / view.zoom_x()), axis(point.y, size.height, view.doc_len(8.0)))
+}
+
+/// Whether a handle drag with `mods` held at this step snaps to the document bounds, which needs View > Snap To >
+/// Document Bounds on. With the Control suspend key (the default), Ctrl (⌘ on the Mac, `Mods::cmd`) inverts View >
+/// Snap for the step: Snap on with it held does not snap, Snap off with it held does. Any other suspend key only
+/// suspends snapping, as on other drags.
+fn handle_snaps(snap: &Snap, mods: Mods) -> bool {
+    let options = snap.options();
+    if !options.document_bounds {
+        return false;
+    }
+    match options.suspend {
+        SnapSuspend::Control => options.on != mods.cmd,
+        _ => snap.reach(mods, false).is_some(),
+    }
+}
+
 /// The quad a drag gives with the pointer at document point `to` and `mods` held at this step; it reads only the
 /// step's own modifiers, so a released key puts the quad back as the press had it.
 ///
@@ -211,13 +245,14 @@ fn upright(q: &[Point; 4]) -> bool {
 /// - Alt on a corner of an upright quad moves the two neighbouring corners one coordinate each, so it stays a
 ///   rectangle. The corners stay as they lie when the corner passes the opposite one, so the box flips. A skewed
 ///   quad's corner moves alone.
-fn dragged(drag: &Drag, to: Point, mods: Mods) -> [Point; 4] {
+fn dragged(drag: &Drag, to: Point, mods: Mods, snap: impl FnOnce(Point) -> Point) -> [Point; 4] {
     match drag.grab {
         Grab::Corner { index, offset } => {
             let from = drag.at_press[index];
-            let mut target = to - offset;
+            let raw = to - offset;
+            let mut target = snap(raw);
             if mods.shift {
-                if (target.x - from.x).abs() >= (target.y - from.y).abs() {
+                if (raw.x - from.x).abs() >= (raw.y - from.y).abs() {
                     target.y = from.y;
                 } else {
                     target.x = from.x;
@@ -291,8 +326,15 @@ impl PerspectiveCropQuad<'_> {
     }
 
     /// Follows the pointer at screen point `pos`, inside `bounds`.
-    fn step(cx: &mut Cx<'_, Self>, view: &CanvasView, drag: &Drag, pos: Pos2, mods: Mods, bounds: Option<DocRect>) {
-        let next = clamped(&drag.at_press, dragged(drag, view.to_doc(pos), mods), drag.grab, bounds);
+    fn step(cx: &mut Cx<'_, Self>, space: &CanvasSpace, drag: &Drag, pos: Pos2, mods: Mods, bounds: Option<DocRect>) {
+        let snap = |point| {
+            if canvas_snap(&cx.env).is_some_and(|snap| handle_snaps(&snap, mods)) {
+                snap_dragged_corner(point, space.document(), &space.view)
+            } else {
+                point
+            }
+        };
+        let next = clamped(&drag.at_press, dragged(drag, space.view.to_doc(pos), mods, snap), drag.grab, bounds);
         if finite(&next) {
             cx.propose(Some(next));
         }
@@ -394,12 +436,12 @@ impl Component for PerspectiveCropQuad<'_> {
             match press.phase {
                 PressPhase::DragStart { start, pos, .. } if start.button == PointerButton::Primary => {
                     let drag = Self::begin(cx, &view, quad, corner, start.origin);
-                    Self::step(cx, &view, &drag, pos, mods, bounds);
+                    Self::step(cx, &space, &drag, pos, mods, bounds);
                     live.drag = Some(drag);
                 }
                 PressPhase::Drag { pos, .. } => {
                     if let Some(drag) = live.drag {
-                        Self::step(cx, &view, &drag, pos, mods, bounds);
+                        Self::step(cx, &space, &drag, pos, mods, bounds);
                     }
                 }
                 PressPhase::Release { start, pos, click: false, .. } => {
@@ -410,7 +452,7 @@ impl Component for PerspectiveCropQuad<'_> {
                         None => None,
                     };
                     if let Some(drag) = drag {
-                        Self::step(cx, &view, &drag, pos, mods, bounds);
+                        Self::step(cx, &space, &drag, pos, mods, bounds);
                         cx.commit();
                     }
                 }

@@ -158,9 +158,10 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     let RailSizes { width, button } = rail;
     out.line("size.rail.width", len(*width));
     out.line("size.rail.button", len(*button));
-    let BarSizes { title, tab, tab_large, status, options, options_narrow, column } = bar;
+    let BarSizes { title, dialog_title, tab, tab_large, status, options, options_narrow, column } = bar;
     for (k, v) in [
         ("title", title),
+        ("dialog_title", dialog_title),
         ("tab", tab),
         ("tab_large", tab_large),
         ("status", status),
@@ -220,6 +221,7 @@ fn size_lines(out: &mut Lines, size: &SizeTokens) {
     out.line("size.ramp.groove", len(*ramp_groove));
     out.line("size.pointer_tip.x", len(pointer_tip.x));
     out.line("size.pointer_tip.y", len(pointer_tip.y));
+    out.line("size.pointer_tip.corner", len(pointer_tip.corner));
     let FloatSizes { width, height } = float;
     out.line("size.float.width", len(*width));
     out.line("size.float.height", len(*height));
