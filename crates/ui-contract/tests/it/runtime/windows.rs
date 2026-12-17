@@ -7677,3 +7677,40 @@ fn a_hidden_palette_reapplies_its_level_after_the_first_x11_show() {
         assert_eq!(commands, expected, "{backend:?}, {level:?}: show once, then restore the level only on X11 palettes");
     }
 }
+
+/// A palette can finish painting while an inline popup still hides it.
+#[trial]
+fn a_palette_hidden_by_an_inline_popup_restores_its_level_when_first_shown() {
+    let shell = ShellInfo::default().os(Os::Linux).runtime(Runtime::Native).backend(Backend::X11).caps(Caps::native(Os::Linux));
+    let windows = Windows::with(InstallSpec::new(shell, Arc::new(FakeSystem::new())));
+    windows.root_info(focus(true));
+    let frame = |popup, palette| {
+        windows.child_info(focus(false));
+        windows.frame(vec![], vec![], |ui| {
+            if popup {
+                let props = ContainerProps::new().mount(Mount::Layer(Overlay::menu()));
+                Modal { common: Common::new(), props }.id_salt("popup").show(ui, |_, _| {});
+            }
+            if palette {
+                let spec = WindowSpec::tool().level(WindowLevel::Palette).shown_after_first_paint(true);
+                Palette::new("tool", Some(spec)).show(ui, |_, _| {});
+            }
+        })
+    };
+    for _ in 0..3 {
+        frame(true, false);
+    }
+    let opening = frame(true, true);
+    let (tool, builder) = builder_titled(&opening, "tool");
+    assert_eq!(builder.visible, Some(false));
+    let hidden: Vec<_> = (0..4).map(|_| frame(true, true)).collect();
+    let shown: Vec<_> = (0..5).map(|_| frame(false, true)).collect();
+    let commands: Vec<_> = std::iter::once(&opening)
+        .chain(hidden.iter())
+        .chain(shown.iter())
+        .flat_map(|out| &out.commands)
+        .filter(|(id, command)| *id == tool && matches!(command, ViewportCommand::Visible(_) | ViewportCommand::WindowLevel(_)))
+        .map(|(_, command)| command.clone())
+        .collect();
+    assert_eq!(commands, vec![ViewportCommand::Visible(true), ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop)]);
+}
