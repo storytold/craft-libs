@@ -757,6 +757,10 @@ fn a_looping_curve_closes_a_gap_from_its_second_pass() {
 /// are.
 #[test]
 fn gap_end_matching_costs_one_unit_per_place_on_a_shared_path() {
+    // Places here are lengths along their path, and the way between two is their difference.
+    let joined = |from: &[(usize, f64)], to: &[(usize, f64)], reach: f64, left: &mut usize| {
+        joined(from, to, reach, f64::total_cmp, |_, a: f64, b: f64, _: &mut usize| Ok((a - b).abs()), left)
+    };
     // 20,000 places at each end, each on a path of its own: no work and no match.
     let from: Vec<(usize, f64)> = (0..20_000).map(|j| (j, 0.0)).collect();
     let to: Vec<(usize, f64)> = (20_000..40_000).map(|j| (j, 0.0)).collect();
@@ -775,6 +779,55 @@ fn gap_end_matching_costs_one_unit_per_place_on_a_shared_path() {
         let mut left = 20_000;
         assert_eq!(joined(&from, &[to], 3.0, &mut left), Ok(found), "{to:?}");
     }
+}
+
+/// An open path that starts 1e16 pt away, where a float steps by 2, and then runs from one end of
+/// a gap to the other the long way round (2.02 pt for a 0.02 pt gap). Lengths summed from the
+/// start would put both ends at the same place; the way between them is measured from the
+/// lengths of the segments between, so the path leaves the gap between the closed tips open, and
+/// a hook at its own end still has a gap.
+#[test]
+fn gap_search_measures_ways_far_along_a_path_from_the_segments_between() {
+    let triangle = |tip, base, key| {
+        let points = [Point::new(tip, 0.0), Point::new(base, -10.0), Point::new(base, 10.0)];
+        Shape::new(PathData::single(SubPath::polyline(&points, true)), FillRule::NonZero, key)
+    };
+    let points = [(0.0, 1e16), (0.0, 0.0), (0.0, 1.0), (0.02, 1.0), (0.02, 0.0)].map(|(x, y)| Point::new(x, y));
+    let hook = Shape::new(PathData::single(SubPath::polyline(&points, false)), FillRule::NonZero, 2);
+    let near = |a: Point, b: Point| a.distance(b) < 1e-6;
+    let (a, b) = (Point::ZERO, Point::new(0.02, 0.0));
+    let s = [triangle(0.0, -10.0, 0), triangle(0.02, 10.0, 1), hook.clone()];
+    let gaps = find_gaps(&s, 0.05);
+    assert!(gaps.iter().any(|[x, y]| (near(*x, a) && near(*y, b)) || (near(*x, b) && near(*y, a))), "the tips' gap: {gaps:?}");
+    let gaps = find_gaps(&[hook], 0.05);
+    assert!(matches!(gaps.as_slice(), [[x, y]] if near(*x, b) && y.distance(a) < 0.01), "the hook's gap: {gaps:?}");
+}
+
+/// An open line passes the end of a long edge of a triangle without crossing it, where the edge's
+/// extension would cross. The way from the line's loose end to the nearest point of the triangle
+/// does not run through that place, so the gap stays.
+#[test]
+fn gap_search_ignores_crossings_past_the_end_of_a_segment() {
+    let points = [(-1.27, -0.73), (0.0, 0.2), (0.0, 1e9)].map(|(x, y)| Point::new(x, y));
+    let triangle = Shape::new(PathData::single(SubPath::polyline(&points, true)), FillRule::NonZero, 0);
+    let s = [triangle, line((2.0, 2.0), (-1.0, -1.0), 1)];
+    let a = Point::new(-1.0, -1.0);
+    let gaps = find_gaps(&s, 0.45);
+    assert!(matches!(gaps.as_slice(), [[x, y]] if x.distance(a) < 1e-6 && y.distance(a) <= 0.45), "{gaps:?}");
+}
+
+/// A straight open path of 6,000 segments, shorter than the gap: every segment lies within reach
+/// of each end, and measuring the way to each one costs a unit, not one for each segment
+/// between. The gap between two lines elsewhere is still found.
+#[test]
+fn gap_search_measures_each_way_along_a_dense_path_for_one_unit() {
+    let points: Vec<Point> = (0..=6_000u32).map(|i| Point::new(0.04 * f64::from(i) / 6_000.0, 0.0)).collect();
+    let dense = Shape::new(PathData::single(SubPath::polyline(&points, false)), FillRule::NonZero, 0);
+    let s = [dense, line((100.0, 0.0), (101.0, 0.0), 1), line((101.03, 0.0), (102.0, 0.0), 2)];
+    let gaps = try_find_gaps(&s, 0.05).expect("within the work budgets");
+    let near = |a: Point, b: Point| a.distance(b) < 1e-6;
+    let (a, b) = (Point::new(101.0, 0.0), Point::new(101.03, 0.0));
+    assert!(gaps.iter().any(|[x, y]| (near(*x, a) && near(*y, b)) || (near(*x, b) && near(*y, a))), "{gaps:?}");
 }
 
 /// Open curves through one end of a closed-contour gap. Each costs the closed-contour search the
