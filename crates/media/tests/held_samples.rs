@@ -184,7 +184,7 @@ fn a_cut_inside_a_chunk_of_pcm_too_large_for_one_sample_leaves_the_other_tracks_
     // Stereo 16-bit sound in one chunk 20 MiB into a 30 MiB file, which lists the 30 MiB of it the
     // file could hold: a 16 MiB piece and the rest. The file ends inside the first piece. The
     // pieces of a chunk that large take from what the file's length allows for samples no table
-    // backs; what is left must not depend on where the cut falls, or the 8 samples of 1 MiB of
+    // backs; a cut must take no more of it than the whole chunk does, or the 8 samples of 1 MiB of
     // the next track no longer fit.
     let pcm = PcmConfig { bits: 16, float: false, signed: true, big_endian: false, channels: 2, sample_rate: 48_000.0 };
     let mut w = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).unwrap();
@@ -224,6 +224,44 @@ fn a_cut_inside_a_chunk_of_pcm_too_large_for_one_sample_leaves_the_other_tracks_
     assert_eq!(t.held_samples().iter().map(|s| u64::from(s.size)).sum::<u64>(), ((len - start) / 4 * 4) as u64);
     assert!(t.samples.iter().all(|s| s.size as usize <= piece), "{:?}", t.samples.iter().map(|s| s.size).collect::<Vec<_>>());
     assert!(t.samples.windows(2).all(|w| w[1].offset == w[0].offset + u64::from(w[0].size)));
+}
+
+#[test]
+fn a_cut_file_opens_with_the_frames_it_holds_of_a_pcm_chunk_too_large_for_one_sample() {
+    // Stereo 16-bit sound in one chunk that a 10 MiB file ends inside. Its `stsz` lists samples of
+    // one byte, so the chunk can list more frames than the file holds: 20 MiB of them (a 16 MiB
+    // piece the file ends inside, then 4 MiB) or 40 MiB (that piece, a second one wholly past the
+    // end, then 8 MiB). Each piece takes of what the file's length allows only the bytes of the
+    // file it covers, so the file opens with the frames it holds.
+    let pcm = PcmConfig { bits: 16, float: false, signed: true, big_endian: false, channels: 2, sample_rate: 48_000.0 };
+    let all = |file: &[u8], kind: &[u8; 4]| (0..file.len() - 4).filter(|&i| &file[i..i + 4] == kind).collect::<Vec<_>>();
+    let set_u32 = |file: &mut [u8], at: usize, v: u32| file[at..at + 4].copy_from_slice(&v.to_be_bytes());
+    let (piece, len) = (16usize << 20, 10usize << 20);
+    for mib in [20u32, 40] {
+        let mut w = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).unwrap();
+        let a = w.add_track(TrackConfig::new(SampleEntry::pcm(pcm), 48_000)).unwrap();
+        w.write_sample(a, WriteSample { data: &[1; 240], duration: 60, composition_offset: 0, is_sync: true }).unwrap();
+        let mut file = w.finish_faststart().unwrap().into_inner();
+        let frames = (mib << 20) / 4;
+        let (stts, stsz, stsc, stco) = (all(&file, b"stts")[0], all(&file, b"stsz")[0], all(&file, b"stsc")[0], all(&file, b"stco")[0]);
+        set_u32(&mut file, stts + 12, frames);
+        set_u32(&mut file, stts + 16, 1);
+        set_u32(&mut file, stsz + 8, 1);
+        set_u32(&mut file, stsz + 12, frames);
+        set_u32(&mut file, stsc + 16, frames);
+        let start = u32::from_be_bytes(file[stco + 12..stco + 16].try_into().unwrap()) as usize;
+        let mdat = all(&file, b"mdat")[0] - 4;
+        file.resize(len, 1);
+        set_u32(&mut file, mdat, (len - mdat) as u32);
+        let f = open(file.as_slice()).unwrap_or_else(|e| panic!("a chunk of {mib} MiB: {e}"));
+        let t = &f.tracks[a];
+        let sizes = t.samples.iter().map(|s| s.size).collect::<Vec<_>>();
+        // the whole frames in the file are held, and every frame the chunk lists is there at its time
+        assert_eq!(t.held_samples().iter().map(|s| u64::from(s.size)).sum::<u64>(), ((len - start) / 4 * 4) as u64, "{mib} MiB: {sizes:?}");
+        assert_eq!(t.samples.iter().map(|s| u64::from(s.duration)).sum::<u64>(), u64::from(frames), "{mib} MiB: {sizes:?}");
+        assert!(t.samples.iter().all(|s| s.size as usize <= piece), "{mib} MiB: {sizes:?}");
+        assert!(t.samples.windows(2).all(|w| w[1].offset == w[0].offset + u64::from(w[0].size)), "{mib} MiB: {sizes:?}");
+    }
 }
 
 #[test]

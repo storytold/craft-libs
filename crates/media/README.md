@@ -337,7 +337,9 @@ cut gives the last picture the file holds. A sample past the end of the file wit
 is damage, not a cut: it stays among them and fails to read. Uncompressed audio reads as one sample per
 chunk (or per 16 MiB piece of a larger chunk), and a chunk or piece the file ends inside as two: its whole
 frames in the file, which are held, and the rest. A larger chunk is cut into the same pieces wherever the
-file ends, so a cut takes no more of the file's sample allowance from the other tracks. An app that opens only a file's headers (`ftyp` and `moov`) gets an empty `held_samples()`, and
+file ends, and each piece takes of the file's sample allowance only the bytes of the file it covers (at
+least one): a cut file opens with the frames it holds, and takes no more of the allowance from the other
+tracks than the whole chunk would. An app that opens only a file's headers (`ftyp` and `moov`) gets an empty `held_samples()`, and
 `samples`, durations and lookups as the headers declare them.
 
 ### Muxing

@@ -235,10 +235,12 @@ pub(super) fn parse_stbl(stbl: &[u8], t: &mut Track, is_qt: bool, file_len: u64,
                 let split = frame_bytes(left) > PCM_MAX_SAMPLE_BYTES;
                 let piece = if split { piece_frames } else { left };
                 if split {
-                    // Each piece is at least half of PCM_MAX_SAMPLE_BYTES, so the file's size
-                    // bounds how many a hostile chunk size can make. The pieces, and so what they
-                    // take of the budget, do not depend on where a cut falls.
-                    let size = frame_bytes(piece);
+                    // A piece takes from the budget the bytes of the file it covers, at least one,
+                    // like any sample no table entry backs. A piece in the file is at least half of
+                    // PCM_MAX_SAMPLE_BYTES and one past the end of a cut file takes one byte, so the
+                    // file's size bounds how many a hostile chunk size can make, a cut file opens
+                    // with the frames it holds, and a cut takes no more than the whole chunk would.
+                    let size = frame_bytes(piece).min(file_len.saturating_sub(pos)).max(1);
                     budget.implied_bytes = budget.implied_bytes.checked_sub(size).ok_or(Error::TooLarge("PCM chunk size"))?;
                 }
                 let in_file = file_len.saturating_sub(pos).checked_div(unit_bytes).unwrap_or(0).saturating_mul(unit);
