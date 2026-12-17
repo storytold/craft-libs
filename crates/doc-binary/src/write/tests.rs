@@ -114,6 +114,17 @@ fn paragraph_formatting_round_trips() {
 }
 
 #[test]
+fn thai_distributed_and_justify_remain_distinct_in_binary_doc() {
+    let mut thai = para("ภาษาไทย");
+    thai.props.align = Some(Align::ThaiDistribute);
+    let mut justified = para("ภาษาไทย");
+    justified.props.align = Some(Align::Justify);
+    let r = round(&doc_of(vec![thai, justified]));
+    assert_eq!(r.body[0].as_para().unwrap().props.align, Some(Align::ThaiDistribute));
+    assert_eq!(r.body[1].as_para().unwrap().props.align, Some(Align::Justify));
+}
+
+#[test]
 fn styles_round_trip() {
     let mut d = Document::new();
     let h1 = d.styles.styles.iter().find(|s| s.name == "Heading 1").map(|s| s.id.clone()).expect("a Heading 1 style");

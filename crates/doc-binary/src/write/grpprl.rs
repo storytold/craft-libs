@@ -467,8 +467,10 @@ pub(crate) fn papx(p: &ParaProps, ctx: &dyn ParaCtx) -> Grpprl {
             Align::Right => 2,
             Align::Justify => 3,
             Align::Distribute => 4,
+            Align::ThaiDistribute => 9,
         };
-        g.u8(P_JC80, jc);
+        // The physical-alignment operand cannot represent Thai Distributed (MS-DOC §2.6.2).
+        g.u8(P_JC80, if a == Align::ThaiDistribute { 3 } else { jc });
         g.u8(P_JC, jc);
     }
     for (v, op80, op) in

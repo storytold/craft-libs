@@ -349,6 +349,7 @@ pub(crate) fn apply_para(p: &mut ParaProps, prl: &Prl) {
                 2 => Some(Align::Right),
                 3 => Some(Align::Justify),
                 4 => Some(Align::Distribute),
+                9 if prl.op == P_JC => Some(Align::ThaiDistribute),
                 _ => Some(Align::Left),
             };
         }
