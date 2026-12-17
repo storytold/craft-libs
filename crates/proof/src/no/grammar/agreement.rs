@@ -222,7 +222,7 @@ fn articles(text: &str, ws: &[(usize, usize)], v: Variety, lang: ProofLang, d: &
 /// Is `w` a present-tense verb (`bor` of `bo`, `skriver` of `skrive`) and not a noun plural that
 /// looks like one (`hager` of `hage`, `epler` of `eple`)? Like [`is_present_verb`], but a stem in
 /// `-e` must show it is a verb: its imperative (`skriv`, `kast`, the stem without `-e`) or a past
-/// tense in `-te`/`-de`. A noun in `-e` has neither (`hag`, `epl`); `-et` is left out as
+/// tense in `-te`/`-de`, or an imperative without a doubled consonant (`kom` of `komme`). A noun in `-e` has none of these (`hag`, `epl`); `-et` is left out as
 /// evidence, since a neuter noun's definite form looks the same (`eplet`).
 fn is_finite_verb(w: &str, d: &AffixDict) -> bool {
     let Some(stem) = w.strip_suffix('r').filter(|s| s.chars().count() >= 2 && d.check(s)) else { return false };
