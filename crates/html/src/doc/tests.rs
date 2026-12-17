@@ -2639,6 +2639,7 @@ fn clipboard_line_height_multiples_round_trip_at_the_extremes() {
         })
         .collect();
     let imported = import(&export_fragment(&doc));
+    assert_eq!(imported.body.len(), multiples.len());
     for (block, want) in imported.body.iter().zip(multiples) {
         let Block::Para(p) = &**block else { panic!("the clipboard keeps the paragraph") };
         assert_eq!(p.props.line_spacing, Some(LineSpacing::Multiple(want)));
