@@ -212,11 +212,10 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
     // is outlined; Original never is, though a click selects it.
     let shade = if live.selected == pane { Shade::Normal } else { Shade::Muted };
     Stack::new().fill().id_salt(at).show(ui, |ui, _| {
-        let mut preview = PreviewPane::state(name.clone(), state.clone(), &live.shared)
-            .click_centres(false)
-            .selected(live.view == WebView::FourUp && pane == WebPane::Encoded(0))
-            .sizing(Sizing::Fill)
-            .id_salt("pane");
+        let mut preview = PreviewPane::state(name.clone(), state.clone(), &live.shared).click_centres(false).sizing(Sizing::Fill).id_salt("pane");
+        if live.view == WebView::FourUp {
+            preview = preview.selected(pane == WebPane::Encoded(0));
+        }
         if !panes.slices.is_empty() {
             let (slices, chosen) = (panes.slices, panes.chosen);
             preview = preview.overlay(move |painter: &ContentPainterCx, view: CanvasTransform, picture: Rect| {
@@ -227,19 +226,18 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
         reported.refit |= shown.double_clicked;
         let mods = crate::runtime::pointer::frame(ui.ctx()).click_mods;
         let add = mods.shift;
-        let alternative = matches!((live.view, pane), (WebView::FourUp, WebPane::Encoded(1 | 2)));
-        let hit = shown.clicked.and_then(|point| slice_at(panes.slices, point, alternative && !add));
         if let (WebView::FourUp, WebPane::Encoded(index @ (1 | 2))) = (live.view, pane) {
-            if let Some(slice) = hit {
+            let adopts = !(add || mods.ctrl || mods.cmd || mods.alt) && shown.single_clicked && variant_ready(panes, live, index);
+            if let Some(slice) = shown.clicked.and_then(|point| slice_at(panes.slices, point, adopts)) {
                 reported.slice = Some(SliceClick { number: slice.number, add });
-            } else if !(add || mods.ctrl || mods.cmd || mods.alt) && shown.single_clicked && variant_ready(panes, live, index) {
+            } else if adopts {
                 reported.variant = Some(VariantChoice { index, wait_for_refit: true });
             }
         } else {
             if clicked(&shown.response) {
                 reported.clicked = Some(pane);
             }
-            if let Some(slice) = hit {
+            if let Some(slice) = shown.clicked.and_then(|point| slice_at(panes.slices, point, false)) {
                 reported.slice = Some(SliceClick { number: slice.number, add });
             }
         }
@@ -264,7 +262,7 @@ fn one_pane(ui: &mut Ui, panes: &Panes<'_>, live: &Live, pane: WebPane, at: usiz
     });
 }
 
-/// The slice a click at `point` (in document pixels) hit: the one drawn last of those that hold it.
+/// The topmost slice containing the document point, skipping generated slices when `explicit_only` is set.
 fn slice_at(slices: &[WebSlice], point: Pos2, explicit_only: bool) -> Option<&WebSlice> {
     slices.iter().rev().find(|slice| (!explicit_only || !slice.automatic) && slice.rect.contains(point))
 }
@@ -290,11 +288,12 @@ fn paint_slices(painter: &ContentPainterCx<'_>, view: CanvasTransform, picture: 
     }
 }
 
-/// The pane's name in the accessible tree.
+/// Whether the alternative has an encode for the current settings.
 fn variant_ready(panes: &Panes<'_>, live: &Live, index: usize) -> bool {
     panes.pictures.variants[index].as_ref().is_some_and(|variant| variant.revision == live.revision && variant.picture.is_ok())
 }
 
+/// The pane's name in the accessible tree.
 fn pane_title(words: &SaveForWebWords, pane: WebPane) -> String {
     match pane {
         WebPane::Original => words.original.as_str().to_owned(),

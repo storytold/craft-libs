@@ -507,6 +507,7 @@ impl PreviewPane<'_> {
 
 impl Component for PreviewPane<'_> {
     const ROLE: Role = Role::GROUP;
+    const ALT_ROLES: &'static [Role] = &[Role::LIST_ITEM];
     const DISABLED: DisabledLook = DisabledLook::Faded;
     const OVERLAYS: bool = false;
     const KEYS: KeyUse = KeyUse::of(Input::Pointer).with_keep(KeepKeys::BlockArrows).with_activate(ActivateKeys::Neither);
@@ -558,6 +559,9 @@ impl Component for PreviewPane<'_> {
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let (x, y) = self.pans(cx.rect.size());
         access.pans(y, x);
+        if cx.resolved.selected.is_some() {
+            access.role(Role::LIST_ITEM);
+        }
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {

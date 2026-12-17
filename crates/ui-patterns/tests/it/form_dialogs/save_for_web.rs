@@ -968,8 +968,19 @@ fn choosing_a_four_up_variant_applies_its_settings_and_keeps_the_slices() {
         let point = point_on_variant(fixture, x);
         fixture.advance(1.0).click_at(point).advance(1.0).settle();
     };
+    let quality = current(&host).quality;
+    for mods in [Modifiers::CTRL, Modifiers::COMMAND, Modifiers::ALT] {
+        click_variant(&mut fixture, 50.0);
+        render(&mut fixture);
+        fixture.hold(mods);
+        click_variant(&mut fixture, 150.0);
+        fixture.hold(Modifiers::NONE);
+        assert_eq!(current(&host).slices, WebSlices::Selected(vec![2]), "a modified click selects the generated slice");
+        assert_eq!(current(&host).quality, quality, "a modified click preserves the encode settings");
+        render(&mut fixture);
+    }
     click_variant(&mut fixture, 50.0);
-    assert_eq!(current(&host).quality, 60, "a plain user-slice click does not pick a variant");
+    assert_eq!(current(&host).quality, quality, "a plain user-slice click does not pick a variant");
     assert_eq!(current(&host).slices, WebSlices::Selected(vec![1]));
     render(&mut fixture);
     fixture.hold(Modifiers::SHIFT);
@@ -1144,6 +1155,28 @@ fn accent_outlined(fixture: &mut Fixture, accent: egui::Color32, pane: Rect) -> 
         let bounds = shape.visual_bounding_rect();
         stroke.color == accent && stroke.width > 0.0 && bounds.expand(2.0).contains_rect(pane) && pane.expand(8.0).contains_rect(bounds)
     })
+}
+
+#[trial]
+fn only_four_up_preview_panes_report_selection() {
+    let (_, mut fixture) = ready_four_up(WebFormat::Jpeg);
+    let check = |fixture: &Fixture, four_up: bool| {
+        let tree = fixture.tree();
+        for (label, selected) in [("Original: ", false), ("Optimized: ", true), ("Optimized 2: ", false), ("Optimized 3: ", false)] {
+            let pane = tree.keys().into_iter().find(|key| tree.name_of(*key).is_some_and(|name| name.starts_with(label)));
+            if !four_up && label.contains(char::is_numeric) {
+                assert!(pane.is_none(), "{label}");
+                continue;
+            }
+            let pane = pane.expect(label);
+            assert_eq!(tree.selected_of(pane), four_up.then_some(selected), "{label}");
+            assert_eq!(tree.toggled_of(pane), None, "{label}");
+        }
+    };
+    check(&fixture, true);
+    let two_up = fixture.by_label("2-Up").expect("the 2-Up tab");
+    fixture.click(&two_up).settle();
+    check(&fixture, false);
 }
 
 #[trial]
