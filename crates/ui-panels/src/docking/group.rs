@@ -11,8 +11,9 @@ use crate::buttons::IconButton;
 use crate::contract::overlay::Anchor;
 use crate::contract::{
     Access, Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, ContextMenuRequest, Cx, FooterRegion, Gap, HeaderEdge, HeaderParts,
-    HeaderRegion, ListDrag, MeasureCx, MemoProps, MemoView, Name, Outbox, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx, Pointer as _,
-    PopupKind, Props as _, Role, RowAlign, Scroll, SetPosition, Show as _, ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _,
+    HeaderRegion, LeastHeight, ListDrag, MeasureCx, MemoProps, MemoView, Name, Outbox, Outcome, OverlayUi, Overlays as _, PaintUi, PartsCx,
+    Pointer as _, PopupKind, Props as _, Role, RowAlign, SetPosition, Show as _, ShowCollection as _, ShowContainer as _, Sizing, WordSetCx as _,
+    WrapWidth,
 };
 use crate::display::{Shade, Text};
 use crate::layout_components::Row;
@@ -992,28 +993,35 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                 // Each member's title is its tab, the shown panel's first, as production's title bars were: a click on
                 // one brings its panel forward, and the host's tab key names it.
                 if titled && let Some(panel) = shown {
-                    let (keys, words) = (self.tab_keys(), cx.words::<DockWords>());
-                    let count = self.panels.as_slice().len();
-                    let stop = TitleStop::Shown { take_focus: self.take_focus };
-                    if title_tab(ui, panel, stop, SetPosition::new(0).of(count), &keys, &words) {
-                        sent.push(TabEvent::Picked(panel.key));
-                    }
-                    if let Some(document) = panel.documents.iter().find(|document| document.shown) {
-                        Text::new(document.label.clone()).role(TypeRole::Title).shade(Shade::Faint).show(ui);
-                    }
-                    if let Some(count) = panel.count {
-                        let count = env.format().integer(u64::try_from(count).unwrap_or(u64::MAX));
-                        Text::new(count).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
-                    }
-                    for (at, other) in self.panels.as_slice().iter().filter(|other| other.key != panel.key).enumerate() {
-                        if title_tab(ui, other, TitleStop::Behind, SetPosition::new(at + 1).of(count), &keys, &words) {
-                            sent.push(TabEvent::Picked(other.key));
+                    // The title cells keep the header's first line, centred on it, when the items take more lines.
+                    let mut band = ui.available_rect_before_wrap();
+                    band.max.y = band.min.y + line;
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(band).layout(layout), |ui| {
+                        ui.spacing_mut().item_spacing.x = gap; // design: allow[style-mutation](the title cells keep the header layout's gap)
+                        let (keys, words) = (self.tab_keys(), cx.words::<DockWords>());
+                        let count = self.panels.as_slice().len();
+                        let stop = TitleStop::Shown { take_focus: self.take_focus };
+                        if title_tab(ui, panel, stop, SetPosition::new(0).of(count), &keys, &words) {
+                            sent.push(TabEvent::Picked(panel.key));
                         }
-                    }
+                        if let Some(document) = panel.documents.iter().find(|document| document.shown) {
+                            Text::new(document.label.clone()).role(TypeRole::Title).shade(Shade::Faint).show(ui);
+                        }
+                        if let Some(count) = panel.count {
+                            let count = env.format().integer(u64::try_from(count).unwrap_or(u64::MAX));
+                            Text::new(count).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+                        }
+                        for (at, other) in self.panels.as_slice().iter().filter(|other| other.key != panel.key).enumerate() {
+                            if title_tab(ui, other, TitleStop::Behind, SetPosition::new(at + 1).of(count), &keys, &words) {
+                                sent.push(TabEvent::Picked(other.key));
+                            }
+                        }
+                    });
                 }
                 // A titled group has no tab row to follow, so its items stay before the close button. Placed at the end,
-                // they take the line the title leaves, less the close button, aligned to its end; where they do not
-                // fit, they scroll in that room rather than run past the header's end.
+                // they take the line the title leaves, less the close button, each line aligned to its end; where they
+                // do not fit one line, they continue on more lines in that room, the header grows by them and the body
+                // starts below them.
                 if titled && let (Some(hook), HeaderPlace::End { .. }) = (extra.as_mut(), self.place) {
                     let close = shown.filter(|panel| self.closable && panel.closable).map(|panel| {
                         let name = cx.words::<DockWords>().close_panel.fill(&[("name", panel.title.as_str())]);
@@ -1021,12 +1029,15 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     });
                     let room = ui.available_rect_before_wrap();
                     ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
-                        Row::new().fill().gap(Gap::Item).show(ui, |ui, _| {
+                        // As high as its lines, and at least the header's line: the header grows by the lines it wraps.
+                        Row::new().fill_width().least_height(LeastHeight::Points(line)).gap(Gap::Item).show(ui, |ui, _| {
                             Row::new()
                                 .fill_width()
-                                .align(RowAlign::End)
-                                .scroll(Scroll::horizontal())
-                                .show(ui, |ui, _| Row::new().gap(Gap::Item).show(ui, |ui, _| hook.run(ui, cx)));
+                                .wrap(true)
+                                .wrap_width(WrapWidth::Room)
+                                .align(RowAlign::EndEachLine)
+                                .gap(Gap::Item)
+                                .show(ui, |ui, _| hook.run(ui, cx));
                             if let Some((key, name)) = &close
                                 && crate::contract::clicked(&IconButton::new(IconId::new("close")).size(ControlSize::Sm).label(name.clone()).show(ui))
                             {
