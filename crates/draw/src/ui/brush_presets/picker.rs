@@ -367,7 +367,7 @@ pub struct BrushPresetPicker<'a, K: Value + Eq + Hash + MemoProps> {
     #[prop]
     resizable: Option<SaveKey>,
     /// With `resizable`, the size the popover opens with while none is saved; it hangs centred under the field.
-    #[prop]
+    #[prop(quantity = "points")]
     centered_size: Option<Vec2>,
     opened_at: Option<(Pos2, Bind<'a, bool>)>,
     /// The compact form: the popover shows only the head (Size, Hardness for round tips, the tip widget), without the

@@ -262,7 +262,7 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     resizable: Option<SaveKey>,
     /// The size a resizable popover opens with while no size is saved, and the popover hangs centred under its field
     /// instead of from the field's start edge.
-    #[prop]
+    #[prop(quantity = "points")]
     centered_size: Option<Vec2>,
     /// How the closed field takes its width, over the form's (a field that fills its cell where the form fills its
     /// selects): `Sizing::Content` keeps it as wide as its widest preset name, so the buttons after it in a narrow row
