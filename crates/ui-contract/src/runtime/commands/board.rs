@@ -2325,6 +2325,77 @@ pub(crate) fn binds_scoped(ctx: &Context, chord: &Chord) -> bool {
     found.is_some_and(|(command, instance, chain)| resolve_once(ctx, &command, instance, Reach::Chain(&chain), None).enabled)
 }
 
+/// Whether the keymap binds `chord` to an enabled command reachable from the focused component's command chain: a
+/// scoped command around the focus, or an app-scope command when focus is outside every modal layer.
+pub(crate) fn binds_at_focus(ctx: &Context, chord: &Chord) -> bool {
+    let viewport = pass::current_viewport(ctx);
+    let focused_rec = focus::focused_rec(ctx);
+    let focused = focus::record(ctx, viewport).focused.or_else(|| focused_rec.as_ref().map(|rec| rec.stop.id));
+    let scopes = focused_rec.as_ref().map(|rec| focus::scope_chain(ctx, rec)).unwrap_or_default();
+    let external_modal = frame::external_modal_open(ctx);
+    let modal_open = overlay::any_open(ctx, overlay::OpenFilter::Modal) || overlay::modal_elsewhere(ctx, viewport);
+    let dialog_keys = keys::owner_at(ctx, focused_rec.as_ref(), &scopes, None) == KeyOwner::Class(OwnerClass::Dialog);
+    let Some((chain, ids, keys, mut from)) = with(ctx, |board| {
+        let chain = board.chains.get(&viewport).filter(|(id, _)| Some(*id) == focused).map(|(_, chain)| chain.clone()).unwrap_or_default();
+        let ids: Vec<Id> = chain.ids().collect();
+        let keys = board.key_scopes(&ids)?;
+        Some((chain, ids, keys, board.here.clone()))
+    }) else {
+        return false;
+    };
+    let inside_modal = with(ctx, |board| Board::inside_modal_of(&ids, |id| board.is_modal_root(id)));
+    let in_modal = modal_open || !inside_modal.is_empty();
+    from.modal_open = modal_open;
+    from.external_modal = external_modal;
+    from.dialog_keys = dialog_keys;
+    from.inside_modal = inside_modal;
+    match from.focused.iter_mut().find(|(at, _)| *at == viewport) {
+        Some((_, held)) => held.clone_from(&ids),
+        None => from.focused.push((viewport, ids)),
+    }
+    let platform = keys.keymap.platform();
+    let want = chord.effective(platform);
+    let accept = |command: &CommandRef| {
+        let instance = with(ctx, |board| {
+            if !keys.reaches(board, command) {
+                return None;
+            }
+            let home = board.scope_of(command);
+            let ok = keys.keymap.bindings(command).iter().any(|binding| {
+                let scope = binding.scope.as_ref().map_or(home, |scope| scope.as_str());
+                binding.trigger.press == PressKind::Single
+                    && binding.trigger.chord.effective(platform) == want
+                    && (keys.scopes.contains(&scope) || (!in_modal && board.to_app(scope)))
+            });
+            ok.then(|| board.innermost(&chain, home))
+        });
+        instance.is_some_and(|instance| resolve_once(ctx, command, instance, Reach::Chain(&chain), Some(&from)).enabled)
+    };
+    keys.matching(false, |active, outer| {
+        if !matches!(keys.keymap.lookup_where(chord, false, active, outer, &accept), craft_keymap::Lookup::None) {
+            return true;
+        }
+        keys.keymap.catalog().iter().filter(|def| def.dispatch == Dispatch::App).any(|def| {
+            let ok = keys.keymap.bindings(&def.command).iter().any(|binding| {
+                let scope = binding.scope.as_ref().unwrap_or(&def.scope);
+                binding.trigger.press == PressKind::Single
+                    && binding.trigger.chord.effective(platform) == want
+                    && (!in_modal || !with(ctx, |board| board.to_app(scope.as_str())))
+                    && scope_applies(keys.keymap.scopes(), scope, active, outer)
+            });
+            if !ok {
+                return false;
+            }
+            let instance = with(ctx, |board| board.innermost(&chain, board.scope_of(&def.command)));
+            if instance.is_some() {
+                resolve_once(ctx, &def.command, instance, Reach::Chain(&chain), Some(&from)).enabled
+            } else {
+                resolve_from(ctx, &def.command, Some(&from)).0.enabled
+            }
+        })
+    })
+}
+
 /// Where a shortcut pressed with focus in a menu or on a menu bar matches, and where a hit gives the focus back. The
 /// shortcut leaves the menus and the bar: it matches in the scopes of the stop focus returns to once every menu
 /// closes, as with the menus closed. A menu bar that took the focus (F10, then Ctrl+S, or F10, Down, then Ctrl+S)

@@ -1153,7 +1153,22 @@ fn press_route(ctx: &Context, os: Os, rec: &StopRec, press: &Press, driven: Opti
         // app's.
         None if press.key == Key::Enter && stop.keys.activate.enter() && (plain || !commands::binds_scoped(ctx, &chord)) => PressRoute::Activate,
         None if press.key == Key::Enter && !press.mods.cmd && !press.mods.ctrl => PressRoute::Intent(Intent::Submit),
-        None if press.key == Key::Space && plain && stop.keys.activate.space() => PressRoute::Activate,
+        // A pointer press focuses a control for direct manipulation; leave plain Space to an enabled app or scoped
+        // command (such as playback toggle) while deliberate keyboard focus still activates the control.
+        // Controls inside dialogs, menus, or popups always keep Space for activation.
+        None if press.key == Key::Space && plain && stop.keys.activate.space() => {
+            if focus::origin(ctx, rec) == Some(focus::FocusOrigin::Press)
+                && matches!(
+                    overlay::key_layer(ctx, &focus::scope_chain(ctx, rec), None),
+                    overlay::LayerKeys::Window | overlay::LayerKeys::Class(OwnerClass::Widget)
+                )
+                && commands::binds_at_focus(ctx, &chord)
+            {
+                PressRoute::Free
+            } else {
+                PressRoute::Activate
+            }
+        }
         // A control that keeps Tab from the focus order (a node graph) leaves it to a scoped command around it that binds
         // it; a text stop's Tab is its typing.
         None if press.key == Key::Tab && plain && stop.keys.keep == focus::KeepKeys::Tab => {
