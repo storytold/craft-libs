@@ -5615,15 +5615,28 @@ fn popup_slider_chevron_name_defaults_and_can_be_overridden() {
             .into()
     }
 
-    for (story, expected) in [(Story::new("default_slider", with_slider), "Slider"), (Story::new("named_slider", named), "Opacity slider")] {
-        let mut fixture = Fixture::story(&story);
+    let mut default = Fixture::story(&Story::new("default_slider", with_slider));
+    default.settle();
+    let button = *default.by_role(Role::BUTTON).first().expect("the default chevron");
+    assert_eq!(name(default.tree(), button.node).as_deref(), Some("Slider"));
+    default.key(Key::Tab, Modifiers::NONE).settle();
+    assert!(default.focused().is_some(), "Tab reaches the field");
+    default.key(Key::ArrowDown, Modifiers::ALT).settle();
+    assert!(!default.by_role(Role::SLIDER).is_empty(), "Alt+Down opens the default slider");
+
+    for key in [Key::Enter, Key::Space] {
+        let mut fixture = Fixture::story(&Story::new("named_slider", named));
         fixture.settle();
-        let buttons = fixture.by_role(Role::BUTTON);
-        let button = buttons.first().expect("the slider chevron");
-        assert_eq!(name(fixture.tree(), button.node).as_deref(), Some(expected));
-        fixture.key(Key::Tab, Modifiers::NONE).settle();
-        assert!(fixture.focused().is_some(), "Tab reaches the number field");
-        fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
-        assert!(!fixture.by_role(Role::SLIDER).is_empty(), "Alt+Down opens the slider from the field");
+        let button = *fixture.by_role(Role::BUTTON).first().expect("the named chevron");
+        assert_eq!(name(fixture.tree(), button.node).as_deref(), Some("Opacity slider"));
+        for _ in 0..4 {
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+            if fixture.tree().focused_key() == button.node {
+                break;
+            }
+        }
+        assert_eq!(fixture.tree().focused_key(), button.node, "Tab reaches the named chevron");
+        fixture.key(key, Modifiers::NONE).settle();
+        assert!(!fixture.by_role(Role::SLIDER).is_empty(), "{key:?} opens the slider from the chevron");
     }
 }

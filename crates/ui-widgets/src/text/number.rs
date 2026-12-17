@@ -357,7 +357,8 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// value at once, as far as the slider would, and the release closes the slider.
     #[prop]
     popup_slider: Option<RangeInclusive<f64>>,
-    /// Accessible and painted name of the popup slider chevron. Defaults to the localized slider word.
+    /// Names the popup slider chevron and makes it a keyboard tab stop. Without a name, the chevron uses the
+    /// localized slider word and remains pointer-only, with Alt+Down opening the slider from the field.
     #[prop(into)]
     popup_slider_label: Option<Label>,
     /// Where the popup slider opens: aligned to the field (the default) or as a strip with its opening thumb under
@@ -1635,11 +1636,13 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         for ((key, _), at) in chevrons.iter().zip(chevron_rects) {
             let reason = if *key == PRESETS { "Alt+Down opens the list" } else { slider_reason };
             let popup = if *key == PRESETS { "presets" } else { "slider" };
-            cx.part(*key, *at)
-                .sense(Sense::CLICK | Sense::DRAG | Sense::KEEP_FOCUS)
-                .priority(HitPriority::new(HitLevel::Handle, 0))
-                .pointer_only(reason)
-                .toggles(popup);
+            let part = cx.part(*key, *at).sense(Sense::CLICK | Sense::DRAG | Sense::KEEP_FOCUS).priority(HitPriority::new(HitLevel::Handle, 0));
+            let part = if *key == SLIDER && self.popup_slider_label.is_some() {
+                part.sense(Sense::CLICK | Sense::DRAG | Sense::KEEP_FOCUS | Sense::FOCUS).focusable()
+            } else {
+                part.pointer_only(reason)
+            };
+            part.toggles(popup);
         }
     }
 
