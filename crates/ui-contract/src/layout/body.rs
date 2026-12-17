@@ -1555,6 +1555,7 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
     let settle = |leaves: &[Reported], fixed: f32| settle_shrink(&ctx, id, (leaves, fixed), (room, gap), (rank_short, order, drops));
     // A row that is the first control under a label holds every control the label's placement must leave room for.
     let labelled = scope::label_awaiting_min(&ctx);
+    let mut rounds = 0_usize;
     let (inner, rect, leaves, fixed, fills, again, no_room) = loop {
         let (inner, rect, mut leaves, fixed, fills, probe, again, no_room) = crate::contract::keeping_ids(&ctx, || {
             let mut first = laid_out_child(ui, layout);
@@ -1599,9 +1600,16 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
             }
             settle(&leaves, fixed);
         }
-        // Each round counts at least one more skipped unit, so the rounds end.
         let further = if view.is_some() { reach_of(&ctx, id, &leaves) } else { 0.0 };
         if further <= reach.get() {
+            break (inner, rect, leaves, fixed, fills, again, no_room);
+        }
+        // Each round counts at least one more skipped unit, so there are no more rounds than units. The cap is for a
+        // row whose units report other widths each round: it shows the last round's widths, where an unbounded loop
+        // would hang the app.
+        rounds += 1;
+        if rounds > leaves.len() {
+            debug_assert!(false, "the row {id:?} still counts further ({further} past its view) after {rounds} rounds of {} units", leaves.len());
             break (inner, rect, leaves, fixed, fills, again, no_room);
         }
         reach.set(further);

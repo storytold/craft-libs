@@ -2,12 +2,14 @@
 //! takes that room only where the container is given the axis; on an axis the container sizes from its content,
 //! the child takes its measured size. A child of a wrapping row measures in a whole line.
 
+use craft_behavior::Mixed;
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::form::Field;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui::text::TextField;
+use craft_ui::value_drag::{PointPicker, PointPickerLeast};
 use egui::{Rect, Vec2};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -110,4 +112,51 @@ fn a_row_too_wide_for_its_room_shrinks_its_children_to_fit_in_order() {
     // The shortfall comes off the later children first: the field narrows only once they are at their least.
     assert!(choose.width() < wide_choose.width() - SLACK, "the button kept its width {} in the narrow room", choose.width());
     assert!(text.width() <= wide_text.width() + SLACK, "the field grew: {} from {}", text.width(), wide_text.width());
+}
+
+/// The rects of a text field between two buttons in a row of a `width` wide room, the row as wide as its room or as its
+/// content, with a filling leaf (a point picker's well) after them when `filler` is set.
+fn field_between_buttons(width: f32, fill: bool, filler: bool) -> [Rect; 3] {
+    let seen = Rc::new(Cell::new([Rect::NOTHING; 3]));
+    let out = Rc::clone(&seen);
+    let mut path = String::from("/home/studio/Documents/brochure-final.pdf");
+    let mut fixture = Fixture::new(move |ui| {
+        Stack::new().fill().show(ui, |ui, _| {
+            let row = if fill { Row::new().fill_width() } else { Row::new() };
+            row.show(ui, |ui, _| {
+                let lead = Button::new("Choose File...").show(ui).rect;
+                let text = TextField::new("Path", Bind::bound(&mut path)).show(ui).response.rect;
+                let last = Button::new("Another").show(ui).rect;
+                if filler {
+                    PointPicker::new(Bind::given([Mixed::Same(0.5), Mixed::Same(0.5)]), 0.0..=1.0, 0.0..=1.0).show(ui);
+                }
+                out.set([lead, text, last]);
+            });
+        });
+    });
+    fixture.root_value(PointPickerLeast::Grab).room(Vec2::new(width, 400.0)).settle();
+    seen.get()
+}
+
+/// A leaf that fills the width narrows in a row sized from its content, and nothing else in such a row moves: leaves
+/// that do not fill narrow there as they do in a row as wide as its room, and keep their places beside a filling leaf
+/// while the row has room for all of them.
+#[trial]
+fn leaves_that_do_not_fill_keep_their_places_in_a_row_sized_from_its_content() {
+    let same = |a: [Rect; 3], b: [Rect; 3]| a.iter().zip(&b).all(|(a, b)| (a.min - b.min).length() <= SLACK && (a.max - b.max).length() <= SLACK);
+    let whole = field_between_buttons(ROOM.x, false, false);
+    let mut narrowed = false;
+    for width in (160..=480).step_by(40) {
+        let width = width as f32;
+        let (content, filled) = (field_between_buttons(width, false, false), field_between_buttons(width, true, false));
+        assert!(same(content, filled), "in {width} the row sized from its content gives {content:?}, the filling row {filled:?}");
+        narrowed |= !same(content, whole);
+    }
+    assert!(narrowed, "the widths include rooms the leaves narrow in");
+    let beside = field_between_buttons(ROOM.x, false, true);
+    let widths = |rects: [Rect; 3]| rects.map(|rect| (rect.left(), rect.width()));
+    for ((left, width), (whole_left, whole_width)) in widths(beside).into_iter().zip(widths(whole)) {
+        let kept = (left - whole_left).abs() <= SLACK && (width - whole_width).abs() <= SLACK;
+        assert!(kept, "a filling leaf that fits moved its neighbours: {beside:?} from {whole:?}");
+    }
 }
