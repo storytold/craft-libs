@@ -256,8 +256,10 @@ impl Host for LayerHost {
             && let Some(size) = overlay.size
         {
             overlay.size_limits.min = overlay.size_limits.min.max(size);
+            // It opens at the raised minimum, so a layer whose own minimum is wider than the size is placed by the
+            // size it shows at.
             if overlay.opens_at_size {
-                placement.size = Some(size.into());
+                placement.size = Some(overlay.size_limits.min.into());
             }
         }
         if let Some(pos) = placement.pos {

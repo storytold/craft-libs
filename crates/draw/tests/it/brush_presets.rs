@@ -330,7 +330,8 @@ fn the_picker_opened_at_a_point_sits_right_of_it_and_moves_up_only_as_needed() {
 }
 
 /// Hung from its field with an opening size, the popover is that size while none is saved and its centre is the
-/// field's centre; a smaller size than the field's own width shows the centring.
+/// field's centre; a smaller size than the field's own width shows the centring. The width asked for is below the
+/// head's own least width, so the popover shows at that least width and is still centred by it.
 #[trial]
 fn a_picker_with_a_centered_size_hangs_centred_under_its_field_at_that_size() {
     let host = Rc::new(RefCell::new(Host { current: Some(HARD), state: BrushPickerState::new(), picks: Vec::new() }));
@@ -344,7 +345,7 @@ fn a_picker_with_a_centered_size_hangs_centred_under_its_field_at_that_size() {
             let values = BrushPickerValues::new(12.0, Some(1.0));
             let out = BrushPresetPicker::new("Brush Preset picker", Bind::bound(current), &rows, Bind::bound(state), values)
                 .resizable(SaveKey::new("craft_draw_tests.brush_picker_centered"))
-                .centered_size(Vec2::new(280.0, 360.0))
+                .centered_size(Vec2::new(200.0, 360.0))
                 .show(ui);
             picks.extend(out.picks);
         });
@@ -357,7 +358,7 @@ fn a_picker_with_a_centered_size_hangs_centred_under_its_field_at_that_size() {
     let rect = popover(&fixture);
     assert!((rect.center().x - field.rect.center().x).abs() < 2.0, "it is centred on the field: {:?} under {:?}", rect, field.rect);
     assert!(rect.min.y >= field.rect.max.y - 1.0, "it hangs below the field: {:?} under {:?}", rect, field.rect);
-    // The head's own widgets set the least width, a little over the 280 asked for.
+    // The head's own widgets set the least width, wider than the 200 asked for.
     assert!((rect.height() - 360.0).abs() < 6.0 && rect.width() < 330.0, "it opens about the given size, not the field's dropdown: {rect:?}");
     let grip = rect.center_bottom() - Vec2::new(0.0, 1.0);
     fixture.drag_at(grip, Vec2::new(0.0, 80.0));
