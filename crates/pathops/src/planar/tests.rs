@@ -114,6 +114,10 @@ fn gaps_close_to_curves_and_between_paths() {
     // Paths far from the origin: one gap between two loose ends, listed once.
     let s = [line((1e20, 0.0), (1e20, 100.0), 0), line((1e20, 102.0), (1e20, 200.0), 1)];
     assert_eq!(find_gaps(&s, 3.0).len(), 1, "{:?}", find_gaps(&s, 3.0));
+    // 3,200 vertical lines at x = 1e20, 2 pt apart end to end: each keeps its own cells, so every
+    // gap is found within the work budget.
+    let s: Vec<Shape> = (0..3200u32).map(|i| line((1e20, 100.0 * f64::from(i)), (1e20, 100.0 * f64::from(i) + 98.0), u64::from(i))).collect();
+    assert_eq!(try_find_gaps(&s, 3.0).map(|g| g.len()), Ok(3199));
 }
 
 #[test]

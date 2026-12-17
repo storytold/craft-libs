@@ -205,10 +205,22 @@ type Listing = ((usize, i64, i64), (usize, usize));
 /// by [`rounding`].
 type GridSeg<'a> = ((usize, usize), &'a PathSeg, kurbo::Rect);
 
-/// How far rounding can move a point computed on a segment with bounds `b`: 16 float steps at the
-/// largest coordinate of `b`.
-fn rounding(b: kurbo::Rect) -> f64 {
-    16.0 * f64::EPSILON * b.x0.abs().max(b.x1.abs()).max(b.y0.abs()).max(b.y1.abs())
+/// How far rounding can move a point computed on the segment `s` with bounds `b`, on each axis. A
+/// curve takes 16 float steps at the largest coordinate of `b` on both axes. A line computes each
+/// coordinate from its ends' coordinates on that axis alone, so it takes 16 float steps at the
+/// largest of those, and none on an axis where its ends have the same coordinate.
+fn rounding(s: &PathSeg, b: kurbo::Rect) -> kurbo::Vec2 {
+    let steps = |v: f64| 16.0 * f64::EPSILON * v;
+    match s {
+        PathSeg::Line(l) => {
+            let axis = |a: f64, z: f64| if a == z { 0.0 } else { steps(a.abs().max(z.abs())) };
+            kurbo::Vec2::new(axis(l.p0.x, l.p1.x), axis(l.p0.y, l.p1.y))
+        }
+        _ => {
+            let m = steps(b.x0.abs().max(b.x1.abs()).max(b.y0.abs()).max(b.y1.abs()));
+            kurbo::Vec2::new(m, m)
+        }
+    }
 }
 
 /// The segments of [`find_gaps`]' tracks by the cells of square grids that they cross. Level `l`
@@ -241,8 +253,8 @@ impl SegGrid {
         for (j, t) in tracks.iter().enumerate() {
             for (k, s) in t.segs.iter().enumerate() {
                 let b = s.bounding_box();
-                let m = rounding(b);
-                let b = b.inflate(m, m);
+                let m = rounding(s, b);
+                let b = b.inflate(m.x, m.y);
                 if [b.x0, b.y0, b.x1, b.y1, b.width(), b.height()].iter().all(|v| v.is_finite()) {
                     segs.push(((j, k), s, b));
                 } else {
@@ -297,17 +309,17 @@ impl SegGrid {
     }
 
     /// The cells of `level` that the pieces of the segment `s`, with bounds `b` widened by
-    /// [`rounding`], cover, each once. Each piece is widened by the same amount and kept within
-    /// `b`. When a piece's bounds are not finite, or a cell is no wider than twice that amount, the
-    /// segment takes the cells of `b` alone. `None` when the pieces would list more than `limit`
-    /// cells, counted before any is listed.
+    /// [`rounding`], cover, each once. Each piece is widened by the same amounts and kept within
+    /// `b`. When a piece's bounds are not finite, or a cell is no wider than twice the larger
+    /// amount, the segment takes the cells of `b` alone. `None` when the pieces would list more than
+    /// `limit` cells, counted before any is listed.
     fn cells_under(&self, s: &PathSeg, b: kurbo::Rect, level: usize, limit: usize) -> Option<Vec<(i64, i64)>> {
-        let (w, m) = (self.width(level), rounding(b));
+        let (w, m) = (self.width(level), rounding(s, b));
         let finite = |r: &kurbo::Rect| [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite());
-        let mut pieces = if 2.0 * m >= w { vec![b] } else { segment_footprint(&b, s, w) };
+        let mut pieces = if 2.0 * m.x.max(m.y) >= w { vec![b] } else { segment_footprint(&b, s, w) };
         if pieces.iter().all(finite) {
             for r in &mut pieces {
-                *r = r.inflate(m, m).intersect(b);
+                *r = r.inflate(m.x, m.y).intersect(b);
             }
         } else {
             pieces = vec![b];
