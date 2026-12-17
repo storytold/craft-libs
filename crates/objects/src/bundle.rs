@@ -24,9 +24,9 @@ use serde_json::Value;
 use crate::error::Error;
 use crate::limits::{Limit, Limits};
 use crate::model::{
-    Asset, AssetId, Assets, BlendMode, CharAttrs, CharStyle, CharStyleId, ClipMode, Colour, Fallback, FirstBaseline, Font, FontId, Frame, Generator,
-    Group, Image, KNOWN_REQUIREMENTS, Leading, Node, NodeId, NodeKind, Paint, ParaAttrs, ParaStyle, ParaStyleId, Path, Payload, Profile, Report,
-    Source, Story, StoryId, Stroke, SubPath, Swatch, SwatchId, Text, VERSION, Version,
+    Asset, AssetId, Assets, BlendMode, CellBorders, CharAttrs, CharStyle, CharStyleId, ClipMode, Colour, Fallback, FirstBaseline, Font, FontId,
+    Frame, Generator, Group, Image, Insets, KNOWN_REQUIREMENTS, Leading, Node, NodeId, NodeKind, Paint, ParaAttrs, ParaStyle, ParaStyleId, Path,
+    Payload, Profile, Report, Source, Story, StoryId, Stroke, SubPath, Swatch, SwatchId, Table, Text, VERSION, Version,
 };
 use crate::wire::{is_default, is_false, is_one, is_true, one, yes};
 
@@ -45,7 +45,8 @@ const SPEC: Spec<'static> = Spec {
 /// Encode `payload` as a bundle. The same payload always gives the same bytes.
 ///
 /// The payload is checked as [`decode`] checks it (references, node ids, colour components and
-/// gradient colour spaces, fallbacks, stories and their frames), and every number must be finite, so
+/// gradient colour spaces, fallbacks, stories and their frames, table cells), and every number must
+/// be finite, so
 /// what encodes also decodes; the decode limits are not applied. On top of that, a node with
 /// requirements must have a fallback, and the header may list only [`KNOWN_REQUIREMENTS`].
 pub fn encode(payload: &Payload) -> Result<Vec<u8>, Error> {
@@ -119,8 +120,10 @@ pub struct Decoded {
 ///
 /// Refused: another major version, a header requirement this crate does not know, bytes that are
 /// not a craft-objects bundle, a payload over a limit, a payload whose references do not resolve,
-/// a story whose runs, paragraphs or frames do not match its text and nodes, a gradient whose stops
-/// mix colour spaces, and a number too large for its type.
+/// a story whose runs, paragraphs or frames do not match its text and nodes, a table whose cells do
+/// not fill its grid once each (spans inside the grid, no overlaps, each cell's story frameless and
+/// held by that cell only), a gradient whose stops mix colour spaces, and a number too large for
+/// its type.
 pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Decoded, Error> {
     if !craft_document_bundle::starts_with_mimetype(bytes, SPEC) {
         return Err(Error::NotObjects);
@@ -146,7 +149,7 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Decoded, Error> {
     within(Limit::Nodes, document.nodes.len(), limits.nodes)?;
     within(Limit::Assets, document.assets.len(), limits.assets)?;
     story_limits(&document.stories, limits)?;
-    anchor_limit(&document.nodes, limits.anchors)?;
+    node_limits(&document.nodes, limits)?;
     let DocumentIn { generator, source, page, bounds, profiles, swatches, fonts, char_styles, para_styles, stories, assets, roots, nodes } = document;
     let assets = collect_assets(assets, package.assets)?;
     let (nodes, unreached) = build_tree(nodes, &roots, limits.depth)?;
@@ -257,6 +260,7 @@ impl<'a> NodeOut<'a> {
             NodeKind::Path(path) => KindOut::Path(path),
             NodeKind::Image(image) => KindOut::Image(image),
             NodeKind::Text(text) => KindOut::Text(text),
+            NodeKind::Table(table) => KindOut::Table(table),
             NodeKind::Unknown { kind } => KindOut::Unknown { kind },
         };
         Self {
@@ -300,6 +304,7 @@ enum KindOut<'a> {
     Path(&'a Path),
     Image(&'a Image),
     Text(&'a Text),
+    Table(&'a Table),
     Unknown {
         kind: &'a str,
     },
@@ -399,6 +404,7 @@ enum KindIn {
     Path(Path),
     Image(Image),
     Text(Text),
+    Table(Table),
     Unknown(String),
 }
 
@@ -414,6 +420,7 @@ impl KindIn {
             "path" => Self::Path(rest(map)?),
             "image" => Self::Image(rest(map)?),
             "text" => Self::Text(rest(map)?),
+            "table" => Self::Table(rest(map)?),
             "unknown" => {
                 let mut kind = None;
                 while let Some(key) = map.next_key::<String>()? {
@@ -498,6 +505,13 @@ impl NodeIn {
         subpaths.iter().map(|s| s.anchors.len()).sum()
     }
 
+    fn cells(&self) -> usize {
+        match &self.kind {
+            KindIn::Table(table) => table.cells.len(),
+            _ => 0,
+        }
+    }
+
     /// The ids this entry lists: group children, then fallback nodes.
     fn members(&self) -> impl Iterator<Item = NodeId> + '_ {
         let children = match &self.kind {
@@ -522,6 +536,7 @@ impl NodeIn {
             KindIn::Path(path) => NodeKind::Path(path),
             KindIn::Image(image) => NodeKind::Image(image),
             KindIn::Text(text) => NodeKind::Text(text),
+            KindIn::Table(table) => NodeKind::Table(table),
             KindIn::Unknown(kind) => NodeKind::Unknown { kind },
         };
         let fallback = match self.fallback {
@@ -544,12 +559,15 @@ impl NodeIn {
     }
 }
 
-/// Refuse the flat node list once its anchors pass `max_anchors`.
-fn anchor_limit(nodes: &[NodeIn], max_anchors: usize) -> Result<(), Error> {
-    let mut anchors = 0usize;
+/// Refuse the flat node list once its anchors pass [`Limits::anchors`] or its table cells pass
+/// [`Limits::cells`].
+fn node_limits(nodes: &[NodeIn], limits: &Limits) -> Result<(), Error> {
+    let (mut anchors, mut cells) = (0usize, 0usize);
     for node in nodes {
         anchors = anchors.saturating_add(node.anchors());
-        within(Limit::Anchors, anchors, max_anchors)?;
+        cells = cells.saturating_add(node.cells());
+        within(Limit::Anchors, anchors, limits.anchors)?;
+        within(Limit::Cells, cells, limits.cells)?;
     }
     Ok(())
 }
@@ -645,9 +663,9 @@ fn walk<'a>(roots: &'a [Node], mut visit: impl FnMut(&'a Node, bool) -> Result<(
 
 /// Check the references and rules that serde cannot: ids resolve, node ids are unique, colours
 /// have their space's component count, a gradient's stops share one colour space, fallback nodes
-/// have no fallback, requirements or text, stories' runs and paragraphs match their text, and
-/// stories and text nodes list each other. A story may also list nodes of unknown kinds and the
-/// ids in `unreached`, which decoding takes out of its frames.
+/// have no fallback, requirements, text or tables, stories' runs and paragraphs match their text,
+/// stories and text nodes list each other, and tables' cells fill their grids. A story may also
+/// list nodes of unknown kinds and the ids in `unreached`, which decoding takes out of its frames.
 fn validate(payload: &Payload, unreached: &HashSet<NodeId>) -> Result<(), Error> {
     let refs = Refs(payload);
     for profile in &payload.profiles {
@@ -661,12 +679,16 @@ fn validate(payload: &Payload, unreached: &HashSet<NodeId>) -> Result<(), Error>
     for style in &payload.char_styles {
         refs.char_attrs(&style.attrs)?;
     }
+    for attrs in payload.para_styles.iter().filter_map(|style| style.char.as_ref()) {
+        refs.char_attrs(attrs)?;
+    }
     for (i, story) in payload.stories.iter().enumerate() {
         check_story(table_id(i), story, &refs)?;
     }
     let mut ids = HashSet::new();
     let mut texts = Vec::new();
     let mut unknown = unreached.clone();
+    let mut cell_stories = HashSet::new();
     walk(&payload.nodes, |node, in_fallback| {
         if !ids.insert(node.id) {
             return Err(Error::DuplicateNode(node.id));
@@ -687,6 +709,7 @@ fn validate(payload: &Payload, unreached: &HashSet<NodeId>) -> Result<(), Error>
                 refs.story(text.story)?;
                 texts.push((node.id, text.story));
             }
+            NodeKind::Table(table) => check_table(node.id, table, &refs, &mut cell_stories)?,
             NodeKind::Unknown { .. } => {
                 unknown.insert(node.id);
             }
@@ -697,7 +720,7 @@ fn validate(payload: &Payload, unreached: &HashSet<NodeId>) -> Result<(), Error>
     check_frames(&payload.stories, &texts, &unknown)
 }
 
-/// A node inside a fallback has no fallback, requirements or text.
+/// A node inside a fallback has no fallback, requirements, text or table.
 fn fallback_node(node: &Node) -> Result<(), Error> {
     if node.fallback.is_some() {
         Err(Error::NestedFallback(node.id))
@@ -705,6 +728,8 @@ fn fallback_node(node: &Node) -> Result<(), Error> {
         Err(Error::FallbackRequires(node.id))
     } else if matches!(node.kind, NodeKind::Text(_)) {
         Err(Error::FallbackText(node.id))
+    } else if matches!(node.kind, NodeKind::Table(_)) {
+        Err(Error::FallbackTable(node.id))
     } else {
         Ok(())
     }
@@ -740,6 +765,72 @@ fn check_story(id: u32, story: &Story, refs: &Refs<'_>) -> Result<(), Error> {
     story.paragraphs.iter().try_for_each(|p| refs.para_style(p.style))
 }
 
+/// A table has one cell per grid position; each cell's format exists; each cell that is not covered
+/// spans only positions inside the grid that no other cell spans, and those positions hold covered
+/// cells; a covered cell sits inside a span and has no story or span of its own; each cell's story
+/// exists, has no frames and is held by no other cell (`stories` collects them over the payload);
+/// and the formats' paints resolve.
+fn check_table(node: NodeId, table: &Table, refs: &Refs<'_>, stories: &mut HashSet<StoryId>) -> Result<(), Error> {
+    let (rows, columns) = (table.rows.len(), table.columns.len());
+    let expected = rows.saturating_mul(columns);
+    if table.cells.len() != expected {
+        return Err(Error::TableCells { node, expected, found: table.cells.len() });
+    }
+    for format in &table.formats {
+        format.fills.iter().try_for_each(|paint| refs.paint(paint))?;
+        borders(&format.borders).try_for_each(|stroke| refs.paint(&stroke.paint))?;
+    }
+    let mut spanned = vec![false; expected];
+    for (i, cell) in table.cells.iter().enumerate() {
+        let (row, column) = (i / columns, i % columns);
+        let overlap = |row: usize, column: usize| Error::CellsOverlap { node, row, column };
+        if let Some(format) = cell.format
+            && !in_table(format.0, table.formats.len())
+        {
+            return Err(Error::MissingCellFormat { node, format });
+        }
+        // A span reaches right and down, so in row-major order every covered cell comes after the
+        // cell whose span covers it.
+        if cell.covered {
+            let single = cell.row_span.get() == 1 && cell.col_span.get() == 1;
+            if cell.story.is_some() || !single || !spanned.get(i).is_some_and(|s| *s) {
+                return Err(overlap(row, column));
+            }
+            continue;
+        }
+        if let Some(story) = cell.story {
+            refs.story(story)?;
+            if !stories.insert(story) {
+                return Err(Error::CellStoryUsedTwice(story));
+            }
+            if usize::try_from(story.0).ok().and_then(|s| refs.0.stories.get(s)).is_some_and(|s| !s.frames.is_empty()) {
+                return Err(Error::CellStoryHasFrames(story));
+            }
+        }
+        let end = |start: usize, span: std::num::NonZeroU32, max: usize| {
+            usize::try_from(span.get()).ok().and_then(|span| start.checked_add(span)).filter(|end| *end <= max)
+        };
+        let (Some(row_end), Some(column_end)) = (end(row, cell.row_span, rows), end(column, cell.col_span, columns)) else {
+            return Err(Error::SpanOutsideGrid { node, row, column });
+        };
+        for r in row..row_end {
+            for c in column..column_end {
+                let at = r * columns + c;
+                let own = (r, c) == (row, column);
+                match spanned.get_mut(at) {
+                    Some(seen) if !*seen && (own || table.cells.get(at).is_some_and(|cell| cell.covered)) => *seen = true,
+                    _ => return Err(overlap(r, c)),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn borders(borders: &CellBorders) -> impl Iterator<Item = &Stroke> {
+    [&borders.top, &borders.right, &borders.bottom, &borders.left].into_iter().flatten()
+}
+
 /// Every frame a story lists is a text node naming that story, listed once, or one of `unknown`
 /// (nodes of unknown kinds, and nodes the tree does not reach), and every text node (`texts`, in
 /// walk order) is listed.
@@ -772,7 +863,7 @@ fn finite(payload: &Payload) -> Result<(), Error> {
         && payload.swatches.iter().all(|s| paint_finite(&s.paint))
         && payload.fonts.iter().all(|f| f.weight.is_finite() && f.width.is_finite())
         && payload.char_styles.iter().all(|s| char_attrs_finite(&s.attrs))
-        && payload.para_styles.iter().all(|s| para_attrs_finite(&s.attrs))
+        && payload.para_styles.iter().all(|s| para_attrs_finite(&s.attrs) && s.char.as_ref().is_none_or(char_attrs_finite))
         && payload
             .stories
             .iter()
@@ -788,6 +879,7 @@ fn node_finite(node: &Node) -> bool {
         NodeKind::Path(path) => subpaths_finite(&path.subpaths) && path.fills.iter().all(paint_finite) && path.strokes.iter().all(stroke_finite),
         NodeKind::Image(image) => image.clip.as_ref().is_none_or(|clip| subpaths_finite(&clip.subpaths)),
         NodeKind::Text(text) => text_finite(text),
+        NodeKind::Table(table) => table_finite(table),
         NodeKind::Group(_) | NodeKind::Unknown { .. } => true,
     };
     // Decoding draws a rendered fallback with the node's transform times the fallback's, so the
@@ -811,12 +903,25 @@ fn text_finite(text: &Text) -> bool {
         Frame::OnPath { path, start, end, .. } => subpaths_finite(std::slice::from_ref(path)) && start.is_finite() && end.is_finite(),
         Frame::Unknown => true,
     };
-    let i = &text.insets;
     let baseline = match text.first_baseline {
         FirstBaseline::Fixed { offset } => offset.is_finite(),
         _ => true,
     };
-    frame && baseline && text.gutter.is_finite() && [i.top, i.right, i.bottom, i.left].iter().all(|v| v.is_finite())
+    frame && baseline && text.gutter.is_finite() && insets_finite(&text.insets)
+}
+
+fn insets_finite(i: &Insets) -> bool {
+    [i.top, i.right, i.bottom, i.left].iter().all(|v| v.is_finite())
+}
+
+/// The sizes, their sums (the table's width and height, which explode draws) and the formats are
+/// finite.
+fn table_finite(table: &Table) -> bool {
+    table.columns.iter().all(|w| w.is_finite())
+        && table.rows.iter().all(|r| r.height.is_finite())
+        && table.width().is_finite()
+        && table.height().is_finite()
+        && table.formats.iter().all(|f| f.fills.iter().all(paint_finite) && borders(&f.borders).all(stroke_finite) && insets_finite(&f.insets))
 }
 
 fn char_attrs_finite(a: &CharAttrs) -> bool {

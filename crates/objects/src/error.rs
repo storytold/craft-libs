@@ -1,7 +1,7 @@
 //! Why a payload could not be encoded or decoded.
 
 use crate::limits::Limit;
-use crate::model::{AssetId, CharStyleId, ColourSpace, FontId, NodeId, ParaStyleId, ProfileId, StoryId, SwatchId};
+use crate::model::{AssetId, CellFormatId, CharStyleId, ColourSpace, FontId, NodeId, ParaStyleId, ProfileId, StoryId, SwatchId};
 
 /// Why a payload could not be encoded or decoded.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,6 +34,8 @@ pub enum Error {
     FallbackRequires(NodeId),
     /// A node inside a fallback is a text node.
     FallbackText(NodeId),
+    /// A node inside a fallback is a table.
+    FallbackTable(NodeId),
     /// A node has requirements and no fallback; encoding refuses it.
     RequiresWithoutFallback(NodeId),
     /// The payload requires a feature this crate does not know.
@@ -85,6 +87,45 @@ pub enum Error {
     },
     /// A text node is not in its story's frames.
     UnlistedFrame(NodeId),
+    /// A table does not have one cell per grid position.
+    TableCells {
+        /// The table node.
+        node: NodeId,
+        /// How many grid positions it has: rows times columns.
+        expected: usize,
+        /// How many cells it lists.
+        found: usize,
+    },
+    /// A table cell spans past the last row or column.
+    SpanOutsideGrid {
+        /// The table node.
+        node: NodeId,
+        /// The cell's row.
+        row: usize,
+        /// The cell's column.
+        column: usize,
+    },
+    /// Table cells overlap: a cell inside another cell's span is not marked covered, a covered
+    /// cell is inside no span or has a story or span of its own, or two spans overlap.
+    CellsOverlap {
+        /// The table node.
+        node: NodeId,
+        /// The row of the cell in the wrong place.
+        row: usize,
+        /// The column of the cell in the wrong place.
+        column: usize,
+    },
+    /// A table cell names a format the table does not have.
+    MissingCellFormat {
+        /// The table node.
+        node: NodeId,
+        /// The format it names.
+        format: CellFormatId,
+    },
+    /// A story is held by more than one table cell.
+    CellStoryUsedTwice(StoryId),
+    /// A story a table cell holds has frames.
+    CellStoryHasFrames(StoryId),
     /// A number that is infinite or NaN, which JSON cannot hold, or a rendered fallback whose
     /// transform times its node's is. `node` is the node it is in, or `None` for the header and
     /// resource tables.
@@ -115,6 +156,7 @@ impl std::fmt::Display for Error {
             Self::NestedFallback(id) => write!(f, "node {id} is in a fallback and has a fallback of its own"),
             Self::FallbackRequires(id) => write!(f, "node {id} is in a fallback and has requirements"),
             Self::FallbackText(id) => write!(f, "node {id} is in a fallback and is a text node"),
+            Self::FallbackTable(id) => write!(f, "node {id} is in a fallback and is a table"),
             Self::RequiresWithoutFallback(id) => write!(f, "node {id} has requirements and no fallback"),
             Self::UnknownRequirement(name) => write!(f, "the payload requires {name:?}, which this reader does not know"),
             Self::MixedGradientSpaces => f.write_str("a gradient's stops are in more than one colour space"),
@@ -132,6 +174,12 @@ impl std::fmt::Display for Error {
             Self::StoryFrame { story, node } => write!(f, "story {story} lists node {node}, which is not a text node of that story"),
             Self::FrameListedTwice { story, node } => write!(f, "story {story} lists node {node} more than once"),
             Self::UnlistedFrame(id) => write!(f, "text node {id} is not in its story's frames"),
+            Self::TableCells { node, expected, found } => write!(f, "table {node} has {expected} grid positions but lists {found} cells"),
+            Self::SpanOutsideGrid { node, row, column } => write!(f, "the cell at row {row}, column {column} of table {node} spans past the grid"),
+            Self::CellsOverlap { node, row, column } => write!(f, "the cell at row {row}, column {column} of table {node} overlaps another cell"),
+            Self::MissingCellFormat { node, format } => write!(f, "table {node} has no cell format with the index {format}"),
+            Self::CellStoryUsedTwice(id) => write!(f, "story {id} is held by more than one table cell"),
+            Self::CellStoryHasFrames(id) => write!(f, "story {id} is held by a table cell and has frames"),
             Self::NonFinite { node: Some(id) } => write!(f, "node {id} has a number that is infinite or NaN"),
             Self::NonFinite { node: None } => f.write_str("the header or a resource has a number that is infinite or NaN"),
             Self::Components { space, found } => write!(f, "a {space:?} colour has {found} components"),

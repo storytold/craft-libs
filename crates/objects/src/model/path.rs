@@ -1,16 +1,18 @@
 //! The path wire form: subpaths of anchors, and fill rules.
 //!
-//! These types write the JSON craft-geom's `PathData` writes, but belong to this crate, so a change
-//! in craft-geom never changes the format. `From` conversions to and from craft-geom's types, and
-//! [`SubPath::from_geom`] and [`SubPath::to_geom`] for a whole path, convert in one call.
+//! These types have the shape of craft-geom's `PathData` (anchors with `p`, `in`, `out` and `kind`),
+//! with snake_case names like every other value in the format. They belong to this crate, so a
+//! change in craft-geom never changes the format. `From` conversions to and from craft-geom's
+//! types, and [`SubPath::from_geom`] and [`SubPath::to_geom`] for a whole path, convert in one call.
 
 use kurbo::Point;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::wire::{is_default, opt_point, point};
+use crate::wire::{is_default, is_false, opt_point, point};
 
-/// How overlapping subpaths fill. Written `NonZero` or `EvenOdd`.
+/// How overlapping subpaths fill. Written `non_zero` or `even_odd`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum FillRule {
     /// A point is inside when the subpaths wind round it a non-zero number of times.
@@ -25,7 +27,7 @@ pub enum FillRule {
 }
 
 /// How an anchor's handles behave when edited. It does not change what is drawn, so a kind a later
-/// minor version adds reads as [`AnchorKind::Corner`]. Written `Corner` or `Smooth`.
+/// minor version adds reads as [`AnchorKind::Corner`]. Written `corner` or `smooth`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum AnchorKind {
@@ -39,21 +41,21 @@ pub enum AnchorKind {
 impl Serialize for AnchorKind {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(match self {
-            Self::Corner => "Corner",
-            Self::Smooth => "Smooth",
+            Self::Corner => "corner",
+            Self::Smooth => "smooth",
         })
     }
 }
 
 impl<'de> Deserialize<'de> for AnchorKind {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(if String::deserialize(d)? == "Smooth" { Self::Smooth } else { Self::Corner })
+        Ok(if String::deserialize(d)? == "smooth" { Self::Smooth } else { Self::Corner })
     }
 }
 
 /// One anchor with its handles, in absolute positions. A handle equal to `p` is no handle.
 ///
-/// Written `{"p": [x, y], "in": [x, y], "out": [x, y], "kind": "Smooth"}`, without handles equal to
+/// Written `{"p": [x, y], "in": [x, y], "out": [x, y], "kind": "smooth"}`, without handles equal to
 /// `p` and without the kind when it is [`AnchorKind::Corner`].
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(from = "AnchorWire", into = "AnchorWire")]
@@ -100,13 +102,14 @@ impl From<Anchor> for AnchorWire {
     }
 }
 
-/// An open or closed run of anchors. Written `{"anchors": [...], "closed": bool}`.
+/// An open or closed run of anchors. Written `{"anchors": [...], "closed": true}`, without
+/// `closed` when the subpath is open.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SubPath {
     /// The anchors in order.
     pub anchors: Vec<Anchor>,
-    /// Whether a segment joins the last anchor back to the first.
-    #[serde(default)]
+    /// Whether a segment joins the last anchor back to the first. Default: open.
+    #[serde(default, skip_serializing_if = "is_false")]
     pub closed: bool,
 }
 

@@ -4,7 +4,16 @@ pub use craft_document_bundle::ReadLimits;
 
 /// Payload limits checked while decoding. Over a limit, decoding fails with
 /// [`crate::Error::Limit`], and a paste falls through to the next flavour.
+///
+/// Later versions add limits, so the struct is built from [`Limits::DEFAULT`] with the fields to
+/// change set on a copy:
+///
+/// ```
+/// let mut limits = craft_objects::Limits::DEFAULT;
+/// limits.nodes = 10_000;
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Limits {
     /// Most nodes, counting every node in the payload, fallback nodes included.
     pub nodes: usize,
@@ -18,6 +27,8 @@ pub struct Limits {
     pub text_bytes: usize,
     /// Most text runs and paragraphs, together, over every story.
     pub runs: usize,
+    /// Most table cells, over every table, covered cells included.
+    pub cells: usize,
     /// The bundle's limits on JSON size, asset size and total expansion.
     pub bundle: ReadLimits,
 }
@@ -35,6 +46,7 @@ impl Limits {
         assets: 10_000,
         text_bytes: 64 << 20,
         runs: 1_000_000,
+        cells: 250_000,
         bundle: ReadLimits { json_bytes: 128 << 20, compressed_asset_bytes: 1 << 30, expansion_bytes: 1 << 30 },
     };
 }
@@ -61,6 +73,8 @@ pub enum Limit {
     TextBytes,
     /// [`Limits::runs`].
     Runs,
+    /// [`Limits::cells`].
+    Cells,
 }
 
 impl std::fmt::Display for Limit {
@@ -72,6 +86,7 @@ impl std::fmt::Display for Limit {
             Self::Assets => "asset",
             Self::TextBytes => "text byte",
             Self::Runs => "text run and paragraph",
+            Self::Cells => "table cell",
         })
     }
 }

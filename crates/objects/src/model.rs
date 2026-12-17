@@ -4,7 +4,8 @@
 //! its [`Node::transform`] maps that space into its parent's (the page for a top-level node).
 //! Lengths (stroke widths, dashes, arrowheads, text sizes, leading, indents, insets, gutters) are
 //! in the node's own space too, so they scale with its transform and its ancestors'.
-//! Text nodes, stories and their attributes start at [`Story`]; the path wire form is [`SubPath`].
+//! Text nodes, stories and their attributes start at [`Story`]; tables at [`Table`]; the path wire
+//! form is [`SubPath`].
 //!
 //! A decoded payload holds no `Unknown` enum value, unknown node kind or unknown requirement:
 //! [`crate::bundle::decode`] replaces each node that has one by its fallback, or else uses the
@@ -12,9 +13,11 @@
 //! exist so a later minor version's values parse; encoding one writes `unknown`.
 
 mod path;
+mod table;
 mod text;
 
 pub use path::{Anchor, AnchorKind, FillRule, SubPath};
+pub use table::{CellBorders, CellFormat, HeightRule, Table, TableCell, TableRow};
 
 pub use text::{
     Caps, CharAttrs, CharStyle, Direction, FirstBaseline, Frame, Insets, Kerning, Leading, ParaAttrs, ParaStyle, Paragraph, Position, Run, Story,
@@ -76,6 +79,10 @@ id_type!(
 id_type!(
     /// An index into [`Payload::para_styles`].
     ParaStyleId
+);
+id_type!(
+    /// An index into a table's [`Table::formats`].
+    CellFormatId
 );
 
 /// A format version. The major version names the format (it is in the MIME type); a minor version
@@ -216,7 +223,7 @@ pub struct Payload {
     /// The version the payload was read as. [`crate::bundle::encode`] always writes [`VERSION`].
     pub version: Version,
     /// Features a reader must understand to draw the payload correctly, for rules outside nodes
-    /// (tables, profiles, stories). A reader that does not know a name refuses the payload, so the
+    /// (the resource lists, profiles, stories). A reader that does not know a name refuses the payload, so the
     /// paste falls through to the next clipboard flavour. Names are snake_case.
     pub requires: Vec<String>,
     /// The app that wrote the payload.
@@ -238,7 +245,7 @@ pub struct Payload {
     pub char_styles: Vec<CharStyle>,
     /// Paragraph styles, referred to by [`ParaStyleId`].
     pub para_styles: Vec<ParaStyle>,
-    /// The stories that text nodes show, referred to by [`StoryId`].
+    /// The stories that text nodes show and table cells hold, referred to by [`StoryId`].
     pub stories: Vec<Story>,
     /// The top-level nodes, bottom first.
     pub nodes: Vec<Node>,
@@ -332,6 +339,8 @@ pub enum NodeKind {
     Image(Image),
     /// A frame of a story.
     Text(Text),
+    /// A table of cells holding text.
+    Table(Table),
     /// A kind a later minor version added. Decoding replaces the node by its fallback, or else
     /// leaves it out (of its parent and of any story's frames). Encoding writes it with the type
     /// `unknown` and its name in `kind`.
@@ -365,8 +374,8 @@ pub enum ClipMode {
     None,
     /// The first child is not drawn; the rest are drawn only inside its region. The region is the
     /// union of the filled areas of the first child (paths by their fill rule, images by their
-    /// rectangle and own clip, text by its glyph outlines, groups by their members), ignoring
-    /// paint, strokes and opacity.
+    /// rectangle and own clip, text by its glyph outlines, tables by their rectangle, groups by
+    /// their members), ignoring paint, strokes and opacity.
     Outline,
     /// A mode a later minor version added. Decoding replaces the group by its fallback, or else
     /// reads it as [`ClipMode::None`].
@@ -444,8 +453,8 @@ pub struct ImageLink {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Fallback {
-    /// Nodes of the version 1.0 kinds and fields that draw the same result: no text, no
-    /// requirements and no fallback of their own. Decoding draws them as a group.
+    /// Nodes of the version 1.0 kinds and fields that draw the same result: no text nodes, no
+    /// tables, no requirements and no fallback of their own. Decoding draws them as a group.
     Nodes(Vec<Node>),
     /// A rendered PNG. `transform` maps its pixel space (one unit per pixel, origin at the top-left)
     /// into the node's space. Decoding draws it as an image node whose transform is the node's
@@ -614,7 +623,8 @@ pub enum GradientShape {
 /// same colour space and profile, and colours interpolate in it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Gradient {
-    /// Linear or radial.
+    /// Linear or radial. Default: linear.
+    #[serde(default, skip_serializing_if = "is_default")]
     pub shape: GradientShape,
     /// The colour stops, in offset order, all in one colour space with one profile.
     pub stops: Vec<Stop>,
@@ -673,6 +683,10 @@ fn is_half(v: &f64) -> bool {
 
 fn four() -> f64 {
     4.0
+}
+
+fn is_four(v: &f64) -> bool {
+    *v == 4.0
 }
 
 /// The shape at the open ends of a stroke.
@@ -805,8 +819,8 @@ pub struct Stroke {
     /// The shape at corners.
     #[serde(default, skip_serializing_if = "is_default")]
     pub join: Join,
-    /// The miter limit, as a multiple of the width.
-    #[serde(default = "four")]
+    /// The miter limit, as a multiple of the width. Default: 4.
+    #[serde(default = "four", skip_serializing_if = "is_four")]
     pub miter: f64,
     /// Where the stroke lies relative to the path.
     #[serde(default, skip_serializing_if = "is_default")]
@@ -883,11 +897,11 @@ pub struct Font {
     pub family: String,
     /// The style name, such as `Bold Italic`.
     pub style: String,
-    /// The weight, 1 to 1000 (400 regular, 700 bold).
-    #[serde(default = "regular_weight")]
+    /// The weight, 1 to 1000 (400 regular, 700 bold). Default: 400.
+    #[serde(default = "regular_weight", skip_serializing_if = "is_regular_weight")]
     pub weight: f64,
-    /// The width as a percentage of normal (75 condensed, 125 expanded).
-    #[serde(default = "normal_width")]
+    /// The width as a percentage of normal (75 condensed, 125 expanded). Default: 100.
+    #[serde(default = "normal_width", skip_serializing_if = "is_normal_width")]
     pub width: f64,
     /// Upright or slanted.
     #[serde(default, skip_serializing_if = "is_default")]
@@ -915,6 +929,14 @@ fn regular_weight() -> f64 {
 
 fn normal_width() -> f64 {
     100.0
+}
+
+fn is_regular_weight(v: &f64) -> bool {
+    *v == regular_weight()
+}
+
+fn is_normal_width(v: &f64) -> bool {
+    *v == normal_width()
 }
 
 /// Something a reader could not keep when it pasted a payload.
@@ -1015,6 +1037,12 @@ pub enum Feature {
     CharStyle,
     /// A paragraph style link.
     ParaStyle,
+    /// A table, kept as separate objects, as its fallback or not at all.
+    Table,
+    /// Cells merged across rows or columns.
+    MergedCells,
+    /// A row height rule the reader does not know.
+    RowHeightRule,
     /// A node of a kind the reader does not know, with no fallback it could use.
     UnknownNodeKind,
     /// A paint the reader does not know.
@@ -1041,7 +1069,7 @@ pub enum Feature {
     Other(String),
 }
 
-const FEATURE_NAMES: [(Feature, &str); 58] = [
+const FEATURE_NAMES: [(Feature, &str); 61] = [
     (Feature::BlendMode, "blend_mode"),
     (Feature::Opacity, "opacity"),
     (Feature::Isolate, "isolate"),
@@ -1089,6 +1117,9 @@ const FEATURE_NAMES: [(Feature, &str); 58] = [
     (Feature::Hyphenation, "hyphenation"),
     (Feature::CharStyle, "char_style"),
     (Feature::ParaStyle, "para_style"),
+    (Feature::Table, "table"),
+    (Feature::MergedCells, "merged_cells"),
+    (Feature::RowHeightRule, "row_height_rule"),
     (Feature::UnknownNodeKind, "unknown_node_kind"),
     (Feature::UnknownPaint, "unknown_paint"),
     (Feature::UnknownTextFrame, "unknown_text_frame"),

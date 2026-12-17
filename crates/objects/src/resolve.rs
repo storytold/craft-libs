@@ -1,7 +1,8 @@
 //! The fallback rule, applied to every decoded payload so apps never see an unknown value or name.
 //!
 //! A node that lists a requirement this crate does not know, or holds an unknown value in its own
-//! fields (for a text node, in its story too), or is an image whose asset is neither PNG nor JPEG,
+//! fields (for a text node, in its story too; for a table, in its cells' stories too), or is an
+//! image whose asset is neither PNG nor JPEG,
 //! is replaced by its fallback: the node keeps its id, name, transform, opacity, blend, visibility
 //! and lock, and its kind becomes a group of the fallback nodes or an image of the rendered PNG.
 //! Without a fallback, unknown values take their documented defaults, and a node of an unknown kind,
@@ -9,16 +10,17 @@
 //! the whole story: when any of its frames has a usable fallback, each frame with one becomes its
 //! fallback and each frame without one is left out, so its text never starts over in a later frame.
 //! Text nodes that are replaced or left out leave their story's frames; a story left with no frames
-//! is dropped. Each replaced or defaulted feature goes in the report.
+//! is dropped, and so is a cell's story whose table is replaced or left out. Each replaced or
+//! defaulted feature goes in the report.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use kurbo::{Affine, Point};
 
 use crate::model::{
     Align, AssetId, Assets, BlendMode, Cap, Caps, CharAttrs, ClipMode, ClipPath, Colour, ColourSpace, Direction, Fallback, Feature, FillRule,
-    FirstBaseline, Frame, GradientShape, Group, Image, Join, KNOWN_REQUIREMENTS, Kerning, Leading, Node, NodeId, NodeKind, Paint, ParaAttrs, Path,
-    Payload, Position, Report, Slope, Story, StoryId, Stroke, TabAlign, Text, TextAlign, VerticalAlign,
+    FirstBaseline, Frame, GradientShape, Group, HeightRule, Image, Join, KNOWN_REQUIREMENTS, Kerning, Leading, Node, NodeId, NodeKind, Paint,
+    ParaAttrs, Path, Payload, Position, Report, Slope, Story, StoryId, Stroke, TabAlign, Table, Text, TextAlign, VerticalAlign,
 };
 
 /// Apply the fallback rule to `payload`, whose references have been checked, and report what it
@@ -36,13 +38,17 @@ pub(crate) fn resolve(payload: &mut Payload) -> Report {
     }
     for style in &mut payload.para_styles {
         para_attrs(&mut style.attrs, &mut report);
+        if let Some(attrs) = &mut style.char {
+            char_attrs(attrs, &mut report);
+        }
     }
+    let cell_stories = cell_stories(&mut payload.nodes);
     let stories: Vec<Report> = payload.stories.iter_mut().map(story).collect();
     let mut resolver = Resolver { assets: &payload.assets, stories: &stories, to_fallbacks: vec![false; stories.len()] };
     resolver.mark_stories(&payload.nodes);
     let nodes = std::mem::take(&mut payload.nodes);
     payload.nodes = resolver.nodes(nodes, &mut report);
-    prune_stories(payload);
+    prune_stories(payload, &cell_stories);
     report
 }
 
@@ -154,6 +160,14 @@ impl Resolver<'_> {
                     unknown.merge(story);
                 }
             }
+            NodeKind::Table(table) => {
+                table_values(table, unknown);
+                for story in table.cells.iter().filter_map(|cell| cell.story) {
+                    if let Some(story) = usize::try_from(story.0).ok().and_then(|i| self.stories.get(i)) {
+                        unknown.merge(story);
+                    }
+                }
+            }
             NodeKind::Unknown { kind } => {
                 unknown.drop_feature(Feature::from_name(kind));
                 undrawable = true;
@@ -197,12 +211,29 @@ fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
     Some((number(16)?, number(20)?))
 }
 
+/// The stories that tables' cells hold.
+fn cell_stories(nodes: &mut [Node]) -> HashSet<StoryId> {
+    let mut held = HashSet::new();
+    for_each_story(nodes, &mut |_, story, frame| {
+        if !frame {
+            held.insert(*story);
+        }
+    });
+    held
+}
+
 /// Take each story's frames that are no longer text nodes of it out of its list, drop the stories
-/// that lost every frame, and renumber the text nodes' stories.
-fn prune_stories(payload: &mut Payload) {
+/// that lost every frame and the cells' stories (`cell_stories`, before resolving) that no cell
+/// holds any more, and renumber the stories that text nodes and cells name.
+fn prune_stories(payload: &mut Payload, cell_stories: &HashSet<StoryId>) {
     let mut texts = HashMap::new();
-    for_each_text(&mut payload.nodes, &mut |id, text| {
-        texts.insert(id, text.story);
+    let mut held = HashSet::new();
+    for_each_story(&mut payload.nodes, &mut |node, story, frame| {
+        if frame {
+            texts.insert(node, *story);
+        } else {
+            held.insert(*story);
+        }
     });
     let mut renumber = Vec::with_capacity(payload.stories.len());
     let mut kept = Vec::with_capacity(payload.stories.len());
@@ -210,7 +241,9 @@ fn prune_stories(payload: &mut Payload) {
         let id = StoryId(u32::try_from(i).unwrap_or(u32::MAX));
         let had_frames = !story.frames.is_empty();
         story.frames.retain(|node| texts.get(node) == Some(&id));
-        if had_frames && story.frames.is_empty() {
+        let lost_frames = had_frames && story.frames.is_empty();
+        let lost_cell = cell_stories.contains(&id) && !held.contains(&id);
+        if lost_frames || lost_cell {
             renumber.push(id);
         } else {
             renumber.push(StoryId(u32::try_from(kept.len()).unwrap_or(u32::MAX)));
@@ -218,19 +251,21 @@ fn prune_stories(payload: &mut Payload) {
         }
     }
     payload.stories = kept;
-    for_each_text(&mut payload.nodes, &mut |_, text| {
-        if let Some(id) = usize::try_from(text.story.0).ok().and_then(|i| renumber.get(i)) {
-            text.story = *id;
+    for_each_story(&mut payload.nodes, &mut |_, story, _| {
+        if let Some(id) = usize::try_from(story.0).ok().and_then(|i| renumber.get(i)) {
+            *story = *id;
         }
     });
 }
 
-/// Visit every text node outside fallbacks, which hold no text.
-fn for_each_text(nodes: &mut [Node], visit: &mut impl FnMut(NodeId, &mut Text)) {
+/// Visit every story a node outside fallbacks names (fallbacks hold no text or tables), with the
+/// node's id and whether the node is a text node (a frame) rather than a table.
+fn for_each_story(nodes: &mut [Node], visit: &mut impl FnMut(NodeId, &mut StoryId, bool)) {
     for node in nodes {
         match &mut node.kind {
-            NodeKind::Text(text) => visit(node.id, text),
-            NodeKind::Group(group) => for_each_text(&mut group.children, visit),
+            NodeKind::Text(text) => visit(node.id, &mut text.story, true),
+            NodeKind::Table(table) => table.cells.iter_mut().filter_map(|cell| cell.story.as_mut()).for_each(|story| visit(node.id, story, false)),
+            NodeKind::Group(group) => for_each_story(&mut group.children, visit),
             _ => {}
         }
     }
@@ -287,6 +322,19 @@ fn path_values(path: &mut Path, report: &mut Report) {
 
 fn clip_path(clip: &mut ClipPath, report: &mut Report) {
     default(&mut clip.fill_rule, FillRule::Unknown, FillRule::NonZero, Feature::FillRule, report);
+}
+
+fn table_values(table: &mut Table, report: &mut Report) {
+    default(&mut table.direction, Direction::Unknown, Direction::Ltr, Feature::TextDirection, report);
+    for row in &mut table.rows {
+        default(&mut row.height_rule, HeightRule::Unknown, HeightRule::AtLeast, Feature::RowHeightRule, report);
+    }
+    for format in &mut table.formats {
+        format.fills.iter_mut().for_each(|fill| paint(fill, report));
+        let b = &mut format.borders;
+        [&mut b.top, &mut b.right, &mut b.bottom, &mut b.left].into_iter().flatten().for_each(|s| stroke(s, report));
+        default(&mut format.vertical_align, VerticalAlign::Unknown, VerticalAlign::Top, Feature::VerticalAlign, report);
+    }
 }
 
 fn text_values(text: &mut Text, report: &mut Report) {

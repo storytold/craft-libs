@@ -9,13 +9,22 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - A crate for the `application/x-craft-objects-v1` payload: groups (with clip, isolate and knockout), paths with
   ordered fills and strokes, images with their bytes embedded, RGB, CMYK, gray, Lab and spot colours with profiles,
   solid and gradient paints, swatches and fonts by value, and a fallback of simpler nodes or a rendered PNG per node.
+- Tables: a `table` node with column widths, rows (height, `at_least` or `exact` height rule, header flag), a reading
+  direction, and cells row by row with row and column spans, covered positions and a frameless story each, drawn with
+  shared cell formats (fills, a stroke per edge, insets, vertical alignment). `Payload::explode_tables` and
+  `Table::explode` turn tables into filled rectangles, border paths and area text frames for apps without tables.
 - Editable text: stories of UTF-8 text with runs and paragraphs that carry every character and paragraph attribute
   resolved, text nodes as point, area (with columns, gutter, insets, vertical alignment and first baseline) and on-path
-  frames, stories threaded through several frames, and character and paragraph styles by value.
+  frames, stories threaded through several frames, and character and paragraph styles by value; a paragraph style may
+  give character attributes, so the destination can link it and tell a run's overrides.
+- Every name in the JSON is snake_case, and a field at its default (most character and paragraph attributes, stroke
+  miter, font weight and width, insets, open subpaths) is left out and reads back as the default stated on it.
 - `bundle::encode` writes a deterministic ZIP bundle through craft-document-bundle with each distinct asset once;
   `bundle::decode` reads one within `Limits` (nodes, nesting depth, anchors, assets, text bytes, text runs and
-  paragraphs, and the bundle's size limits) and refuses unresolved references, duplicate node ids, colours with the
-  wrong component count, and stories whose runs, paragraphs or frames do not match their text and nodes. `decode`
+  paragraphs, table cells, and the bundle's size limits; `#[non_exhaustive]`, built from `Limits::DEFAULT`) and refuses
+  unresolved references, duplicate node ids, colours with the wrong component count, stories whose runs, paragraphs or
+  frames do not match their text and nodes, and tables whose cells do not fill their grid once each or whose cells'
+  stories have frames or are shared. `decode`
   reads `objects.json` straight into typed structs, never as a JSON tree of the whole document, so its peak memory stays
   within a few times the JSON's size; craft-document-bundle's `read_raw_with_limits` returns the document
   entry's bytes for this.
@@ -35,7 +44,7 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `encode` refuses a node with requirements and no fallback, a fallback node with requirements, a fallback or text, and
   a gradient whose stops mix colour spaces. `KNOWN_REQUIREMENTS` lists the requirement names the crate understands
   (none in 1.0).
-- Paths use the crate's own subpath, anchor and fill-rule types, with the JSON craft-geom's `PathData` writes and `From`
+- Paths use the crate's own subpath, anchor and fill-rule types, with the shape of craft-geom's `PathData` and `From`
   conversions to and from craft-geom's types. Group `clip` is a mode (`none`, `outline`), arrowheads have a `scale`,
   gradients an optional `transform`, and on-path text a `flip`. The meanings fixed for every 1.x version are documented
   on the types they concern.

@@ -11,11 +11,11 @@ use std::num::NonZeroU32;
 use kurbo::{Affine, Point, Rect, Size};
 
 use crate::model::{
-    Align, Anchor, AnchorKind, Arrowhead, ArrowheadShape, Arrowheads, BlendMode, Cap, Caps, CharAttrs, CharStyle, CharStyleId, ClipMode, ClipPath,
-    Colour, ColourSpace, Direction, Fallback, FillRule, FirstBaseline, Font, FontId, Frame, Generator, Gradient, GradientShape, Group, Image,
-    ImageLink, Insets, Join, Kerning, Leading, Node, NodeId, NodeKind, Paint, ParaAttrs, ParaStyle, ParaStyleId, Paragraph, Path, Payload, Position,
-    Profile, ProfileId, Run, Slope, Solid, Source, Stop, Story, StoryId, Stroke, SubPath, Swatch, SwatchId, TabAlign, TabStop, Tag, Text, TextAlign,
-    VerticalAlign,
+    Align, Anchor, AnchorKind, Arrowhead, ArrowheadShape, Arrowheads, BlendMode, Cap, Caps, CellBorders, CellFormat, CellFormatId, CharAttrs,
+    CharStyle, CharStyleId, ClipMode, ClipPath, Colour, ColourSpace, Direction, Fallback, FillRule, FirstBaseline, Font, FontId, Frame, Generator,
+    Gradient, GradientShape, Group, HeightRule, Image, ImageLink, Insets, Join, Kerning, Leading, Node, NodeId, NodeKind, Paint, ParaAttrs,
+    ParaStyle, ParaStyleId, Paragraph, Path, Payload, Position, Profile, ProfileId, Run, Slope, Solid, Source, Stop, Story, StoryId, Stroke, SubPath,
+    Swatch, SwatchId, TabAlign, TabStop, Table, TableRow, Tag, Text, TextAlign, VerticalAlign,
 };
 
 /// [`vector`] encoded by craft-objects version 1.0 (`fixtures/v1.0-sample.craftobjects`).
@@ -272,10 +272,14 @@ fn body() -> ParaAttrs {
 /// differ in font, size, fill, stroke, tracking, kerning, baseline shift, scaling, decorations,
 /// caps, position, OpenType features, variation axes and language, and its paragraphs in
 /// alignment, indents, spacing, tab stops, direction and hyphenation. One character style and one
-/// paragraph style are linked.
+/// paragraph style are linked; a second paragraph style, for the table, gives character attributes
+/// too.
 fn text(payload: &mut Payload) -> Vec<Node> {
     payload.char_styles = vec![CharStyle { name: "Emphasis".into(), attrs: emphasis() }];
-    payload.para_styles = vec![ParaStyle { name: "Body".into(), attrs: body() }];
+    payload.para_styles = vec![
+        ParaStyle::new("Body", body()),
+        ParaStyle { char: Some(table_head()), ..ParaStyle::new("Table Head", ParaAttrs { align: TextAlign::Centre, ..ParaAttrs::default() }) },
+    ];
     let en = |attrs: CharAttrs| CharAttrs { language: "en-GB".into(), ..attrs };
 
     let headline = CharAttrs {
@@ -359,14 +363,97 @@ fn text(payload: &mut Payload) -> Vec<Node> {
     vec![point, first, second, along]
 }
 
+/// The character attributes the `Table Head` paragraph style gives.
+fn table_head() -> CharAttrs {
+    CharAttrs { fill: solid(rgb(1.0, 1.0, 1.0)), ..CharAttrs::new(FontId(0), 10.0) }
+}
+
+/// A price table, 3 × 3, read right to left: an exact header row whose first cell spans two
+/// columns, a body cell spanning two rows, empty cells and a cell of the default format. Two
+/// shared formats give fills, solid and dashed borders, insets and vertical alignment. The header
+/// cells' paragraphs link the `Table Head` style; one header run overrides its tracking. A
+/// rendered PNG is its fallback.
+fn table(payload: &mut Payload) -> Node {
+    let first = payload.stories.len();
+    let head = |text: &str, attrs: CharAttrs| {
+        let paragraph = Paragraph { style: Some(ParaStyleId(1)), attrs: ParaAttrs { align: TextAlign::Centre, ..ParaAttrs::default() } };
+        story(vec![(text, None, attrs)], vec![paragraph], &[])
+    };
+    let body = |text: &str, align: TextAlign| {
+        let paragraph = Paragraph { style: None, attrs: ParaAttrs { align, ..ParaAttrs::default() } };
+        story(vec![(text, None, CharAttrs { language: "en-GB".into(), ..CharAttrs::new(FontId(1), 9.0) })], vec![paragraph], &[])
+    };
+    payload.stories.extend([
+        head("Item", table_head()),
+        head("Price", CharAttrs { tracking: 50.0, ..table_head() }),
+        body("Tea", TextAlign::Start),
+        body("2.50", TextAlign::End),
+    ]);
+    let story_at = |n: usize| Some(StoryId(u32::try_from(first + n).unwrap_or(u32::MAX)));
+
+    let line = Stroke::new(solid(rgb(0.0, 0.0, 0.0)), 1.0);
+    let hair = Stroke::new(solid(rgb(0.5, 0.5, 0.5)), 0.5);
+    let insets = Insets { top: 2.0, right: 4.0, bottom: 2.0, left: 4.0 };
+    let header = CellFormat {
+        fills: vec![solid(rgb(0.125, 0.25, 0.5))],
+        borders: CellBorders { top: Some(line.clone()), right: Some(line.clone()), bottom: Some(line.clone()), left: Some(line) },
+        insets,
+        vertical_align: VerticalAlign::Centre,
+    };
+    let body_format = CellFormat {
+        borders: CellBorders { bottom: Some(Stroke { dash: vec![2.0, 1.0], ..hair.clone() }), left: Some(hair), ..CellBorders::default() },
+        insets,
+        ..CellFormat::default()
+    };
+    let rows = vec![TableRow { height: 20.0, height_rule: HeightRule::Exact, header: true }, TableRow::new(18.0), TableRow::new(18.0)];
+    let mut table = Table::new(vec![90.0, 60.0, 60.0], rows);
+    table.direction = Direction::Rtl;
+    table.formats = vec![header, body_format];
+    let cells: [(usize, usize, Option<u32>, Option<usize>); 7] = [
+        (0, 0, Some(0), Some(0)),
+        (0, 2, Some(0), Some(1)),
+        (1, 0, Some(1), Some(2)),
+        (1, 1, Some(1), None),
+        (1, 2, Some(1), Some(3)),
+        (2, 1, None, None),
+        (2, 2, Some(1), None),
+    ];
+    for (row, column, format, story) in cells {
+        if let Some(cell) = table.cell_mut(row, column) {
+            cell.format = format.map(CellFormatId);
+            cell.story = story.and_then(story_at);
+        }
+    }
+    let two = std::num::NonZeroU32::new(2).unwrap_or(std::num::NonZeroU32::MIN);
+    for (row, column, covered) in [(0, 0, (0, 1)), (1, 0, (2, 0))] {
+        if let Some(cell) = table.cell_mut(row, column) {
+            if row == 0 {
+                cell.col_span = two;
+            } else {
+                cell.row_span = two;
+            }
+        }
+        if let Some(cell) = table.cell_mut(covered.0, covered.1) {
+            cell.covered = true;
+        }
+    }
+    let rendered = payload.add_asset("image/png", PNG_1X1.to_vec());
+    let mut node = Node::new(NodeId(18), NodeKind::Table(table));
+    node.name = "Price table".into();
+    node.transform = Some(Affine::translate((36.0, 660.0)));
+    node.fallback = Some(Fallback::Image { asset: rendered, transform: Affine::new([210.0, 0.0, 0.0, 56.0, 0.0, 0.0]) });
+    node
+}
+
 /// The requirement the sample's effect node lists, which no reader knows.
 pub const SAMPLE_REQUIREMENT: &str = "sample_requirement";
 
 /// Every version 1.0 feature: nested and clip groups, compound paths with both fill rules, solid
 /// and gradient fills with swatches, a gradient transform, dashed strokes with arrowheads of two
 /// scales, CMYK, spot, gray and Lab colours, a profile with its bytes, an image with an asset, a
-/// fallback of each form, a node with a requirement, the fonts table, and text with stories, frames
-/// of each kind and character and paragraph styles.
+/// fallback of each form, a node with a requirement, the fonts table, text with stories, frames
+/// of each kind and character and paragraph styles (one giving character attributes too), and a
+/// table with merged cells, a header row, shared formats and cell stories.
 pub fn vector() -> Payload {
     let mut payload = Payload::new(generator());
     payload.source = Some(Source { document_uid: "sample-document".into(), page_id: "page-1".into() });
@@ -396,6 +483,8 @@ pub fn vector() -> Payload {
     payload.nodes = vec![artwork, with_nodes, with_image];
     let text = text(&mut payload);
     payload.nodes.extend(text);
+    let table = table(&mut payload);
+    payload.nodes.push(table);
     payload
 }
 

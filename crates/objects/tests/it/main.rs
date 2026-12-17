@@ -3,9 +3,10 @@ use craft_geom::{Affine, Point};
 use craft_objects::bundle::{decode, encode};
 use craft_objects::fixtures;
 use craft_objects::model::{
-    Anchor, AnchorKind, Arrowheads, AssetId, BlendMode, Cap, Caps, CharStyleId, ClipMode, Colour, ColourSpace, Direction, Fallback, Feature,
-    FillRule, FirstBaseline, FontId, Frame, Gradient, GradientShape, Group, Image, Kerning, Leading, Node, NodeId, NodeKind, Paint, ParaStyleId,
-    Path, Position, ProfileId, Slope, Stop, StoryId, SubPath, SwatchId, TabAlign, Text, TextAlign, Version, VerticalAlign,
+    Anchor, AnchorKind, Arrowheads, AssetId, BlendMode, Cap, Caps, CellFormatId, CharAttrs, CharStyleId, ClipMode, Colour, ColourSpace, Direction,
+    Fallback, Feature, FillRule, FirstBaseline, Font, FontId, Frame, Gradient, GradientShape, Group, HeightRule, Image, Kerning, Leading, Node,
+    NodeId, NodeKind, Paint, ParaAttrs, ParaStyleId, Paragraph, Path, Position, ProfileId, Run, Slope, Solid, Stop, Story, StoryId, Stroke, SubPath,
+    SwatchId, TabAlign, Table, TableCell, TableRow, Text, TextAlign, Version, VerticalAlign,
 };
 use craft_objects::{Decoded, Error, Limit, Limits, Payload, Report};
 use serde_json::{Value, json};
@@ -89,21 +90,29 @@ fn version_1_0_file_decodes_to_the_sample() {
     assert_eq!(decode(fixtures::VECTOR_V1_0, &Limits::DEFAULT).unwrap(), sample_decoded());
 }
 
+/// [`Limits::DEFAULT`] with `change` made.
+fn limits(change: impl FnOnce(&mut Limits)) -> Limits {
+    let mut limits = Limits::DEFAULT;
+    change(&mut limits);
+    limits
+}
+
 #[test]
 fn each_limit_refuses_a_payload_over_it() {
     let bytes = encode(&fixtures::vector()).unwrap();
     let cases = [
-        (Limit::Nodes, 5, Limits { nodes: 5, ..Limits::DEFAULT }),
-        (Limit::Depth, 1, Limits { depth: 1, ..Limits::DEFAULT }),
-        (Limit::Anchors, 12, Limits { anchors: 12, ..Limits::DEFAULT }),
-        (Limit::Assets, 1, Limits { assets: 1, ..Limits::DEFAULT }),
-        (Limit::TextBytes, 10, Limits { text_bytes: 10, ..Limits::DEFAULT }),
-        (Limit::Runs, 3, Limits { runs: 3, ..Limits::DEFAULT }),
+        (Limit::Nodes, 5, limits(|l| l.nodes = 5)),
+        (Limit::Depth, 1, limits(|l| l.depth = 1)),
+        (Limit::Anchors, 12, limits(|l| l.anchors = 12)),
+        (Limit::Assets, 1, limits(|l| l.assets = 1)),
+        (Limit::TextBytes, 10, limits(|l| l.text_bytes = 10)),
+        (Limit::Runs, 3, limits(|l| l.runs = 3)),
+        (Limit::Cells, 8, limits(|l| l.cells = 8)),
     ];
     for (limit, max, limits) in cases {
         assert_eq!(decode(&bytes, &limits), Err(Error::Limit { limit, max }));
     }
-    let tight = Limits { bundle: craft_objects::limits::ReadLimits { json_bytes: 64, ..Limits::DEFAULT.bundle }, ..Limits::DEFAULT };
+    let tight = limits(|l| l.bundle.json_bytes = 64);
     assert!(matches!(decode(&bytes, &tight), Err(Error::Bundle(_))));
 }
 
@@ -114,7 +123,7 @@ fn text_limits_count_a_story_written_as_a_list() {
     doc["stories"] = json!([[story["text"], story["paragraphs"], story["runs"], story["frames"]]]);
     let bytes = bundle_bytes(&serde_json::to_vec(&doc).unwrap(), 1, &[("0", fixtures::PNG_1X1)]);
     assert!(decode(&bytes, &Limits::DEFAULT).is_ok(), "a story as a list decodes");
-    for (limit, limits) in [(Limit::TextBytes, Limits { text_bytes: 3, ..Limits::DEFAULT }), (Limit::Runs, Limits { runs: 3, ..Limits::DEFAULT })] {
+    for (limit, limits) in [(Limit::TextBytes, limits(|l| l.text_bytes = 3)), (Limit::Runs, limits(|l| l.runs = 3))] {
         assert_eq!(decode(&bytes, &limits), Err(Error::Limit { limit, max: 3 }));
     }
 }
@@ -165,7 +174,7 @@ fn a_later_minor_version_decodes_with_unknown_parts_replaced_or_defaulted() {
             {
                 "id": 1, "name": "Caption", "opacity": 0.5, "blend": "plus_darker", "glow": {"radius": 4},
                 "fallback": {"nodes": [3]},
-                "kind": {"type": "table", "rows": 2, "children": [4]},
+                "kind": {"type": "chart", "rows": 2, "children": [4]},
             },
             {
                 "id": 2,
@@ -188,9 +197,9 @@ fn a_later_minor_version_decodes_with_unknown_parts_replaced_or_defaulted() {
     let Decoded { payload, report: dropped } = decode_json(&doc).unwrap();
 
     assert_eq!(payload.version, Version { major: 1, minor: 7 });
-    let table = &payload.nodes[0];
-    assert!(matches!(&table.kind, NodeKind::Group(g) if g.children.len() == 1 && g.children[0].id == NodeId(3)), "the table is its fallback");
-    assert_eq!((table.name.as_str(), table.opacity, table.blend, &table.fallback), ("Caption", 0.5, BlendMode::Normal, &None));
+    let chart = &payload.nodes[0];
+    assert!(matches!(&chart.kind, NodeKind::Group(g) if g.children.len() == 1 && g.children[0].id == NodeId(3)), "the chart is its fallback");
+    assert_eq!((chart.name.as_str(), chart.opacity, chart.blend, &chart.fallback), ("Caption", 0.5, BlendMode::Normal, &None));
     let NodeKind::Path(path) = &payload.nodes[1].kind else { panic!("node 2 is a path") };
     assert_eq!(path.fills[0], Paint::None);
     assert!(
@@ -203,7 +212,7 @@ fn a_later_minor_version_decodes_with_unknown_parts_replaced_or_defaulted() {
     let features = [
         Feature::Font,
         Feature::BlendMode,
-        Feature::Other("table".into()),
+        Feature::Other("chart".into()),
         Feature::UnknownPaint,
         Feature::ColourSpace,
         Feature::GradientShape,
@@ -236,7 +245,7 @@ type Change = fn(&mut Value);
 fn unknowns() -> [(Change, Feature); 6] {
     [
         (|n| n["requires"] = json!(["mesh_warp"]), Feature::Other("mesh_warp".into())),
-        (|n| n["kind"] = json!({"type": "table"}), Feature::Other("table".into())),
+        (|n| n["kind"] = json!({"type": "chart"}), Feature::Other("chart".into())),
         (|n| n["kind"]["fills"] = json!([{"type": "pattern"}]), Feature::UnknownPaint),
         (|n| n["blend"] = json!("plus_darker"), Feature::BlendMode),
         (|n| n["kind"] = json!({"type": "group", "clip": "alpha_mask"}), Feature::ClipGroup),
@@ -254,7 +263,7 @@ fn a_node_with_an_unknown_name_or_value_decodes_as_its_fallback() {
         assert_eq!(dropped, report(&[feature]), "case {i}");
     }
     // A rendered PNG fallback becomes an image node, placed by the node's transform times the fallback's.
-    let mut doc = changed_node(|n| n["kind"] = json!({"type": "table"}), false);
+    let mut doc = changed_node(|n| n["kind"] = json!({"type": "chart"}), false);
     doc["nodes"][0]["transform"] = json!([2.0, 0.0, 0.0, 2.0, 10.0, 0.0]);
     doc["nodes"][0]["fallback"] = json!({"asset": 0, "transform": [4.0, 0.0, 0.0, 4.0, 0.0, 1.0]});
     let node = &decode_json(&doc).unwrap().payload.nodes[0];
@@ -318,7 +327,7 @@ fn an_unknown_header_requirement_refuses_the_payload() {
 
 #[test]
 fn a_fallback_of_an_unknown_form_counts_as_none() {
-    let mut doc = document(json!([1, 2]), json!([path_node(1), {"id": 2, "kind": {"type": "table"}, "fallback": {"svg": "<svg/>"}}]));
+    let mut doc = document(json!([1, 2]), json!([path_node(1), {"id": 2, "kind": {"type": "chart"}, "fallback": {"svg": "<svg/>"}}]));
     doc["nodes"][0]["fallback"] = json!({"svg": "<svg/>"});
     let payload = decode_json(&doc).unwrap().payload;
     assert_eq!(payload.nodes.len(), 1, "the unknown kind has no fallback, so it is left out");
@@ -343,6 +352,7 @@ fn encode_refuses_requirements_without_a_fallback_and_fallback_nodes_that_break_
         (Node { requires: vec!["mesh_warp".into()], ..path() }, Error::FallbackRequires(NodeId(2))),
         (Node { fallback: Some(Fallback::Nodes(vec![])), ..path() }, Error::NestedFallback(NodeId(2))),
         (Node::new(NodeId(2), NodeKind::Text(Text::new(StoryId(0), Frame::Point { origin: Point::ZERO }))), Error::FallbackText(NodeId(2))),
+        (Node::new(NodeId(2), NodeKind::Table(Table::new(vec![10.0], vec![TableRow::new(10.0)]))), Error::FallbackTable(NodeId(2))),
     ];
     for (inner, error) in cases {
         assert_eq!(encode(&with_fallback(inner)), Err(error));
@@ -381,7 +391,7 @@ fn an_image_of_another_format_falls_back_or_is_left_out() {
 #[test]
 fn the_path_wire_form_round_trips_and_converts_to_and_from_craft_geom() {
     let json = json!({
-        "anchors": [{"p": [0.0, 0.0]}, {"p": [10.0, 0.0], "in": [5.0, 5.0], "out": [15.0, -5.0], "kind": "Smooth"}, {"p": [20.0, 0.0], "kind": "Cusp"}],
+        "anchors": [{"p": [0.0, 0.0]}, {"p": [10.0, 0.0], "in": [5.0, 5.0], "out": [15.0, -5.0], "kind": "smooth"}, {"p": [20.0, 0.0], "kind": "cusp"}],
         "closed": true,
     });
     let subpath: SubPath = serde_json::from_value(json.clone()).unwrap();
@@ -390,15 +400,17 @@ fn the_path_wire_form_round_trips_and_converts_to_and_from_craft_geom() {
     let mut written = json;
     written["anchors"][2].as_object_mut().unwrap().remove("kind");
     assert_eq!(serde_json::to_value(&subpath).unwrap(), written);
+    let open = SubPath::new(subpath.anchors.clone(), false);
+    assert_eq!(serde_json::to_value(&open).unwrap().get("closed"), None, "an open subpath leaves `closed` out");
 
     let geom = craft_geom::SubPath::from(&subpath);
-    assert_eq!(serde_json::to_value(&geom).unwrap(), written, "the same JSON as craft-geom writes");
     assert_eq!(SubPath::from(&geom), subpath);
     let path = SubPath::to_geom(std::slice::from_ref(&subpath));
     assert_eq!(SubPath::from_geom(&path), vec![subpath]);
 
-    assert_eq!(serde_json::from_value::<FillRule>(json!("EvenOdd")).unwrap(), FillRule::EvenOdd);
-    assert_eq!(serde_json::from_value::<FillRule>(json!("Spiral")).unwrap(), FillRule::Unknown);
+    assert_eq!(serde_json::to_value(FillRule::EvenOdd).unwrap(), json!("even_odd"));
+    assert_eq!(serde_json::from_value::<FillRule>(json!("even_odd")).unwrap(), FillRule::EvenOdd);
+    assert_eq!(serde_json::from_value::<FillRule>(json!("EvenOdd")).unwrap(), FillRule::Unknown);
     assert_eq!(craft_geom::FillRule::from(FillRule::Unknown), craft_geom::FillRule::NonZero);
     assert_eq!(FillRule::from(craft_geom::FillRule::EvenOdd), FillRule::EvenOdd);
 }
@@ -544,7 +556,7 @@ fn text_document() -> Value {
 fn text_that_does_not_hold_together_is_refused() {
     assert_eq!(decode_json(&text_document()).unwrap().payload.stories[0].text, "é\nb");
     let story = StoryId(0);
-    let cases: [(Change, Error); 13] = [
+    let cases: [(Change, Error); 14] = [
         (|d| d["stories"][0]["runs"][1]["len"] = json!(1), Error::RunLengths(story)),
         (|d| d["stories"][0]["runs"][0]["len"] = json!(5), Error::RunLengths(story)),
         (|d| d["stories"][0]["runs"] = json!([{"len": 1, "attrs": char_attrs()}, {"len": 3, "attrs": char_attrs()}]), Error::RunBoundary(story)),
@@ -561,6 +573,7 @@ fn text_that_does_not_hold_together_is_refused() {
             Error::MissingSwatch(SwatchId(2)),
         ),
         (|d| d["stories"][0]["runs"][0]["attrs"]["variations"] = json!({"wght": 1e39}), Error::NonFinite { node: None }),
+        (|d| d["para_styles"] = json!([{"name": "Head", "char": {"font": 3, "size": 9}}]), Error::MissingFont(FontId(3))),
     ];
     for (change, error) in cases {
         let mut doc = text_document();
@@ -650,4 +663,177 @@ fn a_node_listing_many_unknown_requirements_decodes_with_a_short_report() {
     let others = decoded.report.dropped().iter().filter(|feature| matches!(feature, Feature::Other(_))).count();
     assert!((1..=Report::MAX_OTHER).contains(&others), "{others} unknown names in the report");
     assert!(matches!(&decoded.payload.nodes[0].kind, NodeKind::Group(_)), "the node is its fallback");
+}
+
+#[test]
+fn attributes_at_their_defaults_are_left_out_and_read_back() {
+    let attrs = CharAttrs::new(FontId(0), 12.0);
+    assert_eq!(serde_json::to_value(&attrs).unwrap(), json!({"font": 0, "size": 12.0}));
+    assert_eq!(serde_json::from_value::<CharAttrs>(json!({"font": 0, "size": 12})).unwrap(), attrs);
+    // The default fill is black, not the paint type's default of none, so no fill is written.
+    let changed = CharAttrs { tracking: 10.0, fill: Paint::None, ..attrs };
+    let written = serde_json::to_value(&changed).unwrap();
+    assert_eq!((written.get("tracking"), written.get("fill")), (Some(&json!(10.0)), Some(&json!({"type": "none"}))));
+    assert_eq!(serde_json::from_value::<CharAttrs>(written).unwrap(), changed);
+
+    assert_eq!(serde_json::to_value(Paragraph::default()).unwrap(), json!({}));
+    assert_eq!(serde_json::from_value::<Paragraph>(json!({})).unwrap(), Paragraph::default());
+    let style = craft_objects::model::ParaStyle::new("Body", ParaAttrs::default());
+    assert_eq!(serde_json::to_value(&style).unwrap(), json!({"name": "Body"}));
+    assert_eq!(serde_json::to_value(TableCell::new()).unwrap(), json!({}));
+    assert_eq!(serde_json::to_value(Stroke::new(Paint::None, 1.0)).unwrap(), json!({"paint": {"type": "none"}, "width": 1.0}));
+    assert_eq!(serde_json::to_value(Font::new("Example", "Regular")).unwrap(), json!({"family": "Example", "style": "Regular"}));
+}
+
+fn table_cells(doc: &mut Value) -> &mut Value {
+    &mut doc["nodes"][0]["kind"]["cells"]
+}
+
+/// Table node 1, 2 × 2, 100 × 30 points: a header cell spanning both columns, then a cell of the
+/// default format and one of format 0, with stories 0 to 2.
+fn table_document() -> Value {
+    let black = json!({"paint": {"type": "solid", "colour": {"space": "gray", "components": [0]}}, "width": 1});
+    let table = json!({
+        "type": "table",
+        "columns": [40, 60],
+        "rows": [{"height": 20, "header": true}, {"height": 10, "height_rule": "exact"}],
+        "formats": [{
+            "fills": [{"type": "solid", "colour": {"space": "gray", "components": [0.5]}}],
+            "borders": {"top": black, "right": black, "bottom": black, "left": black},
+            "insets": {"left": 2},
+            "vertical_align": "centre",
+        }],
+        "cells": [{"format": 0, "story": 0, "col_span": 2}, {"covered": true}, {"story": 1}, {"format": 0, "story": 2}],
+    });
+    let mut doc = document(json!([1]), json!([{"id": 1, "kind": table}]));
+    doc["fonts"] = json!([{"family": "Example", "style": "Regular"}]);
+    let story = |text: &str| json!({"text": text, "paragraphs": [{}], "runs": [{"len": text.len(), "attrs": {"font": 0, "size": 9}}]});
+    doc["stories"] = json!([story("Head"), story("a"), story("b")]);
+    doc
+}
+
+#[test]
+fn a_table_round_trips_with_its_spans_and_borders() {
+    let Decoded { payload, report: dropped } = decode_json(&table_document()).unwrap();
+    assert!(dropped.is_empty());
+    let NodeKind::Table(table) = &payload.nodes[0].kind else { panic!("node 1 is a table") };
+    assert_eq!((table.cell(0, 0).unwrap().col_span.get(), table.cell(0, 1).unwrap().covered), (2, true));
+    assert_eq!((table.rows[0].header, table.rows[1].height_rule, table.rows[0].height_rule), (true, HeightRule::Exact, HeightRule::AtLeast));
+    let format = &table.formats[0];
+    assert!(format.borders.top.is_some() && format.borders.left.is_some());
+    assert_eq!((format.insets.left, format.insets.top, format.vertical_align), (2.0, 0.0, VerticalAlign::Centre));
+    assert_eq!(table.cell(1, 0).unwrap().format, None);
+    assert_eq!(payload.stories.len(), 3, "cells' stories have no frames and stay");
+    assert_eq!(decode(&encode(&payload).unwrap(), &Limits::DEFAULT).unwrap(), Decoded { payload, report: Report::default() });
+}
+
+#[test]
+fn table_cells_that_do_not_fill_the_grid_once_are_refused() {
+    let node = NodeId(1);
+    let cases: [(Change, Error); 11] = [
+        (|d| drop(table_cells(d).as_array_mut().unwrap().pop()), Error::TableCells { node, expected: 4, found: 3 }),
+        (|d| table_cells(d)[3]["col_span"] = json!(2), Error::SpanOutsideGrid { node, row: 1, column: 1 }),
+        (|d| table_cells(d)[2]["row_span"] = json!(2), Error::SpanOutsideGrid { node, row: 1, column: 0 }),
+        (|d| table_cells(d)[2]["col_span"] = json!(2), Error::CellsOverlap { node, row: 1, column: 1 }),
+        (|d| table_cells(d)[1] = json!({}), Error::CellsOverlap { node, row: 0, column: 1 }),
+        (|d| table_cells(d)[0]["col_span"] = json!(1), Error::CellsOverlap { node, row: 0, column: 1 }),
+        (|d| table_cells(d)[1]["story"] = json!(1), Error::CellsOverlap { node, row: 0, column: 1 }),
+        (|d| *table_cells(d) = json!([{}, {"row_span": 2}, {"col_span": 2}, {"covered": true}]), Error::CellsOverlap { node, row: 1, column: 1 }),
+        (|d| table_cells(d)[3]["format"] = json!(4), Error::MissingCellFormat { node, format: CellFormatId(4) }),
+        (|d| table_cells(d)[3]["story"] = json!(1), Error::CellStoryUsedTwice(StoryId(1))),
+        (|d| table_cells(d)[3]["story"] = json!(7), Error::MissingStory(StoryId(7))),
+    ];
+    for (i, (change, error)) in cases.into_iter().enumerate() {
+        let mut doc = table_document();
+        change(&mut doc);
+        assert_eq!(decode_json(&doc), Err(error), "case {i}");
+    }
+    // A cell's story that a text node shows too.
+    let mut doc = table_document();
+    doc["roots"] = json!([1, 2]);
+    doc["nodes"] = json!([doc["nodes"][0], text_node(2, 1)]);
+    doc["stories"][1]["frames"] = json!([2]);
+    assert_eq!(decode_json(&doc), Err(Error::CellStoryHasFrames(StoryId(1))));
+}
+
+#[test]
+fn a_table_with_unknown_values_goes_to_its_fallback_and_its_stories_go_with_it() {
+    let mut doc = table_document();
+    doc["stories"][1]["runs"][0]["attrs"]["kerning"] = json!("contextual");
+    doc["nodes"][0]["kind"]["rows"][0]["height_rule"] = json!("fit_to_page");
+    let without = decode_json(&doc).unwrap();
+    let NodeKind::Table(table) = &without.payload.nodes[0].kind else { panic!("without a fallback the table stays") };
+    assert_eq!((table.rows[0].height_rule, without.payload.stories[1].runs[0].attrs.kerning), (HeightRule::AtLeast, Kerning::Metrics));
+    assert!(without.report.dropped().contains(&Feature::RowHeightRule) && without.report.dropped().contains(&Feature::Kerning));
+
+    doc["nodes"][0]["fallback"] = json!({"asset": 0, "transform": [100.0, 0.0, 0.0, 30.0, 0.0, 0.0]});
+    let with = decode_json(&doc).unwrap().payload;
+    assert!(matches!(with.nodes[0].kind, NodeKind::Image(_)), "the table is its rendered fallback");
+    assert!(with.stories.is_empty(), "its cells' stories are dropped");
+}
+
+#[test]
+fn exploding_a_table_gives_paths_and_text_frames_that_draw_it() {
+    let mut payload = decode_json(&table_document()).unwrap().payload;
+    let mut dropped = Report::default();
+    payload.explode_tables(&mut dropped);
+    assert_eq!(dropped.dropped(), [Feature::Table]);
+    let node = &payload.nodes[0];
+    let NodeKind::Group(group) = &node.kind else { panic!("the table is a group") };
+    assert_eq!(node.id, NodeId(1));
+
+    let texts: Vec<(NodeId, &Text)> = group
+        .children
+        .iter()
+        .filter_map(|n| match &n.kind {
+            NodeKind::Text(t) => Some((n.id, t)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts.len(), 3, "a frame for each cell with text");
+    for (id, text) in &texts {
+        assert_eq!(payload.stories[text.story.0 as usize].frames, [*id], "each cell's story shows in its frame");
+    }
+    let Frame::Area { path } = &texts[0].1.frame else { panic!("cell text is area text") };
+    let xs: Vec<f64> = path[0].anchors.iter().map(|a| a.p.x).collect();
+    assert_eq!(
+        (xs.iter().copied().fold(f64::MAX, f64::min), xs.iter().copied().fold(f64::MIN, f64::max)),
+        (0.0, 100.0),
+        "the header spans both columns"
+    );
+    assert_eq!((texts[0].1.vertical_align, texts[0].1.insets.left), (VerticalAlign::Centre, 2.0));
+
+    let paths: Vec<&Path> = group
+        .children
+        .iter()
+        .filter_map(|n| match &n.kind {
+            NodeKind::Path(p) => Some(p),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(paths.iter().filter(|p| !p.fills.is_empty()).count(), 2, "a fill for each cell of the filled format");
+    let lines: Vec<&SubPath> = paths.iter().filter(|p| !p.strokes.is_empty()).flat_map(|p| &p.subpaths).collect();
+    let middle: Vec<&&SubPath> = lines.iter().filter(|s| s.anchors.iter().all(|a| a.p.x == 40.0)).collect();
+    assert!(!middle.is_empty(), "the border between the body cells is drawn");
+    assert!(middle.iter().all(|s| s.anchors.iter().all(|a| a.p.y >= 20.0)), "no border runs through the merged header");
+
+    let again = decode(&encode(&payload).unwrap(), &Limits::DEFAULT).unwrap();
+    assert_eq!(again.payload, payload, "the exploded payload is valid");
+}
+
+#[test]
+fn a_paragraph_style_with_character_attributes_round_trips() {
+    let mut payload = fixtures::minimal();
+    payload.fonts = vec![Font::new("Example", "Bold")];
+    let head = CharAttrs { tracking: 20.0, fill: Paint::Solid(Solid::default()), ..CharAttrs::new(FontId(0), 11.0) };
+    payload.para_styles =
+        vec![craft_objects::model::ParaStyle { char: Some(head.clone()), ..craft_objects::model::ParaStyle::new("Head", ParaAttrs::default()) }];
+    payload.stories = vec![Story {
+        text: "x".into(),
+        paragraphs: vec![Paragraph { style: Some(ParaStyleId(0)), attrs: ParaAttrs::default() }],
+        runs: vec![Run::new(1, CharAttrs { underline: true, ..head })],
+        frames: vec![NodeId(2)],
+    }];
+    payload.nodes.push(Node::new(NodeId(2), NodeKind::Text(Text::new(StoryId(0), Frame::Point { origin: Point::ZERO }))));
+    assert_eq!(decode(&encode(&payload).unwrap(), &Limits::DEFAULT).unwrap().payload, payload);
 }

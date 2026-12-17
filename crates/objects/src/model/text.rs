@@ -1,9 +1,13 @@
 //! Editable text: stories, the text nodes that show them, and character and paragraph attributes.
 //!
 //! A [`Story`] holds the text and its formatting; one or more [`Text`] nodes, its frames, show it.
-//! Text flows from one frame into the next in the order of [`Story::frames`]. Every run and
-//! paragraph carries its attributes in full, so a reader without style chains still gets the look;
-//! a style id is a hint for linking the text to a named style on paste.
+//! Text flows from one frame into the next in the order of [`Story::frames`]; a story that a table
+//! cell holds has no frames. Every run and paragraph carries its attributes in full, so a reader
+//! without style chains still gets the look; a style id is a hint for linking the text to a named
+//! style on paste.
+//!
+//! An attribute at its default is left out of the JSON and reads back as that default. Each
+//! field's documentation names its default, and that meaning is fixed for every 1.x version.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -13,9 +17,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use super::{CharStyleId, Colour, ColourSpace, FontId, NodeId, Paint, ParaStyleId, Solid, StoryId, SubPath};
-use crate::wire::{is_default, is_false, is_zero, point};
+use crate::wire::{is_default, is_false, is_one, is_zero, one, point};
 
-/// A run of text and the frames that show it.
+/// A run of text and the frames that show it, or the text of a table cell.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Story {
     /// The text, UTF-8. Paragraphs are separated by `\n`; the last paragraph has no separator.
@@ -26,7 +30,8 @@ pub struct Story {
     /// included, and each ends on a character boundary.
     pub runs: Vec<Run>,
     /// The text nodes that show the story, in thread order. Each names this story, and each text
-    /// node is listed in its story's frames exactly once.
+    /// node is listed in its story's frames exactly once. Empty for a table cell's story.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frames: Vec<NodeId>,
 }
 
@@ -37,6 +42,7 @@ pub struct Paragraph {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<ParaStyleId>,
     /// The paragraph's attributes, every one resolved.
+    #[serde(default, skip_serializing_if = "is_default")]
     pub attrs: ParaAttrs,
 }
 
@@ -78,12 +84,28 @@ impl CharStyle {
 
 /// A named paragraph style with every attribute resolved. On paste, a style of the same name in
 /// the destination wins.
+///
+/// A paragraph style may give character formatting too, as paragraph styles in page layout apps
+/// do. Runs still carry their attributes in full, so the style changes nothing that is drawn: it
+/// lets the destination link the style, and a run's attributes that differ from its character
+/// style's (or, with none, its paragraph style's `char`) are that run's overrides.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ParaStyle {
     /// The style's name.
     pub name: String,
-    /// The attributes the style gives.
+    /// The paragraph attributes the style gives.
+    #[serde(default, skip_serializing_if = "is_default")]
     pub attrs: ParaAttrs,
+    /// The character attributes the style gives; `None` when it gives none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub char: Option<CharAttrs>,
+}
+
+impl ParaStyle {
+    /// The style `name`, giving `attrs` and no character attributes.
+    pub fn new(name: impl Into<String>, attrs: ParaAttrs) -> Self {
+        Self { name: name.into(), attrs, char: None }
+    }
 }
 
 /// A text node: one frame of a story. The node's transform places the frame, and the text's sizes,
@@ -170,20 +192,25 @@ pub enum Frame {
     Unknown,
 }
 
-/// The space between an area frame's edges and its text, in points.
+/// The space between an area frame's or table cell's edges and its text, in points. Each side
+/// defaults to 0.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Insets {
     /// At the top.
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub top: f64,
     /// At the right.
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub right: f64,
     /// At the bottom.
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub bottom: f64,
     /// At the left.
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub left: f64,
 }
 
-/// Where the lines sit in an area frame.
+/// Where the lines sit in an area frame or table cell.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -228,52 +255,70 @@ pub enum FirstBaseline {
     Unknown,
 }
 
-/// Character attributes, every one resolved.
+/// Character attributes, every one resolved. Every field but `font` and `size` has a default, named
+/// on the field; a field at its default is left out of the JSON.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CharAttrs {
     /// The face, an index into [`crate::Payload::fonts`].
     pub font: FontId,
     /// The size in points, in the text node's space.
     pub size: f64,
-    /// The distance between baselines.
+    /// The distance between baselines. Default: [`Leading::Auto`].
+    #[serde(default, skip_serializing_if = "is_default")]
     pub leading: Leading,
-    /// Extra space between characters, in 1/1000 em.
+    /// Extra space between characters, in 1/1000 em. Default: 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub tracking: f64,
-    /// How pairs of characters are kerned.
+    /// How pairs of characters are kerned. Default: [`Kerning::Metrics`].
+    #[serde(default, skip_serializing_if = "is_default")]
     pub kerning: Kerning,
-    /// How far the baseline is raised, in points.
+    /// How far the baseline is raised, in points. Default: 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub baseline_shift: f64,
-    /// Horizontal scale; 1 is 100 %.
+    /// Horizontal scale; 1 is 100 %. Default: 1.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
     pub horizontal_scale: f64,
-    /// Vertical scale; 1 is 100 %.
+    /// Vertical scale; 1 is 100 %. Default: 1.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
     pub vertical_scale: f64,
-    /// How the glyphs are filled.
+    /// How the glyphs are filled. Default: opaque sRGB black, with no swatch.
+    #[serde(default = "black", skip_serializing_if = "is_black")]
     pub fill: Paint,
-    /// How the glyph outlines are stroked.
+    /// How the glyph outlines are stroked. Default: [`Paint::None`].
+    #[serde(default, skip_serializing_if = "is_default")]
     pub stroke: Paint,
-    /// The glyph stroke's width in points.
+    /// The glyph stroke's width in points. Default: 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub stroke_width: f64,
-    /// Underlined.
+    /// Underlined. Default: no.
+    #[serde(default, skip_serializing_if = "is_false")]
     pub underline: bool,
-    /// Struck through.
+    /// Struck through. Default: no.
+    #[serde(default, skip_serializing_if = "is_false")]
     pub strikethrough: bool,
-    /// Capitals.
+    /// Capitals. Default: [`Caps::Normal`].
+    #[serde(default, skip_serializing_if = "is_default")]
     pub caps: Caps,
-    /// Superscript or subscript.
+    /// Superscript or subscript. Default: [`Position::Normal`].
+    #[serde(default, skip_serializing_if = "is_default")]
     pub position: Position,
-    /// OpenType features and their values (1 on, 0 off, or an alternate's number).
+    /// OpenType features and their values (1 on, 0 off, or an alternate's number). Default: none,
+    /// so each feature has the font's default.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub features: BTreeMap<Tag, u32>,
-    /// Font variation axes and their values.
+    /// Font variation axes and their values. Default: none, so each axis has the font's default.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub variations: BTreeMap<Tag, f32>,
-    /// The language as a BCP 47 tag, such as `en-GB`; empty when the text has none.
+    /// The language as a BCP 47 tag, such as `en-GB`. Default: empty, when the text has none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub language: String,
 }
 
 impl CharAttrs {
-    /// `font` at `size` points: auto leading, metrics kerning, black fill, no stroke, no tracking,
-    /// shift or scaling, no decorations, features or variations, and no language.
+    /// `font` at `size` points, every other attribute at its default: auto leading, metrics
+    /// kerning, black fill, no stroke, no tracking, shift or scaling, no decorations, features or
+    /// variations, and no language.
     pub fn new(font: FontId, size: f64) -> Self {
-        let black = Colour { space: ColourSpace::Rgb, components: vec![0.0, 0.0, 0.0], profile: None, spot: None };
         Self {
             font,
             size,
@@ -283,7 +328,7 @@ impl CharAttrs {
             baseline_shift: 0.0,
             horizontal_scale: 1.0,
             vertical_scale: 1.0,
-            fill: Paint::Solid(Solid { colour: black, opacity: 1.0, swatch: None, tint: None }),
+            fill: black(),
             stroke: Paint::None,
             stroke_width: 0.0,
             underline: false,
@@ -295,6 +340,16 @@ impl CharAttrs {
             language: String::new(),
         }
     }
+}
+
+/// The default glyph fill: opaque sRGB black.
+fn black() -> Paint {
+    let colour = Colour { space: ColourSpace::Rgb, components: vec![0.0, 0.0, 0.0], profile: None, spot: None };
+    Paint::Solid(Solid { colour, opacity: 1.0, swatch: None, tint: None })
+}
+
+fn is_black(paint: &Paint) -> bool {
+    *paint == black()
 }
 
 /// The distance between baselines. Written as a number of points or the string `auto`.
@@ -421,26 +476,37 @@ impl<'de> Deserialize<'de> for Tag {
     }
 }
 
-/// Paragraph attributes, every one resolved.
+/// Paragraph attributes, every one resolved. Every field has a default, named on the field; a field
+/// at its default is left out of the JSON. [`ParaAttrs::default`] is every attribute at its
+/// default.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ParaAttrs {
-    /// How lines are aligned.
+    /// How lines are aligned. Default: [`TextAlign::Start`].
+    #[serde(default, skip_serializing_if = "is_default")]
     pub align: TextAlign,
-    /// The first line's indent from the start indent, in points.
+    /// The first line's indent from the start indent, in points. Default: 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub first_indent: f64,
-    /// The indent at the start side (left in left-to-right text), in points.
+    /// The indent at the start side (left in left-to-right text), in points. Default: 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub start_indent: f64,
-    /// The indent at the end side, in points.
+    /// The indent at the end side, in points. Default: 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub end_indent: f64,
-    /// The space above the paragraph, in points.
+    /// The space above the paragraph, in points. Default: 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub space_before: f64,
-    /// The space below the paragraph, in points.
+    /// The space below the paragraph, in points. Default: 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub space_after: f64,
-    /// The tab stops, in position order.
+    /// The tab stops, in position order. Default: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tabs: Vec<TabStop>,
-    /// The writing direction.
+    /// The writing direction. Default: [`Direction::Ltr`].
+    #[serde(default, skip_serializing_if = "is_default")]
     pub direction: Direction,
-    /// Whether words are hyphenated.
+    /// Whether words are hyphenated. Default: no.
+    #[serde(default, skip_serializing_if = "is_false")]
     pub hyphenation: bool,
 }
 
@@ -475,7 +541,8 @@ pub enum TextAlign {
 pub struct TabStop {
     /// The position from the start indent, in points.
     pub position: f64,
-    /// How the text after the tab aligns to the stop.
+    /// How the text after the tab aligns to the stop. Default: [`TabAlign::Start`].
+    #[serde(default, skip_serializing_if = "is_default")]
     pub align: TabAlign,
     /// The characters repeated to fill the space before the stop, such as `.`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -505,7 +572,7 @@ pub enum TabAlign {
     Unknown,
 }
 
-/// The writing direction of a paragraph.
+/// The writing direction of a paragraph, or the reading order of a table.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
@@ -515,8 +582,8 @@ pub enum Direction {
     Ltr,
     /// Right to left.
     Rtl,
-    /// A direction a later minor version added. Decoding replaces the text nodes of the story by
-    /// their fallbacks, or else reads it as [`Direction::Ltr`].
+    /// A direction a later minor version added. Decoding replaces the text nodes of the story (or
+    /// the table) by their fallbacks, or else reads it as [`Direction::Ltr`].
     #[serde(other)]
     Unknown,
 }
