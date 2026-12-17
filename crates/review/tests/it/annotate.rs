@@ -845,6 +845,8 @@ fn place_and_erase_drags_paint_their_preview_while_held() {
         assert!(covered(&held, sb + egui::vec2(10.0, -10.0)), "the outside sector covers the outside corner");
         assert!(covered(&held, sb + egui::vec2(25.0, -25.0)), "the outside sector reaches the full radius on the diagonal");
         assert!(covered(&held, sb + egui::vec2(-25.0, 25.0)), "the inside of the turn is covered to its miter");
+        assert!(covered(&held, sb + egui::vec2(-20.0, 10.0)), "beside the inside corner stays covered");
+        assert!(!covered(&held, sb + egui::vec2(34.0, -32.0)), "nothing past the radius at the outside corner");
         assert!(!covered(&held, sb + egui::vec2(40.0, -40.0)), "nothing past the radius outside the turn");
         assert!(!covered(&held, sb + egui::vec2(-40.0, 40.0)), "nothing past the radius inside the turn either");
         release_drag(&mut turn_rig, Point::new(220.0, 220.0), Modifiers::NONE);
