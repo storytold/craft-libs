@@ -169,10 +169,11 @@ impl StreamCopyPlan {
 ///
 /// The planner is stateless; one instance can plan any number of files. GOP boundaries are the
 /// presentation times of video keyframes. A verbatim range is a maximal run of whole GOPs fully
-/// inside a request: from the first keyframe at or after the request start up to the last keyframe
-/// at or before the request end. With several video tracks the range must be whole GOPs for every
-/// track contributing packets to it — a keyframe of one track never certifies another track's
-/// partial GOP. The head before that keyframe and the tail after the last whole GOP are re-encode
+/// inside a request: it starts at the latest first keyframe at or after the request start among
+/// the tracks with packets in the request, and ends at the latest end at or before the request
+/// end that every one of those tracks certifies as an end of a GOP (one of its keyframes, or at
+/// or past its media end). One track's keyframe or media end never certifies another track's
+/// partial GOP. The head before that keyframe and the tail after the certified end are re-encode
 /// ranges. Audio-only material (no video packets at all) copies verbatim throughout; video with
 /// no keyframe in the request is planned for re-encoding, never mistaken for audio-only.
 #[derive(Clone, Copy, Debug, Default)]
@@ -232,6 +233,19 @@ struct VideoTrackPlan {
     media_end_ns: i64,
 }
 
+impl VideoTrackPlan {
+    /// Whether `end` is an end-of-GOP boundary for this track: a keyframe, or anywhere at or
+    /// past its media end (nothing of the track is left to cut).
+    fn certifies_end(&self, end: i64) -> bool {
+        end >= self.media_end_ns || self.boundaries.binary_search(&end).is_ok()
+    }
+
+    /// This track's first keyframe at or after `time`.
+    fn first_keyframe_at_or_after(&self, time: i64) -> Option<i64> {
+        self.boundaries.iter().copied().find(|&k| k >= time)
+    }
+}
+
 fn video_tracks(packets: &[PacketTiming]) -> Vec<VideoTrackPlan> {
     let mut tracks: Vec<VideoTrackPlan> = Vec::new();
     for p in packets.iter().filter(|p| p.video) {
@@ -255,25 +269,21 @@ fn video_tracks(packets: &[PacketTiming]) -> Vec<VideoTrackPlan> {
     tracks
 }
 
-/// This track's verbatim end for a request: the last keyframe at or before the request end that
-/// follows its first keyframe at or after the request start — or the end of its media, when the
-/// request reaches it and the last GOP needs no following keyframe to be whole.
-fn track_verbatim_end(track: &VideoTrackPlan, req: &StreamCopyRequest) -> Option<i64> {
-    let first = track.boundaries.iter().copied().find(|&k| k >= req.in_start_ns)?;
-    let next_keyframe = track.boundaries.iter().copied().filter(|&k| k > first && k <= req.in_end_ns).max();
-    let at_media_end = (track.media_end_ns > first && track.media_end_ns <= req.in_end_ns).then_some(track.media_end_ns);
-    next_keyframe.max(at_media_end)
-}
-
-/// Whether copying this track's packets from `start` is decode-safe: `start` is one of its
-/// keyframes, or no packet of the track lies between `start` and its next keyframe (so the
-/// first copied packet is that keyframe).
-fn track_start_is_safe(packets: &[PacketTiming], track: &VideoTrackPlan, start: i64, req_end: i64) -> bool {
-    if track.boundaries.contains(&start) {
-        return true;
+/// The latest end in `(start, req_end]` that is an end-of-GOP boundary for every track: the
+/// request end once it reaches every track's media end, otherwise the largest keyframe every
+/// track shares. An end no track certifies would cut that track's GOP, and a re-encoded tail
+/// cannot repair an already copied picture whose reference was omitted.
+fn certified_verbatim_end(tracks: &[&VideoTrackPlan], start: i64, req_end: i64) -> Option<i64> {
+    if req_end > start && tracks.iter().all(|t| t.certifies_end(req_end)) {
+        return Some(req_end);
     }
-    let upto = track.boundaries.iter().copied().find(|&k| k >= start).unwrap_or(req_end);
-    !packets.iter().any(|p| p.track == track.track && p.pts_ns >= start && p.pts_ns < upto)
+    // Some track has media after `req_end`, so a certified end inside the request is a shared
+    // keyframe. Any certified end is one of the keyframes collected here (a track with media
+    // past it only certifies its keyframes), so the largest one that every track certifies wins.
+    let mut candidates: Vec<i64> = tracks.iter().flat_map(|t| t.boundaries.iter().copied()).filter(|&k| k > start && k <= req_end).collect();
+    candidates.sort_unstable();
+    candidates.dedup();
+    candidates.into_iter().rev().find(|&end| tracks.iter().all(|t| t.certifies_end(end)))
 }
 
 fn push_segment(out: &mut Vec<PlannedSegment>, kind: PlannedKind, req: &StreamCopyRequest, in_start: i64, in_end: i64) -> Result<()> {
@@ -304,16 +314,11 @@ fn plan_request(out: &mut Vec<PlannedSegment>, packets: &[PacketTiming], tracks:
         return push_segment(out, kind, &req, req.in_start_ns, req.in_end_ns);
     }
     // Every constraining track must certify the verbatim range on its own GOPs: one track's
-    // keyframe must not certify another track's partial GOP. The verbatim end is the earliest
-    // track end, and the start must be decode-safe for every constraining track.
-    let verbatim_end = constraining.iter().try_fold(i64::MAX, |end, t| track_verbatim_end(t, &req).map(|e| end.min(e)));
-    let mut candidates: Vec<i64> =
-        constraining.iter().flat_map(|t| t.boundaries.iter().copied()).filter(|&k| k >= req.in_start_ns && k < req.in_end_ns).collect();
-    candidates.sort_unstable();
-    candidates.dedup();
-    let verbatim_start = verbatim_end.and_then(|end| {
-        candidates.iter().copied().find(|&start| start < end && constraining.iter().all(|t| track_start_is_safe(packets, t, start, req.in_end_ns)))
-    });
+    // keyframe or media end must not certify another track's partial GOP. The range starts on
+    // the latest of their first keyframes after the request start and ends on the latest point
+    // all of them certify as an end of a GOP.
+    let verbatim_start = constraining.iter().try_fold(i64::MIN, |start, t| t.first_keyframe_at_or_after(req.in_start_ns).map(|k| start.max(k)));
+    let verbatim_end = verbatim_start.and_then(|start| certified_verbatim_end(&constraining, start, req.in_end_ns));
     match (verbatim_start, verbatim_end) {
         (Some(v_start), Some(v_end)) if v_end > v_start => {
             push_segment(out, PlannedKind::Reencode, &req, req.in_start_ns, v_start)?;
@@ -1040,6 +1045,25 @@ mod tests {
         assert!(StreamCopyPlanner.plan(&p, &[req(0, 400, 0), req(400, 800, 0)]).is_err(), "output out of order");
     }
 
+    /// Asserts every verbatim segment ends at a GOP boundary of every video track with packets
+    /// inside it: a keyframe at the end, or nothing of the track left at or after it.
+    fn assert_verbatim_ends_are_gop_boundaries(packets: &[PacketTiming], plan: &StreamCopyPlan) {
+        let mut checked = 0;
+        for seg in plan.segments.iter().filter(|s| s.kind == PlannedKind::CopyVerbatim) {
+            let mut tracks: Vec<usize> =
+                packets.iter().filter(|p| p.video && p.pts_ns >= seg.in_start_ns && p.pts_ns < seg.in_end_ns).map(|p| p.track).collect();
+            tracks.sort_unstable();
+            tracks.dedup();
+            for track in tracks {
+                let key_at_end = packets.iter().any(|p| p.track == track && p.keyframe && p.pts_ns == seg.in_end_ns);
+                let nothing_left = packets.iter().filter(|p| p.track == track).all(|p| p.pts_ns < seg.in_end_ns);
+                assert!(key_at_end || nothing_left, "track {track} is cut mid-GOP at {}: {:?}", seg.in_end_ns, seg);
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "no verbatim track range to check: {plan:?}");
+    }
+
     #[test]
     fn planner_checks_gop_boundaries_for_every_video_track() {
         // Track A keys at 0/400/800, track B at 0/500/1000 (100-unit packets throughout).
@@ -1057,13 +1081,40 @@ mod tests {
             "one track's keyframe must not certify another's GOP: {:?}",
             plan.segments
         );
-        // From a common keyframe the ranges both tracks certify whole do copy verbatim.
+        // From a common keyframe the ranges both tracks certify whole do copy verbatim. A's
+        // media ends at 900, but 900 lies inside B's [500,1000) GOP, so the certified end is
+        // B's keyframe at 1000, not A's media end.
         let plan = StreamCopyPlanner.plan(&packets, &[req(0, 1000, 0)]).unwrap();
         assert!(
-            plan.segments.iter().any(|s| s.kind == PlannedKind::CopyVerbatim && s.in_start_ns == 0 && s.in_end_ns == 900),
+            plan.segments.iter().any(|s| s.kind == PlannedKind::CopyVerbatim && s.in_start_ns == 0 && s.in_end_ns == 1000),
             "the jointly whole-GOP prefix copies: {:?}",
             plan.segments
         );
+        assert_verbatim_ends_are_gop_boundaries(&packets, &plan);
+    }
+
+    #[test]
+    fn planner_ends_a_copy_only_where_every_track_has_a_gop_boundary() {
+        // Track 0 has short GOPs (keys every 300, its media ends at 800), track 1 has one long
+        // GOP (keys at 0 and 1000, its media ends at 1100), and track 2 lies outside the request.
+        let mut packets: Vec<PacketTiming> = Vec::new();
+        for i in 0..8i64 {
+            packets.push(packet(0, i as usize, i * 100, true, i % 3 == 0));
+        }
+        for i in 0..11i64 {
+            packets.push(packet(1, i as usize, i * 100, true, i % 10 == 0));
+        }
+        for i in 0..3i64 {
+            packets.push(packet(2, i as usize, 5000 + i * 100, true, i == 0));
+        }
+        let plan = StreamCopyPlanner.plan(&packets, &[req(0, 1000, 0)]).unwrap();
+        // Track 0's media ends at 800, but ending the copy there would cut track 1's [0,1000)
+        // GOP: the only certified end in the request is track 1's keyframe at 1000.
+        let verbatim: Vec<&PlannedSegment> = plan.segments.iter().filter(|s| s.kind == PlannedKind::CopyVerbatim).collect();
+        assert_eq!(verbatim.len(), 1, "{:?}", plan.segments);
+        assert_eq!(verbatim[0].in_start_ns, 0);
+        assert_eq!(verbatim[0].in_end_ns, 1000);
+        assert_verbatim_ends_are_gop_boundaries(&packets, &plan);
     }
 
     #[test]
