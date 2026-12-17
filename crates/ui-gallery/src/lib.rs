@@ -10,6 +10,9 @@ pub mod foundations;
 // The mock editor window.
 pub mod mock;
 
+// The mock apps of the other shell types.
+pub mod mock_apps;
+
 /// The gallery window's default size, in points.
 pub const WINDOW: [f32; 2] = [1280.0, 800.0];
 
