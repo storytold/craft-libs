@@ -110,10 +110,11 @@ behaviour), then the rest.
 A browser build (`wasm32`) opens the same `SettingsStore`. Its files are localStorage items
 (`LocalStorageFiles`, the default there), keyed by path, so `Location::Dir(dir)` names the key
 prefix; `Location::Auto` keeps settings in memory. Storage holds about 5 MB per site, so the
-store caps an item at 4 MB: a stored item over the cap reads as absent and the next save replaces
-it, and a save over the cap fails and keeps the old item. An app's older hand-written item is a
-`LegacyFile` read through the same storage. Browser storage takes no lock; tabs of one site share
-the items, and each save still merges in what another tab wrote since.
+store caps an item at 4 MB: a stored item over the cap fails to read with `FileTooLarge`, so the
+store opens read-only and never saves over it, and a save over the cap fails and keeps the old
+item. An app's older hand-written item is a `LegacyFile` read through the same storage. Browser
+storage takes no lock; tabs of one site share the items, and each save still merges in what
+another tab wrote since.
 
 ## Not yet
 

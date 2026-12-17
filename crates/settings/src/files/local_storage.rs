@@ -8,8 +8,8 @@ use super::SettingsFiles;
 /// How many `.aside-<n>` names `move_aside` tries before giving up.
 const MAX_ASIDE: u32 = 1000;
 
-/// Browser settings storage under a byte cap. A stored value over the cap reads as absent, so the store uses
-/// defaults, and is not reported as damaged. The backup is keyed by
+/// Browser settings storage under a byte cap. A stored value over the cap fails to read with
+/// `ErrorKind::FileTooLarge`, so the store goes read-only and leaves it untouched. The backup is keyed by
 /// [`backup_path`](crate::recovery::backup_path).
 ///
 /// Each file is one localStorage item keyed by the path's text, so [`Location::Dir`](crate::Location::Dir) names
@@ -21,7 +21,7 @@ pub struct LocalStorageFiles {
 }
 
 impl LocalStorageFiles {
-    /// Storage that ignores a stored value over `cap` bytes and refuses to write one.
+    /// Storage that refuses to read or write a value over `cap` bytes.
     pub fn new(cap: usize) -> Self {
         Self { cap }
     }
@@ -59,9 +59,8 @@ fn get(storage: &web_sys::Storage, key: &str) -> io::Result<Option<String>> {
 
 impl SettingsFiles for LocalStorageFiles {
     fn read_bytes(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
-        let text = get(&storage()?, &key(path))?;
-        // An oversized item is ignored rather than reported as damaged: the next save replaces it.
-        Ok(text.filter(|text| text.len() <= self.cap).map(String::into_bytes))
+        // An oversized item is an error, so the store goes read-only and never saves over it.
+        super::item_bytes(get(&storage()?, &key(path))?, self.cap)
     }
 
     fn write(&self, path: &Path, text: &str) -> io::Result<()> {
