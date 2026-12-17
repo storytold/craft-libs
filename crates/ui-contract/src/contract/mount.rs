@@ -379,14 +379,16 @@ impl Host for ViewportHost {
         // A full-window container fills its window and has no content size: its window opens at the opener's content
         // size, large enough for a workspace. What its body took is no size for the window: side panels, header and
         // footer are no part of it, and a window sent it shrank by them each pass (photocraft#16595).
-        let measured = || if full_window { Some(ctx.content_rect().size()) } else { layout_memory::read(&ctx, id) };
+        let measured =
+            || if full_window { Some(ctx.content_rect().size()) } else { layout_memory::read(&ctx, crate::contract::steps::window_size_key(id)) };
         let open = ViewportOpen {
             id,
             title: title.as_str(),
             // A placed rect is the caller's size for the window, within the window's limits, which the OS would clamp it
             // to; then a resizable fallback's default size, as the layer takes it; the measured size is for a window
-            // sized by content: what its body took in the window, recorded once the window reported its place
-            // (`steps::record_body_size`), or a full-window container's opening size.
+            // sized by content: what the whole container took in the window, its header, footer and padding with its
+            // body, recorded once the window reported its place (`steps::record_window_size`), or a full-window
+            // container's opening size.
             size: placed
                 .map(|rect| self.overlay.size_limits.clamp(rect.size()))
                 .or(self.overlay.size.filter(|_| self.overlay.fit == overlay::OverlayFit::Resizable))

@@ -26,7 +26,7 @@ mod value;
 
 pub(crate) use apply::{ValueEdit, apply_values, rerun_after_edit};
 pub(crate) use env::{EnvStep, env, resolved, variants};
-pub(crate) use finish::{before_finish, inert_response, record_body_size, record_size, value_changed};
+pub(crate) use finish::{before_finish, inert_response, record_body_size, record_size, record_window_size, value_changed, window_size_key};
 pub(super) use id::measuring;
 pub(crate) use id::{claim_id, draft, id, keeping_ids};
 pub use label::scrub_press_blocked;

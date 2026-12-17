@@ -137,6 +137,9 @@ pub(super) struct BodyHooks<'b> {
     footer_size: Option<Vec2>,
     end_size: Option<Vec2>,
     controls_size: Option<Vec2>,
+    /// What the container takes around its regions: its padding, the band at its top and its frame. A content-sized
+    /// OS window takes the regions' size with it.
+    around: Option<Vec2>,
     /// How far below the container's top the centre of its first line lies, as its measuring run found it: the first
     /// line of its header, else of its body. `None` for a container whose first child has no line of its own.
     first_line: Option<f32>,
@@ -282,6 +285,7 @@ impl<'b> BodyHooks<'b> {
             footer_size: None,
             end_size: None,
             controls_size: None,
+            around: None,
             first_line: None,
             reached: None,
             settle: None,

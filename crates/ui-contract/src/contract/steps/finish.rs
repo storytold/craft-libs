@@ -47,7 +47,7 @@ pub(crate) fn record_size(ctx: &Context, id: Id, real: Vec2) {
 
 /// The size the body of container `id`, mounted by `mount`, records at step 17 under the container's id: what it took.
 /// A body in an OS window that has not reported its place records nothing, since it laid out in room the OS has not
-/// given; a content-sized window opens by this record once its content measured in it (`ViewportHost`).
+/// given.
 pub(crate) fn record_body_size(ctx: &Context, mount: &Mount, id: Id, took: Vec2) {
     if let Mount::Viewport { spec, .. } = mount
         && windows::unplaced(ctx, id, spec.as_ref())
@@ -55,6 +55,22 @@ pub(crate) fn record_body_size(ctx: &Context, mount: &Mount, id: Id, took: Vec2)
         return;
     }
     record_size(ctx, id, took);
+}
+
+/// The size a viewport mount of container `id` records at step 17 for its window: the whole container, its regions
+/// and what lies around them. A content-sized window takes this size once its content measured in it
+/// (`ViewportHost`); nothing is recorded before the window reported its place.
+pub(crate) fn record_window_size(ctx: &Context, mount: &Mount, id: Id, whole: Vec2) {
+    if let Mount::Viewport { spec, .. } = mount
+        && !windows::unplaced(ctx, id, spec.as_ref())
+    {
+        record_size(ctx, window_size_key(id), whole);
+    }
+}
+
+/// The key the window size of a viewport mount of container `id` is recorded under ([`record_window_size`]).
+pub(crate) fn window_size_key(id: Id) -> Id {
+    crate::runtime::memory::sub(id, "window_size")
 }
 
 /// The response of a component before any pass has created its root widget: inert, for the component's own id.

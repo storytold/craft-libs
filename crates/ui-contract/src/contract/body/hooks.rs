@@ -892,6 +892,16 @@ impl BodyHooks<'_> {
     fn record_in(&mut self, stage: &mut MemoryStage, ctx: &Context, id: Id) {
         if let Some(size) = self.body_size {
             crate::contract::steps::record_body_size(ctx, &self.props.mount, id, size);
+            // A content-sized OS window takes the whole container: the body alone would leave out the header, the footer
+            // and the padding, and the window would lose them again in every frame.
+            if matches!(self.props.mount, Mount::Viewport { .. })
+                && let Some(around) = self.around
+            {
+                let props = Arc::clone(&self.props);
+                let [header, footer, end] = [self.header_size, self.footer_size, self.end_size].map(Option::unwrap_or_default);
+                let whole = self.regions_size(&props, size, header, footer, end) + around;
+                crate::contract::steps::record_window_size(ctx, &self.props.mount, id, whole);
+            }
         }
         if let Some(size) = self.header_size {
             crate::contract::steps::record_size(ctx, sub(id, "header"), size);
@@ -1610,6 +1620,7 @@ impl BodyHooks<'_> {
         let band = top_band(props, &ctx, id, &env.tokens);
         let inner = self.inner_rect(props, &env.tokens, core.content_rect, band);
         let room = self.room_size(props, &ctx, id, rect, inner);
+        self.around = Some(self.frame_size(props, &env.tokens, band) + (rect.size() - core.content_rect.size()));
         // A measuring run lays out and measures: it registers no instance, focus body, scroll region or body layer,
         // and claims no room in a parent flow.
         let real = !ui.is_sizing_pass();
