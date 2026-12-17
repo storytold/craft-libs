@@ -291,3 +291,27 @@ fn unusable_effect_values_keep_the_default_and_the_project() {
         assert!(report.mentions("unusable keyframes"));
     }
 }
+
+#[test]
+fn warp_stabilizer_settings_are_read_without_an_analysis() {
+    let stab = with_effect(
+        "AE.ADBE SubspaceStabilizer",
+        "",
+        &[
+            (12, "<StartKeyframe>-100,false,0,0</StartKeyframe>"),
+            (20, "<CurrentValue>2</CurrentValue><StartKeyframe>-100,2.,0,0</StartKeyframe>"),
+            (28, "<StartKeyframe>-100,3,0,0</StartKeyframe>"),
+            (22, "<StartKeyframe>-100,2,0,0</StartKeyframe>"),
+            (4, "<StartKeyframe>-100,150.,0,0</StartKeyframe>"),
+            (302, "<StartKeyframe>-100,1208.,0,0</StartKeyframe>"),
+        ],
+    );
+    let (effects, report) = video_effects(&stab);
+    assert_eq!(effects[0].effect, "warp_stabilizer", "{report:?}");
+    let value = |key: &str| effects[0].params[key].value;
+    assert_eq!(
+        (value("smoothness"), value("method"), value("framing"), value("max_scale")),
+        (Value::Float(2.0), Value::Float(3.0), Value::Float(2.0), Value::Float(150.0))
+    );
+    assert!(!effects[0].params.contains_key("stabilize"), "the analysis is FilmCraft's own");
+}

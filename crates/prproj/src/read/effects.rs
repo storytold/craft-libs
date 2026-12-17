@@ -62,6 +62,23 @@ pub(super) fn known(match_name: &str) -> Option<Effect> {
         ),
         "adbe mosaic" => ("mosaic", &[("1", "horizontal", Number(1.0, 4000.0)), ("2", "vertical", Number(1.0, 4000.0)), ("3", "sharp", Switch)]),
         "adbe black & white" | "adbe black and white" => ("black_white", &[]),
+        // Warp Stabilizer's settings. Premiere's analysis is not in the project: the effect renders
+        // unchanged until FilmCraft's own analysis has run (`effects.stabilize`).
+        "adbe subspacestabilizer" => (
+            "warp_stabilizer",
+            &[
+                ("19", "result", Choice(2)),
+                ("20", "smoothness", Number(0.0, 1000.0)),
+                ("28", "method", Choice(4)),
+                ("44", "preserve_scale", Switch),
+                ("22", "framing", Choice(4)),
+                ("4", "max_scale", Number(100.0, 1000.0)),
+                ("3", "action_safe", PERCENT),
+                ("16", "additional_scale", Number(50.0, 400.0)),
+                ("36", "detailed", Switch),
+                ("23", "crop_less", PERCENT),
+            ],
+        ),
         _ => return None,
     })
 }

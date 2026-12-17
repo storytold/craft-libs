@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-prproj: Warp Stabilizer settings come through the import
+
+- A video clip's `ADBE SubspaceStabilizer` is read into `Item::video_effects` with its result, smoothness, method,
+  framing, scaling and analysis settings, and imported as the catalog's `warp_stabilizer`. Premiere keeps its analysis
+  outside the project, so the effect imports without one and renders unchanged until the app's own analysis has run;
+  it used to be reported as not imported.
+
 ### craft-prproj: seven standard video effects come through the import
 
 - A video clip's Gaussian Blur, Directional Blur, Crop, Tint, Drop Shadow, Mosaic and Black & White are read by

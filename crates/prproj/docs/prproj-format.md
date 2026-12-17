@@ -167,6 +167,11 @@ identifying as `AE.Impact_Blur_FX`).
   5 Zoom), `ADBE Tint` (1 Map Black To, 2 Map White To, 3 Amount), `ADBE Drop Shadow` (1 colour,
   2 opacity, 3 Direction, 4 Distance, 5 Softness, 6 Shadow Only), `ADBE Mosaic` (1 Horizontal Blocks,
   2 Vertical Blocks, 3 Sharp Colors) and `ADBE Black & White` or `ADBE Black and White` (no controls).
+  `ADBE SubspaceStabilizer` (Warp Stabilizer: 19 Result, 20 Smoothness, 28 Method, 44 Preserve Scale,
+  22 Framing, 4 Maximum Scale, 3 Action-Safe Margin, 16 Additional Scale, 36 Detailed Analysis, 23 Crop
+  Less Smooth More) has its settings read, not Premiere's analysis: it renders unchanged until
+  FilmCraft's own analysis has run. Its ids are those a project stores beside each parameter's display
+  name, read from a project a contributor owns.
   The names, ids and units are those of FilmCraft's effect preset reader. A colour is a 64-bit integer
   of 16-bit alpha, red, green and blue, 0xff00 full; its alpha is not read. Drop Shadow's opacity is
   stored 0 to 255. A popup is its option's place, from 0. Keyframes as Motion's, easing not read. An
