@@ -44,7 +44,9 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         let heading = cx.env.get::<crate::pickers::PickListHeading>();
         let reports_hover = self.preview_presets && cx.resolved.enabled && !cx.resolved.read_only;
         let shown = ui.show(popup, Overlay::dropdown().list(list), |ui, _| {
-            let selection = marked.map_or_else(Selection::default, |at| Selection::new(vec![at], Some(at), Some(at)));
+            // A held row that is disabled keeps its check mark but takes no lead, so the list opens on an enabled row.
+            let selection =
+                marked.filter(|at| rows[*at].is_enabled()).map_or_else(Selection::default, |at| Selection::new(vec![at], Some(at), Some(at)));
             let source = Presets { rows, labels: &labels };
             let shown = List::<usize>::options(name.clone()).id(list).selection(Bind::given(selection)).show_items(ui, &source, &mut |at, _| {
                 if rows[*at].is_separator() {
@@ -340,6 +342,12 @@ impl DisplayOrder<usize> for Presets<'_> {
 
     fn is_section(&self, at: usize) -> bool {
         !self.rows[at].is_item()
+    }
+
+    /// A disabled preset never takes the lead, so neither the keyboard nor an assistive action picks it, as a press on
+    /// its dimmed row does not.
+    fn enabled(&self, at: usize) -> bool {
+        self.rows[at].is_enabled()
     }
 
     fn text(&self, at: usize) -> Option<Cow<'_, str>> {
