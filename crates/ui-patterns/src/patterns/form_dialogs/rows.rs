@@ -92,6 +92,8 @@ pub struct ParamRowsOutput {
     pub events: EditEvents<DialogFields>,
     /// A row's text does not parse: OK and Enter wait while it stays so.
     pub unparsed: bool,
+    /// An unreadable draft in a bounded number row that restores its default when the edit is refused.
+    pub restore_number_attempt: bool,
     /// The help link a row's button (`Param::help_link`) reported in this pass.
     pub help_link: Option<String>,
     /// An Escape ended a row's sampling in this pass: the dialog stays open, and the next Escape cancels as usual.
@@ -121,6 +123,7 @@ impl ParamRowsOutput {
             restored_number,
             events,
             unparsed,
+            restore_number_attempt,
             help_link,
             sampling_ended,
             actions,
@@ -141,6 +144,7 @@ impl ParamRowsOutput {
         self.out_of_range = out_of_range.or(self.out_of_range);
         self.events.extend(events);
         self.unparsed |= unparsed;
+        self.restore_number_attempt |= restore_number_attempt;
         self.help_link = help_link.or(self.help_link);
         self.sampling_ended |= sampling_ended;
         self.actions.extend(actions);
@@ -452,6 +456,7 @@ impl<'a> ParamRows<'a> {
             restored_number: pass.restored_number,
             events: pass.events,
             unparsed: pass.unparsed,
+            restore_number_attempt: !read_only && pass.restore_number_attempt,
             help_link,
             sampling_ended: pass.sampling_ended,
             actions,
@@ -522,6 +527,7 @@ struct Pass<'p> {
     events: EditEvents<DialogFields>,
     /// A number or length field holds text that does not parse.
     unparsed: bool,
+    restore_number_attempt: bool,
     /// The help link a row's button reported.
     help_link: Option<String>,
     /// The actions custom rows asked the host to run.
@@ -752,6 +758,7 @@ impl<'p> Pass<'p> {
             radios: RadioLayout::Line,
             events: EditEvents::new(),
             unparsed: false,
+            restore_number_attempt: false,
             help_link: None,
             actions: Vec::new(),
             sampling_ended: false,
@@ -777,6 +784,7 @@ impl<'p> Pass<'p> {
         self.memo = memo;
         self.events = EditEvents::new();
         self.unparsed = false;
+        self.restore_number_attempt = false;
         self.help_link = None;
         self.actions.clear();
         self.sampling_ended = false;
@@ -1412,7 +1420,8 @@ impl<'p> Pass<'p> {
                     Some((bounds, default))
                 })
                 .flatten();
-            if restore.is_some() {
+            let restore_possible = restore.is_some();
+            if restore_possible {
                 field = field.cancel_rejected_submit();
             }
             let shown = number_after_undo(ui, field).show(ui);
@@ -1440,6 +1449,7 @@ impl<'p> Pass<'p> {
                 }
             }
             self.unparsed |= shown.edit.unparsed;
+            self.restore_number_attempt |= restore_possible && shown.edit.unparsed;
         });
     }
 
