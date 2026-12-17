@@ -29,7 +29,8 @@ screen-testing = ["ui", "craft-ui/testing", "craft-pages/screen-testing"]
 base64 = "0.23"
 craft-behavior = { workspace = true }
 craft-host = { workspace = true, optional = true, features = ["ui"] }
-craft-i18n = { workspace = true }
+# A comment's date is told on the system's clock (`TimeZone::Local`).
+craft-i18n = { workspace = true, features = ["local-time"] }
 craft-keymap = { workspace = true, optional = true }
 craft-pages = { workspace = true, optional = true }
 craft-theme = { workspace = true, optional = true }

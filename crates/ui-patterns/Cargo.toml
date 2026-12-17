@@ -28,7 +28,7 @@ craft-theme = { workspace = true }
 craft-ui-macros = { workspace = true }
 egui = { workspace = true }
 craft-host = { workspace = true }
-craft-i18n = { workspace = true, features = ["collate"] }
+craft-i18n = { workspace = true, features = ["collate", "dates"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 # `patterns::preferences::SettingsDocument` turns an app's settings struct into a draft table and back; `toml_edit` gives

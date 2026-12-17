@@ -145,7 +145,9 @@ craft-gpu = { path = "crates/gpu" }
 craft-gpu-null = { path = "crates/gpu-null" }
 craft-gpu-providers = { path = "crates/gpu-providers" }
 craft-gpu-wgpu = { path = "crates/gpu-wgpu" }
-craft-i18n = { path = "crates/i18n" }
+# Default features off: each crate names the parts of craft-i18n it uses (`dates`, `local-time`, `collate`), so a crate that writes no dates
+# brings no date data, and none brings the time zone database unless it reads the system's clock.
+craft-i18n = { path = "crates/i18n", default-features = false }
 craft-i18n-build = { path = "crates/i18n-build" }
 craft-ipc = { path = "crates/ipc" }
 craft-idml = { path = "crates/idml" }
