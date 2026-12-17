@@ -936,7 +936,7 @@ impl FullWindowWorkspace for ContentAwareFillWorkspace {
     }
 
     /// The settings, and the bar's `tool`, `brushSize`, `brushMode` (`"add"`, `"subtract"`), `lassoMode` (`"new"`,
-    /// `"add"`, `"subtract"`, `"intersect"`) and `expandBy`.
+    /// `"add"`, `"subtract"`, `"intersect"`), `lassoFeather` (pixels, 0..=1000), `lassoAntiAlias` and `expandBy`.
     fn json_fields(&self, _source: &Self::Source) -> Option<serde_json::Value> {
         let mut fields = serde_fields(&self.settings)?;
         let bar = fields.as_object_mut()?;
@@ -945,6 +945,8 @@ impl FullWindowWorkspace for ContentAwareFillWorkspace {
         bar.insert("brushSize".to_owned(), self.options.brush_size.into());
         bar.insert("brushMode".to_owned(), brush_mode.into());
         bar.insert("lassoMode".to_owned(), key_of(&LASSO_KEYS, self.options.lasso).into());
+        bar.insert("lassoFeather".to_owned(), self.canvas.lasso_edges.feather.into());
+        bar.insert("lassoAntiAlias".to_owned(), self.canvas.lasso_edges.anti_alias.into());
         bar.insert("expandBy".to_owned(), self.options.grow_by.into());
         Some(fields)
     }
@@ -971,6 +973,11 @@ impl FullWindowWorkspace for ContentAwareFillWorkspace {
             "lassoMode" => {
                 self.options.lasso = value.as_str().and_then(|key| item_of(&LASSO_KEYS, key)).ok_or_else(|| rejects(&value))?;
             }
+            "lassoFeather" => {
+                let radius = value.as_f64().filter(|radius| radius.is_finite()).ok_or_else(|| rejects(&value))?;
+                self.canvas.lasso_edges.feather = radius.clamp(0.0, 1000.0);
+            }
+            "lassoAntiAlias" => self.canvas.lasso_edges.anti_alias = value.as_bool().ok_or_else(|| rejects(&value))?,
             "expandBy" => {
                 let by = value.as_f64().ok_or_else(|| rejects(&value))?;
                 self.options.grow_by = by.clamp(FillAreaEdit::GROW_RANGE.0, FillAreaEdit::GROW_RANGE.1);
@@ -998,7 +1005,8 @@ impl FullWindowWorkspace for ContentAwareFillWorkspace {
                 if !finite(&arg.points) {
                     return Err(rejects(&value));
                 }
-                let edit = FillAreaEdit::lasso(operation, arg.points).ok_or_else(|| rejects(&value))?;
+                let mut edit = FillAreaEdit::lasso(operation, arg.points).ok_or_else(|| rejects(&value))?;
+                edit.set_lasso_edges(self.canvas.lasso_edges);
                 self.perform(FillOp::FillArea(edit)).map_err(|limit| limit.message(&Env::of_root(ctx)))?;
             }
             "reset" => {

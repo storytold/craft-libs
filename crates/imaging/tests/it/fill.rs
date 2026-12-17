@@ -374,6 +374,31 @@ fn expand_and_contract_keys_edit_the_fill_area() {
     assert_eq!(edits, vec![FillAreaEdit::grow(true, 3.0), FillAreaEdit::grow(false, 2.0)]);
 }
 
+/// The automation keys `lassoFeather` and `lassoAntiAlias` read and set the bar's edge options, and the `lasso` action
+/// commits with them like the on-screen lasso.
+#[trial]
+fn automation_lasso_uses_the_bars_edge_options() {
+    let rig = Rig::new(FillSettings::default(), FillLimits::new(10, 100));
+    let ctx = rig.fixture.ctx().clone();
+    let source: Arc<dyn FillSource> = Arc::new(Source);
+    let set = |field: &str, value: serde_json::Value| rig.with(|workspace| workspace.set_json_field(&ctx, &*source, field, value));
+    let fields = rig.with(|workspace| workspace.json_fields(&*source)).expect("fields");
+    assert_eq!((fields["lassoFeather"].as_f64(), fields["lassoAntiAlias"].as_bool()), (Some(0.0), Some(true)));
+    assert_eq!(set("lassoFeather", serde_json::json!(4)), Ok(()));
+    assert_eq!(set("lassoAntiAlias", serde_json::json!(false)), Ok(()));
+    assert!(set("lassoFeather", serde_json::json!("soft")).is_err());
+    assert!(set("lassoAntiAlias", serde_json::json!(1)).is_err());
+    let fields = rig.with(|workspace| workspace.json_fields(&*source)).expect("fields");
+    assert_eq!((fields["lassoFeather"].as_f64(), fields["lassoAntiAlias"].as_bool()), (Some(4.0), Some(false)));
+    assert_eq!(set("lasso", serde_json::json!({"points": [[1.0, 1.0], [10.0, 1.0], [10.0, 10.0]], "op": "add"})), Ok(()));
+    assert_eq!(set("lassoAntiAlias", serde_json::json!(true)), Ok(()));
+    assert_eq!(set("lasso", serde_json::json!({"points": [[1.0, 1.0], [10.0, 1.0], [10.0, 10.0]], "op": "add"})), Ok(()));
+    let edits = rig.with(|workspace| workspace.session().fill_edits.clone());
+    let edges: Vec<_> = edits.iter().map(|edit| serde_json::to_value(edit).unwrap()).collect();
+    assert_eq!((edges[0]["feather"].as_f64(), edges[0].get("antiAlias")), (Some(4.0), None));
+    assert_eq!((edges[1]["feather"].as_f64(), edges[1]["antiAlias"].as_bool()), (Some(4.0), Some(true)));
+}
+
 /// The Sampling Brush's two mode buttons are named like the reference application's options bar buttons (Add to
 /// sampling area, Subtract from sampling area; storytold/photocraft#9514), and the second makes the next stroke
 /// subtract.
