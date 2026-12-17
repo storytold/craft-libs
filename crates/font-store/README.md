@@ -62,14 +62,14 @@ A file's URLs come from URL templates, best first: the file's own `file_urls`, e
 | `Index::from_bytes(bytes)`, `Index::from_user_bytes(bytes, url)`, `Index::from_host_bytes(bytes, id)` | One index file, JSON or gzipped JSON. |
 | `Index::merge(indexes)` | One index of several. |
 
-Reading checks every entry: the version (a major version other than 1 is refused; unknown fields are ignored), https URL templates that name `{path}` or `{sha256}` on a fixed host, https archive URLs with a relative member, safe relative paths (no empty, `.` or `..` segment, no `\`), safe and unique file names, `owner/name` repositories and refs, sha256s, sizes, weights and widths. A format 1.0 index is Google Fonts, with URLs from its `base_url` and `fallback_base_url`.
+Reading checks every entry: the version (a major version other than 1 is refused; unknown fields are ignored), https URL templates that name `{path}` or `{sha256}` and no placeholder in the host, https archive URLs with a relative member, safe relative paths (no empty, `.` or `..` segment, no `\`), safe and unique file names, `owner/name` repositories and refs, sha256s, sizes, weights and widths. A format 1.0 index is Google Fonts, with URLs from its `base_url` and `fallback_base_url`.
 
 | Call | What it gives |
 |---|---|
 | `index.sources()`, `index.source_of(family)` | Each source's name, homepage, curated flag, commit, and families or files left out with why (a licence, or in a host's index a font collection). |
 | `family.source`, `family.is_curated()` | The family's source ID, and whether that source is curated. |
 | `index.file_urls(family, file)`, `index.license_urls(family)`, `index.notice_urls(family)`, `index.text_file_urls(family, file)` | The URLs to try, best first. |
-| `family.license_spdx`, `family.extra_files`, `file.archive` | Format 1.3: the licence as an SPDX expression, other text files that come with the fonts (`kind` `fontlog`, `authors`), located like the licence, and the archive a file is in (`url`, `sha256`, optional `size`, `member`). A file in an archive has only the URLs of templates without `{path}`. |
+| `family.license_spdx`, `family.extra_files`, `file.archive` | Format 1.3: the licence as an SPDX expression, other text files that come with the fonts (`kind` `fontlog`, `authors`), located like the licence, and the archive a file is in (`url`, `sha256`, optional `size`, `member`). A file in an archive has only the URLs of templates without `{path}`; in a host's index it needs at least one, since a host's consumers fetch by URL only. `FontStore::download_files` gets files without installing them, from their archive too. |
 | `family.tags`, `family.copyright`, `family.reserved_names`, `family.notice_file`, `family.upstream` | Format 1.2: design traits, the copyright notice, the Reserved Font Names (a client that modifies a font renames it when there are any), an Apache family's `NOTICE` file and where the family is developed. Absent in a 1.1 index: empty or `None`. |
 | `file.instances`, `file.list_instance` | Format 1.2: a variable font's named instances, and the position of the one a font list shows (`None`: the default instance). |
 | `index.samples()`, `index.sample(script)` | Format 1.2: the default preview text of each script. When sources have one for the same script, the first source's wins. |
@@ -101,7 +101,7 @@ store.install_face(&index, face, &cancel, &mut |p| println!("{} of {} bytes", p.
 
 `install_family` installs every file of a family; `install_face` one file and the licence. Each file is:
 
-1. downloaded (at most its index size), with progress and cancellation. A file in an archive (format 1.3) that no URL gives comes from the archive: it is downloaded once per install (at most its `size`, else 512 MiB), checked against its sha256, and the member unpacked through `craft-zip`, refused when the archive has two entries of one name or entries sharing their bytes, or when the member is a folder, a link, outside the archive or over the file's size;
+1. downloaded (at most its index size), with progress and cancellation. A file in an archive (format 1.3) that no URL gives comes from the archive: it is downloaded once per install (at most its `size`, else 512 MiB), checked against its sha256 (and every file's declared `size` for it), and the member unpacked through `craft-zip`, refused when the archive has two entries of one name or entries sharing their bytes, or when the member is a folder, a link, outside the archive or over the file's size. The archives an install keeps stay within 512 MiB together: one that would pass it drops the others, which are downloaded again if a later file needs them;
 2. checked: its size, its sha256, then that every face in it parses and has outlines (`verify_font`);
 3. saved under `.staging/` as `<name>.part`, which no font scan picks up.
 

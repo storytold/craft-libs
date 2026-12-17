@@ -370,10 +370,19 @@ fn format_1_3_reads_entry_urls_sha256_templates_archives_and_more_licences() {
     };
     assert!(rejected(&|b| b["source_info"]["file_urls"][0] = json!("https://fonts.artcraft.build/v1/files/")));
     assert!(rejected(&|b| b["source_info"]["file_urls"][0] = json!("https://{sha256}.example.org/")));
+    assert!(rejected(&|b| b["source_info"]["file_urls"][0] = json!("https://mirror-{sha256}.example.org/{path}")));
     assert!(rejected(&|b| b["families"][1]["file_urls"][1] = json!("http://gitlab.gnome.org/{path}")));
     assert!(rejected(&|b| b["families"][2]["files"][0]["archive"]["url"] = json!("http://example.org/a.zip")));
     assert!(rejected(&|b| b["families"][2]["files"][0]["archive"]["member"] = json!("../ttf/CascadiaCodeNF.ttf")));
     assert!(rejected(&|b| b["families"][2]["files"][0]["archive"]["sha256"] = json!("abc")));
+
+    // A host's consumers fetch by URL only: a file there needs one besides its archive.
+    let host = |v: &serde_json::Value| Index::from_host_bytes(v.to_string().as_bytes(), "fonts-host");
+    assert!(host(&v).is_ok());
+    let mut archive_only = v.clone();
+    archive_only["families"][2]["file_urls"] = json!(["https://github.com/microsoft/cascadia-code/releases/download/{ref}/{path}"]);
+    assert!(index_of(&archive_only).is_ok());
+    assert!(host(&archive_only).is_err());
 }
 
 const NOTO_COMMIT: &str = "93fac8abebe6c7fed0c5b7d2456d8fa484fa146c";
@@ -1350,10 +1359,28 @@ mod store {
         let dir = temp("archive");
         let store = user_store(&server, &dir);
         let family = index.family("Test Sans").unwrap();
-        store.install_family(&index, family, &Cancel::new(), &mut none).unwrap();
+        let mut seen = Vec::new();
+        store.install_family(&index, family, &Cancel::new(), &mut |p| seen.push(p)).unwrap();
         assert_eq!(entries(&dir.join(family.dir())), ["OFL.txt", "TestSans-Bold.ttf", "TestSans-Regular.ttf"]);
         assert_eq!(server.requests().iter().filter(|r| r.as_str() == "/user/release.zip").count(), 1, "{:?}", server.requests());
         assert!(server.requests().iter().all(|r| !r.starts_with("/raw/")), "a file in an archive has no URL by path");
+        // Files from the archive count towards the progress.
+        assert_eq!(seen.last().map(|p| p.done), Some(family.size()));
+        store.remove_family(&family.source, &family.family).unwrap();
+
+        // Downloading without installing gets every file, from the archive too.
+        let files: Vec<&FontFile> = family.files.iter().collect();
+        assert_eq!(store.download_files(&index, family, &files, &Cancel::new(), &mut |_| {}).unwrap(), [bold.clone(), regular.clone()]);
+
+        // Each file's own declared archive size holds, also when another file downloaded the archive.
+        let mut sized = v.clone();
+        sized["families"][0]["files"][1]["archive"]["size"] = json!(zip.len() + 1);
+        let index = index_of(&sized).unwrap();
+        let family = index.family("Test Sans").unwrap();
+        assert!(store.install_family(&index, family, &Cancel::new(), &mut none).is_err());
+        sized["families"][0]["files"][1]["archive"]["size"] = json!(zip.len());
+        let index = index_of(&sized).unwrap();
+        store.install_family(&index, index.family("Test Sans").unwrap(), &Cancel::new(), &mut none).unwrap();
         store.remove_family(&family.source, &family.family).unwrap();
 
         // An archive that isn't the one the index names is not unpacked.
@@ -1364,6 +1391,19 @@ mod store {
         assert!(store.install_face(&index, face, &Cancel::new(), &mut none).is_err());
         assert!(!dir.join(family.dir()).join("TestSans-Bold.ttf").exists());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_archives_one_install_keeps_stay_within_a_budget() {
+        use crate::store::archive::Archives;
+
+        let mut archives = Archives::with_budget(15);
+        archives.insert("a".into(), Ok(vec![0; 10]));
+        archives.insert("failed".into(), Err("404".into()));
+        archives.make_room(5);
+        assert_eq!(archives.retained(), 10);
+        archives.make_room(6);
+        assert_eq!(archives.retained(), 0);
     }
 
     #[test]

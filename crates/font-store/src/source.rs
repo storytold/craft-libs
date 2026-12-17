@@ -228,7 +228,7 @@ fn check_template(t: &str) -> Result<(), IndexError> {
     let ok = t.len() <= MAX_STR
         && t.starts_with("https://")
         && t.len() > "https://".len()
-        && !t["https://".len()..].starts_with('{')
+        && !t["https://".len()..].split(['/', '?', '#']).next().unwrap_or_default().contains(['{', '}'])
         && (t.contains("{path}") || t.contains("{sha256}"))
         && !rest.contains(['{', '}', '\\'])
         && !t.chars().any(|c| c.is_control() || c.is_whitespace());
@@ -335,6 +335,8 @@ struct Ctx<'a> {
     repo: Option<&'a str>,
     git_ref: Option<&'a str>,
     languages: usize,
+    /// A host's index: its consumers fetch by URL only, so every file needs one.
+    host: bool,
 }
 
 /// Reads one source's index file.
@@ -429,6 +431,7 @@ fn check(raw: Raw, origin: Origin<'_>) -> Result<Index, IndexError> {
         repo: raw.repo.as_deref(),
         git_ref: raw.git_ref.as_deref(),
         languages: raw.languages.len(),
+        host: matches!(origin, Origin::Host { .. }),
     };
     let mut warnings = Vec::new();
     let mut families = Vec::with_capacity(raw.families.len());
@@ -643,7 +646,7 @@ fn check_family(fam: &mut Family, ctx: &Ctx<'_>) -> Result<(), IndexError> {
             }
         }
         check_repo_ref(&f.path, f.repo.as_deref(), f.git_ref.as_deref())?;
-        check_entry(&f.path, &f.file_urls, f.archive.as_ref(), templates, &f.sha256, repo(f.repo.clone()), git_ref(f.git_ref.clone()))?;
+        check_entry(&f.path, &f.file_urls, f.archive.as_ref(), templates, &f.sha256, (repo(f.repo.clone()), git_ref(f.git_ref.clone())), ctx.host)?;
     }
     let beside = |what: &str, path: &str| -> Result<(), IndexError> {
         if names.contains(&check_path(path)?.to_ascii_lowercase()) {
@@ -665,7 +668,15 @@ fn check_family(fam: &mut Family, ctx: &Ctx<'_>) -> Result<(), IndexError> {
             check_str("extra file kind", kind)?;
         }
         check_repo_ref(&lf.path, lf.repo.as_deref(), lf.git_ref.as_deref())?;
-        check_entry(&lf.path, &lf.file_urls, lf.archive.as_ref(), templates, &lf.sha256, repo(lf.repo.clone()), git_ref(lf.git_ref.clone()))?;
+        check_entry(
+            &lf.path,
+            &lf.file_urls,
+            lf.archive.as_ref(),
+            templates,
+            &lf.sha256,
+            (repo(lf.repo.clone()), git_ref(lf.git_ref.clone())),
+            ctx.host,
+        )?;
     }
     if let Some(lp) = &fam.license_path {
         beside("licence", lp)?;
@@ -678,15 +689,16 @@ fn check_family(fam: &mut Family, ctx: &Ctx<'_>) -> Result<(), IndexError> {
 }
 
 /// A file's own templates and archive, and that its URLs resolve: by its own templates, else
-/// `inherited`. A file in an archive needs no URL that names its path.
+/// `inherited`. A file in an archive needs no URL that names its path, except in a host's index,
+/// whose consumers fetch by URL only.
 fn check_entry(
     path: &str,
     own: &[String],
     archive: Option<&ArchiveMember>,
     inherited: &[String],
     sha256: &str,
-    repo: Option<String>,
-    git_ref: Option<String>,
+    (repo, git_ref): (Option<String>, Option<String>),
+    host: bool,
 ) -> Result<(), IndexError> {
     check_templates(path, own)?;
     let templates = if own.is_empty() { inherited } else { own };
@@ -694,7 +706,9 @@ fn check_entry(
         Some(a) => {
             check_archive(path, a)?;
             let direct: Vec<String> = templates.iter().filter(|t| !t.contains("{path}")).cloned().collect();
-            fill(&direct, path, Some(sha256), repo.as_deref(), git_ref.as_deref())?;
+            if fill(&direct, path, Some(sha256), repo.as_deref(), git_ref.as_deref())?.is_empty() && host {
+                return invalid(format!("`{}` is only in an archive; a host's index needs a URL for every file", short(path)));
+            }
         }
         None => {
             fill(templates, path, Some(sha256), repo.as_deref(), git_ref.as_deref())?;
