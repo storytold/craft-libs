@@ -8,7 +8,7 @@
 #[cfg(feature = "font-picker")]
 use craft_font_manager::Catalog;
 #[cfg(feature = "font-picker")]
-use craft_font_manager::axes::{AxesButton, AxisSliders};
+use craft_font_manager::axes::{AxesButton, AxisSliders, OpticalSize};
 #[cfg(feature = "font-picker")]
 use craft_font_manager::picker::{FamilySet, FilterLayout, FontFilters, FontPickerSettings, FontScript, HostFontGroup};
 use std::ops::RangeInclusive;
@@ -1126,6 +1126,12 @@ pub struct CharacterControls<'a> {
     #[cfg(feature = "font-picker")]
     #[prop]
     axes_layout: AxesLayout,
+    /// Whether the `opsz` axis of `axes` has a slider, in either layout. Default [`OpticalSize::FontSize`], no slider:
+    /// a host whose text layout does not set the optical size from the font size passes [`OpticalSize::Slider`]. A
+    /// hidden `opsz` axis, or one with an empty or non-finite range, has none either way.
+    #[cfg(feature = "font-picker")]
+    #[prop]
+    axes_optical_size: OpticalSize,
     /// The row groups shown.
     #[prop]
     rows: CharacterRows,
@@ -1190,6 +1196,8 @@ impl<'a> CharacterControls<'a> {
             axes: None,
             #[cfg(feature = "font-picker")]
             axes_layout: AxesLayout::default(),
+            #[cfg(feature = "font-picker")]
+            axes_optical_size: OpticalSize::default(),
             rows: CharacterRows::default(),
             grouped_menus: false,
             editing_text: None,
@@ -1225,6 +1233,8 @@ impl<'a> CharacterControls<'a> {
         let mixed_mark = self.mixed_mark;
         #[cfg(feature = "font-picker")]
         let axes_layout = self.axes_layout;
+        #[cfg(feature = "font-picker")]
+        let optical_size = self.axes_optical_size;
         #[cfg(feature = "font-picker")]
         let mut picker = self.picker;
         #[cfg(feature = "font-picker")]
@@ -1360,6 +1370,7 @@ impl<'a> CharacterControls<'a> {
                         let mut sliders = AxisSliders::new(words.axes.clone(), axes.axes, Bind::given(held))
                             .instances(axes.instances)
                             .italic(axes.italic)
+                            .optical_size(optical_size)
                             .mixed(&values.mixed_axes);
                         if let Some(weight) = axes.weight {
                             sliders = sliders.weight(weight);
@@ -1373,6 +1384,7 @@ impl<'a> CharacterControls<'a> {
                         let mut button = AxesButton::new(words.variable_font.clone(), axes.axes, Bind::given(held))
                             .instances(axes.instances)
                             .italic(axes.italic)
+                            .optical_size(optical_size)
                             .mixed(&values.mixed_axes);
                         if let Some(weight) = axes.weight {
                             button = button.weight(weight);
