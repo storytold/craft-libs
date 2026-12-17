@@ -5,7 +5,8 @@ use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{CancelReason, CanvasView, Mixed, RulerUnits, TickLabels, Ticks};
 use craft_ui::canvas::{
     CENTIMETRE_LABEL_STEP_MIN, Canvas, CanvasTool, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, LockedZeroMark, PageFrame, Pasteboard,
-    RulerNumbers, RulerStrip, RulerText, Rulers, Snap, StepLadder, TickRule, ToolAction, ToolContext, ToolPath, ToolPointer,
+    RulerNumbers, RulerStrip, RulerText, Rulers, Snap, StepLadder, TickRule, ToolAction, ToolContext, ToolPath, ToolPointer, minor_step,
+    snap_to_minor_tick,
 };
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::primitives::TickRank;
@@ -1030,5 +1031,20 @@ fn the_arrow_pointer_stays_the_default_arrow_over_the_strips_and_the_corner() {
     for (name, at) in spots {
         assert_eq!(pointer_at(&mut plain, at), None, "{name} keeps the default arrow");
         assert!(pointer_at(&mut shaped, at).is_some(), "by default {name} shows its own pointer");
+    }
+}
+
+/// Units that are unusable (ruler units per document unit not finite and positive) give no minor step under any rule,
+/// as they give no ticks, and Shift's snap leaves a position where it is.
+#[trial]
+fn unusable_units_give_no_minor_step_and_snap_nothing() {
+    for per_doc in [f64::INFINITY, 0.0, -1.0, f64::NAN] {
+        let units = RulerUnits::new(per_doc, Ticks::decimal(false));
+        for rule in [TickRule::Metric, TickRule::Centimetres, TickRule::Inches(&INCH_SIXTEENTHS), TickRule::Steps(StepLadder::new(24, 60.0, 6.0))] {
+            let minor = minor_step(&units, rule, 2.0);
+            assert!(!(minor.is_finite() && minor > 0.0), "{rule:?} over {per_doc} units gives no minor step: {minor}");
+            assert!(Rulers::ticks(&units, rule, 2.0, 0.0..=100.0).is_empty(), "{rule:?} over {per_doc} units draws no ticks");
+            assert_eq!(snap_to_minor_tick(&units, rule, 10.3, 0.0, 2.0), 10.3, "{rule:?} over {per_doc} units leaves a position where it is");
+        }
     }
 }

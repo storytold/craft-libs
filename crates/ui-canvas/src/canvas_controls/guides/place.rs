@@ -25,14 +25,6 @@ fn point(along: Axis, position: f64, length: f64) -> Point {
     }
 }
 
-/// Screen points per document unit across a guide running `along`.
-pub(super) fn zoom_across(view: &CanvasView, along: Axis) -> f64 {
-    match along {
-        Axis::X => view.zoom,
-        _ => view.zoom_x(),
-    }
-}
-
 /// The screen ends of a guide at `position` across what the view shows, limited to `span` and to `area`: a rotated
 /// view turns the guide with the document. `None` when the guide is out of view.
 pub(super) fn segment(view: &CanvasView, along: Axis, position: f64, span: Option<(f64, f64)>, area: Rect) -> Option<[Pos2; 2]> {

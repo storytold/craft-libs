@@ -5,7 +5,7 @@
 //! control reads it with [`canvas_space`]; the canvas's tool reads it with `ToolContext::space`, handed over by
 //! `CanvasOutput::space`.
 
-use super::{CoveredEdges, EaseToken, PasteboardColor};
+use super::{CoveredEdges, EaseToken, PasteboardColor, TickRule};
 use crate::contract::{Component, Cx, Pointer as _};
 use crate::primitives::PaintSlot;
 use crate::runtime::env::{AppValues, EnvValue, EnvView, UnitKind, Units};
@@ -47,6 +47,8 @@ pub struct CanvasSpace {
     /// The view's edges the canvas's chrome covers ([`ViewTarget::covered`](super::ViewTarget::covered)).
     covered: CoveredEdges,
     rulers: Option<CanvasRulers>,
+    /// The ruler units the canvas's rulers count for each of `rulers`' units, along x and y (`Rulers::unit_scale`).
+    ruler_scale: (f64, f64),
     background: BackgroundPress,
     /// The canvas's id, under which its controls claim keys on the focused canvas.
     canvas: Option<egui::Id>,
@@ -78,6 +80,7 @@ impl CanvasSpace {
             document: None,
             covered: CoveredEdges::default(),
             rulers: None,
+            ruler_scale: (1.0, 1.0),
             background: BackgroundPress::default(),
             canvas: None,
             pasteboard: PasteboardColor::Default,
@@ -225,6 +228,14 @@ impl CanvasSpace {
         self
     }
 
+    /// This space with the canvas's rulers counting `scale` (x, y) of their units for each unit of the published
+    /// rulers ([`Rulers::unit_scale`](super::Rulers::unit_scale)).
+    #[must_use]
+    pub(crate) fn with_ruler_scale(mut self, scale: (f64, f64)) -> Self {
+        self.ruler_scale = scale;
+        self
+    }
+
     /// This space with the presses `background` reported for the pass.
     #[must_use]
     pub fn with_background(mut self, background: BackgroundPress) -> Self {
@@ -328,6 +339,12 @@ impl CanvasSpace {
     /// published, or pixels from the document's origin for a canvas that publishes none.
     pub fn rulers(&self) -> CanvasRulers {
         self.rulers.unwrap_or_default()
+    }
+
+    /// The rulers as the canvas's strips count them, after their `unit_scale`: the ticks they draw and Shift snaps to.
+    /// The readouts and values keep [`rulers`](Self::rulers).
+    pub(crate) fn ticked_rulers(&self) -> CanvasRulers {
+        self.rulers().scaled(self.ruler_scale)
     }
 
     /// The presses on the canvas background in this pass.
@@ -478,6 +495,15 @@ impl CanvasRulers {
         Self { x, y, zero }
     }
 
+    /// These rulers as rulers that count `scale` (x, y) of their units for each of these units (`Rulers::unit_scale`):
+    /// their ticks and Shift's snap. A scale that is not finite and positive counts as 1.
+    pub(crate) fn scaled(mut self, scale: (f64, f64)) -> Self {
+        let valid = |scale: f64| if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        self.x.units.per_doc *= valid(scale.0);
+        self.y.units.per_doc *= valid(scale.1);
+        self
+    }
+
     /// The ruler a position across a guide running `along` is written in, and the zero it counts from: the x ruler
     /// for a vertical guide (along `Axis::Y`).
     pub fn across(&self, along: Axis) -> (RulerText, f64) {
@@ -626,6 +652,10 @@ pub struct RulerText {
     pub units: RulerUnits,
     /// What the unit counts, which gives its spelling and default decimals.
     pub kind: UnitKind,
+    /// The tick rule the canvas's rulers draw this axis with, and whose ticks Shift snaps a guide or the zero point
+    /// to: [`TickRule::Metric`] (the units' own table) unless the host picks another with
+    /// [`with_tick_rule`](Self::with_tick_rule).
+    pub rule: TickRule<'static>,
 }
 
 impl PartialEq for RulerText {
@@ -635,14 +665,35 @@ impl PartialEq for RulerText {
             (Ticks::Custom(a), Ticks::Custom(b)) => std::ptr::fn_addr_eq(a, b),
             _ => false,
         };
-        self.kind == other.kind && self.units.per_doc == other.units.per_doc && same_ticks && self.units.labels == other.units.labels
+        self.kind == other.kind
+            && self.units.per_doc == other.units.per_doc
+            && same_ticks
+            && self.units.labels == other.units.labels
+            && self.rule == other.rule
     }
 }
 
 impl RulerText {
-    /// Ruler `units` written as `kind`.
+    /// Ruler `units` written as `kind`, drawn with [`TickRule::Metric`].
     pub const fn new(units: RulerUnits, kind: UnitKind) -> Self {
-        Self { units, kind }
+        Self { units, kind, rule: TickRule::Metric }
+    }
+
+    /// These units drawn with `rule` on the canvas's rulers, Shift snapping to its ticks. The host picks the rule
+    /// with the unit, so each unit can have its own: [`TickRule::of_unit`], inches in [`INCH_EIGHTHS`](super::INCH_EIGHTHS),
+    /// or [`TickRule::Metric`] over a host's [`Ticks::Custom`] table for a density no other rule gives.
+    #[must_use]
+    pub const fn with_tick_rule(mut self, rule: TickRule<'static>) -> Self {
+        self.rule = rule;
+        self
+    }
+
+    /// `position` (document units) moved to the nearest tick the canvas's rulers draw for these units with their
+    /// [`rule`](Self::rule), counting from `zero`, at `zoom` screen points per document unit along the axis: Shift's
+    /// snap of a guide and of the zero point ([`snap_to_minor_tick`](super::snap_to_minor_tick)), which the canvas
+    /// makes only while its ruler's strip draws these ticks.
+    pub fn snap_to_tick(&self, position: f64, zero: f64, zoom: f64) -> f64 {
+        super::snap_to_minor_tick(&self.units, self.rule, position, zero, zoom)
     }
 
     /// The distance of `position` (document units) from `zero`, with the unit and between the least and most digits

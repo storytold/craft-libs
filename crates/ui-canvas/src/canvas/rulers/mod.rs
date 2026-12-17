@@ -6,7 +6,9 @@
 pub(crate) mod stories;
 mod ticks;
 
-pub use ticks::{CENTIMETRE_LABEL_STEP_MIN, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, RulerTick, StepLadder, TickRule};
+pub use ticks::{
+    CENTIMETRE_LABEL_STEP_MIN, INCH_EIGHTHS, INCH_SIXTEENTHS, LABEL_STEP_MIN, RulerTick, StepLadder, TickRule, minor_step, snap_to_minor_tick,
+};
 
 use super::words::CanvasWords;
 use super::{CanvasRulers, CanvasSpace, GuideDrag, RulerText, Snap, context_menu, readout};
@@ -30,7 +32,7 @@ use craft_behavior::{
 use craft_keymap::Mods;
 use craft_theme::Stateful;
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2};
-use std::ops::{Deref, Range};
+use std::ops::{Deref, Range, RangeInclusive};
 use std::sync::Arc;
 
 /// The strips: `STRIP.at(0)` along the top, `STRIP.at(1)` along the left.
@@ -446,11 +448,12 @@ impl<'a> Rulers<'a> {
     /// The canvas's ruler units in `space` as these rulers count them, after [`Rulers::unit_scale`]; a scale that is
     /// not finite and positive counts as 1.
     fn counted(&self, space: &CanvasSpace) -> CanvasRulers {
-        let valid = |scale: f64| if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
-        let mut rulers = space.rulers();
-        rulers.x.units.per_doc *= valid(self.unit_scale.0);
-        rulers.y.units.per_doc *= valid(self.unit_scale.1);
-        rulers
+        space.rulers().scaled(self.unit_scale)
+    }
+
+    /// How many of their units these rulers count for each ruler unit of the canvas, along x and y.
+    pub(super) fn unit_scale_of(&self) -> (f64, f64) {
+        self.unit_scale
     }
 
     /// The part of the canvas's rect `full` inside the strips: where the view lies.
@@ -520,16 +523,15 @@ impl<'a> Rulers<'a> {
         let doc = space.view.to_doc(pos);
         let rulers = self.counted(space);
         let snap = self.snap.as_ref();
-        let (x, y) = if mods.shift {
-            (
-                rulers.x.units.snap_to_tick(doc.x, zero.x, space.view.zoom_x(), LABEL_STEP_MIN),
-                rulers.y.units.snap_to_tick(doc.y, zero.y, space.view.zoom, LABEL_STEP_MIN),
-            )
-        } else if let Some(snap) = snap {
-            (snap.apply(Axis::Y, doc.x, mods), snap.apply(Axis::X, doc.y, mods))
-        } else {
-            (doc.x, doc.y)
-        };
+        // A tick of the rulers may lie between the zero point's thousandths (centimetres of a point document), so the
+        // snapped zero keeps the tick's own coordinates.
+        if mods.shift {
+            return Point::new(
+                snap_to_drawn_tick(&rulers.x, &space.view, false, doc.x, zero),
+                snap_to_drawn_tick(&rulers.y, &space.view, true, doc.y, zero),
+            );
+        }
+        let (x, y) = if let Some(snap) = snap { (snap.apply(Axis::Y, doc.x, mods), snap.apply(Axis::X, doc.y, mods)) } else { (doc.x, doc.y) };
         round_zero(Point::new(x, y))
     }
 
@@ -551,11 +553,7 @@ impl<'a> Rulers<'a> {
             let across = coordinate_across(along, space.view.to_doc(pos));
             if press.mods.shift && self.snap.as_ref().is_none_or(|snap| snap.options().on) {
                 let (text, _) = self.counted(space).across(along);
-                let (origin, zoom) = match along {
-                    Axis::X => (zero.y, space.view.zoom),
-                    _ => (zero.x, space.view.zoom_x()),
-                };
-                text.units.snap_to_tick(across, origin, zoom, LABEL_STEP_MIN)
+                snap_to_drawn_tick(&text, &space.view, along == Axis::X, across, zero)
             } else {
                 across
             }
@@ -570,19 +568,42 @@ impl<'a> Rulers<'a> {
         if !(units.per_doc.is_finite() && units.per_doc > 0.0) {
             return Vec::new();
         }
-        let value_at = |pos: Pos2| {
-            let doc = level.to_doc(pos);
-            (if vertical { doc.y - zero.y } else { doc.x - zero.x }) * units.per_doc
-        };
         let screen_at = |value: f64| {
             let along = value / units.per_doc;
             if vertical { level.to_screen(Point::new(zero.x, zero.y + along)).y } else { level.to_screen(Point::new(zero.x + along, zero.y)).x }
         };
-        let (a, b) = if vertical { (strip.left_top(), strip.left_bottom()) } else { (strip.left_top(), strip.right_top()) };
-        let (v0, v1) = (value_at(a), value_at(b));
         let zoom = if vertical { level.zoom } else { level.zoom_x() };
-        ticks::ticks(units, TickRule::Metric, zoom, v0.min(v1)..=v0.max(v1)).into_iter().map(|tick| (tick, screen_at(tick.value))).collect()
+        ticks::ticks(units, text.rule, zoom, strip_values(units, level, strip, vertical, zero))
+            .into_iter()
+            .map(|tick| (tick, screen_at(tick.value)))
+            .collect()
     }
+}
+
+/// The values (ruler units from `zero`) that the strip `strip` shows along the level view `level`: the left strip
+/// (`vertical`) counts y, the top strip x.
+fn strip_values(units: &RulerUnits, level: &CanvasView, strip: Rect, vertical: bool, zero: Point) -> RangeInclusive<f64> {
+    let value_at = |pos: Pos2| {
+        let doc = level.to_doc(pos);
+        (if vertical { doc.y - zero.y } else { doc.x - zero.x }) * units.per_doc
+    };
+    let (a, b) = if vertical { (strip.left_top(), strip.left_bottom()) } else { (strip.left_top(), strip.right_top()) };
+    let (v0, v1) = (value_at(a), value_at(b));
+    v0.min(v1)..=v0.max(v1)
+}
+
+/// `position` (document units) moved to the nearest tick of `text` counted from `zero`, as
+/// [`RulerText::snap_to_tick`] does, while the canvas's strip along `view` (the left strip when `vertical`, else the
+/// top) draws those ticks; unchanged when it draws none, so Shift never lands on a grid the ruler does not show (a
+/// span of more ticks than the strip draws, or unusable units). The strips lie along the view's rect, which the level
+/// view measures the same as the strips themselves.
+pub(crate) fn snap_to_drawn_tick(text: &RulerText, view: &CanvasView, vertical: bool, position: f64, zero: Point) -> f64 {
+    let level = view.level(zero);
+    let zoom = if vertical { level.zoom } else { level.zoom_x() };
+    if !ticks::draws(&text.units, text.rule, zoom, &strip_values(&text.units, &level, level.rect, vertical, zero)) {
+        return position;
+    }
+    text.snap_to_tick(position, if vertical { zero.y } else { zero.x }, zoom)
 }
 
 impl Component for Rulers<'_> {
