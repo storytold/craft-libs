@@ -313,7 +313,7 @@ fn block_spacing(css: &str) -> Spacing {
             "text-indent" => sp.first = len(v).or(sp.first),
             "line-height" => {
                 let lv = v.to_ascii_lowercase();
-                let multiple = |m: f32| (m.is_finite() && m > 0.0).then(|| LineSpacing::Multiple(m.clamp(0.25, 10.0)));
+                let multiple = |m: f32| (m.is_finite() && m > 0.0).then(|| LineSpacing::Multiple(m.clamp(MIN_LINE_MULTIPLE, MAX_LINE_MULTIPLE)));
                 sp.line = if let Some(pc) = lv.strip_suffix('%') {
                     pc.trim().parse::<f32>().ok().and_then(|p| multiple(p / 100.0))
                 } else if let Ok(m) = lv.parse::<f32>() {
@@ -330,6 +330,11 @@ fn block_spacing(css: &str) -> Spacing {
     }
     sp
 }
+
+/// The range of a multiple line spacing the other document formats keep (`craft-docx` and
+/// `craft-doc-binary` clamp to it), so an exported multiple comes back unchanged.
+const MIN_LINE_MULTIPLE: f32 = 0.06;
+const MAX_LINE_MULTIPLE: f32 = 132.0;
 
 /// A rule of a `style` element with a simple selector: an element name, classes or both.
 #[derive(Clone, Debug)]
