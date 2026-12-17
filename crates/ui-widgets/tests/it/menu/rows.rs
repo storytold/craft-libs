@@ -1142,3 +1142,37 @@ fn a_menu_without_check_rows_reserves_no_mark_column() {
     let (plain, beside_check) = (cut_start(false), cut_start(true));
     assert!(plain < beside_check, "with no check row the label starts nearer the edge: {plain} against {beside_check}");
 }
+
+/// A greyed row with a label colour keeps its tint across the row; the pointer resting on it draws the row plain, and the
+/// tint returns when the pointer leaves (photocraft#25066).
+#[trial]
+fn a_greyed_tinted_row_keeps_its_tint_until_the_pointer_rests_on_it() {
+    let magenta = craft_theme::Rgba::rgb(0xCC, 0x33, 0xCC);
+    let mut fixture = Fixture::new(move |ui| {
+        let opener = Button::new("Open").show(ui);
+        Menu::new("File").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+            MenuItem::new("Revert").enabled(false).tint(magenta).show(ui);
+            MenuItem::new("Close Others").enabled(true).tint(magenta).show(ui);
+            MenuItem::new("Plain").enabled(false).show(ui);
+        });
+    });
+    fixture.settle();
+    let opener = fixture.by_label("Open").expect("the opener");
+    fixture.click(&opener).settle();
+    let greyed = fixture.by_label("Revert").expect("the greyed row").rect;
+    let enabled = fixture.by_label("Close Others").expect("the enabled row").rect;
+    let plain = fixture.by_label("Plain").expect("the uncoloured greyed row").rect;
+    let away = egui::pos2(greyed.min.x - 400.0, greyed.center().y);
+    let shapes = fixture.frame_shapes_with(vec![pointer::moved(away)]);
+    let tint = fills_in(&shapes, enabled);
+    assert!(!tint.is_empty(), "the enabled coloured row shows its tint");
+    assert_eq!(fills_in(&shapes, greyed), tint, "the greyed row shows the same tint as the enabled one");
+    assert!(fills_in(&shapes, plain).is_empty(), "a greyed row with no colour stays plain");
+    fixture.frame(vec![pointer::moved(greyed.center())]);
+    let shapes = fixture.frame_shapes_with(vec![pointer::moved(greyed.center())]);
+    let top = fills_in(&shapes, greyed).last().copied();
+    assert_ne!(top, tint.last().copied(), "with the pointer on it the greyed row is covered, showing neither colour nor highlight");
+    assert_ne!(top, fills_in(&shapes, enabled).last().copied(), "nor does the pointer highlight the greyed row");
+    let shapes = fixture.frame_shapes_with(vec![pointer::moved(away)]);
+    assert_eq!(fills_in(&shapes, greyed).last(), tint.last(), "the tint returns when the pointer leaves");
+}
