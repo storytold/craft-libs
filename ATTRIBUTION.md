@@ -10,6 +10,11 @@ and vertical byte deltas. Separate row drawings and swatches produce the
 four concatenated reference frames in `frames.idx`, `fixed.rgb` and `palette.rgb`.
 `manifest.json` records their sizes, hashes and display ticks. The format
 reference is the [ANIM specification, June 6, 2013](https://wiki.amigaos.net/wiki/ANIM_IFF_CEL_Animations).
+The in-memory variants in `crates/image-codecs/src/codecs/iff/anim_tests.rs`
+use the same authorship and licence. They add original timing, paint settings,
+inactive colour ranges, DPAN headers and end offsets to those generated controls.
+The [ILBM specification](https://wiki.amigaos.net/wiki/ILBM_IFF_Interleaved_Bitmap)
+describes the CRNG and DRNG fields. No historical artwork is included.
 
 ## Vendored bzip2 decoder
 

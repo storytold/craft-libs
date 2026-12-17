@@ -220,7 +220,14 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   frame must be an unmasked, indexed 1–8 plane ILBM with a palette, stored or
   ByteRun1. Later frames use operation 5 with zero flags and interleave 0, 1 or 2.
   Loop-back frames are preserved. A damaged or unsupported frame fails the sequence.
-  The API does not infer a final hold or loop, change still-image detection or write ANIM.
+  `initial_operation` distinguishes an absent first header from an explicit zero
+  or a method-5 label on a full bitmap. Optional CAMG and DPAN fields are
+  retained, including the declared frame count. Initial paint settings and
+  disabled CRNG/DRNG ranges are skipped. Active cycling is unsupported.
+  `display_tick` adds intervals since the preceding display, starting at zero.
+  For playback, `frame_holds()` instead assigns each interval to its own frame,
+  including the first and last, with a one-tick minimum. Neither interpretation
+  infers a loop. The API leaves still-image detection unchanged and does not write ANIM.
 
 * **Amiga IFF.** `FORM ... ILBM` stores interleaved 1–8 bitplanes;
   `FORM ... PBM ` stores 8-bit chunky palette indices with even-padded rows. Both support
