@@ -937,3 +937,28 @@ fn escape_after_a_recent_row_pick_keeps_the_pick() {
     assert_eq!(host.reverted_preset, None, "Escape sets no preset back after a recent-row pick");
     assert_eq!(host.current, Some(HARD), "and the pick stays");
 }
+
+/// A keyboard pick in the recent row, the pointer elsewhere, is a pick of the row too: Escape keeps it.
+#[trial]
+fn escape_after_a_keyboard_pick_in_the_recent_row_keeps_the_pick() {
+    let (mut fixture, host) = reopened_on_soft(true);
+    host.borrow_mut().state.recent_row = true;
+    host.borrow_mut().state.recent = vec![1, HARD];
+    fixture.idle(3);
+    let row = fixture
+        .by_role(Role::LIST_BOX)
+        .into_iter()
+        .chain(fixture.by_role(Role::LIST))
+        .find(|target| fixture.tree().name_of(target.node) == Some("Recent brushes"))
+        .expect("the recent row's collection shows");
+    fixture.access(AccessActionKind::Focus, &row).settle();
+    fixture.key(Key::ArrowRight, Modifiers::NONE);
+    fixture.key(Key::Space, Modifiers::NONE);
+    fixture.idle(3);
+    assert_eq!(host.borrow().current, Some(HARD), "the keyboard picks Hard Round from the recent row");
+    assert!(!fixture.by_role(Role::DIALOG).is_empty(), "the picker stays open");
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.idle(3);
+    assert_eq!(host.borrow().reverted_preset, None, "Escape sets no preset back after a recent-row pick");
+    assert_eq!(host.borrow().current, Some(HARD), "and the pick stays");
+}

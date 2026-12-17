@@ -574,8 +574,11 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 on_recent.set(out.response.contains_pointer());
                 let picks: Vec<_> =
                     out.events.into_iter().filter(|event| matches!(event, PresetEvent::Select { .. } | PresetEvent::Activate { .. })).collect();
-                // A pick of the row's own (the pointer or the focus is on it), not the row following the brush.
-                recent_picked.set(recent_picked.get() || (!picks.is_empty() && (on_recent.get() || out.response.has_focus())));
+                // A pick of the row's own (the pointer is on it or its collection has the focus), not the row following the
+                // brush.
+                let list = PresetBrowser::<K>::list_id(recent_id);
+                let focused = craft_ui::runtime::focus::focused_rec(ui.ctx()).is_some_and(|rec| rec.stop.id == list || rec.stop.root == list);
+                recent_picked.set(recent_picked.get() || (!picks.is_empty() && (on_recent.get() || focused)));
                 picks
             };
             let mut picker = PresetPicker::new(words.picker.clone(), current.reborrowed(), source, Bind::bound(&mut browser))
