@@ -15,7 +15,7 @@ use std::ops::RangeInclusive;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::ui::length::{DocUnit, fraction_decimals};
+use crate::ui::length::{DocUnit, fraction_decimals, report_decimals};
 use crate::ui::type_options::{TextAntiAlias, TypeOptionWords};
 use craft_behavior::{ColumnWidth, EditEvent, IconId, Preview};
 use craft_theme::{Rgba, Srgba};
@@ -1024,8 +1024,11 @@ pub struct CharacterControlsOutput {
     /// its range was clamped to the nearest limit, in the pass it committed (Enter, Tab, focus loss); never for an
     /// arrow, wheel, scrub or preset step, and never for an in-range value. The edit in [`Self::edits`] already
     /// carries the kept value; the controls show nothing for the clamp themselves, the host words this report as its
-    /// out-of-range alert (PhotoCraft #17864). Its ends, decimals and unit are the field's own, as the field shows
-    /// them. The other number fields clamp without a report.
+    /// out-of-range alert (PhotoCraft #17864). Its ends and unit are the field's own. Its decimals are the field's
+    /// own for tracking, the scales and baseline shift; a size or leading report names both ends at one fixed number of
+    /// decimals, in every unit, that writes each end as a nonzero number inside the range (so it can differ from what
+    /// the field paints: a fine points field painting "1296 pt" reports `2..=2`), and is not `whole` when an end is a
+    /// fraction. The other number fields clamp without a report.
     pub out_of_range: Option<RangeAlert>,
     /// Text committed into the size field that is not a valid number, in that pass: under a decimal-comma locale the
     /// field reads the comma only, so "12.345" and "0.004" (a dot) and "abc" (no number) are reported here instead of
@@ -1246,6 +1249,11 @@ impl<'a> CharacterControls<'a> {
         } else {
             (LEADING_RANGE, None)
         };
+        // The clamp report of size and leading names its ends at the decimals that write them nonzero and inside the
+        // range, in every unit; the field itself paints at `size_decimals` / `leading_decimals` (the unit's display
+        // outside fine points).
+        let size_report_decimals = report_decimals(&units, unit, size_range.clone());
+        let leading_report_decimals = report_decimals(&units, leading_unit, leading_range.clone());
 
         let size_presets = size_menu(&units, unit);
         // The Other row heads only the size field's own menu; the leading menu below reuses the bare sizes.
@@ -1417,15 +1425,15 @@ impl<'a> CharacterControls<'a> {
                             RowLook { preview: self.preview_font_choices, auto: None },
                         ) {
                             size_picker = Some(out.edit.response.id);
+                            out_of_range = out_of_range.take().or(at_decimals(out.out_of_range, size_report_decimals));
                             preview_size = match out.preset_preview {
                                 Preview::Shows(NumberPick::Number(points)) => Preview::Shows(points as f32),
                                 Preview::Ended => Preview::Ended,
                                 _ => Preview::Unchanged,
                             };
-                            out_of_range = out_of_range.take().or(at_decimals(out.out_of_range, size_decimals));
                             // An invalid entry keeps the size the field had: what it committed (the number in front
                             // of the other decimal mark) is refused.
-                            let event = match at_decimals(out.invalid_entry, size_decimals) {
+                            let event = match at_decimals(out.invalid_entry, size_report_decimals) {
                                 Some(alert) => {
                                     invalid_size = Some(alert);
                                     refused(out.edit.events)
@@ -1476,7 +1484,7 @@ impl<'a> CharacterControls<'a> {
                             (out.edit.events, out.out_of_range)
                         });
                         let (events, alert) = field.inner.unwrap_or_default();
-                        out_of_range = out_of_range.take().or(at_decimals(alert, leading_decimals));
+                        out_of_range = out_of_range.take().or(at_decimals(alert, leading_report_decimals));
                         edits.extend(leading_events(ui, events, values.leading, |value: NamedOr<AutoLeading>| {
                             Some(value.number().map_or(Leading::Auto, |points| Leading::Fixed(points as f32)))
                         }));
@@ -1529,7 +1537,7 @@ impl<'a> CharacterControls<'a> {
                             presets: &[],
                             disabled: None,
                         };
-                        let (event, _, alerts) = lengths.panel_row(ui, shift, None, None, false);
+                        let (event, _, alerts) = lengths.panel_row(ui, shift, None, None, None, false);
                         out_of_range = out_of_range.take().or(alerts.out_of_range);
                         edits.extend(number_change(event, CharacterChange::BaselineShift));
                     }
