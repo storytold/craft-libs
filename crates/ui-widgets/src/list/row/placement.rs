@@ -2,7 +2,7 @@
 
 use super::show::{TOGGLE_CELL, named};
 use super::style::{ListRowStyle, ThumbRows, TreeIndent};
-use super::thumb::{Thumb, ThumbAspect, ThumbSize};
+use super::thumb::{Thumb, ThumbAspect, ThumbSize, ThumbTargetLook, target_at};
 use super::trailing::{TrailingFace, TrailingItem, trailing_run};
 use super::{LeadAlign, ListRow, ProgressLayout, StripeLook};
 use crate::buttons::{ControlPlace, Link};
@@ -361,10 +361,28 @@ impl ListRow<'_> {
         std::iter::once(first).chain(self.extras.iter().map(extra)).collect()
     }
 
-    /// The size of a row that is its thumbnails (`thumbnails_only`): the leading part wide, a thumbnail high.
+    /// The size of a row that is its thumbnails (`thumbnails_only`): the leading part wide, a thumbnail high, with the
+    /// room for the frame round its targeted thumbnails on every side.
     pub(super) fn thumbs_extent(&self, sizes: &Sizes, widths: &Widths) -> Vec2 {
         let high = self.thumb_sizes(sizes).iter().map(|size| size.y).fold(0.0, f32::max);
-        Vec2::new(self.leading(sizes, widths).unwrap_or(0.0), high)
+        Vec2::splat(2.0 * self.target_room(sizes)) + Vec2::new(self.leading(sizes, widths).unwrap_or(0.0), high)
+    }
+
+    /// The room on each side of a row's thumbnails that the frame round its targeted thumbnails takes, which lies
+    /// outside them: the brackets' outset and half their line, or the ring's outset with its line inside; 0 when the
+    /// row shows no targeted thumbnail. A `thumbnails_only` row keeps this room, so the row's clip does not cut the
+    /// frame. Reserve the outset in whole points, plus half a point for placement rounding a thumbnail origin in
+    /// either direction. Measurement and placement use this same room, including for fractional thumbnail sizes.
+    pub(super) fn target_room(&self, sizes: &Sizes) -> f32 {
+        let targeted = self.shows_thumbs(sizes) && (0..=self.extras.len()).any(|at| self.targets.contains(target_at(at)));
+        if !targeted {
+            return 0.0;
+        }
+        let room = match self.target_look {
+            ThumbTargetLook::Brackets => sizes.tight + sizes.line(StrokeWidth::Medium) / 2.0,
+            ThumbTargetLook::Ring => sizes.tight.max(2.0 * sizes.thumb_frame),
+        };
+        room.ceil() + 0.5
     }
 
     /// The width of the leading part: every thumbnail and what is between them, the leading text's slot, or the icon;
@@ -663,10 +681,11 @@ impl ListRow<'_> {
     }
 
     pub(super) fn place_in(&self, columns: &[(ColumnKey, Rect)], sizes: &Sizes, widths: &Widths, rect: Rect, rtl: bool) -> Placed {
-        // A row that is its thumbnails has no padding, label room or trailing room.
+        // A row that is its thumbnails has no label room or trailing room, and no padding but the room for the frame
+        // round its targeted thumbnails.
         let bare;
         let sizes = if self.thumbnails_only {
-            bare = Sizes { pad: 0.0, min_label: 0.0, trailing_pad: 0.0, ..*sizes };
+            bare = Sizes { pad: self.target_room(sizes), min_label: 0.0, trailing_pad: 0.0, ..*sizes };
             &bare
         } else {
             sizes

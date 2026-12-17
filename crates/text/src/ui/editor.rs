@@ -581,7 +581,8 @@ impl Outcome for TextEditorOutput {
 ///   line, Cmd+Up and Cmd+Down to the text's start or end, Home and End to the line's edges, Shift extends any of
 ///   them. Backspace and Delete by char, Alt by word, Cmd+Backspace to the line start. Cmd+A all, Cmd+C, Cmd+X and
 ///   Cmd+V the clipboard. The host may give Tab and Shift+Tab, the word and paragraph stops, the word deletes and
-///   Copy's HTML its own rules ([`TextEditorHost::tab_keys`] and the hooks after it). Enter a line break; Cmd+Enter commits; Esc commits or cancels; Cmd+. cancels;
+///   Copy's HTML its own rules ([`TextEditorHost::tab_keys`] and the hooks after it). Enter a line break; Cmd+Enter commits, and so does a distinct physical keypad Enter when the host asks for it
+///   ([`keypad_enter_commits`](Self::keypad_enter_commits)); Esc commits or cancels; Cmd+. cancels;
 ///   Cmd+T asks the host for its Character panel. In a form field ([`mode`](Self::mode)) Tab and Shift+Tab end the
 ///   session toward the next or previous field, a press that moves focus away commits, and in a one-line field Enter commits. The
 ///   [`TextEditorCommand`]s format. In vertical text the arrows turn with the flow, the formatting keys too: Alt+Up
@@ -610,6 +611,10 @@ pub struct TextEditor<'a> {
     /// field again.
     #[prop]
     returns_focus: bool,
+    /// Whether a physical keypad Enter, where the backend reports it apart from Return, commits a canvas session
+    /// instead of breaking the line (off by default: Enter is a line break whichever key sent it). Form fields ignore it.
+    #[prop]
+    keypad_enter_commits: bool,
     /// What the editor is: the canvas text editor, or a one-line or multi-line form field.
     #[prop]
     mode: EditorMode,
@@ -640,6 +645,7 @@ impl<'a> TextEditor<'a> {
             smart_quotes: None,
             esc_commits: true,
             returns_focus: true,
+            keypad_enter_commits: false,
             mode: EditorMode::Canvas,
             click_runs: ClickRuns::Lines,
             masked: false,
@@ -753,6 +759,7 @@ fn apply_steps(
     edits: &mut Edits<'_>,
     steps: Vec<EditorStep<TextEditorCommand>>,
     mode: EditorMode,
+    keypad_enter_commits: bool,
     masked: bool,
     pasted: Option<&str>,
     fallback: Rect,
@@ -790,6 +797,9 @@ fn apply_steps(
                 ending = edits.session.preedit.clone();
             }
             EditorInput::Text(text) => edits.done.changed |= edits.insert_typed(&text),
+            EditorInput::Newline { keypad: true, .. } if keypad_enter_commits && mode == EditorMode::Canvas => {
+                edits.command(TextEditorCommand::Commit, &mut character_panel);
+            }
             EditorInput::Newline { .. } if edits.session.preedit.is_none() && mode.multiline() => {
                 edits.done.changed |= edits.insert_text("\n", EditKind::Typed);
             }
@@ -853,9 +863,12 @@ impl Component for TextEditor<'_> {
         if self.returns_focus { Self::FOCUS_SCOPE } else { FocusPolicy::NONE }
     }
 
-    /// The canvas editor of a host without Tab keys types Tab, and Shift+Tab moves the focus out of it.
+    /// The canvas editor of a host without Tab keys types Tab, and Shift+Tab moves the focus out of it. A lone Alt in the
+    /// canvas editor does nothing (`KeyUse::quiet_alt`): Alt is a modifier of its own keys, so a tap of it refuses
+    /// nothing and plays no alert. A form field's lone Alt still alerts, as in the other fields that hold drafts.
     fn keys(&self) -> KeyUse {
-        if self.mode.takes_tab() && !self.host_tabs { Self::KEYS.with_shift_tab_leaves() } else { Self::KEYS }
+        let keys = if self.mode == EditorMode::Canvas { Self::KEYS.with_quiet_alt() } else { Self::KEYS };
+        if self.mode.takes_tab() && !self.host_tabs { keys.with_shift_tab_leaves() } else { keys }
     }
 
     fn style(cx: &StyleCx<'_>, _: TextEditorStyleKey) -> TextEditorStyle {
@@ -912,7 +925,7 @@ impl Component for TextEditor<'_> {
         let press = *cx.press();
         let now = cx.now();
         let pasted = pasted_text(cx, &steps);
-        let (mode, masked) = (self.mode, self.masked);
+        let (mode, masked, keypad_enter_commits) = (self.mode, self.masked, self.keypad_enter_commits);
         let mut session = std::mem::take(cx.memory::<Session>());
         let mut edits = Edits {
             host: &mut *self.host,
@@ -930,7 +943,7 @@ impl Component for TextEditor<'_> {
         }
         let fallback = space.doc_rect(cx.rect);
 
-        let (copied, character_panel) = apply_steps(&mut edits, steps, mode, masked, pasted.as_deref(), fallback);
+        let (copied, character_panel) = apply_steps(&mut edits, steps, mode, keypad_enter_commits, masked, pasted.as_deref(), fallback);
         // runtime::pointer::begin feeds only this pass's presses, so a second pass repeats no click. A press is the
         // pass's last pointer event (H0), after its editor input.
         match press.phase {

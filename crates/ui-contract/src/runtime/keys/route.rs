@@ -188,7 +188,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 let route = press_route(ctx, os, rec, press, driven.or(field_list));
                 apply_press(ctx, rec, press, route, &mut routed, &mut activated)
             };
-            stamp(&mut routed, Source { place: press.place, shift: press.mods.shift, mods: press.mods });
+            stamp(&mut routed, Source { place: press.place, shift: press.mods.shift, mods: press.mods, keypad_enter: press.keypad_enter });
         }
         // The focused stop reads its typing from egui's input when it is a text field (its egui text widget) or an app's
         // own widget; any other taker reads the text as an intent only, and the text leaves egui's input.
@@ -213,7 +213,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
             for (to, intent) in route {
                 push(&mut routed, Some(to), intent, false);
             }
-            stamp(&mut routed, Source { place: typed.place, shift: false, mods: Mods::NONE });
+            stamp(&mut routed, Source { place: typed.place, shift: false, mods: Mods::NONE, keypad_enter: false });
         }
     } else {
         // With nothing focused, a plain Enter submits to the window, as an unfocused Escape cancels: a tool's pending
@@ -256,8 +256,14 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     let mut clips = batch.clips.clone();
     clips.dedup_by_key(|(command, _)| *command);
     for (command, place) in clips {
-        let source = Some(Source { place, shift: false, mods: Mods::NONE });
-        routed.entry(focused).or_default().items.push(Item { intent: Intent::Edit(command), horizontal: false, source, reported: None });
+        let source = Some(Source { place, shift: false, mods: Mods::NONE, keypad_enter: false });
+        routed.entry(focused).or_default().items.push(Item {
+            intent: Intent::Edit(command),
+            discarded: false,
+            horizontal: false,
+            source,
+            reported: None,
+        });
     }
     let queued = current(ctx, |stage| std::mem::take(&mut stage.queued_edits));
     for command in queued {
@@ -283,8 +289,8 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         if !claims_escape && target.as_ref().is_some_and(|rec| focus::leave_row(ctx, rec.stop.key()).is_some()) {
             continue;
         }
-        let source = Some(Source { place: escape.place, shift: false, mods: escape.mods });
-        routed.entry(focused).or_default().items.push(Item { intent: Intent::Cancel, horizontal: false, source, reported: None });
+        let source = Some(Source { place: escape.place, shift: false, mods: escape.mods, keypad_enter: false });
+        routed.entry(focused).or_default().items.push(Item { intent: Intent::Cancel, discarded: false, horizontal: false, source, reported: None });
         cancel_mods = Some(escape.mods);
     }
     // The Escapes the windows opened from this one handed on are the window's. A modal that opened meanwhile blocks the
@@ -312,6 +318,24 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 // (`KeyUse::claims`).
                 let held = |owner: Option<Id>| held_claims.iter().find(|(id, held)| Some(*id) == owner && held == chord).map(|(id, _)| *id);
                 let owner = captures.iter().find(|(_, held)| held == chord).map(|(owner, _)| *owner);
+                // An unfocused canvas's delete-key claim is its automatic fallback: one it holds, or one a framework
+                // canvas declares (`KeyUse::claims`). An app's own canvas (`Stop::host`) reads a declared chord from
+                // egui, so it keeps it. A collection taking bare Delete or Backspace under the pointer keeps it when no explicit
+                // owner has it.
+                if !press_captured
+                    && owner.is_none()
+                    && focused.is_none()
+                    && menu.is_none()
+                    && held(root).is_none()
+                    && held(menu_bar).is_none()
+                    && (held(record.canvas).is_some()
+                        || canvas.as_ref().is_some_and(|canvas| !canvas.stop.host && canvas.stop.keys.claims.contains(chord)))
+                    && let Some((id, intent)) = claimed_hover_delete(chord, hover)
+                {
+                    let source = place.map(|place| Source { place, shift: false, mods: chord.mods, keypad_enter: false });
+                    routed.entry(Some(id)).or_default().items.push(Item { intent, discarded: false, horizontal: false, source, reported: None });
+                    continue;
+                }
                 claimed.extend(
                     owner
                         .or_else(|| held(focused))
@@ -399,6 +423,18 @@ fn hover_intent(os: Os, held: super::HoverKeys, press: &Press) -> Option<Intent>
     }
 }
 
+/// Give a hovered collection a bare delete key, preserving its forward/backward meaning.
+fn claimed_hover_delete(chord: &Chord, hover: Option<(Id, super::HoverKeys)>) -> Option<(Id, Intent)> {
+    let (id, target) = hover?;
+    if !target.delete || !chord.mods.is_none() {
+        return None;
+    }
+    match chord.key {
+        Key::Delete | Key::Backspace => Some((id, Intent::delete(chord.key == Key::Delete, craft_behavior::Granularity::Unit))),
+        _ => None,
+    }
+}
+
 /// Rewrites the indices of `mods`, which count the entries of a list, to count only the entries `kept` says stay.
 fn remap_mods(mods: &[(usize, Mods)], kept: &[bool]) -> Vec<(usize, Mods)> {
     mods.iter().map(|(at, held)| (kept.get(..*at).unwrap_or(kept).iter().filter(|stays| **stays).count(), *held)).collect()
@@ -417,7 +453,7 @@ fn page_key_runs(ctx: &Context, canvas: &StopRec, press: &Press) -> bool {
 }
 
 pub(super) fn push(routed: &mut HashMap<Option<Id>, Routed>, target: Option<Id>, intent: Intent, horizontal: bool) {
-    routed.entry(target).or_default().items.push(Item { intent, horizontal, source: None, reported: None });
+    routed.entry(target).or_default().items.push(Item { intent, discarded: false, horizontal, source: None, reported: None });
 }
 
 /// Routes the releases of `releases` that arrived before the event at `until` (all of them when `None`) to the focused
@@ -427,8 +463,8 @@ fn route_releases(releases: &[Released], until: Option<usize>, focused: Option<I
     let Some(focused) = focused.filter(|_| count > 0) else { return count };
     let items = &mut routed.entry(Some(focused)).or_default().items;
     for release in releases.iter().take(count) {
-        let source = Some(Source { place: release.place, shift: false, mods: Mods::NONE });
-        items.push(Item { intent: Intent::release(release.key, release.pointer), horizontal: false, source, reported: None });
+        let source = Some(Source { place: release.place, shift: false, mods: Mods::NONE, keypad_enter: false });
+        items.push(Item { intent: Intent::release(release.key, release.pointer), discarded: false, horizontal: false, source, reported: None });
     }
     count
 }
@@ -678,6 +714,7 @@ pub fn focus_holds(ctx: &Context, chord: Chord) -> bool {
         return true;
     }
     let press = Press {
+        keypad_enter: false,
         key: chord.key,
         mods: chord.mods,
         repeat: false,
@@ -1263,6 +1300,7 @@ fn route_access(
         return;
     }
     let owner = Some(node.owner);
+    let stopless = stopless_part(ctx, &node);
     // A request that only scrolls (a screen reader's Scroll Into View) shows the node and leaves focus where it is.
     if node.focusable && nodes.contains_key(&request.node()) && !request.scrolls() {
         let target = node.part.map_or(focus::FocusTarget::Id(node.owner), |part| focus::FocusTarget::Part(node.owner, part));
@@ -1282,10 +1320,19 @@ fn route_access(
         return;
     }
     match request.kind() {
+        // A focusable row of a collection reaches the collection as a request for that row too: Focus moves the lead,
+        // Click picks the row it names (and activates the item as a pointer click on the row does), and ShowContextMenu
+        // opens the row's menu.
+        ActionKind::Focus | ActionKind::Click | ActionKind::ShowContextMenu if node.part.is_some_and(|part| part.key == super::ITEM_NODE) => {
+            push(routed, owner, Intent::Access(request.request(node.part)), false);
+            if let (ActionKind::Click, Some(item)) = (request.kind(), node.item) {
+                push(routed, Some(item), Intent::Activate, false);
+            }
+        }
         // In any component, a focusable sub-node with no focus stop of its own (a pointer-only part, such as a radial
         // menu item) reaches its owner as `Intent::Access(Focus)` naming the part: the component decides what focusing
         // it means. A sub-node with a stop, and the component's own node, take the focus above and send no intent.
-        ActionKind::Focus if node.focusable && !stopless_part(ctx, &node) => {}
+        ActionKind::Focus if node.focusable && !stopless => {}
         ActionKind::Expand | ActionKind::Collapse if node.expanded.is_some() => {
             if node.expanded == Some(matches!(request.kind(), ActionKind::Collapse)) {
                 // A sub-node with no stop of its own (a chevron) names its part: the component decides what it opens.
@@ -1304,15 +1351,7 @@ fn route_access(
                 }
             }
         }
-        // A focusable row of a collection reaches the collection as a request for that row too: its click picks the row it
-        // names, not the collection's lead. Its click is also the item's own activation, as a pointer click on the row is.
-        ActionKind::Click | ActionKind::ShowContextMenu if node.part.is_some_and(|part| part.key == super::ITEM_NODE) => {
-            push(routed, owner, Intent::Access(request.request(node.part)), false);
-            if let (ActionKind::Click, Some(item)) = (request.kind(), node.item) {
-                push(routed, Some(item), Intent::Activate, false);
-            }
-        }
-        ActionKind::Click if node.part.is_some() && (!node.focusable || stopless_part(ctx, &node)) => {
+        ActionKind::Click if node.part.is_some() && (!node.focusable || stopless) => {
             push(routed, owner, Intent::Access(request.request(node.part)), false);
         }
         // A part's context menu is that part's, whether it holds a stop or not (`Cx::part_context_menu`).
@@ -1352,7 +1391,7 @@ fn route_access_at(
     route_access(ctx, request, nodes, routed, activated, scalar_rows, press_captured);
     for (owner, routed) in routed.iter_mut() {
         for item in routed.items.iter_mut().skip(starts.get(owner).copied().unwrap_or(0)) {
-            item.source = Some(Source { place: *place, shift: false, mods: Mods::NONE });
+            item.source = Some(Source { place: *place, shift: false, mods: Mods::NONE, keypad_enter: false });
             item.reported.clone_from(&request.1);
         }
     }
