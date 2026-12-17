@@ -256,6 +256,34 @@ mod tests {
         assert!(matches!(develop_scene_linear(&raw, super::super::Method::Bilinear, D65, &opts), Err(RawError::Unsupported(_))));
     }
 
+    /// Overflow before exposure and overflow when narrowing the final output are different
+    /// failures: a huge sample over a tiny local range overflows during normalization (the
+    /// still path silently maps that to black), while a sample that normalizes exactly can
+    /// still overflow only after the exposure-scaled matrix is narrowed to f32.
+    #[test]
+    fn normalization_overflow_is_distinct_from_output_overflow() {
+        let mut early = raw_rgb([[0; 3], [0; 3]], 1.0, 0.0);
+        early.data = RawData::F32(vec![1e38; 6]);
+        early.white = vec![1.0; 3];
+        // Local range 0.25, so the normalized sample is 4e38, past f32::MAX (~3.4e38).
+        early.black = BlackLevel::uniform(0.75);
+        let early_err = develop_scene_linear(&early, super::super::Method::Bilinear, D65, &SceneLinearOptions::default()).unwrap_err();
+        assert!(matches!(&early_err, RawError::Unsupported(m) if m.contains("normalization")), "{early_err:?}");
+
+        // The still path is unchanged: the non-finite normalized value still becomes zero.
+        let still = early.develop_balanced(super::super::Method::Bilinear, [1.0, 1.0, 1.0]).unwrap();
+        assert!(still.data.iter().flatten().all(|&v| v == 0.0), "still path maps the overflow to black: {:?}", px(&still, 0));
+
+        // Normalization is exact here (range 1); only the 16-stop exposure overflows f32.
+        let mut late = raw_rgb([[0; 3], [0; 3]], 1.0, 0.0);
+        late.data = RawData::F32(vec![1e36; 6]);
+        late.white = vec![1.0; 3];
+        let opts = SceneLinearOptions::new().with_extra_exposure_stops(16.0);
+        let late_err = develop_scene_linear(&late, super::super::Method::Bilinear, D65, &opts).unwrap_err();
+        assert!(matches!(&late_err, RawError::Unsupported(m) if m.contains("value overflows")), "{late_err:?}");
+        assert_ne!(early_err.to_string(), late_err.to_string(), "the two overflow points report differently");
+    }
+
     #[test]
     fn non_finite_exposure_is_an_error() {
         let raw = raw_rgb([[1, 1, 1], [1, 1, 1]], 65535.0, 0.0);
