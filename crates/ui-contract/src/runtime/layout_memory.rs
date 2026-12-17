@@ -1758,7 +1758,8 @@ fn check(ctx: &Context, moment: &Moment, id: Id, made: &[Call], mut ask: impl Fn
     // A component the transcript does not hold was added; one that answers differently under the inputs it read then
     // changed. An input that changed since (a shared column a later row widened in the measuring run's sweep) is not a
     // change of this component: the input's own records and reports are checked where they are made.
-    let mut why = String::from("the transcript does not hold it");
+    // Formatted only on a mismatch: most checks hold, and this runs for every served leaf.
+    let mut why: Option<String> = None;
     let same = transcript.leaves.get(&id).is_some_and(|leaf| {
         leaf.calls.iter().enumerate().all(|(at, call)| {
             let made = made.iter().find(|made| call.inputs.is_empty() && made.proposal == call.proposal && made.room == call.room);
@@ -1774,13 +1775,13 @@ fn check(ctx: &Context, moment: &Moment, id: Id, made: &[Call], mut ask: impl Fn
             let same = (now - call.took).abs().max_elem() <= tolerance;
             if !same {
                 let (proposal, room, kept, inputs, asked) = (call.proposal, call.room, call.took, call.inputs.len(), made.is_none());
-                why = format!("{proposal:?} in {room:?} answers {now:?} where it kept {kept:?} ({inputs} inputs read, asked again: {asked})");
+                why = Some(format!("{proposal:?} in {room:?} answers {now:?} where it kept {kept:?} ({inputs} inputs read, asked again: {asked})"));
             }
             same
         })
     });
     if !same {
-        mismatch(ctx, moment, (id, None), &why);
+        mismatch(ctx, moment, (id, None), why.as_deref().unwrap_or("the transcript does not hold it"));
     }
 }
 
