@@ -4,6 +4,7 @@
 
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Entry, Role, Show as _, ShowContainer as _};
+use craft_ui::dialog::Dialog;
 use craft_ui::display::Text;
 use craft_ui::form::Field;
 use craft_ui::patterns::preferences::{
@@ -298,6 +299,31 @@ fn spacious_preferences() -> Fixture {
     Fixture::new(move |ui| {
         PreferencesPage::new(Bind::bound(&mut state)).spacious(true).show(ui, &mut model);
     })
+}
+
+#[trial]
+fn a_spacious_page_uses_the_title_search_instead_of_drawing_a_second_field() {
+    let mut state = PreferencesState::default();
+    let mut model = Model { side: "left".into() };
+    let mut fixture = Fixture::new(move |ui| {
+        let dialog = Dialog::new("Settings").collection_body().title_room(275.0).overlay(|overlay| overlay.size(Vec2::new(960.0, 640.0)));
+        let _ = dialog.show(ui, |ui, cx| {
+            let page = PreferencesPage::new(Bind::bound(&mut state)).spacious(true);
+            let page = match Dialog::title_slot(cx, ui) {
+                Some(slot) => page.search_in(slot),
+                None => page,
+            };
+            page.show(ui, &mut model);
+        });
+    });
+    fixture.room(Vec2::new(1280.0, 800.0)).settle();
+    let search = fixture.by_label("Search settings").expect("the field");
+    let close = fixture.by_label("Close").expect("the title row's close button");
+    assert!(search.rect.y_range().contains(close.rect.center().y), "the field stays in the title row");
+    let tree = fixture.tree();
+    assert_eq!(tree.keys().into_iter().filter(|key| tree.name_of(*key) == Some("Search settings")).count(), 1);
+    fixture.click(&search).type_text("snap").settle();
+    assert!(fixture.by_label("Snap").is_some() && fixture.by_label("General").is_none(), "the title field filters the page list");
 }
 
 #[trial]

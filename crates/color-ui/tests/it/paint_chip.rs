@@ -443,6 +443,130 @@ fn a_click_on_a_swatch_chip_opens_nothing_and_reports_the_click() {
     assert!(fixture.by_role(Role::RADIO_BUTTON).is_empty(), "no popover opens");
 }
 
+/// A None swatch in the popover's swatch list sets No Color. A chip that offers no No Color leaves None swatches
+/// out of its list, so a color swatch with the same name can be picked. Picking None closes the popover and returns focus to the chip.
+#[trial]
+fn a_none_swatch_in_the_popover_sets_no_color_where_it_is_offered() {
+    use craft_color_ui::palette::{SwatchColor, SwatchEntry, SwatchGroup, SwatchPaint};
+    use craft_color_ui::ui::SwatchKey;
+    use craft_ui::patterns::presets::PresetState;
+    use craft_ui::testing::focus::AccessActionKind;
+    use egui::{Key, Modifiers};
+    for allowed in [true, false] {
+        let none_name = if allowed { "Knockout" } else { "Red" };
+        let entries = vec![SwatchEntry::with_paint(none_name, SwatchPaint::None), SwatchEntry::new("Red", SwatchColor::Rgb([1.0, 0.0, 0.0]))];
+        let groups = vec![SwatchGroup { name: String::new(), entries }];
+        let host = Rc::new(RefCell::new(Paint::Solid(Srgba::WHITE)));
+        let held = Rc::clone(&host);
+        let mut state = PresetState::<SwatchKey>::default();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut paint = held.borrow().clone();
+            let _ = PaintChip::new("Fill", Bind::bound(&mut paint), Srgba::BLACK)
+                .none_allowed(allowed)
+                .swatches(&groups, Bind::bound(&mut state))
+                .show(ui);
+            *held.borrow_mut() = paint;
+        });
+        fixture.room(egui::vec2(480.0, 720.0)).settle();
+        let chip = fixture.by_role(Role::COLOR_WELL).first().copied().expect("the chip is a color well");
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(fixture.tree().focused_key(), chip.node, "Tab focuses the chip");
+        fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+        let red = fixture.by_label("Red, #ff0000").expect("the list shows the color swatch");
+        let none = fixture.by_label(&format!("{none_name}, No Color"));
+        assert_eq!(none.is_some(), allowed, "No Color {allowed}: the list shows the None swatch only where No Color is offered");
+        if let Some(none) = none {
+            fixture.access(AccessActionKind::Focus, &none).settle();
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            assert!(matches!(*host.borrow(), Paint::None), "picking the None swatch sets No Color: {:?}", host.borrow());
+            assert!(fixture.by_role(Role::RADIO_BUTTON).is_empty(), "picking the None swatch closes the popover");
+            assert_eq!(fixture.tree().focused_key(), chip.node, "closing the popover returns focus to the chip");
+        } else {
+            fixture.access(AccessActionKind::Focus, &red).settle();
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(*host.borrow(), Paint::Solid(Srgba::rgb(1.0, 0.0, 0.0)), "picking the visible Red swatch sets red");
+        }
+    }
+}
+
+/// A None swatch pick leaves the popover open if the binding refuses No Color or substitutes a solid paint.
+#[trial]
+fn a_none_swatch_pick_keeps_the_popover_open_when_the_binding_requires_a_solid() {
+    use craft_color_ui::palette::{SwatchEntry, SwatchGroup, SwatchPaint};
+    use craft_color_ui::ui::SwatchKey;
+    use craft_ui::contract::Validity;
+    use craft_ui::patterns::presets::PresetState;
+    use craft_ui::runtime::env::Message;
+    use craft_ui::testing::focus::AccessActionKind;
+    use egui::{Key, Modifiers};
+    for fix_none in [false, true] {
+        let groups = vec![SwatchGroup { name: String::new(), entries: vec![SwatchEntry::with_paint("Knockout", SwatchPaint::None)] }];
+        let host = Rc::new(RefCell::new(Paint::Solid(Srgba::WHITE)));
+        let held = Rc::clone(&host);
+        let refused = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&refused);
+        let mut state = PresetState::<SwatchKey>::default();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut paint = held.borrow().clone();
+            let binding = Bind::bound(&mut paint).check_with(fix_none, |fix_none, paint| match paint {
+                Paint::None if *fix_none => Validity::Fix(Paint::Solid(Srgba::BLACK)),
+                Paint::None => Validity::Refuse(Message::new("A fill is required")),
+                _ => Validity::Ok,
+            });
+            let out = PaintChip::new("Fill", binding, Srgba::BLACK).swatches(&groups, Bind::bound(&mut state)).show(ui);
+            seen.set(seen.get() || matches!(out.edit.validity, Validity::Refuse(_)));
+            *held.borrow_mut() = paint;
+        });
+        fixture.room(egui::vec2(480.0, 720.0)).settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+        let none = fixture.by_label("Knockout, No Color").expect("the list shows the None swatch");
+        fixture.access(AccessActionKind::Focus, &none).settle();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(refused.get(), !fix_none, "the chip reports whether the binding refused the pick");
+        let expected = if fix_none { Srgba::BLACK } else { Srgba::WHITE };
+        assert_eq!(*host.borrow(), Paint::Solid(expected), "the chip keeps the paint chosen by the binding");
+        assert!(!fixture.by_role(Role::RADIO_BUTTON).is_empty(), "the popover's kind switch still shows");
+    }
+}
+
+/// A None swatch pick that the binding accepts with a warning lands No Color, closes the popover and returns focus
+/// to the chip.
+#[trial]
+fn a_none_swatch_pick_closes_the_popover_when_the_binding_warns() {
+    use craft_color_ui::palette::{SwatchEntry, SwatchGroup, SwatchPaint};
+    use craft_color_ui::ui::SwatchKey;
+    use craft_ui::contract::Validity;
+    use craft_ui::patterns::presets::PresetState;
+    use craft_ui::runtime::env::Message;
+    use craft_ui::testing::focus::AccessActionKind;
+    use egui::{Key, Modifiers};
+
+    let groups = vec![SwatchGroup { name: String::new(), entries: vec![SwatchEntry::with_paint("Knockout", SwatchPaint::None)] }];
+    let host = Rc::new(RefCell::new(Paint::Solid(Srgba::WHITE)));
+    let held = Rc::clone(&host);
+    let mut state = PresetState::<SwatchKey>::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut paint = held.borrow().clone();
+        let binding = Bind::bound(&mut paint).check(|paint| match paint {
+            Paint::None => Validity::Warn(Message::new("The fill will be invisible")),
+            _ => Validity::Ok,
+        });
+        let _ = PaintChip::new("Fill", binding, Srgba::BLACK).swatches(&groups, Bind::bound(&mut state)).show(ui);
+        *held.borrow_mut() = paint;
+    });
+    fixture.room(egui::vec2(480.0, 720.0)).settle();
+    let chip = fixture.by_role(Role::COLOR_WELL).first().copied().expect("the chip is a color well");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+    let none = fixture.by_label("Knockout, No Color").expect("the list shows the None swatch");
+    fixture.access(AccessActionKind::Focus, &none).settle();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*host.borrow(), Paint::None, "the warning allows No Color to land");
+    assert!(fixture.by_role(Role::RADIO_BUTTON).is_empty(), "picking the None swatch closes the popover");
+    assert_eq!(fixture.tree().focused_key(), chip.node, "closing the popover returns focus to the chip");
+}
+
 /// A chip of a mixed paint shows the dash unless `mixed_mark` asks for the question mark, which it draws inside its
 /// well.
 #[trial]

@@ -141,6 +141,10 @@ pub struct LineColors {
     /// A quiet outline in the focus colour that marks a state rather than keyboard focus (a view ganged to another):
     /// `line.focus` at half strength unless pinned.
     pub focus_weak: Rgba,
+    /// The edge a field-like control keeps while it holds a focus the pointer gave it (no focus ring), on a control
+    /// that asks for it (the Layers panel's filter-type select): `line.focus` unless an app pins the colour its
+    /// reference look measures. Keyboard focus keeps `line.focus`.
+    pub focus_pick: Rgba,
 }
 
 /// The accent family.
@@ -392,6 +396,7 @@ impl ColorTokens {
                 grip: c,
                 focus: c,
                 focus_weak: c,
+                focus_pick: c,
             },
             accent: AccentColors {
                 solid: c,
@@ -577,6 +582,8 @@ color_tokens! {
     LineFocus = "line.focus" => line.focus;
     /// `line.focus_weak`
     LineFocusWeak = "line.focus_weak" => line.focus_weak;
+    /// `line.focus_pick`
+    LineFocusPick = "line.focus_pick" => line.focus_pick;
     /// `accent.solid`
     AccentSolid = "accent.solid" => accent.solid;
     /// `accent.hover`

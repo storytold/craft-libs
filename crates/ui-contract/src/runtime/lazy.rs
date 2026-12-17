@@ -25,9 +25,9 @@ use crate::runtime::reads::BindKey;
 use crate::runtime::replay::{self, Record};
 use crate::runtime::{Clip, Shift};
 use crate::style::EnvKey;
-use egui::emath::GuiRounding as _;
+use egui::emath::{GuiRounding as _, TSTransform};
 use egui::epaint::text::FontCacheRevision;
-use egui::{Context, Id, IdMap, IdSet, Layout, RecordShift, Rect, Vec2};
+use egui::{Context, Id, IdMap, IdSet, Layout, RecordShift, Rect, Ui, Vec2};
 use smallvec::SmallVec;
 use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
@@ -67,16 +67,53 @@ pub(crate) struct View {
     pub(crate) rect: Rect,
     /// The content's rect in this run: offset zero is its start edge (the right edge in a right-to-left flow).
     pub(crate) content: Rect,
+    /// The layer that owns the view and content rectangles.
+    pub(crate) layer: Layer,
     /// The axes the area scrolls along (x, y).
     pub(crate) axes: (bool, bool),
+    /// The view has scroll strips and only shows whole rows where they fit.
+    pub(crate) whole_rows: bool,
     pub(crate) rtl: bool,
     /// The content runs in a unit its row counts in no room along x (`layout::counts_in_no_room`): what the view shows
     /// bounds nothing there.
     pub(crate) no_room_x: bool,
 }
 
+/// The reveal geometry of a fitting strip row, kept across nested layout rooms.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StripRow {
+    pub(crate) owner: Id,
+    pub(crate) rect: Rect,
+    pub(crate) layer: Layer,
+    pub(crate) fits_width: bool,
+}
+
 impl View {
-    /// How far `rect` starts from the content's start edge, along each axis.
+    /// Maps a rect from the UI's layer into the view's layer. Cross-layer reads require a fresh run.
+    pub(crate) fn rect_from(self, ui: &Ui, rect: Rect) -> Rect {
+        let from = ui.layer_id();
+        if from == self.layer {
+            return rect;
+        }
+        replay::scroll_map(ui.ctx(), from, self.layer) * rect
+    }
+
+    /// Whether the row fits between the strips vertically. The row is in the view's layer.
+    pub(crate) fn fits_strip_row(self, row: Rect) -> bool {
+        self.whole_rows && row.height() <= self.rect.height() + 0.5
+    }
+
+    /// Records a reveal row and whether its width fits, in this view's layer.
+    pub(crate) fn reveal_row(self, row: Rect) -> Option<StripRow> {
+        self.fits_strip_row(row).then_some(StripRow {
+            owner: self.owner,
+            rect: row,
+            layer: self.layer,
+            fits_width: row.width() <= self.rect.width() + 0.5,
+        })
+    }
+
+    /// How far `rect` starts from the content's start edge, along each axis. The rect is in the view's layer.
     pub(crate) fn start_of(&self, rect: Rect) -> Vec2 {
         let x = if self.rtl { self.content.max.x - rect.max.x } else { rect.min.x - self.content.min.x };
         Vec2::new(x, rect.min.y - self.content.min.y)
@@ -128,8 +165,8 @@ pub(crate) struct Placed {
 /// after it shows.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum LineItem {
-    /// A rule: a line in `look` along `axis` through the middle of `rect`, in `clip`, as the rule had them.
-    Rule { rect: Rect, clip: Clip, axis: craft_behavior::Axis, look: crate::style::RuleLook },
+    /// A rule: a line in `look` along `axis` through the middle of `rect`, in `clip`, both in its own `layer`.
+    Rule { layer: Layer, rect: Rect, clip: Clip, axis: craft_behavior::Axis, look: crate::style::RuleLook },
     /// A member that is not a rule; `cut` when the bar's view shows it only in part, so it does not show.
     Member { cut: bool },
 }
@@ -137,15 +174,19 @@ pub(crate) enum LineItem {
 impl Shift for LineItem {
     fn shifted(&self, by: &RecordShift) -> Self {
         match self {
-            LineItem::Rule { rect, clip, axis, look } => LineItem::Rule { rect: rect.shifted(by), clip: clip.shifted(by), axis: *axis, look: *look },
+            LineItem::Rule { layer, rect, clip, axis, look } => {
+                LineItem::Rule { layer: *layer, rect: rect.shifted(by), clip: clip.shifted(by), axis: *axis, look: *look }
+            }
             LineItem::Member { cut } => LineItem::Member { cut: *cut },
         }
     }
 
     fn snapped(&self, to: &Self, within: f32) -> Self {
         match (self, to) {
-            (LineItem::Rule { rect, clip, axis, look }, LineItem::Rule { rect: to_rect, clip: to_clip, .. }) => {
-                LineItem::Rule { rect: rect.snapped(to_rect, within), clip: clip.snapped(to_clip, within), axis: *axis, look: *look }
+            (LineItem::Rule { layer, rect, clip, axis, look }, LineItem::Rule { layer: to_layer, rect: to_rect, clip: to_clip, .. })
+                if layer == to_layer =>
+            {
+                LineItem::Rule { layer: *layer, rect: rect.snapped(to_rect, within), clip: clip.snapped(to_clip, within), axis: *axis, look: *look }
             }
             _ => self.clone(),
         }
@@ -363,7 +404,7 @@ pub(crate) struct Place {
     pub(crate) access: bool,
     /// While the pass builds AccessKit nodes, the mapping their bounds take out of a transformed body's layer
     /// (`areas::to_parent`): a pan or zoom of the body moves the bounds and nothing in the layer.
-    pub(crate) access_map: Option<egui::emath::TSTransform>,
+    pub(crate) access_map: Option<TSTransform>,
     /// The opacity everything painted in the room is faded to (`Ui::opacity`, a layer fading in or out): the run's
     /// colours hold it.
     pub(crate) opacity: f32,
@@ -403,8 +444,7 @@ impl Place {
 
     /// How a run at this place that took `rect` replays at `now`, or `None` when it cannot. The room may have moved;
     /// its size, layer, layout, scale, font atlas, AccessKit state and mapping, opacity, overlay exit state, flow, and
-    /// environment match the run. A record
-    /// that shows an overlay replays only at the room and clip of its run (`Record::pinned`). Any other record moves by
+    /// environment match the run. A pinned record replays only at the room and clip of its run (`Record::pinned`). Any other record moves by
     /// the room's move when that keeps where a run places content (`keeps_placement`, so a moved record is what a run
     /// there gives) and, for a move, the record holds nothing a move cannot place (`Record::movable`: no paint
     /// callback) on an untransformed layer (`transformed`: egui's AccessKit bounds are layer space only there). Its
@@ -412,9 +452,11 @@ impl Place {
     /// - the clip moved with the room (`with_clip`): every rect and clip moves exactly, whatever the clip cut;
     /// - the run lay wholly inside its clip: nothing of it was culled (widgets skip paint outside the clip, and every
     ///   nested `Lazy` child in the scroll view around it ran), and every clip set inside it lies within the run's clip,
-    ///   so the run's clip becomes the clip now and inner clips move (`RecordShift::clip`).
+    ///   so the run's clip becomes the clip now and inner clips move (`RecordShift::clip`), as long as the clip now
+    ///   shows part of the moved interactive bounds.
     ///
-    /// Otherwise it runs: a run cut by its clip lacks what was culled.
+    /// Otherwise it runs: a run cut by its clip lacks what was culled, and a run under a clip that hides it paints
+    /// nothing. A record whose run or place has an empty clip always runs.
     fn shift_to(&self, rect: Rect, now: Place, record: &Record, transformed: bool) -> Option<Moved> {
         let offset = now.room.min - self.room.min;
         let same = now.room.size() == self.room.size()
@@ -428,17 +470,27 @@ impl Place {
             && now.overlay_exiting == self.overlay_exiting
             && now.env == self.env
             && now.flow == self.flow;
+        // A clip that shows nothing can hold NaN coordinates, which `Rect` equality rejects.
+        if !same || !self.clip.is_positive() || !now.clip.is_positive() {
+            return None;
+        }
         let placeable = if record.pinned() {
             offset == Vec2::ZERO && now.clip == self.clip
         } else {
             offset == Vec2::ZERO || (keeps_placement(rect.union(self.room), offset, now.pixels_per_point) && record.movable() && !transformed)
         };
-        if !same || !placeable {
+        if !placeable {
             return None;
         }
         let shift = RecordShift { offset, ran_clip: self.clip, clip: now.clip };
         let with_clip = now.clip == self.clip.translate(offset);
-        (with_clip || self.clip.contains_rect(self.interactive_rect(rect))).then_some(Moved { shift, with_clip })
+        if !with_clip {
+            let interactive = self.interactive_rect(rect);
+            if !self.clip.contains_rect(interactive) || !shift.rect(interactive).intersect(now.clip).is_positive() {
+                return None;
+            }
+        }
+        Some(Moved { shift, with_clip })
     }
 }
 
@@ -903,11 +955,12 @@ pub(crate) struct Replay {
 ///   nodes the ones it ran in;
 /// - the run did nothing a replay cannot repeat (`runtime::replay`) and asked for no discard pass: what it added is
 ///   what the pass was thrown away for;
+/// - it read no cross-layer scroll mapping and holds no deferred rule on another layer;
 /// - the shown life of no component it showed ended (`memory::ended_since`): a replay would show memory state that is
 ///   gone;
 /// - no framework input its run read outside its props has moved (`runtime::inputs`), the scroll view a nested `Lazy`
-///   child of it decided by is the same (moved with it, `moved`), no command waits for a command scope instance of
-///   it, and no close waits for a layer it shows.
+///   child of it decided by is the same (moved with it, `moved`), the viewport it read for whole scroll members is
+///   unchanged, no command waits for a command scope instance of it, and no close waits for a layer it shows.
 pub(crate) fn settled(
     ctx: &Context,
     owner: Option<Id>,
@@ -936,6 +989,9 @@ pub(crate) fn settled(
         let entry = store.touch(owner, id, frame);
         if sizing.is_some() && entry.measure_wrap_in.is_some_and(|requested| frame.saturating_sub(requested) <= 1) {
             // Only a fresh measure can repair a wrapping footprint found wrong during the real run.
+            return None;
+        }
+        if entry.settled.as_ref().is_some_and(|settled| settled.record.needs_cross_layer_run()) {
             return None;
         }
         let replays = match entry.replays.filter(|_| real) {
@@ -1004,9 +1060,11 @@ pub(crate) fn settled(
     // read and the commands queued for its instances are read outside the store.
     let (size, fills, content_fills, handed, content_facts, Moved { shift, with_clip }, settled) = settled?;
     let rect = shift.rect(settled.rect);
-    // The scroll view a nested child decided by: the run's, moved with the record, while the clip moved with it; a run
-    // that lay wholly in its clip ran every nested child, which holds at any view.
-    let view = place.and_then(|_| with_clip.then(|| (settled.view.map(|ran| ran.moved(shift.offset)), view)));
+    // Whole-member clipping can change even for a run that fits in its old clip.
+    let whole_members = settled.record.facts.clips_whole_scroll_members
+        || settled.view.is_some_and(|view| view.whole_rows)
+        || view.is_some_and(|view| view.whole_rows);
+    let views = place.and_then(|_| (with_clip || whole_members).then(|| (settled.view.map(|ran| ran.moved(shift.offset)), view)));
     let shown = shift.rect(settled.place.interactive_rect(settled.rect)).intersect(shift.clip);
     // The rects the run left to content shown after it, moved with the record.
     let holes: Vec<Rect> = settled.record.facts.holes.iter().map(|hole| hole.rect.translate(shift.offset)).collect();
@@ -1014,7 +1072,8 @@ pub(crate) fn settled(
         || dragged_widget(ctx, &settled, dragged, &holes)
         || pointer_reaches(ctx, &settled, shown, shift.offset, &holes)
         || crate::runtime::memory::ended_since(ctx, &settled.record.facts.owners, settled.lives)
-        || moved(ctx, &settled, view)
+        || (whole_members && views.is_some_and(|(before, after)| before != after))
+        || moved(ctx, &settled, views)
     {
         if real {
             write(ctx, id, |store, pass_nr, _| {
@@ -1349,7 +1408,11 @@ fn note_place(ctx: &Context, owner: Id, id: Id, rect: Rect, bounds: Rect) {
 /// that is replayed later notes it again, moved with the run, so the bar draws the rules its replayed members hold; a
 /// line inside the replayed run does not lay out in that pass, and its record holds the rules it drew.
 pub(crate) fn note_line(ctx: &Context, owner: Id, item: LineItem) {
-    replay::journal(ctx, || (owner, item.clone()), |ctx, (owner, item)| note_line(ctx, *owner, item.clone()));
+    let layer = match &item {
+        LineItem::Rule { layer, .. } => Some(*layer),
+        LineItem::Member { .. } => None,
+    };
+    replay::journal_on_layer(ctx, layer, || (owner, item.clone()), |ctx, (owner, item)| note_line(ctx, *owner, item.clone()));
     with(ctx, |store, _, _| {
         if let Some(placed) = store.placed.get_mut(&owner)
             && placed.view.is_some()

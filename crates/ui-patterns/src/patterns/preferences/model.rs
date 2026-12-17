@@ -180,6 +180,9 @@ pub struct RowSpec<'a> {
     pub pills: Option<bool>,
     /// A [`RowKind::Text`] row: the translated text shown while the field is empty. Ignored by other kinds.
     pub placeholder: Option<&'a str>,
+    /// The row stands in its group's second column: a group with such rows shows two columns of equal width side by side
+    /// (one under the other where the room is too narrow), its other rows in order down the first, these down the second.
+    pub second_column: bool,
     /// The control and the value it shows.
     pub kind: RowKind<'a>,
 }
@@ -199,6 +202,7 @@ impl<'a> RowSpec<'a> {
             step: None,
             pills: None,
             placeholder: None,
+            second_column: false,
             kind,
         }
     }
@@ -265,6 +269,13 @@ impl<'a> RowSpec<'a> {
     #[must_use]
     pub fn step(mut self, step: f64) -> Self {
         self.step = Some(step);
+        self
+    }
+
+    /// Puts the row in its group's second column, or back in the first.
+    #[must_use]
+    pub fn second_column(mut self, second: bool) -> Self {
+        self.second_column = second;
         self
     }
 }

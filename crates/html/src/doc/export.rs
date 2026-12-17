@@ -140,11 +140,34 @@ fn fmt_tags(f: &Fmt) -> (String, Vec<&'static str>) {
     if f.code {
         tag("<code>", "</code>");
     }
+    // A highlight goes out as the `<mark>` that means one: HTML has no highlight of its own, and
+    // `<mark>` is what a highlight comes back as. Another colour needs its own background, since
+    // `<mark>` paints yellow, and `Highlight::None` is no highlight.
+    let mark = match f.highlight {
+        Some(craft_wordmodel::props::Highlight::Yellow) => Some("<mark>".to_string()),
+        Some(h) => h.rgb().map(|c| format!(r#"<mark style="background-color:#{}">"#, c.hex())),
+        None => None,
+    };
+    // Character shading paints under a highlight, so with both it goes on a span outside the
+    // `<mark>`: an inner background would paint over the highlight, and import would take it for
+    // the mark's own colour. The rest of the run's style goes inside the `<mark>`, since a
+    // browser's default `<mark>` style sets the text colour, which would override a `color`
+    // inherited from outside.
+    if let (Some(_), Some(c)) = (&mark, f.background) {
+        open.push_str(&format!("<span style=\"background-color:#{}\">", c.hex()));
+        close.push("</span>");
+    }
+    if let Some(m) = &mark {
+        open.push_str(m);
+        close.push("</mark>");
+    }
     let mut css = Vec::new();
     if let Some(c) = f.color {
         css.push(format!("color:#{}", c.hex()));
     }
-    if let Some(c) = f.background {
+    if mark.is_none()
+        && let Some(c) = f.background
+    {
         css.push(format!("background-color:#{}", c.hex()));
     }
     if let Some(s) = f.size {
@@ -317,15 +340,24 @@ fn spacing_css(s: &Spacing) -> Vec<String> {
     css
 }
 
-/// A paragraph's ` style="…"` attribute (empty when it has nothing to say): its alignment, with
-/// `spaced` its spacing and indents, a page break before it and its shading.
-fn para_attrs(p: &Para, spaced: bool) -> String {
+/// A full page keeps the direct left indent of an ordinary body paragraph. A fragment
+/// carries all its paragraph spacing.
+fn block_paragraph_spacing(p: &Para, depth: usize, spaced: bool) -> Option<Spacing> {
+    match (spaced, depth, p.kind) {
+        (true, _, _) => Some(p.spacing),
+        (false, 0, Kind::Normal) => Some(Spacing { left: p.spacing.left, ..Spacing::default() }),
+        _ => None,
+    }
+}
+
+/// A paragraph's ` style="…"` attribute: alignment, selected spacing, page break and shading.
+fn para_attrs(p: &Para, spacing: Option<&Spacing>) -> String {
     let mut css: Vec<String> = Vec::new();
     if let Some(a) = align_css(p.align) {
         css.push(a.to_string());
     }
-    if spaced {
-        css.extend(spacing_css(&p.spacing));
+    if let Some(spacing) = spacing {
+        css.extend(spacing_css(spacing));
     }
     if p.page_break {
         css.push("break-before:page;page-break-before:always".to_string());
@@ -336,10 +368,10 @@ fn para_attrs(p: &Para, spaced: bool) -> String {
     if css.is_empty() { String::new() } else { format!(" style=\"{}\"", css.join(";")) }
 }
 
-/// A paragraph, heading or rule as HTML, with `spaced` keeping its spacing and indents.
-fn para_html(p: &Para, spaced: bool) -> String {
+/// A paragraph, heading or rule as HTML.
+fn para_html(p: &Para, spacing: Option<&Spacing>) -> String {
     let body = inlines_html(&p.inlines);
-    let attrs = para_attrs(p, spaced);
+    let attrs = para_attrs(p, spacing);
     match p.kind {
         Kind::Heading(n) => format!("<h{n}{attrs}>{body}</h{n}>", n = n.clamp(1, 6)),
         Kind::Title => format!("<h1{attrs}>{body}</h1>"),
@@ -503,7 +535,7 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) 
                         if stack.len() != lv + 1 || !stack.last().is_some_and(|s| s.2) {
                             break;
                         }
-                        out.push_str(&para_html(q, false));
+                        out.push_str(&para_html(q, None));
                         i += 1;
                         continue;
                     };
@@ -535,7 +567,7 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) 
                         top.2 = true;
                     }
                     let body = inlines_html(&q.inlines);
-                    let attrs = para_attrs(q, false);
+                    let attrs = para_attrs(q, None);
                     out.push_str(&format!("<li{attrs}>{body}"));
                     i += 1;
                 }
@@ -547,11 +579,11 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) 
             FBlock::Para(p) if p.kind == Kind::Code => {
                 // One `<pre>` per run of code paragraphs whose attributes match: they share the
                 // `<pre>`'s shading, so a different background starts a new block.
-                let attrs = para_attrs(p, false);
+                let attrs = para_attrs(p, None);
                 out.push_str(&format!("<pre{attrs}><code>"));
                 let mut first = true;
                 while let Some(FBlock::Para(q)) = blocks.get(i) {
-                    if q.kind != Kind::Code || q.list.is_some() || para_attrs(q, false) != attrs {
+                    if q.kind != Kind::Code || q.list.is_some() || para_attrs(q, None) != attrs {
                         break;
                     }
                     if !first {
@@ -569,14 +601,15 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) 
                     if q.kind != Kind::Quote || q.list.is_some() {
                         break;
                     }
-                    out.push_str(&para_html(&Para { kind: Kind::Normal, ..q.clone() }, false));
+                    out.push_str(&para_html(&Para { kind: Kind::Normal, ..q.clone() }, None));
                     out.push('\n');
                     i += 1;
                 }
                 out.push_str("</blockquote>\n");
             }
             FBlock::Para(p) => {
-                out.push_str(&para_html(p, spaced));
+                let spacing = block_paragraph_spacing(p, depth, spaced);
+                out.push_str(&para_html(p, spacing.as_ref()));
                 out.push('\n');
                 i += 1;
             }
@@ -595,7 +628,8 @@ fn close_list(stack: &mut Vec<(bool, u32, bool)>, out: &mut String) {
 
 /// A complete HTML document.
 pub fn export(doc: &Document) -> String {
-    let flow = model::from_doc_with(doc, model::FlowOpts { paras: true, lists: true, numbered_headings: true, ..Default::default() });
+    let flow =
+        model::from_doc_with(doc, model::FlowOpts { paras: true, highlights: true, lists: true, numbered_headings: true, ..Default::default() });
     export_flow(&flow, doc.styles.default_chr.lang.as_deref().unwrap_or("en"))
 }
 
@@ -605,7 +639,7 @@ pub fn export(doc: &Document) -> String {
 pub fn export_fragment(doc: &Document) -> String {
     let flow = model::from_doc_with(
         doc,
-        model::FlowOpts { paras: true, cell_paragraph_margins: true, lists: true, numbered_headings: true, ..Default::default() },
+        model::FlowOpts { paras: true, highlights: true, cell_paragraph_margins: true, lists: true, numbered_headings: true, ..Default::default() },
     );
     let mut out = String::from("<meta charset=\"utf-8\">");
     blocks_html(&flow.blocks, &mut out, 0, true);

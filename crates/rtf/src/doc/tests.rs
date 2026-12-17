@@ -995,6 +995,180 @@ fn unicode_in_info_bookmarks_and_field_instructions() {
     assert_eq!(texts(&f).last().map(String::as_str), Some("Normal:Café"));
 }
 
+/// Bookmark markers at byte offsets in the paragraph text with inline objects removed.
+fn bookmark_edges(para: &Paragraph) -> Vec<(usize, char, &str)> {
+    para.objects_with_offsets()
+        .enumerate()
+        .filter_map(|(i, (offset, object))| {
+            let offset = offset - i * craft_wordmodel::para::OBJ.len_utf8();
+            match object {
+                InlineObject::BookmarkStart { name } => Some((offset, '+', name.as_str())),
+                InlineObject::BookmarkEnd { name } => Some((offset, '-', name.as_str())),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn rtf_import_keeps_bookmark_range_and_empty_point() {
+    // Handwritten RTF with a named range and a deliberate empty bookmark.
+    let rtf = br"{\rtf1\ansi
+Before {\*\bkmkstart Range}willow creek{\*\bkmkend Range} after.\par
+Before {\*\bkmkstart Empty}{\*\bkmkend Empty} after.\par
+{\b Bold control.}\par}";
+    let doc = import(rtf).unwrap();
+    let paras = doc_paras(&doc);
+    assert_eq!(paras.len(), 3);
+    assert_eq!(paras[0].text.replace(craft_wordmodel::para::OBJ, ""), "Before willow creek after.");
+    assert_eq!(bookmark_edges(paras[0]), [(7, '+', "Range"), (19, '-', "Range")]);
+    assert_eq!(paras[1].text.replace(craft_wordmodel::para::OBJ, ""), "Before  after.");
+    assert_eq!(bookmark_edges(paras[1]), [(7, '+', "Empty"), (7, '-', "Empty")]);
+    assert_eq!(paras[2].text, "Bold control.");
+    assert_eq!(paras[2].props_at(0).bold, Some(true));
+}
+
+#[test]
+fn rtf_import_keeps_nested_adjacent_and_unicode_bookmark_ranges() {
+    // Handwritten RTF. The outer bookmark crosses the paragraph break and ends exactly where Next starts.
+    let rtf = br"{\rtf1\ansi\uc1
+Before {\*\bkmkstart Outer}one {\*\bkmkstart caf\u233?}two{\*\bkmkend caf\u233\'3f} three\par
+four{\*\bkmkend Outer}{\*\bkmkstart Next}five{\*\bkmkend Next} after.\par}";
+    let doc = import(rtf).unwrap();
+    let paras = doc_paras(&doc);
+    assert_eq!(paras.len(), 2);
+    assert_eq!(paras[0].text.replace(craft_wordmodel::para::OBJ, ""), "Before one two three");
+    assert_eq!(bookmark_edges(paras[0]), [(7, '+', "Outer"), (11, '+', "café"), (14, '-', "café")]);
+    assert_eq!(paras[1].text.replace(craft_wordmodel::para::OBJ, ""), "fourfive after.");
+    assert_eq!(bookmark_edges(paras[1]), [(4, '-', "Outer"), (4, '+', "Next"), (8, '-', "Next")]);
+}
+
+#[test]
+fn rtf_import_ignores_orphan_and_duplicate_bookmark_ends() {
+    // Handwritten RTF. An end before its start keeps the existing point fallback.
+    let rtf = br"{\rtf1\ansi
+Before {\*\bkmkstart Trail}reed{\*\bkmkend Trail} after.\par
+{\*\bkmkend Reverse}Before {\*\bkmkstart Reverse}point.\par
+{\*\bkmkend Orphan}{\*\bkmkend Trail}}";
+    let doc = import(rtf).unwrap();
+    let paras = doc_paras(&doc);
+    assert_eq!(paras.len(), 2, "ignored ends must not add a trailing paragraph");
+    assert_eq!(bookmark_edges(paras[0]), [(7, '+', "Trail"), (11, '-', "Trail")]);
+    assert_eq!(bookmark_edges(paras[1]), [(7, '+', "Reverse"), (7, '-', "Reverse")]);
+}
+
+#[test]
+fn rtf_import_keeps_bookmark_matching_within_each_story() {
+    // Handwritten RTF. The orphan in the header must not consume the body's end.
+    let rtf = br"{\rtf1\ansi
+Before {\*\bkmkstart BodyRange}one{\header Header{\*\bkmkend BodyRange}\par}two{\*\bkmkend BodyRange} after.\par}";
+    let doc = import(rtf).unwrap();
+    let paras = doc_paras(&doc);
+    assert_eq!(paras.len(), 1);
+    assert_eq!(paras[0].text.replace(craft_wordmodel::para::OBJ, ""), "Before onetwo after.");
+    assert_eq!(bookmark_edges(paras[0]), [(7, '+', "BodyRange"), (13, '-', "BodyRange")]);
+}
+
+/// The names of the bookmark ends in `blocks`' paragraphs, in order.
+fn flow_ends(blocks: &[FBlock]) -> Vec<String> {
+    blocks
+        .iter()
+        .filter_map(|b| if let FBlock::Para(p) = b { Some(p) } else { None })
+        .flat_map(|p| p.inlines.iter())
+        .filter_map(|i| if let Inline::AnchorEnd(n) = i { Some(n.clone()) } else { None })
+        .collect()
+}
+
+#[test]
+fn rtf_import_bookmark_end_after_the_last_cell_adds_no_cell() {
+    // Handwritten RTF. The end follows the row's last \cell, before \row.
+    let row = |end: &str| format!(r"{{\rtf1\ansi \trowd\cellx1000\cellx2000 \pard\intbl {{\*\bkmkstart X}}a\cell b\cell {end}\row \pard after\par}}");
+    let with = parse(row(r"{\*\bkmkend X}").as_bytes()).unwrap();
+    let without = parse(row("").as_bytes()).unwrap();
+    let (FBlock::Table(t), FBlock::Table(u)) = (&with.blocks[0], &without.blocks[0]) else { panic!("no table") };
+    assert_eq!(t.rows[0].len(), 2, "the end must not add a cell");
+    assert_eq!(t.widths, u.widths, "the file's column widths must survive");
+    assert_eq!(texts(&with), texts(&without));
+    assert_eq!(flow_ends(&t.rows[0][1].blocks), ["X"]);
+}
+
+#[test]
+fn rtf_import_bookmark_end_in_a_merged_in_cell_moves_to_the_cell_it_joins() {
+    // The end follows the last \cell (before \row), or sits inside the merged-in cell.
+    let head = r"{\rtf1\ansi \trowd\clmgf\cellx1000\clmrg\cellx2000 \pard\intbl {\*\bkmkstart X}a\cell";
+    let without = parse(format!(r"{head}\cell\row}}").as_bytes()).unwrap();
+    for tail in [r"\cell {\*\bkmkend X}\row}", r"{\*\bkmkend X}\cell\row}"] {
+        let with = parse(format!("{head}{tail}").as_bytes()).unwrap();
+        let (FBlock::Table(t), FBlock::Table(u)) = (&with.blocks[0], &without.blocks[0]) else { panic!("no table") };
+        assert_eq!(t.rows[0].len(), 1, "{tail}");
+        assert_eq!(t.rows[0][0].colspan, u.rows[0][0].colspan, "{tail}");
+        assert_eq!(t.widths, u.widths, "{tail}");
+        assert_eq!(texts(&with), texts(&without), "{tail}");
+        assert_eq!(flow_ends(&t.rows[0][0].blocks), ["X"], "{tail}");
+        // The document's retained cell holds the range: the start before "a", the end after it.
+        let table = |d: &Document| {
+            d.body.iter().find_map(|b| if let craft_wordmodel::Block::Table(t) = &**b { Some(t.clone()) } else { None }).expect("no table")
+        };
+        let (dt, du) =
+            (table(&import(format!("{head}{tail}").as_bytes()).unwrap()), table(&import(format!(r"{head}\cell\row}}").as_bytes()).unwrap()));
+        assert_eq!(dt.rows[0].cells.len(), du.rows[0].cells.len(), "{tail}");
+        assert_eq!(dt.grid, du.grid, "{tail}");
+        let edges: Vec<_> = dt.rows[0].cells[0]
+            .blocks
+            .iter()
+            .filter_map(|b| if let craft_wordmodel::Block::Para(p) = &**b { Some(p) } else { None })
+            .flat_map(|p| bookmark_edges(p).into_iter().map(|(o, k, n)| (o, k, n.to_string())).collect::<Vec<_>>())
+            .collect();
+        assert_eq!(edges, [(0, '+', "X".to_string()), (1, '-', "X".to_string())], "{tail}");
+    }
+}
+
+#[test]
+fn rtf_import_bookmark_end_after_the_last_par_or_sect_adds_no_block() {
+    for (with, without) in [
+        (r"{\rtf1\ansi {\*\bkmkstart X}one\par two\par {\*\bkmkend X}}", r"{\rtf1\ansi {\*\bkmkstart X}one\par two\par }"),
+        (r"{\rtf1\ansi {\*\bkmkstart X}one\par two\sect {\*\bkmkend X}}", r"{\rtf1\ansi {\*\bkmkstart X}one\par two\sect }"),
+    ] {
+        let (a, b) = (parse(with.as_bytes()).unwrap(), parse(without.as_bytes()).unwrap());
+        assert_eq!(texts(&a), texts(&b), "{with}");
+        assert_eq!(flow_ends(&a.blocks), ["X"], "{with}");
+        let (da, db) = (import(with.as_bytes()).unwrap(), import(without.as_bytes()).unwrap());
+        assert_eq!(da.sections().len(), db.sections().len(), "{with}");
+        assert_eq!(doc_paras(&da).len(), doc_paras(&db).len(), "{with}");
+        let last = doc_paras(&da).last().copied().unwrap();
+        assert_eq!(bookmark_edges(last).last().map(|e| (e.1, e.2)), Some(('-', "X")), "{with}");
+    }
+}
+
+#[test]
+fn rtf_import_bookmark_end_in_a_rule_keeps_the_rule() {
+    // Handwritten RTF. The bookmark covers "one" and its paragraph mark, so its end opens the rule's paragraph.
+    for border in [r"\brdrb\brdrs\brdrw15\brsp20", r"\brdrb"] {
+        let rtf = |end: &str| format!(r"{{\rtf1\ansi {{\*\bkmkstart X}}one\par \pard{border} {end}\par \pard after\par}}");
+        let (with, without) = (rtf(r"{\*\bkmkend X}"), rtf(""));
+        let kinds = |s: &str| {
+            let f = parse(s.as_bytes()).unwrap();
+            f.blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { Some(p.kind) } else { None }).collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(&with), kinds(&without), "{border}");
+        assert_eq!(kinds(&with).get(1), Some(&Kind::Rule), "{border}");
+        let (da, db) = (import(with.as_bytes()).unwrap(), import(without.as_bytes()).unwrap());
+        let (a, b) = (doc_paras(&da), doc_paras(&db));
+        assert_eq!(a[1].props.borders, b[1].props.borders, "{border}");
+        assert_eq!(bookmark_edges(a[0]), [(0, '+', "X")], "{border}");
+        assert_eq!(bookmark_edges(a[1]), [(0, '-', "X")], "{border}");
+    }
+}
+
+#[test]
+fn rtf_import_bookmark_end_closing_a_header_adds_no_paragraph() {
+    let (with, without) =
+        (r"{\rtf1\ansi {\header {\*\bkmkstart X}Head\par {\*\bkmkend X}}one\par}", r"{\rtf1\ansi {\header {\*\bkmkstart X}Head\par }one\par}");
+    let (a, b) = (import(with.as_bytes()).unwrap(), import(without.as_bytes()).unwrap());
+    let blocks = |d: &Document| d.parts.values().map(|p| p.blocks.len()).collect::<Vec<_>>();
+    assert_eq!(blocks(&a), blocks(&b));
+}
+
 /// A hand-written RTF with tracked changes: Alice inserts "added ", Bob deletes "gone", and
 /// "both" is inserted by Alice then deleted by Bob.
 pub(crate) const TRACKED: &[u8] = br"{\rtf1\ansi\deff0{\fonttbl{\f0 Arial;}}{\*\revtbl {Unknown;}{Alice;}{Bob;}}
@@ -2955,6 +3129,60 @@ fn widow_control_off_survives_in_a_footnote() {
     let back = import(rtf.as_bytes()).unwrap();
     assert_eq!(doc_paras(&back)[0].props.widow_control, Some(false));
     assert_eq!(note_widow(&back), Some(Some(false)), "the note stays off");
+}
+
+/// storytold/wordcraft#7131: `\chbrdr` is a character property — a single border around a run.
+/// Word writes `{\chbrdr\brdrs\brdrw20 Boxed}` for a run that carries a direct `w:bdr` in DOCX.
+#[test]
+fn rtf_character_border_is_read() {
+    use craft_wordmodel::props::BorderStyle;
+    let rtf = br"{\rtf1\ansi {\chbrdr\brdrs\brdrw20 Boxed} {\b Bold}}";
+    let doc = import(rtf).unwrap();
+    let paras = doc_paras(&doc);
+    let p = paras[0];
+    assert_eq!(p.text, "Boxed Bold");
+    let boxed = p.props_at(0).border.expect("the boxed run keeps its character border");
+    assert_eq!(boxed.style, BorderStyle::Single);
+    assert_eq!(boxed.width, 1.0, "brdrw20 is one point");
+    // The border belongs to the character group only: the following bold run has none.
+    let bold = p.props_at("Boxed ".len()).border;
+    assert!(bold.is_none(), "the bold run is not bordered: {bold:?}");
+}
+
+/// A tracked character-border change replays `\chbrdr` and its border words from
+/// `\oldcprops`: the old formatting keeps the old border instead of the current one.
+#[test]
+fn oldcprops_replays_a_char_border_change() {
+    use craft_wordmodel::props::BorderStyle;
+    let rtf = br"{\rtf1\ansi{\*\revtbl {Unknown;}{Alice;}}
+\pard {\chbrdr\brdrdb\brdrw40\crauth1\crdate-1480361314{\*\oldcprops \plain\chbrdr\brdrs\brdrw20}boxed}\par}";
+    let doc = import(rtf).unwrap();
+    let paras = doc_paras(&doc);
+    let p = paras[0];
+    assert_eq!(p.text, "boxed");
+    let cp = p.props_at(0);
+    let b = cp.border.expect("the run keeps its new character border");
+    assert_eq!(b.style, BorderStyle::Double, "the current border is the double one");
+    let change = cp.fmt_change.as_deref().expect("formatting change read back");
+    let old = change.old.border.expect("the old formatting keeps the old character border");
+    assert_eq!(old.style, BorderStyle::Single, "the old border is the single one, not the current double");
+}
+
+/// A paragraph border selector after `\chbrdr` retargets the border words that follow it to
+/// the paragraph side; the stored character border stays.
+#[test]
+fn a_paragraph_side_after_chbrdr_takes_the_following_border_words() {
+    use craft_wordmodel::props::BorderStyle;
+    let rtf = br"{\rtf1\ansi \chbrdr\brdrs\brdrw20\pard\brdrl\brdrdb\brdrw40 Side\par}";
+    let doc = import(rtf).unwrap();
+    let paras = doc_paras(&doc);
+    let p = paras[0];
+    assert_eq!(p.text, "Side");
+    let b = p.props.borders.as_ref().and_then(|b| b.left).expect("the paragraph keeps its left border");
+    assert_eq!(b.style, BorderStyle::Double);
+    assert_eq!(b.width, 2.0, "brdrw40 is two points");
+    let run = p.props_at(0).border.expect("the run keeps its character border");
+    assert_eq!(run.style, BorderStyle::Single, "the character border was not replaced by the paragraph one");
 }
 
 /// Exact raises and lowers are positions, not superscript/subscript: `\up10` and `\dn8` carry
