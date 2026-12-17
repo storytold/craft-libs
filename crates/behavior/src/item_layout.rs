@@ -7,6 +7,7 @@ use crate::scroll::ScrollPos;
 use emath::{Pos2, Rect, Vec2};
 use std::collections::BTreeMap;
 use std::ops::{Range, RangeInclusive};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Item geometry in content units. Offsets are `f64`, so a sheet of a million rows places its last row
 /// exactly. Every rect and point the trait takes or returns is `f32` and relative to the viewport's top-left,
@@ -372,6 +373,30 @@ pub struct SpanLayout {
     flow: Option<ColumnFlow>,
     /// Lines of fixed-width cells the rows wrap into under full-width heads once the width holds two (`wrap_under_heads`).
     wrap: Option<HeadWrap>,
+    /// Counts the changes to the row heights and to `wrap`, so the cached lines know when they are stale.
+    revision: u64,
+    /// The lines the rows wrap into, as last worked out: a keyboard move asks for every line's length, and working
+    /// them out reads every row's height.
+    wrapped: WrapCache,
+}
+
+/// What the wrapped lines were worked out from: the public sizes and the revision of the heights and the wrap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WrapKey {
+    count: usize,
+    width: u32,
+    row_h: u32,
+    revision: u64,
+}
+
+/// The cached wrapped lines of a `SpanLayout`. A clone starts empty, so two layouts never share one.
+#[derive(Debug, Default)]
+struct WrapCache(Mutex<Option<(WrapKey, Option<Arc<Wrapping>>)>>);
+
+impl Clone for WrapCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
 }
 
 /// Rows that wrap into lines of fixed-width cells, a head taking a line of its own: what
@@ -440,6 +465,8 @@ impl SpanLayout {
             fits: BTreeMap::new(),
             flow: None,
             wrap: None,
+            revision: 0,
+            wrapped: WrapCache::default(),
         }
     }
 
@@ -473,6 +500,8 @@ impl SpanLayout {
             fits: BTreeMap::new(),
             flow: None,
             wrap: None,
+            revision: 0,
+            wrapped: WrapCache::default(),
         }
     }
 
@@ -540,11 +569,27 @@ impl SpanLayout {
     pub fn wrap_under_heads(mut self, cell: f32, gap: f32, heads: Vec<bool>) -> Self {
         let valid = cell.is_finite() && cell > 0.0 && gap.is_finite() && gap >= 0.0;
         self.wrap = valid.then_some(HeadWrap { cell, gap, heads });
+        self.revision += 1;
         self
     }
 
-    /// The lines the rows wrap into, when they wrap.
-    fn wrapping(&self) -> Option<Wrapping> {
+    /// The lines the rows wrap into, when they wrap: worked out once per change of the sizes, heights or wrap.
+    fn wrapping(&self) -> Option<Arc<Wrapping>> {
+        self.wrap.as_ref()?;
+        let key = WrapKey { count: self.count, width: self.width.to_bits(), row_h: self.row_h.to_bits(), revision: self.revision };
+        let mut cache = self.wrapped.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((cached, wrapping)) = cache.as_ref()
+            && *cached == key
+        {
+            return wrapping.clone();
+        }
+        let wrapping = self.wrap_lines().map(Arc::new);
+        *cache = Some((key, wrapping.clone()));
+        wrapping
+    }
+
+    /// Works out the lines the rows wrap into, when they wrap.
+    fn wrap_lines(&self) -> Option<Wrapping> {
         let wrap = self.wrap.as_ref()?;
         if self.count == 0 {
             return None;
@@ -712,6 +757,7 @@ impl ItemLayout for SpanLayout {
     }
 
     fn measured(&mut self, heights: &dyn Fn(usize) -> Option<f32>) {
+        self.revision += 1;
         if let Some(rows) = &mut self.rows {
             let count = rows.auto.as_ref().map_or(self.count, Vec::len);
             let changes: Vec<(u32, f32)> = (0..count)
@@ -724,6 +770,7 @@ impl ItemLayout for SpanLayout {
 
     fn measured_indexed(&mut self, heights: &mut dyn FnMut() -> Vec<(usize, f32)>) -> bool {
         let Some(rows) = self.rows.as_mut().filter(|rows| rows.auto.is_none()) else { return false };
+        self.revision += 1;
         let mut heights = heights();
         heights.sort_unstable_by_key(|&(at, _)| at);
         rows.lines = LineIndex::from_sorted(self.row_h, line_of(self.count), heights.into_iter().map(|(at, height)| (line_of(at), height)));
@@ -735,6 +782,7 @@ impl ItemLayout for SpanLayout {
             && let Some(rows) = &mut self.rows
         {
             rows.lines.set(line_of(at), height);
+            self.revision += 1;
         }
     }
 
@@ -1271,6 +1319,24 @@ mod tests {
         assert_eq!(three.nav(), NavShape::RaggedTree);
         let lines: Vec<usize> = (0..).map_while(|line| three.row_len(line)).collect();
         assert_eq!(lines, vec![1, 3, 2, 1, 2], "the lines: a head, three rows, two, a head, two");
+    }
+
+    /// The wrapped lines are worked out once and kept: a row measured taller, or a new width, moves the lines at once.
+    #[test]
+    fn wrapped_lines_follow_a_measured_height_and_a_new_width() {
+        let keys: Vec<u8> = (0..9).collect();
+        let source = crate::item_source::keyed(&keys, |key| *key);
+        let heads: Vec<bool> = keys.iter().map(|&key| key == 0 || key == 6).collect();
+        let at = |layout: &SpanLayout, row: usize| layout.rect(row, ScrollPos::default());
+        let mut layout = SpanLayout::sized(&source, 576.0, 24.0).wrap_under_heads(191.0, 1.0, heads);
+        let (line, next) = (at(&layout, 1), at(&layout, 4));
+        layout.set_height(2, 60.0);
+        assert!(at(&layout, 1).height() > line.height(), "the line is as tall as its taller row now");
+        assert!(at(&layout, 4).top() > next.top(), "and the next line moves down");
+        let lines: Vec<usize> = (0..).map_while(|line| layout.row_len(line)).collect();
+        layout.width = 767.0;
+        let wider: Vec<usize> = (0..).map_while(|line| layout.row_len(line)).collect();
+        assert_ne!(wider, lines, "a wider layout takes more rows a line");
     }
 
     /// A row as wide as it measured is that wide from the start edge and takes no point past its end; the rows around

@@ -654,31 +654,37 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                 }
             };
             // The recent row under the search row: its picks join the browser's, so the picker picks and closes as
-            // for a preset below. Its tiles are keyed by their place in the row, since one preset can stand there once
-            // per tool; the entry picked is kept to report its size and tool.
+            // for a preset below. Its tiles are keyed by preset and tool, since one preset can stand there once per
+            // tool; a key that stays with its entry keeps the focus on it when the row reorders. The entry picked is
+            // kept to report its size and tool.
             let recent_entries = if compact || !before.recent_row { Vec::new() } else { before.recent.clone() };
             let recent_id = browser_id.with("recent");
             let recent_pick: Cell<Option<usize>> = Cell::new(None);
+            let identity = |entry: &RecentBrush<K>| (entry.key.clone(), entry.tool.as_ref().map(|tool| tool.id.clone()));
             let band = |ui: &mut Ui| {
                 let all = recent_source.unwrap_or(source).rows(ui.ctx(), &env);
                 let sizes = NumberCodec::new(env.units().reader(None), 0);
-                let rows: Vec<PresetRow<usize>> = recent_entries
+                let rows: Vec<PresetRow<(K, Option<String>)>> = recent_entries
                     .iter()
-                    .enumerate()
-                    .filter_map(|(at, entry)| {
+                    .filter_map(|entry| {
                         let row = all.iter().find(|row| !row.is_group() && row.key == entry.key)?;
-                        let mut row = row.clone().with_key(at);
+                        let mut row = row.clone().with_key(identity(entry));
                         row.depth = 0;
                         if let Some(size) = entry.size.filter(|size| size.is_finite()) {
                             row.caption = Some(sizes.format(&Some(size.round())));
                         }
-                        if let Some(tool) = &entry.tool {
-                            let named = words.recent_entry.fill(&[("name", &row.label), ("tool", &tool.name)]);
-                            let size = row.caption.clone().unwrap_or_default();
-                            row.accessible_name = Some(words.preset_size.fill(&[("name", &named), ("size", &size)]));
-                            row.tooltip = Some(named);
-                            row.badge = Some((tool.icon.clone(), tool.name.clone()));
-                        }
+                        let named = match &entry.tool {
+                            Some(tool) => {
+                                let named = words.recent_entry.fill(&[("name", &row.label), ("tool", &tool.name)]);
+                                row.tooltip = Some(named.clone());
+                                row.badge = Some((tool.icon.clone(), tool.name.clone()));
+                                named
+                            }
+                            None => row.label.clone(),
+                        };
+                        // The name says the size the tile shows, the entry's own where it has one.
+                        let size = row.caption.clone().unwrap_or_default();
+                        row.accessible_name = Some(words.preset_size.fill(&[("name", &named), ("size", &size)]));
                         Some(row)
                     })
                     .collect();
@@ -694,8 +700,8 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                     .row_menu(PresetRowMenu::Off)
                     .max_rows(1)
                     .room_height(RECENT_ROOM);
-                if let Some(at) = held.as_ref().and_then(|key| recent_entries.iter().position(|entry| entry.key == *key)) {
-                    row = row.selection(Bind::given(Selection::single(at)));
+                if let Some(entry) = held.as_ref().and_then(|key| recent_entries.iter().find(|entry| entry.key == *key)) {
+                    row = row.selection(Bind::given(Selection::single(identity(entry))));
                 }
                 let out = row.show(ui);
                 on_recent.set(out.response.contains_pointer());
@@ -703,11 +709,12 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                     .events
                     .into_iter()
                     .filter_map(|event| {
-                        let (at, activate, mods) = match event {
+                        let (id, activate, mods) = match event {
                             PresetEvent::Select { key, mods, .. } => (key, false, mods),
                             PresetEvent::Activate { key, mods, .. } => (key, true, mods),
                             _ => return None,
                         };
+                        let at = recent_entries.iter().position(|entry| identity(entry) == id)?;
                         let entry = recent_entries.get(at)?;
                         recent_pick.set(Some(at));
                         let key = entry.key.clone();
@@ -716,7 +723,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps> BrushPresetPicker<'a, K> {
                     .collect();
                 // A pick of the row's own (the pointer is on it or its collection has the focus), not the row following the
                 // brush.
-                let list = PresetBrowser::<usize>::list_id(recent_id);
+                let list = PresetBrowser::<(K, Option<String>)>::list_id(recent_id);
                 let focused = craft_ui::runtime::focus::focused_rec(ui.ctx()).is_some_and(|rec| rec.stop.id == list || rec.stop.root == list);
                 recent_picked.set(recent_picked.get() || (!picks.is_empty() && (on_recent.get() || focused)));
                 picks
@@ -906,7 +913,7 @@ fn head_view(props: &mut HeadProps<'_>, ui: &mut Ui) {
                     let restore = IconButton::new(IconSpec::svg(IconId::new("reset")))
                         .label(words.restore_size.clone())
                         .tooltip(words.restore_size.clone())
-                        .enabled(values.diameter.round() != original)
+                        .enabled(values.diameter.round() != original.round())
                         .show(ui);
                     if clicked(&restore) {
                         edits.diameter.push(EditEvent::set(Mixed::Same(values.diameter), original, words.size.as_str().into(), None));

@@ -1084,6 +1084,33 @@ fn escape_after_a_recent_row_pick_keeps_the_pick() {
     assert_eq!(host.current, Some(HARD), "and the pick stays");
 }
 
+/// The keyboard stays on the entry it picked when the row reorders under it: the host notes the pick, which moves it
+/// to the front, and Enter then takes that entry, not the one that moved into its old place.
+#[trial]
+fn the_keyboard_stays_on_its_recent_entry_when_the_row_reorders() {
+    let (mut fixture, host) = reopened_on_soft(true);
+    host.borrow_mut().state.recent_row = true;
+    host.borrow_mut().state.recent = vec![RecentBrush::new(1), RecentBrush::new(HARD)];
+    fixture.idle(3);
+    let row = fixture
+        .by_role(Role::LIST_BOX)
+        .into_iter()
+        .chain(fixture.by_role(Role::LIST))
+        .find(|target| fixture.tree().name_of(target.node) == Some("Recent brushes"))
+        .expect("the recent row's collection shows");
+    fixture.access(AccessActionKind::Focus, &row).settle();
+    fixture.key(Key::ArrowRight, Modifiers::NONE);
+    fixture.key(Key::Space, Modifiers::NONE);
+    fixture.idle(3);
+    assert_eq!(host.borrow().current, Some(HARD), "the keyboard picks Hard Round");
+    let _ = host.borrow_mut().state.note_recent(Some(RecentBrush::new(HARD)), |_| true);
+    fixture.idle(3);
+    assert_eq!(host.borrow().state.recent.first().map(|entry| entry.key), Some(HARD), "the host's note moved it to the front");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.idle(3);
+    assert_eq!(host.borrow().current, Some(HARD), "Enter takes the entry the keyboard is on");
+}
+
 /// A keyboard pick in the recent row, the pointer elsewhere, is a pick of the row too: Escape keeps it.
 #[trial]
 fn escape_after_a_keyboard_pick_in_the_recent_row_keeps_the_pick() {
