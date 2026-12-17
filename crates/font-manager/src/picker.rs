@@ -990,7 +990,7 @@ struct Typing {
     over_rows: bool,
     hide_classes: bool,
     /// The room the class column took when it last showed, across (with the gap after it) and down: the similar view
-    /// gives it to the list, so collapsing the column there keeps the menu's rect.
+    /// gives it to the list, so collapsing the column there keeps the menu's rect, and so does hiding the column.
     classes_room: Option<egui::Vec2>,
     /// How wide the class column and the list were together in the last pass: the toolbar's summary line is cut there.
     rows_width: Option<f32>,
