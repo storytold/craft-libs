@@ -67,9 +67,11 @@ impl SilenceDetector {
         }
         let window = ((self.window_secs.max(0.001)) * f64::from(rate)).round() as usize;
         let window = window.max(1);
-        // Round up, not to nearest: a fractional frame threshold must require the next
-        // whole frame, or a run shorter than min_silence_secs would be reported.
-        let min_frames = (self.min_silence_secs.max(0.0) * f64::from(rate)).ceil() as u64;
+        // Compared in seconds, not as a pre-multiplied frame count: multiplying the
+        // seconds by the rate and rounding up can land just above the true frame
+        // boundary (0.0010625 s * 48000 = 51.000000000000007), rejecting an exact-length
+        // run. The comparison is inclusive, so a run of exactly min_silence_secs counts.
+        let min_secs = self.min_silence_secs.max(0.0);
         let pad = (self.padding_secs.max(0.0) * f64::from(rate)).round() as u64;
 
         let mut intervals = Vec::new();
@@ -82,12 +84,12 @@ impl SilenceDetector {
                     run_start = Some(start);
                 }
             } else if let Some(s) = run_start.take() {
-                push_interval(&mut intervals, s, start, rate, min_frames, pad);
+                push_interval(&mut intervals, s, start, rate, min_secs, pad);
             }
             start = end;
         }
         if let Some(s) = run_start {
-            push_interval(&mut intervals, s, frames, rate, min_frames, pad);
+            push_interval(&mut intervals, s, frames, rate, min_secs, pad);
         }
         intervals
     }
@@ -132,9 +134,9 @@ impl SilenceDetector {
     }
 }
 
-fn push_interval(out: &mut Vec<SilenceInterval>, start: usize, end: usize, rate: u32, min_frames: u64, pad: u64) {
+fn push_interval(out: &mut Vec<SilenceInterval>, start: usize, end: usize, rate: u32, min_secs: f64, pad: u64) {
     let raw_len = (end - start) as u64;
-    if raw_len < min_frames {
+    if (raw_len as f64) / f64::from(rate) < min_secs {
         return;
     }
     let s = (start as u64).saturating_add(pad);
@@ -185,14 +187,35 @@ mod tests {
 
     #[test]
     fn a_run_shorter_than_the_minimum_by_a_fraction_of_a_frame_is_not_reported() {
-        // 2400 silent frames at 8000 Hz is exactly 0.3 s. A minimum of 0.30006 s is
-        // 2400.48 frames: rounding to nearest accepted the 2400-frame run, below the
-        // stated minimum; the ceiling (2401) rejects it and still accepts 2400 at 0.3 s.
+        // 2400 silent frames at 8000 Hz is exactly 0.3 s. A minimum of 0.30006 s is a
+        // fraction of a frame longer, so the run is rejected; the exact 0.3 s minimum
+        // accepts it.
         let b = AudioBuffer { sample_rate: 8_000, channels: vec![vec![0.0; 2_400]] };
         let just_over = SilenceDetector { min_silence_secs: 0.30006, padding_secs: 0.0, ..SilenceDetector::default() };
         assert!(just_over.detect(&b).is_empty(), "2400 frames is shorter than 0.30006 s");
         let exact = SilenceDetector { min_silence_secs: 0.3, padding_secs: 0.0, ..SilenceDetector::default() };
         assert_eq!(exact.detect(&b).len(), 1, "2400 frames meets a 0.3 s minimum");
+    }
+
+    #[test]
+    fn min_silence_boundary_is_inclusive_at_whole_frames() {
+        // 0.3 s at 48 kHz is exactly 14 400 frames: the exact length meets the minimum,
+        // one frame less does not, one frame more does.
+        let detector = |min_silence_secs| SilenceDetector { min_silence_secs, padding_secs: 0.0, ..SilenceDetector::default() };
+        let silent = |frames: usize| AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.0; frames]] };
+        assert_eq!(detector(0.3).detect(&silent(14_400)).len(), 1, "exactly 0.3 s is accepted");
+        assert!(detector(0.3).detect(&silent(14_399)).is_empty(), "0.3 s minus one frame is rejected");
+        assert_eq!(detector(0.3).detect(&silent(14_401)).len(), 1, "0.3 s plus one frame is accepted");
+    }
+
+    #[test]
+    fn min_silence_is_compared_in_seconds_not_pre_multiplied_frames() {
+        // 51 frames at 48 kHz is exactly 0.0010625 s, but 0.0010625 * 48000 rounds to
+        // 51.000000000000007: rounding that up demanded 52 frames and rejected the
+        // exact-length run. Comparing the measured duration against the minimum keeps it.
+        let b = AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.0; 51]] };
+        let d = SilenceDetector { min_silence_secs: 0.0010625, padding_secs: 0.0, ..SilenceDetector::default() };
+        assert_eq!(d.detect(&b).len(), 1);
     }
 
     #[test]
