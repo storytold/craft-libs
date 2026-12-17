@@ -383,6 +383,17 @@ pub enum ProgressLayout {
     Card,
 }
 
+/// Which list rows take a rule under them. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum RowRules {
+    /// The rows of the layer form only (`ListRow::layer`).
+    #[default]
+    Layers,
+    /// Every row of a list, tree or table, so each one reads apart. The options of a pick list take none.
+    All,
+}
+
 /// One row of a list.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct ListRow<'a> {
