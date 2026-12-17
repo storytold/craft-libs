@@ -157,17 +157,41 @@ impl ChapterBatchPlanner {
         for (i, m) in sorted.iter().enumerate() {
             let end = sorted.get(i + 1).map_or(total_ticks, |next| next.start_ticks);
             // The number prefix makes every name in the batch unique, even when two markers
-            // share a name (or sanitize to the same stem).
-            let file_name = format!("{:0width$}_{}", i + 1, sanitize_component(&m.name), width = width);
-            ranges.push(BatchRange { number: i + 1, name: m.name.trim().to_string(), file_name, start_ticks: m.start_ticks, end_ticks: end });
+            // share a name (or sanitize to the same stem). The title is bounded so the
+            // completed stem leaves room for the prefix, an extension and a collision
+            // suffix inside a 255-byte component.
+            let number = i + 1;
+            let prefix = format!("{number:0width$}_", width = width);
+            let title = sanitize_component(&m.name);
+            let title = truncate_title(&title, MAX_FILE_STEM_BYTES.saturating_sub(prefix.len()));
+            let file_name = if title.is_empty() { prefix.trim_end_matches('_').to_string() } else { format!("{prefix}{title}") };
+            ranges.push(BatchRange { number, name: m.name.trim().to_string(), file_name, start_ticks: m.start_ticks, end_ticks: end });
         }
         Ok(ChapterBatchPlan { ranges, total_ticks, timescale })
     }
 }
 
+/// Longest file-name stem the planner emits (`BatchRange::file_name`, without an extension):
+/// the number prefix, a downstream extension and a collision suffix must also fit the 255-byte
+/// component limit.
+const MAX_FILE_STEM_BYTES: usize = 200;
+
 fn number_width(count: usize) -> usize {
     let digits = count.to_string().len();
     digits.max(2)
+}
+
+/// `s` cut to at most `max_bytes`, ending on a char boundary and without the trailing
+/// characters Windows rejects at the end of a file-name component.
+fn truncate_title(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut cut = max_bytes;
+    while cut > 0 && !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    s.get(..cut).unwrap_or("").trim_end_matches(['.', ' ', '_'])
 }
 
 /// One file-name component: illegal characters and separators become `_`, edge dots/spaces are
@@ -268,6 +292,24 @@ mod tests {
         let plan = ChapterBatchPlanner.plan(&markers, 200_000, 1000).unwrap();
         assert_eq!(plan.ranges()[0].file_name, "001_M0");
         assert_eq!(plan.ranges()[104].file_name, "105_M104");
+    }
+
+    #[test]
+    fn long_unicode_marker_titles_are_bounded_for_file_names_but_kept_for_display() {
+        // 120 CJK characters: 360 bytes, well past the stem budget.
+        let long = "章".repeat(120);
+        let plan = ChapterBatchPlanner.plan(&[ChapterMarker::new(&long, 0), ChapterMarker::new(format!("{long}続"), 1000)], 5_000, 1000).unwrap();
+        for r in plan.ranges() {
+            assert!(r.file_name.len() <= 200, "{} bytes: {}", r.file_name.len(), r.file_name);
+            assert!(r.file_name.is_char_boundary(r.file_name.len()));
+            assert!(r.file_name.starts_with(&format!("{:02}_", r.number)), "{}", r.file_name);
+            assert!(r.file_name.len() > 3, "the title is cut, not dropped: {}", r.file_name);
+        }
+        // The display label is the marker's own name, uncut.
+        assert_eq!(plan.ranges()[0].name, long);
+        assert_eq!(plan.ranges()[1].name, format!("{long}続"));
+        // The number prefix keeps even identically-truncated titles unique.
+        assert_ne!(plan.ranges()[0].file_name, plan.ranges()[1].file_name);
     }
 
     #[test]
