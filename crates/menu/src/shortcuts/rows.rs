@@ -99,6 +99,10 @@ pub(crate) struct Row {
     pub key: String,
     /// The translated label.
     pub label: String,
+    /// The command's optional glyph name.
+    pub icon: Option<String>,
+    /// The area-specific display rank, independent of catalog order.
+    pub order: Option<usize>,
     /// Translated path parts between the group header and the label, shown dim before it.
     pub prefix: Vec<String>,
     /// The shortcut column's bindings: single and double presses.
@@ -430,6 +434,20 @@ impl Query {
     }
 }
 
+/// Count non-held triggers within tool groups to mark keys that cycle.
+fn tool_key_counts<'a>(keymap: &Keymap, catalog: &'a [CommandDef], bindings: &[Vec<Binding>]) -> HashMap<(Option<&'a str>, Trigger), usize> {
+    let platform = keymap.platform();
+    let mut counts = HashMap::new();
+    for (b, list) in catalog.iter().zip(bindings) {
+        if let CommandKind::Tool { group } = &b.kind {
+            for x in list.iter().filter(|x| !x.trigger.is_hold()) {
+                *counts.entry((group.as_deref().filter(|_| !keymap.shares_tool_keys()), x.trigger.effective(platform))).or_default() += 1;
+            }
+        }
+    }
+    counts
+}
+
 fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
     let platform = keymap.platform();
     let catalog = keymap.catalog();
@@ -451,21 +469,23 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
         build_fixed(keymap, options, text, view, &query, &mut built);
         return built;
     }
+    let selected_areas: Vec<_> = match view.area {
+        AreaId::App(id) => options.areas.iter().filter(|a| a.id == *id).collect(),
+        _ => Vec::new(),
+    };
+    let selected_area = selected_areas.first().copied();
+    let in_selected_area = |b: &CommandDef| match view.area {
+        AreaId::App(_) => selected_areas.iter().any(|a| (a.rows)(b)),
+        _ => in_area(view.area, b, options),
+    };
+    let order_fn = selected_area.and_then(|a| a.order);
+    let show_icons = selected_area.is_some_and(|a| a.show_icons);
     // An app's own entry that lists no catalog entry at all: its empty table says the category has none yet, which a
     // query that finds nothing does not. A built-in entry with no rows keeps today's message.
-    built.category_empty = matches!(view.area, AreaId::App(_)) && !listed(keymap, options).any(|b| in_area(view.area, b, options));
+    built.category_empty = matches!(view.area, AreaId::App(_)) && !listed(keymap, options).any(in_selected_area);
 
     let bindings: Vec<Vec<Binding>> = catalog.iter().map(|b| keymap.bindings(&b.command)).collect();
-    // How many tools of a group hold each effective trigger. A hold has no repeated press to cycle with, so holds
-    // are not counted.
-    let mut tool_keys: HashMap<(Option<&str>, Trigger), usize> = HashMap::new();
-    for (b, list) in catalog.iter().zip(&bindings) {
-        if let CommandKind::Tool { group } = &b.kind {
-            for x in list.iter().filter(|x| !x.trigger.is_hold()) {
-                *tool_keys.entry((group.as_deref().filter(|_| !keymap.shares_tool_keys()), x.trigger.effective(platform))).or_default() += 1;
-            }
-        }
-    }
+    let tool_keys = tool_key_counts(keymap, catalog, &bindings);
     let submenus = match view.area {
         AreaId::Menu(m) => listed(keymap, options).any(|b| top_menu(b) == Some(m.as_str()) && b.paths.first().is_some_and(|p| p.len() >= 3)),
         _ => false,
@@ -475,7 +495,7 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
     let mut groups: Vec<(u8, Option<String>, Vec<Row>)> = Vec::new();
     for (index, (b, list)) in catalog.iter().zip(&bindings).enumerate() {
         let hidden = options.visible.is_some_and(|f| !f(b));
-        if hidden || !in_area(view.area, b, options) || !query.matches(b, list, text, keymap.scopes(), platform) {
+        if hidden || !in_selected_area(b) || !query.matches(b, list, text, keymap.scopes(), platform) {
             continue;
         }
         let key = b.command.key();
@@ -490,7 +510,11 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
         if !keep {
             continue;
         }
-        let (rank, header, depth) = group(view.area, b, submenus, text, keymap.scopes());
+        let (mut rank, mut header, depth) = group(view.area, b, submenus, text, keymap.scopes());
+        if order_fn.is_some() {
+            rank = 0;
+            header = None;
+        }
         let path = b.paths.first().map(Vec::as_slice).unwrap_or_default();
         let prefix = path.get(depth..path.len().saturating_sub(1)).unwrap_or_default().iter().map(|s| text.segment(s).into_owned()).collect();
         let defaults = &b.defaults;
@@ -512,8 +536,22 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
             _ => false,
         };
         let unparsed = keymap.unparsed_texts(&b.command).into_iter().map(str::to_owned).collect();
-        let row =
-            Row { index, command: b.command.clone(), key, label: text.command(b), prefix, chips, hold_chips, unparsed, changed, cycles, conflict };
+        let order = order_fn.and_then(|f| f(b));
+        let row = Row {
+            index,
+            command: b.command.clone(),
+            key,
+            label: text.command(b),
+            icon: if show_icons { b.icon.as_deref().map(str::to_owned) } else { None },
+            order,
+            prefix,
+            chips,
+            hold_chips,
+            unparsed,
+            changed,
+            cycles,
+            conflict,
+        };
         match groups.iter_mut().find(|(r, h, _)| *r == rank && *h == header) {
             Some((_, _, rows)) => rows.push(row),
             None => groups.push((rank, header, vec![row])),
@@ -521,7 +559,9 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
     }
     groups.sort_by_key(|(rank, _, _)| *rank);
     for (_, header, mut rows) in groups {
-        if options.sort_by_label {
+        if order_fn.is_some() {
+            rows.sort_by_key(|r| (r.order.is_none(), r.order));
+        } else if options.sort_by_label {
             rows.sort_by_cached_key(|r| r.label.to_lowercase());
         }
         built.matches += rows.len();
