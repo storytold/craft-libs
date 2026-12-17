@@ -885,7 +885,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self.precision = env.get();
         let bar = self.keys.unwrap_or_else(|| env.get()) == NumberKeys::Bar;
         self.options.enter_leaves |= inline || bar;
-        self.options.restore_on_escape = bar;
+        self.options.restore_on_escape = bar || self.live_whole_input;
     }
 
     fn shown_kind(&self) -> Option<UnitKind> {

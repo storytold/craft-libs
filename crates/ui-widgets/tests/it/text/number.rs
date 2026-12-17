@@ -1546,6 +1546,26 @@ fn the_digits_sit_on_the_field_centre_line() {
 }
 
 #[trial]
+fn live_whole_escape_restores_the_value_before_an_arrow_step() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let value = Rc::new(Cell::new(Some(5.0)));
+    let held = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        NumberField::new("Amount", Bind::bound(&mut now)).range(1.0..=50.0).live_whole_input().show(ui);
+        held.set(now);
+    });
+    fixture.settle();
+    let amount = fixture.by_label("Amount").expect("the field");
+    fixture.click(&amount).key(Key::ArrowUp, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(6.0));
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(value.get(), Some(5.0));
+}
+
+#[trial]
 fn scientific_drafts_report_the_clamp_live_and_on_enter() {
     use craft_ui::testing::Fixture;
     use std::rc::Rc;
