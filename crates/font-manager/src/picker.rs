@@ -990,7 +990,7 @@ struct Typing {
     over_rows: bool,
     hide_classes: bool,
     /// The room the class column took when it last showed, across (with the gap after it) and down: the similar view
-    /// gives it to the list, so collapsing the column there keeps the menu's rect.
+    /// gives it to the list, so collapsing the column there keeps the menu's rect, and so does hiding the column.
     classes_room: Option<egui::Vec2>,
     /// How wide the class column and the list were together in the last pass: the toolbar's summary line is cut there.
     rows_width: Option<f32>,
@@ -1192,6 +1192,10 @@ pub struct FontPicker<'a> {
     /// What a click on the closed field's name does.
     #[prop]
     name_click: NameClick,
+    /// Escape leaves the focused Library family field, also when dismissing its popup.
+    /// Off by default: other pickers and dialogs retain their existing focus behavior. Tab and Enter are unchanged.
+    #[prop]
+    escape_leaves: bool,
     /// Action rows after the families (the `Plain` box), reported through `FontPickerOutput::action`.
     #[prop]
     actions: &'a [Label],
@@ -1262,6 +1266,7 @@ impl<'a> FontPicker<'a> {
             kind: FontPickerKind::default(),
             search_styles: false,
             name_click: NameClick::default(),
+            escape_leaves: false,
             actions: &[],
             shown_as: None,
             advice: MissingAdvice::default(),
@@ -1744,10 +1749,12 @@ impl Component for FontPicker<'_> {
             self.catalog.scan_in_background();
             let loading = Loading(cx.words::<FontPickerWords>().loading.clone());
             cx.text(text_key(), placed.text, &loading, &family, &options);
+            cx.text_escape_leaves(text_key(), self.escape_leaves && self.kind == FontPickerKind::Library);
             return;
         }
         let codec = self.codec(infos_of(cx.ui.ctx(), cx.id, self.catalog), &cx.env);
         cx.text(text_key(), placed.text, &codec, &family, &options);
+        cx.text_escape_leaves(text_key(), self.escape_leaves && self.kind == FontPickerKind::Library);
     }
 
     fn bind(&mut self) -> Option<craft_ui::contract::BindMut<'_, String>> {

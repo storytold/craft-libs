@@ -195,7 +195,8 @@ impl EffectSpec {
     ///   image moves and Reset Alignment puts back.
     /// - Pattern Overlay: blend; opacity; pattern Pattern; angle Angle −360..360 ° (`AngleRange`,
     ///   a typed full turn stored as 0, photocraft#14973); scale Scale 1..1000 %; link Link with
-    ///   Layer. Defaults: Normal, 100, "", 0, 100, true.
+    ///   Layer. Defaults: Normal, 100, "", 0, 100, true. `phaseX` and `phaseY` are two numbers
+    ///   with no field that the drag on the image moves; each counts as 0 when missing.
     /// - Bevel & Emboss: style Style (outer Outer Bevel, inner Inner Bevel, emboss Emboss, pillow
     ///   Pillow Emboss, stroke Stroke Emboss); technique Technique (smooth Smooth, chiselHard Chisel Hard, chiselSoft
     ///   Chisel Soft); depth Depth 1..1000 %; direction Direction (up Up, down Down); size 0..250
@@ -210,8 +211,8 @@ impl EffectSpec {
     ///   contour; invert Invert. Defaults: Multiply, #000000, 50, 19, 11, 14, Linear, antiAlias
     ///   true, invert true.
     ///
-    /// Drop Shadow has `max_instances` 10, as Photoshop's dialog adds no eleventh; the other
-    /// kinds have none.
+    /// Drop Shadow and Stroke have `max_instances` 10, as the reference dialog adds no eleventh
+    /// of either; the other kinds have none.
     ///
     /// The defaults name blend modes by Photoshop's English names (`"Multiply"`, `"Screen"`,
     /// `"Normal"`), as PhotoCraft's engine stores them; a host whose `BlendChoice` keys differ
@@ -502,8 +503,8 @@ impl EffectSpec {
             ),
         };
         let defaults = StyleParams(defaults.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
-        // Photoshop's dialog adds at most ten Drop Shadows (photocraft#14891).
-        let max_instances = (kind == EffectKind::DropShadow).then_some(10);
+        // The reference dialog adds at most ten Drop Shadows (photocraft#14891) and ten Strokes (photocraft#15004).
+        let max_instances = matches!(kind, EffectKind::DropShadow | EffectKind::Stroke).then_some(10);
         EffectSpec { kind, label: Cow::Borrowed(label), fields, defaults, show_when: Vec::new(), max_instances }
     }
 

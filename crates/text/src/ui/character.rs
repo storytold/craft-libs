@@ -581,6 +581,9 @@ pub struct FontPickerSource<'a> {
     pub search_styles: bool,
     /// Whether the emoji families get their own section after the recents (the picker's `emoji_section`).
     pub emoji_section: bool,
+    /// Escape leaves this focused Library family field, including when dismissing its popup.
+    /// Off by default; hosts opt in only for fields that should return shortcuts to the canvas.
+    pub escape_leaves: bool,
 }
 
 #[cfg(feature = "font-picker")]
@@ -601,7 +604,15 @@ impl<'a> FontPickerSource<'a> {
             current_host: None,
             search_styles: false,
             emoji_section: false,
+            escape_leaves: false,
         }
+    }
+
+    /// Gives up the focused Library family field's key focus on Escape, with or without its popup.
+    /// Tab traversal, Enter, normal picks and clients that do not opt in are unchanged.
+    pub fn escape_leaves(mut self, on: bool) -> Self {
+        self.escape_leaves = on;
+        self
     }
 
     /// The app's stars and recents.
@@ -1145,6 +1156,9 @@ pub struct CharacterControls<'a> {
     /// The row groups shown.
     #[prop]
     rows: CharacterRows,
+    /// Opt into reversible pointer hover previews from the size presets and separate Style dropdown.
+    #[prop]
+    preview_font_choices: bool,
     /// Lays the size and kerning menus out in groups (PhotoCraft's measured reference): the size menu starts with a
     /// disabled Other row and a separator before the sizes, and the kerning menu lists Metrics, Optical, then the
     /// negative values, 0 and the positive values, each group set off by a separator. The leading and tracking menus
@@ -1158,9 +1172,6 @@ pub struct CharacterControls<'a> {
     /// does not say, and every row stays enabled.
     #[prop]
     editing_text: Option<bool>,
-    /// Opt into reversible pointer hover previews from the size presets and separate Style dropdown.
-    #[prop]
-    preview_font_choices: bool,
     /// The methods the Anti-aliasing select offers (with `CharacterRows::ANTI_ALIAS`).
     #[prop]
     anti_alias_methods: &'a [TextAntiAlias],
@@ -1209,9 +1220,9 @@ impl<'a> CharacterControls<'a> {
             #[cfg(feature = "font-picker")]
             axes_optical_size: OpticalSize::default(),
             rows: CharacterRows::default(),
+            preview_font_choices: false,
             grouped_menus: false,
             editing_text: None,
-            preview_font_choices: false,
             anti_alias_methods: &TextAntiAlias::BAR,
             opentype_rows: &[],
             color_placeholder: None,
@@ -1226,6 +1237,10 @@ impl<'a> CharacterControls<'a> {
     /// and so do the number fields of the variable-font axes, as sliders or behind their button.
     /// When the key changes, a value typed into one of them and not yet committed is discarded, even where the new
     /// text has the same value, and the field keeps its focus.
+    ///
+    /// A host that reuses the controls across selections must set it. Without a key the controls cannot tell that
+    /// the selection moved to another text of the same value, so a size typed and not yet committed under a decimal
+    /// comma (where the size field keeps typed sizes until Enter or a focus change) would apply to the new text.
     pub fn edit_target(mut self, key: impl AsIdSalt) -> Self {
         self.edit_target = Some(IdSalt::new(key));
         self

@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 
 use craft_behavior::{EditEvent, EditEvents};
+use craft_theme::Srgba;
 use craft_ui::choice::Checkbox;
 use craft_ui::contract::{Bind, EditResponse, Entry, Props as _, Remember, Show as _, ShowContainer as _};
 use craft_ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout, SliderFieldOutput};
@@ -34,6 +35,9 @@ pub(super) struct BlendingInput<'a> {
     pub blend_if_entries: Option<&'a [Entry<usize>]>,
     /// The blend modes the Blend Mode select offers; a separator entry divides the groups.
     pub blend_modes: &'a [Entry<String>],
+    /// The Blend If ramps' end colours by entry position, the key of the "Blend If:" select's labels; an entry past
+    /// the end ramps to white.
+    pub blend_if_ramp_ends: &'a [Srgba],
 }
 
 /// What the Blending Options page reports in one pass.
@@ -110,8 +114,9 @@ impl BlendingOp {
 ///   checks in Photoshop's order (Blend Interior Effects as Group, Blend Clipped Layers as Group, Transparency Shapes
 ///   Layer, Layer Mask Hides Effects, Vector Mask Hides Effects).
 /// - Blend If (hidden with no entries listed): the "Blend If:" select ([`blend_if_select_entries`] lists and names
-///   the entries), then for This Layer and Underlying Layer a [`BlendIfBar`] with its readout. The bars edit the
-///   entry `input.blend_if_channel` when it is listed; otherwise the first listed entry with host entries, or the last
+///   the entries), then for This Layer and Underlying Layer a [`BlendIfBar`] with its readout, both ramping to the
+///   shown entry's colour in `input.blend_if_ramp_ends` (white without one). The bars edit the entry
+///   `input.blend_if_channel` when it is listed; otherwise the first listed entry with host entries, or the last
 ///   entry without them.
 ///
 /// Every control shows the style's value and reports its edit; the page maps the edits of the pass to edits of
@@ -216,10 +221,11 @@ pub(super) fn blending_page(ui: &mut Ui, input: &BlendingInput<'_>) -> BlendingO
                         out.borrow_mut().blend_if_channel = Some(index);
                     }
                 });
+                let ramp_end = input.blend_if_ramp_ends.get(shown).copied().unwrap_or(Srgba::WHITE);
                 for (caption, underlying) in [(&words.this_layer, false), (&words.underlying_layer, true)] {
                     let range = if underlying { entry.underlying } else { entry.this_layer };
                     Stack::new().id_salt(("blendIf", shown, underlying)).show(ui, |ui, _| {
-                        let edit = BlendIfBar::new(caption.clone(), Bind::given(range)).show(ui);
+                        let edit = BlendIfBar::new(caption.clone(), Bind::given(range)).ramp_end(ramp_end).show(ui);
                         push(style_edit(&edit, style, |v: &BlendIfRange| {
                             StyleOp::Blending(BlendingOp::BlendIf { entry: shown, underlying, range: *v })
                         }));
