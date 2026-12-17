@@ -126,7 +126,8 @@ pub(super) fn globals(scene: &MeshScene, plan: &Plan) -> BitWriter {
         w.uint(pairs + g + 1);
         w.bit(false).bit(false).bit(false).bit(false);
     }
-    // Fill patterns, reference coordinate systems, user data.
+    // Fill patterns, reference coordinate systems, then the user data every
+    // file-structure entity ends with: a zero bit count, no stream [WD 8.6, 9.1].
     w.uint(0).uint(0).uint(0);
     w
 }
@@ -192,10 +193,10 @@ fn part(w: &mut BitWriter, scene: &MeshScene, plan: &Plan, m: usize, tess: &mut 
         graphics(w, None, ids.next(), plan.style_of(scene, p));
         *tess += 1;
         // No local coordinate system; tessellation (biased); not closed;
-        // no user data.
+        // empty user data [WD 8.6].
         w.uint(0).uint(*tess).bit(false).uint(0);
     }
-    // Markups (4 lists), views, user data.
+    // Markups (4 lists), views, empty user data [WD 8.6].
     w.uint(0).uint(0).uint(0).uint(0).uint(0).uint(0);
 }
 
@@ -217,7 +218,7 @@ fn occurrence(w: &mut BitWriter, scene: &MeshScene, plan: &Plan, o: &super::vali
         transformation(w, &m);
     }
     // No entity references, markups (4 lists), views, no entity filter,
-    // display filters, scene display parameters, user data.
+    // display filters, scene display parameters, empty user data [WD 8.6].
     w.uint(0).uint(0).uint(0).uint(0).uint(0).uint(0);
     w.bit(false).uint(0).uint(0).uint(0);
 }
@@ -284,7 +285,7 @@ pub(super) fn model_file(scene: &MeshScene, plan: &Plan, structure: UniqueId) ->
         w.uint(c);
     }
     // Root occurrence, the last (biased), active; file structure 0's index
-    // in the model file; no user data.
+    // in the model file; empty user data [WD 8.6].
     w.uint(plan.occurrences.len() as u32).bit(true).uint(0).uint(0);
     w
 }

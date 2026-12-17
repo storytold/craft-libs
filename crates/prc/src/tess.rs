@@ -26,6 +26,7 @@ const TESS_3D_WIRE: u32 = 175;
 const TESS_MARKUP: u32 = 176;
 
 /// prc-rs: `origin` exists in a compressed tessellation from this version (pdf-issues #705).
+/// The WD documents the 8137 layout only [WD 7.8.9.7]; the three thresholds below are prc-rs's.
 const ORIGIN_FROM: u32 = 7031;
 /// prc-rs: `has_loops` exists from this file-structure authoring version.
 const HAS_LOOPS_FROM: u32 = 7039;
@@ -181,7 +182,8 @@ impl Ctx<'_, '_> {
     /// budget before they are allocated; with `keep` false they are read past and none is stored.
     fn vertex_colors(&mut self, count: usize, in_wire: bool, keep: bool) -> Result<Vec<[u8; 4]>, PrcError> {
         let rgba = self.r.bit()?;
-        // prc-rs: `is_segment_color` exists only inside a wire.
+        // prc-rs: `is_segment_color` exists only inside a wire. The WD's table lists it in
+        // every VertexColors [WD 7.8.7.2] but defines it by the wire's points only.
         let per_segment = in_wire && self.r.bit()?;
         if self.r.bit()? {
             return Err(PrcError::Unsupported("optimised vertex colours"));
