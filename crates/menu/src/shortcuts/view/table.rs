@@ -617,7 +617,9 @@ impl CommandRow<'_> {
         // One node stands for the shortcut cell, keyed `<dialog key>.cell.<command key>`: the recorder while the cell
         // records, else its first chip (None when it has none), whose press records over it. The hold cell has no key.
         let cell_key = (!hold).then(|| self.env.cells_key.as_deref().map(|cells| craft_ui::runtime::access::part_key(cells, &line.key))).flatten();
-        let records = cells.iter().any(|(_, _, recording_here)| *recording_here);
+        // While any of the command's lines records into its shortcut cell, the recorder alone carries the key.
+        let records = !hold
+            && self.env.recording.as_ref().is_some_and(|(target, _)| matches!(target, Target::Cell { command, .. } if *command == line.command));
         let chip_key = |n: usize| cell_key.clone().filter(|_| !records && n == 0);
         for &(n, chip, recording_here) in &cells {
             let shown = match (&recording, recording_here) {
@@ -747,7 +749,14 @@ pub(super) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogS
     let mut selection = Selection::new(position.into_iter().collect(), position, position);
     let reveal = if state.reveal { position } else { None };
     let source = Lines(&built.lines);
-    let stamp = stamp_of(&state.area, &state.query, &format!("{:?}", state.filter));
+    let mut stamp = stamp_of(&state.area, &state.query, &format!("{:?}", state.filter));
+    // With a line per shortcut, a key the selected command gains or loses moves the lines after it: the lead starts over
+    // from the selection, so Enter and Delete keep acting on the selected command and not on the line that moved up.
+    if rows::app_area(env.options, &state.area).is_some_and(|area| area.key_rows)
+        && let Some(command) = state.selected.as_ref()
+    {
+        stamp ^= (env.keymap.bindings(command).len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
     // An app's own category with no commands of its own says so; a query or filter that left nothing says that instead.
     let empty = if built.category_empty { words.no_commands_in_this_category_yet.clone() } else { words.no_matching_commands.clone() };
     let mut table = ShortcutTable::new(words.commands.clone(), columns, &built.lines)
