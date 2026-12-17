@@ -6,7 +6,8 @@ use craft_layers::ui::filter::{FilterBy, LayerFilter};
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::panel::{LayersEvent, LayersPanel};
 use craft_layers::ui::tree::{LayerPart, LayerSelection};
-use craft_ui::contract::{Bind, Tracked};
+use craft_ui::contract::{Bind, Tracked, Validity};
+use craft_ui::runtime::env::Message;
 use craft_ui::testing::{Fixture, trial};
 use egui::Vec2;
 use std::cell::{Cell, RefCell};
@@ -30,12 +31,13 @@ struct Rig {
 
 /// The artboard tree filtered by Group, the switch on and bound; see [`rig_with`].
 fn rig() -> Rig {
-    rig_with(true)
+    rig_with(true, false)
 }
 
 /// The artboard tree filtered by Group, the switch on. `bound`: the switch writes through its binding; otherwise the
-/// host passes it as a given value and stores the panel's reported toggle after the pass.
-fn rig_with(bound: bool) -> Rig {
+/// host passes it as a given value and stores the panel's reported toggle after the pass. `refuse_on`: the binding's
+/// check refuses turning the switch on.
+fn rig_with(bound: bool, refuse_on: bool) -> Rig {
     let tree = Rc::new(RefCell::new(Tracked::new(FakeLayers::boards())));
     let filter = Rc::new(RefCell::new({
         let mut filter = LayerFilter::default();
@@ -51,6 +53,8 @@ fn rig_with(bound: bool) -> Rig {
         let (mut filter, mut on) = (by.borrow_mut(), switch.borrow_mut());
         let given = *on;
         let switch = if bound { Bind::bound(&mut *on) } else { Bind::given(given) };
+        let switch =
+            if refuse_on { switch.check(|on: &bool| if *on { Validity::Refuse(Message::new("Not now")) } else { Validity::Ok }) } else { switch };
         let out = LayersPanel::new(&*tree).filter(Bind::bound(&mut *filter)).filter_switch(switch).show(ui);
         if let Some(now) = out.filter_switched {
             told.set(Some(now));
@@ -117,7 +121,27 @@ fn switching_on_deselects_what_the_filter_hides() {
 /// The same through a switch the host passes as a given value: the toggle counts in the pass it happens.
 #[trial]
 fn switching_on_a_given_switch_deselects_what_the_filter_hides() {
-    switching_on_deselects(rig_with(false));
+    switching_on_deselects(rig_with(false, false));
+}
+
+/// A toggle the switch's check refuses changes nothing: the switch stays off, every row stays listed, and no layer is
+/// deselected.
+#[trial]
+fn a_refused_switch_on_lists_and_deselects_nothing() {
+    let mut rig = rig_with(true, true);
+    rig.toggle();
+    assert!(!*rig.on.borrow(), "turning off is allowed");
+    let (loose, oak) = (rig.id("Loose"), rig.id("Oak"));
+    rig.tree.borrow_mut().selection = LayerSelection::new(vec![oak, loose], Some(loose), LayerPart::Pixels);
+    rig.fixture.idle(3);
+    rig.selects();
+    let all = rig.rows();
+    rig.switched.set(None);
+    rig.toggle();
+    assert!(!*rig.on.borrow(), "the check keeps the switch off");
+    assert_eq!(rig.switched.get(), None, "no toggle is reported");
+    assert_eq!(rig.rows(), all, "every row stays listed");
+    assert!(rig.selects().is_empty(), "nothing is deselected");
 }
 
 fn switching_on_deselects(mut rig: Rig) {

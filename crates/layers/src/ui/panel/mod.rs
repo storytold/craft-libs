@@ -638,12 +638,22 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
                         filter_focused.set(focused);
                         // A switch turned on applies the filter, which deselects what it hides as an edit does.
                         for edit in switch_edits {
-                            let on = edit.value().copied();
-                            edited |= on == Some(true);
-                            filter_switched.set(on);
+                            let Some(&proposed) = edit.value() else { continue };
+                            // The binding's check decides first: a refused toggle, or one fixed back to the value the
+                            // switch holds, changes neither the rows nor the selection.
+                            let on = match filter_switch.as_mut().map(|bind| bind.reborrow().validity(&proposed)) {
+                                Some(craft_ui::contract::Validity::Refuse(_)) => continue,
+                                Some(craft_ui::contract::Validity::Fix(fixed)) => fixed,
+                                _ => proposed,
+                            };
                             if let Some(bind) = filter_switch.as_mut() {
                                 bind.reborrow().write(stack, &edit);
                             }
+                            if on != proposed {
+                                continue;
+                            }
+                            edited |= on;
+                            filter_switched.set(Some(on));
                         }
                         for edit in filter_edits {
                             edited = true;
