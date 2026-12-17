@@ -131,6 +131,10 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             let (first, last) = whole_bounds(rule.low, rule.high);
             if first > last {
                 if !open || opening {
+                    // An outside close can dispose of the popup before this pass sees the lost bounds.
+                    if restores {
+                        Self::settle_slider_close(ui, cx, popup);
+                    }
                     popup.close(cx);
                     return;
                 }
@@ -207,22 +211,12 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             ui.show(popup, overlay, slider)
         };
         if bounds_lost {
-            let adopted = std::mem::take(&mut cx.memory::<AdoptedSliderGesture>().0);
             let overlay_escape = ui.closing(popup) == Some(CloseReason::Escape);
             let cancellation = edit.iter().flat_map(|edit| edit.events.iter()).find_map(|event| match event {
                 EditEvent::Cancel { reason, .. } => Some(*reason),
                 _ => None,
             });
-            if (restores || adopted) && matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update)) {
-                if let Some(reason) = cancellation.or((restores && overlay_escape).then_some(CancelReason::Escape)) {
-                    cx.cancel(reason);
-                } else {
-                    cx.commit_and_block_held_scrub();
-                }
-            }
-            if overlay_escape && !restores {
-                self.restore_before_step(cx);
-            }
+            self.finish_slider_without_bounds(cx, restores, overlay_escape, cancellation);
             popup.close_and_refresh(cx);
             return;
         }
@@ -308,6 +302,26 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             return;
         }
         Self::settle_slider_close(ui, cx, popup);
+    }
+
+    fn finish_slider_without_bounds(
+        &mut self,
+        cx: &mut Cx<'_, Self>,
+        restores: bool,
+        overlay_escape: bool,
+        cancellation: Option<CancelReason>,
+    ) {
+        let adopted = std::mem::take(&mut cx.memory::<AdoptedSliderGesture>().0);
+        if (restores || adopted) && matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update)) {
+            if let Some(reason) = cancellation.or((restores && overlay_escape).then_some(CancelReason::Escape)) {
+                cx.cancel(reason);
+            } else {
+                cx.commit_and_block_held_scrub();
+            }
+        }
+        if overlay_escape && !restores {
+            self.restore_before_step(cx);
+        }
     }
 
     fn settle_slider_close(ui: &OverlayUi<'_>, cx: &mut Cx<'_, Self>, popup: PopupHandle) {
