@@ -1,3 +1,4 @@
+use super::index::segment_footprint;
 use super::map::build;
 use super::*;
 
@@ -256,76 +257,219 @@ fn crossings(
     Ok(out)
 }
 
-/// Most grid cells one segment is listed in by [`SegGrid`]; a longer one is tried for every point.
-const GAP_GRID_SPAN: i64 = 1024;
+/// Most pieces about a cell long that [`SegGrid`] cuts a segment into at first; a longer segment
+/// is listed in the cells of a coarser level of the grid.
+const GAP_GRID_PIECES: f64 = 1024.0;
 
 /// The farthest cell from the grid's origin, on each axis, that [`SegGrid`] numbers a point in.
 const GAP_GRID_LIMIT: f64 = 1_048_576.0;
 
-/// The segments of [`find_gaps`]' tracks by the cells of a square grid that their bounds cover.
+/// Most cell listings [`SegGrid`] holds, or four for each segment where that is more.
+const GAP_GRID_ENTRIES: usize = 1 << 20;
+
+/// A listing of [`SegGrid`]: (level, column, row) of a cell, and (track, segment) of a segment it
+/// holds.
+type Listing = ((usize, i64, i64), (usize, usize));
+
+/// A segment as [`SegGrid::new`] lists it: (track, segment), the segment, and its bounds widened
+/// by [`rounding`].
+type GridSeg<'a> = ((usize, usize), &'a PathSeg, kurbo::Rect);
+
+/// How far rounding can move a point computed on the segment `s` with bounds `b`, on each axis. A
+/// curve takes 16 float steps at the largest coordinate of `b` on both axes. A line computes each
+/// coordinate from its ends' coordinates on that axis alone, so it takes 16 float steps at the
+/// largest of those, and none on an axis where its ends have the same coordinate.
+fn rounding(s: &PathSeg, b: kurbo::Rect) -> kurbo::Vec2 {
+    let steps = |v: f64| 16.0 * f64::EPSILON * v;
+    match s {
+        PathSeg::Line(l) => {
+            let axis = |a: f64, z: f64| if a == z { 0.0 } else { steps(a.abs().max(z.abs())) };
+            kurbo::Vec2::new(axis(l.p0.x, l.p1.x), axis(l.p0.y, l.p1.y))
+        }
+        _ => {
+            let m = steps(b.x0.abs().max(b.x1.abs()).max(b.y0.abs()).max(b.y1.abs()));
+            kurbo::Vec2::new(m, m)
+        }
+    }
+}
+
+/// The segments of [`find_gaps`]' tracks by the cells of square grids that they cross. Level `l`
+/// of the grid has cells `2^l` times as wide as level 0's. Each segment is listed in the finest
+/// level where it is at most a set number of that level's cells long, under the cells of its
+/// pieces about a cell long ([`segment_footprint`]), each widened by [`rounding`].
 struct SegGrid {
     origin: Point,
     cell: f64,
-    /// (track, segment) by cell.
-    cells: HashMap<(i64, i64), Vec<(usize, usize)>>,
-    /// Segments whose bounds cover more than [`GAP_GRID_SPAN`] cells, near every point.
+    /// Every listing, in order.
+    listings: Vec<Listing>,
+    /// Where the listings of each level start in `listings`, then their number.
+    levels: Vec<usize>,
+    /// Segments whose widened bounds are not finite, or that would take the grid past its cap,
+    /// near every point.
     wide: Vec<(usize, usize)>,
 }
 
 impl SegGrid {
-    fn new(tracks: &[Track], origin: Point, cell: f64) -> Self {
-        let mut grid = Self { origin, cell, cells: HashMap::new(), wide: vec![] };
+    /// The grid of the segments of `tracks` with level-0 cells `cell` wide, counted from `origin`,
+    /// holding at most `entries` cell listings, or four for each segment where that is more. Each
+    /// segment is listed in the finest level where its bounds are at most [`GAP_GRID_PIECES`] cells
+    /// wide and high; while that takes more listings than allowed, the number of cells allowed is
+    /// divided by 4, down to 1/4. A segment no wider or higher than a quarter of a cell lies within
+    /// at most two cells on each axis, rounding included, so at 1/4 the listings fit unless the
+    /// widths of coarser levels overflow.
+    fn new(tracks: &[Track], origin: Point, cell: f64, entries: usize) -> Self {
+        let mut grid = Self { origin, cell, listings: vec![], levels: vec![0], wide: vec![] };
+        let mut segs: Vec<GridSeg> = vec![];
         for (j, t) in tracks.iter().enumerate() {
             for (k, s) in t.segs.iter().enumerate() {
                 let b = s.bounding_box();
-                let ((x0, y0), (x1, y1)) = (grid.cell_of(Point::new(b.x0, b.y0)), grid.cell_of(Point::new(b.x1, b.y1)));
-                if (x1 - x0 + 1).saturating_mul(y1 - y0 + 1) > GAP_GRID_SPAN {
+                let m = rounding(s, b);
+                let b = b.inflate(m.x, m.y);
+                if [b.x0, b.y0, b.x1, b.y1, b.width(), b.height()].iter().all(|v| v.is_finite()) {
+                    segs.push(((j, k), s, b));
+                } else {
                     grid.wide.push((j, k));
-                    continue;
-                }
-                for x in x0..=x1 {
-                    for y in y0..=y1 {
-                        grid.cells.entry((x, y)).or_default().push((j, k));
-                    }
                 }
             }
         }
+        let cap = entries.max(segs.len().saturating_mul(4));
+        // Each try counts the listings without storing any, and stops counting past the cap.
+        let mut most = GAP_GRID_PIECES;
+        while most > 0.25 && grid.count(&segs, most, cap) > cap {
+            most /= 4.0;
+        }
+        for &(at, s, b) in &segs {
+            let level = grid.level(b, most);
+            // Where the coarsest level is not wide enough, a segment that would take the grid past
+            // the cap is near every point instead.
+            let Some(cells) = grid.cells_under(s, b, level, cap.saturating_sub(grid.listings.len())) else {
+                grid.wide.push(at);
+                continue;
+            };
+            grid.listings.extend(cells.into_iter().map(|(x, y)| ((level, x, y), at)));
+        }
+        grid.listings.sort_unstable();
+        let top = grid.listings.last().map_or(0, |l| l.0.0 + 1);
+        grid.levels = (0..=top).map(|level| grid.listings.partition_point(|l| l.0.0 < level)).collect();
         grid
     }
 
-    /// The cell `p` is in, counted from the origin (at most [`GAP_GRID_LIMIT`] cells away on each
-    /// axis).
+    /// How many cell listings `segs` take when each is listed at [`Self::level`] for `most`, or a
+    /// number past `cap` once the count passes it.
+    fn count(&self, segs: &[GridSeg], most: f64, cap: usize) -> usize {
+        let mut n = 0usize;
+        for &(_, s, b) in segs {
+            match self.cells_under(s, b, self.level(b, most), cap - n) {
+                Some(cells) => n += cells.len(),
+                None => return cap.saturating_add(1),
+            }
+        }
+        n
+    }
+
+    /// The finest level where the bounds `b` are at most `most` cells wide and high.
+    fn level(&self, b: kurbo::Rect, most: f64) -> usize {
+        let size = b.width().max(b.height());
+        let mut level = 0;
+        // A size that is not a number goes to the coarsest level.
+        while (size.is_nan() || size > most * self.width(level)) && self.width(level + 1).is_finite() {
+            level += 1;
+        }
+        level
+    }
+
+    /// The cells of `level` that the pieces of the segment `s`, with bounds `b` widened by
+    /// [`rounding`], cover, each once. Each piece is widened by the same amounts and kept within
+    /// `b`. When a piece's bounds are not finite, or a cell is no wider than twice the larger
+    /// amount, the segment takes the cells of `b` alone. `None` when the pieces would list more than
+    /// `limit` cells, counted before any is listed.
+    fn cells_under(&self, s: &PathSeg, b: kurbo::Rect, level: usize, limit: usize) -> Option<Vec<(i64, i64)>> {
+        let (w, m) = (self.width(level), rounding(s, b));
+        let finite = |r: &kurbo::Rect| [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite());
+        let mut pieces = if 2.0 * m.x.max(m.y) >= w { vec![b] } else { segment_footprint(&b, s, w) };
+        if pieces.iter().all(finite) {
+            for r in &mut pieces {
+                *r = r.inflate(m.x, m.y).intersect(b);
+            }
+        } else {
+            pieces = vec![b];
+        }
+        let mut out = vec![];
+        for r in pieces {
+            let ((x0, y0), (x1, y1)) = (self.cell_at(Point::new(r.x0, r.y0), level), self.cell_at(Point::new(r.x1, r.y1), level));
+            let cells = usize::try_from(x1 - x0 + 1).unwrap_or(0).saturating_mul(usize::try_from(y1 - y0 + 1).unwrap_or(0));
+            if out.len().saturating_add(cells) > limit {
+                return None;
+            }
+            out.extend((x0..=x1).flat_map(|x| (y0..=y1).map(move |y| (x, y))));
+        }
+        out.sort_unstable();
+        out.dedup();
+        Some(out)
+    }
+
+    /// The width of a cell of `level`.
+    fn width(&self, level: usize) -> f64 {
+        self.cell * 2f64.powi(i32::try_from(level).unwrap_or(i32::MAX))
+    }
+
+    /// How many cell listings the grid holds.
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.listings.len()
+    }
+
+    /// The level-0 cell `p` is in, counted from the origin (at most [`GAP_GRID_LIMIT`] cells away on
+    /// each axis).
     fn cell_of(&self, p: Point) -> (i64, i64) {
-        let at = |v: f64, o: f64| ((v - o) / self.cell).floor().clamp(-GAP_GRID_LIMIT, GAP_GRID_LIMIT) as i64;
+        self.cell_at(p, 0)
+    }
+
+    /// The cell of `level` that `p` is in, counted from the origin (at most [`GAP_GRID_LIMIT`] cells
+    /// away on each axis).
+    fn cell_at(&self, p: Point, level: usize) -> (i64, i64) {
+        let w = self.width(level);
+        let at = |v: f64, o: f64| ((v - o) / w).floor().clamp(-GAP_GRID_LIMIT, GAP_GRID_LIMIT) as i64;
         (at(p.x, self.origin.x), at(p.y, self.origin.y))
     }
 
-    /// The segments whose bounds come within `r` of `p` (and some farther ones), each once, in
-    /// track order.
+    /// The listings of the cells within `r` of `p`, a column of cells of one level at a time, with
+    /// the number of cells in the column.
+    fn listed(&self, p: Point, r: f64) -> impl Iterator<Item = (&[Listing], usize)> {
+        self.levels.windows(2).enumerate().filter(|(_, at)| at[0] < at[1]).flat_map(move |(level, at)| {
+            let of_level = self.listings.get(at[0]..at[1]).unwrap_or_default();
+            let ((x0, y0), (x1, y1)) = (self.cell_at(Point::new(p.x - r, p.y - r), level), self.cell_at(Point::new(p.x + r, p.y + r), level));
+            (x0..=x1).map(move |x| {
+                let start = of_level.partition_point(|l| l.0 < (level, x, y0));
+                let end = of_level.partition_point(|l| l.0 <= (level, x, y1));
+                (of_level.get(start..end).unwrap_or_default(), usize::try_from(y1 - y0 + 1).unwrap_or(0))
+            })
+        })
+    }
+
+    /// The segments that come within `r` of `p` (and some farther ones), each once, in track order.
     fn near(&self, p: Point, r: f64) -> Vec<(usize, usize)> {
         let mut out = self.wide.clone();
-        let ((x0, y0), (x1, y1)) = (self.cell_of(Point::new(p.x - r, p.y - r)), self.cell_of(Point::new(p.x + r, p.y + r)));
-        for x in x0..=x1 {
-            for y in y0..=y1 {
-                out.extend(self.cells.get(&(x, y)).into_iter().flatten());
-            }
-        }
+        out.extend(self.listed(p, r).flat_map(|(run, _)| run.iter().map(|l| l.1)));
         out.sort_unstable();
         out.dedup();
         out
     }
 
-    /// [`Self::near`], after charging a unit of `left` for each listing it reads, a segment once for
-    /// each cell that lists it.
+    /// [`Self::near`], after charging a unit of `left` for each segment it finds, once however many
+    /// of the cells it reads list that segment. A cell lists a segment at most once, so reading `n`
+    /// listings of `c` cells finds at least `n / c` segments; when that is more than `left`, the
+    /// lookup fails before it reads them. The callers' `r` is at most `GAP_DETOUR + 1` cells of
+    /// level 0, so `c` is at most a fixed number for each level.
     fn near_charged(&self, p: Point, r: f64, left: &mut usize) -> Result<Vec<(usize, usize)>, TooManyPieces> {
-        gap_work(left, self.wide.len())?;
-        let ((x0, y0), (x1, y1)) = (self.cell_of(Point::new(p.x - r, p.y - r)), self.cell_of(Point::new(p.x + r, p.y + r)));
-        for x in x0..=x1 {
-            for y in y0..=y1 {
-                gap_work(left, self.cells.get(&(x, y)).map_or(0, Vec::len))?;
-            }
+        // `wide` counts as one more cell.
+        let (n, c) = self.listed(p, r).fold((self.wide.len(), 1usize), |(n, c), (run, h)| (n.saturating_add(run.len()), c.saturating_add(h)));
+        if n > left.saturating_mul(c) {
+            return Err(TooManyPieces);
         }
-        Ok(self.near(p, r))
+        let out = self.near(p, r);
+        gap_work(left, out.len())?;
+        Ok(out)
     }
 }
 
@@ -455,16 +599,23 @@ pub fn try_find_gaps(shapes: &[Shape], max_gap: f64) -> Result<Vec<[Point; 2]>, 
 }
 
 fn find_gaps_with_limit(shapes: &[Shape], max_gap: f64, checked: bool) -> Result<Vec<[Point; 2]>, TooManyPieces> {
-    find_gaps_with_work(shapes, max_gap, checked, &mut [CLOSED_GAP_WORK, LOOSE_GAP_WORK])
+    find_gaps_with_work(shapes, max_gap, checked, &mut [CLOSED_GAP_WORK, LOOSE_GAP_WORK], GAP_GRID_ENTRIES)
 }
 
 /// [`find_gaps_with_limit`] with the work budgets of the closed-contour search and the loose-end
-/// search in `left`, which keeps what each search leaves of its own.
-fn find_gaps_with_work(shapes: &[Shape], max_gap: f64, checked: bool, left: &mut [usize; 2]) -> Result<Vec<[Point; 2]>, TooManyPieces> {
+/// search in `left`, which keeps what each search leaves of its own, and a grid of at most
+/// `entries` cell listings.
+fn find_gaps_with_work(
+    shapes: &[Shape],
+    max_gap: f64,
+    checked: bool,
+    left: &mut [usize; 2],
+    entries: usize,
+) -> Result<Vec<[Point; 2]>, TooManyPieces> {
     if !(max_gap.is_finite() && max_gap > 0.0) {
         return Ok(vec![]);
     }
-    let (tracks, grid, eps) = gap_tracks(shapes, max_gap);
+    let (tracks, grid, eps) = gap_tracks(shapes, max_gap, entries);
     let [closed_left, loose_left] = left;
     let mut gaps = match closed_gaps(&tracks, grid.as_ref(), max_gap, eps, closed_left) {
         Ok(gaps) => gaps,
@@ -486,16 +637,38 @@ fn find_gaps_with_work(shapes: &[Shape], max_gap: f64, checked: bool, left: &mut
 }
 
 /// The subpaths of `shapes` as [`find_gaps`] searches them, a grid of their segments when any of
-/// them is open, and the distance within which two points count as one.
-fn gap_tracks(shapes: &[Shape], max_gap: f64) -> (Vec<Track>, Option<SegGrid>, f64) {
+/// them is open (holding at most `entries` cell listings), and the distance within which two points
+/// count as one.
+fn gap_tracks(shapes: &[Shape], max_gap: f64, entries: usize) -> (Vec<Track>, Option<SegGrid>, f64) {
     let tracks: Vec<Track> = shapes.iter().flat_map(|s| &s.path.subpaths).filter_map(Track::new).collect();
     let eps = (max_gap * 1e-4).max(1e-6);
-    // The grid cells are as wide as the gap, or 1/4096 of the art where that is wider.
+    // The finest grid cells are as wide as the gap, or 1/4096 of the art where that is wider.
     let grid = tracks.iter().any(|t| !t.closed).then(|| {
         let bounds = tracks.iter().map(|t| t.bounds).reduce(|a, b| a.union(b)).unwrap_or_default();
-        SegGrid::new(&tracks, bounds.origin(), max_gap.max(bounds.width().max(bounds.height()) / 4096.0))
+        SegGrid::new(&tracks, bounds.origin(), max_gap.max(bounds.width().max(bounds.height()) / 4096.0), entries)
     });
     (tracks, grid, eps)
+}
+
+/// The gap search of [`gap_search_work`] with a grid of at most `entries` cell listings, and the
+/// number of cell listings and of levels of that grid and the work of looking up the segments
+/// within `max_gap` of `p` in it.
+#[cfg(test)]
+pub(super) fn gap_grid(shapes: &[Shape], max_gap: f64, entries: usize, p: Point) -> (Result<Vec<[Point; 2]>, TooManyPieces>, [usize; 4]) {
+    let mut left = [CLOSED_GAP_WORK, LOOSE_GAP_WORK];
+    let gaps = find_gaps_with_work(shapes, max_gap, true, &mut left, entries);
+    let (_, grid, _) = gap_tracks(shapes, max_gap, entries);
+    let Some(grid) = grid else { return (gaps, [0; 4]) };
+    let mut near = LOOSE_GAP_WORK;
+    let read = grid.near_charged(p, max_gap, &mut near).map_or(usize::MAX, |_| LOOSE_GAP_WORK - near);
+    (gaps, [grid.len(), grid.levels.len().saturating_sub(1), LOOSE_GAP_WORK - left[1], read])
+}
+
+/// The segments that the grid [`find_gaps`] builds for `max_gap` lists within `r` of `p`.
+#[cfg(test)]
+pub(super) fn gap_grid_near(shapes: &[Shape], max_gap: f64, p: Point, r: f64) -> Vec<(usize, usize)> {
+    let (_, grid, _) = gap_tracks(shapes, max_gap, GAP_GRID_ENTRIES);
+    grid.map(|g| g.near(p, r)).unwrap_or_default()
 }
 
 /// Adds the loose-end gaps of `tracks` to `gaps`, which holds the closed-contour gaps. Each
@@ -535,7 +708,7 @@ fn loose_gaps(tracks: &[Track], grid: &SegGrid, max_gap: f64, eps: f64, gaps: &m
 #[cfg(test)]
 pub(super) fn gap_search_work(shapes: &[Shape], max_gap: f64) -> (Result<Vec<[Point; 2]>, TooManyPieces>, [usize; 2]) {
     let mut left = [CLOSED_GAP_WORK, LOOSE_GAP_WORK];
-    let gaps = find_gaps_with_work(shapes, max_gap, true, &mut left);
+    let gaps = find_gaps_with_work(shapes, max_gap, true, &mut left, GAP_GRID_ENTRIES);
     (gaps, [CLOSED_GAP_WORK - left[0], LOOSE_GAP_WORK - left[1]])
 }
 
@@ -543,7 +716,7 @@ pub(super) fn gap_search_work(shapes: &[Shape], max_gap: f64) -> (Result<Vec<[Po
 /// it charges, with the grid and tolerance [`find_gaps`] uses for `max_gap`.
 #[cfg(test)]
 pub(super) fn contact_work(shapes: &[Shape], p: Point, max_gap: f64) -> Result<(usize, usize), TooManyPieces> {
-    let (tracks, grid, eps) = gap_tracks(shapes, max_gap);
+    let (tracks, grid, eps) = gap_tracks(shapes, max_gap, GAP_GRID_ENTRIES);
     let Some(grid) = grid else { return Ok((0, 0)) };
     let mut left = CLOSED_GAP_WORK;
     let places = contacts(&tracks, &grid, p, eps, &mut left)?;
