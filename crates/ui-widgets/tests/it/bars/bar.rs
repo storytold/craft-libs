@@ -137,7 +137,7 @@ fn an_over_picture_bar_and_a_painted_hint_share_their_surface() {
         *shown_hint.borrow_mut() = Some(look);
     });
     for mode in [Mode::Light, Mode::Dark] {
-        fixture.theme(mode, Contrast::Standard).settle();
+        fixture.rounded_theme().theme(mode, Contrast::Standard).settle();
         let styles = fixture.styles_of(std::any::type_name::<Bar<'static>>());
         let hint = hint_look.borrow();
         let hint = hint.as_ref().expect("the hint resolved its surface");

@@ -267,7 +267,7 @@ fn shown(rounded: bool) -> Vec<(Rect, egui::Shape)> {
         let _ = DockArea::new("Dock", Bind::bound(&mut shown), &specs, &mut panels, config).show(ui);
         *workspace.borrow_mut() = shown;
     });
-    fixture.room(Vec2::new(600.0, 600.0));
+    fixture.rounded_theme().room(Vec2::new(600.0, 600.0));
     fixture.settle();
     fixture.frame_clipped_shapes()
 }

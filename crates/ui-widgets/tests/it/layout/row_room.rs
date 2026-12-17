@@ -94,7 +94,7 @@ fn labelled_row(width: f32) -> [Rect; 4] {
             out.set([field.output.rect, text, choose, another]);
         });
     });
-    fixture.room(Vec2::new(width, 400.0)).settle();
+    fixture.rounded_theme().room(Vec2::new(width, 400.0)).settle();
     seen.get()
 }
 
