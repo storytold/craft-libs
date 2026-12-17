@@ -100,6 +100,10 @@ pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, spec: &Spec<'_>, 
     if let Some(size) = spec.max_size {
         builder = builder.with_max_inner_size(size);
     }
+    // A window fixed at one size has nothing to maximize to: Windows and the Wayland title bar would still offer it.
+    if !spec.resizable && spec.max_size.is_some() && spec.min_size == spec.max_size {
+        builder = builder.with_maximize_button(false);
+    }
     if let Some(pos) = spec.pos {
         builder = builder.with_position(pos);
     }

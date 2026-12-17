@@ -2942,6 +2942,31 @@ fn a_content_sized_dialog_in_its_own_window_keeps_its_size() {
     assert_eq!(size(), settled, "the window keeps its size from frame to frame");
 }
 
+/// A dialog in a window of its own that is not resizable is fixed at its content's size: the least and the largest
+/// size the window is sent are that size, from the frame it opens on. With the overlay's limits, the window system
+/// offered resizing and maximizing, and an open window was sent an unbounded largest size.
+#[trial]
+fn a_dialog_window_that_is_not_resizable_is_fixed_at_its_content_size() {
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    windows.child_info(window_at(Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(900.0, 700.0))));
+    let first = options_window_frame(&windows, false);
+    let (window, builder) =
+        first.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Options")).expect("the dialog opened a window");
+    let window = *window;
+    let opening = builder.inner_size.expect("the window opens at a size");
+    assert_eq!(builder.resizable, Some(false), "the user does not resize the window");
+    assert_eq!((builder.min_inner_size, builder.max_inner_size), (Some(opening), Some(opening)), "the window is fixed at its size");
+    assert_eq!(builder.maximize_button, Some(false), "the window offers no maximize");
+    for _ in 0..12 {
+        let out = options_window_frame(&windows, false);
+        for (_, command) in out.commands.iter().filter(|(id, _)| *id == window) {
+            if let egui::ViewportCommand::MinInnerSize(size) | egui::ViewportCommand::MaxInnerSize(size) = command {
+                assert_eq!(*size, opening, "the window stays fixed at its size: {command:?}");
+            }
+        }
+    }
+}
+
 /// A resizable dialog in a window of its own opens at its content's size, which is the least the window may be
 /// resized to; the user enlarges it, the dialog fills it, and the window keeps the user's size.
 #[trial]

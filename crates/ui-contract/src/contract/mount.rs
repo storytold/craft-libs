@@ -388,13 +388,20 @@ impl Host for ViewportHost {
         let measured =
             || if full_window { Some(ctx.content_rect().size()) } else { layout_memory::read(&ctx, crate::contract::steps::window_size_key(id)) };
         let limits = self.overlay.size_limits;
-        // A resizable window sized by its content opens at that size and never gets smaller than it: the user enlarges
-        // it, and the container fills it.
-        let least = match (self.overlay.fit, window_sized_by_content(&self.overlay)) {
-            (overlay::OverlayFit::Resizable, true) => measured().map_or(limits.min, |natural| natural.max(limits.min)),
-            _ => limits.min,
+        let natural = window_sized_by_content(&self.overlay).then(measured).flatten();
+        let (least, most) = match natural {
+            // A window sized by its content that nothing resizes is fixed at that size: its least and largest size are
+            // that size, so the window system offers no resize and no maximize. The OS window would otherwise take the
+            // limits from the overlay, and an open window with no largest size is sent an unbounded one.
+            Some(natural) if self.overlay.resize.edges == ResizeEdges::NONE => (natural, Some(natural)),
+            // A resizable window sized by its content opens at that size and never gets smaller than it: the user
+            // enlarges it, and the container fills it.
+            Some(natural) if self.overlay.fit == overlay::OverlayFit::Resizable => {
+                let least = natural.max(limits.min);
+                (limits.max.map_or(least, |most| least.min(most)), limits.max)
+            }
+            _ => (limits.min, limits.max),
         };
-        let least = limits.max.map_or(least, |most| least.min(most));
         let open = ViewportOpen {
             id,
             title: title.as_str(),
@@ -412,7 +419,7 @@ impl Host for ViewportHost {
             follows_size: placed.is_some() || (!full_window && self.overlay.fit != overlay::OverlayFit::Resizable),
             save: self.save.as_deref(),
             spec: &spec,
-            limits: (Some(least), limits.max),
+            limits: (Some(least), most),
             position: placed.map(|rect| rect.min),
             // The full-window overlay has no grips (it covers the window), but its OS window is one the user sizes. A
             // window its caller sizes takes no resize from the OS: the app runs its grips.
