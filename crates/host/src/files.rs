@@ -796,6 +796,15 @@ impl Files for ScriptedFiles {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn with_path(e: std::io::Error, path: &Path) -> FileError {
+    match FileError::from(e) {
+        FileError::NotFound(_) => FileError::NotFound(path.to_owned()),
+        FileError::PermissionDenied(_) => FileError::PermissionDenied(path.to_owned()),
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod session_history_tests {
     use super::*;
@@ -825,14 +834,5 @@ mod session_history_tests {
             let _ = files.take_answer(pick);
             assert_eq!(files.last_chosen_folder(), Some(PathBuf::from("/chosen-folder")));
         }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn with_path(e: std::io::Error, path: &Path) -> FileError {
-    match FileError::from(e) {
-        FileError::NotFound(_) => FileError::NotFound(path.to_owned()),
-        FileError::PermissionDenied(_) => FileError::PermissionDenied(path.to_owned()),
-        other => other,
     }
 }
