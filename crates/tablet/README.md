@@ -11,6 +11,17 @@ pointer moves. `spawn` reports the pressure alone. `pen` is the pure mapping fro
 the one to pressure alone. Under Xwayland a pen reads no rotation and no wheel, since Xwayland sends both summed on one
 valuator.
 
+A numeric rotation of zero can mean either a real reading or an axis the producer did not supply. The additive
+`Reading` envelope keeps `Sample` unchanged and carries `rotation_available`: `Some(true)` for a valid reading,
+including zero, `Some(false)` for known missing/invalid input, and `None` when the producer cannot establish it.
+Use `spawn_readings`, the native monitors' `install_readings`, `wintab::poll_readings`, or
+`WaylandPointer::drain_readings` for paired updates. The egui adapter exposes the same pair through
+`Options::reading_sink` and `Tablet::reading`; lifting preserves its evidence and another pointer clears it.
+Windows Ink uses each frame's mask, WinTab uses that context's orientation axis, and X11/Wayland use actual
+rotation events scoped to the device/tool. AppKit exposes no capability bit: zero alone stays unknown, while
+an observed finite nonzero angle establishes rotation for that device's current proximity visit. Legacy
+sample-only entry points retain their numeric values and event ordering.
+
 A native Wayland window gets no tablet input through X, so an app starts the X reader only for an X11 or Xwayland
 window. For a native Wayland window, `spawn_wayland_pen` binds the tablet v2 protocol on the window's own connection
 and reports a `wayland::PenEvent` for each frame of a tool over one of the app's surfaces: the `Sample`, whether the
@@ -46,13 +57,17 @@ On macOS and Windows the windowing library drops some of the pen's fields, and t
   the same thread, reports a `Sample` for each queued packet and `None` once the pen leaves. The WinTab proximity
   messages reach it through the Windows Ink hooks, so the UI thread runs `windows_ink::Monitor` as well.
 - Browser, behind the `web` feature (`craft/tablet-web` in the facade): eframe's egui events carry no pen pressure, so
-  on wasm32 `web::install` listens to a canvas's pointer events and `web::take`, called once per frame, gives the latest
-  pressure of a pen's press. `web::PenPressure` is the pure mapping from pointer events (`pointer_type`, `Phase` and
+  on wasm32 `web::install` listens to a canvas's pointer events (and, for moves, releases and cancels, those of the
+  canvas's document, so a pen dragged off the canvas keeps reporting) and `web::take`, called once per frame, gives the
+  latest pressure of a pen's press. `web::PenPressure` is the pure mapping from pointer events (`pointer_type`, `Phase` and
   pressure) to that pressure; it builds and is tested on every platform.
 
 With the `egui` feature, `egui::Tablet` starts the reader that fits an egui app's main window and, from
 `raw_input_hook`, gives each frame the pen's pressure (`egui::pen_force`), on native Wayland (with the `wayland`
 feature as well) the pen's moves and presses as pointer input, and every sample to an optional callback.
+In a browser (wasm32), `egui::Tablet::start_web` listens to the page canvas's pointer events and, for moves, releases
+and cancels, to those of its document (`web`), whose `PointerEvent.pressure` eframe's egui events leave out, and gives
+each frame the pen's pressure while it touches the canvas, as on the other platforms.
 
 The macOS and WinTab readers report the same `Sample` type as the X11 reader, with tilt and rotation in radians
 (rotation −π..=π) and `wheel: None`.

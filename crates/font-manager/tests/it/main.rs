@@ -1,7 +1,12 @@
 //! The integration binary of craft-font-manager: every test is a registered trial.
 
 pub(crate) mod axes;
+// The picker's emoji section trials sit beside its list code, the file storytold/photocraft#17350 names; they build
+// their faces with this binary's dev-dependencies, so they compile here and not in the library.
+#[path = "../../src/picker/emoji_section_tests.rs"]
+pub(crate) mod emoji_section_tests;
 pub(crate) mod glyphs;
+pub(crate) mod menu_size;
 pub(crate) mod missing;
 pub(crate) mod panel;
 pub(crate) mod picker;

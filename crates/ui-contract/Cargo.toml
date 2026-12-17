@@ -31,6 +31,7 @@ color_fonts = ["dep:epaint", "epaint/color_fonts"]
 system_fonts = ["dep:fontique"]
 
 [dependencies]
+sha2 = "0.10"
 craft-behavior = { workspace = true }
 # `Intent::Access` and the AccessKit action requests the key stage routes.
 accesskit = "0.25"
@@ -77,6 +78,8 @@ craft-font-catalog = { path = "../font-catalog", default-features = false }
 craft-fonts-build = { workspace = true }
 # Only `color_fonts` reads it: the feature turns on epaint's colour glyphs.
 epaint = { version = "0.37", default-features = false, optional = true }
+# The combining marks a clamped run looks past at the end of a row (`Wrap::Clamp`).
+unicode-bidi = "0.3"
 
 # Icon parsing and rasterising: the bounded usvg/resvg stack every Craft app shares, without text or raster images.
 craft-svg = { workspace = true, features = ["draw"] }
@@ -99,6 +102,8 @@ craft-platform = { workspace = true, features = ["screen", "browser", "clipboard
 egui = { workspace = true, features = ["web_file"] }
 # `egui/files.rs`: a pathless dropped file's bytes, which the page reads only asynchronously.
 wasm-bindgen-futures = "0.4"
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["Window","Document","Element","Node","NodeList","HtmlCollection","HtmlElement","HtmlCanvasElement","HtmlInputElement","HtmlTextAreaElement","MutationObserver","MutationObserverInit","KeyboardEvent","Event","EventTarget"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 craft-window = { workspace = true, features = ["ui", "appkit"] }
@@ -134,3 +139,11 @@ write-fonts = "0.54"
 name = "it"
 path = "tests/it/main.rs"
 harness = false
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+web-sys = { version = "0.3", features = ["KeyboardEventInit"] }
+wasm-bindgen-test = "0.3"
+
+[[test]]
+name = "web_access"
+path = "tests/web_access.rs"

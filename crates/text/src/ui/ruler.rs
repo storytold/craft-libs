@@ -412,7 +412,9 @@ pub struct TextRulerStyle {
 ///   in the strip with the ticks centred on it and the numbers in place of the whole-unit ticks.
 /// - Indent markers (Word's): the first-line triangle down at the top, the hanging triangle up and the left box under
 ///   it at the bottom, and, with [`ParagraphModel::Document`], the right triangle at the right. Dragging the box moves
-///   first-line and left together; Alt drags freely (no snap).
+///   first-line and left together; Alt drags freely (no snap). They stay in the column, or within the host's
+///   [`indent_reach`](Self::indent_reach) round it: past the column an indent is negative, and the box stops where a
+///   hanging first line it carries reaches the reach.
 /// - A click on the empty column sets a stop of the selector's kind at the snapped position (1/16 in, or the unit's
 ///   minor tick); dragging a stop moves it; dragging it off the ruler ([`dropped_off`]) clears it on release, the stop
 ///   drawn faded meanwhile. Each gesture is one edit of the whole values; Escape restores the start.
@@ -457,6 +459,13 @@ pub struct TextRuler<'a> {
     /// The screen x range the ruler covers (the page's); the ruler is cut to it. Unset, the whole strip.
     #[prop]
     extent: Option<egui::Rangef>,
+    /// How far the indent markers reach, points from the column's start edge: the first-line, hanging and left markers
+    /// down to its start, the right marker up to its end. A page's ruler gives the page's span, so the markers drag into
+    /// the margins as negative indents, up to the page's edges. The left box stops where a hanging first line, which it
+    /// carries, reaches the start. The column is always in reach; unset, the markers stay in it. The stops stay in the
+    /// column either way.
+    #[prop]
+    indent_reach: Option<egui::Rangef>,
     /// The unit the markers' values and the ticks show.
     #[prop]
     unit: DocUnit,
@@ -511,6 +520,7 @@ impl<'a> TextRuler<'a> {
             gaps_draggable: true,
             origin: None,
             extent: None,
+            indent_reach: None,
             unit: DocUnit::points(),
             numbers: RulerNumbers::Column,
             kind: None,
@@ -522,6 +532,14 @@ impl<'a> TextRuler<'a> {
             report: Report::default(),
         }
         .label(label)
+    }
+
+    /// The span the indent markers reach, points from the column's start edge, lowest first: the column and the
+    /// [`indent_reach`](Self::indent_reach) round it ([`RulerItem::bounds`] gives each marker its side of it); `None`
+    /// without a reach, when the markers keep to the column.
+    fn indent_span(&self) -> Option<(f32, f32)> {
+        let reach = self.indent_reach.filter(|reach| reach.min.is_finite() && reach.max.is_finite());
+        reach.map(|reach| (reach.min.min(reach.max).min(0.0), reach.max.max(reach.min).max(self.width)))
     }
 
     /// The part of the host's corner inside `rect`, if any.
@@ -550,6 +568,7 @@ impl<'a> TextRuler<'a> {
             g: Geometry { strip, scale, right_to_left, width: self.width, origin, extent },
             shapes: Shapes { width: style.marker_width, column: style.column_width, tip: style.marker_height, stem: style.stem, foot: style.foot },
             corner,
+            selector: corner.filter(|_| self.kind.is_some()).and_then(|corner| selector_box(corner, style)),
         }
     }
 
@@ -579,11 +598,21 @@ fn grown(rect: Rect, side: f32) -> Rect {
     Rect::from_center_size(rect.center(), rect.size().max(Vec2::splat(side)))
 }
 
+/// The tab selector's box, centred in `corner`: the selector's side, kept a gap inside the corner. `None` when the
+/// corner is no more than that gap across, so the selector is neither drawn nor pressed nor announced.
+fn selector_box(corner: Rect, style: &TextRulerStyle) -> Option<Rect> {
+    let side = style.selector_side.min(corner.width() - style.pad).min(corner.height() - style.pad);
+    (side > 0.0).then(|| Rect::from_center_size(corner.center(), Vec2::splat(side)))
+}
+
 /// The host's corner, the strip with its column and the marker sizes.
 pub(super) struct Layout {
     g: Geometry,
     shapes: Shapes,
     corner: Option<Rect>,
+    /// The tab selector's box in the corner; `None` without a kind or when the corner leaves it no room. The one test
+    /// of whether the selector shows: it is painted, takes the pointer over the whole corner and is announced only then.
+    selector: Option<Rect>,
 }
 
 impl Component for TextRuler<'_> {
@@ -615,7 +644,7 @@ impl Component for TextRuler<'_> {
                 let (hover, pressed) = (cx.color(over(colors.state.hover, column)), cx.color(over(colors.state.pressed, column)));
                 Stateful::new(rest).off(States::new(rest, hover, pressed, rest))
             },
-            selector_side: tokens.size.icon.sm,
+            selector_side: tokens.size.icon.md,
             selector_radius: UiTokens::corner(tokens.shape.radius.sm),
             thickness: tokens.typography.get(TypeRole::Body).line_height,
             pad: tokens.space.gap.tight,
@@ -693,7 +722,7 @@ impl Component for TextRuler<'_> {
             }
         }
         cx.roving(Roving::new(NavShape::Flat).page(Some(1)).home_end(false));
-        if let (Some(_), Some(corner)) = (self.kind, layout.corner) {
+        if let (Some(_), Some(corner)) = (layout.selector, layout.corner) {
             cx.part(SELECTOR, corner)
                 .sense(Sense::CLICK | Sense::CONTEXT_CLICK)
                 .priority(handle)
@@ -712,6 +741,7 @@ impl Component for TextRuler<'_> {
         let text = run::ruler_text(self.unit, &numbers);
         let step = f64::from(run::snap_step(&text, self.unit));
         let range = 0.0..=f64::from(self.width);
+        let span = self.indent_span();
         for item in RulerItem::all(&values, self.model) {
             let at = f64::from(item.position(&values, self.width));
             let shown = text.format_value(&numbers, at, 0.0);
@@ -722,7 +752,8 @@ impl Component for TextRuler<'_> {
             } else {
                 kind.to_owned()
             });
-            node.numeric = Some(Numeric::new(at, range.clone()).step(step).text(shown));
+            let (least, most) = item.bounds(&values, self.width, span);
+            node.numeric = Some(Numeric::new(at, f64::from(least)..=f64::from(most)).step(step).text(shown));
         }
         for (index, position) in self.columns.iter().enumerate() {
             let at = f64::from(*position);
@@ -730,7 +761,7 @@ impl Component for TextRuler<'_> {
             node.name = Name::Text(words.table_column.as_str().to_owned());
             node.numeric = Some(Numeric::new(at, range.clone()).step(step).text(text.format_value(&numbers, at, 0.0)));
         }
-        if let Some(kind) = self.kind.filter(|_| self.corner_in(cx.rect).is_some()) {
+        if let Some(kind) = self.kind.filter(|_| self.layout(cx.rect, cx.style, cx.flow.is_rtl()).selector.is_some()) {
             let name = Self::tab_name(&words, kind);
             let node = access.node(SELECTOR, Role::BUTTON);
             node.name = Name::Text(words.tab_selector.fill(&[("kind", name)]));

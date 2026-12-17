@@ -1,8 +1,8 @@
 //! `OverlayUi`: what the `overlay` hook gets for each anchored popup.
 
+use super::PopupRegion;
 use super::host::forget_layer;
 use super::place::{Anchor, Place};
-use super::placement::PopupRegion;
 use super::popups::{PopupHandle, PopupLayer, with_popups};
 use super::props::Overlay;
 use crate::contract::{

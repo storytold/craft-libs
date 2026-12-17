@@ -18,7 +18,7 @@ use crate::list::{List, ListRow, RowEvent, RowInk, ThumbAspect, ThumbSize, Trail
 use crate::menu::{Menu, MenuItem};
 use crate::notices::{Notice, NoticeLayout};
 use crate::primitives::{IconSpec, ThumbSource, Thumbnails};
-use crate::runtime::commands::{self, CommandSet as _, Commands as _};
+use crate::runtime::commands::{self, CommandSet as _, Commands as _, FireSource};
 use crate::runtime::env::{Env, Label};
 use crate::table::Table;
 use crate::tile_grid::{BadgeKind, BadgeSlot, Tile, TileBadge, TilePartEvent};
@@ -248,7 +248,7 @@ impl<'a> RecentList<'a> {
             if files.is_empty() {
                 let _ = Text::new(empty.clone()).shade(Shade::Muted).show(ui);
             } else {
-                recent_body(&page, ui, cx, &files, (RecentView::List, None), &empty, false);
+                recent_body(&page, ui, cx, &files, (RecentView::List, None, false), &empty, false);
             }
         });
         StartOutput { response: shown.output.response, actions: actions.into_inner() }
@@ -264,7 +264,7 @@ pub(super) fn recent_body(
     ui: &mut Ui,
     cx: &mut BodyCx<'_>,
     files: &[RecentFile],
-    (current, sort): (RecentView, Option<RecentSort>),
+    (current, sort, shortcuts_require_focus): (RecentView, Option<RecentSort>, bool),
     empty: &Label,
     desktop_home: bool,
 ) {
@@ -272,7 +272,10 @@ pub(super) fn recent_body(
     let mut lead = cx.keep::<Leads>().recent.clone().filter(|path| files.iter().any(|file| &file.path == path));
     // One rule for the menu row, the palette and the keys: where the platform cannot reveal a file, the command is disabled.
     cx.publish(StartRecentCommands::Reveal, commands::CommandState::new().enabled(craft_platform::open::CAN_REVEAL));
-    while let Some((command, _)) = cx.take_command::<StartRecentCommands>() {
+    while let Some((command, fired)) = cx.take_command::<StartRecentCommands>() {
+        if shortcuts_require_focus && fired.source == FireSource::Key && fired.target.is_none_or(|id| !commands::focus_within(ui.ctx(), id)) {
+            continue;
+        }
         let action = match (command, lead.clone()) {
             (StartRecentCommands::Clear, _) => Some(StartAction::ClearRecent),
             (StartRecentCommands::Open, Some(path)) => Some(StartAction::OpenRecent(path)),
