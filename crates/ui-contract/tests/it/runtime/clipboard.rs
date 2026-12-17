@@ -1,6 +1,6 @@
 //! The clipboard handle: a write is one offer of every flavour, and a late paste reads only in the frame it arrived in.
 
-use craft_platform::clipboard::{Clipboard, EventClipboard, Flavor, HTML, MemoryClipboard, PNG, RTF, SVG, TEXT, Written};
+use craft_platform::clipboard::{Clipboard, ClipboardError, EventClipboard, Flavor, HTML, MemoryClipboard, PNG, RTF, SVG, TEXT, Written};
 use craft_ui::runtime::commands::{ClipItem, ClipboardHandle};
 use craft_ui::runtime::frame;
 use craft_ui::testing::{Frames, install_spec, trial};
@@ -96,6 +96,8 @@ fn a_clipboard_copy_renders_its_later_items_and_gives_its_snapshot_back() {
     assert_eq!(text_of(&handle, RTF).as_deref(), Some("{\\rtf1 false}"), "a render may use the clipboard handle");
     assert!(!handle.has(&[PNG]), "an item that renders nothing is left out");
     assert_eq!(handle.own_copy::<Shapes>().as_deref(), Some(&Shapes(2)), "the snapshot comes back while the clipboard holds the copy");
+    assert_eq!(handle.copy(Some(Arc::new(Shapes(3))), &[ClipItem::later(PNG, || None)]), Err(ClipboardError::NoFormat));
+    assert_eq!(handle.own_copy::<Shapes>().as_deref(), Some(&Shapes(2)), "a copy that rendered nothing leaves the clipboard alone");
 
     handle.put(&[ClipItem::Text("plain".into())]);
     assert_eq!(handle.own_copy::<Shapes>(), None, "an offer without a snapshot drops the earlier one");

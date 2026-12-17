@@ -182,7 +182,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `Clipboard::copy` writes a `ClipCopy`: the app's own snapshot of what was copied (`ClipCopy::local`, any
   `Arc<dyn Any + Send + Sync>`) and its flavours, best first. A `CopyPart` is a `Flavor` now or a `Render` function
   for a MIME type (`CopyPart::later`); `copy` renders each one when it writes the copy, in order, and leaves out one
-  that renders `None`. A copy left with no flavour empties the clipboard, as an empty `write` does. A fenced copy
+  that renders `None`. A copy whose parts all render `None` is `ClipboardError::NoFormat` and leaves the clipboard and
+  the earlier snapshot as they were; a copy with no parts empties the clipboard, as an empty `write` does. A fenced copy
   renders and writes nothing; `Clipboard::is_synthetic` tells a caller that renders flavours itself to skip them. `write` and `write_image` are copies without a snapshot, so they drop an earlier one. A render
   function must not use the same `Clipboard`.
 - `Clipboard::own_copy::<T>()` gives the snapshot back while the clipboard still holds that copy. On X11 the check
@@ -203,7 +204,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   gives it back while the clipboard holds that copy (`craft_platform::clipboard::Clipboard::own_copy`). `offer` is a
   copy without a snapshot. A measuring run records the effect as `clipboard::copy`.
 - `ClipItem::Later` (`ClipItem::later(mime, render)`) is an item whose bytes `render` makes when `copy` runs, before
-  it takes the installed clipboard, so `render` may use the clipboard handle.
+  it takes the installed clipboard, so `render` may use the clipboard handle. A copy whose items all render `None` is
+  `ClipboardError::NoFormat`, as in `Clipboard::copy`.
 
 ### craft-platform: a system clipboard copy carries every flavour
 

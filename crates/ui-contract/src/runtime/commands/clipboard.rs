@@ -67,9 +67,11 @@ impl ClipItem {
     }
 
     /// The copy part the clipboard carries this item as; an image goes as straight-alpha `RGBA8`, and a
-    /// [`Later`](ClipItem::Later) item is rendered here, `None` when it renders nothing.
-    fn part(&self) -> Result<Option<CopyPart>, ClipboardError> {
-        Ok(Some(CopyPart::Now(match self {
+    /// [`Later`](ClipItem::Later) item is rendered here. One that renders nothing stays a part that renders nothing,
+    /// so [`Clipboard::copy`](craft_platform::clipboard::Clipboard::copy) tells a copy that rendered nothing from an
+    /// empty one.
+    fn part(&self) -> Result<CopyPart, ClipboardError> {
+        Ok(CopyPart::Now(match self {
             ClipItem::Text(text) => Flavor::text(text),
             ClipItem::Html(html) => Flavor::new(HTML, html.as_bytes().to_vec()),
             ClipItem::Rtf(rtf) => Flavor::new(RTF, rtf.as_bytes().to_vec()),
@@ -84,9 +86,9 @@ impl ClipItem {
             }
             ClipItem::Later { mime, render } => match render() {
                 Some(data) => Flavor::new(mime.to_string(), data),
-                None => return Ok(None),
+                None => return Ok(CopyPart::later(mime.to_string(), || None)),
             },
-        })))
+        }))
     }
 }
 
@@ -136,7 +138,8 @@ impl ClipboardHandle {
     /// Copies `items` in the caller's order, as one offer, with `local`, the app's own snapshot of what was copied,
     /// which [`own_copy`](Self::own_copy) gives back while the clipboard holds this copy. Each
     /// [`ClipItem::Later`] is rendered now, before the installed clipboard is taken, so a render may use this handle.
-    /// A copy whose items all render nothing empties the clipboard. A measuring run, or a frame of synthetic input
+    /// A copy whose items all render nothing is [`ClipboardError::NoFormat`] and leaves the clipboard as it was; no
+    /// items empty the clipboard. A measuring run, or a frame of synthetic input
     /// ([`Clipboard::set_synthetic`](craft_platform::clipboard::Clipboard::set_synthetic)), renders and writes nothing
     /// and answers `Written::Fenced`.
     pub fn copy(&self, local: Option<Arc<dyn Any + Send + Sync>>, items: &[ClipItem]) -> Result<Written, ClipboardError> {
@@ -144,7 +147,7 @@ impl ClipboardHandle {
             return Ok(Written::Fenced);
         }
         let parts = items.iter().map(ClipItem::part).collect::<Result<Vec<_>, _>>()?;
-        let mut copy = ClipCopy::new(parts.into_iter().flatten());
+        let mut copy = ClipCopy::new(parts);
         if let Some(local) = local {
             copy = copy.local(local);
         }

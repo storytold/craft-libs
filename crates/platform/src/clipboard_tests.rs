@@ -813,7 +813,8 @@ fn clip_copy_renders_later_parts_in_order_and_a_fenced_copy_renders_nothing() {
 }
 
 // The snapshot comes back while the clipboard holds its copy: not after a plain write, another app's copy, or for
-// another type, and not in another Clipboard over its own store. A copy with no flavour left empties the clipboard.
+// another type, and not in another Clipboard over its own store. A copy whose parts all render nothing leaves the
+// clipboard and the snapshot as they were; a copy with no parts empties the clipboard.
 #[test]
 fn clip_copy_snapshot_comes_back_until_the_clipboard_changes() {
     let mut clipboard = Clipboard::new(MemoryClipboard::default());
@@ -821,9 +822,13 @@ fn clip_copy_snapshot_comes_back_until_the_clipboard_changes() {
     assert_eq!(clipboard.own_copy::<Shapes>().as_deref(), Some(&Shapes(1)));
     assert_eq!(clipboard.own_copy::<String>(), None, "a snapshot of another type");
 
+    let formats = clipboard.formats();
     let rendered_nothing = ClipCopy::new([CopyPart::later(PNG, || None)]).local(Arc::new(Shapes(9)));
-    assert_eq!(clipboard.copy(rendered_nothing), Ok(Written::Written));
-    assert_eq!(clipboard.formats(), Vec::<String>::new(), "a copy with no flavour empties the clipboard");
+    assert_eq!(clipboard.copy(rendered_nothing), Err(ClipboardError::NoFormat));
+    assert_eq!(clipboard.formats(), formats, "a copy that rendered nothing leaves the clipboard alone");
+    assert_eq!(clipboard.own_copy::<Shapes>().as_deref(), Some(&Shapes(1)), "and the earlier snapshot");
+    assert_eq!(clipboard.copy(ClipCopy::new([]).local(Arc::new(Shapes(9)))), Ok(Written::Written));
+    assert_eq!(clipboard.formats(), Vec::<String>::new(), "a copy with no parts empties the clipboard");
     assert_eq!(clipboard.own_copy::<Shapes>(), None, "and leaves no snapshot");
 
     assert_eq!(clipboard.write_text("plain"), Ok(Written::Written));

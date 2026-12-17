@@ -107,15 +107,20 @@ impl Clipboard {
     /// Replaces the clipboard with `copy`, unless fenced ([`set_synthetic`](Self::set_synthetic)), which renders and
     /// changes nothing. Each [`CopyPart::Later`] is rendered here, in order, and one that renders `None` is left out;
     /// the flavours are then written as [`write`](Self::write) writes them, and the copy's snapshot is kept for
-    /// [`own_copy`](Self::own_copy). A copy left with no flavour empties the clipboard, as an empty
-    /// [`write`](Self::write) does. A write that fails keeps the earlier snapshot, which
+    /// [`own_copy`](Self::own_copy). A copy whose parts all render nothing is [`ClipboardError::NoFormat`], as a
+    /// write of only unsupported flavours is: the clipboard keeps what it held. A copy with no parts empties the
+    /// clipboard, as an empty [`write`](Self::write) does. A write that fails keeps the earlier snapshot, which
     /// [`own_copy`](Self::own_copy) gives back only while the clipboard still holds that copy.
     pub fn copy(&mut self, copy: ClipCopy) -> Result<Written, ClipboardError> {
         if self.synthetic {
             return Ok(Written::Fenced);
         }
         let ClipCopy { local, parts } = copy;
+        let given = !parts.is_empty();
         let flavors: Vec<Flavor> = parts.into_iter().filter_map(CopyPart::into_flavor).collect();
+        if given && flavors.is_empty() {
+            return Err(ClipboardError::NoFormat);
+        }
         self.write_remembering(&flavors, None, local)
     }
 
