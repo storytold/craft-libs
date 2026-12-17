@@ -188,7 +188,9 @@ impl RateState {
     /// group of `keyint` frames adds up to `keyint * frame_bits`.
     fn frame_budget(&self, keyint: u32, key: bool) -> (f64, f64) {
         let keyint = keyint.max(1) as f64;
-        let boost = (1.0 + (keyint.clamp(1.0, 60.0) - 1.0).sqrt() * 0.75).min(0.5 * keyint + 0.5);
+        // Let longer groups fund more detail up front. Cap the premium so
+        // even a short trim does not borrow an unbounded number of frames.
+        let boost = (1.0 + (keyint.min(100.0) - 1.0).sqrt() * 0.75).min(0.5 * keyint + 0.5);
         if key {
             (self.frame_bits * boost, (self.q + self.key_off).clamp(1.0, 255.0))
         } else if keyint > 1.0 {
@@ -707,5 +709,33 @@ impl Encoder {
             }
             v
         }))
+    }
+}
+
+#[cfg(test)]
+mod rate_tests {
+    use super::*;
+
+    fn encoder() -> Encoder {
+        let mut cfg = EncoderConfig::new(64, 64, 60, 1);
+        cfg.rate = RateControl::Bitrate { kbps: 500 };
+        cfg.keyint = 120;
+        Encoder::new(cfg).unwrap()
+    }
+
+    #[test]
+    fn longer_gop_funds_a_larger_opening_key_from_inter_frames() {
+        let rc = encoder().rc.unwrap();
+        let key = rc.frame_budget(120, true).0;
+        assert!(key > rc.frame_budget(60, true).0);
+        for k in [1, 2, 5, 60, 120, 250] {
+            let key = rc.frame_budget(k, true).0;
+            let inter = rc.frame_budget(k, false).0;
+            if k >= 60 {
+                assert!(key + 59.0 * inter <= 1.10 * 60.0 * rc.frame_bits);
+            }
+            assert!(inter >= 0.5 * rc.frame_bits);
+            assert!((key + f64::from(k - 1) * inter - f64::from(k) * rc.frame_bits).abs() < 1e-6);
+        }
     }
 }
