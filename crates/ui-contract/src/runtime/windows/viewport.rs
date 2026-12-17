@@ -261,8 +261,10 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     let waiting_since = PerViewport::<Record>::with(ctx, viewport, |record| record.awaits_palettes_since);
     let waiting_to_reveal = waiting_since.is_some_and(|since| {
         // Window commands from one output can reach the system in either order. The palette's
-        // lowering must leave in an earlier frame than the dialog's reveal.
-        frame == since || (frame < since.saturating_add(PALETTES_LOWER_WITHIN) && palette_on_top(ctx, viewport))
+        // lowering must leave in an earlier frame than the dialog's reveal: a palette built lowered in this frame,
+        // before this window, no longer stands on top, but its lowering leaves with this frame's output.
+        let lowering = palette_on_top(ctx, viewport) || shared(ctx, |shared| shared.lowered_anew);
+        frame == since || (frame < since.saturating_add(PALETTES_LOWER_WITHIN) && lowering)
     });
     let (reveal, changed) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let changed = std::mem::replace(&mut record.hidden, hidden) != hidden;
