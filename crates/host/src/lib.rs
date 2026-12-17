@@ -7,6 +7,7 @@ pub mod queue;
 mod queue_tests;
 mod services;
 pub mod target;
+pub mod time;
 
 use std::sync::Arc;
 

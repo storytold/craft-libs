@@ -181,9 +181,25 @@ pub(super) fn show_body<T: LayerTree>(
     if mask_drag {
         // A row counts where it shows: inside the list and its clip.
         let shown = out.response.rect.intersect(ui.clip_rect());
-        session.mask_rows = mask_rows.into_iter().map(|(key, rect)| (key.layer().clone(), rect.intersect(shown))).collect();
+        // A pass that sees no pointer in the window (it left, and a release there reaches no position) keeps no rows, so
+        // such a release is over none. A touch lift or a pen leaving while pressed sends the release and the pointer's
+        // departure together, which clears the position: a release with a position, after a pass that had the pointer in
+        // the window, still counts as in it.
+        let (now_in, released_at) = ctx.input(|input| {
+            let released = input.events.iter().any(|event| matches!(event, egui::Event::PointerButton { pressed: false, .. }));
+            (input.pointer.latest_pos().is_some(), released)
+        });
+        let in_window = now_in || (released_at && session.mask_pointer_in);
+        session.mask_pointer_in = now_in;
+        session.mask_rows =
+            if in_window { mask_rows.into_iter().map(|(key, rect)| (key.layer().clone(), rect.intersect(shown))).collect() } else { Vec::new() };
     } else if !session.mask_rows.is_empty() {
-        let released = craft_ui::runtime::drag::ended_with::<LayersDrag<T::Id>>(&ctx, out.response.layer_id);
+        let layer = out.response.layer_id;
+        // A release over a layer above the list, a floating area or a modal, is not over the rows under it.
+        let released = craft_ui::runtime::drag::ended_with::<LayersDrag<T::Id>>(&ctx, layer).filter(|end| {
+            let screen = ctx.layer_transform_to_global(layer).map_or(end.at, |map| map * end.at);
+            ctx.layer_id_at(screen) == Some(layer)
+        });
         events.extend(mask_release_event(list_id, released, &std::mem::take(&mut session.mask_rows)));
     }
     if selection_changed {

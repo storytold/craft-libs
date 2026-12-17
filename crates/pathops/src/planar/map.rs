@@ -330,9 +330,10 @@ fn sweep_graph(inputs: &[(BezPath, usize)], eps: f64, precision: f64, max_edges:
         if sources.is_empty() {
             sources = mid(&segs).map(|m| outlines.sources_at(m)).unwrap_or_default();
         }
-        let Some(&source) = sources.last() else { continue };
-        // Coincident pieces the sweep left apart are one edge (the front-most input's), lying on
-        // the inputs of both.
+        if sources.is_empty() {
+            continue;
+        }
+        // Coincident pieces the sweep left apart are one edge lying on the inputs of both.
         let key = (ends[0].min(ends[1]), ends[0].max(ends[1]));
         let here = mid(&segs);
         let twin_of = between.get(&key).and_then(|v| {
@@ -343,7 +344,6 @@ fn sweep_graph(inputs: &[(BezPath, usize)], eps: f64, precision: f64, max_edges:
         });
         if let Some(e) = twin_of {
             if let Some(e) = edges.get_mut(e) {
-                e.source = e.source.max(source);
                 e.sources.extend(sources);
                 e.sources.sort_unstable();
                 e.sources.dedup();
@@ -351,7 +351,7 @@ fn sweep_graph(inputs: &[(BezPath, usize)], eps: f64, precision: f64, max_edges:
             continue;
         }
         between.entry(key).or_default().push(edges.len());
-        edges.push(Edge { segs, ends, source, sources, pinned });
+        edges.push(Edge { segs, ends, sources, pinned });
     }
     Some((points, edges))
 }
@@ -446,16 +446,17 @@ impl Map {
 /// Faces and edges of `shapes`, and the pieces of the open paths (those with no closed subpath)
 /// that lie under another path in front of them, whose edges are that path's: under a closed
 /// path's outline, or along an open path in front.
+/// Only the first `art_count` inputs can contribute pieces.
 /// This returns [`TooManyPieces`] when the sweep cuts the paths into more than
 /// [`SHAPE_BUILDER_MAX_MAP_EDGES`] pieces or the inputs exceed the sweep's work budget.
-pub(super) fn build(shapes: &[Shape], precision: f64) -> Result<Option<Built>, TooManyPieces> {
-    Ok(map_within(shapes, false, precision, SHAPE_BUILDER_MAX_MAP_EDGES)?.and_then(|m| build_from(&m, shapes, precision)))
+pub(super) fn build(shapes: &[Shape], precision: f64, art_count: usize) -> Result<Option<Built>, TooManyPieces> {
+    Ok(map_within(shapes, false, precision, SHAPE_BUILDER_MAX_MAP_EDGES)?.and_then(|m| build_from(&m, shapes, precision, art_count)))
 }
 
 /// Faces, edges and the open paths' pieces under another path, as [`build`] gives them.
 pub(super) type Built = (Vec<Region>, Vec<Shape>, Vec<Shape>);
 
-fn build_from(m: &Map, shapes: &[Shape], precision: f64) -> Option<Built> {
+fn build_from(m: &Map, shapes: &[Shape], precision: f64, art_count: usize) -> Option<Built> {
     let Map { edges, around, faces, holes, face_holes, tidy, anchors, snap, .. } = m;
     let snap = *snap;
     let fills: Vec<Fill> = shapes.iter().map(Fill::new).collect();
@@ -491,9 +492,11 @@ fn build_from(m: &Map, shapes: &[Shape], precision: f64) -> Option<Built> {
             .collect()
     };
     let is_line = |i: usize| shapes.get(i).is_some_and(|s| !s.path.subpaths.iter().any(|sp| sp.closed));
-    // An edge is the front-most input's. Every other open path along it has a piece there too.
-    let edge_shapes = to_shapes(chains_by(edges, around, |e| vec![e.source]));
-    let under = to_shapes(chains_by(edges, around, |e| e.sources.iter().rev().copied().filter(|&i| i != e.source && is_line(i)).collect()));
+    // Bridges divide faces. The front-most original input gets the edge, and any other original
+    // open path along it gets a piece underneath.
+    let is_art = |&i: &usize| i < art_count;
+    let edge_shapes = to_shapes(chains_by(edges, around, |e| e.sources.iter().rev().copied().filter(is_art).take(1).collect()));
+    let under = to_shapes(chains_by(edges, around, |e| e.sources.iter().rev().copied().filter(is_art).skip(1).filter(|&i| is_line(i)).collect()));
     Some((regions, edge_shapes, under))
 }
 

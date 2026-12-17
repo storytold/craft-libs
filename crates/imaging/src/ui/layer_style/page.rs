@@ -15,6 +15,7 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::patterns::presets::{PresetPicker, PresetSource, PresetState};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label, UnitKind, Units, WheelScope, with_env};
+use craft_ui::runtime::memory::with_session;
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::sections::{HeaderStrength, Section};
 use craft_ui::text::{NumberField, RangeAlert};
@@ -23,23 +24,26 @@ use egui::Ui;
 
 use super::blending::{BlendingOp, settle_unlisted, with_current};
 use super::contour::{ContourAction, ContourField, ContourKey, ContourRequest, ContourSampler, contour_source};
+use super::gradient::{GradientAction, GradientField, GradientPresetGroup, GradientRequest};
 use super::labels::LayerStyleWords;
 use crate::layer_style::{
-    Contour, EffectField, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, FieldUnit, GradientOffsetDrag, LayerStyle, LayerStyleDraft,
-    StyleParams, StyleValue,
+    Contour, EffectField, EffectId, EffectInstance, EffectSpec, FieldKind, FieldUnit, GradientOffsetDrag, LayerStyle, LayerStyleDraft, StyleParams,
+    StyleValue,
 };
 
 /// The angle field shows whole degrees.
 const WHOLE: usize = 0;
-/// The angle dial's range, in degrees.
+/// The angle dial's range, in degrees, and the degree field's for [`FieldKind::Angle`].
 const ANGLE_RANGE: std::ops::RangeInclusive<f64> = -180.0..=180.0;
+/// One turn, in degrees.
+const TURN: f64 = 360.0;
 
 #[derive(Clone, Default)]
-struct PatternAngleHistory {
+struct AngleHistory {
     normalized_start: Option<GestureId>,
 }
 
-impl PatternAngleHistory {
+impl AngleHistory {
     fn take_start(&mut self, id: GestureId) -> bool {
         if self.normalized_start != Some(id) {
             return false;
@@ -54,7 +58,7 @@ impl PatternAngleHistory {
         let mut previous_normalized = false;
         events
             .into_iter()
-            .map(|mut event| {
+            .filter_map(|mut event| {
                 let update_baseline = std::mem::take(&mut previous_normalized);
                 match &mut event {
                     EditEvent::Begin { id, before, .. } if update_baseline => {
@@ -66,6 +70,9 @@ impl PatternAngleHistory {
                             *before = Mixed::Same(0.0);
                         }
                         previous_normalized = normalize_full_turn(after);
+                        if matches!(before, Mixed::Same(was) if was == after) {
+                            return None;
+                        }
                     }
                     EditEvent::Commit { id, before, after, .. } => {
                         if self.take_start(*id) {
@@ -82,14 +89,14 @@ impl PatternAngleHistory {
                     }
                     _ => {}
                 }
-                event
+                Some(event)
             })
             .collect()
     }
 }
 
 fn normalize_full_turn(value: &mut f64) -> bool {
-    if value.abs() != 360.0 {
+    if value.abs() != TURN {
         return false;
     }
     *value = 0.0;
@@ -142,6 +149,8 @@ pub(super) struct PageInput<'a> {
     pub user_contours: &'a [Contour],
     pub sampler: Option<ContourSampler>,
     pub gradient_presets: &'a [(String, GradientStops)],
+    pub gradient_groups: &'a [GradientPresetGroup],
+    pub gradient_dialog: bool,
     pub words: &'a LayerStyleWords,
     pub units: &'a Units,
 }
@@ -158,6 +167,10 @@ pub(super) struct PageOutput {
     pub contour_action: Option<ContourAction>,
     /// A click on a contour field's thumbnail: the key `"{instance id}/{parameter key}"` and the contour.
     pub edit_contour: Option<ContourRequest>,
+    /// A click on a gradient field's thumbnail: the key `"{instance id}/{parameter key}"` and the gradient.
+    pub edit_gradient: Option<GradientRequest>,
+    /// A request for the host's gradient presets from a gradient field.
+    pub gradient_action: Option<GradientAction>,
     /// Make Default: the page's shown values (the defaults under the instance's), with Custom for a Method the instance lacks.
     pub make_default: Option<StyleParams>,
     /// Reset to Default was pressed.
@@ -170,12 +183,15 @@ pub(super) struct PageOutput {
 }
 
 /// Draws the page body: each field of `input.spec` in order, showing the spec's defaults under the instance's values
-/// ([`StyleParams::over`]), so only real edits reach the instance. By [`FieldKind`]:
+/// ([`StyleParams::over`]), so only real edits reach the instance. A field whose [`EffectSpec::show_when`] rules fail
+/// for the shown values is left out, checked on every pass. By [`FieldKind`]:
 ///
 /// - `Slider`: a `SliderField` over the range with the unit, whole numbers; a drag is a gesture, a typed value or an
 ///   arrow a `Set`.
 /// - `Angle`: an `AngleDial` beside a number field, −180..=180; with the instance's `useGlobalLight` on its edits go to
 ///   the shared light angle.
+/// - `AngleRange`: as `Angle`, with the number field over the field's range (the dial keeps −180..=180); a value the
+///   field commits as a full turn either way, ±360°, is stored as 0.
 /// - `GradientAngle`: the `Angle` row with a Reset Alignment `Button` right of the number field, always enabled; a click
 ///   sets the `offset` point back to (0, 0) in one `Set`, and makes no edit when the shown point is there already (a
 ///   value that is no finite point shows as the default, and a missing default as (0, 0)).
@@ -186,7 +202,9 @@ pub(super) struct PageOutput {
 /// - `Choice`: a `Select` over the options; a missing value shows the first.
 /// - `Gradient`: a `GradientEditor` under a `Select` of the host's gradient presets (none without presets), with Custom
 ///   first while the stops match no preset; a pick is one edit of the stops, an editor click on a stop's colour reports
-///   `pick_color` keyed `"{instance id}/{parameter key}/{stop index}"`.
+///   `pick_color` keyed `"{instance id}/{parameter key}/{stop index}"`. With `gradient_dialog`, a [`GradientField`]
+///   instead, over the host's preset folders, with the `Check` field that follows it (Reverse) beside it: a pick is
+///   one edit of the stops, a click on the thumbnail reports `edit_gradient` keyed `"{instance id}/{parameter key}"`.
 /// - `GradientMethod`: Perceptual, Linear, Classic, Smooth, with Custom first while the value names none of them (an
 ///   imported gradient without a method, kept as it is until one is picked).
 /// - `Pattern`: a `PresetPicker` over `patterns`; an empty value shows the first pattern and reports it as
@@ -213,14 +231,10 @@ pub(super) fn effect_page(ui: &mut Ui, input: &PageInput<'_>) -> PageOutput {
         let shown = input.instance.params.over(&input.spec.defaults);
         let is_heading = |field: &EffectField| matches!(field.kind, FieldKind::Heading);
         let mut runs = input.spec.fields.split(is_heading);
-        for field in runs.next().unwrap_or_default() {
-            field_row(ui, input, field, &shown, &mut out);
-        }
+        field_rows(ui, input, runs.next().unwrap_or_default(), &shown, &mut out);
         for (heading, rows) in input.spec.fields.iter().filter(|field| is_heading(field)).zip(runs) {
             Section::fixed(field_label(input, heading)).strength(HeaderStrength::Caption).id_salt(heading.key.as_ref()).show(ui, |ui, _| {
-                for field in rows {
-                    field_row(ui, input, field, &shown, &mut out);
-                }
+                field_rows(ui, input, rows, &shown, &mut out);
             });
         }
         Row::new().fill_width().align(RowAlign::End).wrap(true).show(ui, |ui, _| {
@@ -277,6 +291,73 @@ fn pick_with(ui: &mut Ui, salt: &str, label: &Label, current: &str, entries: &[E
     Field::new(label.clone()).id_salt(salt).show(ui, |ui, _| Select::new(label.clone(), Bind::given(current.to_owned()), entries).show(ui)).inner
 }
 
+/// The rows of `fields` whose [`EffectSpec::shows`] rule holds. With `gradient_dialog`, a gradient field is a
+/// [`gradient_row`], taking the `Check` that follows it in the spec (Reverse) in beside it.
+fn field_rows(ui: &mut Ui, input: &PageInput<'_>, fields: &[EffectField], shown: &StyleParams, out: &mut PageOutput) {
+    let mut fields = fields.iter().peekable();
+    while let Some(field) = fields.next() {
+        let gradient = input.gradient_dialog && matches!(field.kind, FieldKind::Gradient);
+        let beside = if gradient { fields.next_if(|next| matches!(next.kind, FieldKind::Check)) } else { None };
+        if !input.spec.shows(&field.key, shown) {
+            continue;
+        }
+        if gradient {
+            let beside = beside.filter(|check| input.spec.shows(&check.key, shown));
+            gradient_row(ui, input, field, beside, shown, out);
+        } else {
+            field_row(ui, input, field, shown, out);
+        }
+    }
+}
+
+/// A [`GradientField`] for `field`, with the check box `beside` it after the arrow.
+fn gradient_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, beside: Option<&EffectField>, shown: &StyleParams, out: &mut PageOutput) {
+    let key = field.key.as_ref();
+    let label = field_label(input, field);
+    let id = input.instance.id;
+    let stops = match shown.get(key) {
+        Some(StyleValue::Gradient(stops)) => stops.clone(),
+        _ => GradientStops::default(),
+    };
+    // Presets given flat are one folder with no name: they list at the top level.
+    let flat;
+    let groups = if input.gradient_groups.is_empty() {
+        flat = [GradientPresetGroup::new("", input.gradient_presets.to_vec())];
+        &flat[..]
+    } else {
+        input.gradient_groups
+    };
+    let before = beside.map(|check| shown.bool(&check.key).unwrap_or(false));
+    let mut checked = before;
+    let shown_field = Field::new(label.clone())
+        .id_salt(key)
+        .show(ui, |ui, _| {
+            let mut gradient = GradientField::new(label.clone(), Bind::given(stops.clone()), groups);
+            if let Some(check) = beside {
+                gradient = gradient.reverse(field_label(input, check), Bind::bound(&mut checked));
+            }
+            gradient.show(ui)
+        })
+        .inner;
+    let Some(gradient) = shown_field else { return };
+    let param = |value: StyleValue| StyleOp::Param { id, key: key.to_owned(), value };
+    // A pick of the gradient the field already holds (the applied preset again, a double click's second click) is no edit.
+    let picks: EditEvents<GradientStops> = gradient.edit.events.iter().filter(|event| event.value() != Some(&stops)).cloned().collect();
+    push_edit(&mut out.edit, picks.map(|value| apply_op(&param(StyleValue::Gradient(value)), input.style).unwrap_or_else(|| input.style.clone())));
+    if let (Some(check), Some(on)) = (beside, checked.filter(|_| checked != before)) {
+        let op = StyleOp::Param { id, key: check.key.to_string(), value: StyleValue::Bool(on) };
+        push_edit(&mut out.edit, set_edit(input.style, &op, field_label(input, check).as_str()));
+    }
+    // A spec may hold more than one gradient: an idle field keeps what an earlier one asked for.
+    if let Some(mut asked) = gradient.edit_gradient {
+        asked.key = format!("{}/{key}", id.key());
+        out.edit_gradient = Some(asked);
+    }
+    if let Some(action) = gradient.action {
+        out.gradient_action = Some(action);
+    }
+}
+
 fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &StyleParams, out: &mut PageOutput) {
     let (words, key) = (input.words, field.key.as_ref());
     let label = field_label(input, field);
@@ -303,25 +384,28 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 }
             }
         }
-        FieldKind::Angle | FieldKind::GradientAngle { .. } => {
+        FieldKind::Angle | FieldKind::AngleRange { .. } | FieldKind::GradientAngle { .. } => {
+            // The dial keeps its own one turn; only the degree field takes the field's range.
+            let (range, wide) = angle_field(&field.kind);
             // Gradient Overlay's Angle row also carries Reset Alignment, for the point it names.
             let reset_point = match &field.kind {
                 FieldKind::GradientAngle { offset } => Some(offset.as_ref()),
                 _ => None,
             };
-            let pattern = input.instance.kind == EffectKind::PatternOverlay;
-            let field_range = if pattern { -360.0..=360.0 } else { ANGLE_RANGE };
             let value = shown.number(key).unwrap_or(0.0);
+            // Wide angles keep the stored binding so the dial can distinguish equivalent external writes.
+            let dial_binding = if wide { value } else { half_turn(value) };
             let edits = Field::new(label.clone())
                 .id_salt(key)
                 .show(ui, |ui, cx| {
                     let edits = Row::new()
                         .show(ui, |ui, _| {
-                            let dial = AngleDial::new(Bind::given(value)).normalize_display(pattern).label(label.clone()).id_salt("dial").show(ui);
+                            let dial =
+                                AngleDial::new(Bind::given(dial_binding)).normalize_display(wide).label(label.clone()).id_salt("dial").show(ui);
                             let number = NumberField::new(label.clone(), Bind::given(Some(value)))
                                 .codec(NumberCodec::new(input.units.reader(Some(UnitKind::Degrees)), WHOLE))
                                 .unit_kind(UnitKind::Degrees)
-                                .range(field_range.clone())
+                                .range(range.clone())
                                 .id_salt("field")
                                 .show(ui);
                             // Right of the degree field on the same row, enabled whatever the other values are.
@@ -334,8 +418,8 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                         let out_of_range = number.out_of_range;
                         let response_id = number.edit.response.id;
                         let mut number = number.edit.map(|v| v.unwrap_or(value));
-                        if pattern {
-                            number.events = cx.memory::<PatternAngleHistory>().normalize(number.events);
+                        if wide {
+                            number.events = cx.memory::<AngleHistory>().normalize(number.events);
                         }
                         (dial, number, out_of_range.map(|alert| (alert, response_id)), reset)
                     })
@@ -346,6 +430,7 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
                 if let Some(alert) = alert {
                     out.range_alert = Some(alert);
                 }
+                let dial = if wide { dial } else { dial_from_stored(ui, dial, dial_binding, value) };
                 push_edit(&mut out.edit, style_edit(&dial, input.style, |v| param(StyleValue::Number(*v))));
                 push_edit(&mut out.edit, style_edit(&number, input.style, |v| param(StyleValue::Number(*v))));
                 // Reset Alignment centres the point and leaves every other value alone. A point the page shows at the
@@ -532,13 +617,71 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
     }
 }
 
+/// The degree field's range of an angle field, and whether it is an `AngleRange` (a full turn typed in it is stored as
+/// 0). An `AngleRange` with a bound that is not finite, or its `min` above its `max`, takes −180..=180.
+fn angle_field(kind: &FieldKind) -> (std::ops::RangeInclusive<f64>, bool) {
+    match kind {
+        FieldKind::AngleRange { min, max } if min.is_finite() && max.is_finite() && min <= max => (*min..=*max, true),
+        FieldKind::AngleRange { .. } => (ANGLE_RANGE, true),
+        _ => (ANGLE_RANGE, false),
+    }
+}
+
+/// `degrees` as the same direction within −180..=180, the dial's range: a value inside it stays, one past it is
+/// brought round by whole turns (270 is −90, −270 is 90). A value that is not finite stays.
+fn half_turn(degrees: f64) -> f64 {
+    if !degrees.is_finite() || ANGLE_RANGE.contains(&degrees) {
+        return degrees;
+    }
+    (degrees + TURN / 2.0).rem_euclid(TURN) - TURN / 2.0
+}
+
+/// The dial's edit with the stored value as the value it started from where the dial was given that value brought
+/// within half a turn (`pointed` for `stored`), so a Cancel or an undo restores the stored 270, not the −90 the dial
+/// showed. A gesture that began on an earlier pass finds the value it started from in the dial's session slot, which
+/// its end empties.
+fn dial_from_stored(ui: &Ui, mut dial: EditResponse<f64>, pointed: f64, stored: f64) -> EditResponse<f64> {
+    let started = dial.response.id.with("stored");
+    let begun = |before: Mixed<f64>| match before {
+        Mixed::Same(was) if was == pointed => Mixed::Same(stored),
+        before => before,
+    };
+    let ended = |before: Mixed<f64>| {
+        let kept = with_session::<Option<f64>, _>(ui.ctx(), started, Option::take);
+        match (before, kept) {
+            (Mixed::Same(was), Some(kept)) if half_turn(kept) == was => Mixed::Same(kept),
+            (before, _) => before,
+        }
+    };
+    dial.events = std::mem::take(&mut dial.events)
+        .into_iter()
+        .map(|event| match event {
+            EditEvent::Begin { id, before, label, doc_key, .. } => {
+                let before = begun(before);
+                if let Mixed::Same(kept) = before {
+                    with_session::<Option<f64>, _>(ui.ctx(), started, |slot| *slot = Some(kept));
+                }
+                EditEvent::begin(id, before, label, doc_key)
+            }
+            EditEvent::Commit { id, before, after, .. } => EditEvent::commit(id, ended(before), after),
+            EditEvent::Cancel { id, reason, before, .. } => EditEvent::cancel(id, reason, before.map(ended)),
+            EditEvent::Set { before, after, label, doc_key, .. } => EditEvent::set(begun(before), after, label, doc_key),
+            event => event,
+        })
+        .collect();
+    dial
+}
+
 /// The first field of `spec` whose value in `params` has the wrong type: a slider or angle not a number, a check not a
 /// bool, a colour not a colour, a contour not a contour, a choice, blend or pattern not text. Missing keys are fine
-/// (the defaults show). A contour's Anti-aliased key is held to a bool as well.
+/// (the defaults show), and so are rows the page hides ([`EffectSpec::shows`]). A contour's Anti-aliased key is held
+/// to a bool as well.
 fn first_invalid<'s>(spec: &'s EffectSpec, params: &StyleParams) -> Option<&'s EffectField> {
     let wrong = |key: &str, ok: fn(&StyleValue) -> bool| params.get(key).is_some_and(|v| !ok(v));
-    spec.fields.iter().find(|field| match &field.kind {
-        FieldKind::Slider { .. } | FieldKind::Angle | FieldKind::GradientAngle { .. } => wrong(&field.key, |v| matches!(v, StyleValue::Number(_))),
+    spec.fields.iter().filter(|field| spec.shows(&field.key, params)).find(|field| match &field.kind {
+        FieldKind::Slider { .. } | FieldKind::Angle | FieldKind::AngleRange { .. } | FieldKind::GradientAngle { .. } => {
+            wrong(&field.key, |v| matches!(v, StyleValue::Number(_)))
+        }
         FieldKind::Check => wrong(&field.key, |v| matches!(v, StyleValue::Bool(_))),
         FieldKind::Color => wrong(&field.key, |v| matches!(v, StyleValue::Color(_))),
         FieldKind::Gradient => wrong(&field.key, |v| matches!(v, StyleValue::Gradient(_))),
@@ -568,7 +711,7 @@ pub(crate) mod tests {
             EditEvent::cancel(next, CancelReason::Escape, Some(Mixed::Same(360.0))),
             EditEvent::cancel(next, CancelReason::HostChanged, None),
         ] {
-            let mut history = PatternAngleHistory::default();
+            let mut history = AngleHistory::default();
             let events = history.normalize(
                 [
                     EditEvent::commit(old, Mixed::Same(359.0), 360.0),

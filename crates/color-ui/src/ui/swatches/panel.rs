@@ -363,7 +363,7 @@ impl<'a> SwatchesPanel<'a> {
             None => BTreeMap::new(),
         };
         // Built once: the body can run more than once a pass, and the host's painter is moved into the source.
-        let source = panel_source(groups, cmyk, icons, thumb, group_view);
+        let source = panel_source(groups, cmyk, icons, thumb, group_view, true);
         // Events look names up in this index, which reads the rows at the first lookup.
         let rows = RowIndex::new(groups).group_view(group_view);
         let mut shown = Stack::new().fill().show(ui, |ui, cx| {
