@@ -13,6 +13,9 @@ only after the group is ready. Neither program ships with this crate.
   same link and host. Only an exact configured eSCL endpoint can join an installed scanner, and it does
   not bring other advertised addresses with it. Discovery excludes loopback routes. Browsing never
   contacts a scan service. Multicast discovery requires both route lookup and interface binding.
+  On Android the host must declare `android.permission.CHANGE_WIFI_MULTICAST_STATE` and hold a
+  [Wi-Fi MulticastLock](https://developer.android.com/reference/android/net/wifi/WifiManager.MulticastLock)
+  for the entire browse, releasing it afterward. Otherwise Wi-Fi can silently discard replies.
   It is available on Linux, Android and macOS. On other platforms, including iOS, BSD and Windows,
   `browse` reports `ErrorKind::Unsupported`. Use an installed scanner where available or pass
   a known local eSCL address to `Scanner::new`.
@@ -83,6 +86,8 @@ milestone and admission exception await maintainer confirmation. No exception to
   macOS uses the system `/sbin/route` utility. A rejected route leaves other eligible addresses
   available within the original deadline. The TCP socket is bound to the checked interface before
   connecting. No discovered connection can proceed without that binding.
+- A non-ASCII mDNS target can supply screened numeric routes. Discovery omits its hostname URL
+  because URL normalization can change the name. HTTPS then requires a certificate for the address.
 - For HTTPS, each screened address normally has a route using the certificate hostname. If the host
   advertises both a loopback address and a private address, discovery withholds the hostname and
   offers the private address only as a numeric route. The certificate must then cover that address.
@@ -99,6 +104,15 @@ milestone and admission exception await maintainer confirmation. No exception to
   that one reading confirms and the other leaves a document short keeps the PDFs, with a `warning` that the
   scan could not be confirmed complete. A count of pages needs the inspector's page counts; a count of
   documents (`ImageCount::Documents`) is checked against the documents received, with or without it.
+- Linux pixel geometry needs a known coordinate scale. The umax_pp Astra 610 uses its
+  300-pixel-per-inch sensor grid independently of the output resolution. Unknown pixel scales
+  offer the full bed without guessing fixed sizes. Millimetre ranges are checked as before.
+- Linux hardware-controlled settings are checked against the acquired pages. Missing or
+  inconsistent density gives an unknown resolution (zero) and a warning. A hardware-controlled
+  deskew switch without acquisition evidence yields `Deskew::Unconfirmed`. No second driver
+  session is opened to infer what happened during a scan.
+- A configured device ID and its eSCL endpoint share the job reservation, idle check and
+  cooldown. A connection refusal before submission leaves both free.
 - A feeder can pull sheets slightly crooked. A SANE feeder scan
   turns on the driver's own on/off deskew option when it lists one. Every result's `deskew` says whether the
   pages were asked for straight. eSCL's scan request and `Windows.Devices.Scanners` have no such setting: their

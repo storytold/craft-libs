@@ -347,6 +347,7 @@ impl WindowsScanner {
 
     pub fn open_until(id: &str, name: &str, cancelled: impl Fn() -> bool) -> Result<(Self, Capabilities), ScanError> {
         let scanner = Self { id: id.to_owned(), key: format!("windows:{id}"), handle: format!("windows:{id}") };
+        let _hold = settings_hold(&scanner.key, &scanner.handle)?;
         let device = OpenDevice::open(id, &cancelled)?;
         let mut caps = Capabilities { model: name.to_owned(), profiles: Vec::new() };
         for mode in [Source::Glass, Source::Feeder, Source::Duplex] {
@@ -438,9 +439,31 @@ impl OpenDevice {
             if !matches!(set_format_and_colour(&cfg, colour), Ok(Some(_))) {
                 continue;
             }
+            let mut restore_error = None;
             let resolutions = confirmed_resolutions(candidates.iter().copied().take_while(|_| !cancelled()), |dpi| {
-                cfg.SetDesiredResolution(ImageScannerResolution { DpiX: dpi as f32, DpiY: dpi as f32 }).and_then(|()| cfg.ActualResolution()).ok()
+                if restore_error.is_some() {
+                    return None;
+                }
+                cfg.SetDesiredResolution(ImageScannerResolution { DpiX: dpi as f32, DpiY: dpi as f32 }).ok()?;
+                match probe_crop(
+                    || cfg.AutoCroppingMode(),
+                    || cfg.IsAutoCroppingModeSupported(ImageScannerAutoCroppingMode::Disabled),
+                    |mode| cfg.SetAutoCroppingMode(mode),
+                ) {
+                    Ok(true) => cfg.ActualResolution().ok(),
+                    Ok(false) => None,
+                    Err(error) => {
+                        restore_error = Some(error);
+                        None
+                    }
+                }
             });
+            if let Some(error) = restore_error {
+                cfg.SetFormat(original_format)?;
+                cfg.SetColorMode(original_colour)?;
+                cfg.SetDesiredResolution(desired)?;
+                return Err(error);
+            }
             if !resolutions.is_empty() {
                 profiles.extend(area_profiles(mode, min, &areas, colour, resolutions));
             }
@@ -590,7 +613,29 @@ fn cropping_off(
     }
 }
 
-fn confirmed_resolutions(candidates: impl Iterator<Item = u32>, set: impl Fn(u32) -> Option<ImageScannerResolution>) -> Vec<u32> {
+fn probe_crop(
+    read: impl Fn() -> windows::core::Result<ImageScannerAutoCroppingMode>,
+    supported: impl FnOnce() -> windows::core::Result<bool>,
+    set: impl Fn(ImageScannerAutoCroppingMode) -> windows::core::Result<()>,
+) -> windows::core::Result<bool> {
+    let original = read()?;
+    if original == ImageScannerAutoCroppingMode::Disabled {
+        return Ok(true);
+    }
+    let changed = std::cell::Cell::new(false);
+    let allowed = cropping_off(read, supported, |mode| {
+        set(mode)?;
+        changed.set(true);
+        Ok(())
+    })
+    .is_ok();
+    if changed.get() {
+        set(original)?;
+    }
+    Ok(allowed)
+}
+
+fn confirmed_resolutions(candidates: impl Iterator<Item = u32>, mut set: impl FnMut(u32) -> Option<ImageScannerResolution>) -> Vec<u32> {
     let mut values = std::collections::BTreeSet::new();
     for dpi in candidates {
         let Some(actual) = set(dpi) else { continue };
@@ -875,11 +920,7 @@ fn read_each(paths: Vec<std::path::PathBuf>, root: &Path, scan: &mut WindowsScan
                 return Err("Windows returned a scan outside its job folder.".into());
             }
             let limit = MOST_BYTES.saturating_sub(used).min(MOST_FILE_BYTES);
-            let mut data = Vec::new();
-            fs::File::open(&path).map_err(|e| e.to_string())?.take(limit + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
-            if data.len() as u64 > limit {
-                return Err(ScanError::new(ErrorKind::Limit, "The scan reached the data limit."));
-            }
+            let data = read_bounded(&path, limit)?;
             used += data.len() as u64;
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             names.insert(name.clone());
@@ -891,6 +932,23 @@ fn read_each(paths: Vec<std::path::PathBuf>, root: &Path, scan: &mut WindowsScan
         }
     }
     first
+}
+
+fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, ScanError> {
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    read_limited(file.metadata().ok().map(|m| m.len()), file, limit)
+}
+
+fn read_limited(length: Option<u64>, file: impl Read, limit: u64) -> Result<Vec<u8>, ScanError> {
+    if length.is_some_and(|size| size > limit) {
+        return Err(ScanError::new(ErrorKind::Limit, "The scan reached the data limit."));
+    }
+    let mut data = Vec::new();
+    file.take(limit + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
+    if data.len() as u64 > limit {
+        return Err(ScanError::new(ErrorKind::Limit, "The scan reached the data limit."));
+    }
+    Ok(data)
 }
 
 fn read_files(paths: impl IntoIterator<Item = Result<std::path::PathBuf, String>>, root: &Path, scan: &mut WindowsScan) -> Result<(), ScanError> {
@@ -921,14 +979,7 @@ fn read_files(paths: impl IntoIterator<Item = Result<std::path::PathBuf, String>
                 return Err("Windows returned a scan outside its job folder.".into());
             }
             let limit = remaining.min(MOST_FILE_BYTES);
-            let file = fs::File::open(&path).map_err(|e| e.to_string())?;
-            let mut data = Vec::new();
-            if file.metadata().is_ok_and(|m| m.len() > limit) || {
-                file.take(limit + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
-                data.len() as u64 > limit
-            } {
-                return Err(ScanError::new(ErrorKind::Limit, "The scan reached the data limit."));
-            }
+            let data = read_bounded(&path, limit)?;
             remaining -= data.len() as u64;
             scan.files.push((path.file_name().unwrap_or_default().to_string_lossy().into_owned(), data));
             Ok(())
@@ -1038,17 +1089,17 @@ impl WindowsScan {
 /// scanning for nobody; the pages it completed are then kept, with the reason as the warning, as after any other
 /// failure once pages have arrived. The completed files are held before the stop (`hold`), or read before it where
 /// links cannot be made, and `completed` is read again after it, so a file the device finished meanwhile is kept too.
-/// `stop` says whether Windows confirmed the stop; if not, the scan says so and `unconfirmed` hands the spool and the
+/// `stop` returns the terminal Windows status. If it is unavailable, `unconfirmed` hands the spool and the
 /// device to the job's completion, as after a cancel whose stop was not confirmed.
-fn lost(
+fn recover_lost(
     mut scan: WindowsScan,
     root: &Path,
     hold: impl FnOnce(&Path, u32) -> Result<HeldFiles, String>,
     completed: impl Fn() -> u32,
     error: &windows::core::Error,
-    stop: impl FnOnce() -> bool,
+    stop: impl FnOnce() -> Option<AsyncStatus>,
     unconfirmed: impl FnOnce(&mut WindowsScan),
-) -> Result<WindowsScan, ScanError> {
+) -> WindowsScan {
     // The completed files are held before the stop, as the driver may remove its files once cancelled; where links
     // cannot be made, they are read before it, as on the ordinary stop (`stop_keeping_completed`).
     // The names of the files listed as completed before the stop, whether or not they could be read: they count
@@ -1064,7 +1115,7 @@ fn lost(
             Err(error) => (None, Err(ScanError::from(error)), Vec::new()),
         },
     };
-    let confirmed = stop();
+    let stopped = stop();
     let reason = describe(error);
     let error = ScanError::new(reason.kind(), format!("Windows could not start or follow the scan: {reason}"));
     match held {
@@ -1088,11 +1139,21 @@ fn lost(
             scan.failed_with(&error, recovery);
         }
     }
-    if !confirmed {
-        scan.record_stop(None);
+    scan.record_stop(stopped);
+    if scan.stop == Some(StopOutcome::Unconfirmed) {
         unconfirmed(&mut scan);
     }
-    scan.finish()
+    scan
+}
+
+// GetResults may list files the progress callback never reported. Keep
+// the status diagnostic even when all of those files can be recovered.
+fn after_status_loss(scan: WindowsScan, last: (u32, u64)) -> Followed {
+    if scan.stop == Some(StopOutcome::Completed) {
+        Followed::Ended { status: AsyncStatus::Completed, scan, arrived_before_cancel: None, last }
+    } else {
+        Followed::Concluded(scan.finish())
+    }
 }
 
 /// Why a running job is being stopped: the file or data limit (`over_limit`), two minutes without progress
@@ -1576,7 +1637,7 @@ impl OpenDevice {
                     let status = match progress(job.Status(), requested.elapsed()) {
                         Ok(status) => status,
                         Err(e) => {
-                            return Followed::Concluded(lost(
+                            scan = recover_lost(
                                 scan,
                                 &root,
                                 hold_completed,
@@ -1584,10 +1645,11 @@ impl OpenDevice {
                                 &e,
                                 || {
                                     let _ = job.Cancel();
-                                    wait_for_stop(Instant::now() + Duration::from_secs(3), || job.Status()).is_some()
+                                    wait_for_stop(Instant::now() + Duration::from_secs(3), || job.Status())
                                 },
                                 |scan| hand_over(scan, folder.hand_over(), lease, release_on_completion, watch),
-                            ));
+                            );
+                            return after_status_loss(scan, last);
                         }
                     };
                     if job_ended(Ok(status)) {
@@ -1705,6 +1767,18 @@ impl OpenDevice {
 
 #[cfg(test)]
 mod tests {
+    fn lost(
+        scan: WindowsScan,
+        root: &Path,
+        hold: impl FnOnce(&Path, u32) -> Result<HeldFiles, String>,
+        completed: impl Fn() -> u32,
+        error: &windows::core::Error,
+        stop: impl FnOnce() -> Option<AsyncStatus>,
+        unconfirmed: impl FnOnce(&mut WindowsScan),
+    ) -> Result<WindowsScan, ScanError> {
+        recover_lost(scan, root, hold, completed, error, stop, unconfirmed).finish()
+    }
+
     use super::*;
 
     // On a controlled worker, an implicit MTA still permits an STA initialization.
@@ -2439,6 +2513,82 @@ mod tests {
     }
 
     #[test]
+    fn recovery_rejects_known_oversize_before_a_read() {
+        let mut input = &b"123"[..];
+        assert!(read_limited(Some(3), &mut input, 2).is_err_and(|e| e.kind() == ErrorKind::Limit));
+        assert_eq!(input, b"123");
+        assert!(read_limited(None, input, 2).is_err_and(|e| e.kind() == ErrorKind::Limit));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("page");
+        fs::write(&path, [1, 2, 3]).unwrap();
+        assert!(read_bounded(&path, 2).is_err_and(|e| e.kind() == ErrorKind::Limit));
+        assert_eq!(read_bounded(&path, 3).unwrap(), [1, 2, 3]);
+    }
+
+    #[test]
+    fn probing_cropping_restores_the_original_mode() {
+        use ImageScannerAutoCroppingMode as Crop;
+        let mode = std::cell::Cell::new(Crop::SingleRegion);
+        assert!(!probe_crop(|| Ok(mode.get()), || Ok(false), |_| panic!()).unwrap());
+        assert!(
+            probe_crop(
+                || Ok(mode.get()),
+                || Ok(true),
+                |v| {
+                    mode.set(v);
+                    Ok(())
+                }
+            )
+            .unwrap()
+        );
+        assert_eq!(mode.get(), Crop::SingleRegion);
+        assert!(probe_crop(|| Ok(Crop::Disabled), || panic!(), |_| panic!()).unwrap());
+    }
+
+    #[test]
+    fn status_loss_can_recover_a_final_file_without_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("page.png");
+        fs::write(&path, [42]).unwrap();
+        let error = windows::core::Error::from(windows::Win32::Devices::ImageAcquisition::WIA_ERROR_OFFLINE);
+        let recovered = recover_lost(feeder_scan(), &root, hold_completed, || 0, &error, || Some(AsyncStatus::Completed), |_| panic!());
+        let Followed::Ended { status: AsyncStatus::Completed, mut scan, arrived_before_cancel: None, .. } = after_status_loss(recovered, (0, 0))
+        else {
+            panic!("the driver list was skipped after completion");
+        };
+        assert!(scan.files.is_empty());
+        read_files([Ok(path)], &root, &mut scan).unwrap();
+        let result = scan.finish().unwrap();
+        assert_eq!(result.files[0].1, [42]);
+        assert!(result.warning.unwrap().contains("could not start or follow"));
+    }
+
+    #[test]
+    fn opening_a_busy_scanner_skips_device_access() {
+        let id = "reserved-open";
+        let _held = guard::lease(&format!("windows:{id}")).unwrap().before_sending();
+        assert!(WindowsScanner::open(id, "test").is_err_and(|e| e.kind() == ErrorKind::Busy));
+    }
+
+    #[test]
+    fn status_loss_preserves_the_terminal_stop_without_handoff() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let error = windows::core::Error::from(windows::Win32::Devices::ImageAcquisition::WIA_ERROR_OFFLINE);
+        for (status, outcome) in [
+            (AsyncStatus::Completed, StopOutcome::Completed),
+            (AsyncStatus::Canceled, StopOutcome::Cancelled),
+            (AsyncStatus::Error, StopOutcome::Failed),
+        ] {
+            let result = lost(feeder_scan(), &root, hold_completed, || 0, &error, || Some(status), |_| panic!("terminal job handed off"));
+            let failure = result.err().unwrap();
+            assert_eq!(failure.kind(), ErrorKind::Offline);
+            assert_eq!(failure.stop_outcome(), Some((Source::Feeder, outcome)));
+        }
+    }
+
+    #[test]
     fn automatic_glass_requires_the_feeder_reservation_to_stay_with_the_caller() {
         let key = "unconfirmed-empty-feeder";
         let mut lease = Some(job_hold(key, key).unwrap());
@@ -2459,7 +2609,7 @@ mod tests {
                 hold_completed,
                 || 0,
                 &empty,
-                || false,
+                || None,
                 |scan| {
                     hand_over(
                         scan,
@@ -2598,12 +2748,13 @@ mod tests {
             &offline,
             || {
                 stopped = true;
-                true
+                Some(AsyncStatus::Canceled)
             },
             |_| panic!("the stop was confirmed"),
         )
         .expect("the completed page is kept");
         assert!(stopped, "the device is stopped first");
+        assert_eq!(kept.stop, Some(StopOutcome::Cancelled));
         assert_eq!(kept.files.len(), 1);
         assert!(kept.warning.is_some_and(|w| w.contains("could not start or follow")));
         // A file the device completes while it is being stopped is kept too.
@@ -2622,17 +2773,20 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
             completed.set(2);
-            true
+            Some(AsyncStatus::Canceled)
         };
         let kept = lost(scan(), &root, hold_completed, || completed.get(), &offline, finishing, |_| {}).expect("the completed pages are kept");
         assert_eq!(kept.files.len(), 2, "the page finished during the stop was dropped");
         // With no page completed, the reason is the scan's error.
         let empty = tempfile::tempdir().unwrap();
-        let error = lost(scan(), &empty.path().canonicalize().unwrap(), hold_completed, || 0, &offline, || true, |_| {}).err().expect("no page");
+        let error = lost(scan(), &empty.path().canonicalize().unwrap(), hold_completed, || 0, &offline, || Some(AsyncStatus::Error), |_| {})
+            .err()
+            .expect("no page");
         assert_eq!(error.kind(), ErrorKind::Offline);
+        assert_eq!(error.stop_outcome().map(|(_, outcome)| outcome), Some(StopOutcome::Failed));
         // A stop Windows does not confirm is said, and the spool goes to the job's completion instead of being removed.
         let mut handed_over = false;
-        let kept = lost(scan(), &root, hold_completed, || 1, &offline, || false, |_| handed_over = true).expect("the completed page is kept");
+        let kept = lost(scan(), &root, hold_completed, || 1, &offline, || None, |_| handed_over = true).expect("the completed page is kept");
         assert!(handed_over, "the spool would be removed while the driver may still write to it");
         assert!(kept.warning.is_some_and(|w| w.contains("did not confirm")));
     }
@@ -2720,7 +2874,7 @@ mod tests {
         // As a driver may once cancelled: its completed file goes.
         let removing = || {
             fs::remove_file(root.join("page-1.png")).unwrap();
-            true
+            Some(AsyncStatus::Canceled)
         };
         let kept = lost(scan, &root, hold_completed, || 1, &offline, removing, |_| {}).expect("the page completed before the stop is kept");
         assert_eq!(kept.files, [("page-1.png".to_owned(), vec![1, 2, 3])]);
@@ -2750,7 +2904,7 @@ mod tests {
             fs::remove_file(root.join("page-1.png")).unwrap();
             fs::write(root.join("page-2.png"), [4, 5, 6]).unwrap();
             completed.set(2);
-            true
+            Some(AsyncStatus::Canceled)
         };
         let kept = lost(scan, &root, no_links, || completed.get(), &offline, stop, |_| {}).expect("the completed pages are kept");
         let names: Vec<_> = kept.files.iter().map(|(name, _)| name.as_str()).collect();
@@ -2783,7 +2937,7 @@ mod tests {
             fs::remove_file(root.join("page-1.png")).unwrap();
             fs::write(root.join("page-2.png"), [4, 5, 6]).unwrap();
             completed.set(2);
-            true
+            Some(AsyncStatus::Canceled)
         };
         let kept = lost(scan, &root, no_links, || completed.get(), &offline, stop, |_| {}).expect("the page completed during the stop is kept");
         assert_eq!(kept.files, [("page-2.png".to_owned(), vec![4, 5, 6])]);
@@ -2833,7 +2987,7 @@ mod tests {
             spool_file(&root, "page-2.png", &[4, 5, 6], 0, 1);
             spool_file(&root, "page-3.png", &[7], 0, 2);
             completed.set(2);
-            true
+            Some(AsyncStatus::Canceled)
         };
         let kept = lost(feeder_scan(), &root, no_links, || completed.get(), &offline, stop, |_| {}).expect("the completed page is kept");
         assert_eq!(kept.files, [("page-2.png".to_owned(), vec![4, 5, 6])], "an unfinished file was taken for a completed one");
@@ -2857,7 +3011,7 @@ mod tests {
             drop(held);
             spool_file(spool, "page-3.png", &[7, 8, 9], 0, 2);
             total.set(3);
-            true
+            Some(AsyncStatus::Canceled)
         };
         let kept = lost(feeder_scan(), &root, no_links, || completed.get(), &offline, stop, |_| {}).expect("the completed pages are kept");
         let names: Vec<_> = kept.files.iter().map(|(name, _)| name.as_str()).collect();
@@ -2878,7 +3032,7 @@ mod tests {
         let stop = || {
             spool_file(&root, "page-3.png", &[4, 5, 6], 0, 2);
             completed.set(3);
-            true
+            Some(AsyncStatus::Canceled)
         };
         let kept = lost(feeder_scan(), &root, no_links, || completed.get(), &offline, stop, |_| {}).expect("the readable pages are kept");
         let names: Vec<_> = kept.files.iter().map(|(name, _)| name.as_str()).collect();
@@ -2903,7 +3057,7 @@ mod tests {
         let stop = || {
             spool_file(&root, "page-3.png", &[4, 5, 6], 0, 2);
             completed.set(3);
-            true
+            Some(AsyncStatus::Canceled)
         };
         let kept = lost(feeder_scan(), &root, hold_completed, || completed.get(), &offline, stop, |_| {}).expect("the readable pages are kept");
         let names: Vec<_> = kept.files.iter().map(|(name, _)| name.as_str()).collect();

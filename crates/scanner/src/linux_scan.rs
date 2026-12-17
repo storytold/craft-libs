@@ -108,6 +108,10 @@ impl SaneScanner {
         if sources.is_empty() {
             sources.push((Source::DeviceDefault, None));
         }
+        // The umax_pp Astra 610 uses the sensor grid, even when output is downsampled.
+        // Unknown pixel scales leave the full bed available without guessing a paper size.
+        let model = name.to_ascii_lowercase();
+        let scale = (id.starts_with("umax_pp:") && model.split_whitespace().any(|word| matches!(word, "610" | "610p"))).then_some(300);
         let mut modes = Vec::new();
         let mut last_error = None;
         let explicit_duplex = sources.iter().any(|(s, _)| *s == Source::Duplex);
@@ -150,14 +154,14 @@ impl SaneScanner {
                 }
             }
             for (mode, base, description) in variants {
-                add_colour_modes(mode, base, &description, &inspect, &mut modes, &mut last_error);
+                add_colour_modes(mode, base, &description, &inspect, &mut modes, &mut last_error, scale);
             }
         }
         if let Some(both) = deferred_duplex
             && !modes.iter().any(|m| m.profile.mode == Source::Duplex)
             && let Ok(text) = inspect(&both)
         {
-            add_colour_modes(Source::Duplex, both, &text, &inspect, &mut modes, &mut last_error);
+            add_colour_modes(Source::Duplex, both, &text, &inspect, &mut modes, &mut last_error, scale);
         }
         if stopped() {
             return Err(ScanError::new(ErrorKind::Cancelled, "Scanner inspection stopped."));
@@ -224,6 +228,12 @@ impl SaneScanner {
             let mm = |n: u32, range: (f64, f64)| (f64::from(n) * 25.4 / 300.).clamp(range.0, range.1);
             for (flag, size, range) in [("-x", w, x), ("-y", h, y)] {
                 if range.0 != range.1 {
+                    if let Some(scale) = m.pixels_per_inch {
+                        let pixels = (f64::from(size) * f64::from(scale) / 300.).ceil().clamp(range.0, range.1);
+                        args.extend([flag.into(), pixels.to_string()]);
+                        sizes.push((flag, args.len() - 1, pixels, range.1));
+                        continue;
+                    }
                     let value = mm(size, range);
                     let operand = millimetres(value);
                     args.extend([flag.into(), operand.clone()]);
@@ -279,6 +289,16 @@ impl SaneScanner {
                 }
                 let mut moved = false;
                 for &(flag, index, wanted, most) in &sizes {
+                    if m.pixels_per_inch.is_some() {
+                        let opts = Options(&listing);
+                        let actual = opts.current(flag).and_then(|v| v.trim_end_matches("pel").parse::<u32>().ok());
+                        if !opts.value(flag).is_some_and(|v| v.contains("pel"))
+                            || !actual.is_some_and(|v| f64::from(v) >= wanted && f64::from(v) <= most)
+                        {
+                            return Ok(Err(short()));
+                        }
+                        continue;
+                    }
                     let Some(got) = options::effective_mm(&listing, flag) else { continue };
                     if got + SIZE_TOLERANCE_MM >= wanted {
                         continue;
@@ -350,7 +370,6 @@ impl SaneScanner {
                             hardware: Hardware {
                                 dpi: if m.dpi_readback.iter().any(|key| !m.dpi_flags.contains(key)) { m.dpi_readback.clone() } else { Vec::new() },
                                 deskew: m.deskew.clone().filter(|_| deskew.is_none()),
-                                straighten: asked,
                             },
                             device: self.device.clone().unwrap_or_else(|| format!("sane:{}", self.id)),
                         });
@@ -387,6 +406,7 @@ fn add_colour_modes(
     inspect: &dyn Fn(&[String]) -> Result<String, ScanError>,
     modes: &mut Vec<Mode>,
     last_error: &mut Option<ScanError>,
+    scale: Option<u32>,
 ) {
     let opts = Options(description);
     let mut colours = Vec::new();
@@ -422,7 +442,7 @@ fn add_colour_modes(
                 }
             }
         };
-        if let Some(profile) = Mode::from_options(mode, colour, args, &Options(details)) {
+        if let Some(profile) = Mode::with_scale(mode, colour, args, &Options(details), scale) {
             modes.push(profile);
         }
     }
@@ -468,6 +488,21 @@ mod geometry_tests {
         let scanner = SaneScanner { id: "test".into(), modes: vec![mode], device: None };
         let settings = Settings::new(Source::Glass, 0, Colour::DeviceDefault, crate::Paper::Letter);
         (scanner, settings)
+    }
+
+    #[test]
+    fn pixel_geometry_uses_the_sensor_grid_and_checks_readback() {
+        let listing = "--resolution 75|150|300dpi [150]\n-x 0..2550pel [2550]\n-y 0..3500pel [3300]";
+        let (scanner, caps) = SaneScanner::open_with("umax_pp:test", "UMAX Astra 610P", || false, |_, _| Ok(listing.to_owned())).unwrap();
+        let settings = Settings::new(Source::DeviceDefault, 150, Colour::DeviceDefault, crate::Paper::Letter);
+        assert!(caps.supports(settings));
+        let prepare = |text: &str| scanner.prepare_with(settings, || false, Instant::now, |_, _| Ok(text.to_owned()));
+        let job = prepare(listing).unwrap();
+        assert!(job.args.windows(2).any(|v| v == ["-x", "2550"]));
+        assert!(job.args.windows(2).any(|v| v == ["-y", "3300"]));
+        assert!(prepare(&listing.replace("[3300]", "[3200]")).is_err());
+        let (_, unknown) = SaneScanner::open_with("other:test", "Unknown", || false, |_, _| Ok(listing.to_owned())).unwrap();
+        assert!(!unknown.supports(settings));
     }
 
     #[test]

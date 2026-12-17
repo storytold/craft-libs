@@ -317,7 +317,8 @@ fn fourth_browse_round_requests_the_missing_address() {
         Vec::new(),
         &|| false,
         |devices| rows = devices,
-        |questions, _, _, receive| {
+        |questions, _, routes, receive| {
+            routes(Vec::new(), BTreeSet::from([1]));
             if round == 3 {
                 assert!(questions.contains(&dns::question("unit.local", A).unwrap()));
             }
@@ -348,7 +349,8 @@ fn a_scanner_whose_txt_was_never_asked_is_not_offered_with_a_guessed_path() {
         Vec::new(),
         &|| false,
         |devices| rows = devices,
-        |questions, _, _, receive| {
+        |questions, _, routes, receive| {
+            routes(Vec::new(), BTreeSet::from([1]));
             let messages = match round {
                 0 => found("Office", "office.local", [192, 168, 1, 3]).to_vec(),
                 3 => found("New", "new.local", [192, 168, 1, 4]).to_vec(),
@@ -388,7 +390,8 @@ fn a_txt_question_counts_as_unanswered_only_on_the_link_it_was_sent_on() {
             Vec::new(),
             &|| false,
             |devices| rows = devices,
-            |questions, _, _, receive| {
+            |questions, _, routes, receive| {
+                routes(Vec::new(), BTreeSet::from([2, sending]));
                 if round == 0 {
                     for message in [answer(ty, PTR, &wire_name(&full)), answer(&full, SRV, &srv), answer("office.local", A, &[192, 168, 1, 3])] {
                         receive(2, &message);
@@ -425,7 +428,8 @@ fn a_txt_question_that_had_only_part_of_its_window_does_not_settle_the_path() {
             Vec::new(),
             &|| false,
             |devices| rows = devices,
-            |questions, _, _, receive| {
+            |questions, _, routes, receive| {
+                routes(Vec::new(), BTreeSet::from([2]));
                 if round == 0 {
                     for message in [answer(ty, PTR, &wire_name(&full)), answer(&full, SRV, &srv), answer("office.local", A, &[192, 168, 1, 3])] {
                         receive(2, &message);
@@ -541,7 +545,8 @@ fn failed_followups_keep_priority_on_the_link_that_needs_them() {
             Vec::new(),
             &|| false,
             |_| {},
-            |questions, _, _, receive| {
+            |questions, _, routes, receive| {
+                routes(Vec::new(), BTreeSet::from([1]));
                 rounds.push(questions.contains(&wanted));
                 let mut sent = sent_on(1, questions);
                 if rounds.len() == 1 {
@@ -586,7 +591,8 @@ fn hosts_that_never_answer_cannot_keep_a_later_scanner_from_being_asked_for_its_
         Vec::new(),
         &|| false,
         |_| {},
-        |questions, _, _, receive| {
+        |questions, _, routes, receive| {
+            routes(Vec::new(), BTreeSet::from([1]));
             assert!(questions.len() <= 64, "{} questions in one round", questions.len());
             rounds.push(questions.contains(&wanted));
             if rounds.len() == 1 {
@@ -884,6 +890,9 @@ fn a_host_known_only_by_a_link_local_ipv6_address_is_asked_for_ipv4() {
     feed(&mut c, answer("desk.local", AAAA, &link_local.octets()));
     assert!(c.missing().contains_key(&("desk.local".into(), A)), "{:?}", c.missing());
     feed(&mut c, answer("desk.local", A, &[192, 168, 1, 9]));
+    assert!(!c.missing().contains_key(&("desk.local".into(), A)));
+    assert!(c.missing().contains_key(&("desk.local".into(), AAAA)));
+    feed(&mut c, answer("desk.local", AAAA, &"fd00::9".parse::<std::net::Ipv6Addr>().unwrap().octets()));
     assert!(!c.missing().keys().any(|(name, _)| name == "desk.local"));
 }
 
@@ -934,6 +943,11 @@ fn an_address_two_links_share_does_not_end_the_search_for_one_the_scanner_can_us
     let (own, other) = ("http://192.168.1.6/eSCL#mdns-link=1", "http://192.168.1.7/eSCL#mdns-link=2");
     assert!(rows.iter().any(|d| d.addresses.iter().any(|a| a == own) && !d.addresses.iter().any(|a| a == other)), "{rows:?}");
     assert!(rows.iter().any(|d| d.addresses.iter().any(|a| a == other) && !d.addresses.iter().any(|a| a == own)), "{rows:?}");
+    assert!(c.missing().contains_key(&("office.local".into(), AAAA)));
+    for link in [1, 2] {
+        let ip = std::net::Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, link as u16);
+        on(&mut c, link, answer("office.local", AAAA, &ip.octets()));
+    }
     assert!(!c.missing().keys().any(|(name, _)| name == "office.local"), "{:?}", c.missing());
 }
 
@@ -953,6 +967,7 @@ fn an_empty_txt_record_reads_as_one_empty_string() {
             ["http://192.168.1.9/eSCL#mdns-link=1", "http://desk.local/eSCL#mdns-link=1&mdns-ip=192.168.1.9"],
             "TXT {txt:?}"
         );
+        feed(&mut c, answer("desk.local", AAAA, &"fd00::9".parse::<std::net::Ipv6Addr>().unwrap().octets()));
         assert!(c.missing().is_empty(), "TXT {txt:?}: {:?}", c.missing());
     }
     // A field whose declared length runs past the record is still refused: the TXT is asked for again.
@@ -989,7 +1004,8 @@ fn an_address_that_lapses_between_rounds_is_asked_for_again() {
         Vec::new(),
         &|| false,
         |_| {},
-        |questions, _, _, receive| {
+        |questions, _, routes, receive| {
+            routes(Vec::new(), BTreeSet::from([1]));
             rounds.push(questions.contains(&dns::question("unit.local", A).unwrap()));
             if rounds.len() == 1 {
                 for message in [answer(ty, PTR, &wire_name(&full)), answer(&full, TXT, b"\x07rs=eSCL"), answer(&full, SRV, &srv), address.clone()] {
@@ -1333,9 +1349,29 @@ fn unavailable_srv_does_not_forget_a_withdrawn_address() {
 }
 
 #[test]
+fn utf8_target_keeps_its_numeric_route_without_rewriting_the_hostname() {
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[0], "Desk", "büro.local", 80, &[]);
+    feed(&mut c, answer("büro.local", A, &[192, 168, 1, 8]));
+    assert_eq!(c.devices()[0].addresses, ["http://192.168.1.8/eSCL#mdns-link=1"]);
+}
+
+#[test]
+fn departed_links_cannot_displace_a_live_followup() {
+    let gone = ("a.local".to_owned(), A);
+    let shared = ("b.local".to_owned(), A);
+    let pending = ("c.local".to_owned(), A);
+    let needed = Questions::from([(gone, BTreeSet::from([1])), (shared.clone(), BTreeSet::from([1, 2])), (pending.clone(), BTreeSet::from([2]))]);
+    let asked = Questions::from([(shared.clone(), BTreeSet::from([2]))]);
+    let live = BTreeSet::from([2]);
+    assert_eq!(next_round(needed.clone(), &asked, &live, 1), std::slice::from_ref(&pending));
+    assert_eq!(next_round(needed, &asked, &live, 3), [shared, pending]);
+}
+
+#[test]
 fn srv_target_cannot_change_the_service_authority() {
     // Empty labels cannot be encoded by the DNS fixture. Exercise this form at validation.
-    assert!(!local_hostname("a..local"));
+    assert!(!local_target("a..local"));
     for host in ["other.local/path.local", "other.local#part.local", "user@desk.local", "desk.local:90.local", "a%2eb.local"] {
         let mut c = Catalog::default();
         add_service(&mut c, SERVICES[0], "Desk", host, 8443, &[]);
@@ -1438,4 +1474,39 @@ fn a_withdrawn_last_address_needs_a_fresh_record() {
     assert!(c.devices().iter().all(|d| d.addresses.is_empty()));
     c.update(1, record(120), now);
     assert!(!c.devices()[0].addresses.is_empty());
+}
+
+#[test]
+fn shared_hostname_keeps_only_link_pinned_tls_routes() {
+    let mut c = Catalog::default();
+    let mut srv = vec![0, 0, 0, 0, 1, 187];
+    srv.extend(wire_name("unit.local"));
+    let ty = SERVICES[1];
+    let full = format!("Office.{ty}");
+    for link in [1, 2] {
+        for packet in [
+            answer(ty, PTR, &wire_name(&full)),
+            answer(&full, SRV, &srv),
+            answer(&full, TXT, &[0]),
+            answer("unit.local", A, &[192, 168, 1, link as u8]),
+        ] {
+            for record in dns::records(&packet).unwrap() {
+                c.update(link, record, Instant::now());
+            }
+        }
+    }
+    let rows = c.devices();
+    for link in [1, 2] {
+        let expected = format!("https://unit.local/eSCL#mdns-link={link}&mdns-ip=192.168.1.{link}");
+        assert!(rows.iter().any(|d| d.addresses.contains(&expected)), "{rows:?}");
+    }
+}
+
+#[test]
+fn idle_ticks_only_invalidate_the_catalog_when_a_record_expires() {
+    let mut c = Catalog::default();
+    add_service(&mut c, SERVICES[0], "Desk", "unit.local", 80, &[]);
+    let now = Instant::now();
+    assert!(!c.expire(now));
+    assert!(c.expire(now + Duration::from_secs(86400)));
 }

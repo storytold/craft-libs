@@ -2498,3 +2498,94 @@ fn inspection_failure_survives_cancellation_cleanup() {
     let warning = scan.warning.unwrap();
     assert!(warning.contains("Inspection failed.") && warning.contains("cancelled"), "{warning}");
 }
+
+#[test]
+fn nested_dpi_entries_do_not_supply_a_missing_axis() {
+    let xml = caps().replace("<s:YResolution>300</s:YResolution>", "<s:DiscreteResolution><s:YResolution>300</s:YResolution></s:DiscreteResolution>");
+    assert!(!Capabilities::parse(&xml).is_ok_and(|c| c.supports(duplex())));
+}
+
+#[test]
+fn explicit_identity_still_reserves_the_endpoint() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
+    let named = endpoint.clone().with_device_id("dual-lease-test");
+    let _busy = guard::lease(&endpoint.device_key()).unwrap();
+    let result = named.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || true, |_| {});
+    assert!(result.is_err_and(|e| e.kind() == ErrorKind::Busy));
+    assert!(guard::lease(&named.device_key()).is_ok());
+}
+
+#[test]
+fn refused_post_has_no_cooldown_on_either_identity() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = Scanner::new(&listener.local_addr().unwrap().to_string()).unwrap();
+    let named = endpoint.clone().with_device_id("not-submitted-test");
+    drop(listener);
+    let result = named.acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || false, |_| {});
+    assert!(result.is_err_and(|e| e.kind() == ErrorKind::Offline));
+    for key in [named.device_key(), endpoint.device_key()] {
+        guard::lease(&key).unwrap().unused();
+    }
+}
+
+#[test]
+fn cancellation_on_the_last_framed_bytes_retains_the_document() {
+    let (scanner, server) = serve(vec![create(), Reply("GET", NEXT, 200, "", b"%PDF-front".to_vec()), Reply("DELETE", JOB, 204, "", vec![])]);
+    let stop = AtomicBool::new(false);
+    let result = scanner
+        .acquire_with_progress(
+            &Capabilities::parse(&caps()).unwrap(),
+            duplex(),
+            || stop.load(Ordering::Acquire),
+            |event| {
+                if matches!(event, ScanEvent::Receiving { length: Some(n), bytes, .. } if n == bytes) {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+        )
+        .unwrap();
+    assert_eq!(result.documents, [b"%PDF-front"]);
+    assert!(result.warning.is_some());
+    server.join().unwrap();
+}
+
+#[test]
+fn uncertain_submission_protects_both_escl_keys() {
+    let (scanner, server) = serve(vec![
+        create(),
+        Reply("GET", NEXT, 200, "", b"%PDF-page".to_vec()),
+        Reply("DELETE", JOB, 202, "", vec![]),
+        Reply("DELETE", JOB, 202, "", vec![]),
+    ]);
+    let stop = AtomicBool::new(false);
+    let result = scanner
+        .acquire(&Capabilities::parse(&caps()).unwrap(), duplex(), || stop.load(Ordering::Relaxed), |_| stop.store(true, Ordering::Relaxed))
+        .unwrap();
+    let check = result.check_before_retry().unwrap();
+    for key in [scanner.device_key(), scanner.endpoint_key()] {
+        let e = guard::lease(&key).err().unwrap();
+        assert_eq!(e.kind(), ErrorKind::Resting);
+        assert_eq!(e.check_before_retry(), Some(check));
+    }
+    server.join().unwrap();
+}
+
+#[test]
+fn cancellation_does_not_turn_socket_eof_into_a_completed_pdf() {
+    let (scanner, server) =
+        serve(vec![create(), Reply("GET", NEXT, 200, "close delimited", b"%PDF-page\n%%EOF".to_vec()), Reply("DELETE", JOB, 204, "", vec![])]);
+    let stop = AtomicBool::new(false);
+    let result = scanner.acquire_with_progress(
+        &Capabilities::parse(&caps()).unwrap(),
+        duplex(),
+        || stop.load(Ordering::Acquire),
+        |ev| {
+            if matches!(ev, ScanEvent::Receiving { .. }) {
+                stop.store(true, Ordering::Release);
+            }
+        },
+    );
+    assert!(result.is_err_and(|e| e.kind() == ErrorKind::Cancelled));
+    server.join().unwrap();
+}

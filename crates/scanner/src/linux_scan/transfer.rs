@@ -1,5 +1,5 @@
-use super::options::{self, Options};
-use super::process::{Driver, QUERY_TIMEOUT, busy, chunk, command, nonblocking, query_with_lease};
+use super::options;
+use super::process::{Driver, busy, chunk, command, nonblocking};
 use crate::{Deskew, ErrorKind, ScanError, ScanEvent, Source, guard};
 use rustix::process::Signal;
 use std::fs;
@@ -16,13 +16,11 @@ const JOB_BYTES: u64 = 512 * 1024 * 1024;
 const STOP_GRACE: Duration = Duration::from_secs(10);
 
 /// What a job's driver sets itself rather than through this crate's settings, so it may change between preparing the
-/// job and scanning: the resolution options it keeps (`dpi`), and its straightening switch (`deskew`), with whether
-/// the job wanted its pages straightened (`straighten`).
+/// job and scanning: the resolution options it keeps (`dpi`), and its straightening switch (`deskew`), when present.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Hardware {
     pub(super) dpi: Vec<&'static str>,
     pub(super) deskew: Option<String>,
-    pub(super) straighten: bool,
 }
 
 pub struct SaneJob {
@@ -36,7 +34,7 @@ pub struct SaneJob {
     /// Whether the driver was asked to straighten the feeder's pages.
     pub(super) deskew: Deskew,
     pub(super) dpi: u32,
-    /// What the driver sets itself, read again once the pages are in: see [`confirmed`].
+    /// What only the driver controls, checked against the returned pages: see [`confirmed`].
     pub(super) hardware: Hardware,
     pub(super) device: String,
 }
@@ -159,6 +157,13 @@ fn count_published(folder: &Path, count: &mut usize, limit: usize, report: &impl
     }
 }
 
+// A completed page can be renamed into place during forced cleanup.
+fn after_cleanup<T>(cleanup: impl FnOnce() -> T, folder: &Path, counted: &mut usize, limit: usize, report: &impl Fn(ScanEvent)) -> T {
+    let outcome = cleanup();
+    count_published(folder, counted, limit, report);
+    outcome
+}
+
 fn read_page(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, ScanError> {
     let file = match fs::File::open(path) {
         Ok(f) => f,
@@ -265,6 +270,7 @@ impl SaneJob {
         cancelled: impl Fn() -> bool,
         report: impl Fn(ScanEvent) + Sync,
     ) -> Result<SaneScan, ScanError> {
+        let cancelled = super::latched_cancel(cancelled);
         if cancelled() {
             return Err(ScanError::cancelled());
         }
@@ -281,16 +287,12 @@ impl SaneJob {
                 (Some((glass, straightened, kept)), Source::Glass) => (glass.clone(), false, *straightened, kept.clone()),
                 _ => (args.clone(), feeder, deskew, hardware.clone()),
             };
-            let mut listing = args.clone();
-            listing.extend(["--all-options".into(), "--format=png".into()]);
+            if cancelled() {
+                return Err(ScanError::cancelled());
+            }
             let attempt = SaneJob { args, glass: None, feeder, source: chosen, deskew, dpi, hardware: hardware.clone(), device: device.clone() };
             let scan = attempt.run_started(command(), &cancelled, &report, &mut lease)?;
-            Ok(confirmed(scan, &hardware, dpi, || {
-                if lease.is_none() {
-                    return Err("The scanner is still stopping.".into());
-                }
-                query_with_lease(command().args(&listing), &cancelled, QUERY_TIMEOUT, &mut lease)
-            }))
+            Ok(confirmed(scan, &hardware, dpi, cancelled()))
         });
         if let Some(lease) = lease {
             lease.ended(result.as_ref().is_ok_and(|scan| scan.warning.is_none()));
@@ -421,8 +423,17 @@ impl SaneJob {
                 (status.success(), empty)
             }
             Err(error) => {
-                let cleanup = driver.signal(Signal::KILL);
-                driver.reap();
+                let cleanup = after_cleanup(
+                    || {
+                        let result = driver.signal(Signal::KILL);
+                        driver.reap();
+                        result
+                    },
+                    folder.path(),
+                    &mut counted,
+                    limit,
+                    &report,
+                );
                 if kind.is_none() && error.kind() == io::ErrorKind::Interrupted {
                     kind = Some(ErrorKind::Cancelled);
                 }
@@ -477,33 +488,21 @@ fn png_dpi(png: &[u8]) -> Option<(f64, f64)> {
     None
 }
 
-/// What a scan reports of the settings its driver keeps itself (`hardware`), which may have changed since the job was
-/// prepared. PNG density only describes a single shared resolution. For separate axes
-/// read both back from the driver once the pages are in (`read`);
-/// else unknown (0), with a warning. One other than the chosen `asked` is reported and said. The straightening is the
-/// one the driver lists then; a listing that cannot be read leaves what preparation found, with a warning.
-fn confirmed(mut scan: SaneScan, hardware: &Hardware, asked: u32, read: impl FnOnce() -> Result<String, ScanError>) -> SaneScan {
-    let density = if hardware.dpi.as_slice() != ["--resolution"] { None } else { scan.files.first().and_then(|(_, page)| png_dpi(page)) };
-    let wanted = (!hardware.dpi.is_empty() && density.is_none()) || hardware.deskew.is_some();
-    let listing = if wanted {
-        match read() {
-            Ok(listing) => Some(listing),
-            Err(error) => {
-                if error.kind() == ErrorKind::Cancelled {
-                    scan.warn(error.message().to_owned());
-                }
-                None
-            }
-        }
-    } else {
-        None
-    };
+/// Only the files from this job describe its effective hardware resolution.
+/// A new driver process could report settings for a different scan.
+fn confirmed(mut scan: SaneScan, hardware: &Hardware, asked: u32, cancelled: bool) -> SaneScan {
+    if cancelled && scan.warning.as_deref() != Some(ScanError::cancelled().message()) {
+        scan.warn(ScanError::cancelled().message().to_owned());
+    }
     if !hardware.dpi.is_empty() {
-        let values: Option<Vec<f64>> = match density {
-            Some((x, y)) => Some(vec![x, y]),
-            None => listing.as_deref().and_then(|listing| hardware.dpi.iter().map(|key| options::effective_dpi(listing, key)).collect()),
-        };
-        let one = values.filter(|v| !v.is_empty() && v.iter().all(|d| (d - v[0]).abs() <= 0.5)).map(|v| v[0]);
+        let one = (hardware.dpi.as_slice() == ["--resolution"])
+            .then(|| {
+                let mut pages = scan.files.iter().map(|(_, page)| png_dpi(page));
+                let (first, y) = pages.next()??;
+                ((first - y).abs() <= 0.5 && pages.all(|p| p.is_some_and(|(x, y)| (x - first).abs() <= 0.5 && (y - first).abs() <= 0.5)))
+                    .then_some(first)
+            })
+            .flatten();
         match one {
             Some(got) if (got - f64::from(asked)).abs() <= options::printed_error(got).max(0.5) => scan.dpi = f64::from(asked),
             Some(got) => {
@@ -516,18 +515,9 @@ fn confirmed(mut scan: SaneScan, hardware: &Hardware, asked: u32, read: impl FnO
             }
         }
     }
-    if let Some(key) = &hardware.deskew {
-        match listing.as_deref().and_then(|listing| Options(listing).current(key)).map(|v| v.eq_ignore_ascii_case("yes")) {
-            Some(on) => {
-                scan.deskew = match (hardware.straighten, on) {
-                    (false, true) => Deskew::StillOn,
-                    (false, false) => Deskew::NotAsked,
-                    (true, true) => Deskew::Accepted,
-                    (true, false) => Deskew::Unavailable,
-                }
-            }
-            None => scan.warn("The Linux scanner driver could not confirm whether it straightened the pages.".into()),
-        }
+    if hardware.deskew.is_some() {
+        scan.deskew = Deskew::Unconfirmed;
+        scan.warn("The Linux scanner driver could not confirm whether it straightened the pages.".into());
     }
     scan
 }
@@ -700,6 +690,46 @@ mod tests {
             let Err(error) = job.acquire_with(once(cmd), || false, |_| {}) else { panic!("{message}: a scan was returned") };
             assert_eq!(error.kind(), kind, "{message}: {error}");
         }
+    }
+
+    #[test]
+    fn one_cancel_stays_latched_while_hardware_settings_are_unknown() {
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: true,
+            source: Source::Feeder,
+            deskew: Deskew::NotAsked,
+            dpi: 300,
+            hardware: Hardware { dpi: vec!["--resolution"], deskew: Some("--swdeskew".into()) },
+            device: format!("cancel-hardware-{}", line!()),
+        };
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", r"printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png"]);
+        let ready = std::sync::atomic::AtomicBool::new(false);
+        let seen = std::cell::Cell::new(false);
+        let scan = job
+            .acquire_with(
+                once(cmd),
+                || {
+                    if !ready.load(std::sync::atomic::Ordering::Acquire) {
+                        return false;
+                    }
+                    assert!(!seen.replace(true), "callback queried after cancellation");
+                    true
+                },
+                |event| {
+                    if matches!(event, ScanEvent::ImagesScanned(_)) {
+                        ready.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                },
+            )
+            .unwrap();
+        assert!(seen.get());
+        assert_eq!(scan.files.len(), 1);
+        assert_eq!(scan.dpi, 0.);
+        assert_eq!(scan.deskew, Deskew::Unconfirmed);
+        assert!(scan.warning.unwrap().contains("cancelled"));
     }
 
     #[test]
@@ -974,8 +1004,7 @@ mod tests {
     #[test]
     fn png_density_cannot_confirm_a_separate_y_axis() {
         let hardware = Hardware { dpi: vec!["--resolution", "--y-resolution"], ..Hardware::default() };
-        let scan =
-            confirmed(scanned(Some(11811)), &hardware, 300, || Ok("--resolution 300dpi [300]\n--y-resolution 300|600dpi [600] [hardware]\n".into()));
+        let scan = confirmed(scanned(Some(11811)), &hardware, 300, false);
         assert!(scan.dpi == 0.0 && scan.warning.is_some());
     }
 
@@ -990,38 +1019,38 @@ mod tests {
     #[test]
     fn cancelling_confirmation_keeps_the_page_and_says_why() {
         let hardware = Hardware { dpi: vec!["--resolution"], ..Hardware::default() };
-        let scan = confirmed(scanned(None), &hardware, 300, || Err(ScanError::cancelled()));
+        let scan = confirmed(scanned(None), &hardware, 300, true);
         assert!(!scan.files.is_empty() && scan.warning.is_some_and(|w| w.contains(ScanError::cancelled().message())));
     }
 
     #[test]
     fn a_resolution_the_device_changed_before_the_scan_is_reported_as_scanned() {
         let hardware = Hardware { dpi: vec!["--resolution"], ..Hardware::default() };
-        let unread = || Err::<String, _>(ScanError::from("the driver could not be asked"));
         // The pages say 600 dpi (23622 pixels per metre): that is what is reported, and said.
-        let scan = confirmed(scanned(Some(23622)), &hardware, 300, unread);
+        let scan = confirmed(scanned(Some(23622)), &hardware, 300, false);
         assert!((scan.dpi - 600.0).abs() < 1.0, "the prepared resolution was reported for pages scanned at 600 dpi: {}", scan.dpi);
         assert!(scan.warning.is_some_and(|w| w.contains("600 dpi")));
-        // Pages that do not say: the driver's listing once they are in decides.
-        let listed = || Ok("--resolution 100|300|600dpi [600] [hardware]\n".to_owned());
-        assert!((confirmed(scanned(None), &hardware, 300, listed).dpi - 600.0).abs() < 1.0);
-        // Neither says: the resolution is unknown, and that is said.
-        let unknown = confirmed(scanned(None), &hardware, 300, unread);
+        let mut mixed = scanned(Some(11811));
+        mixed.files.extend(scanned(Some(23622)).files);
+        let conflict = confirmed(mixed, &hardware, 300, false);
+        assert!(conflict.dpi == 0.0 && conflict.warning.is_some());
+        let unknown = confirmed(scanned(None), &hardware, 300, false);
         assert!(unknown.dpi == 0.0 && unknown.warning.is_some(), "an unconfirmed resolution was reported: {}", unknown.dpi);
         // Unchanged: as chosen, and nothing said.
-        let same = confirmed(scanned(Some(11811)), &hardware, 300, unread);
+        let same = confirmed(scanned(Some(11811)), &hardware, 300, false);
         assert!(same.dpi == 300.0 && same.warning.is_none(), "{} {:?}", same.dpi, same.warning);
     }
 
     #[test]
-    fn straightening_the_device_turned_on_before_the_scan_is_reported() {
-        let hardware = Hardware { deskew: Some("--swdeskew".into()), straighten: false, ..Hardware::default() };
-        let listed = |value: &'static str| move || Ok(format!("--swdeskew[=(yes|no)] [{value}] [hardware]\n"));
-        // Read `no` when the job was prepared; the switch is on by the scan.
-        assert_eq!(confirmed(scanned(None), &hardware, 300, listed("yes")).deskew, Deskew::StillOn, "a stale straightening status was reported");
-        assert_eq!(confirmed(scanned(None), &hardware, 300, listed("no")).deskew, Deskew::NotAsked);
-        let unread = confirmed(scanned(None), &hardware, 300, || Err(ScanError::from("the driver could not be asked")));
-        assert!(unread.warning.is_some(), "an unconfirmed straightening status went unsaid");
+    fn hardware_straightening_without_job_evidence_remains_unconfirmed() {
+        let hardware = Hardware { deskew: Some("--swdeskew".into()), ..Hardware::default() };
+        for prior in [Deskew::StillOn, Deskew::NotAsked, Deskew::Accepted] {
+            let mut scan = scanned(None);
+            scan.deskew = prior;
+            let actual = confirmed(scan, &hardware, 300, false);
+            assert_eq!(actual.deskew, Deskew::Unconfirmed);
+            assert!(actual.warning.is_some());
+        }
     }
 
     #[test]
@@ -1169,6 +1198,25 @@ mod tests {
         collect(spool.path(), PAGE_LIMIT, 2, &|| false, &mut result, &mut kind);
         assert_eq!(result.files.len(), 3);
         assert!(result.warning.is_none() && kind.is_none());
+    }
+
+    #[test]
+    fn cleanup_publications_survive_a_cancelled_collection() {
+        let spool = tempfile::tempdir().unwrap();
+        let mut count = 0;
+        after_cleanup(
+            || fs::write(spool.path().join(page_name(1)), b"\x89PNG\r\n\x1a\n\0\0\0\0IEND\xaeB\x60\x82").unwrap(),
+            spool.path(),
+            &mut count,
+            PAGE_LIMIT,
+            &|_| {},
+        );
+        let mut scan =
+            SaneScan { files: vec![], dpi: 300., warning: Some("Scan cancelled.".into()), deskew: Deskew::Unavailable, source: Source::Feeder };
+        let mut kind = Some(ErrorKind::Cancelled);
+        collect(spool.path(), PAGE_LIMIT, count, &|| true, &mut scan, &mut kind);
+        assert_eq!(scan.files.len(), 1);
+        assert_eq!(kind, Some(ErrorKind::Cancelled));
     }
 
     #[test]

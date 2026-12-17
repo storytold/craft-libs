@@ -186,7 +186,13 @@ fn connect_before<T>(
     for (index, &address) in addresses.iter().enumerate() {
         cap_connect_at(timeout, Some(end), now())?;
         // Leave the shortest usable TCP attempt inside the same deadline.
-        if !eligible(address, end.checked_sub(LEAST_CONNECT).unwrap_or(end)) {
+        let verify_by = end.checked_sub(LEAST_CONNECT).unwrap_or(end);
+        if !eligible(address, verify_by) {
+            // Expiring the verification window leaves only the reserved TCP time.
+            // Report a timeout even if this was the last candidate.
+            if now() >= verify_by {
+                return Err(ureq::Error::Timeout(timeout.reason));
+            }
             continue;
         }
         // Verification consumes the original deadline. TCP and TLS start their
@@ -433,7 +439,11 @@ impl Scanner {
 
     pub(crate) fn device_key(&self) -> String {
         // Learning an address after the first browse must not create a second device lease.
-        self.device.clone().unwrap_or_else(|| format!("escl:{}", &self.base[..url::Position::AfterPath]))
+        self.device.clone().unwrap_or_else(|| self.endpoint_key())
+    }
+
+    pub(crate) fn endpoint_key(&self) -> String {
+        format!("escl:{}", &self.base[..url::Position::AfterPath])
     }
 
     fn endpoint(&self, path: &str) -> Result<Url, ScanError> {
@@ -623,7 +633,13 @@ impl Scanner {
         // The lease comes first, so a resting or busy scanner is not asked its status. Until a job is sent, a way
         // out gives the lease back unused, a panic in `cancelled` included: the status read and the checks start no
         // job, so they start no rest.
-        let mut lease = guard::lease(&self.device_key())?.before_sending();
+        let key = self.device_key();
+        let endpoint = self.endpoint_key();
+        let mut leases = vec![guard::lease(&key)?.before_sending()];
+        if key != endpoint {
+            leases.push(guard::lease(&endpoint)?.before_sending());
+        }
+        let mut opened = false;
         let acquisition = self.for_acquisition(caps)?;
         let preflight = (|| {
             // A scan cancelled already reads no status: a fault the status reported would hide the cancel.
@@ -645,7 +661,7 @@ impl Scanner {
         let (mut settings, unsure, ticket) = match preflight {
             Ok(ready) => ready,
             Err(error) => {
-                lease.unused();
+                drop(leases);
                 return Err(error);
             }
         };
@@ -670,8 +686,12 @@ impl Scanner {
                         check.confirm_idle();
                         Err(ScanError::cancelled())
                     } else {
-                        lease.submitting(&check);
-                        transfer.create_job(ticket, feeder, &check)
+                        for lease in &mut leases {
+                            lease.submitting(&check);
+                        }
+                        let created = transfer.create_job(ticket, feeder, &check);
+                        opened |= transfer.edge.opened.load(Ordering::Acquire);
+                        created
                     };
                     drop(finished);
                     // The watchdog runs the app's cancel check, which can panic. A job the scanner confirmed is released
@@ -686,6 +706,15 @@ impl Scanner {
                 })
             };
             let job = create(&ticket, settings.source != Source::Glass);
+            if let Err(error) = &job
+                && !opened
+                && !check.required()
+            {
+                for lease in leases {
+                    lease.unused();
+                }
+                return Err(error.clone());
+            }
             // The feeder was emptied after the status read: the scanner refused the feeder job and its status says the
             // feeder is empty (an unconfirmed request, a cancel or a jam is another error). An automatic scan then takes
             // the glass, as if the tray had read empty, still under this lease.
@@ -832,7 +861,9 @@ impl Scanner {
                 ticket = caps.ticket_for(settings, self.base.as_str())?;
                 continue;
             }
-            lease.finished(result.is_ok() && released);
+            for lease in leases {
+                lease.finished(result.is_ok() && released);
+            }
             if !released {
                 output.check = Some(check.clone());
             }
@@ -1095,7 +1126,11 @@ impl Scanner {
                     let mut buffer = [0; 32 * 1024];
                     let mut pdf = Vec::new();
                     loop {
-                        if cancelled() {
+                        // A final byte count proves completion without another read.
+                        if length == Some(pdf.len() as u64) {
+                            break;
+                        }
+                        if cancelled() && (close_delimited || length.is_some()) {
                             return Err(ScanError::cancelled());
                         }
                         let n = match reader.read(&mut buffer) {
@@ -1104,6 +1139,9 @@ impl Scanner {
                             Err(e) => return Err(format!("Could not read the scanned PDF: {e}").into()),
                         };
                         if n == 0 {
+                            if length.is_some_and(|expected| expected != pdf.len() as u64) {
+                                return Err(if cancelled() { ScanError::cancelled() } else { "The scanner sent an incomplete PDF.".into() });
+                            }
                             break;
                         }
                         if pdf.len() as u64 + n as u64 > limit {
@@ -1114,7 +1152,7 @@ impl Scanner {
                     }
                     // Cancellation may close an unknown-length response while read() is
                     // blocked. That EOF does not confirm the current PDF was complete.
-                    if cancelled() {
+                    if close_delimited && cancelled() {
                         return Err(ScanError::cancelled());
                     }
                     if !pdf.starts_with(b"%PDF-") {
@@ -1795,7 +1833,10 @@ mod transfer_tests {
         );
         assert_eq!(result.unwrap(), peers[1]);
         assert_eq!(attempted, [peers[1]]);
-        assert!(connect_before(&peers, NextTimeout::default(), start + Duration::from_secs(1), || start, |_, _| false, |_, _, _| Ok(())).is_err());
+        assert!(matches!(
+            connect_before(&peers, NextTimeout::default(), start + Duration::from_secs(1), || start, |_, _| false, |_, _, _| Ok(())),
+            Err(ureq::Error::ConnectionFailed)
+        ));
     }
 
     #[test]
@@ -1816,7 +1857,7 @@ mod transfer_tests {
             },
             |_, _, _| Ok(()),
         );
-        assert!(attempt.is_err());
+        assert!(matches!(attempt, Err(ureq::Error::Timeout(_))));
         // The simulated verification deadline plus the reserved TCP window must
         // reconstruct the original cutoff, independently of elapsed wall time.
         assert_eq!(clock.get() + LEAST_CONNECT, end);

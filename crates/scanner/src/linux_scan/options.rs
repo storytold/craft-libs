@@ -119,19 +119,19 @@ impl<'a> Options<'a> {
         }
     }
 
-    pub fn geometry(&self) -> Option<[(f64, f64); 2]> {
+    pub fn geometry(&self, unit: &str) -> Option<[(f64, f64); 2]> {
         let span = |name| {
             let line = self.value(name)?;
-            if !line.contains("mm") {
+            if !line.contains(unit) {
                 return None;
             }
             if !self.writable(name) {
-                let v = self.current(name)?.trim_end_matches("mm").parse::<f64>().ok()?;
+                let v = self.current(name)?.trim_end_matches(unit).parse::<f64>().ok()?;
                 return (v.is_finite() && v > 0.0).then_some((v, v));
             }
             let (a, b) = line.trim_start_matches("auto|").split_whitespace().next()?.split_once("..")?;
             let low = a.parse::<f64>().ok()?;
-            let high = b.strip_suffix("mm")?.parse::<f64>().ok()?;
+            let high = b.strip_suffix(unit)?.parse::<f64>().ok()?;
             (low.is_finite() && high.is_finite() && low >= 0.0 && high > 0.0 && high >= low).then_some((low, high))
         };
         Some([span("-x")?, span("-y")?])
@@ -406,6 +406,7 @@ pub(super) struct Mode {
     /// changed itself since it was listed is refused, though it is never set.
     pub dpi_readback: Vec<&'static str>,
     pub area: Option<[(f64, f64); 2]>,
+    pub pixels_per_inch: Option<u32>,
     /// The driver's deskew option for these settings, if it has one: read back in every case.
     pub deskew: Option<String>,
     /// Whether that option can be set; a read-only one is never sent.
@@ -413,13 +414,19 @@ pub(super) struct Mode {
 }
 
 impl Mode {
+    #[cfg(test)]
     pub fn from_options(source: Source, colour: Colour, args: Vec<String>, opts: &Options<'_>) -> Option<Self> {
+        Self::with_scale(source, colour, args, opts, None)
+    }
+
+    pub fn with_scale(source: Source, colour: Colour, args: Vec<String>, opts: &Options<'_>, scale: Option<u32>) -> Option<Self> {
         let (resolutions, ranges, dpi_flags) = opts.resolutions();
         if resolutions.is_empty() {
             return None;
         }
-        let area = opts.geometry();
-        let units = |mm: f64| (mm * 300.0 / 25.4).round() as u32;
+        let pixels_per_inch = scale.filter(|&n| n > 0 && opts.geometry("pel").is_some());
+        let area = opts.geometry(if pixels_per_inch.is_some() { "pel" } else { "mm" });
+        let units = |value: f64| (value * 300.0 / pixels_per_inch.map_or(25.4, f64::from)).round() as u32;
         // A driver without cropping offers Full only. It receives no geometry arguments.
         let (min, max) = area.map_or(((0, 0), (0, 0)), |[w, h]| ((units(w.0), units(h.0)), (units(w.1), units(h.1))));
         Some(Self {
@@ -428,6 +435,7 @@ impl Mode {
             dpi_flags,
             dpi_readback: opts.dpi_keys().iter().copied().filter(|key| opts.value(key).is_some()).collect(),
             area,
+            pixels_per_inch,
             deskew: opts.deskew().map(str::to_owned),
             deskew_settable: opts.deskew().is_some_and(|key| opts.writable(key)),
         })
@@ -546,7 +554,7 @@ mod tests {
         assert!(opts.dpi().0.contains(&113));
         let opts = Options("--resolution auto|75..600dpi (in steps of 75) [300]\n-x auto|0..216mm [210]\n-y 0..300mm [297]");
         assert!(opts.dpi().0.contains(&450));
-        assert_eq!(opts.geometry().unwrap()[0].1, 216.);
+        assert_eq!(opts.geometry("mm").unwrap()[0].1, 216.);
         assert_eq!(Options("--resolution 300dpi [300] [read-only]").dpi(), (vec![300], vec![]));
     }
 

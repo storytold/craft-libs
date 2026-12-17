@@ -121,7 +121,20 @@ impl Driver<'_> {
     fn spawn_with(cmd: &mut Command, reserve: impl FnOnce() -> io::Result<Supervisor>) -> Result<Self, ScanError> {
         let (mut anchor, cleanup) = reserve().map_err(|e| format!("Could not start the scan supervisor: {e}"))?;
         let group = Pid::from_child(&anchor);
-        let child = match cmd.process_group(group.as_raw_nonzero().get()).spawn() {
+        // Only the spawning thread changes its mask. The caller and the
+        // protected group leader keep their own masks.
+        let child = match std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .spawn_scoped(scope, || {
+                    use nix::sys::signal::{SigSet, Signal as Sig};
+                    let mut interrupts = SigSet::empty();
+                    interrupts.add(Sig::SIGINT);
+                    interrupts.thread_unblock()?;
+                    cmd.process_group(group.as_raw_nonzero().get()).spawn()
+                })?
+                .join()
+                .map_err(|_| io::Error::other("The scanner launch thread stopped."))?
+        }) {
             Ok(child) => child,
             Err(e) => {
                 drop(anchor.stdin.take());
@@ -442,6 +455,23 @@ pub(super) mod tests {
         let result = Driver::spawn_with(&mut command, || Err(io::Error::other("no thread")));
         assert!(result.is_err_and(|e| e.message().contains("no thread")));
         assert!(!marker.exists());
+    }
+
+    #[test]
+    fn driver_can_receive_interrupts_even_when_the_caller_blocks_them() {
+        std::thread::spawn(|| {
+            use nix::sys::signal::{SigSet, Signal as Sig};
+            let mut interrupts = SigSet::empty();
+            interrupts.add(Sig::SIGINT);
+            interrupts.thread_block().unwrap();
+            let driver = Driver::spawn(Command::new("/bin/sleep").arg("10")).unwrap();
+            assert!(SigSet::thread_get_mask().unwrap().contains(Sig::SIGINT));
+            let status = std::fs::read_to_string(format!("/proc/{}/status", driver.child.id())).unwrap();
+            let mask = status.lines().find_map(|line| line.strip_prefix("SigBlk:")).unwrap();
+            assert_eq!(u64::from_str_radix(mask.trim(), 16).unwrap() & (1 << (Sig::SIGINT as u32 - 1)), 0);
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

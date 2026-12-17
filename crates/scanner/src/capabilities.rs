@@ -50,6 +50,8 @@ pub enum Deskew {
     /// Straightening was not wanted, but the driver kept its own straightening on and would not turn it off: the
     /// pages may be straightened.
     StillOn,
+    /// The hardware controls straightening and supplied no evidence for this acquisition.
+    Unconfirmed,
 }
 
 impl Deskew {
@@ -407,7 +409,8 @@ fn profile_dpi(profile: Node<'_, '_>, colour: Colour) -> (Vec<u32>, Vec<DpiRange
         };
         let applies = if scan_node(node, "SupportedResolutions") { group_applies(node, colour) } else { *inherited };
         if applies && scan_node(node, "DiscreteResolution") {
-            if let Some(x) = number(node, "XResolution").filter(|&x| x > 0 && number(node, "YResolution") == Some(x)) {
+            let axis = |name: &str| node.children().find(|n| scan_node(*n, name) || n.has_tag_name((PWG, name)))?.text()?.trim().parse::<u32>().ok();
+            if let Some(x) = axis("XResolution").filter(|&x| x > 0 && axis("YResolution") == Some(x)) {
                 values.push(x);
             }
         } else if applies && scan_node(node, "ResolutionRange") {

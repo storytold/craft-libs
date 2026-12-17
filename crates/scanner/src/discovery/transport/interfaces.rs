@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::io::{self, IoSliceMut};
 use std::net::{Ipv4Addr, UdpSocket};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::time::{Duration, Instant};
 
 use nix::ifaddrs::getifaddrs;
@@ -110,11 +110,11 @@ fn subnet_of(flags: InterfaceFlags, address: Option<Ipv4Addr>, mask: Option<Ipv4
 /// join failed, which are still queried, from a port off the mDNS port, for unicast replies (RFC 6762 §5.1).
 #[derive(Debug, Default)]
 struct Routes {
-    shared: BTreeSet<Ipv4Addr>,
-    unicast: BTreeSet<Ipv4Addr>,
+    shared: BTreeSet<(Ipv4Addr, u32)>,
+    unicast: BTreeSet<(Ipv4Addr, u32)>,
 }
 
-fn routes(candidates: impl IntoIterator<Item = Ipv4Addr>, mut join: impl FnMut(&Ipv4Addr) -> bool) -> Routes {
+fn routes(candidates: impl IntoIterator<Item = (Ipv4Addr, u32)>, mut join: impl FnMut(&(Ipv4Addr, u32)) -> bool) -> Routes {
     let mut routes = Routes::default();
     for ip in candidates {
         if routes.shared.contains(&ip) || routes.unicast.contains(&ip) {
@@ -148,10 +148,9 @@ pub(in crate::discovery) fn exchange(
         })
         .collect::<Vec<_>>();
     // The link each interface address belongs to, as replies name it, so what was sent can be told by link.
-    let link_of = |ip: &Ipv4Addr| candidates.iter().find(|(known, _)| known == ip).map_or(0, |(_, link)| *link);
-    let joined = self::routes(candidates.iter().map(|(ip, _)| *ip), |ip| socket.join_multicast_v4(&GROUP, ip).is_ok());
-    // Interfaces that could not join need a socket off the mDNS port, whose queries are answered by unicast. The
-    // shared listener is one when it already fell back to a port the system picked.
+    let joined = self::routes(candidates.iter().copied(), |&(ip, link)| {
+        rustix::net::sockopt::set_ip_add_membership_with_ifindex(&socket, &GROUP, &ip, link).is_ok()
+    });
     let shared_on_mdns = socket.local_addr().map_err(|e| e.to_string())?.port() == MDNS_PORT;
     let unicast =
         (shared_on_mdns && !joined.unicast.is_empty()).then(|| listener_on(0).and_then(|s| s.set_nonblocking(true).map(|()| s)).ok()).flatten();
@@ -161,11 +160,11 @@ pub(in crate::discovery) fn exchange(
             let from = if shared_on_mdns { unicast.as_ref()? } else { &socket };
             Some((from, ip))
         }));
-        for (from, ip) in ways {
-            if rustix::net::sockopt::set_ip_multicast_if(from, ip).is_ok() {
+        for (from, &(ip, link)) in ways {
+            if rustix::net::sockopt::set_ip_multicast_if_with_ifindex(from, &GROUP, &ip, link).is_ok() {
                 for (place, question) in questions.iter().enumerate() {
                     if from.send_to(question, (GROUP, MDNS_PORT)).is_ok() {
-                        sent.insert((link_of(ip), place));
+                        sent.insert((link, place));
                     }
                 }
             }
@@ -175,31 +174,54 @@ pub(in crate::discovery) fn exchange(
     let subnets = subnets().map_err(|e| e.to_string())?;
     routes(subnets.clone(), candidates.iter().map(|(_, link)| *link).collect());
     let mut sent = Sent::new();
+    socket.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let sockets = std::iter::once(&socket).chain(unicast.as_ref()).collect::<Vec<_>>();
     record(&mut sent, send(), true);
     let start = Instant::now();
     let deadline = start + Duration::from_millis(1700);
     let mut repeated = false;
     let mut bytes = [0; 9000];
     let mut control = Control([0; 128]);
+    let mut blocked = false;
+    let mut deliver = |link, bytes: &[u8]| {
+        let before = Instant::now();
+        receive(link, bytes);
+        blocked |= before < deadline && Instant::now() >= deadline;
+    };
     while !cancelled() && Instant::now() < deadline {
         if !repeated && start.elapsed() >= Duration::from_secs(1) {
             record(&mut sent, send(), false);
             repeated = true;
         }
-        match packet(&socket, &mut bytes, &mut control.0, MDNS_PORT) {
-            Ok(Some(reply)) if accepted(reply.source, reply.destination, reply.link, &subnets) => receive(reply.link, &bytes[..reply.len]),
-            Ok(_) => {}
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => receive(0, &[]),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e.to_string()),
-        }
-        // Unicast replies on the interfaces that could not join; this socket does not block.
-        if let Some(unicast) = &unicast {
-            drain(unicast, (&mut bytes, &mut control.0), MDNS_PORT, &subnets, (cancelled, deadline), &mut receive);
+        let wait = deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(80));
+        if !readable(&sockets, wait).map_err(|e| e.to_string())? {
+            deliver(0, &[]);
+        } else {
+            for from in &sockets {
+                drain(from, (&mut bytes, &mut control.0), MDNS_PORT, &subnets, (cancelled, deadline), &mut deliver).map_err(|e| e.to_string())?;
+            }
         }
     }
-    // An empty send set is retryable by the browse loop, unlike a listener or receive error.
+    // A callback or a busy pass can exhaust the window with a reply still
+    // queued. A missed reply must never qualify a guessed TXT default.
+    settle_window(&mut sent, blocked, readable(&sockets, Duration::ZERO).map_err(|e| e.to_string())?);
     Ok(sent)
+}
+
+fn settle_window(sent: &mut Sent, blocked: bool, queued: bool) {
+    if blocked || queued {
+        sent.values_mut().for_each(|full| *full = false);
+    }
+}
+
+fn readable(sockets: &[&UdpSocket], wait: Duration) -> io::Result<bool> {
+    use nix::poll::{PollFd, PollFlags, poll};
+    let mut fds = sockets.iter().map(|s| PollFd::new(s.as_fd(), PollFlags::POLLIN)).collect::<Vec<_>>();
+    match poll(&mut fds[..], wait.as_millis().min(u128::from(u16::MAX)) as u16) {
+        Ok(n) => Ok(n != 0),
+        Err(nix::errno::Errno::EINTR) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// The most datagrams one pass reads from the off-port socket, so a socket kept busy cannot hold up the shared
@@ -215,16 +237,20 @@ fn drain(
     subnets: &[Subnet],
     (cancelled, deadline): (&impl Fn() -> bool, Instant),
     receive: &mut impl FnMut(u32, &[u8]),
-) -> usize {
+) -> io::Result<usize> {
     let mut read = 0;
     while read < MOST_PER_PASS && !cancelled() && Instant::now() < deadline {
-        let Ok(reply) = packet(socket, bytes, control, peer_port) else { break };
+        let reply = match packet(socket, bytes, control, peer_port) {
+            Ok(reply) => reply,
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => break,
+            Err(e) => return Err(e),
+        };
         read += 1;
         if let Some(reply) = reply.filter(|r| accepted(r.source, r.destination, r.link, subnets)) {
             receive(reply.link, &bytes[..reply.len]);
         }
     }
-    read
+    Ok(read)
 }
 
 #[cfg(test)]
@@ -247,8 +273,35 @@ mod tests {
     }
 
     #[test]
+    fn blocked_callbacks_or_queued_replies_cannot_settle_txt() {
+        for (blocked, queued) in [(true, false), (false, true), (false, false)] {
+            let mut sent = Sent::from([((1, 0), true), ((2, 0), false)]);
+            settle_window(&mut sent, blocked, queued);
+            assert_eq!(sent[&(1, 0)], !blocked && !queued);
+            assert!(!sent[&(2, 0)]);
+        }
+    }
+
+    #[test]
+    fn two_interfaces_with_the_same_address_are_both_selected() {
+        let ip = Ipv4Addr::new(192, 168, 1, 1);
+        let selected = routes([(ip, 1), (ip, 2)], |&(_, link)| link == 1);
+        assert!(selected.shared.contains(&(ip, 1)) && selected.unicast.contains(&(ip, 2)));
+    }
+
+    #[test]
+    fn a_unicast_reply_is_ready_even_when_the_shared_socket_is_idle() {
+        let idle = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let other = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        idle.send_to(b"reply", other.local_addr().unwrap()).unwrap();
+        assert!(readable(&[&idle, &other], Duration::from_secs(1)).unwrap());
+        assert!(readable(&[&idle, &other], Duration::ZERO).unwrap());
+    }
+
+    #[test]
     fn an_interface_that_cannot_join_the_group_is_still_queried_for_unicast_replies() {
         let (home, lab) = (Ipv4Addr::new(192, 168, 1, 20), Ipv4Addr::new(10, 0, 0, 5));
+        let (home, lab) = ((home, 1), (lab, 2));
         let found = routes([home, lab, home], |ip| *ip == home);
         assert_eq!(found.shared, BTreeSet::from([home]), "{found:?}");
         assert_eq!(found.unicast, BTreeSet::from([lab]), "the interface that could not join is never queried: {found:?}");
@@ -307,7 +360,7 @@ mod tests {
         let (mut bytes, mut control) = ([0; 64], Control([0; 128]));
         let later = Instant::now() + Duration::from_secs(60);
         let mut pass = |cancelled: &dyn Fn() -> bool, deadline: Instant| {
-            drain(&receiver, (&mut bytes, &mut control.0), 9, &[], (&|| cancelled(), deadline), &mut |_, _| panic!("not a reply"))
+            drain(&receiver, (&mut bytes, &mut control.0), 9, &[], (&|| cancelled(), deadline), &mut |_, _| panic!("not a reply")).unwrap()
         };
         assert_eq!(pass(&|| true, later), 0, "a cancelled browse read on");
         assert_eq!(pass(&|| false, Instant::now()), 0, "a browse past its deadline read on");

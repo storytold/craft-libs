@@ -73,14 +73,16 @@ struct Service {
     txt: Option<BTreeMap<String, String>>,
 }
 
-fn local_hostname(host: &str) -> bool {
+// A UTF-8 DNS target can supply numeric routes even when it cannot be used
+// verbatim as a URL host. Never let URL delimiters change the authority.
+fn local_target(host: &str) -> bool {
     host.ends_with(".local")
         && host.len() <= 253
         && host.split('.').all(|label| {
             (1..=63).contains(&label.len())
                 && !label.starts_with('-')
                 && !label.ends_with('-')
-                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || (!c.is_ascii() && !c.is_control()))
         })
 }
 
@@ -242,19 +244,23 @@ fn instance(fullname: &str, service: &str) -> Option<String> {
 }
 
 impl Catalog {
-    fn expire(&mut self, now: Instant) {
+    fn expire(&mut self, now: Instant) -> bool {
+        let mut changed = false;
         self.services.retain(|_, service| {
             if service.ptr_until.is_some_and(|end| end <= now) {
+                changed = true;
                 service.ptr_until = None;
                 service.withdrawing[0] = false;
                 service.instance.clear();
             }
             if service.srv_until.is_some_and(|end| end <= now) {
+                changed = true;
                 service.srv_until = None;
                 service.withdrawing[1] = false;
                 service.clear_target();
             }
             if service.txt_until.is_some_and(|end| end <= now) {
+                changed = true;
                 service.txt_until = None;
                 service.withdrawing[2] = false;
                 service.txt = None;
@@ -272,19 +278,22 @@ impl Catalog {
             })
             .collect();
         self.hosts.retain(|(link, host), addresses| {
+            let before = addresses.len();
             addresses.retain(|_, entry| entry.expires > now);
+            changed |= before != addresses.len();
             !addresses.is_empty() || live.contains(&(*link, host.as_str()))
         });
+        changed
     }
 
-    fn update(&mut self, link: u32, record: Record, now: Instant) {
+    fn update(&mut self, link: u32, record: Record, now: Instant) -> bool {
         let owner = record.name.to_ascii_lowercase();
         let expired = record.ttl == 0;
         let until = now + Duration::from_secs(u64::from(record.ttl.max(1)));
         match record.data {
             Data::Pointer(full) => {
-                let Some(ty) = kind(&owner) else { return };
-                let Some(display) = instance(&full, ty) else { return };
+                let Some(ty) = kind(&owner) else { return false };
+                let Some(display) = instance(&full, ty) else { return false };
                 let key = (link, full.to_ascii_lowercase());
                 if expired {
                     if let Some(service) = self.services.get_mut(&key)
@@ -293,24 +302,27 @@ impl Catalog {
                         service.ptr_until = Some(end.min(until));
                         service.withdrawing[0] = true;
                     }
-                    return;
+                    return false;
                 }
                 if self.services.len() < 256 || self.services.contains_key(&key) {
                     let service = self.services.entry(key).or_default();
                     service.withdrawing[0] = false;
                     service.ptr_until = Some(until);
+                    let changed = service.instance != display || service.kind != ty;
                     service.instance = display;
                     service.kind = ty.into();
+                    return changed;
                 }
+                return false;
             }
             Data::Address(ip) => {
                 if !owner.ends_with(".local") {
-                    return;
+                    return false;
                 }
                 let key = (link, owner);
                 // A goodbye withdraws only an address already known; for an unknown host it must not take a slot.
                 if (expired || self.hosts.len() >= 512) && !self.hosts.contains_key(&key) {
-                    return;
+                    return false;
                 }
                 let ips = self.hosts.entry(key).or_default();
                 let grace = now + Duration::from_secs(1);
@@ -339,43 +351,46 @@ impl Catalog {
                             Some(old) => {
                                 ips.remove(&old);
                             }
-                            None => return,
+                            None => return false,
                         }
                     }
-                    ips.insert(ip, Address { received: now, expires: until, withdrawing: false });
+                    return ips.insert(ip, Address { received: now, expires: until, withdrawing: false }).is_none();
                 }
+                return false;
             }
             other => {
                 if !SERVICES.iter().any(|ty| instance(&owner, ty).is_some()) {
-                    return;
+                    return false;
                 }
                 let key = (link, owner);
                 if (expired || self.services.len() >= 256) && !self.services.contains_key(&key) {
-                    return;
+                    return false;
                 }
                 let service = self.services.entry(key).or_default();
                 match other {
                     Data::Service { host, port } => {
                         let host = host.to_ascii_lowercase();
                         if expired && !service.target.as_ref().is_some_and(|(h, p)| *h == host && *p == port) {
-                            return;
+                            return false;
                         }
+                        let previous = service.target.clone();
                         service.withdrawing[1] = expired;
                         if expired {
                             service.srv_until = service.srv_until.map(|end| end.min(until));
                         } else {
                             service.srv_until = Some(until);
-                            if port > 0 && local_hostname(&host) {
+                            if port > 0 && local_target(&host) {
                                 service.expired_host = None;
                                 service.target = Some((host, port));
                             } else {
                                 service.clear_target();
                             }
                         }
+                        return previous != service.target;
                     }
                     Data::Text(txt) => {
                         if expired && service.txt.as_ref() != Some(&txt) {
-                            return;
+                            return false;
                         }
                         service.withdrawing[2] = expired;
                         if expired {
@@ -383,13 +398,16 @@ impl Catalog {
                         } else {
                             service.txt_until = Some(until);
                             service.received_txt = true;
+                            let changed = service.txt.as_ref() != Some(&txt);
                             service.txt = Some(txt);
+                            return changed;
                         }
                     }
-                    _ => {}
+                    _ => return false,
                 }
             }
         }
+        false
     }
 
     fn withdrawals_pending(&self) -> bool {
@@ -440,11 +458,11 @@ impl Catalog {
             if let Some((host, _)) = &svc.target {
                 // An advertised IPv6 address may have no usable route at connection time.
                 // Keep asking for IPv4 until an eligible IPv4 address arrives.
-                let mut offered = self.offered_ips(&ip_links, *link, host).peekable();
-                if offered.peek().is_none() {
+                let offered = || self.offered_ips(&ip_links, *link, host);
+                if !offered().any(IpAddr::is_ipv6) {
                     needed.entry((host.clone(), AAAA)).or_default().insert(*link);
                 }
-                if !offered.any(IpAddr::is_ipv4) {
+                if !offered().any(IpAddr::is_ipv4) {
                     needed.entry((host.clone(), A)).or_default().insert(*link);
                 }
             } else {
@@ -517,7 +535,8 @@ impl Catalog {
                 let port = if printer { 80 } else { *port };
                 let mut names = Vec::new();
                 let local_ips = self.hosts.get(&(*link, host.clone()));
-                let hostname_usable = host_links.get(host).is_some_and(|links| links.len() == 1)
+                let hostname_usable = host.is_ascii()
+                    && host_links.get(host).is_some_and(|links| links.len() == 1)
                     && local_ips.is_none_or(|ips| !ips.is_empty() && ips.keys().all(|ip| ip_links[ip].len() == 1 && self.routed_by(*link, ip)));
                 let mut hostnames = Vec::new();
                 if hostname_usable && local_ips.is_none() {
@@ -526,7 +545,8 @@ impl Catalog {
                 for ip in self.offered_ips(&ip_links, *link, host) {
                     // A certificate can name only the host. Keep a restricted HTTPS route
                     // for each address, even if DNS currently returns only the last one.
-                    if hostname_usable && (secure || hostnames.is_empty()) {
+                    let pinned_tls = secure && host.is_ascii() && local_ips.is_some_and(|ips| ips.keys().all(usable));
+                    if pinned_tls || (hostname_usable && hostnames.is_empty()) {
                         hostnames.push((host.clone(), Some(format!("mdns-link={link}&mdns-ip={ip}"))));
                     }
                     let name = match ip {
@@ -765,7 +785,11 @@ const ROUND_QUESTIONS: usize = 64;
 /// For each question, the links needing it or the links that actually sent it.
 type Questions = BTreeMap<(String, u16), BTreeSet<u32>>;
 
-fn next_round(needed: Questions, asked: &Questions, room: usize) -> Vec<(String, u16)> {
+fn next_round(mut needed: Questions, asked: &Questions, eligible: &BTreeSet<u32>, room: usize) -> Vec<(String, u16)> {
+    needed.retain(|_, links| {
+        links.retain(|link| eligible.contains(link));
+        !links.is_empty()
+    });
     if needed.len() <= room {
         return needed.into_keys().collect();
     }
@@ -834,14 +858,18 @@ fn browse_with(
                 let now = Instant::now();
                 // The exchange's own subnets, given before its replies, decide them; endpoints are judged again with them
                 // even if no record changes.
+                let mut dirty = catalog.expire(now);
                 if let Some(subnets) = snapshot.borrow_mut().take() {
+                    dirty |= catalog.routes != subnets;
                     catalog.routes = subnets;
                 }
-                catalog.expire(now);
                 if let Some(records) = dns::records(packet) {
                     for record in records {
-                        catalog.update(link, record, now);
+                        dirty |= catalog.update(link, record, now);
                     }
+                }
+                if !dirty {
+                    return;
                 }
                 let current = catalog.devices();
                 if current != last {
@@ -887,7 +915,7 @@ fn browse_with(
         // Records can lapse while no packet arrives: expire them before deciding what is still missing.
         catalog.expire(Instant::now());
         let services = if ask_services { SERVICES.len() } else { 0 };
-        questions = next_round(catalog.missing(), &asked, ROUND_QUESTIONS - services);
+        questions = next_round(catalog.missing(), &asked, &eligible, ROUND_QUESTIONS - services);
         if ask_services {
             questions.splice(0..0, SERVICES.into_iter().map(|s| (s.to_owned(), PTR)));
         }
