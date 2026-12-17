@@ -417,6 +417,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
             cx.core.activation = None;
         }
         self.intent_actions(comp, cx, &props, shown_lead, header_held);
+        self.menu_on_keyed_activation(cx, &props, &layout, at);
         self.context_key(cx, &layout, at, lead_at);
         self.delete_key(cx, &props, lead_at);
         self.toggle_by_access(cx, &layout, at);

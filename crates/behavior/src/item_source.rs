@@ -137,11 +137,11 @@ pub trait ItemSource<K>: DisplayOrder<K> {
         None
     }
 
-    /// Whether a plain primary click on entry `at` asks for its menu, under the collection's `menu_on_click` prop. The
-    /// default `true` leaves the prop's answer for every entry; a source returns `false` for an entry whose click only
-    /// picks and activates (a rack's filled effect slot, beside the empty one that lists effects to load). Without the
-    /// prop no click asks for a menu, whatever this returns. A secondary click and the context-menu key are not
-    /// filtered.
+    /// Whether a plain primary click on entry `at`, or Enter on it as the lead, asks for its menu, under the
+    /// collection's `menu_on_click` prop. The default `true` leaves the prop's answer for every entry; a source returns
+    /// `false` for an entry whose click and Enter only pick and activate (a rack's filled effect slot, beside the empty
+    /// one that lists effects to load). Without the prop no click asks for a menu, whatever this returns. A secondary
+    /// click and the context-menu key are not filtered.
     fn menu_on_click(&self, _at: usize) -> bool {
         true
     }

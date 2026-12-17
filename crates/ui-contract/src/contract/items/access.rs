@@ -166,11 +166,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         // As a plain pointer click does (`press.rs`), the click also asks for the row's menu under
                         // `menu_on_click` when the source allows it for that row.
                         if props.menu_on_click && self.source.menu_on_click(at) {
-                            self.menu_by_access(cx, layout, place, at, None);
+                            self.row_menu(cx, layout, place, at, None);
                         }
                     }
                 }
-                AccessAction::ShowContextMenu => self.menu_by_access(cx, layout, place, at, None),
+                AccessAction::ShowContextMenu => self.row_menu(cx, layout, place, at, None),
                 AccessAction::ScrollIntoView => {
                     self.reveal_with(layout, at);
                     // In a view's body the view pans to the row (`reveal_with`); the rows' clipped rect would undo it.
@@ -189,9 +189,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         }
     }
 
-    /// The context menu of row `at` (in `column`, for a cell's request) asked through AccessKit, not of the lead: the
-    /// row becomes the lead first.
-    fn menu_by_access(&mut self, cx: &mut Cx<'_, C>, layout: &C::ItemLayout, place: Placement, at: usize, column: Option<ColumnKey>) {
+    /// The context menu of row `at` (in `column`, for a cell's request) asked at the row rather than at a pointer: by
+    /// the keyboard or through AccessKit. The request is at the row's bottom start corner, and the context request a
+    /// `Trigger::Context` opener reads (9.2 rule 3) is the row's rect. The row becomes the lead first.
+    pub(super) fn row_menu(&mut self, cx: &mut Cx<'_, C>, layout: &C::ItemLayout, place: Placement, at: usize, column: Option<ColumnKey>) {
         let key = self.source.key(at);
         if self.lead.key.as_ref() != Some(&key) {
             self.move_lead(at, LeadSource::Keys);
@@ -229,7 +230,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             });
             match found {
                 Some((at, column, _)) if request.action == AccessAction::ShowContextMenu => {
-                    self.menu_by_access(cx, layout, place, at, Some(column));
+                    self.row_menu(cx, layout, place, at, Some(column));
                 }
                 Some((at, column, toggle)) => {
                     self.flip_toggle(cx, at, column, toggle);
