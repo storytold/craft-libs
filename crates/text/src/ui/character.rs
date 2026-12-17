@@ -1145,6 +1145,9 @@ pub struct CharacterControls<'a> {
     /// The row groups shown.
     #[prop]
     rows: CharacterRows,
+    /// Opt into reversible pointer hover previews from the size presets and separate Style dropdown.
+    #[prop]
+    preview_font_choices: bool,
     /// Lays the size and kerning menus out in groups (PhotoCraft's measured reference): the size menu starts with a
     /// disabled Other row and a separator before the sizes, and the kerning menu lists Metrics, Optical, then the
     /// negative values, 0 and the positive values, each group set off by a separator. The leading and tracking menus
@@ -1158,9 +1161,6 @@ pub struct CharacterControls<'a> {
     /// does not say, and every row stays enabled.
     #[prop]
     editing_text: Option<bool>,
-    /// Opt into reversible pointer hover previews from the size presets and separate Style dropdown.
-    #[prop]
-    preview_font_choices: bool,
     /// The methods the Anti-aliasing select offers (with `CharacterRows::ANTI_ALIAS`).
     #[prop]
     anti_alias_methods: &'a [TextAntiAlias],
@@ -1209,9 +1209,9 @@ impl<'a> CharacterControls<'a> {
             #[cfg(feature = "font-picker")]
             axes_optical_size: OpticalSize::default(),
             rows: CharacterRows::default(),
+            preview_font_choices: false,
             grouped_menus: false,
             editing_text: None,
-            preview_font_choices: false,
             anti_alias_methods: &TextAntiAlias::BAR,
             opentype_rows: &[],
             color_placeholder: None,
