@@ -21,18 +21,26 @@ pub(crate) fn inflate(input: &[u8], expected: usize) -> Result<Vec<u8>> {
 
     // Limit work even when empty deflate blocks produce no output. The last
     // tile's slice may include unrelated records, so bound only what we read.
-    let input = &input[..input.len().min(64 * 1024 + 2 * expected)];
+    let limit = 64 * 1024 + 2 * expected;
+    let capped = input.len() > limit;
+    let input = input.get(..limit).unwrap_or(input);
 
-    // Finish has the entire permitted input and space for all samples. Leave
-    // one spare byte so even an exact fit has room to process the trailer.
+    // One spare byte makes excess output observable even when the declared
+    // size is exactly filled before the end of the stream.
     let mut samples = tile_buffer(expected + 1)?;
     let mut stream = Decompress::new(true);
-    let status = stream.decompress(input, &mut samples, FlushDecompress::Finish).map_err(|_| invalid("damaged zlib tile"))?;
+    let status = stream.decompress(input, &mut samples, FlushDecompress::Finish).map_err(|cause| invalid(format!("damaged zlib tile: {cause}")))?;
 
     // StreamEnd verifies Adler-32. The last tile can be followed by other
     // records, so only the output length must match exactly.
-    if status != Status::StreamEnd || stream.total_out() != expected as u64 {
-        return Err(invalid("incomplete zlib tile or incorrect output length"));
+    if stream.total_out() > expected as u64 {
+        return Err(invalid("zlib tile exceeds its declared output size"));
+    }
+    if status != Status::StreamEnd {
+        return Err(invalid(if capped { "zlib tile exceeds the compressed input limit" } else { "incomplete zlib tile stream" }));
+    }
+    if stream.total_out() < expected as u64 {
+        return Err(invalid("zlib tile produced too few bytes"));
     }
     samples.truncate(expected);
     Ok(samples)
@@ -57,11 +65,22 @@ mod tests {
         let mut sample = [0; 2];
         let status = Decompress::new(true).decompress(&padded, &mut sample, FlushDecompress::Finish).unwrap();
         assert_eq!(status, Status::StreamEnd);
-        assert!(inflate(&padded, 1).is_err());
+        assert_eq!(inflate(&padded, 1), Err(invalid("zlib tile exceeds the compressed input limit")));
 
         let mut followed = stream;
         followed.extend(padding);
         assert_eq!(inflate(&followed, 1).unwrap(), [41]);
+    }
+
+    #[test]
+    fn missing_trailer_and_decoder_failure_have_distinct_diagnostics() {
+        let mut writer = ZlibEncoder::new(Vec::new(), Compression::fast());
+        writer.write_all(&[1, 2, 3]).unwrap();
+        let mut bytes = writer.finish().unwrap();
+        assert_eq!(inflate(&bytes[..bytes.len() - 1], 3), Err(invalid("incomplete zlib tile stream")));
+        *bytes.last_mut().unwrap() ^= 1;
+        let cause = Decompress::new(true).decompress(&bytes, &mut [0; 4], FlushDecompress::Finish).unwrap_err();
+        assert_eq!(inflate(&bytes, 3), Err(invalid(format!("damaged zlib tile: {cause}"))));
     }
 
     #[test]
@@ -76,7 +95,7 @@ mod tests {
         writer.write_all(&[4, 9, 16]).unwrap();
         let mut pair = writer.finish().unwrap();
         pair.extend_from_within(..);
-        assert!(inflate(&pair, 6).is_err());
+        assert_eq!(inflate(&pair, 6), Err(invalid("zlib tile produced too few bytes")));
         assert_eq!(inflate(&pair, 3).unwrap(), [4, 9, 16]);
     }
 
@@ -87,7 +106,7 @@ mod tests {
         writer.write_all(&samples).unwrap();
         let encoded = writer.finish().unwrap();
         assert_eq!(inflate(&encoded, samples.len()).unwrap(), samples);
-        assert!(inflate(&encoded, 1).is_err());
+        assert_eq!(inflate(&encoded, 1), Err(invalid("zlib tile exceeds its declared output size")));
         assert!(inflate(&encoded, usize::MAX).is_err());
     }
 }
