@@ -494,7 +494,9 @@ impl SmartRemuxer {
     /// write a gap between two output ranges, so a plan with one is refused instead of silently
     /// squeezed. Tracks with mixed sample descriptions, and tracks contributing no packets, are
     /// refused/excluded rather than copied wrong. Planned packet positions are carried by the
-    /// composition offsets the writer records; a position they cannot represent is refused.
+    /// composition offsets the writer records (signed, `ctts` version 1), so reordered pictures
+    /// keep their ordinary negative offsets; a position outside the signed 32-bit range is
+    /// refused.
     /// PCM chunks crossing a cut are sliced to whole audio frames (the writer derives PCM
     /// durations from frame counts), with silence padding any gap before a sliced chunk.
     #[cfg(feature = "isobmff")]
@@ -622,8 +624,9 @@ impl SmartRemuxer {
                 // The progressive writer accumulates decode times from zero, so each sample's
                 // composition offset is set from its planned output position instead of the
                 // source offset: planned gaps and segment starts land where the plan puts
-                // them. A position needing a negative or oversized offset (a partial reordered
-                // GOP head, say) cannot be represented this way and is refused.
+                // them. The writer records signed offsets (ctts version 1), so the ordinary
+                // negative offsets of reordered pictures are representable; only a position
+                // outside the signed 32-bit range is refused.
                 let mut cum_dts_ticks: i128 = 0;
                 for (i, s) in track.samples.iter().enumerate() {
                     let pres_ns = ticks_to_ns(s.pts.saturating_add(track.edit_offset), track.timescale);
@@ -639,7 +642,7 @@ impl SmartRemuxer {
                     }
                     let target_ticks = ns_to_ticks_wide(planned_out_ns_wide(seg, pres_ns)?, track.timescale);
                     let cto_wide = target_ticks - cum_dts_ticks;
-                    let cto = i32::try_from(cto_wide).ok().filter(|cto| *cto >= 0).ok_or_else(|| {
+                    let cto = i32::try_from(cto_wide).map_err(|_| {
                         Error::Unsupported(format!("track {} planned packet position cannot be represented as a composition offset", track.id))
                     })?;
                     cum_dts_ticks += i128::from(dur_ticks.max(0));
@@ -1135,6 +1138,39 @@ mod tests {
 
         fn payloads(file: &Mp4File, bytes: &[u8], track: usize) -> Vec<Vec<u8>> {
             (0..file.tracks[track].samples.len()).map(|i| file.read_sample(bytes, track, i).unwrap()).collect()
+        }
+
+        #[test]
+        fn whole_gop_copy_of_reordered_pictures_round_trips_pts_and_duration() {
+            // A closed GOP in decode order I P B B repeated twice: presentation order is
+            // I B B P, so the P picture has a positive composition offset and the B pictures
+            // have ordinary negative ones. A whole-GOP copy must keep them.
+            let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+            let v = w
+                .add_track(TrackConfig::new(
+                    SampleEntry::avc(AvcConfig::new(vec![vec![0x67, 0x42, 0, 0x1E]], vec![vec![0x68, 0xCE]], 4), 64, 48),
+                    1000,
+                ))
+                .unwrap();
+            let offsets = [0i32, 200, -100, -100, 0, 200, -100, -100];
+            for (i, offset) in offsets.iter().enumerate() {
+                w.write_sample(v, WriteSample { data: &[i as u8; 8], duration: 100, composition_offset: *offset, is_sync: i % 4 == 0 }).unwrap();
+            }
+            let bytes = w.finish().unwrap().into_inner();
+            let file = crate::isobmff::open(bytes.as_slice()).unwrap();
+            let src_pts: Vec<i64> = file.tracks[0].samples.iter().map(|s| s.pts).collect();
+            assert!(src_pts.windows(2).any(|p| p[1] < p[0]), "the fixture really is reordered");
+            let src_duration = file.tracks[0].duration;
+
+            let plan = StreamCopyPlanner.plan(&SmartRemuxer::mp4_packets(&file), &[req(0, 800_000_000, 0)]).unwrap();
+            assert!(!plan.needs_reencode());
+            assert_eq!(plan.segments.len(), 1, "the whole GOP range is one verbatim segment");
+            let out = SmartRemuxer.remux_mp4(bytes.as_slice(), &file, &plan, Cursor::new(Vec::new()), None).unwrap().into_inner();
+            let got = crate::isobmff::open(out.as_slice()).unwrap();
+            let out_pts: Vec<i64> = got.tracks[0].samples.iter().map(|s| s.pts).collect();
+            assert_eq!(out_pts, src_pts, "presentation timestamps survive the copy in decode order");
+            assert_eq!(got.tracks[0].duration, src_duration, "the declared duration matches the source range");
+            assert_eq!(payloads(&got, &out, 0).len(), offsets.len(), "every picture was copied");
         }
 
         #[test]
