@@ -56,57 +56,28 @@ No implementation links were followed.
    integration used the declarations and regression expectations, including
    the public limits in the [crate README](../README.md#graph-fixed-caps).
 
-## Classification of the observation log
+## Local replay procedure
 
-The [clean-room standard](https://github.com/storytold/craft-contrib/blob/main/standards/clean-room.md)
-§1.4 permits a separate tool process to check output. The
-[format process](../../../docs/clean-room.md) calls for a per-run record
-of black-box observations. That is the basis for retaining
-`graph-probes.jsonl` here as an experiment log. It is outside the fixture
-set. Neither the reader nor its tests load it. It is not a specification,
-a set of expected test outputs or a grant of rights to GEGL material.
-
-- The project authored the probe program, argument lists and synthetic
-  Rust tests. The chain guide documents the notation separately.
-- The JSONL header identifies the original run. Each numbered record mixes
-  the authored arguments with measured process facts and selected values
-  derived from tool output. Those include operation and property names,
-  serialized scalar values, types, flags and decoded rejected input keys.
-  These fields record observations of the identified runs only. They are
-  not project-authored examples of how a conforming parser must behave.
-- The log excludes raw diagnostic messages, help text, full XML, application
-  assets and implementation code. The [versioned replay](#versioned-replay)
-  documents the package, identity checks and the matching records. Keeping
-  this evidence does not resolve the separate inherited provenance decisions.
-
-## Command-line observations
-
-[Probe program](graph-probe.py) and [per-invocation record](graph-probes.jsonl).
-The original inputs were generated for this work. The program accepts a
-path to a local, prebuilt GEGL command-line executable. It uses the Python
-standard library and sends only the arguments in the program, without a
-shell, a plug-in written for this project, or an input file.
+The [probe program](graph-probe.py) contains the original inputs. It uses
+the Python standard library to invoke a prebuilt GEGL executable directly,
+without a shell, input image or custom plug-in. Run it from this directory
+and redirect its output to a private location outside the checkout.
 
 ```sh
-python -I graph-probe.py /path/to/gegl > local-results.jsonl
+python -I graph-probe.py /path/to/gegl > /path/outside/checkout/local-results.jsonl
 ```
 
-The tested executable was the Windows `gegl.exe` supplied in the installed
-GIMP 3 distribution. Its SHA-256 is
-`38a9356eb6741ae8b9812740e1c879affd0fe794f4a28c661f6e036894efca06`.
-The version switch produced usage information, so there is no independently
-verified GEGL release number or installer provenance for this local binary.
-No binary or application output file is included. The log retains input
-arguments, process status, a stderr flag, selected public property facts,
-and our own decoded test keys. It omits raw diagnostics and help text.
-A zero exit code alone does not indicate a valid chain.
+The first line identifies the executable and start time. The remaining
+lines follow the input order in the program. Inspect both output streams
+when checking usage information. A successful exit alone does not establish
+that a chain was valid. The original exploratory executable could not be
+identified by release, so use the versioned build below for reproduction.
 
-Runs are numbered in the order of the original exploratory commands.
-The Python replay at 10:19:58 UTC initially checked stdout alone for usage
-information in runs 1–2. The corrected replay at 10:20:50 UTC checks both
-streams. Runs 3–130 produced identical recorded fields in both replays.
-The latter replay is committed. These observations are scoped to these
-inputs. They are not a zero-tuning verification of an undocumented format.
+The [review decision requested for this PR](https://github.com/storytold/craft-libs/pull/3250#pullrequestreview-6383100528)
+concerns retention of tool-derived measurements. Without independent
+acceptance, keep only the authored procedure and qualitative findings here.
+Do not commit generated output or use it as a test fixture. The Rust tests
+exercise the reader policies independently.
 
 ### Versioned replay
 
@@ -124,32 +95,20 @@ installed executable. No producer source or input image was needed.
 | `bin/libgegl-0.4-0.dll` | `95b3be41918aa3c16552552f5764173b79131b690c54f832abcdfc3a7b6e32b3` |
 | `lib/pkgconfig/gegl-0.4.pc` | `226ab65b8b413da2efabfb2ccd94b6858dee15ebc6dc10b1e9e721c4728dde0d` |
 
-We also verified the three installed file hashes against the installer
-metadata. In this package the second Inno Setup metadata stream starts
-at byte 186309707. After its 13-byte header, verify and remove the four-byte
-CRC preceding each chunk of up to 4096 bytes. Expand the concatenated
-LZMA1 stream using its five property bytes. The three raw SHA-256 digests
-occur at offsets 801663, 804956 and 705899 respectively in the expanded
-metadata, counting from zero.
-
-The [invocation log](graph-probes.jsonl) also records every replay result.
-Only the first line (executable hash and UTC start) differed. Lines 2-131
-were identical, including arguments, exit status, stderr flags and recorded
-values. Their SHA-256 with UTF-8, LF and a final newline is
-`c2b597288b2e1206a6ed0276084a660dfaabaaaec2f21d1f4a01fabdd263621d`.
-The replay supplies versioned evidence for these inputs without assigning
-a release to the earlier binary.
+The installed files were checked against the installer metadata. The
+versioned replay supported the same qualitative findings as the initial
+run. It does not identify the earlier executable.
 
 ### Observations and reader choices
 
 | Runs | Observed boundary | Reader policy |
 | --- | --- | --- |
 | 1–8 | CLI controls, typed property names, XML output, nested graph string | No run-time CLI dependency. The caller declares types. |
-| 9–26, 71–82 | Opposite-default Boolean properties agreed. `true`, `True`, `TRUE`, `yes`, `Yes`, `YES`, `y`, `Y`, `1` and `on` produced true. `ON`, `TrUe`, `2` and other tested counterexamples produced false. | This finite affirmative list is the project convention. The original word remains available even for other spellings. No general case folding or trimming. |
-| 27–42 | Signed offsets and unsigned seeds truncated ordinary decimal fractions toward zero. Some malformed spellings were coerced and some unsigned results wrapped. | Accept complete finite decimal numbers, truncate in decimal, check the API's i64 or u32 range, retain unsupported integer text with an indexed diagnostic. No platform overflow, hexadecimal coercion or partial number consumption. A relative coefficient remains unresolved. |
-| 43–70, 83–102 | Hex and keyword results differed from literal RGB component output. Some color names and negative RGB probes caused warnings. CMYKA alpha in the XML differed from the supplied alpha. | Keep sRGB for CSS hex and the 16 basic names. `none` and `transparent` denote transparent black. RGB(A) is a linear component record. Read finite comma-separated RGB(A) and CMYK(A) fields exactly as numeric inputs, including written alpha, allowing ASCII whitespace around functions. Never infer a profile, normalize CMYK, clip, or reproduce a fallback color. Unsupported forms are errors. |
-| 103–111 | Short operation names serialized with a `gegl:` qualifier. Case and underscore substitutions failed in the tested names. Repeated scalar assignments in run 106 produced the last value. Run 109 gave no useful error for an unfinished quote. | Prefer an exact declaration, then permit a single `gegl:` prefix on an otherwise unqualified name. Preserve original spelling. Match field and label names exactly. Reject duplicate direct properties and unfinished quotes. |
-| 112–130 | A nested graph's unknown-property diagnostics revealed our own decoded keys. Quoted fragments and escaped spaces joined. A comment after whitespace ended at newline. A backslash before an ordinary letter survived double quotes. | Group words without expansion, preserving single-quoted content. Outside quotes, remove an escaped newline. Inside double quotes, unescape double quote, backslash, dollar, backtick and newline. Retain any other backslash. Reject NULs and dangling escapes. |
+| 9–26, 71–82 | Boolean handling varied with spelling and case. | Use the reader's finite affirmative list. Preserve the original word and avoid general case folding or trimming. |
+| 27–42 | Integer fields could coerce fractions and malformed input. Some unsigned inputs wrapped. | Accept complete finite decimal numbers, truncate in decimal, check the API's i64 or u32 range, retain unsupported integer text with an indexed diagnostic. No platform overflow, hexadecimal coercion or partial number consumption. A relative coefficient remains unresolved. |
+| 43–70, 83–102 | Color notation affected serialization. Some inputs caused warnings or changed alpha. | Keep sRGB for CSS hex and the 16 basic names. `none` and `transparent` denote transparent black. RGB(A) is a linear component record. Read finite comma-separated RGB(A) and CMYK(A) fields exactly as numeric inputs, including written alpha, allowing ASCII whitespace around functions. Never infer a profile, normalize CMYK, clip, or reproduce a fallback color. Unsupported forms are errors. |
+| 103–111 | Qualification, spelling and repeated assignments affected parsing. Diagnostics did not reliably flag unfinished quotes. | Prefer an exact declaration, then permit a single `gegl:` prefix on an otherwise unqualified name. Preserve original spelling. Match field and label names exactly. Reject duplicate direct properties and unfinished quotes. |
+| 112–130 | Quoting, escapes and comments affected token boundaries. | Group words without expansion, preserving single-quoted content. Outside quotes, remove an escaped newline. Inside double quotes, unescape double quote, backslash, dollar, backtick and newline. Retain any other backslash. Reject NULs and dangling escapes. |
 
 ## Structural choices made by this reader
 
