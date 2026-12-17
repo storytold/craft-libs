@@ -6,6 +6,11 @@
 /// Most drop-down entries kept (Word allows 25).
 pub const MAX_ENTRIES: usize = 64;
 
+/// Longest `w:ffData` XML a reader keeps for a form field, in bytes. The `.docx` reader drops a
+/// longer one, and the `.doc` reader makes none, so a field's settings survive a save and reopen
+/// whichever format they came from.
+pub const MAX_FF_DATA_XML: usize = 64 * 1024;
+
 /// A legacy form field's kind and state.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LegacyForm {

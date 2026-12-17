@@ -42,7 +42,7 @@ const MAX_VML_GROUP_DEPTH: usize = 8;
 /// Longest field code we keep (Zotero's citation codes embed item data as JSON).
 const MAX_INSTR: usize = 2 * 1024 * 1024;
 /// Longest legacy form field definition (`w:ffData`) we keep.
-const MAX_FORM: usize = 64 * 1024;
+const MAX_FORM: usize = craft_wordmodel::legacy_form::MAX_FF_DATA_XML;
 
 /// Inherited run context (from `w:hyperlink`, `w:ins`, `w:del` wrappers).
 #[derive(Clone, Default)]

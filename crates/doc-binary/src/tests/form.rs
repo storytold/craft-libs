@@ -2,7 +2,7 @@
 //! specification, laid out as Word 2016 writes them (the location on the 0x01 character that
 //! ends the instruction, with `sprmCFData` on). No file produced by Word is used.
 
-use craft_wordmodel::legacy_form::LegacyForm;
+use craft_wordmodel::legacy_form::{LegacyForm, MAX_FF_DATA_XML};
 use craft_wordmodel::para::InlineObject;
 
 use super::{StructSpec, grpprl, read, struct_doc, structured_spec};
@@ -28,6 +28,7 @@ struct Ff {
     text_def: &'static str,
     w_def: u16,
     help: &'static str,
+    status: &'static str,
     entries: Vec<&'static str>,
 }
 
@@ -51,8 +52,9 @@ impl Ff {
         }
         ff.extend(xstz("")); // format
         ff.extend(xstz(self.help));
-        for _ in 0..3 {
-            ff.extend(xstz("")); // status text, entry and exit macros
+        ff.extend(xstz(self.status));
+        for _ in 0..2 {
+            ff.extend(xstz("")); // entry and exit macros
         }
         if kind == 2 {
             ff.extend_from_slice(&0xFFFFu16.to_le_bytes());
@@ -236,6 +238,48 @@ fn a_long_drop_down_entry_is_kept() {
     let got = fields(&bytes);
     let list = form_of(&got[0].1).expect("drop-down");
     assert_eq!(list.shown_text(), Some(long));
+}
+
+/// Help and status text the field doesn't own (`fOwnHelp`, `fOwnStat` off) name an AutoText
+/// entry, and are kept as such; owned ones are the text itself.
+#[test]
+fn help_and_status_text_from_auto_text_are_kept() {
+    let bytes = form_doc(&[
+        ("FORMTEXT", "", Ff { name: "Auto", help: "Help & more", status: "Status entry", ..Default::default() }.record()),
+        ("FORMTEXT", "", Ff { bits: (1 << 7) | (1 << 8), name: "Own", help: "Type it", status: "Shown", ..Default::default() }.record()),
+        ("FORMTEXT", "", Ff { bits: 1 << 8, name: "Mixed", help: "Entry", status: "Own status", ..Default::default() }.record()),
+    ]);
+    let got = fields(&bytes);
+    let infos = |xml: &str| xml.split("<w:textInput").next().and_then(|h| h.split_once(r#"<w:calcOnExit w:val="0"/>"#)).map(|(_, t)| t.to_string());
+    assert_eq!(
+        infos(&got[0].1).as_deref(),
+        Some(r#"<w:helpText w:type="autoText" w:val="Help &amp; more"/><w:statusText w:type="autoText" w:val="Status entry"/>"#)
+    );
+    assert_eq!(infos(&got[1].1).as_deref(), Some(r#"<w:helpText w:type="text" w:val="Type it"/><w:statusText w:type="text" w:val="Shown"/>"#));
+    assert_eq!(infos(&got[2].1).as_deref(), Some(r#"<w:helpText w:type="autoText" w:val="Entry"/><w:statusText w:type="text" w:val="Own status"/>"#));
+    assert_eq!(form_of(&got[0].1), Some(LegacyForm::Text { name: "Auto".into(), max_len: None }));
+}
+
+/// The `w:ffData` made is at most [`MAX_FF_DATA_XML`] bytes, the most the `.docx` reader keeps:
+/// drop-down entries long enough to pass it leave the field without settings, rather than with
+/// settings lost once saved as a `.docx` and opened again.
+#[test]
+fn ff_data_past_the_docx_limit_is_not_kept() {
+    let drop_down = |entries: Vec<&'static str>| {
+        let bytes = form_doc(&[("FORMDROPDOWN", "", Ff { bits: DROP_DOWN, name: "List", entries, ..Default::default() }.record())]);
+        fields(&bytes).remove(0).1
+    };
+    // Two entries of `n` characters between them, each under `u16::MAX`, after "Alpha".
+    let split = |n: usize| -> Vec<&'static str> { vec!["Alpha", "x".repeat(n / 2).leak(), "x".repeat(n - n / 2).leak()] };
+    let empty = drop_down(split(0));
+    let fill = MAX_FF_DATA_XML - empty.len();
+    let at_limit = drop_down(split(fill));
+    assert_eq!(at_limit.len(), MAX_FF_DATA_XML, "the XML fills the limit exactly");
+    assert!(form_of(&at_limit).is_some_and(|f| f.shown_text() == Some("Alpha")));
+    assert_eq!(drop_down(split(fill + 1)), "", "one byte past the limit");
+    // An entry that passes it on its own, once escaped, stops the XML there.
+    let amps: &'static str = "&".repeat(15_000).leak();
+    assert_eq!(drop_down(vec!["Alpha", amps]), "");
 }
 
 /// `sprmCFData` and `sprmCPicLocation` come from the CHPX, then from the piece's Prm, which

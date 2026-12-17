@@ -24,9 +24,13 @@ const MAX_ENTRIES: usize = 25;
 const MAX_DECODED: usize = 10 + 2 + 7 * (2 + 2 * MAX_XSTZ + 2) + 6 + MAX_ENTRIES * (2 + 2 * u16::MAX as usize);
 /// `iRes` for "no state": a check box that follows its default, a drop-down with no selection.
 const RES_UNDEFINED: u16 = 25;
+/// The longest `w:ffData` made, the one the `.docx` reader keeps: a longer one would be lost
+/// when the document is saved as a `.docx` and opened again.
+const MAX_XML: usize = craft_wordmodel::legacy_form::MAX_FF_DATA_XML;
 
 /// The `w:ffData` of the form field whose FFData is at `at` in the Data stream; `None` when
-/// the bytes there aren't one.
+/// the bytes there aren't one, or when its XML would be longer than [`MAX_XML`] (long
+/// drop-down entries).
 pub(crate) fn ff_data_xml(data: &[u8], at: u32) -> Option<String> {
     let at = usize::try_from(at).ok()?;
     let lcb = u32::from_le_bytes(data.get(at..at.checked_add(4)?)?.try_into().ok()?) as usize;
@@ -36,7 +40,7 @@ pub(crate) fn ff_data_xml(data: &[u8], at: u32) -> Option<String> {
     }
     let end = at.checked_add(lcb)?.min(data.len());
     let ff = FfData::parse(data.get(at.checked_add(CB_HEADER)?..end)?)?;
-    Some(ff.to_xml())
+    ff.to_xml()
 }
 
 /// The bytes [`ff_data_xml`] may read for the record at `at`: the record (its `lcb`, when there
@@ -117,8 +121,9 @@ impl FfData {
         self.bits & (1 << 14) != 0
     }
 
-    /// The `w:ffData` element, in the order Word writes its children (ECMA-376 Part 1 §17.16.17).
-    fn to_xml(&self) -> String {
+    /// The `w:ffData` element, in the order Word writes its children (ECMA-376 Part 1 §17.16.17);
+    /// `None` past [`MAX_XML`] bytes, checked as the drop-down entries are added.
+    fn to_xml(&self) -> Option<String> {
         let mut x = String::from("<w:ffData>");
         x.push_str(&format!(r#"<w:name w:val="{}"/>"#, escape(&self.name)));
         x.push_str(if self.protected() { r#"<w:enabled w:val="0"/>"# } else { "<w:enabled/>" });
@@ -129,12 +134,8 @@ impl FfData {
         if !self.exit_macro.is_empty() {
             x.push_str(&format!(r#"<w:exitMacro w:val="{}"/>"#, escape(&self.exit_macro)));
         }
-        if self.own_help() && !self.help.is_empty() {
-            x.push_str(&format!(r#"<w:helpText w:type="text" w:val="{}"/>"#, escape(&self.help)));
-        }
-        if self.own_status() && !self.status.is_empty() {
-            x.push_str(&format!(r#"<w:statusText w:type="text" w:val="{}"/>"#, escape(&self.status)));
-        }
+        info_text(&mut x, "w:helpText", self.own_help(), &self.help);
+        info_text(&mut x, "w:statusText", self.own_status(), &self.status);
         match self.kind() {
             1 => {
                 x.push_str("<w:checkBox>");
@@ -164,6 +165,9 @@ impl FfData {
                 }
                 for e in &self.entries {
                     x.push_str(&format!(r#"<w:listEntry w:val="{}"/>"#, escape(e)));
+                    if x.len() > MAX_XML {
+                        return None;
+                    }
                 }
                 x.push_str("</w:ddList>");
             }
@@ -193,7 +197,17 @@ impl FfData {
             }
         }
         x.push_str("</w:ffData>");
-        x
+        (x.len() <= MAX_XML).then_some(x)
+    }
+}
+
+/// A `w:helpText` or `w:statusText` (ECMA-376 Part 1, `ST_InfoTextType`): the text itself when
+/// the field has its own (`fOwnHelp`, `fOwnStat`), else the name of the AutoText entry that
+/// holds it. Left out when empty.
+fn info_text(x: &mut String, tag: &str, own: bool, text: &str) {
+    if !text.is_empty() {
+        let kind = if own { "text" } else { "autoText" };
+        x.push_str(&format!(r#"<{tag} w:type="{kind}" w:val="{}"/>"#, escape(text)));
     }
 }
 
