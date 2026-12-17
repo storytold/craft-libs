@@ -73,13 +73,18 @@ fn every_fixture_round_trips_deterministically() {
     assert_eq!(decode(&encode(&decoded).unwrap(), &Limits::DEFAULT).unwrap(), Decoded { payload: decoded, report: Report::default() });
 }
 
-/// The checked-in version 1.0 bundle keeps decoding to the sample. `CRAFT_BLESS=1` rewrites it.
+/// The checked-in version 1.0 bundle keeps decoding to the sample. `CRAFT_BLESS=1` writes the sample
+/// as the current version encodes it to that version's file, so it rewrites the 1.0 file only while
+/// the crate writes 1.0.
 #[test]
 fn version_1_0_file_decodes_to_the_sample() {
-    if std::env::var_os("CRAFT_BLESS").is_some() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/v1.0-sample.craftobjects");
+    let current = craft_objects::VERSION;
+    if std::env::var_os("CRAFT_BLESS").is_some_and(|v| v == "1") {
+        let path = format!("{}/fixtures/v{}.{}-sample.craftobjects", env!("CARGO_MANIFEST_DIR"), current.major, current.minor);
         std::fs::write(path, encode(&fixtures::vector()).unwrap()).unwrap();
-        return;
+        if current == (Version { major: 1, minor: 0 }) {
+            return;
+        }
     }
     assert_eq!(decode(fixtures::VECTOR_V1_0, &Limits::DEFAULT).unwrap(), sample_decoded());
 }
@@ -487,6 +492,20 @@ fn encode_refuses_numbers_json_cannot_hold() {
     let NodeKind::Text(t) = &mut text.kind else { panic!("node 15 is text") };
     t.gutter = f64::INFINITY;
     assert_eq!(encode(&payload), Err(Error::NonFinite { node: Some(NodeId(15)) }));
+}
+
+/// A rendered fallback is drawn with the node's transform times its own, so a product that
+/// overflows is refused, though each factor is finite.
+#[test]
+fn a_rendered_fallback_whose_composed_transform_overflows_is_refused() {
+    let huge = json!([1e200, 0.0, 0.0, 1e200, 0.0, 0.0]);
+    let node = |transform: Value| {
+        json!({"id": 1, "transform": transform, "requires": ["future"], "kind": {"type": "path", "subpaths": square()},
+            "fallback": {"asset": 0, "transform": huge}})
+    };
+    let fits = decode_json(&document(json!([1]), json!([node(json!([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]))]))).unwrap();
+    assert!(matches!(fits.payload.nodes[0].kind, NodeKind::Image(_)), "the fallback replaces the node");
+    assert_eq!(decode_json(&document(json!([1]), json!([node(huge.clone())]))), Err(Error::NonFinite { node: Some(NodeId(1)) }));
 }
 
 fn char_attrs() -> Value {

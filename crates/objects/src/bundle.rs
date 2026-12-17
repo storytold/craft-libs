@@ -790,8 +790,10 @@ fn node_finite(node: &Node) -> bool {
         NodeKind::Text(text) => text_finite(text),
         NodeKind::Group(_) | NodeKind::Unknown { .. } => true,
     };
+    // Decoding draws a rendered fallback with the node's transform times the fallback's, so the
+    // product must be finite too: a decoded payload always encodes again.
     let fallback = match &node.fallback {
-        Some(Fallback::Image { transform, .. }) => transform.is_finite(),
+        Some(Fallback::Image { transform, .. }) => (node.transform.unwrap_or(Affine::IDENTITY) * *transform).is_finite(),
         _ => true,
     };
     own && fallback && node.opacity.is_finite() && node.transform.is_none_or(|t| t.is_finite())

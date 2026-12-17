@@ -85,8 +85,9 @@ pub enum Error {
     },
     /// A text node is not in its story's frames.
     UnlistedFrame(NodeId),
-    /// A number that is infinite or NaN, which JSON cannot hold. `node` is the node it is in, or
-    /// `None` for the header and resource tables.
+    /// A number that is infinite or NaN, which JSON cannot hold, or a rendered fallback whose
+    /// transform times its node's is. `node` is the node it is in, or `None` for the header and
+    /// resource tables.
     NonFinite {
         /// The node with the number.
         node: Option<NodeId>,

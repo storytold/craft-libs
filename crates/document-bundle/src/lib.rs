@@ -266,6 +266,8 @@ pub fn write_to<W: Write + Seek>(
 ///
 /// Members under the configured assets directory whose id does not occur in the document's
 /// `assets` object are never decompressed. Unreferenced data cannot consume the caller's memory.
+/// An archive with duplicate member names, or with two members for one listed asset id (such as
+/// `7.png` and `7.jpg`), is refused.
 pub fn read(bytes: &[u8], supported_version: u32, spec: Spec<'_>) -> Result<Package, Error> {
     read_with_limits(bytes, supported_version, spec, ReadLimits::default())
 }
@@ -333,11 +335,17 @@ fn read_zip<D>(
     let (document, wanted) = parse(document_bytes)?;
     let prefix = format!("{}/", spec.assets_directory);
     let mut embedded = Vec::new();
+    let mut seen = HashSet::new();
     for path in archive.names().map(|name| name.into_owned()).collect::<Vec<_>>() {
         let Some(member) = path.strip_prefix(&prefix) else { continue };
         let Some(id) = member.split('.').next() else { continue };
         if !wanted.contains(id) || id.parse::<u64>().is_err() {
             continue;
+        }
+        // Members with different extensions can name the same asset; which one a reader took
+        // would depend on archive order.
+        if !seen.insert(id.to_owned()) {
+            return Err(Error::NotBundle(format!("the archive has more than one member for asset {id}")));
         }
         let stored = archive.is_stored(&path).unwrap_or(false);
         let limit = if stored { source_size } else { limits.compressed_asset_bytes };
@@ -703,6 +711,15 @@ mod tests {
                 assert_eq!((parsed.assets, raw.document.as_slice()), (raw.assets, document), "case {i}");
             }
         }
+    }
+
+    #[test]
+    fn refuses_two_members_for_one_asset() {
+        let document = br#"{"assets":{"7":{}}}"#;
+        let assets = [Asset { id: "7", mime: "image/png", data: &[1] }, Asset { id: "7", mime: "image/jpeg", data: &[2] }];
+        let bytes = write(document, 4, "test", None, &assets, &[], SPEC).unwrap();
+        assert!(matches!(read(&bytes, 4, SPEC), Err(Error::NotBundle(_))));
+        assert!(matches!(read_raw_with_limits(&bytes, 4, SPEC, ReadLimits::default()), Err(Error::NotBundle(_))));
     }
 
     #[test]

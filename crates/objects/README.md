@@ -44,7 +44,7 @@ Every run and paragraph carries its attributes in full (`CharAttrs`, `ParaAttrs`
 
 ## Limits
 
-`craft_objects::bundle::decode` refuses a payload over its limits (`Limits::DEFAULT`: 1,000,000 nodes, nesting depth 64, 10,000,000 anchors, 10,000 assets, 64 MiB of text, 1,000,000 text runs and paragraphs, and bundle limits sized to a clipboard payload: 128 MiB of JSON, 1 GiB for one compressed asset and 1 GiB expanded in all), with an error that names the limit. At about 60 bytes per anchor the JSON limit holds some 2,000,000 anchors, so for the largest payloads it is reached before the anchor limit. `encode` refuses infinite and NaN numbers, which JSON cannot hold.
+`craft_objects::bundle::decode` refuses a payload over its limits (`Limits::DEFAULT`: 1,000,000 nodes, nesting depth 64, 10,000,000 anchors, 10,000 assets, 64 MiB of text, 1,000,000 text runs and paragraphs, and bundle limits sized to a clipboard payload: 128 MiB of JSON, 1 GiB expanded for one compressed asset, and the archive's own size plus 1 GiB read from all its members together), with an error that names the limit. A stored (uncompressed) asset is bounded by the archive's size instead of the per-asset limit. At about 60 bytes per anchor the JSON limit holds some 2,000,000 anchors, so for the largest payloads it is reached before the anchor limit. `encode` refuses infinite and NaN numbers, which JSON cannot hold.
 
 ## Requirements and fallbacks
 
@@ -60,8 +60,8 @@ Every run and paragraph carries its attributes in full (`CharAttrs`, `ParaAttrs`
 - The major version is in the format's names. A reader asks only for a major version it knows, and a writer can offer two side by side.
 - A minor version only adds. Readers skip fields they don't know, and apply the fallback rule above to kinds and values they don't know.
 - A payload of a later minor version of the same major decodes. Another major version is refused.
-- In Rust, a later minor version adds enum variants and struct fields. The enums are `#[non_exhaustive]`, so a `match` needs a wildcard arm. Apps build the structs with their constructors (`Payload::new`, `Node::new`, `Stroke::new`, `Text::new`, `CharAttrs::new` and the others) or with `..Default::default()`, so an added field doesn't break them.
-- `fixtures/v1.0-sample.craftobjects` is the version 1.0 sample as version 1.0 wrote it. A test decodes it to `fixtures::vector_decoded()` (the sample with its one node that lists an unknown requirement drawn as its fallback); that test keeps version 1.0 readable. `CRAFT_BLESS=1` rewrites the file when a sample gains a feature in a later minor version.
+- In Rust, a later minor version adds enum variants and struct fields. The enums are `#[non_exhaustive]`, so a `match` needs a wildcard arm. Apps build the structs with their constructors (`Payload::new`, `Node::new`, `Stroke::new`, `Text::new`, `CharAttrs::new` and the others) and then set the fields they need, or, for the structs that implement `Default`, with `..Default::default()`, so an added field doesn't break them.
+- `fixtures/v1.0-sample.craftobjects` is the version 1.0 sample as version 1.0 wrote it. A test decodes it to `fixtures::vector_decoded()` (the sample with its one node that lists an unknown requirement drawn as its fallback); that test keeps version 1.0 readable, and the file is never rewritten. `CRAFT_BLESS=1` writes the sample as the current version encodes it to `fixtures/v<major>.<minor>-sample.craftobjects`, so a later minor version adds its own file beside the 1.0 one, with a test that decodes it.
 
 ## What is breaking
 

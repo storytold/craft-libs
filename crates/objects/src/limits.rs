@@ -23,10 +23,11 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// The format's limits. The bundle limits are sized to a clipboard payload: 128 MiB of JSON
-    /// (which the bundle parses into a `serde_json::Value`), 1 GiB for one compressed asset and
-    /// 1 GiB expanded in all. At about 60 bytes per anchor the JSON limit holds some 2,000,000
-    /// anchors, so for the largest payloads it is reached before the anchor limit.
+    /// The format's limits. The bundle limits are sized to a clipboard payload: 128 MiB of JSON,
+    /// 1 GiB expanded for one compressed asset (a stored asset is bounded by the archive's size
+    /// instead), and the archive's size plus 1 GiB read from all its members together. At about 60
+    /// bytes per anchor the JSON limit holds some 2,000,000 anchors, so for the largest payloads it
+    /// is reached before the anchor limit.
     pub const DEFAULT: Self = Self {
         nodes: 1_000_000,
         depth: 64,
