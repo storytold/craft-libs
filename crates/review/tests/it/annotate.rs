@@ -714,6 +714,25 @@ fn new_lines_arrows_and_poly_sides_honour_shift_lock() {
     assert!((d.x - d.y).abs() < 0.5 && d.x > 50.0, "default Angle45 snaps near-diagonal to 45 degrees: {:?}", made[0].points);
 }
 
+/// Whether `at` lies inside a painted swath shape: a filled mesh triangle's interior,
+/// or a disc's circle.
+fn swath_covered(shapes: &[Shape], at: Pos2, radius: f32) -> bool {
+    let in_triangle = |a: Pos2, b: Pos2, c: Pos2| -> bool {
+        let sign = |p: Pos2, q: Pos2, r: Pos2| (p.x - r.x) * (q.y - r.y) - (q.x - r.x) * (p.y - r.y);
+        let (d1, d2, d3) = (sign(at, a, b), sign(at, b, c), sign(at, c, a));
+        let negative = d1 < -0.01 || d2 < -0.01 || d3 < -0.01;
+        let positive = d1 > 0.01 || d2 > 0.01 || d3 > 0.01;
+        !(negative && positive)
+    };
+    shapes.iter().any(|shape| match shape {
+        Shape::Circle(circle) if (circle.radius - radius).abs() < 0.1 => (circle.center - at).length() <= radius + 0.6,
+        Shape::Mesh(mesh) => mesh.indices.chunks(3).any(|tri| {
+            tri.len() == 3 && in_triangle(mesh.vertices[tri[0] as usize].pos, mesh.vertices[tri[1] as usize].pos, mesh.vertices[tri[2] as usize].pos)
+        }),
+        _ => false,
+    })
+}
+
 /// Place drags (TextBox and Callout) and Eraser drags (both Path swath and Strokes marching ants) paint their live
 /// preview while the button is held and clear it once released.
 #[trial]
@@ -790,23 +809,7 @@ fn place_and_erase_drags_paint_their_preview_while_held() {
         let radius = 36.0_f32;
         let options = DrawOptions { erase: EraseMode::Path, eraser_radius: radius, ..DrawOptions::default() };
         let mut rev_rig = rig(AnnotateTool::new(AnnotationTool::Eraser, 0).draw_options(options));
-        let in_triangle = |at: egui::Pos2, a: egui::Pos2, b: egui::Pos2, c: egui::Pos2| -> bool {
-            let sign = |p: egui::Pos2, q: egui::Pos2, r: egui::Pos2| (p.x - r.x) * (q.y - r.y) - (q.x - r.x) * (p.y - r.y);
-            let (d1, d2, d3) = (sign(at, a, b), sign(at, b, c), sign(at, c, a));
-            let negative = d1 < -0.01 || d2 < -0.01 || d3 < -0.01;
-            let positive = d1 > 0.01 || d2 > 0.01 || d3 > 0.01;
-            !(negative && positive)
-        };
-        let covered = |shapes: &[Shape], at: egui::Pos2| -> bool {
-            shapes.iter().any(|shape| match shape {
-                Shape::Circle(circle) if (circle.radius - radius).abs() < 0.1 => (circle.center - at).length() <= radius + 0.6,
-                Shape::Mesh(mesh) => mesh.indices.chunks(3).any(|tri| {
-                    tri.len() == 3
-                        && in_triangle(at, mesh.vertices[tri[0] as usize].pos, mesh.vertices[tri[1] as usize].pos, mesh.vertices[tri[2] as usize].pos)
-                }),
-                _ => false,
-            })
-        };
+        let covered = |shapes: &[Shape], at: Pos2| swath_covered(shapes, at, radius);
         let (a, b) = (Point::new(60.0, 100.0), Point::new(220.0, 100.0));
         let (sa, sb) = (on_screen(&rev_rig, a), on_screen(&rev_rig, b));
         let fixture = rev_rig.fixture();
@@ -826,50 +829,6 @@ fn place_and_erase_drags_paint_their_preview_while_held() {
         assert!(covered(&held, on_screen(&rev_rig, Point::new(140.0, 72.0))), "the band covers beside the path");
         assert!(!covered(&held, on_screen(&rev_rig, Point::new(140.0, 40.0))), "nothing past the radius is covered");
         release_drag(&mut rev_rig, a, Modifiers::NONE);
-
-        // A right-angle turn (east, then south): the outside sector reaches the full radius on
-        // the outside diagonal, and the inside is covered to the miter the clipped quads share.
-        let mut turn_rig = rig(AnnotateTool::new(AnnotationTool::Eraser, 0).draw_options(options));
-        let (sa, sb, sc) = (on_screen(&turn_rig, a), on_screen(&turn_rig, b), on_screen(&turn_rig, Point::new(220.0, 220.0)));
-        let fixture = turn_rig.fixture();
-        fixture.hold(Modifiers::NONE);
-        fixture.frame(vec![pointer::moved(sa)]);
-        fixture.frame(vec![button(sa, true, Modifiers::NONE)]);
-        for step in 1..=3 {
-            fixture.frame(vec![pointer::moved(sa + (sb - sa) * (step as f32 / 3.0))]);
-        }
-        for step in 1..=3 {
-            fixture.frame(vec![pointer::moved(sb + (sc - sb) * (step as f32 / 3.0))]);
-        }
-        let held = turn_rig.fixture().frame_shapes();
-        assert!(covered(&held, sb + egui::vec2(10.0, -10.0)), "the outside sector covers the outside corner");
-        assert!(covered(&held, sb + egui::vec2(25.0, -25.0)), "the outside sector reaches the full radius on the diagonal");
-        assert!(covered(&held, sb + egui::vec2(-25.0, 25.0)), "the inside of the turn is covered to its miter");
-        assert!(covered(&held, sb + egui::vec2(-20.0, 10.0)), "beside the inside corner stays covered");
-        assert!(!covered(&held, sb + egui::vec2(34.0, -32.0)), "nothing past the radius at the outside corner");
-        assert!(!covered(&held, sb + egui::vec2(40.0, -40.0)), "nothing past the radius outside the turn");
-        assert!(!covered(&held, sb + egui::vec2(-40.0, 40.0)), "nothing past the radius inside the turn either");
-        release_drag(&mut turn_rig, Point::new(220.0, 220.0), Modifiers::NONE);
-
-        // A sharp turn (east, then back north-west, 135 degrees): no disc, and no spike — the
-        // butt-ended quads and the sectors about the turn point cover both sides to the radius.
-        let mut sharp_rig = rig(AnnotateTool::new(AnnotationTool::Eraser, 0).draw_options(options));
-        let sc = on_screen(&sharp_rig, Point::new(140.0, 20.0));
-        let fixture = sharp_rig.fixture();
-        fixture.hold(Modifiers::NONE);
-        fixture.frame(vec![pointer::moved(sa)]);
-        fixture.frame(vec![button(sa, true, Modifiers::NONE)]);
-        for step in 1..=3 {
-            fixture.frame(vec![pointer::moved(sa + (sb - sa) * (step as f32 / 3.0))]);
-        }
-        for step in 1..=3 {
-            fixture.frame(vec![pointer::moved(sb + (sc - sb) * (step as f32 / 3.0))]);
-        }
-        let held = sharp_rig.fixture().frame_shapes();
-        assert!(covered(&held, sb + egui::vec2(34.0, 10.0)), "the sharp turn's outside sector covers its reach");
-        assert!(covered(&held, sb + egui::vec2(-25.0, -25.0)), "the sharp turn's inside sector covers its reach");
-        assert!(!covered(&held, sb + egui::vec2(40.0, 14.0)), "nothing past the radius at the sharp turn");
-        release_drag(&mut sharp_rig, Point::new(140.0, 20.0), Modifiers::NONE);
     }
 
     // Strokes eraser: marching ants while held, gone on release.
@@ -882,6 +841,60 @@ fn place_and_erase_drags_paint_their_preview_while_held() {
     release_drag(&mut strokes_eraser, Point::new(220.0, 100.0), Modifiers::NONE);
     let after_ants = ant_shapes(&strokes_eraser.fixture().frame_shapes());
     assert_eq!(after_ants, baseline_ants, "strokes eraser preview clears after release");
+}
+
+/// The path eraser swath at turns: the outside sector reaches the full radius on the outside
+/// diagonal and covers beside the inside corner, nothing is painted past the radius at either
+/// corner, and a sharp (135-degree) turn is covered on both sides with no disc and no spike.
+#[trial]
+fn path_eraser_swath_covers_turns_within_its_radius() {
+    let radius = 36.0_f32;
+    let options = DrawOptions { erase: EraseMode::Path, eraser_radius: radius, ..DrawOptions::default() };
+    let covered = |shapes: &[Shape], at: Pos2| swath_covered(shapes, at, radius);
+    let (a, b) = (Point::new(60.0, 100.0), Point::new(220.0, 100.0));
+    // A right-angle turn (east, then south): the outside sector reaches the full radius on
+    // the outside diagonal, and the inside is covered to the miter the clipped quads share.
+    let mut turn_rig = rig(AnnotateTool::new(AnnotationTool::Eraser, 0).draw_options(options));
+    let (sa, sb, sc) = (on_screen(&turn_rig, a), on_screen(&turn_rig, b), on_screen(&turn_rig, Point::new(220.0, 220.0)));
+    let fixture = turn_rig.fixture();
+    fixture.hold(Modifiers::NONE);
+    fixture.frame(vec![pointer::moved(sa)]);
+    fixture.frame(vec![button(sa, true, Modifiers::NONE)]);
+    for step in 1..=3 {
+        fixture.frame(vec![pointer::moved(sa + (sb - sa) * (step as f32 / 3.0))]);
+    }
+    for step in 1..=3 {
+        fixture.frame(vec![pointer::moved(sb + (sc - sb) * (step as f32 / 3.0))]);
+    }
+    let held = turn_rig.fixture().frame_shapes();
+    assert!(covered(&held, sb + egui::vec2(10.0, -10.0)), "the outside sector covers the outside corner");
+    assert!(covered(&held, sb + egui::vec2(25.0, -25.0)), "the outside sector reaches the full radius on the diagonal");
+    assert!(covered(&held, sb + egui::vec2(-25.0, 25.0)), "the inside of the turn is covered to its miter");
+    assert!(covered(&held, sb + egui::vec2(-20.0, 10.0)), "beside the inside corner stays covered");
+    assert!(!covered(&held, sb + egui::vec2(34.0, -32.0)), "nothing past the radius at the outside corner");
+    assert!(!covered(&held, sb + egui::vec2(40.0, -40.0)), "nothing past the radius outside the turn");
+    assert!(!covered(&held, sb + egui::vec2(-40.0, 40.0)), "nothing past the radius inside the turn either");
+    release_drag(&mut turn_rig, Point::new(220.0, 220.0), Modifiers::NONE);
+
+    // A sharp turn (east, then back north-west, 135 degrees): no disc, and no spike — the
+    // butt-ended quads and the sectors about the turn point cover both sides to the radius.
+    let mut sharp_rig = rig(AnnotateTool::new(AnnotationTool::Eraser, 0).draw_options(options));
+    let sc = on_screen(&sharp_rig, Point::new(140.0, 20.0));
+    let fixture = sharp_rig.fixture();
+    fixture.hold(Modifiers::NONE);
+    fixture.frame(vec![pointer::moved(sa)]);
+    fixture.frame(vec![button(sa, true, Modifiers::NONE)]);
+    for step in 1..=3 {
+        fixture.frame(vec![pointer::moved(sa + (sb - sa) * (step as f32 / 3.0))]);
+    }
+    for step in 1..=3 {
+        fixture.frame(vec![pointer::moved(sb + (sc - sb) * (step as f32 / 3.0))]);
+    }
+    let held = sharp_rig.fixture().frame_shapes();
+    assert!(covered(&held, sb + egui::vec2(34.0, 10.0)), "the sharp turn's outside sector covers its reach");
+    assert!(covered(&held, sb + egui::vec2(-25.0, -25.0)), "the sharp turn's inside sector covers its reach");
+    assert!(!covered(&held, sb + egui::vec2(40.0, 14.0)), "nothing past the radius at the sharp turn");
+    release_drag(&mut sharp_rig, Point::new(140.0, 20.0), Modifiers::NONE);
 }
 
 /// A shape being dragged out is previewed in a heavy outline, as the drawing it will become reads on a page.
