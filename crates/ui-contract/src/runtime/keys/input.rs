@@ -28,6 +28,8 @@ struct Strip<'a> {
     records: bool,
     /// The focused stop reads what is typed (`FocusedRecord::typed`).
     typed: bool,
+    /// The focused owner takes text editing keys, as for raw Alt-code folding (`focus::typing`).
+    typing: bool,
     /// A press or a drag session is open: an Escape cancels it whatever the modifiers.
     press_captured: bool,
     claims: &'a Claims,
@@ -153,6 +155,15 @@ impl Strip<'_> {
         self.layout.candidates(input).iter().any(|chord| (self.app_bound)(chord))
     }
 
+    /// Whether this app-only Alt+digit press owns its paired digit text instead of a type-ahead reader's.
+    fn app_digit_shortcut(&self, input: &KeyInput) -> bool {
+        !self.typing
+            && input.mods == Mods::ALT
+            && input.physical.is_some_and(Key::is_digit)
+            && input.typed.is_some_and(Key::is_digit)
+            && self.app_shortcut(input)
+    }
+
     /// Records `event` in `batch` and returns whether egui keeps it.
     ///
     /// `consumed` holds the keys whose press the strip took and whose release has not come yet: the release goes
@@ -172,7 +183,7 @@ impl Strip<'_> {
                 let claims = batch.claimed.len();
                 let menu_keys = batch.menu.len();
                 // Text an input method commits for the press is typing, whatever the press's chord binds.
-                let shortcut_text = self.alt_shortcut(&input) && !arrival.ime_next;
+                let shortcut_text = (self.alt_shortcut(&input) || self.app_digit_shortcut(&input)) && !arrival.ime_next;
                 let kept = self.press(batch, key, &input, repeat, at);
                 // The canvas's Space keeps its text from every field, as a claim does.
                 let canvas = batch.presses.get(pushed).is_some_and(|press| press.canvas);
@@ -949,6 +960,7 @@ pub(crate) fn input_hook(
             pages: record.pages,
             records: keys.is_some_and(|keys| matches!(keys.owner, OwnerClass::Recorder)),
             typed: record.typed,
+            typing: focus::typing(ctx, viewport),
             press_captured,
             claims: &claims,
             edits: &edits,
@@ -1198,10 +1210,21 @@ pub(crate) fn claims_press<'a>(ctx: &'a Context, input: &RawInput) -> impl Fn(&e
         KeyEvent::Press { input: pressed, .. } => {
             let claimed = claims.framework.iter().chain(&claims.host).any(|chord| layout.matches(chord, &pressed, os));
             let top_row = matches!(event, Event::Key { physical_key: Some(key), .. } if Key::from_egui(*key).is_some_and(Key::is_digit));
+            // Raw Alt-code folding runs before the key and command hooks. If an app shortcut is eligible at the
+            // current focus, preserve its top-row digit for that later route even when the canvas deliberately does
+            // not claim it. Text owners keep the ordinary Alt-code behavior.
+            let shortcut = top_row
+                && !focus::typing(ctx, viewport)
+                && layout
+                    .candidates(&pressed)
+                    .iter()
+                    .any(|chord| commands::runs_now(ctx, viewport, chord) || commands::app_runs_now(ctx, viewport, chord));
             if claimed {
                 DigitOwner::Chord
             } else if top_row && commands::hold_runs_now(ctx, viewport, &layout, &pressed) {
                 DigitOwner::Hold
+            } else if shortcut {
+                DigitOwner::Chord
             } else {
                 DigitOwner::Entry
             }

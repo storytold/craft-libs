@@ -11,6 +11,7 @@ use craft_ui::layout_components::Stack;
 use craft_ui::list::ListRow;
 use craft_ui::pickers::Select;
 use craft_ui::runtime::commands::Commands as _;
+use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, Dispatch, Scope};
 use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::{key_press, text};
 use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput, trial};
@@ -22,6 +23,12 @@ use std::sync::Arc;
 /// A select over One to Four.
 fn select(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two"), Entry::new(3u8, "Three"), Entry::new(4u8, "Four")];
+    Select::new("Pick", data.bind("value", 1u8), &entries).show(ui).into()
+}
+
+/// A select whose second entry makes digit type-ahead observable.
+fn select_digits(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let entries = [Entry::new(1u8, "1"), Entry::new(2u8, "2")];
     Select::new("Pick", data.bind("value", 1u8), &entries).show(ui).into()
 }
 
@@ -243,6 +250,22 @@ fn select_in_app(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     select(ui, data)
 }
 
+/// The digit Select in an app that reads its own shortcuts from egui input.
+fn select_digits_in_app(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let pressed: Vec<Key> = ui.input(|input| {
+        input
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Key { key, pressed: true, .. } => Some(*key),
+                _ => None,
+            })
+            .collect()
+    });
+    data.note("app_read", Vec::<Key>::new()).extend(pressed);
+    select_digits(ui, data)
+}
+
 /// The app's select, focused, with its list open.
 fn open_in_app() -> Fixture {
     let mut fixture = Fixture::story(&Story::new("select_in_app", select_in_app));
@@ -277,6 +300,44 @@ fn an_app_shortcut_runs_with_the_list_open_and_closes_it_through_the_runtime() {
     assert!(app_read(&mut fixture, Key::Num1), "the chord the list leaves reaches the app");
     assert!(!list_open(&mut fixture), "the app's shortcut closes the list");
     assert_eq!(value(&mut fixture), 1, "and the value stays");
+}
+
+/// An app-only Alt+digit owns its paired text before the focused Select can treat it as type-ahead.
+#[trial]
+fn an_app_alt_digit_keeps_its_paired_text_from_focused_select_type_ahead() {
+    const APP_ALT_TWO: &str = "selectList.appAltTwo";
+    let binding = Binding::parse("Alt+2").expect("the app chord parses");
+    let command = CommandDef::new(APP_ALT_TWO, "App Alt+2", Scope::app()).with_default(binding).with_dispatch(Dispatch::App);
+    let catalog = AppCatalog::new(vec![command], 1).expect("the app catalog is valid");
+    let mut fixture = Fixture::story(&Story::new("select_digits_in_app", select_digits_in_app));
+    fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.settle();
+
+    fixture.frame(vec![key_press(Key::Num2, Modifiers::ALT), text("2")]);
+    fixture.frame(vec![key_release(Key::Num2, Modifiers::ALT)]);
+    fixture.settle();
+
+    assert!(app_read(&mut fixture, Key::Num2), "the app reads its bound Alt+2 press");
+    assert_eq!(value(&mut fixture), 1, "the paired digit does not enter Select type-ahead");
+    assert!(!list_open(&mut fixture), "the paired digit does not open the Select list");
+}
+
+/// Without an app binding, a plain paired digit still belongs to Select type-ahead.
+#[trial]
+fn an_unbound_paired_digit_still_reaches_focused_select_type_ahead() {
+    let mut fixture = Fixture::story(&Story::new("select_digits_in_app", select_digits_in_app));
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.settle();
+
+    fixture.frame(vec![key_press(Key::Num2, Modifiers::NONE), text("2")]);
+    fixture.frame(vec![key_release(Key::Num2, Modifiers::NONE)]);
+    fixture.settle();
+
+    assert_eq!(value(&mut fixture), 2, "the unbound paired digit enters Select type-ahead");
+    assert!(list_open(&mut fixture), "type-ahead opens the Select list");
+    assert!(!app_read(&mut fixture, Key::Num2), "no app shortcut receives the unbound digit");
 }
 
 /// The commands of the scope around the select.

@@ -6,7 +6,7 @@ use craft_host::target::Os;
 use craft_keymap::{Binding, Scope};
 use craft_ui::contract::{Common, Component, Cx, Input, PaintUi, PartsCx, Props as _, Role, Show as _, Tracked};
 use craft_ui::primitives::{EditorLine, EditorPurpose, EditorRun, EditorState};
-use craft_ui::runtime::commands::{AppCatalog, CommandDef, CommandInput, CommandState, CommandStates};
+use craft_ui::runtime::commands::{AppCatalog, CommandDef, CommandInput, CommandState, CommandStates, Dispatch};
 use craft_ui::runtime::egui::input::alt_code_digits_taken;
 use craft_ui::runtime::env::{AltCodeKeys, AltCodePages, RootEnv};
 use craft_ui::runtime::focus::{FocusTarget, KeyUse, host_canvas, request};
@@ -906,6 +906,45 @@ fn with_keypad_alt_codes_a_top_row_alt_digit_stays_a_key_press() {
     let option = mac.send(code("0233"));
     assert!(!option.text.contains('é'), "macOS has no Alt codes: {option:?}");
     assert!(!option.lone_alt, "macOS has no lone Alt either");
+}
+
+/// An app binding does not steal the default top-row Alt-code entry from a focused text owner.
+#[trial]
+fn focused_text_keeps_default_alt_code_when_app_binds_the_top_row_digit() {
+    const APP_COMMAND: &str = "altCodeTrial.appAltTwo";
+    let binding = Binding::parse("Alt+2").expect("the app chord parses");
+    let command = CommandDef::new(APP_COMMAND, "App Alt+2", Scope::app()).with_default(binding).with_dispatch(Dispatch::App);
+    let catalog = AppCatalog::new(vec![command], 1).expect("the app catalog is valid");
+
+    for os in [Os::Windows, Os::Linux] {
+        let mut frames = Frames::new();
+        craft_ui::testing::windows::set_os(&frames.ctx, os);
+        // Leave `alt_code_keys` at its product default (AllDigits); only set deterministic code pages.
+        frames.root(RootEnv::default().alt_code_pages(AltCodePages::new(1252, 437)));
+        frames.commands(CommandInput::new().catalog(catalog.clone()));
+        let typed = Rc::new(RefCell::new(String::new()));
+        let shown = Rc::clone(&typed);
+        let mut show = move |ui: &mut egui::Ui| {
+            Probe::new(&shown).label("Text").id_salt("app_alt_code_field").show_at(ui, AT);
+        };
+        frames.idle(3, &mut show);
+        click(&mut frames, AT.center(), &mut show);
+        frames.idle(1, &mut show);
+
+        for events in top_row_code("0233") {
+            frames.frame(events, &mut show);
+        }
+        frames.frame(Vec::new(), &mut show);
+        assert_eq!(typed.take().as_str(), "é", "{os:?}: the text field receives its default Alt-code character");
+        assert!(take_output(&frames.ctx).fired.is_empty(), "{os:?}: the app binding does not take the focused text owner's code");
+    }
+
+    let mut no_app_route = Session::new(Os::Linux, AltCodePages::new(1252, 437));
+    assert_eq!(
+        no_app_route.send(top_row_code("0233")),
+        typed("é"),
+        "without an eligible app binding, the focused field keeps normal top-row Alt-code entry"
+    );
 }
 
 /// Alt with the digit 2, which the focused canvas of the next trial claims, as a tool that edits text there can.

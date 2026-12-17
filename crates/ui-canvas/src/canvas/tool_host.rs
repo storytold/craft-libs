@@ -582,6 +582,7 @@ pub struct ToolHost<'m> {
     disabled: bool,
     temporary_tool: bool,
     momentary: Option<&'m mut Momentary>,
+    excluded_key_claims: &'m [Chord],
     navigates: bool,
     command_stand_in: Option<&'m mut (dyn CanvasTool + 'm)>,
     alt_stand_in: Option<&'m mut (dyn CanvasTool + 'm)>,
@@ -600,6 +601,16 @@ impl<'m> ToolHost<'m> {
     #[must_use]
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.disabled = !enabled;
+        self
+    }
+
+    /// Leaves these explicit tool-key claims to the app's shortcuts. Supply the app's current bindings on each run:
+    /// claims registered at the end of this pass omit the excluded chords, so a binding change made during this pass
+    /// applies to input routed on the next pass. Excluding a chord does not undo ownership already routed at the
+    /// beginning of the current pass. Other claim kinds are unchanged. By default, every claim behaves as before.
+    #[must_use]
+    pub fn exclude_key_claims(mut self, chords: &'m [Chord]) -> Self {
+        self.excluded_key_claims = chords;
         self
     }
 
@@ -665,8 +676,18 @@ impl<'m> ToolHost<'m> {
     /// measuring run, so the host and what the app does with its response never run in one.
     pub fn run(self, ui: &Ui, pass: &ToolPass, tool: &mut dyn CanvasTool) -> ToolHostResponse {
         let ctx = ui.ctx().clone();
-        let ToolHost { disabled, temporary_tool, mut momentary, navigates, mut command_stand_in, mut alt_stand_in, smart_guide_color } = self;
+        let ToolHost {
+            disabled,
+            temporary_tool,
+            mut momentary,
+            excluded_key_claims,
+            navigates,
+            mut command_stand_in,
+            mut alt_stand_in,
+            smart_guide_color,
+        } = self;
         let env = Env::of(ui);
+        let platform = craft_keymap::egui::platform(&ctx);
         let key = state_id(pass.id);
         let mut state = with_session(&ctx, key, |slot: &mut HostState| slot.clone());
         let cancelled_view = state.cancelled_view.take();
@@ -880,7 +901,7 @@ impl<'m> ToolHost<'m> {
         }
         // Requests belong to this run; a rerun starts with an empty queue and receives no frame events.
         response.urls = requests.urls;
-        for chord in claimed_chords(state.claims) {
+        for chord in claimed_chords(state.claims, excluded_key_claims, platform) {
             keys::claim(&ctx, pass.id, chord);
         }
         if state.claims.alt_tap {
@@ -1206,8 +1227,16 @@ fn delete_chords(claims: ToolClaims) -> impl Iterator<Item = Chord> {
 }
 
 /// Every chord `claims` holds from the app's shortcuts.
-fn claimed_chords(claims: ToolClaims) -> impl Iterator<Item = Chord> {
-    kept_chords().filter(move |_| claims.keyboard).chain(delete_chords(claims)).chain(claims.keys.iter().copied())
+fn excluded_key_claim(chord: Chord, excluded: &[Chord], platform: craft_keymap::Platform) -> bool {
+    let chord = chord.effective(platform);
+    excluded.iter().any(|excluded| excluded.effective(platform) == chord)
+}
+
+fn claimed_chords(claims: ToolClaims, excluded: &[Chord], platform: craft_keymap::Platform) -> impl Iterator<Item = Chord> + '_ {
+    kept_chords()
+        .filter(move |_| claims.keyboard)
+        .chain(delete_chords(claims))
+        .chain(claims.keys.iter().copied().filter(move |chord| !excluded_key_claim(*chord, excluded, platform)))
 }
 
 /// The sample of a press at `pos` taken at `time`: the button the press runs with, and its sample.
