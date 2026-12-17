@@ -3,7 +3,7 @@
 
 use craft_behavior::{Cursor, DisplayOrder, DropOperation, EditEvent, IconId, Mixed, PaintedCursor};
 use craft_keymap::Mods;
-use craft_ui::contract::{DropAt, ListDrag, ReorderMove};
+use craft_ui::contract::{DragEnd, DropAt, ListDrag, ReorderMove};
 use std::sync::Arc;
 
 use super::LayersPanelCommands;
@@ -197,13 +197,20 @@ pub(super) fn layer_drop<K: Clone + PartialEq>(
 /// lands above or among a layer's effects or Smart Filter rows only over that layer's own row, which goes into it.
 /// A stacking key redirected from the top level to the owner's first slot also sets `over` to that row. Otherwise
 /// (`over` is `None`), it may land right below the owner's row only when it has children and is open; a gap among its
-/// later effects or Smart Filter rows lands before the owner (see `host_place`).
+/// later effects or Smart Filter rows lands before the owner (see `host_place`). Smart Filter rows released on the
+/// top half of their own layer's row stay there: that gap would hand them to the layer above.
 pub(super) fn accepts_gap<K: Clone + PartialEq>(
     drag: &ListDrag<LayerRowKey<K>>,
     rows: &dyn DisplayOrder<LayerRowKey<K>>,
     order: &[LayerRowKey<K>],
     (over, insert): (Option<&LayerRowKey<K>>, usize),
 ) -> bool {
+    if let (Some(LayerRowKey::Layer(on)), Some(LayerRowKey::Filters(owner, _))) = (over, drag.keys.first())
+        && on == owner
+        && order.get(insert) == over
+    {
+        return false;
+    }
     let owner = sub_row_owner(order.get(insert), &drag.keys).filter(|_| drag.keys.iter().all(LayerRowKey::is_layer));
     owner.is_none_or(|owner| match over {
         Some(over) => *over == LayerRowKey::Layer(owner.clone()),
@@ -237,9 +244,9 @@ pub(super) fn accepts_drop<T: LayerTree>(
             }
             tree.accepts_drop(&mv.clone().in_group(parent.map(LayerRowKey::Layer)), mods)
         }
-        // Smart Filters go only onto a layer the tree says takes them (by default a smart object).
+        // Smart Filters go only onto the layers the tree takes them on (by default a smart object); effects onto any.
         Some(LayerDrop::Transfer(transfer)) => {
-            transfer.rows.iter().all(|row| !matches!(row, LayerRowKey::Filters(..))) || tree.takes_smart_filters(&transfer.to)
+            transfer.rows.iter().all(|row| !matches!(row, LayerRowKey::Filters(..))) || tree.accepts_filter_drop(&transfer)
         }
         Some(LayerDrop::SubRows(_)) => true,
         Some(LayerDrop::Mask(_)) | None => false,
@@ -297,12 +304,15 @@ pub(super) fn own_mask<K>(list: egui::Id, drag: &LayersDrag<K>) -> Option<(&K, L
 /// `MaskReleased`.
 pub(super) fn mask_release_event<K: Clone>(
     list: egui::Id,
-    released: Option<(Option<DropOperation>, egui::Pos2, LayersDrag<K>)>,
+    released: Option<DragEnd<LayersDrag<K>>>,
     rows: &[(K, egui::Rect)],
 ) -> Option<LayersEvent<K>> {
-    let (None, at, drag) = released? else { return None };
-    let (layer, part) = own_mask(list, &drag)?;
-    let (over, _) = rows.iter().find(|(_, rect)| rect.contains(at))?;
+    let end = released?;
+    if end.op.is_some() {
+        return None;
+    }
+    let (layer, part) = own_mask(list, &end.payload)?;
+    let (over, _) = rows.iter().find(|(_, rect)| rect.contains(end.at))?;
     Some(LayersEvent::mask_released(layer.clone(), part, over.clone()))
 }
 

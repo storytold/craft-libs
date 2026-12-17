@@ -209,7 +209,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                             }
                         }
                         // The child won't see the eventual pointer release. Its last proposal was adopted earlier.
-                        _ if running && matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update)) => cx.commit(),
+                        _ if matches!(cx.gesture(), Some(GesturePhase::Begin | GesturePhase::Update)) => cx.commit_and_block_held_scrub(),
                         _ => {}
                     }
                 }

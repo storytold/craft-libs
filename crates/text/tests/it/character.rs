@@ -346,6 +346,64 @@ fn changing_the_edit_target_drops_an_unfinished_axis_value() {
     }
 }
 
+/// `axes_optical_size` reaches the axes in both layouts: with `OpticalSize::Slider` the face's `opsz` axis gets a number
+/// field whose value comes back as an axes change. Without the setter, and with `OpticalSize::FontSize`, it gets none
+/// while Weight keeps its field.
+#[cfg(feature = "font-picker")]
+#[trial]
+fn the_optical_size_axis_shows_when_the_host_asks() {
+    use craft_font_manager::axes::{FontAxis, OpticalSize};
+    use craft_text::ui::character::{AxesLayout, CharacterChange, FaceAxes};
+    use craft_ui::contract::Role;
+    use egui::{Key, Modifiers};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    for layout in [AxesLayout::Sliders, AxesLayout::Button] {
+        for optical_size in [None, Some(OpticalSize::FontSize), Some(OpticalSize::Slider)] {
+            let edits: Rc<RefCell<Vec<CharacterChange>>> = Rc::new(RefCell::new(Vec::new()));
+            let sink = edits.clone();
+            let mut fixture = Fixture::new(move |ui| {
+                let values = CharacterValues { axes: Some(vec![(*b"wght", 600.0)]), ..CharacterValues::default() };
+                let axes = [FontAxis::new(*b"wght", "", 100.0, 400.0, 900.0), FontAxis::new(*b"opsz", "", 8.0, 14.0, 144.0)];
+                let mut controls = CharacterControls::new("Character", &values, &[], &[]).axes(FaceAxes::new(&axes, &[])).axes_layout(layout);
+                if let Some(optical_size) = optical_size {
+                    controls = controls.axes_optical_size(optical_size);
+                }
+                let out = controls.show(ui);
+                sink.borrow_mut().extend(out.edits.iter().filter_map(|event| event.value().cloned()));
+            });
+            fixture.room(vec2(402.0, 1200.0)).settle();
+            if matches!(layout, AxesLayout::Button) {
+                let button = fixture.by_label("Variable Font").unwrap_or_else(|| panic!("the axes button is shown"));
+                fixture.click(&button).settle();
+            }
+            let field = |fixture: &Fixture, name: &str| {
+                let tree = fixture.tree();
+                let key = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some(name) && tree.role_of(*key) == Some(Role::SPIN_BUTTON));
+                key.and_then(|key| fixture.target(key))
+            };
+            assert!(field(&fixture, "Weight").is_some(), "{layout:?} {optical_size:?}: Weight has a number field");
+            if optical_size != Some(OpticalSize::Slider) {
+                let tree = fixture.tree();
+                let named = tree.keys().into_iter().any(|key| tree.name_of(key) == Some("Optical size"));
+                assert!(!named, "{layout:?} {optical_size:?}: the optical size has no slider or field");
+                continue;
+            }
+            let at = field(&fixture, "Optical size").unwrap_or_else(|| panic!("{layout:?}: the optical size has a number field when the host asks"));
+            fixture.click(&at).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("36").key(Key::Enter, Modifiers::NONE).settle();
+            let edits = edits.borrow();
+            let Some(CharacterChange::Axes(coordinates)) = edits.last() else {
+                panic!("{layout:?}: the last edit commits axis coordinates");
+            };
+            assert_eq!(coordinates.len(), 2, "{layout:?}: the edit commits exactly two axis coordinates");
+            assert!(coordinates.contains(&(*b"wght", 600.0)), "{layout:?}: the edit preserves the weight coordinate");
+            assert!(coordinates.contains(&(*b"opsz", 36.0)), "{layout:?}: the edit commits the typed optical size coordinate");
+        }
+    }
+}
+
 /// Edges closer than this are the same edge.
 const EDGE: f32 = 0.5;
 
