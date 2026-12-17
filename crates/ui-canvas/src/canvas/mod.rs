@@ -64,6 +64,7 @@ pub use raster::{DetailPlan, Extent, RasterDisplay, RasterDisplayOutput, RasterS
 mod opacity_keys;
 mod snap;
 pub use opacity_keys::OpacityDigit;
+pub(crate) use rulers::snap_to_drawn_tick;
 pub use rulers::{NUDGE, NUDGE_FAR};
 pub use snap::{GestureSnap, Snap, canvas_snap, snap_suspended, snap_tolerance};
 pub(crate) use space::context_menu;

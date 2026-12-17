@@ -4,8 +4,8 @@ use craft_behavior::geometry::{SnapKind, SnapOptions, SnapTarget, SnapTargets};
 use craft_behavior::kurbo::{Point, Rect as DocRect};
 use craft_behavior::{Axis, CancelReason, CanvasView, RulerUnits, Ticks};
 use craft_ui::canvas::{
-    Canvas, CanvasTool, Guide, GuideKey, INCH_SIXTEENTHS, RulerText, Rulers, Snap, TickRule, ToolAction, ToolContext, ToolPath, ToolPointer,
-    minor_step,
+    Canvas, CanvasTool, Guide, GuideKey, INCH_SIXTEENTHS, RulerText, Rulers, Snap, StepLadder, TickRule, ToolAction, ToolContext, ToolPath,
+    ToolPointer, minor_step,
 };
 use craft_ui::canvas_controls::reading::{GuideReading, running};
 use craft_ui::canvas_controls::{CanvasControlWords, GuideReadout, Guides, Measure, SmartGuides, SmartLine};
@@ -870,6 +870,13 @@ struct TickRuled {
 
 impl TickRuled {
     fn new(text: RulerText, zoom: f64, scale: (f64, f64)) -> Self {
+        let ruled = Self::unchecked(text, zoom, scale);
+        assert!(!ruled.top_ticks.is_empty() && !ruled.left_ticks.is_empty(), "both strips draw ticks");
+        ruled
+    }
+
+    /// The canvas of [`TickRuled::new`], whether or not its strips draw ticks.
+    fn unchecked(text: RulerText, zoom: f64, scale: (f64, f64)) -> Self {
         let guides: Shared<Vec<Guide>> = Rc::default();
         let zero = Rc::new(RefCell::new(Point::ZERO));
         let (shown, held) = (Rc::clone(&guides), Rc::clone(&zero));
@@ -916,7 +923,6 @@ impl TickRuled {
             .filter(|line| line.max.x <= content.min.x + 0.5 && line.height() < 0.5 && line.min.y >= content.min.y)
             .map(|line| line.min.y)
             .collect();
-        assert!(!top_ticks.is_empty() && !left_ticks.is_empty(), "both strips draw ticks");
         TickRuled { fixture, guides, zero, reported, document, content, top_ticks, left_ticks }
     }
 
@@ -1046,5 +1052,47 @@ fn a_shift_snapped_zero_point_stays_on_a_fractional_tick() {
         "the zero point lands exactly on a tick: {landed:?} is {} and {} ticks",
         ticks(landed.x),
         ticks(landed.y)
+    );
+}
+
+// A host's frame ladder that ticks every frame at a fiftieth of a point per frame asks both strips for more ticks than
+// a ruler draws, so they draw none: Shift then has no tick to land on, and a guide dragged out of a ruler, a guide
+// moved and the zero point dragged out of the corner each stay where the pointer lets go, off the unseen frame grid.
+#[trial]
+fn shift_leaves_guides_and_the_zero_point_where_the_ruler_draws_no_ticks() {
+    // 50 frames to the document unit at 100%: a frame is 0.02 points wide.
+    let text = RulerText::new(RulerUnits::new(50.0, Ticks::decimal(false)), UnitKind::Pixels)
+        .with_tick_rule(TickRule::Steps(StepLadder::new(30, 0.01, 0.01)));
+    let zoom = 1.0;
+    let mut ruled = TickRuled::unchecked(text, zoom, (1.0, 1.0));
+    assert!(ruled.top_ticks.is_empty() && ruled.left_ticks.is_empty(), "neither strip draws a tick: {:?} {:?}", ruled.top_ticks, ruled.left_ticks);
+    assert!((minor_step(&text.units, text.rule, zoom) - 1.0).abs() < 1e-9, "the ladder ticks every frame");
+    // `position` (document units from the zero point) lies on the unseen grid of whole frames.
+    let on_the_grid = |position: f64| {
+        let frames = text.units.distance(position, 0.0);
+        (frames - frames.round()).abs() < 1e-3
+    };
+    // A document y the pointer lets go at, between two frames.
+    let off = 301.01;
+    let released = |placed: f64| (placed - off).abs() < 1e-3 && !on_the_grid(placed);
+
+    ruled.drag_out_to(off);
+    let out = ruled.positions();
+    assert!(matches!(out.as_slice(), [y] if released(*y)), "a Shift drag out of the ruler stays where the pointer lets go: {out:?}");
+
+    let (press, release) = (ruled.screen(300.0, out[0]), ruled.screen(300.0, off + 20.0));
+    shift_drag(&mut ruled.fixture, press, release);
+    let moved = ruled.positions();
+    assert!(
+        matches!(moved.as_slice(), [y] if (y - (off + 20.0)).abs() < 1e-3 && !on_the_grid(*y)),
+        "a Shift move of a guide stays where the pointer lets go: {moved:?}"
+    );
+
+    let (press, release) = (ruled.content.min - Vec2::splat(4.0), ruled.screen(283.01, 283.01));
+    shift_drag(&mut ruled.fixture, press, release);
+    let landed = *ruled.zero.borrow();
+    assert!(
+        [landed.x, landed.y].iter().all(|v| (v - 283.01).abs() < 1e-3 && !on_the_grid(*v)),
+        "a Shift drag of the zero point stays where the pointer lets go: {landed:?}"
     );
 }

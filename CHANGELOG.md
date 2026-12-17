@@ -16,6 +16,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   (storytold/photocraft#19584).
 - Shift snaps guides to the ticks the rulers draw when they have a `unit_scale` other than 1. A Shift-snapped zero
   point keeps the tick's exact coordinates instead of being rounded to a thousandth of a document unit.
+- When a ruler's strip draws no ticks because its span would need more than it draws, Shift leaves a guide or the
+  zero point where the pointer puts it on that axis instead of landing on the unseen grid.
 
 ### craft-ui-canvas: a raster display that samples without filtering
 

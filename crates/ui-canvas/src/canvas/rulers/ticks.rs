@@ -171,22 +171,34 @@ pub fn snap_to_minor_tick(units: &RulerUnits, rule: TickRule<'_>, position: f64,
     zero + (along / minor).round() * minor / units.per_doc
 }
 
+/// The labelled step, its subdivisions, the minor step and the first and last multiples of the minor step that
+/// [`ticks`] gives for `rule` at `zoom` over `values`; `None` when it gives none (unusable units, or more than
+/// [`MAX_TICKS`] ticks).
+fn tick_span(units: &RulerUnits, rule: TickRule<'_>, zoom: f64, values: &RangeInclusive<f64>) -> Option<(f64, i64, f64, i64, i64)> {
+    let (step, subdivisions) = labelled_step(units, rule, zoom);
+    let minor = step / f64::from(subdivisions);
+    if !(minor.is_finite() && minor > 0.0 && units.per_doc.is_finite() && units.per_doc > 0.0) {
+        return None;
+    }
+    let (lo, hi) = (*values.start(), *values.end());
+    let subdivisions = i64::from(subdivisions);
+    let (first, last) = ((lo / minor).floor() as i64 - subdivisions, (hi / minor).ceil() as i64 + subdivisions);
+    (last - first <= MAX_TICKS).then_some((step, subdivisions, minor, first, last))
+}
+
+/// Whether [`ticks`] gives any ticks for `rule` at `zoom` over `values`, without making them.
+pub(crate) fn draws(units: &RulerUnits, rule: TickRule<'_>, zoom: f64, values: &RangeInclusive<f64>) -> bool {
+    tick_span(units, rule, zoom, values).is_some()
+}
+
 /// The ticks of one ruler over `values` (ruler units from the zero point): the one tick rule of every ruler, so a
 /// text ruler or a page view's ruler shows the same ticks as the canvas's. One labelled step beyond each end is
 /// included, since a label starts right of its tick. `zoom` is screen points per document unit along the axis, as
 /// [`RulerUnits::step`] takes it. Empty when the units are unusable or the span would need more than 20,000 ticks.
 pub fn ticks(units: &RulerUnits, rule: TickRule<'_>, zoom: f64, values: RangeInclusive<f64>) -> Vec<RulerTick> {
-    let (step, subdivisions) = labelled_step(units, rule, zoom);
-    let minor = step / f64::from(subdivisions);
-    if !(minor.is_finite() && minor > 0.0 && units.per_doc.is_finite() && units.per_doc > 0.0) {
+    let Some((step, subdivisions, minor, first, last)) = tick_span(units, rule, zoom, &values) else {
         return Vec::new();
-    }
-    let (lo, hi) = (*values.start(), *values.end());
-    let subdivisions = i64::from(subdivisions);
-    let (first, last) = ((lo / minor).floor() as i64 - subdivisions, (hi / minor).ceil() as i64 + subdivisions);
-    if last - first > MAX_TICKS {
-        return Vec::new();
-    }
+    };
     (first..=last)
         .map(|m| {
             let rem = m.rem_euclid(subdivisions);

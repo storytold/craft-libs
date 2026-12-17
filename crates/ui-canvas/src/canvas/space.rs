@@ -690,7 +690,8 @@ impl RulerText {
 
     /// `position` (document units) moved to the nearest tick the canvas's rulers draw for these units with their
     /// [`rule`](Self::rule), counting from `zero`, at `zoom` screen points per document unit along the axis: Shift's
-    /// snap of a guide and of the zero point ([`snap_to_minor_tick`](super::snap_to_minor_tick)).
+    /// snap of a guide and of the zero point ([`snap_to_minor_tick`](super::snap_to_minor_tick)), which the canvas
+    /// makes only while its ruler's strip draws these ticks.
     pub fn snap_to_tick(&self, position: f64, zero: f64, zoom: f64) -> f64 {
         super::snap_to_minor_tick(&self.units, self.rule, position, zero, zoom)
     }
