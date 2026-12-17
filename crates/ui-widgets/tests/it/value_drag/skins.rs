@@ -650,3 +650,51 @@ fn a_painted_track_is_told_whether_its_slider_fills() {
     assert!(fills(true), "a filling slider tells its painter so");
     assert!(!fills(false), "a slider without a fill tells its painter so");
 }
+
+/// A console fader at -12 that fills its track or not.
+fn console_fader(ui: &mut Ui, data: &mut StoryData, fill: bool) -> StoryOutput {
+    Slider::new(data.bind("value", -12.0), -60.0..=12.0).axis(Axis::Y).thumb(SliderThumb::Cap).fill(fill).label("Volume").show(ui).into()
+}
+
+/// The rects in `shapes` filled with `color`.
+fn filled_with(shapes: &[egui::Shape], color: egui::Color32) -> Vec<Rect> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.fill == color => Some(rect.rect),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The console fader lights its slot only when the slider fills its track, and the lit segment leaves the cap where
+/// it was: the same rect, which a press near its end still grabs without moving the value.
+#[trial]
+fn a_console_fader_lights_its_slot_only_when_it_fills_and_keeps_its_cap() {
+    use craft_ui::testing::style::tokens;
+    use craft_ui::value_drag::{ConsolePalette, ConsoleSkin};
+
+    let mut palette = ConsolePalette::from_theme(&tokens(Mode::Dark, Contrast::Standard).color);
+    // Colours nothing else in the frame paints, so the lit segment and the cap's rim are found by colour.
+    palette.arc_lit = egui::Color32::from_rgb(1, 254, 3);
+    palette.cap[0] = egui::Color32::from_rgb(253, 2, 251);
+    let skin = ControlSkin::painted(ConsoleSkin::with_palette(palette));
+    let filled: fn(&mut Ui, &mut StoryData) -> StoryOutput = |ui, data| console_fader(ui, data, true);
+    let unfilled: fn(&mut Ui, &mut StoryData) -> StoryOutput = |ui, data| console_fader(ui, data, false);
+    let look = |show| {
+        let mut fixture = shown(show, skin.clone());
+        let shapes = fixture.frame_shapes();
+        let (lit, caps) = (filled_with(&shapes, palette.arc_lit), filled_with(&shapes, palette.cap[0]));
+        let cap = *caps.first().expect("the cap's rim");
+        // A press near the cap's far end, past the built-in cap, lands on the cap and leaves the value.
+        fixture.click_at(egui::Pos2::new(cap.center().x, cap.max.y - 2.0));
+        fixture.idle(2);
+        (lit, cap, value(&fixture))
+    };
+    let (lit_on, cap_on, after_on) = look(filled);
+    let (lit_off, cap_off, after_off) = look(unfilled);
+    assert!(lit_off.is_empty(), "a fader without a fill lights no segment: {lit_off:?}");
+    assert!(lit_on.iter().any(|lit| lit.height() > 0.0), "a filling fader lights a segment of its slot: {lit_on:?}");
+    assert_eq!(cap_on, cap_off, "the fill leaves the cap's rect, its hit area, where it was");
+    assert_eq!((after_on, after_off), (-12.0, -12.0), "a press near the cap's end grabs it with or without the fill");
+}
