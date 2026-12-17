@@ -966,6 +966,63 @@ fn a_white_well_pick_undoes_to_the_hosts_native_color() {
     assert_eq!(last_before(&edits), picked, "the White well's pick undoes to the host's color and model");
 }
 
+/// Whether `shapes` hold a line across the middle of `well`, as the No Color face's diagonal runs.
+fn has_no_color_diagonal(shapes: &[egui::Shape], well: egui::Rect) -> bool {
+    shapes.iter().any(|shape| match shape {
+        egui::Shape::Path(path) if path.points.len() == 2 => {
+            let line = egui::Rect::from_points(&path.points);
+            line.center().distance(well.center()) < 0.5 && line.width() > well.width() * 0.5 && line.height() > well.height() * 0.5
+        }
+        _ => false,
+    })
+}
+
+/// The FillStroke layout's None well shows the No Color face, the diagonal across the well, and reads "None" rather
+/// than a transparent color's hex, in both themes. A click sets the edited color to none, and Alt the other color.
+#[trial]
+fn the_none_well_shows_no_color_and_sets_none() {
+    let pressed = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&pressed);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut state = ColorPanelState { mode: ColorPanelMode::RgbSliders, ..Default::default() };
+        let out = ColorPanel::new(Bind::bound(&mut state), [RED, BLUE]).layout(ColorPanelLayout::FillStroke).show(ui);
+        seen.borrow_mut().extend(out.none);
+    });
+    for theme in ["craft.pro", "craft.adwaita"] {
+        fixture.theme_id(craft_theme::ThemeId::parse(theme).expect("a theme id")).room(COLOR_ROOM).settle();
+        let well = fixture.by_label("None").unwrap_or_else(|| panic!("{theme}: the None well"));
+        assert_eq!(fixture.tree().value_of(well.node), Some("None"), "{theme}: the None well reads as no color");
+        assert!(has_no_color_diagonal(&flat(fixture.frame_shapes()), well.rect), "{theme}: the None well shows the No Color diagonal");
+    }
+    let well = fixture.by_label("None").expect("the None well");
+    fixture.click(&well).settle();
+    fixture.hold(Modifiers::ALT);
+    fixture.click(&well);
+    fixture.hold(Modifiers::NONE).settle();
+    assert_eq!(*pressed.borrow(), [PanelTarget::Foreground, PanelTarget::Background], "a click sets the edited color to none, Alt the other");
+}
+
+/// A None swatch in the Swatches panel shows the No Color face, the diagonal across its thumbnail, and its name
+/// says it holds no color whatever the swatch is called.
+#[trial]
+fn a_none_swatch_shows_no_color() {
+    use craft_color_ui::palette::SwatchPaint;
+    let groups = vec![SwatchGroup {
+        name: "Basics".to_owned(),
+        entries: vec![SwatchEntry::new("Red".to_owned(), SwatchColor::Rgb([1.0, 0.0, 0.0])), SwatchEntry::with_paint("Knockout", SwatchPaint::None)],
+    }];
+    let mut state = SwatchesState::default();
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = SwatchesPanel::new(&groups, Bind::bound(&mut state), RED).show(ui);
+    });
+    fixture.room(Vec2::new(320.0, 400.0)).settle();
+    let swatch = fixture.by_label("Knockout, No Color").expect("the None swatch, named with its value");
+    let shapes = flat(fixture.frame_shapes());
+    assert!(has_no_color_diagonal(&shapes, swatch.rect), "the None swatch shows the No Color diagonal");
+    let red = fixture.by_label("Red, #ff0000").expect("the Red swatch");
+    assert!(!has_no_color_diagonal(&shapes, red.rect), "a color swatch has no diagonal");
+}
+
 /// A click on the out-of-gamut chip undoes to the host's complete color, its native inks included.
 #[trial]
 fn a_gamut_chip_pick_undoes_to_the_hosts_native_color() {
@@ -2236,7 +2293,7 @@ fn a_click_uses_every_kind_of_swatch() {
         seen.borrow_mut().extend(out.used.map(|(at, color, _)| (at.index, color.is_some())));
     });
     fixture.room(Vec2::new(320.0, 400.0)).settle();
-    for name in ["Red, #ff0000", "Fade", "Dots", "None"] {
+    for name in ["Red, #ff0000", "Fade", "Dots", "None, No Color"] {
         let swatch = fixture.by_label(name).expect("the swatch");
         fixture.click(&swatch).settle();
     }
@@ -2748,6 +2805,40 @@ fn the_color_guide_end_labels_sit_at_the_two_sides_of_the_grid() {
     let (shades, tints) = (run("Shades"), run("Tints"));
     assert!(shades.left() <= grid.left() + 1.0 && shades.right() < grid.center().x, "Shades {shades:?} starts at the left edge of {grid:?}");
     assert!(tints.right() >= grid.right() - 1.0 && tints.left() > grid.center().x, "Tints {tints:?} ends at the right edge of {grid:?}");
+}
+
+/// Canceling the Rule popup retains the guide and the cells picked before the popup opened.
+#[trial]
+fn a_harmony_rule_popup_cancels_without_losing_the_rule_or_picked_cells() {
+    for select_cell in [true, false] {
+        let state = Rc::new(RefCell::new((HarmonyPanelState::default(), HarmonyPicked::default())));
+        let shown = Rc::clone(&state);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut held = shown.borrow_mut();
+            let (state, picked) = &mut *held;
+            let _ = HarmonyPanel::new(Bind::bound(state), Bind::bound(picked), RED).show(ui);
+        });
+        fixture.room(COLOR_ROOM).settle();
+        if select_cell {
+            let grid = fixture.by_label("Variations").expect("the variation grid");
+            let cell = fixture
+                .by_role(Role::LIST_BOX_OPTION)
+                .into_iter()
+                .find(|cell| grid.rect.contains(cell.center()))
+                .expect("a variation cell inside the grid");
+            fixture.click(&cell).settle();
+            assert!(!state.borrow().1.cells().is_empty(), "the click picked a real variation cell");
+        }
+        let before = state.borrow().clone();
+        let rule = fixture.by_label("Rule").expect("the Rule picker");
+        fixture.click(&rule).key(Key::ArrowDown, Modifiers::NONE).idle(2);
+        fixture.key(Key::Escape, Modifiers::NONE).settle();
+        assert_eq!(*state.borrow(), before, "Escape preserves the rule and complete picked-cell state");
+        let rule = fixture.by_label("Rule").expect("the Rule picker remains available");
+        fixture.click(&rule).key(Key::ArrowDown, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+        assert_ne!(state.borrow().0.rule, before.0.rule, "Enter commits the chosen rule");
+        assert!(state.borrow().1.cells().is_empty(), "a committed rule change clears the old cells");
+    }
 }
 
 /// The Color Guide's variation cells stand apart: each cell's left edge lies right of the cell before it on its row,

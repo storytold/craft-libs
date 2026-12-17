@@ -33,6 +33,9 @@ pub enum NavShape {
     },
     /// Rows of different lengths.
     RaggedGrid,
+    /// Rows of different lengths whose positions with children are a tree's groups: Forward opens a closed one and Back
+    /// closes an open one, as in `Tree`; every other move is `RaggedGrid`'s. A grouped list wrapped into columns.
+    RaggedTree,
     /// Cells of a sheet.
     Cell,
     /// Items with free positions; arrows go to the nearest item in that direction.
@@ -201,6 +204,7 @@ pub fn step(shape: NavShape, outline: &dyn NavOutline, state: &mut NavState, mv:
         NavShape::BoundedGrid { columns } => grid(outline, state, lead, mv, mods, columns.max(1), false),
         NavShape::ColumnFlow { rows } => column_flow(outline, state, lead, mv, rows.max(1)),
         NavShape::RaggedGrid => ragged(outline, state, lead, mv),
+        NavShape::RaggedTree => ragged_tree(outline, state, lead, mv),
         NavShape::Cell => cell(outline, state, lead, mv, mods),
         NavShape::Spatial => spatial(outline, lead, mv),
     };
@@ -331,6 +335,17 @@ fn column_flow(outline: &dyn NavOutline, state: &NavState, lead: usize, mv: NavM
         NavMove::Back => across(lead.checked_sub(rows)),
         NavMove::Forward => across(lead.checked_add(rows)),
         _ => linear(outline, state, lead, mv),
+    }
+}
+
+/// A ragged grid whose groups open and close: Forward on a closed group opens it and Back on an open one closes it, as
+/// a tree's arrows do; every other move, and these on a preset or a group already in that state, is the ragged grid's.
+fn ragged_tree(outline: &dyn NavOutline, state: &NavState, lead: usize, mv: NavMove) -> NavStep {
+    let group = outline.has_children(lead);
+    match mv {
+        NavMove::Forward if group && !outline.open(lead) => NavStep::Expand(lead),
+        NavMove::Back if group && outline.open(lead) => NavStep::Collapse(lead),
+        _ => ragged(outline, state, lead, mv),
     }
 }
 

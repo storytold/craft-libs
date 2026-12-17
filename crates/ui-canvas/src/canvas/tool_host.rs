@@ -730,6 +730,7 @@ impl<'m> ToolHost<'m> {
             navigation: pass.navigation,
             canvas: pass.id,
             kind: input.kind,
+            verified_kind: input.verified_kind,
             slop: input.slop,
             down: &down,
             caps,
@@ -1176,6 +1177,7 @@ fn hover_pointer(frame: &PointerFrame, press: PressState) -> Option<ToolPointer>
     Some(
         ToolPointer::new(pos, PointerButton::Primary, frame.time)
             .kind(frame.kind)
+            .verified_kind(frame.verified_kind)
             .mods(press.mods)
             .sample(press.sample.or(frame.sample).unwrap_or(PointerSample::new(1.0))),
     )
@@ -1210,8 +1212,13 @@ fn claimed_chords(claims: ToolClaims) -> impl Iterator<Item = Chord> {
 }
 
 /// The sample of a press at `pos` taken at `time`: the button the press runs with, and its sample.
-fn press_pointer(start: PressStart, pos: Pos2, time: f64, press: &PressState, kind: PointerKind) -> ToolPointer {
-    ToolPointer::new(pos, start.button, time).kind(kind).mods(press.mods).sample(press.sample.unwrap_or(PointerSample::new(1.0))).clicks(start.clicks)
+fn press_pointer(start: PressStart, pos: Pos2, time: f64, press: &PressState, kind: PointerKind, verified_kind: Option<PointerKind>) -> ToolPointer {
+    ToolPointer::new(pos, start.button, time)
+        .kind(kind)
+        .verified_kind(verified_kind)
+        .mods(press.mods)
+        .sample(press.sample.unwrap_or(PointerSample::new(1.0)))
+        .clicks(start.clicks)
 }
 
 /// One pass of the host: the tool, the state and what the calls produced.
@@ -1238,6 +1245,7 @@ struct Run<'a, 't> {
     canvas: Id,
     /// The device kind of the pass's pointer.
     kind: PointerKind,
+    verified_kind: Option<PointerKind>,
     slop: f32,
     down: &'a [Key],
     caps: bool,
@@ -1619,7 +1627,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
         let stirred = pointer::with_pass_pointer(self.ctx, |pass| pass.stirred);
         let view_moved = self.view_moved && !self.pick_as(active.stand_in).view_only();
         if stirred || view_moved || (!event_scroll && self.edge_depth(pos).is_some()) {
-            self.drag(press_pointer(start, pos, self.time, press, self.kind), false);
+            self.drag(press_pointer(start, pos, self.time, press, self.kind, self.verified_kind), false);
         }
     }
 
@@ -1647,7 +1655,11 @@ impl<'a, 't: 'a> Run<'a, 't> {
         let (from, count) = (active.last.time, moves.len());
         for (k, (at, sample)) in moves.into_iter().enumerate() {
             let time = if k + 1 == count { self.time } else { from + (self.time - from) * (k + 1) as f64 / count as f64 };
-            self.drag(press_pointer(start, at, time, press, self.kind).sample(sample.or(press.sample).unwrap_or(PointerSample::new(1.0))), true);
+            self.drag(
+                press_pointer(start, at, time, press, self.kind, self.verified_kind)
+                    .sample(sample.or(press.sample).unwrap_or(PointerSample::new(1.0))),
+                true,
+            );
         }
         count > 0
     }
@@ -1679,6 +1691,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
         }
         let pointer = ToolPointer::new(pos, PointerButton::Primary, frame.time)
             .kind(frame.kind)
+            .verified_kind(frame.verified_kind)
             .mods(frame.mods)
             .sample(frame.sample.unwrap_or(PointerSample::new(1.0)));
         self.call(Some(pointer), |tool, cx| tool.hover(&pointer, cx));
@@ -1825,7 +1838,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
             }
             PressPhase::Down { start, .. } => {
                 self.state.spent = false;
-                self.begin(press_pointer(start, start.origin, start.time, press, self.kind));
+                self.begin(press_pointer(start, start.origin, start.time, press, self.kind, self.verified_kind));
                 self.every_move(start, press);
             }
             PressPhase::Held { start, .. } => {
@@ -1833,16 +1846,16 @@ impl<'a, 't: 'a> Run<'a, 't> {
             }
             PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } => {
                 if self.state.gesture.is_none() && !self.state.spent {
-                    self.begin(press_pointer(start, start.origin, start.time, press, self.kind));
+                    self.begin(press_pointer(start, start.origin, start.time, press, self.kind, self.verified_kind));
                 }
                 self.drag_moves(start, pos, press);
             }
             PressPhase::Release { start, pos, click, .. } => {
                 if self.state.gesture.is_none() && !self.state.spent {
-                    self.begin(press_pointer(start, start.origin, start.time, press, self.kind));
+                    self.begin(press_pointer(start, start.origin, start.time, press, self.kind, self.verified_kind));
                 }
                 self.every_move(start, press);
-                let pointer = press_pointer(start, pos, self.time, press, self.kind);
+                let pointer = press_pointer(start, pos, self.time, press, self.kind, self.verified_kind);
                 self.release_mods = true;
                 if let Some(active) = self.state.gesture {
                     // A press that moved past slop and came up within one pass is still a drag.

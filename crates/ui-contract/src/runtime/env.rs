@@ -846,7 +846,7 @@ impl Scoped {
 
     /// The key of everything a memoized view shown in this scope inherits beyond `key` and `flow` (the style inputs and
     /// the flow facts, which its place compares): the scope's state (enabled, read-only, size, glyphs, ink, surface,
-    /// wheel and a bar's area, directions), the containers around it (arena, roving group, view scale, collection item and row, inside
+    /// wheel and a bar's area, directions, the OS), the containers around it (arena, roving group, view scale, collection item and row, inside
     /// label, footer slot, line length, scroll owner), the command chain, motion, the host's formats and date, and every
     /// eagerly keyed app value. Computed and counted once per scope. The flag says whether the key follows every
     /// input it holds (`MemoKey::follows`).
@@ -859,6 +859,9 @@ impl Scoped {
             // the wheel only over what shows now.
             key.feed_hash(&self.wheel_area.map(|area| [area.min.x, area.min.y, area.max.x, area.max.y].map(f32::to_bits)));
             key.feed_hash(&(self.direction, self.text_direction, self.ids_stable));
+            // The OS, which `EnvView::os` reads without subscribing to `Input::Shell`: a measuring replay has no place to
+            // compare `EnvKey`, so a size measured for another OS must not match.
+            key.feed_hash(&self.os);
             key.feed_hash(&(self.arena, self.roving, self.item, self.row, self.scroll_owner.map(|owner| (owner.id, owner.view))));
             // The scale only: a zoom re-measures, a pan moves the settled region, which the layer's transform places.
             key.feed_hash(&self.view_scale.to_bits());

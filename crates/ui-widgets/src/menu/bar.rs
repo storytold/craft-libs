@@ -45,7 +45,7 @@ use crate::runtime::words::common::CommonWords;
 use crate::style::{ComponentStyle, FocusLook, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole, UiTokens};
 use crate::text::TextField;
 use craft_behavior::fit::{FitItem, FitKeep, fit_items};
-use craft_behavior::{Arrows, Flow, Intent, Metrics, NavMove, NavShape, PartKey, PartRef, Proposal, Roving, Sense};
+use craft_behavior::{Arrows, Flow, Intent, Metrics, NavMove, NavShape, PartKey, PartRef, PressPhase, Proposal, Roving, Sense};
 use craft_host::target::MenuPlacement;
 use craft_keymap::mnemonic;
 use craft_theme::Flags;
@@ -282,7 +282,7 @@ impl<'a> MenuHelp<'a> {
 pub struct MenuBarOutput {
     /// The bar's response.
     pub response: Response,
-    /// A menu of the bar is open.
+    /// A menu of the bar is open once the pass ends: a close the overlay queued (a press outside, a pick) counts.
     pub open: bool,
     /// The titles alone (with "…" when it shows), from the first title's reading start to the last title's end.
     pub titles: Rect,
@@ -293,6 +293,12 @@ pub struct MenuBarOutput {
     /// True in the one pass where a menu of the bar opened while no menu of the bar was open when the pass began. A
     /// rerun pass in the same frame and a switch from one open title to another report false.
     pub opened: bool,
+    /// The title (its position among the titles) whose menu a press with the command modifier (⌘ on macOS, Ctrl
+    /// elsewhere) on it opened in this pass: an app can show that menu differently for this open.
+    pub command_opened: Option<usize>,
+    /// The title (its position among the titles) whose menu is open once the pass ends; none while no menu or the
+    /// overflow menu is open. A switch to another title changes it.
+    pub open_title: Option<usize>,
 }
 
 impl Outcome for MenuBarOutput {
@@ -390,7 +396,13 @@ pub struct MenuBar<'a> {
     /// `ScreenTop`, which hides the app menu's bar. Off by default.
     #[prop]
     in_view: bool,
+    /// The title (its position among the titles) whose menu opens in this pass, closing any other: the app reopens a
+    /// menu it changed (a menu that shows its hidden rows). For a title folded into "…" the overflow menu opens, which
+    /// holds it as a submenu.
+    #[prop]
+    open_menu: Option<usize>,
     open: bool,
+    command_opened: Option<usize>,
     /// The width of every title side by side, from this pass's measure or parts step.
     natural: f32,
     /// A menu opened in this pass while none was open when it began.
@@ -407,7 +419,9 @@ impl<'a> MenuBar<'a> {
             keyboard: true,
             alt_keys: true,
             in_view: false,
+            open_menu: None,
             open: false,
+            command_opened: None,
             natural: 0.0,
             opened: false,
         }
@@ -425,7 +439,7 @@ impl<'a> MenuBar<'a> {
         let refs: Vec<&str> = labels.iter().map(Label::as_str).collect();
         let own: Vec<Option<char>> = self.titles.iter().map(|title| title.mnemonic).collect();
         let folder = env.folder();
-        let marks = if env.shell().os.is_mac() { vec![None; refs.len()] } else { mnemonic::assign_with(&refs, &own, &folder) };
+        let marks = if env.os().is_mac() { vec![None; refs.len()] } else { mnemonic::assign_with(&refs, &own, &folder) };
         refs.iter().zip(marks).map(|(label, mark)| (mnemonic::marked(label, &folder).0, mark)).collect()
     }
 
@@ -607,6 +621,22 @@ impl Component for MenuBar<'_> {
         if opened.is_none() && !cx.is_focused() {
             focus::forget_bar_return(&cx.core.ctx);
         }
+        // The press on a title toggled its menu before this step: one the command modifier held opened is reported.
+        self.command_opened = (0..found.shown).find(|at| {
+            let press = cx.part_if_declared(TITLE.at(*at as u64)).map(|result| result.press);
+            press.is_some_and(|press| matches!(press.phase, PressPhase::Down { .. }) && press.mods.cmd)
+                && Self::popup(cx, Open::Title(*at), found).is_open(cx)
+        });
+        let request = self.open_menu.and_then(|at| match at < found.shown {
+            true => Some(Open::Title(at)),
+            false => (at < self.titles.len() && found.more).then_some(Open::More),
+        });
+        if let Some(target) = request
+            && opened != Some(target)
+        {
+            Self::open_only(cx, &slots, found, target);
+        }
+        let opened = Self::opened(cx, &slots, found);
         for key in keys {
             match key {
                 MenuKey::Letter(letter) => {
@@ -819,8 +849,15 @@ impl Component for MenuBar<'_> {
         }
     }
 
-    fn finish(self, cx: Cx<'_, Self>) -> MenuBarOutput {
+    fn finish(self, mut cx: Cx<'_, Self>) -> MenuBarOutput {
         let found = declared(&cx);
+        // The overlay may have closed the menu since `update` (a press outside it, a pick): the state it leaves.
+        let shown = Self::opened(&mut cx, &Self::slots(found), found);
+        let open = shown.is_some();
+        let open_title = match shown {
+            Some(Open::Title(at)) => Some(at),
+            _ => None,
+        };
         let texts = self.texts(&cx.env);
         // A title in the overflow menu has no part rect, so it records nothing.
         for (at, title) in self.titles.iter().enumerate().take(found.shown) {
@@ -833,6 +870,14 @@ impl Component for MenuBar<'_> {
         let rects = Self::slots(found).into_iter().filter_map(|slot| cx.part_if_declared(Self::slot_part(slot)).map(|result| result.rect));
         let start = if cx.flow.is_rtl() { cx.rect.right_top() } else { cx.rect.left_top() };
         let titles = rects.reduce(Rect::union).unwrap_or_else(|| Rect::from_min_size(start, Vec2::ZERO));
-        MenuBarOutput { response: cx.response.clone(), open: self.open, titles, natural: self.natural, opened: self.opened }
+        MenuBarOutput {
+            response: cx.response.clone(),
+            open,
+            titles,
+            natural: self.natural,
+            opened: self.opened,
+            command_opened: self.command_opened,
+            open_title,
+        }
     }
 }
