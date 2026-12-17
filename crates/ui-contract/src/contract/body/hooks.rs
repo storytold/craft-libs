@@ -913,6 +913,9 @@ impl BodyHooks<'_> {
     }
 
     fn record_in(&mut self, stage: &mut MemoryStage, ctx: &Context, id: Id) {
+        // A reset the body asked for while it ran (`reset_scroll`) is in context data until this stage first takes the
+        // scroll slot, which the writes below may do: read it first.
+        let reset_requested = !stage.is_peek() && MemoryStage::peek_session::<ScrollState>(ctx, sub(id, "scroll")).reset_pending;
         if let Some(size) = self.body_size {
             crate::contract::steps::record_body_size(ctx, &self.props.mount, id, size);
         }
@@ -982,7 +985,7 @@ impl BodyHooks<'_> {
         }
         // The body may have reset itself while this stage held its old scroll state. Apply that request after all
         // ordinary writes, so neither its offset, content anchor nor glide can bring the old reading position back.
-        if !stage.is_peek() && MemoryStage::peek_session::<ScrollState>(ctx, sub(id, "scroll")).reset_pending {
+        if reset_requested || (!stage.is_peek() && MemoryStage::peek_session::<ScrollState>(ctx, sub(id, "scroll")).reset_pending) {
             pass_state::with::<Jumps, _>(ctx, |jumps| jumps.0.retain(|(owner, ..)| *owner != id));
             let state = stage.session::<ScrollState>(sub(id, "scroll"));
             let reset_pending = !self.open_at_read || crate::runtime::overlay::drawing_exiting(ctx);
