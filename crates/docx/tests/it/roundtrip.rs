@@ -47,12 +47,14 @@ fn doc_with(blocks: Vec<Paragraph>) -> Document {
 }
 
 #[test]
-fn thai_and_regular_distributed_alignments_remain_distinct() {
+fn thai_distributed_regular_distributed_and_justify_remain_distinct() {
     let mut thai = Paragraph::with_text("ภาษาไทย", CharProps::default());
     thai.props.align = Some(Align::ThaiDistribute);
     let mut regular = Paragraph::with_text("English", CharProps::default());
     regular.props.align = Some(Align::Distribute);
-    let mut doc = doc_with(vec![thai, regular]);
+    let mut justified = Paragraph::with_text("ภาษาไทย", CharProps::default());
+    justified.props.align = Some(Align::Justify);
+    let mut doc = doc_with(vec![thai, regular, justified]);
     Arc::make_mut(&mut doc.styles).upsert(Style {
         id: "ThaiStyle".into(),
         name: "Thai Style".into(),
@@ -67,11 +69,13 @@ fn thai_and_regular_distributed_alignments_remain_distinct() {
     std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut xml).unwrap();
     assert!(xml.contains("w:val=\"thaiDistribute\""));
     assert!(xml.contains("w:val=\"distribute\""));
+    assert!(xml.contains("w:val=\"both\""));
 
     let reopened = craft_docx::read(&bytes).expect("read");
     let paragraphs = paras(&reopened);
     assert_eq!(paragraphs[0].props.align, Some(Align::ThaiDistribute));
     assert_eq!(paragraphs[1].props.align, Some(Align::Distribute));
+    assert_eq!(paragraphs[2].props.align, Some(Align::Justify));
     assert_eq!(reopened.styles.get("ThaiStyle").unwrap().para.align, Some(Align::ThaiDistribute));
 }
 
