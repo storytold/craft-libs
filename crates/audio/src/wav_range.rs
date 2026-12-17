@@ -187,7 +187,9 @@ pub struct WavHeader {
     pub channels: u16,
     /// Sample rate in Hz; never zero.
     pub rate: u32,
-    /// Container bits per sample (`wBitsPerSample`); never zero.
+    /// Container bits per sample (`wBitsPerSample`). Never zero for uncompressed formats (see
+    /// [`WavHeader::uncompressed`]); a compressed format with no fixed sample width, such as
+    /// MPEG audio, may write zero.
     pub bits: u16,
     /// Integer PCM: tag 1, or extensible with the full [`SUBTYPE_PCM`] GUID. When `fmt ` repeats
     /// before `data`, the fields above come from the last one and this holds only if every one was
@@ -234,7 +236,8 @@ impl WavHeader {
 ///   refuse; [`probe_header`] uses the defaults, which refuse none.
 /// - [`AudioError::Malformed`]: a source shorter than 12 bytes, a `fmt ` chunk shorter than 16
 ///   bytes or running past the end of the source (reported as truncated), `data` before any
-///   `fmt `, a zero channel count, rate or sample size, and no `data` within
+///   `fmt `, a zero channel count or rate, a zero sample size in an uncompressed format (see
+///   [`WavHeader::uncompressed`]; compressed formats may write zero), and no `data` within
 ///   [`MAX_HEADER_CHUNKS`] chunks.
 /// - [`AudioError::Io`]: reading `source` failed; it wraps the source's own error.
 ///
@@ -281,7 +284,8 @@ pub fn probe_header_with<S: ByteSource + ?Sized>(source: &S, options: ProbeOptio
             }
             b"data" => {
                 let f = fmt.ok_or_else(|| AudioError::Malformed("WAV data before fmt chunk".into()))?;
-                if f.channels == 0 || f.rate == 0 || f.bits == 0 {
+                // compressed formats without a fixed sample width may declare zero bits
+                if f.channels == 0 || f.rate == 0 || (f.bits == 0 && f.uncompressed()) {
                     return Err(AudioError::Malformed("invalid WAV format".into()));
                 }
                 return Ok(WavHeader { integer_pcm, data_offset: body, data_len: size, data_in_file: size.min(len - body), ..f });
@@ -531,6 +535,29 @@ mod probe_tests {
         // float, plain or extensible, keeps its frame count
         let float = probe_header(riff(&[fmt(0xFFFE, 2, 32, &extensible(32, SUBTYPE_IEEE_FLOAT)), data(80, 80)]).as_slice()).unwrap();
         assert!(!float.integer_pcm && float.frames().is_some_and(|f| f > 0));
+    }
+
+    #[test]
+    fn compressed_formats_may_declare_zero_bits() {
+        // MPEG-1 Layer III, stereo: no fixed sample width, so wBitsPerSample is zero
+        let bytes = riff(&[fmt(0x55, 2, 0, &[[12, 0].as_slice(), &[0; 12]].concat()), data(418, 418)]);
+        let src = Reads(&bytes, Mutex::default());
+        let mp3 = probe_header(&src).unwrap();
+        assert_eq!((mp3.format_tag, mp3.channels, mp3.bits), (0x55, 2, 0), "the format is reported as written");
+        assert!(!mp3.uncompressed() && !mp3.integer_pcm);
+        assert_eq!(mp3.frames(), None);
+        let reads = src.1.lock().unwrap();
+        assert!(reads.iter().all(|&(off, n)| off + n as u64 <= mp3.data_offset), "{reads:?}");
+        assert!(matches!(probe_header_with(bytes.as_slice(), ProbeOptions::integer_pcm_only()), Err(AudioError::Unsupported(_))));
+        // uncompressed formats still need a sample size: PCM, float, and their extensible forms
+        for zero in [
+            fmt(1, 1, 0, &[]),
+            fmt(3, 1, 0, &[]),
+            fmt(0xFFFE, 1, 0, &extensible(0, SUBTYPE_PCM)),
+            fmt(0xFFFE, 1, 0, &extensible(0, SUBTYPE_IEEE_FLOAT)),
+        ] {
+            assert!(matches!(probe_header(riff(&[zero, data(2, 2)]).as_slice()), Err(AudioError::Malformed(_))));
+        }
     }
 
     #[test]
