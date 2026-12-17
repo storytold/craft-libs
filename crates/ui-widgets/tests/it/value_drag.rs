@@ -368,7 +368,8 @@ fn a_leaf_at_a_degenerate_rect_neither_panics_nor_changes_its_value() {
 /// The wheel over a value control in a scrolling panel (a slider, a number field, a select) scrolls the panel while the
 /// control has no focus; it steps the control once the control has focus, or without focus inside a `WheelScope::Free`
 /// scope (an adjustment dialog). An outer `WheelScope::Gated` scope (a card in the Overview) wins over a
-/// free one inside it. A trackpad steps the control only while it has focus, in a free scope too.
+/// free one inside it. A trackpad steps the control only while it has focus, in a free scope too. Inside a
+/// `WheelScope::Scroll` scope (a develop workspace's settings) neither steps it, focused or not: the panel scrolls.
 #[trial]
 fn the_wheel_steps_a_value_control_when_focused_or_freed_and_otherwise_scrolls_the_panel() {
     use craft_ui::contract::{ContainerProps, Entry, Scroll, ShowContainer as _};
@@ -453,6 +454,10 @@ fn the_wheel_steps_a_value_control_when_focused_or_freed_and_otherwise_scrolls_t
         assert!(value == 0.0 && panel > 0.0, "{control:?} in a free scope: a trackpad scrolls the panel unfocused ({value}, {panel})");
         let (value, panel) = turned(control, &[WheelScope::Free], true, pointer::trackpad);
         assert!(value != 0.0 && panel == 0.0, "{control:?} focused: a trackpad steps it ({value}, {panel})");
+        for turn in [pointer::wheel, pointer::trackpad] {
+            let (value, panel) = turned(control, &[WheelScope::Scroll], true, turn);
+            assert!(value == 0.0 && panel > 0.0, "{control:?} focused in a scroll scope: the panel scrolls and the value stays ({value}, {panel})");
+        }
     }
 }
 
@@ -596,6 +601,539 @@ fn a_focused_bar_number_field_counts_whole_notches_and_reads_alt_by_its_step() {
     }
 }
 
+/// A ladder of whole numbers with one stop, 74.5, between 74 and 75: a step of `scale` goes that many whole numbers
+/// on, and stops at 74.5 when it passes it.
+fn half_stop_ladder(from: f64, direction: i32, scale: f64) -> f64 {
+    const STOP: f64 = 74.5;
+    let whole = if direction > 0 { (from + 1e-9).floor() + scale } else { (from - 1e-9).ceil() - scale };
+    let passes = if direction > 0 { from < STOP && whole > STOP } else { from > STOP && whole < STOP };
+    if passes { STOP } else { whole }
+}
+
+/// A focused number field with a stepper steps once per wheel notch, by the stepper, however the notches arrive: two
+/// line events in one frame or one event of two lines step as far as two frames of one notch each, Shift steps
+/// `LARGE_STEPS` steps, and Alt on a field that shows no decimals steps a whole step. In a bar scope and outside one.
+#[trial]
+fn a_focused_number_field_with_a_stepper_steps_once_per_wheel_notch() {
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::testing::layout::in_region;
+    use craft_ui::text::NumberField;
+    use std::cell::Cell;
+
+    fn line(lines: f32, mods: Modifiers) -> egui::Event {
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, lines),
+            phase: egui::TouchPhase::Move,
+            modifiers: mods,
+            source: egui::MouseWheelSource::Wheel,
+        }
+    }
+
+    fn arrow_up(mods: Modifiers) -> egui::Event {
+        egui::Event::Key { key: Key::ArrowUp, physical_key: None, pressed: true, repeat: false, modifiers: mods }
+    }
+
+    /// The field's value after the wheel and key events `frames`, one inner list per frame, from `start`, the field focused,
+    /// in a bar scope or not, showing at most `decimals` decimals.
+    fn shown_after(bar: bool, decimals: Option<usize>, stepper: fn(f64, i32, f64) -> f64, start: f64, frames_of_events: &[Vec<egui::Event>]) -> f64 {
+        let value = RefCell::new(start);
+        let field = Cell::new(None);
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 40.0)), |ui| {
+                let body = |ui: &mut Ui| {
+                    let mut number = Some(*value.borrow());
+                    let weight = NumberField::new("Weight", Bind::bound(&mut number)).range(0.0..=10_000.0).step(1.0).stepper(stepper);
+                    let weight = match decimals {
+                        Some(decimals) => weight.max_decimals(decimals),
+                        None => weight,
+                    };
+                    let response = weight.show(ui).edit.response;
+                    *value.borrow_mut() = number.unwrap_or(start);
+                    field.set(Some((response.id, response.rect)));
+                };
+                if bar { with_env(ui, |set| set.wheel = Some(WheelScope::Bar), body) } else { body(ui) }
+            });
+        };
+        let mut frames = Frames::new();
+        frames.idle(3, &mut show);
+        let (id, rect) = field.get().expect("the field showed");
+        request(&frames.ctx, FocusTarget::Id(id));
+        frames.idle(2, &mut show);
+        frames.advance(1.0);
+        frames.frame(vec![pointer::moved(rect.center())], &mut show);
+        for events in frames_of_events {
+            frames.frame(events.clone(), &mut show);
+        }
+        frames.advance(1.0);
+        frames.idle(2, &mut show);
+        value.take()
+    }
+    let after = |bar: bool, start: f64, frames_of_events: &[Vec<egui::Event>]| shown_after(bar, None, half_stop_ladder, start, frames_of_events);
+    let up = || line(1.0, Modifiers::NONE);
+    let down = || line(-1.0, Modifiers::NONE);
+    for bar in [true, false] {
+        let one_per_frame = after(bar, 72.0, &(0..10).map(|_| vec![up()]).collect::<Vec<_>>());
+        let by_hand = (0..10).fold(72.0, |at, _| half_stop_ladder(at, 1, 1.0));
+        assert_eq!(one_per_frame, by_hand, "bar {bar}: ten notches, one a frame, take ten steps of the ladder");
+        let two_per_frame = after(bar, 72.0, &(0..5).map(|_| vec![up(), up()]).collect::<Vec<_>>());
+        assert_eq!(two_per_frame, one_per_frame, "bar {bar}: two notches in one frame step twice");
+        let two_lines = after(bar, 72.0, &(0..5).map(|_| vec![line(2.0, Modifiers::NONE)]).collect::<Vec<_>>());
+        assert_eq!(two_lines, one_per_frame, "bar {bar}: an event of two lines steps twice");
+        let down_two_per_frame = after(bar, 80.0, &(0..5).map(|_| vec![down(), down()]).collect::<Vec<_>>());
+        let down_by_hand = (0..10).fold(80.0, |at, _| half_stop_ladder(at, -1, 1.0));
+        assert_eq!(down_two_per_frame, down_by_hand, "bar {bar}: two notches down in one frame step twice");
+        let shift = after(bar, 76.0, &[vec![line(1.0, Modifiers::SHIFT)]]);
+        assert_eq!(shift, half_stop_ladder(76.0, 1, 10.0), "bar {bar}: a Shift notch steps the ladder ten steps");
+        let shift_key = after(bar, 76.0, &[vec![arrow_up(Modifiers::SHIFT)]]);
+        assert_eq!(shift, shift_key, "bar {bar}: a Shift notch steps as far as Shift+Up");
+        let shift_lines = after(bar, 60.0, &[vec![line(2.0, Modifiers::SHIFT)]]);
+        assert_eq!(shift_lines, half_stop_ladder(half_stop_ladder(60.0, 1, 10.0), 1, 10.0), "bar {bar}: two Shift notches step twice");
+        let alt = shown_after(bar, Some(0), half_stop_ladder, 76.0, &[vec![line(1.0, Modifiers::ALT)]]);
+        assert_eq!(alt, 77.0, "bar {bar}: Alt on a field that shows no decimals steps a whole step");
+        let alt_shown = after(bar, 76.0, &[vec![line(1.0, Modifiers::ALT)]]);
+        if bar {
+            assert_eq!(alt_shown, 77.0, "in a bar, Alt on a whole-step field steps like a plain notch");
+        } else {
+            assert!((alt_shown - 76.1).abs() < 1e-9, "outside a bar, Alt steps a tenth where the decimals show it: {alt_shown}");
+            let alt_key = after(bar, 76.0, &[vec![arrow_up(Modifiers::ALT)]]);
+            assert_eq!(alt_shown, alt_key, "outside a bar, an Alt notch steps as far as Alt+Up");
+        }
+        let at_end = after(bar, 9998.0, &[vec![line(5.0, Modifiers::NONE)]]);
+        assert_eq!(at_end, 10_000.0, "bar {bar}: the notches stop at the end of the range");
+        let flood = after(bar, 0.0, &[vec![line(5000.0, Modifiers::NONE)]]);
+        let most = (0..1000).fold(0.0, |at, _| half_stop_ladder(at, 1, 1.0));
+        assert_eq!(flood, most, "bar {bar}: one share steps at most 1000 notches");
+        // A stepper that gives a value that is not a number past 80: the notches before it stay.
+        let nan_past_80 = |from: f64, direction: i32, scale: f64| if from >= 80.0 { f64::NAN } else { half_stop_ladder(from, direction, scale) };
+        let stopped = shown_after(bar, None, nan_past_80, 78.0, &[vec![line(5.0, Modifiers::NONE)]]);
+        assert_eq!(stopped, 80.0, "bar {bar}: the notches stop at the stepper's first value that is not a number");
+        let unmoved = shown_after(bar, None, nan_past_80, 85.0, &[vec![line(5.0, Modifiers::NONE)]]);
+        assert_eq!(unmoved, 85.0, "bar {bar}: a stepper that gives no number on the first notch leaves the value");
+        let recover = |from: f64, direction: i32, scale: f64| if from.is_nan() { 1.0 } else { from + f64::from(direction) * scale };
+        for notches in [1.0, 2.0] {
+            let recovered = shown_after(bar, None, recover, f64::NAN, &[vec![line(notches, Modifiers::NONE)]]);
+            assert_eq!(recovered, f64::from(notches), "bar {bar}: an initial NaN can recover and continue stepping");
+        }
+    }
+}
+
+/// A focused number field outside a bar adds part notches across a gesture's shares and counts point scroll in its
+/// notch of 40 points, with a stepper and without one: two notches of points in one frame step twice, forty quarter
+/// lines step ten notches, and one quarter line steps nothing. In a bar part notches still step nothing.
+#[trial]
+fn a_focused_number_field_adds_part_notches_and_counts_points_by_its_notch() {
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::testing::layout::in_region;
+    use craft_ui::text::NumberField;
+    use std::cell::Cell;
+
+    fn line(lines: f32) -> egui::Event {
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, lines),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }
+    }
+
+    /// The field's value after the wheel events `frames_of_events`, one inner list per frame, from 50, the field
+    /// focused, in a bar scope or not, stepping by 1 through the ladder or without a stepper.
+    fn after(bar: bool, ladder: bool, frames_of_events: &[Vec<egui::Event>]) -> f64 {
+        let value = RefCell::new(50.0);
+        let field = Cell::new(None);
+        let mut show = |ui: &mut Ui| {
+            in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 40.0)), |ui| {
+                let body = |ui: &mut Ui| {
+                    let mut number = Some(*value.borrow());
+                    let weight = NumberField::new("Weight", Bind::bound(&mut number)).range(0.0..=100.0).step(1.0);
+                    let weight = if ladder { weight.stepper(half_stop_ladder) } else { weight };
+                    let response = weight.show(ui).edit.response;
+                    *value.borrow_mut() = number.unwrap_or(50.0);
+                    field.set(Some((response.id, response.rect)));
+                };
+                if bar { with_env(ui, |set| set.wheel = Some(WheelScope::Bar), body) } else { body(ui) }
+            });
+        };
+        let mut frames = Frames::new();
+        frames.idle(3, &mut show);
+        let (id, rect) = field.get().expect("the field showed");
+        request(&frames.ctx, FocusTarget::Id(id));
+        frames.idle(2, &mut show);
+        frames.advance(1.0);
+        frames.frame(vec![pointer::moved(rect.center())], &mut show);
+        for events in frames_of_events {
+            frames.frame(events.clone(), &mut show);
+        }
+        frames.advance(1.0);
+        frames.idle(2, &mut show);
+        value.take()
+    }
+    for ladder in [false, true] {
+        let points = after(false, ladder, &(0..5).map(|_| vec![pointer::wheel(40.0), pointer::wheel(40.0)]).collect::<Vec<_>>());
+        assert_eq!(points, 60.0, "stepper {ladder}: ten notches of points, two a frame, step ten");
+        let quarters = after(false, ladder, &(0..40).map(|_| vec![line(0.25)]).collect::<Vec<_>>());
+        assert_eq!(quarters, 60.0, "stepper {ladder}: forty quarter lines step ten notches");
+        assert_eq!(after(false, ladder, &[vec![line(0.25)]]), 50.0, "stepper {ladder}: one quarter line steps nothing");
+        let bar = after(true, ladder, &(0..40).map(|_| vec![line(0.25)]).collect::<Vec<_>>());
+        assert_eq!(bar, 50.0, "stepper {ladder}: in a bar, quarter lines step nothing");
+    }
+}
+
+/// A focused slider adds part notches across a gesture's shares: eight quarter lines step as far as two whole lines,
+/// and one quarter line steps nothing.
+#[trial]
+fn a_focused_slider_adds_part_notches() {
+    fn after(frames_of_events: &[Vec<egui::Event>]) -> f64 {
+        let value = Rc::new(RefCell::new(START));
+        let shown = value.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            Slider::new(Bind::bound(&mut *shown.borrow_mut()), 0.0..=100.0).label("Opacity").show_at(ui, FIELD);
+        });
+        fixture.motion(MotionMode::Off).settle();
+        fixture.key(Key::Tab, Modifiers::NONE);
+        fixture.frame(vec![pointer::moved(FIELD.center())]);
+        for events in frames_of_events {
+            fixture.frame(events.clone());
+        }
+        fixture.settle();
+        value.take()
+    }
+    let two = after(&[vec![pointer::wheel_lines(1.0)], vec![pointer::wheel_lines(1.0)]]);
+    assert!(two > START, "two lines step the focused slider: {two}");
+    let quarters = after(&(0..8).map(|_| vec![pointer::wheel_lines(0.25)]).collect::<Vec<_>>());
+    assert_eq!(quarters, two, "eight quarter lines step as far as two lines");
+    assert_eq!(after(&[vec![pointer::wheel_lines(0.25)]]), START, "one quarter line steps nothing");
+}
+
+/// A checked NaN landing ends the current wheel walk even when the callback could recover it.
+#[trial]
+fn a_number_stepper_stops_after_a_checked_nan_landing() {
+    use craft_ui::contract::Validity;
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::text::NumberField;
+    use std::cell::Cell;
+
+    for slider in [false, true] {
+        let mut callbacks = Vec::new();
+        for notches in [1.0, 3.0] {
+            let value = Rc::new(RefCell::new(Some(0.0)));
+            let shown = Rc::clone(&value);
+            let owner = Rc::new(Cell::new(None));
+            let field_owner = Rc::clone(&owner);
+            let calls = Rc::new(Cell::new(0));
+            let callback_calls = Rc::clone(&calls);
+            let mut fixture = Fixture::new(move |ui| {
+                let mut held = shown.borrow_mut();
+                let calls = Rc::clone(&callback_calls);
+                let stepper = move |_, _, _| {
+                    calls.set(calls.get() + 1);
+                    1.0
+                };
+                let id = if slider {
+                    let mut number = held.expect("the slider value");
+                    let out = Slider::new(Bind::bound(&mut number).check_with((), |_, _| Validity::Fix(f64::NAN)), -100.0..=100.0)
+                        .label("Checked landing")
+                        .stepper(stepper)
+                        .show_at(ui, FIELD);
+                    *held = Some(number);
+                    out.response.id
+                } else {
+                    NumberField::new("Checked landing", Bind::bound(&mut *held).check_with((), |_, _| Validity::Fix(Some(f64::NAN))))
+                        .stepper(stepper)
+                        .show(ui)
+                        .response
+                        .id
+                };
+                field_owner.set(Some(id));
+            });
+            fixture.motion(MotionMode::Off).settle();
+            request(fixture.ctx(), FocusTarget::Id(owner.get().expect("the control showed")));
+            fixture.settle();
+            let field = fixture.by_label("Checked landing").expect("the checked control");
+            fixture.frame(vec![pointer::moved(field.rect.center())]);
+            calls.set(0);
+            fixture.frame(vec![pointer::wheel_lines(notches)]);
+            callbacks.push(calls.get());
+            assert!(value.borrow().expect("the checked value").is_nan(), "slider {slider}: the final proposal retains its correction");
+        }
+        // Identical frames also make the slider's precision and available-step queries count equally.
+        assert!(callbacks[0] > 0, "the wheel invoked the stepper");
+        assert_eq!(callbacks[1], callbacks[0], "slider {slider}: a checked NaN stops further wheel callbacks");
+    }
+}
+
+/// A number field rounds each wheel notch through its stored f32 value, so batched notches step as far as separate shares.
+#[trial]
+fn a_focused_number_field_with_a_stepper_round_trips_each_wheel_notch_through_f32() {
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::text::NumberField;
+    use std::cell::Cell;
+
+    fn after(shares: &[f32]) -> f64 {
+        let start = f64::from(16_777_216_f32);
+        let value = Rc::new(RefCell::new(Some(start)));
+        let owner = Rc::new(Cell::new(None));
+        let shown = Rc::clone(&value);
+        let field_owner = Rc::clone(&owner);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut held = shown.borrow_mut();
+            let field = NumberField::new("Exact", Bind::bound(&mut *held))
+                .round_trip_f32(true)
+                .step(1.0)
+                .stepper(|from, direction, scale| from + f64::from(direction) * scale);
+            field_owner.set(Some(field.show(ui).response.id));
+        });
+        fixture.motion(MotionMode::Off).settle();
+        request(fixture.ctx(), FocusTarget::Id(owner.get().expect("the field showed")));
+        fixture.settle();
+        let field = fixture.by_label("Exact").expect("the exact field");
+        fixture.frame(vec![pointer::moved(field.rect.center())]);
+        for share in shares {
+            fixture.frame(vec![pointer::wheel_lines(*share)]);
+        }
+        fixture.settle();
+        let held = value.borrow();
+        held.expect("the field holds a number")
+    }
+
+    let separate = after(&[1.0, 1.0]);
+    assert_eq!(separate, f64::from(16_777_216_f32), "each increment rounds back to the stored f32 value");
+    assert_eq!(after(&[2.0]), separate, "two lines in one share round through storage as two separate shares do");
+}
+
+/// Checked wheel walks use each corrected intermediate value, on fields and sliders, while errors and refusals
+/// keep their update behavior. A correction to the current value stops the walk.
+fn checked_steppers_match_separate_wheel_notches(slider: bool) {
+    use craft_ui::contract::Validity;
+    use craft_ui::runtime::env::Message;
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::text::NumberField;
+    use std::cell::Cell;
+
+    fn after(slider: bool, mode: u8, shares: &[f32]) -> f64 {
+        let value = Rc::new(RefCell::new(Some(match mode {
+            8 => 5.0,
+            9 => -5.0,
+            _ => 0.0,
+        })));
+        let shown = Rc::clone(&value);
+        let owner = Rc::new(Cell::new(None));
+        let field_owner = Rc::clone(&owner);
+        let mut fixture = Fixture::new(move |ui| {
+            fn check(mode: &u8, value: &f64) -> Validity<f64> {
+                match *mode {
+                    1 if *value == 1.0 => Validity::Fix(2.0),
+                    2 => Validity::Fix(0.0),
+                    5 => Validity::Fix(*value + 1.0),
+                    6..=7 if *value == 1.0 => Validity::Fix(2.0),
+                    6..=7 if *value == 2.0 => Validity::Fix(10.0),
+                    8 => Validity::Fix(value.min(4.0)),
+                    9 => Validity::Fix(value.max(-4.0)),
+                    3 => Validity::Error(Message::new("Invalid value")),
+                    4 => Validity::Refuse(Message::new("Refused value")),
+                    _ => Validity::Ok,
+                }
+            }
+            let stepper = move |from: f64, direction: i32, scale: f64| {
+                if from >= 2.0 {
+                    match mode {
+                        6 => return f64::NAN,
+                        7 => return from,
+                        _ => {}
+                    }
+                }
+                from + f64::from(direction) * scale
+            };
+            let mut held = shown.borrow_mut();
+            let id = if slider {
+                let mut number = held.unwrap();
+                let out = Slider::new(Bind::bound(&mut number).check_with(mode, check), -100.0..=100.0)
+                    .label("Checked")
+                    .stepper(stepper)
+                    .show_at(ui, FIELD);
+                *held = Some(number);
+                out.response.id
+            } else {
+                NumberField::new(
+                    "Checked",
+                    Bind::bound(&mut *held).check_with(mode, |mode, value| match check(mode, &value.unwrap()) {
+                        Validity::Fix(value) => Validity::Fix(Some(value)),
+                        Validity::Error(message) => Validity::Error(message),
+                        Validity::Refuse(message) => Validity::Refuse(message),
+                        _ => Validity::Ok,
+                    }),
+                )
+                .stepper(stepper)
+                .show(ui)
+                .response
+                .id
+            };
+            field_owner.set(Some(id));
+        });
+        fixture.motion(MotionMode::Off).settle();
+        request(fixture.ctx(), FocusTarget::Id(owner.get().expect("the control showed")));
+        fixture.settle();
+        let field = fixture.by_label("Checked").expect("the checked control");
+        fixture.frame(vec![pointer::moved(field.rect.center())]);
+        for share in shares {
+            fixture.frame(vec![pointer::wheel_lines(if mode == 9 { -*share } else { *share })]);
+        }
+        // Read the running proposal before a refused commit can restore its start.
+        let held = value.borrow();
+        held.unwrap()
+    }
+
+    for (mode, expected) in [(0, 2.0), (1, 3.0), (2, 0.0), (3, 2.0), (4, 2.0), (5, 4.0), (6, 2.0), (7, 2.0), (8, 4.0), (9, -4.0)] {
+        let separate = after(slider, mode, &[1.0, 1.0]);
+        assert_eq!(separate, expected, "slider {slider}, mode {mode}: separate shares");
+        assert_eq!(after(slider, mode, &[2.0]), separate, "slider {slider}, mode {mode}: batched shares");
+    }
+}
+
+#[trial]
+fn checked_number_steppers_match_separate_wheel_notches() {
+    checked_steppers_match_separate_wheel_notches(false);
+}
+
+#[trial]
+fn checked_slider_steppers_match_separate_wheel_notches() {
+    checked_steppers_match_separate_wheel_notches(true);
+}
+
+/// A correction can leave a blank or named value. Its next notch starts at the range's blank origin,
+/// while a stopped walk still submits the raw proposal for the final correction.
+fn nonnumeric_corrections_match_separate_wheel_notches<V: craft_ui::text::NumberValue + std::fmt::Debug>(empty: V) {
+    use craft_ui::contract::Validity;
+    use craft_ui::runtime::focus::{FocusTarget, request};
+    use craft_ui::text::NumberField;
+    use std::cell::Cell;
+
+    fn after<V: craft_ui::text::NumberValue>(direction: i32, mode: u8, shares: &[f32]) -> V {
+        let value = Rc::new(RefCell::new(V::of_number(5.0 * f64::from(direction))));
+        let shown = Rc::clone(&value);
+        let owner = Rc::new(Cell::new(None));
+        let field_owner = Rc::clone(&owner);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut held = shown.borrow_mut();
+            let field = NumberField::named(
+                "Checked blank",
+                Bind::bound(&mut *held).check_with(direction, |direction, value| {
+                    if value.number() == Some(6.0 * f64::from(*direction)) {
+                        Validity::Fix(V::blank().or_else(|| V::from_name(0)).expect("a blank or named test value"))
+                    } else {
+                        Validity::Ok
+                    }
+                }),
+            )
+            .stepper(move |from, direction, scale| {
+                if from == 0.0 {
+                    match mode {
+                        1 => return from,
+                        2 => return f64::NAN,
+                        _ => {}
+                    }
+                }
+                from + f64::from(direction) * scale
+            });
+            field_owner.set(Some(field.show(ui).response.id));
+        });
+        fixture.motion(MotionMode::Off).settle();
+        request(fixture.ctx(), FocusTarget::Id(owner.get().expect("the field showed")));
+        fixture.settle();
+        let field = fixture.by_label("Checked blank").expect("the checked field");
+        fixture.frame(vec![pointer::moved(field.rect.center())]);
+        for share in shares {
+            fixture.frame(vec![pointer::wheel_lines(*share * direction as f32)]);
+        }
+        let held = value.borrow();
+        held.clone()
+    }
+
+    for direction in [-1, 1] {
+        for mode in 0..3 {
+            let separate = after::<V>(direction, mode, &[1.0, 1.0]);
+            let expected = match mode {
+                1 => V::of_number(0.0),
+                2 => empty.clone(),
+                _ => V::of_number(f64::from(direction)),
+            };
+            assert_eq!(separate, expected, "direction {direction}, mode {mode}: separate shares");
+            assert_eq!(after::<V>(direction, mode, &[2.0]), separate, "direction {direction}, mode {mode}: batched shares");
+        }
+    }
+}
+
+#[trial]
+fn checked_blank_number_steppers_match_separate_wheel_notches() {
+    nonnumeric_corrections_match_separate_wheel_notches(None::<f64>);
+}
+
+#[trial]
+fn checked_named_number_steppers_match_separate_wheel_notches() {
+    use craft_ui::text::{NamedOr, NumberName};
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Name {
+        Auto,
+    }
+    impl NumberName for Name {
+        fn id(self) -> u32 {
+            0
+        }
+        fn from_id(id: u32) -> Option<Self> {
+            (id == 0).then_some(Self::Auto)
+        }
+    }
+    nonnumeric_corrections_match_separate_wheel_notches(NamedOr::Named(Name::Auto));
+}
+
+/// A slider with a stepper steps once per wheel notch: an event of two lines takes two steps of the ladder, so it goes
+/// past a stop that one step of two would stop at; two Shift lines take two steps of ten; and one share takes at most
+/// 1000 steps, as a number field's does.
+#[trial]
+fn a_slider_with_a_stepper_steps_once_per_wheel_notch() {
+    let value = Rc::new(RefCell::new(74.0));
+    let shown = value.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        Slider::new(Bind::bound(&mut *shown.borrow_mut()), 0.0..=10_000.0).label("Weight").stepper(half_stop_ladder).show_at(ui, FIELD);
+    });
+    let shift_lines = |lines: f32| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: Vec2::new(0.0, lines),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::SHIFT,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    fixture.motion(MotionMode::Off).settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.frame(vec![pointer::moved(FIELD.center())]);
+    fixture.frame(vec![pointer::wheel_lines(2.0)]);
+    fixture.settle();
+    let two_steps = half_stop_ladder(half_stop_ladder(74.0, 1, 1.0), 1, 1.0);
+    assert_eq!(*value.borrow(), two_steps, "two lines take two steps of the ladder");
+    fixture.frame(vec![shift_lines(2.0)]);
+    fixture.settle();
+    let two_shift_steps = half_stop_ladder(half_stop_ladder(two_steps, 1, 10.0), 1, 10.0);
+    assert_eq!(*value.borrow(), two_shift_steps, "two Shift lines take two steps of ten");
+    *value.borrow_mut() = 0.0;
+    fixture.settle();
+    fixture.frame(vec![pointer::wheel_lines(5000.0)]);
+    fixture.settle();
+    let most = (0..1000).fold(0.0, |at, _| half_stop_ladder(at, 1, 1.0));
+    assert_eq!(*value.borrow(), most, "one share takes at most 1000 steps");
+    for start in [9999.0, 9998.0] {
+        *value.borrow_mut() = start;
+        fixture.settle();
+        fixture.frame(vec![pointer::wheel_lines(5.0)]);
+        fixture.settle();
+        assert_eq!(*value.borrow(), 10_000.0, "from {start}, a later notch at the ladder's end keeps the last valid step");
+    }
+}
+
 thread_local! {
     /// The id of the number field the bar view showed when it last ran.
     static BAR_FIELD: std::cell::Cell<egui::Id> = const { std::cell::Cell::new(egui::Id::NULL) };
@@ -703,6 +1241,29 @@ fn a_wheel_gesture_that_leaves_a_free_control_does_not_step_it_on_coming_back() 
     frames.frame(vec![pointer::wheel(40.0)], &mut show);
     frames.idle(2, &mut show);
     assert_eq!(*pick.borrow(), stepped, "coming back over the select in the same gesture does not step it again");
+}
+
+/// Escape during a wheel run over a focused slider puts the value back; the notches left in that wheel gesture change
+/// nothing, and the next gesture steps the slider again.
+#[trial]
+fn escape_during_a_wheel_run_puts_the_sliders_value_back() {
+    use craft_behavior::GESTURE_GAP;
+    let slide = Rc::new(Slide::new(START));
+    let showing = slide.clone();
+    let mut fixture = Fixture::new(move |ui| showing.show(ui));
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.frame(vec![pointer::moved(FIELD.center())]);
+    fixture.frame(vec![pointer::wheel_lines(1.0)]);
+    assert_ne!(slide.value(), START, "the notch moved the value");
+    fixture.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(slide.value(), START, "Escape puts the value back");
+    fixture.frame(vec![pointer::wheel_lines(1.0)]);
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_eq!(slide.value(), START, "the rest of the gesture changes nothing");
+    fixture.frame(vec![pointer::wheel_lines(1.0)]);
+    fixture.advance(GESTURE_GAP * 2.0).idle(3);
+    assert_ne!(slide.value(), START, "the next gesture steps the slider");
 }
 
 /// A wheel notch down over a free select steps to the next entry, a notch up to the previous one, as over a combo box
@@ -882,6 +1443,71 @@ fn a_slider_drag_on_a_given_value_runs_one_pass_a_frame() {
     }
     assert!(model.get() > 50.0, "the drag moved the app's value");
     assert!(passes.iter().all(|&n| n == 1), "slider drag frames ran {passes:?} passes");
+}
+
+/// A ladder of ones below 10 and fives from 10, as a number field and a slider share it.
+fn threshold_ladder(from: f64, direction: i32, steps: f64) -> f64 {
+    let unit = if from < 10.0 { 1.0 } else { 5.0 };
+    from + f64::from(direction) * steps * unit
+}
+
+/// A wheel turn of `lines` (up positive) with `modifiers` held.
+fn wheel_with(lines: f32, modifiers: Modifiers) -> egui::Event {
+    egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: Vec2::new(0.0, lines),
+        phase: egui::TouchPhase::Move,
+        modifiers,
+        source: egui::MouseWheelSource::Wheel,
+    }
+}
+
+/// The values a focused control under the pointer takes after each wheel turn, each turn its own gesture.
+fn wheeled(fixture: &mut Fixture, label: &str, value: &Rc<RefCell<f64>>, turns: &[(f32, Modifiers)]) -> Vec<f64> {
+    use craft_behavior::GESTURE_GAP;
+    fixture.motion(MotionMode::Off).settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    let control = fixture.by_label(label).expect("the control");
+    fixture.frame(vec![pointer::moved(control.rect.center())]);
+    turns
+        .iter()
+        .map(|&(lines, modifiers)| {
+            fixture.frame(vec![wheel_with(lines, modifiers)]);
+            fixture.advance(GESTURE_GAP * 2.0).idle(3);
+            *value.borrow()
+        })
+        .collect()
+}
+
+/// A number field and a slider with the same stepper take the same wheel steps: one notch, several notches in one
+/// turn, Shift and Alt each scale what the stepper is asked for, and a turn across the ladder's threshold lands where
+/// the stepper puts it.
+#[trial]
+fn a_number_field_and_a_slider_with_one_stepper_wheel_alike() {
+    use craft_ui::text::NumberField;
+    let turns = [(1.0, Modifiers::NONE), (3.0, Modifiers::NONE), (1.0, Modifiers::SHIFT), (-1.0, Modifiers::ALT), (-1.0, Modifiers::NONE)];
+
+    let field_value = Rc::new(RefCell::new(8.0));
+    let held = field_value.clone();
+    let mut field = Fixture::new(move |ui| {
+        let mut shown = Some(*held.borrow());
+        NumberField::new("Amount", Bind::bound(&mut shown)).id_salt("amount").range(0.0..=200.0).stepper(threshold_ladder).show(ui);
+        if let Some(shown) = shown {
+            *held.borrow_mut() = shown;
+        }
+    });
+    let by_field = wheeled(&mut field, "Amount", &field_value, &turns);
+
+    let slider_value = Rc::new(RefCell::new(8.0));
+    let held = slider_value.clone();
+    let mut slider = Fixture::new(move |ui| {
+        Slider::new(Bind::bound(&mut *held.borrow_mut()), 0.0..=200.0).label("Amount").stepper(threshold_ladder).show_at(ui, FIELD);
+    });
+    let by_slider = wheeled(&mut slider, "Amount", &slider_value, &turns);
+
+    assert!(by_field.windows(2).all(|pair| pair[0] != pair[1]), "every turn moved the field: {by_field:?}");
+    assert!(by_field[1] - by_field[0] > by_field[0] - 8.0, "three notches go further than one: {by_field:?}");
+    assert_eq!(by_field, by_slider, "the field and the slider step the same ladder alike");
 }
 
 /// An end's and the bar's access Increment and Decrement each step their own end once, across repeated passes.

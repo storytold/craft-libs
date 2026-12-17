@@ -37,7 +37,7 @@ use egui::{Pos2, Response, Ui};
 
 use super::{AreaMode, ColorWarning};
 pub(crate) use channel::channel_name;
-pub use channel::{ChannelRow, ChannelRowOutput, ChannelRule, ChannelUnit, TrackRamp};
+pub use channel::{ChannelRow, ChannelRowOutput, ChannelRule, ChannelUnit, InkDecimals, TrackRamp};
 pub(crate) use full::TWO_COLUMNS;
 pub use system_panel::{PanelSession, SystemPanel};
 pub use value::ColorConstraint;
@@ -194,6 +194,17 @@ craft_ui::words! {
         channels: "colorPicker.channels" = "Channels";
         /// Opens the system colour panel.
         choose_color: "colorPicker.chooseColor" = "Choose Color…";
+        /// A channel row's units cell's accessible name; `{channel}` is the row's name.
+        units: template "colorPicker.units" = "{channel} units";
+        /// A units cell's value while its row counts percents.
+        units_percent: "colorPicker.unitsPercent" = "Percent";
+        /// A units cell's value while its row counts degrees.
+        units_degrees: "colorPicker.unitsDegrees" = "Degrees";
+        /// A units cell's value while its row counts plain numbers; `{min}` and `{max}` are the ends of its range.
+        units_range: template "colorPicker.unitsRange" = "{min} to {max}";
+        /// The announcement after a units cell switched the units away from the focus; `{name}` is the cell's name and
+        /// `{units}` its new value.
+        units_changed: template "colorPicker.unitsChanged" = "{name}: {units}";
     }
 }
 
@@ -333,10 +344,11 @@ impl Pass<'_> {
 ///   colour's 8-bit sRGB: greys keep their hue, black its hue and saturation, a typed Lab colour outside sRGB its
 ///   values. [`PickedColor::model`] carries them, and the host's binding holds them between passes. A host that gives
 ///   back the colour alone, or the colour a few float steps off (it stores it in other units), gets no model values
-///   back: while the host holds the colour the picker last emitted without model values (within 1e-4 per channel,
-///   exactly where the picker works in exact float RGB), the picker shows its own copy, model values included. A host
-///   that has given the model values back keeps them itself, so a model-less colour it holds afterwards is its own
-///   change and is shown as it is.
+///   back: while the host holds the color the picker last emitted without model values (within 1e-4 per channel
+///   and the same 8-bit RGBA, exactly where the picker works in exact float RGB), the picker shows its own copy, model
+///   values included. [`host_echo`](ColorPicker::host_echo) lets the host identify an echo across an 8-bit boundary
+///   or distinguish a new host value from an echo within that boundary. A host that returns model values keeps them
+///   itself; a subsequent color without those values is shown as a host change.
 /// - Only Web Colors ([`web_colors`](ColorPicker::web_colors), else kept by the picker): every colour reported has each
 ///   of red, green and blue on a multiple of 0x33, whichever child made it. The Full layout shows the check box. A hex
 ///   value typed meanwhile (`123456`) commits snapped per channel (`003366`); while it is typed, its draft shows as is.
@@ -348,6 +360,13 @@ impl Pass<'_> {
 pub struct ColorPicker<'a> {
     label: Label,
     value: Bind<'a, PickedColor>,
+    /// Whether the bound value echoes the picker's latest edit. Set true while the host holds that echo, including
+    /// later passes with no new edit; set false for an independent host change. True permits an echo across an 8-bit
+    /// channel boundary within 1e-4 per channel. Exact float RGB still requires exact equality. False discards the
+    /// cached edit. Without this signal, both the tolerance and the same 8-bit RGBA are required. Values with model
+    /// components, and mixed values, always discard the cached edit.
+    #[prop]
+    host_echo: Option<bool>,
     /// A stable script name for the picker and its parts.
     #[prop(into)]
     automation_key: Option<Arc<str>>,
@@ -383,6 +402,10 @@ pub struct ColorPicker<'a> {
     /// Disables the screen-pick button while the host samples.
     #[prop]
     eyedropper_busy: bool,
+    /// Whether the hex field also takes a colour written as `0x` digits, `rgb(r, g, b)` or three channel values
+    /// (`HexCodec::notations`); off by default.
+    #[prop]
+    hex_notations: bool,
     /// Incomplete hex digits stay in the hex field when it loses the focus, marked invalid, and the colour stays the
     /// last valid one typed, instead of the field putting back the colour it started from.
     #[prop]
@@ -430,6 +453,7 @@ impl<'a> ColorPicker<'a> {
         ColorPicker {
             label: label.into(),
             value,
+            host_echo: None,
             automation_key: None,
             layout: ColorPickerLayout::default(),
             models: None,
@@ -441,6 +465,7 @@ impl<'a> ColorPicker<'a> {
             dynamic_tracks: true,
             eyedropper: false,
             eyedropper_busy: false,
+            hex_notations: false,
             keeps_incomplete_hex: false,
             incomplete_hex_note: None,
             hex_unfocused: false,
@@ -503,6 +528,7 @@ impl<'a> ColorPicker<'a> {
         let ColorPicker {
             label,
             mut value,
+            host_echo,
             automation_key,
             layout,
             models,
@@ -512,6 +538,7 @@ impl<'a> ColorPicker<'a> {
             dynamic_tracks,
             eyedropper,
             eyedropper_busy,
+            hex_notations,
             keeps_incomplete_hex,
             incomplete_hex_note,
             hex_unfocused,
@@ -555,6 +582,7 @@ impl<'a> ColorPicker<'a> {
             dynamic_tracks,
             eyedropper,
             eyedropper_busy,
+            hex_notations,
             keeps_incomplete_hex,
             incomplete_hex_note,
             hex_unfocused,
@@ -567,6 +595,7 @@ impl<'a> ColorPicker<'a> {
             full,
             models: &models,
             value: value.reborrow(),
+            host_echo,
             mode: mode.as_mut().map(|held| held.reborrow()),
             web: web_colors.as_mut().map(|held| held.reborrow()),
             shown_model: shown_model.as_mut().map(|held| held.reborrow()),
@@ -600,6 +629,7 @@ struct Run<'s, 'a> {
     full: bool,
     models: &'s [&'a dyn ColorModel],
     value: BindMut<'s, PickedColor>,
+    host_echo: Option<bool>,
     mode: Option<BindMut<'s, AreaMode>>,
     web: Option<BindMut<'s, bool>>,
     /// The host's model of the Compact rows; without it `Memo.model` holds it.
@@ -679,13 +709,12 @@ impl<'a> Run<'_, 'a> {
         // A host that stores the colour alone gives back neither the model values (the hue of a grey) nor, through its
         // own units, the exact colour the picker emitted; showing that instead would read to the children as the host
         // changing the value under their gesture and cancel it. While the host holds what the picker emitted, the
-        // picker shows its own copy. A host that gives the model values back keeps them itself, so the copy is dropped:
-        // a model-less colour it holds later is its own change.
-        let emitted = if held.is_some_and(|held| held.model.is_some()) { None } else { memo.emitted };
-        let held = held.map(|held| match emitted {
-            Some(mine) if held.model.is_none() && same_color(&rules, mine.color, held.color) => mine,
-            _ => held,
-        });
+        // picker shows its own copy. The host can identify an echo across an RGBA8 boundary, or explicitly reject one.
+        // Drop the copy once the host supplies its own model, a different color or a mixed value, so returning to a
+        // previously emitted color cannot restore stale model values.
+        let echoed = held.filter(|held| held.model.is_none());
+        let emitted = memo.emitted.filter(|mine| echoed.is_some_and(|held| same_color(&rules, mine.color, held.color, self.host_echo)));
+        let held = emitted.or(held);
         let first = if first_show { held } else { memo.first };
         {
             let memo = body.memory::<Memo>();
@@ -828,11 +857,69 @@ impl<'a> Run<'_, 'a> {
     }
 }
 
-/// Whether `a` and `b` are the same colour but for the float steps a host's own units add. Where the picker works in
-/// exact float RGB no step is allowed: the rules compare exactly.
-fn same_color(rules: &Rules<'_>, a: Srgba, b: Srgba) -> bool {
+/// Whether `a` and `b` are the same color but for the float steps a host's own units add. Where the picker works in
+/// exact float RGB no step is allowed: the rules compare exactly. Without a host signal, an 8-bit RGBA change is
+/// treated as a new color; an explicit echo may cross that boundary within the tolerance.
+fn same_color(rules: &Rules<'_>, a: Srgba, b: Srgba, host_echo: Option<bool>) -> bool {
+    if host_echo == Some(false) {
+        return false;
+    }
     if rules.exact_rgb.is_some() {
         return rules.same(a, b) && a.a == b.a;
     }
-    [a.r - b.r, a.g - b.g, a.b - b.b, a.a - b.a].iter().all(|step| step.abs() <= SAME_AS_EMITTED)
+    (host_echo == Some(true) || a.to_rgba() == b.to_rgba())
+        && [a.r - b.r, a.g - b.g, a.b - b.b, a.a - b.a].iter().all(|step| step.abs() <= SAME_AS_EMITTED)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use craft_ui::testing::trial;
+
+    #[trial]
+    fn a_close_host_color_in_a_different_rgb8_bucket_does_not_reuse_the_picker_color() {
+        let rules = Rules { web: false, constrain: None, exact_rgb: None };
+        let original = Srgba::rgb(0.50004, 0.25, 0.8);
+        let rounded_trip = Srgba::rgb(0.50005, 0.25, 0.8);
+        let host_changed = Srgba::rgb(0.49996, 0.25, 0.8);
+        assert!(same_color(&rules, original, rounded_trip, None));
+        assert!(!original.same_rgb8(host_changed));
+        assert!(!same_color(&rules, original, host_changed, None));
+    }
+
+    #[trial]
+    fn host_echo_signals_respect_channel_tolerance_and_exact_rgb() {
+        let float_rgb = craft_theme::FloatRgbModel::raw();
+        let ordinary = Rules { web: false, constrain: None, exact_rgb: None };
+        let exact = Rules { exact_rgb: Some(&float_rgb), ..ordinary.clone() };
+        let original = Srgba::rgb(0.50004, 0.50004, 0.50004).with_alpha(0.50004);
+        for channel in 0..4 {
+            let mut nearby = original;
+            match channel {
+                0 => nearby.r = 0.49996,
+                1 => nearby.g = 0.49996,
+                2 => nearby.b = 0.49996,
+                _ => nearby.a = 0.49996,
+            }
+            assert!(same_color(&ordinary, original, nearby, Some(true)), "an identified echo keeps channel {channel}");
+            assert!(!same_color(&ordinary, original, nearby, None), "an unmarked change crosses channel {channel}'s displayed boundary");
+            assert!(!same_color(&ordinary, original, nearby, Some(false)), "an independent change discards channel {channel}");
+            assert!(!same_color(&exact, original, nearby, Some(true)), "exact RGB does not accept a changed channel {channel}");
+            let mut distant = original;
+            match channel {
+                0 => distant.r -= 0.001,
+                1 => distant.g -= 0.001,
+                2 => distant.b -= 0.001,
+                _ => distant.a -= 0.001,
+            }
+            assert!(!same_color(&ordinary, original, distant, Some(true)), "even an identified echo must respect channel {channel}'s tolerance");
+        }
+        let rounded_trip = Srgba::rgb(0.50005, 0.50005, 0.50005).with_alpha(0.50005);
+        assert!(same_color(&ordinary, original, rounded_trip, None), "small round trips within every displayed channel's bucket remain echoes");
+        assert!(same_color(&exact, original, original, Some(true)));
+        assert!(same_color(&exact, original, original, None));
+        assert!(!same_color(&exact, original, original, Some(false)));
+        assert!(!same_color(&ordinary, original, original, Some(false)));
+        assert!(!same_color(&ordinary, original, Srgba { r: f32::NAN, ..original }, Some(true)));
+    }
 }

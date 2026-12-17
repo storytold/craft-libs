@@ -7,7 +7,7 @@ use craft_behavior::{Cursor, CursorBadge, CursorIcon, PaintedCursor, SelectionCh
 use craft_layers::testing;
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::panel::{
-    LayerDrop, LayerPosition, LayerSelect, LayersDrag, LayersEvent, LayersFooterButton, LayersPanel, MaskMove, MenuTarget,
+    LayerDrop, LayerMove, LayerPosition, LayerSelect, LayersDrag, LayersEvent, LayersFooterButton, LayersPanel, MaskMove, MenuTarget,
 };
 use craft_layers::ui::tree::{LayerPart, LayerRowKey, LayerTree as _};
 use craft_theme::LabelColor;
@@ -90,6 +90,28 @@ fn drag_onto(fixture: &mut Fixture, from: Pos2, onto: &str) {
     drag_to(fixture, from, to);
 }
 
+/// Dragging a layer or group by its main thumbnail reorders the row as dragging its label does.
+#[trial]
+fn layer_and_group_thumbnails_drag_their_rows() {
+    for (id, target_id) in [(1, 8), (MASKED, 8), (8, 5)] {
+        let (mut fixture, seen, _) = rig();
+        let from = thumb(&fixture, id, LayerPart::Pixels);
+        let target = node(&fixture, &FakeLayers::sample().info(&target_id).name).rect;
+        let to = Pos2::new(target.center().x, target.top() + target.height() * 0.2);
+        drag_to(&mut fixture, from, to);
+
+        let moves: Vec<_> = seen
+            .borrow_mut()
+            .drain(..)
+            .filter_map(|event| match event {
+                LayersEvent::Drop(EditEvent::Set { after: LayerDrop::Layers(mv), .. }) => Some(mv),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(moves, [LayerMove::new(vec![id], target_id, LayerPosition::Before, false)]);
+    }
+}
+
 /// The host payload drops among the events reported since the last call: the layer, the place and the copy flag.
 fn host_drops(seen: &Seen) -> Vec<(u32, LayerPosition, bool)> {
     seen.borrow_mut()
@@ -137,6 +159,117 @@ fn a_mask_thumbnail_dropped_on_another_layer_moves_the_mask_there() {
     assert_eq!(mask_drops(&seen), [MaskMove::new(MASKED, LayerPart::LayerMask, 4, true)], "Alt copies");
     drag_onto(&mut fixture, from, "Levels 1");
     assert_eq!(mask_drops(&seen), [], "Levels 1 has a layer mask already");
+}
+
+/// The mask releases among the events reported since the last call: the layer, the mask and the row's layer, with
+/// whether a drop was reported too.
+fn mask_releases(seen: &Seen) -> (Vec<(u32, LayerPart, u32)>, bool) {
+    let events: Vec<_> = seen.borrow_mut().drain(..).collect();
+    let dropped = events.iter().any(|event| matches!(event, LayersEvent::Drop(_)));
+    let releases = events
+        .into_iter()
+        .filter_map(|event| match event {
+            LayersEvent::MaskReleased { layer, part, over, .. } => Some((layer, part, over)),
+            _ => None,
+        })
+        .collect();
+    (releases, dropped)
+}
+
+/// A mask thumbnail released over a row with no drop, onto its own row or onto a row that takes no mask, reports the
+/// mask and that row; a drop that is taken reports only the drop.
+#[trial]
+fn a_mask_thumbnail_released_over_a_row_without_a_drop_reports_its_mask() {
+    let (mut fixture, seen, _) = rig();
+    let from = mask_thumb(&fixture, MASKED);
+    seen.borrow_mut().clear();
+    drag_onto(&mut fixture, from, "Masked");
+    assert_eq!(mask_releases(&seen), (vec![(MASKED, LayerPart::LayerMask, MASKED)], false), "onto its own row");
+    drag_onto(&mut fixture, from, "Levels 1");
+    assert_eq!(mask_releases(&seen), (vec![(MASKED, LayerPart::LayerMask, 5)], false), "Levels 1 has a layer mask already");
+    drag_onto(&mut fixture, from, "Title");
+    assert_eq!(mask_releases(&seen), (vec![], true), "Title takes the mask");
+    // The release counts where the button went up, though the pointer moves on in the same frame.
+    let own = node(&fixture, "Masked").center();
+    let beside = Pos2::new(PANEL.x + 40.0, own.y);
+    fixture.drag_hold_at(from, own - from);
+    fixture.frame(vec![pointer::release(own), pointer::moved(beside)]).idle(2);
+    assert_eq!(mask_releases(&seen), (vec![(MASKED, LayerPart::LayerMask, MASKED)], false), "released on its own row, then moved away");
+    fixture.drag_hold_at(from, beside - from);
+    fixture.frame(vec![pointer::release(beside), pointer::moved(own)]).idle(2);
+    assert_eq!(mask_releases(&seen), (vec![], false), "released beside the panel, then moved onto its own row");
+}
+
+/// A mask thumbnail drag released away from the rows, or cancelled with Escape over a row, reports no release.
+#[trial]
+fn a_mask_thumbnail_drag_away_from_the_rows_or_escaped_reports_no_release() {
+    let (mut fixture, seen, _) = rig();
+    let from = mask_thumb(&fixture, MASKED);
+    let own = node(&fixture, "Masked").center();
+    seen.borrow_mut().clear();
+    drag_to(&mut fixture, from, Pos2::new(PANEL.x + 40.0, own.y));
+    assert_eq!(mask_releases(&seen), (vec![], false), "released beside the panel");
+    fixture.drag_hold_at(from, own - from);
+    fixture.key(egui::Key::Escape, Modifiers::NONE).idle(2);
+    fixture.release_at(own).idle(2);
+    assert_eq!(mask_releases(&seen), (vec![], false), "Escape over its own row");
+}
+
+/// A mask thumbnail released after the pointer left the window reports no release, though the drag runtime keeps the last
+/// place the pointer was in it.
+#[trial]
+fn a_mask_thumbnail_released_outside_the_window_reports_no_release() {
+    let (mut fixture, seen, _) = rig();
+    let from = mask_thumb(&fixture, MASKED);
+    let own = node(&fixture, "Masked").center();
+    seen.borrow_mut().clear();
+    fixture.drag_hold_at(from, own - from);
+    fixture.frame(vec![pointer::gone()]);
+    fixture.frame(vec![pointer::gone()]).idle(2);
+    fixture.frame(vec![pointer::release(own), pointer::gone()]).idle(2);
+    assert_eq!(mask_releases(&seen), (vec![], false), "released after the pointer left the window");
+}
+
+/// A mask thumbnail released over its own row with the pointer leaving in the same frame (a touch lift) still reports it.
+#[trial]
+fn a_mask_thumbnail_lifted_over_a_row_reports_its_mask() {
+    let (mut fixture, seen, _) = rig();
+    let from = mask_thumb(&fixture, MASKED);
+    let own = node(&fixture, "Masked").center();
+    seen.borrow_mut().clear();
+    fixture.drag_hold_at(from, own - from);
+    fixture.frame(vec![pointer::release(own), pointer::gone()]).idle(2);
+    assert_eq!(mask_releases(&seen), (vec![(3, LayerPart::LayerMask, 3)], false), "lifted over its own row");
+}
+
+/// A mask thumbnail released over a floating area that covers its own row reports no release for the row underneath.
+#[trial]
+fn a_mask_thumbnail_released_over_an_overlay_reports_no_release() {
+    let (seen, over): (Seen, Rc<std::cell::Cell<Option<Rect>>>) = (Rc::default(), Rc::default());
+    let (sink, cover) = (Rc::clone(&seen), Rc::clone(&over));
+    let tree = Tracked::new(FakeLayers::sample());
+    let area = egui::Id::unique("cover");
+    let mut fixture = Fixture::new(move |ui| {
+        let out = LayersPanel::new(&tree).show(ui);
+        sink.borrow_mut().extend(out.events);
+        if let Some(rect) = cover.get() {
+            egui::Area::new(area).order(egui::Order::Foreground).fixed_pos(rect.min).show(ui.ctx(), |ui| {
+                ui.allocate_exact_size(rect.size(), egui::Sense::click_and_drag());
+            });
+        }
+    });
+    fixture.room(PANEL);
+    fixture.settle();
+    let from = mask_thumb(&fixture, MASKED);
+    let own = node(&fixture, "Masked").center();
+    seen.borrow_mut().clear();
+    drag_to(&mut fixture, from, own);
+    assert_eq!(mask_releases(&seen), (vec![(MASKED, LayerPart::LayerMask, MASKED)], false), "nothing over the row");
+    over.set(Some(Rect::from_center_size(own, Vec2::new(120.0, 40.0))));
+    fixture.idle(3);
+    fixture.drag_hold_at(from, own - from);
+    fixture.release_at(own).idle(2);
+    assert_eq!(mask_releases(&seen), (vec![], false), "released over the overlay");
 }
 
 /// A drag from another panel's row, whose `ListDrag` the target panel takes as the host's payload, is reported with the
@@ -297,6 +430,62 @@ fn a_right_click_below_the_rows_opens_the_menu_of_the_empty_space() {
     right_click(&mut fixture, Pos2::new(last.center().x, last.bottom() + 20.0));
     assert_eq!(asked.borrow().last(), Some(&MenuTarget::new(None)), "the host's menu is asked for the empty space");
     assert!(!seen.borrow().iter().any(|event| matches!(event, LayersEvent::Select(_))), "the selection is left alone");
+}
+
+/// A right-click that moves before its release asks for no row's menu; the menu it still opens never acts on the row
+/// right-clicked before (photocraft#23501: a moved right-click on a layer opened its group's menu, whose Label Color
+/// coloured the group).
+#[trial]
+fn a_moved_right_click_never_opens_the_previous_rows_menu() {
+    let (mut fixture, seen, asked) = rig();
+    let group = node(&fixture, "Group 1").center();
+    right_click(&mut fixture, group);
+    assert_eq!(asked.borrow().last().and_then(|target| target.row.clone()), Some(LayerRowKey::Layer(1)), "the group's menu opened");
+    fixture.key(egui::Key::Escape, Modifiers::NONE).settle();
+    assert!(fixture.by_label("Rename Layer…").is_none(), "Escape closed the group's menu");
+    seen.borrow_mut().clear();
+
+    let title = node(&fixture, "Title").center();
+    let moved = title + Vec2::new(12.0, 0.0);
+    fixture.frame(vec![pointer::moved(title)]);
+    fixture.frame(vec![pointer::secondary(title, true)]);
+    fixture.frame(vec![pointer::moved(moved)]);
+    fixture.frame(vec![pointer::secondary(moved, false)]);
+    fixture.idle(3);
+    // Whatever menu the release opened, its colour must not reach the group.
+    if let Some(submenu) = fixture.by_label("Label Color") {
+        fixture.click(&submenu).idle(3);
+        let red = node(&fixture, "Red");
+        fixture.click(&red).idle(2);
+    }
+    assert!(
+        !seen.borrow().iter().any(|event| matches!(event, LayersEvent::LabelColor { rows, .. } if rows.contains(&1))),
+        "no colour reaches the group"
+    );
+}
+
+/// A right-click on another row while a row's menu is open opens that row's menu: the close of the menu it replaces
+/// doesn't drop the new row's target.
+#[trial]
+fn a_right_click_on_another_row_with_a_menu_open_opens_that_rows_menu() {
+    let (mut fixture, seen, _) = rig();
+    let group = node(&fixture, "Group 1").center();
+    right_click(&mut fixture, group);
+    let title = node(&fixture, "Title").center();
+    right_click(&mut fixture, title);
+    let submenu = node(&fixture, "Label Color");
+    fixture.click(&submenu).idle(3);
+    let red = node(&fixture, "Red");
+    fixture.click(&red).idle(2);
+    let picked: Vec<Vec<u32>> = seen
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            LayersEvent::LabelColor { rows, .. } => Some(rows.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(picked, [vec![4]], "the colour reaches the row right-clicked last");
 }
 
 /// The `fx` badge drags every effect of its layer onto another layer, Alt copies; a click on it selects the row.

@@ -39,8 +39,8 @@ use std::io::Write;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
-use web_time::SystemTime;
 
+use craft_host::time::SystemTime;
 use log::LevelFilter;
 
 /// How many previous logs are kept (`<app>.1.log` … `<app>.<KEEP>.log`), and how many
@@ -201,6 +201,21 @@ fn open_lock(path: &Path) -> std::io::Result<File> {
     OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)
 }
 
+/// A lock file that is unlocked when dropped; unlocking a file whose lock this process did not
+/// take has no effect. Closing the file alone does not release a Unix lock while another copy of
+/// its descriptor is open, such as the copy a child process holds while another thread starts it,
+/// and a later start in this process would then find the log in use.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+struct HeldFile(File);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for HeldFile {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Take `file`'s lock without waiting: `Ok(true)` holds it, `Ok(false)` when another holder has it.
 #[cfg(not(target_arch = "wasm32"))]
 fn try_hold(file: &File) -> std::io::Result<bool> {
@@ -214,12 +229,12 @@ fn try_hold(file: &File) -> std::io::Result<bool> {
 #[cfg(not(target_arch = "wasm32"))]
 fn rotate_locked(dir: &Path, names: LogNames) -> std::io::Result<LogFile> {
     prune_instance_logs(dir, names, None);
-    let owner = open_lock(&dir.join(names.owner_lock()))?;
-    let state = try_hold(&owner);
+    let owner = HeldFile(open_lock(&dir.join(names.owner_lock()))?);
+    let state = try_hold(&owner.0);
     if let Ok(false) = state {
         let pid = std::process::id();
-        let lock = open_lock(&dir.join(names.instance_lock(pid)))?;
-        let state = try_hold(&lock);
+        let lock = HeldFile(open_lock(&dir.join(names.instance_lock(pid)))?);
+        let state = try_hold(&lock.0);
         // Another logger in this process writes the file. Appending without the lock would let a
         // later start move the file aside, and prune it, while this logger still writes to it.
         if let Ok(false) = state {
@@ -413,14 +428,14 @@ fn prune_instance_logs(dir: &Path, names: LogNames, protected: Option<&Path>) {
     let own = std::process::id();
     for entry in entries.flatten() {
         if entry.file_name().to_str().is_some_and(|n| names.is_retired_log(n)) {
-            let modified = entry.metadata().and_then(|m| m.modified()).unwrap_or(web_time::UNIX_EPOCH);
+            let modified = entry.metadata().and_then(|m| m.modified()).unwrap_or(craft_host::time::UNIX_EPOCH);
             retired.push((modified, entry.path()));
             continue;
         }
         let Some(pid) = entry.file_name().to_str().and_then(|n| names.instance_pid(n)).filter(|&pid| pid != own) else { continue };
         // A missing lock file means nobody holds it; an unknown lock state counts as running.
         let running = match OpenOptions::new().read(true).write(true).open(dir.join(names.instance_lock(pid))) {
-            Ok(lock) => !try_hold(&lock).unwrap_or(false),
+            Ok(lock) => !try_hold(&HeldFile(lock).0).unwrap_or(false),
             Err(_) => false,
         };
         // A restart marker younger than a minute means a Unix `exec` replacement is about to reopen
@@ -428,7 +443,7 @@ fn prune_instance_logs(dir: &Path, names: LogNames, protected: Option<&Path>) {
         // replacement never started, and its log is pruned like any other.
         let restarting = marker_is_fresh(&dir.join(names.restart_marker(pid)));
         if !running && !restarting {
-            let modified = entry.metadata().and_then(|m| m.modified()).unwrap_or(web_time::UNIX_EPOCH);
+            let modified = entry.metadata().and_then(|m| m.modified()).unwrap_or(craft_host::time::UNIX_EPOCH);
             finished.push((modified, pid));
         }
     }
@@ -518,7 +533,7 @@ impl Sink {
 /// [`craft_i18n::DateTime::from_unix`], which also converts years past chrono's range.
 pub fn timestamp(t: SystemTime) -> String {
     // pc: apps/photocraft/src/logging.rs:96
-    let since = t.duration_since(web_time::UNIX_EPOCH).unwrap_or_default();
+    let since = t.duration_since(craft_host::time::UNIX_EPOCH).unwrap_or_default();
     let secs = i64::try_from(since.as_secs()).unwrap_or(i64::MAX);
     let at = craft_i18n::DateTime::from_unix(secs, craft_i18n::TimeZone::Utc);
     let (y, m, d) = (at.date.year, at.date.month, at.date.day);
@@ -543,7 +558,7 @@ pub struct LogFile {
     pub file: File,
     /// The held lock that marks `path` as in use, until the logger is dropped; `None` where the
     /// file system has no locks.
-    owner: Option<File>,
+    owner: Option<HeldFile>,
     /// The new run appends to an earlier run's instance log that could not be moved aside.
     append_fallback: bool,
 }
@@ -563,7 +578,7 @@ pub fn rotate(dir: &Path, names: LogNames) -> std::io::Result<LogFile> {
     // pc: apps/photocraft/src/logging.rs:177 (rotate_locked :186, prune_instance_logs :214)
     std::fs::create_dir_all(dir)?;
     // Waits only for another start's few file operations; without locking support, go on.
-    let guard = open_lock(&dir.join(ROTATE_LOCK)).ok().filter(|g| g.lock().is_ok());
+    let guard = open_lock(&dir.join(ROTATE_LOCK)).ok().filter(|g| g.lock().is_ok()).map(HeldFile);
     let log = rotate_locked(dir, names);
     drop(guard);
     log
@@ -687,7 +702,7 @@ pub struct AppLogger {
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 struct HeldLock {
-    file: File,
+    file: HeldFile,
     /// The owner lock of `<app>.log`, which [`AppLogger::hand_over`] unlocks; an instance lock of
     /// `<app>-<pid>.log` stays held.
     shared: bool,
@@ -790,7 +805,7 @@ impl AppLogger {
             return;
         }
         if held.shared {
-            let _ = held.file.unlock();
+            let _ = held.file.0.unlock();
         } else if let Some(marker) = &held.restart {
             // Without the marker the replacement moves this log aside to `<app>-<pid>.<n>.log`
             // and starts a new one, so no records are lost.
@@ -817,7 +832,7 @@ impl AppLogger {
                 true
             }
             Some(held) if held.handed_over => {
-                let taken = try_hold(&held.file).unwrap_or(false);
+                let taken = try_hold(&held.file.0).unwrap_or(false);
                 held.handed_over = !taken;
                 taken
             }

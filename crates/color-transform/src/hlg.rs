@@ -53,8 +53,9 @@ fn finite(v: f32) -> f32 {
 }
 
 /// The BT.2100 HLG OOTF of one display: scene light E (HLG 100% = 1) to display light relative
-/// to the display's peak, Fd = E · Ys^(γ−1), with Ys = 0.2627 R + 0.6780 G + 0.0593 B and γ the
-/// display's [`hlg_system_gamma`]. [`apply_inverse`](Self::apply_inverse) takes display light
+/// to the display's peak, Fd = E · Ys^(γ−1), with Ys = 0.2627 R + 0.6780 G + 0.0593 B (or the
+/// weights given to [`with_weights`](Self::with_weights)) and γ the display's
+/// [`hlg_system_gamma`]. [`apply_inverse`](Self::apply_inverse) takes display light
 /// back with the same weights and gamma. A shader runs the same OOTF with
 /// [`weights`](Self::weights) and [`exponent`](Self::exponent), and its inverse with
 /// [`inverse_exponent`](Self::inverse_exponent).
@@ -71,9 +72,17 @@ impl Ootf {
     pub fn new(display_peak_nits: f64) -> Ootf {
         // BT.2100 weighs the OOTF's luminance with BT.2020's luma coefficients.
         let (kr, kb) = Matrix::Bt2020Ncl.kr_kb();
+        Ootf::with_weights(display_peak_nits, [kr, 1.0 - kr - kb, kb])
+    }
+
+    /// The OOTF of a display of nominal peak luminance `display_peak_nits` (cd/m²), with the
+    /// luminance weighed by `weights` (R, G and B) instead of BT.2020's: for light on other
+    /// primaries, such as HLG on BT.709 primaries, whose luminance takes those primaries'
+    /// weights. The peak reads as [`hlg_system_gamma`] says, and the weights are used as given.
+    pub fn with_weights(display_peak_nits: f64, weights: [f32; 3]) -> Ootf {
         let gamma = hlg_system_gamma(display_peak_nits);
         Ootf {
-            weights: [kr, 1.0 - kr - kb, kb],
+            weights,
             exponent: (gamma - 1.0) as f32,
             // Both exponents come from the one gamma, so neither direction can drift from the
             // other. A peak far below 1 cd/m² takes the gamma so near 0 that (1 − γ)/γ is
@@ -88,7 +97,8 @@ impl Ootf {
         *SDR.get_or_init(|| Ootf::new(SDR_PEAK_NITS))
     }
 
-    /// The BT.2020 luminance weights of R, G and B.
+    /// The luminance weights of R, G and B: BT.2020's, or those given to
+    /// [`with_weights`](Self::with_weights).
     pub fn weights(&self) -> [f32; 3] {
         self.weights
     }
@@ -107,8 +117,9 @@ impl Ootf {
         self.inverse_exponent
     }
 
-    /// One pixel of scene light on BT.2020 primaries to display light, 1.0 = the display's peak.
-    /// Every channel is scaled by the same gain, so the light keeps its chromaticity.
+    /// One pixel of scene light on the primaries [`weights`](Self::weights) are for, to display
+    /// light, 1.0 = the display's peak. Every channel is scaled by the same gain, so the light
+    /// keeps its chromaticity.
     ///
     /// Light whose luminance is at or below 0 is black: below 1000 cd/m² the exponent is
     /// negative, and the gain there would be infinite or undefined. A channel that is NaN reads
@@ -118,13 +129,14 @@ impl Ootf {
         self.scale_by_luminance(light, self.exponent)
     }
 
-    /// One pixel of display light on BT.2020 primaries, 1.0 = the display's peak, back to scene
-    /// light (HLG 100% = 1): E = Fd · Yd^((1−γ)/γ), with Yd the luminance of Fd by the same
-    /// weights. It undoes [`apply`](Self::apply) to within f32 rounding for light whose luminance
-    /// is above 0, on a display with a peak of at least about 1 cd/m² and light that neither
-    /// overflows f32 nor is read as finite (see below): at an extreme peak or at the end of f32's
-    /// range the round trip can lose information, and only the finite result is promised. Nothing
-    /// is clamped, so light above the display's peak gives scene light above HLG 100%.
+    /// One pixel of display light on the primaries [`weights`](Self::weights) are for,
+    /// 1.0 = the display's peak, back to scene light (HLG 100% = 1): E = Fd · Yd^((1−γ)/γ), with
+    /// Yd the luminance of Fd by the same weights. It undoes [`apply`](Self::apply) to within f32
+    /// rounding for light whose luminance is above 0, on a display with a peak of at least about
+    /// 1 cd/m² and light that neither overflows f32 nor is read as finite (see below): at an
+    /// extreme peak or at the end of f32's range the round trip can lose information, and only
+    /// the finite result is promised. Nothing is clamped, so light above the display's peak gives
+    /// scene light above HLG 100%.
     ///
     /// Light whose luminance is at or below 0 is black: `apply` gives no light there but black,
     /// and the gain there would be infinite or undefined. A channel that is NaN reads as 0
@@ -136,7 +148,8 @@ impl Ootf {
     }
 
     /// Both directions of the OOTF: every channel of `light`, read as [`finite`], scaled by its
-    /// BT.2020 luminance to the power `exponent`, or black when that luminance is not above 0.
+    /// luminance under [`weights`](Self::weights) to the power `exponent`, or black when that
+    /// luminance is not above 0.
     #[inline]
     fn scale_by_luminance(&self, light: [f32; 3], exponent: f32) -> [f32; 3] {
         let e = light.map(finite);
@@ -350,6 +363,30 @@ mod tests {
             for fd in display.iter().copied() {
                 let back = ootf.apply(ootf.apply_inverse(fd));
                 assert!(close(back, fd.map(f64::from), tolerance(fd)), "{peak}, display light {fd:?}: {back:?}");
+            }
+        }
+    }
+
+    /// Built with other weights, both directions scale light by its luminance under those
+    /// weights. BT.709's and P3's give saturated light a luminance far from BT.2020's.
+    #[test]
+    fn both_directions_weigh_the_luminance_with_the_weights_given() {
+        let model = |weights: [f32; 3], light: [f32; 3], exponent: f64| {
+            let y: f64 = (0..3).map(|i| f64::from(weights[i]) * f64::from(light[i])).sum();
+            light.map(|v| f64::from(v) * y.powf(exponent))
+        };
+        for weights in [[0.2126, 0.7152, 0.0722], [0.2290, 0.6917, 0.0793]] {
+            for peak in PEAKS {
+                let (ootf, gamma) = (Ootf::with_weights(peak, weights), hlg_system_gamma(peak));
+                for light in [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.6, 0.3, 0.1], [12.0, 4.0, 1.5]] {
+                    for (got, want) in [
+                        (ootf.apply(light), model(weights, light, gamma - 1.0)),
+                        (ootf.apply_inverse(light), model(weights, light, (1.0 - gamma) / gamma)),
+                    ] {
+                        let tolerance = 1e-5 * want.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
+                        assert!(close(got, want, tolerance), "{weights:?}, {peak}, {light:?}: {got:?} vs {want:?}");
+                    }
+                }
             }
         }
     }
