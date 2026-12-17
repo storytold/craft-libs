@@ -103,6 +103,26 @@ fn a_shared_strip_row_narrows_strips_to_their_least_width_then_scrolls() {
     assert_ne!(rects.borrow()[29], Rect::NOTHING, "scrolling reaches the last strip");
 }
 
+/// Strips that start past the view at their full width come into it as the row narrows: they narrow with the others,
+/// so a fresh row lays its strips side by side at every width, and whole in any that holds them at their least.
+#[trial]
+fn strips_that_narrowing_brings_into_view_narrow_too() {
+    let (_wide, wide, _) = row_fixture(8, 5000.0);
+    let (_least, least, _) = row_fixture(1, 1.0);
+    let gap = wide.borrow()[1].left() - wide.borrow()[0].right();
+    let holds = 8.0 * least.borrow()[0].width() + 7.0 * gap;
+    for width in (300..=840).step_by(30) {
+        let width = width as f32;
+        let (_row, rects, _) = row_fixture(8, width);
+        let rects = rects.borrow();
+        let shown: Vec<Rect> = rects.iter().copied().filter(|rect| *rect != Rect::NOTHING).collect();
+        assert!(shown.windows(2).all(|pair| pair[0].right() <= pair[1].left()), "strips do not overlap in {width}: {shown:?}");
+        if width > holds + 1.0 {
+            assert!(shown.len() == 8 && shown[7].right() <= width, "eight strips fit in {width}: {shown:?}");
+        }
+    }
+}
+
 #[trial]
 fn a_strip_row_runs_only_the_strips_in_view() {
     let (mut sixty, _, runs60) = row_fixture(60, 400.0);

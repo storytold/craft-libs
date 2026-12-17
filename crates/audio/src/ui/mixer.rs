@@ -3,7 +3,7 @@
 use craft_ui::buttons::ControlPlace;
 use craft_ui::contract::{BodyCx, Gap, Lazy, LeastHeight, LeastWidth, Pattern, Props, Show as _, ShowContainer as _, Sizing};
 use craft_ui::display::{Divider, Elide, Text};
-use craft_ui::layout::{RowAlign, SectionGroup};
+use craft_ui::layout::{RowAlign, RowUnitCount, SectionGroup};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::runtime::env::{Env, Label, with_env};
 use craft_ui::style::SurfaceKind;
@@ -229,14 +229,28 @@ impl StripRow {
         let estimate = Env::of(ui).tokens.size.length.field.md;
         // The strips are as tall as the row's room: in a body scrolling along y, the view's height or the strips' need,
         // whichever is taller.
-        let row = Row::new().label(self.label).gap(Gap::Tight).sizing(if self.share { Sizing::Fill } else { Sizing::FillHeight });
-        row.show(ui, |ui, _| {
-            // The strips share each section's height, so their faders start level whatever sections a strip lacks.
-            SectionGroup::scope(ui, "sections", |ui| {
-                for (index, id) in ids.iter().enumerate() {
-                    Lazy::new(id, estimate).show(ui, |ui| strips(ui, index));
+        let share = self.share;
+        let row = Row::new().label(self.label).gap(Gap::Tight).sizing(if share { Sizing::Fill } else { Sizing::FillHeight });
+        // Strips that share the row count at the width they ask for. Counted in what is left of the line, the strip at
+        // the view's end would count at its least and keep it while the others shared out the room it gave up.
+        with_env(
+            ui,
+            |overrides| {
+                if share {
+                    overrides.values.set(RowUnitCount::Asked);
                 }
-            });
-        });
+            },
+            |ui| {
+                row.show(ui, |ui, _| {
+                    // The strips share each section's height, so their faders start level whatever sections a strip
+                    // lacks.
+                    SectionGroup::scope(ui, "sections", |ui| {
+                        for (index, id) in ids.iter().enumerate() {
+                            Lazy::new(id, estimate).show(ui, |ui| strips(ui, index));
+                        }
+                    });
+                });
+            },
+        );
     }
 }

@@ -77,6 +77,9 @@ pub(crate) struct View {
     /// The content runs in a unit its row counts in no room along x (`layout::counts_in_no_room`): what the view shows
     /// bounds nothing there.
     pub(crate) no_room_x: bool,
+    /// How far past the view's end along x a child counts as in view: a shrinking row that scrolls counts the children
+    /// its narrowing brings into view (`layout::body::run_shrinking`). 0 everywhere else.
+    pub(crate) reach: f32,
 }
 
 /// The reveal geometry of a fitting strip row, kept across nested layout rooms.
@@ -123,6 +126,22 @@ impl View {
     /// them it takes nothing: its content gives its width there once it ran, so a guess never widens the content.
     pub(crate) fn estimate(&self, along: f32) -> Vec2 {
         Vec2::new(if self.axes.0 { along } else { 0.0 }, if self.axes.1 { along } else { 0.0 })
+    }
+
+    /// How far past the view's end along x `rect` starts; negative when it starts before the end.
+    pub(crate) fn past_end(&self, rect: Rect) -> f32 {
+        if self.rtl { self.rect.min.x - rect.max.x } else { rect.min.x - self.rect.max.x }
+    }
+
+    /// The rect a child that meets it runs in: the view, with its `reach`.
+    fn reached(&self) -> Rect {
+        let mut rect = self.rect;
+        if self.rtl {
+            rect.min.x -= self.reach;
+        } else {
+            rect.max.x += self.reach;
+        }
+        rect
     }
 
     /// The view moved by `offset`, with its area.
@@ -737,12 +756,15 @@ pub(crate) fn decide(
         let kind = usize::from(!sizing);
         // A skipped child takes this kind of run's extent in flow; one the other kind of run showed last takes that one.
         let size = entry.sizes[kind].or(entry.sizes[1 - kind]).map_or(estimate, |measured| measured.size);
-        let cached = entry.decided.filter(|(decided_in, _)| *decided_in == pass_nr && !recheck).map(|(_, skip)| skip);
+        // A sweep that reaches past the view decides for itself alone: the children it brings in were skipped earlier in
+        // the pass, and the sweeps after it decide where the row then places them.
+        let reaches = view.reach > 0.0;
+        let cached = entry.decided.filter(|(decided_in, _)| *decided_in == pass_nr && !recheck && !reaches).map(|(_, skip)| skip);
         let skip = cached.unwrap_or_else(|| {
             let shown = entry.sizes[1].or(entry.sizes[0]).map_or(estimate, |measured| measured.size);
             let focus = entry.focus.stop_ids().any(|stop| targets.contains(&Some(stop)));
             let remeasure = sizing && entry.measure_wrap_in.is_some_and(|requested| frame.saturating_sub(requested) <= 1);
-            !remeasure && !focus && !at(shown).into_iter().flatten().any(|rect| rect.intersects(view.rect))
+            !remeasure && !focus && !at(shown).into_iter().flatten().any(|rect| rect.intersects(view.reached()))
         });
         let centered = || {
             last_measurement(entry, pass_nr)
@@ -751,7 +773,9 @@ pub(crate) fn decide(
         };
         let promoted = skip && wrapping_line_visible(centered());
         let skip = skip && !promoted;
-        if cached != Some(skip) {
+        if reaches {
+            entry.decided = None;
+        } else if cached != Some(skip) {
             entry.decided = Some((pass_nr, skip));
         }
         if skip {

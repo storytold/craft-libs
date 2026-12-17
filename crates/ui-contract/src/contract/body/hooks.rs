@@ -2164,6 +2164,7 @@ impl BodyHooks<'_> {
             whole_rows,
             rtl,
             no_room_x: false,
+            reach: 0.0,
         };
         // Only the run that lays the content out for the view places its children; a measure lays it out for its
         // own question.
