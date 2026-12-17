@@ -17,7 +17,7 @@ use egui::Ui;
 
 use super::Titles;
 use super::detail::{binding_text, label_of, new_shortcut};
-use super::table::stamp_of;
+use super::table::{row_keys, stamp_of};
 use crate::shortcuts::rows::Line;
 use crate::shortcuts::state::{DialogState, Env};
 
@@ -105,7 +105,8 @@ fn commands(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
     let labels: Vec<String> = rows.iter().map(|(label, _)| label.clone()).collect();
     let at = state.selected.as_ref().and_then(|selected| commands.iter().position(|command| command == selected));
     let mut selection = Selection::new(at.into_iter().collect(), at, at);
-    let stamp = stamp_of(&state.area, &state.query, &format!("{:?}", state.filter));
+    let order = row_keys(&state.lines(env).lines).map(str::to_owned).collect::<Vec<_>>();
+    let stamp = stamp_of(&state.area, &state.query, &format!("{:?}", state.filter), order.iter().map(String::as_str));
     // A category of the app's own that holds no command says so; a search that found nothing says that instead.
     let empty = if state.lines(env).category_empty { words.no_commands_in_this_category_yet.clone() } else { words.no_matching_commands.clone() };
     let out = List::<usize>::new(words.commands.clone())

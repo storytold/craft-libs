@@ -706,7 +706,7 @@ pub(super) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogS
     let mut selection = Selection::new(position.into_iter().collect(), position, position);
     let reveal = if state.reveal { position } else { None };
     let source = Lines(&built.lines);
-    let stamp = stamp_of(&state.area, &state.query, &format!("{:?}", state.filter));
+    let stamp = stamp_of(&state.area, &state.query, &format!("{:?}", state.filter), row_keys(&built.lines));
     // An app's own category with no commands of its own says so; a query or filter that left nothing says that instead.
     let empty = if built.category_empty { words.no_commands_in_this_category_yet.clone() } else { words.no_matching_commands.clone() };
     let mut table = ShortcutTable::new(words.commands.clone(), columns, &built.lines)
@@ -808,13 +808,25 @@ fn apply(env: &mut Env<'_>, state: &mut DialogState, now: f64, lines: &[Line], o
     }
 }
 
-/// Identifies what the rows are, so the lead starts over when the area, the filter or the query changes.
-pub(super) fn stamp_of(area: &AreaId, query: &str, filter: &str) -> u64 {
+/// The command keys of `lines`' rows, in order, for [`stamp_of`].
+pub(super) fn row_keys(lines: &[Line]) -> impl Iterator<Item = &str> {
+    lines.iter().filter_map(|line| match line {
+        Line::Row(row) => Some(row.key.as_str()),
+        _ => None,
+    })
+}
+
+/// Identifies what the rows are, so the lead starts over when the area, the filter, the query or the rows' order changes.
+pub(super) fn stamp_of<'a>(area: &AreaId, query: &str, filter: &str, rows: impl IntoIterator<Item = &'a str>) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     area_key(area).hash(&mut hasher);
     query.hash(&mut hasher);
     filter.hash(&mut hasher);
+    // The commands in the order shown: a new display order (`Area::order_by`) moves rows under a lead kept by index.
+    for key in rows {
+        key.hash(&mut hasher);
+    }
     hasher.finish()
 }
 
