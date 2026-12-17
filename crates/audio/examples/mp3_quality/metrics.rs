@@ -21,8 +21,30 @@ pub struct Scores {
     pub pre_echo_db: Option<f64>,
     /// Signal-to-noise ratio of the side signal `(L - R) / 2`, dB.
     pub side_snr_db: Option<f64>,
-    /// Highest frequency, Hz, up to which the decoded spectrum stays within 10 dB of the input.
-    pub cutoff_hz: Option<f64>,
+    /// How a stereo image changed: mid and side energy, and the left/right correlation.
+    pub stereo: Option<Stereo>,
+    /// Up to where the decoded spectrum stays within 10 dB of the input.
+    pub cutoff: Option<Cutoff>,
+}
+
+/// The stereo image before and after: energy changes of mid `(L + R) / 2` and side `(L - R) / 2`
+/// (decoded over reference, dB; below 0 the component lost energy), and the normalised
+/// left/right correlation of the reference and of the decoded audio (1 is mono, 0 unrelated).
+pub struct Stereo {
+    pub mid_change_db: f64,
+    pub side_change_db: f64,
+    pub corr_reference: f64,
+    pub corr_decoded: f64,
+}
+
+/// The effective low-pass, as far as the input lets it be measured.
+pub enum Cutoff {
+    /// The decoded level falls more than 10 dB below the input's above this frequency, Hz.
+    At(f64),
+    /// Every band in which the input carries usable energy passed; the last one is this, Hz.
+    AtLeast(f64),
+    /// The first band with usable input energy, at this frequency (Hz), already failed.
+    Below(f64),
 }
 
 /// The lag (in samples, `0..max`) at which `decoded` best matches `reference`: the encoder and
@@ -58,11 +80,24 @@ pub fn score(reference: &[Vec<f32>], decoded: &[Vec<f32>], rate: u32, onsets: &[
         let (rs, ds) = (side(l, r), side(dl, dr));
         let e: f64 = rs.iter().zip(&ds).map(|(a, b)| (f64::from(*b) - f64::from(*a)).powi(2)).sum();
         s.side_snr_db = Some(db(energy(&rs) / e.max(1e-30)));
+        let mid = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(p, q)| (p + q) * 0.5).collect::<Vec<f32>>();
+        s.stereo = Some(Stereo {
+            mid_change_db: db(energy(&mid(dl, dr)) / energy(&mid(l, r)).max(1e-30)),
+            side_change_db: db(energy(&ds) / energy(&rs).max(1e-30)),
+            corr_reference: correlation(l, r),
+            corr_decoded: correlation(dl, dr),
+        });
     }
     if cutoff {
-        s.cutoff_hz = Some(cutoff_hz(&reference[0], &decoded[0], rate));
+        s.cutoff = Some(cutoff_hz(&reference[0], &decoded[0], rate));
     }
     s
+}
+
+/// Normalised correlation of two channels at lag 0.
+fn correlation(a: &[f32], b: &[f32]) -> f64 {
+    let ab: f64 = a.iter().zip(b).map(|(p, q)| f64::from(*p) * f64::from(*q)).sum();
+    ab / (energy(a) * energy(b)).sqrt().max(1e-30)
 }
 
 fn energy(x: &[f32]) -> f64 {
@@ -175,8 +210,10 @@ fn spread(sig: &[f64]) -> Vec<f64> {
 }
 
 /// Highest frequency up to which the decoded long-term spectrum stays within 10 dB of the
-/// input's, in twelfth-octave steps from 1 kHz.
-fn cutoff_hz(x: &[f32], y: &[f32], rate: u32) -> f64 {
+/// input's, in twelfth-octave steps from 1 kHz. A band counts only where the input carries
+/// energy within 60 dB of its strongest band, so spectral leakage above the input's own top is
+/// not read as a pass.
+fn cutoff_hz(x: &[f32], y: &[f32], rate: u32) -> Cutoff {
     let window: Vec<f64> = (0..N).map(|i| 0.5 - 0.5 * (TAU * i as f64 / N as f64).cos()).collect();
     let (mut px, mut py) = (vec![0.0; N / 2], vec![0.0; N / 2]);
     let len = x.len().min(y.len());
@@ -193,18 +230,22 @@ fn cutoff_hz(x: &[f32], y: &[f32], rate: u32) -> f64 {
         at += HOP;
     }
     let hz = f64::from(rate) / N as f64;
-    let mut ok = 1000.0;
+    let mut bands = Vec::new();
     let mut f = 1000.0;
     while f * 2f64.powf(1.0 / 24.0) < f64::from(rate) / 2.0 {
         let (lo, hi) = ((f * 2f64.powf(-1.0 / 24.0) / hz) as usize, ((f * 2f64.powf(1.0 / 24.0) / hz) as usize).min(N / 2));
-        let (ex, ey): (f64, f64) = (px[lo..hi].iter().sum(), py[lo..hi].iter().sum());
-        if db(ey / ex.max(1e-30)) < -10.0 {
-            break;
-        }
-        ok = f;
+        bands.push((f, px[lo..hi].iter().sum::<f64>(), py[lo..hi].iter().sum::<f64>()));
         f *= 2f64.powf(1.0 / 12.0);
     }
-    ok
+    let strongest = bands.iter().map(|b| b.1).fold(0.0, f64::max);
+    let mut passed = None;
+    for &(f, ex, ey) in bands.iter().filter(|b| b.1 >= strongest * 1e-6) {
+        if db(ey / ex.max(1e-30)) < -10.0 {
+            return passed.map_or(Cutoff::Below(f), Cutoff::At);
+        }
+        passed = Some(f);
+    }
+    passed.map_or(Cutoff::Below(1000.0), Cutoff::AtLeast)
 }
 
 /// In-place radix-2 complex FFT; `re.len()` must be a power of two.

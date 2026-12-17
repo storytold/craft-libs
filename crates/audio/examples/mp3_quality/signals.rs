@@ -1,6 +1,9 @@
 //! Reference inputs, generated here so they need no fixture files and no licence: each one
-//! stresses one thing an MP3 encoder can get wrong. Every signal is deterministic (a fixed-seed
-//! generator), so two runs, and two machines, encode the same samples.
+//! stresses one thing an MP3 encoder can get wrong. The recipes are fixed (a fixed-seed noise
+//! generator, fixed frequencies), so two runs on one machine give the same samples. Across
+//! platforms the tonal signals may differ in the last bit, because `f64::sin` and `exp` are not
+//! guaranteed to round the same everywhere; the report prints a hash of each quantized input so
+//! a changed input can be told apart from a changed encoder.
 
 use std::f64::consts::TAU;
 
