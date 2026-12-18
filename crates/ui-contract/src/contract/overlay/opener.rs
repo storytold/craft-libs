@@ -55,7 +55,9 @@ pub struct Opener {
     pub enabled: bool,
     /// Whether any of the opener's rect lay inside its clip in the pass that recorded it. An opener a scroll moved out
     /// of its view (a submenu row scrolled past its menu's strips) is no longer shown, and closes a layer that hangs
-    /// from its rect as a disabled one does. An opener with no area (no pass laid it out yet) counts as shown.
+    /// from its rect as a disabled one does, unless the layer's dismissal leaves that out
+    /// ([`Dismiss::opener_out_of_view`](crate::contract::overlay::Dismiss::opener_out_of_view)). An opener with no area (no pass laid it
+    /// out yet) counts as shown.
     pub(crate) shown: bool,
     /// Where the layer hangs when this opener opened it. `None` hangs it at the opener's rect, or, for a
     /// `Trigger::Context` opener, at the pointer a release opened it at or the rect its key request named.
@@ -221,15 +223,16 @@ impl crate::runtime::env::EnvValue for LayerFloor {
     }
 }
 
-/// The anchor a layer opened by `opener` hangs from: the opener's own, else the layer's `Pointer` or `Corner`
-/// place, else the pointer for a context request a secondary release made, else the rect a key's context request
-/// named, else the opener's rect.
+/// The anchor a layer opened by `opener` hangs from: the opener's own, else the layer's `Pointer`, `Corner`, `Parent`
+/// or `Panel` place, else the pointer for a context request a secondary release made, else the rect a key's context
+/// request named, else the opener's rect. A `Panel` still here had no enclosing panel (the container step turns one
+/// it finds into a rect), and the placement hangs it from the opener's rect.
 pub(super) fn opener_anchor(opener: &Opener, opening: Opening, place: &Place) -> Anchor {
     if let Some(anchor) = &opener.anchor {
         return anchor.clone();
     }
     match (place, opening) {
-        (Place::Anchored { anchor: anchor @ (Anchor::Pointer | Anchor::Corner(..) | Anchor::Parent), .. }, _) => anchor.clone(),
+        (Place::Anchored { anchor: anchor @ (Anchor::Pointer | Anchor::Corner(..) | Anchor::Parent | Anchor::Panel), .. }, _) => anchor.clone(),
         (_, Opening::Pointer) => Anchor::Pointer,
         (_, Opening::At(rect)) => Anchor::Rect(rect),
         (_, Opening::Plain) => Anchor::Response,

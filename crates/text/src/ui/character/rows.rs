@@ -704,6 +704,7 @@ pub(crate) fn family_field_keyed(
                 .properties(source.properties)
                 .search_styles(source.search_styles)
                 .emoji_section(source.emoji_section)
+                .escape_leaves(source.escape_leaves)
                 .served(source.served)
                 .sets(source.sets)
                 .scripts(source.scripts)

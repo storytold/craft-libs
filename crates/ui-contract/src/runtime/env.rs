@@ -28,7 +28,7 @@ pub use craft_i18n::{AgeStyle, Count, Counted, WordRows, WordSet, WordTemplate, 
 use craft_i18n::{CalendarDate, DateFormat, Format};
 use craft_theme::ControlSize;
 pub use craft_ui_macros::EnvValue;
-use egui::{Context, Id, Ui, ViewportId};
+use egui::{Context, Id, Rect, Ui, ViewportId};
 use std::ops::Deref;
 use std::sync::Arc;
 
@@ -240,6 +240,9 @@ pub struct Scoped {
     /// The surface the scope's content sits on: the innermost container surface that paints a fill, set by that
     /// container for its body. The window's background at the root and where a layer starts.
     pub(crate) surface: SurfaceKind,
+    /// The placed rect of the nearest enclosing container whose surface is a panel, in that container's layer space,
+    /// for `Anchor::Panel`. Not part of `key`: it moves whenever a panel resizes, and only a layer that opens reads it.
+    pub(crate) panel_rect: Option<Rect>,
     /// The key of everything above that the style cache depends on.
     #[doc(hidden)]
     pub key: EnvKey,
@@ -583,7 +586,7 @@ pub struct ItemFacts {
     /// Each column's alignment and whether its figures are tabular, from its `ColumnSpec`: a row places its cells'
     /// text by them.
     #[doc(hidden)]
-    pub aligns: Vec<(craft_behavior::ColumnKey, ColumnAlign, bool)>,
+    pub aligns: Vec<(craft_behavior::ColumnKey, ColumnAlign, bool, crate::primitives::Wrap)>,
     /// Where the collection holds a press on the row (`RowState::pressed`).
     #[doc(hidden)]
     pub pressed: Option<RowPressed>,
@@ -681,6 +684,8 @@ impl Scoped {
         self.item_facts = None;
         self.ink = Ink::default();
         self.surface = SurfaceKind::Background;
+        // A panel rect is in its layer's space: a layer's content sees only its own panels.
+        self.panel_rect = None;
         self.footer_slot = None;
         self.inherited_mut().values.set(InBar(false));
         self.inherited_mut().values.set(windows::OnMoveBand(false));
@@ -846,7 +851,7 @@ impl Scoped {
 
     /// The key of everything a memoized view shown in this scope inherits beyond `key` and `flow` (the style inputs and
     /// the flow facts, which its place compares): the scope's state (enabled, read-only, size, glyphs, ink, surface,
-    /// wheel and a bar's area, directions), the containers around it (arena, roving group, view scale, collection item and row, inside
+    /// wheel and a bar's area, directions, the OS), the containers around it (arena, roving group, view scale, collection item and row, inside
     /// label, footer slot, line length, scroll owner), the command chain, motion, the host's formats and date, and every
     /// eagerly keyed app value. Computed and counted once per scope. The flag says whether the key follows every
     /// input it holds (`MemoKey::follows`).
@@ -859,6 +864,9 @@ impl Scoped {
             // the wheel only over what shows now.
             key.feed_hash(&self.wheel_area.map(|area| [area.min.x, area.min.y, area.max.x, area.max.y].map(f32::to_bits)));
             key.feed_hash(&(self.direction, self.text_direction, self.ids_stable));
+            // The OS, which `EnvView::os` reads without subscribing to `Input::Shell`: a measuring replay has no place to
+            // compare `EnvKey`, so a size measured for another OS must not match.
+            key.feed_hash(&self.os);
             key.feed_hash(&(self.arena, self.roving, self.item, self.row, self.scroll_owner.map(|owner| (owner.id, owner.view))));
             // The scale only: a zoom re-measures, a pan moves the settled region, which the layer's transform places.
             key.feed_hash(&self.view_scale.to_bits());
@@ -1056,6 +1064,7 @@ impl Env {
                 view_version: None,
                 ink: Ink::default(),
                 surface: SurfaceKind::Background,
+                panel_rect: None,
                 size: ControlSize::Md,
                 glyphs: GlyphRole::Control,
                 enabled: true,

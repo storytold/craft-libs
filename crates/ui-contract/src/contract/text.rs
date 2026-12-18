@@ -196,6 +196,7 @@ pub(crate) struct TextPart {
     pub shown: String,
     pub options: TextOptions,
     arrow_only_step_separator: bool,
+    escape_leaves: bool,
     caret: Caret,
     filter: Box<dyn Fn(char) -> bool>,
     filter_draft: Box<dyn Fn(&str) -> String>,
@@ -436,6 +437,15 @@ impl<C: Component> PartsCx<'_, C> {
         self.text.selections.push(SelectDecl { part, text: run.full_text(), multiline: run.wrap == Wrap::Wrap });
     }
 
+    /// Sets whether an Escape in the already registered text part leaves its key focus.
+    /// Call after `text` with the same key. The text adapter retains its normal cancellation, dialog,
+    /// disabled/read-only, open-list and IME rules; Enter and Tab are unchanged. Off by default.
+    pub fn text_escape_leaves<V>(&mut self, key: TextKey<V>, on: bool) {
+        if let Some(decl) = self.text.decl.as_mut().filter(|decl| decl.part.key == key.0) {
+            decl.part.escape_leaves = on;
+        }
+    }
+
     /// Registers the component's one text part (`INPUT = Input::Text`).
     pub fn text<K: Codec + Clone + 'static>(&mut self, key: TextKey<K::Value>, rect: Rect, codec: &K, value: &K::Value, options: &TextOptions) {
         self.register_text(key, rect, codec, value, options, false);
@@ -479,6 +489,7 @@ impl<C: Component> PartsCx<'_, C> {
                 shown,
                 options: declared,
                 arrow_only_step_separator,
+                escape_leaves: false,
                 filter: Box::new(move |c| filters.filter(c)),
                 filter_draft: Box::new(move |text| drafts.filter_draft(text)),
                 takes_key: Box::new(move |c| keys.takes_key(c)),
@@ -914,6 +925,7 @@ fn prepare(
             shown: &decl.shown,
             options: &decl.options,
             arrow_only_step_separator: decl.arrow_only_step_separator,
+            escape_leaves: decl.escape_leaves,
             filter_draft: &*decl.filter_draft,
             takes_key: &*decl.takes_key,
             keys,
@@ -1365,6 +1377,10 @@ fn after_resolve(core: &mut CxCore<'_>, part: &TextPart, pass: TextPass, end: Ru
     }
     if let Some(baseline) = out.baseline {
         core.paint.borrow_mut().baseline.get_or_insert(baseline);
+    }
+    // A cut line's whole text is the field's tooltip; a masked one's never leaves the field.
+    if out.layout.elided && !part.options.mask {
+        core.paint.borrow_mut().elided.get_or_insert_with(|| out.layout.full().to_owned());
     }
     // The edit menu holds the part's editing focus while it is open: its draft is the one a close must commit.
     if state.draft.is_some() && (out.focused || menu_open) {

@@ -520,8 +520,8 @@ pub(crate) struct PointerRead {
     pub zoom: f32,
     /// The pass's summed `Event::Rotate` radians.
     pub rotation: f32,
-    /// The two-finger gesture: translation, zoom, rotation and centre.
-    pub multi_touch: Option<(Vec2, f32, f32, Pos2)>,
+    /// The multi-finger gesture: translation, zoom, rotation, centre and the number of fingers down.
+    pub multi_touch: Option<(Vec2, f32, f32, Pos2, u8)>,
 }
 
 /// One button release of a pass: the button, where it went up, its modifiers and whether the input hook added it
@@ -567,7 +567,8 @@ fn verified_pointer_kind(tablet: Option<&PenPass>, injected_step: bool, injected
 /// moves (`PenPass::paired`); a touch's force pairs with its moves instead, unless the pen pressed the tablet in the
 /// pass: then the touch is the pen's own contact and its moves take the pen's readings. A pen tip pressed with the barrel button
 /// held is the secondary button until it lifts. A touch event without a force keeps its contact's last force
-/// ([`TouchForce`]), and a hovering pen's touch event leaves the pass's force as its contacts left it.
+/// ([`TouchForce`]), and a hovering pen's touch event leaves the pass's force as its contacts left it. A press with no
+/// contact down is no contact's and clears the pass's touch force.
 ///
 /// Only a pass whose events carry pointer events drains the pen's queue: a pass without one (another window's, or a
 /// rerun pass, whose events egui hands only to the frame's first pass) leaves the readings for the pass with the moves.
@@ -626,6 +627,11 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
         for event in &input.raw.events {
             if let Event::PointerButton { pressed: true, modifiers, .. } = event {
                 press_mods = Some(Mods::from_egui(modifiers, os));
+                // A contact's press follows its touch start, so a press with no contact down is no contact's: the
+                // force a contact that ended earlier in the pass left does not reach it.
+                if !touch_force.any_down() {
+                    touch_sample = None;
+                }
             }
             match event {
                 Event::PointerButton { pos, button, pressed, modifiers } if *button != egui::PointerButton::Primary => {
@@ -735,7 +741,10 @@ pub(crate) fn pointer_read(ctx: &Context) -> PointerRead {
                 *sample = paired;
             }
         }
-        let multi_touch = input.multi_touch().map(|touch| (touch.translation_delta, touch.zoom_delta, touch.rotation_delta, touch.center_pos));
+        let multi_touch = input.multi_touch().map(|touch| {
+            let fingers = u8::try_from(touch.num_touches).unwrap_or(u8::MAX);
+            (touch.translation_delta, touch.zoom_delta, touch.rotation_delta, touch.center_pos, fingers)
+        });
         let held = ALL_BUTTONS
             .into_iter()
             .filter(|button| input.pointer.button_down(*button))
@@ -817,6 +826,11 @@ impl TouchForce {
     /// Whether contact `id` is down.
     fn holds(&self, id: TouchKey) -> bool {
         self.contacts.iter().any(|(contact, _)| *contact == id)
+    }
+
+    /// Whether any contact is down.
+    fn any_down(&self) -> bool {
+        !self.contacts.is_empty()
     }
 
     /// The force of touch event `id` in `phase` that reported `force`, after the contact's earlier events.
@@ -1078,9 +1092,10 @@ pub(crate) fn wheel_read(ctx: &Context, line: f32, page: f32) -> Option<WheelRea
 /// under egui's zoom modifier, which `pointer_read` turns into the pass's zoom factor and `wheel_read` leaves out of the
 /// scroll, and the Ctrl+wheel steps `fold_legacy_pinch` turned into pinch steps in the same input. A line event counts
 /// its lines, a point event its points over egui's line scroll speed and a page event its page's points over it. Zero
-/// when there were none; a delta that is not finite is left out. Also returns whether any event was finer than a
-/// whole line before summing, or was folded into a pinch, followed by whether raw scroll events were fine.
-pub(crate) fn zoom_wheel_lines(ctx: &Context) -> (Vec2, bool, bool) {
+/// when there were none; a delta that is not finite is left out. Also returns the same motion in points, each line at
+/// egui's line scroll speed (`Wheel::zoom_points`), whether any event was finer than a whole line before summing, or
+/// was folded into a pinch, and whether raw scroll events were fine.
+pub(crate) fn zoom_wheel_lines(ctx: &Context) -> (Vec2, Vec2, bool, bool) {
     let (zoom_modifier, line) = ctx.options(|options| (options.input_options.zoom_modifier, options.input_options.line_scroll_speed));
     let page = ctx.content_rect().height();
     let speed = crate::runtime::frame::root_input(ctx).wheel;
@@ -1089,7 +1104,7 @@ pub(crate) fn zoom_wheel_lines(ctx: &Context) -> (Vec2, bool, bool) {
         let lines = state.folded.iter().fold(Vec2::ZERO, |sum, fold| sum + wheel_lines(fold.unit, fold.delta, line, 0.0));
         (lines, !state.folded.is_empty())
     });
-    ctx.input(|input| {
+    let (lines, zoom_fine, scroll_fine) = ctx.input(|input| {
         input.raw.events.iter().fold((folded.0, folded.1, false), |(sum, zoom_fine, scroll_fine), event| match event {
             Event::MouseWheel { unit, delta, modifiers, .. } => {
                 let lines = wheel_lines(*unit, unscaled(*unit, *delta, modifiers, speed), line, page);
@@ -1103,7 +1118,9 @@ pub(crate) fn zoom_wheel_lines(ctx: &Context) -> (Vec2, bool, bool) {
             }
             _ => (sum, zoom_fine, scroll_fine),
         })
-    })
+    });
+    let points = lines * line;
+    (lines, if points.is_finite() { points } else { Vec2::ZERO }, zoom_fine, scroll_fine)
 }
 
 /// `delta` of a wheel event in `unit` with `modifiers` as the device sent it, before `scale_wheel` multiplied it by the
@@ -1457,6 +1474,15 @@ pub(crate) fn button_down(ctx: &Context) -> bool {
 /// Whether a pointer button went down in this pass and where the press held down began, while a button is down.
 pub(crate) fn held_press_read(ctx: &Context) -> (bool, Option<Pos2>) {
     ctx.input(|input| (input.pointer.any_pressed(), if input.pointer.any_down() { input.pointer.press_origin() } else { None }))
+}
+
+/// The primary pointer as a pointer hold settles it: where the press began and the latest position, and whether the
+/// primary button is down and when its press began.
+pub(crate) type HoldPointerRead = ((Option<Pos2>, Option<Pos2>), (bool, Option<f64>));
+
+/// Reads the primary pointer for a pointer hold ([`HoldPointerRead`]).
+pub(crate) fn hold_pointer_read(ctx: &Context) -> HoldPointerRead {
+    ctx.input(|input| ((input.pointer.press_origin(), input.pointer.latest_pos()), (input.pointer.primary_down(), input.pointer.press_start_time())))
 }
 
 /// A point far enough from the held native press to end it without a click.
