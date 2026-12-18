@@ -260,7 +260,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                 crate::runtime::egui::clipboard::copy_text(&cx.core.ctx, lines.join("\n"));
             }
         }
-        if Self::select_mode(comp) == SelectMode::Multi && cx.core.intents.take_exact(&Intent::Edit(EditCommand::SelectAll)) {
+        if props.select_all && Self::select_mode(comp) == SelectMode::Multi && cx.core.intents.take_exact(&Intent::Edit(EditCommand::SelectAll)) {
             let keys: Vec<C::Key> =
                 (0..self.source.len()).filter(|&at| layout.shown(at) && self.pickable(at)).map(|at| self.source.key(at)).collect();
             self.change_by(SelectionChange::Set(keys), PickBy::Keys);

@@ -94,7 +94,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
                 inactive = inactive.with(craft_behavior::EditCommand::Copy);
             }
         }
-        if props.select == crate::contract::collection::SelectMode::Multi {
+        if props.select == crate::contract::collection::SelectMode::Multi && props.select_all {
             edits = edits.with(craft_behavior::EditCommand::SelectAll);
         }
         let own = own.with_edits(edits).with_inactive(inactive);
