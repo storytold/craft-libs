@@ -348,7 +348,7 @@ fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool, reservation
                 if setup.send(Ok(extent)).is_err() {
                     return;
                 }
-                parameter_jobs(rx, host, bytes, |key| protocol::evaluate(&mut reader, &mut pipe, key));
+                parameter_jobs(rx, host, bytes, reservation, |key| protocol::evaluate(&mut reader, &mut pipe, key));
             })?;
             Some(Arc::new(process))
         }
@@ -361,6 +361,9 @@ fn parameter_jobs(
     rx: mpsc::Receiver<Job>,
     host: Host,
     bytes: usize,
+    // BufferEffects retains cloned lane buffers. Keep the existing charge
+    // through the drop of all local caches, even after the last client exits.
+    _reservation: Arc<OnceLock<Lease>>,
     mut evaluate: impl FnMut(Request) -> Result<(Vec<crate::BufferEffect>, usize, usize)>,
 ) {
     let mut received_bytes = bytes as u64;
@@ -621,6 +624,11 @@ impl Client {
                 budget: wait::FRAME * lanes as u32,
             });
         }
+        // The last allocation can outlive the request, including a one-lane
+        // fallback with no further renderer startup to check cancellation.
+        if cancelled() {
+            return Err("linked setup cancelled".into());
+        }
         Ok(result)
     }
     pub fn receives_frames(&self) -> bool {
@@ -872,7 +880,10 @@ mod tests {
             let (cancel, first) = enqueue(&jobs, 1);
             let mut jobs = Some(jobs);
             let mut reply = None;
-            parameter_jobs(rx, host.clone(), 0, |key| {
+            let lease: Lease = Arc::new(());
+            let charge = Arc::downgrade(&lease);
+            parameter_jobs(rx, host.clone(), 0, Arc::new(OnceLock::from(lease)), |key| {
+                assert!(charge.upgrade().is_some());
                 if key.tick == 1 {
                     reply = Some(enqueue(&jobs.take().unwrap(), 2).1);
                     cancel.store(true, Ordering::Release);
@@ -884,6 +895,7 @@ mod tests {
                 let line = serde_json::json!({"request": echoed, "stack": []}).to_string() + "\n";
                 protocol::evaluate(&mut line.as_bytes(), &mut Vec::new(), key)
             });
+            assert!(charge.upgrade().is_none());
             assert_eq!(reply.unwrap().try_recv().unwrap().is_err(), invalid_reply);
             assert!(first.try_recv().is_err());
         }
@@ -1063,6 +1075,32 @@ mod tests {
         assert!(worker_preview(|| false, || false, || panic!("render after failed input"), || panic!("display after failed input")).is_err());
         assert!(worker_preview(|| false, || true, || Err("lost device".into()), || panic!("display after failed render")).is_err());
         assert!(worker_preview(|| false, || true, || Ok((Instant::now(), Instant::now(), Transfers::default())), || false).is_err());
+    }
+
+    #[test]
+    fn one_lane_fallback_rechecks_cancellation_after_allocating_the_last_image() {
+        let (adapter, device, queue) = noop();
+        let source = Source::Resident {
+            adapter,
+            project: PathBuf::new(),
+            open: |_, _, _, _| {
+                let source: FrameSource = ([8, 8], Box::new(|_, _, _| Ok(0)));
+                Ok(Box::new(source))
+            },
+        };
+        let admitted = Cell::new(false);
+        let allocating = Cell::new(false);
+        let result = Client::connect_parallel_foreground_export_cancellable(
+            Host::new(device, queue),
+            source,
+            || admitted.get() && allocating.replace(true),
+            |_| {
+                admitted.set(true);
+                Ok((1, Arc::new(())))
+            },
+        );
+        assert!(allocating.get());
+        assert!(matches!(result, Err(error) if error.to_string().contains("cancelled")));
     }
 
     #[test]

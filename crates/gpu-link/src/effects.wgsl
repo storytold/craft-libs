@@ -130,12 +130,15 @@ fn point_brightness_contrast(pixel: vec4<f32>, mode: u32, settings: vec4<f32>) -
 
 fn point_invert(pixel: vec4<f32>, blend: f32) -> vec4<f32> {
     let a = pixel.w;
-    if (a > 0.0) {
-        let s = straight(pixel);
-        let o = 1.0 - s;
-        return vec4<f32>((s + (o - s) * blend) * a, a);
+    if (a <= 0.0 || blend == 0.0) {
+        return pixel;
     }
-    return pixel;
+    if (blend == 1.0) {
+        return vec4<f32>(vec3<f32>(a) - pixel.rgb, a);
+    }
+    // Mix premultiplied RGB with alpha - RGB. The coefficient stays in
+    // [-1, 1], avoiding both unpremultiplication and a doubled HDR channel.
+    return vec4<f32>(pixel.rgb * (1.0 - 2.0 * blend) + vec3<f32>(a * blend), a);
 }
 
 @group(0) @binding(1) var<storage, read> buffer_src: array<vec4<f32>>;
