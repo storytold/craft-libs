@@ -1205,3 +1205,66 @@ fn adjoining_icon_columns_merge_only_with_shared_height_inside_the_clip() {
     let joined = first.union(second);
     assert_eq!(*answers.borrow(), vec![Some(joined), Some(joined), Some(below), Some(across), Some(clip), None, None]);
 }
+
+// L-252: a floating group the app opens from a button the keyboard is on takes the focus onto the first control of its
+// body, and gives it back to the button when it goes, whether the app closes it (a body action, as an Escape the app
+// takes) or its Close action does. One opened by the pointer, or shown from the start with nothing focused, leaves the
+// focus where it is.
+#[trial]
+fn a_floating_group_opened_from_a_keyed_button_takes_the_focus_and_gives_it_back() {
+    use craft_ui::docking::FloatingGroup;
+    use craft_ui::sections::HeaderAction;
+    use egui::{Key, Modifiers};
+    let show = |open_at_start: bool| {
+        let open = Rc::new(Cell::new(open_at_start));
+        let shown = Rc::clone(&open);
+        let fixture = Fixture::new(move |ui| {
+            if Button::new("Open tools").show(ui).clicked() {
+                shown.set(true);
+            }
+            if !shown.get() {
+                return;
+            }
+            let window = FloatingGroup::new("Tools", Rect::from_min_size(Pos2::new(160.0, 60.0), Vec2::new(180.0, 140.0)));
+            let done = Cell::new(false);
+            let out = window.show_group(ui, |ui, _| {
+                done.set(Button::new("Done").show(ui).clicked());
+                Button::new("Reset").show(ui);
+            });
+            if done.get() || out.output.action == Some(HeaderAction::Close) {
+                shown.set(false);
+            }
+        });
+        (fixture, open)
+    };
+    let focused = |fixture: &Fixture| fixture.focused().and_then(|id| fixture.tree().name(id).map(str::to_owned));
+
+    for close_by_action in [false, true] {
+        let (mut fixture, open) = show(false);
+        fixture.settle();
+        fixture.key(Key::Tab, Modifiers::NONE).settle();
+        assert_eq!(focused(&fixture).as_deref(), Some("Open tools"), "Tab reaches the docked button");
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert!(open.get(), "Enter opens the window");
+        assert_eq!(focused(&fixture).as_deref(), Some("Done"), "the window's first control takes the focus");
+        if close_by_action {
+            let Some(close) = fixture.by_label("Close") else { panic!("the window's title row shows Close") };
+            fixture.click(&close).settle();
+        } else {
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+        }
+        assert!(!open.get(), "the window closed (by its Close action: {close_by_action})");
+        assert_eq!(focused(&fixture).as_deref(), Some("Open tools"), "the focus is back on the button (Close action: {close_by_action})");
+    }
+
+    let (mut fixture, open) = show(false);
+    fixture.settle();
+    let Some(button) = fixture.by_label("Open tools") else { panic!("the docked button shows") };
+    fixture.click(&button).settle();
+    assert!(open.get(), "a click opens the window");
+    assert_ne!(focused(&fixture).as_deref(), Some("Done"), "a window the pointer opened takes no focus");
+
+    let (mut fixture, _) = show(true);
+    fixture.settle();
+    assert_eq!(fixture.focused(), None, "a window shown from the start with nothing focused takes no focus");
+}

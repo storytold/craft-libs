@@ -29,6 +29,11 @@ pub enum Initial {
     /// on a panel focuses its first control, so the app's shortcuts keep working, and a button in the header of the
     /// group it shows does not take the focus.
     Control,
+    /// `Control` when the scope appears while a stop has the keyboard (its focus ring shows), else focus stays: a
+    /// floating tool window the app opens from a keyed control takes the focus, and one opened by the pointer, or
+    /// restored with nothing focused, leaves it. Only a stop that had the keyboard is the scope's opener, which a
+    /// restoring scope gives the focus back to.
+    KeyboardControl,
     /// The stop registered as the default.
     Default,
     /// The stop registered under this name.

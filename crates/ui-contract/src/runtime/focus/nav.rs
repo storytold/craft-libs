@@ -1215,7 +1215,9 @@ pub(super) fn order_regions(state: &mut State) -> Option<usize> {
 /// many of the scope's first stops are its body's (`order_regions`), `None` for all of them.
 pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) -> Vec<Act> {
     let Some((scope, first)) = state.open.pop() else { return Vec::new() };
-    let Some((policy, entering)) = state.scopes.get(&scope).map(|rec| (rec.policy, rec.entering)) else { return Vec::new() };
+    let Some((policy, entering, opened)) = state.scopes.get(&scope).map(|rec| (rec.policy, rec.entering, rec.opener.is_some())) else {
+        return Vec::new();
+    };
     let new = match entering {
         Some(appears) => appears,
         None => {
@@ -1245,6 +1247,9 @@ pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) 
     let initial = match policy.initial {
         Initial::FirstField if state.dialog_focus == DialogFocus::Unfocused && policy.kind == ScopeKind::Dialog => Initial::Keep,
         Initial::Field => Initial::FirstField,
+        // Its opener is a stop only where the keyboard had one (`focus::opener`).
+        Initial::KeyboardControl if opened => Initial::Control,
+        Initial::KeyboardControl => Initial::Keep,
         initial => initial,
     };
     let in_body = matches!(initial, Initial::FirstField | Initial::Control)

@@ -1040,6 +1040,8 @@ pub(crate) fn push_scope_from(
     let focused = egui_focus::focused(ctx);
     with(ctx, |state| {
         let parent = state.open.last().map(|(parent, _)| *parent);
+        // A scope that takes the focus only from the keyboard has no opener the pointer left focused.
+        let focused = focused.filter(|_| policy.initial != Initial::KeyboardControl || state.visible);
         let opener = opener(state, id, noted, focused, entering == Some(true));
         state.scopes.insert(id, ScopeRec { policy, parent, label, opener, closing, entering, windows: None });
         state.scope_order.push(id);
@@ -2002,11 +2004,16 @@ fn escaping_dialog(ctx: &Context, modal: bool) -> Option<FocusPolicy> {
     on_top.then_some(policy)
 }
 
-/// Whether the layer `layer` has a focus scope that leaves the focus where it was (`Initial::Keep`) and the focus is
-/// somewhere outside it: the layer holds no focus, so the keys are not its.
+/// Whether the layer `layer` has a focus scope that leaves the focus where it was (`Initial::Keep`, or
+/// `Initial::KeyboardControl`, which takes it only from a keyed opener) and the focus is somewhere outside it: the layer
+/// holds no focus, so the keys are not its.
 pub(crate) fn keeps_focus_elsewhere(ctx: &Context, layer: Id) -> bool {
     let keeps = with(ctx, |state| {
-        state.scopes.get(&layer).or_else(|| state.last_scopes.get(&layer)).is_some_and(|scope| scope.policy.initial == Initial::Keep)
+        state
+            .scopes
+            .get(&layer)
+            .or_else(|| state.last_scopes.get(&layer))
+            .is_some_and(|scope| matches!(scope.policy.initial, Initial::Keep | Initial::KeyboardControl))
     });
     keeps && focus_in_scope(ctx, layer) == Some(false)
 }
