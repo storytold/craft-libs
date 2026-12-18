@@ -117,7 +117,7 @@ fn sample<const N: usize>(l: &Level<N>, scale: f32, x: usize, y: usize) -> [f32;
 
 /// The half-resolution source level of `img`: every `2 × 2` block's source-weighted chromaticity sums, with
 /// blocks near clipped pixels or on strong edges left out. Also returns, per cell, whether a clipped pixel lies
-/// in its row within [`MARGIN`] cells (the vertical half of that test is left to the readers).
+/// within [`MARGIN`] cells horizontally and vertically.
 fn sources(img: &Rgb32f, wb: [f32; 3], clip: f32, clipped: &impl Clipped) -> (Level<3>, Vec<bool>) {
     let (w, h) = (img.width, img.height);
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));

@@ -349,3 +349,40 @@ fn a_mask_marks_the_clipped_channels() {
     assert_eq!(reconstruct_masked(&mut plain, [1.0; 3], 0.99, [1.0; 3], &mask[1..]), 0);
     assert!(plain.data == base.data);
 }
+
+/// An odd-width final 32-px block (`w = 67`, 3-px tail) with a single mask-only clipped pixel
+/// must be reconstructed (never skipped by the 32-px cell check), and a scene with no unclipped
+/// rim pixels (`rims = None`) must still reconstruct the clipped pixel without altering others.
+#[test]
+fn odd_width_tail_mask_only_pixel_and_no_rim_control() {
+    let (w, h) = (67usize, 25usize);
+    let (wb, clip, white) = ([1.8, 1.0, 1.4], 0.99, [1.0, 1.0, 1.0]);
+    // Mask-only clipped pixel in the odd 3-px tail block (x = 66, values well below clip),
+    // surrounded by bright reliable warm unclipped sources.
+    let tail_idx = 13 * w + 66;
+    let base = Rgb32f::from_fn(w, h, |x, y| if x == 66 && y == 13 { [0.25, 0.55, 0.30] } else { [0.65, 0.55, 0.35] });
+    let mut mask = vec![0u8; w * h];
+    mask[tail_idx] = CLIPPED_R;
+    let mut img = base.clone();
+    assert_eq!(reconstruct_masked(&mut img, wb, clip, white, &mask), 1);
+    assert!(img.data[tail_idx][0] > base.data[tail_idx][0], "tail mask-only pixel was skipped: {:?}", img.data[tail_idx]);
+    assert_eq!(img.data[tail_idx][1].to_bits(), base.data[tail_idx][1].to_bits());
+    assert_eq!(img.data[tail_idx][2].to_bits(), base.data[tail_idx][2].to_bits());
+    for (i, (got, orig)) in img.data.iter().zip(&base.data).enumerate() {
+        if i != tail_idx {
+            assert_eq!(got.map(f32::to_bits), orig.map(f32::to_bits), "unclipped pixel {i} changed");
+        }
+    }
+
+    // No-rim control: all unclipped pixels are below SOURCE_LO (so rim_field is None), with one
+    // value-clipped pixel in the odd tail block.
+    let dark_base = Rgb32f::from_fn(w, h, |x, y| if x == 66 && y == 13 { [1.0, 0.15, 0.10] } else { [0.05, 0.04, 0.03] });
+    let mut dark_img = dark_base.clone();
+    assert_eq!(reconstruct(&mut dark_img, wb, clip), 1);
+    assert!(dark_img.data[tail_idx].iter().all(|v| v.is_finite()), "{:?}", dark_img.data[tail_idx]);
+    for (i, (got, orig)) in dark_img.data.iter().zip(&dark_base.data).enumerate() {
+        if i != tail_idx {
+            assert_eq!(got.map(f32::to_bits), orig.map(f32::to_bits), "no-rim unclipped pixel {i} changed");
+        }
+    }
+}
