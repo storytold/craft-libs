@@ -50,9 +50,11 @@ impl LocalStorageFiles {
     }
 }
 
-/// The item key of `path`.
+/// The item key of `path`: its text with `/` between components on every platform, so `/web` joined with
+/// `config.toml` is `/web/config.toml` on Windows too.
 fn key(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+    let text = path.to_string_lossy();
+    if std::path::MAIN_SEPARATOR == '/' { text.into_owned() } else { text.replace(std::path::MAIN_SEPARATOR, "/") }
 }
 
 impl SettingsFiles for LocalStorageFiles {
