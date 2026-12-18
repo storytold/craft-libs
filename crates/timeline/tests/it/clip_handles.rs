@@ -195,6 +195,25 @@ fn a_gain_reach_moves_the_gain_by_the_travel_from_the_grab() {
     assert!((long - 2.0 * short).abs() < 1e-4, "twice the travel moves the gain twice as far: {short} then {long}");
 }
 
+/// A host gain can already be beyond the visible scale. Even dragging farther out
+/// reports the travel from the press instead of clipping it to the handle's bounds.
+#[trial]
+fn a_gain_drag_beyond_the_visible_scale_keeps_the_host_value_and_signed_travel() {
+    let mut handles = ClipHandles::new(0.0, seconds(1.0), seconds(1.0));
+    handles.gain_origin = Some(6.0);
+    let audio = ClipInfo { handles: Some(handles), ..clip(1, "Audio", 1.0, 5.0) };
+    let (mut fixture, seen) = lane(vec![audio], None, false, TimelineTool::Selection);
+    let gain = keyed(&fixture, "timeline.clip.1.gain").expect("the gain handle is shown");
+    let travel = vec2(0.0, -12.0);
+    fixture.drag_at(gain.center(), travel);
+    let events = std::mem::take(&mut seen.borrow_mut().handles);
+    let committed = events.iter().find_map(|(_, event)| match event {
+        EditEvent::Commit { after: ClipHandleEdit::GainDrag { origin, points, .. }, .. } => Some((*origin, *points)),
+        _ => None,
+    });
+    assert_eq!(committed, handles.gain_origin.map(|value| (value, travel.y)), "{events:?}");
+}
+
 /// Under `FadeSnap::Frames` a fade's end stays where it is dropped, past a snap target within reach that the default
 /// snaps it onto.
 #[trial]

@@ -409,6 +409,14 @@ pub struct ClipFace {
 pub enum ClipHandleEdit {
     /// The gain handle moved to this 0 to 1 position (0 at the picture's top), as [`ClipHandles::gain`] holds it.
     Gain(f32),
+    /// With [`ClipHandles::gain_origin`], report travel from the press in place of a normalized gain.
+    #[non_exhaustive]
+    GainDrag {
+        /// Host value at the press, held constant across updates.
+        origin: f32,
+        /// Vertical travel in points, positive downward.
+        points: f32,
+    },
     /// A double click on the gain handle asked for the gain's default, which the host knows.
     GainReset,
     /// A fade's handle moved along the clip: the fade's new length from the clip's `edge`, its far end snapped to the
@@ -900,7 +908,10 @@ impl Handle {
     /// for a bend (`bend`, Alt held at the drag's start).
     fn rest(self, handles: ClipHandles, bend: bool) -> ClipHandleEdit {
         match (self.edge(), bend) {
-            (None, _) => ClipHandleEdit::Gain(handles.gain),
+            (None, _) => match handles.gain_origin.filter(|origin| origin.is_finite()) {
+                Some(origin) => ClipHandleEdit::GainDrag { origin, points: 0.0 },
+                None => ClipHandleEdit::Gain(handles.gain),
+            },
             (Some(edge), true) => ClipHandleEdit::FadeBend { edge, bend: 0.0 },
             (Some(edge), false) => {
                 let length = match edge {
@@ -1712,7 +1723,7 @@ impl<'a> ClipLane<'a> {
         let handles = clip.handles?;
         let label: Arc<str> = Arc::from(clip.name);
         if handle == Handle::Gain && press.double_pressed() {
-            return Some(EditEvent::set(Mixed::Same(ClipHandleEdit::Gain(handles.gain)), ClipHandleEdit::GainReset, label, None));
+            return Some(EditEvent::set(Mixed::Same(handle.rest(handles, false)), ClipHandleEdit::GainReset, label, None));
         }
         if let PressPhase::DragStart { start, .. } = press.phase {
             let rect = geometry.handle_rects(clip)?[handle.slot()];
@@ -2742,6 +2753,9 @@ impl Lane<'_> {
     fn handle_edit(&self, clip: &ClipInfo<'_>, drag: &HandleDrag, pos: Pos2, bend: bool) -> (ClipHandleEdit, Option<Tick>) {
         let corner = pos - drag.grab;
         let Some(edge) = drag.handle.edge() else {
+            if let ClipHandleEdit::GainDrag { origin, .. } = &drag.rest {
+                return (ClipHandleEdit::GainDrag { origin: *origin, points: pos.y - drag.origin.y }, None);
+            }
             if let (Some(reach), ClipHandleEdit::Gain(from)) = (self.gain_reach.filter(|reach| *reach > 0.0), &drag.rest) {
                 let from = if from.is_nan() { 0.0 } else { *from };
                 return (ClipHandleEdit::Gain((from + (pos.y - drag.origin.y) / reach).clamp(0.0, 1.0)), None);

@@ -319,6 +319,9 @@ impl ValueBend {
 pub struct ClipHandles {
     /// The gain as a 0 to 1 position over the clip's height.
     pub gain: f32,
+    /// Supply the host value to edit relative to the press when the drawn position
+    /// cannot represent the full gain range. The default edits the normalized position.
+    pub gain_origin: Option<f32>,
     /// The length of the fade at the start.
     pub fade_in: Tick,
     /// The length of the fade at the end.
@@ -328,7 +331,7 @@ pub struct ClipHandles {
 impl ClipHandles {
     /// Handles at `gain` with fades of `fade_in` and `fade_out`.
     pub const fn new(gain: f32, fade_in: Tick, fade_out: Tick) -> Self {
-        ClipHandles { gain, fade_in, fade_out }
+        ClipHandles { gain, gain_origin: None, fade_in, fade_out }
     }
 }
 
