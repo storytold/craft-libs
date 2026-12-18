@@ -1,7 +1,7 @@
 //! `FooterBar` (16.4): the container that fills a container's footer region.
 
 use super::words::SectionWords;
-use crate::buttons::{Button, IconButton, PopupMark};
+use crate::buttons::{Button, DefaultRing, IconButton, PopupMark};
 use crate::contract::{
     Access, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, DropMark, DropOperation, DropTarget, LeastWidth, NoValue, Outcome,
     Pad, PaintUi, Pointer as _, PopupKind, Props as _, Role, RowAlign, Show as _, ShowContainer as _, Sizing, TooltipSpec, WordSetCx as _,
@@ -61,7 +61,9 @@ pub struct FooterBar {
     #[style_key]
     spaced: bool,
     /// Whether an Enter that the focused part left untaken, pressed with the focus inside the open layer, activates the
-    /// default button (the first enabled `Accept` one) like a click on it.
+    /// default button (the first enabled `Accept` one) like a click on it. The default button shows the default ring
+    /// (`DefaultRing::Always`) while the focused part leaves Enter to it, so a theme that sets `line.default_edge` shows
+    /// which button Enter presses.
     #[prop(name = "enter_activates")]
     enter: bool,
     /// The members stand in a column, each as wide as the widest.
@@ -764,6 +766,13 @@ fn enter_reaches_footer(ctx: &Context) -> bool {
     })
 }
 
+/// Whether the focused stop sits inside the focus scope the footer being shown sits in and takes Enter itself
+/// (`KeyUse::takes_enter`: a push button, a field that submits), so Enter presses no default button of the footer.
+fn enter_taken_by_focus(ctx: &Context) -> bool {
+    focus::open_scope(ctx).is_some_and(|scope| focus::focus_in_scope(ctx, scope) == Some(true))
+        && focus::focused_rec(ctx).is_some_and(|rec| rec.stop.keys.takes_enter())
+}
+
 /// The seconds the enclosing footer has been shown in the focused window, which its buttons read to know whether they
 /// are armed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, crate::contract::MemoProps)]
@@ -1040,6 +1049,7 @@ impl FooterBar {
                 let armed_for = Env::of(&*ui).get::<ArmedFor>().0;
                 let (default_at, focus_at) = enter_and_focus(buttons, armed_for);
                 let holds_enter = buttons.iter().any(|button| button.focus_without_enter);
+                let taken = enter_taken_by_focus(&ctx);
                 let least = if column { LeastWidth::DialogSideButton } else { LeastWidth::DialogButton };
                 let look = Env::of(ui).get::<DialogButtonLook>();
                 let footer_look = Env::of(ui).get::<DialogFooterLook>();
@@ -1091,6 +1101,15 @@ impl FooterBar {
                         if focus_at == Some(at) {
                             widget = widget.default_stop();
                         }
+                        // The ring marks the button Enter presses now: a focused button that takes Enter shows it itself.
+                        let ring = if holds_enter {
+                            DefaultRing::Never
+                        } else if enter && default_at == Some(at) && !taken {
+                            DefaultRing::Always
+                        } else {
+                            DefaultRing::WhileFocused
+                        };
+                        widget = widget.default_ring(ring);
                         if let Some(base) = base {
                             widget = widget.id(member_id(base, at));
                         }

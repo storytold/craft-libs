@@ -700,7 +700,7 @@ impl Component for PreviewPane<'_> {
             }
             if cx.resolved.selected == Some(true) {
                 let ring = painter.stroke_width(StrokeWidth::Thick);
-                let accent = Color32::from(craft_theme::Srgba::from(painter.style_cx().tokens.color.accent.solid));
+                let accent = Color32::from(craft_theme::Srgba::from(painter.style_cx().tokens.color.accent.indicator));
                 painter.painter.add(Shape::rect_stroke(cx.rect.shrink(ring / 2.0), 0.0, egui::Stroke::new(ring, accent), egui::StrokeKind::Inside));
             }
             inside
