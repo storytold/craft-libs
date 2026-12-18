@@ -215,9 +215,14 @@ impl RegexError {
                 C::InnerError(inner) if inner.size_limit().is_some() => RegexError::TooBig,
                 C::InnerError(inner) => inner.syntax_error().map_or(RegexError::Invalid, RegexError::of_syntax),
                 C::InvalidGroupName | C::InvalidGroupNameBackref(_) => RegexError::BadGroupName,
-                // A variable-length look-behind's reverse automaton past [`MAX_AUTOMATON`] (its other
-                // causes need a pattern that does not parse, and this one did).
-                C::PatternTooComplex | C::DfaBuildError(..) => RegexError::TooBig,
+                C::PatternTooComplex => RegexError::TooBig,
+                // A variable-length look-behind's reverse automaton. The engine hands its piece to
+                // regex-syntax unchecked (`(?<=[z-a]*)x`), so a mistake there is reported as the
+                // linear-time engine reports it; a piece that parses was past [`MAX_AUTOMATON`].
+                C::DfaBuildError(piece, _) => match regex_syntax::ParserBuilder::new().build().parse(piece) {
+                    Err(error) => RegexError::of_syntax(&error),
+                    Ok(_) => RegexError::TooBig,
+                },
                 C::InvalidBackref(_)
                 | C::NamedBackrefOnly
                 | C::LookBehindNotConst
@@ -682,7 +687,8 @@ fn backtracking_recursion(pattern: &str) -> bool {
         let (before, after) = (pattern.get(..at).unwrap_or_default(), pattern.get(at + 1..).unwrap_or_default());
         let probe = format!("{before}Q{after}");
         let first_flag = match fancy_regex::Expr::parse_tree(&probe) {
-            Err(Error::ParseError(_, ParseError::UnknownFlag(flags))) => flags.chars().filter(|c| !c.is_whitespace()).eq("(?Q".chars()),
+            // The flags read so far, from `(?`: the `Q` must come first, past what is skipped.
+            Err(Error::ParseError(_, ParseError::UnknownFlag(flags))) => flags.strip_prefix("(?").is_some_and(|flags| past_skipped(flags) == "Q"),
             _ => false,
         };
         first_flag && past_skipped(after).starts_with(')')
