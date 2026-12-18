@@ -1022,7 +1022,11 @@ fn prepare(
         arrive(&ctx, widget, decl, state, by_pointer, select_all);
     }
     if state.select_on_click {
-        if out.clicked && out.focused {
+        // A field that scrubs takes the press on its root, which gives the text the focus while the button is down:
+        // the release is then no click of the text part. A press that travelled gave the field back (above), so a
+        // release that finds the focus still here is the click.
+        let root_click = scrubs && matches!(core.press.phase, craft_behavior::PressPhase::Release { .. });
+        if (out.clicked || root_click) && out.focused {
             select_all_after_pointer(&ctx, state, widget, current, &mut out, decl.options.select_name_on_focus);
             state.select_on_click = false;
         } else if !out.focused || frame.buttons.is_empty() {
