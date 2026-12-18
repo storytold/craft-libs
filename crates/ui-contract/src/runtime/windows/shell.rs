@@ -15,12 +15,18 @@ pub(crate) fn base_shell(ctx: &Context) -> ShellInfo {
     shared(ctx, |shared| shared.shell.clone()).unwrap_or_default()
 }
 
-/// Whether the context holds a shell that was set (installed, or given an OS or chrome by a trial) rather than the one
-/// the host machine reports. A test run on a Mac or Windows host without one has the host's pointer hold, which its
-/// fake pointer events cannot drive.
+/// Whether the context's shell is the machine's own, as the testing fixtures install it, and no trial chose an OS for
+/// it. A test run on a Mac or Windows host with it has the host's pointer hold, which its fake pointer events cannot
+/// drive.
 #[cfg(feature = "testing")]
-pub(crate) fn has_set_shell(ctx: &Context) -> bool {
-    shared(ctx, |shared| shared.shell.is_some())
+pub(crate) fn has_machine_shell(ctx: &Context) -> bool {
+    shared(ctx, |shared| shared.machine_shell)
+}
+
+/// Records whether the shell `install` kept is the machine's own.
+#[cfg(feature = "testing")]
+pub(crate) fn set_machine_shell(ctx: &Context, machine: bool) {
+    shared(ctx, |shared| shared.machine_shell = machine);
 }
 
 /// The app id the app installed, which every OS window carries; empty when it set none.
@@ -45,6 +51,7 @@ pub(crate) fn set_os(ctx: &Context, os: Os) {
         _ => egui::os::OperatingSystem::Nix,
     });
     shared(ctx, |shared| {
+        shared.machine_shell = false;
         let root_chrome = shared.root_frame.as_ref().map(chrome_of);
         let shell = shared.shell.get_or_insert_with(ShellInfo::default);
         shell.os = os;

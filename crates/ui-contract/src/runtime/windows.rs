@@ -55,7 +55,7 @@ pub use shell::os_of;
 #[doc(hidden)]
 pub use shell::shell_of;
 #[cfg(feature = "testing")]
-pub(crate) use shell::{has_set_shell, set_chrome, set_os};
+pub(crate) use shell::{has_machine_shell, set_chrome, set_machine_shell, set_os};
 use shell::{refresh, window_info};
 use spec::{AppState, chrome_of};
 pub use spec::{WindowLevel, WindowSpec};
@@ -87,6 +87,9 @@ pub(crate) struct Shared {
     #[cfg(feature = "testing")]
     sent: Vec<(ViewportId, WindowAction)>,
     shell: Option<ShellInfo>,
+    /// The shell is the machine's own, as the testing fixtures install it, and no trial set an OS on it since.
+    #[cfg(feature = "testing")]
+    machine_shell: bool,
     /// The app id from `InstallSpec::app_id`, which every OS window carries; empty when the app set none.
     app_id: String,
     system: Option<Arc<dyn WindowSystem>>,
