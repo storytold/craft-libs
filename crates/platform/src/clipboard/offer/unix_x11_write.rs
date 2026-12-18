@@ -282,7 +282,8 @@ fn serve(
             {
                 let property = if request.property == x11rb::NONE { request.target } else { request.property };
                 let mut answer = Answer { conn: &conn, names: &names, data, chunk, transfers: &mut transfers };
-                let sent = answer.write(request.requestor, property, request.target);
+                // ICCCM 2.2: a request for a time before the selection was taken asks for an earlier owner's content.
+                let sent = !earlier(request.time, names.time) && answer.write(request.requestor, property, request.target);
                 let _ = conn.send_event(
                     false,
                     request.requestor,
@@ -310,6 +311,13 @@ fn serve(
             break;
         }
     }
+}
+
+/// Whether the request time `time` is before `taken`; `CurrentTime` never is. Server times wrap, so a time up to half
+/// the range before `taken` counts as before it (X11 protocol, "Timestamp").
+pub(super) fn earlier(time: Timestamp, taken: Timestamp) -> bool {
+    let behind = taken.wrapping_sub(time);
+    time != x11rb::CURRENT_TIME && behind != 0 && behind < 1 << 31
 }
 
 /// What one request is answered from.

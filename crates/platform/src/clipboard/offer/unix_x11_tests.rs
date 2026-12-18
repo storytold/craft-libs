@@ -1180,7 +1180,7 @@ fn native_x11_formats_and_grab_recovery() {
 
 /// The native owner lists `TIMESTAMP` and `MULTIPLE` among its targets, answers `TIMESTAMP` with a time between
 /// before and after the copy, and answers each pair of a `MULTIPLE` request, listed as `ATOM_PAIR` or `ATOM`; a pair it
-/// can't answer gets no property.
+/// can't answer gets no property. A request for a time before the copy is refused.
 fn native_owner_answers_timestamp_and_multiple() {
     use x11rb::connection::Connection;
     use x11rb::protocol::Event;
@@ -1239,14 +1239,15 @@ fn native_owner_answers_timestamp_and_multiple() {
             _ => unreachable!(),
         }
     };
-    let convert = |target: Atom, property: Atom| {
-        conn.convert_selection(window, clipboard, target, property, x11rb::CURRENT_TIME).unwrap();
+    let convert_at = |target: Atom, property: Atom, time: u32| {
+        conn.convert_selection(window, clipboard, target, property, time).unwrap();
         conn.flush().unwrap();
         match next_event(&|event| matches!(event, Event::SelectionNotify(e) if e.requestor == window && e.target == target)) {
             Event::SelectionNotify(event) => event.property,
             _ => unreachable!(),
         }
     };
+    let convert = |target: Atom, property: Atom| convert_at(target, property, x11rb::CURRENT_TIME);
     let take = |property: Atom| conn.get_property(true, window, property, AtomEnum::ANY, 0, 1024).unwrap().reply().unwrap();
 
     let before = server_time();
@@ -1273,6 +1274,10 @@ fn native_owner_answers_timestamp_and_multiple() {
     assert_eq!(listed.type_, u32::from(AtomEnum::ATOM));
     assert_eq!(listed.value32().unwrap().collect::<Vec<_>>(), [utf8, second]);
     assert_eq!(take(second).value, b"text");
+
+    assert_eq!(convert_at(utf8, answer, taken[0].wrapping_sub(1)), x11rb::NONE);
+    assert_eq!(convert_at(utf8, answer, taken[0]), answer);
+    assert_eq!(take(answer).value, b"text");
 }
 
 /// A copy of an app type alone is offered by the native owner under its MIME type and read back by another handle,
@@ -1610,6 +1615,13 @@ fn native_file_preparation_survives_removal_and_incremental_reads() {
     assert_eq!(super::x11::read(&mut cache, crate::clipboard::URI_LIST, bytes.len() as u64, Duration::from_secs(2)), Ok(Some(bytes)));
     assert_eq!(super::x11::read(&mut cache, "unsupported", 100, Duration::from_secs(2)), Ok(None));
     assert!(cache.opened().is_some(), "a refusal completes the request");
+}
+
+#[test]
+fn a_request_time_before_the_selection_counts_across_the_wrap() {
+    use super::x11_write::earlier;
+    assert!(earlier(99, 100) && earlier(u32::MAX, 3));
+    assert!(!earlier(100, 100) && !earlier(101, 100) && !earlier(3, u32::MAX) && !earlier(x11rb::CURRENT_TIME, 100));
 }
 
 #[test]
