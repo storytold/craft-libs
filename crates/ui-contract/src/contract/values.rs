@@ -525,8 +525,9 @@ impl<T: Value> BindMut<'_, T> {
         }
     }
 
-    /// What the binding does with one event of the pass: the check may replace a value or refuse a commit.
-    pub(crate) fn checked(&self, event: &mut EditEvent<T>) -> Checked {
+    /// What the binding does with one event of the pass: the check may replace a value or refuse a commit or a
+    /// one-shot change.
+    pub(crate) fn checked(&self, event: &mut EditEvent<T>) -> Checked<T> {
         let (EditEvent::Update { value, .. } | EditEvent::Commit { after: value, .. } | EditEvent::Set { after: value, .. }) = event else {
             return Checked::Keep;
         };
@@ -535,9 +536,9 @@ impl<T: Value> BindMut<'_, T> {
                 *value = fixed;
                 Checked::Keep
             }
-            Validity::Refuse(_) => match event {
+            refusal @ Validity::Refuse(_) => match event {
                 EditEvent::Commit { .. } => Checked::Cancel,
-                EditEvent::Set { .. } => Checked::Drop,
+                EditEvent::Set { .. } => Checked::Drop(refusal),
                 _ => Checked::Keep,
             },
             _ => Checked::Keep,
@@ -663,7 +664,8 @@ pub struct EditResponse<T> {
     /// A text part holds text that does not parse: the value is the last one that did, and a form that commits the
     /// value refuses to until the text parses or is abandoned.
     pub unparsed: bool,
-    /// What the binding's check says about the shown value.
+    /// What the binding's check says about the shown value. A refused `Set` supplies the validity for the pass until
+    /// a later accepted `Set` or `Commit` lands. A later proposal can change the shown value while the refusal stays.
     pub validity: Validity<T>,
     /// The value the component showed after the pass, with the pass's edits applied; `None` for a component with
     /// no value to show. A composite reads a child's new state here in the pass it changes. The value is shared with
@@ -849,12 +851,13 @@ impl<E> ItemOutput<E> for Response {
 }
 
 /// What a binding does with one event of the pass.
-pub(crate) enum Checked {
+pub(crate) enum Checked<T> {
     Keep,
     /// A refused commit becomes `Cancel(Refused)`.
     Cancel,
-    /// A refused one-shot change reaches nothing.
-    Drop,
+    /// A refused one-shot change reaches nothing, and the component shows the value before it again with the check's
+    /// refusal as its validity.
+    Drop(Validity<T>),
 }
 
 /// Write-through bindings to fields of a [`Tracked`](crate::contract::Tracked) value: `bind_tracked!(doc => size)`

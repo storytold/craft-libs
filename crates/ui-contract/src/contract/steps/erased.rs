@@ -79,6 +79,7 @@ pub(crate) struct StepsOf<'r, 'a, V> {
     pub(crate) vals: ValueCx<'r, 'a, V>,
     pub(crate) applied: &'r mut usize,
     pub(crate) validity: &'r mut Validity<V>,
+    pub(crate) refused_set: &'r mut bool,
     pub(crate) comp: &'r mut dyn Bound<V>,
     scrub: Option<Scrub<V>>,
 }
@@ -87,9 +88,16 @@ impl<'a, C: Component> Cx<'a, C> {
     /// The value steps' view of this `Cx` and `comp`.
     pub(crate) fn steps<'r>(&'r mut self, comp: &'r mut C) -> StepsOf<'r, 'a, ValueOf<C>> {
         StepsOf {
-            vals: ValueCx { core: &mut *self.core, shown: &mut self.shown, mixed: &mut self.mixed, events: &mut self.events },
+            vals: ValueCx {
+                core: &mut *self.core,
+                shown: &mut self.shown,
+                mixed: &mut self.mixed,
+                events: &mut self.events,
+                shown_before_edits: &mut self.shown_before_edits,
+            },
             applied: &mut self.applied,
             validity: &mut self.validity,
+            refused_set: &mut self.refused_set,
             comp,
             scrub: None,
         }
@@ -172,7 +180,7 @@ impl<'a, V: Value> ValueSteps<'a> for StepsOf<'_, 'a, V> {
         let adopted = std::mem::take(&mut self.vals.core.paint.borrow_mut().adopted);
         for event in adopted.into_iter().filter_map(|adopted| adopted.take::<V>()) {
             if let Some(event) = self.vals.absorb(event) {
-                self.vals.events.push(event);
+                self.vals.queue(event);
             }
         }
     }

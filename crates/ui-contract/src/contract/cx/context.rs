@@ -513,8 +513,12 @@ pub struct Cx<'a, C: Component> {
     /// The edit events of this pass, in order; `applied` of them have reached the binding.
     pub(crate) events: Vec<EditEvent<ValueOf<C>>>,
     pub(crate) applied: usize,
-    /// What the binding's check says about the shown value.
+    /// The binding's check of the shown value or the refusal of a one-shot change.
     pub(crate) validity: Validity<ValueOf<C>>,
+    /// A `Set` was refused this pass and no later `Set` or `Commit` landed.
+    pub(crate) refused_set: bool,
+    /// The shown value and mixed flag before the first edit queued since the last apply step.
+    pub(crate) shown_before_edits: Option<(Option<Arc<ValueOf<C>>>, bool)>,
 }
 
 impl<'a, C: Component> Deref for Cx<'a, C> {
