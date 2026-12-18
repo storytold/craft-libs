@@ -87,32 +87,45 @@ fn renderer_ram(frame: u64) -> Option<u64> {
 /// One ledger per desktop. Physical free memory alone cannot account for
 /// cache growth promised to other open or retiring renderers.
 #[derive(Default)]
-pub struct RendererMemory(Arc<Mutex<u64>>);
+pub struct RendererMemory(Arc<Mutex<Ledger>>);
+
+#[derive(Default)]
+struct Ledger {
+    bytes: u64,
+    opening: usize,
+}
 
 /// One connection attempt, including any admission retries for that same scene.
 /// The first worker is already open when the host learns the image size.
 #[derive(Clone)]
 pub struct RendererStartup {
-    ledger: Arc<Mutex<u64>>,
-    first: Arc<OnceLock<Charge>>,
+    first: Arc<Charge>,
 }
 
 struct Charge {
-    ledger: Arc<Mutex<u64>>,
-    bytes: u64,
+    ledger: Arc<Mutex<Ledger>>,
+    bytes: OnceLock<u64>,
 }
 
 impl Drop for Charge {
     fn drop(&mut self) {
-        *self.ledger.lock().unwrap_or_else(PoisonError::into_inner) -= self.bytes;
+        let mut active = self.ledger.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(bytes) = self.bytes.get() {
+            active.bytes -= bytes;
+        } else {
+            active.opening -= 1;
+        }
     }
 }
 
 impl RendererMemory {
     /// Use a fresh account for each connection. Attach it to the worker before
     /// opening the scene and use its reserve method inside the callback.
+    /// While any extent is unknown, defer speculative second renderers.
+    /// The worker holds the account even if its caller stops waiting.
     pub fn startup(&self) -> RendererStartup {
-        RendererStartup { ledger: self.0.clone(), first: Arc::default() }
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).opening += 1;
+        RendererStartup { first: Arc::new(Charge { ledger: self.0.clone(), bytes: OnceLock::new() }) }
     }
 
     /// Account for one renderer even when several lanes share it. Supply the free
@@ -140,18 +153,19 @@ impl RendererStartup {
     ) -> Result<(usize, Arc<dyn Send + Sync>), String> {
         let one = renderer_ram(frame).ok_or("renderer memory overflow")?;
         let mut second = {
-            let mut active = self.ledger.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(first) = self.first.get() {
-                if first.bytes != one {
+            let mut active = self.first.ledger.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(first) = self.first.bytes.get() {
+                if *first != one {
                     return Err("renderer size changed during admission".into());
                 }
             } else {
-                *active = active.checked_add(one).ok_or("renderer memory overflow")?;
-                self.first.get_or_init(|| Charge { ledger: self.ledger.clone(), bytes: one });
+                active.bytes = active.bytes.checked_add(one).ok_or("renderer memory overflow")?;
+                self.first.bytes.get_or_init(|| one);
+                active.opening -= 1;
             }
-            if free_for_pair.is_some_and(|free| one <= (free / 2).saturating_sub(*active)) {
-                *active += one;
-                Some(Charge { ledger: self.ledger.clone(), bytes: one })
+            if active.opening == 0 && free_for_pair.is_some_and(|free| one <= (free / 2).saturating_sub(active.bytes)) {
+                active.bytes += one;
+                Some(Charge { ledger: self.first.ledger.clone(), bytes: OnceLock::from(one) })
             } else {
                 None
             }
@@ -168,6 +182,18 @@ impl RendererStartup {
 #[cfg(test)]
 mod tests {
     use super::{Buffers, MIB, choose};
+
+    #[test]
+    fn cancelled_open_holds_off_a_second_renderer_until_the_worker_exits() {
+        let memory = super::RendererMemory::default();
+        let startup = memory.startup();
+        let worker = startup.clone();
+        let probe = || memory.reserve(1920 * 1080 * 16, Some(16 << 30), |pair| Ok((1 + usize::from(pair), std::sync::Arc::new(())))).unwrap().0;
+        drop(startup);
+        let limited = probe();
+        drop(worker);
+        assert!(probe() > limited);
+    }
 
     #[test]
     fn rejected_admission_charges_the_first_renderer_once_across_retries() {
