@@ -2,13 +2,13 @@
 //! that edits them (Photoshop's Properties › Character axis sliders; FigCraft's axis panel). The data types
 //! and reading them from a font are always available; the sliders are on `ui`.
 
-#[cfg(feature = "ui")]
+#[cfg(feature = "ui-whole-fonts")]
 pub(crate) mod button;
-#[cfg(feature = "ui")]
+#[cfg(feature = "ui-whole-fonts")]
 pub(crate) mod sliders;
-#[cfg(feature = "ui")]
+#[cfg(feature = "ui-whole-fonts")]
 pub use button::AxesButton;
-#[cfg(feature = "ui")]
+#[cfg(feature = "ui-whole-fonts")]
 pub use sliders::*;
 
 /// One variation axis of a face.

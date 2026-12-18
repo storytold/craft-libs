@@ -20,18 +20,18 @@ pub mod installed;
 pub mod store;
 
 pub mod axes;
-#[cfg(feature = "ui")]
+#[cfg(feature = "ui-whole-fonts")]
 pub mod glyphs;
-#[cfg(feature = "ui")]
+#[cfg(feature = "ui-whole-fonts")]
 pub mod missing;
-#[cfg(feature = "ui")]
+#[cfg(feature = "ui-whole-fonts")]
 pub(crate) mod panel;
-#[cfg(feature = "ui")]
+#[cfg(feature = "ui-whole-fonts")]
 pub mod picker;
 
 pub use craft_font_catalog;
 pub use craft_font_catalog::{Catalog, FaceInfo, FontEnv, Source};
-#[cfg(feature = "ui")]
+#[cfg(feature = "ui-whole-fonts")]
 pub use panel::{
     CATALOGS, FontSources, FontSourcesOutput, FontsBrowseWords, FontsCommand, FontsPanel, FontsPanelOutput, FontsPanelSettings, FontsPanelView,
     FontsPanelWords, Options, Preset, ShowFilter, SourceCount, Tab, install_interface_fonts,

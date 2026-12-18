@@ -25,7 +25,9 @@ suite = ["screen-testing", "craft-ui/suite"]
 default = []
 # `FontsPanel`: the whole interface as one egui panel (it builds for the web too), with the picker, the Glyphs panel, the axis sliders and the
 # Missing Fonts dialog.
-ui = ["dep:skrifa", "dep:craft-behavior", "dep:craft-theme", "dep:egui", "dep:craft-ui", "dep:craft-host", "dep:serde", "dep:log", "dep:craft-font-subset"]
+ui = ["ui-whole-fonts", "dep:craft-font-subset"]
+# The same controls with whole-file previews only when enabled on its own.
+ui-whole-fonts = ["dep:skrifa", "dep:craft-behavior", "dep:craft-theme", "dep:egui", "dep:craft-ui", "dep:craft-host", "dep:serde", "dep:log"]
 # The widgets' stories and trials (`tests/it`).
 screen-testing = ["ui", "craft-ui/testing", "dep:epaint_default_fonts", "egui/default_fonts"]
 

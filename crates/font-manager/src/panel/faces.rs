@@ -18,23 +18,23 @@ use egui::{Color32, Pos2, Rect};
 use crate::panel::subsets::SubsetFont;
 use crate::{Catalog, FaceInfo};
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "ui", not(target_arch = "wasm32")))]
 mod cut;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(not(feature = "ui"), target_arch = "wasm32"))]
 mod none;
 #[cfg(feature = "suite")]
 pub(crate) mod tests;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "ui", not(target_arch = "wasm32")))]
 use cut::Cut;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(not(feature = "ui"), target_arch = "wasm32"))]
 use none::Cut;
 
 /// The largest font file a face is drawn from whole, in bytes. A face of a larger file (a CJK collection can be
 /// hundreds of megabytes) is drawn from a cut of it that holds only the sample's characters.
 pub(crate) const WHOLE_FILE_MAX: u64 = 8 << 20;
 
-/// Where there are no cuts (the web), the largest font file a face is drawn from whole, in bytes; a face of a larger
+/// Where there are no cuts, the largest font file a face is drawn from whole, in bytes; a face of a larger
 /// file is not drawn there.
 const UNCUT_FILE_MAX: u64 = 48 << 20;
 

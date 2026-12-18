@@ -17,6 +17,11 @@ Fonts tab; the standalone app
 | `axes` | always | `read_axes` and `read_named_instances` use [`craft-font-info`](../font-info/README.md) to read variable faces without inspecting layout features. `ui` adds `AxisSliders` and its Style list. |
 | `picker` | `ui` | `FontPicker`: the family field with its list (stars, recents, an opt-in emoji section, class, feature and Appearance filters, similar fonts, previews, style rows, the served families and the banner) |
 
+For builds without a native C++ subsetter, enable `ui-whole-fonts` alone. It exposes all the
+controls listed under `ui` and uses the web preview limits. It draws whole font files up to
+48 MiB and skips larger files. If another dependency also enables `ui`, native builds use
+the usual subsetter for files over 8 MiB.
+
 The stories (`patterns/font-picker/*`, `patterns/glyphs-panel/panel`, `patterns/missing-fonts-dialog/dialog`, `composites/axis-sliders/sliders`) use the two faces egui ships.
 
 ## The panel

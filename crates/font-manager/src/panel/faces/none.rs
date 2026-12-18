@@ -6,7 +6,7 @@ use crate::{Catalog, FaceInfo};
 
 /// No cut is ever made.
 #[derive(Clone)]
-pub(super) enum Cut {}
+pub(super) struct Cut(std::convert::Infallible);
 
 impl Cut {
     pub(super) const MADE: bool = false;
@@ -16,15 +16,15 @@ impl Cut {
     }
 
     pub(super) fn within(&self, _: &Cut) -> bool {
-        match *self {}
+        match self.0 {}
     }
 
     pub(super) fn key(&self) -> String {
-        match *self {}
+        match self.0 {}
     }
 
     pub(super) fn load(&self, _: &Catalog, _: &FaceInfo) -> Option<FaceBytes> {
-        match *self {}
+        match self.0 {}
     }
 
     pub(super) fn chosen(_: &Catalog, _: &FaceInfo, _: impl Fn(&FaceBytes) -> String) -> Option<FaceBytes> {
