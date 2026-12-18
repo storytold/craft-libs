@@ -101,8 +101,7 @@
         "text.faint": "#464646",
         "text.muted": "#373737",
         "text.normal": "#222222",
-        "text.on_accent_fill": "#ffffff",
-        "text.on_accent_indicator": "#ffffff"
+        "text.on_accent_fill": "#ffffff"
       },
       "dark": {
         "accent.fill": "#2f6bdf",
@@ -129,8 +128,7 @@
         "text.faint": "#bbbbbb",
         "text.muted": "#d0d1d0",
         "text.normal": "#d1d1d1",
-        "text.on_accent_fill": "#ffffff",
-        "text.on_accent_indicator": "#ffffff"
+        "text.on_accent_fill": "#ffffff"
       }
     },
     "photocraft": {

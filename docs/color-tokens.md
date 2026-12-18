@@ -36,8 +36,8 @@ A theme pins a token by its path in its `light` and `dark` maps ([suite-themes.m
 | `text.muted` | secondary text |
 | `text.faint` | placeholders and hints |
 | `text.disabled` | disabled text |
-| `text.on_accent_indicator` | text on accent fills |
-| `text.on_accent_fill` | text on solid accent badges |
+| `text.on_accent_indicator` | check marks on check boxes |
+| `text.on_accent_fill` | text on badges and menu rows |
 | `text.on_picture` | text and icons over pictures |
 | `text.on_primary` | text on primary buttons |
 | `text.on_status` | text on status fills |
@@ -65,9 +65,9 @@ A theme pins a token by its path in its `light` and `dark` maps ([suite-themes.m
 | Token | Shows |
 | --- | --- |
 | `accent.indicator` | check boxes, rings and indicators |
-| `accent.indicator_hover` | accent fills under the pointer |
-| `accent.indicator_pressed` | accent fills while pressed |
-| `accent.fill` | solid accent badges and on states |
+| `accent.indicator_hover` | check boxes under the pointer |
+| `accent.indicator_pressed` | check boxes while pressed |
+| `accent.fill` | badges, menu rows and on states |
 | `accent.fill_hover` | on states under pointer |
 | `accent.fill_pressed` | on states while pressed |
 | `accent.soft` | selected icon buttons |

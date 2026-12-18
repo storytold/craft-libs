@@ -89,8 +89,7 @@
         "text.disabled": "#a8a8a8",
         "text.faint": "#5c5c5c",
         "text.muted": "#4d4d4d",
-        "text.normal": "#242424",
-        "text.on_accent_indicator": "#ffffff"
+        "text.normal": "#242424"
       },
       "dark": {
         "accent.indicator": "#7a93f0",
@@ -175,8 +174,7 @@
         "state.selected": "#e6e6e6",
         "surface.canvas": "#f0f0f0",
         "surface.chrome": "#f5f5f5",
-        "surface.panel": "#ffffff",
-        "text.on_accent_indicator": "#ffffff"
+        "surface.panel": "#ffffff"
       },
       "dark": {
         "accent.indicator": "#f26b1d",
@@ -189,20 +187,17 @@
         "surface.canvas": "#1e1e1e",
         "surface.chrome": "#262626",
         "surface.panel": "#333333",
-        "surface.raised": "#3d3d3d",
-        "text.on_accent_indicator": "#ffffff"
+        "surface.raised": "#3d3d3d"
       }
     },
     "soundcraft": {
       "light": {
         "accent.indicator": "#3e74b4",
-        "accent.text": "#3b6eab",
-        "text.on_accent_indicator": "#ffffff"
+        "accent.text": "#3b6eab"
       },
       "dark": {
         "accent.indicator": "#4084c4",
-        "accent.text": "#c4d9ed",
-        "text.on_accent_indicator": "#ffffff"
+        "accent.text": "#c4d9ed"
       }
     },
     "photocraft": {

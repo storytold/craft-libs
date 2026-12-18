@@ -605,7 +605,7 @@ Standard contrast follows each theme's design. Derived colours reach the minimum
 
 | Class | Pairs | Standard | High |
 | --- | --- | --- | --- |
-| Text | Text normal, muted, faint on surfaces and state fills; text on selected fills; accent text; status foregrounds; text on accent, strong accent, primary and status solids | 4.5:1 | 7:1 |
+| Text | Text normal, muted, faint on surfaces and state fills; text on selected fills; accent text; status foregrounds; check marks on the accent indicator; text on the accent fill, primary and status solids | 4.5:1 | 7:1 |
 | Non-text cue | Focus line; accent solid, check and radio marks on control surfaces; overlay stroke on its halo; marquee on its dash | 3:1 | 4.5:1 |
 | State cue | Accent border of selected controls; selected anchor outline on its fill; curve and channel colours on their plot | none | 4.5:1 |
 | Control edge | Field and button borders, slider tracks | none | 3:1 |
@@ -946,7 +946,7 @@ Maintainer reference. The rule is in [5.4 Dimensions](#54-dimensions): component
 
 Every colour token, by group, with where it shows: [color-tokens.md](color-tokens.md). The token tests generate it from `ColorToken::ALL` and `where_it_shows` (crates/theme/src/shows.rs), so it lists exactly the tokens a theme file can pin.
 
-The accent fill pair fills solid accent badges and on states, and primary buttons unless the theme sets the primary role. The menu highlight fills its lead row with `accent.indicator` under `text.on_accent_indicator`.
+The accent fill pair (`accent.fill` under `text.on_accent_fill`) fills every accent surface that carries text: badges, avatars, on states, the menu highlight's lead row, the chosen option, key tips and checked slicer tiles, and primary buttons unless the theme sets the primary role. `accent.indicator` is the accent as authored, for check boxes, radio buttons, switch tracks, underlines, drop marks, handles and rings; `text.on_accent_indicator` is only the marks on it.
 
 `surface.raised` fills cards and raised plates on a panel (preference and form cards, comment cards, mixer strips, key caps, graph nodes, tile cards). Popups, menus, dialogs, floating windows and tool palettes fill with `surface.panel`. Text and marks over pictures, scrims and data-coloured bodies read in `text.on_picture`, white in every theme.
 

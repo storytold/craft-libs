@@ -102,6 +102,10 @@ pub struct SurfaceColors {
 }
 
 /// Text and glyph colours.
+///
+/// Neutral inks (white, black and greys) live here, whatever fill they stand on: `text.on_accent_fill`,
+/// `text.on_primary`, `text.on_status`. An ink in a family's own hue lives in that family (`accent.on_soft`,
+/// `status.<s>.on_neutral`). Every fill that carries text names its text pair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TextColors {
     /// Body text.
@@ -112,11 +116,11 @@ pub struct TextColors {
     pub faint: Rgba,
     /// Disabled text; exempt from contrast minimums.
     pub disabled: Rgba,
-    /// Text on `accent.indicator`, `accent.indicator_hover` and `accent.indicator_pressed`: the lead row of a command menu. The other accent
-    /// fills that carry text use `accent.fill` and `text.on_accent_fill`.
+    /// The check, dash and dot marks on `accent.indicator`, `accent.indicator_hover` and `accent.indicator_pressed`:
+    /// white or black, whichever reads better, unless pinned. No text stands on the indicator accent.
     pub on_accent_indicator: Rgba,
-    /// Text on `accent.fill`, `accent.fill_hover` and `accent.fill_pressed`: white. Solid accent badges and
-    /// other accent fills that carry text use this pair.
+    /// Text on `accent.fill`, `accent.fill_hover` and `accent.fill_pressed`, held to the text minimum: white unless
+    /// pinned.
     pub on_accent_fill: Rgba,
     /// Text and marks over a picture, a scrim or a data-coloured body (a timeline clip, a scope): white in every theme
     /// and mode, as what lies under it is the user's content, not the theme's.
@@ -166,21 +170,28 @@ pub struct LineColors {
     pub primary_edge: Rgba,
 }
 
-/// The accent family.
+/// The accent family: two fills, each with its own ink.
+///
+/// - `accent.indicator` is the accent as the theme authors it, for marks and graphics that carry no text: check boxes,
+///   radio buttons, switch tracks, tab underlines, drop marks, handles, rings and scrub marks. Its marks are
+///   `text.on_accent_indicator`.
+/// - `accent.fill` is every accent fill that carries text: badges, avatars, on states, segmented solid, the lead row of a
+///   command menu, the chosen option of a list, menu or filled tab, key tips, the app-icon placeholder and checked
+///   slicer tiles. Its text is `text.on_accent_fill`.
+///
+/// Neutral inks on accent fills live in `text.*`; an ink in the accent's own hue (`accent.on_soft`) lives here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AccentColors {
-    /// The accent fill of check boxes, radio rings and other indicators that carry no text, and the colour the other
-    /// accent roles start from.
+    /// The accent as authored, for marks and graphics that carry no text, and the colour the other accent roles start
+    /// from. Holds the non-text minimum on control surfaces.
     pub indicator: Rgba,
     /// `accent.indicator` under the pointer.
     pub indicator_hover: Rgba,
     /// `accent.indicator` while pressed.
     pub indicator_pressed: Rgba,
-    /// Solid fill under `text.on_accent_fill`: `accent.indicator` with its lightness moved away from that
-    /// text only as far as the text needs to reach its minimum, and `accent.indicator` itself where
-    /// the text already does. Accent fills that carry text (solid badges, on states) use the strong
-    /// pair, and primary buttons follow it unless the theme sets `surface.primary`; fills without
-    /// text (check boxes, rings and indicators) use `accent.indicator`.
+    /// Every accent fill that carries text, under `text.on_accent_fill`: `accent.indicator` with its lightness moved
+    /// away from that text only as far as the text needs to reach its minimum, and `accent.indicator` itself where the
+    /// text already does. Primary buttons follow it unless the theme sets `surface.primary`.
     pub fill: Rgba,
     /// `accent.fill` under the pointer: its lightness moved away from `text.on_accent_fill` (darker
     /// under white text) by the distance `accent.indicator_hover` lies from `accent.indicator`, so it always

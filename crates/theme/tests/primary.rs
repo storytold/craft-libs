@@ -36,7 +36,7 @@ fn sets_primary(theme: &ThemeDef) -> bool {
 }
 
 /// A theme that sets no primary role draws its primary button as the solid accent, in every mode, contrast and app
-/// section, the pinned accent fills of Pro, Studio, Breeze, Soft and the palettes included.
+/// section, the pinned accent fills of Pro, Breeze, Soft and the palettes included.
 #[test]
 fn primary_is_the_solid_accent_where_the_theme_sets_no_primary_role() {
     let palettes = [Scheme::Flat, Scheme::Quiet]
@@ -132,5 +132,27 @@ fn a_users_accent_leaves_classics_primary_buttons_grey() {
     }
     for token in [ColorToken::AccentIndicator, ColorToken::AccentFill, ColorToken::StateSelected] {
         assert_ne!(after.color(token), before.color(token), "{} takes the user's accent", token.path());
+    }
+}
+
+/// Studio's primary buttons are monochrome (near black in light mode, near white in dark), and stay so under a user's
+/// accent, while its accent fills (badges, avatars, the menu lead row) are the purple accent under white text. Its
+/// FilmCraft section draws primary buttons in FilmCraft's accent fill.
+#[test]
+fn studio_has_monochrome_primary_buttons_and_a_coloured_accent_fill() {
+    let studio = builtins().iter().find(|t| t.id.as_str() == "craft.studio").expect("Studio is a built-in");
+    let plum = Rgba::rgb(0x8e, 0x24, 0xaa);
+    let own = studio.with_accents(craft_theme::AccentSeeds { light: plum, dark: plum });
+    for mode in [Mode::Light, Mode::Dark] {
+        let shown = |theme: &ThemeDef| resolve(theme, appearance(mode, Contrast::Standard), None).tokens.color;
+        let (c, mine) = (shown(studio), shown(&own));
+        assert!(c.surface.primary.to_oklch().c < 0.02, "{mode:?}: the primary fill is grey");
+        assert!(c.accent.fill.to_oklch().c > 0.1, "{mode:?}: the accent fill is coloured");
+        assert_eq!(c.text.on_accent_fill, Rgba::WHITE, "{mode:?}: white text on the accent fill");
+        let primary = [c.surface.primary, c.surface.primary_hover, c.surface.primary_pressed];
+        assert_eq!([mine.surface.primary, mine.surface.primary_hover, mine.surface.primary_pressed], primary, "{mode:?}: a user's accent keeps them");
+        for fill in primary {
+            assert!(contrast_ratio(mine.text.on_primary, fill) >= 4.5, "{mode:?}: text reads on {fill:?} under a user's accent");
+        }
     }
 }

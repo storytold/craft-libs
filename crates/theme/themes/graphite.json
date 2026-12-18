@@ -26,8 +26,7 @@
     "surface.panel": "#ffffff",
     "surface.raised": "#ffffff",
     "text.muted": "#5d5d64",
-    "text.normal": "#222226",
-    "text.on_accent_indicator": "#ffffff"
+    "text.normal": "#222226"
   },
   "dark": {
     "accent.indicator": "#4b8bf5",
@@ -79,8 +78,7 @@
         "surface.sunken": "#1e1e22",
         "text.faint": "#a9a9b0",
         "text.muted": "#bdbdc5",
-        "text.normal": "#ececef",
-        "text.on_accent_indicator": "#19191c"
+        "text.normal": "#ececef"
       },
       "high_contrast": {
         "dark": {
