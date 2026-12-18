@@ -67,6 +67,13 @@ impl FacesCx for Loads {
         }
     }
 
+    fn retry_failed_document_face(&self, key: &str) {
+        let mut faces = self.faces.borrow_mut();
+        if matches!(faces.get(key), Some(None)) {
+            faces.remove(key);
+        }
+    }
+
     fn document_face_bytes(&self, key: &str) -> Option<FaceBytes> {
         self.faces.borrow().get(key).cloned().flatten()
     }
@@ -217,10 +224,41 @@ fn a_queued_preview_checks_the_bytes_it_loads() -> Option<()> {
     present(std::fs::copy(SARABUN, &path).ok(), "the restored face")?;
     catalog.rescan();
     let retry = present(ask(&over), "a retry after the rescan")?;
+    assert_eq!(retry.key, queued.key);
     assert!(matches!(retry.shown, FaceState::Loading));
     over.land();
     assert!(matches!(ask(&over)?.shown, FaceState::Ready(_)));
     assert!(over.document_face_bytes(&retry.key).is_some());
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_dir(&dir);
+    Some(())
+}
+
+#[trial]
+fn a_ready_whole_preview_keeps_its_key_across_unchanged_scans() {
+    assert!(a_ready_preview_survives_a_rescan().is_some());
+}
+
+fn a_ready_preview_survives_a_rescan() -> Option<()> {
+    let dir = std::env::temp_dir().join(format!("font-manager-rescanned-{}", std::process::id()));
+    present(std::fs::create_dir(&dir).ok(), "a private folder for the test face")?;
+    let path = dir.join("Sarabun-Regular.ttf");
+    present(std::fs::copy(SARABUN, &path).ok(), "the test face")?;
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let faces = present(catalog.add_file(&path, Source::Bundled, &Limits::default()).ok(), "the copied face")?;
+    let face = present(faces.first(), "a face")?;
+    let registry = Loads::deferred();
+    let ask = || found(&registry, &catalog, Owner::Installed, face, "Hamburg", UNCUT_FILE_MAX, Ask::Draw);
+    let first = present(ask(), "the preview")?;
+    registry.land();
+    assert!(matches!(ask()?.shown, FaceState::Ready(_)));
+    for _ in 0..2 {
+        catalog.rescan();
+        let again = present(ask(), "the preview after a rescan")?;
+        assert_eq!(again.key, first.key, "an unchanged scan keeps the ready key");
+        assert!(matches!(again.shown, FaceState::Ready(_)), "and the sample stays drawn");
+    }
+    assert!(registry.pending.borrow().is_empty(), "with no load asked for again");
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_dir(&dir);
     Some(())

@@ -181,6 +181,11 @@ impl Lasts {
     }
 }
 
+/// Only outstanding or failed whole-file loads need a scan marker. Reuse the original
+/// registry key when retrying so repeated scans cannot accumulate failed registrations.
+#[derive(Default)]
+struct WholeLoads(HashMap<String, (u64, u64)>);
+
 /// The face's last ready cut as [`found`] reads it: its key, whether it holds the new sample's characters, and the text
 /// last drawn from it.
 struct Held {
@@ -222,15 +227,30 @@ fn found<'t>(
     let whole = key(owner, face);
     match Drawn::of(face, text, whole_file_max) {
         Drawn::Whole => {
-            // The registry remembers failed loads by key. A rescan must be able to retry a
-            // restored file even when it has the same size and modification time as before.
-            let whole = if face.path.is_some() { format!("{whole} catalog:{}:{}", catalog.id(), catalog.completed_scans()) } else { whole };
-            let shown = at.document_face(&whole, || {
-                // A face with no file of its own is drawn whole at any size ([`Drawn::of`]).
-                let max = if face.path.is_some() { whole_max(whole_file_max) } else { u64::MAX };
-                let (catalog, info) = (Arc::clone(catalog), face.clone());
-                move || load(&catalog, &info, max)
-            });
+            let ask = |key: &str| {
+                at.document_face(key, || {
+                    // A face with no file of its own is drawn whole at any size ([`Drawn::of`]).
+                    let max = if face.path.is_some() { whole_max(whole_file_max) } else { u64::MAX };
+                    let (catalog, info) = (Arc::clone(catalog), face.clone());
+                    move || load(&catalog, &info, max)
+                })
+            };
+            let mut shown = ask(&whole);
+            if face.path.is_some() {
+                let scan = (catalog.id(), catalog.completed_scans());
+                let retry = at.faces_state(|loads: &mut WholeLoads| {
+                    if matches!(shown, Shown::Ready(_)) {
+                        loads.0.remove(&whole);
+                        return false;
+                    }
+                    let asked = loads.0.entry(whole.clone()).or_insert(scan);
+                    matches!(shown, Shown::Unavailable) && std::mem::replace(asked, scan) != scan
+                });
+                if retry {
+                    at.retry_failed_document_face(&whole);
+                    shown = ask(&whole);
+                }
+            }
             Some(Found { key: whole, shown, text: Cow::Borrowed(text), cut: false })
         }
         Drawn::Cut(cut) => Some(found_cut(at, catalog, face, &whole, (text, &cut), ask)),

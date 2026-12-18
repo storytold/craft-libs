@@ -1317,7 +1317,8 @@ impl Catalog {
     }
 
     /// Like [`Catalog::load`], with a byte limit on the actual file, resource fork or shared bytes.
-    /// Reads at most one byte past `max` even if the file has grown since the scan.
+    /// Reads at most one byte past `max` even if the file has grown or been replaced since the scan.
+    /// `u64::MAX` is [`Catalog::load`]: a resource fork past its 256 MiB read cap gives the fonts of that prefix.
     ///
     /// # Errors
     ///
@@ -1341,7 +1342,9 @@ impl Catalog {
         }
         let path = face.path.as_deref().ok_or(FontFileError::Gone)?;
         if crate::suitcase::is_suitcase(path) {
-            let font = crate::suitcase::read_fonts_within(path, max)?.into_iter().nth(face.index as usize).ok_or(FontFileError::NotAFont)?;
+            // Without a limit, a fork keeps the legacy read of its first 256 MiB; a limit refuses a larger fork.
+            let fonts = if max == u64::MAX { crate::suitcase::read_fonts(path) } else { crate::suitcase::read_fonts_within(path, max)? };
+            let font = fonts.into_iter().nth(face.index as usize).ok_or(FontFileError::NotAFont)?;
             return Ok(FontData { bytes: within(font.into())?, index: 0 });
         }
         Ok(FontData { bytes: within(self.file_bytes(path, face, max.min(MAX_LOAD))?)?, index: face.index })

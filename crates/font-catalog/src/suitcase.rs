@@ -60,19 +60,27 @@ fn collect<'a>(fork: &'a [u8], fonts: &mut Vec<&'a [u8]>) -> Option<()> {
 
 /// The fonts of the suitcase font at `path`, read from its resource fork; none for a file
 /// without one, and off macOS, the only place such a fork is a part of a file.
+/// A fork past the cap gives the fonts of its first [`MAX_FORK`] bytes, as it always has.
 pub(crate) fn read_fonts(path: &Path) -> Vec<Vec<u8>> {
-    read_fonts_within(path, MAX_FORK).unwrap_or_default()
+    read_fork(path, MAX_FORK).map(|fork| fonts_of(&fork)).unwrap_or_default()
 }
 
-/// Limit the entire resource fork, whose size the catalog reports for each face.
+/// [`read_fonts`], refusing a whole resource fork (whose size the catalog reports for each face) of more than `max`
+/// bytes, or of more than [`MAX_FORK`], in place of reading its prefix.
 pub(crate) fn read_fonts_within(path: &Path, max: u64) -> Result<Vec<Vec<u8>>, crate::FontFileError> {
     let (max, limit) = fork_limits(max);
-    let Some(fork) = read_fork(path, limit) else { return Ok(vec![]) };
-    let size = fork.len() as u64;
-    if size > max {
-        return Err(crate::FontFileError::TooLarge { size, max });
+    read_fork(path, limit).map_or(Ok(vec![]), |fork| fonts_within(&fork, max))
+}
+
+fn fonts_within(fork: &[u8], max: u64) -> Result<Vec<Vec<u8>>, crate::FontFileError> {
+    match fork.len() as u64 {
+        size if size > max => Err(crate::FontFileError::TooLarge { size, max }),
+        _ => Ok(fonts_of(fork)),
     }
-    Ok(sfnt_resources(&fork).into_iter().map(<[u8]>::to_vec).collect())
+}
+
+fn fonts_of(fork: &[u8]) -> Vec<Vec<u8>> {
+    sfnt_resources(fork).into_iter().map(<[u8]>::to_vec).collect()
 }
 
 // Clamp before reserving the sentinel, even at the catalog's own cap.
@@ -174,6 +182,17 @@ mod tests {
         fork.extend(data);
         fork.extend(map);
         fork
+    }
+
+    #[test]
+    fn a_bounded_fork_read_refuses_one_byte_over() {
+        let font = b"\0\x01\0\0 regular".to_vec();
+        let fork = fork_of(std::slice::from_ref(&font));
+        let size = fork.len() as u64;
+        assert_eq!(fonts_within(&fork, size).ok(), Some(vec![font.clone()]));
+        assert!(matches!(fonts_within(&fork, size - 1), Err(crate::FontFileError::TooLarge { size: s, max }) if s == size && max == size - 1));
+        // The legacy read keeps no size check: the fonts of whatever prefix it read.
+        assert_eq!(fonts_of(&fork), [font]);
     }
 
     #[test]
