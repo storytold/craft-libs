@@ -39,6 +39,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
   payload over it is refused before that list is built and its peak memory stays within about twice the JSON's size
   and twice that limit; a buffer read to find an object's `type` counts until it is converted. craft-document-bundle's
   `read_raw_with_limits` returns the document entry's bytes for this.
+- `bundle::encode(payload, limits)` refuses a payload that `decode` would refuse within the same `Limits`, so an app
+  never writes a bundle its readers refuse and paste their fallback flavour instead: `Error::Limit` for a count (taken
+  from the payload before it is serialised, through the counting `decode` uses) or for `Limits::decoded_bytes` (the
+  serialised `objects.json` read back through `decode`'s counting reader), and `Error::Bundle` for the bundle limits.
+  A copying app passes `Limits::DEFAULT` and leaves the flavour out when encoding fails. craft-document-bundle's
+  `write_within` writes a bundle and refuses one that `read_with_limits` would refuse within the given `ReadLimits`:
+  metadata or a document over the JSON limit, a compressed asset over its limit or too many members, before anything
+  is compressed, and members that expand past the archive's size plus the expansion limit, once it is written.
 - A later minor version decodes: unknown fields are skipped, and `decode` applies the fallback rule, so apps never see an
   unknown value. A node with a requirement the crate doesn't know (`requires` on the node), an unknown value in its own
   fields or its story, or an image that is neither PNG nor JPEG is replaced by its fallback (a group of its nodes, or an

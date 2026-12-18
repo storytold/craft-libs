@@ -15,7 +15,7 @@ pub enum Error {
     Bundle(craft_document_bundle::Error),
     /// `objects.json` does not have the format's shape.
     Json(String),
-    /// The payload went over a decode limit.
+    /// The payload went over one of the [`Limits`](crate::Limits), on decoding or encoding.
     Limit {
         /// The limit it went over.
         limit: Limit,

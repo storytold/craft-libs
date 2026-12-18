@@ -65,13 +65,23 @@ fn sample_decoded() -> Decoded {
 #[test]
 fn every_fixture_round_trips_deterministically() {
     for (name, payload) in fixtures::all() {
-        assert_eq!(encode(&payload).unwrap(), encode(&payload).unwrap(), "{name} encodes to the same bytes each time");
+        assert_eq!(
+            encode(&payload, &Limits::DEFAULT).unwrap(),
+            encode(&payload, &Limits::DEFAULT).unwrap(),
+            "{name} encodes to the same bytes each time"
+        );
     }
     let minimal = fixtures::minimal();
-    assert_eq!(decode(&encode(&minimal).unwrap(), &Limits::DEFAULT).unwrap(), Decoded { payload: minimal, report: Report::default() });
-    assert_eq!(decode(&encode(&fixtures::vector()).unwrap(), &Limits::DEFAULT).unwrap(), sample_decoded());
+    assert_eq!(
+        decode(&encode(&minimal, &Limits::DEFAULT).unwrap(), &Limits::DEFAULT).unwrap(),
+        Decoded { payload: minimal, report: Report::default() }
+    );
+    assert_eq!(decode(&encode(&fixtures::vector(), &Limits::DEFAULT).unwrap(), &Limits::DEFAULT).unwrap(), sample_decoded());
     let decoded = fixtures::vector_decoded();
-    assert_eq!(decode(&encode(&decoded).unwrap(), &Limits::DEFAULT).unwrap(), Decoded { payload: decoded, report: Report::default() });
+    assert_eq!(
+        decode(&encode(&decoded, &Limits::DEFAULT).unwrap(), &Limits::DEFAULT).unwrap(),
+        Decoded { payload: decoded, report: Report::default() }
+    );
 }
 
 /// The checked-in version 1.0 bundle keeps decoding to the sample. `CRAFT_BLESS=1` writes the sample
@@ -82,7 +92,7 @@ fn version_1_0_file_decodes_to_the_sample() {
     let current = craft_objects::VERSION;
     if std::env::var_os("CRAFT_BLESS").is_some_and(|v| v == "1") {
         let path = format!("{}/fixtures/v{}.{}-sample.craftobjects", env!("CARGO_MANIFEST_DIR"), current.major, current.minor);
-        std::fs::write(path, encode(&fixtures::vector()).unwrap()).unwrap();
+        std::fs::write(path, encode(&fixtures::vector(), &Limits::DEFAULT).unwrap()).unwrap();
         if current == (Version { major: 1, minor: 0 }) {
             return;
         }
@@ -99,7 +109,7 @@ fn limits(change: impl FnOnce(&mut Limits)) -> Limits {
 
 #[test]
 fn each_limit_refuses_a_payload_over_it() {
-    let bytes = encode(&fixtures::vector()).unwrap();
+    let bytes = encode(&fixtures::vector(), &Limits::DEFAULT).unwrap();
     let cases = [
         (Limit::Nodes, 5, limits(|l| l.nodes = 5)),
         (Limit::Depth, 1, limits(|l| l.depth = 1)),
@@ -146,9 +156,66 @@ fn nested_groups(depth: u32) -> Payload {
 #[test]
 fn nesting_decodes_to_the_depth_limit_and_no_deeper() {
     let deepest = nested_groups(64);
-    assert_eq!(decode(&encode(&deepest).unwrap(), &Limits::DEFAULT).unwrap().payload, deepest);
-    let over = encode(&nested_groups(65)).unwrap();
+    assert_eq!(decode(&encode(&deepest, &Limits::DEFAULT).unwrap(), &Limits::DEFAULT).unwrap().payload, deepest);
+    let over = encode(&nested_groups(65), &limits(|l| l.depth = 65)).unwrap();
     assert_eq!(decode(&over, &Limits::DEFAULT), Err(Error::Limit { limit: Limit::Depth, max: 64 }));
+}
+
+/// Sets one of the limits.
+type Set<T> = fn(&mut Limits, T);
+
+/// The least value that `accepts`, which must accept every value from it up.
+fn least(accepts: impl Fn(u64) -> bool) -> u64 {
+    let mut high = 1;
+    while !accepts(high) {
+        high *= 2;
+    }
+    let mut low = high / 2;
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if accepts(mid) { high = mid } else { low = mid + 1 }
+    }
+    high
+}
+
+// Encode refuses what decode would refuse within the same limits, and nothing else: for each limit, the least value at
+// which the sample encodes is the least at which its bundle decodes, and one less refuses both, naming that limit.
+#[test]
+fn encode_and_decode_refuse_a_payload_at_the_same_limit() {
+    let payload = fixtures::vector();
+    let counted: [(Limit, Set<usize>); 8] = [
+        (Limit::Nodes, |l, v| l.nodes = v),
+        (Limit::Depth, |l, v| l.depth = v),
+        (Limit::Anchors, |l, v| l.anchors = v),
+        (Limit::Assets, |l, v| l.assets = v),
+        (Limit::TextBytes, |l, v| l.text_bytes = v),
+        (Limit::Runs, |l, v| l.runs = v),
+        (Limit::Cells, |l, v| l.cells = v),
+        (Limit::DecodedBytes, |l, v| l.decoded_bytes = v),
+    ];
+    for (limit, set) in counted {
+        let at = |max: usize| limits(|l| set(l, max));
+        let max = usize::try_from(least(|max| encode(&payload, &at(usize::try_from(max).unwrap())).is_ok())).unwrap();
+        assert!(max > 0, "{limit}");
+        assert_eq!(encode(&payload, &at(max - 1)), Err(Error::Limit { limit, max: max - 1 }));
+        let bytes = encode(&payload, &at(max)).unwrap();
+        assert_eq!(decode(&bytes, &at(max)).unwrap(), sample_decoded(), "{limit}");
+        assert_eq!(decode(&bytes, &at(max - 1)), Err(Error::Limit { limit, max: max - 1 }));
+    }
+    let bundle: [(&str, Set<u64>); 3] = [
+        ("json bytes", |l, v| l.bundle.json_bytes = v),
+        ("compressed asset bytes", |l, v| l.bundle.compressed_asset_bytes = v),
+        ("expansion bytes", |l, v| l.bundle.expansion_bytes = v),
+    ];
+    for (name, set) in bundle {
+        let at = |max: u64| limits(|l| set(l, max));
+        let max = least(|max| encode(&payload, &at(max)).is_ok());
+        assert!(max > 0, "{name}");
+        assert!(matches!(encode(&payload, &at(max - 1)), Err(Error::Bundle(_))), "{name}");
+        let bytes = encode(&payload, &at(max)).unwrap();
+        assert_eq!(decode(&bytes, &at(max)).unwrap(), sample_decoded(), "{name}");
+        assert!(matches!(decode(&bytes, &at(max - 1)), Err(Error::Bundle(_))), "{name}");
+    }
 }
 
 #[test]
@@ -223,7 +290,7 @@ fn a_later_minor_version_decodes_with_unknown_parts_replaced_or_defaulted() {
     assert_eq!(dropped, report(&features));
 
     // Written back as version 1.0, it reads back the same, with nothing left to replace.
-    let mut again = decode(&encode(&payload).unwrap(), &Limits::DEFAULT).unwrap();
+    let mut again = decode(&encode(&payload, &Limits::DEFAULT).unwrap(), &Limits::DEFAULT).unwrap();
     assert_eq!(again.payload.version, craft_objects::VERSION);
     again.payload.version = payload.version;
     assert_eq!(again, Decoded { payload, report: Report::default() });
@@ -378,7 +445,7 @@ fn an_unknown_header_requirement_refuses_the_payload() {
     assert_eq!(decode_json(&doc), Err(Error::UnknownRequirement("page_effects".into())));
     let mut payload = fixtures::minimal();
     payload.requires = vec!["page_effects".into()];
-    assert_eq!(encode(&payload), Err(Error::UnknownRequirement("page_effects".into())));
+    assert_eq!(encode(&payload, &Limits::DEFAULT), Err(Error::UnknownRequirement("page_effects".into())));
 }
 
 #[test]
@@ -400,9 +467,9 @@ fn encode_refuses_requirements_without_a_fallback_and_fallback_nodes_that_break_
     };
     let mut payload = fixtures::minimal();
     payload.nodes[0].requires = vec!["mesh_warp".into()];
-    assert_eq!(encode(&payload), Err(Error::RequiresWithoutFallback(NodeId(1))));
+    assert_eq!(encode(&payload, &Limits::DEFAULT), Err(Error::RequiresWithoutFallback(NodeId(1))));
     payload.nodes[0].fallback = Some(Fallback::Nodes(vec![path()]));
-    assert!(encode(&payload).is_ok());
+    assert!(encode(&payload, &Limits::DEFAULT).is_ok());
 
     let cases = [
         (Node { requires: vec!["mesh_warp".into()], ..path() }, Error::FallbackRequires(NodeId(2))),
@@ -411,7 +478,7 @@ fn encode_refuses_requirements_without_a_fallback_and_fallback_nodes_that_break_
         (Node::new(NodeId(2), NodeKind::Table(Table::new(vec![10.0], vec![TableRow::new(10.0)]))), Error::FallbackTable(NodeId(2))),
     ];
     for (inner, error) in cases {
-        assert_eq!(encode(&with_fallback(inner)), Err(error));
+        assert_eq!(encode(&with_fallback(inner), &Limits::DEFAULT), Err(error));
     }
 }
 
@@ -426,7 +493,7 @@ fn a_gradient_mixing_colour_spaces_is_refused() {
         let gradient = Gradient { stops: vec![stop(rgb.clone()), stop(second)], ..Gradient::default() };
         let NodeKind::Path(path) = &mut payload.nodes[0].kind else { panic!("the minimal node is a path") };
         path.fills = vec![Paint::Gradient(gradient)];
-        assert_eq!(encode(&payload), Err(Error::MixedGradientSpaces));
+        assert_eq!(encode(&payload, &Limits::DEFAULT), Err(Error::MixedGradientSpaces));
     }
 }
 
@@ -531,35 +598,35 @@ fn unresolved_references_are_refused() {
 
     let mut payload = fixtures::minimal();
     payload.nodes.push(Node::new(NodeId(2), NodeKind::Image(Image { asset: AssetId(9), width: 1, height: 1, clip: None, link: None })));
-    assert_eq!(encode(&payload), Err(Error::MissingAsset(AssetId(9))));
+    assert_eq!(encode(&payload, &Limits::DEFAULT), Err(Error::MissingAsset(AssetId(9))));
 }
 
 #[test]
 fn profile_bytes_must_name_an_asset() {
     let mut payload = fixtures::minimal();
     payload.profiles.push(craft_objects::model::Profile { name: "Test".into(), icc_hash: "00".repeat(16), bytes: Some(AssetId(4)) });
-    assert_eq!(encode(&payload), Err(Error::MissingAsset(AssetId(4))));
+    assert_eq!(encode(&payload, &Limits::DEFAULT), Err(Error::MissingAsset(AssetId(4))));
     let icc = payload.add_asset("application/vnd.iccprofile", b"not a real profile".to_vec());
     payload.profiles[0].bytes = Some(icc);
-    assert_eq!(decode(&encode(&payload).unwrap(), &Limits::DEFAULT).unwrap().payload, payload);
+    assert_eq!(decode(&encode(&payload, &Limits::DEFAULT).unwrap(), &Limits::DEFAULT).unwrap().payload, payload);
 }
 
 #[test]
 fn encode_refuses_numbers_json_cannot_hold() {
     let mut payload = fixtures::vector();
     payload.nodes[1].opacity = f64::NAN;
-    assert_eq!(encode(&payload), Err(Error::NonFinite { node: Some(payload.nodes[1].id) }));
+    assert_eq!(encode(&payload, &Limits::DEFAULT), Err(Error::NonFinite { node: Some(payload.nodes[1].id) }));
     let mut payload = fixtures::vector();
     payload.page = Some(craft_geom::Size::new(f64::INFINITY, 792.0));
-    assert_eq!(encode(&payload), Err(Error::NonFinite { node: None }));
+    assert_eq!(encode(&payload, &Limits::DEFAULT), Err(Error::NonFinite { node: None }));
     let mut payload = fixtures::vector();
     payload.stories[1].runs[0].attrs.size = f64::NAN;
-    assert_eq!(encode(&payload), Err(Error::NonFinite { node: None }));
+    assert_eq!(encode(&payload, &Limits::DEFAULT), Err(Error::NonFinite { node: None }));
     let mut payload = fixtures::vector();
     let text = payload.nodes.iter_mut().find(|n| n.id == NodeId(15)).unwrap();
     let NodeKind::Text(t) = &mut text.kind else { panic!("node 15 is text") };
     t.gutter = f64::INFINITY;
-    assert_eq!(encode(&payload), Err(Error::NonFinite { node: Some(NodeId(15)) }));
+    assert_eq!(encode(&payload, &Limits::DEFAULT), Err(Error::NonFinite { node: Some(NodeId(15)) }));
 }
 
 /// A rendered fallback is drawn with the node's transform times its own, so a product that
@@ -677,7 +744,7 @@ fn unknown_text_values_take_their_defaults_without_a_fallback() {
         assert!(dropped.dropped().contains(&feature), "{feature:?}");
     }
     assert_eq!(payload.stories[0].frames, [NodeId(1), NodeId(2)]);
-    assert_eq!(decode(&encode(&payload).unwrap(), &Limits::DEFAULT).unwrap(), Decoded { payload, report: Report::default() });
+    assert_eq!(decode(&encode(&payload, &Limits::DEFAULT).unwrap(), &Limits::DEFAULT).unwrap(), Decoded { payload, report: Report::default() });
 }
 
 #[test]
@@ -736,7 +803,7 @@ fn a_frame_that_falls_back_takes_the_story_s_other_frames_with_it() {
 #[test]
 fn a_bundle_followed_by_zero_bytes_decodes() {
     // A Windows clipboard read can return the block rounded up with zero bytes.
-    let mut bytes = encode(&fixtures::vector()).unwrap();
+    let mut bytes = encode(&fixtures::vector(), &Limits::DEFAULT).unwrap();
     bytes.extend([0; 16]);
     assert_eq!(decode(&bytes, &Limits::DEFAULT).unwrap(), sample_decoded());
 }
@@ -843,7 +910,7 @@ fn a_table_round_trips_with_its_spans_and_borders() {
     assert_eq!((format.insets.left, format.insets.top, format.vertical_align), (2.0, 0.0, VerticalAlign::Centre));
     assert_eq!(table.cell(1, 0).unwrap().format, None);
     assert_eq!(payload.stories.len(), 3, "cells' stories have no frames and stay");
-    assert_eq!(decode(&encode(&payload).unwrap(), &Limits::DEFAULT).unwrap(), Decoded { payload, report: Report::default() });
+    assert_eq!(decode(&encode(&payload, &Limits::DEFAULT).unwrap(), &Limits::DEFAULT).unwrap(), Decoded { payload, report: Report::default() });
 }
 
 #[test]
@@ -936,7 +1003,7 @@ fn exploding_a_table_gives_paths_and_text_frames_that_draw_it() {
     assert!(!middle.is_empty(), "the border between the body cells is drawn");
     assert!(middle.iter().all(|s| s.anchors.iter().all(|a| a.p.y >= 20.0)), "no border runs through the merged header");
 
-    let again = decode(&encode(&payload).unwrap(), &Limits::DEFAULT).unwrap();
+    let again = decode(&encode(&payload, &Limits::DEFAULT).unwrap(), &Limits::DEFAULT).unwrap();
     assert_eq!(again.payload, payload, "the exploded payload is valid");
 }
 
@@ -956,7 +1023,7 @@ fn an_exploded_table_that_clips_a_group_keeps_its_rectangle_as_the_clip_region()
     for (x, y) in [(0.0, 0.0), (100.0, 0.0), (100.0, 30.0), (0.0, 30.0)] {
         assert!(corners.contains(&(x, y)), "the region covers the table's bounds, at ({x}, {y})");
     }
-    let again = decode(&encode(&payload).unwrap(), &Limits::DEFAULT).unwrap();
+    let again = decode(&encode(&payload, &Limits::DEFAULT).unwrap(), &Limits::DEFAULT).unwrap();
     assert_eq!(again.payload, payload, "the exploded payload is valid");
 }
 
@@ -974,7 +1041,7 @@ fn a_paragraph_style_with_character_attributes_round_trips() {
         frames: vec![NodeId(2)],
     }];
     payload.nodes.push(Node::new(NodeId(2), NodeKind::Text(Text::new(StoryId(0), Frame::Point { origin: Point::ZERO }))));
-    assert_eq!(decode(&encode(&payload).unwrap(), &Limits::DEFAULT).unwrap().payload, payload);
+    assert_eq!(decode(&encode(&payload, &Limits::DEFAULT).unwrap(), &Limits::DEFAULT).unwrap().payload, payload);
 }
 
 /// Story 0 is `a`, a table and `b`, shown by text node 1; the table is node 2, 2 × 1, in no group
@@ -1000,7 +1067,7 @@ fn an_inline_table_round_trips_in_its_story() {
     assert!(matches!(payload.inline_tables[0].kind, NodeKind::Table(_)));
     assert_eq!(payload.stories[0].paragraphs[1].table, Some(NodeId(2)));
     assert_eq!(payload.stories[0].paragraphs[1].attrs.align, TextAlign::Centre);
-    assert_eq!(decode(&encode(&payload).unwrap(), &Limits::DEFAULT).unwrap(), Decoded { payload, report: Report::default() });
+    assert_eq!(decode(&encode(&payload, &Limits::DEFAULT).unwrap(), &Limits::DEFAULT).unwrap(), Decoded { payload, report: Report::default() });
 }
 
 #[test]
@@ -1037,7 +1104,7 @@ fn inline_tables_that_break_their_rules_are_refused() {
     }
     let mut payload = decode_json(&inline_document()).unwrap().payload;
     payload.stories[0].paragraphs[1].table = None;
-    assert_eq!(encode(&payload), Err(Error::InlineTableUnnamed(table)));
+    assert_eq!(encode(&payload, &Limits::DEFAULT), Err(Error::InlineTableUnnamed(table)));
 }
 
 #[test]
@@ -1056,7 +1123,7 @@ fn an_inline_table_with_unknown_values_takes_its_story_to_its_fallbacks_or_goes_
     assert_eq!((payload.stories[0].text.as_str(), payload.stories[0].paragraphs.len()), ("a\nb", 2), "the table's paragraph goes");
     assert_eq!(payload.stories.len(), 1, "the cells' stories go with the table");
     assert!(dropped.dropped().contains(&Feature::InlineTable) && dropped.dropped().contains(&Feature::RowHeightRule));
-    assert_eq!(decode(&encode(&payload).unwrap(), &Limits::DEFAULT).unwrap().payload, payload);
+    assert_eq!(decode(&encode(&payload, &Limits::DEFAULT).unwrap(), &Limits::DEFAULT).unwrap().payload, payload);
 
     let mut with_frame_fallback = doc;
     with_frame_fallback["nodes"][0]["fallback"] = json!({"asset": 0, "transform": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]});
@@ -1100,7 +1167,7 @@ fn lifting_an_inline_table_leaves_the_story_without_it_for_the_app_to_place() {
     node.transform = Some(Affine::translate((0.0, 20.0)));
     payload.nodes.push(node);
     payload.explode_tables(&mut dropped);
-    assert_eq!(decode(&encode(&payload).unwrap(), &Limits::DEFAULT).unwrap().payload, payload, "placed and exploded, it is valid");
+    assert_eq!(decode(&encode(&payload, &Limits::DEFAULT).unwrap(), &Limits::DEFAULT).unwrap().payload, payload, "placed and exploded, it is valid");
 
     let mut doc = inline_document();
     doc["stories"][0]["text"] = json!("\u{FFFC}\nb\n.");

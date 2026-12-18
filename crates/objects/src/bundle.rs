@@ -43,20 +43,29 @@ const SPEC: Spec<'static> = Spec {
     legacy_assets_field: None,
 };
 
-/// Encode `payload` as a bundle. The same payload always gives the same bytes.
+/// Encode `payload` as a bundle that [`decode`] reads within `limits`. The same payload always
+/// gives the same bytes.
 ///
 /// The payload is checked as [`decode`] checks it (references, node ids, colour components and
 /// gradient colour spaces, fallbacks, stories and their frames, table cells, inline tables), and
-/// every number must be finite, so what encodes also decodes; the decode limits are not applied.
-/// Each node of [`Payload::inline_tables`] must be named by a paragraph. On top of that, a node with
+/// every number must be finite, so what encodes also decodes. Each node of
+/// [`Payload::inline_tables`] must be named by a paragraph. On top of that, a node with
 /// requirements must have a fallback, and the header may list only [`KNOWN_REQUIREMENTS`].
-pub fn encode(payload: &Payload) -> Result<Vec<u8>, Error> {
+///
+/// A payload that [`decode`] would refuse within `limits` is refused too, so a copy can leave this
+/// flavour out and keep its others: [`Error::Limit`] for a count or [`Limits::decoded_bytes`], and
+/// [`Error::Bundle`] for [`Limits::bundle`]. Pass the limits the payload's readers decode with:
+/// [`Limits::DEFAULT`] for the clipboard. The counts are taken from `payload` before it is
+/// serialised, the decoded bytes by reading the serialised `objects.json` back as [`decode`] reads
+/// it (which builds the document's lists a second time while it runs), and the bundle limits as
+/// the archive is written.
+pub fn encode(payload: &Payload, limits: &Limits) -> Result<Vec<u8>, Error> {
     validate(payload, &HashSet::new())?;
     finite(payload)?;
     if let Some(name) = unknown_requirement(&payload.requires) {
         return Err(Error::UnknownRequirement(name.to_owned()));
     }
-    walk_all(payload, |node, _| match node.fallback {
+    walk_all(payload, |node, _, _| match node.fallback {
         None if !node.requires.is_empty() => Err(Error::RequiresWithoutFallback(node.id)),
         _ => Ok(()),
     })?;
@@ -64,10 +73,12 @@ pub fn encode(payload: &Payload) -> Result<Vec<u8>, Error> {
         return Err(Error::EmptyAsset(id));
     }
     let mut nodes = Vec::new();
-    walk_all(payload, |node, _| {
-        nodes.push(NodeOut::new(node));
+    walk_all(payload, |node, _, depth| {
+        within(Limit::Depth, depth, limits.depth)?;
+        nodes.push(node);
         Ok(())
     })?;
+    payload_limits(nodes.len(), payload.assets.len(), &payload.stories, nodes.iter().map(|node| Contents::from(&node.kind)), limits)?;
     let document = DocumentOut {
         version: VERSION,
         requires: &payload.requires,
@@ -83,14 +94,15 @@ pub fn encode(payload: &Payload) -> Result<Vec<u8>, Error> {
         stories: &payload.stories,
         assets: payload.assets.iter().map(|(id, asset)| (id, AssetOut { mime: &asset.mime })).collect(),
         roots: payload.nodes.iter().map(|node| node.id).collect(),
-        nodes,
+        nodes: nodes.into_iter().map(NodeOut::new).collect(),
     };
     let json = serde_json::to_vec(&document)?;
+    read_objects(&json, limits)?;
     let ids: Vec<String> = payload.assets.iter().map(|(id, _)| id.to_string()).collect();
     let assets: Vec<craft_document_bundle::Asset<'_>> =
         payload.assets.iter().zip(&ids).map(|((_, asset), id)| craft_document_bundle::Asset { id, mime: &asset.mime, data: &asset.bytes }).collect();
     let generator = format!("{} {}", payload.generator.app, payload.generator.version);
-    craft_document_bundle::write(&json, VERSION.major, generator.trim(), None, &assets, &[], SPEC).map_err(Error::Bundle)
+    craft_document_bundle::write_within(&json, VERSION.major, generator.trim(), None, &assets, &[], SPEC, limits.bundle).map_err(Error::Bundle)
 }
 
 /// A decoded payload and what decoding replaced or read as a default.
@@ -145,22 +157,10 @@ pub fn decode(bytes: &[u8], limits: &Limits) -> Result<Decoded, Error> {
     if package.document.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
         return Err(Error::Json("the document is not an object".into()));
     }
-    // The version and requirements are read on their own first, so a document of another major
-    // version or with an unknown requirement is refused as such whatever else it holds.
-    let mut budget = Budget::new(limits.decoded_bytes);
-    let head: HeadIn = budget.read(&package.document)?;
-    if head.version.major != VERSION.major {
-        return Err(Error::Major(head.version.major.into()));
-    }
-    if let Some(name) = unknown_requirement(&head.requires) {
-        return Err(Error::UnknownRequirement(name.to_owned()));
-    }
-    let document: DocumentIn = budget.read(&package.document)?;
+    let (head, document) = read_objects(&package.document, limits)?;
     drop(package.document);
-    within(Limit::Nodes, document.nodes.len(), limits.nodes)?;
-    within(Limit::Assets, document.assets.len(), limits.assets)?;
-    story_limits(&document.stories, limits)?;
-    node_limits(&document.nodes, limits)?;
+    let contents = document.nodes.iter().map(|node| Contents::from(&node.kind));
+    payload_limits(document.nodes.len(), document.assets.len(), &document.stories, contents, limits)?;
     let DocumentIn { generator, source, page, bounds, profiles, swatches, fonts, char_styles, para_styles, stories, assets, roots, nodes } = document;
     let assets = collect_assets(assets, package.assets)?;
     let Tree { nodes, inline_tables, unreached } = build_tree(nodes, &roots, &stories, limits.depth)?;
@@ -199,6 +199,22 @@ fn feature_names<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Strin
 
 fn unknown_requirement(names: &[String]) -> Option<&str> {
     names.iter().map(String::as_str).find(|name| !KNOWN_REQUIREMENTS.contains(name))
+}
+
+/// Read `objects.json` as [`decode`] does, counting what it builds against
+/// [`Limits::decoded_bytes`]. The version and requirements are read on their own first, so a
+/// document of another major version or with an unknown requirement is refused as such whatever
+/// else it holds.
+fn read_objects(json: &[u8], limits: &Limits) -> Result<(HeadIn, DocumentIn), Error> {
+    let mut budget = Budget::new(limits.decoded_bytes);
+    let head: HeadIn = budget.read(json)?;
+    if head.version.major != VERSION.major {
+        return Err(Error::Major(head.version.major.into()));
+    }
+    if let Some(name) = unknown_requirement(&head.requires) {
+        return Err(Error::UnknownRequirement(name.to_owned()));
+    }
+    Ok((head, budget.read(json)?))
 }
 
 fn within(limit: Limit, count: usize, max: usize) -> Result<(), Error> {
@@ -493,25 +509,61 @@ impl<'de> Deserialize<'de> for FallbackIn {
     }
 }
 
-impl NodeIn {
+/// The parts of a node's kind that [`Limits::anchors`] and [`Limits::cells`] count, borrowed from a
+/// [`NodeKind`] when encoding or a [`KindIn`] when decoding, so both count them the same way.
+enum Contents<'a> {
+    Path(&'a Path),
+    Image(&'a Image),
+    Text(&'a Text),
+    Table(&'a Table),
+    Other,
+}
+
+impl<'a> From<&'a NodeKind> for Contents<'a> {
+    fn from(kind: &'a NodeKind) -> Self {
+        match kind {
+            NodeKind::Path(path) => Self::Path(path),
+            NodeKind::Image(image) => Self::Image(image),
+            NodeKind::Text(text) => Self::Text(text),
+            NodeKind::Table(table) => Self::Table(table),
+            NodeKind::Group(_) | NodeKind::Unknown { .. } => Self::Other,
+        }
+    }
+}
+
+impl<'a> From<&'a KindIn> for Contents<'a> {
+    fn from(kind: &'a KindIn) -> Self {
+        match kind {
+            KindIn::Path(path) => Self::Path(path),
+            KindIn::Image(image) => Self::Image(image),
+            KindIn::Text(text) => Self::Text(text),
+            KindIn::Table(table) => Self::Table(table),
+            KindIn::Group(_) | KindIn::Unknown(_) => Self::Other,
+        }
+    }
+}
+
+impl Contents<'_> {
     fn anchors(&self) -> usize {
-        let subpaths = match &self.kind {
-            KindIn::Path(path) => path.subpaths.as_slice(),
-            KindIn::Image(Image { clip: Some(clip), .. }) => clip.subpaths.as_slice(),
-            KindIn::Text(Text { frame: Frame::Area { path }, .. }) => path.as_slice(),
-            KindIn::Text(Text { frame: Frame::OnPath { path, .. }, .. }) => std::slice::from_ref(path),
+        let subpaths = match self {
+            Self::Path(path) => path.subpaths.as_slice(),
+            Self::Image(Image { clip: Some(clip), .. }) => clip.subpaths.as_slice(),
+            Self::Text(Text { frame: Frame::Area { path }, .. }) => path.as_slice(),
+            Self::Text(Text { frame: Frame::OnPath { path, .. }, .. }) => std::slice::from_ref(path),
             _ => &[],
         };
         subpaths.iter().map(|s| s.anchors.len()).sum()
     }
 
     fn cells(&self) -> usize {
-        match &self.kind {
-            KindIn::Table(table) => table.cells.len(),
+        match self {
+            Self::Table(table) => table.cells.len(),
             _ => 0,
         }
     }
+}
 
+impl NodeIn {
     /// The ids this entry lists: group children, then fallback nodes.
     fn members(&self) -> impl Iterator<Item = NodeId> + '_ {
         let children = match &self.kind {
@@ -559,11 +611,28 @@ impl NodeIn {
     }
 }
 
-/// Refuse the flat node list once its anchors pass [`Limits::anchors`] or its table cells pass
+/// Refuse a payload of `nodes` nodes (fallback nodes and inline tables included) and `assets`
+/// assets over [`Limits::nodes`] or [`Limits::assets`], and one whose stories or node `contents` go
+/// over the other count limits. [`encode`] counts from the model and [`decode`] from the document
+/// it read, both through this.
+fn payload_limits<'a>(
+    nodes: usize,
+    assets: usize,
+    stories: &[Story],
+    contents: impl IntoIterator<Item = Contents<'a>>,
+    limits: &Limits,
+) -> Result<(), Error> {
+    within(Limit::Nodes, nodes, limits.nodes)?;
+    within(Limit::Assets, assets, limits.assets)?;
+    story_limits(stories, limits)?;
+    node_limits(contents, limits)
+}
+
+/// Refuse the nodes once their anchors pass [`Limits::anchors`] or their table cells pass
 /// [`Limits::cells`].
-fn node_limits(nodes: &[NodeIn], limits: &Limits) -> Result<(), Error> {
+fn node_limits<'a>(contents: impl IntoIterator<Item = Contents<'a>>, limits: &Limits) -> Result<(), Error> {
     let (mut anchors, mut cells) = (0usize, 0usize);
-    for node in nodes {
+    for node in contents {
         anchors = anchors.saturating_add(node.anchors());
         cells = cells.saturating_add(node.cells());
         within(Limit::Anchors, anchors, limits.anchors)?;
@@ -689,23 +758,24 @@ fn build_tree(table: Vec<NodeIn>, roots: &[NodeId], stories: &[Story], max_depth
 }
 
 /// Visit every node under `roots` before its members: group children, then fallback nodes. The
-/// flag is whether the node sits inside a fallback.
-fn walk<'a>(roots: &'a [Node], mut visit: impl FnMut(&'a Node, bool) -> Result<(), Error>) -> Result<(), Error> {
-    let mut stack: Vec<(&Node, bool)> = roots.iter().rev().map(|n| (n, false)).collect();
-    while let Some((node, in_fallback)) = stack.pop() {
-        visit(node, in_fallback)?;
+/// flag is whether the node sits inside a fallback, and the depth how many groups and fallbacks it
+/// sits inside, as [`Limits::depth`] counts it.
+fn walk<'a>(roots: &'a [Node], mut visit: impl FnMut(&'a Node, bool, usize) -> Result<(), Error>) -> Result<(), Error> {
+    let mut stack: Vec<(&Node, bool, usize)> = roots.iter().rev().map(|n| (n, false, 0)).collect();
+    while let Some((node, in_fallback, depth)) = stack.pop() {
+        visit(node, in_fallback, depth)?;
         if let Some(Fallback::Nodes(nodes)) = &node.fallback {
-            stack.extend(nodes.iter().rev().map(|n| (n, true)));
+            stack.extend(nodes.iter().rev().map(|n| (n, true, depth + 1)));
         }
         if let NodeKind::Group(g) = &node.kind {
-            stack.extend(g.children.iter().rev().map(|n| (n, in_fallback)));
+            stack.extend(g.children.iter().rev().map(|n| (n, in_fallback, depth + 1)));
         }
     }
     Ok(())
 }
 
 /// [`walk`] the top-level nodes, then the inline tables.
-fn walk_all<'a>(payload: &'a Payload, mut visit: impl FnMut(&'a Node, bool) -> Result<(), Error>) -> Result<(), Error> {
+fn walk_all<'a>(payload: &'a Payload, mut visit: impl FnMut(&'a Node, bool, usize) -> Result<(), Error>) -> Result<(), Error> {
     walk(&payload.nodes, &mut visit)?;
     walk(&payload.inline_tables, visit)
 }
@@ -739,7 +809,7 @@ fn validate(payload: &Payload, unreached: &HashSet<NodeId>) -> Result<(), Error>
     let mut texts = Vec::new();
     let mut unknown = unreached.clone();
     let mut cell_stories = HashSet::new();
-    walk_all(payload, |node, in_fallback| {
+    walk_all(payload, |node, in_fallback, _| {
         if !ids.insert(node.id) {
             return Err(Error::DuplicateNode(node.id));
         }
@@ -961,7 +1031,7 @@ fn finite(payload: &Payload) -> Result<(), Error> {
     if !header {
         return Err(Error::NonFinite { node: None });
     }
-    walk_all(payload, |node, _| if node_finite(node) { Ok(()) } else { Err(Error::NonFinite { node: Some(node.id) }) })
+    walk_all(payload, |node, _, _| if node_finite(node) { Ok(()) } else { Err(Error::NonFinite { node: Some(node.id) }) })
 }
 
 fn node_finite(node: &Node) -> bool {

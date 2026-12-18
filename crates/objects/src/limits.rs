@@ -2,8 +2,9 @@
 
 pub use craft_document_bundle::ReadLimits;
 
-/// Payload limits checked while decoding. Over a limit, decoding fails with
-/// [`crate::Error::Limit`], and a paste falls through to the next flavour.
+/// Payload limits checked while decoding and encoding. Over a limit, decoding fails with
+/// [`crate::Error::Limit`], and a paste falls through to the next flavour; encoding fails the same
+/// way, so a copy leaves out a payload its readers would refuse and offers its other flavours.
 ///
 /// Later versions add limits, so the struct is built from [`Limits::DEFAULT`] with the fields to
 /// change set on a copy:

@@ -250,15 +250,14 @@ pub fn write_to<W: Write + Seek>(
         zip.write_all(data).map_err(|e| Error::Write(format!("{name}: {e}")))
     };
     add(spec.mimetype_entry, spec.mimetype.as_bytes(), Stored)?;
-    let metadata = serde_json::json!({"format":spec.format_name, "version":version, "generator":generator});
-    add(spec.metadata_entry, &serde_json::to_vec(&metadata).map_err(write_err)?, Deflated)?;
+    add(spec.metadata_entry, &metadata(version, generator, spec)?, Deflated)?;
     if let Some(preview) = preview {
         add(spec.preview_entry, preview, Stored)?;
     }
     add(spec.document_entry, document, Deflated)?;
     for asset in assets.iter().filter(|asset| !asset.data.is_empty()) {
         let path = format!("{}/{}.{}", spec.assets_directory, asset.id, extension(asset.mime));
-        let method = if matches!(asset.mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp") { Stored } else { Deflated };
+        let method = if stored(asset.mime) { Stored } else { Deflated };
         add(&path, asset.data, method)?;
     }
     for proxy in proxies.iter().filter(|proxy| !proxy.data.is_empty()) {
@@ -266,6 +265,60 @@ pub fn write_to<W: Write + Seek>(
         add(&format!("{}/{}.{ext}", spec.proxies_directory, proxy.id), proxy.data, Stored)?;
     }
     zip.finish().map(drop).map_err(write_err)
+}
+
+/// Like [`fn@write`], refusing with [`Error::Write`] a bundle that [`read_with_limits`] and
+/// [`read_raw_with_limits`] would refuse within `limits`: metadata or a document over
+/// [`ReadLimits::json_bytes`], a compressed asset over [`ReadLimits::compressed_asset_bytes`] or
+/// more members than a reader opens, before anything is compressed; and members a reader reads
+/// (the metadata, the document and every embedded asset) that together pass the archive's size
+/// plus [`ReadLimits::expansion_bytes`], once the archive is written. The preview and proxy
+/// previews are not counted, since a reader leaves out a proxy it cannot read.
+#[allow(clippy::too_many_arguments)]
+pub fn write_within(
+    document: &[u8],
+    version: u32,
+    generator: &str,
+    preview: Option<&[u8]>,
+    assets: &[Asset<'_>],
+    proxies: &[Asset<'_>],
+    spec: Spec<'_>,
+    limits: ReadLimits,
+) -> Result<Vec<u8>, Error> {
+    let size = |data: &[u8]| u64::try_from(data.len()).unwrap_or(u64::MAX);
+    let over = |name: &str, bytes: u64, max: u64| Error::Write(format!("{name} is {bytes} bytes, over the {max}-byte limit"));
+    let metadata = metadata(version, generator, spec)?;
+    for (name, data) in [(spec.metadata_entry, metadata.as_slice()), (spec.document_entry, document)] {
+        if size(data) > limits.json_bytes {
+            return Err(over(name, size(data), limits.json_bytes));
+        }
+    }
+    let embedded: Vec<&Asset<'_>> = assets.iter().filter(|asset| !asset.data.is_empty()).collect();
+    if let Some(asset) = embedded.iter().find(|asset| !stored(asset.mime) && size(asset.data) > limits.compressed_asset_bytes) {
+        return Err(over(&format!("asset {}", asset.id), size(asset.data), limits.compressed_asset_bytes));
+    }
+    let members = 3 + usize::from(preview.is_some()) + embedded.len() + proxies.iter().filter(|proxy| !proxy.data.is_empty()).count();
+    if u64::try_from(members).unwrap_or(u64::MAX) > MAX_ENTRIES {
+        return Err(Error::Write(format!("{members} members, over the {MAX_ENTRIES}-member limit")));
+    }
+    let bytes = write(document, version, generator, preview, assets, proxies, spec)?;
+    let read = embedded.iter().fold(size(&metadata).saturating_add(size(document)), |sum, asset| sum.saturating_add(size(asset.data)));
+    let max = size(&bytes).saturating_add(limits.expansion_bytes);
+    if read > max {
+        return Err(Error::Write(format!("the members a reader reads are {read} bytes, over the {max}-byte limit for this archive")));
+    }
+    Ok(bytes)
+}
+
+/// The metadata entry's JSON.
+fn metadata(version: u32, generator: &str, spec: Spec<'_>) -> Result<Vec<u8>, Error> {
+    serde_json::to_vec(&serde_json::json!({"format":spec.format_name, "version":version, "generator":generator})).map_err(write_err)
+}
+
+/// Whether an asset of type `mime` is stored as it is rather than compressed: the image formats
+/// that are compressed already.
+fn stored(mime: &str) -> bool {
+    matches!(mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp")
 }
 
 /// The asset id an entry name under the assets directory, or an [`Asset::id`], stands for: the
