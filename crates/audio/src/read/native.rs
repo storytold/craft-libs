@@ -703,15 +703,16 @@ impl<T, F: Fn(&[u8]) -> Option<(usize, T)>> Scanner<'_, '_, F> {
 
     /// The length and description of the frame at `p`, if one starts there and fits.
     fn len_at(&mut self, p: u64) -> Option<(usize, T)> {
-        self.declared_at(p).filter(|&(n, _)| p + n as u64 <= self.total)
+        self.declared_at(p, self.total).filter(|&(n, _)| p + n as u64 <= self.total)
     }
 
-    /// The length and description a frame header at `p` declares, whether or not the frame fits.
-    fn declared_at(&mut self, p: u64) -> Option<(usize, T)> {
-        if p >= self.total || self.failed.is_some() {
+    /// The length and description a frame header at `p` declares within `limit`, whether or not the frame fits.
+    fn declared_at(&mut self, p: u64, limit: u64) -> Option<(usize, T)> {
+        if p >= limit || self.failed.is_some() {
             return None;
         }
-        if p < self.window.0 || p + Self::HEADER > self.window.0 + self.window.1.len() as u64 {
+        let need = (p + Self::HEADER).min(limit);
+        if p < self.window.0 || need > self.window.0 + self.window.1.len() as u64 {
             match self.src.read_upto(p, Self::WINDOW) {
                 Ok(bytes) => self.window = (p, bytes),
                 Err(e) => {
@@ -721,7 +722,9 @@ impl<T, F: Fn(&[u8]) -> Option<(usize, T)>> Scanner<'_, '_, F> {
             }
         }
         let off = usize::try_from(p - self.window.0).ok()?;
-        self.window.1.get(off..).and_then(&self.frame_len).filter(|&(n, _)| n > 0)
+        let max_len = usize::try_from(limit - p).unwrap_or(usize::MAX);
+        let avail = self.window.1.get(off..)?;
+        (self.frame_len)(&avail[..avail.len().min(max_len)]).filter(|&(n, _)| n > 0)
     }
 
     /// How the stream ends when its last whole frame ends at `frames_end`.
@@ -729,7 +732,7 @@ impl<T, F: Fn(&[u8]) -> Option<(usize, T)>> Scanner<'_, '_, F> {
         let tags_start = tags_start(self.src, frames_end, self.total)?;
         let tail = if frames_end >= tags_start {
             StreamTail::Empty
-        } else if let Some((n, _)) = self.declared_at(frames_end).filter(|&(n, _)| frames_end + n as u64 > tags_start) {
+        } else if let Some((n, _)) = self.declared_at(frames_end, tags_start).filter(|&(n, _)| frames_end + n as u64 > tags_start) {
             StreamTail::CutShortFrame { declared: n as u64, available: tags_start - frames_end }
         } else if all_zero(self.src, frames_end, tags_start)? {
             StreamTail::Zeros
@@ -1643,6 +1646,8 @@ mod stream_end_tests {
             (vec![], ape(), StreamTail::Empty),
             (vec![0; 300], id3v1(), StreamTail::Zeros),
             (vec![0x12; 300], id3v1(), StreamTail::Unknown),
+            // Incomplete header bytes before a tag cannot borrow the tag's bytes to complete a header.
+            (vec![0xFF, 0xFB], id3v1(), StreamTail::Unknown),
         ];
         for (gap, tags, tail) in cases {
             let file = [&audio[..], &gap, &tags].concat();
