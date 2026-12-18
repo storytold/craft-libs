@@ -151,6 +151,8 @@ pub use craft_flow as flow;
 pub use craft_font_catalog as font_catalog;
 #[cfg(feature = "font-features")]
 pub use craft_font_features as font_features;
+#[cfg(feature = "font-info")]
+pub use craft_font_info as font_info;
 #[cfg(feature = "font-manager")]
 pub use craft_font_manager as font_manager;
 #[cfg(feature = "font-os-windows")]

@@ -904,6 +904,13 @@ impl<'a> Draw<'a> {
         }
     }
 
+    /// The `tokens.color.data` colour of `channel` from the env's tokens, through the same data mode as a data colour
+    /// (dimmed when disabled): for a body that paints a data colour where no style step runs.
+    pub fn data_channel(&self, channel: crate::style::DataChannel) -> Color32 {
+        let tokens = self.env.tokens;
+        self.data.color(tokens, crate::style::rgba_color(channel.token(&tokens.color.data)))
+    }
+
     /// A data colour as `self.data` paints it.
     fn data_color(&self, color: DataColor) -> Color32 {
         self.data.color(self.env.tokens, color.0)
@@ -913,7 +920,7 @@ impl<'a> Draw<'a> {
     /// [`Self::stroke`] takes. `kit::dashed` is the one implementation; the kit painter's `dashed` calls it too.
     pub fn dashed(&self, path: &[Pos2], pattern: Dashes, width: impl Into<DataStrokeWidth>, color: impl Into<StrokeColor>) {
         let line = self.line(width.into(), color.into());
-        self.painter.extend(super::kit::dashed(path, pattern, line.width, line.color));
+        self.painter.extend(super::kit::dashed(path, pattern, line.width, line.color, self.painter.clip_rect()));
     }
 
     /// The theme's dash pattern: `stroke.dash` dashes with `stroke.dash_gap` gaps.

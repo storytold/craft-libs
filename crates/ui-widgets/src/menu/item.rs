@@ -45,6 +45,47 @@ pub(crate) fn close_on_pick(ctx: &Context) {
     }
 }
 
+/// Registers the row `id` named `label` with its menu level for this pass: the level gives it its mnemonic (`own`, or
+/// its pick from the label) and runs it on a typed letter. Every row the level counts registers through here, in the
+/// measuring run of the menu body and in its real run.
+pub(super) fn register_row(ctx: &Context, level: &MenuLevel, id: Id, label: &str, own: Option<char>, enabled: bool) {
+    level.register(ctx.cumulative_pass_nr(), id, label, own, enabled);
+}
+
+/// The Back or Forward a row of `level` took this pass and does not use itself: Back in a submenu closes it, and in a
+/// top-level menu either one asks the bar for the neighbouring menu, in the keys' direction.
+pub(super) fn leave_level(ctx: &Context, level: &MenuLevel, rtl: bool, back: bool, forward: bool) {
+    if back && level.is_submenu() {
+        level.request_close();
+    } else if !level.is_submenu() && (back || forward) {
+        level.request_step(if back != rtl { MenuStep::Prev } else { MenuStep::Next });
+        frame::request_repaint(ctx);
+    }
+}
+
+/// Where a label of the menu body around `ctx`'s running row starts: past the level's shared lead column (its gaps
+/// included), so a row with no mark or icon lines its label up with the rows that have them. A row reporting no mark
+/// or icon of its own adds nothing to the column.
+pub(super) fn label_start(ctx: &Context) -> f32 {
+    shared_width(ctx, &LEADS, 0.0)
+}
+
+/// The width the column group of the menu body gives `column`, or the row's `own` outside a group.
+fn shared_width(ctx: &Context, column: &ColumnKey, own: f32) -> f32 {
+    crate::layout::ambient_width(ctx, column, own).unwrap_or(own)
+}
+
+/// The metrics of a menu row. Its content sits `space.pad.regular` in from the popup's own padding, so a label starts
+/// clear of the edge; under [`MenuGutters::Both`] the slots at the row's two ends are that inset. The text line sets a
+/// `compact` row's height, as in a classic menu; any other row stands a menu row high.
+pub(super) fn row_metrics(cx: &StyleCx<'_>, compact: bool) -> Metrics {
+    let pad = if cx.env::<MenuGutters>() == MenuGutters::Both { 0.0 } else { cx.tokens.space.pad.regular };
+    let mut metrics = cx.control().metrics();
+    metrics.padding = Insets::new(pad, pad, metrics.padding.top, metrics.padding.bottom);
+    metrics.min_size.y = if compact { 0.0 } else { cx.menu_row_height() };
+    metrics
+}
+
 /// What the pointer and the keyboard did to a menu row in this pass. Every row that can be the level's active row
 /// (`MenuItem`, `MenuIconRow`) reads it through [`RowInput::of`] and makes itself active by [`RowInput::activate`], so
 /// the rules live once: which row is active, and what the first key in a menu the pointer opened does.
@@ -411,6 +452,13 @@ pub struct MenuItem<'a> {
 }
 
 impl<'a> MenuItem<'a> {
+    /// Disables the row and sets its description and its tooltip's disabled text to `reason`.
+    #[must_use]
+    pub fn disabled_reason(self, reason: impl Into<Label>) -> Self {
+        let reason: Label = reason.into();
+        self.enabled(false).description(reason.as_str()).tooltip(crate::contract::TooltipSpec::new(reason.clone()).disabled_text(reason))
+    }
+
     /// A row showing `label`, which is also its accessible name.
     pub fn new(label: impl Into<Label>) -> Self {
         MenuItem {
@@ -575,10 +623,6 @@ impl<'a> MenuItem<'a> {
         Placed { lead, label: flow.rect(), sample, trail, end }
     }
 
-    fn register(&self, ctx: &Context, level: &MenuLevel, resolved: &Resolved<'_>) {
-        level.register(ctx.cumulative_pass_nr(), resolved.id, &Self::marked_label(resolved), self.mnemonic, resolved.enabled);
-    }
-
     /// The row's label as menu text with `&` markers. A label the bound command gives (its label, or its state's
     /// title) is plain text: each `&` in it shows as written and marks no letter. A label the row was given keeps its
     /// markers.
@@ -599,7 +643,7 @@ impl<'a> MenuItem<'a> {
         let slots = u8::from(marked) + u8::from(self.lead_icon(command, env.get::<MenuIcons>()).is_some());
         let slots = if env.get::<MenuGutters>() == MenuGutters::Both { slots.max(1) } else { slots };
         let own = f32::from(slots) * (side + gap);
-        crate::layout::ambient_width(ctx, &LEADS, own).unwrap_or(own)
+        shared_width(ctx, &LEADS, own)
     }
 
     /// The row's end slot with the gap before it, where a submenu row's arrow sits: one slot under
@@ -623,7 +667,7 @@ impl<'a> MenuItem<'a> {
     /// high; a level with no sample has no column.
     fn sample_column(&self, ctx: &Context, line: f32, gap: f32) -> f32 {
         let own = self.sample.as_ref().map_or(0.0, |(aspect, _)| gap + aspect.of(line));
-        crate::layout::ambient_width(ctx, &SAMPLES, own).unwrap_or(own)
+        shared_width(ctx, &SAMPLES, own)
     }
 
     /// The row's columns, for a label line `line` high.
@@ -666,28 +710,33 @@ impl Component for MenuItem<'_> {
         // A label colour over the popup card, with the text inks moved until they read on it.
         let tint = key.tint.map(|color| MenuTint::derive(color, tokens.color.surface.panel, &tokens.color, cx.contrast() == Contrast::High));
         let (normal, muted) = tint.map_or((text.normal, text.muted), |tint| (tint.text, tint.shortcut));
-        // A checked row shows its mark, not a selection fill; a disabled row drops the tint. The current row of a filled
+        // A checked row shows its mark, not a selection fill; a disabled row keeps the tint (`update` draws it plain while the pointer rests on it). The current row of a filled
         // value menu (`SELECTED`, `ValueMark::Fill`) takes the app's chosen-option fill and its ink, under the active row's.
         let (chosen, chosen_ink) = cx.env::<crate::list::ChosenOption>().fill_and_ink(&tokens.color);
         let clear = c(Rgba::TRANSPARENT);
         let rest = tint.map_or(clear, |tint| c(tint.fill));
         let mut surface = cx.command_row_look();
         surface.fill =
-            surface.fill.off(States::new(rest, rest, rest, clear)).on(States::new(rest, rest, rest, clear)).when(Flags::SELECTED, c(chosen));
+            surface.fill.off(States::new(rest, rest, rest, rest)).on(States::new(rest, rest, rest, clear)).when(Flags::SELECTED, c(chosen));
         // A checked row keeps its base ink: its mark shows the check.
-        let ink =
-            |base: Rgba| cx.command_row_ink(base).on(States::new(c(base), c(base), c(base), c(text.disabled))).when(Flags::SELECTED, c(chosen_ink));
+        // A tinted row's disabled ink is moved until it reads on the tint; the `on` look draws the row without it.
+        let greyed = tint.map_or(text.disabled, |tint| {
+            craft_theme::ensure_contrast(
+                craft_theme::over(text.disabled, tint.fill),
+                tint.fill,
+                if cx.contrast() == Contrast::High { 4.5 } else { 3.0 },
+            )
+        });
+        let ink = |base: Rgba| {
+            cx.command_row_ink(base)
+                .off(States::new(c(base), c(base), c(base), c(greyed)))
+                .on(States::new(c(base), c(base), c(base), c(text.disabled)))
+                .when(Flags::SELECTED, c(chosen_ink))
+        };
         let control = cx.control();
-        // A row's content sits `space.pad.regular` in from the popup's own padding, so a label starts clear of the edge;
-        // under `MenuGutters::Both` the slots at the row's two ends are that inset.
-        let inset = if cx.env::<MenuGutters>() == MenuGutters::Both { 0.0 } else { tokens.space.pad.regular };
-        let mut metrics = control.metrics();
-        metrics.padding = Insets::new(inset, inset, metrics.padding.top, metrics.padding.bottom);
-        // The text line sets a compact row's height, as in a classic menu; any other row stands a menu row high.
-        metrics.min_size.y = if key.compact { 0.0 } else { cx.menu_row_height() };
         MenuItemStyle {
             surface,
-            metrics,
+            metrics: row_metrics(cx, key.compact),
             text: TextLook::new(TypeRole::Body, ink(normal)),
             icon: IconLook::new(control.icon, ink(normal)),
             detail: TextLook::new(TypeRole::Caption, ink(muted)),
@@ -701,7 +750,7 @@ impl Component for MenuItem<'_> {
         let level = cx.env.get::<MenuLevel>();
         // The measuring run of the menu body registers the rows, so the real run's letters come from this pass's rows.
         if !self.heading {
-            self.register(cx.ui.ctx(), &level, cx.resolved);
+            register_row(cx.ui.ctx(), &level, cx.id, &Self::marked_label(cx.resolved), self.mnemonic, cx.resolved.enabled);
         }
         let detail = self.detail_size(cx);
         let text = Self::shown_label(cx.resolved, &cx.env);
@@ -756,7 +805,7 @@ impl Component for MenuItem<'_> {
         let level = cx.env.get::<MenuLevel>();
         self.chosen = self.entry == Some(true) && level.values() && level.value_mark() == ValueMark::Fill;
         let enabled = cx.resolved.enabled;
-        self.register(&ctx, &level, cx.resolved);
+        register_row(&ctx, &level, cx.id, &Self::marked_label(cx.resolved), self.mnemonic, enabled);
         let (mut forward, mut back) = (false, false);
         while let Some((step, _)) = cx.intents().take_move() {
             match step {
@@ -765,13 +814,7 @@ impl Component for MenuItem<'_> {
                 _ => {}
             }
         }
-        if back && level.is_submenu() {
-            level.request_close();
-        } else if !level.is_submenu() && (back || (forward && !self.submenu)) {
-            let rtl = cx.flow.is_rtl();
-            level.request_step(if back != rtl { MenuStep::Prev } else { MenuStep::Next });
-            frame::request_repaint(&ctx);
-        }
+        leave_level(&ctx, &level, cx.flow.is_rtl(), back, forward && !self.submenu);
         let now = frame::clock(&ctx);
         let input = RowInput::of(cx, &level);
         let (moving, hovered, focused) = (input.moving, input.hovered, input.focused);
@@ -793,6 +836,11 @@ impl Component for MenuItem<'_> {
             }
         };
         let takes_over = hovered && (!heading || rested >= AIM_REST);
+        // The pointer resting on a greyed tinted row draws it plain, without its tint and without a highlight: the fill's
+        // `on` look of a disabled row is clear, and the row shows it while the pointer is on it.
+        if hovered && !enabled && self.tint.is_some() {
+            cx.show_on_look();
+        }
         // The first key in a menu the pointer opened, on a row the pointer did not light, is answered by `RowInput::of`.
         let first_key = input.withheld;
         // The focused row of a menu that the pointer opened is not active: the keyboard makes it so when focus lands on
