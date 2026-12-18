@@ -10,6 +10,7 @@ use super::read;
 mod drawing;
 mod encrypted;
 mod metadata;
+mod para_flags;
 mod section_page_numbers;
 mod word6;
 
