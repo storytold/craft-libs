@@ -20,7 +20,6 @@ use craft_ui::contract::{
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
-use craft_ui::primitives::{Span, TextRun};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::style::TypeRole;
@@ -161,33 +160,18 @@ impl Default for DisplayOptions {
     }
 }
 
-/// The label step owns the whole check row, including its translated mnemonic text. The standard
-/// Checkbox still supplies keyboard focus, checked/disabled state and activation of the label.
-fn display_check(ui: &mut Ui, cx: &mut BodyCx<'_>, key: &'static str, label: Label, letter: &Label, value: &mut bool, enabled: bool) {
-    let text = cx.env.resolve(&label);
-    let letter = cx.env.resolve(letter);
-    let at = if ui.input(|input| input.modifiers.alt) {
-        letter.as_str().chars().next().and_then(|letter| text.as_str().chars().position(|c| c.eq_ignore_ascii_case(&letter)))
-    } else {
-        None
-    };
-    let spans = TextRun::mnemonic(text.as_str(), at)
-        .spans
-        .into_iter()
-        .map(|span| {
-            let mut owned = Span::new(span.text.into_owned());
-            owned.underline = span.underline;
-            owned
-        })
-        .collect();
+/// The label step owns the whole check row. The standard Checkbox still supplies keyboard focus,
+/// checked/disabled state and activation of the label. No mnemonic letter is shown: nothing
+/// handles Alt with a letter for these rows.
+fn display_check(ui: &mut Ui, cx: &mut BodyCx<'_>, key: &'static str, label: Label, value: &mut bool, enabled: bool) {
     let side = SideLabel::new().kind(LabelKind::Hidden).layout(FieldLayout::After);
     cx.labelled_with(
         ui,
         key,
-        label,
+        label.clone(),
         side,
         Checkbox::new(Bind::bound(value)).enabled(enabled),
-        Text::styled(spans).role(TypeRole::Label).enabled(enabled),
+        Text::new(label).role(TypeRole::Label).enabled(enabled),
     );
 }
 
@@ -203,10 +187,10 @@ fn display_options(ui: &mut Ui, id: Id, display: &mut DisplayOptions, words: &Ad
             }
         });
         Text::new(words.show.clone()).role(TypeRole::Label).show(ui);
-        display_check(ui, cx, "overlays", words.channel_overlays.clone(), &words.overlays_mnemonic, &mut display.overlays, composite);
-        display_check(ui, cx, "histogram", words.histogram.clone(), &words.histogram_mnemonic, &mut display.histogram, true);
-        display_check(ui, cx, "baseline", words.baseline.clone(), &words.baseline_mnemonic, &mut display.baseline, true);
-        display_check(ui, cx, "intersection", words.intersection_line.clone(), &words.intersection_mnemonic, &mut display.intersections, !pencil);
+        display_check(ui, cx, "overlays", words.channel_overlays.clone(), &mut display.overlays, composite);
+        display_check(ui, cx, "histogram", words.histogram.clone(), &mut display.histogram, true);
+        display_check(ui, cx, "baseline", words.baseline.clone(), &mut display.baseline, true);
+        display_check(ui, cx, "intersection", words.intersection_line.clone(), &mut display.intersections, !pencil);
     });
 }
 

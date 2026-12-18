@@ -360,36 +360,6 @@ fn histogram_checkbox_keeps_accessible_focus_across_responsive_layouts() {
     assert!(!checked(&rig.fixture, "Histogram"), "the focused checkbox still receives Space");
 }
 
-fn underlined(shapes: &[Shape], label: &str) -> String {
-    shapes
-        .iter()
-        .filter_map(|shape| match shape {
-            Shape::Text(text) if text.galley.job.text == label => Some(
-                text.galley
-                    .job
-                    .sections
-                    .iter()
-                    .filter(|section| section.format.underline.width > 0.0)
-                    .map(|section| text.galley.job.text[section.byte_range.start.0..section.byte_range.end.0].to_owned())
-                    .collect::<String>(),
-            ),
-            _ => None,
-        })
-        .collect()
-}
-
-#[trial]
-fn alt_underlines_only_the_four_translated_measured_letters_while_held() {
-    let mut rig = rig(700.0);
-    for modifiers in [Modifiers::NONE, Modifiers::ALT, Modifiers::NONE] {
-        rig.fixture.hold(modifiers).settle();
-        let shapes = rig.fixture.frame_shapes();
-        for (label, letter) in CHECKS.into_iter().zip(["v", "H", "B", "n"]) {
-            assert_eq!(underlined(&shapes, label), if modifiers.alt { letter } else { "" }, "{label}");
-        }
-    }
-}
-
 /// The hosted dialog resets a value through Default; keep that fixture requirement local.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct DialogCurves(ToneCurves);
