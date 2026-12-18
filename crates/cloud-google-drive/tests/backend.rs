@@ -64,7 +64,7 @@ impl Transport for Google {
         // Later routes win, so a test can override a default.
         for route in routes.iter().rev() {
             if let Some((status, body)) = route(&req) {
-                return Ok(Response { status, body });
+                return Ok(Response::new(status, body));
             }
         }
         Err(Error::Network(format!("no route for {}", req.url)))

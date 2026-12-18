@@ -36,6 +36,7 @@ pub const EXPORTS: &[(&str, &str, &str)] = &[
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Capabilities {
     #[serde(default)]
     pub can_edit: bool,
@@ -43,6 +44,7 @@ pub struct Capabilities {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct User {
     #[serde(default)]
     pub display_name: String,
@@ -51,6 +53,7 @@ pub struct User {
 /// A file's metadata, as much as the shared pages need.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct DriveFile {
     pub id: String,
     pub name: String,
@@ -98,6 +101,7 @@ fn opt_u64_as_str<S: serde::Serializer>(v: &Option<u64>, s: S) -> std::result::R
 
 /// A listing, and whether it is all of it: [`MAX_PAGES`] pages can end before Drive does.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Listing {
     pub files: Vec<DriveFile>,
     /// `false` when Drive had more pages than were read: a name missing from `files` may still
@@ -142,6 +146,7 @@ impl DriveFile {
 
 /// Where a save goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SaveTarget {
     /// Replace the contents of a file opened from Drive, if it is still at `version` (its
     /// [`DriveFile::content_version`] when it was opened).
@@ -227,6 +232,7 @@ pub fn multipart(boundary: &str, metadata: &serde_json::Value, mime: &str, conte
 }
 
 /// A signed-in Drive client.
+#[non_exhaustive]
 pub struct Drive {
     pub auth: Auth,
 }

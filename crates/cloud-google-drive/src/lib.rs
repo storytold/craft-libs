@@ -8,8 +8,9 @@
 //! person's own Google Drive, with no service in between.
 //!
 //! - [`oauth`] signs in the way Google documents for installed apps: the system browser opens the
-//!   consent page, Google redirects to a one-shot listener on `127.0.0.1` ([`loopback`]), and the
-//!   code is exchanged with a PKCE verifier ([`pkce`], RFC 7636). No embedded web view.
+//!   consent page, Google redirects to a one-shot listener on `127.0.0.1` (the private `loopback`
+//!   module), and the code is exchanged with a PKCE verifier (the private `pkce` module, RFC
+//!   7636). No embedded web view.
 //! - [`drive`] makes the Drive v3 calls: list a folder or what was shared, download (or export a
 //!   Google Docs, Sheets or Slides file as Office Open XML), create, and update after checking the
 //!   file's version.
@@ -30,9 +31,9 @@ mod backend;
 pub mod drive;
 pub mod encode;
 pub mod http;
-pub mod loopback;
+mod loopback;
 pub mod oauth;
-pub mod pkce;
+mod pkce;
 
 #[cfg(test)]
 mod tests;
@@ -44,6 +45,7 @@ pub use oauth::{Auth, ClientConfig, Tokens, downloads_dir, import_client, newest
 /// Errors from signing in or talking to Drive. Messages are English; an application translates
 /// its own summary and shows the detail as is.
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     /// No OAuth client is configured.
     #[error("Google Drive isn't set up: no OAuth client ID ({0})")]
@@ -60,6 +62,10 @@ pub enum Error {
     /// Drive answered with an error status.
     #[error("Google Drive returned {status}: {message}")]
     Api { status: u16, message: String },
+    /// Drive answered 403 because the person or the application is sending too many requests
+    /// (`userRateLimitExceeded`, `rateLimitExceeded`): trying again shortly can work.
+    #[error("Google Drive is limiting requests: {0}")]
+    RateLimited(String),
     /// The response was malformed or larger than allowed.
     #[error("unexpected response from Google: {0}")]
     Protocol(String),

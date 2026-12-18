@@ -7,6 +7,7 @@ use std::time::Duration;
 use crate::{Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Method {
     Get,
     Post,
@@ -24,6 +25,7 @@ impl Method {
 }
 
 #[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Request {
     pub method: Method,
     pub url: String,
@@ -70,6 +72,7 @@ impl Request {
 }
 
 #[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Response {
     pub status: u16,
     pub body: Vec<u8>,
@@ -83,6 +86,9 @@ impl std::fmt::Debug for Response {
 }
 
 impl Response {
+    pub fn new(status: u16, body: Vec<u8>) -> Self {
+        Self { status, body }
+    }
     pub fn ok(&self) -> bool {
         (200..300).contains(&self.status)
     }
@@ -105,6 +111,15 @@ impl Response {
             .or_else(|| err.and_then(|e| e.as_str()))
             .map(str::to_owned)
             .unwrap_or_else(|| String::from_utf8_lossy(self.body.get(..200).unwrap_or(&self.body)).into_owned());
+        // Drive answers a throttled caller with 403 and one of these reasons: worth trying
+        // again, unlike any other 403.
+        let throttled = self.status == 403
+            && err.and_then(|e| e.get("errors")).and_then(|e| e.as_array()).is_some_and(|all| {
+                all.iter().any(|e| matches!(e.get("reason").and_then(|r| r.as_str()), Some("userRateLimitExceeded" | "rateLimitExceeded")))
+            });
+        if throttled {
+            return Error::RateLimited(message);
+        }
         Error::Api { status: self.status, message }
     }
 }

@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -42,12 +42,12 @@ const MAX_LINKS: usize = 16;
 /// says), connected with [`craft_ui::cloud::CloudFiles::connect`]. A changed registration is a
 /// new backend, connected again.
 pub struct GoogleDriveBackend {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
-struct Inner {
+pub(crate) struct Inner {
     /// The client, or why there is none.
-    drive: Mutex<std::result::Result<Drive, String>>,
+    pub(crate) drive: Mutex<std::result::Result<Drive, String>>,
     /// The registration and its token's keychain entry, readable without waiting for a transfer.
     config: Option<ClientConfig>,
     store: Store,
@@ -60,6 +60,10 @@ struct Inner {
     links: Mutex<HashMap<String, Linking>>,
     /// The sign-in waiting for the browser, if one is: a new one, or a sign-out, stops it.
     cancel: Mutex<Option<Arc<AtomicBool>>>,
+    /// How many sign-ins have finished, counted with the Drive lock held. A sign-out that waited
+    /// for the lock compares it with what it saw when it began, to tell a sign-in made after it
+    /// from the one it is ending.
+    pub(crate) signed_ins: AtomicU64,
     /// Named on the page the browser shows after signing in.
     app: String,
     timeout: Duration,
@@ -83,7 +87,7 @@ enum SignedIn {
     Superseded,
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -101,7 +105,7 @@ pub(crate) fn fault(error: Error) -> Fault {
         // No sign-in, or Google refused the stored one: the page offers to link again.
         Error::NotSignedIn => Fault::NotLinked,
         Error::Conflict { .. } => Fault::Conflict,
-        Error::Network(detail) => Fault::Unreachable(detail),
+        Error::Network(detail) | Error::RateLimited(detail) => Fault::Unreachable(detail),
         // Too many requests, or Google having a bad moment: worth trying again shortly.
         Error::Api { status, message } if status == 429 || status >= 500 => Fault::Unreachable(message),
         e => Fault::Refused(e.to_string()),
@@ -200,6 +204,7 @@ impl GoogleDriveBackend {
                 folders: Mutex::new(HashMap::new()),
                 links: Mutex::new(HashMap::new()),
                 cancel: Mutex::new(None),
+                signed_ins: AtomicU64::new(0),
                 app: app.to_owned(),
                 timeout: SIGN_IN_TIMEOUT,
             }),
@@ -401,13 +406,19 @@ impl Inner {
             Ok(()) => {
                 // A new sign-in may be another account: no folder ids carry over.
                 lock(&self.folders).clear();
+                self.signed_ins.fetch_add(1, Ordering::SeqCst);
                 SignedIn::Yes
             }
             Err(e) => SignedIn::Failed(fault(e)),
         }
     }
 
-    fn sign_out(&self) {
+    pub(crate) fn sign_out(&self) {
+        self.sign_out_since(self.signed_ins.load(Ordering::SeqCst));
+    }
+
+    /// Signs out the session that was there when the count of finished sign-ins was `seen`.
+    pub(crate) fn sign_out_since(&self, seen: u64) {
         if let Some(waiting) = lock(&self.cancel).take() {
             waiting.store(true, Ordering::Relaxed);
         }
@@ -430,6 +441,13 @@ impl Inner {
         });
         let mut guard = lock(&self.drive);
         lock(&self.folders).clear();
+        // The lock may have been held by a transfer for a long time, and the person may have
+        // signed in again meanwhile. That session isn't the one this sign-out was asked for: it
+        // is left as it is, signed in and stored, and nothing is revoked on its behalf.
+        if self.signed_ins.load(Ordering::SeqCst) != seen {
+            log::info!("Google Drive: signed in again while signing out; the new sign-in is kept");
+            return;
+        }
         if let Ok(drive) = guard.as_mut() {
             // Revokes at Google: the session's own token, or the stored one when this run never
             // used it.

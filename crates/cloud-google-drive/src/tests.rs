@@ -161,6 +161,18 @@ fn missing_config_file_is_not_configured() {
     assert!(matches!(ClientConfig::load(Some(dir.path()), &env), Err(Error::NotConfigured(_))));
 }
 
+#[test]
+fn an_empty_client_id_variable_falls_back_to_the_file_and_the_file_keeps_its_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(oauth::CONFIG_FILE), br#"{"client_id":"file.apps.googleusercontent.com","scope":"file"}"#).unwrap();
+    let vars = |id: &'static str| move |name: &str| (name == "APP_GOOGLE_CLIENT_ID").then(|| id.to_owned());
+    let from_file = ClientConfig::load_with(Some(dir.path()), "APP", vars("  ")).unwrap();
+    assert_eq!(from_file.client_id, "file.apps.googleusercontent.com");
+    let from_env = ClientConfig::load_with(Some(dir.path()), "APP", vars("env.apps.googleusercontent.com")).unwrap();
+    assert_eq!(from_env.client_id, "env.apps.googleusercontent.com");
+    assert_eq!(from_env.scope, oauth::SCOPE_DRIVE_FILE, "the environment names the client, not a wider scope");
+}
+
 // ---- consent URL and redirect
 
 #[test]
@@ -666,6 +678,45 @@ fn busy_or_failing_google_is_unreachable_not_a_refusal() {
     for status in [429, 500, 503] {
         assert!(matches!(crate::backend::fault(Error::Api { status, message: "later".into() }), Fault::Unreachable(_)), "{status}");
     }
+}
+
+#[test]
+fn drives_403_rate_limit_answers_are_unreachable_and_other_403s_are_refusals() {
+    use craft_ui::cloud::Fault;
+    let answer = |reason: &str| {
+        let body = json!({"error": {"code": 403, "message": "slow down", "errors": [{"reason": reason, "message": "slow down"}]}});
+        Response::new(403, body.to_string().into_bytes()).api_error()
+    };
+    for reason in ["userRateLimitExceeded", "rateLimitExceeded"] {
+        assert!(matches!(crate::backend::fault(answer(reason)), Fault::Unreachable(_)), "{reason}");
+    }
+    assert!(matches!(crate::backend::fault(answer("insufficientFilePermissions")), Fault::Refused(_)));
+}
+
+#[test]
+fn a_sign_out_does_not_revoke_a_sign_in_made_after_it_began() {
+    use crate::backend::{GoogleDriveBackend, lock};
+    use std::sync::atomic::Ordering;
+    let reply = || (200, json!({"access_token": "a", "refresh_token": "r", "expires_in": 3599}));
+    let fake = Fake::with(vec![reply(), reply()]);
+    let backend = GoogleDriveBackend::with(Ok(cfg()), fake.clone(), Arc::new(Memory::new()), "Test");
+    let inner = &backend.inner;
+    let seen = inner.signed_ins.load(Ordering::SeqCst);
+    // The sign-in that finished while the sign-out waited for the Drive lock.
+    {
+        let mut guard = lock(&inner.drive);
+        let drive = guard.as_mut().unwrap();
+        drive.auth.exchange("code", "verifier", "http://127.0.0.1:1", Instant::now()).unwrap();
+        inner.signed_ins.fetch_add(1, Ordering::SeqCst);
+    }
+    inner.sign_out_since(seen);
+    assert!(lock(&inner.drive).as_ref().unwrap().auth.signed_in(), "the newer sign-in stays");
+    assert!(fake.seen().iter().all(|r| r.url != oauth::REVOKE_ENDPOINT), "nothing of it is revoked");
+    // A sign-out of the session that is there does revoke it.
+    fake.push_raw(200, b"{}");
+    inner.sign_out();
+    assert!(!lock(&inner.drive).as_ref().unwrap().auth.signed_in());
+    assert!(fake.seen().iter().any(|r| r.url == oauth::REVOKE_ENDPOINT));
 }
 
 #[test]

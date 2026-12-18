@@ -46,6 +46,7 @@ const MAX_TOKEN_LEN: usize = 8192;
 /// Google calls the secret of an installed-app client non-confidential, but it is still kept
 /// out of logs and out of the repository.
 #[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ClientConfig {
     pub client_id: String,
     pub client_secret: Option<String>,
@@ -81,13 +82,20 @@ impl ClientConfig {
         Ok(Self { client_id: client_id.to_owned(), client_secret: client_secret.map(str::to_owned), scope: scope.to_owned() })
     }
 
-    /// From `<env_prefix>_GOOGLE_CLIENT_ID` (and `…_SECRET`), else `google-drive.json` in `dir`:
-    /// `{"client_id": "…", "client_secret": "…", "scope": "drive" | "file"}`.
+    /// From `<env_prefix>_GOOGLE_CLIENT_ID` (and `…_SECRET`) when that is set and not empty, else
+    /// `google-drive.json` in `dir`: `{"client_id": "…", "client_secret": "…", "scope": "drive" |
+    /// "file"}`. A client from the environment still takes the file's `scope`.
     pub fn load(dir: Option<&Path>, env_prefix: &str) -> Result<Self> {
+        Self::load_with(dir, env_prefix, |name| std::env::var(name).ok())
+    }
+
+    /// [`ClientConfig::load`] reading variables through `var`.
+    pub(crate) fn load_with(dir: Option<&Path>, env_prefix: &str, var: impl Fn(&str) -> Option<String>) -> Result<Self> {
         let (env_id, env_secret) = env_names(env_prefix);
-        if let Ok(id) = std::env::var(&env_id) {
-            let secret = std::env::var(&env_secret).ok();
-            return Self::new(&id, secret.as_deref(), None);
+        if let Some(id) = var(&env_id).filter(|id| !id.trim().is_empty()) {
+            let secret = var(&env_secret);
+            let scope = dir.and_then(file_scope);
+            return Self::new(&id, secret.as_deref(), scope.as_deref());
         }
         let Some(dir) = dir else {
             return Err(Error::NotConfigured(format!("set {env_id}")));
@@ -129,6 +137,13 @@ fn read_small(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
     std::io::Read::read_to_end(&mut std::io::Read::take(std::fs::File::open(path)?, MAX_CLIENT_FILE + 1), &mut bytes)?;
     Ok((bytes.len() as u64 <= MAX_CLIENT_FILE).then_some(bytes))
+}
+
+/// The `scope` named in `google-drive.json` in `dir`, if the file is there and names one.
+fn file_scope(dir: &Path) -> Option<String> {
+    let text = read_small(&dir.join(CONFIG_FILE)).ok().flatten()?;
+    let v: serde_json::Value = serde_json::from_slice(&text).ok()?;
+    v.get("scope").and_then(|x| x.as_str()).map(str::to_owned)
 }
 
 /// The folder a browser saves downloads to: `~/Downloads` (`%USERPROFILE%\\Downloads` on Windows).
@@ -265,6 +280,7 @@ pub fn parse_callback(target: &str, expected_state: &str) -> Result<Option<Strin
 
 /// Tokens for one account. Only the refresh token is stored (in the keychain).
 #[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Tokens {
     pub access_token: String,
     pub refresh_token: Option<String>,

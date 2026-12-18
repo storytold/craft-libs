@@ -1,5 +1,7 @@
-//! A host that logs `ureq_proto` at `TRACE` would record tokens: nothing is sent then. Its own
-//! test binary, since it installs the process's logger.
+//! A host that logs `ureq_proto` at `TRACE` would record tokens: nothing is sent then.
+//!
+//! Its own test binary, apart from `tests/backend.rs`, on purpose: it installs the process's
+//! logger, which can be set once, so it can't share a process with other tests.
 
 // The crate is empty on wasm, like `tests/backend.rs`.
 #![cfg(not(target_arch = "wasm32"))]
