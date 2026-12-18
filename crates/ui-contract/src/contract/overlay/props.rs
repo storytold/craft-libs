@@ -269,6 +269,10 @@ pub struct Overlay {
     /// title row, whose move docks the window). The window is opened knowing it, so its hit test never hands the band
     /// to the system. A layer is always moved by the app.
     pub moved_by_app: bool,
+    /// Whether the OS window of a viewport mount takes its size from the container's content: it opens at that size,
+    /// and never gets smaller than it, or keeps it when nothing resizes the container. Set by
+    /// `Dialog::viewport`; other viewport mounts keep the size limits of their fallback layer.
+    pub window_from_content: bool,
     /// A request of the pass for a movable layer: its move band takes over the primary press that is held, with the
     /// pointer at this point inside the layer, so the layer follows a press that began elsewhere (a group torn off a
     /// tool rail's flyout). With no press held it does nothing.
@@ -344,6 +348,7 @@ impl Overlay {
             pad: POPUP_PAD,
             moves_window: false,
             moved_by_app: false,
+            window_from_content: false,
             continue_move: None,
             role: LayerRole::default(),
             passive_input: false,
@@ -773,6 +778,12 @@ impl Overlay {
     /// The app moves the OS window from the move band ([`Overlay::moved_by_app`]).
     pub fn moved_by_app(mut self) -> Overlay {
         self.moved_by_app = true;
+        self
+    }
+
+    /// The OS window of a viewport mount takes its size from the container's content ([`Overlay::window_from_content`]).
+    pub fn window_from_content(mut self) -> Overlay {
+        self.window_from_content = true;
         self
     }
 

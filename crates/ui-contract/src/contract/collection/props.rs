@@ -366,6 +366,9 @@ pub struct CollectionProps {
     pub drag_picture: Option<DragPicture>,
     /// Copy on the focused collection puts the selected rows' text on the clipboard, in display order, one per line.
     pub copy_rows: bool,
+    /// Select All on a focused multi-select collection selects every shown row (on by default). Off, Select All stays
+    /// with the commands around the collection: a layers list whose app's Select All selects pixels.
+    pub select_all: bool,
     /// Rows take the width of the widest row, and the collection scrolls sideways to reach long rows.
     pub unwrapped_rows: bool,
     /// While a drag whose payload is neither the collection's own nor one of its drop kinds rests over an item that is
@@ -534,6 +537,7 @@ impl CollectionProps {
             picks_beside_current: false,
             drag_picture: None,
             copy_rows: false,
+            select_all: true,
             unwrapped_rows: false,
             select_under_drag: false,
             scroll_anchor: ScrollAnchor::Start,
@@ -925,6 +929,14 @@ impl CollectionProps {
     #[must_use]
     pub const fn copy_rows(mut self, on: bool) -> Self {
         self.copy_rows = on;
+        self
+    }
+
+    /// Whether Select All on the focused multi-select collection selects its rows ([`select_all`](Self::select_all),
+    /// on by default); off, it stays with the commands around the collection.
+    #[must_use]
+    pub const fn select_all(mut self, on: bool) -> Self {
+        self.select_all = on;
         self
     }
 
