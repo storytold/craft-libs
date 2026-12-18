@@ -3,19 +3,21 @@
 //!
 //! One component serves both states. Idle, the field has the plain widget keys (Tab leaves, Enter and Space start
 //! recording). Recording, its key use is `KeyUse::RECORDER` (every key is a chord; bare Tab stays a chord because
-//! the field keeps Tab). The recording field takes key focus on every run it lacks it.
+//! the field keeps Tab). A recording field can take key focus when its caller allows it.
 
 use craft_behavior::{Metrics, Proposal, Sense};
 use craft_keymap::{Chord, Key};
 use craft_theme::Stateful;
 use craft_ui::contract::{
-    Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, Pointer as _, Props as _, Role, Show as _, Styled as _,
+    Access, Common, Component, Cx, Focus as _, MeasureCx, Name, NoValue, Outcome, PaintUi, Pointer as _, Props as _, Role, Styled as _,
 };
 use craft_ui::primitives::{TextRun, Wrap};
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{self, FocusTarget, KeepKeys, KeyUse};
+use craft_ui::runtime::overlay;
+use craft_ui::runtime::pointer::{self, RecordedClick};
 use craft_ui::style::{ComponentStyle, FocusLook, Ink, StyleCx, SurfaceKind, SurfaceLook, TextLook, TypeRole};
-use egui::{Rect, Response, Ui, Vec2};
+use egui::{Rect, Response, Vec2};
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -27,13 +29,15 @@ const ESCAPE: &[Chord] = &[Chord::plain(Key::Escape)];
 /// What the recorder reports in one pass.
 #[derive(Debug)]
 #[non_exhaustive]
-pub(crate) struct RecorderOutput {
+pub struct RecorderOutput {
     /// The field's response.
     pub response: Response,
     /// The chords pressed this pass while recording, in order.
     pub chords: Vec<Chord>,
     /// A click or Enter asked to start recording.
     pub started: bool,
+    /// The button presses taken this pass while recording clicks ([`ChordRecorder::clicks`]), in order.
+    pub clicks: Vec<RecordedClick>,
 }
 
 impl Outcome for RecorderOutput {
@@ -47,7 +51,7 @@ impl Outcome for RecorderOutput {
 /// The style of the field: a well, the text in the normal ink and an accent well while recording.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
-pub(crate) struct FieldStyle {
+pub struct FieldStyle {
     #[style(metrics)]
     metrics: Metrics,
     #[style(surface)]
@@ -75,9 +79,10 @@ fn field_style(cx: &StyleCx<'_>, recording: bool) -> FieldStyle {
     }
 }
 
-/// The field that records. `shown` is the recording prompt or the chord.
-#[derive(craft_ui::contract::Component)]
-struct Recorder {
+/// The field that records: its accessible name, whether it records now and the text it shows (the recording
+/// prompt, or the chord).
+#[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
+pub struct ChordRecorder {
     #[common]
     common: Common,
     #[style_key]
@@ -85,9 +90,18 @@ struct Recorder {
     shown: Label,
     chords: Vec<Chord>,
     started: bool,
+    /// While recording, the field also takes every button press in the window ([`pointer::record_clicks`]) and
+    /// reports it in [`RecorderOutput::clicks`]; with `false` a plain primary press stays the control's under
+    /// the pointer and is reported as passed on.
+    #[prop(must_use, name = "clicks")]
+    click_mode: Option<bool>,
+    clicks: Vec<RecordedClick>,
+    /// Whether a recording may take focus when the field does not have it.
+    #[prop(vis = "pub(crate)")]
+    take_focus: bool,
 }
 
-impl Component for Recorder {
+impl Component for ChordRecorder {
     const ROLE: Role = Role::BUTTON;
     const OVERLAYS: bool = false;
     const KEYS: KeyUse = KeyUse::of(craft_behavior::Input::Pointer);
@@ -98,7 +112,7 @@ impl Component for Recorder {
         if self.recording { KeyUse::RECORDER.with_keep(KeepKeys::Tab).with_claims(ESCAPE) } else { Self::KEYS }
     }
 
-    fn style(cx: &StyleCx<'_>, key: RecorderStyleKey) -> FieldStyle {
+    fn style(cx: &StyleCx<'_>, key: ChordRecorderStyleKey) -> FieldStyle {
         field_style(cx, key.recording)
     }
 
@@ -114,9 +128,19 @@ impl Component for Recorder {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         if self.recording {
             if !cx.response.has_focus() {
+                // A dialog opened over the recorder's own has the keys: the recorder waits under it, still recording,
+                // and takes the focus back only once nothing covers it.
+                if !self.take_focus || overlay::covered_by_modal(&cx.response.ctx) {
+                    return;
+                }
                 focus::request(&cx.response.ctx, FocusTarget::Id(cx.response.id));
             }
             self.chords.extend(cx.intents().take_chords());
+            if let Some(plain_binds) = self.click_mode {
+                let ctx = cx.response.ctx.clone();
+                self.clicks.extend(pointer::take_recorded_clicks(&ctx, cx.response.id));
+                pointer::record_clicks(&ctx, cx.response.id, !plain_binds);
+            }
             if cx.take_claimed(ESCAPE[0]) {
                 self.chords.push(ESCAPE[0]);
             }
@@ -136,54 +160,34 @@ impl Component for Recorder {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> RecorderOutput {
-        RecorderOutput { response: cx.response.clone(), chords: self.chords, started: self.started }
+        RecorderOutput { response: cx.response.clone(), chords: self.chords, started: self.started, clicks: self.clicks }
     }
-}
-
-/// The field that records: its accessible name, whether it records now and the text it shows (the recording
-/// prompt, or the chord).
-pub(crate) struct ChordRecorder {
-    label: Label,
-    recording: bool,
-    shown: Label,
-    salt: Option<&'static str>,
 }
 
 impl ChordRecorder {
     /// A recorder named `label` showing `shown`.
-    pub(crate) fn new(label: impl Into<Label>, recording: bool, shown: impl Into<Label>) -> Self {
-        ChordRecorder { label: label.into(), recording, shown: shown.into(), salt: None }
-    }
-
-    /// Salts the field's id.
-    #[must_use]
-    pub(crate) fn id_salt(mut self, salt: &'static str) -> Self {
-        self.salt = Some(salt);
-        self
-    }
-
-    fn component(self) -> (Recorder, Option<&'static str>) {
-        let ChordRecorder { label, recording, shown, salt } = self;
-        (Recorder { common: Common::new(), recording, shown, chords: Vec::new(), started: false }.label(label), salt)
-    }
-
-    /// Shows the field.
-    pub(crate) fn show(self, ui: &mut Ui) -> RecorderOutput {
-        let (mut field, salt) = self.component();
-        if let Some(salt) = salt {
-            field = field.id_salt(salt);
+    pub fn new(label: impl Into<Label>, recording: bool, shown: impl Into<Label>) -> Self {
+        ChordRecorder {
+            common: Common::new(),
+            recording,
+            shown: shown.into(),
+            chords: Vec::new(),
+            started: false,
+            click_mode: None,
+            clicks: Vec::new(),
+            take_focus: true,
         }
-        field.show(ui)
+        .label(label)
     }
 
     /// The width the field has under a component's measure, as [`ChordRecorder::child`] will show it.
-    pub(crate) fn width<C: Component>(self, cx: &MeasureCx<'_, C>, key: impl std::hash::Hash + std::fmt::Debug) -> f32 {
-        cx.child(key, &mut self.component().0, Proposal::Ideal).x
+    pub(crate) fn width<C: Component>(mut self, cx: &MeasureCx<'_, C>, key: impl std::hash::Hash + std::fmt::Debug) -> f32 {
+        cx.child(key, &mut self, Proposal::Ideal).x
     }
 
     /// Shows the field as a child of a component's paint at `rect`. Idle and recording share `key`, so focus
     /// stays on the field when recording starts.
     pub(crate) fn child(self, ui: &mut PaintUi<'_>, key: impl std::hash::Hash + std::fmt::Debug, rect: Rect) -> RecorderOutput {
-        ui.child(key, rect, self.component().0)
+        ui.child(key, rect, self)
     }
 }

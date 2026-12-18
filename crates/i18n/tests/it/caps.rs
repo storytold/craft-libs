@@ -160,7 +160,7 @@ fn decimals_of_a_hostile_value_are_bounded() {
 fn within(seconds: u64, run: impl FnOnce()) {
     let start = std::time::Instant::now();
     run();
-    assert!(start.elapsed().as_secs() < seconds, "took {:?}", start.elapsed());
+    assert!(start.elapsed().as_secs() < seconds, "took {:?}", start.elapsed()); // time-bound: allow(timed twin, ignored unless asked for; the bound tells a linear run from a quadratic one)
 }
 
 #[test]

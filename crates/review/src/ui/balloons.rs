@@ -101,7 +101,9 @@ pub enum BalloonPlace {
 ///
 /// - Cards are sorted by page, then by anchor height, then by anchor x, and stacked down each page: a
 ///   card's top is its anchor's, or the bottom of the card before it plus a gap when that is lower.
-///   The stacking starts again at each page.
+///   A card that would lie over a card of an earlier page in the same column goes below it, so cards that run past
+///   a page's foot push the next page's cards down instead of lying over them; a card with free room at its anchor
+///   keeps its place, even beside pages set side by side.
 /// - A comment card's message is cut to ten rows, so a long body never pushes the next card out of view.
 /// - The selected card shows Reply, Resolve or Reopen, and Delete; a click on a card selects it. A card selected
 ///   again keeps its own edit draft (one the app could not write back), and an edit takes the keyboard in the pass
@@ -195,20 +197,36 @@ impl<'a> CommentBalloons<'a> {
         let count = order.len();
         // design: allow[contract/memory](the balloons are a function, not a component: the label salts the ids of its cards so two balloon columns never meet, and no contract call scopes ids by hand)
         let shown = ui.push_id(label.as_str(), |ui| {
+            // The cards placed so far, and the page and bottom of the last one.
+            let mut placed: Vec<Rect> = Vec::new();
             let mut stacked: Option<(usize, f32)> = None;
             let mut rows = Vec::with_capacity(count);
             let mut leaders = Vec::with_capacity(count);
             for (at, &(index, page)) in order.iter().enumerate() {
                 let item = items[index];
                 let anchor = page.to_screen(Point::new(f64::from(item.anchor().x), f64::from(item.anchor().y)));
-                let floor = match stacked {
-                    Some((placed, bottom)) if placed == page.page => bottom + gap,
-                    _ => f32::NEG_INFINITY,
+                let x = x_of(page);
+                // A card goes below the card before it on its page, and then down to the first place at or below
+                // that where no card placed before, from its page or an earlier one, lies in its way: cards that
+                // run past a page's foot push the next page's cards down rather than lie over them, while a card
+                // beside a page whose cards are elsewhere keeps its anchor.
+                let mut top = match stacked {
+                    Some((placed_page, bottom)) if placed_page == page.page => anchor.y.max(bottom + gap),
+                    _ => anchor.y,
                 };
                 let (mut row, thread) = card(item, &words, &*state, now, read_only);
                 let height = measure_item(ui, &mut row, SetPosition::new(at).of(count), Proposal::Width(width)).y;
-                let rect = Rect::from_min_size(Pos2::new(x_of(page), anchor.y.max(floor)), vec2(width, height));
+                while let Some(bottom) = placed
+                    .iter()
+                    .filter(|other| other.left() < x + width && x < other.right() && other.top() < top + height + gap && top < other.bottom() + gap)
+                    .map(|other| other.bottom() + gap)
+                    .reduce(f32::max)
+                {
+                    top = bottom;
+                }
+                let rect = Rect::from_min_size(Pos2::new(x, top), vec2(width, height));
                 stacked = Some((page.page, rect.bottom()));
+                placed.push(rect);
                 // A card over the page's edge has no solid stretch: the dashed one runs to the card.
                 let (edge, attach) =
                     if rtl { (page.rect.left().max(rect.right()), rect.right()) } else { (page.rect.right().min(rect.left()), rect.left()) };

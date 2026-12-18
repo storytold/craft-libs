@@ -219,7 +219,7 @@ impl HostedPdfExport {
         self.flattener_presets = names;
     }
 
-    /// Whether the flattener select shows `[Custom]`.
+    /// Whether the flattener select shows `[Custom]`, which also marks the chosen preset as modified.
     pub fn set_custom_flattener(&mut self, on: bool) {
         self.custom_flattener = on;
     }
@@ -424,6 +424,10 @@ impl StackDialog for HostedPdfExport {
         let answer = self.answer(self.settings.clone(), self.chosen_artboards());
         self.held.file(answer);
         None
+    }
+
+    fn confirms_accepted(&self) -> bool {
+        true
     }
 
     fn held_state(&self) -> Option<HeldOk> {

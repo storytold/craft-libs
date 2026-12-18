@@ -331,8 +331,20 @@ fn designmap_schema_elements_roundtrip_expected_attributes() {
 
     let cond = ConditionValues { self_id: None, name: Some("A:B".into()), indicator_rgb: Some([10, 20, 30]), visible: true }.to_el();
     assert_eq!(cond.attr("Self"), Some("Condition/A%3aB"));
-    assert_eq!(cond.attr("IndicatorColor"), Some("10 20 30"));
+    assert_eq!(cond.attr("IndicatorColor"), None, "InDesign rejects the color as an attribute");
+    let color = cond.child("Properties").and_then(|p| p.child("IndicatorColor")).unwrap();
+    assert_eq!(color.attr("type"), Some("list"));
+    let items: Vec<String> = color.elements().map(|i| i.deep_text()).collect();
+    assert_eq!(items, ["10", "20", "30"]);
     assert_eq!(cond.attr("Visible"), Some("true"));
+    assert_eq!(ConditionValues::from_el(&cond).indicator_rgb, Some([10, 20, 30]), "round trip");
+    let legacy = El::new("Condition").with_attr("Self", "Condition/X").with_attr("Name", "X").with_attr("IndicatorColor", "1 2 3");
+    assert_eq!(ConditionValues::from_el(&legacy).indicator_rgb, Some([1, 2, 3]));
+    let mut named = El::new("Condition").with_attr("Self", "Condition/Y").with_attr("Name", "Y");
+    let mut props = El::new("Properties");
+    props.push(El::new("IndicatorColor").with_attr("type", "enumeration").with_text("Pink"));
+    named.push(props);
+    assert_eq!(ConditionValues::from_el(&named).indicator_rgb, None);
 
     let xrefs = default_xref_text_variables();
     assert_eq!(xrefs[0].attr("VariableType"), Some("XrefChapterNumberType"));
@@ -519,4 +531,48 @@ fn preferences_styles_spread_and_story_schema_helpers_roundtrip() {
     assert_eq!(tv.attr("ResultText"), Some("1"));
     let ch = tracked_change_el("u10", "InsertedText", vec![Node::El(craft_idml::El::new("Content"))]);
     assert_eq!(ch.attr("ChangeType"), Some("InsertedText"));
+}
+
+#[test]
+fn transparency_setting_keeps_shadows_glows_bevel_and_satin() {
+    use craft_idml::model::TransparencySetting;
+
+    let xml = r#"<TransparencySetting>
+        <FeatherSetting Mode="Standard" Width="6"/>
+        <InnerShadowSetting Applied="true" Size="8" Distance="7" UseGlobalLight="false" EffectColor="Color/Black"/>
+        <OuterGlowSetting Applied="true" Spread="43" Size="22.677" Technique="Precise" BlendMode="Screen"/>
+        <InnerGlowSetting Applied="true" Size="15" Spread="25" Source="CenterSourced"/>
+        <BevelAndEmbossSetting Applied="true" Size="10" Style="Emboss" ShadowOpacity="60"/>
+        <SatinSetting Applied="true" Size="15" InvertEffect="true"/>
+        <DirectionalFeatherSetting Applied="true" TopWidth="2"/>
+    </TransparencySetting>"#;
+    let read = TransparencySetting::from_el(&parse_part(xml.as_bytes()).unwrap());
+    let (inner_shadow, outer_glow) = (read.inner_shadow.clone().unwrap(), read.outer_glow.clone().unwrap());
+    assert!(inner_shadow.applied && inner_shadow.use_global_light == Some(false) && inner_shadow.color.as_deref() == Some("Color/Black"));
+    assert!(outer_glow.applied && outer_glow.spread == Some(43.0) && outer_glow.technique.as_deref() == Some("Precise"));
+    assert_eq!(read.inner_glow.as_ref().and_then(|g| g.spread), Some(25.0));
+    assert_eq!(read.inner_glow.as_ref().and_then(|g| g.source.as_deref()), Some("CenterSourced"));
+    assert_eq!(read.bevel_and_emboss.as_ref().and_then(|b| b.style.as_deref()), Some("Emboss"));
+    assert_eq!(read.satin.as_ref().and_then(|s| s.invert_effect), Some(true));
+    // Emits InDesign's element order, reads back the same, and a turned-off effect is still written as Applied="false".
+    let written = read.to_el("u1");
+    let tags: Vec<&str> = written.elements().map(El::local).collect();
+    assert_eq!(
+        tags,
+        [
+            "FeatherSetting",
+            "InnerShadowSetting",
+            "OuterGlowSetting",
+            "InnerGlowSetting",
+            "BevelAndEmbossSetting",
+            "SatinSetting",
+            "DirectionalFeatherSetting"
+        ]
+    );
+    assert_eq!(TransparencySetting::from_el(&written), read);
+    let mut off = read.clone();
+    off.satin = Some(craft_idml::model::SatinValues::default());
+    let off_el = off.to_el("u1");
+    assert_eq!(off_el.child(craft_idml::Local("SatinSetting")).and_then(|s| s.attr("Applied")), Some("false"));
+    assert_eq!(TransparencySetting::from_el(&off_el).satin, off.satin);
 }

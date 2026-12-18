@@ -136,6 +136,8 @@ impl Sequence {
             match last_at.entry((c.channel, kind_key(c.kind))) {
                 Entry::Occupied(mut e) => {
                     let (tick, idx) = *e.get();
+                    #[cfg(test)]
+                    tests::KEPT_LOOKED_AT.with(|n| n.set(n.get() + 1));
                     match kept.get_mut(idx) {
                         Some(slot) if tick == c.tick => *slot = c,
                         _ => {
@@ -153,5 +155,43 @@ impl Sequence {
         self.ctrls = kept;
         self.sort();
         before - (self.notes.len() + self.ctrls.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    thread_local! {
+        /// How many kept controller events [`Sequence::remove_duplicates`] has looked at on this
+        /// thread to find a same-tick repeat.
+        pub(super) static KEPT_LOOKED_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Every channel x controller number at one tick, twice, so `channels * 256` distinct keys
+    /// share the tick. Returns how many kept events were looked at and how many events were read.
+    fn looked_at_for_one_dense_tick(channels: usize) -> (usize, usize) {
+        let keys: Vec<(u8, u8)> = (0..=255u8).take(channels).flat_map(|ch| (0..=255u8).map(move |cc| (ch, cc))).collect();
+        let ctrls: Vec<CtrlEvent> = [0, 1]
+            .iter()
+            .flat_map(|&pass| keys.iter().map(move |&(channel, cc)| CtrlEvent { tick: 7, channel, kind: CtrlKind::Cc(cc), value: pass }))
+            .collect();
+        let events = ctrls.len();
+        let mut seq = Sequence { notes: Vec::new(), ctrls, ..Default::default() };
+        KEPT_LOOKED_AT.with(|n| n.set(0));
+        assert_eq!(seq.remove_duplicates(), keys.len(), "{channels} channels: removed");
+        assert_eq!(seq.ctrls.len(), keys.len(), "{channels} channels: kept");
+        (KEPT_LOOKED_AT.with(|n| n.get()), events)
+    }
+
+    /// A same-tick repeat is found by looking at one kept event, not by rescanning the events
+    /// the tick already holds: each repeat looks at exactly one, at a small and at the full
+    /// 65,536-key group. A rescan would look at about a billion at the full size.
+    #[test]
+    fn a_dense_tick_looks_at_one_kept_event_per_repeat() {
+        for channels in [16, 256] {
+            let (looked_at, events) = looked_at_for_one_dense_tick(channels);
+            assert_eq!(looked_at, events / 2, "{channels} channels: kept events looked at for {events} events");
+        }
     }
 }

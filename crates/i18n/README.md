@@ -114,6 +114,11 @@ The app keeps its `tl!` macro, its language setting (`"auto"` → `I18N.system_l
   returns the bad locales, and each locale's rows are parsed (and its bad rows logged with
   `log::warn!`) on the first lookup that reaches it, including as a fallback. `I18n::check_all()`
   parses every locale and returns all problems (`<locale>/<common|app>: line N: …`), for a test.
+- **Reading rows:** `catalog::parse(text, forms)` returns a catalog's rows (`catalog::Entry`, with
+  the columns unescaped) and its problems as `line N: …`, and `catalog::parse_row` checks one row;
+  both apply the checks the lookups apply. `plural_forms(locale)` gives `forms`.
+  `catalog::escape` writes a column's `\`, line breaks and tabs as `\\`, `\n` and `\t`, and
+  `catalog::unescape` reads them back.
 - **Plurals:** forms are listed in CLDR order (zero, one, two, few, many, other) for the categories
   whole numbers 0 to 1000 reach, from ICU4X's CLDR rules; `plural_form_counts` holds the counts
   craft-i18n's checker expects. `trn_decimal` picks the form from the digits shown (ICU4X plural
@@ -146,6 +151,13 @@ The app keeps its `tl!` macro, its language setting (`"auto"` → `I18N.system_l
   `pt-PT` → `pt-br` when that is the only Portuguese, `C`/`POSIX` → English. A script is never
   crossed: `sr_RS@latin` and `sr-Latn-RS` pick `sr-latn`, never `sr`, while `sr-Cyrl-RS` picks `sr`.
   A region that implies a script counts as that script: `pa-PK` picks `pa-arab`, not Gurmukhi `pa`.
+- **The browser (feature `js`):** on wasm32-unknown-unknown the system language and region are the
+  browser's, and `TimeZone::Local` its `Date`'s offset, only with the feature `js`, which the binary
+  turns on (a browser build; craft-host's and craft-platform's `js` and craft-platform's `browser`
+  turn it on too). Without it these services need no JavaScript. `system_lang` is English,
+  `Region::system()` is the one an empty tag gives, and `TimeZone::Local` is UTC. On WASI, sys-locale now returns
+  no preferred languages by default, so language selection falls back to English. Enabling
+  `js` selects its JavaScript provider there too. Native locale lookup is unchanged.
 - **Sizes and units:** `file_size(lang, bytes, style)` writes `1.5 MB` or `512 bytes`; `FileSize`
   picks steps of 1024 named KB (`BINARY`), 1024 named KiB (`IEC`) or 1000 named KB (`DECIMAL`),
   the decimals per unit, no decimals from a given value up, the smallest and largest unit (below
@@ -170,17 +182,20 @@ The app keeps its `tl!` macro, its language setting (`"auto"` → `I18N.system_l
   2.4.0, and writes both releases to `data/source.txt` for a table built from the same CLDR to read.
   The ICU4X crates are pinned to one minor version (`~2.4`), the one the data is generated for: a
   blob made for another minor version does not load, so the plural rules and dates would silently
-  fall back to English forms and ISO dates (a test of the data fails then). The ICU4X code and the
-  number data add about 90 KB to a stripped release build and 80 KB to wasm; the date data is
-  extra.
+  fall back to English forms and ISO dates (a test of the data fails then). Native builds embed the
+  static provider blobs. Browser builds embed lossless Brotli copies and restore each provider
+  once on first use, preserving every locale and rule. The build writes packed copies only to
+  `OUT_DIR`; the checked-in source data and its generation commands are unchanged. Tests compare
+  every decoded byte with the source blobs and load the result as an owned ICU provider.
 - **Features:** `dates` and `local-time` are on by default. `dates` is everything below under
-  Dates: ICU4X's date formatting and `data/dates.postcard` (about 427 KB), with jiff's civil types
-  for the 400-year range extension (no time zone database and no system clock: only `jiff`'s
-  `std`); `default-features = false` leaves it, and the date data, out. `local-time` (which
-  implies `dates`) reads the system's UTC offset for `TimeZone::Local`: jiff's system zone, on the
-  system's tz database (on Windows the one jiff bundles), and the browser's `Date` on wasm; without
-  it `TimeZone::Local` reads as UTC. `collate` is off by default (Sorting, below). Dates went from
-  `chrono` to `jiff` with these features: no `chrono` is in this crate's tree.
+  Dates: ICU4X's date formatting and `data/dates.postcard`, with jiff's civil types for the
+  400-year range extension (no time zone database and no system clock: only `jiff`'s `std`);
+  `default-features = false` leaves it, and the date data, out. `local-time` (which implies
+  `dates`) reads the system's UTC offset for `TimeZone::Local`: jiff's system zone, on the
+  system's tz database (on Windows the one jiff bundles), and, with `js`, the browser's `Date` on
+  wasm32-unknown-unknown; without it `TimeZone::Local` reads as UTC. `js` is described under The
+  browser, above. `collate` is off by default (Sorting, below). Dates went from `chrono` to
+  `jiff` with these features: no `chrono` is in this crate's tree.
 - **Dates** (feature `dates`): `DateFormat` (`I18n::dates`, `set_dates`, `reset_dates`, as `I18n::format` is for
   numbers) writes dates and times for the region's time locale and clock in the `Short`, `Medium`,
   `Long` and `Full` lengths, month and weekday names (`NameLength`), the first day of the week and
@@ -219,5 +234,20 @@ The app keeps its `tl!` macro, its language setting (`"auto"` → `I18N.system_l
 - **Sorting** (`Collator`, feature `collate`): ICU4X collation for the locales craft-i18n ships,
   Persian and Hindi, with digits compared by value (`Layer 2` before `Layer 10`) and `-u-co-pinyin`
   / `-u-co-stroke` for Chinese. The data (757 KB) is regenerated by `data/generate-collation.sh` (CLDR 49.0.0 and ICU
-  release-79.1rc, ICU4X 2.4's tested ones);
-  the feature adds about 1 MB to a release binary or wasm module (320 KB gzipped).
+  release-79.1rc, ICU4X 2.4's tested ones); native builds embed it directly, while browser builds use
+  the same lossless packing as the number and date providers. The feature adds about 1 MB to a release
+  binary (320 KB gzipped).
+
+## Testing the standalone Wasm defaults
+
+With the `wasm32-unknown-unknown` target installed, run this from the workspace root.
+
+```sh
+cargo test --locked -p craft-i18n --lib standalone_wasm_locale_defaults -- --ignored
+```
+
+The test builds the `standalone_locale` example with `dates` and `local-time` and without `js` in a
+fresh directory. It checks that the linked module has no imports and runs it in `wasmi` with no host
+functions. The example offers French as well as English, checks that the system chooses English and
+the empty-tag region, and compares local time with UTC in January and July. The test is opt-in so
+ordinary native tests can run without a Wasm toolchain.

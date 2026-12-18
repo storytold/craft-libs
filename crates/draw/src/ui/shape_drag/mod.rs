@@ -115,19 +115,23 @@ impl Default for BoxConstraints {
 pub struct ShapeDragOptions {
     /// Which shape the drag draws.
     pub kind: ShapeKind,
-    /// The Rectangle's corner radius; over 0 draws four equal radii.
+    /// The Rectangle's corner radius, over 0 drawing four equal radii; for a Triangle, the radius of its three
+    /// corners.
     pub corner_radius: f64,
     /// The polygon's sides or the star's points, in [`SIDES`](crate::geometry::shape::SIDES).
     pub sides: u32,
     /// The star's inner over outer radius, in [`STAR_RATIO`](crate::geometry::shape::STAR_RATIO).
     pub star_ratio: f64,
-    /// The Line's weight, at least 1.
+    /// The Line's weight, at least 0: a weight of 0 is a line only its stroke shows.
     pub line_weight: f64,
     /// The gear's constraints for a box drag; ⇧ and ⌥ turn its Square and From Center off.
     pub constraints: BoxConstraints,
     /// What the drag makes: a Rectangle in Shape mode ends a click within 1 screen point, every other drag within
     /// the press slop.
     pub mode: VectorMode,
+    /// A box drag lands on whole pixels (Photoshop's Align Edges, on by default); off, the box keeps the drag's
+    /// fractions. Lines and the radial frame are not boxes and ignore it.
+    pub whole_pixels: bool,
 }
 
 impl ShapeDragOptions {
@@ -136,7 +140,7 @@ impl ShapeDragOptions {
         ShapeDragOptions { kind, ..ShapeDragOptions::default() }
     }
 
-    /// The Rectangle's corner radius.
+    /// The Rectangle's or the Triangle's corner radius.
     #[must_use]
     pub fn corner_radius(mut self, radius: f64) -> Self {
         self.corner_radius = radius;
@@ -177,11 +181,18 @@ impl ShapeDragOptions {
         self.mode = mode;
         self
     }
+
+    /// Whether a box drag lands on whole pixels (the options bar's Align Edges).
+    #[must_use]
+    pub fn whole_pixels(mut self, whole: bool) -> Self {
+        self.whole_pixels = whole;
+        self
+    }
 }
 
 impl Default for ShapeDragOptions {
-    /// Rectangle, square corners, 5 sides, a plain polygon, weight 3, unconstrained, Shape mode (PhotoCraft's
-    /// defaults).
+    /// Rectangle, square corners, 5 sides, a plain polygon, weight 3, unconstrained, Shape mode, whole pixels
+    /// (PhotoCraft's defaults).
     fn default() -> Self {
         ShapeDragOptions {
             kind: ShapeKind::Rectangle,
@@ -191,6 +202,7 @@ impl Default for ShapeDragOptions {
             line_weight: 3.0,
             constraints: BoxConstraints::default(),
             mode: VectorMode::Shape,
+            whole_pixels: true,
         }
     }
 }

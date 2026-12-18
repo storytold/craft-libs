@@ -42,7 +42,7 @@ craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "<
 | PNG | yes | yes | U8, U16 | Gray, GrayA, RGB, RGBA | yes | yes (iCCP) | yes (eXIf) | yes (iTXt `XML:com.adobe.xmp`) | yes (pHYs) | yes (tEXt/zTXt/iTXt) | no | `png` |
 | JPEG | yes | yes | U8 | Gray, RGB, CMYK | no | yes (multi-segment APP2) | yes (APP1) | yes (APP1) | yes (JFIF) | no | yes | `zune-jpeg` / `jpeg-encoder` |
 | TIFF | yes | yes | U8, U16, F32 | all six (CMYK, CMYK+A included) | yes | yes (tag 34675) | no | yes (tag 700) | yes | yes (Description, Make, Model, Software, DateTime, Artist, Copyright) | no | `tiff` |
-| WebP | yes | yes | U8 | RGB, RGBA | yes | yes | yes | yes | no | no | yes (VP8, when `webp_lossless` is off) | `image-webp` / built-in VP8 |
+| WebP | yes | yes | U8 | RGB, RGBA | yes | yes | yes | yes | no | no | yes (VP8, when `webp_lossless` is off) | `image-webp` (read) / built-in VP8L and VP8 (write) |
 | GIF | yes | yes | U8 | RGBA | 1-bit | no | no | no | no | no | yes (256-colour palette) | `image` |
 | BMP | yes | yes | U8 | RGB, RGBA | yes | no | no | no | yes (header pixels per metre) | no | no | `image` |
 | TGA | yes | yes | U8 | Gray, GrayA, RGB, RGBA | yes | no | no | no | no | no | no | `image` (read) / built in (RLE write, one scanline per packet) |
@@ -58,11 +58,51 @@ craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "<
 | Cineon | yes | yes | U16 (10-bit code values read and written exactly through U16) | Gray, RGB | no | no | no | no | no | no | no | built in |
 | DICOM | yes | **no** | U8, U16 | Gray, RGB | no | no | no | no | no | no | n/a | built in |
 | Amiga IFF (ILBM/PBM) | yes | yes (24-bit ILBM) | U8 | RGB, RGBA | yes (1-bit mask plane on write) | no | no | no | no | no | no | built in |
+| JPEG 2000 (`.jp2`, `.j2k`) | with feature `jp2` (default) | **no** | U8 | Gray, GrayA, RGB, RGBA, CMYK | yes | yes | no | no | no | no | no | `hayro-jpeg2000` |
 | Sun Raster (`.ras`) | with feature `sunraster` (incl. RLE and colour maps) | with feature `sunraster` (uncompressed) | U8 | Gray, RGB, RGBA | yes | no | no | no | no | no | no | `sunraster` (off by default) |
 | SGI (`.sgi`, `.rgb`, `.bw`) | with feature `sgi` | with feature `sgi` (RLE) | U8, U16 | Gray, Gray+A, RGB, RGBA | yes | no | no | no | no | no | no | `sgi` (off by default) |
 | JPEG-LS (`.jls`) | yes (any NEAR; one scan per component) | yes (lossless) | U8, U16 | Gray, RGB | no | no | no | no | no | no | no | built in |
 | AVIF | with feature `avif-decode` (native only) | only with feature `avif` | U8, U16 (10/12-bit decodes to U16; PQ/HLG to linear F32) | RGB, RGBA | yes (auxiliary alpha) | read (`colr` prof/rICC) | read | read | no | no | yes | `craft-video` AV1 decoder; `image` + `ravif` to write |
 | HEIF/HEIC | with feature `heif` | **no** | U8, U16 (10/12-bit decodes to U16) | RGB, RGBA | yes (auxiliary alpha) | yes (`colr` prof) | yes | yes | no | no | n/a | `heic-rs` |
+
+### Leaving codecs out
+
+Each codec below sits behind a Cargo feature that is on by default, preserving the default read
+and write capabilities shown in the matrix. A build that never handles some formats turns `default-features`
+off and lists the ones it needs; unused codec backends are removed from optimized builds.
+TIFF metadata readers and EXIF writing remain available without TIFF pixel support.
+
+For a minimal build, depend directly on `craft-image-codecs` with `default-features = false`.
+The `craft` facade's generated codec selectors are additive: its base `image-codecs` feature
+retains the default codec set for existing facade consumers.
+
+| Feature | Formats |
+|---|---|
+| `dds` | DDS |
+| `dicom` | DICOM |
+| `dpx` | DPX, Cineon |
+| `exr` | OpenEXR, with deep data, Cryptomatte and `exr_stream` (the `exr` dependency) |
+| `fits` | FITS |
+| `iff` | Amiga IFF |
+| `jp2` | JPEG 2000 decode (`hayro-jpeg2000`) |
+| `jpegls` | JPEG-LS |
+| `jxl-encode` | JPEG XL export (the `zune-jpegxl` dependency); decode is the separate `jxl` feature |
+| `pnm` | Netpbm |
+| `tga` | TGA (the `image` crate's TGA decoder) |
+| `tiff` | TIFF and BigTIFF pixel decoding and encoding |
+| `webp` | WebP, with the VP8L and VP8 encoders (reading through the `image-webp` dependency) |
+| `xpm` | XPM |
+
+PNG, JPEG, GIF, BMP, ICO, QOI, Radiance HDR and PCX are always built. A format left
+out is still detected; reading or writing it returns `CodecError::Unsupported` naming the feature,
+and its `caps` say it can be neither read nor written. The functions specific to a left-out format
+(`exr_info`, `decode_webp_frames`, `webp_encoding`, `xpm_named_color_rgb`...) are not compiled in.
+TIFF is an exception: its metadata APIs and public pixel API types remain available; pixel
+entry points return the named unsupported-feature error when `tiff` is disabled.
+
+```toml
+craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "<commit>", default-features = false, features = ["webp"] }
+```
 
 "Native" means the data is stored and read back without conversion. Anything else is converted by
 the encode plan, and `fidelity_warnings` reports the conversion when it loses information:
@@ -214,12 +254,17 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   `CodecError::Malformed`. wasm32 builds leave AVIF unreadable, since a panic there aborts. In a
   default build AVIF is neither readable nor writable, so the symmetric guarantee holds; a build
   with only one of the two features is listed in `ASYMMETRIC_EXCEPTIONS`.
-* **Lossy WebP.** Lossless (VP8L, via `image-webp`) is the default. `webp_lossless: false`
+* **Lossy WebP.** Lossless is the default, written by our own clean-room VP8L encoder
+  (`codecs::vp8l`, from RFC 9649: subtract-green, a predictor per 32 × 32 tile, LZ77 backward
+  references, a color cache and Huffman codes, at one fixed effort). `webp_lossless: false`
   writes a lossy file with our own clean-room VP8 key-frame encoder (`codecs::vp8`, from
   RFC 6386; `webp_quality` 0–100 on libwebp's scale sets the quantizer). Alpha travels losslessly
-  in an `ALPH` chunk and ICC/EXIF/XMP in their own chunks of the extended (`VP8X`) container. The
-  encoder makes no rate-distortion decisions yet, and a side longer than 16383 px (the VP8 frame
-  header's limit) is refused with `CodecError::Encode`. We read both lossy and lossless files.
+  in an `ALPH` chunk (compressed with the VP8L encoder, raw when that is not smaller or when the
+  memory to compress it cannot be had; a lossless export that cannot have its memory returns
+  `CodecError::LimitExceeded`) and
+  ICC/EXIF/XMP in their own chunks of the extended (`VP8X`) container. The lossy encoder makes no
+  rate-distortion decisions yet, and a side longer than 16383 px (the VP8 frame header's limit)
+  is refused with `CodecError::Encode`. We read both lossy and lossless files.
 * **Animation and multi-page files** (APNG, animated GIF/WebP, multi-page TIFF): only the first
   frame or page is decoded, and a single frame is written. `FormatCaps::animation` marks
   containers that can hold more frames. The decoded image then carries a

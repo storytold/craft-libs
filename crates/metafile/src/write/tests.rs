@@ -418,3 +418,113 @@ fn far_out_curves_flatten_into_a_bounded_number_of_points() {
         let _ = parse(&e).unwrap();
     }
 }
+
+/// A path item's segments as a kurbo path.
+fn bez(segs: &[Seg]) -> BezPath {
+    let mut p = BezPath::new();
+    for s in segs {
+        match *s {
+            Seg::Move(x, y) => p.move_to((f64::from(x), f64::from(y))),
+            Seg::Line(x, y) => p.line_to((f64::from(x), f64::from(y))),
+            Seg::Cubic(a, b, c, d, x, y) => p.curve_to((f64::from(a), f64::from(b)), (f64::from(c), f64::from(d)), (f64::from(x), f64::from(y))),
+            Seg::Close => p.close_path(),
+        }
+    }
+    p
+}
+
+/// A square figure in device units.
+fn square_fig(x0: i16, y0: i16, x1: i16, y1: i16) -> [[i16; 2]; 4] {
+    [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+}
+
+#[test]
+fn pict_writer_round_trips_through_the_reader() {
+    // 100 × 50 points at 16 units a point.
+    let mut w = PictWriter::new(100, 50, 16).unwrap();
+    // A square from 10 to 50 points with a hole from 20 to 40, as one polygon.
+    let (outer, hole) = (square_fig(160, 160, 800, 640), square_fig(320, 320, 640, 480));
+    assert!(w.paint_poly(RED, &[&outer, &hole]));
+    // Two pixels, red then blue, into 20 × 10 points at the top left.
+    assert!(w.direct_bits(2, 1, &[RED, BLUE], [0, 0, 320, 160]));
+    // A row past 250 bytes (two-byte counts) with runs and literals, and a pixel map one pixel
+    // wide (unpacked rows).
+    let wide: Vec<[u8; 3]> = (0..300).map(|i| if i < 200 { BLUE } else { [i as u8, 7, 9] }).collect();
+    assert!(w.direct_bits(300, 1, &wide, [0, 640, 1600, 800]));
+    assert!(w.direct_bits(1, 2, &[RED, BLUE], [1584, 0, 1600, 32]));
+    let bytes = w.finish();
+    assert!(crate::is_pict(&bytes));
+    let p = crate::parse_pict(&bytes).unwrap();
+    assert_eq!((p.width, p.height, p.items.len()), (100.0, 50.0, 4));
+    let Item::Path { segs, fill: Some([255, 0, 0, 255]), stroke: None, even_odd: true, .. } = &p.items[0] else { panic!("the polygon") };
+    assert!(rect_near(bounds(segs), Rect::new(10.0, 10.0, 50.0, 40.0), 1e-3), "{:?}", bounds(segs));
+    let poly = bez(segs);
+    let inside = |x: f64, y: f64| poly.winding(Point::new(x, y)) % 2 != 0;
+    assert!(inside(15.0, 15.0) && !inside(30.0, 25.0) && !inside(60.0, 25.0));
+    let Item::Bitmap { rect, width: 2, height: 1, rgba, .. } = &p.items[1] else { panic!("the two pixels") };
+    assert_eq!((*rect, rgba.as_slice()), ([0.0, 0.0, 20.0, 10.0], [255, 0, 0, 255, 0, 0, 255, 255].as_slice()));
+    let Item::Bitmap { width: 300, rgba, .. } = &p.items[2] else { panic!("the wide row") };
+    let back: Vec<[u8; 3]> = rgba.as_chunks::<4>().0.iter().map(|p| [p[0], p[1], p[2]]).collect();
+    assert_eq!(back, wide);
+    let Item::Bitmap { width: 1, height: 2, rgba, .. } = &p.items[3] else { panic!("the narrow map") };
+    assert_eq!(rgba.as_slice(), [255, 0, 0, 255, 0, 0, 255, 255].as_slice());
+}
+
+#[test]
+fn pict_writer_sets_a_black_foreground_before_a_pixel_map() {
+    // CopyBits colorizes a pixel map with the foreground color, so a pixel map after a red
+    // polygon is preceded by an RGBFgCol of black, and the next red polygon sets red again.
+    let mut w = PictWriter::new(100, 100, 1).unwrap();
+    assert!(w.paint_poly(RED, &[&square_fig(0, 0, 9, 9)]));
+    assert!(w.direct_bits(1, 1, &[BLUE], [0, 0, 1, 1]));
+    assert!(w.paint_poly(RED, &[&square_fig(0, 0, 9, 9)]));
+    let bytes = w.finish();
+    let black = [0x00, 0x1A, 0, 0, 0, 0, 0, 0];
+    let red = [0x00, 0x1A, 0xFF, 0xFF, 0, 0, 0, 0];
+    let at = |pat: &[u8], from: usize| bytes[from..].windows(pat.len()).position(|b| b == pat).map(|i| i + from);
+    let first_red = at(&red, 0).unwrap();
+    let black_at = at(&black, first_red).expect("a black foreground before the pixel map");
+    let bits = at(&[0x00, 0x9A], black_at).expect("the pixel map after it");
+    assert!(at(&red, bits).is_some(), "the next polygon sets red again");
+    assert!(crate::parse_pict(&bytes).is_ok());
+}
+
+#[test]
+fn pict_writer_refuses_what_its_records_cannot_hold() {
+    assert!(PictWriter::new(0, 10, 1).is_none());
+    assert!(PictWriter::new(10, 10, 0).is_none());
+    assert!(PictWriter::new(10, 10, 17).is_none());
+    // 2,048 points at 16 units a point is past 32,767 device units; at 15 it fits.
+    assert!(PictWriter::new(2048, 10, 16).is_none());
+    assert!(PictWriter::new(2048, 10, 15).is_some());
+    let mut w = PictWriter::new(100, 100, 1).unwrap();
+    let before = w.clone().finish();
+    // The most points one polygon holds (a figure plus its closing point), and one more.
+    let fig = |n: usize| -> Vec<[i16; 2]> { (0..n).map(|i| [(i % 100) as i16, (i / 100) as i16]).collect() };
+    let too_many = fig(PICT_MAX_POLY_POINTS);
+    assert!(!w.paint_poly(RED, &[&too_many]));
+    // Figure lengths whose sum overflows are refused instead of wrapping or panicking.
+    assert_eq!(super::pict::poly_point_count([usize::MAX, 1].into_iter()), None);
+    assert_eq!(super::pict::poly_point_count([3, usize::MAX - 2].into_iter()), None);
+    assert_eq!(super::pict::poly_point_count([3, 4].into_iter()), Some(10));
+    // Two figures that together pass the limit by one point are refused.
+    let half = fig((PICT_MAX_POLY_POINTS - 2) / 2);
+    let rest = fig(PICT_MAX_POLY_POINTS - 2 - half.len());
+    assert!(!w.paint_poly(RED, &[&half, &rest]));
+    assert!(!w.paint_poly(RED, &[]));
+    assert!(!w.paint_poly(RED, &[&square_fig(0, 0, 9, 9), &[]]));
+    assert!(!w.direct_bits(0, 1, &[], [0, 0, 1, 1]));
+    assert!(!w.direct_bits(2, 1, &[RED], [0, 0, 1, 1]));
+    assert!(!w.direct_bits(1, 1, &[RED], [5, 0, 5, 1]));
+    let wide = vec![RED; PICT_MAX_PIXMAP_SIDE + 1];
+    assert!(!w.direct_bits(PICT_MAX_PIXMAP_SIDE + 1, 1, &wide, [0, 0, 1, 1]));
+    assert_eq!(w.clone().finish(), before, "a refused record writes nothing");
+    // At the limit the polygon is written, and its size stays a positive signed 16-bit count.
+    let most = fig(PICT_MAX_POLY_POINTS - 1);
+    assert!(w.paint_poly(RED, &[&most]));
+    let bytes = w.finish();
+    let at = bytes.windows(2).position(|b| b == [0x00, 0x71]).unwrap() + 2;
+    let size = i16::from_be_bytes([bytes[at], bytes[at + 1]]);
+    assert_eq!(usize::try_from(size).unwrap(), 10 + 4 * PICT_MAX_POLY_POINTS);
+    assert!(crate::parse_pict(&bytes).is_ok());
+}

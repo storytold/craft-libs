@@ -184,8 +184,8 @@ pub struct DateTime {
 
 impl DateTime {
     /// The moment `unix` seconds after 1970-01-01T00:00Z, on `zone`'s clock. The local offset
-    /// is the system's (jiff's system zone; the browser's `Date` on wasm), or UTC without the
-    /// `local-time` feature.
+    /// is the system's (jiff's system zone; on wasm32-unknown-unknown the browser's `Date` with the
+    /// feature `js`), or UTC without the `local-time` feature.
     // effectcraft: crates/ui-egui/src/panels/home.rs:74 utc_parts
     pub fn from_unix(unix: i64, zone: TimeZone) -> DateTime {
         let offset = match zone {
@@ -761,11 +761,17 @@ fn system_offset(unix: i64) -> Option<i64> {
 
 /// The browser's offset at `unix` seconds: `Date`'s `getTimezoneOffset` is minutes behind UTC.
 /// `None` for a moment a `Date` does not hold (it answers NaN).
-#[cfg(all(feature = "local-time", target_arch = "wasm32"))]
+#[cfg(all(feature = "local-time", feature = "js", target_arch = "wasm32"))]
 fn system_offset(unix: i64) -> Option<i64> {
     use js_sys::wasm_bindgen::JsValue;
     let behind = js_sys::Date::new(&JsValue::from_f64(unix as f64 * 1000.0)).get_timezone_offset();
     behind.is_finite().then(|| -(behind * 60.0).round() as i64)
+}
+
+/// Without the page's JavaScript (no feature `js`) a wasm32 build reads no clock settings: UTC.
+#[cfg(all(feature = "local-time", not(feature = "js"), target_arch = "wasm32"))]
+fn system_offset(_unix: i64) -> Option<i64> {
+    None
 }
 
 impl I18n {

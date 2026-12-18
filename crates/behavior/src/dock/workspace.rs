@@ -4,7 +4,7 @@
 //! Storage, file names and size caps stay with the application. A file that does not parse or
 //! validate, or comes from a newer version, should be kept on disk and not overwritten.
 
-use std::{collections::HashSet, hash::Hash};
+use std::{collections::HashSet, hash::Hash, sync::Arc};
 
 use craft_tracked::{Revision, Tracked};
 
@@ -42,7 +42,8 @@ pub struct Workspace<P> {
     #[serde(default)]
     hidden: Vec<(P, Location<P>)>,
     /// Floating panels, and closed panels that were floating, with the docked location each one left, so Dock Panel
-    /// can return it. A closed panel's record lives as long as its `hidden` record. Saved with the workspace.
+    /// can return it; a closed panel that floats records the place it would reopen at. A closed panel's record lives
+    /// as long as its `hidden` record. Saved with the workspace.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     floated: Vec<(P, Location<P>)>,
     /// Counts the replacements of this live workspace. Not saved, and not part of equality.
@@ -118,6 +119,32 @@ impl<P> Workspace<P> {
     /// The generation of this live workspace: it moves with every [`replace`](Self::replace) and nothing else.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Installs an edited workspace, acknowledging native placement reports before a snapshot can restore it.
+    /// The installed snapshot supplies the window ID floor. Stage the dock's edit events to preserve its floor.
+    /// This acknowledges the reports of every dock area. When several dock areas show copies of one workspace, install
+    /// through `DockAreaOutput::install`, which acknowledges only the reports of the area that produced the output.
+    pub fn install(current: &mut Arc<Self>, next: Arc<Self>) {
+        let previous = std::mem::replace(current, next);
+        previous.acknowledge_native_changes(current, None);
+    }
+
+    /// Acknowledges native reports superseded by a successful write through a live binding: the reports from the dock
+    /// area `dock`, or from every dock area for `None`.
+    #[doc(hidden)]
+    pub fn acknowledge_native_changes(&self, next: &Self, dock: Option<u64>) {
+        for window in &self.layout.floating {
+            let source = window.native_source();
+            let retained = next
+                .layout
+                .floating
+                .iter()
+                .any(|after| after.id == window.id && after.native == window.native && after.native_source().same_as(&source));
+            if !retained {
+                source.supersede(dock);
+            }
+        }
     }
 
     /// The workspace with its arrangement replaced by `layout`, for a stored set whose saved arrangement is kept apart.
@@ -264,6 +291,16 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
                 Action::Open { panel, .. } if proposed.hidden.iter().any(|(p, _)| p == panel) => proposed.reopen(panel, &policy)?,
                 _ => false,
             };
+            // Floating a hidden panel records the docked place it would reopen at, without reopening it there. A panel
+            // that would reopen in a floating window has no docked place.
+            let hidden_place = match &action {
+                Action::Float { panel, .. } if !proposed.layout.contains(panel) && proposed.hidden.iter().any(|(p, _)| p == panel) => proposed
+                    .restored(panel, &policy)
+                    .filter(|restored| !floats(&restored.layout, panel))
+                    .and_then(|restored| restored.layout.location(panel).ok())
+                    .map(|location| (panel.clone(), location)),
+                _ => None,
+            };
             if !reopened {
                 // SetNative records where the window system has a floating window, so a lock
                 // does not refuse it.
@@ -278,6 +315,12 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
                 proposed.hidden.push((panel, location));
             }
             proposed.track_floated(&before);
+            if let Some((panel, location)) = hidden_place
+                && floats(&proposed.layout, &panel)
+                && !proposed.floated.iter().any(|(p, _)| p == &panel)
+            {
+                proposed.floated.push((panel, location));
+            }
             all_closed.extend(closed);
         }
         let visible: HashSet<P> = proposed.layout.panels().into_iter().cloned().collect();
@@ -294,7 +337,7 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
 
     /// Show or hide one panel. Showing restores its recorded location, following the chain of
     /// hidden anchors when its own anchor is hidden too, and brings back the hidden panels of its
-    /// group that closed with it in one batch (Close Tab Group, a preset) as tabs of its group;
+    /// group that closed with it in one batch (Close Panel Group, a preset) as tabs of its group;
     /// otherwise it opens as [`Action::Open`] with `fallback` as the anchor, following
     /// `permissions`. The other hidden panels on that chain reopen beside it later, so a group or
     /// window closed one panel at a time comes back as one.

@@ -2,11 +2,14 @@
 
 use craft_behavior::kurbo::{Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::{CanvasView, EditEvent};
-use craft_imaging::ui::warp::{CylinderValues, CylinderWarp, WarpEdit, WarpGrid, WarpMesh, WarpSplit};
+use craft_imaging::ui::warp::{
+    CylinderValues, CylinderWarp, GUIDE_LINES_MAX, WarpEdit, WarpFieldValues, WarpFields, WarpFieldsEdit, WarpGrid, WarpGridChoice, WarpGuides,
+    WarpGuidesShow, WarpMesh, WarpSplit, WarpStyleEntry,
+};
 use craft_ui::canvas::Canvas;
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Role, Show as _, ShowContainer as _};
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Id, Modifiers, Pos2, Vec2};
+use egui::{Id, Key, Modifiers, Pos2, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -42,10 +45,10 @@ struct Harness {
 }
 
 fn harness(mesh: WarpMesh) -> Harness {
-    harness_in(mesh, 0.0, false)
+    harness_in(mesh, 0.0, false, None)
 }
 
-fn harness_in(mesh: WarpMesh, rotation: f64, flip: bool) -> Harness {
+fn harness_in(mesh: WarpMesh, rotation: f64, flip: bool, guides: Option<WarpGuides>) -> Harness {
     let id = Rc::new(Cell::new(Id::NULL));
     let mesh = Rc::new(RefCell::new(mesh));
     let view = Rc::new(Cell::new(None));
@@ -61,7 +64,11 @@ fn harness_in(mesh: WarpMesh, rotation: f64, flip: bool) -> Harness {
         view.set(Some(shown_view));
         let canvas = Canvas::new("Document").view(shown_view).show(ui, |ui, body| {
             let mut held = mesh.borrow_mut();
-            WarpGrid::new("Warp", Bind::bound(&mut *held), RECT).show_at(ui, body.rect)
+            let mut grid = WarpGrid::new("Warp", Bind::bound(&mut *held), RECT);
+            if let Some(guides) = guides {
+                grid = grid.guides(guides);
+            }
+            grid.show_at(ui, body.rect)
         });
         if let Some(output) = canvas.inner {
             id.set(output.mesh.response.id);
@@ -129,10 +136,129 @@ impl Harness {
 }
 
 #[trial]
+fn selected_warp_anchors_move_together_by_drag_and_arrow() {
+    let before = WarpMesh::identity(RECT, 3, 3);
+    let mut h = harness(before.clone());
+    let selected = [33, 36, 63, 66];
+    for (i, index) in selected.into_iter().enumerate() {
+        h.click(h.screen(before.points[index]), if i == 0 { Modifiers::NONE } else { Modifiers::SHIFT });
+    }
+    let start = h.screen(before.points[selected[0]]);
+    h.drag(start, start + shift(20.0, 10.0));
+    let dragged = h.mesh();
+    for index in selected {
+        assert_eq!(dragged.points[index] - before.points[index], doc_shift(20.0, 10.0));
+    }
+    assert_eq!(dragged.points[0], before.points[0]);
+    h.fixture.key(egui::Key::ArrowRight, Modifiers::NONE);
+    let nudged = h.mesh();
+    let delta = nudged.points[selected[0]] - dragged.points[selected[0]];
+    assert!(delta.x > 0.0 && delta.y == 0.0);
+    for index in selected {
+        assert_eq!(nudged.points[index] - dragged.points[index], delta);
+    }
+    assert_eq!(nudged.points[0], before.points[0]);
+}
+
+#[trial]
+fn shift_drag_keeps_the_group_when_enter_is_pressed() {
+    let before = WarpMesh::identity(RECT, 3, 3);
+    let mut h = harness(before.clone());
+    let start = h.screen(before.points[33]);
+    h.click(start, Modifiers::SHIFT);
+    h.click(h.screen(before.points[36]), Modifiers::SHIFT);
+    h.fixture.hold(Modifiers::SHIFT);
+    h.fixture.frame(vec![pointer::moved(start)]);
+    h.fixture.frame(vec![pointer::press(start)]);
+    h.fixture.frame(vec![pointer::moved(start + shift(10.0, 5.0))]);
+    h.fixture.hold(Modifiers::NONE);
+    h.fixture.key(egui::Key::Enter, Modifiers::NONE);
+    let end = start + shift(20.0, 10.0);
+    h.fixture.frame(vec![pointer::moved(end)]);
+    h.fixture.frame(vec![pointer::release(end)]);
+    for index in [33, 36] {
+        assert_eq!(h.mesh().points[index] - before.points[index], doc_shift(20.0, 10.0));
+    }
+}
+
+#[trial]
+fn enter_can_select_anchors_for_a_keyboard_group_move() {
+    let before = WarpMesh::identity(RECT, 3, 3);
+    let mut h = harness(before.clone());
+    // Give the grid focus and use Enter to remove and then re-add its initial anchor.
+    h.click(h.screen(before.points[0]), Modifiers::NONE);
+    h.fixture.key(egui::Key::Enter, Modifiers::NONE);
+    h.fixture.key(egui::Key::Enter, Modifiers::NONE);
+    for _ in 0..3 {
+        h.fixture.key(egui::Key::PageDown, Modifiers::NONE);
+    }
+    assert_eq!(h.picked.get(), Some(3));
+    h.fixture.key(egui::Key::Enter, Modifiers::NONE);
+    h.fixture.key(egui::Key::ArrowRight, Modifiers::NONE);
+    let moved = h.mesh();
+    let delta = moved.points[0] - before.points[0];
+    assert!(delta.x > 0.0 && delta.y == 0.0);
+    assert_eq!(moved.points[3] - before.points[3], delta);
+    assert_eq!(moved.points[6], before.points[6]);
+}
+
+#[trial]
+fn arrows_move_the_focused_point_outside_the_selection() {
+    let before = WarpMesh::identity(RECT, 3, 3);
+    let mut h = harness(before.clone());
+    h.click(h.screen(before.points[0]), Modifiers::NONE);
+    h.fixture.key(egui::Key::PageDown, Modifiers::NONE);
+    let handle = h.picked.get().expect("focused handle");
+    assert_ne!(handle, 0);
+    assert_eq!(before.anchor_of(handle), Some(0));
+    h.fixture.key(egui::Key::ArrowRight, Modifiers::NONE);
+    assert!(h.mesh().points[handle].x > before.points[handle].x);
+    assert_eq!(h.mesh().points[0], before.points[0]);
+
+    for _ in 0..2 {
+        h.fixture.key(egui::Key::PageDown, Modifiers::NONE);
+    }
+    assert_eq!(h.picked.get(), Some(3));
+    h.fixture.key(egui::Key::ArrowRight, Modifiers::NONE);
+    assert!(h.mesh().points[3].x > before.points[3].x);
+    assert_eq!(h.mesh().points[0], before.points[0]);
+}
+
+#[trial]
+fn warp_marquee_selects_only_enclosed_anchors_without_editing_the_mesh() {
+    let before = WarpMesh::identity(RECT, 3, 3);
+    let mut h = harness(before.clone());
+    let from = h.at_fraction(1.0 / 6.0, 1.0 / 6.0);
+    let to = h.at_fraction(5.0 / 6.0, 5.0 / 6.0);
+    h.fixture.hold(Modifiers::SHIFT);
+    h.drag(to, from);
+    h.fixture.hold(Modifiers::NONE);
+    assert_eq!(h.mesh().points, before.points);
+    assert_eq!(h.count(Seen::Begin), 0);
+
+    h.fixture.key(egui::Key::ArrowRight, Modifiers::NONE);
+    let nudged = h.mesh();
+    let delta = nudged.points[33] - before.points[33];
+    assert!(delta.x > 0.0 && delta.y == 0.0);
+    let anchors = (0..before.points.len()).filter(|&index| before.anchor_of(index) == Some(index));
+    for index in anchors {
+        let expected = if [33, 36, 63, 66].contains(&index) { delta } else { doc_shift(0.0, 0.0) };
+        assert_eq!(nudged.points[index] - before.points[index], expected, "anchor {index}");
+    }
+
+    let start = h.screen(nudged.points[33]);
+    h.drag(start, start + shift(20.0, 10.0));
+    let dragged = h.mesh();
+    for index in [33, 36, 63, 66] {
+        assert_eq!(dragged.points[index] - nudged.points[index], doc_shift(20.0, 10.0));
+    }
+}
+
+#[trial]
 fn the_nearest_point_within_reach_takes_the_press_in_a_turned_flipped_view() {
     let reach = craft_ui::testing::style::tokens(craft_theme::Mode::Light, craft_theme::Contrast::Standard).size.hit.target;
     for (offset, taken) in [(reach - 0.5, true), (reach + 0.5, false)] {
-        let mut h = harness_in(WarpMesh::identity(RECT, 1, 1), 30.0, true);
+        let mut h = harness_in(WarpMesh::identity(RECT, 1, 1), 30.0, true, None);
         // Out of the mesh along the bottom right anchor's diagonal, as the view draws it.
         let anchor = h.screen(Point::new(RECT.x1, RECT.y1));
         let out = (anchor - h.screen(RECT.center())).normalized();
@@ -236,6 +362,29 @@ fn an_uneven_split_keeps_the_surface_where_it_was() {
 }
 
 #[trial]
+fn a_knot_change_discards_a_pending_shift_click() {
+    let mut h = harness(WarpMesh::identity(RECT, 3, 3));
+    let at = h.screen(h.mesh().points[0]);
+    h.fixture.hold(Modifiers::SHIFT);
+    h.fixture.frame(vec![pointer::moved(at)]);
+    h.fixture.frame(vec![pointer::press(at)]);
+    h.mesh.borrow_mut().us[1] = 0.25;
+    h.fixture.frame(Vec::new());
+    h.fixture.frame(vec![pointer::release(at)]);
+    h.fixture.hold(Modifiers::NONE);
+
+    for _ in 0..3 {
+        h.fixture.key(egui::Key::PageDown, Modifiers::NONE);
+    }
+    assert_eq!(h.picked.get(), Some(3));
+    let before = h.mesh();
+    h.fixture.key(egui::Key::ArrowRight, Modifiers::NONE);
+    let after = h.mesh();
+    assert_eq!(after.points[0], before.points[0]);
+    assert!(after.points[3].x > before.points[3].x);
+}
+
+#[trial]
 fn a_mesh_replaced_during_a_grid_press_cancels_the_press() {
     let mut h = harness(WarpMesh::identity(RECT, 1, 1));
     let from = h.screen(Point::new(RECT.x1, RECT.y1));
@@ -323,22 +472,29 @@ type HandleCase = ((f64, f64), (f32, f32), [f64; 7], &'static str);
 
 #[trial]
 fn cylinder_handles_drag_their_values_and_keep_them_sound() {
-    // RECT is 180 wide: the half axis is 90, the centre 190. Depths 0.5, wrap 0.85 (its handle 0.15 of the half axis out).
-    let start = [100.0, 200.0, 280.0, 80.0, 0.5, 0.5, 0.85];
+    // RECT is 180 wide: the half axis is 90, the centre 190. Depths 0.5, wrap 0.9 (its handle 0.1 of the half axis out).
+    let start = [100.0, 200.0, 280.0, 80.0, 0.5, 0.5, 0.9];
     let (top_right, bottom_left, bend, bottom, wrap, surface) =
-        ((280.0, 80.0), (100.0, 200.0), (190.0, 125.0), (190.0, 245.0), (203.5, 185.0), (130.0, 160.0));
+        ((280.0, 80.0), (100.0, 200.0), (190.0, 125.0), (190.0, 245.0), (199.0, 185.0), (130.0, 160.0));
+    // A corner keeps the arcs' depth in document units: 45 units deep over a half axis of 75 is 0.6, over 85 it is 45 / 85.
+    let narrower = 45.0 / 85.0;
     // (handle's place, the drag in document units, the values after)
     let cases: [HandleCase; 10] = [
-        (top_right, (-30.0, 15.0), [100.0, 200.0, 250.0, 95.0, 0.5, 0.5, 0.85], "the top right corner takes its silhouette and its edge"),
-        (bottom_left, (10.0, -20.0), [110.0, 180.0, 280.0, 80.0, 0.5, 0.5, 0.85], "the bottom left corner takes its silhouette and its edge"),
-        (bend, (0.0, 9.0), [100.0, 200.0, 280.0, 80.0, 0.6, 0.6, 0.85], "Bend moves both depths by the drag over the half axis"),
-        (bend, (0.0, 150.0), [100.0, 200.0, 280.0, 80.0, 1.0, 1.0, 0.85], "a depth stays within the half axis"),
-        (bottom, (0.0, 30.0), [100.0, 230.0, 280.0, 80.0, 0.5, 0.5, 0.85], "Bottom moves the lower edge"),
-        (bottom, (0.0, -150.0), [100.0, 81.0, 280.0, 80.0, 0.5, 0.5, 0.85], "the lower edge stops 1 short of the top"),
-        (wrap, (9.0, 0.0), [100.0, 200.0, 280.0, 80.0, 0.5, 0.5, 0.75], "Wrap follows the pointer along the axis"),
-        (surface, (15.0, 5.0), [115.0, 205.0, 295.0, 85.0, 0.5, 0.5, 0.85], "the surface moves all four edges"),
-        (top_right, (-190.0, 0.0), [100.0, 200.0, 101.0, 80.0, 0.5, 0.5, 0.85], "the right silhouette stops 1 short of the left"),
-        (bottom_left, (190.0, 0.0), [279.0, 200.0, 280.0, 80.0, 0.5, 0.5, 0.85], "the left silhouette stops 1 short of the right"),
+        (top_right, (-30.0, 15.0), [100.0, 200.0, 250.0, 95.0, 0.6, 0.6, 0.9], "the top right corner takes its silhouette and its edge"),
+        (
+            bottom_left,
+            (10.0, -20.0),
+            [110.0, 180.0, 280.0, 80.0, narrower, narrower, 0.9],
+            "the bottom left corner takes its silhouette and its edge",
+        ),
+        (bend, (0.0, 9.0), [100.0, 200.0, 280.0, 80.0, 0.6, 0.6, 0.9], "Bend moves both depths by the drag over the half axis"),
+        (bend, (0.0, 150.0), [100.0, 200.0, 280.0, 80.0, 1.0, 1.0, 0.9], "a depth stays within the half axis"),
+        (bottom, (0.0, 30.0), [100.0, 200.0, 280.0, 80.0, 0.5, 0.5 + 30.0 / 90.0, 0.9], "Bottom moves the lower arc's depth alone"),
+        (bottom, (0.0, -150.0), [100.0, 200.0, 280.0, 80.0, 0.5, -1.0, 0.9], "the lower arc's depth stays within the half axis"),
+        (wrap, (9.0, 0.0), [100.0, 200.0, 280.0, 80.0, 0.5, 0.5, 0.8], "Wrap follows the pointer along the axis"),
+        (surface, (15.0, 5.0), [115.0, 205.0, 295.0, 85.0, 0.5, 0.5, 0.9], "the surface moves all four edges"),
+        (top_right, (-190.0, 0.0), [100.0, 200.0, 101.0, 80.0, 1.0, 1.0, 0.9], "the right silhouette stops 1 short of the left"),
+        (bottom_left, (190.0, 0.0), [279.0, 200.0, 280.0, 80.0, 1.0, 1.0, 0.9], "the left silhouette stops 1 short of the right"),
     ];
     for (at, (dx, dy), want, what) in cases {
         let mut h = cylinder_harness();
@@ -379,8 +535,496 @@ fn cylinder_handles_drag_their_values_and_keep_them_sound() {
     let at = h.screen(top_right.0, top_right.1);
     h.fixture.click_at(at);
     h.fixture.key(egui::Key::ArrowRight, Modifiers::NONE);
-    near(h.values(), [100.0, 200.0, 281.0, 80.0, 0.5, 0.5, 0.85], "an arrow");
+    near(h.values(), [100.0, 200.0, 281.0, 80.0, 45.0 / 90.5, 45.0 / 90.5, 0.9], "an arrow");
     h.fixture.key(egui::Key::ArrowRight, Modifiers::SHIFT);
-    near(h.values(), [100.0, 200.0, 291.0, 80.0, 0.5, 0.5, 0.85], "Shift and an arrow");
+    near(h.values(), [100.0, 200.0, 291.0, 80.0, 45.0 / 95.5, 45.0 / 95.5, 0.9], "Shift and an arrow");
     assert_eq!(h.count(Seen::Set), 2);
+}
+
+/// The options-bar group over one preset style, keeping every edit each pass reported.
+fn fields_fixture(values: WarpFieldValues) -> (Fixture, Rc<RefCell<Vec<WarpFieldsEdit>>>) {
+    let edits = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&edits);
+    let styles = [WarpStyleEntry::new("arc", "Arc").preset(true)];
+    let mut fixture = Fixture::new(move |ui| {
+        seen.borrow_mut().extend(WarpFields::new(&styles, values.clone()).show(ui).edits);
+    });
+    fixture.settle();
+    (fixture, edits)
+}
+
+/// Opens the Grid select's list on the focused fixture.
+fn open_grid(fixture: &mut Fixture) {
+    let grid = fixture.by_label("Grid").expect("the Grid select");
+    fixture.click(&grid);
+    fixture.settle();
+}
+
+/// Clicks the open list's row named `label`.
+fn pick_row(fixture: &mut Fixture, label: &str) {
+    let row = fixture.by_label(label).unwrap_or_else(|| panic!("no {label:?} row in the open Grid list"));
+    fixture.click(&row);
+    fixture.settle();
+}
+
+/// The edits reported since the last call.
+fn reported(edits: &Rc<RefCell<Vec<WarpFieldsEdit>>>) -> Vec<WarpFieldsEdit> {
+    std::mem::take(&mut edits.borrow_mut())
+}
+
+#[trial]
+fn picking_custom_reports_the_pick_and_nothing_else() {
+    let (mut fixture, edits) = fields_fixture(WarpFieldValues::new("arc"));
+    open_grid(&mut fixture);
+    pick_row(&mut fixture, "Custom…");
+    let seen = reported(&edits);
+    let [edit] = seen.as_slice() else { panic!("one edit for the Custom pick, got {seen:?}") };
+    assert_eq!(*edit, WarpFieldsEdit::CustomGrid, "the app is asked for its Custom Grid Size dialog");
+}
+
+#[trial]
+fn custom_asks_again_while_the_grid_reads_custom() {
+    let mut values = WarpFieldValues::new("arc");
+    values.grid = WarpGridChoice::Custom;
+    let (mut fixture, edits) = fields_fixture(values);
+    open_grid(&mut fixture);
+    pick_row(&mut fixture, "Custom…");
+    assert_eq!(reported(&edits), vec![WarpFieldsEdit::CustomGrid], "every pick of Custom… asks for the dialog");
+}
+
+#[trial]
+fn the_grid_list_reads_custom_then_a_rule_then_the_sizes() {
+    let (mut fixture, _) = fields_fixture(WarpFieldValues::new("arc"));
+    open_grid(&mut fixture);
+    assert_eq!(fixture.by_role(Role::LIST_BOX_OPTION).len(), 5, "Custom… and the four sizes");
+    let custom = fixture.by_label("Custom…").expect("Custom… leads the list").rect;
+    let default = fixture.by_label("Default").expect("Default follows it").rect;
+    assert!(custom.bottom() <= default.top(), "Custom… is above Default");
+    let gap = default.top() - custom.bottom();
+    assert!(gap > 0.0 && gap < custom.height(), "the rule's room is lower than a row: {gap}");
+    let rule = fixture.shape_bounds().iter().any(|shape| {
+        shape.top() >= custom.bottom() - 0.5 && shape.bottom() <= default.top() + 0.5 && shape.width() > custom.width() / 2.0 && shape.height() < gap
+    });
+    assert!(rule, "a rule across the list between Custom… and Default");
+}
+
+#[trial]
+fn a_size_pick_still_reports_just_its_grid() {
+    let (mut fixture, edits) = fields_fixture(WarpFieldValues::new("arc"));
+    open_grid(&mut fixture);
+    pick_row(&mut fixture, "4 x 4");
+    assert_eq!(reported(&edits), vec![WarpFieldsEdit::Grid(4)], "the size entries still report their size");
+}
+
+#[trial]
+fn picking_the_grid_it_already_reads_reports_nothing() {
+    let (mut fixture, edits) = fields_fixture(WarpFieldValues::new("arc"));
+    open_grid(&mut fixture);
+    pick_row(&mut fixture, "Default");
+    assert!(reported(&edits).is_empty(), "picking the shown Default reports no edit");
+}
+
+#[trial]
+fn the_closed_select_steps_between_sizes_and_the_reported_rule_never_fires_for_custom() {
+    let (mut fixture, edits) = fields_fixture(WarpFieldValues::new("arc"));
+    let grid = fixture.by_label("Grid").expect("the Grid select");
+    fixture.click(&grid);
+    fixture.settle();
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.settle();
+    assert!(reported(&edits).is_empty(), "opening the list and closing it with Escape picks nothing");
+    fixture.key(Key::ArrowUp, Modifiers::NONE);
+    fixture.settle();
+    assert!(
+        reported(&edits).is_empty(),
+        "the step back from Default reports nothing to the app: the un-stepped entry and the committed-only rule together keep keys from ever picking Custom…"
+    );
+    fixture.key(Key::ArrowDown, Modifiers::NONE);
+    fixture.settle();
+    assert_eq!(reported(&edits), vec![WarpFieldsEdit::Grid(3)], "the steps between the sizes keep working");
+}
+
+#[trial]
+fn the_open_list_keys_only_highlight_custom_and_enter_picks_it() {
+    let (mut fixture, edits) = fields_fixture(WarpFieldValues::new("arc"));
+    let grid = fixture.by_label("Grid").expect("the Grid select");
+    fixture.click(&grid);
+    fixture.settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE);
+    fixture.settle();
+    assert!(!fixture.by_role(Role::LIST_BOX).is_empty(), "the list is still open");
+    assert!(reported(&edits).is_empty(), "Up from Default only moves the lead onto Custom…: no pick");
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    assert_eq!(reported(&edits), vec![WarpFieldsEdit::CustomGrid], "Enter picks the highlighted Custom… row");
+}
+
+#[trial]
+fn the_listed_grids_keep_their_sizes_and_other_meshes_read_custom() {
+    assert_eq!(WarpFieldValues::new("arc").grid, WarpGridChoice::Default, "a fresh warp reads Default");
+    for (choice, size) in [
+        (WarpGridChoice::Default, Some(1)),
+        (WarpGridChoice::Three, Some(3)),
+        (WarpGridChoice::Four, Some(4)),
+        (WarpGridChoice::Five, Some(5)),
+        (WarpGridChoice::Custom, None),
+    ] {
+        assert_eq!(choice.size(), size, "{choice:?}");
+    }
+    // Counts the menu does not list — a dialog's 4 x 2, an even 2 x 2, a huge 50 x 50 — read as
+    // Custom, and a zero count stays one patch (the model clamps it), so no zero grid reads.
+    for (columns, rows) in [(4, 2), (2, 4), (2, 2), (50, 50)] {
+        assert_eq!(WarpGridChoice::of(&WarpMesh::identity(RECT, columns, rows)), WarpGridChoice::Custom, "{columns} x {rows}");
+    }
+    assert_eq!(WarpGridChoice::of(&WarpMesh::identity(RECT, 0, 0)), WarpGridChoice::Default, "0 x 0 reads as one patch");
+    for (columns, rows, want) in
+        [(1, 1, WarpGridChoice::Default), (3, 3, WarpGridChoice::Three), (4, 4, WarpGridChoice::Four), (5, 5, WarpGridChoice::Five)]
+    {
+        assert_eq!(WarpGridChoice::of(&WarpMesh::identity(RECT, columns, rows)), want, "{columns} x {rows}");
+    }
+    assert_eq!(WarpGridChoice::of(&uneven()), WarpGridChoice::Custom, "an uneven split stays Custom");
+}
+
+/// Over a type layer the Warp group shows no Split tools, greys Grid, and lists a style marked
+/// greyed over type (Custom) disabled, with the styles not offered over type (None) left out
+/// (PhotoCraft #12499).
+#[trial]
+fn over_type_the_group_hides_split_greys_grid_and_lists_custom_greyed() {
+    let styles = vec![
+        WarpStyleEntry::new("none", "None").over_type(false),
+        WarpStyleEntry::new("arc", "Arc").preset(true),
+        WarpStyleEntry::new("custom", "Custom").greyed_over_type(true),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = WarpFields::new(&styles, WarpFieldValues::new("arc")).on_type().show(ui);
+    });
+    fixture.settle();
+    assert!(fixture.by_label("Split Warp Crosswise").is_none(), "no Split tools over type");
+    let grid = fixture.by_label("Grid").expect("the Grid select is shown");
+    assert!(fixture.tree().is_disabled_key(grid.node), "Grid is greyed over type");
+    let warp = fixture.by_label("Warp").expect("the style select");
+    fixture.click(&warp);
+    fixture.settle();
+    let tree = fixture.tree();
+    let named = |name: &str| tree.keys().into_iter().filter(|key| tree.name_of(*key) == Some(name)).collect::<Vec<_>>();
+    let custom = named("Custom");
+    assert!(!custom.is_empty(), "Custom is listed over type");
+    assert!(custom.iter().all(|key| tree.is_disabled_key(*key)), "and greyed");
+    assert!(named("Arc").iter().any(|key| !tree.is_disabled_key(*key)), "a preset stays enabled");
+    assert!(named("None").is_empty(), "None is not offered over type");
+}
+
+/// The bend handle over a bend that starts at 50: the handle sits 1.2 units above (190, 80) per unit of Bend, the
+/// way a horizontal arch's lifts, and `rule` (when given) turns the dragged handle's place into a bend.
+struct BendHarness {
+    fixture: Fixture,
+    bend: Rc<RefCell<f64>>,
+    view: Rc<Cell<Option<CanvasView>>>,
+    seen: Rc<RefCell<Vec<Seen>>>,
+}
+
+const BEND_BASE: Point = Point::new(190.0, 80.0);
+const BEND_PER_UNIT: DocVec = DocVec::new(0.0, -1.2);
+
+fn bend_handle_at(bend: f64) -> Point {
+    BEND_BASE + BEND_PER_UNIT * bend
+}
+
+fn bend_harness(rule: Option<fn(f64, Point) -> f64>) -> BendHarness {
+    let bend = Rc::new(RefCell::new(50.0));
+    let view = Rc::new(Cell::new(None));
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let shown = (Rc::clone(&bend), Rc::clone(&view), Rc::clone(&seen));
+    let mut fixture = Fixture::new(move |ui| {
+        let (bend, view, seen) = &shown;
+        let room = ui.available_rect_before_wrap();
+        let shown_view = CanvasView::new(room, Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0), 1.0);
+        view.set(Some(shown_view));
+        let canvas = Canvas::new("Document").view(shown_view).show(ui, |ui, body| {
+            let mut held = bend.borrow_mut();
+            let at = bend_handle_at(*held);
+            let handle = craft_imaging::ui::warp::WarpBend::new("Bend", Bind::bound(&mut *held), at, BEND_PER_UNIT);
+            match rule {
+                Some(rule) => handle.rule(rule).show_at(ui, body.rect),
+                None => handle.show_at(ui, body.rect),
+            }
+        });
+        if let Some(output) = canvas.inner {
+            seen.borrow_mut().extend(output.bend.events.iter().map(|event| match event {
+                EditEvent::Begin { .. } => Seen::Begin,
+                EditEvent::Update { .. } => Seen::Update,
+                EditEvent::Commit { .. } => Seen::Commit,
+                EditEvent::Cancel { .. } => Seen::Cancel,
+                _ => Seen::Set,
+            }));
+        }
+    });
+    fixture.settle();
+    BendHarness { fixture, bend, view, seen }
+}
+
+impl BendHarness {
+    fn handle(&self) -> Pos2 {
+        self.view.get().expect("drawn").to_screen(bend_handle_at(self.bend()))
+    }
+
+    fn bend(&self) -> f64 {
+        *self.bend.borrow()
+    }
+
+    fn count(&self, phase: Seen) -> usize {
+        self.seen.borrow().iter().filter(|seen| **seen == phase).count()
+    }
+}
+
+#[trial]
+fn the_bend_handle_follows_the_pointer_along_its_axis() {
+    // Up 12 at 1.2 units per unit of Bend: 10 more, as one gesture.
+    let mut h = bend_harness(None);
+    let from = h.handle();
+    drag_frames(&mut h.fixture, from, from + shift(0.0, -12.0));
+    assert!((h.bend() - 60.0).abs() < 1e-6, "dragged up, Bend grows by the drag over the unit: {}", h.bend());
+    assert_eq!(h.seen.borrow().first(), Some(&Seen::Begin));
+    assert_eq!(h.count(Seen::Commit), 1, "one drag commits once");
+    // Across the axis it does not move; far along it Bend stops at 100.
+    let from = h.handle();
+    drag_frames(&mut h.fixture, from, from + shift(30.0, 0.0));
+    assert!((h.bend() - 60.0).abs() < 1e-6, "a drag across the axis keeps Bend: {}", h.bend());
+    let from = h.handle();
+    drag_frames(&mut h.fixture, from, from + shift(0.0, -200.0));
+    assert_eq!(h.bend(), 100.0, "Bend stays within 100");
+
+    // A host rule gets the dragged handle's place: here Bend is its depth below the base, so 15 down from 50 units up
+    // gives -45.
+    let mut h = bend_harness(Some(|_, at: Point| at.y - BEND_BASE.y));
+    let from = h.handle();
+    drag_frames(&mut h.fixture, from, from + shift(0.0, 15.0));
+    assert!((h.bend() + 45.0).abs() < 1e-6, "the rule's bend for the dragged place: {}", h.bend());
+
+    // Escape puts the bend back.
+    let mut h = bend_harness(None);
+    let from = h.handle();
+    h.fixture.frame(vec![pointer::moved(from)]);
+    h.fixture.frame(vec![pointer::press(from)]);
+    h.fixture.frame(vec![pointer::moved(from + shift(0.0, -9.0))]);
+    h.fixture.frame(vec![pointer::moved(from + shift(0.0, -18.0))]);
+    assert!(h.bend() > 50.0, "the drag moved Bend: {}", h.bend());
+    h.fixture.key(egui::Key::Escape, Modifiers::NONE);
+    h.fixture.frame(vec![pointer::release(from + shift(0.0, -18.0))]);
+    h.fixture.frame(Vec::new());
+    assert_eq!(h.bend(), 50.0, "Escape");
+    assert_eq!(h.count(Seen::Cancel), 1);
+
+    // A rule with no answer for a place keeps the bend the drag reached: here none above the document's top edge.
+    let mut h = bend_harness(Some(|_, at: Point| if at.y < 0.0 { f64::NAN } else { (BEND_BASE.y - at.y) / 1.2 }));
+    let from = h.handle();
+    h.fixture.frame(vec![pointer::moved(from)]);
+    h.fixture.frame(vec![pointer::press(from)]);
+    h.fixture.frame(vec![pointer::moved(from + shift(0.0, -6.0))]);
+    h.fixture.frame(vec![pointer::moved(from + shift(0.0, -12.0))]);
+    assert!((h.bend() - 60.0).abs() < 1e-6, "the drag reached 60: {}", h.bend());
+    h.fixture.frame(vec![pointer::moved(from + shift(0.0, -40.0))]);
+    h.fixture.frame(vec![pointer::release(from + shift(0.0, -40.0))]);
+    h.fixture.frame(Vec::new());
+    assert!((h.bend() - 60.0).abs() < 1e-6, "no answer keeps 60, not the press's 50: {}", h.bend());
+
+    // An arrow during a drag changes nothing, and Escape still puts back the bend from before the drag.
+    let mut h = bend_harness(None);
+    let from = h.handle();
+    h.fixture.frame(vec![pointer::moved(from)]);
+    h.fixture.frame(vec![pointer::press(from)]);
+    h.fixture.frame(vec![pointer::moved(from + shift(0.0, -6.0))]);
+    h.fixture.frame(vec![pointer::moved(from + shift(0.0, -12.0))]);
+    h.fixture.key(egui::Key::ArrowUp, Modifiers::SHIFT);
+    assert!((h.bend() - 60.0).abs() < 1e-6, "an arrow mid-drag does not move Bend: {}", h.bend());
+    h.fixture.key(egui::Key::Escape, Modifiers::NONE);
+    h.fixture.frame(vec![pointer::release(from + shift(0.0, -12.0))]);
+    h.fixture.frame(Vec::new());
+    assert_eq!(h.bend(), 50.0, "Escape after the arrow");
+    assert_eq!(h.count(Seen::Set), 0, "no Set during the drag");
+
+    // With the handle focused, the arrow along the axis steps Bend by 1, Shift 10, each a Set; across it, nothing.
+    let mut h = bend_harness(None);
+    let at = h.handle();
+    h.fixture.click_at(at);
+    assert_eq!(h.bend(), 50.0, "a click changes nothing");
+    h.fixture.key(egui::Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(h.bend(), 51.0, "an arrow along the axis");
+    h.fixture.key(egui::Key::ArrowDown, Modifiers::SHIFT);
+    assert_eq!(h.bend(), 41.0, "Shift and the arrow back");
+    h.fixture.key(egui::Key::ArrowRight, Modifiers::NONE);
+    assert_eq!(h.bend(), 41.0, "an arrow across the axis");
+    assert_eq!(h.count(Seen::Set), 2);
+}
+
+// -- the thin guide lines inside the cells (photocraft #12501) --
+
+/// One pass of a grid over `mesh` with the host's `guides`, as the open paths it stroked: the line
+/// width, its colour and the points of the run. The anchor squares are rects, so an open path is a
+/// patch boundary or a thin guide curve.
+fn guide_shapes(mesh: WarpMesh, guides: Option<WarpGuides>) -> Vec<(f32, egui::Color32, Vec<Pos2>)> {
+    let mut fixture = Fixture::new(move |ui| {
+        let room = ui.available_rect_before_wrap();
+        let centre = Point::new(f64::from(room.width()) / 2.0, f64::from(room.height()) / 2.0);
+        let _ = Canvas::new("Document").view(CanvasView::new(room, centre, 1.0)).show(ui, |ui, body| {
+            let mut grid = WarpGrid::new("Warp", Bind::given(mesh.clone()), RECT);
+            if let Some(guides) = guides {
+                grid = grid.guides(guides);
+            }
+            grid.show_at(ui, body.rect)
+        });
+    });
+    fixture.settle();
+    fixture
+        .frame_shapes()
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Path(path) if !path.closed => match path.stroke.color {
+                egui::epaint::ColorMode::Solid(color) => Some((path.stroke.width, color, path.points.clone())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The guide settings with only their `lines` per cell set.
+fn density(lines: usize) -> Option<WarpGuides> {
+    Some(WarpGuides { density: Some(lines), ..WarpGuides::default() })
+}
+
+/// The guide settings that ask for the thin lines to be hidden: what is left is the mesh's boundaries.
+fn hidden() -> Option<WarpGuides> {
+    Some(WarpGuides { show: WarpGuidesShow::Never, ..WarpGuides::default() })
+}
+
+/// The thin guide curves a pass drew: its open paths that the pass with the lines hidden does not have.
+fn drawn_guides(mesh: &WarpMesh, guides: Option<WarpGuides>) -> Vec<(f32, egui::Color32, Vec<Pos2>)> {
+    let edges = guide_shapes(mesh.clone(), hidden());
+    guide_shapes(mesh.clone(), guides).into_iter().filter(|path| !edges.contains(path)).collect()
+}
+
+#[trial]
+fn a_host_density_draws_that_many_guide_curves_in_every_cell_each_way() {
+    let one = WarpMesh::identity(RECT, 1, 1);
+    let cut = WarpMesh::identity(RECT, 2, 2);
+    let edges = |mesh: &WarpMesh| guide_shapes(mesh.clone(), hidden()).len();
+    assert_eq!(edges(&one), 4, "a one-patch mesh: its two rows and two columns of anchors");
+    assert_eq!(edges(&cut), 6, "a cut mesh keeps every boundary of its four cells");
+    assert_eq!(drawn_guides(&one, None).len(), 2 * 2, "the grid's own rule draws two curves each way in the single cell");
+    assert!(drawn_guides(&cut, None).is_empty(), "the own rule draws nothing once the mesh is cut");
+    for (lines, want) in [(1, 2), (3, 6), (10, 20)] {
+        assert_eq!(drawn_guides(&one, density(lines)).len(), want, "{lines} curves each way in the single cell");
+    }
+    assert_eq!(drawn_guides(&cut, density(2)).len(), 4 * 2 * 2, "two curves each way in every one of four cells");
+    // Asking for no lines at all still leaves one each way in every cell, and the boundaries whole.
+    assert_eq!(drawn_guides(&one, density(0)), drawn_guides(&one, density(1)), "zero asks for the same lines as one");
+    assert_eq!(drawn_guides(&cut, density(0)).len(), 4 * 2, "one curve each way in every one of four cells");
+    let zero = guide_shapes(one.clone(), density(0));
+    assert!(guide_shapes(one.clone(), hidden()).iter().all(|edge| zero.contains(edge)), "the boundaries are the same lines as ever");
+    // Asking for more lines than the framework will draw still paints a mesh, and its boundaries.
+    let wild = WarpGuides { density: Some(10_000), ..WarpGuides::default() };
+    assert_eq!(guide_shapes(cut.clone(), Some(wild)).len() - edges(&cut), 2 * GUIDE_LINES_MAX * 4, "the work stays bounded");
+}
+
+#[trial]
+fn two_lines_each_way_in_one_cell_are_the_curves_the_grid_drew_before() {
+    let one = WarpMesh::identity(RECT, 1, 1);
+    assert_eq!(
+        guide_shapes(one.clone(), None),
+        guide_shapes(one, density(2)),
+        "the density that stands in for the grid's own rule paints the same pass, curve for curve"
+    );
+}
+
+#[trial]
+fn guides_the_host_hides_leave_the_boundaries_and_anchors() {
+    let one = WarpMesh::identity(RECT, 1, 1);
+    let shown = guide_shapes(one.clone(), None);
+    let off = guide_shapes(one, hidden());
+    assert_eq!(shown.len() - off.len(), 4, "the host's request hides the pair each way and nothing else");
+    assert!(off.iter().all(|edge| shown.contains(edge)), "every boundary of the hidden pass is still drawn");
+}
+
+#[trial]
+fn the_while_dragging_show_mode_draws_the_lines_only_while_a_press_drags() {
+    // The Auto row of photocraft #12501: at rest, and with the pointer hovering the middle of the
+    // mesh, no thin line shows; the grid's own press brings the lines up; its release puts them away.
+    // One curve each way, so the pass counts stay plain.
+    let guides = WarpGuides { show: WarpGuidesShow::WhileDragging, density: Some(1), ..WarpGuides::default() };
+    let mut h = harness_in(WarpMesh::identity(RECT, 1, 1), 0.0, false, Some(guides));
+    let open = |h: &mut Harness| -> Vec<(f32, egui::Color32, Vec<Pos2>)> {
+        h.fixture
+            .frame_shapes()
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Path(path) if !path.closed => match path.stroke.color {
+                    egui::epaint::ColorMode::Solid(color) => Some((path.stroke.width, color, path.points.clone())),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    };
+    let at = h.screen(RECT.center());
+    h.fixture.frame(vec![pointer::moved(at)]);
+    assert_eq!(open(&mut h).len(), 4, "at rest and under a hover: the boundaries only");
+    let to = at + shift(10.0, 5.0);
+    h.fixture.frame(vec![pointer::press(at)]);
+    h.fixture.frame(vec![pointer::moved(at + shift(4.0, 2.0))]);
+    h.fixture.frame(vec![pointer::moved(to)]);
+    assert_eq!(open(&mut h).len(), 6, "mid-drag: one guide curve each way over the boundaries");
+    h.fixture.frame(vec![pointer::release(to)]);
+    h.fixture.frame(Vec::new());
+    assert_eq!(open(&mut h).len(), 4, "the release hides them again, on the mesh the drag left behind");
+}
+
+#[trial]
+fn a_host_colour_and_share_paint_the_guide_curves_alone() {
+    let one = WarpMesh::identity(RECT, 1, 1);
+    let edges = guide_shapes(one.clone(), hidden());
+    let edge_color = edges.first().expect("a patch boundary").1;
+    let want = egui::Color32::from_rgb(200, 20, 120).linear_multiply(0.5);
+    let guides =
+        WarpGuides { line: Some(craft_ui::style::DataColor::new(egui::Color32::from_rgb(200, 20, 120))), share: 0.5, ..WarpGuides::default() };
+    let asked = drawn_guides(&one, Some(guides));
+    assert_eq!(asked.len(), 4, "the pair each way, and nothing else, takes the host's look");
+    assert!(
+        asked.iter().all(|(_, color, _)| *color == want),
+        "every guide curve takes the host's colour at its share: {:?}",
+        asked.iter().map(|(_, color, _)| *color).collect::<Vec<_>>()
+    );
+    assert_eq!(guide_shapes(one.clone(), Some(guides)).len(), guide_shapes(one.clone(), None).len(), "the same paths are drawn");
+    // A share with no colour of its own thins the theme's line; the boundaries keep it whole.
+    let shared = WarpGuides { share: 0.25, ..WarpGuides::default() };
+    let thinned = drawn_guides(&one, Some(shared));
+    assert_eq!(thinned.len(), 4, "the same four curves");
+    assert!(
+        thinned.iter().all(|(_, color, _)| color.a() < edge_color.a()),
+        "at a quarter of the alpha: {:?}",
+        thinned.iter().map(|(_, color, _)| *color).collect::<Vec<_>>()
+    );
+    let kept = guide_shapes(one.clone(), Some(shared));
+    assert!(kept.iter().filter(|path| !thinned.contains(path)).all(|(_, color, _)| *color == edge_color), "the boundaries are untouched");
+    // A share of nothing leaves the guide curves drawn with no alpha, and the boundaries whole.
+    let bare = WarpGuides { share: 0.0, ..WarpGuides::default() };
+    let faded = drawn_guides(&one, Some(bare));
+    assert_eq!(faded.len(), 4, "the same four curves");
+    assert!(
+        faded.iter().all(|(_, color, _)| color.a() == 0),
+        "at no alpha at all: {:?}",
+        faded.iter().map(|(_, color, _)| *color).collect::<Vec<_>>()
+    );
+    let after = guide_shapes(one, Some(bare));
+    assert!(after.iter().filter(|path| !faded.contains(path)).all(|(_, color, _)| *color == edge_color), "the boundaries keep their colour whole");
+}
+
+#[trial]
+fn a_grid_the_host_says_nothing_about_keeps_its_own_guides() {
+    let one = WarpMesh::identity(RECT, 1, 1);
+    let cut = WarpMesh::identity(RECT, 2, 2);
+    // The default of every field is the look the grid has always painted, so a host that sets a
+    // `WarpGuides` with nothing in it changes nothing.
+    assert_eq!(guide_shapes(one.clone(), None), guide_shapes(one.clone(), Some(WarpGuides::default())), "an empty request paints as before");
+    assert_eq!(guide_shapes(cut.clone(), None), guide_shapes(cut, Some(WarpGuides::default())), "on a cut mesh too");
 }

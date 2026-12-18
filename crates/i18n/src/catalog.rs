@@ -5,6 +5,13 @@
 //! Beyond the classic rows (`@id`, `@plural`, `@msg`, `@msgplural`, and plain rows) a catalog may hold `@ordinal` rows (the forms
 //! of an ordinal, `one|two|few|other` in English), `@grammar` rows (a language's genders and named forms), `@noun` rows, and
 //! translations that are selector messages ([`crate::select`]). Every file is read under the caps of [`crate::limits`].
+//!
+//! [`I18n`](crate::I18n) reads the embedded catalogs through this module. An app's build script or test that reads, merges or
+//! writes catalog rows can use [`parse`] for a catalog, [`parse_row`] for one line, and [`escape`] and [`unescape`] for the
+//! columns. [`plural_forms`](crate::plural_forms) gives the `forms` argument for a locale. These functions know only that count:
+//! they check the classic rows as the lookups do, and every other row as far as a row shows by itself. The ordinal form count,
+//! a noun's gender and forms and the rules of a selector message need the locale, and
+//! [`I18n::check_all`](crate::I18n::check_all) checks them.
 
 use std::collections::HashSet;
 
@@ -14,22 +21,36 @@ use crate::noun::{Grammar, Noun};
 use crate::select::{Locale as RuleLocale, Message, RowKind, check_message};
 
 /// A row that passed, with its columns unescaped.
-pub(crate) struct Entry {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// The context column: empty, a context such as `menu`, or `@plural`, `@ordinal`, `@id`,
+    /// `@msg`, `@msgplural`, `@grammar` or `@noun`.
     pub context: String,
+    /// The English source text; for `@plural` and `@msgplural`, its two forms joined by `|`, and
+    /// for `@ordinal`, its four.
     pub source: String,
+    /// The translation; for `@plural`, `@ordinal` and `@msgplural`, its forms joined by `|`, or a
+    /// selector message.
     pub translation: String,
 }
 
 /// The contexts with a meaning here. Any other context starting with `@` is skipped.
 const RESERVED: &[&str] = &["@plural", "@ordinal", "@id", "@msg", "@msgplural", "@grammar", "@noun"];
 
-/// What a locale's rows are checked against: its form counts, plural rules, declared grammar and direction.
+/// What a locale's rows are checked against.
 pub(crate) struct Shape<'a> {
     /// Cardinal forms a `@plural` row lists.
     pub cardinal: usize,
+    /// The rules only a locale gives; `None` for [`parse`] and [`parse_row`], which know only the plural form count.
+    pub locale: Option<LocaleShape<'a>>,
+}
+
+/// The rules of a [`Shape`] that need the locale.
+pub(crate) struct LocaleShape<'a> {
     /// Ordinal forms an `@ordinal` row lists.
     pub ordinal: usize,
-    pub locale: RuleLocale<'a>,
+    /// Plural rules and declared grammar.
+    pub rules: RuleLocale<'a>,
 }
 
 /// The rows of one catalog that passed.
@@ -64,14 +85,33 @@ pub(crate) fn grammar<'t>(texts: impl IntoIterator<Item = &'t str>) -> Grammar {
     grammar
 }
 
-/// The rows of a catalog read for a locale of `shape`, and one problem (`line N: …`) per row skipped. Of a row defined twice, the
-/// first is kept, as in craft-i18n's checker.
-pub(crate) fn parse(text: &str, shape: &Shape<'_>) -> Catalog {
+/// The rows of a catalog whose locale has `forms` plural forms, and one problem (`line N: …`) per
+/// row skipped. Of a row defined twice, the first is kept, as in craft-i18n's checker. A leading
+/// byte order mark, `\r` line ends, empty lines and `#` comment lines are skipped.
+pub fn parse(text: &str, forms: usize) -> (Vec<Entry>, Vec<String>) {
+    let mut entries = Vec::new();
+    let problems = read_rows(text, &Shape { cardinal: forms, locale: None }, |row| entries.push(row.into_entry()));
+    (entries, problems)
+}
+
+/// The rows of a catalog read for a locale of `shape`, and one problem (`line N: …`) per row skipped.
+pub(crate) fn read(text: &str, shape: &Shape<'_>) -> Catalog {
     let mut catalog = Catalog::default();
+    catalog.problems = read_rows(text, shape, |row| match row {
+        Parsed::Entry(entry) => catalog.entries.push(entry),
+        Parsed::Message(entry, message) => catalog.messages.push((entry, message)),
+        Parsed::Noun(entry, noun) => catalog.nouns.push((entry.source, noun)),
+    });
+    catalog
+}
+
+/// Reads a catalog line by line under the caps, hands each row that passed to `keep` in file order, and returns the problems.
+fn read_rows(text: &str, shape: &Shape<'_>, mut keep: impl FnMut(Parsed)) -> Vec<String> {
+    let mut problems = Vec::new();
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     if text.len() > MAX_CATALOG_BYTES {
-        catalog.problems.push(format!("larger than {MAX_CATALOG_BYTES} bytes; the catalog is not used"));
-        return catalog;
+        problems.push(format!("larger than {MAX_CATALOG_BYTES} bytes; the catalog is not used"));
+        return problems;
     }
     let mut seen = HashSet::new();
     let mut rows = 0_usize;
@@ -82,24 +122,18 @@ pub(crate) fn parse(text: &str, shape: &Shape<'_>) -> Catalog {
         }
         rows += 1;
         if rows > MAX_ROWS {
-            catalog.problems.push(format!("line {}: more than {MAX_ROWS} rows; the rest are skipped", i + 1));
+            problems.push(format!("line {}: more than {MAX_ROWS} rows; the rest are skipped", i + 1));
             break;
         }
-        if line.len() > MAX_ROW_BYTES {
-            catalog.problems.push(format!("line {}: row longer than {MAX_ROW_BYTES} bytes", i + 1));
-            continue;
-        }
-        match parse_row(line, shape) {
+        match read_row(line, shape) {
             Ok(_) if !seen.insert(key_of(line)) => {
-                catalog.problems.push(format!("line {}: defined twice (same context and source text); the first is kept", i + 1));
+                problems.push(format!("line {}: defined twice (same context and source text); the first is kept", i + 1));
             }
-            Ok(Parsed::Entry(entry)) => catalog.entries.push(entry),
-            Ok(Parsed::Message(entry, message)) => catalog.messages.push((entry, message)),
-            Ok(Parsed::Noun(english, noun)) => catalog.nouns.push((english, noun)),
-            Err(e) => catalog.problems.push(format!("line {}: {e}", i + 1)),
+            Ok(row) => keep(row),
+            Err(e) => problems.push(format!("line {}: {e}", i + 1)),
         }
     }
-    catalog
+    problems
 }
 
 /// The first two columns of a row as written, which make its identity.
@@ -109,13 +143,32 @@ fn key_of(line: &str) -> (&str, &str) {
 }
 
 /// What a row is once read.
-pub(crate) enum Parsed {
+enum Parsed {
     Entry(Entry),
     Message(Entry, Message),
-    Noun(String, Noun),
+    Noun(Entry, Noun),
 }
 
-pub(crate) fn parse_row(text: &str, shape: &Shape<'_>) -> Result<Parsed, String> {
+impl Parsed {
+    /// The row's three columns.
+    fn into_entry(self) -> Entry {
+        match self {
+            Parsed::Entry(entry) | Parsed::Message(entry, _) | Parsed::Noun(entry, _) => entry,
+        }
+    }
+}
+
+/// One row, `context⇥source⇥translation` without its line end, checked as [`parse`] checks it;
+/// the error is the problem `parse` reports after `line N: `.
+pub fn parse_row(text: &str, forms: usize) -> Result<Entry, String> {
+    read_row(text, &Shape { cardinal: forms, locale: None }).map(Parsed::into_entry)
+}
+
+/// [`parse_row`] for a locale of `shape`.
+fn read_row(text: &str, shape: &Shape<'_>) -> Result<Parsed, String> {
+    if text.len() > MAX_ROW_BYTES {
+        return Err(format!("row longer than {MAX_ROW_BYTES} bytes"));
+    }
     let columns: Vec<&str> = text.split('\t').collect();
     let [context, source, translation] = columns.as_slice() else {
         return Err(format!("{} columns; expected 3", columns.len()));
@@ -148,7 +201,9 @@ pub(crate) fn parse_row(text: &str, shape: &Shape<'_>) -> Result<Parsed, String>
             if complex {
                 return selector(row, kind, shape);
             }
-            check_forms(&row.source, &row.translation, shape.ordinal, "ordinal")?;
+            // Without a locale the ordinal form count is not known: the row's own count is checked.
+            let forms = shape.locale.as_ref().map_or_else(|| row.translation.split('|').count(), |locale| locale.ordinal);
+            check_forms(&row.source, &row.translation, forms, "ordinal")?;
         }
         "@msgplural" => {
             check_plural(&row.source, &row.translation, shape.cardinal)?;
@@ -162,8 +217,10 @@ pub(crate) fn parse_row(text: &str, shape: &Shape<'_>) -> Result<Parsed, String>
                 return Err("a noun is a plain word: no placeholders".into());
             }
             let noun = Noun::parse(&row.translation)?;
-            noun.check(shape.locale.grammar)?;
-            return Ok(Parsed::Noun(row.source, noun));
+            if let Some(locale) = &shape.locale {
+                noun.check(locale.rules.grammar)?;
+            }
+            return Ok(Parsed::Noun(row, noun));
         }
         c if c.starts_with('@') && !RESERVED.contains(&c) => {
             return Err(format!("unknown reserved context {c:?}"));
@@ -186,9 +243,13 @@ pub(crate) fn parse_row(text: &str, shape: &Shape<'_>) -> Result<Parsed, String>
     Ok(Parsed::Entry(row))
 }
 
-/// A row whose translation is a selector message: it must meet the rules of [`check_message`].
+/// A row whose translation is a selector message: it must meet the rules of [`check_message`]; without a locale only its syntax
+/// is checked.
 fn selector(row: Entry, kind: RowKind, shape: &Shape<'_>) -> Result<Parsed, String> {
-    let message = check_message(kind, &row.source, &row.translation, &shape.locale)?;
+    let message = match &shape.locale {
+        Some(locale) => check_message(kind, &row.source, &row.translation, &locale.rules)?,
+        None => Message::parse(&row.translation)?,
+    };
     Ok(Parsed::Message(row, message))
 }
 
@@ -240,7 +301,25 @@ fn check_plural(source: &str, translation: &str, forms: usize) -> Result<(), Str
     check_forms(source, translation, forms, "plural")
 }
 
-fn unescape(text: &str) -> Result<String, String> {
+/// A column as a catalog writes it: `\` as `\\`, a line break as `\n` and a tab as `\t`. Other
+/// characters are kept, so a column with another control character still gives a row that
+/// [`parse_row`] rejects.
+pub fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// A column as a catalog writes it, read back: `\n`, `\t` and `\\` are the only escapes, and any
+/// other backslash is an error.
+pub fn unescape(text: &str) -> Result<String, String> {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();
     while let Some(c) = chars.next() {

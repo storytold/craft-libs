@@ -16,7 +16,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod age;
-mod catalog;
+pub mod catalog;
 #[cfg(feature = "collate")]
 mod collate;
 #[cfg(feature = "dates")]
@@ -50,6 +50,8 @@ pub use message::MessageMatch;
 use message::{KEPT_VALUE, MAX_MESSAGE_LEN, MESSAGE_DEPTH, Template, insert_template, sort_templates};
 pub use select::Arg;
 
+mod blob;
+
 /// The CLDR number, plural and date data for every CLDR locale, from `data/generate.sh`.
 mod data {
     use std::sync::OnceLock;
@@ -65,7 +67,7 @@ mod data {
         static PROVIDER: OnceLock<Option<LocaleFallbackProvider<BlobDataProvider>>> = OnceLock::new();
         PROVIDER
             .get_or_init(|| {
-                let blob = BlobDataProvider::try_new_from_static_blob(include_bytes!("../data/numbers.postcard")).ok()?;
+                let blob = crate::blob::numbers().ok()?;
                 Some(LocaleFallbackProvider::new(blob, LocaleFallbacker::new().static_to_owned()))
             })
             .as_ref()
@@ -78,7 +80,7 @@ mod data {
         static PROVIDER: OnceLock<Option<LocaleFallbackProvider<BlobDataProvider>>> = OnceLock::new();
         PROVIDER
             .get_or_init(|| {
-                let blob = BlobDataProvider::try_new_from_static_blob(include_bytes!("../data/dates.postcard")).ok()?;
+                let blob = crate::blob::dates().ok()?;
                 Some(LocaleFallbackProvider::new(blob, LocaleFallbacker::new().static_to_owned()))
             })
             .as_ref()
@@ -99,9 +101,9 @@ pub use collate::Collator;
 pub use date::{
     CalendarDate, CalendarKind, DateFormat, DateLength, DateStyle, DateTime, LocalDate, NameLength, TimePrecision, TimeZone, Weekday, utc_stamp,
 };
-pub use fold::{Folded, Folder};
+pub use fold::{Folded, Folder, to_display_upper};
 pub use format::{Digits, Format};
-pub use number::{NumberError, parse_number};
+pub use number::{DecimalDigit, NumberError, ascii_digits, decimal_digit, parse_number};
 pub use region::{HourCycle, Measurement, Paper, Region};
 pub use scripts::{Direction, Han, Script, base_direction, direction, han, scripts};
 pub use size::{FileSize, SizeUnit};
@@ -110,6 +112,21 @@ pub use words::{Count, Counted, Word, WordRows, WordSet, WordTemplate, Words};
 /// The catalogs an app embeds, one entry per locale: (locale, shared catalog, the app's catalog).
 /// A missing catalog is `""`.
 pub type Embedded = [(&'static str, &'static str, &'static str)];
+
+/// Produces one locale's catalog text when the locale is first needed, for [`I18n::from_sources`]:
+/// the app's catalog (a compressed one unpacked, a file read), or why it can't be had. It runs at
+/// most once and is dropped after it runs. It must not look anything up in the [`I18n`] it belongs
+/// to: that lookup waits for the catalog the source is producing.
+/// A source reports a failure by returning `Err`. Where panics unwind, a source that panics counts
+/// as one that failed; where they abort (the default for `wasm32-unknown-unknown`), it stops the
+/// app.
+pub type CatalogSource = Box<dyn FnOnce() -> Result<String, String> + Send>;
+
+/// A locale's catalog text: held from the start, or produced by a [`CatalogSource`] on first use.
+enum CatalogText {
+    Ready { shared: Cow<'static, str>, app: Cow<'static, str> },
+    Later { source: Mutex<Option<CatalogSource>>, app: OnceLock<Result<String, String>> },
+}
 
 /// A language the interface can be shown in: English, the pseudo locale, or an embedded locale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -141,8 +158,7 @@ const RESERVED: usize = 3;
 struct Locale {
     code: String,
     /// The shared and the app's catalog text, parsed on first use.
-    shared: Cow<'static, str>,
-    app: Cow<'static, str>,
+    text: CatalogText,
     /// Plural forms `@plural` rows must list, for [`catalog::parse`].
     forms: usize,
     /// Ordinal forms `@ordinal` rows must list.
@@ -219,6 +235,29 @@ fn plural_index(categories: &[PluralCategory], category: PluralCategory) -> usiz
 }
 
 impl Locale {
+    /// The shared and the app's catalog text, and why the app's couldn't be had. A
+    /// [`CatalogSource`] runs on the first call; a failed one leaves the app's catalog empty.
+    fn texts(&self) -> (&str, &str, Option<&str>) {
+        match &self.text {
+            CatalogText::Ready { shared, app } => (shared, app, None),
+            CatalogText::Later { source, app } => match app.get_or_init(|| {
+                let source = source.lock().unwrap_or_else(PoisonError::into_inner).take();
+                let source = source.ok_or_else(|| "its source already ran".to_string())?;
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(source)).unwrap_or_else(|payload| {
+                    // A payload whose destructor panics would panic here, so it is dropped under a
+                    // second guard, and only a payload from that destructor is kept.
+                    if let Err(again) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(payload))) {
+                        std::mem::forget(again);
+                    }
+                    Err("its source panicked".to_string())
+                })
+            }) {
+                Ok(app) => ("", app, None),
+                Err(e) => ("", "", Some(e)),
+            },
+        }
+    }
+
     /// The rows; the catalogs are parsed on the first call and any problems logged then.
     fn parsed(&self) -> &Parsed {
         self.parsed.get_or_init(|| {
@@ -228,16 +267,22 @@ impl Locale {
             let mut nouns = noun::Nouns::new();
             let mut exact = HashMap::new();
             let mut templates = Vec::new();
+            let (shared, app, failed) = self.texts();
+            if let Some(e) = failed {
+                problems.push(format!("{}/app: the catalog can't be read ({e})", self.code));
+            }
             // The locale's genders and forms come from both its catalogs, whichever row comes first.
-            let grammar = catalog::grammar([&*self.shared, &*self.app]);
+            let grammar = catalog::grammar([shared, app]);
             let rules = select::LocaleRules::from_rules(self.plural.as_ref(), self.ordinal.as_ref());
             let shape = catalog::Shape {
                 cardinal: self.forms,
-                ordinal: self.ordinal_forms,
-                locale: select::Locale { rules: rules.as_ref(), grammar: &grammar },
+                locale: Some(catalog::LocaleShape {
+                    ordinal: self.ordinal_forms,
+                    rules: select::Locale { rules: rules.as_ref(), grammar: &grammar },
+                }),
             };
-            for (name, text) in [("common", &self.shared), ("app", &self.app)] {
-                let read = catalog::parse(text, &shape);
+            for (name, text) in [("common", shared), ("app", app)] {
+                let read = catalog::read(text, &shape);
                 problems.extend(read.problems.into_iter().map(|e| format!("{}/{name}: {e}", self.code)));
                 for e in read.entries {
                     match e.context.as_str() {
@@ -289,11 +334,13 @@ impl Locale {
     }
 
     /// The `@id language.name` row of the app's catalog, else the shared one, found by scanning the
-    /// text so the locale needn't be parsed.
+    /// text so the locale needn't be parsed. A name given to [`I18n::from_sources`] is used without
+    /// reading the catalog.
     fn language_name(&self) -> Option<&str> {
         self.name
             .get_or_init(|| {
-                [&*self.app, &*self.shared].into_iter().find_map(|text| {
+                let (shared, app, _) = self.texts();
+                [app, shared].into_iter().find_map(|text| {
                     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
                     text.split('\n')
                         .filter(|line| line.starts_with("@id\tlanguage.name\t"))
@@ -329,19 +376,41 @@ impl I18n {
     /// to log. A locale's bad rows are logged (`log::warn!`) when it is first looked up in, and
     /// [`I18n::check_all`] lists them all.
     pub fn new(embedded: &'static Embedded, offered: &[&str]) -> (I18n, Vec<String>) {
-        Self::build(embedded.iter().map(|&(code, shared, app)| (code.into(), shared.into(), app.into())), offered)
+        Self::build(
+            embedded.iter().map(|&(code, shared, app)| (code.into(), CatalogText::Ready { shared: shared.into(), app: app.into() }, None)),
+            offered,
+        )
     }
 
     /// [`I18n::new`] for catalogs the app holds as owned text (unpacked from a compressed bundle,
     /// read from disk): (locale, shared catalog, the app's catalog), `""` for a missing one.
     pub fn from_owned(catalogs: impl IntoIterator<Item = (String, String, String)>, offered: &[&str]) -> (I18n, Vec<String>) {
-        Self::build(catalogs.into_iter().map(|(code, shared, app)| (code.into(), shared.into(), app.into())), offered)
+        Self::build(
+            catalogs.into_iter().map(|(code, shared, app)| (code.into(), CatalogText::Ready { shared: shared.into(), app: app.into() }, None)),
+            offered,
+        )
     }
 
-    fn build(catalogs: impl Iterator<Item = (Cow<'static, str>, Cow<'static, str>, Cow<'static, str>)>, offered: &[&str]) -> (I18n, Vec<String>) {
+    /// [`I18n::new`] for catalogs produced only when a locale is first needed: (locale, its name in
+    /// itself if known, the source of the app's catalog). A locale's source runs on its first
+    /// lookup, so an app shown in English reads no catalog at all. With the name given,
+    /// [`I18n::name`] doesn't run the source; without it, the name is read from the catalog. A
+    /// source that fails leaves its catalog empty, so lookups fall back as for a missing row (to
+    /// the parent locale of a region, then English), and its error comes back from
+    /// [`I18n::check_all`]. An empty name counts as no name.
+    pub fn from_sources(catalogs: impl IntoIterator<Item = (String, Option<String>, CatalogSource)>, offered: &[&str]) -> (I18n, Vec<String>) {
+        Self::build(
+            catalogs
+                .into_iter()
+                .map(|(code, name, source)| (code.into(), CatalogText::Later { source: Mutex::new(Some(source)), app: OnceLock::new() }, name)),
+            offered,
+        )
+    }
+
+    fn build(catalogs: impl Iterator<Item = (Cow<'static, str>, CatalogText, Option<String>)>, offered: &[&str]) -> (I18n, Vec<String>) {
         let mut problems = Vec::new();
         let mut locales = vec![bare("en"), bare("pseudo"), bare("pseudo-long")];
-        for (code, shared, app) in catalogs {
+        for (code, text, known_name) in catalogs {
             if locales.len() - RESERVED >= limits::MAX_LOCALES {
                 problems.push(format!("more than {} locales; the rest are ignored", limits::MAX_LOCALES));
                 break;
@@ -359,19 +428,11 @@ impl I18n {
             let forms = plural.as_ref().map_or(1, |(_, c)| c.len());
             let ordinal_forms = ordinal.as_ref().map_or(1, |(_, c)| c.len());
             let offered = offered.iter().any(|o| o.eq_ignore_ascii_case(&code));
-            locales.push(Locale {
-                code,
-                shared,
-                app,
-                forms,
-                ordinal_forms,
-                parsed: OnceLock::new(),
-                name: OnceLock::new(),
-                chain: Vec::new(),
-                plural,
-                ordinal,
-                offered,
-            });
+            let name = OnceLock::new();
+            if let Some(known) = known_name.filter(|n| !n.trim().is_empty()) {
+                let _ = name.set(Some(known));
+            }
+            locales.push(Locale { code, text, forms, ordinal_forms, parsed: OnceLock::new(), name, chain: Vec::new(), plural, ordinal, offered });
         }
         for i in RESERVED..locales.len() {
             let mut chain = vec![i];
@@ -846,6 +907,14 @@ fn assemble(pieces: Vec<(Cow<'_, str>, bool)>, isolated: bool, capacity: usize) 
         }
     }
     out
+}
+
+/// The forms an `@plural` row of `locale`'s catalog lists, the `forms` of [`catalog::parse`]: one
+/// per category of `locale`'s CLDR plural rules that whole numbers 0 to 1000 reach (2 for `de`, 3
+/// for `ru`), or 1 for a language CLDR has no plural rules for. [`I18n`] checks rows with the same
+/// count.
+pub fn plural_forms(locale: &str) -> usize {
+    plural_rules(&locale.to_ascii_lowercase()).map_or(1, |(_, c)| c.len())
 }
 
 #[cfg(test)]
