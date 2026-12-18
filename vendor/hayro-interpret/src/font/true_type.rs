@@ -239,6 +239,10 @@ struct EmbeddedKind {
     /// PdfCraft patch (101): whether the font may take the Mac OS Roman reading at all, worked out
     /// once when it is loaded (`EmbeddedKind::mac_roman_name`).
     mac_roman_eligible: bool,
+    /// PdfCraft patch (#10341): whether a symbolic font's named Latin encoding may select glyphs
+    /// through its Unicode cmap before the raw symbolic `cmap` path, worked out once when it is
+    /// loaded (`EmbeddedKind::map_code`).
+    symbolic_latin_encoding: bool,
 }
 
 impl EmbeddedKind {
@@ -291,6 +295,26 @@ impl EmbeddedKind {
             flat.contains("symbol") || flat.contains("zapf") || flat.contains("dingbat")
         });
 
+        // PdfCraft patch (#10341): a symbolic TrueType font normally selects glyphs from its own
+        // `cmap` (ISO 32000-2 §9.6.6.4), but some producers, such as the Cerfa form's ArialMT
+        // (Flags 14, `/Encoding /WinAnsiEncoding`), also carry a (1, 0) MacRoman subtable. With a
+        // named Latin encoding, no `/Differences`, no (3, 0) Symbol subtable and a Unicode cmap,
+        // read the code through the encoding first so 0x80 is Euro rather than MacRoman Adieresis.
+        let symbolic_latin_encoding = matches!(&encoding, Encoding::WinAnsi | Encoding::MacRoman)
+            && differences.is_empty()
+            && base_font.font_ref().cmap().is_ok_and(|cmap| {
+                let records = cmap.encoding_records();
+                let has_symbol = records.iter().any(|record| {
+                    record.platform_id() == PlatformId::Windows && record.encoding_id() == 0
+                });
+                let has_unicode = records.iter().any(|record| {
+                    (record.platform_id() == PlatformId::Windows
+                        && matches!(record.encoding_id(), 1 | 10))
+                        || record.platform_id() == PlatformId::Unicode
+                });
+                !has_symbol && has_unicode
+            });
+
         Some(Self {
             base_font,
             differences,
@@ -304,6 +328,7 @@ impl EmbeddedKind {
             postscript_name,
             text_names,
             mac_roman_eligible: !names_base_encoding && !symbolic_builtin,
+            symbolic_latin_encoding,
         })
     }
 
@@ -526,35 +551,54 @@ impl EmbeddedKind {
                 glyph = self.map_name(lookup);
             }
         } else if let Ok(cmap) = self.base_font.font_ref().cmap() {
-            // PdfCraft patch (#4156): the Windows (3, 0) subtable comes first, and the (1, 0) one
-            // only for codes it doesn't map (ISO 32000-2 §9.6.5.4: "If the font contains a (3, 0)
-            // subtable" it is used; "Otherwise, if the font contains a (1, 0) subtable"). The
-            // records are listed by platform ID, so Macintosh came before Windows and a wrong
-            // (1, 0) table, as SAS writes for its AMT fonts, drew "8" as "p" and "+" as "V".
-            for windows_pass in [true, false] {
-                for record in cmap.encoding_records() {
-                    let windows = record.platform_id() == PlatformId::Windows
-                        && matches!(record.encoding_id(), 0 | 1);
-                    if windows != windows_pass {
-                        continue;
-                    }
-                    if windows {
-                        if let Ok(subtable) = record.subtable(cmap.offset_data()) {
-                            for offset in [0x0000_u32, 0xF000, 0xF100, 0xF200] {
-                                glyph = glyph
-                                    .or_else(|| subtable.map_codepoint(code as u32 + offset))
-                                    .filter(|g| *g != GlyphId::NOTDEF);
-                            }
+            // PdfCraft patch (#10341).
+            // What: a symbolic TrueType font with a named WinAnsi/MacRoman encoding, no
+            // `/Differences`, no (3, 0) Symbol subtable and a Unicode cmap tries the encoding's
+            // glyph name through the Unicode cmap before the raw symbolic cmap path.
+            // Why: administrative forms mark ArialMT as Symbolic while still declaring
+            // `/WinAnsiEncoding`; raw MacRoman reads turned 0x80/0x92/0xE9 into Adieresis/iacute/
+            // Egrave instead of Euro/quoteright/eacute. Fonts with `/Differences` (#2980) and
+            // real Symbol/Wingdings fonts keep the old path.
+            if self.symbolic_latin_encoding
+                && let Some(lookup) = self.code_to_name(code)
+                && lookup != ".notdef"
+            {
+                glyph = self
+                    .map_name(lookup)
+                    .filter(|glyph| *glyph != GlyphId::NOTDEF);
+            }
+
+            if glyph.is_none() {
+                // PdfCraft patch (#4156): the Windows (3, 0) subtable comes first, and the (1, 0) one
+                // only for codes it doesn't map (ISO 32000-2 §9.6.5.4: "If the font contains a (3, 0)
+                // subtable" it is used; "Otherwise, if the font contains a (1, 0) subtable"). The
+                // records are listed by platform ID, so Macintosh came before Windows and a wrong
+                // (1, 0) table, as SAS writes for its AMT fonts, drew "8" as "p" and "+" as "V".
+                for windows_pass in [true, false] {
+                    for record in cmap.encoding_records() {
+                        let windows = record.platform_id() == PlatformId::Windows
+                            && matches!(record.encoding_id(), 0 | 1);
+                        if windows != windows_pass {
+                            continue;
                         }
-                    } else if matches!(
-                        record.platform_id(),
-                        PlatformId::Macintosh | PlatformId::Unicode
-                    ) && record.encoding_id() == 0
-                        && let Ok(subtable) = record.subtable(cmap.offset_data())
-                    {
-                        glyph = glyph
-                            .or_else(|| subtable.map_codepoint(code))
-                            .filter(|g| *g != GlyphId::NOTDEF);
+                        if windows {
+                            if let Ok(subtable) = record.subtable(cmap.offset_data()) {
+                                for offset in [0x0000_u32, 0xF000, 0xF100, 0xF200] {
+                                    glyph = glyph
+                                        .or_else(|| subtable.map_codepoint(code as u32 + offset))
+                                        .filter(|g| *g != GlyphId::NOTDEF);
+                                }
+                            }
+                        } else if matches!(
+                            record.platform_id(),
+                            PlatformId::Macintosh | PlatformId::Unicode
+                        ) && record.encoding_id() == 0
+                            && let Ok(subtable) = record.subtable(cmap.offset_data())
+                        {
+                            glyph = glyph
+                                .or_else(|| subtable.map_codepoint(code))
+                                .filter(|g| *g != GlyphId::NOTDEF);
+                        }
                     }
                 }
             }

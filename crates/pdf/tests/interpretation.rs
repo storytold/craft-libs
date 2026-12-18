@@ -9,6 +9,10 @@
 mod vertical_forms;
 
 #[cfg(feature = "interpret")]
+#[path = "interpretation/symbolic_truetype_named_encoding.rs"]
+mod symbolic_truetype_named_encoding;
+
+#[cfg(feature = "interpret")]
 mod device {
     use craft_pdf::interpret::{
         BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
