@@ -97,6 +97,7 @@ pub use hosted::{Hosted, HostedKey, Hosting};
 pub use items::{item_node, item_node_in};
 pub use items::{lead_position, lead_slack};
 // PLAN: assumed items::cancel_rename<K>(ctx: &Context, collection: Id) (panels-w12)
+pub use crate::runtime::tip::{Tooltip, TooltipAt, TooltipSpec, TooltipWhen};
 pub use items::{ColumnCommands, SweepApply, SweepStep, cancel_rename, item_part_open, rename_pending, request_rename, section_part};
 #[doc(hidden)]
 pub use items::{RowToggle, put_toggle_names};
@@ -118,7 +119,7 @@ pub use memo_view::{MemoView, Outbox};
 pub use overlay::{Overlay, OverlayUi, Overlays, Popup, PopupHandle, SizeLimits, Trigger};
 pub use pages::Pages;
 pub use paint_ui::{ColumnLead, PaintUi};
-pub use props::{Common, Live, Props, Resolved, Tooltip, TooltipAt, TooltipSpec, TooltipWhen};
+pub use props::{Common, Live, Props, Resolved};
 
 impl Common {
     /// The fill axis requested by the caller's sizing.

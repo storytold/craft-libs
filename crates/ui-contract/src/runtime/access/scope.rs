@@ -4,7 +4,6 @@
 //! child's node when one is reported.
 
 use super::emit;
-use crate::contract::Tooltip;
 use crate::runtime::egui::{access as adapter, memory as store};
 use crate::runtime::env::Message;
 use crate::runtime::focus::{self, FocusTarget};
@@ -12,6 +11,7 @@ use crate::runtime::inspect::Finding;
 use crate::runtime::layout_memory;
 use crate::runtime::memory::{self, sub};
 use crate::runtime::pass_state;
+use crate::runtime::tip::Tooltip;
 use craft_behavior::PressState;
 use craft_theme::{Flags, variant::Tone};
 use egui::{Context, Id, Rect, Vec2};

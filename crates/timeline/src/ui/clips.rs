@@ -1110,7 +1110,7 @@ pub struct ClipLane<'a> {
     /// The points of vertical drag that move a clip's gain handle over its whole 0 to 1 range, from the gain at the
     /// grab: a host whose gain moves a fixed amount per point of drag sets its range over that amount. Without it the
     /// handle follows the pointer over the clip's height.
-    #[prop(optional)]
+    #[prop(optional, quantity = "points of drag per gain range")]
     gain_reach: Option<f32>,
     /// Where a fade handle's drag puts the fade's end; [`FadeSnap::Targets`] by default.
     #[prop]
@@ -1122,7 +1122,11 @@ pub struct ClipLane<'a> {
     base_tool: TimelineTool,
     /// The tools a press takes while their modifiers are held, the first match winning ([`modifier_tool`](Self::modifier_tool)).
     modifier_tools: Vec<(craft_keymap::Mods, TimelineTool)>,
-    /// Each clip's hint ([`hints`](Self::hints)).
+    /// Each clip's hint, the host's text for what the clip is and does (a music editor's "Double-click to open the
+    /// pattern"): `hints` gives a clip's, or `None` for a clip with none. The hint is the tooltip of the clip's body, so
+    /// it is the frame's hovered hint while the pointer is on the clip (the hint well reads it) and the description of
+    /// the clip's access node.
+    #[prop(must_use)]
     hints: Option<&'a dyn Fn(ClipId) -> Option<Label>>,
     /// Where the pointer is over the lane on its own in its pass.
     hover: Option<LaneHover>,
@@ -1248,16 +1252,6 @@ impl<'a> ClipLane<'a> {
     #[must_use]
     pub fn modifier_tool(mut self, mods: craft_keymap::Mods, tool: TimelineTool) -> Self {
         self.modifier_tools.push((mods, tool));
-        self
-    }
-
-    /// Each clip's hint, the host's text for what the clip is and does (a music editor's "Double-click to open the
-    /// pattern"): `hints` gives a clip's, or `None` for a clip with none. The hint is the tooltip of the clip's body, so
-    /// it is the frame's hovered hint while the pointer is on the clip (the hint well reads it) and the description of
-    /// the clip's access node.
-    #[must_use]
-    pub fn hints(mut self, hints: &'a dyn Fn(ClipId) -> Option<Label>) -> Self {
-        self.hints = Some(hints);
         self
     }
 
