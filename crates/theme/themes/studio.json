@@ -136,7 +136,6 @@
         "text.faint": "#bbbbbb",
         "text.muted": "#d0d1d0",
         "text.normal": "#d1d1d1",
-        "text.on_accent_fill": "#ffffff",
         "text.on_accent_indicator": "#ffffff",
         "text.on_primary": "{text.on_accent_fill}"
       }
