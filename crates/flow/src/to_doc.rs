@@ -778,6 +778,11 @@ impl<'a> Builder<'a> {
                             level.text = c.to_string();
                             level.chr.font = custom.first().and_then(|l| l.chr.font.clone());
                         }
+                        // The font the source gives the bullet (a symbol font's character is
+                        // its glyph only in that font).
+                        if let Some(f) = l.font {
+                            level.chr.font = Some(f.as_str().to_string());
+                        }
                     }
                     _ => {}
                 }

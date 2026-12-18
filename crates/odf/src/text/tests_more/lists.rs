@@ -479,3 +479,62 @@ fn a_sublists_header_written_from_the_model_stays_in_its_parent_item() {
         assert_eq!(rows(&import(&out).unwrap()), rows(&d));
     }
 }
+
+/// A bullet level's own text properties (`style:text-properties` in
+/// `text:list-level-style-bullet`) give its bullet's font. A symbol font's bullet keeps that font:
+/// Wingdings' U+F0E0 is an arrow and U+F0FC a check mark only in Wingdings, and Symbol's U+F0B7
+/// a bullet only in Symbol.
+#[test]
+fn a_bullet_keeps_its_symbol_font() {
+    let level = |lv: u8, ch: char, props: &str| {
+        format!(
+            r#"<text:list-level-style-bullet text:level="{lv}" text:bullet-char="{ch}"><style:list-level-properties text:list-level-position-and-space-mode="label-alignment"/><style:text-properties {props}/></text:list-level-style-bullet>"#
+        )
+    };
+    let styles = format!(
+        r#"<text:list-style style:name="W">{}{}{}</text:list-style>"#,
+        level(1, '\u{F0E0}', r#"style:font-name="Wingdings""#),
+        level(2, '\u{F0FC}', r#"style:font-name="Wingdings""#),
+        level(3, '\u{F0B7}', r#"fo:font-family="Symbol" style:font-charset="x-symbol""#),
+    );
+    let faces = r#"<office:font-face-decls><style:font-face style:name="Wingdings" svg:font-family="Wingdings" style:font-pitch="variable" style:font-charset="x-symbol"/></office:font-face-decls>"#;
+    let body = r#"<text:list text:style-name="W"><text:list-item><text:p>Arrow</text:p><text:list><text:list-item><text:p>Check</text:p><text:list><text:list-item><text:p>Dot</text:p></text:list-item></text:list></text:list-item></text:list></text:list-item></text:list>"#;
+    let content = format!(
+        r#"<office:document-content {NS_T} xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0">{faces}<office:automatic-styles>{styles}</office:automatic-styles><office:body><office:text>{body}</office:text></office:body></office:document-content>"#
+    );
+    let bullets = |d: &Document| {
+        let paras = d.body.iter().filter_map(|b| b.as_para());
+        paras
+            .filter_map(|p| {
+                let n = p.props.numbering?;
+                let lv = d.numbering.level(n.num, n.level)?;
+                Some((p.text.clone(), lv.text.clone(), lv.chr.font.clone()))
+            })
+            .collect::<Vec<_>>()
+    };
+    let want = |arrow: &str| {
+        vec![
+            (format!("{arrow}Arrow"), "\u{F0E0}".to_string(), Some("Wingdings".to_string())),
+            ("Check".to_string(), "\u{F0FC}".to_string(), Some("Wingdings".to_string())),
+            ("Dot".to_string(), "\u{F0B7}".to_string(), Some("Symbol".to_string())),
+        ]
+    };
+    let mut d = import(&package(&content, None)).unwrap();
+    assert_eq!(bullets(&d), want(""));
+    // Written from the model, the levels keep their fonts.
+    d.insert_text(&craft_wordmodel::Pos::body(0, 0), "Edited ", &Default::default()).unwrap();
+    assert_eq!(bullets(&import(&export(&d).unwrap()).unwrap()), want("Edited "));
+}
+/// A bullet font name too long to be a font's (Windows names one in at most 31 characters) is
+/// not kept cut short, which would name another font: the bullet keeps WordCraft's own font.
+#[test]
+fn a_bullet_font_too_long_to_keep_is_left_out() {
+    let long = "W".repeat(craft_flow::FontName::MAX + 1);
+    let styles = format!(
+        r#"<text:list-style style:name="L"><text:list-level-style-bullet text:level="1" text:bullet-char="✓"><style:text-properties fo:font-family="{long}"/></text:list-level-style-bullet></text:list-style>"#
+    );
+    let d = doc(&styles, &list("L", &["Tick"], ""));
+    let n = d.body.iter().filter_map(|b| b.as_para()).find_map(|p| p.props.numbering).unwrap();
+    let lv = d.numbering.level(n.num, 0).unwrap();
+    assert_eq!((lv.text.as_str(), lv.chr.font.as_deref()), ("✓", Some("Segoe UI Symbol")));
+}

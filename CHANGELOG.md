@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-odf, craft-flow: a list bullet keeps its font
+
+- An ODT bullet level's own `style:text-properties` (`fo:font-family`, or `style:font-name` through the font face
+  declarations) give its bullet's font. A symbol font's bullet keeps that font: Wingdings' U+F0E0 arrow and U+F0FC check
+  mark and Symbol's U+F0B7 bullet were given Segoe UI Symbol and drawn as round bullets (storytold/wordcraft#11174).
+- `craft_flow::Label` has a `font` (`FontName`, a name of at most 32 bytes kept inline so labels stay `Copy`), set with
+  `with_font`/`set_font`. Read from a document, a bullet level's label carries its font; the ODT writer writes it on the
+  level, with `style:font-charset="x-symbol"` for a symbol font's character (U+F000–U+F0FF).
+
 ### craft-audio: check a WAV file from its header alone
 
 - `wav_range::probe_header(source)` reads a RIFF/WAVE header without loading sample data: the file header, chunk headers

@@ -1187,9 +1187,16 @@ impl Writer {
                 } else {
                     let own = out.label.and_then(|lb| lb.bullet()).map(|c| c.to_string());
                     let ch = own.as_deref().unwrap_or_else(|| ["•", "◦", "▪"].get(l % 3).copied().unwrap_or("•"));
+                    // The bullet's own font: a symbol font's character is its glyph only in that
+                    // font, which says so with its character set (`style:font-charset`).
+                    let font = out.label.and_then(|lb| lb.font).map_or(String::new(), |f| {
+                        let symbol = own.as_deref().and_then(|c| c.chars().next()).is_some_and(|c| ('\u{F000}'..='\u{F0FF}').contains(&c));
+                        let charset = if symbol { " style:font-charset=\"x-symbol\"" } else { "" };
+                        format!("<style:text-properties fo:font-family=\"{}\"{charset}/>", x(f.as_str()))
+                    });
                     let ch = x(ch);
                     s.push_str(&format!(
-                        "<text:list-level-style-bullet text:level=\"{lv}\" text:bullet-char=\"{ch}\">{props}</text:list-level-style-bullet>"
+                        "<text:list-level-style-bullet text:level=\"{lv}\" text:bullet-char=\"{ch}\">{props}{font}</text:list-level-style-bullet>"
                     ));
                 }
             }

@@ -880,6 +880,15 @@ fn family_of<'a>(a: &'a Attrs, faces: &'a HashMap<String, String>) -> Option<&'a
     get(a, "fo:font-family").or_else(|| get(a, "style:font-name").map(|n| faces.get(n).map_or(n, String::as_str)))
 }
 
+/// A bullet level's own `style:text-properties` (in `text:list-level-style-bullet`), in `list`'s
+/// level `at`: the first family it names is its bullet's font.
+fn level_font(list: &mut Option<(String, Vec<ListLevel>)>, at: Option<usize>, a: &Attrs, faces: &HashMap<String, String>) {
+    let label = list.as_mut().zip(at).and_then(|((_, v), i)| v.get_mut(i)).and_then(|slot| slot.label.as_mut());
+    if let Some(label) = label.filter(|l| l.format == NumFormat::Bullet) {
+        label.set_font(family_of(a, faces).map(|f| f.split(',').next().unwrap_or("").trim().trim_matches(['\'', '"'])));
+    }
+}
+
 fn default_font(a: &Attrs, faces: &HashMap<String, String>) -> Option<String> {
     let family = family_of(a, faces)?;
     let family = family.split(',').next().unwrap_or("").trim().trim_matches(['\'', '"']);
@@ -1068,8 +1077,8 @@ pub(super) fn num_format(f: &str) -> NumFormat {
 /// A level's `style:list-level-properties` (its label's alignment, `fo:text-align`) or
 /// `style:list-level-label-alignment` (its indent, `fo:margin-left`, and the label's hanging,
 /// `fo:text-indent`), ODF 1.3 §17.19–17.20, into `slot`'s label.
-fn level_position(slot: &mut ListLevel, local: &str, a: &Attrs) {
-    let Some(label) = slot.label.as_mut() else { return };
+fn level_position(slot: Option<&mut ListLevel>, local: &str, a: &Attrs) {
+    let Some(label) = slot.and_then(|s| s.label.as_mut()) else { return };
     if local == "list-level-properties" {
         label.align = match get(a, "fo:text-align").map(str::trim) {
             Some("end" | "right") => Some(Align::Right),
@@ -1103,6 +1112,7 @@ fn list_level(local: &str, a: &Attrs) -> ListLevel {
                 indent: None,
                 hanging: None,
                 align: None,
+                font: None,
             };
             ListLevel { ordered, label: ordered.then_some(label), start }
         }
@@ -1243,6 +1253,8 @@ impl Styles {
                         self.default_tab = Some(d.clamp(1.0, MAX_LEN));
                     }
                 }
+                // In a list level (never inside a style:style): its bullet's font.
+                "text-properties" if level_at.is_some() => level_font(&mut list, level_at, &a, &self.faces),
                 "text-properties" => {
                     if let Some((_, s)) = &mut cur {
                         text_properties(&a, s, &self.faces);
@@ -1280,14 +1292,12 @@ impl Styles {
                         level_at = Some(lv - 1);
                     }
                 }
-                "list-level-properties" | "list-level-label-alignment" => {
+                name @ ("list-level-properties" | "list-level-label-alignment") => {
                     let slot = match (&mut list, level_at) {
                         (Some((_, v)), Some(i)) => v.get_mut(i),
                         _ => self.outline.as_mut().zip(outline_at).and_then(|(o, i)| o.get_mut(i)),
                     };
-                    if let Some(slot) = slot {
-                        level_position(slot, local(&q), &a);
-                    }
+                    level_position(slot, name, &a);
                 }
                 _ => {}
             },

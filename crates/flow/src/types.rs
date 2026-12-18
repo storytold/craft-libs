@@ -599,6 +599,35 @@ impl Affix {
     }
 }
 
+/// A font's name, at most [`FontName::MAX`] bytes of UTF-8, kept inline (as [`Affix`] is) so
+/// list labels stay small and `Copy`. Windows names a font in at most 31 characters
+/// (`LF_FACESIZE`), so a Latin name always fits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FontName {
+    bytes: [u8; FontName::MAX],
+    len: u8,
+}
+
+impl FontName {
+    pub const MAX: usize = 32;
+
+    /// `name` without the space around it; none when that is empty, has a control character or
+    /// is longer than [`FontName::MAX`] bytes (cut short, it would name another font).
+    pub fn new(name: &str) -> Option<FontName> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().any(char::is_control) {
+            return None;
+        }
+        let mut bytes = [0u8; FontName::MAX];
+        bytes.get_mut(..name.len())?.copy_from_slice(name.as_bytes());
+        Some(FontName { bytes, len: name.len() as u8 })
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.bytes.get(..self.len as usize).and_then(|b| std::str::from_utf8(b).ok()).unwrap_or("")
+    }
+}
+
 /// How a list level shows its label: number format, text around the number and the levels
 /// shown (`1.2.`), or, for a bulleted level, its bullet (as the prefix).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -613,6 +642,9 @@ pub struct Label {
     pub indent: Option<i16>,
     pub hanging: Option<i16>,
     pub align: Option<super::Align>,
+    /// The font of a bulleted level's bullet, when the source states one (a symbol font's
+    /// bullet, such as Wingdings' U+F0E0 arrow, is that glyph only in its font).
+    pub font: Option<FontName>,
 }
 
 impl Label {
@@ -628,7 +660,19 @@ impl Label {
             indent: None,
             hanging: None,
             align: None,
+            font: None,
         }
+    }
+
+    /// This label with its bullet in `font`, when one is given.
+    pub fn with_font(mut self, font: Option<&str>) -> Label {
+        self.set_font(font);
+        self
+    }
+
+    /// Puts this label's bullet in `font` ([`FontName::new`]: none when it doesn't fit).
+    pub fn set_font(&mut self, font: Option<&str>) {
+        self.font = font.and_then(FontName::new);
     }
 
     /// Points as twentieths of a point, on the page.
@@ -682,6 +726,7 @@ impl Label {
             indent: None,
             hanging: None,
             align: None,
+            font: None,
         }
     }
 }
