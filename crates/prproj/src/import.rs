@@ -405,7 +405,9 @@ impl<'d> Imp<'d, '_, '_> {
         self.media_markers(source, &item.media_markers);
         self.motion(&mut c, item, settings);
         self.audio(&mut c, item);
+        let first = c.effects.len();
         self.lumetri(&mut c, item);
+        self.video_effects(&mut c, item, first);
         Some(c)
     }
 
@@ -681,6 +683,39 @@ impl<'d> Imp<'d, '_, '_> {
         }
     }
 
+    /// The standard effects as the catalog's, in chain order among the Lumetri components, which
+    /// start at `first` when the catalog has their effect.
+    fn video_effects(&mut self, c: &mut TrackItem, item: &Item, first: usize) {
+        let colors = c.effects.len().saturating_sub(first);
+        let mut added = 0;
+        for component in &item.video_effects {
+            let Some(def) = self.b.catalog.effect(&component.effect).filter(|d| !d.intrinsic && d.kind == EffectKind::Video) else {
+                self.warn(format!("{} is not among the application's effects; its settings were not imported", component.effect));
+                continue;
+            };
+            let mut instance = def.instance();
+            instance.enabled = component.enabled;
+            for (name, p) in &component.params {
+                let Some(pd) = def.param(name) else {
+                    self.warn(format!("{} control {name} is not in the application's effect; skipped", component.effect));
+                    continue;
+                };
+                let param = param_of(p, |v| match (&pd.default, v) {
+                    // The reader bounds a popup's place to its options.
+                    (ParamValue::Choice(_), Value::Float(f)) => ParamValue::Choice(f as u32),
+                    (_, v) => value_of(v),
+                });
+                if std::mem::discriminant(&param.value) != std::mem::discriminant(&pd.default) {
+                    self.warn(format!("{} control {name} has another type in the application's effect; skipped", component.effect));
+                    continue;
+                }
+                instance.params.insert(pd.id.clone(), param);
+            }
+            c.effects.insert(first + component.after_color.min(colors) + added, instance);
+            added += 1;
+        }
+    }
+
     /// A head or tail transition of a clip on track `track`. Both clips of a cut name the same
     /// transition, which is added once, joining them.
     fn transition(
@@ -856,6 +891,7 @@ fn value_of(v: Value) -> ParamValue {
         Value::Float(f) => ParamValue::Float(f),
         Value::Point { x, y } => ParamValue::Vec2(Vec2::new(x, y)),
         Value::Bool(b) => ParamValue::Bool(b),
+        Value::Color(c) => ParamValue::Color(c),
     }
 }
 

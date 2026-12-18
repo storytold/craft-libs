@@ -209,3 +209,85 @@ fn a_color_component_no_imported_clip_reaches_is_reported_not_dropped_silently()
     assert!(report.mentions("clip skipped"), "{report:?}");
     assert_eq!(report.entries.iter().filter(|e| e.message.contains(unattached)).count(), 1, "{report:?}");
 }
+
+/// A clip with one video effect: its match name, what else its component holds, and its parameters as
+/// `(id, elements)`.
+fn with_effect(match_name: &str, extra: &str, params: &[(u32, &str)]) -> String {
+    let refs: String = params.iter().map(|(id, _)| format!(r#"<Param ObjectRef="p{id}"/>"#)).collect();
+    let values: String = params
+        .iter()
+        .map(|(id, body)| format!(r#"<VideoComponentParam ObjectID="p{id}"><ParameterID>{id}</ParameterID>{body}</VideoComponentParam>"#))
+        .collect();
+    fixture(
+        &format!(
+            r#"<VideoFilterComponent ObjectID="fx"><MatchName>{match_name}</MatchName><Component><DisplayName>Localised</DisplayName>{extra}<Params>{refs}</Params></Component></VideoFilterComponent>"#
+        ),
+        &values,
+    )
+}
+
+fn video_effects(xml: &str) -> (Vec<EffectComponent>, Report) {
+    let (doc, report) = read_test(xml.as_bytes()).unwrap();
+    (doc.sequences[0].tracks[0].items[0].video_effects.clone(), report)
+}
+
+#[test]
+fn standard_effects_are_read_by_id_with_their_units() {
+    let xml = with_effect(
+        "AE.ADBE Drop Shadow",
+        "<Bypass>true</Bypass>",
+        &[
+            (1, "<StartKeyframe>-100,280375465082880,0,0</StartKeyframe>"),
+            (2, "<StartKeyframe>-100,255.,0,0</StartKeyframe>"),
+            (3, "<StartKeyframe>-100,-450.,0,0</StartKeyframe>"),
+            (6, "<StartKeyframe>-100,true,0,0</StartKeyframe>"),
+            (99, "<StartKeyframe>-100,1.,0,0</StartKeyframe>"),
+        ],
+    );
+    let (effects, report) = video_effects(&xml);
+    assert_eq!((effects.len(), effects[0].effect.as_str(), effects[0].enabled), (1, "drop_shadow", false));
+    let value = |key: &str| effects[0].params[key].value;
+    // 0xff00 in the red channel only.
+    assert_eq!(value("color"), Value::Color([1.0, 0.0, 0.0, 1.0]));
+    assert_eq!((value("opacity"), value("direction"), value("only")), (Value::Float(100.0), Value::Float(-450.0), Value::Bool(true)));
+    assert_eq!(effects[0].params.len(), 4, "a control the reader does not know is left out");
+    assert!(!report.mentions("Localised"), "a read effect is not counted as unsupported: {report:?}");
+}
+
+#[test]
+fn an_animated_blur_keeps_its_source_times() {
+    let keys = "<IsTimeVarying>true</IsTimeVarying><StartKeyframe>-100,0.,0,0</StartKeyframe><Keyframes>254016000000,60.,0;0,0.,0;</Keyframes>";
+    let (effects, _) = video_effects(&with_effect("AE.ADBE Gaussian Blur 2", "", &[(1, keys), (2, "<StartKeyframe>-100,2,0,0</StartKeyframe>")]));
+    let keys: Vec<_> = effects[0].params["blurriness"].keyframes.iter().map(|k| (k.time.0, k.value)).collect();
+    assert_eq!(keys, [(0, Value::Float(0.0)), (TICKS_PER_SECOND, Value::Float(60.0))]);
+    assert_eq!(effects[0].params["dimensions"].value, Value::Float(2.0));
+}
+
+#[test]
+fn an_effect_with_a_mask_is_reported_not_applied_to_the_whole_picture() {
+    let blur = |extra: &str| with_effect("AE.ADBE Gaussian Blur 2", extra, &[(1, "<StartKeyframe>-100,60.,0,0</StartKeyframe>")]);
+    assert_eq!(video_effects(&blur("")).0.len(), 1);
+    let masked = blur(r#"<SubComponents><SubComponent ObjectRef="mask"/></SubComponents>"#)
+        .replace("</PremiereData>", r#"<VideoFilterComponent ObjectID="mask"><Component/></VideoFilterComponent></PremiereData>"#);
+    let (effects, report) = video_effects(&masked);
+    assert!(effects.is_empty());
+    assert!(report.mentions("has a mask or another part"), "{report:?}");
+}
+
+#[test]
+fn unusable_effect_values_keep_the_default_and_the_project() {
+    for (id, raw) in [(1, "NaN"), (1, "-1"), (1, "1e9"), (1, "x"), (2, "3"), (2, "0.5"), (3, "maybe")] {
+        let (effects, report) =
+            video_effects(&with_effect("AE.ADBE Gaussian Blur 2", "", &[(id, &format!("<StartKeyframe>-100,{raw},0,0</StartKeyframe>"))]));
+        assert!(effects[0].params.is_empty(), "{id}: {raw}");
+        assert!(report.mentions("unusable value"), "{id}: {raw}");
+    }
+    for keys in
+        ["9223372036854775808,1;".to_string(), "1,NaN;".into(), "1;".into(), "1,1;1,2;".into(), (0..=10_000).map(|t| format!("{t},1;")).collect()]
+    {
+        let p = format!("<IsTimeVarying>true</IsTimeVarying><StartKeyframe>-100,7.,0,0</StartKeyframe><Keyframes>{keys}</Keyframes>");
+        let (effects, report) = video_effects(&with_effect("AE.ADBE Gaussian Blur 2", "", &[(1, &p)]));
+        assert_eq!(effects[0].params["blurriness"], Param::new(Value::Float(7.0)));
+        assert!(report.mentions("unusable keyframes"));
+    }
+}

@@ -40,6 +40,7 @@ pub const MAX_FRAME_PIXELS: u64 = 268_435_456;
 
 mod audio;
 mod color;
+mod effects;
 mod items;
 mod markers;
 mod motion;
@@ -179,6 +180,9 @@ pub struct Item {
     /// Its Lumetri colour components, when it is a video clip, in chain order.
     #[serde(default)]
     pub color: Vec<ColorComponent>,
+    /// The standard effects the reader reads, when it is a video clip, in chain order.
+    #[serde(default)]
+    pub video_effects: Vec<EffectComponent>,
     /// A graphic (text or shape layers, or a generated graphic canvas) rather than media.
     #[serde(default)]
     pub graphic: bool,
@@ -275,6 +279,8 @@ pub enum Value {
     },
     /// A switch.
     Bool(bool),
+    /// Red, green, blue and alpha, 0 to 1.
+    Color([f32; 4]),
 }
 impl Value {
     /// The number, for [`Value::Float`].
@@ -305,6 +311,20 @@ pub struct ColorComponent {
     /// Its controls, by name (`exposure`, `temperature`, `basic_on`...).
     pub params: BTreeMap<String, Param>,
 }
+
+/// One standard video effect of a clip.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EffectComponent {
+    /// The effect, by the shared effect id (`gaussian_blur`, `crop`...).
+    pub effect: String,
+    /// Not bypassed.
+    pub enabled: bool,
+    /// How many of the clip's Lumetri components come before it in the chain.
+    pub after_color: usize,
+    /// Its controls by the shared effect's parameter id. A popup is its option's place, from 0.
+    pub params: BTreeMap<String, Param>,
+}
+
 /// A sequence or master clip marker (a `DVAMarker` record).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Marker {
@@ -937,6 +957,7 @@ struct Components {
     motion_keys: BTreeMap<String, Param>,
     audio: BTreeMap<String, Param>,
     color: Vec<ColorComponent>,
+    video_effects: Vec<EffectComponent>,
     graphic: bool,
     text: Option<String>,
     /// The Lumetri components in the chain; they count as read only if the clip is kept.
@@ -1220,6 +1241,7 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
             link: item.attribute("ObjectID").and_then(|id| self.links.get(id)).map(|id| (*id).to_string()),
             audio: parts.audio,
             color: parts.color,
+            video_effects: parts.video_effects,
             graphic: parts.graphic,
             disabled,
             motion_keys: parts.motion_keys,
@@ -1282,6 +1304,10 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
             self.motion_params(c, parts)?;
         } else if kind == "video" && is_color_component(c) {
             parts.color.push(color::read(c, &self.objects.ids, self.work, self.report)?);
+        } else if let Some(known) = match_name.filter(|_| kind == "video").and_then(effects::known) {
+            if let Some(read) = effects::read(c, known, label, &self.objects.ids, self.work, self.report)? {
+                parts.video_effects.push(EffectComponent { after_color: parts.color.len(), ..read });
+            }
         } else if kind == "audio" && match_name.is_some_and(|m| m.starts_with("Internal Volume") || m.starts_with("Internal Channel Volume")) {
             audio::read(c, match_name.unwrap_or_default(), &self.objects.ids, self.work, &mut parts.audio, self.report)?;
         } else if !is_text && !is_shape {

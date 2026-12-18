@@ -374,6 +374,7 @@ fn nesting_depth_is_checked_even_with_shortcuts_to_shared_sequences() {
         link: None,
         audio: BTreeMap::new(),
         color: Vec::new(),
+        video_effects: Vec::new(),
         graphic: false,
         disabled: false,
         label: name.clone(),

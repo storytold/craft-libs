@@ -37,7 +37,9 @@ model has no place for (caption tracks, the media path fallbacks). The mapping:
   `Imported::sequences` lists those no other sequence nests.
 - **Clips**: exact ticks, speed, Clip > Enable, links, master clip markers on their media; Motion
   position (in frame pixels), scale and rotation; volume and channel levels in dB; Lumetri scalar
-  controls through the catalog's Lumetri effect, matched by control id; transitions joined across
+  controls through the catalog's Lumetri effect, matched by control id; seven standard effects
+  (Gaussian Blur, Directional Blur, Crop, Tint, Drop Shadow, Mosaic, Black & White) through the
+  catalog's effects of those ids; transitions joined across
   the cut through `build::transition_effect`.
 - **Reported, not carried**: caption tracks, graphics (placeholder items whose layers are not
   imported), a colour matte's colour, Lumetri when the catalog has none, and components the reader
@@ -60,7 +62,8 @@ model has no place for (caption tracks, the media path fallbacks). The mapping:
   code, a nested sequence or an adjustment layer), the master clip's markers, head and tail
   transitions, captions and text layers' Source Text, and the clip controls it understands:
   Motion position, scale and rotation with keyframes, intrinsic audio volume and channel levels
-  (normalised; `level_db` converts), and Lumetri scalar controls as stored.
+  (normalised; `level_db` converts), Lumetri scalar controls as stored, and the standard effects
+  listed above.
 - Components it does not read are named on the item and counted in the report.
 
 The field-by-field reference, with the reference chains it follows and its limits, is
