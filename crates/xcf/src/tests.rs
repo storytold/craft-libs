@@ -287,6 +287,9 @@ impl TestImage {
                 w.string("mask");
                 w.end();
                 let hs = w.slot();
+                if self.version >= 26 {
+                    w.ptr(0); // v26 channel/mask effect-list terminator.
+                }
                 let h = hierarchy(&mut w, layer.width, layer.height, bytes, mask, self.compression);
                 w.patch(hs, h);
             }
@@ -302,6 +305,9 @@ impl TestImage {
             }
             w.end();
             let hs = w.slot();
+            if self.version >= 26 {
+                w.ptr(0); // Saved channels have the same v26 effect-list tail as masks.
+            }
             let h = hierarchy(&mut w, self.width, self.height, bytes, data, self.compression);
             w.patch(hs, h);
         }
@@ -1045,6 +1051,45 @@ fn nonincreasing_tile_offsets_are_rejected() {
 }
 
 #[test]
+fn saved_channel_tile_offsets_must_increase_for_every_compression() {
+    for compression in [Compression::None, Compression::Rle, Compression::Zlib] {
+        let samples: Vec<u8> = (1..=65).collect();
+        let mut image = TestImage::rgb8(TILE + 1, 1);
+        image.compression = compression;
+        image.channels.push(("Saved", samples, false));
+        let mut file = W { out: image.write(), wide: true };
+        let reader = open(&file.out).unwrap();
+        let mut channel = reader.c.at(reader.channels[0]);
+        channel.take(8).unwrap();
+        channel.string().unwrap();
+        props(&mut channel).unwrap();
+        let hierarchy = channel.ptr().unwrap();
+        let level = reader.c.at(hierarchy + 12).ptr().unwrap();
+        let mut table = reader.c.at(level + 8);
+        let first_slot = table.pos;
+        let first = table.ptr().unwrap();
+        let second_slot = table.pos;
+        let second = table.ptr().unwrap();
+        assert_eq!(reader.channel(0, &mut 260, GO).unwrap().1.data.len(), 65);
+
+        for equal in [false, true] {
+            file.patch(first_slot, if equal { first } else { second });
+            file.patch(second_slot, first);
+            let reader = open(&file.out).unwrap();
+            let decoded = reader.channel(0, &mut 260, GO);
+            let mut raw = Vec::new();
+            let visited = reader.visit_channel_tiles(0, crate::samples::SampleOptions::default(), &mut 65, GO, |tile| {
+                raw.extend_from_slice(tile.data);
+                Ok(())
+            });
+            assert!(matches!(decoded, Err(Error::Invalid(ref message)) if message.contains("out of order or duplicated")));
+            assert!(matches!(visited, Err(Error::Invalid(ref message)) if message.contains("out of order or duplicated")));
+            assert!(raw.is_empty());
+        }
+    }
+}
+
+#[test]
 fn cancellation_precedes_drawable_traversal_and_budget_charge() {
     let mut img = TestImage::rgb8(1, 1);
     img.layers.push(TestLayer::rgba("L", 1, 1, vec![22, 44, 66, 255]));
@@ -1129,15 +1174,16 @@ fn duplicate_parasites_keep_order_and_last_value() {
 #[test]
 fn a_user_unit_property_is_measured_not_trusted() {
     // PROP_USER_UNIT's length word is wrong in every release: three strings (XCF 21+) or five.
-    // Which it is, is decided by whether a property header follows the third: a fourth string
-    // shorter than 64 bytes would look like one, so the five-string case here has a long one.
+    // The file version determines the layout; following properties do not identify
+    // how many strings belong to a unit.
     let long = "s".repeat(70);
-    for strings in [3, 5] {
+    for (strings, singular) in [(3, "s"), (5, "s"), (5, long.as_str())] {
         let mut img = TestImage::rgb8(2, 2);
+        img.version = if strings == 3 { 21 } else { 20 };
         let mut unit = W { out: Vec::new(), wide: true };
         unit.out.extend_from_slice(&25.4f32.to_be_bytes());
         unit.u32(2);
-        (0..strings).for_each(|i| unit.string(["id", "sym", "abbr", long.as_str(), "plural"][i]));
+        (0..strings).for_each(|i| unit.string(["id", "sym", "abbr", singular, "plural"][i]));
         img.image_props.push((24, unit.out));
         img.image_props.push((19, [96.0f32, 96.0].into_iter().flat_map(f32::to_be_bytes).collect()));
         img.layers.push(TestLayer::rgba("L", 2, 2, rgba(2, 2, |_, _| [4, 5, 6, 255])));
@@ -1184,4 +1230,78 @@ fn channel_names_are_charged_to_the_metadata_budget() {
     let results: Vec<_> = (0..40).map(|i| xcf.channel(i, &mut budget, GO).map(|(c, _)| c.name.len())).collect();
     assert!(results[..32].iter().all(|r| *r == Ok(MAX_STRING - 1)), "32 copies fit the 32 MiB budget");
     assert!(results[32..].iter().all(|r| *r == Err(Error::Invalid("channel metadata exceeds the budget".into()))));
+}
+
+#[test]
+fn tiles_before_the_level_table_cannot_consume_its_dimensions() {
+    for complete in [false, true] {
+        let mut image = TestImage::rgb8(2, 1);
+        image.compression = Compression::None;
+        let mut file = W { out: image.write(), wide: true };
+        let hierarchy = file.out.len();
+        for value in [2, 1, 4] {
+            file.u32(value);
+        }
+        let level_slot = file.slot();
+        file.ptr(0); // Mandatory hierarchy pointer-list terminator.
+        let pixels_at = file.out.len();
+        file.out.extend([22, 44, 66, 255]);
+        if complete {
+            file.out.extend([88, 110, 132, 255]);
+        }
+        let level = file.out.len();
+        file.patch(level_slot, level);
+        file.u32(2);
+        file.u32(1);
+        file.ptr(pixels_at);
+        file.ptr(0);
+        let xcf = open(&file.out).unwrap();
+        let result = xcf.hierarchy(hierarchy, 4, false, &mut 32, GO);
+        if complete {
+            assert_eq!(result.unwrap().data, [22_u8, 44, 66, 255, 88, 110, 132, 255].map(|v| f32::from(v) / 255.0));
+        } else {
+            assert!(result.is_err(), "level width bytes cannot become the second pixel");
+        }
+    }
+}
+
+#[test]
+fn ignored_image_property_does_not_change_a_pixel_less_group_value() {
+    let mut image = TestImage::rgb8(4, 4);
+    let mut group = TestLayer::rgba("Group", 1, 1, Vec::new());
+    group.props.push((29, Vec::new()));
+    image.layers.push(group);
+    let original = image.write();
+    image.image_props.push((999, vec![0; 17]));
+    let shifted = image.write();
+    let a = Xcf::parse(&original).unwrap();
+    let b = Xcf::parse(&shifted).unwrap();
+    assert_ne!(a.image().layers[0].source_record, b.image().layers[0].source_record);
+    assert_eq!(a.image().layers[0], b.image().layers[0]);
+    assert_eq!(a.image(), b.image());
+}
+
+#[test]
+fn text_layer_parasite_remains_available_as_original_bytes_with_rendered_pixels() {
+    let mut image = TestImage::rgb8(1, 1);
+    let mut layer = TestLayer::rgba("Text layer", 1, 1, vec![7, 9, 11, 255]);
+    let payload = b"opaque text evidence\xff\0";
+    let mut source = Vec::new();
+    parasite_record(&mut source, "gimp-text-layer", payload);
+    layer.props.push((21, source.clone()));
+    image.layers.push(layer);
+    let bytes = image.write();
+    let reader = Xcf::parse(&bytes).unwrap();
+
+    let limits = records::Limits::default();
+    let mut budget = records::Budget::default();
+    let properties = reader.layer_properties(0, limits, &mut budget, &|| true).unwrap();
+    let property = properties.records.iter().find(|property| property.kind == 21).unwrap();
+    let scan = records::parasites(property.payload, property.offset + 8, limits, &mut budget, &|| true).unwrap();
+    assert_eq!(scan.stopped, None);
+    assert_eq!(scan.records[0].name, b"gimp-text-layer");
+    assert_eq!(scan.records[0].payload, payload);
+    assert_eq!(scan.records[0].raw, source);
+    assert!(reader.image().layers[0].text);
+    assert_eq!(pixels(&reader, 0).data, [7u8, 9, 11, 255].map(|value| f32::from(value) / 255.));
 }
