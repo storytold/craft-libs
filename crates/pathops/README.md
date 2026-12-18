@@ -32,6 +32,7 @@ Output contours are simple and consistently oriented: outer contours and holes w
 pub struct Shape { pub path: PathData, pub rule: FillRule, pub key: u64 } // key = paint identity
 pub enum PathfinderOp { Unite, MinusFront, Intersect, Exclude, Divide, Trim, Merge, Crop, Outline, MinusBack }
 pub fn pathfinder(op: PathfinderOp, shapes: &[Shape] /* back → front */) -> Vec<Shape>;
+pub fn try_split_at_crossings(shapes: &[Shape], precision: f64) -> Result<Vec<Shape>, PathOpsError>; // edges cut where paths meet
 
 pub struct Region { pub path: PathData, pub sources: Vec<usize> }
 pub fn regions(shapes: &[Shape]) -> Vec<Region>;            // all faces of the arrangement
@@ -52,6 +53,10 @@ Each result takes its key as follows:
 | Merge | Joins touching visible parts that share a key; each connected component becomes one shape |
 | Crop | Keeps the visible parts of the lower objects inside the front-most object |
 | Outline | Returns open edge paths, split at every junction; coincident edges are de-duplicated, and each keeps the front-most key |
+
+Outline closes an open path, as the filled operations do, so it does not cut the path where it crosses another.
+`try_split_at_crossings` cuts the edges where paths cross or meet as Outline does, but an open path is cut at its
+crossings and keeps no closing edge.
 
 ## Live Paint
 

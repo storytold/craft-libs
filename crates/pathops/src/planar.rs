@@ -48,5 +48,22 @@ pub use shape_builder::{
 };
 pub(crate) use shape_builder::{builder_capped, gap_inputs};
 
+/// The points where three or more edges of the planar map of `shapes` meet, an open path being an
+/// edge there (traced there and back), so that where it crosses another path is one, as it is not in
+/// the arrangement of the filled areas, where its way there and its way back cancel. `Ok(None)` when
+/// the shapes draw nothing or the sweep fails; [`crate::PathOpsError::TooComplex`] past
+/// [`SHAPE_BUILDER_MAX_SEGMENTS`] segments, [`SHAPE_BUILDER_MAX_MAP_EDGES`] pieces or the
+/// [`Limits`](crate::Limits).
+pub(crate) fn map_junctions(shapes: &[Shape], precision: f64) -> Result<Option<Vec<Point>>, crate::PathOpsError> {
+    let segments: usize = shapes.iter().flat_map(|s| &s.path.subpaths).map(|sp| sp.segment_count()).sum();
+    if segments > SHAPE_BUILDER_MAX_SEGMENTS {
+        return Err(crate::PathOpsError::TooComplex);
+    }
+    match map::map_within(shapes, false, precision, SHAPE_BUILDER_MAX_MAP_EDGES) {
+        Ok(m) => Ok(m.map(|m| m.junctions())),
+        Err(TooManyPieces) => Err(crate::PathOpsError::TooComplex),
+    }
+}
+
 #[cfg(test)]
 mod tests;

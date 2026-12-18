@@ -35,6 +35,27 @@ pub(crate) struct Map {
     pub(super) snap: f64,
 }
 
+impl Map {
+    /// The points where three or more edges of the map meet, in the frame of the input, sorted by x
+    /// and then y.
+    pub(crate) fn junctions(&self) -> Vec<Point> {
+        let mut out: Vec<Point> = self
+            .around
+            .iter()
+            .filter(|list| list.len() >= 3)
+            .filter_map(|list| {
+                let &h = list.first()?;
+                let e = self.edges.get(h / 2)?;
+                // Every edge at a vertex starts or ends exactly on it.
+                let end = if h.is_multiple_of(2) { e.segs.first().map(|s| s.c.p0) } else { e.segs.last().map(|s| s.c.p3) };
+                end.map(|p| UNSHEAR * p)
+            })
+            .collect();
+        out.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+        out
+    }
+}
+
 /// With `cover`, also finds which inputs cover each sliver, which only [`Map::merge`] reads;
 /// without it the slivers' lists of inputs stay empty.
 pub(crate) fn map(shapes: &[Shape], cover: bool) -> Option<Map> {
