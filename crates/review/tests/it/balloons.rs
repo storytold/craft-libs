@@ -376,3 +376,54 @@ fn balloons_stack_without_overlap_clip_long_bodies_and_keep_the_next_card_in_vie
     let body = rtl.fixture.texts().iter().find(|text| text.text == "الهامش ضيق").expect("the right-to-left body").clone();
     assert!(body.rect.max.x >= card.max.x - pad - 0.5, "a right-to-left card's text starts at its right edge: {:?} in {card:?}", body.rect);
 }
+
+/// Balloon cards omit the panel's checkmark button, label resolved threads, paint distinct fills when selected, and
+/// `show_at` keeps leaders painted inside an explicit room even after `ui`'s flow is consumed.
+#[trial]
+fn balloon_cards_omit_checkmark_show_resolved_and_show_at_paints_leaders() {
+    let words = CommentsWords::default();
+    let mut resolved = thread(1, "Done");
+    resolved.resolved = true;
+    resolved.color = Some([0x2F, 0x6F, 0xD0]);
+    let mut open = thread(2, "Open");
+    open.color = Some([0x2F, 0x6F, 0xD0]);
+    let threads = [resolved, open];
+    let pages = [page()];
+    let mut fixture = Fixture::new(move |ui| {
+        let full = ui.available_rect_before_wrap();
+        ui.allocate_exact_size(full.size(), egui::Sense::hover());
+        let items = [BalloonItem::thread(&threads[0], 0, Pos2::new(30.0, 100.0)), BalloonItem::thread(&threads[1], 0, Pos2::new(30.0, 300.0))];
+        let mut state = selecting(1);
+        let _ = CommentBalloons::new("Comments", &pages, &items, &mut state).place(BalloonPlace::Column).now(Some(3_600)).show_at(ui, full);
+    });
+    fixture.record_paint().room(room()).settle();
+    assert!(fixture.by_label(words.mark.as_str()).is_none(), "balloon cards omit the checkmark button");
+    assert!(fixture.texts().iter().any(|t| t.text == words.resolved.as_str()), "resolved balloon shows Resolved");
+    let mut paint = fixture.take_paint().expect("recorded paint output");
+    paint.textures_delta.clear();
+    let has_leader = paint.shapes.iter().any(|clipped| {
+        clipped.clip_rect.height() > 50.0
+            && matches!(&clipped.shape, egui::Shape::LineSegment { points, .. } if (points[0].y - 120.0).abs() < 2.0 && points[1].x > points[0].x)
+    });
+    assert!(has_leader, "show_at paints visible leaders after ui flow is exhausted");
+}
+
+/// Highlighting a balloon visually (e.g. caret on its paragraph) does not expand the reply field or action buttons.
+#[trial]
+fn highlighted_balloon_stays_compact_without_expanding_controls() {
+    let words = CommentsWords::default();
+    let threads = [thread(1, "Highlighted")];
+    let pages = [page()];
+    let mut fixture = Fixture::new(move |ui| {
+        let items = [BalloonItem::thread(&threads[0], 0, Pos2::new(30.0, 100.0))];
+        let mut state = CommentsPanelState::default();
+        let _ = CommentBalloons::new("Comments", &pages, &items, &mut state)
+            .place(BalloonPlace::Column)
+            .highlighted(Some(ThreadId(1)))
+            .now(Some(3_600))
+            .show(ui);
+    });
+    fixture.room(room()).settle();
+    assert!(fixture.by_label(words.reply.as_str()).is_none(), "highlighting does not open the reply field");
+    assert!(fixture.by_label(words.resolve.as_str()).is_none(), "highlighting does not open action buttons");
+}

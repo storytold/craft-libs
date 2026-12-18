@@ -267,9 +267,13 @@ pub enum CommentEdit {
 }
 
 /// "5 min ago" under a week, then the date; nothing for `then` 0, a message or version that carries no date.
+/// When `now <= 0` (the caller passed no current clock), falls back to the local date instead of "Just now".
 pub(crate) fn age_text(env: &EnvView<'_>, then: i64, now: i64) -> String {
     if then == 0 {
         return String::new();
+    }
+    if now <= 0 {
+        return env.dates().format(DateTime::from_unix(then, TimeZone::Local), DateStyle::DATE);
     }
     let age = now.saturating_sub(then).max(0).unsigned_abs();
     if age < AGE_SHOWN_AS_DATE {
