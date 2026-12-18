@@ -67,9 +67,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   per sample. A cut reads only the face's own tables into memory, on the registry's background loader, and drops them
   once it is made. A new sample whose characters the face's last ready cut holds is drawn from that cut at once, and
   while the cut for a sample with other characters loads the face keeps drawing the text it drew before, so typing a
-  sample never blanks it (the face remembers its last cut in the context's new `FacesCx::faces_state`). On the web,
-  where there is no subsetter, faces of files up to 48 MiB are drawn whole and larger ones are not drawn
-  (storytold/craft-libs#9484).
+  sample never blanks it (the face remembers its last cut in the context's new `FacesCx::faces_state`). The cuts are
+  made with `craft-font-subset` (HarfBuzz, compiled from C++), which craft-font-manager builds only with its new
+  `subset` feature (facade: `font-manager-subset`); `ui` does not turn it on. On the web and in builds without
+  `subset`, faces of files up to 48 MiB are drawn whole and larger ones are not drawn (storytold/craft-libs#9484).
 - A face's registry key carries its file's revision, so a font file saved again is drawn from its new contents once
   the catalog has read it again.
 - New `Catalog::load_single`: a face as a single font in bytes of its own. For a face of a file it reads only the
