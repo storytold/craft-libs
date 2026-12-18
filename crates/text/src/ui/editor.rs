@@ -285,6 +285,10 @@ impl FacesCx for HostCx<'_> {
         self.faces.face(key, &mut || job.take().map(|job| Box::new(job()) as Load))
     }
 
+    fn retry_failed_document_face(&self, key: &str) {
+        self.faces.retry_failed(key);
+    }
+
     fn document_face_bytes(&self, key: &str) -> Option<FaceBytes> {
         self.faces.bytes(key)
     }
@@ -296,6 +300,7 @@ type Load = Box<dyn FnOnce() -> Option<FaceBytes> + Send>;
 /// [`FacesCx`] behind a reference: the editor's context, whose type names the editor's lifetimes.
 trait Faces {
     fn face(&self, key: &str, job: &mut dyn FnMut() -> Option<Load>) -> FaceState;
+    fn retry_failed(&self, key: &str);
     fn bytes(&self, key: &str) -> Option<FaceBytes>;
 }
 
@@ -305,6 +310,10 @@ impl<T: FacesCx> Faces for T {
             let load = job();
             move || load.and_then(|load| load())
         })
+    }
+
+    fn retry_failed(&self, key: &str) {
+        self.retry_failed_document_face(key);
     }
 
     fn bytes(&self, key: &str) -> Option<FaceBytes> {
@@ -1159,4 +1168,42 @@ const EDITOR: craft_behavior::PartKey = craft_behavior::PartKey::new("editor");
 fn byte_range_to_chars(text: &str, bytes: Range<usize>) -> Range<usize> {
     let chars = |at: usize| text[..at.min(text.len())].chars().count();
     chars(bytes.start)..chars(bytes.end)
+}
+
+#[cfg(test)]
+pub(crate) mod face_tests {
+    use super::{FaceBytes, FaceState, FacesCx, HostCx};
+    use craft_ui::testing::trial;
+    use std::cell::Cell;
+
+    #[trial]
+    fn a_host_retry_reaches_the_editors_face_registry() {
+        struct Registry(Cell<bool>);
+
+        impl FacesCx for Registry {
+            fn document_face<L>(&self, _key: &str, _job: impl FnOnce() -> L) -> FaceState
+            where
+                L: FnOnce() -> Option<FaceBytes> + Send + 'static,
+            {
+                if self.0.get() { FaceState::Unavailable } else { FaceState::Loading }
+            }
+
+            fn retry_failed_document_face(&self, key: &str) {
+                if key == "restored" {
+                    self.0.set(false);
+                }
+            }
+
+            fn document_face_bytes(&self, _key: &str) -> Option<FaceBytes> {
+                None
+            }
+        }
+
+        let registry = Registry(Cell::new(true));
+        let host = HostCx { faces: &registry };
+        let ask = || host.document_face("restored", || || None);
+        assert!(matches!(ask(), FaceState::Unavailable));
+        host.retry_failed_document_face("restored");
+        assert!(matches!(ask(), FaceState::Loading));
+    }
 }

@@ -28,6 +28,7 @@ type Load = Box<dyn FnOnce() -> Option<FaceBytes>>;
 struct Loads {
     faces: RefCell<HashMap<String, Option<FaceBytes>>>,
     deferred: bool,
+    fail_then_rescan: RefCell<Option<Arc<Catalog>>>,
     pending: RefCell<HashMap<String, Load>>,
     kept: RefCell<HashMap<TypeId, Box<dyn Any>>>,
 }
@@ -51,6 +52,12 @@ impl FacesCx for Loads {
     where
         L: FnOnce() -> Option<FaceBytes> + Send + 'static,
     {
+        if let Some(catalog) = self.fail_then_rescan.borrow_mut().take() {
+            // The worker failed and a scan finished before this pass returned Loading.
+            self.faces.borrow_mut().insert(key.to_owned(), None);
+            catalog.rescan();
+            return FaceState::Loading;
+        }
         if !self.faces.borrow().contains_key(key) {
             if !self.deferred {
                 let face = job()();
@@ -262,4 +269,16 @@ fn a_ready_preview_survives_a_rescan() -> Option<()> {
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_dir(&dir);
     Some(())
+}
+
+#[trial]
+fn a_scan_during_a_failed_whole_request_allows_a_retry_on_the_next_pass() {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let faces = catalog.add_file(Path::new(SARABUN), Source::Bundled, &Limits::default()).unwrap_or_default();
+    assert!(!faces.is_empty(), "missing test face");
+    let Some(face) = faces.first() else { return };
+    let registry = Loads { fail_then_rescan: RefCell::new(Some(Arc::clone(&catalog))), ..Loads::default() };
+    let ask = || found(&registry, &catalog, Owner::Installed, face, "Hamburg", UNCUT_FILE_MAX, Ask::Draw).map(|f| f.shown);
+    assert!(matches!(ask(), Some(FaceState::Loading)));
+    assert!(matches!(ask(), Some(FaceState::Ready(_))));
 }

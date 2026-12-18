@@ -235,9 +235,10 @@ fn found<'t>(
                     move || load(&catalog, &info, max)
                 })
             };
+            // A scan can finish between submitting a load and observing its failure.
+            let scan = face.path.as_ref().map(|_| (catalog.id(), catalog.completed_scans()));
             let mut shown = ask(&whole);
-            if face.path.is_some() {
-                let scan = (catalog.id(), catalog.completed_scans());
+            if let Some(scan) = scan {
                 let retry = at.faces_state(|loads: &mut WholeLoads| {
                     if matches!(shown, Shown::Ready(_)) {
                         loads.0.remove(&whole);
