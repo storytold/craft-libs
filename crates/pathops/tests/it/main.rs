@@ -6,8 +6,10 @@
 mod common;
 
 mod hostile_params;
+mod limits;
 mod ops;
 mod origins;
+mod outline_stroke;
 mod pathfinder_pinned;
 mod prop_pathops;
 mod props;

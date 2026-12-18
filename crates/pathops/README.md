@@ -81,6 +81,7 @@ pub use kurbo::{Cap, Join};
 pub fn offset_path(path: &PathData, delta: f64, join: Join, miter_limit: f64) -> PathData; // delta < 0 insets
 pub fn try_offset_path(path: &PathData, delta: f64, join: Join, miter_limit: f64) -> Result<PathData, PathOpsError>;
 pub fn outline_stroke(path: &PathData, width: f64, cap: Cap, join: Join, miter_limit: f64) -> PathData;
+pub fn try_outline_stroke(path: &PathData, width: f64, cap: Cap, join: Join, miter_limit: f64) -> Result<PathData, PathOpsError>;
 ```
 
 `outline_stroke` passes the path to `kurbo::stroke` and then normalizes the result, which removes the overlaps at joins. `offset_path` computes `fill ∪ stroke(2|d|)` for a positive offset and `fill − stroke(2|d|)` for a negative one.
@@ -106,7 +107,7 @@ Every boolean, Pathfinder operation, region map and normalization goes through o
 (`try_boolean`, `try_normalize`, `try_unite_all`, …) refuse input it can't sweep with a [`PathOpsError`](src/lib.rs)
 rather than answering with part of the art missing. The others have no error to return: `boolean`, `normalize` and
 `area` answer an empty path or 0, and `unite_all` leaves a refused input out of the union, or answers an empty path
-when the inputs together are refused.
+when the inputs together are refused. `outline_stroke` answers an empty path, and `try_outline_stroke` tells why.
 
 - `NonFinite`: a coordinate is NaN or infinite.
 - `Degenerate`: the coordinates are so large that the sweep's tolerance would pass one unit (`MAX_SWEEP_EPS`), so
@@ -115,7 +116,11 @@ when the inputs together are refused.
 - `OpenPath`: the sweep could not form closed contours from what it was given (open subpaths are closed before it).
 - `TooComplex`: more than [`MAX_SEGMENT_PAIRS`](src/budget.rs) pairs of segments have overlapping bounds. They
   are counted exactly before the sweep, in O(n log n). This bounds what the sweep is given, not how many times the
-  segments cross: a compact path that crosses itself many times can stay under it and still take seconds.
+  segments cross: a compact path that crosses itself many times can stay under it. The sweep itself is held to the
+  thread's [`Limits`](src/limits.rs) (read with `limits`, set for a closure with `with_limits`): past
+  `sweep_work` units of work (`MAX_SWEEP_WORK` by default, several seconds of a release build), `sweep_output` units of
+  output (`MAX_SWEEP_OUTPUT`) or `elements` path elements (`MAX_ELEMENTS`) the operation is `TooComplex` too. A star
+  of 2,001 points whose edges cross about two million times is then refused instead of sweeping for half a minute.
 
 Results are refitted within the precision (`DEFAULT_PRECISION`, unless `try_boolean`, `unite_all_with`,
 `try_unite_all_with` or `pathfinder_with` is given one) and contours thinner than it on average are dropped as slivers
