@@ -184,7 +184,7 @@ struct Job {
     cancelled: Arc<AtomicBool>,
     discard: Arc<PreviewDiscard>,
     wake: Option<Wake>,
-    complete: mpsc::SyncSender<JobResult>,
+    complete: Option<mpsc::SyncSender<JobResult>>,
 }
 type JobResult = std::result::Result<(Instant, Instant, Transfers), String>;
 struct Pending {
@@ -277,7 +277,6 @@ fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool, reservation
                     }
                     let dequeued = Instant::now();
                     let preview = job.preview.take();
-                    let deferred = preview.is_some();
                     let stale = || job.cancelled.load(Ordering::Acquire) || job.discard.0.load(Ordering::Acquire);
                     let compose = || -> Result<_> {
                         let picture = job.images.buffers.foreground().ok_or("missing resident foreground")?;
@@ -291,11 +290,10 @@ fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool, reservation
                         }
                         let rendered = Instant::now();
                         timing.resident(job.enqueued, dequeued, render_start, rendered, transfers);
-                        if deferred && stale() {
+                        // This render succeeded. A retired lane no longer needs
+                        // the composite, but the next lane still needs its worker.
+                        if stale() {
                             return Ok((rendered, rendered, transfers));
-                        }
-                        if !deferred && job.cancelled.load(Ordering::Acquire) {
-                            return Err("cancelled composition".into());
                         }
                         let Some(source) = job.images.buffers.source.as_ref() else {
                             // No video to combine and no timestamp pass. The host
@@ -327,7 +325,7 @@ fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool, reservation
                         }
                         None => job.discard.evaluate(compose),
                     };
-                    if job.complete(result) {
+                    if job.complete(result, &rx) {
                         break;
                     }
                 }
@@ -350,39 +348,7 @@ fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool, reservation
                 if setup.send(Ok(extent)).is_err() {
                     return;
                 }
-                let mut received_bytes = bytes as u64;
-                let mut sent_bytes = 0u64;
-                let mut timing = Timing::new(host.device(), host.queue(), host.timing.clone());
-                let mut effects = None;
-                let mut id = 0u64;
-                while let Ok(job) = rx.recv() {
-                    if job.cancelled.load(Ordering::Acquire) {
-                        continue;
-                    }
-                    let result = job.discard.evaluate(|| {
-                        id = id.checked_add(1).ok_or("request counter exhausted")?;
-                        let key = Request { id, tick: job.tick, revision: job.revision };
-                        let (stack, sent, reply) = protocol::evaluate(&mut reader, &mut pipe, key)?;
-                        sent_bytes = sent_bytes.saturating_add(sent as u64);
-                        received_bytes = received_bytes.saturating_add(reply as u64);
-                        let received = Instant::now();
-                        if job.cancelled.load(Ordering::Acquire) {
-                            return Err("cancelled composition".into());
-                        }
-                        if effects.is_none() {
-                            effects = Some(BufferEffects::new(host.device(), host.queue())?);
-                        }
-                        let stage = effects.as_mut().ok_or("missing GPU stage")?;
-                        let (w, h) = job.size;
-                        timing.record_control(sent_bytes, received_bytes);
-                        let source = job.images.buffers.source.as_ref().ok_or("missing parameter input")?;
-                        timing.submit(|ts| stage.apply_with_timestamps(source, &job.images.buffers.output, w, h, &stack, ts))?;
-                        Ok((received, Instant::now(), Transfers::default()))
-                    });
-                    if job.complete(result) {
-                        break;
-                    }
-                }
+                parameter_jobs(rx, host, bytes, |key| protocol::evaluate(&mut reader, &mut pipe, key));
             })?;
             Some(Arc::new(process))
         }
@@ -391,14 +357,86 @@ fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool, reservation
     Ok(Session { frames: process.is_none(), process, jobs: tx, extent })
 }
 
+fn parameter_jobs(
+    rx: mpsc::Receiver<Job>,
+    host: Host,
+    bytes: usize,
+    mut evaluate: impl FnMut(Request) -> Result<(Vec<crate::BufferEffect>, usize, usize)>,
+) {
+    let mut received_bytes = bytes as u64;
+    let mut sent_bytes = 0u64;
+    let mut timing = Timing::new(host.device(), host.queue(), host.timing.clone());
+    let mut effects = None;
+    let mut id = 0u64;
+    while let Ok(job) = rx.recv() {
+        if job.cancelled.load(Ordering::Acquire) {
+            continue;
+        }
+        let result = job.discard.evaluate(|| {
+            id = id.checked_add(1).ok_or("request counter exhausted")?;
+            let key = Request { id, tick: job.tick, revision: job.revision };
+            let (stack, sent, reply) = evaluate(key)?;
+            sent_bytes = sent_bytes.saturating_add(sent as u64);
+            received_bytes = received_bytes.saturating_add(reply as u64);
+            let received = Instant::now();
+            // The matching reply was consumed. The pipe remains synchronized
+            // and the retired lane needs no GPU submission.
+            if job.cancelled.load(Ordering::Acquire) {
+                return Ok((received, received, Transfers::default()));
+            }
+            if effects.is_none() {
+                effects = Some(BufferEffects::new(host.device(), host.queue())?);
+            }
+            let stage = effects.as_mut().ok_or("missing GPU stage")?;
+            let (w, h) = job.size;
+            timing.record_control(sent_bytes, received_bytes);
+            let source = job.images.buffers.source.as_ref().ok_or("missing parameter input")?;
+            timing.submit(|ts| stage.apply_with_timestamps(source, &job.images.buffers.output, w, h, &stack, ts))?;
+            Ok((received, Instant::now(), Transfers::default()))
+        });
+        if job.complete(result, &rx) {
+            break;
+        }
+    }
+}
+
 impl Job {
-    fn complete(self, result: JobResult) -> bool {
-        let failed = result.is_err();
-        let _ = self.complete.send(result);
-        if let Some(wake) = self.wake {
+    fn complete(mut self, result: JobResult, queue: &mpsc::Receiver<Job>) -> bool {
+        // A genuine failure is terminal even if this lane concurrently retired.
+        // Notify waiting monitors before potentially expensive renderer teardown.
+        let failure = result.as_ref().err().cloned();
+        self.publish(result);
+        if let Some(error) = failure {
+            for mut pending in queue.try_iter() {
+                pending.publish(Err(error.clone()));
+            }
+            return true;
+        }
+        false
+    }
+
+    fn publish(&mut self, result: JobResult) {
+        if let Some(reply) = self.complete.take()
+            && !self.cancelled.load(Ordering::Acquire)
+            && reply.send(result).is_ok()
+            && let Some(wake) = &self.wake
+        {
             wake();
         }
-        failed
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        // Closing the receiver also retires work admitted concurrently with
+        // worker failure. A try_recv drain alone would race the last enqueue.
+        if self.complete.is_some() && !self.cancelled.load(Ordering::Acquire) {
+            // The worker may already be unwinding. A panic in a third-party
+            // wake callback must not cause a second panic from this destructor.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.publish(Err("linked composition worker stopped before completion".into()));
+            }));
+        }
     }
 }
 
@@ -671,21 +709,25 @@ impl Client {
         }
         let (complete, reply) = mpsc::sync_channel(1);
         let start = Instant::now();
-        self.jobs
-            .try_send(Job {
-                enqueued: start,
-                preview,
-                tick,
-                revision,
-                size: (w, h),
-                reuse: self.cached == Some((tick, revision)),
-                images: self.images.clone(),
-                cancelled: self.cancelled.clone(),
-                discard: self.discard.clone(),
-                wake: self.wake.clone(),
-                complete,
-            })
-            .map_err(|_| "composition evaluator unavailable")?;
+        if let Err(rejected) = self.jobs.try_send(Job {
+            enqueued: start,
+            preview,
+            tick,
+            revision,
+            size: (w, h),
+            reuse: self.cached == Some((tick, revision)),
+            images: self.images.clone(),
+            cancelled: self.cancelled.clone(),
+            discard: self.discard.clone(),
+            wake: self.wake.clone(),
+            complete: Some(complete),
+        }) {
+            // No pending request was published. Disconnect the receiver before
+            // dropping the rejected job so it cannot wake the monitor.
+            drop(reply);
+            drop(rejected);
+            return Err("composition evaluator unavailable".into());
+        }
         self.pending = Some(Pending { start, reply, key: (tick, revision) });
         Ok(())
     }
@@ -751,6 +793,147 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
+    fn noop() -> (wgpu::Adapter, wgpu::Device, wgpu::Queue) {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::NOOP;
+        desc.backend_options.noop.enable = true;
+        let instance = wgpu::Instance::new(desc);
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        (adapter, device, queue)
+    }
+
+    #[test]
+    fn dropping_a_rendering_lane_does_not_disconnect_a_queued_foreground() {
+        let (adapter, device, queue) = noop();
+        let (entered, started) = mpsc::channel();
+        let (resume, wait) = mpsc::channel();
+        type Gate = (mpsc::Sender<()>, mpsc::Receiver<()>);
+        static OPEN: std::sync::Mutex<Option<Gate>> = std::sync::Mutex::new(None);
+        *OPEN.lock().unwrap() = Some((entered, wait));
+        let source = Source::Resident {
+            adapter,
+            project: PathBuf::new(),
+            open: |_, _, _, _| {
+                let (entered, wait) = OPEN.lock().unwrap().take().unwrap();
+                let source: FrameSource = (
+                    [8, 8],
+                    Box::new(move |tick, _, _| {
+                        if tick == 1 {
+                            entered.send(()).unwrap();
+                            wait.recv().unwrap();
+                        }
+                        Ok(0)
+                    }),
+                );
+                Ok(Box::new(source))
+            },
+        };
+        let [mut a, mut b]: [Client; 2] =
+            Client::connect_foreground_export_cancellable(Host::new(device, queue), source, true, || false, |_, _| Ok((2, Arc::new(()))))
+                .unwrap()
+                .try_into()
+                .ok()
+                .unwrap();
+        a.begin_foreground_export(1, 0, (8, 8)).unwrap();
+        started.recv_timeout(Duration::from_secs(10)).unwrap();
+        b.begin_foreground_export(2, 0, (8, 8)).unwrap();
+        drop(a);
+        resume.send(()).unwrap();
+        b.finish_cancellable(|| false, |_| {}).unwrap();
+        assert!(b.last_transfers().renderer_gpu_frames > 0);
+    }
+
+    #[test]
+    fn cancelling_during_evaluation_preserves_the_next_lane_unless_the_reply_is_invalid() {
+        let (_, device, queue) = noop();
+        let host = Host::new(device, queue);
+        for invalid_reply in [false, true] {
+            let (jobs, rx) = mpsc::sync_channel(2);
+            let enqueue = |jobs: &mpsc::SyncSender<Job>, tick| {
+                let (complete, reply) = mpsc::sync_channel(1);
+                let cancelled = Arc::new(AtomicBool::new(false));
+                jobs.try_send(Job {
+                    enqueued: Instant::now(),
+                    preview: None,
+                    tick,
+                    revision: 0,
+                    size: (8, 8),
+                    reuse: false,
+                    images: host.allocate(8 * 8 * 16, Arc::new(()), Layout::Parameters).unwrap(),
+                    cancelled: cancelled.clone(),
+                    discard: Arc::default(),
+                    wake: None,
+                    complete: Some(complete),
+                })
+                .unwrap();
+                (cancelled, reply)
+            };
+            let (cancel, first) = enqueue(&jobs, 1);
+            let mut jobs = Some(jobs);
+            let mut reply = None;
+            parameter_jobs(rx, host.clone(), 0, |key| {
+                if key.tick == 1 {
+                    reply = Some(enqueue(&jobs.take().unwrap(), 2).1);
+                    cancel.store(true, Ordering::Release);
+                }
+                let mut echoed = key;
+                if invalid_reply && key.tick == 1 {
+                    echoed.revision += 1;
+                }
+                let line = serde_json::json!({"request": echoed, "stack": []}).to_string() + "\n";
+                protocol::evaluate(&mut line.as_bytes(), &mut Vec::new(), key)
+            });
+            assert_eq!(reply.unwrap().try_recv().unwrap().is_err(), invalid_reply);
+            assert!(first.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn terminal_preview_failure_replies_to_and_wakes_the_queued_monitor() {
+        let (adapter, device, queue) = noop();
+        let source = Source::Resident {
+            adapter,
+            project: PathBuf::new(),
+            open: |_, _, _, _| {
+                let source: FrameSource = ([8, 8], Box::new(|_, _, _| panic!("render after failed input")));
+                Ok(Box::new(source))
+            },
+        };
+        let [mut a, mut b]: [Client; 2] =
+            Client::connect_preview_cancellable(Host::new(device, queue), source, || false, |_, _, _| Ok((2, Arc::new(()))))
+                .unwrap()
+                .try_into()
+                .ok()
+                .unwrap();
+        let (entered, started) = mpsc::channel();
+        let (resume, wait) = mpsc::channel();
+        let (wake_a, ready_a) = mpsc::channel();
+        let (wake_b, ready_b) = mpsc::channel();
+        a.on_preview_ready(move || wake_a.send(()).unwrap());
+        b.on_preview_ready(move || wake_b.send(()).unwrap());
+        a.begin_preview_on_worker(
+            1,
+            0,
+            (8, 8),
+            move |_| {
+                entered.send(()).unwrap();
+                wait.recv().unwrap();
+                false
+            },
+            |_| panic!("display after failed input"),
+        )
+        .unwrap();
+        started.recv_timeout(Duration::from_secs(10)).unwrap();
+        b.begin_preview_on_worker(2, 0, (8, 8), |_| panic!("input after failure"), |_| panic!("display after failure")).unwrap();
+        resume.send(()).unwrap();
+        let error = |lane: &Client, wake: mpsc::Receiver<()>| {
+            wake.recv_timeout(Duration::from_secs(10)).unwrap();
+            lane.pending.as_ref().unwrap().reply.try_recv().unwrap().unwrap_err()
+        };
+        assert_eq!(error(&a, ready_a), error(&b, ready_b));
+    }
+
     #[test]
     fn renderer_keeps_memory_charged_after_the_last_image_and_queue_callback() {
         // The opener is a function pointer. Pass this test's teardown gate to
@@ -766,12 +949,7 @@ mod tests {
             }
         }
         static OPEN: std::sync::Mutex<Option<Gate>> = std::sync::Mutex::new(None);
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = wgpu::Backends::NOOP;
-        desc.backend_options.noop.enable = true;
-        let instance = wgpu::Instance::new(desc);
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let (adapter, device, queue) = noop();
         let (closing, started) = mpsc::channel();
         let (resume, wait) = mpsc::channel();
         *OPEN.lock().unwrap() = Some(Gate { closing, resume: wait });
