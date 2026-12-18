@@ -727,13 +727,41 @@ fn data_control_read_ends_when_the_owner_stops_sending() {
     let (reader, mut writer) = std::io::pipe().unwrap();
     writer.write_all(b"part").unwrap();
     let started = Instant::now();
-    assert_eq!(super::unix::data_control_bytes(&reader, 1024, total, stall), Ok(None));
+    assert_eq!(super::unix::data_control_bytes(&reader, 1024, started + total, stall), Ok(None));
     assert!(started.elapsed() < Duration::from_secs(1));
 
     let (reader, mut writer) = std::io::pipe().unwrap();
     writer.write_all(b"whole").unwrap();
     drop(writer);
-    assert_eq!(super::unix::data_control_bytes(&reader, 1024, total, stall), Ok(Some(b"whole".to_vec())));
+    assert_eq!(super::unix::data_control_bytes(&reader, 1024, Instant::now() + total, stall), Ok(Some(b"whole".to_vec())));
+}
+
+// Every type a read tries waits for the owner until the one end the read set, so an owner that stalls on each of
+// several types holds a paste for one read's limit, not one stall per type.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stalling_owner_holds_a_read_of_several_types_once() {
+    use crate::clipboard::types::{EPS, PDF, PNG, SVG};
+    use std::time::{Duration, Instant};
+
+    let mut state = super::unix::State::new();
+    state.begin_read();
+    let end = state.read_deadline();
+    std::thread::sleep(Duration::from_millis(2));
+    assert_eq!(state.read_deadline(), end);
+    state.end_read();
+
+    let (limit, stall) = (Duration::from_millis(200), Duration::from_millis(150));
+    let mut writers = Vec::new();
+    let started = Instant::now();
+    let end = started + limit;
+    let read = crate::clipboard::backend::first_read(&[SVG, PDF, PNG, EPS, SVG], 1024, |mime| {
+        let (reader, writer) = std::io::pipe().unwrap();
+        writers.push(writer);
+        Ok(super::unix::data_control_bytes(&reader, 1024, end, stall)?.map(|data| Flavor::new(mime.to_owned(), data)))
+    });
+    assert_eq!(read, Ok(None));
+    assert!(started.elapsed() < Duration::from_millis(500), "{:?}", started.elapsed());
 }
 
 // Lookups that share one list of the formats on offer ask the platform for it once, so a deferred

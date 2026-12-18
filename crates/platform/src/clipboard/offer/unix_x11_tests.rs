@@ -1608,7 +1608,7 @@ fn native_file_preparation_survives_removal_and_incremental_reads() {
 fn an_expired_ordered_read_does_not_open_a_content_connection() {
     let mut state = super::State::new();
     state.read_end = Some(Instant::now() - Duration::from_secs(1));
-    assert_eq!(state.read_content(crate::clipboard::SVG, 100, Duration::from_secs(2)), Ok(None));
+    assert_eq!(state.read_content(crate::clipboard::SVG, 100), Ok(None));
     assert!(!state.content.failed(), "the expired read must not try to connect");
     assert!(state.content.opened().is_none());
     state.end_read();

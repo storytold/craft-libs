@@ -223,8 +223,15 @@ impl State {
         self.read_end = None;
     }
 
-    fn read_content(&mut self, target: &str, limit: u64, wait: std::time::Duration) -> Result<Option<Vec<u8>>, ClipboardError> {
-        let end = self.read_end.unwrap_or_else(|| Instant::now() + wait);
+    /// When a transfer from the clipboard's owner gives up: inside a read, the end [`State::begin_read`] set, which
+    /// every type the read tries shares on X11 and Wayland alike, so an owner that stalls holds the read once; outside
+    /// one, [`State::pieces_wait`] from now.
+    pub(super) fn read_deadline(&self) -> Instant {
+        self.read_end.unwrap_or_else(|| Instant::now() + self.pieces_wait())
+    }
+
+    fn read_content(&mut self, target: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+        let end = self.read_deadline();
         if self.first_target.is_none() {
             self.first_target = Some(target.to_owned());
         }
@@ -239,7 +246,7 @@ impl State {
     }
 
     fn content_targets(&mut self) -> (Vec<String>, bool) {
-        let end = self.read_end.unwrap_or_else(|| Instant::now() + self.pieces_wait());
+        let end = self.read_deadline();
         if Instant::now() >= end {
             return (Vec::new(), false);
         }
@@ -494,22 +501,26 @@ pub(super) fn limit_types(mut types: Vec<String>) -> Vec<String> {
     types
 }
 
-/// One Wayland MIME type's bytes, at most `limit` of them.
+/// One Wayland MIME type's bytes, at most `limit` of them, read by [`State::read_deadline`]; `Ok(None)` once that has
+/// passed, as on X11.
 fn wayland_read(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<u8>>, ClipboardError> {
+    let end = state.read_deadline();
+    if Instant::now() >= end {
+        return Ok(None);
+    }
     #[cfg(target_os = "linux")]
     if data_control_types(state).is_none()
         && let Some(wl) = state.wayland_clipboard()
     {
-        return wl.read(mime, limit).map_err(|error| wayland_read_error(error, limit));
+        return wl.read(mime, limit, end).map_err(|error| wayland_read_error(error, limit));
     }
-    let _ = state;
     let (pipe, _) = match get_contents(ClipboardType::Regular, Seat::Unspecified, paste::MimeType::Specific(mime)) {
         Ok(contents) => contents,
         Err(paste::Error::NoSeats | paste::Error::ClipboardEmpty | paste::Error::NoMimeType) => return Ok(None),
         Err(error) => return Err(ClipboardError::Other(error.to_string())),
     };
     #[cfg(target_os = "linux")]
-    return data_control_bytes(pipe, limit, craft_wayland::clipboard::READ_TIMEOUT, craft_wayland::clipboard::READ_STALL_TIMEOUT);
+    return data_control_bytes(pipe, limit, end, craft_wayland::clipboard::READ_STALL_TIMEOUT);
     #[cfg(not(target_os = "linux"))]
     {
         let mut out = Vec::new();
@@ -522,16 +533,16 @@ fn wayland_read(state: &mut State, mime: &str, limit: u64) -> Result<Option<Vec<
 }
 
 /// The bytes a data-control owner sends on `pipe`, at most `limit` of them, read with the `wl_data_device` reader's
-/// limits; `Ok(None)` when it stops sending for `stall` or has not closed the pipe within `total`, so an unfinished
-/// transfer reads as absent, as on X11.
+/// loop; `Ok(None)` when it stops sending for `stall` or has not closed the pipe by `end`, so an unfinished transfer
+/// reads as absent, as on X11.
 #[cfg(target_os = "linux")]
 pub(super) fn data_control_bytes(
     pipe: impl std::os::fd::AsFd,
     limit: u64,
-    total: std::time::Duration,
+    end: Instant,
     stall: std::time::Duration,
 ) -> Result<Option<Vec<u8>>, ClipboardError> {
-    let bytes = craft_wayland::clipboard::read_pipe(pipe, limit, total, stall).map_err(|error| wayland_read_error(error, limit))?;
+    let bytes = craft_wayland::clipboard::read_pipe(pipe, limit, end, stall).map_err(|error| wayland_read_error(error, limit))?;
     if bytes.is_none() {
         log::debug!("the Wayland data-control owner did not finish sending the clipboard's data");
     }
@@ -732,7 +743,7 @@ pub(super) fn read_wayland_text(state: &mut State, limit: u64) -> Option<Result<
         let Some(mime) = TEXT_ALIASES.into_iter().find_map(|alias| offered_name(&types, alias)) else {
             return Some(Ok(None));
         };
-        let bytes = match wl.read(mime, limit) {
+        let bytes = match wl.read(mime, limit, state.read_deadline()) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => return Some(Ok(None)),
             Err(WaylandReadError::TooLarge) => return Some(Err(ClipboardError::TooLarge { limit })),
@@ -758,7 +769,7 @@ pub(super) fn read_wayland_html(state: &mut State, limit: u64) -> Option<Result<
         let Some(mime) = HTML_ALIASES.into_iter().find_map(|alias| offered_name(&types, alias)) else {
             return Some(Ok(None));
         };
-        let bytes = match wl.read(mime, limit) {
+        let bytes = match wl.read(mime, limit, state.read_deadline()) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => return Some(Ok(None)),
             Err(WaylandReadError::TooLarge) => return Some(Err(ClipboardError::TooLarge { limit })),
@@ -798,7 +809,7 @@ pub(super) fn read_wayland_image(state: &mut State, limit: u64) -> Option<Result
         } else {
             return Some(Ok(None));
         };
-        let bytes = match wl.read(mime, MAX_ENCODED_IMAGE_BYTES) {
+        let bytes = match wl.read(mime, MAX_ENCODED_IMAGE_BYTES, state.read_deadline()) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => return Some(Ok(None)),
             Err(WaylandReadError::TooLarge) => return Some(Err(ClipboardError::TooLarge { limit: MAX_ENCODED_IMAGE_BYTES })),
@@ -898,12 +909,7 @@ fn read_offered(
     pick: impl FnOnce(&[String]) -> Option<String>,
 ) -> Result<Option<Vec<u8>>, ClipboardError> {
     read_offered_with(state, offered, content_offered, pick, |state, wayland, target| {
-        if wayland {
-            wayland_read(state, target, limit)
-        } else {
-            let pieces_wait = state.pieces_wait();
-            state.read_content(target, limit, pieces_wait)
-        }
+        if wayland { wayland_read(state, target, limit) } else { state.read_content(target, limit) }
     })
 }
 
@@ -947,10 +953,9 @@ pub(super) fn file_list(state: &mut State, mime: &str, limit: u64) -> Result<Opt
             None => Ok(None),
         };
     }
-    let pieces_wait = state.pieces_wait();
     let (offered, cut) = state.content_targets();
     match x11_target(&offered, cut, mime) {
-        Some(target) => state.read_content(target, limit, pieces_wait),
+        Some(target) => state.read_content(target, limit),
         None => Ok(None),
     }
 }
@@ -968,10 +973,9 @@ pub(super) fn app(state: &mut State, mime: &str, limit: u64, offered: &mut Optio
     if wayland_types(state).is_some() {
         return encoded(state, mime, limit, offered);
     }
-    let pieces_wait = state.pieces_wait();
     let (targets, cut) = state.content_targets();
     match x11_target(&targets, cut, mime) {
-        Some(target) => state.read_content(target, limit, pieces_wait),
+        Some(target) => state.read_content(target, limit),
         None => Ok(None),
     }
 }
