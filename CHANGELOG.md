@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-opc, craft-zip: read a package from a file, and a stored part in place
+
+- `craft_opc::SeekablePackage` reads an OPC package from any `Read + Seek` (a file) instead of its bytes in memory:
+  only the archive's index and the parts asked for are read, so a package larger than memory opens. It has
+  `LazyPackage`'s methods, limits, part-name rules and running total; both readers now share one implementation.
+  `open` takes the most bytes of central directory and end records to read while indexing.
+- `SeekablePackage::stored_range(part)` gives a part stored without compression or encryption as a `StoredRange`
+  (`start`, `len`) of the file, for reading or seeking in place (video and audio a player streams). Nothing is
+  inflated or charged to the total; the range is checked to lie within the file and to match the declared size, and
+  the part's checksum is not verified. A compressed part has none.
+- `craft_zip::SeekableArchive` gains `virtual_entry_name`, `virtual_entry_size` and `read_virtual_index`, as
+  `Archive` has them (a legacy leading `/` accepted, traversal names left out), and `stored_range(index)`.
+
 ### craft-ui-contract, craft-pages: Select All in a list keeps the lead, and a page list can leave it to the app
 
 - Select All on a focused multi-select collection keeps the lead on its row when that row is in the new selection:

@@ -38,6 +38,16 @@ pub fn inspect_seekable<R: Read + Seek>(archive: &mut zip::ZipArchive<R>, max_en
     Ok(())
 }
 
+/// Where an entry stored as it is lies in its archive: [`SeekableArchive::stored_range`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct StoredRange {
+    /// Offset of the entry's first byte from the start of the archive.
+    pub start: u64,
+    /// The entry's length in bytes.
+    pub len: u64,
+}
+
 /// What a [`SeekableArchive`] refuses to exceed. All numbers are the caller's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SeekableLimits {
@@ -55,6 +65,9 @@ pub struct SeekableArchive<R: Read + Seek> {
     zip: zip::ZipArchive<MetadataReader<R>>,
     budget: Budget,
     duplicate_names: Vec<String>,
+    /// The archive's length in bytes, taken when it was opened: [`Self::stored_range`] stays
+    /// within it.
+    archive_len: u64,
 }
 
 const CENTRAL_HEADER: [u8; 4] = *b"PK\x01\x02";
@@ -109,6 +122,7 @@ impl<R: Read + Seek> SeekableArchive<R> {
     /// allocates for the central directory, and indexing is bounded by
     /// [`SeekableLimits::max_metadata_bytes`].
     pub fn open(mut reader: R, limits: SeekableLimits) -> Result<Self, Error> {
+        let archive_len = reader.seek(SeekFrom::End(0)).map_err(|e| Error::NotZip(e.to_string()))?;
         check_entry_count_seekable(&mut reader, limits.max_entries)?;
         let (meta_reader, indexing) = MetadataReader::new(reader, limits.max_metadata_bytes).map_err(|e| Error::NotZip(e.to_string()))?;
         let zip = zip::ZipArchive::new(meta_reader).map_err(|e| Error::NotZip(e.to_string()))?;
@@ -131,7 +145,7 @@ impl<R: Read + Seek> SeekableArchive<R> {
         } else {
             (zip, Vec::new())
         };
-        Ok(Self { zip, budget: Budget::new("archive", limits.max_total_bytes), duplicate_names })
+        Ok(Self { zip, budget: Budget::new("archive", limits.max_total_bytes), duplicate_names, archive_len })
     }
 
     /// The number of distinct entry names.
@@ -222,6 +236,75 @@ impl<R: Read + Seek> SeekableArchive<R> {
         Ok(Some((file.size(), file.compressed_size())))
     }
 
+    /// The name at `index` as a package part name: as [`Archive::virtual_entry_name`] gives it,
+    /// so a legacy writer's leading `/` or `\\` is accepted, while names with traversal
+    /// components, empty names and non-UTF-8 names are `None`.
+    ///
+    /// [`Archive::virtual_entry_name`]: crate::Archive::virtual_entry_name
+    pub fn virtual_entry_name(&mut self, index: usize) -> Result<Option<String>, Error> {
+        let Ok(file) = self.zip.by_index_data(index) else {
+            return Ok(None);
+        };
+        let raw = file.name_raw();
+        let start = raw.iter().position(|b| *b != b'/' && *b != b'\\').unwrap_or(raw.len());
+        if raw[start..].is_empty() || has_traversal_component_bytes(&raw[start..]) {
+            return Ok(None);
+        }
+        // `zip` decodes a non-UTF-8 name as CP437, which would admit a name no writer spelled.
+        let Ok(name) = std::str::from_utf8(raw) else { return Ok(None) };
+        Ok(crate::sanitize_path(name).map(str::to_string))
+    }
+
+    /// The size the entry at `index` declares, when it has a [`Self::virtual_entry_name`]. It is
+    /// a claim, not a measurement.
+    pub fn virtual_entry_size(&mut self, index: usize) -> Result<Option<u64>, Error> {
+        if self.virtual_entry_name(index)?.is_none() {
+            return Ok(None);
+        }
+        let file = self.zip.by_index_data(index).map_err(|error| Error::NotZip(error.to_string()))?;
+        Ok(Some(file.size()))
+    }
+
+    /// Read all bytes of the entry at `index`, when it has a [`Self::virtual_entry_name`], under
+    /// the rules of [`Self::read`].
+    pub fn read_virtual_index(&mut self, index: usize, max: u64) -> Result<Option<Vec<u8>>, Error> {
+        let Some(name) = self.virtual_entry_name(index)? else {
+            return Ok(None);
+        };
+        let mut reader = self.open_at(index, &name, max)?;
+        let mut out = Vec::with_capacity(usize::try_from(reader.declared).unwrap_or(64 * 1024).min(64 * 1024));
+        reader.read_to_end(&mut out).map_err(|e| Error::Entry { name: name.clone(), msg: e.to_string() })?;
+        Ok(Some(out))
+    }
+
+    /// Where the bytes of the entry at `index` lie in the archive, when it has a
+    /// [`Self::virtual_entry_name`] and is stored as it is: not compressed and not encrypted.
+    /// `None` for any other entry, which has to be read through [`Self::open_entry_index`].
+    ///
+    /// The range is read in place, so nothing is charged to [`Self::budget`] and the entry's
+    /// CRC-32 is not checked: a reader of the range gets the archive's bytes, whatever they are.
+    /// The range is checked to lie within the archive and to match the size the entry declares.
+    pub fn stored_range(&mut self, index: usize) -> Result<Option<StoredRange>, Error> {
+        let Some(name) = self.virtual_entry_name(index)? else {
+            return Ok(None);
+        };
+        let file = self.zip.by_index_raw(index).map_err(|e| Error::Entry { name: name.clone(), msg: e.to_string() })?;
+        if file.compression() != zip::CompressionMethod::Stored || file.encrypted() || file.is_dir() {
+            return Ok(None);
+        }
+        let (len, compressed) = (file.size(), file.compressed_size());
+        let start = file.data_start().ok_or_else(|| Error::Entry { name: name.clone(), msg: "no data offset".into() })?;
+        drop(file);
+        if len != compressed {
+            return Err(Error::Entry { name, msg: format!("stored entry declares {len} bytes but takes {compressed}") });
+        }
+        let end = start.checked_add(len).ok_or_else(|| Error::Entry { name: name.clone(), msg: "data range overflows".into() })?;
+        if end > self.archive_len {
+            return Err(Error::Entry { name, msg: format!("data ends at {end}, past the archive's {} bytes", self.archive_len) });
+        }
+        Ok(Some(StoredRange { start, len }))
+    }
+
     /// Do two entries' compressed data ranges overlap?
     pub fn has_overlapping_files(&mut self) -> Result<bool, Error> {
         self.zip.has_overlapping_files().map_err(|e| Error::NotZip(e.to_string()))
@@ -297,6 +380,11 @@ impl<R: Read + Seek> SeekableArchive<R> {
         if has_traversal_component(name) {
             return Ok(None);
         }
+        self.open_at(index, name, max).map(Some)
+    }
+
+    /// The entry at `index`, whose name the caller has already checked; `name` is for errors.
+    fn open_at(&mut self, index: usize, name: &str, max: u64) -> Result<EntryReader<'_, R>, Error> {
         let file = self.zip.by_index(index).map_err(|e| Error::Entry { name: name.to_string(), msg: e.to_string() })?;
         let declared = file.size();
         if declared > max {
@@ -305,7 +393,7 @@ impl<R: Read + Seek> SeekableArchive<R> {
         if declared > self.budget.remaining() {
             return Err(Error::BudgetSpent { name: name.to_string(), limit: self.budget.limit() });
         }
-        Ok(Some(EntryReader { file, budget: &mut self.budget, declared, limit: declared, read: 0, finished: false }))
+        Ok(EntryReader { file, budget: &mut self.budget, declared, limit: declared, read: 0, finished: false })
     }
 
     /// Read all bytes of entry `name` into memory, or `None` when there is no such entry.

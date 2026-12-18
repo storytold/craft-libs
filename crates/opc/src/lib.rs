@@ -4,6 +4,8 @@
 //!
 //! - [`Package`] inflates every part up front, within [`Limits`]. [`LazyPackage`] indexes the
 //!   archive and inflates a part when it is asked for, against a running total.
+//!   [`SeekablePackage`] does the same from a file, and gives a part stored without compression
+//!   as a byte range of it ([`StoredRange`]).
 //! - [`Rels`] and [`ContentTypes`] read `_rels/*.rels` and `[Content_Types].xml`.
 //! - [`resolve`], [`relative`], [`rels_path`] and the other part-name functions.
 //! - [`PackageOut`], [`RelsOut`] and [`ZipOut`] write a package.
@@ -56,8 +58,9 @@ fn zip_error(e: craft_zip::Error) -> Error {
         e => Error::Zip(e.to_string()),
     }
 }
+pub use craft_zip::StoredRange;
 pub use name::{dir_of, file_of, normalize, percent_decode, relative, rels_path, resolve, split_dir};
-pub use read::{LazyPackage, Package, declared_oversized};
+pub use read::{LazyPackage, Package, SeekablePackage, declared_oversized};
 pub use rels::{ContentTypes, Rel, Rels, type_is};
 pub use write::{Compression, PackageOut, RelOut, RelsOut, ZipOut, compression_for, zip_entries};
 
