@@ -11,6 +11,7 @@ pub(crate) mod star_gear;
 pub(crate) mod gradient_fill;
 pub(crate) mod gradient_map;
 pub(crate) mod gradient_overlay;
+pub(crate) mod gradient_swatch;
 
 // draw-connector
 pub(crate) mod connector;

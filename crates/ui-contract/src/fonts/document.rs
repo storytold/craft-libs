@@ -355,6 +355,11 @@ fn begin(ctx: &Context) {
     }
 }
 
+/// What callers of [`DocumentFaces::face`] keep across passes, of type `S` (`FacesCx::faces_state`): a service of its
+/// own, so a caller holding it can ask for faces.
+#[derive(Default)]
+struct Kept<S>(S);
+
 /// The document faces: the families drawn from font files a document names. Reached through `FacesCx`.
 pub(crate) struct DocumentFaces;
 
@@ -428,6 +433,11 @@ impl DocumentFaces {
                 }
             }
         }
+    }
+
+    /// Runs `f` on the context's [`Kept`] state of type `S`, made on first use.
+    pub(crate) fn kept<S: Default + Send + 'static, R>(ctx: &Context, f: impl FnOnce(&mut S) -> R) -> R {
+        memory::with::<Kept<S>, _>(ctx, |kept| f(&mut kept.0))
     }
 
     /// The bytes of the face registered under `key` to be drawn alone, once it is ready.

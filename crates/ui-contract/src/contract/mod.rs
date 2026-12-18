@@ -67,9 +67,9 @@ pub use body::{STRIP_BACK, STRIP_FORWARD};
 pub use body::{WindowKeys, pad_of};
 pub use collection::{
     ActivateOn, BarZoom, CollectionEvent, CollectionProps, CollectionResponse, ColumnAlign, ColumnEvent, ColumnKind, ColumnLayout, ColumnRemove,
-    ColumnRequest, ColumnSort, ColumnSpec, ContextMenuRequest, DragPayload, DragScope, DragSelection, DropAt, DropKind, DropPayload, DropPlace,
-    EdgePress, HeaderMenuRequest, HoverKeys, HoverLead, ItemKeys, LeadOnOpen, LeadSource, ListDrag, OpenChange, PendingDrop, Rename, ReorderMove,
-    ReorderRule, RowHeight, RowPressed, RowPreview, RowState, SelectMode, ShownRow, SpaceAction, ToggleColumn, ToggleEdit,
+    ColumnRequest, ColumnSort, ColumnSpec, ContextMenuRequest, DragPayload, DragPicture, DragScope, DragSelection, DropAt, DropKind, DropPayload,
+    DropPlace, EdgePress, HeaderMenuRequest, HoverKeys, HoverLead, ItemKeys, LeadOnOpen, LeadSource, ListDrag, OpenChange, PendingDrop, Rename,
+    ReorderMove, ReorderRule, RowHeight, RowPressed, RowPreview, RowState, SelectMode, ShownRow, SpaceAction, ToggleColumn, ToggleEdit,
 };
 #[doc(hidden)]
 pub use container::InBar;
@@ -78,7 +78,7 @@ pub use container::InMenu;
 pub use container::{
     BandFill, Bracket, Collapse, ContainerProps, ContentAlign, DragBand, EndRegion, FooterPlace, FooterRegion, Gap, HeaderEdge, HeaderParts,
     HeaderRegion, HeaderRoom, LeastHeight, LeastWidth, MostHeight, Mount, MoveBandCursor, Notch, POPOVER_PAD, POPUP_PAD, Pad, PadEdges, PaneEdge,
-    QuietHeader, Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing, ThemeScope, WrapWidth,
+    PastEnd, QuietHeader, Scroll, ScrollAnchor, ScrollAxes, ScrollIndicator, SectionRhythm, ShellPane, Sizing, ThemeScope, WrapWidth,
 };
 pub use craft_tracked::{PlainData, Revision, Tracked};
 pub use craft_ui_macros::{CommandSet, Component, Pattern, PlainData, Props, register_contract};
@@ -92,11 +92,11 @@ pub use entry::{Entry, step_stop, step_stops};
 pub use footer_slot::FooterSlot;
 pub use group::{GroupHandle, GroupKind, GroupState};
 pub use held::Held;
-pub use hosted::{Hosted, HostedKey, Hosting};
+pub use hosted::{Hosted, HostedKey, Hosting, HostingBody};
 pub use items::{item_node, item_node_in};
 pub use items::{lead_position, lead_slack};
 // PLAN: assumed items::cancel_rename<K>(ctx: &Context, collection: Id) (panels-w12)
-pub use items::{ColumnCommands, SweepApply, SweepStep, cancel_rename, item_part_open, rename_pending, request_rename, section_part};
+pub use items::{ColumnCommands, SweepApply, SweepStep, cancel_rename, commit_rename, item_part_open, rename_pending, request_rename, section_part};
 #[doc(hidden)]
 pub use items::{RowToggle, put_toggle_names};
 pub use items::{measure_item, show_item, show_item_in_flow};
@@ -105,7 +105,7 @@ pub use label::colon_of;
 pub use label::{
     AfterInk, CaptionAlign, CaptionColon, CaptionColumn, CaptionInk, CellWidth, FieldLabelRole, FieldLayout, FormControls, FormLabelColumn,
     GlyphColon, GlyphLabel, HeadCaptionColon, InsideLabel, InspectorLabelColumn, LabelGap, LabelKind, LabelPress, LabelScheme, LinkLabelInk,
-    LinkLabelUnderline, Scrub, SideLabel, UncaptionedRows,
+    LinkLabelUnderline, Scrub, SideLabel, UncaptionedRows, child_inset,
 };
 pub use lazy::Lazy;
 #[doc(hidden)]
@@ -933,6 +933,16 @@ pub trait Collection: Component + HasProps + Meta<Shape = shape::Items> {
     /// Paints in the rows' space over the rows, where the `over` body parts lie, as `paint_body_under` paints under them.
     fn paint_body_over(&mut self, _ui: &mut PaintUi<'_>, _cx: &Cx<'_, Self>) {}
 
+    /// Whether the collection has a body below its last row ([`Collection::show_tail_body`]). None by default.
+    fn has_tail_body(&self) -> bool {
+        false
+    }
+
+    /// Shows the body below the last row, or below the empty state, in the rows' space: it scrolls and clips with the
+    /// rows, its stops follow theirs, and its keys are its own. Its height is part of the content, measured as shown;
+    /// it does not count toward `max_rows`. Called while `has_tail_body` is true.
+    fn show_tail_body(&mut self, _ui: &mut Ui) {}
+
     /// The empty state at the rect the item step placed. The default shows `CollectionProps::empty`.
     fn empty(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         if let Some(text) = self.items().empty.clone() {
@@ -997,7 +1007,7 @@ pub trait ShowContainer: Container + sealed::ShowContainer {
     /// the body, header, footer and end regions run once in an invisible sizing pass, laid out as `show` lays them
     /// out. The size comes from this pass's content alone; along an axis the body scrolls on it is at most the room.
     fn measure_in<R>(&mut self, ui: &Ui, proposal: Proposal, mut body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R) -> Vec2 {
-        run::measure_container(self, ui, proposal, &mut body)
+        run::measure_container(self, ui, proposal, &mut body, None, None)
     }
 
     /// Measures with the supplied environment when the caller has no parent `Ui`. The proposal supplies the room;
@@ -1019,7 +1029,7 @@ pub trait ShowContainer: Container + sealed::ShowContainer {
             crate::runtime::egui::memory::unique("craft_ui::container_measure"),
             egui::UiBuilder::new().max_rect(Rect::from_min_size(Pos2::ZERO, room)).invisible(),
         );
-        crate::runtime::env::Env::run_in(&mut ui, env.clone(), |ui| run::measure_container(self, ui, proposal, &mut body))
+        crate::runtime::env::Env::run_in(&mut ui, env.clone(), |ui| run::measure_container(self, ui, proposal, &mut body, None, None))
     }
 
     /// The container id the next [`show`](Self::show) of the container in `ui` takes (its body's `BodyCx::id` is
