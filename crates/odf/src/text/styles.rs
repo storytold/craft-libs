@@ -130,8 +130,7 @@ fn underline_kind(a: &Attrs) -> Underline {
 /// attributes), into `x`.
 fn script_properties(a: &Attrs, x: &mut craft_wordmodel::props::CharProps, faces: &HashMap<String, String>) {
     let family = |fam: &str, name: &str| {
-        let v = get(a, fam).or_else(|| get(a, name).map(|n| faces.get(n).map_or(n, String::as_str)))?;
-        let (v, _) = first_family(v);
+        let v = named_family(a, fam, name, faces)?;
         (!v.is_empty() && v.len() <= model::MAX_FONT_NAME).then_some(v)
     };
     if let Some(f) = family("style:font-family-asian", "style:font-name-asian") {
@@ -874,10 +873,20 @@ pub(super) fn column_sep(a: &Attrs) -> bool {
     get(a, "style:style") != Some("none")
 }
 
-/// The font family `a` names: `fo:font-family`, else the family of the font face `style:font-name`
-/// names (ODF 1.3 §20.194, §16.23), else that name itself.
-fn family_of<'a>(a: &'a Attrs, faces: &'a HashMap<String, String>) -> Option<&'a str> {
-    get(a, "fo:font-family").or_else(|| get(a, "style:font-name").map(|n| faces.get(n).map_or(n, String::as_str)))
+/// The font family `a` names: the first family of its `fo:font-family` list, else the family of
+/// the font face `style:font-name` names (ODF 1.3 §20.194, §16.23), else that name itself.
+fn family_of(a: &Attrs, faces: &HashMap<String, String>) -> Option<String> {
+    named_family(a, "fo:font-family", "style:font-name", faces)
+}
+
+/// The font family `a` names in its font family list `list` (its first family), else in its font
+/// face name `face`: that face's family, already one whole name (`Styles::faces` holds each
+/// face's first family, so it is not read as a list again), else the name itself.
+fn named_family(a: &Attrs, list: &str, face: &str, faces: &HashMap<String, String>) -> Option<String> {
+    match get(a, list) {
+        Some(list) => Some(first_family(list).0),
+        None => get(a, face).map(|n| faces.get(n).map_or(n, String::as_str).trim().to_string()),
+    }
 }
 
 /// A bullet level's own `style:text-properties` (in `text:list-level-style-bullet`), in `list`'s
@@ -885,37 +894,47 @@ fn family_of<'a>(a: &'a Attrs, faces: &'a HashMap<String, String>) -> Option<&'a
 fn level_font(list: &mut Option<(String, Vec<ListLevel>)>, at: Option<usize>, a: &Attrs, faces: &HashMap<String, String>) {
     let label = list.as_mut().zip(at).and_then(|((_, v), i)| v.get_mut(i)).and_then(|slot| slot.label.as_mut());
     if let Some(label) = label.filter(|l| l.format == NumFormat::Bullet) {
-        label.set_font(family_of(a, faces).map(|f| first_family(f).0).as_deref());
+        label.set_font(family_of(a, faces).as_deref());
     }
 }
 
-/// The first family of a font family list (`fo:font-family`, `svg:font-family`: XSL 1.1 §7.9.2,
-/// CSS 2 §15.3), and the rest of the list after its comma. A quoted family is one name, commas
-/// and all, without its quotes and backslash escapes (as [`super::writer::quoted_family`] writes
-/// it); an unquoted one ends at the first comma.
+/// The first family of a font family list (`fo:font-family`, `svg:font-family`: XSL 1.1 §7.9.2),
+/// and the rest of the list after its comma, read as LibreOffice reads it (and writes it): the
+/// list ends at a comma outside quotes, and a family in a pair of quotes is the text between
+/// them. A quote has no escape (LibreOffice 26.8 keeps `'O\'Brien'` as `O\'Brien` and
+/// `'\41 BC'` as `\41 BC`): a backslash is a character of the name, and so is a quote that does
+/// not close the family before a comma (`'O'Brien Sans'`, as LibreOffice writes it, and
+/// `"O'Brien, Sans"`). [`super::writer::quoted_family`] writes a name so. A quote left open
+/// reads as unquoted.
 pub(super) fn first_family(list: &str) -> (String, &str) {
-    let list = list.trim_start();
-    if let Some(quote) = list.chars().next().filter(|c| matches!(c, '\'' | '"')) {
-        let mut name = String::new();
-        let mut chars = list.char_indices().skip(1);
-        while let Some((i, c)) = chars.next() {
-            match c {
-                '\\' => name.extend(chars.next().map(|(_, c)| c)),
-                c if c == quote => {
-                    let rest = list.get(i + c.len_utf8()..).unwrap_or("").trim_start();
-                    return (name.trim().to_string(), rest.strip_prefix(',').unwrap_or(rest));
-                }
-                c => name.push(c),
+    let mut open = None;
+    let mut comma = None;
+    for (i, c) in list.char_indices() {
+        match (c, open) {
+            ('\'' | '"', None) => open = Some(c),
+            (c, Some(q)) if c == q => open = None,
+            (',', None) => {
+                comma = Some(i);
+                break;
             }
+            _ => {}
         }
-        // Never closed: read as unquoted.
     }
-    let (first, rest) = list.split_once(',').unwrap_or((list, ""));
-    (first.trim().trim_matches(['\'', '"']).to_string(), rest)
+    let (first, rest) = match comma {
+        Some(i) => (list.get(..i).unwrap_or(""), list.get(i + 1..).unwrap_or("")),
+        None if open.is_some() => list.split_once(',').unwrap_or((list, "")),
+        None => (list, ""),
+    };
+    let first = first.trim();
+    let name = match first.chars().next() {
+        Some(q @ ('\'' | '"')) if first.len() > 1 && first.ends_with(q) => first.get(1..first.len() - 1).unwrap_or(""),
+        _ => first.trim_matches(['\'', '"']),
+    };
+    (name.trim().to_string(), rest)
 }
 
 fn default_font(a: &Attrs, faces: &HashMap<String, String>) -> Option<String> {
-    let (family, _) = first_family(family_of(a, faces)?);
+    let family = family_of(a, faces)?;
     (!family.is_empty() && !model::is_mono(&family)).then_some(family)
 }
 
@@ -981,7 +1000,6 @@ fn text_properties(a: &Attrs, style: &mut StyleInfo, faces: &HashMap<String, Str
         style.relative_size = get(a, "style:font-size-rel").and_then(length).filter(|size| size.is_finite());
     }
     if let Some(family) = family_of(a, faces) {
-        let (family, _) = first_family(family);
         // A monospaced font keeps its name (it is not "code" here, which would be Courier New).
         if !family.is_empty() {
             fmt.font = model::kept_font(&family);

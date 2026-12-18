@@ -547,8 +547,10 @@ fn a_bullet_font_keeps_its_whole_name() {
     for (family, want) in [
         ("'ACME, Symbols'", "ACME, Symbols"),
         ("&quot;O'Neil Dings&quot;, Symbol", "O'Neil Dings"),
-        (r"'Back\\slash Dings'", r"Back\slash Dings"),
-        (r"'It\'s Dings'", "It's Dings"),
+        // As LibreOffice writes them: an apostrophe inside apostrophes unescaped, and a backslash
+        // a character of the name (a quoted family has no escapes).
+        ("'O'Neil Dings'", "O'Neil Dings"),
+        (r"'Back\slash Dings'", r"Back\slash Dings"),
         ("Wingdings, Symbol", "Wingdings"),
         ("'Wing Dings', serif", "Wing Dings"),
     ] {

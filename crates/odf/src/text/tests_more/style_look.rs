@@ -110,7 +110,7 @@ fn a_font_name_with_a_comma_or_a_quote_survives_a_save() {
     let content = format!(
         r#"<office:document-content {NS_T}><office:body><office:text><text:p>x</text:p></office:text></office:body></office:document-content>"#
     );
-    for name in ["ACME, Sans", "O'Neil Sans", r"Back\slash Sans", r#"Say "Hi" Sans"#] {
+    for name in ["ACME, Sans", "O'Neil Sans", "O'Neil, Sans", r"Back\slash Sans", r#"Say "Hi" Sans"#] {
         let mut d = import(&package(&content, None)).unwrap();
         let named = Some(name.to_string());
         let props = CharProps { font: named.clone(), font_ea: named.clone(), font_cs: named, ..Default::default() };
@@ -122,8 +122,10 @@ fn a_font_name_with_a_comma_or_a_quote_survives_a_save() {
     }
 }
 
-/// A font family list's first family: a quoted one is one name, commas and all, and a quote left
-/// open reads as unquoted.
+/// A font family list's first family, as LibreOffice reads it: a quoted one is one name, commas
+/// and all; a quote has no escape, so a backslash is part of the name; and a quote left open
+/// reads as unquoted. LibreOffice 26.8 read each of these so (`soffice --convert-to fodt`), and
+/// writes an apostrophe inside apostrophes unescaped (`'O'Brien Sans'`).
 #[test]
 fn a_font_family_list_gives_its_first_family() {
     for (list, family, rest) in [
@@ -131,9 +133,58 @@ fn a_font_family_list_gives_its_first_family() {
         ("Arial", "Arial", ""),
         (" 'ACME, Sans' , serif", "ACME, Sans", " serif"),
         (r#""O'Neil Sans""#, "O'Neil Sans", ""),
-        (r"'It\'s \\ Sans'", r"It's \ Sans", ""),
+        (r#""O'Neil, Sans", serif"#, "O'Neil, Sans", " serif"),
+        ("'O'Brien Sans'", "O'Brien Sans", ""),
+        (r"'O\'Brien Sans'", r"O\'Brien Sans", ""),
+        (r"'Back\slash Sans'", r"Back\slash Sans", ""),
+        (r"'Back\\slash Sans'", r"Back\\slash Sans", ""),
+        (r"'\41 BC'", r"\41 BC", ""),
         ("'Open, sans", "Open", " sans"),
     ] {
         assert_eq!(crate::text::styles::first_family(list), (family.to_string(), rest), "{list}");
     }
+}
+
+/// A font family is written so LibreOffice reads the same name back (it has no escapes: a name
+/// with an apostrophe goes in double quotes), and so is this reader ([`first_family`]).
+///
+/// [`first_family`]: crate::text::styles::first_family
+#[test]
+fn a_font_family_is_written_as_libreoffice_reads_it() {
+    for (name, written) in [
+        ("Arial", "'Arial'"),
+        ("ACME, Sans", "'ACME, Sans'"),
+        ("O'Brien Sans", "&quot;O&apos;Brien Sans&quot;"),
+        ("O'Brien, Sans", "&quot;O&apos;Brien, Sans&quot;"),
+        (r#"Say "Hi" Sans"#, "'Say &quot;Hi&quot; Sans'"),
+        (r"Back\slash Sans", r"'Back\slash Sans'"),
+    ] {
+        let quoted = crate::text::writer::quoted_family(name);
+        assert_eq!(quoted, written, "{name}");
+        let attr = quoted.replace("&apos;", "'").replace("&quot;", "\"");
+        assert_eq!(crate::text::styles::first_family(&attr), (name.to_string(), ""), "{name}");
+    }
+}
+
+/// A font face named with a comma (`svg:font-family="'ACME, Symbols'"`) keeps its whole name
+/// where a style names it only by its face (`style:font-name`): the default font, a run's font in
+/// each script and a bullet's font alike.
+#[test]
+fn a_font_face_named_with_a_comma_keeps_its_whole_name() {
+    const SVG: &str = r#"xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0""#;
+    let faces = r#"<office:font-face-decls><style:font-face style:name="F" svg:font-family="'ACME, Symbols'"/></office:font-face-decls>"#;
+    let styles = format!(
+        r#"<office:document-styles {NS_T} {SVG}>{faces}<office:styles><style:default-style style:family="paragraph"><style:text-properties style:font-name="F"/></style:default-style></office:styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T} {SVG}>{faces}<office:automatic-styles><style:style style:name="T" style:family="text"><style:text-properties style:font-name="F" style:font-name-asian="F" style:font-name-complex="F"/></style:style><text:list-style style:name="L"><text:list-level-style-bullet text:level="1" text:bullet-char="✓"><style:text-properties style:font-name="F"/></text:list-level-style-bullet></text:list-style></office:automatic-styles><office:body><office:text><text:list text:style-name="L"><text:list-item><text:p><text:span text:style-name="T">x</text:span></text:p></text:list-item></text:list></office:text></office:body></office:document-content>"#
+    );
+    let d = import(&package(&content, Some(&styles))).unwrap();
+    let name = Some("ACME, Symbols");
+    assert_eq!(d.styles.default_chr.font.as_deref(), name, "the default font");
+    let p = d.body[0].as_para().unwrap();
+    let run = p.runs.iter().map(|r| &r.props).find(|r| r.font_ea.is_some()).expect("the run");
+    assert_eq!((run.font.as_deref(), run.font_ea.as_deref(), run.font_cs.as_deref()), (name, name, name), "the run's fonts");
+    let n = p.props.numbering.expect("a list item");
+    assert_eq!(d.numbering.level(n.num, n.level).unwrap().chr.font.as_deref(), name, "the bullet's font");
 }

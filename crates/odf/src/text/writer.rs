@@ -65,11 +65,20 @@ pub(super) fn x(s: &str) -> String {
 }
 
 /// `name` as one family of a font family list (`fo:font-family`, `svg:font-family`: XSL 1.1
-/// §7.9.2, CSS 2 §15.3), ready for an attribute value: in quotes, its backslashes and quotes
-/// escaped, so a name with a comma or a quote stays one whole name
-/// ([`super::styles::first_family`] reads it back), and escaped for XML ([`x`]).
+/// §7.9.2), ready for an attribute value and escaped for XML ([`x`]): in quotes, so a name with a
+/// comma stays one whole name. LibreOffice reads a quoted family without escapes
+/// ([`super::styles::first_family`] reads it as LibreOffice does), so the name goes in quotes it
+/// has none of where it can (apostrophes, or double quotes for a name with an apostrophe: valid
+/// CSS too, for other readers), else in whichever quotes read back as it. A name no quotes can
+/// hold whole (both quotes and a comma, so that LibreOffice would read it cut short in either)
+/// is written in apostrophes, as LibreOffice writes it.
 pub(super) fn quoted_family(name: &str) -> String {
-    format!("'{}'", x(&name.replace('\\', "\\\\").replace('\'', "\\'")))
+    let reads_back = |&q: &char| super::styles::first_family(&format!("{q}{name}{q}")) == (name.to_string(), "");
+    let quotes = if name.contains('\'') { ['"', '\''] } else { ['\'', '"'] };
+    match quotes.into_iter().find(reads_back) {
+        Some('"') => format!("&quot;{}&quot;", x(name)),
+        _ => format!("'{}'", x(name)),
+    }
 }
 
 pub(super) const NS: &str = concat!(
