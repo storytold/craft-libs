@@ -115,7 +115,11 @@ when the inputs together are refused.
 - `OpenPath`: the sweep could not form closed contours from what it was given (open subpaths are closed before it).
 - `TooComplex`: more than [`MAX_SEGMENT_PAIRS`](src/budget.rs) pairs of segments have overlapping bounds. They
   are counted exactly before the sweep, in O(n log n). This bounds what the sweep is given, not how many times the
-  segments cross: a compact path that crosses itself many times can stay under it and still take seconds.
+  segments cross: a compact path that crosses itself many times can stay under it. The sweep itself is held to the
+  thread's [`Limits`](src/limits.rs) (read with `limits`, set for a closure with `with_limits`): past
+  `sweep_work` units of work (`MAX_SWEEP_WORK` by default, a few seconds of a release build), `sweep_output` units of
+  output (`MAX_SWEEP_OUTPUT`) or `elements` path elements (`MAX_ELEMENTS`) the operation is `TooComplex` too. A star
+  of 2,001 points whose edges cross about two million times is then refused instead of sweeping for half a minute.
 
 Results are refitted within the precision (`DEFAULT_PRECISION`, unless `try_boolean`, `unite_all_with`,
 `try_unite_all_with` or `pathfinder_with` is given one) and contours thinner than it on average are dropped as slivers
