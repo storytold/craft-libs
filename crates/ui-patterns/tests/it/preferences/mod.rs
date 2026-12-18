@@ -3,6 +3,7 @@
 
 pub(crate) mod alt_keys;
 pub(crate) mod classic;
+pub(crate) mod color_row;
 pub(crate) mod description;
 pub(crate) mod help;
 pub(crate) mod live;
