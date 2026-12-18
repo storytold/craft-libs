@@ -1,7 +1,7 @@
 //! The update dialogs on the dialog host and the `Updater` that feeds them: defaults and keys, startup order,
 //! the check dialog's states, the install flow and the launcher's version choice.
 
-use craft_host::{AppInfo, Host};
+use craft_host::{AppInfo, Host, InlineJobs};
 use craft_ui::dialog::{DialogHost, DialogResult, dialog_id};
 use craft_ui::testing::{Fixture, trial};
 use craft_update::pins::{Pins, VersionTrack};
@@ -22,7 +22,13 @@ fn newer() -> Release {
 }
 
 fn photocraft() -> craft_host::HostBuilder {
-    Host::builder(AppInfo { id: "photocraft", name: "PhotoCraft", version: "1.0" })
+    trial_host(AppInfo { id: "photocraft", name: "PhotoCraft", version: "1.0" })
+}
+
+/// A host for `info` whose jobs run inline: `AppIcon` rasterises the icon as a host job, and on the default thread
+/// jobs that raster can land after `Fixture::settle` has stopped, so the frame shows no icon.
+fn trial_host(info: AppInfo) -> craft_host::HostBuilder {
+    Host::builder(info).jobs(Arc::new(InlineJobs))
 }
 
 /// A fixture running `dialogs` every pass for an app named PhotoCraft.
@@ -459,7 +465,7 @@ fn the_updaters_prompt_shows_the_apps_icon_and_accent() {
     let branded: &'static craft_update::app::App =
         Box::leak(Box::new(craft_update::app::App { icon_png: Some(icon), accent: Some([0xb7, 0x02, 0x28]), ..craft_update::suite::PDFCRAFT }));
     let shown = |app: &'static craft_update::app::App| {
-        let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0.23.0" }).build();
+        let host = trial_host(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0.23.0" }).build();
         let (mut fixture, dialogs) = rig_for(DialogHost::new(), host);
         let mut u = Updater::new(app, "0.23.0").with_source(Arc::new(|| Ok(Some(newer())))).with_pins_path(no_pins());
         u.check_now();
@@ -494,7 +500,7 @@ fn a_check_dialog_drawn_before_the_updater_runs_takes_its_icon() {
     dialog.set_status(Status::UpToDate);
     let mut dialogs = DialogHost::new();
     dialogs.open(dialog);
-    let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0.23.0" }).build();
+    let host = trial_host(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0.23.0" }).build();
     let (mut fixture, dialogs) = rig_for(dialogs, host);
     assert!(fixture.texts().iter().any(|t| t.text == "P"), "before the updater runs: the initial");
     let mut u = Updater::new(branded, "0.23.0").with_pins_path(no_pins());
