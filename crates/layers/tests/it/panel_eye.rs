@@ -204,6 +204,30 @@ fn the_hosts_eye_fill_marks_shown_layers_only() {
     assert_empty_outline(&mut fixture, hidden);
 }
 
+/// A pale host fill must not hide the eye, even in a theme whose foreground is light.
+#[trial]
+fn the_eye_contrasts_with_light_and_dark_host_fills() {
+    for fill in [Color32::WHITE, Color32::BLACK] {
+        let mut tree = FakeLayers::default();
+        tree.add(None, LayerInfo::new("Shown", LayerKind::Pixel), false);
+        let tree = Tracked::new(tree);
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = LayersPanel::new(&tree).eye_fill(craft_ui::style::DataColor::new(fill)).show(ui);
+        });
+        fixture.room(Vec2::new(420.0, 560.0)).theme(Mode::Light, Contrast::Standard);
+        fixture.settle();
+        let eye = fixture.by_label("Visibility Shown").expect("a visibility toggle").rect;
+        let ink = shapes_in(&mut fixture, eye)
+            .into_iter()
+            .find_map(|shape| match shape {
+                Shape::Mesh(mesh) => mesh.vertices.first().map(|vertex| vertex.color),
+                _ => None,
+            })
+            .expect("a visible eye");
+        assert!(craft_theme::contrast_ratio(ink.into(), fill.into()) >= 3.0, "eye {ink:?} against {fill:?}");
+    }
+}
+
 /// The host's selected edge marks the selected rows and no other (#1334)
 #[trial]
 fn the_hosts_selected_edge_marks_the_selected_rows_only() {
