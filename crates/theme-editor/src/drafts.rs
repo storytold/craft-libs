@@ -10,6 +10,7 @@
 
 use crate::session::RestoredCompanion;
 use crate::{Companion, CompanionFile, CompanionSource, SessionKey, Sessions, ThemeSession, ThemeSource};
+use craft_host::time::Instant;
 use craft_host::{Files, Jobs};
 use craft_theme::format;
 use craft_theme_store::FileStamp;
@@ -19,7 +20,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
-use web_time::Instant;
 
 mod backend;
 use backend::{Backend, SettingsBox};
