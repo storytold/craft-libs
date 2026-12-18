@@ -209,8 +209,8 @@ impl Component for AddBesideHandles<'_> {
             radius: tokens.shape.radius.surface,
             accent: cx.color(tokens.color.accent.solid),
             fill: cx.color(tokens.color.surface.raised),
-            hot_fill: cx.color(tokens.color.accent.solid),
-            hot_plus: cx.color(tokens.color.text.on_accent),
+            hot_fill: cx.color(tokens.color.accent.strong),
+            hot_plus: cx.color(tokens.color.text.on_strong),
         }
     }
 
