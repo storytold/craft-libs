@@ -142,7 +142,7 @@ pub struct Metadata {
     /// Copyright info URL (`xmpRights:WebStatement`).
     pub copyright_url: Option<String>,
     pub title: Option<String>,
-    /// Short editorial summary (`photoshop:Headline`, IPTC-IIM 2:105).
+    /// Short editorial summary (XMP `photoshop:Headline` read/write; IPTC-IIM 2:105 read-only).
     pub headline: Option<String>,
     pub caption: Option<String>,
     /// Accessibility text (`Iptc4xmpCore:AltTextAccessibility`).
