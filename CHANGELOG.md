@@ -7,17 +7,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 ### craft-scraft-format: default group attributes
 
 - `Session::group_attribute_defaults: Option<Vec<String>>`: the attributes a new mix group links. `None` is the app's
-  built-in set. `Group::use_defaults: bool`: the group links those defaults and follows them when they change, while
-  its `attributes` still hold the set it links, for older readers (storytold/soundcraft#2230). `Session::to_json`
-  writes a following group with the session defaults as its `attributes` (when the defaults are set), whatever its
-  own list held.
+  built-in set. `Group::use_defaults: bool`: the group links those defaults and follows them when they change
+  (storytold/soundcraft#2230). In memory a following group's `attributes` is left as it was and may be out of date.
+  When the session defaults are set, every writer saves a following group with them as its `attributes`, whatever
+  its own list held, so the file lists what each group links; with `None` the group's own list is written. Defaults
+  read from a file are cut to at most 64 distinct names of at most 256 characters each.
 - Both are skipped when unset (`None`, `false`), so a session that uses neither saves exactly as before and keeps
   declaring 1, 2 with an instrument route, or 3 with MXF or external media. A session using either new field declares `format_version` 5
   (`Session::FORMAT_VERSION` is now 5; v4 is reserved for the basic folder track kind, craft-libs#7273), so readers up to v4 refuse it with `SessionError::Version` instead of opening
   it and dropping the fields on their next save.
 - Breaking: `Group` and `Session` gain public fields, so struct literals and exhaustive destructuring patterns of
   them need the new field. Affected app: SoundCraft (a `Group` literal in `crates/engine/src/cmd/track.rs`, and an
-  exhaustive `Session` pattern in `crates/engine/src/dirty.rs`).
+  exhaustive `Session` pattern in `crates/engine/src/dirty.rs`). There is no additive form: the file is these
+  structs' serde form, so new saved data needs a new field, and marking them `#[non_exhaustive]` instead would break
+  every struct literal outside this crate too.
 
 ### craft-ui-canvas: a raster display that samples without filtering
 

@@ -886,9 +886,9 @@ impl Session {
 
     // ---- persistence ---------------------------------------------------------------------
 
-    /// Serialize the session. A group that follows the session's default attributes is written
-    /// with those defaults as its `attributes`, so a reader that ignores `use_defaults` links what
-    /// this one does.
+    /// Serialize the session. When the session's default attributes are set, a group that follows
+    /// them is written with those defaults as its `attributes`, so the file lists what each group
+    /// links. The session itself is not changed.
     pub fn to_json(&self) -> Result<String, SessionError> {
         serde_json::to_string_pretty(&self.as_saved()).map_err(|e| SessionError::Format(e.to_string()))
     }
@@ -1040,6 +1040,14 @@ impl Session {
         self.busses.iter_mut().for_each(|b| truncate_chars(&mut b.name, MAX_NAME_CHARS));
         self.outputs.iter_mut().for_each(|o| truncate_chars(&mut o.name, MAX_NAME_CHARS));
         self.groups.iter_mut().for_each(|g| truncate_chars(&mut g.name, MAX_NAME_CHARS));
+        // Saving writes the defaults into every following group, so a file's list is cut to
+        // names that can be drawn, each once, and no more than a group could link.
+        if let Some(defaults) = &mut self.group_attribute_defaults {
+            defaults.iter_mut().for_each(|a| truncate_chars(a, MAX_NAME_CHARS));
+            let mut seen = std::collections::HashSet::new();
+            defaults.retain(|a| seen.insert(a.clone()));
+            defaults.truncate(MAX_GROUP_ATTRIBUTE_DEFAULTS);
+        }
         self.sources.iter_mut().for_each(|s| truncate_chars(&mut s.name, MAX_NAME_CHARS));
         // A room tone must play part of a source the session still lists.
         self.room_tone = self.room_tone.and_then(|t| self.sources.iter().find(|s| s.id == t.source).and_then(|s| t.sanitized(s.frames)));
@@ -1083,6 +1091,9 @@ impl Session {
 pub const MAX_NAME_CHARS: usize = 256;
 /// The most characters kept of a comment read from a file.
 pub const MAX_COMMENT_CHARS: usize = 4096;
+/// The most session default group attributes kept from a file. A group links a handful of named
+/// controls (volume, mute, solo, …), and saving copies the defaults into every following group.
+const MAX_GROUP_ATTRIBUTE_DEFAULTS: usize = 64;
 
 /// Cut `s` to at most `max` characters.
 pub fn truncate_chars(s: &mut String, max: usize) {
@@ -1504,7 +1515,7 @@ mod tests {
     }
 
     /// A following group is written with the session defaults as its attributes, whatever its
-    /// own list held, so an older reader links what this one does. The session is not changed.
+    /// own list held, so the file lists what each group links. The session is not changed.
     #[test]
     fn a_following_group_is_saved_with_the_defaults_as_its_attributes() {
         let mut s = Session { group_attribute_defaults: Some(vec!["solo".into()]), ..Session::default() };
@@ -1525,6 +1536,32 @@ mod tests {
         reread.group_attribute_defaults = Some(Vec::new());
         let empty = Session::from_json(&reread.to_json().unwrap()).unwrap();
         assert_eq!(empty.groups.iter().find(|g| g.id == following).map(|g| g.attributes.len()), Some(0));
+    }
+
+    /// Defaults read from a file are copied into every following group on save, so an oversized
+    /// list is bounded on load: repeats dropped, names cut, the count capped, order kept.
+    #[test]
+    fn group_attribute_defaults_from_a_file_are_bounded() {
+        let mut s = Session::default();
+        let following = mix_group(&mut s, &["volume"], true);
+        let mut v = serde_json::to_value(&s).unwrap();
+        let long = "x".repeat(MAX_NAME_CHARS * 4);
+        let names: Vec<String> = std::iter::repeat_n("volume".to_string(), 1000).chain((0..1000).map(|i| format!("{i}{long}"))).collect();
+        v["format_version"] = serde_json::json!(5);
+        v["group_attribute_defaults"] = serde_json::json!(names);
+        let text = v.to_string();
+
+        let back = Session::from_json(&text).unwrap();
+        let defaults = back.group_attribute_defaults.clone().unwrap();
+        assert!(!defaults.is_empty() && defaults.len() <= MAX_GROUP_ATTRIBUTE_DEFAULTS, "{} kept", defaults.len());
+        assert_eq!(defaults[0], "volume", "the first name stays first");
+        assert_eq!(defaults.iter().filter(|a| *a == "volume").count(), 1, "a repeated name is kept once");
+        assert!(defaults.iter().all(|a| a.chars().count() <= MAX_NAME_CHARS), "every name is cut");
+
+        let saved = back.to_json().unwrap();
+        assert!(saved.len() < text.len(), "saving the bounded list writes less than the file held");
+        let again = Session::from_json(&saved).unwrap();
+        assert_eq!(again.groups.iter().find(|g| g.id == following).map(|g| &g.attributes), Some(&defaults));
     }
 
     /// The highest version this build reads is checked against literals, so raising the ceiling
