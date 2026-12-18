@@ -152,6 +152,31 @@ fn a_titled_group_shows_the_panel_title_and_a_close_button_instead_of_tabs() {
     assert!(closed.get(), "it closes the shown panel");
 }
 
+/// The tab node named `name`: a titled header's panel title, whose pane shares its name.
+fn title_tab(fixture: &Fixture, name: &str) -> Option<craft_ui::testing::Target> {
+    fixture.by_role(craft_ui::contract::Role::TAB).into_iter().find(|node| fixture.tree().name_of(node.node) == Some(name))
+}
+
+// A centered heading's title is its group's stop, as a titled header's is (L-251): a group that takes focus puts it on
+// the title, not on the drag band, which only drags.
+#[trial]
+fn a_centered_group_that_takes_focus_puts_it_on_its_title() {
+    let key = PanelKey::new(1);
+    let mut fixture = Fixture::new(move |ui| {
+        let panels = Titles::from_content(vec![PanelTitle::new(key, "Pages")]);
+        DockGroup::new(1usize, panels, key).centered_title().menu(panel_rows).take_focus().show_at(
+            ui,
+            Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(400.0, 240.0)),
+            |ui, _| {
+                Button::new("Body action").show(ui);
+            },
+        );
+    });
+    fixture.settle();
+    let title = title_tab(&fixture, "Pages").expect("the heading's title is a tab");
+    assert_eq!(fixture.tree().focused_key(), title.node, "the group's focus lands on its title");
+}
+
 #[trial]
 fn tab_follows_the_centered_headers_controls_in_reading_order() {
     use craft_ui::runtime::env::Direction;
@@ -176,12 +201,16 @@ fn tab_follows_the_centered_headers_controls_in_reading_order() {
             });
             fixture.direction(direction).settle();
 
+            // The heading's title is the group's stop, and the drag band is none (L-251).
             let order = if menu_at_start {
-                ["Panel Menu", "Filter", "Move tab group", "Close Pages", "Body action"]
+                ["Panel Menu", "Filter", "Pages", "Close Pages", "Body action"]
             } else {
-                ["Filter", "Move tab group", "Panel Menu", "Close Pages", "Body action"]
+                ["Filter", "Pages", "Panel Menu", "Close Pages", "Body action"]
             };
-            let stops = order.map(|name| fixture.by_label(name).unwrap_or_else(|| panic!("missing focus stop {name}")));
+            let stops = order.map(|name| {
+                let found = if name == "Pages" { title_tab(&fixture, name) } else { fixture.by_label(name) };
+                found.unwrap_or_else(|| panic!("missing focus stop {name}"))
+            });
             let reading_x = |rect: Rect| if direction.is_rtl() { -rect.center().x } else { rect.center().x };
             assert!(stops[..4].windows(2).all(|pair| reading_x(pair[0].rect) < reading_x(pair[1].rect)));
             for (name, stop) in order.iter().zip(&stops) {
@@ -256,7 +285,11 @@ fn a_centered_heading_moves_below_controls_when_its_title_alone_would_fit() {
         });
         fixture.settle();
 
-        let label = |name| fixture.by_role(Role::LABEL).into_iter().find(|node| fixture.tree().name_of(node.node) == Some(name)).expect(name).rect;
+        // The panel's title is a tab (L-251); the document and the count are labels.
+        let label = |name| {
+            let role = if name == "Pages" { Role::TAB } else { Role::LABEL };
+            fixture.by_role(role).into_iter().find(|node| fixture.tree().name_of(node.node) == Some(name)).expect(name).rect
+        };
         let filter = fixture.by_label("Filter").expect("the host control").rect;
         let body = fixture.by_label("Body action").expect("the panel body").rect;
         for name in ["Pages", "Review.pdf", "12"] {
@@ -300,7 +333,8 @@ fn a_centered_header_keeps_its_panel_name_when_host_controls_fill_the_line() {
             fixture.by_role(role).into_iter().find(|node| fixture.tree().name_of(node.node) == Some(TITLE)).expect("the panel has its full name")
         };
         let pane = named(Role::TAB_PANEL).rect;
-        let title = named(Role::LABEL).rect;
+        // The panel's title is a tab (L-251).
+        let title = named(Role::TAB).rect;
         assert!(title.is_positive() && pane.contains_rect(title), "the title has room inside the panel");
         assert!(fixture.texts().iter().any(|run| run.text == TITLE && !run.elided), "the full name is visible on the second line");
         for label in ["Filter", "Move tab group", "Panel Menu", "Close Accessibility Checker"] {

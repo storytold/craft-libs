@@ -797,7 +797,8 @@ fn centered_titled_headers_leave_room_for_the_panel_menu_and_close() {
             .find(|node| fixture.tree().name_of(node.node) == Some("Page thumbnails"))
             .expect("the Page thumbnails pane and title")
     };
-    let (pane, title) = (named(Role::TAB_PANEL), named(Role::LABEL));
+    // The panel's title is a tab (L-251).
+    let (pane, title) = (named(Role::TAB_PANEL), named(Role::TAB));
     let menu = fixture.by_label("Panel Menu").expect("the host's separate menu");
     let close = fixture.by_label("Close Page thumbnails").expect("the trailing close button");
     assert!((title.rect.center().x - pane.rect.center().x).abs() <= 1.0, "the title is centered across the pane");
@@ -850,7 +851,8 @@ fn a_leading_panel_menu_leaves_header_text_and_actions_available_at_both_widths(
 
         let named = |role, name| fixture.by_role(role).into_iter().find(|node| fixture.tree().name_of(node.node) == Some(name)).expect(name);
         let pane = named(Role::TAB_PANEL, "Page thumbnails").rect;
-        let title = named(Role::LABEL, "Page thumbnails").rect;
+        // The panel's title is a tab (L-251).
+        let title = named(Role::TAB, "Page thumbnails").rect;
         let document = named(Role::LABEL, "Review.pdf").rect;
         let count = named(Role::LABEL, "12").rect;
         let menu = fixture.by_label("Panel Menu").expect("the leading menu");
