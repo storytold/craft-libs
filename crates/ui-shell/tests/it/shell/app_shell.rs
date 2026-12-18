@@ -7,7 +7,9 @@ use craft_theme::Size;
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, BodyCx, CommandSet, Entry, Gap, LiveRoom, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, Trigger};
+use craft_ui::contract::{
+    Bind, BodyCx, CommandSet, Entry, Gap, LiveRoom, MemoView, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, Trigger,
+};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
@@ -1187,27 +1189,30 @@ fn a_memoized_options_bar_centres_its_button_in_the_slot() {
 /// The status bar of the live-room trial: a message, and a trailing group with the frame-time readout in a live room
 /// (`live`) or shown in the bar (`None`).
 fn timed_status_bar(ui: &mut Ui, live: Option<LiveRoom>, time: &str) {
-    let readout = |ui: &mut Ui, time: &str| {
-        Text::new(time.to_owned()).sample("UI 8888.8 ms").show(ui);
-        Text::new("60 fps").sample("8888 fps").show(ui);
-    };
     let trailing = |ui: &mut Ui, _: &mut BodyCx<'_>| {
-        Row::new().gap(Gap::Item).fit_rank(3).show(ui, |ui, _| {
-            match live {
-                Some(room) => {
-                    let _ = room.reserve(ui);
-                }
-                None => {
-                    let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| readout(ui, time));
-                }
+        Row::new().gap(Gap::Item).fit_rank(3).show(ui, |ui, _| match live {
+            Some(room) => {
+                let _ = room.reserve(ui);
             }
-            // A member after the room: screen readers read the readout before it.
-            Text::new("Grid").show(ui);
+            None => {
+                let _ = MemoView::new("readout", [time.to_owned()], timed_readout).show(ui);
+            }
+        });
+        // A control after the room: screen readers read the readout before it, and it keeps its place on the line.
+        Row::new().gap(Gap::Item).fit_rank(1).show(ui, |ui, _| {
+            Button::new("Grid").show(ui);
         });
     };
     let _ = Bar::new("Status", BarKind::Status).trailing(trailing).show(ui, |ui, _| {
+        Button::new("Zoom").show(ui);
         Text::new("Ready").show(ui);
     });
+}
+
+/// The frame-time readout of the live-room trial: the time and the frame rate, each as wide as its sample.
+fn timed_readout([time]: &mut [String; 1], ui: &mut Ui) {
+    Text::new(time.clone()).sample("UI 8888.8 ms").show(ui);
+    Text::new("60 fps").sample("8888 fps").show(ui);
 }
 
 /// What screen readers see of `tree`, in reading order: each node's depth, role and name.
@@ -1255,8 +1260,7 @@ fn a_live_room_runs_alone_while_its_status_bar_replays() {
                 let time = seen_time.borrow().clone();
                 room.show(ui, |ui| {
                     Row::new().gap(Gap::Item).show(ui, |ui, _| {
-                        Text::new(time.clone()).sample("UI 8888.8 ms").show(ui);
-                        Text::new("60 fps").sample("8888 fps").show(ui);
+                        let _ = MemoView::new("readout", [time.clone()], timed_readout).show(ui);
                     });
                 });
             }

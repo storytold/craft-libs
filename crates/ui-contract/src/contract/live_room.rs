@@ -100,12 +100,16 @@ impl LiveRoom {
         let asked = self.size(&ctx);
         let first = memory::peek_copy::<f32>(&ctx, key.with("first"));
         let reach = crate::layout::room_in_flow(ui, key, crate::contract::Sizing::Content);
-        // In flow as the content's first line, where it has one: on a row's line, as the content's own members would
-        // stand there.
-        let flow = Env::of(ui);
-        let in_flow = crate::layout::InFlow { fill: false, first: Some(first.unwrap_or(asked.y / 2.0)), line: first.is_some() };
-        let rect = crate::layout::place_in_cell(ui, &flow, asked, in_flow);
-        if ui.is_sizing_pass() || !crate::runtime::measure::effect(&ctx, "LiveRoom::reserve") {
+        // In flow as the content's first line, where it has one, and as the one member of a memoized view: content a
+        // view shows stands on the line of the flow around the view, as the content's own members would stand there.
+        let props = [asked.x, asked.y, first.unwrap_or(asked.y / 2.0)];
+        let leaf = |[x, y, first]: &mut [f32; 3], ui: &mut Ui| {
+            let flow = Env::of(ui);
+            crate::layout::place_in_cell(ui, &flow, Vec2::new(*x, *y), crate::layout::InFlow { fill: false, first: Some(*first), line: false })
+        };
+        let rect = super::MemoView::new(key.with("leaf"), props, leaf).show(ui).unwrap_or(Rect::NOTHING);
+        // A view out of view in a scroll area places nothing: the content does not show.
+        if ui.is_sizing_pass() || !rect.is_finite() || !crate::runtime::measure::effect(&ctx, "LiveRoom::reserve") {
             return rect;
         }
         // The content shows in the env captured here: the view keys on the geometry it hands down, as if it read it.
