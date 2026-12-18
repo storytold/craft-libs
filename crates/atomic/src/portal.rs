@@ -16,15 +16,28 @@ impl fmt::Display for PortalNameError {
 impl std::error::Error for PortalNameError {}
 
 /// Check the reported host name without deleting the entry, which may hold the only new content.
-pub(super) fn check(path: &Path, target: &Path, host: Option<PathBuf>) -> io::Result<()> {
-    let Some(host) = host.filter(|host| host.file_name() != target.file_name()) else { return Ok(()) };
+/// A lookup that failed is not an absent name: the check could not run, so the save fails.
+pub(super) fn check(path: &Path, target: &Path, host: io::Result<Option<PathBuf>>) -> io::Result<()> {
+    let host = match host {
+        Ok(Some(host)) if host.file_name() != target.file_name() => host,
+        Ok(_) => return Ok(()),
+        Err(e) => {
+            let message = format!(
+                "cannot save {}: the document portal did not report the file name of the entry at {} ({e}), so it could not be checked; the entry was left in place",
+                path.display(),
+                target.display()
+            );
+            return Err(io::Error::other(PortalNameError(message)));
+        }
+    };
     let message = format!(
         "cannot save {}: the document portal can only publish the file name chosen in the save dialog; choose this name again or grant access to the folder; the entry at {} was left in place (the portal reports {})",
         path.display(),
         target.display(),
         host.display()
     );
-    Err(io::Error::new(io::ErrorKind::PermissionDenied, PortalNameError(message)))
+    // Not `PermissionDenied`: a caller that maps that kind to "cannot be accessed" would hide this message.
+    Err(io::Error::other(PortalNameError(message)))
 }
 
 /// Report an unverified portal name even if flushing the retained entry also failed.
@@ -40,29 +53,35 @@ pub(super) fn finish(path: &Path, publication: io::Result<()>, flushed: io::Resu
 
 /// Only ask the actual portal mount. A file copied out of the portal can carry a stale attribute.
 #[cfg(target_os = "linux")]
-pub(super) fn host_path(path: &Path) -> Option<PathBuf> {
+pub(super) fn host_path(path: &Path) -> io::Result<Option<PathBuf>> {
     let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
-    let dir = std::fs::canonicalize(dir).ok()?;
+    let Ok(dir) = std::fs::canonicalize(dir) else { return Ok(None) };
+    let Some(name) = path.file_name() else { return Ok(None) };
     if !in_mount(&dir) {
-        return None;
+        return Ok(None);
     }
-    read_host_path(&dir.join(path.file_name()?))
+    read_host_path(&dir.join(name))
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(super) fn host_path(_path: &Path) -> Option<PathBuf> {
-    None
+pub(super) fn host_path(_path: &Path) -> io::Result<Option<PathBuf>> {
+    Ok(None)
 }
 
 /// Look up the newly published entry through the folder the checked writer already holds.
 #[cfg(target_os = "linux")]
-pub(super) fn host_path_at(dir: &std::os::fd::OwnedFd, folder: &Path, name: &std::ffi::OsStr) -> Option<PathBuf> {
-    use std::os::fd::AsRawFd;
+pub(super) fn host_path_at(dir: &std::os::fd::OwnedFd, folder: &Path, name: &std::ffi::OsStr) -> io::Result<Option<PathBuf>> {
     if !in_mount(folder) {
-        return None;
+        return Ok(None);
     }
-    let anchored = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd())).join(name);
-    read_host_path(&anchored)
+    host_path_through(dir, name)
+}
+
+/// The name the portal reports for `name` in the open folder `dir`.
+#[cfg(target_os = "linux")]
+pub(super) fn host_path_through(dir: &std::os::fd::OwnedFd, name: &std::ffi::OsStr) -> io::Result<Option<PathBuf>> {
+    use std::os::fd::AsRawFd;
+    read_host_path(&PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd())).join(name))
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -83,16 +102,31 @@ fn in_mount(path: &Path) -> bool {
     }
 }
 
+/// The attribute's value; `None` where the file has none (an older portal, or a file system without
+/// such attributes). Any other failure is an error: the name could not be checked.
 #[cfg(target_os = "linux")]
-fn read_host_path(path: &Path) -> Option<PathBuf> {
+fn read_host_path(path: &Path) -> io::Result<Option<PathBuf>> {
+    use rustix::io::Errno;
     use std::os::unix::ffi::OsStrExt;
-    let mut value = vec![0; 4096];
-    let length = rustix::fs::lgetxattr(path, "user.document-portal.host-path", value.as_mut_slice()).ok()?;
+    const NAME: &str = "user.document-portal.host-path";
+    let absent = |e: Errno| e == Errno::NODATA || e == Errno::NOTSUP;
+    // The value can be longer than any fixed buffer: ask for its size first.
+    let size = match rustix::fs::lgetxattr_query(path, NAME) {
+        Ok(size) => size,
+        Err(e) if absent(e) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let mut value = vec![0; size];
+    let length = match rustix::fs::lgetxattr(path, NAME, value.as_mut_slice()) {
+        Ok(length) => length,
+        Err(e) if absent(e) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
     value.truncate(length);
     while value.last() == Some(&0) {
         value.pop();
     }
-    (!value.is_empty()).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(&value)))
+    Ok((!value.is_empty()).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(&value))))
 }
 
 #[cfg(test)]

@@ -62,8 +62,9 @@
 //!   [`read_only_location`] tells a location that cannot be written from such a recovery error.
 //! - **Linux document portal**: a single-file grant can acknowledge a different name while keeping
 //!   the data in a hidden staging file. After writing, check the host name reported by the portal.
-//!   A different name is an error. Remove a staging entry only when it still identifies the file
-//!   just published, and preserve any recovery copies made by the fallback writer.
+//!   A different name is an error, and so is a lookup that fails for another reason than a missing
+//!   attribute. The entry stays in place, as it may hold the only new content, and the error names
+//!   it; recovery copies made by the fallback writer are kept.
 //! - **Apple Network Shares (macOS)**: `sync_all` issues `F_FULLFSYNC`. Where SMB shares or
 //!   virtual filesystems reject this with `ENOTSUP` or `ENOTTY`, [`sync_file`] falls back to standard
 //!   `fsync`.
@@ -101,8 +102,11 @@ pub trait AtomicFs {
     fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()>;
     /// Host location reported by the Linux document portal for a file at `path`.
     /// The default treats the file as outside the portal.
-    fn document_portal_host_path(&self, _path: &Path) -> Option<PathBuf> {
-        None
+    ///
+    /// `Ok(None)` when the file has no reported name. An `Err` means the lookup failed, so the
+    /// name could not be checked and the save fails.
+    fn document_portal_host_path(&self, _path: &Path) -> io::Result<Option<PathBuf>> {
+        Ok(None)
     }
     /// Remove a file.
     fn remove(&self, path: &Path) -> io::Result<()>;
@@ -169,7 +173,7 @@ impl AtomicFs for RealFs {
         std::fs::remove_file(path)
     }
 
-    fn document_portal_host_path(&self, path: &Path) -> Option<PathBuf> {
+    fn document_portal_host_path(&self, path: &Path) -> io::Result<Option<PathBuf>> {
         portal::host_path(path)
     }
 
@@ -497,7 +501,9 @@ fn replace_with_options(
 
 /// Flush `dir` after `path` was put in place in it. A folder that can't be flushed on this file
 /// system (`Unsupported`, `InvalidInput`) counts as flushed; any other failure is reported, with
-/// the file already written. With `pinned` (a checked write's [`pin_folder`] handle and the
+/// the file already written. `publication` is the result of the Linux document portal's host name
+/// check: its refusal is returned, with the flush failure added to its message
+/// when the flush failed too, and the folder is flushed either way. With `pinned` (a checked write's [`pin_folder`] handle and the
 /// folder's identity), a Unix `dir` that no longer names the folder the file was put in (moved,
 /// removed or replaced) is flushed through the handle instead, so a folder moved after the
 /// placement is still flushed.
@@ -1017,7 +1023,7 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
                 }
             },
             Err(e) => {
-                let why = format!("cannot save {}: {e} (the new content is kept in {})", path.display(), new.display());
+                let why = format!("{} (the new content is kept in {})", cannot_save(&e, path), new.display());
                 Err(io::Error::new(e.kind(), RecoveryError(why)))
             }
         };
@@ -1106,9 +1112,18 @@ fn write_over(fs: &dyn AtomicFs, tmp: &Path, dest: Destination<'_>, new_permissi
         }
         Err(e) => {
             let was = if kept { format!(", the file as it was in {}", old.display()) } else { String::new() };
-            let why = format!("cannot save {}: {e} (the new content is kept in {}{was})", path.display(), new.display());
+            let why = format!("{} (the new content is kept in {}{was})", cannot_save(&e, path), new.display());
             Err(io::Error::new(e.kind(), RecoveryError(why)))
         }
+    }
+}
+
+/// `cannot save <path>: <e>`, except for a document portal refusal, whose message says so already.
+fn cannot_save(e: &io::Error, path: &Path) -> String {
+    if e.get_ref().is_some_and(|inner| inner.is::<portal::PortalNameError>()) {
+        e.to_string()
+    } else {
+        format!("cannot save {}: {e}", path.display())
     }
 }
 
@@ -1353,7 +1368,9 @@ fn write_bytes(f: &mut File, bytes: &[u8]) -> io::Result<()> {
 /// An error that names where the new content was kept is never one, whatever its kind: the file
 /// could be opened for writing, and the user needs the kept copies to recover it. Neither is an
 /// error the write callback returned, which may come from something it reads, or a write whose
-/// file is in place and only its folder flush failed ([`written_but_not_flushed`]).
+/// file is in place and only its folder flush failed ([`written_but_not_flushed`]). Nor is an
+/// error that reports a Linux document portal entry under another name than the one requested, or
+/// a name the portal did not report: the file was written, and the message tells how to proceed.
 pub fn read_only_location(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::ReadOnlyFilesystem | io::ErrorKind::PermissionDenied)
         && !error

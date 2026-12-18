@@ -53,6 +53,10 @@ struct Faulty {
     portal_names: Option<(PathBuf, PathBuf)>,
     /// Internal recovery copies can have a different name on the host.
     hidden_portal_recovery: bool,
+    /// The first lookups of the portal entry report no name, as before the copy into an existing file.
+    portal_quiet_lookups: Cell<u32>,
+    /// A failed lookup of the portal's name, once the entry is asked for.
+    portal_lookup_error: Option<io::ErrorKind>,
     fail_recovery_create: bool,
     /// Simulate a share that refuses new staging files in this folder.
     refuse_stage_in: Option<PathBuf>,
@@ -134,17 +138,24 @@ impl AtomicFs for Faulty {
         self.events.borrow_mut().push("remove");
         RealFs.remove(path)
     }
-    fn document_portal_host_path(&self, path: &Path) -> Option<PathBuf> {
+    fn document_portal_host_path(&self, path: &Path) -> io::Result<Option<PathBuf>> {
         if self.hidden_portal_recovery && path.extension().is_some_and(|extension| extension == "new") {
             self.events.borrow_mut().push("portal_recovery");
-            return Some(PathBuf::from("/host/.xdp-recovery"));
+            return Ok(Some(PathBuf::from("/host/.xdp-recovery")));
         }
-        let (target, host) = self.portal_names.as_ref()?;
+        let Some((target, host)) = self.portal_names.as_ref() else { return Ok(None) };
         if path != target {
-            return None;
+            return Ok(None);
         }
         self.events.borrow_mut().push("portal");
-        Some(host.clone())
+        if let Some(kind) = self.portal_lookup_error {
+            return Err(io::Error::new(kind, "injected portal lookup failure"));
+        }
+        if self.portal_quiet_lookups.get() > 0 {
+            self.portal_quiet_lookups.set(self.portal_quiet_lookups.get() - 1);
+            return Ok(None);
+        }
+        Ok(Some(host.clone()))
     }
     fn sync_dir(&self, dir: &Path) -> io::Result<()> {
         self.events.borrow_mut().push("sync_dir");
@@ -871,6 +882,31 @@ fn portal_checks_the_host_name_after_renaming() -> io::Result<()> {
     atomic_write_custom(&Faulty::default(), NO_RETRY, &target, b"no attribute")?;
     assert_eq!(std::fs::read(&target)?, b"no attribute");
     assert_no_temp(&d.0);
+
+    // The lookup the checked writer makes through its open folder reads the name the portal reports.
+    {
+        use rustix::fs::{Mode, OFlags, XattrFlags};
+        let d = TempDir::new("portal_anchored");
+        let file = d.0.join("edit.psd");
+        std::fs::write(&file, b"x")?;
+        let folder = rustix::fs::open(&d.0, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;
+        let name = std::ffi::OsStr::new("edit.psd");
+        // No attribute: the file is not in a portal, or the portal is an older one.
+        assert_eq!(portal::host_path_through(&folder, name)?, None);
+        // A file system that keeps no user attributes cannot show the rest.
+        let long = format!("/host/{}/edit.psd", "d".repeat(5000));
+        match rustix::fs::lsetxattr(&file, "user.document-portal.host-path", long.as_bytes(), XattrFlags::empty()) {
+            Ok(()) => {}
+            Err(e) if e == rustix::io::Errno::NOTSUP || e == rustix::io::Errno::NOSPC || e == rustix::io::Errno::TOOBIG => {
+                eprintln!("skipped: no user attributes here ({e})");
+                return Ok(());
+            }
+            Err(e) => return Err(e.into()),
+        }
+        // A value longer than a fixed buffer is read whole.
+        assert_eq!(portal::host_path_through(&folder, name)?, Some(PathBuf::from(&long)));
+        assert_eq!(portal::host_path_through(&folder, std::ffi::OsStr::new("missing.psd")).unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
     Ok(())
 }
 
@@ -893,6 +929,7 @@ fn portal_copy_refuses_a_hidden_name_and_keeps_recovery_bytes() -> io::Result<()
         let err = copying().atomic_write_custom(&fs, NO_RETRY, &target, b"recoverable").unwrap_err();
         assert!(err.to_string().contains("document portal"), "{err}");
         assert!(err.to_string().contains("new content is kept"), "{err}");
+        assert_eq!(err.to_string().matches("cannot save").count(), 1, "{err}");
         if existed {
             assert_eq!(std::fs::read(&target)?, ORIGINAL);
         } else {
@@ -907,6 +944,38 @@ fn portal_copy_refuses_a_hidden_name_and_keeps_recovery_bytes() -> io::Result<()
             .map(|entry| std::fs::read(entry.path()))
             .collect::<io::Result<Vec<_>>>()?;
         assert_eq!(copies, [b"recoverable".to_vec()]);
+    }
+
+    // An existing destination: the check before the copy sees no name, the one after it sees the hidden one.
+    {
+        let d = TempDir::new("portal_copy_after");
+        let target = d.0.join("edit.psd");
+        std::fs::write(&target, ORIGINAL)?;
+        let fs = Faulty {
+            refuse_renames: true,
+            refuse_hard_links: true,
+            portal_names: Some((target.clone(), PathBuf::from("/host/.xdp-staging"))),
+            // The check before the copy sees no name; the one after the copy sees the hidden one.
+            portal_quiet_lookups: Cell::new(1),
+            ..Default::default()
+        };
+        let err = copying().atomic_write_custom(&fs, NO_RETRY, &target, b"recoverable").unwrap_err();
+        assert!(err.to_string().contains("document portal"), "{err}");
+        assert!(err.to_string().contains("new content is kept"), "{err}");
+        assert!(err.to_string().contains("the file as it was in"), "{err}");
+        assert_eq!(err.to_string().matches("cannot save").count(), 1, "{err}");
+        assert!(!read_only_location(&err));
+        assert_eq!(fs.events.borrow().iter().filter(|event| **event == "portal").count(), 2);
+        assert_eq!(std::fs::read(&target)?, b"recoverable");
+        let kept = |extension: &str| {
+            std::fs::read_dir(&d.0)?
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().extension().is_some_and(|e| e == extension))
+                .map(|entry| std::fs::read(entry.path()))
+                .collect::<io::Result<Vec<_>>>()
+        };
+        assert_eq!(kept("new")?, [b"recoverable".to_vec()]);
+        assert_eq!(kept("old")?, [ORIGINAL.to_vec()]);
     }
     Ok(())
 }
@@ -944,6 +1013,22 @@ fn portal_refusal_reports_a_failed_folder_flush_without_claiming_success() -> io
     assert!(!read_only_location(&err));
     assert!(!written_but_not_flushed(&err));
     assert_eq!(std::fs::read(&target)?, b"retained content");
+
+    // A lookup that fails is not an absent name: the save fails and the bytes stay.
+    {
+        let d = TempDir::new("portal_lookup");
+        let target = d.0.join("edit.psd");
+        let fs = Faulty {
+            portal_names: Some((target.clone(), PathBuf::from("/host/edit.psd"))),
+            portal_lookup_error: Some(io::ErrorKind::PermissionDenied),
+            ..Default::default()
+        };
+        let err = atomic_write_custom(&fs, NO_RETRY, &target, b"retained content").unwrap_err();
+        assert!(err.to_string().contains("document portal"), "{err}");
+        assert!(err.to_string().contains("injected portal lookup failure"), "{err}");
+        assert!(!read_only_location(&err));
+        assert_eq!(std::fs::read(&target)?, b"retained content");
+    }
     Ok(())
 }
 
