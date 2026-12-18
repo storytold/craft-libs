@@ -757,7 +757,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // A grid folder can take a drop from its own grid. Leave its center to the Onto
         // target, keeping the edges for reordering along the same axis as the gap marker.
         if let Some(spot) = spot
-            && matches!(layout.nav(), NavShape::WrappedGrid { .. } | NavShape::BoundedGrid { .. } | NavShape::RaggedGrid)
+            && matches!(layout.nav(), NavShape::WrappedGrid { .. } | NavShape::BoundedGrid { .. } | NavShape::RaggedGrid | NavShape::RaggedTree)
             && self.source.allows_center_drop(spot.over)
             && comp.drops().iter().any(|kind| matches!(kind.place(), DropPlace::Onto) && kind.payload() == std::any::TypeId::of::<ListDrag<C::Key>>())
         {
