@@ -210,14 +210,17 @@ impl<'a> SvgRenderer<'a> {
                 &format!("matrix({})", convert_transform(&transform)),
             );
 
-            pattern.tiling_pattern.interpret(
-                self,
-                Affine::translate((
-                    -pattern.tiling_pattern.bbox.x0,
-                    -pattern.tiling_pattern.bbox.y0,
-                )),
-                false,
-            );
+            // PdfCraft patch: the cells that overlap the tile are drawn in it, each clipped to the box.
+            for (dx, dy) in pattern.tiling_pattern.tile_cell_offsets() {
+                pattern.tiling_pattern.interpret(
+                    self,
+                    Affine::translate((
+                        dx - pattern.tiling_pattern.bbox.x0,
+                        dy - pattern.tiling_pattern.bbox.y0,
+                    )),
+                    false,
+                );
+            }
 
             self.xml.end_element();
         }

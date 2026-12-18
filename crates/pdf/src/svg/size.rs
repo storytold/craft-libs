@@ -40,7 +40,8 @@ fn f32_len(v: f64) -> u64 {
 /// The bytes of `path`'s `d` attribute: each command letter, each coordinate as written, and the
 /// separators between a command's coordinates.
 fn path_bytes(path: &kurbo::BezPath) -> u64 {
-    let mut total = 0u64;
+    // hayro-svg writes a space between one command and the next.
+    let mut total = (path.elements().len() as u64).saturating_sub(1);
     for el in path.elements() {
         let pts: &[kurbo::Point] = match el {
             kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) => &[*p],
@@ -74,17 +75,18 @@ fn mask_pixels(s: &Stream<'_>) -> u64 {
 /// [`SvgSize`]'s estimate of the SVG `page` becomes, stopping soon after it passes `limit`.
 pub(super) fn estimate(page: &Page<'_>, w: f32, h: f32, settings: &InterpreterSettings, limit: u64) -> u64 {
     // The writing pass stops at once for a caller who has already cancelled, so there is nothing
-    // to count; one who cancels during the count is polled at each draw.
+    // to count; one who cancels during the count stops it at the next operator.
     let caller = settings.cancelled.clone();
     if caller.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
         return 0;
     }
     let stop = Arc::new(AtomicBool::new(false));
-    let settings = InterpreterSettings { cancelled: Some(stop.clone()), ..settings.clone() };
+    let settings =
+        InterpreterSettings { cancelled: Some(stop.clone()), also_cancelled: caller.clone().or(settings.also_cancelled.clone()), ..settings.clone() };
     let cache = InterpreterCache::new();
     let mut ctx =
         Context::new(page.initial_transform(true).to_kurbo(), kurbo::Rect::new(0.0, 0.0, w.into(), h.into()), &cache, page.xref(), settings);
-    let mut size = SvgSize { bytes: DOCUMENT_BYTES, limit, stop, caller, seen: HashSet::new(), masked: false, blended: false };
+    let mut size = SvgSize { bytes: DOCUMENT_BYTES, limit, stop, seen: HashSet::new(), masked: false, blended: false };
     interpret_page(page, &mut ctx, &mut size);
     size.bytes
 }
@@ -100,7 +102,6 @@ struct SvgSize {
     bytes: u64,
     limit: u64,
     stop: Arc<AtomicBool>,
-    caller: Option<Arc<AtomicBool>>,
     seen: HashSet<u128>,
     masked: bool,
     blended: bool,
@@ -109,7 +110,7 @@ struct SvgSize {
 impl SvgSize {
     fn element(&mut self, extra: u64) {
         self.bytes = self.bytes.saturating_add(128).saturating_add(extra);
-        if self.bytes > self.limit || self.caller.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
+        if self.bytes > self.limit {
             self.stop.store(true, Ordering::Relaxed);
         }
     }
@@ -148,7 +149,9 @@ impl SvgSize {
             }
             Pattern::Tiling(t) => {
                 if self.first((t.cache_key(), transform.inverse().cache_key()).cache_key()) {
-                    let _ = t.interpret(self, kurbo::Affine::translate((-t.bbox.x0, -t.bbox.y0)), false);
+                    for (dx, dy) in t.tile_cell_offsets() {
+                        let _ = t.interpret(self, kurbo::Affine::translate((dx - t.bbox.x0, dy - t.bbox.y0)), false);
+                    }
                 }
             }
         }

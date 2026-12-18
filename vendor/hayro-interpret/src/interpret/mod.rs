@@ -136,6 +136,9 @@ pub struct InterpreterSettings {
     /// operator. What was drawn is then incomplete, so only set it when the output will be
     /// thrown away (a viewer's render whose result nobody can receive any more).
     pub cancelled: Option<Arc<AtomicBool>>,
+    /// PdfCraft patch: a second flag with the same effect as `cancelled`, for a caller whose
+    /// own cancel flag must be honoured beside one the interpreter's user sets itself.
+    pub also_cancelled: Option<Arc<AtomicBool>>,
     /// PdfCraft patch: a low-detail render for previews (page backdrops, thumbnails). Images
     /// that would cover only a few device pixels are skipped: redrawing them at full detail
     /// costs a decode and a resample each for pixels nobody can see. Never set it for a final
@@ -154,6 +157,13 @@ pub struct InterpreterSettings {
     /// ([`hayro_syntax::MAX_PAGE_JBIG2_WORK`] by default). Images past it aren't drawn, nor images
     /// whose masks are past it, each with [`InterpreterWarning::ContentTruncated`].
     pub jbig2_work: u64,
+}
+
+impl InterpreterSettings {
+    /// Whether either cancel flag is set.
+    pub fn is_cancelled(&self) -> bool {
+        [&self.cancelled, &self.also_cancelled].into_iter().flatten().any(|c| c.load(Ordering::Relaxed))
+    }
 }
 
 impl Default for InterpreterSettings {
@@ -179,6 +189,7 @@ impl Default for InterpreterSettings {
             annotation_overrides: Arc::new(Vec::new()),
             appearance_overrides: Arc::new(Vec::new()),
             cancelled: None,
+            also_cancelled: None,
             preview: false,
             plate: None,
             ink_sink: None,
@@ -594,7 +605,7 @@ fn interpret_window<'a>(
     );
     while let Some(op) = ops.next() {
         // PdfCraft patch: stop when the caller cancelled (see `InterpreterSettings::cancelled`).
-        if context.settings.cancelled.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
+        if context.settings.is_cancelled() {
             break;
         }
         match op {
@@ -1243,11 +1254,7 @@ fn interpret_content<'a>(
         };
         window.drain(..committed);
 
-        let cancelled = context
-            .settings
-            .cancelled
-            .as_ref()
-            .is_some_and(|c| c.load(Ordering::Relaxed));
+        let cancelled = context.settings.is_cancelled();
         if !needs_more || cancelled || exhausted {
             break;
         }

@@ -192,6 +192,26 @@ pub struct TilingPattern<'a> {
 }
 
 impl TilingPattern<'_> {
+    /// PdfCraft patch: the tile a writer repeats is `x_step` by `y_step`, which can be smaller
+    /// than the box, so the cells beside it that reach into it must be drawn in it too. These
+    /// are the offsets (in pattern space, from the box's own corner) of every cell that touches
+    /// the tile at the box's corner, the cell itself first; at most [`Self::MAX_OVERLAP`] cells
+    /// along each side.
+    pub fn tile_cell_offsets(&self) -> Vec<(f64, f64)> {
+        let along = |step: f32, side: f64| {
+            let step = f64::from(step).abs();
+            let usable = step.is_finite() && step > 0.0;
+            let n = if usable { (side / step).ceil() } else { 1.0 };
+            let n = if n.is_finite() { n.clamp(1.0, f64::from(Self::MAX_OVERLAP)) as u32 } else { 1 };
+            (0..n).map(|k| if usable { -f64::from(k) * step } else { 0.0 }).collect::<Vec<_>>()
+        };
+        let (xs, ys) = (along(self.x_step, self.bbox.width()), along(self.y_step, self.bbox.height()));
+        ys.iter().flat_map(|&dy| xs.iter().map(move |&dx| (dx, dy))).collect()
+    }
+
+    /// The most cells of overlap [`Self::tile_cell_offsets`] gives along one side.
+    pub const MAX_OVERLAP: u32 = 8;
+
     /// PdfCraft patch (35): an uncoloured pattern draws its cell in the colour it is used
     /// with, so on a plate it draws that colour's film. A coloured pattern's cell is separated
     /// as it is drawn.

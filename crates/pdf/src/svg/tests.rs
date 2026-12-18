@@ -132,11 +132,11 @@ fn size(content: &str) -> u64 {
 
 #[test]
 fn svg_size_counts_what_hayro_svg_writes_beyond_the_page_draws() {
-    let square = 128 + 25; // `0 0 10 10 re f`: one element and its `M0,0L10,0L10,10L0,10Z`, two spare bytes a point
+    let square = 128 + 29; // `0 0 10 10 re f`: one element and its `M0,0 L10,0 L10,10 L0,10 Z`, two spare bytes a point
     // A shading fill adds its unclipped raster, 100 × 50 pixels of 4 bytes, once per box.
     let shaded = size("/Pattern cs /S1 scn 0 0 100 50 re f");
     assert!(shaded >= square + 128 + 100 * 50 * 4, "{shaded}");
-    assert_eq!(size("/Pattern cs /S1 scn 0 0 100 50 re f 0 0 100 50 re f") - shaded, 128 + 27); // the 100 × 50 box is 27 bytes of path
+    assert_eq!(size("/Pattern cs /S1 scn 0 0 100 50 re f 0 0 100 50 re f") - shaded, 128 + 31); // the 100 × 50 box is 31 bytes of path
     // A tiling cell is written once for each transform it is drawn under.
     let same = size("/Pattern cs /P1 scn 0 0 10 10 re f 20 0 10 10 re f 40 0 10 10 re f");
     let moved = size("/Pattern cs /P1 scn 0 0 10 10 re f 1 0 0 1 20 0 cm 0 0 10 10 re f 1 0 0 1 20 0 cm 0 0 10 10 re f");
@@ -153,7 +153,7 @@ fn svg_size_counts_what_hayro_svg_writes_beyond_the_page_draws() {
 
 #[test]
 fn svg_size_counts_groups_and_pixels_as_hayro_svg_writes_them() {
-    let square = 128 + 25; // `0 0 10 10 re f`: one element and its `M0,0L10,0L10,10L0,10Z`, two spare bytes a point
+    let square = 128 + 29; // `0 0 10 10 re f`: one element and its `M0,0 L10,0 L10,10 L0,10 Z`, two spare bytes a point
     // While a soft mask or a blend mode is set, hayro-svg wraps each draw in a group of its own.
     let masked = size("/GS1 gs 0 0 10 10 re f");
     assert_eq!(size("/GS1 gs 0 0 10 10 re f 0 0 10 10 re f") - masked, 128 + square);
@@ -167,7 +167,7 @@ fn svg_size_counts_groups_and_pixels_as_hayro_svg_writes_them() {
     let shaded = size("q 100 0 0 50 0 0 cm /Pattern cs /S1 scn /Im1 Do Q");
     assert!(shaded >= plain + 128 + 100 * 50 * size::PIXEL_BYTES, "{plain} {shaded}");
     let twice = size("q 100 0 0 50 0 0 cm /Pattern cs /S1 scn /Im1 Do /Im1 Do Q");
-    assert_eq!(twice - shaded, plain - size::DOCUMENT_BYTES + 128 + 128 + 27, "{plain} {shaded} {twice}"); // the image, the group, and its 100 × 50 box path
+    assert_eq!(twice - shaded, plain - size::DOCUMENT_BYTES + 128 + 128 + 31, "{plain} {shaded} {twice}"); // the image, the group, and its 100 × 50 box path
 }
 
 /// hayro-svg writes an outline glyph's path once, into `<defs>`, for each glyph and glyph transform
@@ -406,4 +406,91 @@ fn svg_region_keeps_a_stroked_glyph_whose_stroke_reaches_it() {
     let doc = svg_page("/MediaBox [0 0 200 100]", "BT /F1 12 Tf 1 Tr 2 w 20 50 Td (I) Tj ET");
     let svg = doc.region([30.0, 0.0, 100.0, 100.0]).expect("an SVG");
     assert!(svg.contains("<use "), "{svg}");
+}
+
+#[test]
+fn svg_size_charges_the_space_before_every_close() {
+    // One compound path of 10,000 closed rectangles: each `Z` is written after a space.
+    let doc = svg_page("/MediaBox [0 0 200 100]", &format!("{}f", "0 0 1 1 re ".repeat(10_000)));
+    let svg = doc.svg().expect("an SVG");
+    assert!(doc.size() >= svg.len() as u64, "{} {}", doc.size(), svg.len());
+}
+
+/// Counts the paths it is asked to draw.
+#[derive(Default)]
+struct CountPaths(usize);
+
+impl<'a> crate::interpret::Device<'a> for CountPaths {
+    fn set_soft_mask(&mut self, _: Option<crate::interpret::SoftMask<'a>>) {}
+    fn set_blend_mode(&mut self, _: crate::interpret::BlendMode) {}
+    fn draw_path(&mut self, _: &kurbo::BezPath, _: kurbo::Affine, _: &crate::interpret::Paint<'a>, _: &crate::interpret::PathDrawMode) {
+        self.0 += 1;
+    }
+    fn push_clip_path(&mut self, _: &crate::interpret::ClipPath) {}
+    fn push_transparency_group(&mut self, _: f32, _: Option<crate::interpret::SoftMask<'a>>, _: crate::interpret::BlendMode) {}
+    fn draw_glyph(
+        &mut self,
+        _: &crate::interpret::font::Glyph<'a>,
+        _: kurbo::Affine,
+        _: kurbo::Affine,
+        _: &crate::interpret::Paint<'a>,
+        _: &crate::interpret::GlyphDrawMode,
+    ) {
+    }
+    fn draw_image(&mut self, _: crate::interpret::Image<'a, '_>, _: kurbo::Affine) {}
+    fn pop_clip_path(&mut self) {}
+    fn pop_transparency_group(&mut self) {}
+}
+
+#[test]
+fn the_interpreter_stops_for_either_cancel_flag_before_the_next_operator() {
+    use std::sync::{Arc, atomic::AtomicBool};
+    let doc = svg_page("/MediaBox [0 0 200 100]", &"0 0 10 10 re f ".repeat(50));
+    let pdf = open_slice(&doc.0, None).expect("a PDF");
+    let page = pdf.pages().first().expect("a page");
+    let drawn = |first: bool, second: bool| {
+        let settings = crate::interpret::InterpreterSettings {
+            cancelled: Some(Arc::new(AtomicBool::new(first))),
+            also_cancelled: Some(Arc::new(AtomicBool::new(second))),
+            ..Default::default()
+        };
+        let (w, h) = page.render_dimensions();
+        let cache = crate::interpret::InterpreterCache::new();
+        let mut ctx = crate::interpret::Context::new(
+            crate::interpret::TransformExt::to_kurbo(&page.initial_transform(true)),
+            kurbo::Rect::new(0.0, 0.0, w.into(), h.into()),
+            &cache,
+            page.xref(),
+            settings,
+        );
+        let mut count = CountPaths::default();
+        crate::interpret::interpret_page(page, &mut ctx, &mut count);
+        count.0
+    };
+    assert_eq!(drawn(false, false), 50);
+    assert_eq!(drawn(true, false), 0);
+    assert_eq!(drawn(false, true), 0, "the second flag stops the operator loop as well");
+}
+
+#[test]
+fn svg_export_draws_the_neighbouring_cells_that_reach_into_a_small_step_tile() {
+    // The box is 20 wide and the steps 10, so each tile also holds what its neighbours' cells draw into it.
+    let stream = |dict: &str, data: &str| format!("<< {dict} /Length {} >> stream\n{data}\nendstream", data.len());
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << /Pattern << /P1 5 0 R >> >> >>".to_string(),
+        stream("", "/Pattern cs /P1 scn 0 0 200 100 re f"),
+        stream("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 20 20] /XStep 10 /YStep 10 /Resources << >>", "1 0 0 rg 15 0 5 5 re f"),
+    ];
+    let mut pdf = String::from("%PDF-1.7\n");
+    for (i, o) in objects.iter().enumerate() {
+        pdf += &format!("{} 0 obj {o} endobj\n", i + 1);
+    }
+    pdf += "trailer << /Root 1 0 R >>\n%%EOF";
+    let doc = Doc(pdf.into_bytes());
+    let svg = doc.svg().expect("an SVG");
+    let cell = svg.matches("fill=\"#ff0000\"").count();
+    assert_eq!(cell, 4, "the cell and its three neighbours that reach the tile: {svg}");
+    assert!(doc.size() >= svg.len() as u64, "{} {}", doc.size(), svg.len());
 }
