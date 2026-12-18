@@ -423,9 +423,15 @@ pub(crate) fn take_pending_focus_return(ctx: &Context, viewport: ViewportId, fac
         let at = shared.focus_return_pending.iter().position(|(to, _, _)| *to == viewport)?;
         Some(shared.focus_return_pending.remove(at))
     });
-    if let Some((_, from, _)) = pending.filter(|(_, _, due)| now <= *due) {
-        return_focus(ctx, viewport, from, facts);
+    let Some((_, from, _)) = pending.filter(|(_, _, due)| now <= *due) else { return };
+    // The palette may give the focus away only while it still holds it: a third window that took the focus meanwhile,
+    // or a popup window on its way to it, keeps it. The windows' live listing counts, since a window's recorded facts
+    // are only as recent as its own last pass.
+    let elsewhere = viewports::reported(ctx).iter().any(|(id, listed)| *id != viewport && *id != from && listed.focus_reported);
+    if elsewhere || shared(ctx, |shared| !shared.focus_opening.is_empty()) {
+        return;
     }
+    return_focus(ctx, viewport, from, facts);
 }
 
 /// A tool window gives the keyboard back after a click in it, as palettes do: the keys stay with the window the user
