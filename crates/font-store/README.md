@@ -55,7 +55,7 @@ A file's URLs come from URL templates, best first: the file's own `file_urls`, e
 
 | Call | What it does |
 |---|---|
-| `Index::bundled()` (feature `bundled-index`) | The pinned built-in indexes compiled in: about 620 KB gzipped, no request. |
+| `Index::bundled()` (feature `bundled-index`) | The pinned built-in indexes compiled in: about 2 MB gzipped, no request. |
 | `FontStore::offline_indexes()` (feature `bundled-index`) | The bundled indexes and the user's sources as last fetched. |
 | `FontStore::cached_indexes(&PINNED_INDEX)` | The indexes the last `fetch_indexes` saved, when its `sources.json` is the pin's and every built-in index matches it, with the user's sources. |
 | `FontStore::fetch_indexes(&PINNED_INDEX, &cancel)` | Downloads `sources.json`, every gzipped index it lists and every user source, checks them and saves them. An index that fails is reported in `Index::problems()`; the others load. Needs the network on. |

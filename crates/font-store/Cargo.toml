@@ -9,7 +9,7 @@ repository.workspace = true
 
 [features]
 default = []
-# The pinned built-in indexes compiled in (`Index::bundled`), about 620 KB gzipped, so an app can
+# The pinned built-in indexes compiled in (`Index::bundled`), about 2 MB gzipped, so an app can
 # look fonts up with no request at all.
 bundled-index = []
 
