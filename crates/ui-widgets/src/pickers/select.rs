@@ -239,6 +239,10 @@ pub struct Select<'a, T: Value + 'static> {
     /// The glyph a [`SelectLook::Mark`] face shows after its text, in place of the chevron.
     #[prop]
     mark: Option<IconSpec<'static>>,
+    /// Exposes the mixed word (`PickerWords::mixed`) to assistive technology when the bound value is mixed (`None`),
+    /// matching what the face paints. Off by default so other callers keep their current accessible value.
+    #[prop]
+    mixed_word: bool,
 }
 
 impl<'a, T: Value + 'static> Select<'a, T> {
@@ -268,6 +272,7 @@ impl<'a, T: Value + 'static> Select<'a, T> {
             no_wheel_when_focused: false,
             look: SelectLook::Field,
             mark: None,
+            mixed_word: false,
         }
         .label(label)
     }
@@ -512,23 +517,26 @@ impl<T: Value + 'static> Component for Select<'_, T> {
     }
 
     /// The picked entry's place among the entries that can be picked, shown as its label, so AccessKit steps and sets it.
-    /// A value that names no entry reads as its unlisted label or placeholder, as shown on the face. Without a tooltip the
-    /// shown value is also the description, after `Common.description` when given.
+    /// A value that names no entry reads as its unlisted label or placeholder, as shown on the face; a mixed value reads
+    /// as the mixed word when [`mixed_word`](Select::mixed_word) is set. Without a tooltip the shown value is also the
+    /// description, after `Common.description` when given.
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let stops = step_stops(self.entries);
         let range = 0.0..=stops.len().saturating_sub(1) as f64;
         let held = self.position(cx.value());
         let unlisted = self.unlisted_face().0.filter(|_| held.is_none() && cx.value().is_some());
+        let mixed = (cx.value().is_none() && self.mixed_word).then(|| cx.words::<PickerWords>().mixed.clone());
+        let fallback = unlisted.or(mixed.as_ref());
         let numeric = match held.and_then(|held| stops.iter().position(|&stop| stop == held)) {
             Some(at) => Numeric::new(at as f64, range).text(cx.env.resolve(self.entries[stops[at]].label()).as_str()),
-            None => match unlisted {
+            None => match fallback {
                 Some(text) => Numeric::empty(range).text(cx.env.resolve(text).as_str()),
                 None => Numeric::empty(range),
             },
         };
         // A select with a tooltip keeps it as its description, as every control does; one without describes its value.
         if cx.resolved.tooltip.is_none()
-            && let Some(text) = held.map(|at| cx.env.resolve(self.entries[at].label())).or_else(|| unlisted.map(|label| cx.env.resolve(label)))
+            && let Some(text) = held.map(|at| cx.env.resolve(self.entries[at].label())).or_else(|| fallback.map(|label| cx.env.resolve(label)))
         {
             let value = text.as_str();
             let description = cx.resolved.description.map_or_else(|| value.to_owned(), |description| format!("{description}. {value}"));

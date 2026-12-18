@@ -321,3 +321,22 @@ fn character_scale_menus_apply_the_selected_percentage() {
         assert!(picked.borrow().contains(&expected), "{label} applies the selected percentage");
     }
 }
+
+/// Without a font picker, a mixed family in CharacterControls still shows and exposes "Mixed".
+#[trial]
+fn plain_select_family_fallback_shows_and_exposes_mixed() {
+    let families = vec!["Inter".to_owned(), "Roboto".to_owned()];
+    let styles = vec!["Regular".to_owned()];
+    let mut fixture = Fixture::new(move |ui| {
+        let values = CharacterValues { family: None, style: Some("Regular".to_owned()), size: Some(12.0), ..CharacterValues::default() };
+        CharacterControls::new("Character", &values, &families, &styles).show(ui);
+    });
+    fixture.room(vec2(402.0, 800.0)).settle();
+    let family = fixture.by_label("Font family").expect("Font family field is shown");
+    assert!(
+        fixture.texts().iter().any(|run| run.text == "Mixed" && family.rect.intersects(run.rect)),
+        "the plain select paints Mixed inside the Font family field: {:?}",
+        fixture.texts()
+    );
+    assert_eq!(fixture.tree().value_of(family.node), Some("Mixed"), "the plain select exposes Mixed to assistive technology");
+}

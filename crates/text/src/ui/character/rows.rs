@@ -406,8 +406,7 @@ pub(crate) fn family_field_keyed(
     families: &[String],
     #[cfg(feature = "font-picker")] key: Option<DocKey>,
     #[cfg(not(feature = "font-picker"))] _key: Option<DocKey>,
-    #[cfg(feature = "font-picker")] mixed_word: bool,
-    #[cfg(not(feature = "font-picker"))] _mixed_word: bool,
+    mixed_word: bool,
     disabled: Option<&Label>,
     sizing: Option<Sizing>,
     #[cfg(feature = "font-picker")] picker: Option<&mut FontPickerSource<'_>>,
@@ -423,7 +422,7 @@ pub(crate) fn family_field_keyed(
                 .filter_layout(source.filter_layout)
                 .host(source.host)
                 // In the Character panels a mixed family reads "Mixed", as the panel's mixed size field does, on
-                // screen and to assistive technology; the plain select below does the same for its unset value.
+                // screen and to assistive technology; the plain select below does the same when `mixed_word` is set.
                 .mixed_word(mixed_word);
             if let Some(key) = source.current_host.clone() {
                 field = field.current_host(key);
@@ -465,7 +464,7 @@ pub(crate) fn family_field_keyed(
     }
     let entries = string_entries(families.iter().map(|name| (name.clone(), name.clone())));
     let shown = Field::new(words.family.clone()).side(hidden_side()).show(ui, |ui, _| {
-        let select = Select::new(words.family.clone(), Bind::given(value.clone()), &entries).placeholder("—");
+        let select = Select::new(words.family.clone(), Bind::given(value.clone()), &entries).placeholder("—").mixed_word(mixed_word);
         disabled_for(sized(select, sizing), &words.family, disabled).show(ui).events
     });
     let edits = shown.inner.unwrap_or_default().map(CharacterChange::Family).into_iter().collect();

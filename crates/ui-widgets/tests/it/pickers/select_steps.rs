@@ -188,3 +188,23 @@ fn a_select_with_a_tooltip_is_described_by_it_and_one_without_by_its_value() {
     assert_eq!(description(Some("Set the count")).as_deref(), Some("Set the count"), "the tooltip describes it");
     assert_eq!(description(None).as_deref(), Some("Three"), "without one, its value");
 }
+
+/// A mixed select exposes the mixed word to assistive technology when `mixed_word` is set, and keeps its empty
+/// accessible value when it is not.
+#[trial]
+fn a_mixed_select_exposes_the_mixed_word_when_asked() {
+    use craft_behavior::Mixed;
+
+    for (mixed_word, expected) in [(true, Some("Mixed")), (false, None)] {
+        let mut fixture = Fixture::new(move |ui| {
+            let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two")];
+            Select::new("Pick", Bind::given(Mixed::<u8>::Mixed), &entries).placeholder("—").mixed_word(mixed_word).show(ui);
+        });
+        fixture.settle();
+        let texts: Vec<String> = fixture.texts().iter().map(|run| run.text.clone()).collect();
+        assert!(texts.iter().any(|text| text == "Mixed"), "the face paints Mixed: {texts:?}");
+        let node = fixture.by_role(Role::COMBO_BOX).first().expect("the field").node;
+        assert_eq!(fixture.tree().value_of(node), expected, "mixed_word={mixed_word}");
+        assert_eq!(fixture.tree().description_of(node), expected, "description for mixed_word={mixed_word}");
+    }
+}
