@@ -275,3 +275,76 @@ fn a_shortcut_put_back_above_the_selected_line_keeps_the_selection() {
     rig.press(Modifiers::NONE, Key::Delete);
     assert_eq!(rig.bindings("file.save"), vec!["Cmd+S".to_owned(), "F2".to_owned()], "Delete removed F4, the selected shortcut");
 }
+
+/// A command selected while a search shows its menu closed opens that menu again, so its row shows.
+#[trial]
+fn a_command_selected_under_a_menu_closed_in_a_search_shows() {
+    let mut rig = tree_rig();
+    let field = rig.find("Search:");
+    rig.fixture.click(&field);
+    rig.fixture.type_text("bring");
+    rig.fixture.idle(2);
+    rig.fixture.click(&rig.named("Object", Role::HEADING));
+    rig.fixture.settle();
+    assert!(!rows(&rig).iter().any(|row| row.starts_with("Bring to Front")), "Object closed in the search: {:?}", rows(&rig));
+    rig.shared.borrow_mut().state.select(&CommandRef::from("object.front"));
+    rig.pass();
+    rig.fixture.settle();
+    assert!(rows(&rig).iter().any(|row| row.starts_with("Bring to Front")), "the selected command's row shows: {:?}", rows(&rig));
+}
+
+/// Clicks the line of `chip` (its chip's name) in its empty command cell, which selects that line.
+fn select_line(rig: &mut Rig, chip: &str) {
+    let at = rig.named(chip, Role::BUTTON).rect;
+    let row = rig.fixture.by_role(Role::ROW).into_iter().find(|row| row.rect.contains(at.center())).expect("the shortcut's row");
+    rig.fixture.click_at(egui::pos2(row.rect.left() + 20.0, row.rect.center().y));
+    rig.fixture.settle();
+}
+
+/// When the selected shortcut is removed elsewhere, the selection falls back to the command's first line: Delete
+/// removes the first shortcut, not the one that moved into the removed one's place.
+#[trial]
+fn a_selected_shortcut_removed_elsewhere_leaves_the_first_line_selected() {
+    let mut rig = tree_rig();
+    for key in ["F2", "F4"] {
+        rig.shared.borrow_mut().km.assign(&CommandRef::from("file.save"), Binding::parse(key).expect("a chord"), Policy::Keep).expect("assigns");
+    }
+    rig.pass();
+    rig.fixture.click(&rig.named("File", Role::HEADING));
+    rig.fixture.settle();
+    select_line(&mut rig, "Save: F2");
+    rig.shared.borrow_mut().km.remove(&CommandRef::from("file.save"), &Binding::parse("F2").expect("a chord"));
+    rig.pass();
+    rig.press(Modifiers::NONE, Key::Delete);
+    assert_eq!(rig.bindings("file.save"), vec!["F4".to_owned()], "Delete removed the first line's shortcut");
+}
+
+/// A command's shortcuts put in a new order elsewhere move the keyboard with the selected shortcut: Enter records over
+/// it, not over the shortcut that took its line.
+#[trial]
+fn shortcuts_reordered_elsewhere_keep_enter_on_the_selected_one() {
+    let mut rig = tree_rig();
+    let save = CommandRef::from("file.save");
+    rig.shared.borrow_mut().km.assign(&save, Binding::parse("F2").expect("a chord"), Policy::Keep).expect("assigns");
+    let before = rig.shared.borrow().km.overrides().clone();
+    let reordered = {
+        let mut shared = rig.shared.borrow_mut();
+        shared.km.clear(&save);
+        for key in ["F2", "Cmd+S"] {
+            shared.km.assign(&save, Binding::parse(key).expect("a chord"), Policy::Keep).expect("assigns");
+        }
+        let reordered = shared.km.overrides().clone();
+        shared.km.set_overrides(before);
+        reordered
+    };
+    rig.pass();
+    rig.fixture.click(&rig.named("File", Role::HEADING));
+    rig.fixture.settle();
+    select_line(&mut rig, "Save: ⌘S");
+    rig.shared.borrow_mut().km.set_overrides(reordered);
+    rig.pass();
+    rig.press(Modifiers::NONE, Key::Enter);
+    rig.press(Modifiers::NONE, Key::F3);
+    rig.fixture.idle(2);
+    assert_eq!(rig.bindings("file.save"), vec!["F2".to_owned(), "F3".to_owned()], "Enter recorded over Cmd+S, the selected shortcut");
+}

@@ -730,12 +730,15 @@ pub(super) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogS
     }
     let built = state.lines(env).clone();
     // With a line per shortcut, the selected line's binding finds it again where the command's shortcuts moved.
+    // A binding that went leaves the selection on the command's first line.
     if let Some(command) = &state.selected
-        && let Some(binding) = &state.chip_binding
+        && let Some(binding) = state.chip_binding.clone()
         && let Some(Line::Row(row)) = built.position(command).and_then(|at| built.lines.get(at))
-        && let Some(n) = row.chips.iter().position(|chip| chip.binding == *binding)
     {
-        state.chip = n;
+        match row.chips.iter().position(|chip| chip.binding == binding) {
+            Some(n) => state.chip = n,
+            None => state.set_chip(0),
+        }
     }
     let position = state.selected.as_ref().and_then(|command| built.position_at(command, state.chip));
     // The selected line names the shortcut Enter and Delete act on: a line that went (an undo took its shortcut) leaves
@@ -774,12 +777,16 @@ pub(super) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogS
     let reveal = if state.reveal { position } else { None };
     let source = Lines(&built.lines);
     let mut stamp = stamp_of(&state.area, &state.query, &format!("{:?}", state.filter));
-    // With a line per shortcut, a key the selected command gains or loses moves the lines after it: the lead starts over
-    // from the selection, so Enter and Delete keep acting on the selected command and not on the line that moved up.
+    // With a line per shortcut, a key the selected command gains or loses, or its keys in a new order, move its lines:
+    // the lead starts over from the selection, so Enter and Delete keep acting on the selected shortcut and not on the
+    // line that took its place.
     if rows::app_area(env.options, &state.area).is_some_and(|area| area.key_rows)
         && let Some(command) = state.selected.as_ref()
     {
-        stamp ^= (env.keymap.bindings(command).len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        env.keymap.bindings(command).hash(&mut hasher);
+        stamp ^= hasher.finish();
     }
     // An app's own category with no commands of its own says so; a query or filter that left nothing says that instead.
     let empty = if built.category_empty { words.no_commands_in_this_category_yet.clone() } else { words.no_matching_commands.clone() };
