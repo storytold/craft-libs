@@ -198,7 +198,7 @@ fn resting_placement(
         // opening is where the drag's limits kept it.
         if let (Some(pos), Place::Float(float)) = (placement.pos, &overlay.place) {
             let saved_size = Vec2::from(size);
-            let fit_saved = overlay.fit_saved_layer_size_to_room && overlay.fit == OverlayFit::Resizable;
+            let fit_saved = overlay.fits_saved_size_to_room();
             let size = if fit_saved {
                 let room = float.room_in(region, (region.size() - Vec2::splat(2.0 * tokens.space.inset.screen)).max(Vec2::ZERO));
                 saved_size.min(overlay.size_limits.max.unwrap_or(Vec2::INFINITY)).min(room)

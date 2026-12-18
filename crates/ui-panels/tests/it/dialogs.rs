@@ -2296,6 +2296,52 @@ fn a_dialog_resize_stops_at_the_room_even_below_its_least_size() {
     assert!(left_wider.left() >= room.left() - 0.5, "dragged left, the dialog {left_wider:?} stays inside the room");
 }
 
+/// A remembered `Dialog::new` the user enlarged in a big window opens inside a smaller one, with its footer on screen,
+/// and shows at the larger size again when the window grows back.
+#[trial]
+fn a_remembered_default_dialog_opens_inside_a_smaller_window() {
+    let open = Rc::new(Cell::new(true));
+    let mut fixture = Fixture::new({
+        let open = open.clone();
+        move |ui| {
+            let mut now = open.get();
+            Dialog::new("Watermark")
+                .remember(craft_ui::contract::SaveKey::new("craft_ui_panels_tests.remembered_default_dialog"))
+                .opened(Bind::bound(&mut now))
+                .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+                .show(ui, |ui, _| {
+                    for line in 1..=40 {
+                        Text::new(format!("Option {line}")).show(ui);
+                    }
+                });
+            open.set(now);
+        }
+    });
+    fixture.room(vec2(1920.0, 1080.0));
+    fixture.settle();
+    let (before, _) = dialog_and_body(&fixture);
+    fixture.drag_at(before.right_bottom() - Vec2::splat(2.0), Vec2::new(4000.0, 4000.0)).settle();
+    let (large, _) = dialog_and_body(&fixture);
+    assert!(large.height() > before.height() + 100.0, "the dialog grew: {before:?} to {large:?}");
+    open.set(false);
+    fixture.settle();
+    let small = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+    fixture.room(small.size());
+    open.set(true);
+    fixture.settle();
+    let (reopened, _) = dialog_and_body(&fixture);
+    assert!(small.contains_rect(reopened), "reopened in a smaller window, the dialog {reopened:?} stays inside it");
+    let ok = fixture.by_label("OK").expect("OK").rect;
+    assert!(small.contains_rect(ok), "OK {ok:?} is on screen");
+    open.set(false);
+    fixture.settle();
+    fixture.room(large.size() + vec2(200.0, 200.0));
+    open.set(true);
+    fixture.settle();
+    let (again, _) = dialog_and_body(&fixture);
+    assert!((again.size() - large.size()).abs().max_elem() < 1.0, "the larger window shows the dialog at {large:?} again, not {again:?}");
+}
+
 /// A field with the options bar's keys (`NumberKeys::Bar`) in a dialog that Escape closes: the Escape is the dialog's,
 /// and the field's typing ends as a plain field's does (back to the value from before the typing), not with the value
 /// the field took the focus with; the dialog's Cancel discards the rest.

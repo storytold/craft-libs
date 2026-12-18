@@ -5,7 +5,7 @@ use super::placement::{Placement, PlacementSlot, overlay_of};
 use super::regions::Regions;
 use super::view::BodyParts;
 use crate::contract::cx::CxCore;
-use crate::contract::overlay::{OverlayFit, Place, PlacementChange, PlacementKind, ResizeEdges};
+use crate::contract::overlay::{Place, PlacementChange, PlacementKind, ResizeEdges};
 use crate::contract::{Container, ContainerProps, Cx, Mount};
 use crate::runtime::commands::{self, CommandSet as _, WindowCommand};
 use crate::runtime::egui::pass;
@@ -455,8 +455,7 @@ impl BodyHooks<'_> {
         let rtl = core.env.direction().is_rtl();
         let mut slot = PlacementSlot::new(&mut *core.memory, id, self.save.as_ref(), overlay);
         let current = slot.read();
-        let fit_saved_size =
-            overlay.fit_saved_layer_size_to_room && overlay.fit == OverlayFit::Resizable && matches!(&overlay.place, Place::Float(_));
+        let fit_saved_size = overlay.fits_saved_size_to_room() && matches!(&overlay.place, Place::Float(_));
         let step = |rect: Rect, phase: GesturePhase| PlacementChange { rect, phase, pointer: None, kind: PlacementKind::Keyboard, continued: false };
         let started = commands::take_for_instance(&ctx, Some(window), false, WindowCommand::from_ref).map(|(command, _)| command);
         let mut mode = self.mode.clone();
@@ -586,7 +585,7 @@ impl BodyHooks<'_> {
         let mut slot = PlacementSlot::new(&mut *core.memory, id, self.save.as_ref(), overlay);
         let current = slot.read();
         // An opted-in fitting float starts from the host's displayed size; a move still leaves the remembered size unchanged below.
-        let shown = if overlay.fit_saved_layer_size_to_room && overlay.fit == OverlayFit::Resizable && matches!(&overlay.place, Place::Float(_)) {
+        let shown = if overlay.fits_saved_size_to_room() && matches!(&overlay.place, Place::Float(_)) {
             rect
         } else {
             Rect::from_min_size(rect.min, current.rect_over(rect).size())

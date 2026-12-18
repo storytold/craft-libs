@@ -29,9 +29,13 @@ use egui::{Align2, Context, Id, Pos2, Rangef, Rect, Response, Ui, Vec2, Viewport
 const LEAST: Vec2 = Vec2::new(240.0, 120.0);
 
 /// The layer of a `Dialog::new`: sized from its content up to the dialog share of the window, with grips on its sides
-/// and bottom; the top strip stays the move band.
+/// and bottom; the top strip stays the move band. A remembered size is fitted to the room it opens in, so a dialog
+/// enlarged in a big window does not run past the edge of a smaller one.
 fn default_overlay() -> Overlay {
-    Overlay::dialog().resize_edges(ResizeEdges::LEFT.union(ResizeEdges::RIGHT).union(ResizeEdges::BOTTOM)).min_size(LEAST)
+    Overlay::dialog()
+        .resize_edges(ResizeEdges::LEFT.union(ResizeEdges::RIGHT).union(ResizeEdges::BOTTOM))
+        .min_size(LEAST)
+        .fit_saved_layer_size_to_room(true)
 }
 
 /// The style of a dialog: the surface and padding come from the container.
