@@ -13,7 +13,9 @@ pub use craft_window::system::{FakeSystem, HeldButtons, NoWindows};
 /// Background work runs inline, so what a pass asks for lands in the next pass on every machine and a settled frame
 /// is the same on every run.
 pub fn install_spec() -> InstallSpec {
-    InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows)).stories().jobs(Arc::new(InlineJobs))
+    let mut spec = InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows)).stories().jobs(Arc::new(InlineJobs));
+    spec.machine_shell = true;
+    spec
 }
 
 /// Makes the shell of `ctx` run on `os`, for a test of the OS matrix: the key table, the chords shown, the chrome,

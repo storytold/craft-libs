@@ -29,6 +29,7 @@ mod gif_frames;
 mod heif;
 mod jp2_feature;
 mod jpeg_inks;
+mod jpeg_photoshop;
 #[cfg(feature = "jpegls")]
 mod jpegls_oracle;
 mod limits;
@@ -67,6 +68,8 @@ mod tiff_regressions;
 mod tiff_ycbcr;
 #[cfg(feature = "webp")]
 mod webp_frames;
+#[cfg(feature = "webp")]
+mod webp_lossless;
 #[cfg(feature = "webp")]
 mod webp_lossy;
 #[cfg(feature = "xpm")]

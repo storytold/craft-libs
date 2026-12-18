@@ -316,12 +316,24 @@ fn reopened_selectable_text_does_not_deliver_an_old_viewports_release() {
     assert_eq!(clicks.get(), 2, "a fresh press still clicks in the reopened viewport");
 }
 
+/// A press held when its window closes ends with it: in the window opened again, Escape with Ctrl held runs the command
+/// bound to it instead of canceling that press. The chord is Ctrl+Alt+Escape, which the keymap reserves on no system;
+/// it reserves Ctrl+Escape on Windows and binds no command to it there.
 #[trial]
 fn reopened_selectable_text_leaves_modified_escape_available() {
+    use craft_host::target::Os;
+
+    for os in [Os::Windows, Os::Mac, Os::Linux] {
+        modified_escape_reaches_its_command(os);
+    }
+}
+
+fn modified_escape_reaches_its_command(os: craft_host::target::Os) {
     use craft_ui::testing::input::key_press;
 
     const OPEN: &str = "trial.modified_escape";
     let windows = craft_ui_test_kit::windows::Windows::new();
+    craft_ui::testing::windows::set_os(&windows.ctx, os);
     let child = ViewportId::from_hash_of("selectable text restart with a held press");
     let center = Cell::new(egui::Pos2::ZERO);
     let show = |ui: &mut egui::Ui| {
@@ -332,7 +344,7 @@ fn reopened_selectable_text_leaves_modified_escape_available() {
     let root = egui::ViewportInfo { focused: Some(false), ..Default::default() };
     windows.root_info(root.clone());
     windows.focus(child);
-    let binding = Binding::parse("Ctrl+Escape").expect("modified Escape chord");
+    let binding = Binding::parse("Ctrl+Alt+Escape").expect("modified Escape chord");
     let catalog = AppCatalog::new(vec![CommandDef::new(OPEN, "Modified Escape", Scope::app()).with_default(binding)], 1).expect("catalog");
     windows.commands(CommandInput::new().catalog(catalog));
     windows.frame(vec![], vec![], show);
@@ -347,10 +359,10 @@ fn reopened_selectable_text_leaves_modified_escape_available() {
     let mut input = egui::RawInput::default();
     input.viewports.insert(ViewportId::ROOT, root);
     input.viewports.insert(child, windows.facts(child));
-    windows.send(child, vec![key_press(Key::Escape, Modifiers::CTRL)]);
+    windows.send(child, vec![key_press(Key::Escape, Modifiers::CTRL | Modifiers::ALT)]);
     let _ = windows.ctx.run_ui(input, show);
     let fired = take_output(&windows.ctx).fired;
-    assert_eq!(fired.iter().map(|fire| fire.command.id.as_str()).collect::<Vec<_>>(), [OPEN]);
+    assert_eq!(fired.iter().map(|fire| fire.command.id.as_str()).collect::<Vec<_>>(), [OPEN], "Ctrl+Alt+Escape runs its command on {os:?}");
 }
 
 #[derive(craft_ui::contract::Component)]

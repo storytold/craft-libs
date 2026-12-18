@@ -10,9 +10,10 @@ use craft_behavior::{EditEvent, EditEvents, NumberCodec};
 use craft_color_ui::ui::{Paint, PaintChip, PaintChipOutput, ScreenPickGesture};
 use craft_theme::Srgba;
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, GlyphLabel, LabelKind, LabelScheme, Props as _, Show as _, ShowContainer as _, SideLabel};
+use craft_ui::contract::{Bind, Entry, GlyphLabel, LabelKind, LabelScheme, Props as _, Show as _, ShowContainer as _, SideLabel};
 use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout_components::Row;
+use craft_ui::menu::Menu;
 use craft_ui::runtime::env::{Env, Label, LengthUnits, UnitKind, Units, with_env};
 use craft_ui::runtime::requests::ColorRequest;
 use craft_ui::sections::Section;
@@ -189,6 +190,19 @@ pub(super) struct NumberCell {
     codec: NumberCodec,
     /// An arrow step keeps the value's decimals ([`NumberField::step_keeps_decimals`]).
     keeps_decimals: bool,
+    /// Only the caption scrubs, as in an options bar ([`NumberField::label_scrub_only`]).
+    bar: bool,
+    /// Typing and the step keys change only the text until it commits ([`NumberField::applies_on_commit`]).
+    on_commit: bool,
+}
+
+/// The units of an options bar length cell's units menu, in the menu's order (the Crop bar's, without Columns).
+pub(super) const LENGTH_MENU_UNITS: [UnitKind; 6] =
+    [UnitKind::Pixels, UnitKind::Inches, UnitKind::Centimetres, UnitKind::Millimetres, UnitKind::Points, UnitKind::Picas];
+
+/// The entries of a length cell's units menu, named in `units`' words.
+pub(super) fn length_menu(units: &Units) -> Vec<Entry<UnitKind>> {
+    LENGTH_MENU_UNITS.into_iter().map(|kind| Entry::new(kind, units.name(kind))).collect()
 }
 
 impl NumberCell {
@@ -234,6 +248,8 @@ impl NumberCell {
             lengths: Some(lengths),
             codec: NumberCodec::new(units.length_reader(lengths), decimals),
             keeps_decimals: false,
+            bar: false,
+            on_commit: false,
         }
     }
 
@@ -255,6 +271,8 @@ impl NumberCell {
             lengths: None,
             codec: NumberCodec::new(units.reader(unit), decimals),
             keeps_decimals: false,
+            bar: false,
+            on_commit: false,
         }
     }
 
@@ -280,6 +298,34 @@ impl NumberCell {
         self
     }
 
+    /// Only the caption scrubs the field, as in an options bar: a drag on the field's body selects its text and the
+    /// pointer over it is the text cursor ([`NumberField::label_scrub_only`]).
+    pub fn bar_field(mut self) -> Self {
+        self.bar = true;
+        self
+    }
+
+    /// A length cell shows its length in `unit`, the value staying in pixels: a bare number reads in `unit` and a
+    /// typed unit converts. A plain cell, or `unit` already shown, is unchanged.
+    pub fn shown_in(mut self, units: &Units, unit: UnitKind) -> Self {
+        let Some(lengths) = self.lengths.as_mut().filter(|lengths| lengths.shown != unit) else { return self };
+        lengths.shown = unit;
+        self.codec = NumberCodec::new(units.length_reader(*lengths), *unit.decimals().end());
+        self
+    }
+
+    /// The unit the cell shows its length in; pixels for a plain cell.
+    pub fn shown_unit(&self) -> UnitKind {
+        self.lengths.map_or(UnitKind::Pixels, |lengths| lengths.shown)
+    }
+
+    /// While the field has the focus, typing and the step keys change only its text; the value changes when the text
+    /// commits ([`NumberField::applies_on_commit`]).
+    pub fn applies_on_commit(mut self) -> Self {
+        self.on_commit = true;
+        self
+    }
+
     /// The field over the cell's value.
     pub fn field(&self) -> NumberField<'static> {
         let value = Bind::given(self.value);
@@ -288,7 +334,9 @@ impl NumberCell {
             None => NumberField::new(self.caption.clone(), value),
         };
         let field = field.range(self.range.clone()).codec(self.codec.clone());
-        if self.keeps_decimals { field.step_keeps_decimals() } else { field }
+        let field = if self.keeps_decimals { field.step_keeps_decimals() } else { field };
+        let field = if self.bar { field.label_scrub_only() } else { field };
+        if self.on_commit { field.applies_on_commit() } else { field }
     }
 
     /// The edit of the field shown in `ui`, an emptied field as `None`, and the alert of a typed value that was
@@ -304,6 +352,20 @@ impl NumberCell {
         let kept = self.value.unwrap_or(*self.range.start());
         let (events, alert) = self.show_optional(ui);
         (events.map(|value| value.unwrap_or(kept)), alert)
+    }
+
+    /// [`show`](Self::show) with `menu` on a right click instead of the field's edit menu, the shown unit checked:
+    /// also the unit picked from the menu, or named by the typed text when the menu lists it, when it is not the shown
+    /// one. The value stays in pixels; the host shows the cell in the reported unit from then on.
+    pub fn show_with_units(&self, ui: &mut Ui, menu: &[Entry<UnitKind>]) -> (EditEvents<f64>, Option<RangeAlert>, Option<UnitKind>) {
+        let kept = self.value.unwrap_or(*self.range.start());
+        let shown = self.shown_unit();
+        let out = self.field().scrub_by_label().own_context_menu().show(ui);
+        let listed = |unit: &UnitKind| *unit != shown && menu.iter().any(|entry| entry.value() == Some(unit));
+        let typed = out.typed_unit.filter(listed);
+        let entries: Vec<Entry<UnitKind>> = menu.iter().map(|entry| entry.clone().checked(entry.value() == Some(&shown))).collect();
+        let picked = Menu::context(self.caption.clone(), &out.edit.response).values().pick(ui, &entries).picked.filter(listed);
+        (out.edit.events.map(|value| value.unwrap_or(kept)), out.out_of_range, picked.or(typed))
     }
 
     /// The field in a row under its caption, which scrubs it: the edit of the field and its range alert.
@@ -552,6 +614,12 @@ pub(super) fn glyph_side(glyph: &Label) -> SideLabel {
 /// The change a Sides value makes: a whole number of sides in range.
 pub(super) fn sides_change(sides: f64) -> ShapeChange {
     ShapeChange::Sides(sides.round().clamp(*SIDES_RANGE.start(), *SIDES_RANGE.end()) as u32)
+}
+
+/// The change a Star tool's points value makes: a whole number of points in [`STAR_POINTS_RANGE`](super::STAR_POINTS_RANGE).
+pub(super) fn star_points_change(points: f64) -> ShapeChange {
+    let range = super::STAR_POINTS_RANGE;
+    ShapeChange::Sides(points.round().clamp(*range.start(), *range.end()) as u32)
 }
 
 /// The range of a shape's width and height in whole pixels.

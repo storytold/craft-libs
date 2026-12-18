@@ -157,6 +157,29 @@ fn resample_off() {
     assert!(fixed.resolution_changed());
 }
 
+/// PhotoCraft #24996: a percentage typed into either side makes both sides that percentage of their opening size, as
+/// a recorded percentage replays, not the other side scaled from the typed side's rounded pixels. A pixel side still
+/// scales the other from its whole pixels.
+#[trial]
+fn a_typed_percentage_scales_both_sides_by_itself() {
+    // 1.5 % of 100 x 10000 is 1.5 x 150; 89 % of 11 x 50 is 9.79 x 44.5, a half pixel on the side not typed.
+    for (opening, percent, want) in [((100, 10_000), 1.5, (2, 150)), ((11, 50), 89.0, (10, 45))] {
+        for width in [true, false] {
+            let mut size = LinkedSize::new(PixelSize::new(opening.0, opening.1));
+            assert!(size.set_unit(UnitKind::Percent));
+            if width {
+                size.set_width(percent);
+            } else {
+                size.set_height(percent);
+            }
+            assert_eq!(pixels(&size), want, "{percent} % of {opening:?} typed into the {}", if width { "width" } else { "height" });
+        }
+    }
+    let mut size = LinkedSize::new(PixelSize::new(100, 10_000));
+    size.set_width(2.0);
+    assert_eq!(pixels(&size), (2, 200), "2 px keeps the opening ratio");
+}
+
 /// PhotoCraft #11722, #15451, #11721: the side typed last is reported, with the value as typed, while the size it made
 /// stands, so a recorded step can keep what the user asked for. A value in pixels or percent stands through a
 /// resolution change, which keeps the pixels; another side, another unit, Resample off or Reset ends it.
@@ -175,7 +198,8 @@ fn the_side_typed_last_stands_until_the_size_changes_otherwise() {
     // A percentage is reported as typed, not worked back from the rounded pixels.
     assert!(size.set_unit(UnitKind::Percent));
     size.set_width(33.3);
-    assert_eq!(pixels(&size), (400, 267));
+    // 33.3 % of each side, as a recorded percentage replays: 399.6 and 266.4 px (#24996).
+    assert_eq!(pixels(&size), (400, 266));
     assert_eq!(typed(&size), Some((true, 33.3, UnitKind::Percent)));
     assert!(size.set_unit(UnitKind::Pixels));
     assert_eq!(typed(&size), None, "shown in another unit, the field no longer holds what was typed");
@@ -216,6 +240,49 @@ fn the_side_typed_last_stands_until_the_size_changes_otherwise() {
     assert_eq!(typed(&size), None, "the typed height no longer describes the clamped size");
     size.set_height(400.0);
     assert_eq!(typed(&size), Some((false, 400.0, UnitKind::Pixels)), "a linked side within range is reported");
+}
+
+/// craft-libs #8894: a dialog reports the typed side together with `is_linked()`, and a recorded step replays the
+/// two. So the typed side stands only while the lock is as it was when the side was typed: a width of 600 typed with
+/// the sides apart made 600 × 800, and replayed as a linked width it would make 600 × 400.
+#[trial]
+fn the_side_typed_last_stands_only_while_the_lock_is_as_it_was_typed() {
+    let typed = |size: &LinkedSize| size.typed().map(|t| (t.width, t.value, t.unit));
+    let mut size = document();
+    size.lock(false);
+    size.set_width(600.0);
+    assert_eq!(pixels(&size), (600, 800));
+    assert_eq!(typed(&size), Some((true, 600.0, UnitKind::Pixels)));
+    size.lock(true);
+    assert_eq!(pixels(&size), (600, 800), "the lock alone leaves the size");
+    assert_eq!(typed(&size), None, "typed with the sides apart, reported as linked");
+    size.lock(false);
+    assert_eq!(typed(&size), Some((true, 600.0, UnitKind::Pixels)), "apart again, as when it was typed");
+
+    // The other way round: a linked width of 600 made 600 × 400, and a width alone would leave the height at 800.
+    let mut size = document();
+    size.set_width(600.0);
+    assert_eq!(pixels(&size), (600, 400));
+    size.lock(false);
+    assert_eq!(typed(&size), None, "typed with the sides linked, reported as apart");
+
+    // The field still shows the value as typed: 5.03 in at 72 ppi is 362 pixels, which converted back reads less.
+    let mut size = document();
+    assert!(size.set_unit(UnitKind::Inches));
+    size.lock(false);
+    size.set_width(5.03);
+    size.lock(true);
+    assert_eq!(size.width(), 5.03, "the lock does not change what the field shows");
+
+    // Resample off links the sides whatever the lock, and Resample on again does not change the lock: 8 in typed at
+    // the opening pixels replays to those pixels either way, so it stands.
+    let mut size = document();
+    size.lock(false);
+    size.resampling(false);
+    assert!(size.set_unit(UnitKind::Inches));
+    size.set_width(8.0);
+    size.resampling(true);
+    assert_eq!(typed(&size), Some((true, 8.0, UnitKind::Inches)), "the lock is as it was");
 }
 
 /// A size rounded from a paper shows the paper exactly in a physical unit while its pixels stand: A3 at 300 ppi is

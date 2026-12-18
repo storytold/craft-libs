@@ -181,6 +181,11 @@ const COLLECTION: &[Forwarded] = &[
     ),
     ("slow_click_rename", "bool", "A plain click on the label of the only selected row, with no second click following, opens its rename editor."),
     (
+        "rename_selects_name",
+        "bool",
+        "The rename editor selects the name without its extension, the text before its last dot, as a file browser renames a file.",
+    ),
+    (
         "label_double_click_rename",
         "bool",
         "A double click on the label of a renamable row opens its rename editor; elsewhere on the row it activates, on the release.",
@@ -242,6 +247,12 @@ const COLLECTION: &[Forwarded] = &[
         "::core::option::Option<impl ::core::marker::Send + ::core::marker::Sync + 'static>",
         "The key of the current item, which shows the current mark and reports itself as the current one of its set.",
     ),
+    (
+        "current_keys",
+        "::std::vec::Vec<impl ::core::marker::Send + ::core::marker::Sync + 'static>",
+        "Several current items: each listed key shows the current mark and reports itself as a current one of its set.",
+    ),
+    ("drag_picture", "$ui::contract::DragPicture", "The picture an item drag shows by the pointer, mapped from the row drag (`RowPreview::Item`)."),
     (
         "picks_beside_current",
         "bool",

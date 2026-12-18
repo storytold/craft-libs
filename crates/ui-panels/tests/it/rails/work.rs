@@ -8,9 +8,12 @@ use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Props as _, Role, Show as _, Tracked};
 use craft_ui::display::Text;
 use craft_ui::rails::{LastUsed, ToolRail, ToolSlot, ToolTips};
+use craft_ui::runtime::commands::{EditCommands, resolve};
+use craft_ui::runtime::env::RootEnv;
+use craft_ui::testing::access::focused_key;
 use craft_ui::testing::pointer::{moved, press};
 use craft_ui::testing::{Fixture, MemoRun, audit_replays, last_frame_memo_runs, last_pass_command_reads, last_pass_memo_runs, last_pass_runs, trial};
-use egui::Ui;
+use egui::{Key, Modifiers, Ui};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -18,6 +21,7 @@ use std::rc::Rc;
 /// Undo's tip, while `on`.
 struct Tips {
     on: bool,
+    independent: bool,
 }
 
 impl ToolTips<u8> for Tips {
@@ -28,14 +32,18 @@ impl ToolTips<u8> for Tips {
     fn show(&self, _: &u8, ui: &mut Ui) {
         Text::new("Steps back one edit").show(ui);
     }
+
+    fn independent_of_plain_tooltips(&self) -> bool {
+        self.independent
+    }
 }
 
 /// A rail of two slots, Undo and Redo then Cut, with Undo's tip while `on` holds.
-fn rig(on: Rc<Cell<bool>>) -> Fixture {
+fn rig(on: Rc<Cell<bool>>, independent: bool) -> Fixture {
     let slots = Tracked::new(vec![ToolSlot::new(0, tools(&[UNDO, REDO])), ToolSlot::new(1, tools(&[CUT]))]);
     let last = Tracked::new(LastUsed::default());
     let mut fixture = Fixture::new(move |ui| {
-        let tips = Tips { on: on.get() };
+        let tips = Tips { on: on.get(), independent };
         ToolRail::new("Tools", &slots, &UNDO, &last).tips(&tips).show_rail(ui, |_, _| {});
     });
     fixture.settle();
@@ -55,7 +63,7 @@ fn grid_runs(fixture: &Fixture) -> (u32, u32) {
 #[trial]
 fn a_rail_with_tips_replays_its_grid_while_the_pointer_is_away_and_still_shows_the_tip() {
     let on = Rc::new(Cell::new(true));
-    let mut fixture = rig(Rc::clone(&on));
+    let mut fixture = rig(Rc::clone(&on), false);
     fixture.frame(vec![]);
     assert_eq!(grid_runs(&fixture), (0, 1), "with the pointer away and nothing changed, the grid replays");
 
@@ -83,8 +91,70 @@ fn a_rail_with_tips_replays_its_grid_while_the_pointer_is_away_and_still_shows_t
 }
 
 #[trial]
+fn only_opted_in_rich_rail_tips_show_while_plain_tooltips_are_off() {
+    for independent in [false, true] {
+        let mut fixture = rig(Rc::new(Cell::new(true)), independent);
+        fixture.root(RootEnv::default().tooltips(false)).settle();
+        let undo = fixture.by_label("Undo").expect("the Undo slot");
+        fixture.frame(vec![moved(undo.center())]);
+        fixture.advance(DELAY).settle();
+        assert_eq!(fixture.texts().iter().any(|run| run.text == "Steps back one edit"), independent);
+    }
+
+    for plain_tooltips in [false, true] {
+        let mut fixture = rig(Rc::new(Cell::new(true)), true);
+        fixture.root(RootEnv::default().tooltips(plain_tooltips)).settle();
+        let cut = fixture.by_label("Cut").expect("the Cut slot");
+        let command = resolve(fixture.ctx(), EditCommands::Cut);
+        let chord = command.chord_text.as_deref().expect("Cut has a shortcut");
+        let plain = format!("Cut ({chord})");
+        fixture.frame(vec![moved(cut.center())]);
+        fixture.advance(DELAY).settle();
+        assert_eq!(fixture.texts().iter().any(|run| run.text == plain), plain_tooltips, "an ordinary tool still follows the window preference");
+    }
+}
+
+#[trial]
+fn an_independent_rich_rail_tip_is_available_on_keyboard_focus() {
+    let show_tip = Rc::new(Cell::new(true));
+    let mut fixture = rig(Rc::clone(&show_tip), true);
+    fixture.root(RootEnv::default().tooltips(false)).settle();
+    let undo = fixture.by_label("Undo").expect("the Undo slot");
+    fixture.key(Key::Tab, Modifiers::NONE).advance(DELAY).settle();
+    assert_eq!(focused_key(fixture.tree()), undo.node);
+    assert!(fixture.texts().iter().any(|run| run.text == "Steps back one edit"));
+
+    show_tip.set(false);
+    fixture.advance(2.0).settle();
+    assert_eq!(focused_key(fixture.tree()), undo.node, "removing the tip leaves focus on the tool");
+    assert!(!fixture.texts().iter().any(|run| run.text == "Steps back one edit"));
+}
+
+/// A rich tip that goes while plain tooltips are off fades out with nothing in it: the tool's plain tooltip, which the
+/// button takes back once the host has no tip for it, does not show in the fading layer.
+#[trial]
+fn a_rich_rail_tip_that_goes_while_plain_tooltips_are_off_shows_no_plain_text_as_it_fades() {
+    let show_tip = Rc::new(Cell::new(true));
+    let mut fixture = rig(Rc::clone(&show_tip), true);
+    fixture.root(RootEnv::default().tooltips(false)).settle();
+    let undo = fixture.by_label("Undo").expect("the Undo slot");
+    let command = resolve(fixture.ctx(), EditCommands::Undo);
+    let plain = format!("Undo ({})", command.chord_text.as_deref().expect("Undo has a shortcut"));
+    fixture.frame(vec![moved(undo.center())]);
+    fixture.advance(DELAY).settle();
+    assert!(fixture.texts().iter().any(|run| run.text == "Steps back one edit"), "the rich tip shows");
+
+    show_tip.set(false);
+    for _ in 0..12 {
+        fixture.frame(vec![moved(undo.center())]);
+        assert!(!fixture.texts().iter().any(|run| run.text == plain), "no plain tooltip while plain tooltips are off");
+        fixture.advance(0.02);
+    }
+}
+
+#[trial]
 fn a_grid_that_runs_reads_each_tool_command_once() {
-    let mut fixture = rig(Rc::new(Cell::new(false)));
+    let mut fixture = rig(Rc::new(Cell::new(false)), false);
     let undo = fixture.by_role(Role::BUTTON).into_iter().next().expect("the Undo slot's button shows");
     fixture.frame(vec![moved(undo.center())]);
     fixture.frame(vec![moved(undo.center() + egui::vec2(1.0, 0.0))]);

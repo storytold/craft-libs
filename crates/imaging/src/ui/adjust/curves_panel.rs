@@ -21,7 +21,7 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::sections::{DialogRole, FooterButton};
-use craft_ui::style::TypeRole;
+use craft_ui::style::{DataChannel, TypeRole};
 use egui::{Id, Response, Ui};
 
 use super::context::{read_shown, write_shown};
@@ -207,6 +207,10 @@ pub struct CurvesPanel<'a> {
     /// keeps it: the mode row shows no Smooth icon, and `pressed` is the button's press from the last pass.
     #[prop]
     footer_smooth: Option<bool>,
+    /// The Input and Output fields, the points' accessible values and the readout in `0..=field_levels` instead of
+    /// 0..=255 ([`CurveEditor::field_levels`]): 32768 for a 16-bit document.
+    #[prop]
+    field_levels: Option<u32>,
 }
 
 impl<'a> CurvesPanel<'a> {
@@ -229,6 +233,7 @@ impl<'a> CurvesPanel<'a> {
             tab_steps: false,
             end_delete_deselects: false,
             footer_smooth: None,
+            field_levels: None,
         }
     }
 
@@ -334,6 +339,7 @@ impl<'a> CurvesPanel<'a> {
             tab_steps,
             end_delete_deselects,
             footer_smooth,
+            field_levels,
         } = self;
         let env = Env::of(ui);
         let words = env.words::<AdjustWords>();
@@ -382,7 +388,7 @@ impl<'a> CurvesPanel<'a> {
             let fallback = Curve::identity(255.0);
             let curve = value.curves.get(channel).unwrap_or(&fallback);
             let tone = channels.as_slice().get(channel);
-            let color = tone.map_or(ChannelColor::Neutral, ToneChannel::color);
+            let color = tone.map_or(ChannelColor::Channel(DataChannel::Luma), ToneChannel::color);
             let name = tone.map_or(Label::Empty, |c| c.label(&words));
             let data = histograms.get(channel).map(|counts| HistogramData::tone(counts, color));
             let overlays = overlays_for(&channels, channel, &value.curves);
@@ -437,7 +443,8 @@ impl<'a> CurvesPanel<'a> {
                 .hint(hint)
                 .levels(255)
                 .max_points(RULES.max_points)
-                .selection(selection);
+                .selection(selection)
+                .field_scale(field_levels);
             if pencil {
                 editor = editor.pencil();
             }

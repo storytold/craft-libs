@@ -78,7 +78,7 @@ impl Arrangement {
     /// Whether the entry is enabled with `documents` documents open in `windows` document windows (every tab of a
     /// docked group and of a floating window, so a second window of a document counts again), `groups` docked
     /// document groups and `floating` floating document windows: 2-up needs two documents and 3-up three, 4-up needs
-    /// four document windows and 6-up six, Consolidate All to Tabs and Match Zoom, Location and All work from one
+    /// four document windows and 6-up six, Consolidate All to Tabs and the Match entries work from one
     /// document, Cascade needs a floating document window, Float in Window a docked one. No entry greys because of
     /// how the documents are split up, so `groups` decides nothing: Consolidate All to Tabs is also enabled with a
     /// single tab group.
@@ -96,9 +96,8 @@ impl Arrangement {
             // 6-up from six; three documents plus a second window of one of them enable 4-up only.
             Self::FourUp => windows >= 4,
             Self::SixUp => windows >= 6,
-            // Not measured (a rotated view needs a GPU): Match Rotation keeps its rule of two documents.
-            Self::MatchRotation => documents > 1,
-            Self::MatchZoom | Self::MatchLocation | Self::MatchAll => documents > 0,
+            // Match Rotation is enabled from one document too, where it changes nothing.
+            Self::MatchRotation | Self::MatchZoom | Self::MatchLocation | Self::MatchAll => documents > 0,
         }
     }
 }

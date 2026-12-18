@@ -195,6 +195,13 @@ fn edge_of(edge: ResizeEdge) -> Edge {
     }
 }
 
+/// Caption replay distinguishes physical evidence from synthetic numeric cleanup.
+#[derive(Default)]
+pub(super) struct CaptionReplay {
+    pub pointed: bool,
+    pub numeric_cleanup: bool,
+}
+
 /// Turns the caption events the window procedure reported for `viewport` into the pointer events the caption button
 /// would have had, so the button looks and acts as on the other platforms: a hover moves the pointer onto it, a press
 /// presses the primary button, a release releases it there (a click), and a leave or a cancelled press moves the
@@ -204,13 +211,13 @@ fn edge_of(edge: ResizeEdge) -> Edge {
 /// gone in the same frame as the hover or a later one. While the procedure holds the pointer over the button, that
 /// leave is the pointer moving onto the button, not away from the window: it moves the pointer onto the button
 /// instead, so the button keeps its hover (photocraft#21947).
-pub(super) fn replay_caption_events(ctx: &Context, viewport: ViewportId, input: &mut RawInput) {
-    let Some(sink) = PerViewport::<Record>::with(ctx, viewport, |record| record.sink.clone()) else { return };
+pub(super) fn replay_caption_events(ctx: &Context, viewport: ViewportId, input: &mut RawInput) -> CaptionReplay {
+    let Some(sink) = PerViewport::<Record>::with(ctx, viewport, |record| record.sink.clone()) else { return CaptionReplay::default() };
     let events = sink.take_events();
     let over = sink.over();
     let client_left = over.is_some() && input.events.iter().any(|event| matches!(event, egui::Event::PointerGone));
     if events.is_empty() && !client_left {
-        return;
+        return CaptionReplay::default();
     }
     let (buttons, moves) =
         with_exclusive(ctx, viewport, |exclusive| exclusive.done.as_ref().map(|regions| (regions.buttons.clone(), regions.moves.clone())))
@@ -225,7 +232,14 @@ pub(super) fn replay_caption_events(ctx: &Context, viewport: ViewportId, input: 
         moves.iter().any(|rect| rect.contains(at)).then_some(at)
     };
     let mut replay = Vec::new();
+    let mut pointed = false;
+    let mut numeric_cleanup = false;
     for event in events {
+        let synthetic = matches!(&event, CaptionEvent::Cancel);
+        // Cancel replays its own release, so H4 need not synthesize one. Retire the
+        // lifted contact separately without claiming physical delivery or its origin.
+        numeric_cleanup |= synthetic;
+        let before = replay.len();
         match event {
             CaptionEvent::Hover(caption) => replay.extend(center(caption).map(egui::Event::PointerMoved)),
             CaptionEvent::Press(caption) => {
@@ -252,11 +266,16 @@ pub(super) fn replay_caption_events(ctx: &Context, viewport: ViewportId, input: 
             }
             _ => {}
         }
+        // Cancellation ends the press but is not evidence of physical pointer delivery.
+        if !synthetic {
+            pointed |= replay.iter().skip(before).any(|event| matches!(event, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. }));
+        }
     }
     if let Some(at) = over.and_then(center) {
         for event in &mut input.events {
             if matches!(event, egui::Event::PointerGone) {
                 *event = egui::Event::PointerMoved(at);
+                pointed = true;
             }
         }
     }
@@ -264,6 +283,7 @@ pub(super) fn replay_caption_events(ctx: &Context, viewport: ViewportId, input: 
     // area is the later fact.
     input.events.splice(0..0, replay);
     ctx.request_repaint_of(viewport);
+    CaptionReplay { pointed, numeric_cleanup }
 }
 
 /// A position outside every window: a release there ends a press without a click.
