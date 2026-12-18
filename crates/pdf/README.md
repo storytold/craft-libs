@@ -409,7 +409,10 @@ embedded outlines while preserving extraction. These are embedding/mapping
 contracts; they do not qualify Arabic joining, RTL caret behavior, shaping quality,
 or lossless text editing in an application's separate COS editor.
 
-No PDF test fonts are stored in this repository. Obtain the licensed fixtures listed in
+The only font stored in this repository for PDF tests is the synthetic
+`tests/fixtures/Tiny-combining.ttf`, our own work derived from the `fonts-build` Tiny-glyf
+fixture; [`tests/fixtures/README.md`](tests/fixtures/README.md) records its derivation and licence,
+with a script that rebuilds it. No externally obtained licensed font is stored. Obtain the licensed fixtures listed in
 [`tests/fonts.json`](tests/fonts.json), verify their SHA-256 hashes, place them in
 one directory using the listed names, then run:
 

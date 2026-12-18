@@ -119,6 +119,7 @@ fn actual_text_keeps_a_combining_cluster_with_its_next_letter() {
 
     // Derived from fonts-build's synthetic Tiny-glyf font. Its existing synthetic glyphs
     // for A, 、 and ！ represent a, U+0303 and o. The mark has zero advance and GDEF class 3.
+    // `fixtures/README.md` records the derivation and `fixtures/make-tiny-combining.py` rebuilds it.
     let font_bytes = include_bytes!("fixtures/Tiny-combining.ttf");
     let face = ttf_parser::Face::parse(font_bytes, 0).unwrap();
     let text = "ão ã o";
