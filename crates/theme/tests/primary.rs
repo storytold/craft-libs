@@ -136,23 +136,34 @@ fn a_users_accent_leaves_classics_primary_buttons_grey() {
 }
 
 /// Studio's primary buttons are monochrome (near black in light mode, near white in dark), and stay so under a user's
-/// accent, while its accent fills (badges, avatars, the menu lead row) are the purple accent under white text. Its
-/// FilmCraft section draws primary buttons in FilmCraft's accent fill.
+/// accent, text included, while its accent fills (badges, avatars, the menu lead row) are the purple accent under white
+/// text. Its FilmCraft section draws primary buttons in FilmCraft's accent fill, and under a user's accent in the user's.
 #[test]
 fn studio_has_monochrome_primary_buttons_and_a_coloured_accent_fill() {
     let studio = builtins().iter().find(|t| t.id.as_str() == "craft.studio").expect("Studio is a built-in");
     let plum = Rgba::rgb(0x8e, 0x24, 0xaa);
     let own = studio.with_accents(craft_theme::AccentSeeds { light: plum, dark: plum });
+    let shown =
+        |theme: &ThemeDef, mode: Mode, app: Option<&craft_theme::AppId>| resolve(theme, appearance(mode, Contrast::Standard), app).tokens.color;
     for mode in [Mode::Light, Mode::Dark] {
-        let shown = |theme: &ThemeDef| resolve(theme, appearance(mode, Contrast::Standard), None).tokens.color;
-        let (c, mine) = (shown(studio), shown(&own));
+        let (c, mine) = (shown(studio, mode, None), shown(&own, mode, None));
         assert!(c.surface.primary.to_oklch().c < 0.02, "{mode:?}: the primary fill is grey");
         assert!(c.accent.fill.to_oklch().c > 0.1, "{mode:?}: the accent fill is coloured");
         assert_eq!(c.text.on_accent_fill, Rgba::WHITE, "{mode:?}: white text on the accent fill");
-        let primary = [c.surface.primary, c.surface.primary_hover, c.surface.primary_pressed];
-        assert_eq!([mine.surface.primary, mine.surface.primary_hover, mine.surface.primary_pressed], primary, "{mode:?}: a user's accent keeps them");
-        for fill in primary {
-            assert!(contrast_ratio(mine.text.on_primary, fill) >= 4.5, "{mode:?}: text reads on {fill:?} under a user's accent");
-        }
+        let primary = [c.surface.primary, c.surface.primary_hover, c.surface.primary_pressed, c.text.on_primary];
+        let kept = [mine.surface.primary, mine.surface.primary_hover, mine.surface.primary_pressed, mine.text.on_primary];
+        assert_eq!(kept, primary, "{mode:?}: a user's accent keeps them");
     }
+    let filmcraft = studio.apps.keys().find(|app| app.as_str() == "filmcraft").expect("Studio has a FilmCraft section");
+    for theme in [studio, &own] {
+        let c = shown(theme, Mode::Dark, Some(filmcraft));
+        assert_eq!(
+            [c.surface.primary, c.surface.primary_hover, c.surface.primary_pressed, c.text.on_primary],
+            [c.accent.fill, c.accent.fill_hover, c.accent.fill_pressed, c.text.on_accent_fill],
+            "FilmCraft's primary buttons are its accent fill pair"
+        );
+    }
+    let (theirs, mine) = (shown(studio, Mode::Dark, Some(filmcraft)), shown(&own, Mode::Dark, Some(filmcraft)));
+    assert_ne!(mine.accent.fill, theirs.accent.fill, "FilmCraft's fill follows a user's accent");
+    assert!(contrast_ratio(mine.text.on_primary, mine.surface.primary) >= 4.5, "and its text reads on it");
 }

@@ -112,10 +112,12 @@ impl ThemeDef {
 
     /// This theme with `seed` as its accent in both modes: a user's accent over the theme they picked. The accent
     /// colours (the tokens the accent ramp gives, and the ones derived from them) and the text of every contrast pair
-    /// drawn on an accent colour drop their pins and references in every layer, the high-contrast and per-app ones
-    /// included, so they derive from the seed and the contrast pass fits them as it fits an unpinned theme. A token
-    /// the theme refers to an accent colour keeps its reference, and so follows the seed. A pinned
-    /// `overlay.cursor`, `overlay.ghost` or `overlay.caret` keeps its pin, although its default follows the accent.
+    /// drawn on an accent colour drop their pins and references, so they derive from the seed and the contrast pass fits
+    /// them as it fits an unpinned theme. Each layer decides this with the layers in force whenever it is: an app
+    /// section that draws a fill in the accent frees that fill's text in its own section only, and a theme's
+    /// high-contrast layer in high contrast only. A reference to a colour that follows the seed keeps its reference,
+    /// and so follows the seed. A pinned `overlay.cursor`, `overlay.ghost`, `overlay.caret` or primary fill keeps its
+    /// pin, although its default follows the accent.
     #[must_use]
     pub fn with_accent(&self, seed: Rgba) -> ThemeDef {
         self.with_accents(AccentSeeds::same(seed))
@@ -131,38 +133,54 @@ impl ThemeDef {
         theme.mode_seeds.light.accent = (theme.variants.mode_for(Mode::Light) == Mode::Light).then_some(seeds.light);
         theme.mode_seeds.dark.accent = None;
         for mode in [Mode::Light, Mode::Dark] {
-            let derived = self.accent_derived(mode);
-            let apps = theme.apps.values_mut().flat_map(|app| [&mut app.pins, &mut app.high_contrast]);
-            for layer in [&mut theme.pins, &mut theme.high_contrast].into_iter().chain(apps) {
-                let pins = match mode {
-                    Mode::Light => &mut layer.light,
-                    Mode::Dark => &mut layer.dark,
-                };
-                pins.colors.retain(|token, _| !derived.contains(token));
-                pins.refs.retain(|token, _| !derived.contains(token));
+            let (pins, high) = (self.pins.get(mode), self.high_contrast.get(mode));
+            give_way_to_accent(theme.pins.get_mut(mode), mode, &[pins]);
+            give_way_to_accent(theme.high_contrast.get_mut(mode), mode, &[pins, high]);
+            for (id, own) in &mut theme.apps {
+                let (app_pins, app_high) = (self.apps[id].pins.get(mode), self.apps[id].high_contrast.get(mode));
+                give_way_to_accent(own.pins.get_mut(mode), mode, &[pins, app_pins]);
+                give_way_to_accent(own.high_contrast.get_mut(mode), mode, &[pins, app_pins, high, app_high]);
             }
         }
         theme
     }
+}
 
-    /// The tokens [`with_accent`](Self::with_accent) derives in `mode`: the ones whose default follows the accent ramp,
-    /// and the text of each contrast pair drawn on an accent colour, counting the tokens a layer refers to one.
-    fn accent_derived(&self, mode: Mode) -> BTreeSet<ColorToken> {
-        use crate::values::{Bg, RULES, follows_accent};
-        let own: BTreeSet<ColorToken> =
-            ColorToken::ALL.iter().copied().filter(|token| !PINS_OUTLAST_ACCENT.contains(token) && follows_accent(*token, mode)).collect();
-        let layers = [&self.pins, &self.high_contrast].into_iter().chain(self.apps.values().flat_map(|app| [&app.pins, &app.high_contrast]));
-        let refs: Vec<(ColorToken, ColorToken)> = layers.flat_map(|layer| layer.get(mode).refs.iter().map(|(&token, &to)| (token, to))).collect();
-        let mut shown = own.clone();
-        while let Some(token) = refs.iter().find(|(token, to)| shown.contains(to) && !shown.contains(token)).map(|&(token, _)| token) {
-            shown.insert(token);
-        }
-        let texts = RULES
-            .iter()
-            .filter(|rule| rule.bgs.iter().any(|bg| matches!(bg, Bg::Token(fill) if shown.contains(fill))))
-            .flat_map(|rule| rule.fgs.iter().copied());
-        own.iter().copied().chain(texts).collect()
+/// Drops the pins and references of `layer` that a user's accent replaces in `mode`, where `scope` is the layer as the
+/// theme defines it with the layers beneath it that are in force whenever it is, in the order resolution applies them.
+fn give_way_to_accent(layer: &mut Pins, mode: Mode, scope: &[&Pins]) {
+    let (derived, follows) = accent_derived(mode, scope);
+    layer.colors.retain(|token, _| !derived.contains(token));
+    layer.refs.retain(|token, to| !derived.contains(token) || follows.contains(to));
+}
+
+/// The tokens a user's accent derives in `mode` under the pin layers `scope`: the ones whose default follows the accent
+/// ramp, and the text of each contrast pair drawn on a colour that shows the accent, counting the tokens the scope
+/// refers to one. Second, every token whose value follows the seed: those, and the ones referring to one.
+fn accent_derived(mode: Mode, scope: &[&Pins]) -> (BTreeSet<ColorToken>, BTreeSet<ColorToken>) {
+    use crate::values::{Bg, RULES, follows_accent};
+    let own: BTreeSet<ColorToken> =
+        ColorToken::ALL.iter().copied().filter(|token| !PINS_OUTLAST_ACCENT.contains(token) && follows_accent(*token, mode)).collect();
+    // The reference each token ends with: a later layer's pin or reference replaces an earlier one.
+    let mut refs: BTreeMap<ColorToken, ColorToken> = BTreeMap::new();
+    for pins in scope {
+        refs.retain(|token, _| !pins.colors.contains_key(token));
+        refs.extend(pins.refs.iter().map(|(&token, &to)| (token, to)));
     }
+    let mut shown = own.clone();
+    while let Some(token) = refs.iter().find(|(token, to)| shown.contains(to) && !shown.contains(token)).map(|(&token, _)| token) {
+        shown.insert(token);
+    }
+    let texts = RULES
+        .iter()
+        .filter(|rule| rule.bgs.iter().any(|bg| matches!(bg, Bg::Token(fill) if shown.contains(fill))))
+        .flat_map(|rule| rule.fgs.iter().copied());
+    let derived: BTreeSet<ColorToken> = own.iter().copied().chain(texts).collect();
+    let mut follows: BTreeSet<ColorToken> = shown.union(&derived).copied().collect();
+    while let Some(token) = refs.iter().find(|(token, to)| follows.contains(to) && !follows.contains(token)).map(|(&token, _)| token) {
+        follows.insert(token);
+    }
+    (derived, follows)
 }
 
 /// Seed colours. Each one becomes a 12-step ramp per mode.
@@ -275,6 +293,14 @@ impl ModePins {
         match mode {
             Mode::Light => &self.light,
             Mode::Dark => &self.dark,
+        }
+    }
+
+    /// The pins of `mode`, to change.
+    pub fn get_mut(&mut self, mode: Mode) -> &mut Pins {
+        match mode {
+            Mode::Light => &mut self.light,
+            Mode::Dark => &mut self.dark,
         }
     }
 }
