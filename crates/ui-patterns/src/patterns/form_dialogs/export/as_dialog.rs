@@ -497,7 +497,7 @@ impl<'a> ExportAsDialog<'a> {
             if first {
                 let last = remember.as_ref().and_then(|key| form.saved::<Option<ExportOptions>>(key).clone());
                 *values = opened_options(values.clone(), last, &formats, &methods, source);
-                if let Some(cell) = listed.as_ref() {
+                if let Some(cell) = rows_cell.as_ref() {
                     // Each row opens with the settings the app gave it, fitted to the row's own asset.
                     let mut held_rows = cell.borrow_mut();
                     for row in held_rows.rows.iter_mut() {
@@ -545,8 +545,10 @@ impl<'a> ExportAsDialog<'a> {
                     }
                     if !first && held.value_row != at {
                         // Another asset is selected: the picture and estimate shown belong to the one before, and the
-                        // app is asked for this one's even when its settings equal the other's.
+                        // app is asked for this one's even when its settings equal the other's. The size error a
+                        // rejected edit left belongs to that one before too: the new row's own settings are valid.
                         held.shown = None;
+                        held.error = None;
                         held.revisions.renew();
                     }
                     held.value_row = at;
@@ -570,17 +572,16 @@ impl<'a> ExportAsDialog<'a> {
                 }
                 Stack::new().fill().id_salt("preview").show(ui, |ui, _| pass.preview(ui, values, &mut held, empty));
             });
-            let mut exportable = false;
-            let mut chosen = true;
-            if row_listed {
+            let (exportable, chosen) = if row_listed {
                 let held_rows = rows_cell.as_ref().map(|cell| cell.borrow());
                 let written = written_options(values, held_rows.as_deref());
-                exportable = exports(&written, folder_export);
+                let exportable = exports(&written, folder_export);
                 if !exportable && !written.is_empty() {
                     // Nothing ticked is refused without a note: each unticked row says it is not exported.
                     let note = if written.len() > 1 { &words.folder_needed_assets } else { &words.folder_needed };
                     Text::new(note.clone()).role(TypeRole::Caption).tone(Tone::Bad).show(ui);
                 }
+                (exportable, true)
             } else if listed {
                 let ticked_now = asset_list.as_ref().map_or(0, |list| list.borrow().iter().filter(|asset| asset.export).count());
                 let sizes_fit = folder_export || values.scale_all.len() <= 1;
@@ -591,15 +592,15 @@ impl<'a> ExportAsDialog<'a> {
                 if !assets_fit {
                     Text::new(words.folder_needed_assets.clone()).role(TypeRole::Caption).tone(Tone::Bad).show(ui);
                 }
-                exportable = sizes_fit && assets_fit;
-                chosen = ticked_now > 0;
+                let chosen = ticked_now > 0;
                 if !chosen {
                     Text::new(words.no_assets.clone()).role(TypeRole::Caption).tone(Tone::Bad).show(ui);
                 }
+                (sizes_fit && assets_fit, chosen)
             } else {
                 // One file: the sizes rule alone, as before any list.
-                exportable = folder_export || values.scale_all.len() <= 1;
-            }
+                (folder_export || values.scale_all.len() <= 1, true)
+            };
             // An asset with no pixels has nothing to preview. The layout can measure the row again. Publish the
             // revision from the live form pass.
             if !empty
@@ -1056,10 +1057,11 @@ impl StackDialog for HostedExportAs {
                     self.requests.request_path(request);
                 } else {
                     // The ticked artboards are files of their own: more than one of them writes a folder.
+                    let written = written_options(&self.options, None);
                     let files = self.files.max(self.ticked());
                     self.requests.request_path(save_request(
                         &self.formats,
-                        std::slice::from_ref(&self.options),
+                        &written,
                         &self.options,
                         &self.file_name,
                         files,
@@ -1118,6 +1120,12 @@ impl StackDialog for HostedExportAs {
             let path = value.as_str().filter(|path| !path.is_empty()).ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
             self.path = Some(PathBuf::from(path));
             return Ok(());
+        }
+        // The save request was filed for the rows and ticks as they stood (a file or a folder): they stay as they
+        // were while the save dialog is open and until the dialog has taken its answer, so a row or a tick does not
+        // move under the request. The path stays writable, for the host's answer.
+        if self.saving || self.answering {
+            return Err(FieldRefusal::Inactive.message(field));
         }
         if field == "row" {
             let id = value.as_str().filter(|id| !id.is_empty()).ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
@@ -1213,6 +1221,11 @@ impl StackDialog for HostedExportAs {
         self.estimates.extend(std::mem::take(&mut shown.wanted_estimates));
         if let Some(wanted) = shown.wanted_preview {
             self.wanted = Some(wanted);
+        }
+        // The selected row's asset has no pixels, so the dialog asks nothing for it: a request an earlier selection
+        // filed is not this row's and is dropped, that `wanted_preview` cannot hand it out.
+        if self.rows.as_ref().is_some_and(|rows| rows.rows.get(rows.selected).is_some_and(|row| row.asset.empty)) {
+            self.wanted = None;
         }
         if let Some(request) = shown.requests.take_path() {
             self.requests.request_path(request);
