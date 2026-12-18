@@ -180,9 +180,11 @@ All crates share the workspace version. See [the versioning policy](docs/version
   MIME type that is neither registered nor one the crate names is left out of a system clipboard write. A deferred
   read leaves an app type to the closure, as it does SVG and PDF. `formats` lists a registered format's native name as
   its MIME type too. On Windows a read may give a few zero bytes past the bytes written.
-- `ClipboardLimits::app_bytes` (128 MiB) limits one app flavour: a larger one fails a write with `TooLarge` before
-  anything is written, and a read with `TooLarge`. A read of several types runs under the largest of their limits,
-  and the flavour it gives is checked against its own.
+- `ClipboardLimits::app_bytes` (128 MiB) limits one app flavour: a write or copy leaves a larger one out and writes the
+  rest, as it leaves out a part that renders `None`; a write or copy whose flavours are all left out writes nothing
+  and is `TooLarge` when one of them was over the limit, else `NoFormat`. A read of a larger one fails with
+  `TooLarge`. A read of several types runs under the largest of their limits, and the flavour it gives is checked
+  against its own.
 - `ClipboardLimits` and `ClipboardError` are `#[non_exhaustive]` (breaking): outside craft-platform, start from
   `ClipboardLimits::DEFAULT` and set the fields to change, and give a `match` on `ClipboardError` a wildcard arm.
   `ClipboardError::TimedOut` is a read that waited past its deadline: an arboard read on Linux and the BSDs runs on a

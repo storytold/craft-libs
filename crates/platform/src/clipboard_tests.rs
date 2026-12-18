@@ -789,19 +789,34 @@ fn an_app_type_round_trips_beside_the_text_and_alone() {
     assert_eq!(clipboard.read(&[FRAGMENT, CRAFT_OBJECTS.mime]).unwrap().map(|flavor| flavor.data), Some(b"objects".to_vec()));
 }
 
-// An app flavour over `app_bytes` is refused on a write before anything is written, so no reader of this crate meets
-// it, and on every read path, so another owner's block is never handed on. Its limit is its own: the text and image
+// An app flavour over `app_bytes` is left out of a write or copy and the rest is written, so no reader of this crate
+// meets it; one with nothing else left (the others rendered nothing) writes nothing and keeps the earlier snapshot.
+// Every read path refuses one, so another owner's block is never handed on. Its limit is its own: the text and image
 // limits don't apply to it.
 #[test]
-fn an_app_flavour_over_its_limit_is_refused_on_write_and_on_every_read() {
+fn an_app_flavour_over_its_limit_is_left_out_of_a_write_and_refused_on_every_read() {
     FRAGMENT_FORMAT.register();
     let limits = ClipboardLimits { text_bytes: 4, image_bytes: 4, app_bytes: 8, ..ClipboardLimits::DEFAULT };
     let mut clipboard = Clipboard::new(MemoryClipboard::default()).limits(limits);
-    assert_eq!(clipboard.write(&[Flavor::new(FRAGMENT, vec![b'x'; 8])]).unwrap(), Written::Written);
+    let within = ClipCopy::new([Flavor::new(FRAGMENT, vec![b'x'; 8]).into()]).local(Arc::new(Shapes(1)));
+    assert_eq!(clipboard.copy(within), Ok(Written::Written));
     assert_eq!(clipboard.read(&[FRAGMENT]).unwrap().map(|flavor| flavor.data.len()), Some(8), "within its own limit");
-    let over = [Flavor::text("hi"), Flavor::new(FRAGMENT, vec![b'y'; 9])];
-    assert_eq!(clipboard.write(&over), Err(ClipboardError::TooLarge { limit: 8 }));
-    assert_eq!(clipboard.read(&[FRAGMENT]).unwrap().map(|flavor| flavor.data), Some(vec![b'x'; 8]), "the refused write wrote nothing");
+
+    let big = Flavor::new(FRAGMENT, vec![b'y'; 9]);
+    let nothing_else = ClipCopy::new([big.clone().into(), CopyPart::later(PNG, || None)]).local(Arc::new(Shapes(2)));
+    assert_eq!(clipboard.copy(nothing_else), Err(ClipboardError::TooLarge { limit: 8 }));
+    assert_eq!(clipboard.write(std::slice::from_ref(&big)), Err(ClipboardError::TooLarge { limit: 8 }));
+    assert_eq!(clipboard.read(&[FRAGMENT]).unwrap().map(|flavor| flavor.data), Some(vec![b'x'; 8]), "the refused writes wrote nothing");
+    assert_eq!(clipboard.own_copy::<Shapes>().as_deref(), Some(&Shapes(1)), "and kept the earlier snapshot");
+
+    let over = [Flavor::text("hi"), big];
+    let with_text = ClipCopy::new(over.clone().map(CopyPart::from)).local(Arc::new(Shapes(3)));
+    assert_eq!(clipboard.copy(with_text), Ok(Written::Written));
+    assert_eq!(clipboard.formats(), [TEXT], "the flavour over its limit is left out, the text written");
+    assert_eq!(clipboard.own_copy::<Shapes>().as_deref(), Some(&Shapes(3)));
+    assert_eq!(clipboard.write(&over), Ok(Written::Written));
+    assert_eq!(clipboard.read_text().unwrap().as_deref(), Some("hi"));
+    assert_eq!(clipboard.read(&[FRAGMENT]), Ok(None));
 
     // Another app's copy, past the facade.
     clipboard.backend_mut().write(&over).unwrap();

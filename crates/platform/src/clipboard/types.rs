@@ -379,8 +379,8 @@ pub struct ClipboardLimits {
     /// Paths in one list of copied files: 10,000. A longer list reads as too large.
     pub files: usize,
     /// Bytes of one flavour of an app type ([`ClipFormat`]): 128 MiB, room for a 64 MiB fragment with its encoding
-    /// overhead. A write with a larger app flavour fails with [`ClipboardError::TooLarge`] before anything is written,
-    /// so no reader meets it.
+    /// overhead. A write leaves out a larger app flavour, so no reader meets it, and writes the rest; a write with
+    /// nothing else is [`ClipboardError::TooLarge`] and leaves the clipboard as it was.
     pub app_bytes: u64,
 }
 

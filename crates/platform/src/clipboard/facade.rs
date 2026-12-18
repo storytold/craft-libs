@@ -1,6 +1,7 @@
 //! The Clipboard: size limits, the synthetic-input fence, which copy is ours and its snapshot.
 
 use std::any::Any;
+use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -95,21 +96,25 @@ impl Clipboard {
         if !image.is_whole() {
             return Err(ClipboardError::BadImage);
         }
-        self.write_remembering(&[Flavor::rgba8(image)], Some(image), None)
+        self.write_remembering(1, Cow::Owned(vec![Flavor::rgba8(image)]), Some(image), None)
     }
 
     /// Replaces the clipboard with `flavors`, best first, unless fenced: a [`copy`](Self::copy) with no snapshot.
-    /// What [`holds_ours`](Self::holds_ours) compares is the flavour the backend reports it wrote, or the bitmap's
-    /// [`image_signature`] when the backend wrote pixels.
+    /// An app flavour over [`ClipboardLimits::app_bytes`] is left out, since every reader of this crate would refuse
+    /// it, and the others are written; when every flavour is left out, the write is [`ClipboardError::TooLarge`] and
+    /// the clipboard keeps what it held. What [`holds_ours`](Self::holds_ours) compares is the flavour the backend
+    /// reports it wrote, or the bitmap's [`image_signature`] when the backend wrote pixels.
     pub fn write(&mut self, flavors: &[Flavor]) -> Result<Written, ClipboardError> {
-        self.write_remembering(flavors, None, None)
+        self.write_remembering(flavors.len(), Cow::Borrowed(flavors), None, None)
     }
 
     /// Replaces the clipboard with `copy`, unless fenced ([`set_synthetic`](Self::set_synthetic)), which renders and
     /// changes nothing. Each [`CopyPart::Later`] is rendered here, in order, and one that renders `None` is left out;
-    /// the flavours are then written as [`write`](Self::write) writes them, and the copy's snapshot is kept for
-    /// [`own_copy`](Self::own_copy). A copy whose parts all render nothing is [`ClipboardError::NoFormat`], as a
-    /// write of only unsupported flavours is: the clipboard keeps what it held. A copy with no parts empties the
+    /// the flavours are then written as [`write`](Self::write) writes them, an app flavour over
+    /// [`ClipboardLimits::app_bytes`] left out too, and the copy's snapshot is kept for [`own_copy`](Self::own_copy).
+    /// A copy whose parts are all left out writes nothing and the clipboard keeps what it held: it is
+    /// [`ClipboardError::TooLarge`] when one of them was over its limit, else [`ClipboardError::NoFormat`], as a
+    /// write of only unsupported flavours is. A copy with no parts empties the
     /// clipboard, as an empty [`write`](Self::write) does. A write that fails keeps the earlier snapshot, which
     /// [`own_copy`](Self::own_copy) gives back only while the clipboard still holds that copy.
     pub fn copy(&mut self, copy: ClipCopy) -> Result<Written, ClipboardError> {
@@ -117,12 +122,9 @@ impl Clipboard {
             return Ok(Written::Fenced);
         }
         let ClipCopy { local, parts } = copy;
-        let given = !parts.is_empty();
+        let given = parts.len();
         let flavors: Vec<Flavor> = parts.into_iter().filter_map(CopyPart::into_flavor).collect();
-        if given && flavors.is_empty() {
-            return Err(ClipboardError::NoFormat);
-        }
-        self.write_remembering(&flavors, None, local)
+        self.write_remembering(given, Cow::Owned(flavors), None, local)
     }
 
     /// The snapshot of this process's last [`copy`](Self::copy) while the clipboard still holds that copy, if it is
@@ -155,18 +157,32 @@ impl Clipboard {
         snapshot?.downcast::<T>().ok()
     }
 
-    /// [`write`](Self::write) with `local` as the copy's snapshot; with `image`, a backend that reports no signature
-    /// of its own remembers `image`'s [`image_signature`] instead of a hash of the flavour, so the pixels are hashed
-    /// once.
-    fn write_remembering(&mut self, flavors: &[Flavor], image: Option<&ClipboardImage>, local: Option<Snapshot>) -> Result<Written, ClipboardError> {
+    /// [`write`](Self::write) of what is left of `given` parts once those that rendered nothing were left out, with
+    /// `local` as the copy's snapshot; with `image`, a backend that reports no signature of its own remembers
+    /// `image`'s [`image_signature`] instead of a hash of the flavour, so the pixels are hashed once. The one place
+    /// that leaves out an app flavour over its limit and refuses a write of `given` parts with nothing left.
+    fn write_remembering(
+        &mut self,
+        given: usize,
+        mut flavors: Cow<'_, [Flavor]>,
+        image: Option<&ClipboardImage>,
+        local: Option<Snapshot>,
+    ) -> Result<Written, ClipboardError> {
         if self.synthetic {
             return Ok(Written::Fenced);
         }
-        // An app flavour over its limit would be refused by every reader of this crate, so nothing is written.
+        // An app flavour over its limit would be refused by every reader of this crate, so it is left out.
         let app_bytes = self.limits.app_bytes;
-        if flavors.iter().any(|flavor| is_app_type(&flavor.mime) && flavor.data.len() as u64 > app_bytes) {
-            return Err(ClipboardError::TooLarge { limit: app_bytes });
+        let over = |flavor: &Flavor| is_app_type(&flavor.mime) && flavor.data.len() as u64 > app_bytes;
+        let oversized = flavors.iter().filter(|flavor| over(flavor)).count();
+        if oversized > 0 {
+            log::warn!("{oversized} clipboard flavour(s) over the {app_bytes}-byte app type limit left out of the copy");
+            flavors.to_mut().retain(|flavor| !over(flavor));
         }
+        if given > 0 && flavors.is_empty() {
+            return Err(if oversized > 0 { ClipboardError::TooLarge { limit: app_bytes } } else { ClipboardError::NoFormat });
+        }
+        let flavors = &*flavors;
         let wrote = self.backend.write(flavors)?;
         self.ours = self.backend.written_image_signature().map(Ours::Image).or_else(|| match image {
             Some(image) => Some(Ours::Image(image_signature(image.width, image.height, &image.rgba))),
