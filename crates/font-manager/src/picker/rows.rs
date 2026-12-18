@@ -1237,7 +1237,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                 let label = words.preview_of.fill(&[("family", shown_name.as_str())]);
                 // What the family's row shows: the text, or its name or first glyphs when the face can't draw it.
                 let shown_text = row_text(faces_at, catalog, &infos, &banner_family, text, &shown_name);
-                FontPreviewBanner::new(label, &shown_name, &shown_text, face).on_white(on_white).show(ui);
+                FontPreviewBanner::new(label, &shown_name, &shown_text, face).on_white(on_white).open(open).show(ui);
             }
             if let Some(filters) = filters.as_mut() {
                 let open = properties.then_some(&mut properties_open);

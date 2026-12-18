@@ -35,8 +35,9 @@ use none::Cut;
 pub(crate) const WHOLE_FILE_MAX: u64 = 8 << 20;
 
 /// Where there are no cuts (the web, and builds without the `subset` feature), the largest font file a face is drawn
-/// from whole, in bytes; a face of a larger file is not drawn there.
-const UNCUT_FILE_MAX: u64 = 48 << 20;
+/// from whole, in bytes; a face of a larger file is not drawn there, and its sample shows that its preview is
+/// unavailable.
+pub(crate) const UNCUT_FILE_MAX: u64 = 48 << 20;
 
 /// Whose catalog a face belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
