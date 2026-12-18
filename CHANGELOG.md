@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-docx: packages may unpack to 2 GiB
+
+- A `.docx` may unpack to 2 GiB in total on 64-bit targets, up from 512 MiB, so long manuscripts with many EMF figures
+  open (wordcraft#11409). 32-bit targets keep 512 MiB, as do Word XML files and alternative format chunks. One part is
+  still at most 256 MiB.
+
 ### craft-audio: check a WAV file from its header alone
 
 - `wav_range::probe_header(source)` reads a RIFF/WAVE header without loading sample data: the file header, chunk headers
