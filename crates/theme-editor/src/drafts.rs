@@ -287,16 +287,27 @@ impl Drafts {
 
     /// Writes the record of every editable session with changes now, on this thread: what the app does as it quits, so
     /// the edits of the last interval are kept too. A write of such a session that is running finishes first, and one
-    /// that has not started writes nothing. A removal left to a write that is running is made before this returns.
+    /// that has not started writes nothing. The records of clean editable sessions are removed, and a removal left to a
+    /// write that is running is made before this returns.
     pub fn flush(&mut self, sessions: &Sessions) {
-        let dirty: Vec<&ThemeSession> = sessions.iter().filter(|session| !session.is_read_only() && session.is_dirty()).collect();
+        let editable: Vec<&ThemeSession> = sessions.iter().filter(|session| !session.is_read_only()).collect();
+        let (dirty, clean): (Vec<&ThemeSession>, Vec<&ThemeSession>) = editable.into_iter().partition(|session| session.is_dirty());
+        // A clean session has no draft to keep: its record goes, as at the next tick.
+        for session in clean {
+            if let Some(&doc) = self.docs.get(&session.key()) {
+                self.timer.forget(doc);
+                self.remove(doc);
+            }
+        }
         let docs: Vec<u64> = dirty.iter().map(|session| self.doc(session.key())).collect();
         for &doc in &docs {
             self.lane(doc).generation.fetch_add(1, Ordering::SeqCst);
         }
         for (&doc, lane) in &self.lanes {
-            let held = lane.hold(&self.store, doc);
-            lane.let_go(held, &self.store, doc);
+            if docs.contains(&doc) || lane.removal.load(Ordering::SeqCst) {
+                let held = lane.hold(&self.store, doc);
+                lane.let_go(held, &self.store, doc);
+            }
         }
         for (session, doc) in dirty.into_iter().zip(docs) {
             let lane = self.lane(doc);

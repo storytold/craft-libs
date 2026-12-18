@@ -65,7 +65,7 @@ fn during_a_write(
     let (first, seen, outcome, ran) = std::thread::scope(|scope| {
         let release = release;
         let writer = scope.spawn(|| {
-            let ran = jobs.run_all();
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| jobs.run_all()));
             probe.close();
             ran
         });
@@ -91,6 +91,11 @@ fn during_a_write(
         drop(release);
         (first, seen, outcome, writer.join().ok())
     });
+    let ran = match ran {
+        Some(Ok(ran)) => Some(ran),
+        Some(Err(panic)) => std::panic::resume_unwind(panic),
+        None => None,
+    };
     assert!(matches!(first, Some(ProbeEvent::Writing { .. })), "the job's write started: {first:?}");
     if let Some(Err(panic)) = outcome {
         std::panic::resume_unwind(panic);
@@ -140,6 +145,29 @@ fn a_flush_makes_the_removal_a_discard_left_to_a_write() {
         removed_by_the_flush = probe.held() == 0 && probe.records().is_empty();
     });
     assert!(removed_by_the_flush, "the write finished and the record was removed before the flush returned");
+}
+
+/// A flush as the app quits removes the record of a draft that turned clean after its last write, before the timer's
+/// next tick would.
+#[trial]
+fn a_flush_removes_the_record_of_a_draft_that_turned_clean() {
+    let (probe, _events) = Probe::new();
+    let mut drafts = Drafts::probed(Arc::clone(&probe));
+    let mut sessions = Sessions::default();
+    let session = sessions.open(library_session());
+    let pin = Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Dark, token: ColorToken::SurfacePanel, color: Rgba::rgb(70, 70, 70) };
+    session.edit(SessionEdit::set(pin, "Panel colour")).unwrap();
+    let key = session.key();
+    let jobs = ManualJobs::new();
+    let start = Instant::now();
+    drafts.tick(start, &sessions, &jobs);
+    drafts.tick(start + INTERVAL, &sessions, &jobs);
+    assert_eq!(jobs.run_all(), 1, "the dirty draft is written");
+    assert_eq!(probe.records().len(), 1, "the draft has a record");
+    let session = sessions.get_mut(key).unwrap();
+    assert!(session.step(craft_behavior::edit_history::Step::Undo) && !session.is_dirty(), "the draft is back to its base");
+    drafts.flush(&sessions);
+    assert_eq!(probe.records(), Vec::new(), "the clean draft has no record");
 }
 
 /// A flush while the timer's write of an older revision is running writes after it, so the record holds the newest
