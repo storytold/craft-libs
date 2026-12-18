@@ -21,8 +21,8 @@ use craft_ui::text::NumberField;
 use craft_ui::value_drag::AngleDial;
 use egui::{Rect, Response, Ui};
 
-/// The angle of the dial runs over half a turn each way.
-pub(super) const ANGLE_RANGE: std::ops::RangeInclusive<f64> = -180.0..=180.0;
+/// The angle of the dial runs over a full turn each way.
+pub(super) const ANGLE_RANGE: std::ops::RangeInclusive<f64> = -360.0..=360.0;
 
 /// What [`PatternFillEditor`] reports.
 #[derive(Debug)]
@@ -48,7 +48,7 @@ impl Outcome for PatternFillOutput {
 /// Bitmap mode ([`PatternFillOptions::colors`] `None`, Photoshop's Pattern Fill):
 /// - The pattern picker: a thumbnail field opening a grid of every swatch, names in tooltips; "No patterns" when the
 ///   list is empty. "Snap to Origin" beside it sets the phase to (0, 0).
-/// - "Angle": an angle dial, -180 to 180. "Scale": a percent number field, [`PatternFillOptions::SCALE`]. "Link
+/// - "Angle": an angle dial, -360 to 360. "Scale": a percent number field, [`PatternFillOptions::SCALE`]. "Link
 ///   with Layer" check box.
 ///
 /// Preset mode (`colors` set, PowerPoint's Pattern fill): a grid of the swatches, then Foreground and Background
