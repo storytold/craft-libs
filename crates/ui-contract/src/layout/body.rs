@@ -1557,7 +1557,7 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
     let labelled = scope::label_awaiting_min(&ctx);
     let mut rounds = 0_usize;
     let (inner, rect, leaves, fixed, fills, again, no_room) = loop {
-        let (inner, rect, mut leaves, fixed, fills, probe, again, no_room) = crate::contract::keeping_ids(&ctx, || {
+        let (inner, rect, mut leaves, fixed, fills, probe, again, no_room, counted) = crate::contract::keeping_ids(&ctx, || {
             let mut first = laid_out_child(ui, layout);
             pass_state::with::<ShrinkReports, _>(&ctx, |reports| reports.0.insert(id, Vec::new()));
             if labelled.is_some() {
@@ -1576,7 +1576,11 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
             // A row under a label asks its bodies for their least whatever its room: the label's placement needs it.
             let probe = (labelled.is_some() || (room.is_finite() && short)) && leaves.iter().any(|leaf| leaf.body);
             let again = !probe && settle(&leaves, fixed);
-            ((inner, rect, leaves, fixed, fills, probe, again, no_room), probe || again || no_room)
+            // Without a probe the step is settled here, so whether the row counts again further is known: a sweep it
+            // counts again only for that gives its ids back for the next round's. One the round cap stops at is kept.
+            let counted = (!probe).then(|| if view.is_some() { reach_of(&ctx, id, &leaves) } else { 0.0 });
+            let recounts = counted.is_some_and(|further| further > reach.get() && rounds < leaves.len());
+            ((inner, rect, leaves, fixed, fills, probe, again, no_room, counted), probe || again || no_room || recounts)
         });
         // An enclosing row's counting sweep also receives the report and will sweep its units at their assigned widths.
         // The outermost counting row repeats the sweep even at the ideal width so its columns can measure held children.
@@ -1600,7 +1604,7 @@ fn run_shrinking<R>(ui: &mut Ui, place: &Env, id: Id, mut body: impl FnMut(&mut 
             }
             settle(&leaves, fixed);
         }
-        let further = if view.is_some() { reach_of(&ctx, id, &leaves) } else { 0.0 };
+        let further = counted.unwrap_or_else(|| if view.is_some() { reach_of(&ctx, id, &leaves) } else { 0.0 });
         if further <= reach.get() {
             break (inner, rect, leaves, fixed, fills, again, no_room);
         }
