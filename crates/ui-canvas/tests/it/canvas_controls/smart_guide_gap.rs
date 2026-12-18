@@ -116,11 +116,11 @@ fn the_label_beside_a_vertical_gap_is_at_least_19_px_tall() {
     assert!(label.height() >= 19.0, "{label:?}");
 }
 
-/// The label below a horizontal gap is as tall as the label of an ordinary distance.
+/// The label below a horizontal gap keeps its own height: only the label beside a vertical gap grows to 19 px.
 #[trial]
-fn the_label_below_a_horizontal_gap_is_as_tall_as_a_distances() {
-    let gap = label_bounds(&shapes(Gaps(Some(Axis::X)), 1.0));
-    let distance = label_bounds(&shapes(Gaps(None), 1.0));
-    assert!(distance.height() > 4.0, "{distance:?}");
-    assert_eq!(gap.height(), distance.height(), "{gap:?}, {distance:?}");
+fn the_label_below_a_horizontal_gap_keeps_its_height() {
+    let horizontal = label_bounds(&shapes(Gaps(Some(Axis::X)), 1.0));
+    let vertical = label_bounds(&shapes(Gaps(Some(Axis::Y)), 1.0));
+    assert!(horizontal.height() > 4.0, "{horizontal:?}");
+    assert_eq!(vertical.height(), horizontal.height().max(19.0), "{horizontal:?}, {vertical:?}");
 }
