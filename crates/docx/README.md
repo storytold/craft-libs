@@ -28,7 +28,8 @@ The reader is lenient (unknown markup is skipped, bad numbers fall back to defau
 | --- | --- |
 | ZIP entries | 20,000 (checked before the archive is indexed) |
 | One part | 256 MiB |
-| All parts | 512 MiB, counting entries that fail their checksum |
+| All parts of a `.docx` | 2 GiB (512 MiB on 32-bit targets), counting entries that fail their checksum |
+| All parts of a Word XML file, or all alternative format chunks | 512 MiB |
 | XML nesting | 256 open elements |
 | XML elements | 8,000,000 in one part |
 | Attributes | 1,024 on one element |

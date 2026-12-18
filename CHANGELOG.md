@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-docx: packages may unpack to 2 GiB
+
+- A `.docx` may unpack to 2 GiB in total on 64-bit targets, up from 512 MiB, so long manuscripts with many EMF figures
+  open (wordcraft#11409). 32-bit targets keep 512 MiB, as do Word XML files and alternative format chunks. One part is
+  still at most 256 MiB.
+
 ### craft-ui-contract, craft-pages: Select All in a list keeps the lead, and a page list can leave it to the app
 
 - Select All on a focused multi-select collection keeps the lead on its row when that row is in the new selection:
