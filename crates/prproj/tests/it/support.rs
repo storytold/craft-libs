@@ -10,7 +10,7 @@ pub fn s(n: i64) -> Tick {
     Tick(n * TICKS_PER_SECOND)
 }
 
-/// Standard effects plus a Lumetri effect with two of its controls.
+/// Standard effects plus a Lumetri effect and a Gaussian Blur with two of their controls each.
 pub struct TestCatalog;
 
 fn lumetri() -> EffectDef {
@@ -27,9 +27,25 @@ fn lumetri() -> EffectDef {
     }
 }
 
+fn gaussian_blur() -> EffectDef {
+    let param = |id: &str, default| ParamDef { id: id.into(), label: id.into(), default };
+    EffectDef {
+        id: "gaussian_blur".into(),
+        name: "Gaussian Blur".into(),
+        kind: EffectKind::Video,
+        category: "Blur".into(),
+        intrinsic: false,
+        params: vec![param("blurriness", ParamValue::Float(0.0)), param("dimensions", ParamValue::Choice(0))],
+    }
+}
+
 impl Catalog for TestCatalog {
     fn effect(&self, id: &str) -> Option<EffectDef> {
-        if id == "lumetri" { Some(lumetri()) } else { Standard.effect(id) }
+        match id {
+            "lumetri" => Some(lumetri()),
+            "gaussian_blur" => Some(gaussian_blur()),
+            _ => Standard.effect(id),
+        }
     }
     fn effect_by_name(&self, name: &str) -> Option<EffectDef> {
         if name.eq_ignore_ascii_case("Lumetri Color") { Some(lumetri()) } else { Standard.effect_by_name(name) }
@@ -84,6 +100,7 @@ pub fn clip(id: &str, start: i64, end: i64) -> Item {
         link: None,
         audio: Default::default(),
         color: Vec::new(),
+        video_effects: Vec::new(),
         graphic: false,
         disabled: false,
         label: id.into(),

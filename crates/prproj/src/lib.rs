@@ -32,8 +32,8 @@ pub use craft_timeline::interchange::ImportOptions;
 pub use craft_timeline::report::{self, Level, Report};
 pub use import::{import, import_document, import_with_report_limit};
 pub use read::{
-    ColorComponent, Document, Item, Keyframe, MAX_DOCUMENT_BYTES, MAX_FRAME_PIXELS, MAX_FRAME_SIDE, Marker, MarkerKind, Param, ProjectEntry,
-    Sequence, SourceBin, SourceTransition, SubclipRange, SyntheticMedia, Track, Value, level_db, read, read_input,
+    ColorComponent, Document, EffectComponent, Item, Keyframe, MAX_DOCUMENT_BYTES, MAX_FRAME_PIXELS, MAX_FRAME_SIDE, Marker, MarkerKind, Param,
+    ProjectEntry, Sequence, SourceBin, SourceTransition, SubclipRange, SyntheticMedia, Track, Value, level_db, read, read_input,
 };
 
 /// Error from the reader. Unsupported *features* never error; they go in the [`Report`].
