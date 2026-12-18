@@ -40,6 +40,9 @@ fn fills(shapes: &[Shape], out: &mut Vec<Color32>) {
     }
 }
 
+/// A named control that draws on its own.
+type Case = (&'static str, fn(&mut Ui));
+
 /// The fills `show` paints under `theme` in light mode.
 fn painted(theme: Arc<ThemeDef>, show: fn(&mut Ui)) -> Vec<Color32> {
     let mut fixture = Fixture::new(show);
@@ -58,7 +61,7 @@ fn a_theme_that_sets_the_primary_fill_recolours_primary_buttons_only() {
     };
     assert!(painted(graphite(Some(GREEN)), button).contains(&green), "the primary button takes the theme's fill");
     assert!(!painted(graphite(None), button).contains(&green), "and only because the theme sets it");
-    let others: [(&str, fn(&mut Ui)); 3] = [
+    let others: [Case; 3] = [
         ("a solid accent badge", |ui| {
             let _ = Badge::new("New").variant(Variant::look(Emphasis::Solid, Tone::Accent)).show(ui);
         }),
