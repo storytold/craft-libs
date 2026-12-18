@@ -1238,4 +1238,58 @@ mod tests {
             assert_eq!(d.to_bits(), distance(img.get(x, 0), img.get(x, 2), &noise).to_bits(), "pixel {x}");
         }
     }
+
+    /// Previous `pilot` implementation (full-image `gaussian(original, 0.8)` followed by per-row
+    /// axis variance and `pilot_pick`), retained as a bitwise oracle across band boundaries.
+    fn legacy_pilot(original: &Rgb32f, noise: &JointNoise) -> Planes {
+        let blurred = crate::raster::blur::gaussian(original, 0.8);
+        let (w, h) = (original.width, original.height);
+        let mut planes = Planes { c: std::array::from_fn(|_| vec![0.0; original.len()]), w };
+        for y in 0..h {
+            let mut out = blurred.row(y).to_vec();
+            if y > 0 && y + 1 < h {
+                let (up, mid, down) = (original.row(y - 1), original.row(y), original.row(y + 1));
+                for x in 1..w.saturating_sub(1) {
+                    let (l, p, r, u, d) = (mid[x - 1], mid[x], mid[x + 1], up[x], down[x]);
+                    let var: [f32; 3] = std::array::from_fn(|i| 9.0 * noise.var(i, p[0]));
+                    let axis = |a: [f32; 3], b: [f32; 3]| {
+                        let m: [f32; 3] = std::array::from_fn(|i| (a[i] + p[i] + b[i]) / 3.0);
+                        let t = |i: usize| ((a[i] - m[i]).powi(2) + (p[i] - m[i]).powi(2) + (b[i] - m[i]).powi(2)) / var[i];
+                        (m, t(0) + t(1) + t(2))
+                    };
+                    let (mh, vh) = axis(l, r);
+                    let (mv, vvar) = axis(u, d);
+                    out[x] = pilot_pick(out[x], mh, vh, mv, vvar);
+                }
+            }
+            for (x, c) in out.iter().enumerate() {
+                for ch in 0..3 {
+                    planes.c[ch][y * w + x] = c[ch];
+                }
+            }
+        }
+        planes
+    }
+
+    #[test]
+    fn streamed_pilot_matches_gaussian_plus_axis_bit_for_bit() {
+        let noise =
+            JointNoise { model: NrcNoise { alpha: [1.2e-4, 9.0e-5, 1.1e-4], beta: [2.5e-6, 1.8e-6, 2.2e-6] }, ymax: [0.6, 0.6, 0.6], tolerance: 0.7 };
+        for (w, h) in [(1usize, 31usize), (2, 32), (3, 33), (5, 31), (7, 32), (17, 33), (33, 65)] {
+            let clean = Rgb32f::from_fn(w, h, |x, y| {
+                let edge = if x < w / 2 { 0.08 } else { 0.02 };
+                let stripe = if y % 5 == 0 { 0.03 } else { 0.0 };
+                [edge + stripe, 0.02 + 0.001 * (x % 7) as f32, 0.015 + 0.002 * (y % 9) as f32]
+            });
+            let yuv_img = noisy(&clean, 0x2545_f491_4f6c_dd1d, 0.005).map(yuv);
+            let got = pilot(&yuv_img, &noise);
+            let want = legacy_pilot(&yuv_img, &noise);
+            for ch in 0..3 {
+                assert_eq!(got.c[ch].len(), want.c[ch].len());
+                for (i, (g, e)) in got.c[ch].iter().zip(&want.c[ch]).enumerate() {
+                    assert_eq!(g.to_bits(), e.to_bits(), "{w}x{h} ch {ch} idx {i}: {g} vs {e}");
+                }
+            }
+        }
+    }
 }
