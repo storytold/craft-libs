@@ -1,0 +1,105 @@
+//! A live room: the content a memoized view leaves room for reads the facts of the pass it runs in, and lays out in the
+//! room the view has now.
+
+use craft_host::target::WindowState;
+use craft_ui::InstallSpec;
+use craft_ui::contract::{LiveRoom, MemoView, Show as _};
+use craft_ui::runtime::env::Env;
+use craft_ui::testing::layout::{Block, in_region};
+use craft_ui::testing::{Frames, MemoRun, last_frame_memo_runs, trial};
+use craft_window::system::NoWindows;
+use egui::{Context, Pos2, RawInput, Rect, Ui, Vec2, ViewportId, vec2};
+use std::sync::Arc;
+
+/// The room of the shell trial.
+fn shell_room() -> LiveRoom {
+    LiveRoom::new("shell trial room")
+}
+
+/// A memoized view that leaves the shell trial's room and reads neither the shell nor the keyboard layout.
+fn leave_shell_room(_: &mut (), ui: &mut Ui) {
+    let _ = shell_room().reserve(ui);
+}
+
+/// The shell trial's content: whether the window is maximized, and whether the keyboard layout is Latin, as bits.
+fn read_shell(ui: &mut Ui) -> u8 {
+    let env = Env::of(ui);
+    let view = env.view();
+    Block::new(vec2(32.0, 20.0)).show(ui);
+    u8::from(view.shell().window.state == WindowState::Maximized) | (u8::from(view.keyboard_layout().is_latin()) << 1)
+}
+
+/// The content of a live room reads the shell and the keyboard layout of the pass it runs in, while the memoized view
+/// that left the room replays because it read neither.
+#[trial]
+fn a_live_room_reads_the_shell_and_keyboard_layout_of_its_pass() {
+    let ctx = Context::default();
+    craft_ui::install(&ctx, InstallSpec::new(Default::default(), Arc::new(NoWindows))).expect("SDK installs into a fresh context");
+    let frame = |maximized: bool, latin: bool| {
+        let mut input = RawInput { keyboard_layout_is_latin: Some(latin), ..RawInput::default() };
+        input.viewports.entry(ViewportId::ROOT).or_default().maximized = Some(maximized);
+        let mut seen = None;
+        ctx.run_ui(input, |ui| {
+            MemoView::new("shell trial", (), leave_shell_room).show(ui);
+            seen = shell_room().show(ui, read_shell);
+        })
+        .drop_without_applying_deltas();
+        let runs = last_frame_memo_runs(&ctx).into_iter().map(|(_, _, run)| run).collect::<Vec<_>>();
+        (seen, runs)
+    };
+    for _ in 0..8 {
+        frame(false, true);
+    }
+    assert_eq!(frame(false, true).0, Some(2), "the room shows its content");
+    let (seen, runs) = frame(true, true);
+    assert!(!runs.contains(&MemoRun::Ran), "the view replays while only the shell changes: {runs:?}");
+    assert_eq!(seen, Some(3), "the content reads the shell of its pass");
+    let (seen, runs) = frame(true, false);
+    assert!(!runs.contains(&MemoRun::Ran), "the view replays while only the keyboard layout changes: {runs:?}");
+    assert_eq!(seen, Some(1), "the content reads the keyboard layout of its pass");
+}
+
+/// The room of the narrowing trial.
+fn narrowing_room() -> LiveRoom {
+    LiveRoom::new("narrowing trial room")
+}
+
+/// A memoized view that leaves the narrowing trial's room.
+fn leave_narrowing_room(_: &mut (), ui: &mut Ui) {
+    let _ = narrowing_room().reserve(ui);
+}
+
+/// Content that takes the width of the room it has, as a rule does, in a live room that a view `width` wide leaves.
+/// Returns the width the content had.
+fn narrowing_frame(frames: &mut Frames, width: f32) -> Option<f32> {
+    let mut took = None;
+    frames.frame(vec![], |ui| {
+        in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(width, 200.0)), |ui| {
+            MemoView::new("narrowing trial", (), leave_narrowing_room).show(ui);
+        });
+        took = narrowing_room().show(ui, |ui| {
+            let width = ui.available_width();
+            Block::new(vec2(width, 10.0)).show(ui);
+            width
+        });
+    });
+    took
+}
+
+/// Content that takes the width of its room follows the room as the view around it narrows: it does not keep the width
+/// it took in the wider room.
+#[trial]
+fn a_live_room_narrows_with_its_view() {
+    let mut frames = Frames::new();
+    for _ in 0..6 {
+        narrowing_frame(&mut frames, 600.0);
+    }
+    let wide = narrowing_frame(&mut frames, 600.0).expect("the room shows in the wide view");
+    assert!((wide - 600.0).abs() < 0.5, "the content takes the wide view's width: {wide}");
+    for _ in 0..6 {
+        narrowing_frame(&mut frames, 300.0);
+    }
+    let narrow = narrowing_frame(&mut frames, 300.0).expect("the room shows in the narrow view");
+    assert!((narrow - 300.0).abs() < 0.5, "the content takes the narrowed view's width: {narrow}");
+    assert!((narrowing_room().size(&frames.ctx).x - 300.0).abs() < 0.5, "the room takes the content's new width");
+}

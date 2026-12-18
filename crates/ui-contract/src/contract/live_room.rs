@@ -168,10 +168,17 @@ impl LiveRoom {
         let pass = ctx.cumulative_pass_nr();
         let place = memory::peek_copy::<Left>(&ctx, key).filter(|left| left.pass == pass)?.place;
         let RoomEnv(env, style) = memory::peek_clone::<RoomEnv>(&ctx, key.with("env"))?;
-        // The content is a layout room of its own, under the reading-width cap and the scroll view around the room.
+        // The content is a layout room of its own, under the reading-width cap and the scroll view around the room. It
+        // reads the shell and the keyboard layout of this pass: a replay of the view keeps the ones of its last run.
+        let root = Env::root_of(&ctx);
         let env = env.derive_local(|scoped| {
             scoped.start_room();
             scoped.bracket = None;
+            if let Some(root) = &root {
+                let inherited = scoped.inherited_mut();
+                inherited.shell = Arc::clone(&root.shell);
+                inherited.keyboard = Arc::clone(&root.keyboard);
+            }
         });
         // A row's member stands on the middle of the room, which stands on the row's line.
         let layout = if place.layout.is_horizontal() { place.layout.with_cross_align(Align::Center).with_cross_justify(false) } else { place.layout };
@@ -226,13 +233,15 @@ impl LiveRoom {
 }
 
 /// The room the content lays out in, from the room's corner: as large as the room the flow had for a child where the
-/// view reserved it (the window's extent along an axis where that room has no bound), so a room smaller than the
-/// content takes the content's own size in the next pass. Across a row, the room's own extent, whose middle the content
-/// takes as a member of that row takes its line's. The view's clip holds what shows.
+/// view reserved it, so content that takes the room it has (a rule, wrapping text) follows that room as it narrows, and
+/// a room smaller than the content takes the content's own size in the next pass; a flow with no room left gives an
+/// empty one. Along an axis where that room has no bound, the window's extent, at least the room's. Across a row, the
+/// room's own extent, whose middle the content takes as a member of that row takes its line's. The view's clip holds
+/// what shows.
 fn room(ctx: &Context, place: &Place) -> Rect {
     let window = ctx.content_rect().size();
     let rect = place.rect;
-    let bound = |reach: f32, window: f32, size: f32| if reach.is_finite() { reach } else { window }.max(size);
+    let bound = |reach: f32, window: f32, size: f32| if reach.is_finite() { reach.max(0.0) } else { window.max(size) };
     let (x, y) = (bound(place.reach.x, window.x, rect.width()), bound(place.reach.y, window.y, rect.height()));
     // Across a column, the room stands where the column's alignment put the room.
     let across = match place.layout.cross_align {
