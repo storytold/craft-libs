@@ -9,12 +9,12 @@ use craft_behavior::{GESTURE_GAP, PartKey, Preview};
 use craft_font_manager::craft_font_catalog::{Limits, Os, Source};
 use craft_font_manager::missing::MissingFontsWords;
 use craft_font_manager::picker::{
-    FamilyInfos, FamilySet, FilterLayout, FontClass, FontFilters, FontPicker, FontPickerKind, FontPickerSettings, FontPickerWords, FontPreviewSize,
-    FontScript, HostFontGroup, HostFontRow, IndicFontPreset, MissingAdvice, NameClick, SIMILAR_COUNT, SampleText, family_rows,
+    FamilyInfos, FamilyRow, FamilySet, FilterLayout, FontClass, FontFilters, FontPicker, FontPickerKind, FontPickerSettings, FontPickerWords,
+    FontPreviewSize, FontScript, HostFontGroup, HostFontRow, IndicFontPreset, MissingAdvice, NameClick, SIMILAR_COUNT, SampleText, family_rows,
 };
 use craft_font_manager::{Catalog, FontEnv};
-use craft_theme::{Contrast, Mode};
-use craft_ui::buttons::ControlPlace;
+use craft_theme::{Contrast, Mode, Variant};
+use craft_ui::buttons::{Button, ControlPlace, PushButtonLook};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::runtime::env::{Label, with_env};
@@ -1066,6 +1066,151 @@ fn an_indic_preset_excludes_a_served_family_with_unknown_script_coverage() {
     assert!(!present(&fx, "Noto Sans Tamil"), "unknown coverage must not pass a Devanagari preset");
 }
 
+/// The families of `rows` that `pick` keeps.
+fn families_where(rows: &[FamilyRow], pick: impl Fn(&FamilyRow) -> bool) -> Vec<String> {
+    rows.iter().filter(|row| pick(row)).map(|row| row.family.clone()).collect()
+}
+
+/// With `language_fonts_first`, the browse list puts the families that cover the interface language's script in a
+/// group right under the recents and still lists every family below it, in the order it had without the group. A
+/// Latin interface, a typed query, a filter and the setting off list as without it.
+#[trial]
+fn the_interface_languages_fonts_list_as_a_group_under_the_recents() {
+    const THAI: &[u8] = include_bytes!("../../../font-subset/tests/data/sarabun/Sarabun-Regular.ttf");
+    let catalog = catalog_of(&[INTER_REGULAR, THAI, epaint_default_fonts::HACK_REGULAR]);
+    let infos = FamilyInfos::of(&catalog);
+    let none = FontFilters::default();
+    let all = family_rows(&catalog, &infos, "", None, &none, &[], "th");
+    let hack = all.iter().find(|row| row.family.contains("Hack")).expect("the Hack row").family.clone();
+    let mut settings = FontPickerSettings::default();
+    settings.recent = vec![hack.clone()];
+    let off = family_rows(&catalog, &infos, "", Some(&settings), &none, &[], "th");
+    assert!(off.iter().all(|row| !row.language_group), "the setting is off by default: {off:?}");
+
+    settings.language_fonts_first = true;
+    let rows = family_rows(&catalog, &infos, "", Some(&settings), &none, &[], "th");
+    assert!(rows[0].recent && rows[0].family == hack, "the recents stay first: {rows:?}");
+    let group = families_where(&rows, |row| row.language_group);
+    assert!(group.len() == 1 && group[0].contains("Sarabun"), "only the Thai family is in the group: {group:?}");
+    assert!(rows[1].language_group, "the group follows the recents: {rows:?}");
+    let below = |rows: &[FamilyRow]| families_where(rows, |row| !row.recent && !row.language_group);
+    assert_eq!(below(&rows), below(&off), "every family lists below the group as before");
+    assert!(below(&rows).iter().any(|family| family.contains("Sarabun")), "the Thai family lists again below the group");
+
+    let latin = family_rows(&catalog, &infos, "", Some(&settings), &none, &[], "en");
+    assert!(latin.iter().all(|row| !row.language_group), "an English interface has no group: {latin:?}");
+    let typed = family_rows(&catalog, &infos, "Sa", Some(&settings), &none, &[], "th");
+    assert!(typed.iter().all(|row| !row.language_group), "a typed query lists matches only: {typed:?}");
+    let mut latin_only = FontFilters::default();
+    latin_only.script = Some(FontScript::Latin);
+    let filtered = family_rows(&catalog, &infos, "", Some(&settings), &latin_only, &[], "th");
+    assert!(filtered.iter().all(|row| !row.language_group), "a filter lists the filtered families only: {filtered:?}");
+}
+
+/// A language's script comes from its script subtag when it has one: Punjabi in Arabic script is not Gurmukhi, and
+/// Serbian in Latin script has no group.
+#[trial]
+fn a_languages_script_subtag_names_its_script() {
+    assert_eq!(FontScript::of_language("pa"), Some(FontScript::Gurmukhi));
+    assert_eq!(FontScript::of_language("pa-Arab"), None);
+    assert_eq!(FontScript::of_language("zh-Hant-TW"), Some(FontScript::EastAsian));
+    assert_eq!(FontScript::of_language("ja_JP"), Some(FontScript::Japanese));
+    assert_eq!(FontScript::of_language("sr-Latn"), None);
+    assert_eq!(FontScript::of_language("pt-BR"), None);
+    assert_eq!(FontScript::of_language("ja-Hrkt"), Some(FontScript::Japanese));
+    assert_eq!(FontScript::of_language("zh-Hanb"), Some(FontScript::EastAsian));
+    assert_eq!(FontScript::of_language("en-u-nu-deva"), None, "an extension's subtag is no script");
+    assert_eq!(FontScript::of_language("ja-u-nu-thai"), Some(FontScript::Japanese), "an extension's subtag is no script");
+    assert_eq!(FontScript::of_language("en-x-deva"), None, "a private-use subtag is no script");
+}
+
+/// In a Japanese interface with `language_fonts_first`, the open list shows the CJK family above Inter, which sorts
+/// before it by name.
+#[trial]
+fn the_open_list_shows_the_interface_languages_fonts_above_the_others() {
+    const CJK: &[u8] = include_bytes!("../../../ui-contract/tests/fonts/NotoSansCJKsc-test.otf");
+    let catalog = catalog_of(&[INTER_REGULAR, CJK]);
+    let all = family_rows(&catalog, &FamilyInfos::of(&catalog), "", None, &FontFilters::default(), &[], "ja");
+    let shown = |part: &str| all.iter().find(|row| row.family.contains(part)).expect("a family row").shown.clone();
+    let (cjk, inter) = (shown("CJK"), shown("Inter"));
+    assert!(all.iter().position(|row| row.shown == inter) < all.iter().position(|row| row.shown == cjk), "Inter sorts first by name");
+
+    let (i18n, problems) = craft_i18n::I18n::new(craft_font_manager::CATALOGS, &["ja"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let lang = i18n.from_code("ja").expect("Japanese");
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" })
+        .i18n(Arc::new(i18n))
+        .lang(lang)
+        .jobs(jobs.clone())
+        .build();
+    let mut settings = FontPickerSettings::default();
+    settings.language_fonts_first = true;
+    let mut family = String::new();
+    let mut fx = Fixture::new(move |ui| {
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog).settings(Bind::bound(&mut settings)).show(ui);
+    });
+    fx.host(Arc::new(host));
+    fx.in_room(Room::Window);
+    fx.settle();
+    open(&mut fx);
+    for _ in 0..3 {
+        jobs.run_all();
+        fx.settle();
+    }
+    let (cjk_row, inter_row) = (fx.by_label(&cjk).expect("the CJK family row"), fx.by_label(&inter).expect("the Inter row"));
+    assert!(cjk_row.rect.top() < inter_row.rect.top(), "the CJK family lists above Inter: {:?} {:?}", cjk_row.rect, inter_row.rect);
+}
+
+/// The `Plain` list names the language's group with a heading of its own, between the recents and all fonts, and it
+/// does not wait for the group: while the script reads are still to run it lists without loading.
+#[trial]
+fn a_plain_box_lists_at_once_and_heads_the_interface_languages_fonts() {
+    const CJK: &[u8] = include_bytes!("../../../ui-contract/tests/fonts/NotoSansCJKsc-test.otf");
+    let catalog = catalog_of(&[INTER_REGULAR, CJK]);
+    let (i18n, problems) = craft_i18n::I18n::new(craft_font_manager::CATALOGS, &["ja"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let lang = i18n.from_code("ja").expect("Japanese");
+    let jobs = Arc::new(craft_host::ManualJobs::new());
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" })
+        .i18n(Arc::new(i18n))
+        .lang(lang)
+        .jobs(jobs.clone())
+        .build();
+    let mut settings = FontPickerSettings::default();
+    settings.language_fonts_first = true;
+    settings.recent = vec!["Inter".to_owned()];
+    let mut family = String::new();
+    let mut fx = Fixture::new(move |ui| {
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog)
+            .settings(Bind::bound(&mut settings))
+            .kind(FontPickerKind::Plain)
+            .name_click(NameClick::OpensList)
+            .show(ui);
+    });
+    fx.host(Arc::new(host));
+    fx.in_room(Room::Window);
+    fx.settle();
+    let field = fx.by_label("Font family").expect("the family field");
+    fx.click(&field);
+    fx.settle();
+
+    let words = FontPickerWords::default();
+    let heading = words.language_fonts.fill(&[("script", words.script_japanese.as_str())]);
+    let (recently, all) = (words.recently_used.as_str(), words.all_fonts.as_str());
+    assert!(present(&fx, all), "the families list while the script reads wait");
+    assert!(!present(&fx, words.information_loading.as_str()), "the list does not wait for the group");
+    assert!(!present(&fx, &heading), "no heading stands over a group with no rows");
+
+    for _ in 0..3 {
+        jobs.run_all();
+        fx.settle();
+    }
+    let top = |label: &str| fx.by_label(label).expect("a heading").rect.top();
+    assert!(top(recently) < top(&heading), "the group's heading follows the recents");
+    assert!(top(&heading) < top(all), "the group stands above all fonts");
+}
+
 #[trial]
 fn a_host_set_keeps_only_its_families_and_an_ordered_one_lists_them_in_its_order() {
     let catalog = three_faces();
@@ -1307,6 +1452,129 @@ fn escape_restores_the_selected_family_after_keyboard_font_preview() {
         assert!(shows(&fx, &original), "the first Escape restores the family name, more_typing={more_typing}");
         assert!(fx.by_label("Favorite Inter").is_none(), "the first Escape closes the list");
     }
+}
+
+/// A real picker plus a following keyboard stop, with the opt-in varied independently of its value.
+fn escape_focus_rig(on: bool, room: Room) -> (Fixture, Rc<RefCell<Seen>>) {
+    let catalog = catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR]);
+    let seen = Rc::new(RefCell::new(Seen { family: "Inter".into(), ..Seen::default() }));
+    let shown = seen.clone();
+    let mut fx = Fixture::new(move |ui| {
+        let mut seen = shown.borrow_mut();
+        let out = FontPicker::new("Font family", Bind::bound(&mut seen.family), &catalog).escape_leaves(on).show(ui);
+        seen.id = Some(out.edit.response.id);
+        if let Some(family) = out.picked {
+            seen.picks.push((family, out.picked_style));
+        }
+        craft_ui::buttons::Button::new("Following control").show(ui);
+    });
+    fx.in_room(room).settle();
+    (fx, seen)
+}
+
+fn picker_has_focus(fx: &Fixture, seen: &Rc<RefCell<Seen>>) -> bool {
+    seen.borrow().id.is_some_and(|id| craft_ui::runtime::focus::has(fx.ctx(), id))
+}
+
+fn family_shows(fx: &Fixture, text: &str) -> bool {
+    let rect = fx.by_label("Font family").expect("the family field").rect;
+    fx.texts().iter().any(|painted| rect.contains_rect(painted.rect) && painted.text == text)
+}
+
+#[trial]
+fn opted_in_font_escape_restores_filter_and_leaves_both_open_and_closed_field_focus() {
+    for closed in [false, true] {
+        let (mut fx, seen) = escape_focus_rig(true, Room::Window);
+        fx.click(&fx.by_label("Font family").expect("the field")).settle();
+        if closed {
+            // A normal choice closes the popup but returns key focus to its family field.
+            fx.click(&fx.by_label("Hack").expect("a normal family row")).settle();
+            assert_eq!(seen.borrow().family, "Hack");
+        } else {
+            fx.type_text("qzz").settle();
+            assert!(family_shows(&fx, "qzz"));
+        }
+        assert!(picker_has_focus(&fx, &seen), "the tested Escape starts at the actual family field, closed={closed}");
+        let before = seen.borrow().family.clone();
+        let picks = seen.borrow().picks.clone();
+        fx.key(Key::Escape, Modifiers::NONE).settle();
+        assert!(!picker_has_focus(&fx, &seen), "the first Escape leaves, closed={closed}");
+        assert!(family_shows(&fx, &before), "the merged filter restoration is retained");
+        fx.key(Key::Q, Modifiers::NONE).type_text("q").settle();
+        assert!(family_shows(&fx, &before), "the following native Q/text is no longer the field's input");
+        assert_eq!(seen.borrow().family, before);
+        assert_eq!(seen.borrow().picks, picks, "Escape and the following Q do not choose a family");
+    }
+}
+
+#[trial]
+fn default_font_escape_keeps_focus_in_window_and_dialog_clients() {
+    for room in [Room::Window, Room::Dialog] {
+        let (mut fx, seen) = escape_focus_rig(false, room);
+        fx.click(&fx.by_label("Font family").expect("the field")).type_text("qzz").settle();
+        assert!(picker_has_focus(&fx, &seen));
+        fx.key(Key::Escape, Modifiers::NONE).settle();
+        assert!(picker_has_focus(&fx, &seen), "the default client keeps its existing focus policy");
+        assert!(family_shows(&fx, "Inter"));
+        assert!(seen.borrow().picks.is_empty());
+    }
+}
+
+#[trial]
+fn default_font_escape_inside_a_real_dialog_closes_only_its_popup_first() {
+    use craft_ui::contract::ShowContainer as _;
+    use craft_ui::dialog::Dialog;
+    use craft_ui::sections::{DialogRole, FooterButton};
+    let catalog = catalog_of(&[INTER_REGULAR, epaint_default_fonts::HACK_REGULAR]);
+    let family = Rc::new(RefCell::new(String::from("Inter")));
+    let open = Rc::new(Cell::new(true));
+    let field = Rc::new(Cell::new(None));
+    let (shown_family, shown_open, shown_field) = (family.clone(), open.clone(), field.clone());
+    let mut fx = Fixture::new(move |ui| {
+        if !shown_open.get() {
+            return;
+        }
+        let out = Dialog::new("Font settings").buttons([FooterButton::new("Cancel", DialogRole::Cancel)]).show(ui, |ui, _| {
+            let out = FontPicker::new("Font family", Bind::bound(&mut *shown_family.borrow_mut()), &catalog).show(ui);
+            shown_field.set(Some(out.edit.response.id));
+        });
+        if out.closed.is_some() {
+            shown_open.set(false);
+        }
+    });
+    fx.settle();
+    fx.click(&fx.by_label("Font family").expect("the dialog's family field")).type_text("qzz").settle();
+    fx.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(open.get(), "the first Escape dismisses only the font popup");
+    assert!(field.get().is_some_and(|id| craft_ui::runtime::focus::has(fx.ctx(), id)), "the default dialog field retains focus");
+    assert!(family_shows(&fx, "Inter"));
+    assert_eq!(*family.borrow(), "Inter");
+    fx.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(!open.get(), "the next Escape still reaches normal dialog Cancel");
+}
+
+#[trial]
+fn opted_in_font_escape_policy_leaves_enter_and_tab_traversal_unchanged() {
+    let (mut fx, seen) = escape_focus_rig(true, Room::Window);
+    fx.click(&fx.by_label("Font family").expect("the field")).type_text("Hack").settle();
+    fx.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(seen.borrow().family, "Hack");
+    assert!(picker_has_focus(&fx, &seen), "Enter retains the existing font-picker behavior");
+    fx.key(Key::Tab, Modifiers::NONE).settle();
+    assert!(!picker_has_focus(&fx, &seen));
+    assert!(craft_ui::runtime::focus::has_any(fx.ctx()), "Tab moves to a following stop instead of dropping focus");
+}
+
+#[trial]
+fn opted_in_font_escape_during_ime_keeps_composition_focus_and_family() {
+    let (mut fx, seen) = escape_focus_rig(true, Room::Window);
+    fx.click(&fx.by_label("Font family").expect("the field")).settle();
+    fx.frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "n".into(), active_range_chars: None })]);
+    assert!(picker_has_focus(&fx, &seen));
+    fx.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(picker_has_focus(&fx, &seen), "the composition owns the first Escape");
+    assert_eq!(seen.borrow().family, "Inter");
+    assert!(seen.borrow().picks.is_empty());
 }
 
 /// A `Plain` picker over `family` with `recent` families, `actions` rows and the face `shown_as`.
@@ -2631,7 +2899,7 @@ fn east_asian_script_filter_keeps_cjk_faces_and_narrows_a_plain_picker() {
     }
 
     let words = FontPickerWords::default();
-    assert!(!present(&fx, words.clear_all.as_str()), "plain picker keeps the filter bar hidden");
+    assert!(!present(&fx, words.clear.as_str()), "plain picker keeps the filter bar hidden");
     assert!(present(&fx, "Noto Sans CJK SC"), "plain picker with East Asian filter lists CJK font");
     assert!(!present(&fx, "Inter"), "plain picker with East Asian filter excludes Latin font");
     assert!(!present(&fx, "Sarabun"), "plain picker with East Asian filter excludes Thai font");
@@ -2694,6 +2962,50 @@ fn the_toolbar_script_select_names_a_kept_script_the_host_does_not_offer() {
     fx.settle();
     open(&mut fx);
     assert!(present(&fx, "Thai"), "the closed select names the kept script");
+}
+
+/// The `Toolbar` filter row's Clear (storytold/photocraft#10084): it reads "Clear", stands as tall as the filter
+/// toggles beside it and is the standard push button that asks for no variant, not the flat ghost, under the outline and
+/// the filled push looks; a click on it turns every filter off.
+#[trial]
+fn the_toolbar_clear_button_is_the_standard_push_button_as_tall_as_the_toggles() {
+    let words = FontPickerWords::default();
+    for look in [PushButtonLook::Outline, PushButtonLook::Filled] {
+        let catalog = catalog_of(&[INTER_REGULAR]);
+        let mut favorites = FontFilters::default();
+        favorites.favorites = true;
+        let filters = Rc::new(RefCell::new(favorites));
+        let kept = Rc::clone(&filters);
+        let mut family = "Inter".to_owned();
+        let mut fx = Fixture::new(move |ui| {
+            let mut filters = kept.borrow_mut();
+            FontPicker::new("Font family", Bind::bound(&mut family), &catalog).filters(Bind::bound(&mut filters)).show(ui);
+            // A plain standard push button: it asks for no variant.
+            let _ = Button::new("Cancel").show(ui);
+        });
+        fx.root_value(look);
+        fx.in_room(Room::Window);
+        fx.settle();
+        open(&mut fx);
+        assert!(fx.by_label("Clear All").is_none(), "{look:?}: the button reads Clear, not Clear All");
+        let clear = fx.by_label(words.clear.as_str()).expect("the filter row shows Clear");
+        let toggle = fx.by_label(words.variable_tip.as_str()).expect("the filter row shows the variable fonts toggle");
+        assert!(
+            (clear.rect.height() - toggle.rect.height()).abs() < 0.5,
+            "{look:?}: Clear is as tall as the toggles beside it: {} against {}",
+            clear.rect.height(),
+            toggle.rect.height()
+        );
+        let seen: Vec<Variant> = fx.styles_of(std::any::type_name::<Button<'static>>()).iter().map(|style| style.variant).collect();
+        assert!(!seen.is_empty(), "{look:?}: the push buttons' styles are recorded");
+        assert!(!seen.contains(&Variant::GHOST), "{look:?}: Clear is not the flat ghost button: {seen:?}");
+        assert!(
+            seen.windows(2).all(|pair| pair[0] == pair[1]),
+            "{look:?}: Clear takes the look of the standard push button that asks for no variant: {seen:?}"
+        );
+        fx.click(&clear).settle();
+        assert!(!filters.borrow().any(), "{look:?}: Clear turns every filter off");
+    }
 }
 
 #[trial]

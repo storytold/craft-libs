@@ -3,6 +3,7 @@
 use super::model::{Curve, CurveDomain, CurveRules, follow_corners};
 use super::ramp::ToneRamp;
 use super::words::CurveWords;
+use crate::ui::histogram::paint::quarter_rules;
 use crate::ui::histogram::{ChannelColor, HistogramData, HistogramInks, HistogramLook, PlotFrame, paint_bins, paint_frame};
 use craft_behavior::{HitLevel, HitPriority, Input, Metrics, NavMove, PartKey, PointerButton, PressPhase, PressState, Proposal, Sense};
 use craft_keymap::{Chord, Key, Mods};
@@ -14,7 +15,7 @@ use craft_ui::primitives::{ContentPainterCx, Draw, PaintShape, StrokeWidth};
 use craft_ui::runtime::access::Name;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{ActivateKeys, KeyUse};
-use craft_ui::style::{ComponentStyle, DataColor, FocusLook, Mix as _, RuleKind, StyleColor, StyleCx};
+use craft_ui::style::{ComponentStyle, DataChannel, DataColor, FocusLook, Mix as _, StyleColor, StyleCx};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 use std::ops::Deref;
 use std::rc::Rc;
@@ -154,16 +155,11 @@ pub struct PlotLook {
     curves: [StyleColor; ChannelColor::ALL.len()],
     /// The curves of the other channels: each colour faded towards the plot.
     others: [StyleColor; ChannelColor::ALL.len()],
-    /// A grading panel's master curve ([`CurvePlot::Bare`], [`ChannelColor::Neutral`]): the luminance ink
+    /// A grading panel's master curve ([`CurvePlot::Bare`], the `data.luma` channel): the luminance ink
     /// (`data.luma`) its scopes draw luma in, and faded as another channel's.
     luma: [StyleColor; 2],
     /// How far in from the border the value area starts.
     pad: f32,
-}
-
-/// Where a channel colour sits in the per-channel arrays.
-fn slot(color: ChannelColor) -> usize {
-    ChannelColor::ALL.iter().position(|c| *c == color).unwrap_or(0)
 }
 
 /// Share of the plot colour the other channels' curves take on.
@@ -197,13 +193,13 @@ impl PlotLook {
     }
 
     pub(super) fn curve(&self, color: ChannelColor) -> StyleColor {
-        self.curves[slot(color)]
+        self.curves[color.index()]
     }
 
     /// The curve of `color` on a plot of `kind`: a grading panel's master curve is in the luminance ink.
     fn curve_on(&self, color: ChannelColor, kind: CurvePlot) -> StyleColor {
         match (kind, color) {
-            (CurvePlot::Bare, ChannelColor::Neutral) => self.luma[0],
+            (CurvePlot::Bare, ChannelColor::Channel(DataChannel::Luma)) => self.luma[0],
             _ => self.curve(color),
         }
     }
@@ -211,8 +207,8 @@ impl PlotLook {
     /// Another channel's curve of `color` on a plot of `kind`, faded towards the plot.
     fn other_on(&self, color: ChannelColor, kind: CurvePlot) -> StyleColor {
         match (kind, color) {
-            (CurvePlot::Bare, ChannelColor::Neutral) => self.luma[1],
-            _ => self.others[slot(color)],
+            (CurvePlot::Bare, ChannelColor::Channel(DataChannel::Luma)) => self.luma[1],
+            _ => self.others[color.index()],
         }
     }
 
@@ -233,13 +229,7 @@ impl PlotLook {
             paint_bins(painter, area, data, HistogramLook::Backdrop, &self.inks, Default::default());
         }
         painter.with_draw(|draw| {
-            for i in 1..4 {
-                let f = i as f32 / 4.0;
-                let x = area.left() + f * area.width();
-                let y = area.top() + f * area.height();
-                draw.rule(RuleKind::Divider, pos2(x, area.top()), pos2(x, area.bottom()));
-                draw.rule(RuleKind::Divider, pos2(area.left(), y), pos2(area.right(), y));
-            }
+            quarter_rules(draw, area, true);
             let ends = match domain {
                 CurveDomain::Tone => [area.left_bottom(), area.right_top()],
                 CurveDomain::Free | CurveDomain::Hue => [pos2(area.left(), area.center().y), pos2(area.right(), area.center().y)],
@@ -304,12 +294,12 @@ pub struct CurveGraphStyle {
 fn bar_end(color: ChannelColor, cx: &StyleCx<'_>) -> DataColor {
     let data = &cx.tokens.color.data;
     let rgba = match color {
-        ChannelColor::Red => data.red,
-        ChannelColor::Green => data.green,
-        ChannelColor::Blue => data.blue,
-        ChannelColor::Cyan => data.cyan,
-        ChannelColor::Magenta => data.magenta,
-        ChannelColor::Yellow => data.yellow,
+        ChannelColor::Channel(DataChannel::Red) => data.red,
+        ChannelColor::Channel(DataChannel::Green) => data.green,
+        ChannelColor::Channel(DataChannel::Blue) => data.blue,
+        ChannelColor::Channel(DataChannel::Cyan) => data.cyan,
+        ChannelColor::Channel(DataChannel::Magenta) => data.magenta,
+        ChannelColor::Channel(DataChannel::Yellow) => data.yellow,
         _ => return DataColor::new(Color32::from_gray(u8::MAX)),
     };
     let [r, g, b, a] = rgba.0;
@@ -430,6 +420,8 @@ pub struct CurveGraph<'a> {
     /// Accessible values in percent of the levels.
     #[prop(flag)]
     percent: bool,
+    /// The top of the accessible values' scale, when it is not the levels.
+    field_levels: Option<u32>,
     /// The active channel's histogram, drawn behind the curve.
     #[prop]
     histogram: Option<&'a HistogramData>,
@@ -473,6 +465,7 @@ impl<'a> CurveGraph<'a> {
             domain: CurveDomain::Tone,
             handles: PointHandles::Square,
             percent: false,
+            field_levels: None,
             histogram: None,
             overlays: &[],
             selection: None,
@@ -493,6 +486,20 @@ impl<'a> CurveGraph<'a> {
         self
     }
 
+    /// The points' accessible values in `0..=field_levels`, mapped onto the levels, as the editor's fields write them
+    /// ([`CurveEditor::field_levels`](super::CurveEditor::field_levels)). [`percent`](CurveGraph::percent) takes
+    /// precedence.
+    #[must_use]
+    pub fn field_levels(self, field_levels: u32) -> Self {
+        self.field_scale(Some(field_levels))
+    }
+
+    /// The scale of [`field_levels`](CurveGraph::field_levels), or the levels themselves with `None`.
+    pub(super) fn field_scale(mut self, field_levels: Option<u32>) -> Self {
+        self.field_levels = field_levels.map(|top| top.max(1));
+        self
+    }
+
     fn rules(&self) -> CurveRules {
         CurveRules { levels: self.levels, max_points: self.max_points.max(2), domain: self.domain }
     }
@@ -502,7 +509,7 @@ impl<'a> CurveGraph<'a> {
     }
 
     fn color(&self) -> ChannelColor {
-        self.channels.get(self.channel).map_or(ChannelColor::Neutral, CurveChannel::color)
+        self.channels.get(self.channel).map_or(ChannelColor::Channel(DataChannel::Luma), CurveChannel::color)
     }
 
     /// The channels whose curves draw behind the active one: every channel with an overlay curve, unless it is the identity.
@@ -541,14 +548,16 @@ impl<'a> CurveGraph<'a> {
         !self.pencil && curve.is_some_and(|curve| curve.points().is_some())
     }
 
-    /// The value text of a level as the fields write it: whole levels, or a whole percent.
+    /// The value text of a level as the fields write it: whole levels, a whole percent, or a whole value of the field
+    /// levels.
     fn level_text(&self, cx: &Cx<'_, Self>, words: &CurveWords, level: f32) -> String {
-        match self.percent {
-            true => {
+        match (self.percent, self.field_levels) {
+            (true, _) => {
                 let percent = (level / self.levels * 100.0).round();
                 words.percent.fill(&[("n", cx.format().number(f64::from(percent), 0).as_str())])
             }
-            false => cx.format().number(f64::from(level), 0),
+            (false, Some(top)) => cx.format().number((f64::from(level) / f64::from(self.levels) * f64::from(top)).round(), 0),
+            (false, None) => cx.format().number(f64::from(level), 0),
         }
     }
 }
@@ -871,7 +880,7 @@ impl Component for CurveGraph<'_> {
                 let stops = crate::ui::adjust::hue_saturation::hue_stops(37);
                 ui.child("under", frame.under, ToneRamp::new(&stops));
             } else {
-                let stops = [DataColor::new(Color32::from_gray(0)), style.bar_ends[slot(color)]];
+                let stops = [DataColor::new(Color32::from_gray(0)), style.bar_ends[color.index()]];
                 ui.child("under", frame.under, ToneRamp::new(&stops));
                 ui.child("left", frame.left, ToneRamp::new(&stops).vertical());
             }

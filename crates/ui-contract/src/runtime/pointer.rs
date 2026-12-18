@@ -21,6 +21,8 @@ use egui::{Context, Id, IdMap, IdSet, Pos2, Rect, TouchId, TouchPhase, Vec2, Vie
 use smallvec::SmallVec;
 use std::sync::Arc;
 
+pub use crate::runtime::egui::input_filter::{RecordedClick, record_clicks, take_recorded_clicks};
+
 /// The key of a container's move band, the part a press-drag moves its layer or window by (the body step declares
 /// it). The press winners give it no drag from under a control over it ([`PressWinners`]).
 pub(crate) const MOVE_BAND: PartKey = PartKey::new("move_band");
@@ -75,6 +77,9 @@ pub struct PointerFrame {
     pub time: f64,
     /// The device.
     pub kind: PointerKind,
+    /// The device identified by the platform. `None` is unknown: in particular, the legacy
+    /// mouse fallback in `kind` does not prove a mouse when a tablet hook is unavailable.
+    pub verified_kind: Option<PointerKind>,
     /// Pressure and tilt of the current contact.
     pub sample: Option<PointerSample>,
     /// The two-finger gesture.
@@ -318,6 +323,9 @@ pub(crate) struct Shapes {
     /// Every id components registered or made in the running pass: the roots, their egui widgets and the widgets made
     /// for their text and editor parts (`made_by_component`).
     this_made: IdSet,
+    /// The components a context request opens a menu on in the running pass ([`takes_context_clicks`]): their own
+    /// shapes sense `Sense::CONTEXT_CLICK` once the pass's record turns into `last`.
+    this_context: IdSet,
     /// The layers' own egui widgets (an overlay `Area`'s, which senses a click where nothing on the layer does) in the
     /// running pass and the last: such a widget lies under every widget and shape on its layer and stands for none.
     this_grounds: IdSet,
@@ -351,6 +359,8 @@ pub(crate) struct Shapes {
     tap_taken: bool,
     /// Parts holding a press at the start of this pass, before enclosing arenas process its release.
     pressed_parts: Vec<(Id, PartRef)>,
+    /// The component whose primary press is captured at the start of this pass.
+    primary_press_owner: Option<Id>,
     /// What lies under another point a press asked for in the pass, with its targets: every root asks for the same
     /// press.
     winner: Option<(Pos2, PressTargets, PointerButton, Mods, Under)>,
@@ -389,8 +399,16 @@ impl Shapes {
     /// the record `last` held becomes the running pass's, each root emptied in place.
     fn turn(&mut self) {
         let mut finished = std::mem::take(&mut self.this);
+        let context = &self.this_context;
         finished.retain(|_, roots| {
             roots.retain(|_, entry| entry.live);
+            if !context.is_empty() {
+                for shape in roots.values_mut().flat_map(|entry| &mut entry.shapes) {
+                    if shape.part.is_none() && context.contains(&shape.owner) {
+                        shape.sense.insert(craft_behavior::Sense::CONTEXT_CLICK);
+                    }
+                }
+            }
             // A layer that now shows few roots does not keep a large table forever.
             let keep = roots.len().max(8).saturating_mul(4);
             if roots.capacity() > keep {
@@ -398,6 +416,7 @@ impl Shapes {
             }
             !roots.is_empty()
         });
+        self.this_context.clear();
         let mut next = std::mem::replace(&mut self.last, finished);
         for roots in next.values_mut() {
             roots.values_mut().for_each(RootRecord::reset);
@@ -522,8 +541,11 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         multi_tap: tap,
         time: read.time,
         kind: read.kind,
+        verified_kind: read.verified_kind,
         sample: read.sample,
-        multi_touch: read.multi_touch.map(|(translation, zoom, rotation, center)| MultiTouch::new(translation, zoom, rotation, center)),
+        multi_touch: read
+            .multi_touch
+            .map(|(translation, zoom, rotation, center, fingers)| MultiTouch::new(translation, zoom, rotation, center).fingers(fingers)),
         scroll,
         zoom: wheel_zoom,
         rotation: read.rotation,
@@ -549,7 +571,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
     // brings pointer events.
     if let Some(frame) = &pass_pointer.frame {
         inputs::observe(ctx, Input::Modifiers, frame.mods);
-        inputs::observe(ctx, Input::Pointer, (frame.pos, frame.buttons, pass_pointer.hover, pass_pointer.primary_down));
+        inputs::observe(ctx, Input::Pointer, (frame.pos, frame.buttons, pass_pointer.hover, pass_pointer.primary_down, frame.verified_kind));
         let events = frame.delta != Vec2::ZERO
             || frame.press.is_some()
             || frame.release.is_some()
@@ -615,6 +637,7 @@ pub(crate) fn begin(ctx: &Context, hit: HitSizes, latched: craft_keymap::Mods) {
         shapes.hover_widgets = hover_widgets;
         shapes.captured = captured;
         shapes.pressed_parts.clear();
+        shapes.primary_press_owner = None;
     });
     // A press of the pass that is still held records the component it went down on and the ones that component ran
     // inside, over the same record the press resolves over, so later passes need not resolve it again.
@@ -671,10 +694,18 @@ fn note_parent(ctx: &Context, (child, parent): (Id, Id)) {
     });
 }
 
-/// The parts holding a press at the start of the running pass: the press arenas set them from the begin hook
-/// (`frame::register_begin_hook`), before an enclosing arena processes a release.
-pub(crate) fn set_pressed_parts(ctx: &Context, parts: Vec<(Id, PartRef)>) {
-    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |shapes| shapes.pressed_parts = parts);
+/// The parts holding a press at the start of the running pass, and the component that holds the primary one: the press
+/// arenas set them from the begin hook (`frame::register_begin_hook`), before an enclosing arena processes a release.
+pub(crate) fn set_pressed_parts(ctx: &Context, parts: Vec<(Id, PartRef)>, primary_owner: Option<Id>) {
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |shapes| {
+        shapes.pressed_parts = parts;
+        shapes.primary_press_owner = primary_owner;
+    });
+}
+
+/// The component whose primary press is captured as the running pass starts.
+pub(crate) fn primary_press_owner(ctx: &Context) -> Option<Id> {
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |shapes| shapes.primary_press_owner)
 }
 
 /// The modifiers `held` with the app's `latched` ones added, field by field: `Mods` has no operator for it.
@@ -773,6 +804,28 @@ pub struct PressState {
     pub release: Option<PointerButton>,
 }
 
+/// The buttons held in any open window: the OR of every live viewport's pass record. For app waits; components read
+/// [`press_state`]. A tracked input (`Input::Press`).
+pub fn held_in_any_window(ctx: &Context) -> Buttons {
+    crate::runtime::replay::note_input(ctx, Input::Press);
+    let mut held = Buttons::empty();
+    PerViewport::<Stamped<Arc<PassPointer>>>::each(ctx, |record| {
+        held |= record.value().frame.as_ref().map_or(Buttons::empty(), |frame| frame.buttons);
+    });
+    held
+}
+
+/// True while any live viewport's pass record holds a pointer position: the OR of the per-viewport records
+/// [`held_in_any_window`] reads. Filled from the OS enter and leave events on every platform.
+pub fn over_any_window(ctx: &Context) -> bool {
+    crate::runtime::replay::note_input(ctx, Input::Pointer);
+    let mut over = false;
+    PerViewport::<Stamped<Arc<PassPointer>>>::each(ctx, |record| {
+        over |= record.value().frame.as_ref().is_some_and(|frame| frame.pos.is_some());
+    });
+    over
+}
+
 /// The press state of the running pass. A tracked input (`Input::Press`): a memoized view that reads it runs on a
 /// press or a release, and a pointer move leaves it alone. A view that needs the pointer's position reads [`frame`].
 pub fn press_state(ctx: &Context) -> PressState {
@@ -812,6 +865,7 @@ pub(crate) fn frame_raw(ctx: &Context) -> PointerFrame {
         multi_tap: None,
         time: 0.0,
         kind: PointerKind::Mouse,
+        verified_kind: None,
         sample: None,
         multi_touch: None,
         scroll: Vec2::ZERO,
@@ -968,6 +1022,16 @@ pub(crate) fn record_shapes_in(ctx: &Context, viewport: ViewportId, layer: Layer
 pub(crate) fn add_shapes_in(ctx: &Context, viewport: ViewportId, layer: Layer, root: Id, clip: Rect, shapes: Vec<Shape<Id>>) {
     crate::runtime::replay::note_sensors(ctx, shapes.iter().map(|shape| shape.owner));
     extend_shapes_in(ctx, viewport, layer, root, clip, shapes);
+}
+
+/// Records that a context request on the component `id` opens a menu in the running pass: its own shapes then take a
+/// secondary press as a part that senses `Sense::CONTEXT_CLICK` does, so a right press on it is its own and not that of
+/// a container under it (a list row asking for the row's menu). Applied when the pass's record turns, so the opener may
+/// run before or after the component registers its shapes.
+pub(crate) fn takes_context_clicks(ctx: &Context, id: Id) {
+    PerViewport::<Shapes>::with(ctx, pass::current_viewport(ctx), |record| {
+        record.this_context.insert(id);
+    });
 }
 
 /// Replay already holds an immutable journal: copy directly into this pass's root

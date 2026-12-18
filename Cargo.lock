@@ -1784,10 +1784,12 @@ dependencies = [
  "craft-figma-rest",
  "craft-file-formats",
  "craft-file-import",
+ "craft-fill-blend",
  "craft-flags",
  "craft-flow",
  "craft-font-catalog",
  "craft-font-features",
+ "craft-font-info",
  "craft-font-manager",
  "craft-font-os-windows",
  "craft-font-store",
@@ -1819,6 +1821,7 @@ dependencies = [
  "craft-image-codecs",
  "craft-imaging",
  "craft-indd",
+ "craft-insv",
  "craft-ipc",
  "craft-ipp",
  "craft-java-class",
@@ -2797,6 +2800,7 @@ dependencies = [
  "craft-eps",
  "craft-file-formats",
  "craft-geom",
+ "craft-heif",
  "craft-image-codecs",
  "craft-pdf 0.1.0",
  "craft-raster-codecs",
@@ -2804,6 +2808,10 @@ dependencies = [
  "kurbo",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "craft-fill-blend"
+version = "0.1.0"
 
 [[package]]
 name = "craft-flags"
@@ -2846,13 +2854,23 @@ name = "craft-font-features"
 version = "0.1.0"
 
 [[package]]
+name = "craft-font-info"
+version = "0.1.0"
+dependencies = [
+ "skrifa 0.47.0",
+ "write-fonts 0.54.1",
+]
+
+[[package]]
 name = "craft-font-manager"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
  "craft-font-catalog",
+ "craft-font-info",
  "craft-font-manager",
  "craft-font-store",
+ "craft-font-subset",
  "craft-fonts-build",
  "craft-host",
  "craft-i18n",
@@ -3133,6 +3151,7 @@ dependencies = [
  "brotli 9.1.1",
  "brotli-decompressor 6.3.1",
  "chrono",
+ "craft-testkit",
  "fixed_decimal",
  "icu_calendar",
  "icu_collator",
@@ -3151,6 +3170,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "sys-locale",
  "unicode-bidi",
+ "wasmi",
  "windows-registry",
  "writeable",
 ]
@@ -3256,6 +3276,13 @@ name = "craft-indd"
 version = "0.1.0"
 dependencies = [
  "indd",
+]
+
+[[package]]
+name = "craft-insv"
+version = "0.1.0"
+dependencies = [
+ "rayon",
 ]
 
 [[package]]
@@ -3936,7 +3963,6 @@ dependencies = [
  "async-io",
  "async-process",
  "clipboard-win",
- "core-graphics",
  "craft-appkit",
  "craft-atomic",
  "craft-docpath",
@@ -3970,7 +3996,6 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
  "web-sys",
- "web-time",
  "winapi-util",
  "windows",
  "wl-clipboard-rs",
@@ -5174,7 +5199,7 @@ dependencies = [
 [[package]]
 name = "craft-winprint-gdi"
 version = "0.1.0"
-source = "git+https://github.com/storytold/winprint.rs?rev=74f630be45b711594abf990c76f9c5fac0d61b00#74f630be45b711594abf990c76f9c5fac0d61b00"
+source = "git+https://github.com/storytold/winprint.rs?rev=08c5460c2874b07cb05ac77a593db10803ac6b05#08c5460c2874b07cb05ac77a593db10803ac6b05"
 dependencies = [
  "windows-sys 0.61.2",
 ]
@@ -5976,7 +6001,7 @@ dependencies = [
 [[package]]
 name = "ecolor"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=2bb73d8a200c75634e547460124e6ed1b280547f#2bb73d8a200c75634e547460124e6ed1b280547f"
+source = "git+https://github.com/storytold/egui.git?rev=f911a070a7083bfb9b470d4aa9fd3497fc48a0ca#f911a070a7083bfb9b470d4aa9fd3497fc48a0ca"
 dependencies = [
  "bytemuck",
  "emath",
@@ -6035,7 +6060,7 @@ dependencies = [
 [[package]]
 name = "eframe"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=2bb73d8a200c75634e547460124e6ed1b280547f#2bb73d8a200c75634e547460124e6ed1b280547f"
+source = "git+https://github.com/storytold/egui.git?rev=f911a070a7083bfb9b470d4aa9fd3497fc48a0ca#f911a070a7083bfb9b470d4aa9fd3497fc48a0ca"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -6070,7 +6095,7 @@ dependencies = [
 [[package]]
 name = "egui"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=2bb73d8a200c75634e547460124e6ed1b280547f#2bb73d8a200c75634e547460124e6ed1b280547f"
+source = "git+https://github.com/storytold/egui.git?rev=f911a070a7083bfb9b470d4aa9fd3497fc48a0ca#f911a070a7083bfb9b470d4aa9fd3497fc48a0ca"
 dependencies = [
  "accesskit",
  "ahash",
@@ -6089,7 +6114,7 @@ dependencies = [
 [[package]]
 name = "egui-wgpu"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=2bb73d8a200c75634e547460124e6ed1b280547f#2bb73d8a200c75634e547460124e6ed1b280547f"
+source = "git+https://github.com/storytold/egui.git?rev=f911a070a7083bfb9b470d4aa9fd3497fc48a0ca#f911a070a7083bfb9b470d4aa9fd3497fc48a0ca"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -6108,7 +6133,7 @@ dependencies = [
 [[package]]
 name = "egui-winit"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=2bb73d8a200c75634e547460124e6ed1b280547f#2bb73d8a200c75634e547460124e6ed1b280547f"
+source = "git+https://github.com/storytold/egui.git?rev=f911a070a7083bfb9b470d4aa9fd3497fc48a0ca#f911a070a7083bfb9b470d4aa9fd3497fc48a0ca"
 dependencies = [
  "arboard",
  "block2 0.6.2",
@@ -6129,7 +6154,7 @@ dependencies = [
 [[package]]
 name = "egui_glow"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=2bb73d8a200c75634e547460124e6ed1b280547f#2bb73d8a200c75634e547460124e6ed1b280547f"
+source = "git+https://github.com/storytold/egui.git?rev=f911a070a7083bfb9b470d4aa9fd3497fc48a0ca#f911a070a7083bfb9b470d4aa9fd3497fc48a0ca"
 dependencies = [
  "bytemuck",
  "egui",
@@ -6142,7 +6167,7 @@ dependencies = [
 [[package]]
 name = "egui_kittest"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=2bb73d8a200c75634e547460124e6ed1b280547f#2bb73d8a200c75634e547460124e6ed1b280547f"
+source = "git+https://github.com/storytold/egui.git?rev=f911a070a7083bfb9b470d4aa9fd3497fc48a0ca#f911a070a7083bfb9b470d4aa9fd3497fc48a0ca"
 dependencies = [
  "eframe",
  "egui",
@@ -6219,7 +6244,7 @@ dependencies = [
 [[package]]
 name = "emath"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=2bb73d8a200c75634e547460124e6ed1b280547f#2bb73d8a200c75634e547460124e6ed1b280547f"
+source = "git+https://github.com/storytold/egui.git?rev=f911a070a7083bfb9b470d4aa9fd3497fc48a0ca#f911a070a7083bfb9b470d4aa9fd3497fc48a0ca"
 dependencies = [
  "bytemuck",
 ]
@@ -6292,7 +6317,7 @@ dependencies = [
 [[package]]
 name = "epaint"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=2bb73d8a200c75634e547460124e6ed1b280547f#2bb73d8a200c75634e547460124e6ed1b280547f"
+source = "git+https://github.com/storytold/egui.git?rev=f911a070a7083bfb9b470d4aa9fd3497fc48a0ca#f911a070a7083bfb9b470d4aa9fd3497fc48a0ca"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -6318,7 +6343,7 @@ dependencies = [
 [[package]]
 name = "epaint_default_fonts"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=2bb73d8a200c75634e547460124e6ed1b280547f#2bb73d8a200c75634e547460124e6ed1b280547f"
+source = "git+https://github.com/storytold/egui.git?rev=f911a070a7083bfb9b470d4aa9fd3497fc48a0ca#f911a070a7083bfb9b470d4aa9fd3497fc48a0ca"
 dependencies = [
  "brotli 9.1.1",
  "brotli-decompressor 6.3.1",
@@ -14717,7 +14742,7 @@ dependencies = [
 [[package]]
 name = "winprint"
 version = "0.2.1"
-source = "git+https://github.com/storytold/winprint.rs?rev=ec99944368d268c88e65fa9372312e7d89b3db2a#ec99944368d268c88e65fa9372312e7d89b3db2a"
+source = "git+https://github.com/storytold/winprint.rs?rev=08c5460c2874b07cb05ac77a593db10803ac6b05#08c5460c2874b07cb05ac77a593db10803ac6b05"
 dependencies = [
  "fmt-derive",
  "scopeguard",

@@ -245,6 +245,7 @@ craft-embroidery = { workspace = true, optional = true }
 craft-raster3d = { workspace = true, optional = true }
 craft-media-catalog = { workspace = true, optional = true }
 craft-tablet = { workspace = true, optional = true }
+craft-fill-blend = { workspace = true, optional = true }
 craft-crop-geom = { workspace = true, optional = true }
 craft-pathops = { workspace = true, optional = true }
 craft-trace = { workspace = true, optional = true }
@@ -253,6 +254,8 @@ craft-nest = { workspace = true, optional = true }
 craft-naming = { workspace = true, optional = true }
 craft-preview-policy = { workspace = true, optional = true }
 craft-font-features = { workspace = true, optional = true }
+craft-insv = { workspace = true, optional = true }
+craft-font-info = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -324,6 +327,7 @@ suite = [
     "craft-timeline?/suite",
     "craft-update?/suite",
 ]
+js = ["craft-host/js", "craft-i18n/js", "craft-platform?/js"]
 aaf = ["dep:craft-aaf"]
 
 aep = ["dep:craft-aep"]
@@ -536,6 +540,9 @@ file-formats-svg = ["file-formats", "craft-file-formats/svg"]
 file-formats-xcf = ["file-formats", "craft-file-formats/xcf"]
 
 file-import = ["dep:craft-file-import"]
+file-import-heif = ["file-import", "craft-file-import/heif"]
+
+fill-blend = ["dep:craft-fill-blend"]
 
 flags = ["dep:craft-flags"]
 
@@ -545,6 +552,8 @@ font-catalog = ["dep:craft-font-catalog"]
 font-catalog-system = ["font-catalog", "craft-font-catalog/system"]
 
 font-features = ["dep:craft-font-features"]
+
+font-info = ["dep:craft-font-info"]
 
 font-manager = ["dep:craft-font-manager"]
 
@@ -653,6 +662,8 @@ image-codecs-xpm = ["image-codecs", "craft-image-codecs/xpm"]
 imaging = ["dep:craft-imaging", "color-ui", "develop-model", "keymap"]
 
 indd = ["dep:craft-indd"]
+
+insv = ["dep:craft-insv"]
 
 ipc = ["dep:craft-ipc"]
 
@@ -819,7 +830,6 @@ platform-browser = ["platform", "craft-platform/browser"]
 platform-clipboard = ["platform", "craft-platform/clipboard"]
 platform-clipboard-system = ["platform", "craft-platform/clipboard-system"]
 platform-diagnostics = ["platform", "craft-platform/diagnostics"]
-platform-pointer = ["platform", "craft-platform/pointer"]
 platform-screen = ["platform", "craft-platform/screen"]
 platform-testing = ["platform", "craft-platform/testing"]
 platform-trash = ["platform", "craft-platform/trash"]
@@ -1045,6 +1055,8 @@ video-av1-encode = ["video", "craft-video/av1-encode"]
 video-av1-large-encode = ["video", "craft-video/av1-large-encode"]
 video-bink = ["video", "craft-video/bink"]
 video-bink-decode = ["video", "craft-video/bink-decode"]
+video-cinepak = ["video", "craft-video/cinepak"]
+video-cinepak-decode = ["video", "craft-video/cinepak-decode"]
 video-dnx = ["video", "craft-video/dnx"]
 video-dv = ["video", "craft-video/dv"]
 video-dv-decode = ["video", "craft-video/dv-decode"]
