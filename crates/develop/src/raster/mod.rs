@@ -57,6 +57,36 @@ pub type Rgb32f = Image<[f32; 3]>;
 pub type Rgba8 = Image<[u8; 4]>;
 pub type Plane = Image<f32>;
 
+/// Read-only, packed, row-major pixels. As with `Image`, the data must contain
+/// exactly `width * height` pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct ImageRef<'a, T> {
+    pub width: usize,
+    pub height: usize,
+    pub data: &'a [T],
+}
+
+pub type PlaneRef<'a> = ImageRef<'a, f32>;
+
+impl<T> Image<T> {
+    pub fn as_view(&self) -> ImageRef<'_, T> {
+        ImageRef { width: self.width, height: self.height, data: &self.data }
+    }
+}
+
+impl<T> ImageRef<'_, T> {
+    pub(crate) fn row(&self, y: usize) -> &[T] {
+        &self.data[y * self.width..(y + 1) * self.width]
+    }
+
+    pub(crate) fn into_image(self) -> Image<T>
+    where
+        T: Clone,
+    {
+        Image { width: self.width, height: self.height, data: self.data.to_vec() }
+    }
+}
+
 impl<T: Copy + Default> Image<T> {
     pub fn new(width: usize, height: usize) -> Self {
         Self { width, height, data: vec![T::default(); width * height] }
