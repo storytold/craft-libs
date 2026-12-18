@@ -24,6 +24,8 @@ mod kinds;
 mod labels;
 pub(crate) mod levels_editor;
 pub(crate) mod levels_panel;
+#[cfg(test)]
+mod levels_output_triangle_fill_tests;
 pub(crate) mod mixers;
 pub(crate) mod panel;
 pub(crate) mod session;
