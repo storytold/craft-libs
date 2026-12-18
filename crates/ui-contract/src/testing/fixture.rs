@@ -316,6 +316,13 @@ impl Fixture {
         self
     }
 
+    /// A window of exactly `size` that the story is shown in, smaller than the default 800 by 600 too.
+    pub fn window(&mut self, size: Vec2) -> &mut Self {
+        self.room = size;
+        self.frames.window(size);
+        self
+    }
+
     /// The room of a host kind: the same as [`Fixture::room`] with that kind's size.
     pub fn in_room(&mut self, room: Room) -> &mut Self {
         self.room(room.size())
