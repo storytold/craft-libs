@@ -109,6 +109,7 @@ pub struct Package {
 
 /// A document's JSON bytes and embedded payloads returned by [`read_raw_with_limits`].
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct RawPackage {
     /// The document member's bytes, checked to be JSON as [`read`] parses it.
     pub document: Vec<u8>,
