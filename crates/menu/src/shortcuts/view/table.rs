@@ -548,6 +548,17 @@ impl CommandRow<'_> {
             );
             area = band(&flow, area, side + cx.style.gap, (area.width() - side - cx.style.gap).max(0.0));
         }
+        if let Some(icon) = &line.icon {
+            let flow = Flow::new(area, cx.env.direction().is_rtl());
+            let side = cx.style.icon;
+            let slot = flow.span(0.0, side);
+            ui.child(
+                "command_icon",
+                Rect::from_center_size(slot.center(), Vec2::splat(side)),
+                Icon::new(IconSpec::svg(craft_behavior::IconId::from(std::borrow::Cow::Owned(icon.clone())))),
+            );
+            area = band(&flow, area, side + cx.style.gap, (area.width() - side - cx.style.gap).max(0.0));
+        }
         let mut spans = Vec::new();
         for part in &line.prefix {
             spans.push(Span::new(part.as_str()).muted());
@@ -765,7 +776,7 @@ pub(super) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogS
     let mut selection = Selection::new(position.into_iter().collect(), position, position);
     let reveal = if state.reveal { position } else { None };
     let source = Lines(&built.lines);
-    let stamp = stamp_of(&state.area, &state.query, &format!("{:?}", state.filter));
+    let stamp = stamp_of(&state.area, &state.query, &format!("{:?}", state.filter), row_keys(&built.lines));
     // An app's own category with no commands of its own says so; a query or filter that left nothing says that instead.
     let empty = if built.category_empty { words.no_commands_in_this_category_yet.clone() } else { words.no_matching_commands.clone() };
     let mut table = ShortcutTable::new(words.commands.clone(), columns, &built.lines)
@@ -872,13 +883,28 @@ fn apply(env: &mut Env<'_>, state: &mut DialogState, now: f64, lines: &[Line], o
     }
 }
 
-/// Identifies what the rows are, so the lead starts over when the area, the filter or the query changes.
-pub(super) fn stamp_of(area: &AreaId, query: &str, filter: &str) -> u64 {
+/// The rows of `lines` as (line position, command key), in order, for [`stamp_of`]. Headers take positions too, so a
+/// change that only adds or drops headers still moves the rows.
+pub(super) fn row_keys(lines: &[Line]) -> impl Iterator<Item = (usize, &str)> {
+    lines.iter().enumerate().filter_map(|(at, line)| match line {
+        Line::Row(row) => Some((at, row.key.as_str())),
+        _ => None,
+    })
+}
+
+/// Identifies what the rows are, so the lead starts over when the area, the filter, the query or the rows' order changes.
+pub(super) fn stamp_of<'a>(area: &AreaId, query: &str, filter: &str, rows: impl IntoIterator<Item = (usize, &'a str)>) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     area_key(area).hash(&mut hasher);
     query.hash(&mut hasher);
     filter.hash(&mut hasher);
+    // Each command at its position: a new display order (`Area::order_by`), or one that only drops the group headers,
+    // moves rows under a lead kept by index.
+    for (at, key) in rows {
+        at.hash(&mut hasher);
+        key.hash(&mut hasher);
+    }
     hasher.finish()
 }
 

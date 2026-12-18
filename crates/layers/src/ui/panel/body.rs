@@ -80,6 +80,8 @@ pub(super) fn show_body<T: LayerTree>(
         .tree(true)
         .reorder(ReorderRule::new().into_groups().copy_with(CopyKeys::Alt))
         .allow_empty(true)
+        // Cmd/Ctrl+A with the rows focused is the app's Select All (pixels); selecting every layer is its own command.
+        .select_all(false)
         .deletable(cx.deletable)
         .focus_on_press(cx.focus_rows_on_press)
         .rename(true)
