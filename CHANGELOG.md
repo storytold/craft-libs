@@ -74,6 +74,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   A sample whose face can't be drawn, in the panel's cards and style rows and in the picker's rows and preview, shows
   "Unavailable" in its band and carries it as its accessible description; the picker's preview also announces "Preview
   of {family} unavailable" once while its list is open. A sample's band is at least a caption line high.
+  On the picker's selected row the sample and its "Unavailable" note are drawn in the selected row's text color
+  (`text.on_selected`, or `text.on_accent` under `ChosenOption::Accent`) instead of `text.normal`. With
+  `samples_on_white` on, they stay black on the white paper, which a host face row's sample now also gets.
 - A face's registry key carries its file's revision, so a font file saved again is drawn from its new contents once
   the catalog has read it again.
 - New `Catalog::load_single`: a face as a single font in bytes of its own. For a face of a file it reads only the

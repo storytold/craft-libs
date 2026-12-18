@@ -7,6 +7,7 @@ use craft_behavior::Sense;
 use craft_theme::{Rgba, Srgba};
 use craft_ui::contract::{Access, Common, Component, Cx, DisabledLook, MeasureCx, PaintUi, Props as _, Role};
 use craft_ui::fonts::FontRef;
+use craft_ui::list::ChosenOption;
 use craft_ui::primitives::TextRun;
 use craft_ui::runtime::env::Label;
 use craft_ui::style::{ComponentStyle, DataColor, Metrics, StyleColor, StyleCx, TypeRole};
@@ -33,6 +34,9 @@ pub(crate) struct FontSampleStyle {
     metrics: Metrics,
     /// The sample in its own face (`text.normal`).
     ink: StyleColor,
+    /// The sample and the note on the chosen row of a listbox (`FontSample::chosen`): the chosen row's ink
+    /// (`ChosenOption`), `text.on_selected` by default.
+    chosen_ink: StyleColor,
     /// The note on the white paper of `FontSample::on_white`: black, as the sample is there.
     paper_note: StyleColor,
     /// The note's line: the caption role's line height, the least height of the band.
@@ -98,8 +102,8 @@ craft_ui::words! {
 }
 
 /// The note a sample whose face can't be drawn shows in its band `rect`: "Unavailable" in the caption role, on one line
-/// cut with an ellipsis where `rect` is too narrow, in `paper` on a white paper and otherwise in the ink of the surface
-/// under it (a selected row's included).
+/// cut with an ellipsis where `rect` is too narrow, in `paper` where the caller gives one (black on a white paper, the
+/// chosen row's ink on a listbox's chosen row) and otherwise in the ink of the surface under it.
 pub(crate) fn paint_unavailable(ui: &PaintUi<'_>, words: &FontSampleWords, rect: Rect, paper: Option<StyleColor>) {
     let note = TextRun::new(words.unavailable.clone()).role(TypeRole::Caption).elide();
     let note = match paper {
@@ -162,6 +166,10 @@ pub(crate) struct FontSample<'a> {
     /// Black type on a white paper over the whole rect, in every theme (`FontPickerSettings::samples_on_white`).
     #[prop]
     on_white: bool,
+    /// The sample sits on a selected row of a listbox (the picker's row the list shows selected): the sample and its note
+    /// read in the chosen row's ink, as the row's own text does. Black on the white paper of `on_white` still wins.
+    #[prop]
+    chosen: bool,
     /// The height of the band the sample is set in, from the caller's sizes (a list row's thumbnail side), instead of
     /// [`LINE_EM`] of its size.
     #[prop(quantity = "band height the caller's layout gives, in points")]
@@ -177,8 +185,18 @@ pub(crate) struct FontSample<'a> {
 impl<'a> FontSample<'a> {
     /// A sample of `text` in `face` at `points`, named `label`.
     pub(crate) fn new(label: impl Into<Label>, text: impl Into<Cow<'a, str>>, face: SampleFace<'a>, points: f32) -> Self {
-        FontSample { common: Common::new(), text: text.into(), face, points, on_white: false, band: None, coords: &[], unavailable: false }
-            .label(label)
+        FontSample {
+            common: Common::new(),
+            text: text.into(),
+            face,
+            points,
+            on_white: false,
+            chosen: false,
+            band: None,
+            coords: &[],
+            unavailable: false,
+        }
+        .label(label)
     }
 }
 
@@ -195,6 +213,7 @@ impl Component for FontSample<'_> {
         FontSampleStyle {
             metrics: Metrics::new(),
             ink: cx.color(cx.tokens.color.text.normal),
+            chosen_ink: cx.color(cx.env::<ChosenOption>().fill_and_ink(&cx.tokens.color).1),
             paper_note: cx.color(Rgba::from(Srgba::BLACK)),
             note_line: cx.tokens.typography.get(TypeRole::Caption).line_height,
         }
@@ -229,13 +248,14 @@ impl Component for FontSample<'_> {
         self.unavailable = matches!(ready, Err(Unready::Unavailable));
         {
             let painter = ui.content_painter(cx);
-            let ink = faces::sample_ink(&painter, cx.rect, self.on_white, cx.style.ink.egui());
+            let row_ink = if self.chosen { cx.style.chosen_ink } else { cx.style.ink };
+            let ink = faces::sample_ink(&painter, cx.rect, self.on_white, row_ink.egui());
             if let Ok((font, text)) = &ready {
                 faces::paint_sample(&painter, cx.content_rect, Sample::new(text, font, self.points, ink).at(self.coords));
             }
         }
         if self.unavailable {
-            let paper = self.on_white.then_some(cx.style.paper_note);
+            let paper = if self.on_white { Some(cx.style.paper_note) } else { self.chosen.then_some(cx.style.chosen_ink) };
             paint_unavailable(ui, &cx.env.words::<FontSampleWords>(), cx.content_rect, paper);
         }
     }
