@@ -46,11 +46,11 @@ The epic fixed these rules for the suite on 12/11/2026:
 
 ## Still open
 
-- **Per-app wiring.** Most apps still need the open-window path and a token on their control port.
-  The epic's app table tracks each app in three waves, for example
+- **Per-app wiring.** See the [gateway epic's app table](https://github.com/storytold/craft-ai-integrations/issues/195)
+  for current open-window and control-port token work. The 3 December 2026 record cited
   [filmcraft#5460](https://github.com/storytold/filmcraft/issues/5460),
   [cadcraft#3769](https://github.com/storytold/cadcraft/issues/3769) and
-  [pdfcraft#9172](https://github.com/storytold/pdfcraft/issues/9172).
+  [pdfcraft#9172](https://github.com/storytold/pdfcraft/issues/9172). All three example issues are now closed.
 - **Gateway enforcement.** An app taken off the agents list can still be started and called
   ([craft-ai-integrations#208](https://github.com/storytold/craft-ai-integrations/issues/208)).
 - **Suite-wide measurement.** Only PhotoCraft has a before and after figure. Matched model-token
