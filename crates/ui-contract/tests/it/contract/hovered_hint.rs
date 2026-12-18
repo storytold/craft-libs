@@ -2,7 +2,7 @@
 //! or not tooltips show; and the hinted flag each access node carries apart from its merged description.
 
 use crate::collection::kit::{Count, Dismissed, ROW_H, RowOut};
-use craft_behavior::{PartKey, SpanLayout};
+use craft_behavior::{PartKey, Sense, SpanLayout};
 use craft_ui::contract::tooltip::hovered_hint;
 use craft_ui::contract::{
     Collection, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, MeasureCx, PartsCx, Props as _, Role, Show as _,
@@ -58,6 +58,10 @@ impl Component for Spot {
 
     fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
         SPOT
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::CLICK | Sense::FOCUS | Sense::DRAG
     }
 
     fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
@@ -259,6 +263,31 @@ fn a_pointer_moving_on_one_hinted_component_runs_one_pass_per_frame() {
         let read = read.borrow();
         assert_eq!(read.before.as_deref(), Some(OWN_TIP), "move {step}: the reader before the spot reads its hint");
     }
+}
+
+/// A drag keeps the source's hint when the pointer leaves its bounds. An earlier reader must see the same hint
+/// without an extra pass on every held frame, and the source must give it up on release.
+#[trial]
+fn a_drag_outside_its_source_keeps_the_hint_without_rerunning_every_frame() {
+    let (mut fixture, shown, read) = scene(RootEnv::new());
+    let ids = shown.get().expect("the scene ran");
+    let source = fixture.node_of(ids.tipped).expect("the hinted spot").rect.center();
+    let outside = fixture.node_of(ids.plain).expect("the plain spot").rect.center();
+    fixture.frame(vec![pointer::moved(source)]);
+    fixture.frame(Vec::new());
+    let idle = fixture.passes();
+    fixture.frame(vec![pointer::press(source)]);
+    fixture.frame(vec![pointer::moved(outside)]);
+    for _ in 0..4 {
+        fixture.frame(Vec::new());
+        assert_eq!(fixture.passes(), idle, "a stationary drag takes no extra pass");
+        let read = read.borrow();
+        assert_eq!(read.before.as_deref(), Some(OWN_TIP));
+        assert_eq!(read.before, read.after);
+    }
+    fixture.frame(vec![pointer::release(outside)]);
+    fixture.frame(Vec::new());
+    assert_eq!(read.borrow().before, None, "the source no longer holds the hint");
 }
 
 /// A hint its component stops having while the pointer stays on it is gone in that frame, for a reader shown before it.

@@ -104,7 +104,7 @@ impl Tooltip {
 /// repaint.
 ///
 /// A reader shown before the hovered component (a bar's hint well) reads the hint its subject wrote last, while this
-/// pass's hover resolution still puts the pointer on that subject, and notes its read here. A write that differs from
+/// pass still hovers that subject, including during a drag away from it, and notes its read here. A write that differs from
 /// what it read, or no write at all by the end of the pass, reruns the pass by the value-edit rule, so the frame
 /// settles on this frame's hint; a pointer resting or moving on one subject runs one pass per frame.
 pub fn hovered_hint(ctx: &egui::Context) -> Option<std::sync::Arc<str>> {
@@ -114,7 +114,7 @@ pub fn hovered_hint(ctx: &egui::Context) -> Option<std::sync::Arc<str>> {
 
 /// The hint text of the pointer's subject. Stamped by the frame, not the pass: `written` lives through the frame's
 /// reruns, so the subject writes once per frame, and starts unset with the next frame, which keeps the text only while
-/// its subject is still under the pointer.
+/// its subject is still under the pointer or holds the press.
 #[derive(Default)]
 struct HoveredHint {
     /// The subject whose hover the hint is (the component, or a pointer tip's owner) and its text.
@@ -134,10 +134,12 @@ fn with_hint<R>(ctx: &egui::Context, f: impl FnOnce(&mut HoveredHint) -> R) -> R
     let viewport = pass::current_viewport(ctx);
     // Asked outside the record's borrow, as the hover lives in another pass record.
     let kept = PerViewport::<Stamped<HoveredHint>>::with_existing(ctx, viewport, |hint| hint.value().kept.as_ref().map(|(subject, _)| *subject));
-    let still_over = kept.flatten().is_some_and(|subject| pointer::over(ctx, subject));
+    // A drag keeps its source hovered beyond its bounds. A collection may own the hint for a pressed member.
+    // Dropping that hint here would make the same text written later request another pass every frame.
+    let still_hovered = kept.flatten().is_some_and(|subject| pointer::over(ctx, subject) || pointer::held_press_in(ctx, subject).is_some());
     let start = |hint: &mut HoveredHint, _| {
         hint.written = false;
-        if !still_over {
+        if !still_hovered {
             hint.kept = None;
         }
     };
