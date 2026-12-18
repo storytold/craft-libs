@@ -6,7 +6,9 @@
 //! file when it is outside the library, the base and the draft as theme file text, and, for each companion the theme
 //! names (its icon pack and app-icon set) that has changes, that companion's base and draft as file text. The recovery store keys records
 //! by document id: each document gets one for the run, and a restored record's key is adopted, so the next write
-//! replaces it. The settings item keeps one record per theme.
+//! replaces it. The settings item keys a library theme's record by the theme's id and a theme file's record by
+//! `<id>:<path>`, so two documents of one theme keep separate records. A theme file's record kept under the bare id
+//! moves to `<id>:<path>` as it is restored.
 
 use crate::session::RestoredCompanion;
 use crate::{Companion, CompanionFile, CompanionSource, SessionKey, Sessions, ThemeSession, ThemeSource};
@@ -215,6 +217,8 @@ impl Drafts {
     /// The sessions of the drafts earlier runs left, read through `files`, the newest record of each document. Each
     /// record's key is adopted, so the session's next write replaces it; an older record of the same theme is removed,
     /// and so is a record no session comes from, with a note. A record that cannot be read now stays for the next run.
+    /// A theme file's record kept under the bare theme id that another window of the app has changed or moved since
+    /// this one read the settings item is left to that window.
     pub fn restore(&mut self, files: &dyn Files) -> Vec<ThemeSession> {
         let mut restored: Vec<ThemeSession> = Vec::new();
         for left in self.store.leftovers(files) {
@@ -229,7 +233,9 @@ impl Drafts {
                 continue;
             }
             let doc = self.doc(session.key());
-            self.store.adopt(doc, &left);
+            if !self.store.adopt(doc, &left, &record_key(&session)) {
+                continue;
+            }
             self.timer.mark_autosaved(doc, session.revision());
             restored.push(session);
         }
@@ -264,7 +270,7 @@ impl Drafts {
                     continue;
                 }
             };
-            let name = session.id().as_str().to_owned();
+            let (name, key) = (session.id().as_str().to_owned(), record_key(session));
             let (store, sent) = (Arc::clone(&self.store), self.sent.clone());
             let lane = self.lane(doc);
             let started = lane.generation.load(Ordering::SeqCst);
@@ -276,7 +282,7 @@ impl Drafts {
                         lane.let_go(held, &store, doc);
                         return;
                     }
-                    let result = store.write(doc, &name, revision, &bytes);
+                    let result = store.write(doc, &name, &key, revision, &bytes);
                     lane.let_go(held, &store, doc);
                     let _ = sent.send(Written { doc, revision, result });
                 }),
@@ -313,8 +319,8 @@ impl Drafts {
         for (session, doc) in dirty.into_iter().zip(docs) {
             let lane = self.lane(doc);
             let held = lane.hold(&self.store, doc);
-            let (revision, name) = (session.revision(), session.id().as_str().to_owned());
-            let result = record_bytes(session).and_then(|bytes| self.store.write(doc, &name, revision, &bytes));
+            let (revision, name, key) = (session.revision(), session.id().as_str().to_owned(), record_key(session));
+            let result = record_bytes(session).and_then(|bytes| self.store.write(doc, &name, &key, revision, &bytes));
             lane.let_go(held, &self.store, doc);
             match result {
                 Ok(()) => self.timer.mark_autosaved(doc, revision),
@@ -399,6 +405,42 @@ impl Lane {
             store.discard(doc);
         }
     }
+}
+
+/// The key of `session`'s record in the settings item.
+fn record_key(session: &ThemeSession) -> String {
+    key_of(session.id().as_str(), session.path().map(|path| &**path))
+}
+
+/// The key in the settings item of the record of theme `id`: the id, and `<id>:<path>` for the theme file at `path`. A
+/// theme id has no `:`, so the two forms do not collide. The path is written from its components, joined by the
+/// platform's separator, with a drive letter in upper case, so two spellings of one path that the session's key treats
+/// as equal (`a/./b` and `a/b`, `c:\a` and `C:\a`) give one key; a path that is not Unicode is written with its invalid
+/// parts replaced.
+pub(crate) fn key_of(id: &str, path: Option<&std::path::Path>) -> String {
+    use std::path::{Component, Prefix};
+    let Some(path) = path else { return id.to_owned() };
+    let mut key = format!("{id}:");
+    let mut after_name = false;
+    for part in path.components() {
+        if after_name {
+            key.push(std::path::MAIN_SEPARATOR);
+        }
+        match part {
+            // Written from the parsed prefix, which is what the session's key compares.
+            Component::Prefix(prefix) => key.push_str(&match prefix.kind() {
+                Prefix::Disk(letter) => format!("{}:", char::from(letter.to_ascii_uppercase())),
+                Prefix::VerbatimDisk(letter) => format!(r"\\?\{}:", char::from(letter.to_ascii_uppercase())),
+                Prefix::UNC(server, share) => format!(r"\\{}\{}", server.to_string_lossy(), share.to_string_lossy()),
+                Prefix::VerbatimUNC(server, share) => format!(r"\\?\UNC\{}\{}", server.to_string_lossy(), share.to_string_lossy()),
+                Prefix::Verbatim(name) => format!(r"\\?\{}", name.to_string_lossy()),
+                Prefix::DeviceNS(name) => format!(r"\\.\{}", name.to_string_lossy()),
+            }),
+            _ => key.push_str(&part.as_os_str().to_string_lossy()),
+        }
+        after_name = !matches!(part, Component::Prefix(_) | Component::RootDir);
+    }
+    key
 }
 
 /// The record of `session`'s draft, as the store keeps it.
