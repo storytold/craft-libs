@@ -920,7 +920,7 @@ struct ProcessClipboard {
     held: Arc<std::sync::Mutex<MemoryClipboard>>,
     latest: Arc<std::sync::Mutex<u64>>,
     owns: Arc<std::sync::Mutex<Option<bool>>>,
-    written: Option<u64>,
+    written: u64,
     hold: Option<Hold>,
 }
 
@@ -939,7 +939,7 @@ impl ClipboardBackend for ProcessClipboard {
             let mut latest = self.latest.lock().unwrap();
             let index = self.held.lock().unwrap().write(flavors)?;
             *latest += 1;
-            self.written = Some(*latest);
+            self.written = *latest;
             index
         };
         if let Some((reached, resume)) = &self.hold {
@@ -969,7 +969,7 @@ impl ClipboardBackend for ProcessClipboard {
 }
 
 impl ProcessWide for ProcessClipboard {
-    fn written_serial(&mut self) -> Option<u64> {
+    fn written_serial(&mut self) -> u64 {
         self.written
     }
     fn holds_write(&mut self, serial: u64) -> Option<bool> {

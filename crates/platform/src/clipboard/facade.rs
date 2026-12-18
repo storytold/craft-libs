@@ -172,7 +172,8 @@ impl Clipboard {
             Some(image) => Some(Ours::Image(image_signature(image.width, image.height, &image.rgba))),
             None => flavors.get(wrote).map(|f| Ours::Flavor { mime: f.mime.to_string(), hash: hash_bytes(&f.data) }),
         });
-        self.written = self.backend.process_wide().and_then(|shared| shared.written_serial());
+        // The same decision as `own_copy`'s: a process-wide backend's snapshot goes in the process slot.
+        self.written = self.backend.process_wide().map(|shared| shared.written_serial());
         match self.written {
             Some(serial) => {
                 // A write that reached the clipboard before a later one, and resumed after it, keeps out of the slot.

@@ -246,9 +246,11 @@ pub trait ClipboardBackend: Send {
 /// [`Clipboard`](crate::clipboard::Clipboard) keeps the shared snapshot under the number of the write that put its copy
 /// on the clipboard and gives it back while the clipboard holds that write.
 pub trait ProcessWide {
-    /// The number of the backend's last successful [`write`](ClipboardBackend::write) in a sequence that every write
-    /// to the clipboard advances, in the order the writes reached the clipboard; `None` before the first write.
-    fn written_serial(&mut self) -> Option<u64>;
+    /// The number of the backend's last successful [`write`](ClipboardBackend::write) in a sequence that starts at 1
+    /// and that every write to the clipboard advances, in the order the writes reached the clipboard; 0 before the
+    /// first write. Every write to a process-wide backend keeps its snapshot in the process's slot under this number,
+    /// so there is always one.
+    fn written_serial(&mut self) -> u64;
     /// Whether the clipboard still holds the write numbered `serial`: `Some(false)` once a later write of the process
     /// replaced it, else as [`ClipboardBackend::owns`] answers.
     fn holds_write(&mut self, serial: u64) -> Option<bool>;
@@ -331,8 +333,8 @@ pub struct SystemClipboard {
     decode: Option<Decode>,
     offer: offer::Offer,
     written_image: Option<u64>,
-    /// The [`LATEST_WRITE`] number of this clipboard's last write.
-    written: Option<u64>,
+    /// The [`LATEST_WRITE`] number of this clipboard's last write; 0 before its first.
+    written: u64,
     /// The time limit on arboard reads; `None` for the clipboard a deferred read opens, which already runs off the UI thread.
     #[cfg(all(unix, not(target_os = "macos")))]
     bounded: Option<super::bounded::Bounded>,
@@ -392,7 +394,7 @@ impl SystemClipboard {
             decode: None,
             offer: offer::Offer::new(),
             written_image: None,
-            written: None,
+            written: 0,
             #[cfg(all(unix, not(target_os = "macos")))]
             bounded: Some(super::bounded::Bounded::default()),
         }
@@ -615,7 +617,7 @@ impl ClipboardBackend for SystemClipboard {
         let mut latest = latest_write();
         let index = self.write_native(flavors)?;
         *latest += 1;
-        self.written = Some(*latest);
+        self.written = *latest;
         Ok(index)
     }
 
@@ -786,7 +788,7 @@ impl ClipboardBackend for SystemClipboard {
 
 #[cfg(all(feature = "clipboard-system", not(target_arch = "wasm32")))]
 impl ProcessWide for SystemClipboard {
-    fn written_serial(&mut self) -> Option<u64> {
+    fn written_serial(&mut self) -> u64 {
         self.written
     }
 
