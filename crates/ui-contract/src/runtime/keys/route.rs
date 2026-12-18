@@ -73,10 +73,11 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
         None
     };
     let canvas = if target.is_some() { None } else { unfocused_canvas(ctx) };
-    // Space over the window's document canvas is the canvas's (its momentary Hand), not the activation of a control
-    // focused elsewhere, such as the panel row clicked last: the reference application pans with Space wherever the
-    // keyboard is, short of a text field. A repeat of a Space that holds the Hand activates no control either: the key
-    // stays the command's it fired, so a menu opened while it is held (the Hand's right-click menu) keeps its rows.
+    // Space over the window's document canvas is the canvas's (its momentary Hand, or its Zoom with Cmd or Alt), not the
+    // activation of a control focused elsewhere, such as the panel row clicked last: the reference application pans
+    // with Space wherever the keyboard is, short of a text field. A repeat of a Space that holds the Hand activates no
+    // control either, whatever modifiers it now carries: the key stays the command's it fired, so a menu opened while it
+    // is held (the Hand's right-click menu) keeps its rows.
     let plain_stop = !modal
         && !ctx.text_edit_focused()
         && target.as_ref().is_some_and(|rec| !rec.stop.text && !matches!(rec.stop.keys.owner, OwnerClass::Text | OwnerClass::Recorder));
@@ -97,21 +98,27 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                         .is_some_and(|(winner, root)| ours(winner.owner) || ours(root))
             })
         });
-    let fresh_space = |press: &Press| press.key == Key::Space && press.mods.is_none() && !press.repeat;
+    // Space alone, or Space with modifiers when the shortcut runs a momentary command at the document canvas
+    // (Cmd+Space's Zoom In, Alt+Space's Zoom Out).
+    let document = focus::document_canvas(ctx).map(|canvas| canvas.stop.id);
+    let canvas_chord = |press: &Press| {
+        press.key == Key::Space
+            && (press.mods.is_none() || document.is_some_and(|at| commands::board::holds_momentary(ctx, &Chord::new(press.mods, Key::Space), at)))
+    };
+    let fresh_space = |press: &Press| !press.repeat && canvas_chord(press);
     // Whether the Space held down from an earlier pass began as the canvas's, and whether the one held down at the end of
     // this batch does: a fresh Space sets it by where it began, a release of the key ends it.
+    let space_change = batch
+        .presses
+        .iter()
+        .filter(|press| fresh_space(press))
+        .map(|press| (press.place, over_canvas))
+        .chain(batch.releases.iter().filter(|up| up.key == Key::Space).map(|up| (up.place, false)))
+        .max_by_key(|(place, _)| *place);
     let earlier_canvas_space = current(ctx, |stage| {
         let before = stage.canvas_space_down;
-        let mut events: Vec<(usize, bool)> = batch
-            .presses
-            .iter()
-            .filter(|press| fresh_space(press))
-            .map(|press| (press.place, over_canvas))
-            .chain(batch.releases.iter().filter(|up| up.key == Key::Space).map(|up| (up.place, false)))
-            .collect();
-        events.sort_by_key(|(place, _)| *place);
-        if let Some((_, now)) = events.last() {
-            stage.canvas_space_down = *now;
+        if let Some((_, now)) = space_change {
+            stage.canvas_space_down = now;
         }
         before
     });
@@ -134,9 +141,7 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
                 }
             })
     };
-    let canvas_space = |press: &Press| {
-        plain_stop && press.key == Key::Space && press.mods.is_none() && ((over_canvas && fresh_space(press)) || holds_command(press))
-    };
+    let canvas_space = |press: &Press| plain_stop && ((over_canvas && fresh_space(press)) || (press.key == Key::Space && holds_command(press)));
     // A key down when a modal layer opens or closes (the field's Enter that raised an alert, and its repeats) answers
     // nothing in either layer: it is held over until its release or a fresh press. `down` already holds this pass's
     // presses, so a key pressed fresh in this pass is not held over.

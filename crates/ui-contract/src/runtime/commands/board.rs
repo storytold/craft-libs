@@ -2308,6 +2308,28 @@ pub(crate) fn holds_key(ctx: &Context, key: craft_keymap::Key) -> bool {
     with(ctx, |board| board.held.iter().any(|held| held.key == key))
 }
 
+/// Whether a press of `chord` with the current focus runs an enabled momentary command at the canvas instance `at`: the
+/// enabled hold binding of the chord when one matches, else the enabled tap that wins in the scopes around the focus.
+pub(crate) fn holds_momentary(ctx: &Context, chord: &Chord, at: Id) -> bool {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keymap);
+    let Some((keys, from)) = key_scopes_at_focus(ctx, pass::current_viewport(ctx)) else { return false };
+    let accept = |command: &CommandRef| with(ctx, |board| keys.reaches(board, command)) && resolve_from(ctx, command, Some(&from)).0.enabled;
+    let at_canvas = |winner: &CommandRef| {
+        with(ctx, |board| {
+            board.def(winner).is_some_and(|def| matches!(def.kind, CommandKind::Momentary))
+                && board.instances.get(at).is_some_and(|instance| board.within(instance.scope.name(), board.scope_of(winner)))
+                && board.target_of(ctx, winner, &from).1 == Some(at)
+        }) && resolve_once(ctx, winner, Some(at), Reach::Focus, None).enabled
+    };
+    if !overlay::any_open(ctx, overlay::OpenFilter::Modal)
+        && let Some(hit) = keys.hold(&keys::layout_of(ctx), &chord_input(chord), false).filter(|hit| accept(&hit.command))
+    {
+        return at_canvas(&hit.command);
+    }
+    let tap = keys.matching(false, |active, outer| keys.keymap.lookup_where(chord, false, active, outer, &accept));
+    matches!(tap, craft_keymap::Lookup::Run(winner) if at_canvas(&winner))
+}
+
 /// The command of set `S` that `chord` runs at `at` (a canvas that is an instance of a scope itself) inside `around`:
 /// the lookup for a key that automation holds, so it starts what the real key starts. The key is matched as the key
 /// stage matches a press with `at` in focus (the viewport's layout, the keymap's scopes, panel fallthrough), on its

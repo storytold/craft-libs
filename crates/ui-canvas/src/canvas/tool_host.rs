@@ -602,6 +602,37 @@ fn held_momentary(ctx: &Context, canvas: Id, around: &commands::CommandChain, ho
     })
 }
 
+/// The momentary command the window key `key`, which started the hold of `held`, runs with `mods`. Returns `None`
+/// to keep `held` if the modifiers equal those of the starting key event, if `held` has no binding on `key` anymore,
+/// or if every modifier of the starting key event is still down and the current chord runs no momentary command.
+/// Once a modifier of the starting key event goes up, looks up `key` with the current modifiers, then `key` alone,
+/// and returns `Some(None)` if neither chord runs a momentary command.
+fn rebound_momentary(
+    ctx: &Context,
+    canvas: Id,
+    around: &commands::CommandChain,
+    held: MomentaryCommands,
+    key: Key,
+    held_mods: Mods,
+    mods: Mods,
+) -> Option<Option<MomentaryCommands>> {
+    if mods == held_mods {
+        return None;
+    }
+    let platform = craft_keymap::egui::platform(ctx);
+    let down = mods.effective(platform);
+    let all_down = |need: Mods| (!need.cmd || down.cmd) && (!need.ctrl || down.ctrl) && (!need.alt || down.alt) && (!need.shift || down.shift);
+    let bindings = commands::bindings(ctx, &commands::CommandRef::from(held));
+    if !bindings.iter().any(|binding| binding.trigger.chord().is_some_and(|chord| chord.key == key)) {
+        return None;
+    }
+    if all_down(held_mods.effective(platform)) {
+        commands::bound_around::<MomentaryCommands>(ctx, canvas, around, &Chord::new(mods, key)).map(Some)
+    } else {
+        Some(held_momentary(ctx, canvas, around, &[key], mods))
+    }
+}
+
 /// Ends a key's held command once neither the board nor the key that started it holds it down. While the board holds
 /// it, notes the board's key as that key, so a keymap change during the hold does not end it. A hold the board never
 /// named falls back to the command's bound keys.
@@ -764,11 +795,16 @@ impl<'m> ToolHost<'m> {
         let momentary_tool = match momentary.as_deref_mut() {
             Some(momentary) => {
                 for (command, event) in fired {
-                    momentary.fired_by(command, event.phase, event.source == FireSource::Key);
+                    momentary.fired_by(command, event.phase, (event.source == FireSource::Key).then_some(event.mods));
                 }
                 release_when_up(&ctx, pass.id, env.view().command_chain(), &down, momentary);
-                let injected = held_momentary(&ctx, pass.id, env.view().command_chain(), &holds, input.mods);
-                momentary.tool_holding(injected, navigates, input.mods, state.gesture.is_some())
+                let view = env.view();
+                let chain = view.command_chain();
+                let keys = held_momentary(&ctx, pass.id, chain, &holds, input.mods).map(Some).or_else(|| {
+                    let (held, key) = (momentary.key_held()?, momentary.held_key()?);
+                    rebound_momentary(&ctx, pass.id, chain, held, key, momentary.held_mods(), input.mods)
+                });
+                momentary.tool_holding(keys, navigates, input.mods, state.gesture.is_some())
             }
             None => {
                 fired.for_each(drop);
