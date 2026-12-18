@@ -35,6 +35,7 @@ pub(crate) mod text_adapter;
 mod text_input;
 pub mod textures;
 mod tool;
+mod wrap;
 
 pub use auto_scroll_mark::AutoScrollMark;
 pub use color_ranges::{COLORED_TEXT_LIMIT, ColorRange, ColorRanges, RangeInk};
@@ -61,7 +62,7 @@ pub use pointer_art::{DrawingCursorLook, painted_image};
 pub use reset_mark::ResetMark;
 pub use rule::{RectSide, Rule, RuleKind};
 pub use scroll_bar::{HiddenContent, ScrollBar};
-pub use sensing::{PartResult, TextOutcome, cancel_press_of, member_gesture_running};
+pub use sensing::{PartResult, TextOutcome, cancel_press_of, hand_over_press, member_gesture_running};
 pub use state_layer::{StateLayer, StateLayerKind};
 #[cfg(feature = "suite")]
 pub(crate) use surface::surface_limit;
@@ -85,9 +86,9 @@ pub use tool::ToolIcon;
 pub use textures::FakeThumbSource;
 pub use textures::{
     CachedTexture, LoadFailure, LoadResult, LoadedPicture, LoaderOptions, MAX_TEXTURE, Priority, Revision, Serials, StateLook, TextureBudget,
-    TextureKey, TextureLoader, TextureState, TextureStatistics, TextureStore, TextureStoreOptions, TextureWords, ThumbFit, ThumbJob, ThumbPaint,
-    ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails, fit_image, fit_rect, reduce_image, texture_factor, texture_side,
-    thumb_image,
+    TextureKey, TextureLedger, TextureLoader, TextureState, TextureStatistics, TextureStore, TextureStoreOptions, TextureWords, ThumbFit, ThumbJob,
+    ThumbPaint, ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails, fit_image, fit_rect, reduce_image, texture_factor,
+    texture_side, thumb_image,
 };
 
 pub(crate) use draw::DataMode;

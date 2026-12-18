@@ -398,6 +398,12 @@ pub trait TextEditorHost {
         None
     }
 
+    /// The next stop for a paragraph key, with `extend` set when the move extends the selection.
+    /// By default, this uses the host's existing paragraph caret rule. `None` falls back to a line move.
+    fn paragraph_caret_stop(&mut self, offset: usize, forward: bool, _extend: bool) -> Option<usize> {
+        self.caret_stop(offset, CaretStop::Paragraph, forward)
+    }
+
     /// Delete by word (Ctrl+Backspace and Ctrl+Delete, Alt on the Mac) with the app's own rules, and return the
     /// selection after it. `None` (the default): the selection goes, or without one the text to the next
     /// [`word_boundary`].

@@ -808,6 +808,12 @@ pub fn running(ctx: &Context) -> Option<PassFacts> {
     pass_state::running(ctx)
 }
 
+/// Seconds since this viewport's previous pass ([`PassFacts::elapsed`]): 0 in a frame's later passes, in a viewport's
+/// first pass and outside every pass. For an app that steps its own animation by the pass clock.
+pub fn pass_elapsed(ctx: &Context) -> f64 {
+    facts(ctx).elapsed
+}
+
 /// The facts of the innermost running pass of `ctx`, or outside every pass of it, what the context says of its
 /// current viewport.
 pub(crate) fn facts(ctx: &Context) -> PassFacts {
@@ -922,6 +928,9 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput, (lifted, admitted)
     let viewport = input.viewport_id;
     // H0a: the next injected step joins the input and passes the stages below like real input.
     let injected = crate::runtime::egui::injected::input_hook(ctx, input);
+    // H0e: while a press holds the pointer, the system pointer's moves become the endless pointer's, before any stage
+    // reads a position; once per frame, as a later pass carries no input.
+    crate::runtime::pointer_hold::rewrite(ctx, viewport, &mut input.events);
     let physical_pointers = crate::runtime::egui::injected::physical_pointer_events(ctx, input);
     // H0c: the legacy pinch fold, the text cap and the Control-click mapping, on injected and real input alike, before
     // the one-press rule sees a mapped press and before the IME and key stages read the text.

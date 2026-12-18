@@ -66,7 +66,7 @@ pub enum FilterBy {
     Attribute,
     /// One label colour (or none), picked in a select.
     Color,
-    /// Smart objects by source, toggled with four buttons.
+    /// Smart objects by source, toggled with five buttons.
     SmartObject,
     /// The selected layers, without the groups that hold them; no controls.
     Selected,
@@ -824,7 +824,7 @@ craft_ui::words! {
 ///   [`LayerAttribute::ALL`], or None and the label colours.
 /// - **Mode**: a [`Select`] with `blend_modes` (the layer modes, without Pass Through: a group set
 ///   to Pass Through is never listed by Mode).
-/// - **Smart Object**: four icon toggle buttons in [`SmartKind::ALL`] order, as Kind's.
+/// - **Smart Object**: five icon toggle buttons in [`SmartKind::ALL`] order, as Kind's.
 /// - **Selected**, **Artboard**, **Group**: no controls.
 /// - **Objects**: a search field and a Filter button whose popover ticks object kinds and row states;
 ///   Clear All unticks both. The type select shows only when more than one type is offered.

@@ -4,9 +4,10 @@
 pub(crate) mod stories;
 
 use crate::contract::{
-    Access, Bind, BindCheck, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, Focus as _, MeasureCx, Outcome, PaintUi,
-    Props as _, Role, SideLabel, Sizing, Validity, WordSetCx as _,
+    Access, Accessible as _, Bind, BindCheck, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, Focus as _, MeasureCx, Outcome,
+    PaintUi, Props as _, Role, SideLabel, Sizing, Validity, WordSetCx as _,
 };
+use crate::runtime::access::{FieldLabel, FieldLabelRole};
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind};
 use crate::runtime::focus::{FocusRequest, is_focused};
 use crate::runtime::frame;
@@ -16,7 +17,7 @@ use crate::runtime::pointer::press_state;
 use crate::style::{ComponentStyle, StyleCx};
 use crate::text::number::OffsetPrecision;
 use crate::text::{NumberField, RangeAlert, UnitPlacement};
-use crate::value_drag::{Slider, SliderScale, SliderThumb, TrackFace, TrackPress};
+use crate::value_drag::{Slider, SliderFill, SliderScale, SliderThumb, TrackFace, TrackPress};
 use craft_behavior::{Flow, Metrics, Mixed, NumberCodec, Proposal, Sense, decimals_for_step};
 use egui::{Rect, Response, Vec2, pos2};
 use std::ops::{Deref, RangeInclusive};
@@ -201,9 +202,12 @@ pub struct SliderField<'a> {
     /// Where the number field shows its unit, without changing the units it accepts in typed text.
     #[prop]
     unit_placement: UnitPlacement,
-    /// Whether the part of the track before the thumb is filled.
+    /// Which part of the track is filled.
     #[prop]
-    fill: bool,
+    fill: SliderFill,
+    /// The colour from data or channel that inks the slider's fill ([`Slider::hue`]).
+    #[prop]
+    hue: Option<crate::style::Hue>,
     /// The look of the track in place of the groove and the fill (a colour gradient).
     #[prop]
     track_face: Option<TrackFace<'a>>,
@@ -342,7 +346,8 @@ impl<'a> SliderField<'a> {
             lengths: None,
             unit: None,
             unit_placement: UnitPlacement::Inside,
-            fill: true,
+            fill: SliderFill::Start,
+            hue: None,
             track_face: None,
             thumb: SliderThumb::Round,
             field_sizing: None,
@@ -428,6 +433,7 @@ impl<'a> SliderField<'a> {
             unit: self.unit.clone(),
             unit_placement: self.unit_placement,
             fill: self.fill,
+            hue: self.hue,
             thumb: self.thumb,
             reset: self.value.reset_value().copied(),
             field_sizing: self.field_sizing,
@@ -480,7 +486,8 @@ struct Look {
     lengths: Option<LengthUnits>,
     unit: Option<Label>,
     unit_placement: UnitPlacement,
-    fill: bool,
+    fill: SliderFill,
+    hue: Option<crate::style::Hue>,
     thumb: SliderThumb,
     /// The reset value of the composite's own binding, which both children restore on a double click.
     reset: Option<f64>,
@@ -544,6 +551,10 @@ impl Look {
             None => slider,
         };
         let slider = if self.blank { slider.hide_empty_thumb() } else { slider };
+        let slider = match self.hue {
+            Some(hue) => slider.hue(hue),
+            None => slider,
+        };
         let slider = match self.pointer_model_step {
             Some(step) => slider.pointer_model_step(step),
             None => slider,
@@ -698,6 +709,16 @@ impl Look {
     }
 }
 
+/// The name of the slider and the number field: the composite's own label, or, without one, the label of the enclosing
+/// field that names it (the inline row's "Opacity: slider, field"). The group takes that label from its field; its parts
+/// are read on their own, so each carries it too.
+fn parts_name(own: Label, field: Option<FieldLabel>) -> Label {
+    if !own.as_str().is_empty() {
+        return own;
+    }
+    field.filter(|label| label.role == FieldLabelRole::Names && !label.text.is_empty()).map_or(own, |label| Label::from(label.text))
+}
+
 /// The composite's verdict on a number as a number field's, which reads `Option<f64>`.
 fn lifted(verdict: Validity<f64>) -> Validity<Option<f64>> {
     match verdict {
@@ -747,7 +768,7 @@ impl Component for SliderField<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let shown = shown_of(cx.value());
-        let name = cx.label();
+        let name = parts_name(cx.label(), cx.field_label());
         let look = self.look();
         let slider = cx.child("slider", &mut look.slider(&name, look.on_track(shown), None, None), Proposal::Ideal);
         let field = cx.child("field", &mut look.field(&name, shown, None, look.length_scale(&cx.env)), Proposal::Ideal);
@@ -788,7 +809,7 @@ impl Component for SliderField<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let shown = shown_of(cx.value());
-        let name = cx.label();
+        let name = parts_name(cx.label(), cx.field_label());
         let look = Look { blank: self.blank_when_disabled && !cx.resolved.enabled, ..self.look() };
         let (track, field) = match self.layout {
             // The field takes the width its own measure gives: a number cell, or its widest value and unit when
@@ -855,7 +876,7 @@ impl Component for SliderField<'_> {
                     Some(tooltip) => slider.tooltip(tooltip.clone()),
                     None => slider,
                 };
-                let typed = ui.labelled("field", place(field), name.clone(), SideLabel::new().layout(FieldLayout::Line).scrub(true), field_view);
+                let typed = ui.labelled("field", place(field), cx.label(), SideLabel::new().layout(FieldLayout::Line).scrub(true), field_view);
                 (typed, ui.child("slider", place(track), slider))
             }
             SliderFieldLayout::Inline => {
