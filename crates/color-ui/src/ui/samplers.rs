@@ -188,21 +188,34 @@ pub struct ColorSamplerMarksStyle {
     shadow: f32,
 }
 
-/// The measured marker's reach: the circle's pixels span this many points off the centre on both axes, which is the
-/// 9 px circle measured at 100 % zoom (photocraft #11739). The marker keeps this screen size at every zoom, as the
-/// reference application does at the measured 100 % and 66.7 %.
+/// The measured marker's reach: the circle's pixels span this many device pixels off the centre pixel on both axes,
+/// which is the 9 px circle measured at 100 % zoom (photocraft #11739). The marker keeps this device-pixel size at
+/// every zoom and at every interface scale (pixels per point), as the reference application does at the measured
+/// 100 % and 66.7 %.
 const MARKER_REACH: i32 = 4;
 
-/// The four ticks stand outside the circle with a gap: they run along the axes from this many points off the centre
-/// to [`MARKER_TICK_TO`], three pixels each as measured.
+/// The four ticks stand outside the circle with a gap: they run along the axes from this many device pixels off the
+/// centre pixel to [`MARKER_TICK_TO`], three pixels each as measured.
 const MARKER_TICK_FROM: i32 = 5;
 const MARKER_TICK_TO: i32 = 7;
 
-/// One marker pixel: a point on a side — the measured dot's 1 px at one point per pixel.
-const MARKER_PIXEL: Vec2 = Vec2::splat(1.0);
+/// Where the number sits: its top-left corner this many device pixels right and down of the centre pixel's top-left
+/// (measured).
+const MARKER_NUMBER: [i32; 2] = [8, 5];
 
-/// Where the number sits: its top-left corner this far right and down of the centre (measured).
-const MARKER_NUMBER: Vec2 = Vec2::new(8.0, 5.0);
+/// How far below a whole device pixel a screen position may fall from rounding and still count as on that pixel.
+const PIXEL_EPSILON: f32 = 1e-3;
+
+/// The device pixel the screen position `at` falls on, as its top-left corner in device pixels: the marker is
+/// centred on the sampled pixel, whatever the interface scale.
+fn device_pixel(at: Pos2, pixels_per_point: f32) -> [f32; 2] {
+    [(at.x * pixels_per_point + PIXEL_EPSILON).floor(), (at.y * pixels_per_point + PIXEL_EPSILON).floor()]
+}
+
+/// The screen position of the device pixel at `pixel` (its top-left corner) moved by `offset` device pixels.
+fn device_pos(pixel: [f32; 2], offset: [i32; 2], pixels_per_point: f32) -> Pos2 {
+    pos2((pixel[0] + offset[0] as f32) / pixels_per_point, (pixel[1] + offset[1] as f32) / pixels_per_point)
+}
 
 /// The marker's pixels as offsets from the centre: the dot, the ring of the circle 9 px across, and the ticks. The
 /// ring is the one-pixel-thick outline whose pixels span −4 to +4: the axis ends and the pixels beside them, plus
@@ -293,6 +306,10 @@ impl Component for ColorSamplerMarks<'_> {
         let Some(space) = canvas_space(&cx.env) else { return };
         let draw = ui.draw();
         let style = &cx.style;
+        let pixels_per_point = match cx.response.ctx.pixels_per_point() {
+            scale if scale.is_finite() && scale > 0.0 => scale,
+            _ => 1.0,
+        };
         let mut marks: Vec<[f64; 2]> = self.samplers.points.clone();
         match self.carried {
             Some(SamplerCarry { index: Some(index), at }) => {
@@ -326,14 +343,16 @@ impl Component for ColorSamplerMarks<'_> {
                     }
                 }
                 Some(displayed) => {
-                    for [dx, dy] in marker_pixel_offsets().iter() {
-                        let min = pos2(at.x + *dx as f32, at.y + *dy as f32);
-                        let color = flipped(displayed(min + MARKER_PIXEL * 0.5));
-                        draw.fill(&PaintShape::Rect(Rect::from_min_size(min, MARKER_PIXEL), CornerRadius::ZERO), StyleColor(color));
+                    let pixel = device_pixel(at, pixels_per_point);
+                    let side = Vec2::splat(1.0 / pixels_per_point);
+                    for offset in marker_pixel_offsets() {
+                        let min = device_pos(pixel, offset, pixels_per_point);
+                        let color = flipped(displayed(min + side * 0.5));
+                        draw.fill(&PaintShape::Rect(Rect::from_min_size(min, side), CornerRadius::ZERO), StyleColor(color));
                     }
                     let number = (index + 1).to_string();
-                    let anchor = at + MARKER_NUMBER;
-                    let run = TextRun::new(number.as_str()).role(TypeRole::Caption).color(StyleColor(flipped(displayed(anchor))));
+                    let anchor = device_pos(pixel, MARKER_NUMBER, pixels_per_point);
+                    let run = TextRun::new(number.as_str()).role(TypeRole::Caption).color(StyleColor(flipped(displayed(anchor + side * 0.5))));
                     let layout = draw.layout(&run, f32::INFINITY);
                     draw.galley(anchor, &layout);
                 }
