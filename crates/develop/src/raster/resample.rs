@@ -122,7 +122,8 @@ pub fn resize<T: Pixel>(img: &Image<T>, w: usize, h: usize, filter: Filter) -> I
     resize_view(img.as_view(), w, h, filter)
 }
 
-pub(crate) fn resize_view<T: Pixel>(img: ImageRef<'_, T>, w: usize, h: usize, filter: Filter) -> Image<T> {
+/// Borrowed-input variant of [`resize`].
+pub fn resize_view<T: Pixel>(img: ImageRef<'_, T>, w: usize, h: usize, filter: Filter) -> Image<T> {
     let (w, h) = (w.max(1), h.max(1));
     if img.width == w && img.height == h {
         return img.into_image();

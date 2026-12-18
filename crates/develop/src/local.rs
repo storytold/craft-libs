@@ -996,6 +996,11 @@ mod tests {
         assert_eq!(tone_base_view(crop, 7.5, 3, true), tone_base(&owned, 7.5, 3, true));
         assert_eq!(guided_view(crop, 2.1, 0.01), guided(&owned, 2.1, 0.01));
         assert_eq!(airlight_view(crop), airlight(&owned));
+        assert_eq!(crate::raster::blur::gaussian_view(crop, 2.1), gaussian(&owned, 2.1));
+        assert_eq!(
+            crate::raster::resample::resize_view(crop, 11, 9, crate::raster::resample::Filter::Bilinear),
+            crate::raster::resample::resize(&owned, 11, 9, crate::raster::resample::Filter::Bilinear)
+        );
     }
 
     /// Edits saved under V1 to V5 keep main's colour noise reduction (blurred chromaticity); V6 gets

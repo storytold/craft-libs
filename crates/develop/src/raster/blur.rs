@@ -123,7 +123,8 @@ pub fn gaussian<T: Pixel>(img: &Image<T>, sigma: f32) -> Image<T> {
     gaussian_view(img.as_view(), sigma)
 }
 
-pub(crate) fn gaussian_view<T: Pixel>(img: ImageRef<'_, T>, sigma: f32) -> Image<T> {
+/// Borrowed-input variant of [`gaussian`].
+pub fn gaussian_view<T: Pixel>(img: ImageRef<'_, T>, sigma: f32) -> Image<T> {
     let Some(radii) = radii_for(sigma, img.width, img.height) else {
         return img.into_image();
     };
