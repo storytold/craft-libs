@@ -38,12 +38,13 @@ pub(super) fn dismissal(
     // and its opener, blocked by the modal, is still there.
     let under_modal = !dismiss.modal && overlay::modal_above(ctx, layer.id);
     // A disabled opener is gone. So is one a scroll moved out of its view, when the layer hangs from the opener: a
-    // layer hung from a rect apart from it (a drawer beside its rail's view) or from the pointer stays open.
+    // layer hung from a rect apart from it or from the pointer stays open, and so does one whose dismissal leaves out
+    // the opener out of view (a drawer hung beside its rail, whose rect also takes in the padding under the rail's view).
     if dismiss.anchor_gone
         && !under_modal
         && layer.overlay.opener.as_ref().is_some_and(|first| {
             let (opener, opening) = first.active(ctx, memory.opening);
-            !opener.enabled || (!opener.shown && hangs_from_opener(opener, opening, &layer.overlay.place))
+            !opener.enabled || (dismiss.opener_out_of_view && !opener.shown && hangs_from_opener(opener, opening, &layer.overlay.place))
         })
     {
         return Some(CloseReason::AnchorGone);
