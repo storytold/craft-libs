@@ -37,10 +37,13 @@ impl<'a> SvgRenderer<'a> {
                 // TODO: Figure out how to better merge transform and glyph transform
                 let outline = o.outline();
                 let cache_key = hash128(&(o.identifier().cache_key(), glyph_transform.cache_key()));
+                // PdfCraft patch: the paint is placed and sized from the glyph as displayed, which
+                // is the path with its glyph transform applied.
+                let shown = glyph_transform * outline;
                 let id = self
                     .outline_glyphs
                     .insert_with(cache_key, || CachedOutlineGlyph {
-                        path: glyph_transform * outline.clone(),
+                        path: shown.clone(),
                     });
 
                 self.xml.start_element("use");
@@ -50,11 +53,11 @@ impl<'a> SvgRenderer<'a> {
 
                 match mode {
                     GlyphDrawMode::Fill => {
-                        self.write_paint(paint, &outline, transform, None);
+                        self.write_paint(paint, &shown, transform, None);
                     }
                     GlyphDrawMode::Stroke(s) => {
                         self.write_stroke_properties(s);
-                        self.write_paint(paint, &outline, transform, Some(s));
+                        self.write_paint(paint, &shown, transform, Some(s));
                     }
                     GlyphDrawMode::Invisible | GlyphDrawMode::Clip => {
                         // We exited above.

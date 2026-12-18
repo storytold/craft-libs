@@ -191,14 +191,19 @@ impl<'a> SvgRenderer<'a> {
             self.xml.start_element("pattern");
             self.xml.write_attribute("id", &id);
             self.xml.write_attribute("patternUnits", "userSpaceOnUse");
-            // TODO: Respect the xStep/yStep attribute.
+            // PdfCraft patch: the cell repeats every step, the box only clips what is drawn in it.
+            let tile = &pattern.tiling_pattern;
+            let step = |step: f32, cell: f64| {
+                let step = f64::from(step).abs();
+                if step.is_finite() && step > 0.0 { step } else { cell }
+            };
             self.xml.write_attribute(
                 "width",
-                &(pattern.tiling_pattern.bbox.x1 - pattern.tiling_pattern.bbox.x0),
+                &step(tile.x_step, tile.bbox.x1 - tile.bbox.x0),
             );
             self.xml.write_attribute(
                 "height",
-                &(pattern.tiling_pattern.bbox.y1 - pattern.tiling_pattern.bbox.y0),
+                &step(tile.y_step, tile.bbox.y1 - tile.bbox.y0),
             );
             self.xml.write_attribute(
                 "patternTransform",

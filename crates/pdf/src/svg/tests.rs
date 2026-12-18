@@ -53,7 +53,7 @@ trailer << /Root 1 0 R >>
 fn svg_export_sizes_the_page_from_its_crop_box_and_rotation() {
     let svg = svg_page("/MediaBox [0 0 200 100]", "").svg().expect("an SVG");
     assert!(svg.starts_with("<svg viewBox=\"0 0 200 100\" width=\"200\" height=\"100\" "), "{svg}");
-    assert!(svg.contains("xmlns=\"http://www.w3.org/2000/svg\"") && svg.contains("background-color: rgba(255, 255, 255, 255)"), "{svg}");
+    assert!(svg.contains("xmlns=\"http://www.w3.org/2000/svg\"") && svg.contains("background-color: rgba(255, 255, 255, 1)"), "{svg}");
     let rotated = svg_page("/MediaBox [0 0 200 100] /Rotate 90", "").svg().expect("an SVG");
     assert!(rotated.starts_with("<svg viewBox=\"0 0 100 200\" width=\"100\" height=\"200\" "), "{rotated}");
     let cropped = svg_page("/MediaBox [0 0 200 100] /CropBox [10 10 110 60]", "").svg().expect("an SVG");
@@ -90,7 +90,7 @@ fn paint_page(content: &str) -> Doc {
             .to_string(),
         stream("", content),
         stream(
-            "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [10 10 30 30] /XStep 20 /YStep 20 /Resources << /Pattern << /S1 6 0 R >> >>",
+            "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [10 10 30 30] /XStep 40 /YStep 50 /Resources << /Pattern << /S1 6 0 R >> >>",
             "/Pattern cs /S1 scn 10 10 20 20 re f",
         ),
         "<< /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 30 0] \
@@ -132,11 +132,11 @@ fn size(content: &str) -> u64 {
 
 #[test]
 fn svg_size_counts_what_hayro_svg_writes_beyond_the_page_draws() {
-    let square = 128 + 5 * 64; // `re f`: one element, its m, three l and the close
+    let square = 128 + 25; // `0 0 10 10 re f`: one element and its `M0,0L10,0L10,10L0,10Z`, two spare bytes a point
     // A shading fill adds its unclipped raster, 100 × 50 pixels of 4 bytes, once per box.
     let shaded = size("/Pattern cs /S1 scn 0 0 100 50 re f");
     assert!(shaded >= square + 128 + 100 * 50 * 4, "{shaded}");
-    assert_eq!(size("/Pattern cs /S1 scn 0 0 100 50 re f 0 0 100 50 re f") - shaded, square);
+    assert_eq!(size("/Pattern cs /S1 scn 0 0 100 50 re f 0 0 100 50 re f") - shaded, 128 + 27); // the 100 × 50 box is 27 bytes of path
     // A tiling cell is written once for each transform it is drawn under.
     let same = size("/Pattern cs /P1 scn 0 0 10 10 re f 20 0 10 10 re f 40 0 10 10 re f");
     let moved = size("/Pattern cs /P1 scn 0 0 10 10 re f 1 0 0 1 20 0 cm 0 0 10 10 re f 1 0 0 1 20 0 cm 0 0 10 10 re f");
@@ -153,7 +153,7 @@ fn svg_size_counts_what_hayro_svg_writes_beyond_the_page_draws() {
 
 #[test]
 fn svg_size_counts_groups_and_pixels_as_hayro_svg_writes_them() {
-    let square = 128 + 5 * 64;
+    let square = 128 + 25; // `0 0 10 10 re f`: one element and its `M0,0L10,0L10,10L0,10Z`, two spare bytes a point
     // While a soft mask or a blend mode is set, hayro-svg wraps each draw in a group of its own.
     let masked = size("/GS1 gs 0 0 10 10 re f");
     assert_eq!(size("/GS1 gs 0 0 10 10 re f 0 0 10 10 re f") - masked, 128 + square);
@@ -167,7 +167,7 @@ fn svg_size_counts_groups_and_pixels_as_hayro_svg_writes_them() {
     let shaded = size("q 100 0 0 50 0 0 cm /Pattern cs /S1 scn /Im1 Do Q");
     assert!(shaded >= plain + 128 + 100 * 50 * size::PIXEL_BYTES, "{plain} {shaded}");
     let twice = size("q 100 0 0 50 0 0 cm /Pattern cs /S1 scn /Im1 Do /Im1 Do Q");
-    assert_eq!(twice - shaded, plain + 128 + square, "{plain} {shaded} {twice}");
+    assert_eq!(twice - shaded, plain - size::DOCUMENT_BYTES + 128 + 128 + 27, "{plain} {shaded} {twice}"); // the image, the group, and its 100 × 50 box path
 }
 
 /// hayro-svg writes an outline glyph's path once, into `<defs>`, for each glyph and glyph transform
@@ -181,7 +181,7 @@ fn svg_size_counts_each_outline_glyph_path_once() {
     // Drawn again, the glyph adds only its `<use>`: its path is already defined.
     let again = size("BT /F1 12 Tf (O) Tj ET BT /F1 12 Tf (O) Tj ET");
     // An O is two closed rings of curves: its path is well over eight segments.
-    assert!(once - none >= (again - once) + 128 + 8 * 64, "{none} {once} {again}");
+    assert!(once - none >= (again - once) + 128 + 8 * 20, "{none} {once} {again}");
 }
 
 #[test]
@@ -193,13 +193,13 @@ fn svg_export_of_an_infinite_page_box_is_an_error() {
     assert_eq!(infinite, Err(Error::InvalidPage));
 }
 
-/// A page drawing a form of a 70,000-segment path 100 times is about 450 MB of SVG text by
+/// A page drawing a form of a 70,000-segment path 1,000 times is about 600 MB of SVG text by
 /// `SvgSize`'s estimate. That is an error, not a String that grows until memory runs out.
 #[test]
 fn svg_export_of_a_page_too_big_for_svg_is_an_error() {
     let path: String = (0..70_000).map(|i| format!("{} {} l ", i % 200, i % 97)).collect();
     let form = format!("0 0 m {path}S");
-    let content = "/Fm0 Do\n".repeat(100);
+    let content = "/Fm0 Do\n".repeat(1000);
     let pdf = format!(
         "%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
@@ -286,4 +286,121 @@ fn svg_region_of_a_bad_or_off_page_area_is_an_error() {
     // An area partly off the page is cut to the page.
     let cut = r.region([150.0, 50.0, 400.0, 400.0]).expect("an SVG");
     assert!(cut.starts_with("<svg viewBox=\"150 50 50 50\" width=\"50pt\" height=\"50pt\" "), "{cut}");
+}
+
+/// A document of `objects` (numbered from 1: the catalog, the pages, the page, its content, then
+/// these as 5 up), the page's `/Resources` being `resources`.
+fn pdf_of(resources: &str, content: &str, objects: &[String]) -> Doc {
+    let mut pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << {resources} >> >> endobj\n\
+         4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n",
+        content.len()
+    );
+    for (i, o) in objects.iter().enumerate() {
+        pdf += &format!("{} 0 obj {o} endobj\n", i + 5);
+    }
+    pdf += "trailer << /Root 1 0 R >>\n%%EOF";
+    Doc(pdf.into_bytes())
+}
+
+fn stream(dict: &str, data: &str) -> String {
+    format!("<< {dict} /Length {} >> stream\n{data}\nendstream", data.len())
+}
+
+const HELVETICA: &str = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+const AXIAL: &str = "<< /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 30 0] \
+    /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >> >>";
+
+#[test]
+fn svg_size_covers_a_cancelling_caller_and_the_coordinates_it_counts() {
+    let doc = svg_page("/MediaBox [0 0 200 100]", &"0 0 10 10 re f ".repeat(50));
+    let pdf = open_slice(&doc.0, None).expect("a PDF");
+    let page = pdf.pages().first().expect("a page");
+    let (w, h) = page.render_dimensions();
+    let cancelled = crate::interpret::InterpreterSettings {
+        cancelled: Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true))),
+        ..Default::default()
+    };
+    assert_eq!(size::estimate(page, w, h, &cancelled, u64::MAX), 0, "a caller who has cancelled gets no counting pass");
+    // Coordinates written in full, 100 cubic segments of 22-digit numbers: at least as big as the SVG.
+    let curves: String = (0..100).map(|i| format!("{i}23456789012345678901 1123456789012345678901 2123456789012345678901 3123456789012345678901 4123456789012345678901 5123456789012345678901 c ")).collect();
+    let doc = svg_page("/MediaBox [0 0 200 100]", &format!("0 0 m {curves}S"));
+    assert!(doc.size() >= doc.svg().expect("an SVG").len() as u64, "{} {}", doc.size(), doc.svg().expect("an SVG").len());
+}
+
+#[test]
+fn svg_size_counts_dash_arrays_and_alpha_images() {
+    let dashes = "1 ".repeat(256);
+    let dashed = svg_page("/MediaBox [0 0 200 100]", &format!("[{dashes}] 0 d 0 0 m 1 1 l S"));
+    let solid = svg_page("/MediaBox [0 0 200 100]", "0 0 m 1 1 l S");
+    // The 256 dash entries are 511 bytes of the SVG, and are counted.
+    assert!(dashed.size() >= solid.size() + 511, "{} {}", dashed.size(), solid.size());
+    // A 1×1 image with a 64×64 soft mask: the mask is a PNG of its own.
+    let image = |mask: bool| {
+        let objects = [
+            stream(
+                if mask {
+                    "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 6 0 R"
+                } else {
+                    "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8"
+                },
+                "abc",
+            ),
+            stream("/Type /XObject /Subtype /Image /Width 64 /Height 64 /ColorSpace /DeviceGray /BitsPerComponent 8", &"m".repeat(64 * 64)),
+        ];
+        pdf_of("/XObject << /Im1 5 0 R >>", "q 10 0 0 10 0 0 cm /Im1 Do Q", &objects).size()
+    };
+    assert!(image(true) >= image(false) + 64 * 64 * size::PIXEL_BYTES, "{} {}", image(true), image(false));
+}
+
+#[test]
+fn svg_export_sizes_a_glyphs_paint_by_the_glyph_as_displayed() {
+    let doc = pdf_of(
+        "/Pattern << /S1 6 0 R >> /Font << /F1 5 0 R >>",
+        "/Pattern cs /S1 scn BT /F1 12 Tf 20 50 Td (O) Tj ET",
+        &[HELVETICA.to_string(), AXIAL.to_string()],
+    );
+    let svg = doc.svg().expect("an SVG");
+    // The glyph is about 9 pt wide: its raster is about that, not one the size of the font's units.
+    assert!(svg.len() < 20_000 && doc.size() < 40_000 && doc.size() >= svg.len() as u64, "{} {}", svg.len(), doc.size());
+}
+
+#[test]
+fn svg_export_writes_a_background_alpha_as_a_fraction() {
+    let pdf = svg_page("/MediaBox [0 0 200 100]", "");
+    let doc = open_slice(&pdf.0, None).expect("a PDF");
+    let page = doc.pages().first().expect("a page");
+    let options = Options { background: [255, 0, 0, 128], ..Default::default() };
+    let svg = page_to_svg(page, &Default::default(), &options).expect("an SVG");
+    assert!(svg.contains("rgba(255, 0, 0, 0.50"), "{svg}");
+}
+
+#[test]
+fn svg_export_keeps_masks_of_other_dimensions_apart() {
+    // A 1×4 and a 2×2 image mask of the same (empty) samples, drawn so each gets the same
+    // transform, filled with a pattern: two masks, not one shared by both.
+    let objects = [
+        stream("/Type /XObject /Subtype /Image /ImageMask true /Width 1 /Height 4 /BitsPerComponent 1", "\0\0\0\0"),
+        stream("/Type /XObject /Subtype /Image /ImageMask true /Width 2 /Height 2 /BitsPerComponent 1", "\0\0"),
+        AXIAL.to_string(),
+    ];
+    let content = "/Pattern cs /S1 scn q 4 0 0 8 0 0 cm /A Do Q q 8 0 0 4 0 4 cm /B Do Q";
+    let svg = pdf_of("/XObject << /A 5 0 R /B 6 0 R >> /Pattern << /S1 7 0 R >>", content, &objects).svg().expect("an SVG");
+    assert_eq!(svg.matches("<mask ").count(), 2, "{svg}");
+}
+
+#[test]
+fn svg_export_repeats_a_tiling_cell_by_its_steps() {
+    let svg = paint_page("/Pattern cs /P1 scn 0 0 200 100 re f").svg().expect("an SVG");
+    assert!(svg.contains("<pattern ") && svg.contains("width=\"40\"") && svg.contains("height=\"50\""), "{svg}");
+}
+
+#[test]
+fn svg_region_keeps_a_stroked_glyph_whose_stroke_reaches_it() {
+    // A 12 pt I at x=20 with a 2 pt stroke (a miter limit of 10): the stroke reaches about 10 pt,
+    // whatever the glyph transform; the area starts about 7 pt from the glyph.
+    let doc = svg_page("/MediaBox [0 0 200 100]", "BT /F1 12 Tf 1 Tr 2 w 20 50 Td (I) Tj ET");
+    let svg = doc.region([30.0, 0.0, 100.0, 100.0]).expect("an SVG");
+    assert!(svg.contains("<use "), "{svg}");
 }

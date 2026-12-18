@@ -425,7 +425,10 @@ impl<'a> SvgRenderer<'a> {
                 "style",
                 &format!(
                     "background-color: rgba({}, {}, {}, {});",
-                    bg_color[0], bg_color[1], bg_color[2], bg_color[3]
+                    bg_color[0],
+                    bg_color[1],
+                    bg_color[2],
+                    f32::from(bg_color[3]) / 255.0
                 ),
             );
         }

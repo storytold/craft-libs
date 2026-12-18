@@ -70,7 +70,9 @@ impl SvgRenderer<'_> {
             GlyphDrawMode::Stroke(s) => Some(s),
             _ => None,
         };
-        self.culled(|| path_box(&o.outline(), transform * glyph_transform, stroke))
+        // The stroke is as wide as the page transform makes it; the glyph transform only places
+        // the outline, so it is applied to the outline first.
+        self.culled(|| path_box(&(glyph_transform * o.outline()), transform, stroke))
     }
 
     pub(crate) fn image_culled(&self, image: &Image<'_, '_>, transform: Affine) -> bool {

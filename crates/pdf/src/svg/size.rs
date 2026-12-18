@@ -4,10 +4,13 @@ use crate::interpret::font::Glyph;
 use crate::interpret::pattern::Pattern;
 use crate::interpret::{
     BlendMode, CacheKey, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, Paint, PathDrawMode, SoftMask,
-    TransformExt, interpret_page,
+    StrokeProps, TransformExt, interpret_page,
 };
+use crate::syntax::object::Stream;
+use crate::syntax::object::dict::keys::{HEIGHT, MASK, SMASK, WIDTH};
 use crate::syntax::page::Page;
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -16,20 +19,79 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// whose soft mask has another size also writes the mask as a PNG.
 pub(super) const PIXEL_BYTES: u64 = 8;
 
+/// What every SVG document spends before its first draw: the root element, its namespaces and
+/// sizes, and the background.
+pub(super) const DOCUMENT_BYTES: u64 = 1024;
+
+/// How many bytes `v` takes written as an `f32`, as hayro-svg writes a coordinate.
+fn f32_len(v: f64) -> u64 {
+    struct Len(u64);
+    impl std::fmt::Write for Len {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            self.0 += s.len() as u64;
+            Ok(())
+        }
+    }
+    let mut n = Len(0);
+    let _ = write!(n, "{}", v as f32);
+    n.0
+}
+
+/// The bytes of `path`'s `d` attribute: each command letter, each coordinate as written, and the
+/// separators between a command's coordinates.
+fn path_bytes(path: &kurbo::BezPath) -> u64 {
+    let mut total = 0u64;
+    for el in path.elements() {
+        let pts: &[kurbo::Point] = match el {
+            kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) => &[*p],
+            kurbo::PathEl::QuadTo(a, b) => &[*a, *b],
+            kurbo::PathEl::CurveTo(a, b, c) => &[*a, *b, *c],
+            kurbo::PathEl::ClosePath => &[],
+        };
+        let coords: u64 = pts.iter().map(|p| f32_len(p.x) + f32_len(p.y)).sum();
+        total = total.saturating_add(1 + coords + 2 * pts.len() as u64);
+    }
+    total
+}
+
+/// The extra bytes the stroke properties `s` write on a stroked draw: the width, miter limit,
+/// dash offset, and every dash entry as hayro-svg writes them, and the attribute names.
+fn stroke_bytes(s: &StrokeProps) -> u64 {
+    let dashes: u64 = s.dash_array.iter().map(|d| f32_len(f64::from(*d)) + 1).sum();
+    128 + dashes + f32_len(f64::from(s.line_width)) + f32_len(f64::from(s.miter_limit)) + f32_len(f64::from(s.dash_offset))
+}
+
+/// The pixels of the alpha image (`/SMask`, or an explicit `/Mask`) of the image stream `s`,
+/// from its own dictionary: it has a size of its own, which hayro-svg writes as a PNG apart.
+fn mask_pixels(s: &Stream<'_>) -> u64 {
+    let Some(mask) = s.dict().get::<Stream<'_>>(SMASK).or_else(|| s.dict().get::<Stream<'_>>(MASK)) else {
+        return 0;
+    };
+    let side = |k| mask.dict().get::<u32>(k).map_or(0, u64::from);
+    side(WIDTH).saturating_mul(side(HEIGHT))
+}
+
 /// [`SvgSize`]'s estimate of the SVG `page` becomes, stopping soon after it passes `limit`.
 pub(super) fn estimate(page: &Page<'_>, w: f32, h: f32, settings: &InterpreterSettings, limit: u64) -> u64 {
+    // The writing pass stops at once for a caller who has already cancelled, so there is nothing
+    // to count; one who cancels during the count is polled at each draw.
+    let caller = settings.cancelled.clone();
+    if caller.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return 0;
+    }
     let stop = Arc::new(AtomicBool::new(false));
     let settings = InterpreterSettings { cancelled: Some(stop.clone()), ..settings.clone() };
     let cache = InterpreterCache::new();
     let mut ctx =
         Context::new(page.initial_transform(true).to_kurbo(), kurbo::Rect::new(0.0, 0.0, w.into(), h.into()), &cache, page.xref(), settings);
-    let mut size = SvgSize { bytes: 0, limit, stop, seen: HashSet::new(), masked: false, blended: false };
+    let mut size = SvgSize { bytes: DOCUMENT_BYTES, limit, stop, caller, seen: HashSet::new(), masked: false, blended: false };
     interpret_page(page, &mut ctx, &mut size);
     size.bytes
 }
 
 /// A device that only adds up about how much SVG each draw becomes: an element with its paint
-/// and transform about 128 bytes, each path segment at most 64, each image pixel
+/// and transform about 128 bytes, each path command and coordinate as written, the stroke
+/// properties and every dash entry of a stroke, each image pixel
 /// [`PIXEL_BYTES`], and the group hayro-svg wraps each path and glyph in while a soft mask or
 /// blend mode is set. A shading fill adds the raster hayro-svg draws of its whole box, unclipped.
 /// Tiling cells, outline glyph paths, Type 3 glyphs and soft masks are counted once per key
@@ -38,6 +100,7 @@ struct SvgSize {
     bytes: u64,
     limit: u64,
     stop: Arc<AtomicBool>,
+    caller: Option<Arc<AtomicBool>>,
     seen: HashSet<u128>,
     masked: bool,
     blended: bool,
@@ -46,18 +109,22 @@ struct SvgSize {
 impl SvgSize {
     fn element(&mut self, extra: u64) {
         self.bytes = self.bytes.saturating_add(128).saturating_add(extra);
-        if self.bytes > self.limit {
+        if self.bytes > self.limit || self.caller.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
             self.stop.store(true, Ordering::Relaxed);
         }
     }
 
     fn add_path(&mut self, path: &kurbo::BezPath) {
-        self.element(64u64.saturating_mul(path.elements().len() as u64));
+        self.element(path_bytes(path));
     }
 
     /// Whether `key` is new, so what hayro-svg writes once for it is still to count.
     fn first(&mut self, key: u128) -> bool {
         !self.stop.load(Ordering::Relaxed) && self.seen.insert(key)
+    }
+
+    fn stroke(&mut self, s: &StrokeProps) {
+        self.element(stroke_bytes(s));
     }
 
     /// A pattern paint of `path` drawn with `transform`, keyed and sized as hayro-svg's
@@ -115,7 +182,10 @@ impl<'a> Device<'a> for SvgSize {
         self.group();
         self.add_path(path);
         let line_width = match mode {
-            PathDrawMode::Stroke(s) => Some(s.line_width),
+            PathDrawMode::Stroke(s) => {
+                self.stroke(s);
+                Some(s.line_width)
+            }
             PathDrawMode::Fill(_) => None,
         };
         self.paint(paint, path, transform, line_width);
@@ -133,19 +203,24 @@ impl<'a> Device<'a> for SvgSize {
         self.element(0);
         let line_width = match mode {
             GlyphDrawMode::Invisible | GlyphDrawMode::Clip => return,
-            GlyphDrawMode::Stroke(s) => Some(s.line_width),
+            GlyphDrawMode::Stroke(s) => {
+                self.stroke(s);
+                Some(s.line_width)
+            }
             GlyphDrawMode::Fill => None,
         };
         match glyph {
             Glyph::Outline(o) => {
                 let outline = o.outline();
                 // hayro-svg writes the path into `<defs>` once per glyph and glyph transform.
+                // The path is written with the glyph transform applied, so its coordinates and the
+                // paint's box are those of the displayed glyph.
+                let shown = glyph_transform * outline;
                 if self.first((o.identifier().cache_key(), glyph_transform.cache_key()).cache_key()) {
-                    self.add_path(&outline);
+                    self.add_path(&shown);
                 }
-                // It sizes a glyph's paint from its outline before the glyph transform.
                 if matches!(paint, Paint::Pattern(_)) {
-                    self.paint(paint, &outline, transform, line_width);
+                    self.paint(paint, &shown, transform, line_width);
                 }
             }
             Glyph::Type3(t) => {
@@ -159,6 +234,10 @@ impl<'a> Device<'a> for SvgSize {
     fn draw_image(&mut self, image: Image<'a, '_>, transform: kurbo::Affine) {
         let (w, h) = (image.width(), image.height());
         self.element(PIXEL_BYTES.saturating_mul(u64::from(w)).saturating_mul(u64::from(h)));
+        // An alpha image has a size of its own, and is written as a PNG of its own.
+        if let Image::Raster(r) = &image {
+            self.element(PIXEL_BYTES.saturating_mul(mask_pixels(r.stream())));
+        }
         // hayro-svg draws an image mask filled with a pattern as its box path filled with that
         // paint, in a group masked by the image.
         if let Image::Stencil(s) = &image

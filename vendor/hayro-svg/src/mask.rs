@@ -34,6 +34,8 @@ impl<'a> SvgRenderer<'a> {
             }
             MaskKind::Image(mask) => {
                 let cache_key = hash128(&(
+                    mask.image.width(),
+                    mask.image.height(),
                     mask.interpolate,
                     mask.transform.cache_key(),
                     mask.image.as_bytes(),
