@@ -222,7 +222,12 @@ fn the_rules_of_a_locale_come_from_the_data() {
         let total: usize = Category::ALL.iter().map(|c| rules.whole_numbers(Select::Plural, *c).len()).sum();
         assert_eq!(total, 1001, "{code}");
     }
-    // The whole numbers of each category, from the same data.
+}
+
+#[test]
+fn the_whole_numbers_of_each_category_come_from_the_data() {
+    let rules = |code: &str| LocaleRules::for_locale(code).unwrap_or_else(|| panic!("{code}"));
+    let (en, pl, ar, ja, fr, de) = (rules("en"), rules("pl"), rules("ar"), rules("ja"), rules("fr"), rules("de"));
     assert_eq!(en.whole_numbers(Select::Plural, Category::One), [1]);
     assert_eq!(de.whole_numbers(Select::Plural, Category::One), [1]);
     assert_eq!(ar.whole_numbers(Select::Plural, Category::Zero), [0]);
