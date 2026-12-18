@@ -34,7 +34,8 @@ pub(crate) struct FontSampleStyle {
 /// The face a sample is drawn in.
 #[derive(Clone, Copy)]
 pub(crate) enum SampleFace<'a> {
-    /// A face of `catalog`, which the document-face registry loads when the sample is measured or painted.
+    /// A face of `catalog`, which the document-face registry loads when the sample is measured or painted: for a file
+    /// larger than `faces::WHOLE_FILE_MAX`, a cut that holds the sample's characters.
     Face { catalog: &'a Arc<Catalog>, owner: Owner, face: &'a FaceInfo },
     /// A subset of a face from the preview service.
     Subset(&'a SubsetFont),
@@ -45,14 +46,18 @@ pub(crate) enum SampleFace<'a> {
 }
 
 impl SampleFace<'_> {
-    /// The font that draws the sample once its face is ready; none while it loads, when it is not available, or for
-    /// [`SampleFace::Missing`]. A sample is laid out and drawn only in this font, never in the interface face, which
-    /// may lack the sample's characters.
-    pub(crate) fn ready(&self, at: &impl craft_ui::primitives::FacesCx) -> Option<FontRef> {
+    /// The font that draws the sample `text` once its face is ready, and the text it draws: `text`, or, while the cut
+    /// of a large file for `text` loads, the text last drawn from the face's last ready cut (`faces::shown`). None while
+    /// the face loads, when it is not available, or for [`SampleFace::Missing`]. A sample is laid out and drawn only in
+    /// this font, never in the interface face, which may lack the sample's characters.
+    pub(crate) fn ready<'t>(&self, at: &impl craft_ui::primitives::FacesCx, text: &'t str) -> Option<(FontRef, Cow<'t, str>)> {
         match self {
-            SampleFace::Face { catalog, owner, face } => ready(faces::shown(at, catalog, *owner, face)),
-            SampleFace::Subset(subset) => ready(faces::subset(at, subset)),
-            SampleFace::Font(font) => Some((*font).clone()),
+            SampleFace::Face { catalog, owner, face } => {
+                let (shown, text) = faces::shown(at, catalog, *owner, face, text);
+                ready(shown).map(|font| (font, text))
+            }
+            SampleFace::Subset(subset) => ready(faces::subset(at, subset)).map(|font| (font, Cow::Borrowed(text))),
+            SampleFace::Font(font) => Some(((*font).clone(), Cow::Borrowed(text))),
             SampleFace::Missing => None,
         }
     }
@@ -96,7 +101,8 @@ impl HeldFace {
 }
 
 /// A sample of `text` in `face`, `points` high. Until the face is ready (while it loads, and for good when it is not
-/// available) the sample shows nothing and keeps its band. `points` is the user's sample size (data, as
+/// available) the sample shows nothing and keeps its band; while the cut of a large file for a new `text` loads, it
+/// shows the text it drew before ([`SampleFace::ready`]). `points` is the user's sample size (data, as
 /// `DocRun::size`), not a UI size. The label names the sample for a screen reader (the family and the sample text).
 ///
 /// The sample is as high as its band ([`FontSample::band`], else [`LINE_EM`] of `points`) whatever its face, and sits
@@ -151,11 +157,11 @@ impl Component for FontSample<'_> {
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let band = self.band.unwrap_or(self.points * LINE_EM);
-        let Some(font) = self.face.ready(cx) else {
+        let Some((font, text)) = self.face.ready(cx, &self.text) else {
             return Vec2::new(cx.room.unwrap_or(0.0), band);
         };
         let ink = DataColor::new(Color32::PLACEHOLDER);
-        let sample = Sample::new(&self.text, &font, self.points, ink).at(self.coords);
+        let sample = Sample::new(&text, &font, self.points, ink).at(self.coords);
         let line = faces::sample_line(|doc| cx.layout_doc(doc), sample, band, cx.room);
         Vec2::new(line.layout.size().x, band)
     }
@@ -163,8 +169,8 @@ impl Component for FontSample<'_> {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let painter = ui.content_painter(cx);
         let ink = faces::sample_ink(&painter, cx.rect, self.on_white, cx.style.ink.egui());
-        if let Some(font) = self.face.ready(cx) {
-            faces::paint_sample(&painter, cx.content_rect, Sample::new(&self.text, &font, self.points, ink).at(self.coords));
+        if let Some((font, text)) = self.face.ready(cx, &self.text) {
+            faces::paint_sample(&painter, cx.content_rect, Sample::new(&text, &font, self.points, ink).at(self.coords));
         }
     }
 

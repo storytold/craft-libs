@@ -1,7 +1,7 @@
 use super::from_doc::uses_kind;
 use super::types::{
     CODE_STYLE, Cell, Dropped, FBlock, FTable, Flow, Fmt, Inline, Kind, ListInfo, MAX_DEPTH, MAX_GROUP_DEPTH, MAX_RUN_STRINGS, MONO_FONT, Para,
-    RUBY_BASE_SIZE, RevMark, clean_text, dropped, ruby_object,
+    RUBY_BASE_SIZE, RevMark, TableExtra, clean_text, dropped, ruby_object,
 };
 use super::{
     AbstractNum, Arc, Block, Blocks, Border, BorderStyle, Borders, CellProps, CharProps, Document, InlineObject, Level, ListKind, Num, NumRef, OBJ,
@@ -29,6 +29,7 @@ pub fn char_props(f: &Fmt) -> CharProps {
         size: f.size.filter(|s| s.is_finite() && *s >= 1.0 && *s <= 1638.0),
         font: if f.code { Some(MONO_FONT.to_string()) } else { f.font.as_deref().filter(|s| !s.is_empty()).map(str::to_string) },
         shading: f.background,
+        highlight: f.highlight,
         ..Default::default()
     }
     .with_extra(f)
@@ -605,7 +606,7 @@ impl<'a> Builder<'a> {
                     append(&mut out, &t, &cp, None);
                 }
                 Inline::FieldStart(instr) => {
-                    let obj = InlineObject::FieldStart { instr: clean_text(instr), locked: false, dirty: false };
+                    let obj = InlineObject::FieldStart { instr: clean_text(instr), locked: false, dirty: false, form: String::new() };
                     append(&mut out, "", &CharProps::default(), Some(obj));
                 }
                 Inline::FieldEnd => append(&mut out, "", &CharProps::default(), Some(InlineObject::FieldEnd)),
@@ -892,8 +893,10 @@ impl<'a> Builder<'a> {
         // tall table (many rows, wide from merged cells) turns into a large transient spike.
         let mut tb = Table::new(1, cols, width);
         // A table from a format that keeps cell formatting (ODT) has its cells' own borders and no
-        // table style of Word's kind: Table Grid's single spacing would change its text.
-        if t.borderless || t.extra.is_some() {
+        // table style of Word's kind: Table Grid's single spacing would change its text. An
+        // extra saying only that it runs right to left (as RTF's) says nothing of that.
+        let direction_only = |x: &TableExtra| *x == TableExtra { rtl: true, ..Default::default() };
+        if t.borderless || t.extra.as_deref().is_some_and(|x| !direction_only(x)) {
             tb.props.style = None;
         }
         if t.widths.len() == cols && t.widths.iter().all(|w| w.is_finite() && *w > 1.0) {
@@ -908,6 +911,7 @@ impl<'a> Builder<'a> {
             tb.props.fixed |= x.fixed;
             let space = |v: Option<f32>| v.filter(|v| v.is_finite() && *v > 0.0).map(|v| v.min(1584.0));
             (tb.props.space_before, tb.props.space_after) = (space(x.space[0]), space(x.space[1]));
+            tb.props.bidi_visual = x.rtl;
         }
         for (ri, r) in rows {
             let mut row = craft_wordmodel::Row { props: RowProps::default(), cells: Vec::new(), controls: Default::default() };

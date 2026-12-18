@@ -5,6 +5,7 @@ use crate::vp8::error::{Error, Result, ensure};
 
 /// The uncompressed data chunk at the start of every frame (9.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FrameTag {
     pub key_frame: bool,
     /// Bitstream version (0-3): reconstruction filter and full-pixel chroma.
@@ -57,6 +58,7 @@ impl FrameTag {
 
 /// Segment-based adjustments (9.3): carried from frame to frame.
 #[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
 pub struct Segmentation {
     pub enabled: bool,
     pub update_map: bool,
@@ -69,6 +71,7 @@ pub struct Segmentation {
 
 /// Loop filter adjustments by reference frame and mode (9.4): carried from frame to frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LfDeltas {
     pub enabled: bool,
     /// Intra, last, golden, altref.
@@ -80,6 +83,7 @@ pub struct LfDeltas {
 /// Probabilities that persist across frames (until the next key frame), saved and restored
 /// around a frame whose `refresh_entropy_probs` is 0.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EntropyContext {
     pub coeff: [[[[u8; 11]; 3]; 8]; 4],
     pub ymode: [u8; 4],
@@ -104,6 +108,7 @@ impl Default for EntropyContext {
 
 /// Dequantization indices (9.6).
 #[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
 pub struct QuantIndices {
     pub y_ac: i32,
     pub y_dc_delta: i32,
@@ -115,6 +120,7 @@ pub struct QuantIndices {
 
 /// Per-frame header fields (9.2-9.11) that do not persist.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct FrameHeader {
     pub color_space: u8,
     pub clamping_type: u8,

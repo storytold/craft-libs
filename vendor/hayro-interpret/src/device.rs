@@ -65,6 +65,11 @@ pub trait Device<'a> {
     /// `begin_marked_content`; the text replaces everything drawn up to the matching
     /// `end_marked_content`.
     fn actual_text(&mut self, _text: &[u8]) {}
+    /// Craft patch (language): the `/Lang` of the marked content sequence that just began
+    /// (ISO 32000-2 §14.9.2), as the text string's raw bytes: the language of the text drawn
+    /// up to the matching `end_marked_content`. Called right after `begin_marked_content` (and
+    /// `actual_text`, when the sequence has both).
+    fn language(&mut self, _lang: &[u8]) {}
     /// Called at the end of a marked content sequence (EMC).
     fn end_marked_content(&mut self) {}
     /// PdfCraft patch (29): the page's annotations are about to be drawn (until
