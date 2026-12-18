@@ -9,6 +9,7 @@ use crate::ns::{MAIN, MAIN_STRICT, MC, PREFIX_LISTS};
 
 /// A named table or pivot style in the styles part.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct TableStyle {
     pub name: String,
     pub table: Option<bool>,
@@ -16,8 +17,16 @@ pub struct TableStyle {
     pub elements: Vec<TableStyleElement>,
 }
 
+impl TableStyle {
+    /// A style named `name`, with no table or pivot flag and no elements.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self { name: name.into(), table: None, pivot: None, elements: Vec::new() }
+    }
+}
+
 /// Formatting and band size for a region of a custom style.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct TableStyleElement {
     pub kind: String,
     pub size: Option<u32>,
@@ -25,10 +34,19 @@ pub struct TableStyleElement {
     pub dxf_id: Option<u32>,
 }
 
+impl TableStyleElement {
+    /// An element of type `kind`, with no band size and no format.
+    pub fn new(kind: impl Into<String>) -> Self {
+        Self { kind: kind.into(), size: None, dxf_id: None }
+    }
+}
+
 /// Custom styles and the original XML of the differential formats they reference.
 ///
 /// Use [Self::read] on qualified XML, before canonicalization discards unknown
-/// namespaces. The application controls format ID allocation and model mapping.
+/// namespaces. [`crate::Package::styles`] and [`Styles::root`](crate::Styles::root)
+/// are canonicalized, so they cannot supply it; see [Self::read] for how to get it.
+/// The application controls format ID allocation and model mapping.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TableStyles {
     pub default_table: Option<String>,
@@ -156,7 +174,17 @@ fn dxf_list_context(root: &El, list: Option<&El>, has_dxfs: bool) -> (BTreeMap<S
 impl TableStyles {
     /// Reads custom styles from a qualified Transitional or Strict styles part.
     /// The input must retain the original prefix declarations, as [craft_xml::parse]
-    /// does. An empty collection has no custom styles.
+    /// does. A tree read with [`crate::Package::xml_options`], which is what
+    /// [`crate::Package::styles`] uses, has lost them: this returns `None` for it, the
+    /// same as for a part with no table-style settings.
+    ///
+    /// To get a qualified tree from a package, find the styles target with
+    /// `package.workbook_rels()?.first("styles")`, read its bytes with
+    /// `package.opc().read(&rel.target)?`, and pass them to [craft_xml::parse].
+    ///
+    /// `None` means the part has no `tableStyles` collection, or one with neither
+    /// named styles nor a default. A collection with only `defaultTableStyle` or
+    /// `defaultPivotStyle` gives those defaults and no styles.
     pub fn read(root: &El) -> Option<Self> {
         if !is_main(root, "styleSheet", |_| None) {
             return None;
@@ -189,18 +217,13 @@ impl TableStyles {
             }
             styles.push(TableStyle { name: name.to_owned(), table: source.attr_bool("table"), pivot: source.attr_bool("pivot"), elements });
         }
-        if styles.is_empty() {
+        let default_table = collection.attr("defaultTableStyle").map(str::to_owned);
+        let default_pivot = collection.attr("defaultPivotStyle").map(str::to_owned);
+        if styles.is_empty() && default_table.is_none() && default_pivot.is_none() {
             return None;
         }
         let (dxf_namespaces, dxf_compatibility) = dxf_list_context(root, dxf_list, !dxfs.is_empty());
-        Some(Self {
-            default_table: collection.attr("defaultTableStyle").map(str::to_owned),
-            default_pivot: collection.attr("defaultPivotStyle").map(str::to_owned),
-            styles,
-            dxfs,
-            dxf_namespaces,
-            dxf_compatibility,
-        })
+        Some(Self { default_table, default_pivot, styles, dxfs, dxf_namespaces, dxf_compatibility })
     }
 
     /// The inline SpreadsheetML number format as written. An ID with no code is
@@ -400,6 +423,25 @@ mod tests {
         assert_eq!(wrapper.attr("r:mark"), Some("yes"));
         let reopened = TableStyles::read(&output).ok_or("reopened styles")?;
         assert_eq!(reopened.dxf_number_format(0), Some(NumFmt { id: Some(164), code: None }));
+        Ok(())
+    }
+
+    #[test]
+    fn defaults_only_collection_round_trips() -> Result<(), Box<dyn std::error::Error>> {
+        let xml = format!(
+            r#"<styleSheet xmlns="{MAIN}"><tableStyles count="0" defaultTableStyle="TableStyleMedium2" defaultPivotStyle="PivotStyleLight16"/></styleSheet>"#
+        );
+        let styles = TableStyles::read(&craft_xml::parse(xml.as_bytes())?).ok_or("defaults")?;
+        assert!(styles.styles.is_empty());
+        assert_eq!(styles.default_table.as_deref(), Some("TableStyleMedium2"));
+        assert_eq!(styles.default_pivot.as_deref(), Some("PivotStyleLight16"));
+        let mut output = El::new("styleSheet").with_attr("xmlns", MAIN);
+        output.push(styles.to_el(Some));
+        let reopened = TableStyles::read(&craft_xml::parse(output.to_xml().as_bytes())?).ok_or("reopened defaults")?;
+        assert_eq!(reopened.default_table.as_deref(), Some("TableStyleMedium2"));
+        assert_eq!(reopened.default_pivot.as_deref(), Some("PivotStyleLight16"));
+        let bare = format!(r#"<styleSheet xmlns="{MAIN}"><tableStyles count="0"/></styleSheet>"#);
+        assert!(TableStyles::read(&craft_xml::parse(bare.as_bytes())?).is_none());
         Ok(())
     }
 

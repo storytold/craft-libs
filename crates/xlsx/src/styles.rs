@@ -140,7 +140,9 @@ impl Color {
         e
     }
 
-    /// RGB without tint, or no fixed value for automatic, theme, or system colours.
+    /// RGB without tint. An indexed colour below 64 is looked up in `palette`, and has no value
+    /// when `palette` is shorter. Indexes of 64 and above (the automatic border and fill
+    /// slots) have no fixed value whatever `palette` holds, as have automatic and theme colours.
     pub fn rgb(&self, palette: &[u32]) -> Option<u32> {
         match self.source {
             ColorSource::Rgb(v) => Some(v & 0xFF_FFFF),
@@ -644,7 +646,9 @@ pub struct Styles {
     pub cell_xfs: Vec<Xf>,
     pub cell_styles: Vec<CellStyle>,
     pub dxfs: Vec<Dxf>,
-    /// `colors/indexedColors` as `0xRRGGBB`, empty when the file keeps the default palette.
+    /// `colors/indexedColors` as `0xRRGGBB`, empty when the file keeps the default palette. Only
+    /// the first 64 entries (the slots [`Color::rgb`] reads) are kept on read and written back;
+    /// the reserved slots after them are dropped. This holds for xlsx and xlsb alike.
     pub indexed_colors: Vec<u32>,
     /// The whole part, for what is not lifted out (table styles, recent colours, extensions).
     pub root: El,
@@ -687,7 +691,8 @@ impl Styles {
         s
     }
 
-    /// The indexed colour table: the file's `indexedColors`, or [`DEFAULT_PALETTE`].
+    /// The indexed colour table: the file's `indexedColors`, or [`DEFAULT_PALETTE`]. At most 64
+    /// entries, whatever `indexed_colors` holds.
     pub fn palette(&self) -> &[u32] {
         if self.indexed_colors.is_empty() { &DEFAULT_PALETTE } else { &self.indexed_colors[..self.indexed_colors.len().min(DEFAULT_PALETTE.len())] }
     }
