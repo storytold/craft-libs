@@ -43,6 +43,8 @@ enum Inner {
     Vp8(Box<crate::vp8::Decoder>),
     #[cfg(feature = "mjpeg")]
     Mjpeg(crate::mjpeg::Decoder),
+    #[cfg(feature = "cinepak-decode")]
+    Cinepak(Box<crate::cinepak::Decoder>),
 }
 
 /// A decoder for one video track, whatever its codec: built from the track's [`CodecParams`],
@@ -61,6 +63,7 @@ enum Inner {
 /// | FFV1 | `ffv1` | required version 3 configuration record; container width and height are required too |
 /// | Motion JPEG | `mjpeg` | ignored (each packet carries its own picture) |
 /// | VP8 | `vp8-decode` | ignored (key frames carry the format) |
+/// | Cinepak | `cinepak-decode` | ignored; an optional palette is in `CodecParams::palette` |
 ///
 /// With an `avcC` or `hvcC` record, packets are length-prefixed NAL units, as MP4 and Matroska
 /// store them. Otherwise they are Annex B, as MPEG-TS and AVI store them, and the parameter sets
@@ -177,6 +180,22 @@ impl TrackDecoder {
         self.threads
     }
 
+    /// Tighten the Motion JPEG decoder's working allocation cap in bytes.
+    ///
+    /// The cap persists across reset. Requests above the current cap leave it at the current value.
+    /// Other codecs return a video unsupported error.
+    #[cfg(feature = "mjpeg")]
+    pub fn limit_mjpeg_allocation(&mut self, max_bytes: u64) -> Result<(), VideoError> {
+        match &mut self.inner {
+            Inner::Mjpeg(decoder) => {
+                decoder.limit_allocation(max_bytes);
+                Ok(())
+            }
+            #[allow(unreachable_patterns)]
+            _ => Err(VideoError::Unsupported("allocation cap is a Motion JPEG track option".to_string())),
+        }
+    }
+
     /// Whether draft mode is enabled (for reduced-resolution playback only; never for export).
     pub fn draft(&self) -> bool {
         self.draft
@@ -209,6 +228,8 @@ impl TrackDecoder {
             Inner::Vp8(_) => {}
             #[cfg(feature = "mjpeg")]
             Inner::Mjpeg(_) => {}
+            #[cfg(feature = "cinepak-decode")]
+            Inner::Cinepak(_) => {}
         }
     }
 
@@ -230,7 +251,7 @@ impl TrackDecoder {
         match &mut self.inner {
             #[cfg(feature = "h264-decode")]
             Inner::H264 { dec, .. } => {
-                let pics = dec.decode(packet, pts)?;
+                let pics = dec.decode_pictures(packet, pts)?;
                 self.output(pics, None)
             }
             #[cfg(feature = "hevc-decode")]
@@ -274,6 +295,11 @@ impl TrackDecoder {
                 let pic = dec.decode(packet, pts)?;
                 self.output(pic.into_iter().collect(), None)
             }
+            #[cfg(feature = "cinepak-decode")]
+            Inner::Cinepak(dec) => {
+                let pic = dec.decode(packet)?;
+                self.single(pic, pts)
+            }
         }
     }
 
@@ -285,7 +311,7 @@ impl TrackDecoder {
         match &mut self.inner {
             #[cfg(feature = "h264-decode")]
             Inner::H264 { dec, .. } => {
-                let pics = dec.flush();
+                let pics = dec.flush_pictures();
                 let err = dec.take_error().map(VideoError::from);
                 self.output(pics, err)
             }
@@ -322,6 +348,8 @@ impl TrackDecoder {
             Inner::Vp8(_) => Ok(std::mem::take(&mut self.held)),
             #[cfg(feature = "mjpeg")]
             Inner::Mjpeg(_) => Ok(std::mem::take(&mut self.held)),
+            #[cfg(feature = "cinepak-decode")]
+            Inner::Cinepak(_) => Ok(std::mem::take(&mut self.held)),
         }
     }
 
@@ -384,11 +412,16 @@ impl TrackDecoder {
                 dec.reset();
                 Ok(())
             }
+            #[cfg(feature = "cinepak-decode")]
+            Inner::Cinepak(dec) => {
+                dec.reset();
+                Ok(())
+            }
         }
     }
 
     /// Frame-only decoders do not take timestamps; attach the packet timestamp after conversion.
-    #[cfg(any(feature = "prores", feature = "dnx", feature = "apv-decode", feature = "ffv1", feature = "mjpeg"))]
+    #[cfg(any(feature = "prores", feature = "dnx", feature = "apv-decode", feature = "ffv1", feature = "mjpeg", feature = "cinepak-decode"))]
     fn single<P>(&mut self, pic: P, pts: i64) -> Result<Vec<VideoFrame>, VideoError>
     where
         VideoFrame: TryFrom<P, Error = FrameError>,
@@ -491,6 +524,19 @@ impl Inner {
             CodecId::Vp8 => Ok(Inner::Vp8(Box::default())),
             #[cfg(feature = "mjpeg")]
             CodecId::Mjpeg => Ok(Inner::Mjpeg(crate::mjpeg::Decoder::new())),
+            #[cfg(feature = "cinepak-decode")]
+            CodecId::Cinepak => {
+                let palette = match params.palette.as_deref() {
+                    Some(palette) if palette.len() == 768 => {
+                        let mut value = [0; 768];
+                        value.copy_from_slice(palette);
+                        Some(value)
+                    }
+                    Some(_) => return Err(VideoError::Malformed("Cinepak: palette must contain 768 bytes".into())),
+                    None => None,
+                };
+                Ok(Inner::Cinepak(Box::new(crate::cinepak::Decoder::for_track(palette))))
+            }
             #[cfg(feature = "ffv1")]
             CodecId::Ffv1 => {
                 let (width, height) = params

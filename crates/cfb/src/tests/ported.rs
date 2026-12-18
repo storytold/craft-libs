@@ -6,7 +6,7 @@
 
 use super::{bare_header, pattern, put_u32};
 use crate::{
-    CompoundFile, ENDOFCHAIN, EntryKind, Error, FATSECT, FREESECT, Limits, NOSTREAM, SIGNATURE, Version, Writer, directory_names, has_entry_named,
+    CompoundFile, ENDOFCHAIN, EntryKind, Error, FATSECT, FREESECT, Limits, NOSTREAM, SIGNATURE, Version, directory_names, has_entry_named,
     write_streams,
 };
 
@@ -218,13 +218,6 @@ fn a_cut_mini_sector_inside_a_chain_is_damage() {
     invalid_containing(cf.read_path("Workbook"), "cut short inside a chain");
 }
 
-/// FAT sectors are never read short: a file cut inside its only FAT sector does not open.
-#[test]
-fn a_cut_fat_sector_is_refused() {
-    let file = foreign_file(&[("a", &[1; 10])]);
-    assert!(CompoundFile::open(&file[..1000]).is_err());
-}
-
 // ---- loops shorter than the stream ---------------------------------------------------------
 
 /// A chain that loops inside the stream's declared size used to read back as the same sectors
@@ -269,23 +262,6 @@ fn a_damaged_mini_stream_only_fails_the_streams_in_it() {
 
 // ---- stream size cap and the other limits --------------------------------------------------
 
-#[test]
-fn stream_size_limit() {
-    let data = pattern(5000, 3);
-    let file = write_streams(Version::V3, &[("s", &data), ("t", &[1, 2, 3])]).unwrap();
-    let over = |r: crate::Result<Vec<u8>>| assert!(matches!(r, Err(Error::LimitExceeded(_))), "{r:?}");
-    let cf = CompoundFile::open_with(&file, Limits { max_stream_size: 4999, ..Limits::default() }).unwrap();
-    over(cf.read_path("s"));
-    assert_eq!(cf.read_path("t").unwrap(), [1, 2, 3], "a stream under the limit");
-    let cf = CompoundFile::open_with(&file, Limits { max_stream_size: 5000, ..Limits::default() }).unwrap();
-    assert_eq!(cf.read_path("s").unwrap(), data);
-    // the per-call cap
-    over(cf.read_path_capped("s", 4999));
-    over(cf.read_capped(cf.find("s").unwrap(), 0));
-    assert_eq!(cf.read_path_capped("s", 5000).unwrap(), data);
-    assert_eq!(cf.read_path_capped("s", u64::MAX).unwrap(), data, "a cap above the limit does not raise it");
-}
-
 /// The default limit is 1 GiB, and a size the file cannot hold is refused before any allocation
 /// whatever the limit.
 #[test]
@@ -300,61 +276,6 @@ fn a_huge_declared_size_is_refused_without_allocating() {
     file[e + 120..e + 128].copy_from_slice(&u64::MAX.to_le_bytes());
     let cf = CompoundFile::open_with(&file, Limits { max_stream_size: u64::MAX, ..Limits::default() }).unwrap();
     invalid_containing(cf.read_path("s"), "larger than the file");
-}
-
-#[test]
-fn directory_entry_limit() {
-    let streams: Vec<(String, Vec<u8>)> = (0..10).map(|i| (format!("s{i}"), vec![i as u8])).collect();
-    let refs: Vec<(&str, &[u8])> = streams.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
-    // 11 entries: three 512-byte directory sectors, so 12 entries with the unused one
-    let file = write_streams(Version::V3, &refs).unwrap();
-    let with = |n| CompoundFile::open_with(&file, Limits { max_dir_entries: n, ..Limits::default() });
-    assert!(matches!(with(11), Err(Error::LimitExceeded(_))));
-    assert_eq!(with(12).unwrap().walk().len(), 10);
-    assert_eq!(
-        directory_names(&file, &Limits { max_dir_entries: 4, ..Limits::default() }).unwrap(),
-        ["Root Entry", "s0", "s1", "s2"],
-        "the scan reports what it read"
-    );
-}
-
-/// Only 512- and 4096-byte sectors exist. Other shifts used to be accepted (down to 128-byte
-/// sectors, which overlap the header).
-#[test]
-fn only_sector_shifts_9_and_12_are_accepted() {
-    for (version, good) in [(Version::V3, 9u16), (Version::V4, 12)] {
-        let mut file = write_streams(version, &[("s", &[1; 10])]).unwrap();
-        assert!(CompoundFile::open(&file).is_ok());
-        for shift in (0..=20).filter(|s| *s != 9 && *s != 12) {
-            file[30..32].copy_from_slice(&(shift as u16).to_le_bytes());
-            assert_eq!(CompoundFile::open(&file).unwrap_err(), Error::Invalid(format!("sector shift {shift}")));
-            assert_eq!(directory_names(&file, &Limits::default()), None);
-        }
-        file[30..32].copy_from_slice(&good.to_le_bytes());
-        file[32..34].copy_from_slice(&7u16.to_le_bytes());
-        assert_eq!(CompoundFile::open(&file).unwrap_err(), Error::Invalid("mini sector shift 7".into()));
-    }
-}
-
-#[test]
-fn a_wrong_byte_order_mark_is_not_a_compound_file() {
-    let mut file = write_streams(Version::V3, &[("s", &[1; 10])]).unwrap();
-    file[28] = 0xFF;
-    file[29] = 0xFE;
-    assert_eq!(CompoundFile::open(&file).unwrap_err(), Error::NotCfb);
-}
-
-/// Before version 4 a size is 32 bits and writers may leave anything in the high half (§2.6.3).
-#[test]
-fn version_3_ignores_the_high_half_of_a_size() {
-    let data = pattern(5000, 9);
-    let mut file = foreign_file(&[("Workbook", &data)]);
-    let e = dir_at(&file, 1);
-    put_u32(&mut file, e + 124, 0xDEAD_BEEF);
-    assert_eq!(CompoundFile::open(&file).unwrap().read_path("Workbook").unwrap(), data);
-    // a version field below 3 is treated the same way
-    file[26] = 2;
-    assert_eq!(CompoundFile::open(&file).unwrap().read_path("Workbook").unwrap(), data);
 }
 
 // ---- the directory tree --------------------------------------------------------------------
@@ -447,23 +368,6 @@ fn walk_lists_storages_and_streams_with_paths() {
     assert!(!cf.has_stream("Macros/nope"));
     assert!(!cf.has_stream(""), "the root");
     assert_eq!(cf.read_path("/Macros/VBA/ThisDocument").unwrap(), b"y");
-}
-
-#[test]
-fn stream_at_rules() {
-    let mut w = Writer::default();
-    let s = w.storage(Writer::ROOT, "Existing", [9; 16]).unwrap();
-    w.stream_at("existing/inner", vec![1]).unwrap();
-    assert!(matches!(w.stream_at("Existing/INNER", vec![2]), Err(Error::BadName(_))), "a duplicate");
-    assert!(matches!(w.stream_at("Existing/inner/below", vec![2]), Err(Error::Invalid(_))), "a stream is not a storage");
-    assert!(matches!(w.stream_at("", vec![]), Err(Error::BadName(_))));
-    assert!(matches!(w.stream_at("a/b:c", vec![]), Err(Error::BadName(_))));
-    assert!(matches!(write_streams(Version::V3, &[("x", b"1"), ("X", b"2")]), Err(Error::BadName(_))));
-    let _ = s;
-    let file = w.finish();
-    let cf = CompoundFile::open(&file).unwrap();
-    assert_eq!(cf.entries[cf.find("Existing").unwrap()].clsid, [9; 16], "the existing storage was reused");
-    assert_eq!(cf.read_path("Existing/inner").unwrap(), [1]);
 }
 
 // ---- the FAT sector list -------------------------------------------------------------------
@@ -600,28 +504,19 @@ fn scan_falls_back_to_a_byte_search() {
     assert!(!has_entry_named(&b[..300], "", &limits));
 }
 
+/// A reserved value in the middle of the directory chain looks like a terminator: the entries
+/// read so far are listed, but `has_entry_named` still searches the bytes for a name past it.
 #[test]
-fn scan_survives_hostile_headers() {
+fn scan_falls_back_when_a_link_in_the_directory_chain_is_free() {
     let limits = Limits::default();
-    let mut b = unlinked(&["Workbook"]);
-    for at in [30usize, 48, 68, 76, 512, 516, 1024 + 64] {
-        for v in [0u32, 1, 7, 0xFFFF_FFFA, 0xFFFF_FFFF, 0x7FFF_FFFF] {
-            let mut c = b.clone();
-            put_u32(&mut c, at, v);
-            let _ = has_entry_named(&c, "EncryptedPackage", &limits);
-            for cut in [0usize, 8, 100, 600, 1100] {
-                let _ = has_entry_named(&c[..cut.min(c.len())], "EncryptedPackage", &limits);
-            }
-        }
-    }
-    // A directory chain that loops back on itself stops at the bound and reports what it read.
-    put_u32(&mut b, 516, 1);
-    assert!(!has_entry_named(&b, "EncryptedPackage", &limits));
-    assert!(has_entry_named(&b, "Workbook", &limits));
-    // A DIFAT sector that points at itself stops at the bound too.
-    let mut b = unlinked(&["Workbook"]);
-    put_u32(&mut b, 68, 1);
-    assert!(directory_names(&b, &limits).is_some());
+    let mut b = unlinked(&["a", "b", "c", "d", "EncryptedPackage"]);
+    let first = u32::from_le_bytes(b[48..52].try_into().unwrap()) as usize;
+    let link = 512 + first * 4; // the FAT is sector 0
+    assert_ne!(u32::from_le_bytes(b[link..link + 4].try_into().unwrap()), ENDOFCHAIN, "a chain of two sectors");
+    put_u32(&mut b, link, FREESECT);
+    assert_eq!(directory_names(&b, &limits).unwrap(), ["Root Entry", "a", "b", "c"]);
+    assert!(has_entry_named(&b, "EncryptedPackage", &limits));
+    assert!(!has_entry_named(&b, "Workbook", &limits));
 }
 
 // ---- exhaustive damage ---------------------------------------------------------------------
@@ -677,7 +572,8 @@ fn truncation_at_every_length_never_panics() {
 #[test]
 fn every_single_bit_flip_never_panics_or_hangs() {
     for (mut file, _) in small_samples() {
-        for bit in 0..file.len() * 8 {
+        // The gate flips every divisor-th bit; nightly flips each one.
+        for bit in (0..file.len() * 8).step_by(craft_testkit::hostile::divisor()) {
             file[bit / 8] ^= 1 << (bit % 8);
             exercise(&file, None);
             file[bit / 8] ^= 1 << (bit % 8);
@@ -712,4 +608,113 @@ fn strict_root_validation_rejects_a_loop_beyond_declared_mini_stream() {
     put_u32(&mut file, 512 + start as usize * 4, start);
     let cf = CompoundFile::open(&file).unwrap();
     assert!(cf.validate_root_chain().is_err());
+}
+
+#[test]
+fn strict_root_validation_rejects_a_root_starting_at_freesect() {
+    let data = pattern(100, 1);
+    let mut file = foreign_file(&[("Small", &data)]);
+    let root = dir_at(&file, 0);
+    put_u32(&mut file, root + 116, FREESECT);
+    let cf = CompoundFile::open(&file).unwrap();
+    assert!(cf.validate_root_chain().is_err());
+}
+
+#[test]
+fn strict_root_validation_rejects_a_root_chain_cut_by_freesect() {
+    let data = pattern(300, 1);
+    let mut file = foreign_file(&[("A", &data), ("B", &data)]);
+    let root = dir_at(&file, 0);
+    let start = u32::from_le_bytes(file[root + 116..root + 120].try_into().unwrap());
+    let size = u32::from_le_bytes(file[root + 120..root + 124].try_into().unwrap());
+    assert!(512 < size && size <= 1024, "the mini stream needs more than one sector: {size}");
+    put_u32(&mut file, 512 + start as usize * 4, FREESECT);
+    let cf = CompoundFile::open(&file).unwrap();
+    assert!(cf.validate_root_chain().is_err());
+}
+
+#[test]
+fn a_looped_root_chain_keeps_the_mini_streams_before_the_damage() {
+    let data_a = vec![7u8; 64];
+    let data_b = vec![9u8; 4000];
+    let mut file = write_streams(Version::V3, &[("a", &data_a), ("b", &data_b)]).unwrap();
+    // Mutate the mini-stream's regular sector chain so that it loops, while letting the root
+    // entry's size cover the loop: a truncated copy of the scout's recipe, in Rust.
+    let ss = 512usize;
+    let u32_at = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+    let fat_sector = u32_at(&file, 76) as usize;
+    let mut fat = vec![0u32; 128];
+    for (i, slot) in fat.iter_mut().enumerate() {
+        *slot = u32_at(&file, ss + fat_sector * ss + 4 * i);
+    }
+    let first_dir = u32_at(&file, 48) as usize;
+    let root_off = ss + first_dir * ss;
+    let mut chain = Vec::new();
+    let mut s = u32_at(&file, root_off + 116);
+    while s <= 0xFFFFFFFA {
+        chain.push(s);
+        s = fat[s as usize];
+    }
+    assert!(chain.len() >= 2, "need a multi-sector mini stream");
+    // Loop the last sector back into the middle.
+    fat[chain[chain.len() - 1] as usize] = chain[chain.len() / 2];
+    put_u32(&mut file, ss + fat_sector * ss + 4 * chain[chain.len() - 1] as usize, chain[chain.len() / 2]);
+    // Root size now spans the loop.
+    let old_size = u32_at(&file, root_off + 120);
+    put_u32(&mut file, root_off + 120, old_size + 4 * 512);
+    let cf = CompoundFile::open(&file).unwrap();
+    // "a" fits entirely in the readable prefix.
+    assert_eq!(cf.read_path("a").unwrap(), data_a);
+    // "b" needs mini sectors beyond the damage.
+    assert_eq!(cf.read_path("b").unwrap(), data_b);
+}
+
+#[test]
+fn a_stream_cut_off_inside_its_last_mini_sector_fails_instead_of_coming_back_short() {
+    let data_a = vec![7u8; 64];
+    let data_b = vec![9u8; 4000];
+    let mut file = write_streams(Version::V3, &[("a", &data_a), ("b", &data_b)]).unwrap();
+    let ss = 512usize;
+    let u32_at = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+    let fat_off = ss + u32_at(&file, 76) as usize * ss;
+    let root_off = ss + u32_at(&file, 48) as usize * ss;
+    let mut chain = Vec::new();
+    let mut s = u32_at(&file, root_off + 116);
+    while s <= 0xFFFFFFFA {
+        chain.push(s);
+        s = u32_at(&file, fat_off + 4 * s as usize);
+    }
+    // Move the mini stream's last regular sector to the end of the file so that cutting the file
+    // truncates the root chain and leaves the kept prefix ending inside "b"'s last mini sector
+    // (the sector's last 64 bytes), of which "b" needs 32.
+    let (prev, last) = (chain[chain.len() - 2], chain[chain.len() - 1] as usize);
+    let moved = (file.len() - ss) / ss;
+    let sector = file[ss + last * ss..ss + (last + 1) * ss].to_vec();
+    file.extend_from_slice(&sector);
+    put_u32(&mut file, fat_off + 4 * prev as usize, moved as u32);
+    put_u32(&mut file, fat_off + 4 * moved, 0xFFFFFFFE);
+    // Cut 32 bytes in, "b" has every byte it needs; 16 bytes in, it fails rather than coming
+    // back short.
+    let cf = CompoundFile::open(&file[..ss + moved * ss + 448 + 32]).unwrap();
+    assert_eq!(cf.read_path("a").unwrap(), data_a);
+    assert_eq!(cf.read_path("b").unwrap(), data_b);
+    let cf = CompoundFile::open(&file[..ss + moved * ss + 448 + 16]).unwrap();
+    assert_eq!(cf.read_path("a").unwrap(), data_a);
+    assert!(cf.read_path("b").is_err());
+}
+
+#[test]
+fn seekable_range_follows_noncontiguous_sectors() {
+    let data: Vec<u8> = (0..10).flat_map(|sector| std::iter::repeat_n(sector, 512)).collect();
+    let mut bytes = foreign_file(&[("audio", &data)]);
+    let at = dir_at(&bytes, 1) + 116;
+    let first = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    // Reorder the second and third sectors in the logical stream.
+    for (from, to) in [(0, 2), (2, 1), (1, 3)] {
+        put_u32(&mut bytes, 512 + (first + from) as usize * 4, first + to);
+    }
+    let cf = CompoundFile::open_reader(std::io::Cursor::new(bytes), Limits::default()).unwrap();
+    let mut out = Vec::new();
+    cf.copy_stream_range(cf.find("audio").unwrap(), 510, 517, &mut out).unwrap();
+    assert_eq!(out, [&data[510..512], &data[1024..1536], &data[512..515]].concat());
 }

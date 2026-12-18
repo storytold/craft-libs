@@ -1,5 +1,68 @@
 use super::{Align, Cell, FBlock, Fmt, Para, Rgb, VAlign};
 
+/// Most characters kept of one list level's `\leveltext` (a length, then up to 255 characters).
+pub(super) const MAX_LEVEL_TEXT: usize = 256;
+
+/// One level of an RTF list table (`\listlevel`): whether it is numbered, its number format
+/// (`\levelnfc`), the number of its first item (`\levelstartat`) and its level text as read.
+#[derive(Clone, Debug)]
+pub(super) struct ListLevel {
+    pub(super) ordered: bool,
+    pub(super) format: craft_wordmodel::section::NumFormat,
+    pub(super) start: u32,
+    pub(super) text: String,
+}
+
+impl Default for ListLevel {
+    fn default() -> Self {
+        ListLevel { ordered: true, format: craft_wordmodel::section::NumFormat::Decimal, start: 1, text: String::new() }
+    }
+}
+
+impl ListLevel {
+    /// The number format of an RTF `\levelnfc` code, the MSONFC codes of Word's lists: 0x00 to
+    /// 0x27 in the order of `NumFormat::ALL` (0x17 bullet), 0xFF none, any other decimal.
+    pub(super) fn format_of(nfc: i32) -> craft_wordmodel::section::NumFormat {
+        use craft_wordmodel::section::NumFormat;
+        match nfc {
+            255 => NumFormat::None,
+            0..=0x27 => usize::try_from(nfc).ok().and_then(|i| NumFormat::ALL.get(i)).copied().unwrap_or(NumFormat::Decimal),
+            _ => NumFormat::Decimal,
+        }
+    }
+
+    /// The level text in Word's notation (`%1)`, `(%1)`, `%1.%2.`): the characters its first one
+    /// counts, with the placeholders 0 to 8 as `%1` to `%9`. Empty when the file gave none. A
+    /// length past the characters takes those there, without the `;` that ends the group's text.
+    pub(super) fn word_text(&self) -> String {
+        let mut chars = self.text.chars();
+        let Some(len) = chars.next() else { return String::new() };
+        let mut body: Vec<char> = chars.take(len as usize).collect();
+        if body.len() < len as usize && body.last() == Some(&';') {
+            body.pop();
+        }
+        let mut out = String::new();
+        for c in body {
+            match c as u32 {
+                n @ 0..=8 => out.push_str(&format!("%{}", n + 1)),
+                _ => out.push(c),
+            }
+        }
+        out
+    }
+
+    /// The label the level's paragraphs show, when the file gave its level text: its format and
+    /// text, or its bullet.
+    pub(super) fn label(&self) -> Option<craft_flow::Label> {
+        use craft_wordmodel::section::NumFormat;
+        let text = self.word_text();
+        if text.is_empty() || self.format == NumFormat::None {
+            return None;
+        }
+        Some(craft_flow::Label::of_level(self.format, &text))
+    }
+}
+
 /// Deepest group nesting we track; deeper groups share the innermost state.
 pub(super) const MAX_GROUPS: usize = 512;
 
@@ -17,6 +80,9 @@ pub(super) const MARK_CLOSE: char = '\u{F8F1}';
 
 /// Most sections we read (`\sect`); later breaks end paragraphs only.
 pub(super) const MAX_SECTIONS: usize = 10_000;
+pub(super) const MAX_SECTION_COLUMNS: usize = 45;
+/// Word's 22" page limit, in twips.
+pub(super) const MAX_COLUMN_TWIPS: i32 = 31_680;
 
 // ---------------------------------------------------------------------------------------------
 // Import
@@ -32,6 +98,9 @@ pub(super) enum Dest {
     Info(u8),
     Created,
     ListTable,
+    /// A list level's `\leveltext`: its length, then its characters, a level number placeholder
+    /// as the bytes 0 to 8 (#2085).
+    LevelText,
     ListOverride,
     FldInst,
     Pict,
@@ -126,12 +195,15 @@ pub(super) struct Output {
     pub(super) body: Vec<FBlock>,
     pub(super) para: Para,
     pub(super) para_has: bool,
+    pub(super) bookmark_starts: std::collections::HashMap<String, bool>,
     pub(super) table: Vec<Vec<Cell>>,
     pub(super) row: Vec<Cell>,
     pub(super) cell: Vec<FBlock>,
     pub(super) defs: Vec<CellDef>,
     pub(super) def_cur: CellDef,
     pub(super) row_header: bool,
+    pub(super) row_rtl: bool,
+    pub(super) table_rtl: bool,
     pub(super) rule_pending: bool,
     pub(super) table_rights: Vec<Vec<i32>>,
 }
@@ -163,6 +235,11 @@ pub(super) struct St {
     pub(super) ilvl: u8,
     pub(super) outline: Option<u8>,
     pub(super) pagebb: bool,
+    /// Widow control for this paragraph: `\widctlpar` on, `\nowidctlpar` off, none set
+    /// follows the document-level `\widowctrl` (`w:widowControl`).
+    pub(super) widctlpar: Option<bool>,
+    /// The document-level `\widowctrl`, which `\pard` leaves alone like the other defaults.
+    pub(super) widow_doc: bool,
     pub(super) field: Option<usize>,
     /// Inside a group of shapes (`\shpgrp`), whose members are not read as shapes of their own.
     pub(super) in_shpgrp: bool,
@@ -174,6 +251,9 @@ pub(super) struct St {
     /// described.
     pub(super) borders: craft_wordmodel::props::Borders,
     pub(super) border_side: Option<char>,
+    /// `\chbrdr`: the border words that follow describe a border around the run, not the
+    /// paragraph's. It is character formatting, so `\plain` clears it and `\pard` keeps it.
+    pub(super) ch_brdr: bool,
     pub(super) sb: Option<i32>,
     pub(super) sa: Option<i32>,
     pub(super) sl: Option<i32>,
@@ -203,11 +283,14 @@ impl Default for St {
             ilvl: 0,
             outline: None,
             pagebb: false,
+            widctlpar: None,
+            widow_doc: false,
             field: None,
             in_shpgrp: false,
             cp: None,
             borders: Default::default(),
             border_side: None,
+            ch_brdr: false,
             sb: None,
             sa: None,
             sl: None,
@@ -285,6 +368,12 @@ impl PageGeom {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub(super) struct ColumnSpec {
+    pub(super) width: Option<i32>,
+    pub(super) gap: Option<i32>,
+}
+
 /// Section formatting (`\sectd` resets it): the section's page words (`\pgwsxn`…, over the
 /// document's `\paperw`…), its break, columns, page numbering and title page.
 #[derive(Clone, Debug, Default)]
@@ -293,6 +382,8 @@ pub(super) struct SecFmt {
     pub(super) start: craft_wordmodel::section::SectionStart,
     pub(super) cols: Option<i32>,
     pub(super) colsx: Option<i32>,
+    column_index: Option<usize>,
+    column_specs: Vec<ColumnSpec>,
     pub(super) linebetcol: bool,
     pub(super) pgn_restart: bool,
     pub(super) pgn_start: Option<i32>,
@@ -301,6 +392,16 @@ pub(super) struct SecFmt {
 }
 
 impl SecFmt {
+    pub(super) fn select_column(&mut self, number: Option<i32>) {
+        self.column_index = number.filter(|n| (1..=MAX_SECTION_COLUMNS as i32).contains(n)).map(|n| (n - 1) as usize);
+    }
+
+    pub(super) fn column_mut(&mut self) -> Option<&mut ColumnSpec> {
+        let index = self.column_index?;
+        self.column_specs.resize(self.column_specs.len().max(index + 1), ColumnSpec::default());
+        self.column_specs.get_mut(index)
+    }
+
     /// The section's properties over the document's page (`doc`); headers and footers unset.
     pub(super) fn props(&self, doc: &PageGeom) -> craft_wordmodel::SectionProps {
         let p = &self.page;
@@ -320,10 +421,27 @@ impl SecFmt {
         let mut s = page.section();
         s.start = self.start;
         if let Some(n) = self.cols {
-            s.columns.count = n.clamp(1, 45) as u32;
+            s.columns.count = n.clamp(1, MAX_SECTION_COLUMNS as i32) as u32;
         }
         if let Some(x) = self.colsx {
             s.columns.space = (x as f32 / 20.0).clamp(0.0, 1584.0);
+        }
+        let count = s.columns.count as usize;
+        if count > 1
+            && let Some(specs) = self.column_specs.get(..count)
+        {
+            // The model needs a width for each column. An incomplete definition keeps the
+            // equal layout. An unstated gap uses the section gap, except after the last column.
+            s.columns.widths = specs
+                .iter()
+                .enumerate()
+                .map(|(index, spec)| {
+                    let width = spec.width? as f32 / 20.0;
+                    let gap = spec.gap.map_or_else(|| if index + 1 == count { 0.0 } else { s.columns.space }, |twips| twips as f32 / 20.0);
+                    Some((width, gap))
+                })
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default();
         }
         s.columns.separator = self.linebetcol;
         if self.pgn_restart {
