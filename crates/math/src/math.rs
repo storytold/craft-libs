@@ -505,6 +505,17 @@ fn lin_arg(a: &[MNode], s: &mut String, depth: usize) {
         {
             s.push(' ');
         }
+        // A script right after an item is that item's, so a pre-script is written after a space unless
+        // it opens the argument or follows an operator, as the parser reads it (`a _1^n▒Y`, `)
+        // _1^n▒Y`; `+_1^n▒Y`).
+        if matches!(n, MNode::Script { kind: ScriptKind::Pre, .. })
+            && i > 0
+            && !matches!(&a[i - 1], MNode::Run(r) if r.text.chars().next_back().is_some_and(|c| {
+                crate::math_linear::is_boundary(c) && c != '#' && !crate::math_linear::is_closer(c)
+            }))
+        {
+            s.push(' ');
+        }
         lin_node(n, s, depth + 1);
         // A structure written with a bare last operand (a script, `a/2`, `√2`, `∑▒2`, `sin 2`, `¯2`…)
         // ends at a space: a letter, digit or period after it would join that operand (`a/2` then
