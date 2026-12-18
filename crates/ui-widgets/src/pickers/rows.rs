@@ -18,6 +18,9 @@ pub enum PickListHeading {
     /// A muted caption (`ListRow::caption_head`), as a menu heads its groups, so a heading does not read like an
     /// option. FilmCraft's.
     Caption,
+    /// The muted caption of [`Caption`](Self::Caption) in italics, so a group's title reads as an aside to its
+    /// options. TextureCraft's.
+    ItalicCaption,
 }
 
 impl PickListHeading {
@@ -26,6 +29,7 @@ impl PickListHeading {
         match self {
             PickListHeading::Heading => ListRow::new(label).heading(),
             PickListHeading::Caption => ListRow::new(label).caption_head(),
+            PickListHeading::ItalicCaption => ListRow::new(label).caption_head().italic(true),
         }
     }
 }
