@@ -66,6 +66,8 @@ fn tiny_png() -> Vec<u8> {
 #[test]
 fn every_char_prop_round_trips() {
     let all = CharProps {
+        // Read and written on line breaks only (break_clear.rs); this text has none.
+        break_clear: None,
         style: Some("Strong".into()),
         font: Some("Georgia".into()),
         // Theme slots naming Georgia in the document's theme (set below).
@@ -142,6 +144,7 @@ fn every_char_prop_round_trips() {
             vert_compress: Some(true),
         }),
         link: None,
+        link_location: None,
         link_tooltip: None,
         link_history: None,
         ins: None,
@@ -781,6 +784,151 @@ fn custom_note_mark_stays_in_the_note() {
         assert!(!xml.contains(mark), "{file}: the custom mark became an automatic number: {xml}");
         assert!(xml.contains(r#"<w:t xml:space="preserve">*</w:t>"#), "{file}: {xml}");
     }
+}
+
+/// A note's number is its `w:footnoteRef` / `w:endnoteRef` mark, a run in the note's text (ECMA-376
+/// Part 1 §17.11.13, §17.11.6). A save writes it once: in the paragraph that holds the note's
+/// reference to itself, also when that isn't the note's first paragraph (Enter pressed before the
+/// number, or a table inserted at the start of the note), and at the start of the first paragraph
+/// of a note without one.
+#[test]
+fn a_notes_number_stays_in_the_paragraph_that_holds_it() {
+    let mut d = Document::new();
+    let f = d.add_part(PartKind::Footnote, Vec::new());
+    let e = d.add_part(PartKind::Endnote, Vec::new());
+    let bare = d.add_part(PartKind::Footnote, vec![para_block(Paragraph::with_text("No number.", CharProps::default()))]);
+    let numbered = |kind, id| {
+        let mut p = Paragraph::with_text(" The note.", CharProps::default());
+        p.insert_object(0, InlineObject::NoteRef { kind, id, custom: String::new() }, &CharProps::default()).unwrap();
+        para_block(p)
+    };
+    let mut t = Table::new(1, 1, 200.0);
+    t.rows[0].cells[0].blocks = vec![para_block(Paragraph::with_text("In a cell.", CharProps::default()))];
+    d.parts.get_mut(&f).unwrap().blocks = vec![para_block(Paragraph::new()), numbered(NoteKind::Footnote, f)];
+    d.parts.get_mut(&e).unwrap().blocks = vec![Arc::new(Block::Table(t)), numbered(NoteKind::Endnote, e)];
+    let mut p = Paragraph::with_text("Text", CharProps::default());
+    for (kind, id) in [(NoteKind::Footnote, f), (NoteKind::Endnote, e), (NoteKind::Footnote, bare)] {
+        let end = p.len();
+        p.insert_object(end, InlineObject::NoteRef { kind, id, custom: String::new() }, &CharProps::default()).unwrap();
+    }
+    d.body = vec![para_block(p)];
+
+    let r = rt(&d);
+    // Each paragraph of a note (in tables too): its text, and how many references to the note it holds.
+    let numbers = |id: u32| {
+        let mut out: Vec<(String, usize)> = Vec::new();
+        for b in &r.parts.get(&id).unwrap().blocks {
+            craft_wordmodel::walk::each_para(b, 0, &mut |p| {
+                let own = p.objects.iter().filter(|o| matches!(o, InlineObject::NoteRef { id: n, .. } if *n == id)).count();
+                out.push((p.plain_text(), own));
+            });
+        }
+        out
+    };
+    let notes: Vec<u32> = paras(&r)[0]
+        .objects
+        .iter()
+        .map(|o| match o {
+            InlineObject::NoteRef { id, .. } => *id,
+            o => panic!("{o:?}"),
+        })
+        .collect();
+    assert_eq!(numbers(notes[0]), [(String::new(), 0), (" The note.".into(), 1)], "after an empty paragraph");
+    assert_eq!(numbers(notes[1]), [("In a cell.".into(), 0), (" The note.".into(), 1)], "after a table");
+    assert_eq!(numbers(notes[2]), [("No number.".into(), 1)], "a note without a number of its own");
+}
+
+/// Replacing the number with tracking on leaves one mark in the original text and one in the
+/// final text. Saving just the deleted run would leave no number after accepting the changes.
+#[test]
+fn a_deleted_note_number_does_not_hide_its_replacement() {
+    let mut d = Document::new();
+    d.revisions.push(Revision::new(RevisionKind::Delete, "Editor", ""));
+    d.revisions.push(Revision::new(RevisionKind::Insert, "Editor", ""));
+    let id = d.add_part(PartKind::Endnote, Vec::new());
+    let mark = InlineObject::NoteRef { kind: NoteKind::Endnote, id, custom: String::new() };
+    let mut body = Paragraph::new();
+    body.push_object(mark.clone(), &CharProps::default());
+    d.body = vec![para_block(body)];
+    let numbered = |text, props: CharProps| {
+        let mut p = Paragraph::with_text(text, CharProps::default());
+        p.push_object(mark.clone(), &props);
+        para_block(p)
+    };
+    d.parts.get_mut(&id).unwrap().blocks = vec![
+        para_block(Paragraph::new()),
+        numbered("Old: ", CharProps { del: Some(0), ..Default::default() }),
+        numbered("New number: ", CharProps { ins: Some(1), ..Default::default() }),
+    ];
+
+    let marks = |doc: &Document| {
+        let (id, note) = doc.parts.iter().find(|(_, part)| part.kind == PartKind::Endnote).unwrap();
+        let mut out = Vec::new();
+        for (i, b) in note.blocks.iter().enumerate() {
+            let p = b.as_para().unwrap();
+            for (at, o) in p.objects_with_offsets() {
+                if matches!(o, InlineObject::NoteRef { id: n, .. } if n == id) {
+                    let props = p.props_of_char(at);
+                    out.push((i, at, props.del.is_some(), props.ins.is_some()));
+                }
+            }
+        }
+        out
+    };
+    assert_eq!(marks(&rt(&d)), marks(&d));
+}
+
+/// Rejecting insertions removes both the short-lived mark and the box containing a deleted
+/// mark. Neither can stand in for the original number in the note's own table cell.
+#[test]
+fn a_notes_original_number_survives_transient_marks_and_text_boxes() {
+    let mut d = Document::new();
+    d.revisions.push(Revision::new(RevisionKind::Insert, "Editor", ""));
+    d.revisions.push(Revision::new(RevisionKind::Delete, "Editor", ""));
+    let inserted = CharProps { ins: Some(0), ..Default::default() };
+    let deleted = CharProps { del: Some(1), ..Default::default() };
+    let id = d.add_part(PartKind::Footnote, Vec::new());
+    let mark = InlineObject::NoteRef { kind: NoteKind::Footnote, id, custom: String::new() };
+    let mut body = Paragraph::new();
+    body.push_object(mark.clone(), &CharProps::default());
+    d.body = vec![para_block(body)];
+    let mut old = Paragraph::with_text("Original: ", CharProps::default());
+    old.push_object(mark.clone(), &deleted);
+    let story = d.add_part(PartKind::TextBox, vec![para_block(old.clone())]);
+    let shape = InlineObject::Shape {
+        kind: ShapeKind::TextBox,
+        w: 72.0,
+        h: 36.0,
+        fill: None,
+        stroke: None,
+        stroke_width: 0.0,
+        float: Float::default(),
+        story: Some(story),
+        freeform: None,
+        effects: Default::default(),
+        extra: Default::default(),
+    };
+    let mut p = Paragraph::with_text("Replacement: ", CharProps::default());
+    p.push_object(mark.clone(), &inserted);
+    p.push_object(mark, &CharProps { del: deleted.del, ..inserted.clone() });
+    p.push_object(shape, &inserted);
+    let mut table = Table::new(1, 1, 180.0);
+    table.rows[0].cells[0].blocks = vec![para_block(old)];
+    d.parts.get_mut(&id).unwrap().blocks = vec![para_block(Paragraph::new()), para_block(p), Arc::new(Block::Table(table))];
+
+    let saved = rt(&d);
+    let (id, note) = saved.parts.iter().find(|(_, part)| part.kind == PartKind::Footnote).unwrap();
+    let mut original = Vec::new();
+    for b in &note.blocks {
+        craft_wordmodel::walk::each_para(b, 0, &mut |p| {
+            for (at, o) in p.objects_with_offsets() {
+                if matches!(o, InlineObject::NoteRef { id: n, .. } if n == id) && p.props_of_char(at).ins.is_none() {
+                    original.push(p.plain_text());
+                }
+            }
+        });
+    }
+    assert_eq!(original, ["Original: "]);
 }
 
 /// Read back, a custom mark is plain text at the start of its note. Saving that again put an
@@ -2786,8 +2934,13 @@ fn assert_bibliography_parts(bytes: &[u8]) {
 
     let mut ct_xml = String::new();
     std::io::Read::read_to_string(&mut zip.by_name("[Content_Types].xml").unwrap(), &mut ct_xml).unwrap();
-    assert!(ct_xml.contains("PartName=\"/customXml/item1.xml\""), "{ct_xml}");
-    assert!(ct_xml.contains("PartName=\"/customXml/itemProps1.xml\""), "{ct_xml}");
+    assert!(ct_xml.contains(r#"<Default Extension="xml" ContentType="application/xml"/>"#), "{ct_xml}");
+    assert!(!ct_xml.contains(r#"PartName="/customXml/item1.xml""#), "{ct_xml}");
+    assert!(
+        ct_xml
+            .contains(r#"PartName="/customXml/itemProps1.xml" ContentType="application/vnd.openxmlformats-officedocument.customXmlProperties+xml""#),
+        "{ct_xml}"
+    );
 
     let mut item_xml = String::new();
     std::io::Read::read_to_string(&mut zip.by_name("customXml/item1.xml").unwrap(), &mut item_xml).unwrap();
@@ -3055,6 +3208,50 @@ fn wrap_text_sides_round_trip() {
     assert_eq!(got, sides);
     // A value outside the schema is no side (read as both sides).
     assert_eq!(WrapText::from_ooxml("middle"), None);
+}
+
+#[test]
+fn a_picture_supplies_alt_text_only_when_its_frame_has_no_accessibility_properties() {
+    // The writer normally mirrors the properties. Give the two nodes independent values
+    // in a synthetic package made with our generated PNG, and inspect the first import.
+    let mut doc = Document::new();
+    let media = doc.add_media(tiny_png(), "png");
+    let mut p = Paragraph::new();
+    let pic = InlineObject::Image {
+        media,
+        w: 30.0,
+        h: 20.0,
+        alt: String::new(),
+        float: Float::default(),
+        crop: [0.0; 4],
+        fx: Default::default(),
+        ole: None,
+    };
+    p.insert_object(0, pic, &CharProps::default()).unwrap();
+    doc.body = vec![para_block(p)];
+    let bytes = craft_docx::write(&doc).unwrap();
+    let check = |frame, picture, expected: (&str, &str, bool)| {
+        let mut xml = document_xml(&bytes);
+        for (tag, (attrs, children)) in [("wp:docPr", frame), ("pic:cNvPr", picture)] {
+            let start = xml.find(&format!("<{tag} ")).unwrap();
+            let end = start + xml[start..].find("/>").unwrap() + 2;
+            xml.replace_range(start..end, &format!(r#"<{tag} id="1" name="Picture"{attrs}>{children}</{tag}>"#));
+        }
+        let read = craft_docx::read(&replace_part(&bytes, "word/document.xml", xml.as_bytes())).unwrap();
+        let obj = &paras(&read)[0].objects[0];
+        assert_eq!((obj.alt_text(), obj.frame().unwrap().2.alt.title.as_str(), obj.is_decorative()), expected);
+    };
+    let mark = concat!(
+        r#"<a:extLst><a:ext uri="{C183D7F6-B498-43B3-948B-1728B52AA6E4}">"#,
+        r#"<adec:decorative xmlns:adec="http://schemas.microsoft.com/office/drawing/2017/decorative" val="1"/></a:ext></a:extLst>"#,
+    );
+    let off = mark.replace(r#"val="1""#, r#"val="0""#);
+    let described = (r#" descr="Sand &amp; sea" title="Coast""#, "");
+    check(("", ""), described, ("Sand & sea", "Coast", false));
+    check(("", ""), ("", mark), ("", "", true));
+    check((r#" descr="Map""#, ""), ("", mark), ("Map", "", false));
+    check((r#" descr="""#, ""), described, ("", "", false));
+    check(("", &off), ("", mark), ("", "", false));
 }
 
 #[test]

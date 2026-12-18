@@ -1,6 +1,6 @@
 //! `WindowSystem`: the OS calls the window host makes outside egui (desktop pointer, mouse button, modifier and key
-//! state, pointer warp, monitors). egui-free. `SystemWindows` is the running platform's, `ListingWindows` the running
-//! platform's with the monitors from a listing the app supplies, `FakeSystem` the scripted implementation for tests.
+//! state, monitors). egui-free. `SystemWindows` is the running platform's, `ListingWindows` the running platform's
+//! with the monitors from a listing the app supplies, `FakeSystem` the scripted implementation for tests.
 
 use craft_behavior::Monitor;
 use std::sync::Mutex;
@@ -57,10 +57,24 @@ fn physical_buttons(physical: [bool; 5], swapped: bool) -> HeldButtons {
     held
 }
 
+/// One reading of the desktop pointer.
+#[derive(Clone, Copy, Debug)]
+pub struct DesktopPointer {
+    /// The platform's desktop points, when it can convert the sampled position.
+    pub points: Option<[f32; 2]>,
+    /// Physical desktop pixels, when the platform reports them for the same reading.
+    pub pixels: Option<[f32; 2]>,
+}
+
 /// OS services the multi-window driver reads. Every method runs in the UI's `set_input`, outside every egui lock.
 pub trait WindowSystem: Send + Sync {
     /// The system pointer in desktop points, or `None` where the platform does not tell (Wayland, the web).
     fn desktop_pointer(&self) -> Option<[f32; 2]>;
+
+    /// The pointer in desktop points, with the physical position when available.
+    fn desktop_pointer_sample(&self) -> Option<DesktopPointer> {
+        self.desktop_pointer().map(|points| DesktopPointer { points: Some(points), pixels: None })
+    }
 
     /// Every mouse button down now, or `None` where the platform does not tell. Read while the OS moves a window for a
     /// drag and sends the app no pointer events, and to find a release the window never received.
@@ -83,14 +97,11 @@ pub trait WindowSystem: Send + Sync {
         None
     }
 
-    /// Moves the system pointer to `to` in desktop points. Returns whether the platform moved it.
-    fn warp_pointer(&self, to: [f32; 2]) -> bool;
-
     /// The connected monitors.
     fn monitors(&self) -> Vec<Monitor>;
 }
 
-/// A platform with none of the services: the pointer is unknown, cannot be moved, and no monitors are listed.
+/// A platform with none of the services: the pointer is unknown and no monitors are listed.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoWindows;
 
@@ -111,10 +122,6 @@ impl WindowSystem for NoWindows {
         None
     }
 
-    fn warp_pointer(&self, _: [f32; 2]) -> bool {
-        false
-    }
-
     fn monitors(&self) -> Vec<Monitor> {
         Vec::new()
     }
@@ -122,7 +129,7 @@ impl WindowSystem for NoWindows {
 
 /// The running platform's services. AppKit tells the pointer, the primary button and Cmd on macOS, and Core Graphics
 /// the state of a key (with the `appkit` feature); Windows tells the pointer, the mouse buttons and Ctrl; elsewhere
-/// none is told. It warps no pointer and lists no monitors.
+/// none is told. It lists no monitors.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemWindows;
 
@@ -144,16 +151,21 @@ impl WindowSystem for SystemWindows {
         }
         #[cfg(windows)]
         {
-            // Physical pixels whatever this thread's DPI awareness.
-            let at = winsafe::GetPhysicalCursorPos().ok()?;
-            // 96 DPI is a scale of 1.
-            let scale = craft_win32::dpi_at(at)? as f32 / 96.0;
-            Some([at.x as f32 / scale, at.y as f32 / scale])
+            self.desktop_pointer_sample().and_then(|sample| sample.points)
         }
         #[cfg(not(any(all(feature = "appkit", target_os = "macos"), windows)))]
         {
             None
         }
+    }
+
+    #[cfg(windows)]
+    fn desktop_pointer_sample(&self) -> Option<DesktopPointer> {
+        // Physical pixels whatever this thread's DPI awareness.
+        let at = winsafe::GetPhysicalCursorPos().ok()?;
+        let pixels = [at.x as f32, at.y as f32];
+        let points = craft_win32::dpi_at(at).map(|dpi| pixels.map(|coordinate| coordinate / (dpi as f32 / 96.0)));
+        Some(DesktopPointer { points, pixels: Some(pixels) })
     }
 
     /// AppKit's `pressedMouseButtons` has one bit per button in the order of [`HeldButtons`]'s constants. Windows tells
@@ -228,10 +240,6 @@ impl WindowSystem for SystemWindows {
             let _ = name;
             None
         }
-    }
-
-    fn warp_pointer(&self, _: [f32; 2]) -> bool {
-        false
     }
 
     fn monitors(&self) -> Vec<Monitor> {
@@ -423,6 +431,10 @@ impl WindowSystem for ListingWindows {
         SystemWindows.desktop_pointer()
     }
 
+    fn desktop_pointer_sample(&self) -> Option<DesktopPointer> {
+        SystemWindows.desktop_pointer_sample()
+    }
+
     fn buttons_held(&self) -> Option<HeldButtons> {
         SystemWindows.buttons_held()
     }
@@ -437,10 +449,6 @@ impl WindowSystem for ListingWindows {
 
     fn key_held(&self, name: &str) -> Option<bool> {
         SystemWindows.key_held(name)
-    }
-
-    fn warp_pointer(&self, to: [f32; 2]) -> bool {
-        SystemWindows.warp_pointer(to)
     }
 
     /// The monitors of the last listing that succeeded, listed again once [`RELIST_AFTER`] has passed since the last
@@ -606,8 +614,7 @@ fn from_edges(left: i32, top: i32, right: i32, bottom: i32) -> Option<([i32; 2],
     Some(([left, top], [width, height]))
 }
 
-/// A scripted system: the pointer, the button, modifier and key state and the monitors are set by the test, warps are
-/// recorded.
+/// A scripted system: the pointer, the button, modifier and key state and the monitors are set by the test.
 #[derive(Debug, Default)]
 pub struct FakeSystem {
     state: Mutex<FakeState>,
@@ -615,14 +622,13 @@ pub struct FakeSystem {
 
 #[derive(Debug, Default)]
 struct FakeState {
-    pointer: Option<[f32; 2]>,
+    pointer: Option<DesktopPointer>,
     buttons: Option<HeldButtons>,
     discards: usize,
     command: Option<bool>,
     /// The keys reported down, by name; `None` where the platform does not tell.
     keys: Option<Vec<String>>,
     monitors: Vec<Monitor>,
-    warps: Vec<[f32; 2]>,
 }
 
 impl FakeSystem {
@@ -633,7 +639,12 @@ impl FakeSystem {
 
     /// Sets the desktop pointer.
     pub fn set_pointer(&self, pointer: Option<[f32; 2]>) {
-        self.with(|state| state.pointer = pointer);
+        self.with(|state| state.pointer = pointer.map(|points| DesktopPointer { points: Some(points), pixels: None }));
+    }
+
+    /// Sets the pointer's desktop points and physical pixels from the same reading.
+    pub fn set_pointer_sample(&self, pointer: DesktopPointer) {
+        self.with(|state| state.pointer = Some(pointer));
     }
 
     /// Sets the buttons the test system reports down; `None` where the platform does not tell.
@@ -661,11 +672,6 @@ impl FakeSystem {
         self.with(|state| state.monitors = monitors);
     }
 
-    /// The targets of every warp so far.
-    pub fn warps(&self) -> Vec<[f32; 2]> {
-        self.with(|state| state.warps.clone())
-    }
-
     fn with<R>(&self, f: impl FnOnce(&mut FakeState) -> R) -> R {
         // A poisoned lock still holds consistent plain data.
         let mut guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -675,6 +681,10 @@ impl FakeSystem {
 
 impl WindowSystem for FakeSystem {
     fn desktop_pointer(&self) -> Option<[f32; 2]> {
+        self.desktop_pointer_sample().and_then(|sample| sample.points)
+    }
+
+    fn desktop_pointer_sample(&self) -> Option<DesktopPointer> {
         self.with(|state| state.pointer)
     }
 
@@ -693,14 +703,6 @@ impl WindowSystem for FakeSystem {
 
     fn key_held(&self, name: &str) -> Option<bool> {
         self.with(|state| state.keys.as_ref().map(|keys| keys.iter().any(|key| key == name)))
-    }
-
-    fn warp_pointer(&self, to: [f32; 2]) -> bool {
-        self.with(|state| {
-            state.warps.push(to);
-            state.pointer = Some(to);
-        });
-        true
     }
 
     fn monitors(&self) -> Vec<Monitor> {

@@ -431,13 +431,17 @@ pub struct WindowSizes {
     pub cascade: f32,
 }
 
-/// The offset of a pointer-following tip from the pointer, toward the reading end and down, in logical pixels.
+/// The offset of a pointer-following tip from the pointer, toward the reading end and down, and the gap of one placed at
+/// a corner of the pointer, in logical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PointerTipOffset {
     /// Toward the reading end.
     pub x: f32,
     /// Down.
     pub y: f32,
+    /// From the pointer to a readout placed at one of its corners (above or below, to the left or the right), across
+    /// and up or down alike.
+    pub corner: f32,
 }
 
 /// Lengths of controls that stretch along one axis, in logical pixels.
@@ -592,6 +596,8 @@ pub struct ThumbSizes {
     pub lg: f32,
     /// The picture side of a tile card at zoom 1: the cards of a tile grid.
     pub card: f32,
+    /// The height of a brush preview band across a panel's width: the one height of that role.
+    pub band: f32,
     /// The samples of a thumbnail size choice in a panel's options dialog (Layers, Channels, Paths).
     pub sample: ThumbSamples,
     /// The boxes a fitted thumbnail's picture keeps its own shape in (a Layers panel's layer pictures).

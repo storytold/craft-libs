@@ -912,14 +912,32 @@ impl FontsPanel {
             Pending::InstallFile(_, path) => family.files.iter().find(|f| &f.path == path),
             _ => family.files.first(),
         };
-        let size = match pending {
-            Pending::InstallFile(..) => file.map_or(0, |f| f.size),
-            _ => family.size(),
+        let files: Vec<&FontFile> = match pending {
+            Pending::InstallFile(..) => file.into_iter().collect(),
+            _ => family.files.iter().collect(),
         };
+        // A file with no URL of its own comes from its archive: an archive whose size any of its files gives counts
+        // that size once; the files of one without a size count their own.
+        let archive_only = |f: &FontFile| f.archive.as_ref().filter(|_| c.index.file_urls(family, f).is_empty()).map(|a| a.sha256.clone());
+        let mut sized: HashMap<String, u64> = HashMap::new();
+        for f in &files {
+            if let (Some(sha), Some(n)) = (archive_only(f), f.archive.as_ref().and_then(|a| a.size)) {
+                sized.entry(sha).or_insert(n);
+            }
+        }
+        let mut size: u64 = sized.values().sum();
+        for f in &files {
+            if !archive_only(f).is_some_and(|sha| sized.contains_key(&sha)) {
+                size = size.saturating_add(f.size);
+            }
+        }
         let (source, curated) = source_label(&c.index, family);
         // A curated source's files come through its repository's CDN; a source the user added can point anywhere, so
-        // the prompt names the server.
-        let host = file.filter(|_| !curated).and_then(|f| c.index.file_urls(family, f).first().and_then(|u| url_host(u)).map(str::to_owned));
+        // the prompt names the server: the first URL's, else the archive's.
+        let host = file.filter(|_| !curated).and_then(|f| {
+            let url = c.index.file_urls(family, f).into_iter().next().or_else(|| f.archive.as_ref().map(|a| a.url.clone()))?;
+            url_host(&url).map(str::to_owned)
+        });
         let size = units.file_size(size);
         let args = [("family", family.family.as_str()), ("size", size.as_str()), ("source", source), ("host", host.as_deref().unwrap_or(""))];
         let text = match &host {

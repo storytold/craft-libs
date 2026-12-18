@@ -14,7 +14,7 @@
 //! A measuring run can run as a draft (`draft`): its caller sees its result before it hands anything forward for good,
 //! and a draft taken back leaves the pass as it found it.
 
-use crate::runtime::egui::sizing;
+use crate::runtime::egui::{memory::FastHasher, sizing};
 use crate::runtime::frame::{self, PerViewport};
 use crate::runtime::inputs::Input;
 use crate::runtime::reads::BindKey;
@@ -25,6 +25,7 @@ use smallvec::SmallVec;
 use std::any::{Any, TypeId};
 use std::cell::Cell;
 use std::collections::HashSet;
+use std::hash::BuildHasherDefault;
 use std::sync::{Arc, Mutex};
 
 /// What an entry holds.
@@ -180,7 +181,7 @@ struct Transcript {
 /// The bindings, inherited geometry and framework inputs a measuring run read, behind boundaries too.
 #[derive(Default)]
 struct Read {
-    bindings: HashSet<BindKey>,
+    bindings: HashSet<BindKey, BuildHasherDefault<FastHasher>>,
     app_values: AppValueReads,
     sensed: bool,
 }
@@ -457,7 +458,10 @@ impl Entries {
                     path.push(at);
                 }
             }
-            if scope.boundary {
+            // A boundary stops the change at the bodies outside it, but one between the finding and `body` (a row's
+            // hosted controls, whose least `check_least` found changed) does not: the bodies around `body` hold it
+            // too, and one that kept serving its old transcript of `body` would find the change again in every pass.
+            if scope.boundary && !(body.is_some() && inside) {
                 break;
             }
         }
@@ -2446,6 +2450,10 @@ pub(crate) mod guard {
         ("primitives::textures::loader::Pools", "texture loaders: cache; one per salt, made on first use, and the store's uploads"),
         ("primitives::textures::thumbnails::Hubs", "thumbnails: cache; one per salt, made on first use, and its per-frame render budget"),
         ("fonts::document::Registry", "document faces: cache; a face loads the same whichever run asks, and its repaint request is harmless"),
+        (
+            "fonts::document::Kept",
+            "what document faces' callers remember of the faces they drew: a cache of the registry's ready faces; a measuring run records what its real run draws",
+        ),
         ("runtime::egui::fonts::Providers", "font providers and the served faces: cache; a face is served the same whichever run asks"),
         ("runtime::egui::fonts::Steps", "fonts plugin begin-pass steps: cache; a step added twice runs once"),
         ("runtime::env::InstalledJobs", "the jobs install was given: set once at install, only read after"),

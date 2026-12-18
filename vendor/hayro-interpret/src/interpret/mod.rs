@@ -15,6 +15,7 @@ use crate::shading::Shading;
 use crate::util::{OptionLog, RectExt};
 use crate::x_object::{
     FormXObject, ImageXObject, XObject, draw_form_xobject, draw_image_xobject, draw_xobject,
+    outside_view,
 };
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::content::ops::TypedInstruction;
@@ -148,7 +149,8 @@ pub struct InterpreterSettings {
     /// `simulation` converts process colour to an output intent's CMYK.
     pub plate: Option<crate::color::Plate>,
     /// PdfCraft patch (35): told about each spot ink a paint uses (colours, images, shadings
-    /// and uncoloured patterns), whether or not `plate` is set.
+    /// and uncoloured patterns), whether or not `plate` is set. Patch 107: while it is set, no
+    /// form or image is skipped for lying outside the device's view, so the report covers them all.
     pub ink_sink: Option<crate::color::InkSinkFn>,
     /// PdfCraft patch (73): the steps of JBIG2 decoding a page's images may take between them
     /// ([`hayro_syntax::MAX_PAGE_JBIG2_WORK`] by default). Images past it aren't drawn, nor images
@@ -1062,7 +1064,13 @@ fn interpret_window<'a>(
                     .decoded_cache
                     .for_render(context.settings.preview);
                 let transfer_function = context.get().graphics_state.transfer_function.clone();
-                if let Some(x_object) = resources.get_x_object(x.0).and_then(|s| {
+                // Craft patch (viewport cull): an XObject the device can't show is not decoded or drawn,
+                // except while inks are reported, which lists what the page uses, seen or not.
+                let cull = context.settings.ink_sink.is_none() && device.culls_outside_view();
+                let stream = resources
+                    .get_x_object(x.0)
+                    .filter(|s| !(cull && outside_view(s, context)));
+                if let Some(x_object) = stream.and_then(|s| {
                     XObject::new(
                         &s,
                         &context.settings.warning_sink,

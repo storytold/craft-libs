@@ -28,7 +28,7 @@ pub use craft_i18n::{AgeStyle, Count, Counted, WordRows, WordSet, WordTemplate, 
 use craft_i18n::{CalendarDate, DateFormat, Format};
 use craft_theme::ControlSize;
 pub use craft_ui_macros::EnvValue;
-use egui::{Context, Id, Ui, ViewportId};
+use egui::{Context, Id, Rect, Ui, ViewportId};
 use std::ops::Deref;
 use std::sync::Arc;
 
@@ -140,6 +140,8 @@ pub(crate) struct Flow {
     gap: Option<u32>,
     /// The width bits and content sizing of the `Grid` cell the view takes (`Scoped::view_cell`).
     cell: Option<(u32, bool)>,
+    /// Top relative to the view's room, and height, of the settled grid row its Fill child takes.
+    grid_row: Option<(u32, u32)>,
     /// The bits of the centre and height of the row line a memoized view's children take their slots on
     /// (`Flow::on_line`), so a moved line runs the view.
     line: Option<(u32, u32)>,
@@ -156,13 +158,18 @@ pub(crate) struct ViewLine {
     pub height: Option<f32>,
 }
 
-/// The resolved width of a memoized view's grid cell and whether its content can widen it.
+/// The resolved bounds of a memoized view's grid cell and whether its content can widen it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ViewCell {
+    pub view: Id,
     /// The width resolved for the cell before the view's content runs.
     pub width: f32,
     /// Whether the column lets the child widen its cell.
     pub content: bool,
+    /// Whether this view's known content is one Fill child in the grid's own cell.
+    pub fill: bool,
+    /// The settled row in which a Fill child is placed.
+    pub row: Option<egui::Rangef>,
 }
 
 impl Flow {
@@ -173,9 +180,20 @@ impl Flow {
 
     /// These facts for a view that stands at `start` in the flow of the body around it (`layout::flow_start`), with
     /// `gap` the gap a `Stack` body leaves before it (`Scoped::flow_gap`) and `cell` the width and content sizing of the
-    /// `Grid` cell it takes (`layout::view_cell_width`).
+    /// `Grid` cell it takes (`layout::view_cell`).
     pub(crate) fn in_flow(self, start: Option<bool>, gap: Option<f32>, cell: Option<ViewCell>) -> Flow {
         Flow { start, gap: gap.map(f32::to_bits), cell: cell.map(|cell| (cell.width.to_bits(), cell.content)), ..self }
+    }
+
+    pub(crate) fn grid_row(self, room_top: f32) -> Option<egui::Rangef> {
+        self.grid_row.map(|(offset, height)| {
+            let top = room_top + f32::from_bits(offset);
+            egui::Rangef::new(top, top + f32::from_bits(height))
+        })
+    }
+
+    pub(crate) fn on_grid_row(self, placement: Option<(f32, egui::Rangef)>) -> Flow {
+        Flow { grid_row: placement.map(|(room_top, row)| ((row.min - room_top).to_bits(), (row.max - row.min).to_bits())), ..self }
     }
 
     /// These facts for a view whose direct children take the height `line` of the wrapping row's line it goes on
@@ -222,6 +240,9 @@ pub struct Scoped {
     /// The surface the scope's content sits on: the innermost container surface that paints a fill, set by that
     /// container for its body. The window's background at the root and where a layer starts.
     pub(crate) surface: SurfaceKind,
+    /// The placed rect of the nearest enclosing container whose surface is a panel, in that container's layer space,
+    /// for `Anchor::Panel`. Not part of `key`: it moves whenever a panel resizes, and only a layer that opens reads it.
+    pub(crate) panel_rect: Option<Rect>,
     /// The key of everything above that the style cache depends on.
     #[doc(hidden)]
     pub key: EnvKey,
@@ -357,6 +378,8 @@ pub struct Scoped {
     /// The innermost scrolling body that encloses the scope: a collection under it owns no scroll of its own, and
     /// page and end moves a component leaves untaken go to it.
     pub(crate) scroll_owner: Option<ScrollOwner>,
+    /// The enclosing strip row's reveal geometry.
+    pub(crate) scroll_reveal_row: Option<crate::runtime::lazy::StripRow>,
     /// The enclosing region's fallback collection for unused moves.
     pub(crate) fallback_collection: Option<Id>,
     /// The axes (horizontal, vertical) the innermost scrolling body scrolls on: the room along them is unbounded, so
@@ -563,7 +586,7 @@ pub struct ItemFacts {
     /// Each column's alignment and whether its figures are tabular, from its `ColumnSpec`: a row places its cells'
     /// text by them.
     #[doc(hidden)]
-    pub aligns: Vec<(craft_behavior::ColumnKey, ColumnAlign, bool)>,
+    pub aligns: Vec<(craft_behavior::ColumnKey, ColumnAlign, bool, crate::primitives::Wrap)>,
     /// Where the collection holds a press on the row (`RowState::pressed`).
     #[doc(hidden)]
     pub pressed: Option<RowPressed>,
@@ -645,6 +668,7 @@ impl Scoped {
         self.roving = None;
         self.view_scale = 1.0;
         self.scroll_owner = None;
+        self.scroll_reveal_row = None;
         self.fallback_collection = None;
         self.wheel = WheelScope::Plain;
         self.wheel_area = None;
@@ -660,9 +684,20 @@ impl Scoped {
         self.item_facts = None;
         self.ink = Ink::default();
         self.surface = SurfaceKind::Background;
+        // A panel rect is in its layer's space: a layer's content sees only its own panels.
+        self.panel_rect = None;
         self.footer_slot = None;
         self.inherited_mut().values.set(InBar(false));
         self.inherited_mut().values.set(windows::OnMoveBand(false));
+    }
+
+    /// Keep the outermost fitting row in this strip view as the reveal target, in the view's layer.
+    pub(crate) fn hold_strip_row(&mut self, view: crate::runtime::lazy::View, row: egui::Rect) {
+        if self.scroll_reveal_row.is_none_or(|held| held.owner != view.owner)
+            && let Some(row) = view.reveal_row(row)
+        {
+            self.scroll_reveal_row = Some(row);
+        }
     }
 
     /// Ends the layout room of the enclosing body: its flow grid and content column. The axes the body sizes from its
@@ -735,7 +770,7 @@ impl Scoped {
     /// `fills` is the body's measuring axis for separate content-fill bookkeeping (`layout::view_fill_axis`).
     /// `flow` is the flow the content's direct children go on with (`view_flow`, from `layout::open_view_flow`): they
     /// keep the gap a `Stack` body around the view leaves before it. `cell` is the width and content sizing of the
-    /// `Grid` cell the view takes (`view_cell`, from `layout::view_cell_width`): its direct children take that width,
+    /// `Grid` cell the view takes (`view_cell`, from `layout::view_cell`): its direct children take that width,
     /// widened for their content in a content column. `wrap_line` is the line of a wrapping row the view goes on
     /// (`view_line`, from `layout::view_line`): its direct children take its height while all stay on their first line.
     /// `on_line` says whether they take their own slots on the line of the row around the view
@@ -816,7 +851,7 @@ impl Scoped {
 
     /// The key of everything a memoized view shown in this scope inherits beyond `key` and `flow` (the style inputs and
     /// the flow facts, which its place compares): the scope's state (enabled, read-only, size, glyphs, ink, surface,
-    /// wheel and a bar's area, directions), the containers around it (arena, roving group, view scale, collection item and row, inside
+    /// wheel and a bar's area, directions, the OS), the containers around it (arena, roving group, view scale, collection item and row, inside
     /// label, footer slot, line length, scroll owner), the command chain, motion, the host's formats and date, and every
     /// eagerly keyed app value. Computed and counted once per scope. The flag says whether the key follows every
     /// input it holds (`MemoKey::follows`).
@@ -829,6 +864,9 @@ impl Scoped {
             // the wheel only over what shows now.
             key.feed_hash(&self.wheel_area.map(|area| [area.min.x, area.min.y, area.max.x, area.max.y].map(f32::to_bits)));
             key.feed_hash(&(self.direction, self.text_direction, self.ids_stable));
+            // The OS, which `EnvView::os` reads without subscribing to `Input::Shell`: a measuring replay has no place to
+            // compare `EnvKey`, so a size measured for another OS must not match.
+            key.feed_hash(&self.os);
             key.feed_hash(&(self.arena, self.roving, self.item, self.row, self.scroll_owner.map(|owner| (owner.id, owner.view))));
             // The scale only: a zoom re-measures, a pan moves the settled region, which the layer's transform places.
             key.feed_hash(&self.view_scale.to_bits());
@@ -889,6 +927,7 @@ impl Scoped {
             start: None,
             gap: None,
             cell: None,
+            grid_row: None,
             line: None,
             wrap_line: None,
         }
@@ -1025,6 +1064,7 @@ impl Env {
                 view_version: None,
                 ink: Ink::default(),
                 surface: SurfaceKind::Background,
+                panel_rect: None,
                 size: ControlSize::Md,
                 glyphs: GlyphRole::Control,
                 enabled: true,
@@ -1067,6 +1107,7 @@ impl Env {
                 shown_least: None,
                 measure: None,
                 scroll_owner: None,
+                scroll_reveal_row: None,
                 fallback_collection: None,
                 unbounded: (false, false),
                 room_from_scroll_y: false,
