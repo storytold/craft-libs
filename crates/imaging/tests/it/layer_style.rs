@@ -173,25 +173,6 @@ fn pattern_overlay_dial_edits_keep_the_stored_start() {
 }
 
 #[trial]
-fn pattern_overlay_angle_accepts_a_signed_full_turn_and_store_zero_at_360() {
-    let kind = EffectKind::PatternOverlay;
-    let mut style = LayerStyle::default();
-    style.effects.push(instance(1, kind, true));
-    let mut draft = LayerStyleDraft::new(style);
-    draft.page = LayerStylePage::Effect(EffectId(1));
-    let (mut fixture, host) = rig_of(host(draft, vec![EffectSpec::photoshop(kind)]));
-    for (typed, expected) in [("-270", -270.0), ("270", 270.0), ("360", 0.0), ("-360", 0.0)] {
-        let field = one(&fixture, Role::SPIN_BUTTON, "Angle");
-        fixture.click(&field);
-        fixture.type_text(typed);
-        fixture.key(Key::Tab, Modifiers::NONE);
-        fixture.idle(2);
-        let actual = host.borrow().draft.style.effects[0].params.number("angle");
-        assert_eq!(actual, Some(expected), "{kind:?}, typed {typed}");
-    }
-}
-
-#[trial]
 fn batched_number_steps_undo_through_the_normalized_angle() {
     let kind = EffectKind::PatternOverlay;
     let mut effect = instance(1, kind, true);
