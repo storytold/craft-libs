@@ -1,4 +1,5 @@
-//! OfficeArt as Publisher 2002 and later write it, in a `.pub` file's `Escher/EscherStm` stream.
+//! OfficeArt as Publisher writes it in a `.pub` file's `Escher/EscherStm` stream (observed in files
+//! saved by Publisher 2007 and 2016).
 //! Two things in its layout need a Publisher reader:
 //!
 //! - Between the top-level containers sits a `u32` that no record length counts, a departure from
@@ -11,8 +12,9 @@
 //!
 //! The record framing is otherwise the standard one: the records inside a container, and the delay
 //! stream's BLIPs, are read with [`Records`](crate::record::Records) as for the other formats.
-//! Observed in files saved by Publisher 2007 and 2016; the pub-format notes
-//! (<https://alehel.github.io/pub-format/>, chapter 4) describe both.
+//! Written from the clean-room record in `clean-room/publisher/` (`SPEC.md`, `SPEC-2.md`) alone. That
+//! record observed files saved by Publisher 2007 and 2016 and checked the pub-format notes'
+//! prose (<https://alehel.github.io/pub-format/>, chapter 4) and [MS-ODRAW] against them.
 
 use crate::record::{Rec, u32_at};
 use crate::rt;

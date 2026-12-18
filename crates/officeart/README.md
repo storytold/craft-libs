@@ -8,7 +8,7 @@ Clean-room reader for the Office Drawing records (OfficeArt) that Word's `.doc`,
 | Document | Used for |
 |---|---|
 | [MS-ODRAW] Office Drawing Binary File Formats (Microsoft Open Specifications) | the record header, shape property tables, the BLIP store and its pictures |
-| The pub-format notes (<https://alehel.github.io/pub-format/>, chapter 4), prose only, checked by black-box observation of Publisher 2007 and 2016 ([`clean-room/publisher/`](clean-room/publisher/README.md)) | Publisher's drawing index and client-record layout (`publisher`) |
+| The clean-room record [`clean-room/publisher/`](clean-room/publisher/README.md) (`SPEC.md`, `SPEC-2.md`): black-box observation of Publisher 2007 and 2016, checked against the pub-format notes' prose (<https://alehel.github.io/pub-format/>, chapter 4) and [MS-ODRAW] | Publisher's drawing index and client-record layout (`publisher`), written from the record alone |
 
 ```rust
 use craft_officeart::props::{entries, prop};
@@ -40,7 +40,7 @@ assert!(Records::new(&fopt[..5]).next().is_none());
 - `dib`: a DIB decoded within limits and re-encoded as a PNG, or kept as a BMP placeholder.
 - `wmf`: a WMF's placeable header, which the BLIP store leaves out, rebuilt from the BLIP's
   metafile header.
-- `publisher`: Publisher's `.pub` layout (Publisher 2002 and later): `Drawings` walks an
+- `publisher`: Publisher's `.pub` layout (observed in Publisher 2007 and 2016): `Drawings` walks an
   `EscherStm`'s top level past the drawing index Publisher writes between containers, and `pairs`
   reads the (id, value) pairs of its client anchor, client data and client textbox records.
 
@@ -54,4 +54,5 @@ those readers leave PICT out, and `craft-xls` leaves TIFF out too.
 
 The `publisher` module is clean-room work: one session observed Publisher as a black box and wrote
 [`clean-room/publisher/`](clean-room/publisher/README.md), and a different session wrote the code
-from that record alone. Neither read a Publisher reader or importer.
+from that record (`SPEC.md` and `SPEC-2.md`) alone. The pub-format notes and [MS-ODRAW] reached the
+code only through the record, which cites them. Neither read a Publisher reader or importer.
