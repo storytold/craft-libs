@@ -248,7 +248,8 @@ impl RateControl {
                 // empty and stays empty, and every frame gets whatever one frame interval refills, an I frame no
                 // more than a B frame. So a frame like the recent ones costs at most the maximum rate's share while
                 // the buffer is half full or fuller, and down to half of that as it empties, which settles the
-                // buffer at half full with the stream at the maximum rate. Not before a full second is coded: until
+                // buffer at half full with the stream at the maximum rate. This holds for CBR (whose maximum is its
+                // target, with a one-second buffer) as well as VBR. Not before a full second is coded: until
                 // then the first I frame dominates the recent average, which would hold every clip's opening back.
                 if self.vbv_max_bits_per_frame > 0.0 && self.vbv_size > 0.0 && self.recent_n >= self.fps.max(1.0) {
                     let share = (0.5 + self.vbv_fill / self.vbv_size).min(1.0);
@@ -280,17 +281,19 @@ impl RateControl {
         if self.vbv_size > 0.0 {
             // What the frames of this batch that already have a QP will take is not in `vbv_fill` yet.
             let fill = (self.vbv_fill - self.vbv_pending.iter().sum::<f64>()).max(0.0);
-            // The coefficient of this frame type, or the one the last frame measured if that is higher: when the
-            // picture changes (empty to busy), a type not coded since still carries the old picture's coefficient
-            // and predicts a fraction of the real size.
-            const TYPE_RATIO: [f64; 3] = [1.2, 1.0, 0.85];
-            let borrowed = self.last_c.map(|(last, c)| c * TYPE_RATIO[ti] / TYPE_RATIO[last]).filter(|c| *c > self.coef[ti]);
-            let mut coef = borrowed.unwrap_or(self.coef[ti]);
             // A coefficient measured on a far simpler picture (an empty one) says nothing about this one, and the
             // last frame's is no better until a frame of the new picture is coded, or was measured at a QP far below
             // the one this frame needs. The first frames of the new picture are sized like the first frames of a
             // clip: with no less than the coefficient the encoder starts from.
             let stale = self.stale(ti, cplx);
+            // The coefficient of this frame type; when it is stale (the picture changed from empty to busy and this
+            // type was not coded since, so it predicts a fraction of the real size), the one the last frame
+            // measured, scaled by the ratio between the two frame types, if that is higher. A fresh coefficient is
+            // not replaced: I frames are measured against intra complexity and P and B frames against inter
+            // complexity, so on a still picture the last P frame's coefficient says far too much for a keyframe.
+            const TYPE_RATIO: [f64; 3] = [1.2, 1.0, 0.85];
+            let borrowed = self.last_c.filter(|_| stale).map(|(last, c)| c * TYPE_RATIO[ti] / TYPE_RATIO[last]).filter(|c| *c > self.coef[ti]);
+            let mut coef = borrowed.unwrap_or(self.coef[ti]);
             if stale {
                 coef = coef.max(START_COEF[ti]);
             }
@@ -301,6 +304,8 @@ impl RateControl {
             // buffer is spent over several frames at a QP that rises with each, and not in a handful of frames at
             // the lowest QP followed by frames at the highest. The coefficient follows the QP (a frame costs more
             // than `1 / qscale` says as the QP rises), so a slow rise is also what keeps the predictions right.
+            // The share is of at least 1.25 frames, so below 5 fps (where a quarter second is less than that) a
+            // frame may still take up to 80% of the buffer, as a fresh coefficient allows.
             if ti != 0 {
                 room = room.min(fill / (self.fps * 0.25).max(1.25));
             }
@@ -323,8 +328,9 @@ impl RateControl {
         let c = bits as f64 * q / cplx;
         let n = self.coef_n[ti];
         // The first measurement on a far busier picture replaces the coefficient: averaged with the one from the
-        // empty picture it would predict a fraction of the next frame's size.
-        let w = if n == 0 || self.stale(ti, cplx) { 1.0 } else { 0.35f64.max(1.0 / (n + 1) as f64) };
+        // empty picture it would predict a fraction of the next frame's size. Only the VBV step reads it that way:
+        // a first pass has no buffer and keeps the averaging.
+        let w = if n == 0 || (self.vbv_size > 0.0 && self.stale(ti, cplx)) { 1.0 } else { 0.35f64.max(1.0 / (n + 1) as f64) };
         self.coef_cplx[ti] = cplx;
         self.coef[ti] = self.coef[ti] * (1.0 - w) + c * w;
         self.coef_n[ti] += 1;
@@ -396,7 +402,7 @@ mod tests {
         // it costs. The busy frames cost `cplx / qscale` bits here, less than the model's own starting guess.
         let (fps, max_kbps, buf_kbits) = (24.0, 20_000u32, 40_000u32);
         let mut rc = RateControl::new(RcKind::Abr { kbps: 16_000 }, fps, Some(max_kbps), Some(buf_kbits));
-        let kind = |i: usize| if i % 48 == 0 { SliceType::I } else { SliceType::P };
+        let kind = |i: usize| if i.is_multiple_of(48) { SliceType::I } else { SliceType::P };
         let (empty, busy) = (65_280.0, 35_000_000.0);
         for i in 0..240 {
             let qp = rc.frame_qp(kind(i), empty, i);
@@ -412,6 +418,27 @@ mod tests {
             rc.update(kind(i), qp, busy, bits as u64);
             fill = (fill - bits + refill).min(size);
         }
+    }
+
+    #[test]
+    fn keyframe_in_a_still_picture_does_not_borrow_the_coefficient_of_a_cheap_p_frame() {
+        // On a still picture the P frames are measured against inter complexity and cost almost nothing, so their
+        // coefficient is several times the keyframe's. The buffer is full, and the keyframe takes what its own
+        // coefficient says, not what the last P frame's would.
+        let (fps, max_kbps, buf_kbits) = (24.0, 1_000u32, 2_000u32);
+        let mut rc = RateControl::new(RcKind::Abr { kbps: 800 }, fps, Some(max_kbps), Some(buf_kbits));
+        let (intra, inter) = (400_000.0, 100.0);
+        let mut key_qps = Vec::new();
+        for i in 0..97usize {
+            let (t, cplx, coef) = if i.is_multiple_of(48) { (SliceType::I, intra, 2.0) } else { (SliceType::P, inter, 12.8) };
+            let qp = rc.frame_qp(t, cplx, i);
+            if t == SliceType::I {
+                key_qps.push(qp);
+            }
+            rc.update(t, qp, cplx, (coef * cplx / qp2qscale(qp)) as u64);
+        }
+        assert_eq!(key_qps.len(), 3);
+        assert!(key_qps[2] <= 24.0, "the keyframe in the full buffer was coded at QP {} (first ones: {key_qps:?})", key_qps[2]);
     }
 
     #[test]
