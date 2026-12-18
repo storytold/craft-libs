@@ -47,7 +47,7 @@ pub(crate) fn record_size(ctx: &Context, id: Id, real: Vec2) {
 
 /// The size the body of container `id`, mounted by `mount`, records at step 17 under the container's id: what it took.
 /// A body in an OS window that has not reported its place records nothing, since it laid out in room the OS has not
-/// given.
+/// given. A window not sized by its content opens by this record once its content measured in it (`ViewportHost`).
 pub(crate) fn record_body_size(ctx: &Context, mount: &Mount, id: Id, took: Vec2) {
     if let Mount::Viewport { spec, .. } = mount
         && windows::unplaced(ctx, id, spec.as_ref())

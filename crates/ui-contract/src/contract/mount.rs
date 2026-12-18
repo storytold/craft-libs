@@ -343,9 +343,13 @@ impl Host for FullWindowHost {
 }
 
 /// Whether the OS window of a viewport mount with the fallback layer `fallback` takes its size from the container's
-/// content: one with no placed rect, no default size of a resizable fallback, and not covering the window.
+/// content: one whose fallback asks for it (`Overlay::window_from_content`), unless a placed rect, the default size of
+/// a resizable fallback or covering the window sizes it.
 pub(super) fn window_sized_by_content(fallback: &Overlay) -> bool {
-    fallback.placed.is_none() && !fallback.is_full_window() && !(fallback.fit == overlay::OverlayFit::Resizable && fallback.size.is_some())
+    fallback.window_from_content
+        && fallback.placed.is_none()
+        && !fallback.is_full_window()
+        && !(fallback.fit == overlay::OverlayFit::Resizable && fallback.size.is_some())
 }
 
 /// An OS viewport of the integration; the fallback layer is `LayerHost`. The fallback overlay's rank, key class,
@@ -385,10 +389,20 @@ impl Host for ViewportHost {
         // A full-window container fills its window and has no content size: its window opens at the opener's content
         // size, large enough for a workspace. What its body took is no size for the window: side panels, header and
         // footer are no part of it, and a window sent it shrank by them each pass (photocraft#16595).
-        let measured =
-            || if full_window { Some(ctx.content_rect().size()) } else { layout_memory::read(&ctx, crate::contract::steps::window_size_key(id)) };
+        // A window sized by its content takes the size its measuring run recorded for the window; another opens at
+        // what its body took in the window, once the window reported its place (`steps::record_body_size`).
+        let by_content = window_sized_by_content(&self.overlay);
+        let measured = || {
+            if full_window {
+                Some(ctx.content_rect().size())
+            } else if by_content {
+                layout_memory::read(&ctx, crate::contract::steps::window_size_key(id))
+            } else {
+                layout_memory::read(&ctx, id)
+            }
+        };
         let limits = self.overlay.size_limits;
-        let natural = window_sized_by_content(&self.overlay).then(measured).flatten();
+        let natural = by_content.then(measured).flatten();
         let (least, most) = match natural {
             // A window sized by its content that nothing resizes is fixed at that size, within the overlay's limits: its
             // least and largest size are that size, so the window system offers no resize and no maximize. The OS
@@ -411,10 +425,10 @@ impl Host for ViewportHost {
             id,
             title: title.as_str(),
             // A placed rect is the caller's size for the window, within the window's limits, which the OS would clamp it
-            // to; then a resizable fallback's default size, as the layer takes it; the measured size is for a window
-            // sized by content (`window_sized_by_content`): the whole container as its measuring run sized it from its
-            // content, recorded at step 5 of this pass (`steps::record_window_size`), or a full-window
-            // container's opening size.
+            // to; then a resizable fallback's default size, as the layer takes it; then the measured size: for a window
+            // sized by content (`window_sized_by_content`) the whole container as its measuring run sized it from its
+            // content, recorded at step 5 of this pass (`steps::record_window_size`), for a full-window container its
+            // opening size, and for any other window what its body took in it.
             size: placed
                 .map(|rect| self.overlay.size_limits.clamp(rect.size()))
                 .or(self.overlay.size.filter(|_| self.overlay.fit == overlay::OverlayFit::Resizable))

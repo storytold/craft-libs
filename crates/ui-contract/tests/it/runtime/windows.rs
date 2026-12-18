@@ -2701,10 +2701,10 @@ fn the_os_title_bar_stands_for_a_header_only_in_an_os_framed_window() {
     assert!(header_ran(&layer, WindowChrome::Native), "the layer keeps the header");
 }
 
-/// A window sized by its content opens at its content's size, measured as its fallback layer would take it, and keeps
-/// that size once the OS reports the room it gave the window: it never takes that room.
+/// A window sized by its content sends no size before it has reported its place, so it never opens at what its body
+/// took in room the OS has not given; once it has reported, it takes its content's size.
 #[trial]
-fn a_content_sized_window_opens_at_its_content_size_and_keeps_it_in_the_room_the_os_gives() {
+fn a_content_sized_window_takes_its_content_size_once_it_reported_its_place() {
     const CONTENT: Vec2 = Vec2::new(200.0, 100.0);
     const GIVEN: Vec2 = Vec2::new(400.0, 300.0);
     let windows = Windows::new();
@@ -2715,24 +2715,30 @@ fn a_content_sized_window_opens_at_its_content_size_and_keeps_it_in_the_room_the
             });
         })
     };
+    let sizes = |out: &Out| -> Vec<Vec2> {
+        let sent = out.commands.iter().filter(|(id, _)| *id != ViewportId::ROOT);
+        sent.filter_map(|(_, command)| match command {
+            ViewportCommand::InnerSize(size) => Some(*size),
+            _ => None,
+        })
+        .collect()
+    };
 
     let first = frame();
-    let (window, builder) = first.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("tool")).expect("the window asked to open");
-    let window = *window;
-    let opening = builder.inner_size.expect("the window opens at its content's size");
-    assert!(
-        opening.x >= CONTENT.x && opening.y >= CONTENT.y && opening.x < GIVEN.x && opening.y < GIVEN.y,
-        "the window opens at its content's size: {opening:?}"
-    );
+    let opened = first.builders.iter().filter(|(_, builder)| builder.title.as_deref() == Some("tool"));
+    assert!(opened.clone().count() > 0, "the window asked to open");
+    assert!(opened.clone().all(|(_, builder)| builder.inner_size.is_none()), "the window opens with no size of its own");
+    assert_eq!(sizes(&first), Vec::<Vec2>::new(), "no size goes out before the window reports its place");
 
     let given = Rect::from_min_size(Pos2::new(100.0, 100.0), GIVEN);
     let reported = ViewportInfo { inner_rect: Some(given), outer_rect: Some(given), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() };
     windows.child_info(reported);
-    for _ in 0..3 {
-        frame();
-    }
-    let taken = windows.facts(window).inner_rect.expect("the window has a place").size();
-    assert!((taken - opening).abs().max_elem() < 0.5, "the window keeps its content's size, not the room the OS gave it: {taken:?}, {opening:?}");
+    let sent: Vec<Vec2> = (0..3).flat_map(|_| sizes(&frame())).collect();
+    let taken = sent.last().copied().expect("the window takes a size once it reported its place");
+    assert!(
+        taken.x >= CONTENT.x && taken.y >= CONTENT.y && taken.x < GIVEN.x && taken.y < GIVEN.y,
+        "the window takes its content's size, not the room the OS gave it: {taken:?}"
+    );
 }
 
 /// photocraft#16595: a full-window container in a window of its own keeps the size the window has. Its body takes

@@ -207,7 +207,8 @@ impl<'a> Dialog<'a> {
     #[must_use]
     pub fn viewport(self) -> Self {
         let Mount::Layer(overlay) = self.props.mount.clone() else { return self };
-        let mount = Mount::viewport(overlay);
+        // The window opens at the dialog's content size.
+        let mount = Mount::viewport(overlay.window_from_content());
         Dialog { props: self.props.mount(mount), ..self }
     }
 
