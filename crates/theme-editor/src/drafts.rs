@@ -304,7 +304,8 @@ impl Drafts {
             self.lane(doc).generation.fetch_add(1, Ordering::SeqCst);
         }
         for (&doc, lane) in &self.lanes {
-            if docs.contains(&doc) || lane.removal.load(Ordering::SeqCst) {
+            // A lane someone holds may be making a removal that has already cleared its flag.
+            if docs.contains(&doc) || lane.removal.load(Ordering::SeqCst) || lane.record.try_lock().is_err() {
                 let held = lane.hold(&self.store, doc);
                 lane.let_go(held, &self.store, doc);
             }
