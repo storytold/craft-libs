@@ -357,6 +357,10 @@ pub struct NumberField<'a, V: NumberValue + 'static = Option<f64>> {
     /// value at once, as far as the slider would, and the release closes the slider.
     #[prop]
     popup_slider: Option<RangeInclusive<f64>>,
+    /// Names the popup slider chevron and makes it a keyboard tab stop. Without a name, the chevron uses the
+    /// default label and follows `popup_slider_focus_stop` for keyboard access.
+    #[prop(into)]
+    popup_slider_label: Option<Label>,
     /// Where the popup slider opens: aligned to the field (the default) or as a strip with its opening thumb under
     /// the chevron ([`PopupSliderPlace::UnderThumb`]).
     #[prop]
@@ -646,6 +650,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             preview_presets: false,
             preset_click: PresetClick::Caret,
             popup_slider: None,
+            popup_slider_label: None,
             popup_slider_place: PopupSliderPlace::FieldAligned,
             popup_slider_close_on_enter: false,
             snap_popup_slider: true,
@@ -1201,7 +1206,7 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
             } else {
                 words.slider.clone()
             };
-            chevrons.push((SLIDER, name));
+            chevrons.push((SLIDER, self.popup_slider_label.clone().unwrap_or(name)));
         }
         chevrons
     }
@@ -1667,7 +1672,11 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
             let popup = if *key == PRESETS { "presets" } else { "slider" };
             let part = cx.part(*key, *at).sense(Sense::CLICK | Sense::DRAG | Sense::KEEP_FOCUS).priority(HitPriority::new(HitLevel::Handle, 0));
             // A focus stop of its own takes Enter and Space as a button does, not as the field's text commit.
-            let part = if *key == SLIDER && self.popup_slider_focus_stop { part.focusable().button_keys() } else { part.pointer_only(reason) };
+            let part = if *key == SLIDER && (self.popup_slider_focus_stop || self.popup_slider_label.is_some()) {
+                part.focusable().button_keys()
+            } else {
+                part.pointer_only(reason)
+            };
             part.toggles(popup);
         }
     }

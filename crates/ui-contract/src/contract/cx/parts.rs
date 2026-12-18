@@ -19,6 +19,8 @@ use std::ops::Deref;
 pub struct Toggle {
     pub part: PartRef,
     pub decl: crate::contract::overlay::ToggleDecl,
+    /// Whether this part explicitly requests button key handling.
+    pub button_keys: bool,
     /// The popup's open state after step 9's toggles, which the part's sub-node reports as `expanded`.
     pub open: bool,
 }

@@ -129,6 +129,7 @@ pub(crate) fn register_stops(input: &StopsIn<'_>) -> Vec<Stop> {
             if extras.button_keys {
                 stop.keys = focus::KeyUse::of(craft_behavior::Input::Pointer);
                 stop.text = false;
+                stop.press_only = false;
             }
             let stop = if extras.default_stop { stop.default_stop() } else { stop };
             let stop = if let Some(activate) = extras.activate { stop.activate(activate) } else { stop };

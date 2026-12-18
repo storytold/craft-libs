@@ -5598,3 +5598,77 @@ fn a_strict_field_that_cancels_a_rejected_enter_reports_text_that_is_no_number()
     let (_, reports) = rejected_entered("abc", false);
     assert!(reports.is_empty(), "a field that keeps the rejected draft reports nothing: {reports:?}");
 }
+
+/// A named popup chevron keeps the default for other fields and can be reached and opened with the keyboard.
+#[trial]
+fn popup_slider_chevron_name_defaults_and_can_be_overridden() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::access::name;
+    use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput};
+
+    fn named(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+        NumberField::new("Opacity", data.bind("value", Some(50.0)))
+            .range(0.0..=100.0)
+            .popup_slider(0.0..=100.0)
+            .popup_slider_label("Opacity slider")
+            .show(ui)
+            .into()
+    }
+
+    let mut default = Fixture::story(&Story::new("default_slider", with_slider));
+    default.settle();
+    let button = *default.by_role(Role::BUTTON).first().expect("the default chevron");
+    assert_eq!(name(default.tree(), button.node), Some("Slider"));
+    default.key(Key::Tab, Modifiers::NONE).settle();
+    assert!(default.focused().is_some(), "Tab reaches the field");
+    default.key(Key::ArrowDown, Modifiers::ALT).settle();
+    assert!(!default.by_role(Role::SLIDER).is_empty(), "Alt+Down opens the default slider");
+
+    for key in [Key::Enter, Key::Space] {
+        let mut fixture = Fixture::story(&Story::new("named_slider", named));
+        fixture.settle();
+        let button = *fixture.by_role(Role::BUTTON).first().expect("the named chevron");
+        assert_eq!(name(fixture.tree(), button.node), Some("Opacity slider"));
+        for _ in 0..4 {
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+            if fixture.tree().focused_key() == button.node {
+                break;
+            }
+        }
+        assert_eq!(fixture.tree().focused_key(), button.node, "Tab reaches the named chevron");
+        fixture.key(key, Modifiers::NONE).settle();
+        assert!(!fixture.by_role(Role::SLIDER).is_empty(), "{key:?} opens the slider from the chevron");
+    }
+}
+
+/// A read-only field still exposes its named slider for keyboard inspection.
+#[trial]
+fn read_only_named_slider_is_a_tab_stop() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::{Fixture, Story, StoryData, StoryOutput};
+
+    fn read_only(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+        NumberField::new("Opacity", data.bind("value", Some(50.0)))
+            .range(0.0..=100.0)
+            .popup_slider(0.0..=100.0)
+            .popup_slider_label("Opacity slider")
+            .read_only(true)
+            .show(ui)
+            .into()
+    }
+
+    for key in [Key::Enter, Key::Space] {
+        let mut fixture = Fixture::story(&Story::new("read_only_slider", read_only));
+        fixture.settle();
+        let button = *fixture.by_role(Role::BUTTON).first().expect("the named chevron");
+        for _ in 0..4 {
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+            if fixture.tree().focused_key() == button.node {
+                break;
+            }
+        }
+        assert_eq!(fixture.tree().focused_key(), button.node, "Tab reaches the read-only chevron");
+        fixture.key(key, Modifiers::NONE).settle();
+        assert!(!fixture.by_role(Role::SLIDER).is_empty(), "{key:?} opens the read-only slider");
+    }
+}
