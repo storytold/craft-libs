@@ -19,6 +19,7 @@ const CHUNK: usize = 32 * 1024;
 
 /// The compression envelope, independent of tile compression inside an XCF.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Wrapper {
     Gzip,
     Bzip2,
@@ -56,6 +57,7 @@ impl Wrapper {
 
 /// Independent prefix, retained-output and decoder-memory bounds.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct Limits {
     /// Maximum assembled decoded source, counting the prefix once.
     /// This does not cap a bzip2 decoder's separate decoded-block buffer.
@@ -79,6 +81,7 @@ impl Default for Limits {
 }
 
 /// Unrelated bytes or a source whose inflated XCF signature was recognized.
+#[non_exhaustive]
 pub enum Probe<'a> {
     Unrelated,
     Xcf(Source<'a>),
@@ -87,6 +90,7 @@ pub enum Probe<'a> {
 /// The same XCF recognition, retaining bounded evidence for caller-owned fallback.
 /// Unrelated evidence is provisional and may include a decoder error; no format
 /// other than XCF is claimed or fully decoded here.
+#[non_exhaustive]
 pub enum PrefixProbe<'a> {
     Unrelated { bytes: Cow<'a, [u8]>, error: Option<Error> },
     Xcf(Source<'a>),

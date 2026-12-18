@@ -41,6 +41,7 @@ pub enum SampleOrder {
 /// Caller policy for high-depth historical samples. The spec warns about XCF 7-11;
 /// this reader conservatively offers the same choice for development versions 4-6.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HistoricalOrder {
     /// Preserve existing shared callers' big-endian interpretation.
     #[default]
@@ -52,6 +53,7 @@ pub enum HistoricalOrder {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SampleOptions {
     pub historical_order: HistoricalOrder,
 }
@@ -118,6 +120,7 @@ pub struct SourceDrawable {
 
 /// Whether this tile has stored bytes or comes from an empty level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TileOrigin {
     Stored,
     SynthesizedZero,

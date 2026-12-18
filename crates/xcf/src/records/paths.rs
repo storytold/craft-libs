@@ -7,6 +7,7 @@ pub(crate) mod index;
 
 /// Per-list structural limits; cumulative work and storage use the shared Budget.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct Limits {
     pub paths: usize,
     pub points: usize,

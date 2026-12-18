@@ -60,6 +60,7 @@ pub struct Packet<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum IssueKind {
     InvalidValue,
     PartialRecord,
@@ -74,6 +75,7 @@ pub struct Issue {
 
 /// Per-result record limits. Cumulative work/storage use the caller's shared Budget.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct Limits {
     pub guides: usize,
     pub sample_points: usize,
