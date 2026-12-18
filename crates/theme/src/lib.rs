@@ -67,6 +67,8 @@ mod edit_tests;
 #[cfg(test)]
 mod explain_tests;
 #[cfg(test)]
+mod format_names_tests;
+#[cfg(test)]
 mod format_tests;
 #[cfg(test)]
 mod graph_tests;
