@@ -856,11 +856,19 @@ impl DialogState {
         let holders = editor::holders(env.keymap, &command, &binding);
         let text = if holders.is_empty() {
             env.options.pending_note.as_ref().zip(env.keymap.bindable(&command)).and_then(|(note, b)| note(b, &binding))
-        } else if env.options.conflicts == ConflictMode::Keep {
-            // Accept keeps the chord where it is too (`commit_pending`).
-            Some(fill!(env, chord_is_used_by_label_accept_keeps_both, ("chord", &chord), ("label", &env.holder_labels(&holders))))
         } else {
-            Some(fill!(env, chord_is_used_by_label_accept_takes_it, ("chord", &chord), ("label", &env.holder_labels(&holders))))
+            let used = if env.options.conflicts == ConflictMode::Keep {
+                // Accept keeps the chord where it is too (`commit_pending`).
+                fill!(env, chord_is_used_by_label_accept_keeps_both, ("chord", &chord), ("label", &env.holder_labels(&holders)))
+            } else {
+                fill!(env, chord_is_used_by_label_accept_takes_it, ("chord", &chord), ("label", &env.holder_labels(&holders)))
+            };
+            // The app's own warning for the chord goes on its own lines under the conflict.
+            let note = env.options.conflict_note.as_ref().zip(env.keymap.bindable(&command)).and_then(|(note, b)| note(b, &binding));
+            Some(match note {
+                Some(note) => format!("{used}\n{note}"),
+                None => used,
+            })
         };
         let target = Target::Cell { command, old };
         self.recording = Some(Recording { target: target.clone(), waiting: None, started: true, too_many: false });
