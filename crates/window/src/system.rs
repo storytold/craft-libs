@@ -480,7 +480,7 @@ impl WindowSystem for ListingWindows {
     }
 
     fn desktop_pointer_sample(&self) -> Option<DesktopPointer> {
-        SystemWindows.desktop_pointer_sample()
+        self.inner.desktop_pointer_sample()
     }
 
     fn buttons_held(&self) -> Option<HeldButtons> {
@@ -496,7 +496,7 @@ impl WindowSystem for ListingWindows {
     }
 
     fn key_held(&self, name: &str) -> Option<bool> {
-        SystemWindows.key_held(name)
+        self.inner.key_held(name)
     }
 
     /// The monitors of the last listing that succeeded, listed again once [`RELIST_AFTER`] has passed since the last
@@ -885,6 +885,19 @@ mod tests {
             assert_eq!(names(system.monitors()), ["listed"], "the listing's monitors, not the app's");
             assert_eq!(system.desktop_pointer(), Some([10.0, 20.0]), "the app's services are the ones asked");
             assert_eq!(system.window_states("Craft").and_then(|states| states.maximized), Some(true), "and its window state");
+        }
+
+        /// Every read but the listing itself reaches the app's own system: a self-hosted app's key state and sampled
+        /// pointer are its own, not the platform's.
+        #[test]
+        fn a_listing_over_a_system_reads_that_systems_keys_and_sampled_pointer() {
+            let inner = Arc::new(FakeSystem::new());
+            inner.set_keys_held(Some(&["Space"]));
+            inner.set_pointer(Some([11.0, 22.0]));
+            let system = ListingWindows::timed_over(inner.clone(), || Some(vec![monitor("listed", [0, 0], [800, 600], 1.0)]), Instant::now);
+            assert_eq!(system.key_held("Space"), Some(true), "the app system's held key, not the platform's");
+            assert_eq!(system.key_held("Control"), Some(false), "and its key that is up");
+            assert_eq!(system.desktop_pointer_sample().and_then(|sample| sample.points), Some([11.0, 22.0]), "and its sampled pointer");
         }
 
         /// Placement's many calls a frame share one listing, and a display added since shows up in the first listing
