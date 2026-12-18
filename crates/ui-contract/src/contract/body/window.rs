@@ -115,8 +115,9 @@ pub fn grip_band(tokens: &UiTokens) -> f32 {
 /// On Linux and the BSDs the primary press hands off at once, as Qt's `startSystemMove` on a press, so the pressed
 /// point stays under the pointer. The second press of a double click stays the app's (it maximizes or restores), and so
 /// does a press on a window without the focus, whose move egui-winit drops on X11: both start the move at `DragStart`.
-/// A press hand-off that did not take leaves the app the pointer's motion, and `DragStart` hands the move over again;
-/// one that took keeps the motion with the OS, so no `DragStart` follows.
+/// As at `DragStart`, the window host ends the press once the move is handed over (Linux cannot tell whether the button
+/// is still held), so a hand-off the window manager ignored loses that drag, as one at `DragStart` does: the focus test
+/// is the one egui-winit makes before it asks for the move.
 fn moves_from_press(ctx: &Context, viewport: ViewportId, phase: Option<PressPhase>) -> bool {
     let Some(PressPhase::Down { start, .. }) = phase else { return false };
     let shell = windows::shell_of(ctx, viewport);

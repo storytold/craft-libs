@@ -1,7 +1,7 @@
 //! A title bar in an embedded shell is a picture of a window: it reports its captions and acts on no window. An action
 //! title is a button that reports its activation. A double click on a control in the bar is the control's.
 
-use craft_host::target::{Os, ShellInfo};
+use craft_host::target::{Caps, Os, Runtime, ShellInfo};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Props as _, Role, Show as _};
 use craft_ui::runtime::InstallSpec;
@@ -171,7 +171,9 @@ fn on_linux_a_focused_windows_band_starts_the_move_on_the_press() {
         let layout = craft_window::Layout { left: vec![], right: vec![Caption::Minimize, Caption::Maximize, Caption::Close] };
         let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout });
         let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
-        let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows)).frame(Decision { frame, overridden: None, desktop }));
+        // Linux whatever the host: the hand-off on the press is Linux's.
+        let linux = ShellInfo::default().os(Os::Linux).runtime(Runtime::Native).caps(Caps::native(Os::Linux));
+        let windows = Windows::with(InstallSpec::new(linux, Arc::new(NoWindows)).frame(Decision { frame, overridden: None, desktop }));
         windows.root_info(ViewportInfo { focused: Some(focused), ..ViewportInfo::default() });
         let bar = Cell::new(Rect::NOTHING);
         let pass = |events: Vec<Event>| {
