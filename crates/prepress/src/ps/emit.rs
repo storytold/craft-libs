@@ -819,17 +819,24 @@ fn coverage(geometry: &GradientGeometry, bounds: Rect) -> Option<BezPath> {
         // Two points: nothing is painted.
         return Some(cone);
     }
-    // A radius that hardly changes is a strip; a zero start radius with any change is the wedge
-    // from the start centre, however narrow.
-    if dr.abs() <= 1e-9 * len && *start_radius > 0.0 {
+    // Equal radii sweep a constant-width strip; a nonzero radius change sweeps a wedge from the
+    // apex unless both radii are positive and the radius change across `bounds` stays negligible
+    // in page space (or the apex overflows).
+    let n_scale = (*transform * (*start + n) - *transform * *start).hypot();
+    let max_dr = reach(*start) * (dr.abs() / len);
+    let apex = (dr != 0.0).then(|| *start + dc * (-start_radius / dr)).filter(|a| a.x.is_finite() && a.y.is_finite());
+    let strip = match apex {
+        None => true,
+        Some(_) => *start_radius > 0.0 && *end_radius > 0.0 && max_dr < 0.5 * *start_radius && max_dr * n_scale <= 1e-4,
+    };
+    if strip {
         let d = reach(*start);
         let (r0, a, b) = (*start_radius, *start - u * d, *start + u * d);
         cone.move_to(a - n * r0);
         cone.line_to(b - n * r0);
         cone.line_to(b + n * r0);
         cone.line_to(a + n * r0);
-    } else {
-        let apex = *start + dc * (-start_radius / dr);
+    } else if let Some(apex) = apex {
         let u = if dr > 0.0 { u } else { -u };
         let sin = dr.abs() / len;
         let cos = (1.0 - sin * sin).sqrt();
@@ -990,6 +997,24 @@ mod tests {
         assert!(thin.contains(Point::new(30.0, 0.0)), "along the axis past the start point");
         assert!(!thin.contains(Point::new(30.0, 1.0)) && !thin.contains(Point::new(-30.0, 0.0)));
         assert!(coverage(&radial(0.0, 0.0), bounds).unwrap().is_empty());
+        // A tiny slope in gradient space can still be a visible taper in page space under an
+        // anisotropic transform, so page-space variation keeps the wedge.
+        let page = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let scaled = |start_radius: f64, end_radius: f64| GradientGeometry::Radial {
+            start: Point::new(0.0, 0.0),
+            start_radius,
+            end: Point::new(1e9, 0.0),
+            end_radius,
+            extend: [true, true],
+            transform: Affine::new([1e-7, 0.0, 0.0, 10.0, 0.0, 50.0]),
+        };
+        let from_zero = coverage(&scaled(0.0, 1.0), page).unwrap();
+        assert!(from_zero.contains(Point::new(50.0, 50.0)) && from_zero.contains(Point::new(50.0, 54.0)));
+        assert!(!from_zero.contains(Point::new(50.0, 56.0)));
+        let to_zero = coverage(&scaled(1.0, 0.0), page).unwrap();
+        assert!(to_zero.contains(Point::new(50.0, 54.0)) && !to_zero.contains(Point::new(50.0, 56.0)));
+        let widened = coverage(&scaled(1.0, 1.5), page).unwrap();
+        assert!(widened.contains(Point::new(100.0, 64.0)), "taper reaches y=65 at x=100, beyond a radius-1 strip");
     }
 
     #[test]
