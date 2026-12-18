@@ -4,6 +4,10 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
+#[cfg(all(test, feature = "screen-testing"))]
+#[path = "levels_shift_step_tests.rs"]
+mod levels_shift_step_tests;
+
 use std::sync::Arc;
 
 use craft_behavior::{EditEvent, EditEvents, Mixed};
@@ -241,6 +245,10 @@ impl<'a> LevelsPanel<'a> {
             });
 
             let mut editor = LevelsEditor::new(name, Bind::given(value)).channel(color).stale(stale);
+            // Properties' fields step from the value as it is; the dialog's keep stepping to the next multiple.
+            if !context.is_dialog() {
+                editor = editor.steps_as_is();
+            }
             if let Some(data) = &data {
                 editor = editor.histogram(data);
             }
