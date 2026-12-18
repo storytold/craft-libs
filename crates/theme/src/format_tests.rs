@@ -385,7 +385,7 @@ fn another_schema_version_names_both_versions() {
     v["schema_version"] = json!(2);
     v["light"]["no.such.role"] = json!("#112233");
     assert_eq!(errors(&v), ["schema_version: schema_version 2 is newer than this build reads (1)"]);
-    let Value::Object(raw) = full() else { unreachable!() };
+    let Value::Object(raw) = full() else { panic!("the full fixture is an object") };
     let older = format::check_header(&raw, format::SCHEMA, 2).unwrap_err();
     assert_eq!(older.to_string(), "schema_version: schema_version 1 is older than this build reads (2), and no migration reads it");
     assert!(older.file_level().is_some());
