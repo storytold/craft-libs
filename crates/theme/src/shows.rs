@@ -44,7 +44,7 @@ pub fn where_it_shows(token: ColorToken) -> &'static str {
         T::LineFrame => "frames around thumbnails",
         T::LineMark => "slider ticks and badge rings",
         T::LineGrip => "dock grip dots",
-        T::LineDefaultEdge => "ring around the button Enter presses",
+        T::LineDefaultEdge => "ring around the default button",
         T::LineFocus => "keyboard focus ring",
         T::LineFocusWeak => "quiet outline of a linked view",
         T::AccentIndicator => "check boxes, rings and indicators",

@@ -58,7 +58,7 @@ A theme pins a token by its path in its `light` and `dark` maps ([suite-themes.m
 | `line.grip` | dock grip dots |
 | `line.focus` | keyboard focus ring |
 | `line.focus_weak` | quiet outline of a linked view |
-| `line.default_edge` | ring marking the push button Enter presses |
+| `line.default_edge` | ring around the default button |
 
 ## Accent
 
