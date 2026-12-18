@@ -101,12 +101,14 @@ pub struct Scopes {
     panels: Vec<String>,
     contexts: Vec<String>,
     shares: Vec<(String, String)>,
+    /// The panels shown under a label other than their name: (name, label).
+    labels: Vec<(String, String)>,
     panel_fallthrough: bool,
 }
 
 impl Default for Scopes {
     fn default() -> Scopes {
-        Scopes { panels: Vec::new(), contexts: Vec::new(), shares: Vec::new(), panel_fallthrough: true }
+        Scopes { panels: Vec::new(), contexts: Vec::new(), shares: Vec::new(), labels: Vec::new(), panel_fallthrough: true }
     }
 }
 
@@ -144,6 +146,23 @@ impl Scopes {
             self.panels.push(name.to_string());
         }
         self
+    }
+
+    /// Registers a panel shown as `label`, an English catalog key the editor translates, apart from its name: the
+    /// name stays the scope's id, which bindings and saved shortcuts keep, and the label is what the shortcuts editor
+    /// shows and searches (a panel renamed for its users, as FilmCraft's Script panel is "Lined Script").
+    pub fn with_labelled_panel(mut self, name: &str, label: &str) -> Scopes {
+        self = self.with_panel(name);
+        match self.labels.iter_mut().find(|(n, _)| n == name) {
+            Some((_, l)) => *l = label.to_string(),
+            None => self.labels.push((name.to_string(), label.to_string())),
+        }
+        self
+    }
+
+    /// The label a scope is shown as: the one [`Scopes::with_labelled_panel`] gave it, else its name.
+    pub fn label<'a>(&'a self, name: &'a str) -> &'a str {
+        self.labels.iter().find(|(n, _)| n == name).map_or(name, |(_, l)| l.as_str())
     }
 
     /// Registers a context.
@@ -232,19 +251,21 @@ impl Scopes {
     }
 
     /// [`rank`](Self::rank) for a focus inside nested panels: `outer` lists the panels around the focused one,
-    /// which claim a chord after it and before the panels that share with it. An active context 0, the
-    /// focused panel 1, an enclosing panel 2, a panel sharing with the focused one 3, the application 4,
-    /// any other panel 5 with fallthrough on.
+    /// innermost first, which claim a chord after it and before the panels that share with it. An active
+    /// context 0, the focused panel 1, an enclosing panel 2 plus its place in `outer` (the nearer one first),
+    /// a panel sharing with the focused one 252, the application 253, any other panel 254 with fallthrough on.
     pub fn rank_nested(&self, scope: &Scope, active: &Active, outer: &[&str]) -> Option<u8> {
         let name = scope.as_str();
+        // shortcut: panels nested deeper than 249 rank alike, far past any real dock
+        let enclosing = outer.iter().position(|each| *each == name).map(|at| 2 + u8::try_from(at.min(249)).unwrap_or(249));
         match self.kind_of(name) {
             ScopeKind::Context => active.contexts.contains(&name).then_some(0),
-            ScopeKind::Application => Some(4),
+            ScopeKind::Application => Some(253),
             ScopeKind::Panel => match active.panel {
                 Some(p) if p == name => Some(1),
-                _ if outer.contains(&name) => Some(2),
-                Some(p) if self.shares(p, name) => Some(3),
-                _ => self.panel_fallthrough.then_some(5),
+                _ if enclosing.is_some() => enclosing,
+                Some(p) if self.shares(p, name) => Some(252),
+                _ => self.panel_fallthrough.then_some(254),
             },
         }
     }

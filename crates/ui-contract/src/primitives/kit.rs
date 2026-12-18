@@ -115,6 +115,18 @@ pub enum TickRank {
     Major,
 }
 
+impl TickRank {
+    /// The length of a tick of this rank in a strip `depth` points deep, in points: a major one is as long as the strip
+    /// is deep, the shorter ones have one length whatever the depth.
+    pub const fn length(self, depth: f32) -> f32 {
+        match self {
+            TickRank::Minor => TICK_MINOR,
+            TickRank::Mid => TICK_MID,
+            TickRank::Major => depth,
+        }
+    }
+}
+
 /// The length of a minor tick, in points. The same in every density, as in the apps' rulers.
 const TICK_MINOR: f32 = 3.0;
 
@@ -138,6 +150,31 @@ impl Tick {
     /// A tick at `at` of the length class `rank`.
     pub const fn new(at: f32, rank: TickRank) -> Self {
         Tick { at, rank }
+    }
+
+    /// The ends of this tick's line along `edge` of `rect` in `face`, where [`ticks`] paints it: a minor tick
+    /// `TICK_MINOR` long, a mid one `TICK_MID`, a major one across the whole depth of `rect`. The edge face hangs it
+    /// from `edge`; the centred face centres it on `rect`'s middle line.
+    pub fn span(&self, rect: Rect, edge: TickEdge, face: RulerFace) -> (Pos2, Pos2) {
+        let depth = match edge {
+            TickEdge::Bottom | TickEdge::Top => rect.height(),
+            TickEdge::Left | TickEdge::Right => rect.width(),
+        };
+        let length = self.rank.length(depth);
+        match (face, edge) {
+            (RulerFace::Edge, TickEdge::Bottom) => (pos2(rect.left() + self.at, rect.bottom()), pos2(rect.left() + self.at, rect.bottom() - length)),
+            (RulerFace::Edge, TickEdge::Top) => (pos2(rect.left() + self.at, rect.top()), pos2(rect.left() + self.at, rect.top() + length)),
+            (RulerFace::Edge, TickEdge::Left) => (pos2(rect.left(), rect.top() + self.at), pos2(rect.left() + length, rect.top() + self.at)),
+            (RulerFace::Edge, TickEdge::Right) => (pos2(rect.right(), rect.top() + self.at), pos2(rect.right() - length, rect.top() + self.at)),
+            (RulerFace::Centred, TickEdge::Bottom | TickEdge::Top) => {
+                let (x, y) = (rect.left() + self.at, rect.center().y);
+                (pos2(x, y - length / 2.0), pos2(x, y + length / 2.0))
+            }
+            (RulerFace::Centred, TickEdge::Left | TickEdge::Right) => {
+                let (x, y) = (rect.center().x, rect.top() + self.at);
+                (pos2(x - length / 2.0, y), pos2(x + length / 2.0, y))
+            }
+        }
     }
 }
 
@@ -478,6 +515,22 @@ pub enum GridCrowding {
     Hide,
     /// Doubles the step, at most 32 times, until the lines fit.
     Thin,
+    /// Draws lines down to 1 screen point apart, a faint wash zoomed out (DeckCraft's slide grid), and
+    /// nothing for an axis whose lines come closer.
+    Dense,
+}
+
+/// The smallest step, in screen points, at which a [`GridCrowding::Dense`] grid axis draws.
+const DENSE_STEP: f64 = 1.0;
+
+impl GridCrowding {
+    /// The smallest step, in screen points, at which an axis draws.
+    fn min_step(self) -> f64 {
+        match self {
+            GridCrowding::Hide | GridCrowding::Thin => MIN_STEP,
+            GridCrowding::Dense => DENSE_STEP,
+        }
+    }
 }
 
 /// The lines of one axis: positions along it, in the grid's space.
@@ -490,34 +543,35 @@ pub struct GridAxis {
     pub major: Vec<f64>,
 }
 
-/// The major step an axis draws at `zoom`: `step` when it is at least [`MIN_STEP`] screen points; else, for `Thin`, the
-/// step doubled (at most 32 times) until it is; `None` when the axis draws nothing. Lines and crossings both read it, so
-/// crossings follow what is drawn.
+/// The major step an axis draws at `zoom`: `step` when it is at least the crowding's minimum step in screen points;
+/// else, for `Thin`, the step doubled (at most 32 times) until it is; `None` when the axis draws nothing. Lines and
+/// crossings both read it, so crossings follow what is drawn.
 fn fitted_step(step: f64, zoom: f64, crowding: GridCrowding) -> Option<f64> {
     if !(step.is_finite() && step > 0.0 && zoom.is_finite() && zoom > 0.0) {
         return None;
     }
+    let min = crowding.min_step();
     let mut step = step;
     if crowding == GridCrowding::Thin {
         for _ in 0..MAX_DOUBLINGS {
-            if step * zoom >= MIN_STEP || !step.is_finite() {
+            if step * zoom >= min || !step.is_finite() {
                 break;
             }
             step *= 2.0;
         }
     }
-    (step.is_finite() && step * zoom >= MIN_STEP).then_some(step)
+    (step.is_finite() && step * zoom >= min).then_some(step)
 }
 
 impl GridAxis {
     /// The lines of one axis between `lo` and `hi`: majors every `step` from `origin`, minors between them when the
-    /// minor step is at least [`MIN_STEP`] screen points at `zoom`. An axis whose major step is under `MIN_STEP`
-    /// draws nothing; at most [`MAX_LINES`] lines are given.
+    /// minor step is at least the crowding's minimum step in screen points at `zoom`. An axis whose major step is under
+    /// it draws nothing; at most [`MAX_LINES`] lines are given.
     fn spaced(step: f64, subdivisions: u32, origin: f64, (lo, hi): (f64, f64), zoom: f64, crowding: GridCrowding) -> GridAxis {
         let Some(step) = fitted_step(step, zoom, crowding) else {
             return GridAxis::default();
         };
-        let subdivided = subdivisions > 1 && step / f64::from(subdivisions) * zoom >= MIN_STEP;
+        let subdivided = subdivisions > 1 && step / f64::from(subdivisions) * zoom >= crowding.min_step();
         let pitch = if subdivided { step / f64::from(subdivisions) } else { step };
         let every = if subdivided { i64::from(subdivisions) } else { 1 };
         let (first, last) = (((lo - origin) / pitch).ceil(), ((hi - origin) / pitch).floor());
@@ -648,6 +702,13 @@ impl GridInk {
         self.stroke = stroke;
         self
     }
+
+    /// The resolved major and minor colours, including the default minor tint.
+    pub fn colors(&self, look: &GridLook) -> (Color32, Color32) {
+        let major = self.major.map_or(look.color, |color| color.0);
+        let minor = self.minor.map_or_else(|| major.gamma_multiply(MINOR_SHARE), |color| color.0);
+        (major, minor)
+    }
 }
 
 /// What the lines of a grid read from the tokens: the line colour and width, and the dash and gap lengths.
@@ -669,15 +730,14 @@ impl GridLook {
 
 /// The lines of `grid` as `ink` draws them: minor lines first, then the major ones, each running across
 /// the grid's extent and mapped through its view.
-pub fn grid_lines(tokens: &UiTokens, grid: &GridLines, ink: &GridInk, pixels_per_point: f32) -> Vec<Shape> {
-    grid_lines_with(&GridLook::of(tokens), grid, ink, pixels_per_point)
+pub fn grid_lines(tokens: &UiTokens, grid: &GridLines, ink: &GridInk, pixels_per_point: f32, clip: Rect) -> Vec<Shape> {
+    grid_lines_with(&GridLook::of(tokens), grid, ink, pixels_per_point, clip)
 }
 
-/// [`grid_lines`] from a look read earlier.
-pub fn grid_lines_with(look: &GridLook, grid: &GridLines, ink: &GridInk, pixels_per_point: f32) -> Vec<Shape> {
+/// [`grid_lines`] from a look read earlier. Dashed lines are dashed only where `clip` shows them.
+pub fn grid_lines_with(look: &GridLook, grid: &GridLines, ink: &GridInk, pixels_per_point: f32, clip: Rect) -> Vec<Shape> {
     let Some(extent) = grid.extent else { return Vec::new() };
-    let major = ink.major.map_or(look.color, |color| color.0);
-    let minor = ink.minor.map_or_else(|| major.gamma_multiply(MINOR_SHARE), |color| color.0);
+    let (major, minor) = ink.colors(look);
     let screen = |x: f64, y: f64| match &grid.view {
         Some(view) => view.to_screen(kurbo::Point::new(x, y)),
         None => pos2(x as f32, y as f32),
@@ -689,7 +749,9 @@ pub fn grid_lines_with(look: &GridLook, grid: &GridLines, ink: &GridInk, pixels_
         for (a, b) in ends {
             match ink.stroke {
                 GridStroke::Solid => shapes.extend(Rule::shapes(&RuleLook { color, width: look.width }, a, b, pixels_per_point)),
-                GridStroke::Dashed => shapes.extend(dashed(&[a, b], Dashes::new(look.dash, look.gap), look.width.points(pixels_per_point), color)),
+                GridStroke::Dashed => {
+                    shapes.extend(dashed(&[a, b], Dashes::new(look.dash, look.gap), look.width.points(pixels_per_point), color, clip))
+                }
                 GridStroke::Dots => shapes.extend(Rule::dotted(&RuleLook { color, width: look.width }, a, b, look.gap, pixels_per_point)),
             }
         }
@@ -697,39 +759,14 @@ pub fn grid_lines_with(look: &GridLook, grid: &GridLines, ink: &GridInk, pixels_
     shapes
 }
 
-/// The tick marks of `ticks` along `edge` of `rect` that `clip` shows, `stroke.thin` lines of `text.faint`: minor ones
-/// `TICK_MINOR` long, mid ones `TICK_MID`, major ones across the whole depth of `rect`. The edge
-/// face hangs them from `edge`; the centred face centres them on `rect`'s middle line (`rect` is then the face's bar).
+/// The tick marks of `ticks` along `edge` of `rect` that `clip` shows, `stroke.thin` lines of `text.faint`, each where
+/// [`Tick::span`] puts it (`rect` is the centred face's bar).
 pub fn ticks(tokens: &UiTokens, rect: Rect, edge: TickEdge, face: RulerFace, ticks: &[Tick], clip: Rect, pixels_per_point: f32) -> Vec<Shape> {
     let look = RuleLook { color: rgba_color(tokens.color.text.faint), width: RuleWidth::Points(tokens.stroke.thin) };
-    let depth = match edge {
-        TickEdge::Bottom | TickEdge::Top => rect.height(),
-        TickEdge::Left | TickEdge::Right => rect.width(),
-    };
     ticks
         .iter()
         .filter_map(|tick| {
-            let length = match tick.rank {
-                TickRank::Minor => TICK_MINOR,
-                TickRank::Mid => TICK_MID,
-                TickRank::Major => depth,
-            };
-            let (from, to) = match (face, edge) {
-                (RulerFace::Edge, TickEdge::Bottom) => {
-                    (pos2(rect.left() + tick.at, rect.bottom()), pos2(rect.left() + tick.at, rect.bottom() - length))
-                }
-                (RulerFace::Edge, TickEdge::Top) => (pos2(rect.left() + tick.at, rect.top()), pos2(rect.left() + tick.at, rect.top() + length)),
-                (RulerFace::Edge, TickEdge::Left) => (pos2(rect.left(), rect.top() + tick.at), pos2(rect.left() + length, rect.top() + tick.at)),
-                (RulerFace::Edge, TickEdge::Right) => (pos2(rect.right(), rect.top() + tick.at), pos2(rect.right() - length, rect.top() + tick.at)),
-                (RulerFace::Centred, TickEdge::Bottom | TickEdge::Top) => {
-                    let (x, y) = (rect.left() + tick.at, rect.center().y);
-                    (pos2(x, y - length / 2.0), pos2(x, y + length / 2.0))
-                }
-                (RulerFace::Centred, TickEdge::Left | TickEdge::Right) => {
-                    let (x, y) = (rect.center().x, rect.top() + tick.at);
-                    (pos2(x - length / 2.0, y), pos2(x + length / 2.0, y))
-                }
-            };
+            let (from, to) = tick.span(rect, edge, face);
             clip.intersects(Rect::from_two_pos(from, to)).then(|| Rule::shapes(&look, from, to, pixels_per_point))
         })
         .flatten()
@@ -754,11 +791,76 @@ pub fn outline_with(halo: Stroke, line: Stroke, shapes: &[PaintShape]) -> Vec<Sh
     halos.chain(shapes.iter().flat_map(|shape| stroked(shape, line))).collect()
 }
 
-/// A dashed line along `points` in `color`, `width` thick, with the lengths and phase of `pattern`. The pattern
-/// continues across the segments; the corners are not closed. The one dashed-line implementation: `Draw::dashed` and
-/// the painter's `dashed` call it.
-pub fn dashed(points: &[Pos2], pattern: Dashes, width: f32, color: Color32) -> Vec<Shape> {
-    Shape::dashed_line_with_offset(points, Stroke::new(width, color), &[pattern.dash], &[pattern.gap], pattern.phase)
+/// A dashed line along `points` in `color`, `width` thick, with the lengths and phase of `pattern`: the first dash
+/// starts `pattern.phase` along the path (a negative phase starts the pattern before the path). The pattern
+/// continues across the segments; the corners are not closed. Only the part inside `clip` grown by one period is
+/// dashed, so a line that runs far out of view costs what its visible part does; the dashes are placed by the
+/// distance from the path's start, so the clip never moves a visible dash. A dash of no length draws nothing. The one
+/// dashed-line implementation: `Draw::dashed` and the painter's `dashed` call it.
+pub fn dashed(points: &[Pos2], pattern: Dashes, width: f32, color: Color32, clip: Rect) -> Vec<Shape> {
+    let stroke = Stroke::new(width, color);
+    let dash = f64::from(pattern.dash);
+    let gap = f64::from(pattern.gap.max(0.0));
+    let period = dash + gap;
+    if !(dash > 0.0 && period.is_finite()) {
+        return Vec::new();
+    }
+    let phase = if pattern.phase.is_finite() { f64::from(pattern.phase) } else { 0.0 };
+    let view = clip.expand(period as f32);
+    let mut shapes = Vec::new();
+    // Distance along the path to the start of the segment, in f64 so a start far out of view keeps the phase exact.
+    let mut start = 0.0_f64;
+    for pair in points.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let length = f64::from((b - a).length());
+        if !(length > 0.0 && length.is_finite()) {
+            continue;
+        }
+        if let Some((t0, t1)) = segment_in_rect(a, b, view) {
+            let at = |s: f64| a + (b - a) * ((s - start) / length) as f32;
+            let (s0, s1) = (start + f64::from(t0) * length, start + f64::from(t1) * length);
+            // The start of the dash whose period holds `s0`, which may lie before it; no dash starts before a
+            // phase of zero or more.
+            let period_nr = ((s0 - phase) / period).floor();
+            let period_nr = if phase >= 0.0 { period_nr.max(0.0) } else { period_nr };
+            let mut s = phase + period_nr * period;
+            while s < s1 {
+                let (from, to) = (s.max(s0), (s + dash).min(s1));
+                if to > from {
+                    shapes.push(Shape::line_segment([at(from), at(to)], stroke));
+                }
+                s += period;
+            }
+        }
+        start += length;
+    }
+    shapes
+}
+
+/// The part of the segment `a`-`b` inside `rect`, as the fractions of the way from `a` where it enters and leaves;
+/// `None` when the segment misses `rect`.
+fn segment_in_rect(a: Pos2, b: Pos2, rect: Rect) -> Option<(f32, f32)> {
+    let d = b - a;
+    let (mut t0, mut t1) = (0.0_f32, 1.0_f32);
+    for (p, q) in [(-d.x, a.x - rect.min.x), (d.x, rect.max.x - a.x), (-d.y, a.y - rect.min.y), (d.y, rect.max.y - a.y)] {
+        if p == 0.0 {
+            // Parallel to this edge: inside its half-plane or wholly out.
+            if q < 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let r = q / p;
+        if p < 0.0 {
+            t0 = t0.max(r);
+        } else {
+            t1 = t1.min(r);
+        }
+        if t0 > t1 {
+            return None;
+        }
+    }
+    Some((t0, t1))
 }
 
 /// Longer than any line that fits the view: only its part in view is dashed.
@@ -1017,7 +1119,7 @@ impl ContentPainterCx<'_> {
 
     /// Paints the lines of `grid` in `ink`; see [`grid_lines`].
     pub fn grid_lines(&self, grid: &GridLines, ink: &GridInk) {
-        self.painter.extend(grid_lines(self.tokens, grid, ink, self.ppp()));
+        self.painter.extend(grid_lines(self.tokens, grid, ink, self.ppp(), self.painter.clip_rect()));
     }
 
     /// Paints the checkerboard `checker` over `rect` with corners of `radius`. It shows through data, so it paints as
@@ -1048,7 +1150,7 @@ impl ContentPainterCx<'_> {
 
     /// Paints a dashed line along `points`; see [`dashed`].
     pub fn dashed(&self, points: &[Pos2], pattern: Dashes, width: StrokeWidth, color: Color32) {
-        self.painter.extend(dashed(points, pattern, width.points(self.tokens, self.ppp()), color));
+        self.painter.extend(dashed(points, pattern, width.points(self.tokens, self.ppp()), color, self.painter.clip_rect()));
     }
 
     /// Paints marching ants along `points`, shifted `phase` points; see [`marching_ants`].

@@ -186,6 +186,19 @@ fn run_to(
     out: &mut dyn Write,
     update: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
+    run_writing(root, args, limits, lock_at, out, update, &craft_atomic::atomic_write)
+}
+
+/// [`run_to`] that writes `Cargo.toml` and `Cargo.lock` with `write`.
+fn run_writing(
+    root: &Path,
+    args: &[&str],
+    limits: &Limits,
+    lock_at: Option<&[PathBuf]>,
+    out: &mut dyn Write,
+    update: impl FnOnce() -> Result<(), String>,
+    write: &Writer,
+) -> Result<(), String> {
     let new = match args {
         [] => None,
         ["set", new] => Some(*new),
@@ -212,9 +225,9 @@ fn run_to(
     }
     let lock_path = root.join("Cargo.lock");
     let lock = read_lock(&lock_path, limits.max_lock_bytes)?;
-    write_file(&manifest, updated.as_bytes())?;
+    write_with(write, &manifest, updated.as_bytes())?;
     if let Err(e) = update() {
-        return Err(restore(&manifest, &text, &old, &lock_path, lock.as_deref(), e));
+        return Err(restore(write, &manifest, &text, &old, &lock_path, lock.as_deref(), e));
     }
     say(out, &format!("version: {old} -> {new}"))
 }
@@ -295,12 +308,12 @@ fn say(out: &mut dyn Write, line: &str) -> Result<(), String> {
 }
 
 /// Puts `Cargo.toml` and `Cargo.lock` back after `cargo update` failed with `error`.
-fn restore(manifest: &Path, text: &str, old: &str, lock_path: &Path, lock: Option<&[u8]>, error: String) -> String {
-    let mut msg = match write_file(manifest, text.as_bytes()) {
+fn restore(write: &Writer, manifest: &Path, text: &str, old: &str, lock_path: &Path, lock: Option<&[u8]>, error: String) -> String {
+    let mut msg = match write_with(write, manifest, text.as_bytes()) {
         Ok(()) => format!("{error}; Cargo.toml restored to {old}"),
         Err(r) => format!("{error}; could not restore Cargo.toml: {r}"),
     };
-    if let Err(r) = put_lock_back(lock_path, lock) {
+    if let Err(r) = put_lock_back_with(write, lock_path, lock) {
         msg.push_str(&format!("; could not restore Cargo.lock: {r}"));
     }
     msg
@@ -316,8 +329,13 @@ fn read_lock(path: &Path, max: u64) -> Result<Option<Vec<u8>>, String> {
 
 /// Writes `lock` to `path`, or removes the file when `lock` is `None`.
 fn put_lock_back(path: &Path, lock: Option<&[u8]>) -> Result<(), String> {
+    put_lock_back_with(&craft_atomic::atomic_write, path, lock)
+}
+
+/// [`put_lock_back`] that writes with `write`.
+fn put_lock_back_with(write: &Writer, path: &Path, lock: Option<&[u8]>) -> Result<(), String> {
     match lock {
-        Some(bytes) => write_file(path, bytes),
+        Some(bytes) => write_with(write, path, bytes),
         None => match std::fs::remove_file(path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!("remove {}: {e}", path.display())),
             _ => Ok(()),
@@ -341,10 +359,21 @@ fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// Replaces `path` atomically: a half-written root manifest breaks every build in the workspace.
-fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    craft_atomic::atomic_write(path, bytes).map_err(|e| format!("write {}: {e}", path.display()))
+/// Writes `bytes` to `path` with `write`, which replaces it atomically: a half-written root manifest
+/// breaks every build in the workspace. A write that put the file in place and only failed to flush
+/// its folder counts as written and prints a warning, so the step after it still runs.
+fn write_with(write: &Writer, path: &Path, bytes: &[u8]) -> Result<(), String> {
+    match write(path, bytes) {
+        Err(e) if craft_atomic::written_but_not_flushed(&e) => {
+            crate::note(format_args!("warning: {e}"));
+            Ok(())
+        }
+        result => result.map_err(|e| format!("write {}: {e}", path.display())),
+    }
 }
+
+/// An atomic file write: [`craft_atomic::atomic_write`] outside tests.
+type Writer = dyn Fn(&Path, &[u8]) -> io::Result<()>;
 
 /// Refreshes the workspace members' entries in `Cargo.lock`, without upgrading dependencies.
 fn update_lock(root: &Path, cargo_program: &OsStr, max_lock_bytes: u64) -> Result<(), String> {
@@ -759,6 +788,79 @@ mod tests {
         });
         assert!(err.is_err());
         assert!(!lock.exists());
+    }
+
+    /// A file system whose folder flush fails, so every write is in place but reported as not flushed.
+    struct NoDirSync;
+
+    impl craft_atomic::AtomicFs for NoDirSync {
+        fn create_new(&self, path: &Path, permissions: craft_atomic::NewFilePermissions) -> io::Result<File> {
+            craft_atomic::RealFs.create_new(path, permissions)
+        }
+        fn sync(&self, file: &File) -> io::Result<()> {
+            craft_atomic::RealFs.sync(file)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            craft_atomic::RealFs.rename(from, to)
+        }
+        fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+            craft_atomic::RealFs.hard_link(from, to)
+        }
+        fn remove(&self, path: &Path) -> io::Result<()> {
+            craft_atomic::RealFs.remove(path)
+        }
+        fn sync_dir(&self, _: &Path) -> io::Result<()> {
+            Err(io::Error::other("folder flush failed"))
+        }
+        fn set_permissions(&self, file: &File, perms: std::fs::Permissions) -> io::Result<()> {
+            craft_atomic::RealFs.set_permissions(file, perms)
+        }
+        #[cfg(unix)]
+        fn set_group(&self, file: &File, gid: u32) -> io::Result<()> {
+            craft_atomic::RealFs.set_group(file, gid)
+        }
+    }
+
+    #[test]
+    fn a_write_that_only_misses_the_folder_flush_still_updates_the_lock() {
+        let write = |path: &Path, bytes: &[u8]| craft_atomic::atomic_write_custom(&NoDirSync, craft_atomic::RenameRetry::platform(), path, bytes);
+        let dir = workspace(MANIFEST, Some("old lock\n"));
+        let ran = Cell::new(false);
+        let result = run_writing(
+            dir.path(),
+            &["set", "2.0.0"],
+            &Limits::default(),
+            Some(&[test_lock_dir(dir.path())]),
+            &mut Vec::new(),
+            || {
+                ran.set(true);
+                Ok(())
+            },
+            &write,
+        );
+        assert_eq!(result, Ok(()));
+        assert!(ran.get(), "the lock update did not run");
+        assert_eq!(read(&file(dir.path(), "Cargo.toml").unwrap()).unwrap(), "2.0.0");
+
+        // A failed update restores both files through the same writes.
+        let dir = workspace(MANIFEST, Some("old lock\n"));
+        let lock = dir.path().join("Cargo.lock");
+        let result = run_writing(
+            dir.path(),
+            &["set", "2.0.0"],
+            &Limits::default(),
+            Some(&[test_lock_dir(dir.path())]),
+            &mut Vec::new(),
+            || {
+                std::fs::write(&lock, "half-updated lock").unwrap();
+                Err("cargo update failed".into())
+            },
+            &write,
+        );
+        let err = result.unwrap_err();
+        assert!(err.ends_with("restored to 0.1.0"), "{err}");
+        assert_eq!(file(dir.path(), "Cargo.toml").as_deref(), Some(MANIFEST));
+        assert_eq!(file(dir.path(), "Cargo.lock").as_deref(), Some("old lock\n"));
     }
 
     #[test]

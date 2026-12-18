@@ -4,17 +4,119 @@ use super::BodyHooks;
 use super::inherit::own_surface;
 use super::placement::overlay_of;
 use super::regions::rect_of;
+use super::view::ContainerPass;
 use crate::contract::cx::CxCore;
-use crate::contract::{Container, ContainerProps, Cx, Scroll};
+use crate::contract::{ContainerProps, PastEnd, Scroll};
 use crate::primitives::{HiddenContent, ScrollBar};
 use crate::runtime::egui::pass;
 use crate::runtime::egui::{repaint, sizing};
 use crate::runtime::env::Env;
 use crate::runtime::lazy;
 use crate::runtime::pass_state;
-use crate::style::{SurfaceKind, UiTokens, scroll_bar_look, surface_style};
+use crate::style::{ScrollBarRest, SurfaceKind, UiTokens, scroll_bar_look, scroll_bar_thickness, surface_style};
 use craft_behavior::{Axis, PartKey, ScrollPos, ScrollSpan};
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2};
+use std::sync::Arc;
+
+impl crate::contract::cx::BodyCx<'_> {
+    /// Of the keyed `Lazy` children, the index in `keys` of the one holding the view's start edge (the last at the end of
+    /// the range), read from the run's own record of where it placed them.
+    /// `None` when none of `keys` has a recorded start, and for a container that does not scroll.
+    pub fn child_at_view_start<K: std::hash::Hash>(&self, keys: &[K]) -> Option<usize> {
+        let ctx = self.memory.ctx();
+        let state = crate::runtime::memory::MemoryStage::peek_session::<ScrollState>(ctx, crate::runtime::memory::sub(self.container, "scroll"));
+        let starts = &state.starts;
+        let along: fn(Vec2) -> f32 = if starts.horizontal { |at| at.x } else { |at| at.y };
+        let position = scroll_position(ctx, self.container);
+        let offset = if starts.horizontal { position.x } else { position.y } as f32;
+        let extent = if starts.horizontal { state.extent.0 } else { state.extent.1 };
+        // At the end of the range a child that starts past the largest offset can never reach the view's start: the
+        // last child holds it there.
+        let most = (extent - along(starts.view)).max(0.0);
+        // Content that fits has no end to reach: its first child holds the view's start.
+        let at_end = most > lazy::ANCHOR_SLACK && offset >= most - lazy::ANCHOR_SLACK;
+        let wanted: egui::IdMap<usize> =
+            keys.iter().enumerate().map(|(index, key)| (lazy::lazy_child(self.container, lazy::lazy_key(key)), index)).collect();
+        starts
+            .content_starts()
+            .filter_map(|(id, at)| wanted.get(&id).map(|&index| (index, along(at))))
+            .filter(|(_, start)| at_end || *start <= offset + lazy::ANCHOR_SLACK)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(index, _)| index)
+    }
+
+    /// Where the container's own scroll area is: a queued jump's offset, else the offset shown. A pure read.
+    pub fn scroll_position(&self) -> ScrollPos {
+        scroll_position(self.memory.ctx(), self.container)
+    }
+}
+
+/// Whether the scroll area of the scrolling body `owner` glides to a revealed `Lazy` child (`Lazy::reveal`), from the
+/// pass that takes the reveal, before the glide has its aim, to the pass whose offset reaches it. A move of the area's
+/// own ends the glide in the pass that takes the move. A pure read.
+pub(crate) fn gliding(ctx: &Context, owner: Id) -> bool {
+    crate::runtime::memory::MemoryStage::peek_session::<ScrollState>(ctx, crate::runtime::memory::sub(owner, "scroll")).glide.is_some()
+}
+
+/// Where the keyed children of a scroll area started in the last real run that laid its content out, from the
+/// content's start, with the view that run showed: the area's record for `BodyCx::child_at_view_start` and the room
+/// past the end (`PastEnd`) of a measuring run.
+#[derive(Clone, Debug, Default)]
+pub(super) struct ChildStarts {
+    /// The area scrolls along x only: its children follow each other along x.
+    horizontal: bool,
+    /// The size of the view the run showed.
+    view: Vec2,
+    /// The offset the run showed: what takes a start from the view's start to one from the content's start.
+    shown: Vec2,
+    /// Each child noted and its start from the view's start, the run's own list.
+    at: Arc<Vec<(Id, Vec2)>>,
+}
+
+impl ChildStarts {
+    /// The starts a real run's children took (`lazy::Placed::starts`): the run laid the content out for the view
+    /// `view` showing at `shown`.
+    pub(super) fn of(placed: &lazy::Placed, shown: ScrollPos, view: Vec2) -> ChildStarts {
+        let shown = Vec2::new(shown.x as f32, shown.y as f32);
+        let (x, y) = placed.axes();
+        ChildStarts { horizontal: x && !y, view, shown, at: Arc::clone(&placed.starts) }
+    }
+
+    /// Each child noted and its start from the content's start.
+    fn content_starts(&self) -> impl Iterator<Item = (Id, Vec2)> + '_ {
+        self.at.iter().map(|&(id, at)| (id, at + self.shown))
+    }
+
+    /// The start of the last child along each axis: where the last child starts that the room past the end lets reach
+    /// the view's start. `None` with no child noted.
+    pub(super) fn last(&self) -> Option<Vec2> {
+        self.content_starts().map(|(_, at)| at).reduce(|a, b| a.max(b))
+    }
+}
+
+/// Where the last child of the scrolling body `id` started in its last real run, from the content's start, for a body
+/// with room past its end (`past_end_room`): the input that room adds to its measure. `None` for every other body.
+pub(super) fn past_end_start(ctx: &Context, id: Id, props: &ContainerProps) -> Option<Vec2> {
+    scroll_of(props).filter(|scroll| scroll.past_end != PastEnd::None)?;
+    crate::runtime::memory::MemoryStage::peek_session::<ScrollState>(ctx, crate::runtime::memory::sub(id, "scroll")).starts.last()
+}
+
+/// The room past the end of content of `extent` that `scroll.past_end` adds, behind a view of `view`, so the last
+/// child, starting at `last_start` from the content's start, can reach the view's start: `view − (extent − last start)`
+/// along each axis the area scrolls, never below zero. `WhenScrolling` adds it only where the content alone overflows
+/// the view, as `overflow_inset` reads it; with no child noted there is no room.
+pub(super) fn past_end_room(scroll: Scroll, extent: Vec2, view: Vec2, last_start: Option<Vec2>) -> Vec2 {
+    let Some(last) = last_start else { return Vec2::ZERO };
+    let room = |on: bool, extent: f32, view: f32, last: f32| {
+        let adds = match scroll.past_end {
+            PastEnd::None => false,
+            PastEnd::Always => true,
+            PastEnd::WhenScrolling => f64::from(extent) > f64::from(view) + 0.5,
+        };
+        if on && adds { (view - (extent - last)).max(0.0) } else { 0.0 }
+    };
+    Vec2::new(room(scroll.horizontal_on(), extent.x, view.x, last.x), room(scroll.vertical_on(), extent.y, view.y, last.y))
+}
 
 const SCROLL_Y: PartKey = PartKey::new("body_scroll_y");
 
@@ -49,15 +151,19 @@ pub(super) fn scroll_strip_height(tokens: &UiTokens) -> f32 {
 #[derive(Clone, Default)]
 pub(super) struct ScrollState {
     pub(super) offset: (f64, f64),
+    /// A reset in context storage must replace any state an open owning stage still holds.
+    pub(super) reset_pending: bool,
     /// A bottom-anchored region follows the end while nothing moved it away.
     pub(super) follow_end: Option<bool>,
     /// The same position named by content: the offset follows it while extents before its child change.
     pub(super) anchor: Option<crate::runtime::lazy::Anchor>,
     /// The glide to a `Lazy` child a reveal asked for, until the offset reaches it or something else moves it.
     pub(super) glide: Option<Glide>,
-    /// The content's extent from the last run that laid it out: it bounds the offset, so it is kept as long, a hidden
-    /// body's included.
+    /// The content's extent from the last run that laid it out, with the room past its end (`past_end_room`): it
+    /// bounds the offset, so it is kept as long, a hidden body's included.
     pub(super) extent: (f32, f32),
+    /// Where the children started in the last real run that laid the content out, kept as long as `extent`.
+    pub(super) starts: ChildStarts,
 }
 
 /// A glide of the offset to the `Lazy` child `child` (`Lazy::reveal`). `to` is the offset that puts the child at the
@@ -84,6 +190,50 @@ pub(super) fn jump_frame(ctx: &Context) -> u64 {
 /// The offset the update step of this pass queued for the body `id`, if it queued one.
 pub(super) fn queued_jump(ctx: &Context, id: Id) -> Option<ScrollPos> {
     pass_state::with::<Jumps, _>(ctx, |jumps| jumps.0.iter().find(|(owner, ..)| *owner == id).map(|(_, offset, _)| *offset))
+}
+
+/// The scrolling body `owner`'s position, including a pending jump before its next layout pass. A body that has
+/// never shown reads zero. Reading the position consumes no input or jump, so repeated passes read the same state
+/// until a pass's own input or layout moves it.
+pub fn scroll_position(ctx: &Context, owner: Id) -> ScrollPos {
+    queued_jump(ctx, owner).unwrap_or_else(|| {
+        let state = crate::runtime::memory::MemoryStage::peek_session::<ScrollState>(ctx, crate::runtime::memory::sub(owner, "scroll"));
+        ScrollPos { x: state.offset.0, y: state.offset.1 }
+    })
+}
+
+/// Clears a body's retained scroll position and pending moves. Its next layout starts at the top.
+/// End-anchored bodies stop following the end. Resets made inside the body apply when its current layout finishes.
+/// Cached views containing the body run again to show the reset position.
+/// A container with a bound scroll position must reset its binding instead.
+pub fn reset_scroll(ctx: &Context, owner: Id) {
+    if !crate::runtime::measure::effect(ctx, "reset_scroll") {
+        return;
+    }
+    let id = crate::runtime::memory::sub(owner, "scroll");
+    let mut stage = crate::runtime::memory::MemoryStage::open_after(ctx, id, owner);
+    let state = stage.session::<ScrollState>(id);
+    *state = ScrollState { reset_pending: true, follow_end: Some(false), extent: state.extent, ..ScrollState::default() };
+    stage.write_back();
+    pass_state::with::<Jumps, _>(ctx, |jumps| jumps.0.retain(|(id, ..)| *id != owner));
+    crate::contract::steps::scroll_owner::clear_scroll_requests(ctx, owner);
+    lazy::invalidate_owner(ctx, owner);
+    // The discard reason prevents replay even when no pass remains.
+    sizing::request_discard(ctx, sizing::Rerun::HeldUpdate);
+    repaint::request(ctx);
+    if let Some(viewport) = crate::runtime::memory::owner_viewport(ctx, owner) {
+        repaint::request_of(ctx, viewport);
+    } else {
+        for viewport in pass::live_viewports(ctx) {
+            repaint::request_of(ctx, viewport);
+        }
+    }
+}
+
+/// The extent of the scrolling body `owner`'s content as its measuring run took it, which its real run scrolls over:
+/// read from inside the body, it is the content of this pass. A body that has not measured reads zero.
+pub fn scroll_extent(ctx: &Context, owner: Id) -> Vec2 {
+    crate::runtime::layout_memory::measured(ctx, crate::runtime::memory::sub(owner, "extent")).map_or(Vec2::ZERO, |measured| measured.took)
 }
 
 /// Queues `offset` for step 4 of the body `id`'s next pass, in place of one queued before, and repeats the pass to show
@@ -174,9 +324,9 @@ pub(super) struct Bar {
 
 impl BodyHooks<'_> {
     /// The edge fades and the scroll bars over the body. The fades blend the content into the surface it sits on.
-    pub(super) fn paint_scroll_bars<C: Container>(&self, ui: &mut Ui, cx: &Cx<'_, C>, props: &ContainerProps, rtl: bool, env: &Env) {
+    pub(super) fn paint_scroll_bars(&self, ui: &mut Ui, pass: &dyn ContainerPass<'_>, props: &ContainerProps, rtl: bool, env: &Env) {
         let tokens = &*env.tokens;
-        let look = scroll_bar_look(tokens);
+        let look = scroll_bar_look(tokens, env.get::<ScrollBarRest>());
         if let Some(at) = self.view
             && let Some(scroll) = scroll_of(props)
             && let Some(strips) = self.strips(scroll, at)
@@ -194,21 +344,22 @@ impl BodyHooks<'_> {
             let (ex, ey) = self.last_extent;
             let content = Vec2::new(if scroll.horizontal_on() { ex } else { view.width() }, if scroll.vertical_on() { ey } else { view.height() });
             let offset = Vec2::new(self.offset.x as f32, self.offset.y as f32);
-            let background = surface_style(tokens, SurfaceKind::under(own_surface(props, cx), env.surface)).fill;
+            let background = surface_style(tokens, SurfaceKind::under(own_surface(props, pass), env.surface)).fill;
             ui.painter().extend(ScrollBar::fades(view, HiddenContent::new(content, view.size(), offset, rtl), background));
         }
         if let Some(view) = self.view {
             use crate::contract::Pointer as _;
+            let core = pass.core();
             let overlay = scroll_of(props).is_some_and(|scroll| scroll.overlay_hides_at_rest());
             for (bar, span) in self.scroll_geometry(props, view, rtl, tokens) {
                 let overflow = span.content.end - span.content.start > span.visible.end - span.visible.start;
                 // An overlay bar shows while the pointer is over the container, or keeps the press that drags it, unless
                 // it shows at rest.
-                let hidden = overlay && !cx.response.contains_pointer() && !cx.part_if_declared(bar.key).is_some_and(|track| track.pressed());
+                let hidden = overlay && !core.response.contains_pointer() && !core.part_if_declared(bar.key).is_some_and(|track| track.pressed());
                 if !overflow || hidden {
                     continue;
                 }
-                let state = cx.core.scroll_bar_state(bar.key);
+                let state = core.scroll_bar_state(bar.key);
                 ui.painter().extend(ScrollBar::shapes(&look, bar.track, bar.axis, rtl, &span, &state));
             }
         }
@@ -319,11 +470,17 @@ impl<'b> BodyHooks<'b> {
 
     pub(super) fn scroll_geometry(&self, props: &ContainerProps, view: Rect, rtl: bool, tokens: &UiTokens) -> Vec<(Bar, ScrollSpan)> {
         let Some(scroll) = scroll_of(props) else { return Vec::new() };
-        let thickness = scroll_bar_look(tokens).thickness;
+        // While the strips show, only their arrows are painted. An invisible track would compete for their hover.
+        if self.strips(scroll, view).is_some() {
+            return Vec::new();
+        }
+        let thickness = scroll_bar_thickness(tokens);
         let (v_on, h_on) = (scroll.vertical_on(), scroll.horizontal_on());
         let (ex, ey) = self.last_extent;
-        // An overlay bar's outer edge is the container's: the padding past the view's end edge holds it.
-        let past = if scroll.has_overlay() { self.pads(props, tokens) } else { Vec2::ZERO };
+        // An overlay bar's outer edge is the container's: the padding past the view's end edge holds it, and a vertical
+        // bar keeps clear of the end edge within that padding.
+        let mut past = if scroll.has_overlay() { self.pads(props, tokens) } else { Vec2::ZERO };
+        past.x -= scroll.clear.max(0.0).min(past.x);
         let mut bars = Vec::new();
         if v_on && !scroll.has_strips() {
             let track = if rtl {

@@ -69,7 +69,12 @@ fn picker_open(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn panel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let ((state, diameter), panel_at) = data.value_at("panel", (PresetState::<u32>::new(), SOFT_SIZE));
     let source = PresetSource::new(BrushCardParts::ALL, PresetFns::new(rows));
-    BrushesPanel::new("Brushes", &source, panel_at.bind(state), panel_at.bind(diameter), MAX_SIZE).selected(SOFT).import(true).show(ui).into()
+    BrushesPanel::new("Brushes", &source, panel_at.bind(state), panel_at.bind(diameter), MAX_SIZE)
+        .selected(SOFT)
+        .import(true)
+        .settings(true)
+        .show(ui)
+        .into()
 }
 
 #[story(BrushPresetPicker<'static, u32>, covers = [Mixed], drive = Drive::Never)]

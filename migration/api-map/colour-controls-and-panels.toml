@@ -867,7 +867,7 @@ name = "DropperTool"
 old = "craft_color_ui::ui::DropperTool"
 new = "craft_color_ui::ui::DropperTool"
 status = "same"
-note = "A `CanvasTool`; `take()` returns the newest sample, `cancelled()` reports Escape on the canvas. `show_free` is gone: S4 lets presses through the modal layer."
+note = "A `CanvasTool`; `take()` returns the newest colour, `take_at()` returns it with its document point in one consumed slot. `.mode(DropperMode::Pick)` shows a hover loupe and picks once on a click's release; a drag leaves it armed. Pick also takes secondary presses; `ended()` reports a pick, Escape, a secondary press or a press off the document. Sample mode keeps continuous sampling and `cancelled()` reports Escape. `show_free` is gone: S4 lets presses through the modal layer."
 
 [[type]]
 name = "EyedropperBar"
@@ -1092,7 +1092,7 @@ new = "EyedropperRequest through HostRequests"
 [[setter]]
 type = "DropperTool"
 old = "DropperTool::{show_free, sample_at}"
-new = "tool_host.run with DropperTool; take()"
+new = "tool_host.run with DropperTool; take() or take_at() for colour and document point; .mode(DropperMode::Pick) for one click pick (also takes secondary presses); ended() for a pick, Escape, secondary press or press off the document"
 
 [[setter]]
 type = "ColorSamplers"

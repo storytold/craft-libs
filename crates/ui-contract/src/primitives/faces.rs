@@ -17,6 +17,13 @@ pub trait FacesCx {
     /// The bytes of the face `document_face` registered under `key`, once it is ready: for reading its tables without
     /// loading the file again.
     fn document_face_bytes(&self, key: &str) -> Option<FaceBytes>;
+
+    /// Runs `f` on the state of type `S` the context keeps for callers of `document_face` across passes, made on first
+    /// use: what a caller remembers of the faces it drew, such as the last face ready for a sample. A context that keeps
+    /// none gives `f` a fresh state on each call.
+    fn faces_state<S: Default + Send + 'static, R>(&self, f: impl FnOnce(&mut S) -> R) -> R {
+        f(&mut S::default())
+    }
 }
 
 impl FacesCx for ContentPainterCx<'_> {
@@ -29,5 +36,9 @@ impl FacesCx for ContentPainterCx<'_> {
 
     fn document_face_bytes(&self, key: &str) -> Option<FaceBytes> {
         DocumentFaces::bytes(self.painter.ctx(), key)
+    }
+
+    fn faces_state<S: Default + Send + 'static, R>(&self, f: impl FnOnce(&mut S) -> R) -> R {
+        DocumentFaces::kept(self.painter.ctx(), f)
     }
 }
