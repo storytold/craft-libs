@@ -4,9 +4,23 @@
 
 use super::data::{Blend, ChannelColor, HistogramAxis, HistogramData, HistogramLook, HistogramScale, LevelRange, Plot, color32};
 use craft_theme::Stroke as StrokeStep;
-use craft_ui::primitives::ContentPainterCx;
-use craft_ui::style::StyleCx;
+use craft_ui::primitives::{ContentPainterCx, Draw};
+use craft_ui::style::{DataChannel, RuleKind, StyleCx};
 use egui::{Color32, CornerRadius, Mesh, Pos2, Rect, Shape, Stroke, StrokeKind, pos2};
+
+/// The quarter grid of a plot: vertical divider rules at ¼, ½ and ¾ of `area`'s width, and with `across` horizontal
+/// ones at the same fractions of its height. The one quarter grid of the histogram guides and the curve graph.
+pub(crate) fn quarter_rules(draw: &Draw<'_>, area: Rect, across: bool) {
+    for i in 1..4 {
+        let f = i as f32 / 4.0;
+        let x = area.left() + f * area.width();
+        draw.rule(RuleKind::Divider, pos2(x, area.top()), pos2(x, area.bottom()));
+        if across {
+            let y = area.top() + f * area.height();
+            draw.rule(RuleKind::Divider, pos2(area.left(), y), pos2(area.right(), y));
+        }
+    }
+}
 
 /// The colours of the bars, read in a style hook: the data tokens of the channels, the backdrop behind a curve, the
 /// scope the ribbons sit on and the outline's width.
@@ -41,7 +55,7 @@ impl HistogramInks {
         let colors = &cx.tokens.color;
         let muted = color32(colors.text.muted);
         Self {
-            tones: ChannelColor::ALL.map(|channel| if channel == ChannelColor::Neutral { muted } else { channel.tone(cx) }),
+            tones: ChannelColor::ALL.map(|channel| if channel == ChannelColor::default() { muted } else { channel.tone(cx) }),
             inks: ChannelColor::ALL.map(|channel| channel.tone(cx)),
             scope: color32(colors.data.scope),
             outline_neutral: color32(colors.text.normal),
@@ -52,17 +66,17 @@ impl HistogramInks {
 
     /// The tone look's colour for `channel`.
     pub fn tone(&self, channel: ChannelColor) -> Color32 {
-        self.tones[channel as usize]
+        self.tones[channel.index()]
     }
 
     /// The ribbon colour of `channel` on the scope.
     pub fn ink(&self, channel: ChannelColor) -> Color32 {
-        self.inks[channel as usize]
+        self.inks[channel.index()]
     }
 
     /// The red, green and blue ribbon colours.
     pub fn ribbons(&self) -> [Color32; 3] {
-        [ChannelColor::Red, ChannelColor::Green, ChannelColor::Blue].map(|channel| self.ink(channel))
+        [DataChannel::Red, DataChannel::Green, DataChannel::Blue].map(|channel| self.ink(ChannelColor::Channel(channel)))
     }
 
     /// The plot behind ribbons.
@@ -284,16 +298,36 @@ pub(super) fn paint_outside(painter: &ContentPainterCx<'_>, rect: Rect, bins: us
             OutsideFill::Scrim(color) => {
                 painter.painter.rect_filled(side, CornerRadius::ZERO, color);
             }
-            // A pitch that is not positive would never reach the right edge.
-            OutsideFill::Hatch { pitch, .. } if pitch.is_nan() || pitch <= 0.0 => {}
+            OutsideFill::Hatch { pitch, .. } if !pitch.is_finite() || pitch <= 0.0 => {}
             OutsideFill::Hatch { ink, pitch } => {
-                let stroke = Stroke::new(StrokeStep::W1.width(painter.pixels_per_point()), ink);
-                let clipped = painter.painter.with_clip_rect(side.intersect(painter.painter.clip_rect()));
-                let rise = side.height();
-                let mut x = side.left() - rise;
-                while x < side.right() {
-                    clipped.line_segment([pos2(x, side.bottom()), pos2(x + rise, side.top())], stroke);
-                    x += pitch;
+                let clip = side.intersect(painter.painter.clip_rect());
+                if !usable(clip) {
+                    continue;
+                }
+                let pixel = StrokeStep::W1.width(painter.pixels_per_point());
+                let stroke = Stroke::new(pixel, ink);
+                let clipped = painter.painter.with_clip_rect(clip);
+                // Compute the visible intercepts at the clip's bottom. Keep the diagonals on the original
+                // grid even when scrolling. A pixel is the finest useful pitch and a finite limit bounds
+                // the shape output even on an unusually large canvas.
+                const MAX_LINES: usize = 16_384;
+                let rise = f64::from(clip.height());
+                let clip_left = f64::from(clip.left());
+                let left = clip_left - rise;
+                let right = f64::from(clip.right());
+                let bottom = f64::from(clip.bottom());
+                let phase = f64::from(side.left()) - (bottom - f64::from(side.top()));
+                let pitch = f64::from(pitch.max(pixel).max(f32::MIN_POSITIVE)).max((right - left) / MAX_LINES as f64);
+                let start = left + (phase - left).rem_euclid(pitch);
+                for i in 0..MAX_LINES {
+                    let x = start + i as f64 * pitch;
+                    if x >= right {
+                        break;
+                    }
+                    let from = x.max(clip_left);
+                    let to = (x + rise).min(right);
+                    let point = |on: f64| pos2(on as f32, (bottom - (on - x)) as f32);
+                    clipped.line_segment([point(from), point(to)], stroke);
                 }
             }
         }
@@ -353,9 +387,12 @@ pub fn outline_shapes(
     let (heights, color) = match &data.plot {
         Plot::Tone { bins: current, .. } => (
             normalized(bins, tone_top(current, data.scale), data.scale),
-            if channel == ChannelColor::Neutral { inks.outline_neutral } else { inks.tone(channel) },
+            if channel == ChannelColor::default() { inks.outline_neutral } else { inks.tone(channel) },
         ),
-        Plot::Channels { .. } => (tone_heights(bins, data.scale), inks.ink(channel)),
+        Plot::Channels { .. } => {
+            let scale = if data.scale == HistogramScale::ClipSpikes { HistogramScale::Peak } else { data.scale };
+            (tone_heights(bins, scale), inks.ink(channel))
+        }
     };
     vec![Shape::line(outline(rect, &heights, axis), Stroke::new(inks.line, color))]
 }
@@ -390,7 +427,22 @@ pub fn tone_heights(bins: &[f32], scale: HistogramScale) -> Vec<f32> {
 
 /// The count at the top of the plot for one channel's bins.
 fn tone_top(bins: &[f32], scale: HistogramScale) -> f32 {
-    let tallest = bins.iter().copied().fold(0.0f32, f32::max);
+    let tallest = if scale == HistogramScale::ClipSpikes {
+        // Keep the six tallest bins, but use the peak when the distribution only occupies six
+        // bins or fewer: tiny bars in sparse histograms stay proportional to their counts.
+        let mut peaks = [0.0_f32; 6];
+        let mut occupied = 0usize;
+        for &bin in bins {
+            occupied += usize::from(bin > 0.0);
+            if bin > peaks[0] {
+                peaks[0] = bin;
+                peaks.sort_unstable_by(f32::total_cmp);
+            }
+        }
+        if occupied > peaks.len() { peaks[0] } else { peaks[5] }
+    } else {
+        bins.iter().copied().fold(0.0f32, f32::max)
+    };
     let mut top = tallest.max(1.0) * 1.1;
     if scale == HistogramScale::Typical {
         let typical = typical(interior(bins).iter().copied());
@@ -545,4 +597,37 @@ pub fn rgb_mesh(rect: Rect, heights: &[Vec<f32>], colors: &[Color32], blend: Ble
     }
     span(&mut mesh, rect, [previous_x, 1.0], &previous, &previous, &fill, axis);
     mesh
+}
+
+#[cfg(all(test, feature = "screen-testing"))]
+pub(crate) mod tests {
+    use super::{LevelRange, OutsideFill, paint_outside};
+    use craft_ui::primitives::ContentPainterCx;
+    use craft_ui::runtime::env::Env;
+    use craft_ui::style::Ink;
+    use craft_ui::testing::{Frames, trial};
+    use egui::{Color32, Rect, Shape, pos2};
+
+    #[trial]
+    fn a_partly_visible_histogram_emits_only_hatches_that_can_reach_its_clip() {
+        let mut frames = Frames::new();
+        let plot = Rect::from_min_max(pos2(0.0, 20.0), pos2(6000.0, 60.0));
+        let clip = Rect::from_min_max(pos2(100.0, 25.0), pos2(200.0, 55.0));
+        let ink = Color32::LIGHT_GREEN;
+        let shapes = frames.frame_shapes(|ui| {
+            let env = Env::of(ui);
+            let painter = ContentPainterCx::new(ui.painter().with_clip_rect(clip), &env, Ink::default());
+            paint_outside(&painter, plot, 256, LevelRange::new(224.0, 255.0), OutsideFill::Hatch { ink, pitch: 5.0 });
+        });
+        let lines: Vec<_> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::LineSegment { points, stroke } if stroke.color == ink => Some(points),
+                _ => None,
+            })
+            .collect();
+        assert!(!lines.is_empty(), "the visible unused bins are hatched");
+        assert!(lines.len() < 40, "the narrow clip needs far fewer segments than the full plot: {}", lines.len());
+        assert!(lines.iter().all(|[from, to]| from.x < clip.right() && to.x >= clip.left()), "every line reaches the visible horizontal span");
+    }
 }

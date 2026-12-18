@@ -54,6 +54,21 @@ pub fn launch_arguments(profile_root: &Path, user_args: &[OsString]) -> Vec<OsSt
     args
 }
 
+/// Builds the CLI argument vector for querying a nightly app's version:
+/// `["--launch-profile", "nightly-v1", "--profile-root", <profile_root>, "--version"]`.
+///
+/// Unlike [`launch_arguments`], no `--` separator is added, since `--version` after the
+/// separator is a literal file name.
+pub fn version_query_arguments(profile_root: &Path) -> Vec<OsString> {
+    vec![
+        OsString::from(LAUNCH_PROFILE_FLAG),
+        OsString::from(NIGHTLY_V1_CONTRACT),
+        OsString::from(PROFILE_ROOT_FLAG),
+        profile_root.as_os_str().to_os_string(),
+        OsString::from("--version"),
+    ]
+}
+
 pub(crate) fn validate_app_id(app_id: &str) -> Result<(), ProfileError> {
     if app_id.is_empty() || app_id == "." || app_id == ".." || !app_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) {
         return Err(ProfileError::InvalidAppId(app_id.to_owned()));

@@ -45,6 +45,64 @@ impl From<Color32> for DataColor {
     }
 }
 
+/// A name of a data colour in the theme: the one a colour channel is drawn in (`tokens.color.data.*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum DataChannel {
+    /// Luminance.
+    Luma,
+    /// The red channel.
+    Red,
+    /// The green channel.
+    Green,
+    /// The blue channel.
+    Blue,
+    /// Cyan.
+    Cyan,
+    /// Magenta.
+    Magenta,
+    /// Yellow.
+    Yellow,
+}
+
+impl DataChannel {
+    /// The channel's colour among the theme's data colours: the one mapping every channel reader (style step, paint,
+    /// imaging's plots) goes through, so a theme's data colours apply everywhere alike.
+    pub fn token(self, data: &craft_theme::DataColors) -> craft_theme::Rgba {
+        match self {
+            DataChannel::Luma => data.luma,
+            DataChannel::Red => data.red,
+            DataChannel::Green => data.green,
+            DataChannel::Blue => data.blue,
+            DataChannel::Cyan => data.cyan,
+            DataChannel::Magenta => data.magenta,
+            DataChannel::Yellow => data.yellow,
+        }
+    }
+}
+
+/// A colour that inks a part in place of its tone: a data colour or a named channel colour.
+#[derive(Clone, Copy, Debug, PartialEq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum Hue {
+    /// A colour from data.
+    Data(DataColor),
+    /// A channel colour, resolved per theme.
+    Channel(DataChannel),
+}
+
+impl From<DataColor> for Hue {
+    fn from(color: DataColor) -> Self {
+        Hue::Data(color)
+    }
+}
+
+impl From<DataChannel> for Hue {
+    fn from(channel: DataChannel) -> Self {
+        Hue::Channel(channel)
+    }
+}
+
 /// How a text field looks where it sits: one value picks its fill, its edge and its placeholder together, so they
 /// cannot come apart.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -406,6 +464,20 @@ pub enum ZoomEnds {
     Grips,
 }
 
+/// How a collection whose rows scroll marks an edge past which rows are hidden. An app sets it at its root
+/// (`RootEnv::values`) or a panel around itself (`with_env`); the default is the soft fade.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum ScrollFades {
+    /// A long fade into the surface the rows sit on, at half its opacity at the edge.
+    #[default]
+    Soft,
+    /// A thin line in `line.divider` at the edge, and the slightest fade beside it: a timeline's track panes, whose
+    /// clips the soft fade would dim.
+    Slight,
+}
+
 /// How a floating scroll bar ([`ScrollBarKind::Floating`](super::ScrollBarKind)), a scroll area's, shows while the
 /// pointer is away from it. An app sets it once at its root (`RootEnv::values`); the default is the thin line.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
@@ -418,6 +490,19 @@ pub enum ScrollBarRest {
     Thin,
     /// The thumb at the bar's whole thickness on a tinted track in every state: FilmCraft's.
     Solid,
+}
+
+/// How thick an app's docked scroll bars ([`ScrollBarKind::Docked`](super::ScrollBarKind)) are. An app sets it once at
+/// its root (`RootEnv::values`); the default is the standard size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum ScrollBarSize {
+    /// As thick as a standard icon.
+    #[default]
+    Standard,
+    /// Between a small and a standard icon: FilmCraft's.
+    Slim,
 }
 
 /// A value track: a groove with the part a value fills over it, and the marks and ticks along it. A slider, a

@@ -266,7 +266,8 @@ fn scale_of(inputs: &DevelopInputs) -> f32 {
 
 /// The variance (px²) of the filter that box passes of `radii` make.
 fn box_variance(radii: &[usize]) -> f32 {
-    radii.iter().map(|&r| (r * (r + 1)) as f32 / 3.0).sum()
+    // Widened: a huge frame at a small preview scale has a full-size radius near `usize::MAX`'s root.
+    radii.iter().map(|&r| (r as u128 * (r as u128 + 1)) as f32 / 3.0).sum()
 }
 
 /// The variance of the smallest blur the box passes make: one 3-px box.
