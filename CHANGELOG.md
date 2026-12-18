@@ -307,6 +307,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   serves them resolved. A Windows network path goes in a URI list as `file://server/share/f` and reads back as the
   same path. GNOME Files' list ends its lines with a line feed alone.
 
+### craft-wayland: a clipboard read ends at the caller's deadline (breaking)
+
+- `WaylandClipboard::read(mime, limit, end)` gives up at `end`: a transfer not finished by then is
+  `ReadError::Failed`. A caller that reads several types gives each the same `end`, so an owner that stalls costs the
+  whole read once rather than 5 seconds per type.
+- `clipboard::read_pipe(pipe, limit, end, stall)` reads an offer's pipe until its writer closes it, at most `limit`
+  bytes, and gives `Ok(None)` when the writer sends nothing for `stall` or hasn't closed the pipe by `end`.
+  `clipboard::READ_STALL_TIMEOUT` (2 s) is the stall time the crate's own reads use. craft-platform reads
+  `data-control` offers through it.
+- Breaking: `read` takes the third argument. A caller that wants the earlier limit passes
+  `Instant::now() + Duration::from_secs(5)`.
+
 ### craft-shx: the box AutoCAD lays a shape out by (breaking)
 
 - `Glyph::extent` is the box AutoCAD measures an SHX shape by when it wraps and justifies MTEXT, `None` for a shape that
