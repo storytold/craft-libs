@@ -37,24 +37,37 @@ fn underline_styles_and_strikes_are_read() {
         r#"style:text-underline-style="wave""#,
         r#"style:text-underline-style="solid" style:text-underline-width="bold""#,
         r##"style:text-underline-style="dash" style:text-underline-color="#ff0000""##,
+        // A dash at a bold width is the heavy dash (`w:u w:val="dashedHeavy"`), not a plain
+        // dash that lost its weight (#7121).
+        r#"style:text-underline-style="dash" style:text-underline-width="bold""#,
         r#"style:text-underline-style="solid" style:text-underline-mode="skip-white-space""#,
         r#"style:text-line-through-style="solid" style:text-line-through-type="double""#,
     ]);
     let r = runs(&d);
     let u: Vec<Option<Underline>> = r.iter().map(|p| p.underline).collect();
     assert_eq!(
-        u[..6],
+        u[..7],
         [
             Some(Underline::Double),
             Some(Underline::Dotted),
             Some(Underline::Wave),
             Some(Underline::Thick),
             Some(Underline::Dash),
+            Some(Underline::DashHeavy),
             Some(Underline::Words)
         ]
     );
     assert_eq!(r[4].underline_color, Some(Rgb(255, 0, 0)));
-    assert_eq!((r[6].double_strike, r[6].strike), (Some(true), None));
+    assert_eq!((r[7].double_strike, r[7].strike), (Some(true), None));
+}
+
+/// The heavy dash round trips through ODT: reading the export is `DashHeavy` again, which only
+/// the bold width can produce, so the writer really exported dash at a bold width (#7121).
+#[test]
+fn heavy_dash_underline_round_trips() {
+    let d = spans(&[r#"style:text-underline-style="dash" style:text-underline-width="bold""#]);
+    let back = runs(&import(&export(&d).unwrap()).unwrap());
+    assert_eq!(back[0].underline, Some(Underline::DashHeavy));
 }
 
 #[test]
@@ -495,6 +508,73 @@ fn a_language_only_the_standard_style_states_survives_a_rewrite() {
     assert_eq!(lang.as_deref(), Some("nb-NO"), "{}", crate::text::tests::entry(&saved, "styles.xml"));
 }
 
+#[test]
+fn named_odf_styles_keep_complex_bold_separate_from_western_bold() {
+    // Synthetic ODF 1.3 fixture for the independent Western and complex-script weights.
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles>
+            <style:style style:name="RegularParagraph" style:family="paragraph">
+                <style:text-properties fo:font-weight="normal" style:font-weight-complex="normal"/>
+            </style:style>
+            <style:style style:name="ComplexParagraph" style:family="paragraph" style:parent-style-name="RegularParagraph">
+                <style:text-properties style:font-weight-complex="bold"/>
+            </style:style>
+            <style:style style:name="WesternParagraph" style:family="paragraph">
+                <style:text-properties fo:font-weight="bold" style:font-weight-complex="normal"/>
+            </style:style>
+            <style:style style:name="BothParagraph" style:family="paragraph" style:parent-style-name="WesternParagraph">
+                <style:text-properties style:font-weight-complex="bold"/>
+            </style:style>
+            <style:style style:name="ResetParagraph" style:family="paragraph" style:parent-style-name="BothParagraph">
+                <style:text-properties style:font-weight-complex="normal"/>
+            </style:style>
+            <style:style style:name="ComplexText" style:family="text">
+                <style:text-properties style:font-weight-complex="bold"/>
+            </style:style>
+            <style:style style:name="ResetText" style:family="text" style:parent-style-name="ComplexText">
+                <style:text-properties style:font-weight-complex="normal"/>
+            </style:style>
+        </office:styles></office:document-styles>"#
+    );
+    let line = "Maple 日本語 مرحبا";
+    let cases = [
+        ("ComplexParagraph", None, false, true),
+        ("RegularParagraph", Some("ComplexText"), false, true),
+        ("BothParagraph", None, true, true),
+        ("ResetParagraph", None, true, false),
+        ("BothParagraph", Some("ResetText"), true, false),
+        ("WesternParagraph", None, true, false),
+        ("RegularParagraph", None, false, false),
+    ];
+    let body: String = cases
+        .iter()
+        .map(|(para, span, ..)| match span {
+            Some(span) => format!(r#"<text:p text:style-name="{para}"><text:span text:style-name="{span}">{line}</text:span></text:p>"#),
+            None => format!(r#"<text:p text:style-name="{para}">{line}</text:p>"#),
+        })
+        .collect();
+    let content =
+        format!(r#"<office:document-content {NS_T}><office:body><office:text>{body}</office:text></office:body></office:document-content>"#);
+    let check = |doc: &Document| {
+        assert_eq!(doc.body.len(), cases.len());
+        for (block, (para, span, bold, bold_cs)) in doc.body.iter().zip(cases) {
+            let p = block.as_para().unwrap();
+            assert_eq!(&p.text, line);
+            let para_style = p.props.style.as_deref().unwrap();
+            assert_eq!(doc.styles.get(para_style).unwrap().name, para);
+            let run = p.props_of_char(0);
+            let span_name = run.style.as_deref().map(|id| doc.styles.get(id).unwrap().name.as_str());
+            assert_eq!(span_name, span);
+            let resolved = doc.styles.resolve_char(Some(para_style), run);
+            assert_eq!((resolved.bold, resolved.bold_cs), (bold, bold_cs), "{para}, {span:?}");
+        }
+    };
+    let doc = import(&package(&content, Some(&styles))).unwrap();
+    check(&doc);
+    let saved = crate::text::tests::export_model(&doc).unwrap();
+    check(&import(&saved).unwrap());
+}
+
 /// A language with a script keeps it, read and written: the document's, a style's for each kind
 /// of text, and a run's.
 #[test]
@@ -544,22 +624,28 @@ fn a_language_with_a_script_keeps_it() {
     assert_eq!(d.styles.default_chr.lang.as_deref(), Some("sr-RS"));
 }
 
-/// A style with no parent inherits the default style's language, not Standard's (the document's
-/// here), and one based on Standard takes Standard's.
+/// A style with no parent inherits the default style's languages, not Standard's (the document's
+/// here), and one based on Standard takes Standard's: the Western, East Asian and complex-script
+/// ones alike (#1836).
 #[test]
 fn a_style_with_no_parent_has_the_default_styles_language() {
     let styles = format!(
-        r#"<office:document-styles {NS_T}><office:styles><style:default-style style:family="paragraph"><style:text-properties fo:language="en" fo:country="US"/></style:default-style><style:style style:name="Standard" style:family="paragraph" style:class="text"><style:text-properties fo:language="de" fo:country="DE"/></style:style><style:style style:name="Eigen" style:display-name="Eigen" style:family="paragraph"/><style:style style:name="Gesagt" style:display-name="Gesagt" style:family="paragraph"><style:text-properties fo:language="fr" fo:country="FR"/></style:style><style:style style:name="Kind" style:display-name="Kind" style:family="paragraph" style:parent-style-name="Standard"/></office:styles></office:document-styles>"#
+        r#"<office:document-styles {NS_T}><office:styles><style:default-style style:family="paragraph"><style:text-properties fo:language="en" fo:country="US" style:language-asian="zh" style:country-asian="CN" style:language-complex="hi" style:country-complex="IN"/></style:default-style><style:style style:name="Standard" style:family="paragraph" style:class="text"><style:text-properties fo:language="de" fo:country="DE" style:language-asian="ja" style:country-asian="JP" style:language-complex="ar" style:country-complex="EG"/></style:style><style:style style:name="Eigen" style:display-name="Eigen" style:family="paragraph"/><style:style style:name="Gesagt" style:display-name="Gesagt" style:family="paragraph"><style:text-properties fo:language="fr" fo:country="FR" style:language-asian="ko" style:country-asian="KR" style:language-complex="he" style:country-complex="IL"/></style:style><style:style style:name="Kind" style:display-name="Kind" style:family="paragraph" style:parent-style-name="Standard"/></office:styles></office:document-styles>"#
     );
     let content = format!(
         r#"<office:document-content {NS_T}><office:body><office:text><text:p text:style-name="Eigen">a</text:p><text:p text:style-name="Gesagt">b</text:p><text:p text:style-name="Kind">c</text:p></office:text></office:body></office:document-content>"#
     );
     let check = |d: &craft_wordmodel::Document| {
-        assert_eq!(d.styles.default_chr.lang.as_deref(), Some("de-DE"));
-        let lang = |id: &str| d.styles.resolve_char(Some(id), &Default::default()).lang;
-        assert_eq!(lang("Eigen").as_deref(), Some("en-US"), "no parent: the default style's");
-        assert_eq!(lang("Gesagt").as_deref(), Some("fr-FR"), "its own");
-        assert_eq!(lang("Kind").as_deref(), Some("de-DE"), "based on Standard");
+        let c = &d.styles.default_chr;
+        assert_eq!((c.lang.as_deref(), c.lang_ea.as_deref(), c.lang_bidi.as_deref()), (Some("de-DE"), Some("ja-JP"), Some("ar-EG")));
+        let langs = |id: &str| {
+            let c = d.styles.para_style_props(id).1;
+            (c.lang, c.lang_ea, c.lang_bidi)
+        };
+        let want = |l: &str, ea: &str, bidi: &str| (Some(l.to_string()), Some(ea.to_string()), Some(bidi.to_string()));
+        assert_eq!(langs("Eigen"), want("en-US", "zh-CN", "hi-IN"), "no parent: the default style's");
+        assert_eq!(langs("Gesagt"), want("fr-FR", "ko-KR", "he-IL"), "its own");
+        assert_eq!(langs("Kind"), want("de-DE", "ja-JP", "ar-EG"), "based on Standard");
     };
     let d = import(&crate::text::tests::package(&content, Some(&styles))).unwrap();
     check(&d);
@@ -835,4 +921,50 @@ fn a_headings_text_sizes_are_measured_against_the_heading() {
     let id = d.body[0].as_para().unwrap().props.style.clone().unwrap();
     std::sync::Arc::make_mut(&mut d.styles).get_mut(&id).unwrap().chr.size = Some(24.0);
     assert_eq!(sizes(&d), want(24.0));
+}
+
+/// An ODT whose default style and Standard style state the text properties `default` and
+/// `standard`, with one Japanese paragraph in an automatic style on Standard (#1836).
+fn standard_over_default(default: &str, standard: &str) -> Vec<u8> {
+    let styles = format!(
+        r#"<office:document-styles {NS_T}><office:styles><style:default-style style:family="paragraph"><style:text-properties {default}/></style:default-style><style:style style:name="Standard" style:family="paragraph" style:class="text"><style:text-properties {standard}/></style:style></office:styles></office:document-styles>"#
+    );
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="P1" style:family="paragraph" style:parent-style-name="Standard"/></office:automatic-styles><office:body><office:text><text:p text:style-name="P1">今日は月曜日なのです。</text:p></office:text></office:body></office:document-content>"#
+    );
+    package(&content, Some(&styles))
+}
+
+/// The document's default Western, East Asian and complex-script languages.
+fn document_langs(d: &Document) -> (Option<&str>, Option<&str>, Option<&str>) {
+    let c = &d.styles.default_chr;
+    (c.lang.as_deref(), c.lang_ea.as_deref(), c.lang_bidi.as_deref())
+}
+
+const LIBREOFFICE_DEFAULT: &str =
+    r#"fo:language="en" fo:country="US" style:language-asian="zh" style:country-asian="CN" style:language-complex="hi" style:country-complex="IN""#;
+
+/// #1836: the Standard style's East Asian and complex-script languages override the default
+/// style's, as its Western language does: LibreOffice keeps its untouched default (zh-CN, hi-IN)
+/// on the default style and the user's choice on Standard.
+#[test]
+fn the_standard_styles_asian_and_complex_languages_override_the_default_styles() {
+    let standard = r#"fo:language="de" fo:country="DE" style:language-asian="ja" style:country-asian="JP" style:language-complex="ar" style:country-complex="EG""#;
+    let d = import(&standard_over_default(LIBREOFFICE_DEFAULT, standard)).unwrap();
+    assert_eq!(document_langs(&d), (Some("de-DE"), Some("ja-JP"), Some("ar-EG")));
+    // Saved and opened again, the languages are kept.
+    let saved = export(&d).unwrap();
+    assert_eq!(document_langs(&import(&saved).unwrap()), (Some("de-DE"), Some("ja-JP"), Some("ar-EG")));
+    // A Standard that states only some of them takes the rest from the default style.
+    let d = import(&standard_over_default(LIBREOFFICE_DEFAULT, r#"style:language-asian="ko" style:country-asian="KR""#)).unwrap();
+    assert_eq!(document_langs(&d), (Some("en-US"), Some("ko-KR"), Some("hi-IN")));
+}
+
+/// A Standard style without languages leaves the default style's, as before.
+#[test]
+fn a_standard_style_without_languages_keeps_the_default_styles() {
+    let d = import(&standard_over_default(LIBREOFFICE_DEFAULT, r#"fo:font-size="12pt""#)).unwrap();
+    assert_eq!(document_langs(&d), (Some("en-US"), Some("zh-CN"), Some("hi-IN")));
+    let d = import(&standard_over_default(r#"fo:font-size="12pt""#, r#"fo:font-size="12pt""#)).unwrap();
+    assert_eq!(document_langs(&d), (None, None, None));
 }

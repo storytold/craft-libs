@@ -18,6 +18,7 @@ fn png_u16_rgba_is_clean() {
     assert!(warns(&test_image(ChannelLayout::Rgba, SampleType::U16), Format::Png).is_empty());
 }
 #[test]
+#[cfg(feature = "tiff")]
 fn tiff_is_clean_for_all_integer_and_f32_layouts() {
     for l in ChannelLayout::ALL {
         for s in [SampleType::U8, SampleType::U16, SampleType::F32, SampleType::F16] {
@@ -64,6 +65,7 @@ fn cmyk_to_png_converted() {
     let w = warns(&test_image(ChannelLayout::Cmyk, SampleType::U8), Format::Png);
     assert!(w.contains(&W::CmykConverted { to: ChannelLayout::Rgb }));
 }
+#[cfg(feature = "webp")]
 #[test]
 fn cmyka_to_webp_converted_keeps_alpha() {
     let w = warns(&test_image(ChannelLayout::CmykA, SampleType::U8), Format::WebP);
@@ -104,6 +106,7 @@ fn exif_xmp_dpi_text_dropped_for_qoi() {
         assert!(w.contains(&x), "{x:?}");
     }
 }
+#[cfg(feature = "webp")]
 /// WebP keeps the resolution in EXIF (#2399); only free-form text has nowhere to go.
 #[test]
 fn webp_drops_text_only() {
@@ -131,28 +134,34 @@ fn in_range_float_not_clipped() {
     let w = warns(&test_image(ChannelLayout::Rgb, SampleType::F32), Format::Png);
     assert!(!w.contains(&W::RangeClipped));
 }
+#[cfg(feature = "fits")]
 #[test]
 fn hdr_float_to_fits_clips() {
     let img = Image::from_f32(2, 1, ChannelLayout::Gray, &[0.5, 3.0]).unwrap();
     assert!(warns(&img, Format::Fits).contains(&W::RangeClipped));
     assert!(!warns(&test_image(ChannelLayout::Gray, SampleType::F32), Format::Fits).contains(&W::RangeClipped));
 }
+#[cfg(all(feature = "exr", feature = "pnm"))]
 #[test]
 fn float_to_exr_and_tiff_is_clean() {
-    for f in [Format::OpenExr, Format::Tiff, Format::Pnm] {
+    let formats = [Format::OpenExr, Format::Tiff, Format::Pnm];
+    for f in formats.into_iter().filter(|f| !matches!(f, Format::Tiff) || cfg!(feature = "tiff")) {
         assert!(warns(&test_image(ChannelLayout::Rgb, SampleType::F32), f).is_empty(), "{f:?}");
     }
 }
+#[cfg(feature = "exr")]
 #[test]
 fn f16_to_exr_is_clean() {
     assert!(warns(&test_image(ChannelLayout::Rgba, SampleType::F16), Format::OpenExr).is_empty());
 }
+#[cfg(feature = "exr")]
 #[test]
 fn integer_to_exr_is_lossless() {
     for s in [SampleType::U8, SampleType::U16] {
         assert!(warns(&test_image(ChannelLayout::Rgb, s), Format::OpenExr).is_empty(), "{s:?}");
     }
 }
+#[cfg(feature = "pnm")]
 #[test]
 fn float_pnm_drops_alpha() {
     let w = warns(&test_image(ChannelLayout::Rgba, SampleType::F32), Format::Pnm);
@@ -165,6 +174,7 @@ fn gif_quantizes_and_binarizes() {
     assert!(w.contains(&W::AlphaBinarized));
     assert!(!w.contains(&W::LossyCompression));
 }
+#[cfg(feature = "iff")]
 #[test]
 fn iff_binarizes_alpha_and_reduces_16_bit() {
     assert_eq!(warns(&test_image(ChannelLayout::Rgba, SampleType::U8), Format::Iff), vec![W::AlphaBinarized]);
@@ -184,7 +194,7 @@ fn ico_oversize_is_fatal() {
     assert!(w.contains(&W::DimensionsExceeded { max_width: 256, max_height: 256 }));
 }
 #[test]
-fn avif_default_build_write_unsupported() {
+fn feature_config_avif_default_build_write_unsupported() {
     let w = warns(&test_image(ChannelLayout::Rgb, SampleType::U8), Format::Avif);
     if cfg!(feature = "avif") {
         assert!(w.contains(&W::LossyCompression));
@@ -221,7 +231,7 @@ fn every_warning_has_a_message() {
 
 /// The warnings must agree with what actually comes back from the file.
 #[test]
-fn warnings_match_actual_roundtrip_behaviour() {
+fn feature_config_warnings_match_actual_roundtrip_behaviour() {
     // CRAFT_HOSTILE_DIVISOR=N (pull requests) runs every N-th format, layout and sample type.
     let step = craft_media_testkit::hostile::divisor();
     let mut index = 0usize;

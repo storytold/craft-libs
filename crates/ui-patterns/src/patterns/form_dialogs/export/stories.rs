@@ -1,7 +1,7 @@
 //! Stories of the export dialogs.
 
 use super::{
-    ExportAsAsset, ExportAsDialog, ExportOptions, ExportOptionsKind, ExportPreview, FormatOptions, FormatOptionsDialog, HostedExportAs,
+    ExportAsAsset, ExportAsDialog, ExportAsset, ExportOptions, ExportOptionsKind, ExportPreview, FormatOptions, FormatOptionsDialog, HostedExportAs,
     HostedFormatOptions, JpegOptions, OutputPathRow, SizeEstimate, TargaOptions,
 };
 use crate::dialog::stories::{hosted, hosted_with};
@@ -146,7 +146,20 @@ fn export_as_asset_rows(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         ExportAsAsset::new(id, name, size).options(options).thumbnail(texture).empty(empty)
     })
     .collect();
-    hosted(ui, data, skipped, move || HostedExportAs::new("Poster", DOCUMENT, ExportOptions::default()).assets(rows.clone()))
+    hosted(ui, data, skipped, move || HostedExportAs::new("Poster", DOCUMENT, ExportOptions::default()).rows(rows.clone()))
+}
+
+/// Export As over a document of three artboards, the third left unticked.
+#[story(ExportAsDialog<'static>, covers = [], drive = Drive::Never)]
+fn export_as_artboards(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    hosted(ui, data, (), || {
+        let assets = vec![
+            ExportAsset::new("a1", "Artboard 1", PixelSize::new(1920, 1080)),
+            ExportAsset::new("a2", "Artboard 2", PixelSize::new(1080, 1920)),
+            ExportAsset::new("a3", "Artboard 3", PixelSize::new(1080, 1080)).export(false),
+        ];
+        HostedExportAs::new("Poster", DOCUMENT, ExportOptions::default()).assets(assets)
+    })
 }
 
 #[story(FormatOptionsDialog<'static>, covers = [], drive = Drive::Never)]

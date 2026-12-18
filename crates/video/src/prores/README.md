@@ -105,6 +105,11 @@ The encoder tests read the alpha runs back with a spec reader: final singletons 
 boundaries through 2048 and split runs, final-value bit alignments, and complete
 encoded slices for both profiles and all four slice widths.
 
+For interoperability, the decoder also accepts alpha payloads that end after the
+last required difference, as written by FFmpeg's `prores_ks`. It stops once all
+slice samples are present, before interpreting any alignment padding as a run.
+Missing run lengths and runs exceeding the remaining samples are still rejected.
+
 ## Performance
 
 A 1080p HQ frame at the full nominal rate (918 KB) decodes at over 300 fps multi-threaded

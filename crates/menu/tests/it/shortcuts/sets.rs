@@ -1,6 +1,6 @@
 //! The set row: Cancel with sets, a delete prompt that outlives its set, export and import.
 
-use craft_keymap::{Overrides, Profiles};
+use craft_keymap::{CommandDef, CommandRef, Keymap, Overrides, Platform, Profiles, Scope, Scopes};
 use craft_menu::shortcuts::Outcome;
 use craft_ui::contract::Role;
 use craft_ui::testing::trial;
@@ -20,6 +20,8 @@ fn new_set(rig: &mut Rig, name: &str) {
     rig.action("New Set…");
     let field = rig.named("Name:", Role::TEXT_INPUT);
     rig.fixture.click(&field);
+    // The field starts as the suggested copy name: replace it.
+    rig.fixture.key(Key::A, Modifiers::COMMAND);
     rig.fixture.type_text(name);
     rig.fixture.idle(2);
     rig.click("Create");
@@ -67,6 +69,31 @@ fn a_stale_delete_prompt_neither_reloads_nor_drops_edits() {
     assert_eq!(profiles.active(), "Mine");
     drop(shared);
     assert_eq!(rig.bindings("file.save"), ["F2"], "the active set keeps its edits");
+}
+
+/// A catalog of `n` File commands: a table taller than the window.
+pub(super) fn long_keymap(n: usize) -> Keymap {
+    let catalog = (0..n)
+        .map(|i| {
+            CommandDef::new(CommandRef::new(format!("file.c{i}")), format!("Command {i}"), Scope::app())
+                .with_path(vec!["File".into(), format!("Command {i}")])
+        })
+        .collect();
+    Keymap::new(catalog, Scopes::new(), Platform::Mac)
+}
+
+/// The Delete Set question is laid out above the footer, not under it, also when the table is taller than the window:
+/// the table gives up the room the bars take, so a press on the question's Cancel reaches it and not the footer button
+/// that a greyed dialog keeps under it.
+#[trial]
+fn the_delete_question_sits_above_the_footer() {
+    let mut rig = Rig::new(long_keymap(300), options(), Some(profiles_with(&["Mine", "Other"])));
+    rig.click("Delete");
+    let question = rig.find("Delete the set “Other”?");
+    let ok = rig.named("OK", Role::BUTTON);
+    assert!(question.rect.bottom() <= ok.rect.top(), "the question {:?} ends above the footer's OK {:?}", question.rect, ok.rect);
+    rig.answer("Cancel");
+    assert!(!rig.has("Delete the set “Other”?"), "the question's Cancel closes it");
 }
 
 /// A set exported from one dialog imports into another as a new set with the same shortcuts; a file that is not a set
@@ -144,4 +171,35 @@ fn switching_away_from_a_modified_set_asks_to_save_first() {
     assert_eq!(rig.active_set().as_deref(), Some("Other"));
     assert!(!stored(&rig).is_empty(), "Save stores the edits in Mine");
     assert_ne!(rig.bindings("file.save"), ["F2"], "Other has its own shortcuts");
+}
+
+/// #14329: New Set… suggests "<set> Copy". Save is on for a built-in's edits and asks for a new set's name the same way,
+/// suggesting "<set> (modified) Copy"; the built-in keeps its shortcuts. Save on a set of the user's stores the edits
+/// without asking.
+#[trial]
+fn new_set_and_save_on_a_built_in_suggest_a_copy_name() {
+    let mut rig = Rig::mac_with_sets(Profiles::default());
+    rig.action("New Set…");
+    rig.click("Create");
+    assert_eq!(rig.active_set().as_deref(), Some("Fixture Defaults Copy"), "the suggested name as it was");
+
+    let mut rig = Rig::mac_with_sets(Profiles::default());
+    rig.click("Save: ⌘S");
+    rig.press(Modifiers::NONE, Key::F2);
+    rig.action("Save");
+    assert!(rig.has("Create"), "Save on a built-in asks for a name");
+    rig.click("Create");
+    let copy = "Fixture Defaults (modified) Copy";
+    assert_eq!(rig.active_set().as_deref(), Some(copy));
+    assert_eq!(rig.bindings("file.save"), ["F2"], "the new set holds the edits");
+    let names = |rig: &Rig| rig.shared.borrow().sets.as_ref().map(|(p, _)| p.sets().keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
+    assert_eq!(names(&rig), [copy], "no other set was made; the built-in is not stored");
+
+    rig.click("Save: F2");
+    rig.press(Modifiers::NONE, Key::F3);
+    assert!(rig.has("(modified)"));
+    rig.action("Save");
+    assert!(!rig.has("Create"), "Save on the user's set asks nothing");
+    assert!(!rig.has("(modified)"), "and stores the edits in it");
+    assert_eq!(names(&rig), [copy]);
 }
