@@ -138,12 +138,12 @@ impl<C: Codec> TypingRun<C> {
     }
 
     /// The draft is now `text`: characters the codec refuses and characters past the limit drop out. The `bool`
-    /// is whether the codec's `filter` dropped a character of this edit; characters past the limit do not set it.
+    /// is whether the codec's `filter_draft` dropped a character of this edit; characters past the limit do not set it.
     pub fn edit(&self, run: &mut EditRun<C::Value>, start: &C::Value, text: &str) -> (Typed<C::Value>, bool) {
         if !run.is_open() {
             run.start = start.clone();
         }
-        let mut draft: String = text.chars().filter(|c| self.codec.filter(*c)).collect();
+        let mut draft = self.codec.filter_draft(text);
         let dropped = draft.chars().count() != text.chars().count();
         if let Some(limit) = self.limit
             && let Some((at, _)) = draft.char_indices().nth(limit)

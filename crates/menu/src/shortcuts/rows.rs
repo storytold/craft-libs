@@ -6,10 +6,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use craft_i18n::Folder;
 use craft_keymap::chord::{Platform, Trigger};
 use craft_keymap::command::CommandRef;
-use craft_keymap::keymap::{Binding, CommandDef, CommandKind, ConflictKind, Keymap, MAX_BINDINGS, Overrides};
+use craft_keymap::keymap::{Binding, CommandDef, CommandKind, ConflictKind, Keymap, Overrides};
 
-use crate::shortcuts::Options;
 use crate::shortcuts::words::{Say, around_chord};
+use crate::shortcuts::{Area, Options};
 
 /// One entry of the Show menu.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -105,6 +105,11 @@ pub(crate) struct Row {
     pub chips: Vec<Chip>,
     /// The Hold column's bindings; empty while the keymap leaves holds out.
     pub hold_chips: Vec<Chip>,
+    /// The Mouse column's bindings ([`ClickCells::Column`](super::ClickCells::Column)); empty without the column, where
+    /// clicks are among `chips`.
+    pub click_chips: Vec<Chip>,
+    /// A pointer gesture ([`CommandKind::Gesture`]): only its Mouse cell records.
+    pub gesture: bool,
     /// Override texts that do not parse, as written.
     pub unparsed: Vec<String>,
     /// An overrides entry exists.
@@ -116,9 +121,10 @@ pub(crate) struct Row {
 }
 
 impl Row {
-    /// The command has [`MAX_BINDINGS`] bindings, holds counted: neither column takes another.
-    pub(crate) fn full(&self) -> bool {
-        self.chips.len() + self.hold_chips.len() >= MAX_BINDINGS
+    /// The command has `cap` bindings ([`Options::binding_cap`](super::Options::binding_cap)), holds and clicks
+    /// counted: no column takes another.
+    pub(crate) fn full(&self, cap: usize) -> bool {
+        self.chips.len() + self.hold_chips.len() + self.click_chips.len() >= cap
     }
 }
 
@@ -148,6 +154,9 @@ pub(crate) struct Built {
     pub clashes: usize,
     /// Shadow pairs in the whole keymap, shown as an information line.
     pub shadows: usize,
+    /// The area shown is an app's own entry that lists no catalog entry at all, whatever the query and filter: its
+    /// empty table says the category has no commands yet rather than that the search found nothing.
+    pub category_empty: bool,
 }
 
 impl Built {
@@ -234,7 +243,8 @@ fn listed<'k>(keymap: &'k Keymap, options: &Options) -> impl Iterator<Item = &'k
     keymap.catalog().iter().filter(move |b| visible.is_none_or(|f| f(b)))
 }
 
-/// The Show entries, in catalog order, leaving out areas with no rows; with [`Options::own_areas`], only the app's own
+/// The Show entries, in catalog order, leaving out areas with no rows; with [`Options::keep_empty_areas`], an app's
+/// own entry stays in its declared order even when it lists nothing. With [`Options::own_areas`], only the app's own
 /// entries and Fixed Keys; with [`Options::scope_areas`], Application and each declared panel scope in place of the
 /// built-in areas.
 pub(crate) fn areas(keymap: &Keymap, options: &Options, text: &Say) -> Vec<AreaEntry> {
@@ -246,13 +256,21 @@ pub(crate) fn areas(keymap: &Keymap, options: &Options, text: &Say) -> Vec<AreaE
         built_in_areas(keymap, options, text)
     };
     let catalog = listed(keymap, options);
-    for a in options.areas.iter().filter(|a| catalog.clone().any(a.rows)) {
+    for a in options.areas.iter().filter(|a| options.keep_empty_areas || catalog.clone().any(a.rows)) {
         out.push(AreaEntry { id: AreaId::App(a.id), label: text.segment(a.label).into_owned() });
     }
     if !options.fixed.is_empty() {
         out.push(AreaEntry { id: AreaId::Fixed, label: text.words().fixed_keys.as_str().to_owned() });
     }
     out
+}
+
+/// The app's own entry `area` names, when it names one.
+pub(crate) fn app_area<'o>(options: &'o Options, area: &AreaId) -> Option<&'o Area> {
+    match area {
+        AreaId::App(id) => options.areas.iter().find(|a| a.id == *id),
+        _ => None,
+    }
 }
 
 /// The area that shows `b`'s row: All Commands when Show lists it, else the first listed area that holds the row.
@@ -439,6 +457,9 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
         build_fixed(keymap, options, text, view, &query, &mut built);
         return built;
     }
+    // An app's own entry that lists no catalog entry at all: its empty table says the category has none yet, which a
+    // query that finds nothing does not. A built-in entry with no rows keeps today's message.
+    built.category_empty = matches!(view.area, AreaId::App(_)) && !listed(keymap, options).any(|b| in_area(view.area, b, options));
 
     let bindings: Vec<Vec<Binding>> = catalog.iter().map(|b| keymap.bindings(&b.command)).collect();
     // How many tools of a group hold each effective trigger. A hold has no repeated press to cycle with, so holds
@@ -488,8 +509,11 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
             }
             Chip { binding: x.clone(), text: t, changed: !defaults.contains(x) }
         };
-        let chips = list.iter().filter(|x| !x.trigger.is_hold()).map(chip).collect();
+        let click_column = options.clicks == super::ClickCells::Column;
+        let chips = list.iter().filter(|x| !x.trigger.is_hold() && !(click_column && x.trigger.is_click())).map(chip).collect();
         let hold_chips = list.iter().filter(|x| x.trigger.is_hold()).map(chip).collect();
+        let click_chips = if click_column { list.iter().filter(|x| x.trigger.is_click()).map(chip).collect() } else { Vec::new() };
+        let gesture = b.kind.is_gesture();
         let cycles = match &b.kind {
             CommandKind::Tool { group } => list.iter().filter(|x| !x.trigger.is_hold()).any(|x| {
                 tool_keys.get(&(group.as_deref().filter(|_| !keymap.shares_tool_keys()), x.trigger.effective(platform))).is_some_and(|n| *n > 1)
@@ -497,8 +521,21 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
             _ => false,
         };
         let unparsed = keymap.unparsed_texts(&b.command).into_iter().map(str::to_owned).collect();
-        let row =
-            Row { index, command: b.command.clone(), key, label: text.command(b), prefix, chips, hold_chips, unparsed, changed, cycles, conflict };
+        let row = Row {
+            index,
+            command: b.command.clone(),
+            key,
+            label: text.command(b),
+            prefix,
+            chips,
+            hold_chips,
+            click_chips,
+            gesture,
+            unparsed,
+            changed,
+            cycles,
+            conflict,
+        };
         match groups.iter_mut().find(|(r, h, _)| *r == rank && *h == header) {
             Some((_, _, rows)) => rows.push(row),
             None => groups.push((rank, header, vec![row])),

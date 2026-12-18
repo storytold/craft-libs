@@ -142,13 +142,31 @@ pub enum Tab {
     Catalogue,
 }
 
-/// Which catalogue families show by install state.
+/// Which catalogue families show by install state: the panel's Show filter.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) enum Show {
+#[non_exhaustive]
+pub enum ShowFilter {
+    /// Every family.
     #[default]
     All,
+    /// Families installed here.
     Installed,
+    /// Families not installed here.
     NotInstalled,
+}
+
+/// A font source of the catalogue and its families, whatever the filters: what a host lists beside the source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SourceCount {
+    /// The source's ID, as [`FontsPanel::set_source`] takes it.
+    pub id: String,
+    /// Its display name (`Google Fonts`, `Noto`).
+    pub name: String,
+    /// Its families.
+    pub families: usize,
+    /// Its families installed here.
+    pub installed: usize,
 }
 
 /// Which installed families show by where they come from.
@@ -267,13 +285,11 @@ pub struct FontsPanel {
     pub(crate) installer: Arc<dyn Installer>,
     pub(crate) catalogue: Result<Catalogue, String>,
     pub(crate) query: Query,
-    pub(crate) show: Show,
+    pub(crate) show: ShowFilter,
     pub(crate) results: Vec<usize>,
-    results_for: Option<(Query, Show, Option<String>, Option<u64>)>,
+    results_for: Option<(Query, ShowFilter, Option<String>, Option<u64>)>,
     /// Only this source's families (a source ID).
     pub(crate) source: Option<String>,
-    /// Families per source, in [`Index::sources`] order, for the other filters as set.
-    pub(crate) source_counts: Vec<usize>,
     /// The indexes being downloaded again (the sources' Update).
     sources_job: Option<std::sync::mpsc::Receiver<Result<Index, StoreError>>>,
     /// What the Sources settings show: the URL being typed, and the last problem.
@@ -282,7 +298,6 @@ pub struct FontsPanel {
     /// Families per category (all first) and per install state, for the other filters as set.
     pub(crate) category_counts: [usize; 6],
     pub(crate) show_counts: [usize; 3],
-    pub(crate) language_text: String,
     pub(crate) installed: Vec<InstalledFamily>,
     /// Installed faces by lower-case family name, every source together.
     pub(crate) installed_by_name: HashMap<String, Vec<FaceInfo>>,
@@ -387,17 +402,15 @@ impl FontsPanel {
             shared_at_start: false,
             catalogue,
             query: Query::default(),
-            show: Show::All,
+            show: ShowFilter::All,
             results: Vec::new(),
             results_for: None,
             source: None,
-            source_counts: Vec::new(),
             sources_job: None,
             source_url: String::new(),
             source_message: None,
             category_counts: [0; 6],
             show_counts: [0; 3],
-            language_text: String::new(),
             installed: Vec::new(),
             installed_by_name: HashMap::new(),
             installed_generation: None,
@@ -548,6 +561,43 @@ impl FontsPanel {
     /// Switch to `tab`.
     pub fn set_tab(&mut self, tab: Tab) {
         self.tab = tab;
+    }
+
+    /// The source the catalogue shows (a source ID), or `None` for every source.
+    pub fn source(&self) -> Option<&str> {
+        self.source.as_deref()
+    }
+
+    /// Shows the catalogue families of the source `id` only (an ID of [`FontsPanel::source_counts`]), or of every
+    /// source with `None`. The panel's Source filter shows the choice, and the user changes it from there.
+    pub fn set_source(&mut self, id: Option<&str>) {
+        self.source = id.map(str::to_owned);
+    }
+
+    /// Which catalogue families show by install state.
+    pub fn show_filter(&self) -> ShowFilter {
+        self.show
+    }
+
+    /// Shows the catalogue families of `filter`. The panel's Show filter shows the choice, and the user changes it from
+    /// there.
+    pub fn set_show_filter(&mut self, filter: ShowFilter) {
+        self.show = filter;
+    }
+
+    /// Every source of the catalogue, in the index's order, with its families and how many of them are installed,
+    /// whatever the filters. Empty while the index is unreadable.
+    pub fn source_counts(&self) -> Vec<SourceCount> {
+        let Ok(c) = &self.catalogue else { return Vec::new() };
+        let mut counts: Vec<SourceCount> =
+            c.index.sources().iter().map(|s| SourceCount { id: s.id.clone(), name: s.name.clone(), families: 0, installed: 0 }).collect();
+        for f in c.index.families() {
+            if let Some(count) = counts.iter_mut().find(|count| count.id == f.source) {
+                count.families += 1;
+                count.installed += usize::from(self.installed_by_name.contains_key(&f.family.to_lowercase()));
+            }
+        }
+        counts
     }
 
     /// The installed families, as the Installed tab lists them.
@@ -740,24 +790,17 @@ impl FontsPanel {
         }
         let from = |i: usize, source: &Option<String>| source.as_ref().is_none_or(|s| c.index.families().get(i).is_some_and(|f| &f.source == s));
         let installed = |i: usize| c.index.families().get(i).is_some_and(|f| self.installed_by_name.contains_key(&f.family.to_lowercase()));
-        let shows = |show: Show, i: usize| match show {
-            Show::All => true,
-            Show::Installed => installed(i),
-            Show::NotInstalled => !installed(i),
+        let shows = |show: ShowFilter, i: usize| match show {
+            ShowFilter::All => true,
+            ShowFilter::Installed => installed(i),
+            ShowFilter::NotInstalled => !installed(i),
         };
         let any_category = Query { category: None, ..self.query.clone() };
         let mut by_category = [0usize; 6];
         let mut by_state = [0usize; 3];
-        let mut by_source: Vec<usize> = vec![0; c.index.sources().len()];
         for i in c.search.families(&c.index, &any_category) {
             let Some(f) = c.index.families().get(i) else { continue };
             let in_category = self.query.category.is_none_or(|q| categories(f).any(|fc| fc == q));
-            if in_category
-                && shows(self.show, i)
-                && let Some(n) = c.index.sources().iter().position(|s| s.id == f.source).and_then(|n| by_source.get_mut(n))
-            {
-                *n += 1;
-            }
             if !from(i, &self.source) {
                 continue;
             }
@@ -776,7 +819,6 @@ impl FontsPanel {
         }
         self.category_counts = by_category;
         self.show_counts = by_state;
-        self.source_counts = by_source;
         self.results = c.search.families(&c.index, &self.query).into_iter().filter(|&i| shows(self.show, i) && from(i, &self.source)).collect();
         self.results_for = Some(key);
     }
@@ -870,14 +912,32 @@ impl FontsPanel {
             Pending::InstallFile(_, path) => family.files.iter().find(|f| &f.path == path),
             _ => family.files.first(),
         };
-        let size = match pending {
-            Pending::InstallFile(..) => file.map_or(0, |f| f.size),
-            _ => family.size(),
+        let files: Vec<&FontFile> = match pending {
+            Pending::InstallFile(..) => file.into_iter().collect(),
+            _ => family.files.iter().collect(),
         };
+        // A file with no URL of its own comes from its archive: an archive whose size any of its files gives counts
+        // that size once; the files of one without a size count their own.
+        let archive_only = |f: &FontFile| f.archive.as_ref().filter(|_| c.index.file_urls(family, f).is_empty()).map(|a| a.sha256.clone());
+        let mut sized: HashMap<String, u64> = HashMap::new();
+        for f in &files {
+            if let (Some(sha), Some(n)) = (archive_only(f), f.archive.as_ref().and_then(|a| a.size)) {
+                sized.entry(sha).or_insert(n);
+            }
+        }
+        let mut size: u64 = sized.values().sum();
+        for f in &files {
+            if !archive_only(f).is_some_and(|sha| sized.contains_key(&sha)) {
+                size = size.saturating_add(f.size);
+            }
+        }
         let (source, curated) = source_label(&c.index, family);
         // A curated source's files come through its repository's CDN; a source the user added can point anywhere, so
-        // the prompt names the server.
-        let host = file.filter(|_| !curated).and_then(|f| c.index.file_urls(family, f).first().and_then(|u| url_host(u)).map(str::to_owned));
+        // the prompt names the server: the first URL's, else the archive's.
+        let host = file.filter(|_| !curated).and_then(|f| {
+            let url = c.index.file_urls(family, f).into_iter().next().or_else(|| f.archive.as_ref().map(|a| a.url.clone()))?;
+            url_host(&url).map(str::to_owned)
+        });
         let size = units.file_size(size);
         let args = [("family", family.family.as_str()), ("size", size.as_str()), ("source", source), ("host", host.as_deref().unwrap_or(""))];
         let text = match &host {

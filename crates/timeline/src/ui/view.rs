@@ -710,7 +710,7 @@ impl<'a> TimelineView<'a> {
         if !(target.points_per_second > 0.0 && target.points_per_second.is_finite()) {
             return target;
         }
-        let eased = f64::from(cx.anim("timeline.zoom", target.points_per_second.ln() as f32, spec::MOVE)).exp();
+        let eased = f64::from(cx.anim("timeline.zoom", target.points_per_second.ln() as f32, spec::FOLLOW)).exp();
         let zooming = (eased - target.points_per_second).abs() / target.points_per_second > ZOOM_SETTLE;
         let mut view = TimeView { start: target.start, points_per_second: if zooming { eased } else { target.points_per_second } };
         if let (true, Some((time, x))) = (zooming, self.anim.anchor) {
@@ -739,7 +739,7 @@ impl<'a> TimelineView<'a> {
     fn zoom(&mut self, view: &mut TimeView, factor: f64, anchor: Tick, width: f32) {
         let x = ((anchor - view.start).seconds() * view.points_per_second) as f32;
         let x = if (0.0..=width).contains(&x) { x } else { width / 2.0 };
-        view.zoom_about(factor, anchor, width, self.end);
+        view.zoom_about_within(factor, anchor, width, self.end);
         self.anim.anchor = Some((anchor, x));
     }
 

@@ -24,6 +24,13 @@ For contextual ribbon/menu letter allocation, see [contextual keytips](docs/cont
 
 ## A catalog and dispatch
 
+Use `Mods::CMD` for the platform command key and `Mods::CTRL` for physical Control.
+Compare bindings with their platform-effective modifiers. For synthetic egui input, use
+`Chord::to_egui_input` or `Mods::to_egui` with the receiving window's platform.
+UI contract trials can send chords with `Fixture::chord`, which also follows a simulated
+platform. Model shortcuts that distinguish the keys should be exercised on macOS and
+Windows in the same test suite.
+
 A command with parameters has the key `window.panel {"panel":"layers"}` in settings and reports.
 Tools of one group share a key and cycle. A binding can name a scope other than the command's
 home scope.

@@ -13,17 +13,19 @@
 //! cannot repeat (paint on a layer that is neither its own nor an overlay it shows, such as a raw egui popup or a
 //! transformed body; a window of another viewport; a label scope open around it). Such a record is never replayed:
 //! the view runs. An overlay it shows is journaled as every other registration is (its `Area`, its layer stack
-//! entry), so its record replays only where it ran (`Record::pinned`).
+//! entry), so its record replays only where it ran (`Record::pinned`). A deferred bar rule on another layer also
+//! keeps the record at its original placement.
 
-use crate::runtime::egui::areas::Layer;
+use crate::runtime::egui::areas::{self, Layer};
 use crate::runtime::focus::{self, Transcript};
 use crate::runtime::frame;
 use crate::runtime::inputs::{Input, Inputs};
 use crate::runtime::pass_state;
 use crate::runtime::reads::BindKey;
 use crate::runtime::shift::Shift;
+use egui::emath::TSTransform;
 use egui::{Context, IdSet, RecordShift, Rect};
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::fmt;
@@ -32,12 +34,15 @@ use std::sync::Arc;
 /// A registration of the recorded run: the call that makes it again and what it is called with. Two entries are equal
 /// when they come from the same call (the same `again` of [`journal`]) with equal arguments.
 #[derive(Clone)]
-pub(crate) struct Entry(Arc<dyn Noted>);
+pub(crate) struct Entry {
+    note: Arc<dyn Noted>,
+    layer: Option<Layer>,
+}
 
 trait Noted: Send + Sync {
     fn call(&self, ctx: &Context, shift: &RecordShift);
     /// The entry a replay at the place `shift` names calls (`call`).
-    fn shifted(&self, shift: &RecordShift) -> Entry;
+    fn shifted(&self, shift: &RecordShift) -> Arc<dyn Noted>;
     fn as_any(&self) -> &dyn Any;
     fn same(&self, other: &dyn Noted) -> bool;
     /// `same`, with each argument's coordinates and floats compared within `within` points (`Shift::snapped`).
@@ -56,8 +61,8 @@ where
     A: PartialEq + fmt::Debug + Shift + Send + Sync + 'static,
     F: Fn(&Context, &A) + Copy + Send + Sync + 'static,
 {
-    fn shifted(&self, shift: &RecordShift) -> Entry {
-        Entry(Arc::new(Note { args: self.args.shifted(shift), again: self.again }))
+    fn shifted(&self, shift: &RecordShift) -> Arc<dyn Noted> {
+        Arc::new(Note { args: self.args.shifted(shift), again: self.again })
     }
 
     fn call(&self, ctx: &Context, shift: &RecordShift) {
@@ -89,7 +94,7 @@ where
 
 impl PartialEq for Entry {
     fn eq(&self, other: &Self) -> bool {
-        self.0.same(&*other.0)
+        self.note.same(&*other.note)
     }
 }
 
@@ -98,13 +103,13 @@ impl Entry {
     /// pinned record's) leaves the entry too, as it leaves egui's records: a clip a layer the record shows sets lies
     /// outside the clip around the record, which `RecordShift::clip` would cut it to.
     fn at(&self, shift: &RecordShift) -> Entry {
-        if shift.is_none() { self.clone() } else { self.0.shifted(shift) }
+        if shift.is_none() { self.clone() } else { Entry { note: self.note.shifted(shift), layer: self.layer } }
     }
 }
 
 impl fmt::Debug for Entry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.describe(f)
+        self.note.describe(f)
     }
 }
 
@@ -187,6 +192,12 @@ pub(crate) struct Facts {
     pub(crate) derived_keeps: Vec<egui::Id>,
     /// The framework inputs the run read outside its props (`runtime::inputs`).
     pub(crate) inputs: Inputs,
+    /// The run judged whether a scroll member fit whole in its viewport.
+    pub(crate) clips_whole_scroll_members: bool,
+    /// The run mapped a whole scroll member from a different layer into its viewport.
+    reads_cross_layer_map: bool,
+    /// Geometry types read through the inherited environment.
+    pub(crate) app_values: Vec<TypeId>,
     /// The command scope instances that registered in the run (`commands::register_instance`): a command queued for one
     /// is taken only by a run, so a replay waits until the queue holds none.
     pub(crate) instances: Vec<egui::Id>,
@@ -207,6 +218,9 @@ pub(crate) struct Facts {
     pub(crate) holes: Vec<Hole>,
     /// The wheel takers the run registered (`wheel::register`): a share of the wheel for one runs it.
     pub(crate) takers: Vec<egui::Id>,
+    /// The run opened a `WheelScope::Bar` scope (`note_bar`): its fields' wheel takers hold the area the scope showed,
+    /// in screen space (`WheelTaker::field_area`), which a move of the record would leave behind, so it is pinned.
+    pub(crate) opens_bar: bool,
 }
 
 /// An overlay layer a run showed: its egui layer and its rect in screen space.
@@ -252,6 +266,8 @@ pub(crate) struct Record {
     /// Where the focus was in the run when it ended.
     pub(crate) held: Held,
     pub(crate) facts: Facts,
+    /// A deferred rule's geometry is in a different layer's coordinates.
+    cross_layer_rule: bool,
 }
 
 impl Record {
@@ -262,9 +278,15 @@ impl Record {
     }
 
     /// Whether the record replays only where it ran, at the offset and clip of its run: it shows an overlay, which a
-    /// host places in screen space by its anchor, so a move of the record is no move of the layer.
+    /// host places in screen space by its anchor, so a move of the record is no move of the layer; or it opens a bar
+    /// scope, whose area its fields' wheel takers hold as the scope showed it (`Facts::opens_bar`).
     pub(crate) fn pinned(&self) -> bool {
-        !self.facts.overlays.is_empty()
+        !self.facts.overlays.is_empty() || self.facts.opens_bar
+    }
+
+    /// Cross-layer clipping and deferred rules need a fresh run to establish their geometry and layer order.
+    pub(crate) fn needs_cross_layer_run(&self) -> bool {
+        self.cross_layer_rule || self.facts.reads_cross_layer_map
     }
 }
 
@@ -336,6 +358,9 @@ pub(crate) fn close(ctx: &Context, layer: Layer) -> Record {
             let kept = outer.kept;
             outer.facts.reads.extend(open.facts.reads.iter().copied().filter(|key| !kept || !matches!(key, BindKey::Place(..))));
             outer.facts.inputs.extend(open.facts.inputs);
+            outer.facts.clips_whole_scroll_members |= open.facts.clips_whole_scroll_members;
+            outer.facts.reads_cross_layer_map |= open.facts.reads_cross_layer_map;
+            outer.facts.read_app_values(open.facts.app_values.iter().copied());
             outer.facts.instances.extend(open.facts.instances.iter().copied());
             outer.facts.overlays.extend(open.facts.overlays.iter().copied());
             outer.facts.layers.extend(open.facts.layers.iter().copied());
@@ -344,6 +369,7 @@ pub(crate) fn close(ctx: &Context, layer: Layer) -> Record {
             // A hole is the outer record's too while that record also closes before the content shown in it runs.
             outer.facts.holes.extend(open.facts.holes.iter().filter_map(Hole::outward_one));
             outer.facts.takers.extend(open.facts.takers.iter().copied());
+            outer.facts.opens_bar |= open.facts.opens_bar;
         } else {
             recorder.journal.clear();
         }
@@ -376,7 +402,8 @@ pub(crate) fn close(ctx: &Context, layer: Layer) -> Record {
         facts.inputs.insert(Input::Focus);
         facts.inputs.insert(Input::Sent);
     }
-    Record { focus, journal, widgets, held, egui, facts, owner_batch: Default::default() }
+    let cross_layer_rule = journal.iter().any(|entry| entry.layer.is_some_and(|on| on != layer));
+    Record { focus, journal, widgets, held, egui, facts, cross_layer_rule, owner_batch: Default::default() }
 }
 
 #[cfg(feature = "testing")]
@@ -414,7 +441,7 @@ impl Record {
         if let Some(index) = left
             .iter()
             .zip(right)
-            .position(|(a, b)| !a.0.same_within(&*b.0, within))
+            .position(|(a, b)| !a.note.same_within(&*b.note, within))
             .or_else(|| (left.len() != right.len()).then(|| left.len().min(right.len())))
         {
             found.push(format!("journal entry {index}: left {:?} / right {:?}", left.get(index), right.get(index)));
@@ -440,11 +467,31 @@ impl Record {
             let list = |inputs: Inputs| Input::ALL.into_iter().filter(|input| inputs.contains(*input)).collect::<Vec<_>>();
             found.push(format!("inputs: left {:?} / right {:?}", list(self.facts.inputs), list(run.facts.inputs)));
         }
+        if self.facts.reads_cross_layer_map != run.facts.reads_cross_layer_map {
+            found.push(format!("scroll maps: left {} / right {}", self.facts.reads_cross_layer_map, run.facts.reads_cross_layer_map));
+        }
+        if self.facts.clips_whole_scroll_members != run.facts.clips_whole_scroll_members {
+            found.push(format!(
+                "whole scroll member clipping: left {} / right {}",
+                self.facts.clips_whole_scroll_members, run.facts.clips_whole_scroll_members
+            ));
+        }
+        if self.facts.app_values.len() != run.facts.app_values.len() || self.facts.app_values.iter().any(|ty| !run.facts.app_values.contains(ty)) {
+            found.push(format!("app values: left {:?} / right {:?}", self.facts.app_values, run.facts.app_values));
+        }
         found
     }
 }
 
 impl Facts {
+    fn read_app_values(&mut self, reads: impl IntoIterator<Item = TypeId>) {
+        for ty in reads {
+            if !self.app_values.contains(&ty) {
+                self.app_values.push(ty);
+            }
+        }
+    }
+
     /// Whether the run these facts are of still holds at `now`, after the values `edited` changed in the frame: nothing
     /// in it moves, the time it asked to be shown again has not come, and it read none of them, nor a value overlapping one.
     pub(crate) fn quiet(&self, now: f64, edited: Option<&HashSet<BindKey>>) -> bool {
@@ -489,7 +536,7 @@ pub(crate) fn replay(ctx: &Context, record: &Record, shift: &RecordShift) {
         });
     }
     for entry in &record.journal {
-        entry.0.call(ctx, shift);
+        entry.note.call(ctx, shift);
     }
     if noting {
         pass_state::with::<Recorder, _>(ctx, |recorder| recorder.replaying = false);
@@ -508,7 +555,11 @@ pub(crate) fn replay(ctx: &Context, record: &Record, shift: &RecordShift) {
         facts.derived_keeps.extend(record.facts.derived_keeps.iter().copied());
         facts.reads.extend(record.facts.reads.iter().copied());
         facts.inputs.extend(record.facts.inputs);
+        facts.clips_whole_scroll_members |= record.facts.clips_whole_scroll_members;
+        facts.reads_cross_layer_map |= record.facts.reads_cross_layer_map;
+        facts.read_app_values(record.facts.app_values.iter().copied());
         facts.wake = min_wake(facts.wake, record.facts.wake);
+        facts.opens_bar |= record.facts.opens_bar;
         // The replayed record's holes reach the record around the replay as a close of its run would have passed them.
         facts.holes.extend(record.facts.holes.iter().filter_map(Hole::outward_one).map(|hole| Hole { rect: shift.rect(hole.rect), ..hole }));
     });
@@ -537,9 +588,18 @@ where
     A: PartialEq + fmt::Debug + Shift + Send + Sync + 'static,
     F: Fn(&Context, &A) + Copy + Send + Sync + 'static,
 {
+    journal_on_layer(ctx, None, args, again);
+}
+
+/// Journals a bar line item, with its layer when it is a rule whose geometry is local to that layer.
+pub(crate) fn journal_on_layer<A, F>(ctx: &Context, layer: Option<Layer>, args: impl FnOnce() -> A, again: F)
+where
+    A: PartialEq + fmt::Debug + Shift + Send + Sync + 'static,
+    F: Fn(&Context, &A) + Copy + Send + Sync + 'static,
+{
     const { assert!(std::mem::size_of::<F>() == 0, "`journal`'s `again` captures nothing: pass its state in `args`") };
     if journaling(ctx) {
-        let entry = Entry(Arc::new(Note { args: args(), again }));
+        let entry = Entry { note: Arc::new(Note { args: args(), again }), layer };
         pass_state::with::<Recorder, _>(ctx, |recorder| recorder.journal.push(entry));
     }
 }
@@ -561,7 +621,7 @@ where
 {
     const { assert!(std::mem::size_of::<F>() == 0, "`journal_distinct`'s `again` captures nothing: pass its state in `args`") };
     if journaling(ctx) {
-        let entry = Entry(Arc::new(Note { args: args(), again }));
+        let entry = Entry { note: Arc::new(Note { args: args(), again }), layer: None };
         pass_state::with::<Recorder, _>(ctx, |recorder| {
             let from = recorder.open.last().map_or(0, |open| open.from);
             if !recorder.journal[from..].contains(&entry) {
@@ -589,7 +649,7 @@ where
     pass_state::with::<Recorder, _>(ctx, |recorder| {
         let from = from.min(recorder.journal.len());
         let tail = recorder.journal.split_off(from);
-        recorder.journal.extend(tail.into_iter().filter(|entry| entry.0.as_any().downcast_ref::<Note<A, F>>().is_none()));
+        recorder.journal.extend(tail.into_iter().filter(|entry| entry.note.as_any().downcast_ref::<Note<A, F>>().is_none()));
     });
 }
 
@@ -612,10 +672,36 @@ pub(crate) fn note_input(ctx: &Context, input: Input) {
     with_open(ctx, |facts| facts.inputs.insert(input));
 }
 
+/// Records a whole-member clipping decision that depends on the scroll viewport bounds.
+pub(crate) fn note_whole_scroll_clipping(ctx: &Context) {
+    with_open(ctx, |facts| facts.clips_whole_scroll_members = true);
+}
+
+/// Maps a whole scroll member into its view's layer and records the cross-layer read.
+pub(crate) fn scroll_map(ctx: &Context, from: Layer, into: Layer) -> TSTransform {
+    with_open(ctx, |facts| facts.reads_cross_layer_map = true);
+    areas::layer_to_screen(ctx, into).inverse() * areas::layer_to_screen(ctx, from)
+}
+
 /// An environment can outlive a pass (or its context). Only a live recorder in the originating context gets the read.
 pub(crate) fn note_env_input(owner: &pass_state::ContextOwner, input: Input) {
     if any_open() {
         pass_state::with_held_context(owner, |ctx| note_input(ctx, input));
+    }
+}
+
+/// Records geometry read from an env while its context is in a pass.
+pub(crate) fn note_env_value(owner: &pass_state::ContextOwner, ty: TypeId) {
+    pass_state::with_held_context(owner, |ctx| note_app_values(ctx, &[ty]));
+}
+
+pub(crate) fn note_app_values(ctx: &Context, reads: &[TypeId]) {
+    if reads.is_empty() {
+        return;
+    }
+    with_open(ctx, |facts| facts.read_app_values(reads.iter().copied()));
+    if frame::running(ctx).is_some() && (crate::runtime::layout_memory::handing_app_values() || crate::runtime::measure::active(ctx)) {
+        crate::runtime::layout_memory::note_app_values(ctx, reads);
     }
 }
 
@@ -705,6 +791,11 @@ pub(crate) fn note_taker(ctx: &Context, owner: egui::Id) {
 /// Notes that the running code recorded the layer stack entry `id`, by a run or a replay.
 pub(crate) fn note_layer(ctx: &Context, id: egui::Id) {
     with_open(ctx, |facts| facts.layers.push(id));
+}
+
+/// Notes that the running code opened a `WheelScope::Bar` scope (`Facts::opens_bar`).
+pub(crate) fn note_bar(ctx: &Context) {
+    with_open(ctx, |facts| facts.opens_bar = true);
 }
 
 /// Notes that the running code did something a replay cannot repeat.

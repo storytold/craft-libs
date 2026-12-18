@@ -259,7 +259,8 @@ impl RecoveryDialog {
                 prompt = session_list(prompt, heading, rows, &mut picked);
             }
         } else {
-            prompt = apply_to_all(prompt, words.unsaved_apply_to_all.clone(), self.remaining, hosted.then_some(&mut self.apply_to_all), &mut ticked);
+            prompt =
+                apply_to_all(prompt, words.unsaved_apply_to_all.clone(), self.remaining, hosted.then_some(&mut self.apply_to_all), &mut ticked, true);
         }
         if hosted {
             prompt = prompt.opened(Bind::bound(&mut self.open));
@@ -314,8 +315,9 @@ impl StackDialog for RecoveryDialog {
         self.id
     }
 
-    /// `recovery`, the key its id is made from, so a host can give it values of its own (`DialogHost::key_env`).
-    fn key(&self) -> Option<&str> {
+    /// `recovery`, the key its id is made from, so a host can give it values of its own (`DialogHost::key_env`). It
+    /// answers no command: its [`key`](StackDialog::key) stays `None`, so the control channel lists it with key null.
+    fn look_key(&self) -> Option<&str> {
         Some("recovery")
     }
 

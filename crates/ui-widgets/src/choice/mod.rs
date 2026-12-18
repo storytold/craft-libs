@@ -17,11 +17,15 @@ pub use segmented::{Segmented, SegmentedLayout, SegmentedStyle};
 pub use switch::{Switch, SwitchStyle};
 pub use words::ChoiceWords;
 
+#[allow(deprecated, reason = "the old name stays until no app uses it")]
+pub use swatch::ring_band;
 pub use swatch::{
-    CellMarks, RING_SHARE, Swatch, SwatchCorners, SwatchFace, SwatchFill, SwatchImage, SwatchMetrics, SwatchOutput, SwatchShape, SwatchStyle,
-    SwatchWidth, WIDE_WELL, paint_ring, paint_ring_edges, ring_band,
+    CellMarks, RING_SHARE, RingWell, Swatch, SwatchCorners, SwatchFace, SwatchFill, SwatchImage, SwatchMetrics, SwatchOutput, SwatchShape,
+    SwatchStyle, SwatchWidth, WIDE_WELL, paint_ring, paint_ring_edges,
 };
-pub use swatch_table::{RowMarks, SwatchArrangement, SwatchRows, SwatchSpacing, SwatchTable, SwatchTableOutput, SwatchTableStyle};
+pub use swatch_table::{
+    RowMarks, SwatchArrangement, SwatchRoom, SwatchRoomStyle, SwatchRows, SwatchSpacing, SwatchTable, SwatchTableOutput, SwatchTableStyle,
+};
 
 /// How a check box, radio button or switch track that is on fills. An app sets it once at its root
 /// (`RootEnv::values`); the default is the accent.

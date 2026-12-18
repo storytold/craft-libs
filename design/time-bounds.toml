@@ -1,0 +1,83 @@
+# craft-design-lint time-bounds baseline: wall-clock bounds in test code, counted per file.
+# `craft-design-lint time-bounds` fails when a file's count rises above its entry here.
+# When a fix removes a site, lower the file's count, and delete the file's table when it reaches 0.
+# Do not raise a count: fix the new bound, or mark a test whose purpose is timing with
+# `// time-bound: allow(<reason>)`.
+
+["crates/audio/src/wav_markers.rs"]
+time-bound = 1
+
+["crates/audio/tests/audio/wav_empty_data.rs"]
+time-bound = 1
+
+["crates/cfb/tests/writer_scale.rs"]
+time-bound = 1
+
+["crates/cloud-local/tests/it/backend.rs"]
+time-bound = 1
+
+["crates/cloud-local/tests/it/confinement_regressions.rs"]
+time-bound = 1
+
+["crates/cloud-local/tests/it/save_path_regressions.rs"]
+time-bound = 1
+
+["crates/crw/src/tests.rs"]
+time-bound = 1
+
+["crates/doc-binary/src/tests.rs"]
+time-bound = 1
+
+["crates/doc-binary/src/tests/drawing.rs"]
+time-bound = 1
+
+["crates/ipc/src/client.rs"]
+time-bound = 1
+
+["crates/ipc/src/payload.rs"]
+time-bound = 1
+
+["crates/ipc/src/wire.rs"]
+time-bound = 1
+
+["crates/ipc/tests/it/bulk.rs"]
+time-bound = 1
+
+["crates/ipc/tests/it/connection_limits.rs"]
+time-bound = 3
+
+["crates/ipc/tests/it/discovery.rs"]
+time-bound = 1
+
+["crates/ipc/tests/it/fetch.rs"]
+time-bound = 3
+
+["crates/ipc/tests/it/native_roundtrip.rs"]
+time-bound = 1
+
+["crates/ipc/tests/it/provider_stall.rs"]
+time-bound = 1
+
+["crates/media/src/mxf/write/tests.rs"]
+time-bound = 1
+
+["crates/midi/tests/it/sequence.rs"]
+time-bound = 1
+
+["crates/odf/src/text/tests_more/custom_geometry.rs"]
+time-bound = 1
+
+["crates/odf/src/text/tests_more/named_styles.rs"]
+time-bound = 1
+
+["crates/odf/src/text/tests_more/page_setup.rs"]
+time-bound = 1
+
+["crates/ppt-binary/src/tests.rs"]
+time-bound = 1
+
+["crates/testkit/src/process.rs"]
+time-bound = 1
+
+["crates/time/src/soundcraft/tempo.rs"]
+time-bound = 1

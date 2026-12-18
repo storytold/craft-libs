@@ -66,6 +66,21 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// P4–P6 permit a comment before the single raster separator.
+    ///
+    /// Netpbm PBM specification (7 November 2025), also referenced by
+    /// PGM and PPM: https://netpbm.sourceforge.net/doc/pbm.html
+    fn raw_pnm_separator(&mut self) -> Result<(), CodecError> {
+        if self.b.get(self.pos) == Some(&b'#') {
+            // The terminating CR or LF is the separator, not part of
+            // the comment. Everything after it belongs to the raster.
+            while self.pos < self.b.len() && self.b[self.pos] != b'\n' && self.b[self.pos] != b'\r' {
+                self.pos += 1;
+            }
+        }
+        self.single_ws()
+    }
+
     /// PAM ends its header with an LF-terminated line, unlike P4–P6's single separator.
     fn pam_endhdr(&mut self) -> Result<(), CodecError> {
         while let Some(&c) = self.b.get(self.pos) {
@@ -176,7 +191,7 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
             let n = sample_count(w, h, 1)?;
             let mut px;
             if kind == b'4' {
-                r.single_ws()?;
+                r.raw_pnm_separator()?;
                 let row = (w as usize).div_ceil(8);
                 let data = r.rest();
                 if row.checked_mul(h as usize).is_none_or(|len| data.len() < len) {
@@ -211,7 +226,7 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Image, CodecError>
             limits.check(w, h, layout, sample_for_maxval(maxval)?)?;
             let n = sample_count(w, h, layout.channels())?;
             let samples = if matches!(kind, b'5' | b'6') {
-                r.single_ws()?;
+                r.raw_pnm_separator()?;
                 read_binary(r.rest(), n, maxval)?
             } else {
                 // Each ASCII sample is a digit and a separator (the last may lack one), so the

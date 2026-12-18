@@ -67,6 +67,9 @@ bitflags! {
         /// the shape ahead of the vertical scroll regions inside it, as its horizontal scroll. Without them the shape is
         /// skipped.
         const WHEEL_SIDEWAYS_CMD = 1048576;
+        /// The whole wheel, taken only while a primary press on the component is captured: at rest the wheel over the
+        /// shape goes to what is around it (a pad that scales what it drags).
+        const WHEEL_HELD = 2097152;
     }
 }
 
@@ -82,7 +85,8 @@ impl Sense {
         .union(Sense::WHEEL_ZOOMS_VIEW)
         .union(Sense::WHEEL_Y_FOCUSED)
         .union(Sense::WHEEL_SIDEWAYS)
-        .union(Sense::WHEEL_SIDEWAYS_CMD);
+        .union(Sense::WHEEL_SIDEWAYS_CMD)
+        .union(Sense::WHEEL_HELD);
 
     /// Whether a press can start on a shape with this sense.
     pub const fn takes_press(self) -> bool {
