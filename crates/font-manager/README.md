@@ -16,6 +16,7 @@ Fonts tab; the standalone app
 | `missing` | `ui` | `document_fonts`, `missing_font_warnings` and `MissingFontsDialog`: which fonts a document names are not installed, and a replacement for each |
 | `axes` | always | `read_axes` and `read_named_instances` use [`craft-font-info`](../font-info/README.md) to read variable faces without inspecting layout features. `ui` adds `AxisSliders` and its Style list. |
 | `picker` | `ui` | `FontPicker`: the family field with its list (stars, recents, an opt-in emoji section, class, feature and Appearance filters, similar fonts, previews, style rows, the served families and the banner) |
+| cut faces | `subset` | The picker and the panel draw a face whose file is larger than 8 MiB from a cut of the face that holds the sample's characters, made with `craft-font-subset` (HarfBuzz, compiled from C++; native only). Without it, such a face is drawn whole up to 48 MiB and is not drawn above that. Implies `ui` |
 
 The stories (`patterns/font-picker/*`, `patterns/glyphs-panel/panel`, `patterns/missing-fonts-dialog/dialog`, `composites/axis-sliders/sliders`) use the two faces egui ships.
 
