@@ -865,7 +865,7 @@ pub(crate) struct Renderer {
     pub(crate) outline_cache: Rc<std::cell::RefCell<HashMap<u128, Rc<BezPath>>>>,
     pub(crate) cur_mask: Option<Mask>,
     pub(crate) in_type3_glyph: bool,
-    /// PdfCraft patch (107): this renders a soft mask, which keeps the context area of the
+    /// Craft patch (viewport cull): this renders a soft mask, which keeps the context area of the
     /// content that set it (see `culls_outside_view`).
     in_soft_mask: bool,
     pub(crate) scaler: Scaler,
@@ -2230,7 +2230,9 @@ impl Renderer {
                 // PdfCraft patch: a type 3 glyph's content stream keeps painting as line art
                 // (its internal ops reach `fill_path`/`stroke_path` with `is_text: false`), so
                 // reading colours remap it only when line-art replacement is on.
-                // A glyph can show another one, so the flag is restored rather than cleared.
+                // A glyph can show another one, so the flag is restored rather than cleared:
+                // the rest of the outer glyph keeps glyph rules (its forms are not culled, and
+                // its strokes and images use the glyph line-width floor and resampling).
                 let in_type3_glyph = std::mem::replace(&mut self.in_type3_glyph, true);
                 s.interpret(self, transform, glyph_transform, paint);
                 self.in_type3_glyph = in_type3_glyph;
@@ -2288,11 +2290,12 @@ impl Renderer {
 }
 
 impl<'a> Device<'a> for Renderer {
-    // PdfCraft patch (107): the canvas is all a page's render shows. Left out: an ink pass,
-    // which records whether the group holds anything it has no tints for, wherever it is
-    // placed; a pattern cell and a Type 3 glyph, whose context area is not in their CTM's space
-    // (the cell's is the page's; a glyph's is its `/FontBBox` without its `/FontMatrix`); and a
-    // soft mask, which keeps the area of the content that set it, so it may be either of those.
+    // Craft patch (viewport cull): the canvas is all a page's render shows. Left out: an ink
+    // pass, which records whether the group holds anything it has no tints for, wherever it is
+    // placed; a Type 3 glyph, whose `/FontBBox` need not bound what its procedure draws; a soft
+    // mask, which keeps the area of the content that set it (so a mask a glyph sets needs this
+    // opt-out too); and a pattern cell, as a precaution: its area is its own `/BBox` in its
+    // CTM's space, so no test needs that opt-out.
     fn culls_outside_view(&mut self) -> bool {
         self.ink.pass.is_none()
             && !self.inside_pattern

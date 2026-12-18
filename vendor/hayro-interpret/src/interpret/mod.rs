@@ -1064,7 +1064,7 @@ fn interpret_window<'a>(
                     .decoded_cache
                     .for_render(context.settings.preview);
                 let transfer_function = context.get().graphics_state.transfer_function.clone();
-                // PdfCraft patch (107): an XObject the device can't show is not decoded or drawn,
+                // Craft patch (viewport cull): an XObject the device can't show is not decoded or drawn,
                 // except while inks are reported, which lists what the page uses, seen or not.
                 let cull = context.settings.ink_sink.is_none() && device.culls_outside_view();
                 let stream = resources

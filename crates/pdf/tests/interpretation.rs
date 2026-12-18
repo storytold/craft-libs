@@ -260,7 +260,7 @@ endstream endobj
         device
     }
 
-    /// PdfCraft patch (107), adapted from pdfcer (MIT, same author): for a device that shows only
+    /// Craft patch (viewport cull), adapted from pdfcer (MIT, same author): for a device that shows only
     /// its area, a form or image placed wholly outside the area in force -- off the canvas, or
     /// outside the clip -- is not run or decoded. A device that doesn't say so is given all of it.
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]

@@ -182,7 +182,7 @@ fn a_non_isolated_knockout_group_multiplies_each_element_with_its_backdrop() {
     assert_eq!(s.at(37, 37), [0, 0, 100, 0], "the page");
 }
 
-/// PdfCraft patch (107): the skip of what the page shows none of leaves the inks reported.
+/// Craft patch (viewport cull): the skip of what the page shows none of leaves the inks reported.
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn the_ink_sink_reports_the_inks_of_an_image_off_the_page() {

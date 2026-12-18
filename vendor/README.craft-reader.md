@@ -599,6 +599,19 @@ features = ["std"]`, so the feature stays off; a review of the resolved graph sh
 that way. The CI check for that resolved feature set is a CI change under AGENTS.md rule 11 and
 is proposed separately rather than in a fix pull request.
 
+## Viewport cull (craft-libs #3434)
+
+A craft-libs patch, labeled `Craft patch (viewport cull)` in code comments, adapted from pdfcer
+(MIT, same author as the change) commits e36f96e0 (forms) and 8d787709 (images), rewritten to
+hayro's device and context types. `hayro-interpret` adds `Device::culls_outside_view` (default
+`false`) in `device.rs`; `Do` in `interpret/mod.rs` asks it, and `x_object.rs` decides whether the
+XObject's box lies wholly outside the context area, before `XObject::new` decodes it. `hayro`'s
+`Renderer` opts in for a page's own content, not during an ink pass, in a Type 3 glyph, a tiling
+cell or a soft mask. Nothing is skipped while an `ink_sink` is set. The same change restores
+`in_type3_glyph` after a glyph that shows another glyph, instead of clearing it, so the rest of the
+outer glyph keeps glyph rules. Tests: `crates/pdf/tests/interpretation.rs`, `plates.rs` and
+`upstream_raster.rs`.
+
 ## Overdeep dictionary entries (PdfCraft #5320)
 
 Content-stream operands pass a nesting refusal back to the tokenizer so callers can detect incomplete content. The recovery described below applies to document dictionaries.

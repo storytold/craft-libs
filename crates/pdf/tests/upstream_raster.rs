@@ -1,5 +1,7 @@
 //! Portable regressions adapted from PdfCraft 7437bde378f43856eada40af25b983812e615e8a and
-//! a2ec27b4775f53c40cad3456936d9406611e3a8d (MIT OR Apache-2.0).
+//! a2ec27b4775f53c40cad3456936d9406611e3a8d (MIT OR Apache-2.0), and the viewport-cull tests,
+//! from `decoded_with` to the end of the file, adapted from pdfcer (MIT, same
+//! author as this change).
 #![cfg(feature = "raster")]
 use craft_pdf::{
     open_slice,
@@ -440,7 +442,7 @@ fn a_render_that_reports_inks_decodes_an_image_outside_the_clip() {
     assert!(decoded_with("0 0 40 40 re W n q 30 0 0 30 60 60 cm /Big Do Q", &settings));
 }
 
-/// PdfCraft patch (107), adapted from pdfcer (MIT, same author): an image the page shows none
+/// Craft patch (viewport cull), adapted from pdfcer (MIT, same author): an image the page shows none
 /// of, here outside the clip in force, is skipped before it is decoded. `/Big`, a 20000 × 20000
 /// image, fails to decode whenever it is reached, which the raster's diagnostics report.
 #[cfg_attr(not(target_arch = "wasm32"), test)]
@@ -452,10 +454,14 @@ fn an_image_outside_the_clip_is_not_decoded() {
     assert!(decoded("q 0 0 40 40 re W n Q q 30 0 0 30 60 60 cm /Big Do Q"), "after the clip is restored");
 }
 
-/// PdfCraft patch (107): a form drawn by a tiling pattern's cell or by a Type 3 glyph is not
-/// skipped. Their context areas are not in the space of their CTM, so a cull there would leave
-/// a clipped pattern fill, a cell box off the origin, or a glyph its `/FontBBox` misses blank,
-/// and so would one in a soft mask that such a cell or glyph sets.
+/// Craft patch (viewport cull), adapted from pdfcer (MIT, same author): a form drawn by a tiling
+/// pattern's cell or by a Type 3 glyph shows. Only the glyph cases are guarded: a glyph's
+/// `/FontBBox` need not bound what it draws, and here it is deliberately misplaced, so a cull
+/// there leaves the glyph blank, as does one in a soft mask the glyph sets. The pattern-cell
+/// cases (a clipped fill, a cell box off the origin, a mask set in the cell) pass without the
+/// pattern opt-out, and the cell's mask without the soft-mask one, because a cell's context
+/// area is its own `/BBox` in its CTM's space; they keep the cell drawn if that stops being
+/// true, and the pattern opt-out is a precaution.
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn a_form_in_a_pattern_cell_or_a_type3_glyph_is_drawn() {

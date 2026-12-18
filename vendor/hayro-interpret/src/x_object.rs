@@ -112,7 +112,7 @@ impl<'a> FormXObject<'a> {
     }
 }
 
-/// PdfCraft patch (107): whether `stream`, drawn by `Do` now, paints nothing `context` can show,
+/// Craft patch (viewport cull): whether `stream`, drawn by `Do` now, paints nothing `context` can show,
 /// so it can be skipped before it is decoded. A form paints only inside its `/BBox` under its
 /// `/Matrix` (ISO 32000-2 §8.10.1) and an image only inside the unit square (§8.9.5.2); either,
 /// mapped to device space and widened by a pixel for anti-aliased edges, must miss the area in
