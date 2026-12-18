@@ -531,8 +531,9 @@ fn postscript_family(found: craft_eps::Sniffed) -> Format {
     }
 }
 
-/// Bytes of a file's start in which [`pdf_offset`] looks for a PDF's `%PDF-` header: the same
-/// bytes in which `craft-pdf` recognises it.
+/// Bytes of a file's start in which [`pdf_offset`] looks for a PDF's `%PDF-` header. Readers
+/// differ in how far they look: this is the detector's limit, and that of `craft-pdf`'s `cos`
+/// reader.
 pub const PDF_HEADER_WINDOW: usize = 1024;
 
 /// Where the PDF starts in a PDF file, or in a PDF-based Illustrator file: 0, or further in when
@@ -544,8 +545,8 @@ pub const PDF_HEADER_WINDOW: usize = 1024;
 /// whole within the first [`PDF_HEADER_WINDOW`] bytes, followed by a version (`1.7`), and right
 /// after a line ending or after nothing but a byte-order mark, white space and NUL bytes. That
 /// is narrower than what a PDF reader accepts once it is told the file is a PDF: text that
-/// mentions the header mid-line is not a PDF file, nor is a ZIP or tar that stores one first.
-/// `None` too for a file that starts as PostScript or EPS. Other signatures are not looked at:
+/// mentions the header mid-line is not a PDF file. `None` too for a file that starts as
+/// PostScript, EPS, a ZIP or a tar, which can store a PDF first. Other signatures are not looked at:
 /// [`detect`] says what a file is, and takes one for a PDF by a late header only when nothing
 /// else, its name included, says more.
 pub fn pdf_offset(bytes: &[u8]) -> Option<usize> {
@@ -557,7 +558,11 @@ pub fn pdf_offset(bytes: &[u8]) -> Option<usize> {
     if bytes.starts_with(b"%!") || bytes.starts_with(&craft_eps::DOS_MAGIC) {
         return None;
     }
-    // The first one, as `craft-pdf` takes it: a later one is not the file's header.
+    // An archive's first file can be a PDF with a line of its own before its header.
+    if bytes.starts_with(b"PK\x03\x04") || bytes.get(257..262) == Some(b"ustar") {
+        return None;
+    }
+    // The first one, as `craft-pdf`'s `cos` reader takes it: a later one is not the file's header.
     let at = bytes.get(..PDF_HEADER_WINDOW).unwrap_or(bytes).windows(HEADER.len()).position(|w| w == HEADER)?;
     let (before, rest) = bytes.split_at_checked(at)?;
     let version = matches!(rest.get(HEADER.len()..HEADER.len() + 3), Some([major, b'.', minor]) if major.is_ascii_digit() && minor.is_ascii_digit());

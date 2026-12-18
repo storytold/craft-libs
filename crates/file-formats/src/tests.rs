@@ -73,10 +73,12 @@ fn a_pdf_header_line_after_other_bytes_makes_a_pdf_when_nothing_else_says_more()
     // Text that mentions the header mid-line, or without a version, is not a PDF.
     assert_eq!(found(b"A PDF file starts with "), (None, None));
     assert_eq!(super::detect("", b"find(b\"\n%PDF-\")"), None);
-    // Nor is a ZIP or tar that stores a PDF first, with the header near its start.
-    assert_eq!(found(b"PK\x03\x04\x14\0\0\0\0\0\0\0\0\0\0\0\0\0\x28\0\0\0\x28\0\0\0\x05\0\0\0a.pdf"), (None, None));
+    // Nor is a ZIP or tar that stores a PDF first, even one with a line before its own header.
+    assert_eq!(found(b"PK\x03\x04\x14\0\0\0\0\0\0\0\0\0\0\0\0\0\x29\0\0\0\x29\0\0\0\x05\0\0\0a.pdf\n"), (None, None));
     let mut tar = b"a.pdf".to_vec();
     tar.resize(512, 0);
+    tar[257..262].copy_from_slice(b"ustar");
+    tar.push(b'\n');
     assert_eq!(found(&tar), (None, None));
     // Another format's signature and a file name say more than a late header line.
     assert_eq!(super::detect("", &after(b"\x89PNG\r\n\x1a\n")), Some(Format::Png));
