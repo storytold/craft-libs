@@ -225,6 +225,33 @@ fn the_footer_stays_in_the_room_and_a_room_height_sizes_the_browser_to_its_prese
     assert!(footer.bottom() <= 240.0, "a long library scrolls within the room height: {footer:?}");
 }
 
+/// PhotoCraft's Tool Presets panel docked short (photocraft#26190): an empty browser whose message wraps taller than the
+/// room above its footer clips the message there instead of painting it over the footer.
+#[trial]
+fn an_empty_message_taller_than_the_body_stays_above_the_footer() {
+    const ROOM: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(250.0, 56.0) };
+    const MESSAGE: &str = "No presets are defined for the current tool in this short panel.";
+    let rows = PresetSource::new((), PresetFns::new(|_, _| Vec::<PresetRow<u32>>::new()));
+    let mut state = PresetState::<u32>::new();
+    let mut fixture = Fixture::new(move |ui| {
+        ui.scope_builder(UiBuilder::new().max_rect(ROOM), |ui| {
+            let _ = PresetBrowser::new("Patterns", Bind::bound(&mut state), &rows)
+                .view_lock(PresetView::List)
+                .empty(MESSAGE)
+                .footer(craft_ui::patterns::presets::PresetFooterOptions::new().new_group(true))
+                .show(ui);
+        });
+    });
+    fixture.room(vec2(480.0, 320.0)).settle();
+    let footer = fixture.by_label("New Group").expect("the footer's New Group button shows").rect;
+    let message: Vec<_> = fixture.texts().iter().filter(|run| MESSAGE.contains(run.text.trim()) && !run.text.trim().is_empty()).collect();
+    assert!(!message.is_empty(), "the message is painted");
+    for run in message {
+        let shown = run.rect.intersect(run.clip);
+        assert!(shown.bottom() <= footer.top() + 0.5, "the message's painted part stays above the footer: {run:?} {footer:?}");
+    }
+}
+
 /// Where the footer of a browser sized to its presets (`room_height`) stands, over twelve presets capped at ten rows,
 /// searched for `query`, with `min_rows` set when given.
 fn kept_rig(query: &str, min_rows: Option<u16>) -> Rect {
