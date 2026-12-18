@@ -221,8 +221,8 @@ pub fn write(
 
 /// Like [`fn@write`], streaming the archive into `out`. A writer that fails (for example to cancel
 /// a long save) stops the write at the next member or buffer and the error is returned. Two
-/// embedded assets with one id are [`Error::Write`] before anything is written, as [`read`]
-/// refuses such a bundle.
+/// embedded assets with one id ([`asset_key`], as [`read`] keys them) are [`Error::Write`] before
+/// anything is written, as [`read`] refuses such a bundle.
 #[allow(clippy::too_many_arguments)]
 pub fn write_to<W: Write + Seek>(
     out: W,
@@ -236,8 +236,8 @@ pub fn write_to<W: Write + Seek>(
 ) -> Result<(), Error> {
     use zip::CompressionMethod::{Deflated, Stored};
     let mut ids = HashSet::new();
-    if let Some(asset) = assets.iter().filter(|asset| !asset.data.is_empty()).find(|asset| !ids.insert(asset.id)) {
-        return Err(Error::Write(format!("more than one embedded asset has the id {}", asset.id)));
+    if let Some(asset) = assets.iter().filter(|asset| !asset.data.is_empty()).find(|asset| !ids.insert(asset_key(asset.id))) {
+        return Err(Error::Write(format!("more than one embedded asset has the id {}", asset_key(asset.id))));
     }
     let mut zip = zip::ZipWriter::new(Latch { inner: out, failed: false });
     let mut add = |name: &str, data: &[u8], method: zip::CompressionMethod| -> Result<(), Error> {
@@ -266,6 +266,12 @@ pub fn write_to<W: Write + Seek>(
         add(&format!("{}/{}.{ext}", spec.proxies_directory, proxy.id), proxy.data, Stored)?;
     }
     zip.finish().map(drop).map_err(write_err)
+}
+
+/// The asset id an entry name under the assets directory, or an [`Asset::id`], stands for: the
+/// text before its first `.`, since the entry is `<id>.<extension>`.
+fn asset_key(name: &str) -> &str {
+    name.split_once('.').map_or(name, |(id, _)| id)
 }
 
 /// Read a ZIP bundle or legacy JSON document within bounded member sizes.
@@ -344,7 +350,7 @@ fn read_zip<D>(
     let mut seen = HashSet::new();
     for path in archive.names().map(|name| name.into_owned()).collect::<Vec<_>>() {
         let Some(member) = path.strip_prefix(&prefix) else { continue };
-        let Some(id) = member.split('.').next() else { continue };
+        let id = asset_key(member);
         if !wanted.contains(id) || id.parse::<u64>().is_err() {
             continue;
         }
@@ -749,6 +755,9 @@ mod tests {
         let mut out = Cursor::new(Vec::new());
         assert!(matches!(write_to(&mut out, br#"{"assets":{"7":{}}}"#, 4, "test", None, &assets, &[], SPEC), Err(Error::Write(_))));
         assert!(out.get_ref().is_empty());
+        // "7.1" is written as the member `7.1.png`, which a reader takes for asset 7.
+        let dotted = [Asset { id: "7", mime: "image/png", data: &[1] }, Asset { id: "7.1", mime: "image/png", data: &[2] }];
+        assert!(matches!(write(br#"{"assets":{"7":{}}}"#, 4, "test", None, &dotted, &[], SPEC), Err(Error::Write(_))));
         let without_the_duplicate = write(br#"{"assets":{"7":{},"8":{}}}"#, 4, "test", None, &assets[..3], &[], SPEC).unwrap();
         assert_eq!(read(&without_the_duplicate, 4, SPEC).unwrap().assets.len(), 2, "an empty asset doesn't take its id");
     }
