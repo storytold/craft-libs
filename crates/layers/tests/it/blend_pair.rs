@@ -79,6 +79,37 @@ fn both_arrangements_keep_the_mode_and_the_opacity_apart_inside_the_cell() {
     }
 }
 
+/// A stacked-text pair is a narrow column at the cell's end: its mode and its percent are each as wide as their text,
+/// narrower than a stacked pair's boxes that fill the cell, and both end at the cell's end edge, so a row's name keeps
+/// the rest of the row.
+#[trial]
+fn a_stacked_text_pair_is_a_narrow_column_at_the_cells_end() {
+    let words = BlendPairWords::default();
+    let spans = |arrangement: BlendArrangement| {
+        let modes = FakeLayers::sample().blend_modes(false, "normal");
+        let cell = Rc::new(Cell::new(Rect::NOTHING));
+        let mut fixture = Fixture::new({
+            let cell = Rc::clone(&cell);
+            move |ui| {
+                ui.set_width(CELL);
+                cell.set(ui.max_rect());
+                let _ = BlendPair::new(modes.clone(), "normal", START).arrangement(arrangement).name(OWNER).show(ui);
+            }
+        });
+        fixture.settle();
+        let mode = fixture.by_label(&words.blend_mode_of.fill(&[("owner", OWNER)]).to_string()).expect("the select").rect;
+        let field = fixture.by_label(&words.opacity_of.fill(&[("owner", OWNER)]).to_string()).expect("the field").rect;
+        (mode, field, cell.get())
+    };
+    let (boxed, _, _) = spans(BlendArrangement::Stacked);
+    let (mode, field, cell) = spans(BlendArrangement::StackedText);
+
+    assert!(mode.width() < boxed.width() - 0.5, "the mode is as wide as its text {mode:?}, not the cell's box {boxed:?}");
+    assert!(field.width() < cell.width() - 0.5, "the percent is as wide as its text {field:?}, inside {cell:?}");
+    let ends = |rect: Rect| (rect.max.x - cell.max.x).abs() <= 0.5;
+    assert!(ends(mode) && ends(field), "both lines end at the cell's end edge {cell:?}: {mode:?}, {field:?}");
+}
+
 /// An inline pair a panel's rows host as a cell that drops first narrows toward its least before it drops: across
 /// panel widths, some width shows the pair narrower than at a wide panel, inside its row, its two controls apart. The
 /// pair shows a mode with a long name, which its select can elide; a short one is already at its least.
@@ -198,35 +229,4 @@ fn a_wider_panel_gives_an_effect_rows_extra_width_to_its_name() {
     let (wide_span, wide_name) = at(700.0);
     assert!(wide_span <= narrow_span + 0.5, "the pair keeps its span in a wider panel: {wide_span} against {narrow_span}");
     assert!(wide_name > narrow_name + 0.5, "the name's room before the pair grows with the panel: {wide_name} against {narrow_name}");
-}
-
-/// A stacked-text pair is a narrow column at the cell's end: its mode and its percent are each as wide as their text,
-/// narrower than a stacked pair's boxes that fill the cell, and both end at the cell's end edge, so a row's name keeps
-/// the rest of the row.
-#[trial]
-fn a_stacked_text_pair_is_a_narrow_column_at_the_cells_end() {
-    let words = BlendPairWords::default();
-    let spans = |arrangement: BlendArrangement| {
-        let modes = FakeLayers::sample().blend_modes(false, "normal");
-        let cell = Rc::new(Cell::new(Rect::NOTHING));
-        let mut fixture = Fixture::new({
-            let cell = Rc::clone(&cell);
-            move |ui| {
-                ui.set_width(CELL);
-                cell.set(ui.max_rect());
-                let _ = BlendPair::new(modes.clone(), "normal", START).arrangement(arrangement).name(OWNER).show(ui);
-            }
-        });
-        fixture.settle();
-        let mode = fixture.by_label(&words.blend_mode_of.fill(&[("owner", OWNER)]).to_string()).expect("the select").rect;
-        let field = fixture.by_label(&words.opacity_of.fill(&[("owner", OWNER)]).to_string()).expect("the field").rect;
-        (mode, field, cell.get())
-    };
-    let (boxed, _, _) = spans(BlendArrangement::Stacked);
-    let (mode, field, cell) = spans(BlendArrangement::StackedText);
-
-    assert!(mode.width() < boxed.width() - 0.5, "the mode is as wide as its text {mode:?}, not the cell's box {boxed:?}");
-    assert!(field.width() < cell.width() - 0.5, "the percent is as wide as its text {field:?}, inside {cell:?}");
-    let ends = |rect: Rect| (rect.max.x - cell.max.x).abs() <= 0.5;
-    assert!(ends(mode) && ends(field), "both lines end at the cell's end edge {cell:?}: {mode:?}, {field:?}");
 }
