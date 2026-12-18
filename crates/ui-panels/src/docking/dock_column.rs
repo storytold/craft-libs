@@ -280,6 +280,7 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
         at: Option<Rect>,
         mut view: impl FnMut(&Group<P>, Rect, &mut Ui, &mut BodyCx<'_>) + 'a,
     ) -> DockColumnOutput<P> {
+        let chevron = self.chevron();
         let (column, spec, auto_collapse, edge, own, arrow, card) =
             (self.column, self.spec, self.auto_collapse, self.edge, self.bar, self.arrow, self.card);
         let mut bar = BarRecord::default();
@@ -297,7 +298,9 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
             let drags = |key: u64, divider: &Divider| divider::drag(body.part_press(DIVIDER.at(key)).phase, body.rect, false, divider);
             let plan = column_plan(column, spec, inner, own, &sizes, drags);
             if own == ColumnBar::Own {
-                let band = bar_band(ui, plan.bar, edge);
+                // Without its double arrow the bar keeps no square for it: the band is the whole bar, so every point of it
+                // moves the column and opens its menu.
+                let band = if chevron { bar_band(ui, plan.bar, edge) } else { plan.bar };
                 *shown = show_bar(ui, band, true, auto_collapse, arrow, false, column_grip(column, spec, body));
             }
             for (group, rect) in column.groups.iter().zip(&plan.groups) {

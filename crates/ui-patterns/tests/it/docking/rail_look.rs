@@ -124,8 +124,22 @@ fn a_column_with_its_rail_beside_it_shows_one_collapse_arrow() {
     };
     let arrows = collapse(&fixture);
     assert_eq!(arrows.len(), 1, "one double arrow collapses the column: {:?}", arrows.iter().map(|arrow| arrow.rect).collect::<Vec<_>>());
-    // The column's own bar, inward of the rail on the arrow's line, still offers the collapse in its menu.
-    let bar = egui::Pos2::new(arrows[0].rect.left() - 60.0, arrows[0].rect.center().y);
+    // The column's own bar is the band that moves the column, inward of the rail's on the arrow's line. With no arrow
+    // of its own it keeps no square for one: it reaches the rail's band.
+    let bands = {
+        let tree = fixture.tree();
+        fixture
+            .by_role(Role::BUTTON)
+            .into_iter()
+            .filter(|button| craft_ui::testing::access::name(tree, button.node) == Some("Move panel column"))
+            .map(|button| button.rect)
+            .collect::<Vec<_>>()
+    };
+    let rail = *bands.iter().find(|band| band.x_range().contains(arrows[0].rect.left())).expect("the rail's band beside its arrow");
+    let column = *bands.iter().find(|band| band.right() <= rail.left() + 0.5).expect("the column's own bar, inward of the rail");
+    assert!(rail.left() - column.right() < 0.5, "the column's bar reaches the rail: {column:?}, {rail:?}");
+    // Its menu still offers the collapse, from its end next to the rail, where its arrow's square was.
+    let bar = egui::Pos2::new(column.right() - 2.0, column.center().y);
     let button = |pressed| egui::Event::PointerButton { pos: bar, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
     fixture.frame(vec![egui::Event::PointerMoved(bar)]).frame(vec![button(true)]).frame(vec![button(false)]).idle(1);
     let tree = fixture.tree();
