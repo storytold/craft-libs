@@ -4,7 +4,7 @@
 //! `.` before a digit starts one (`.5`). Letters and signs are separate items. Every expected tree is the
 //! one Word for Windows (build 16.0.20527) builds from the same text.
 
-use craft_math::math::{FracKind, MNode, MRun, ScriptKind, parse_linear};
+use craft_math::math::{FracKind, MNode, MRun, ScriptKind, parse_linear, to_linear};
 
 fn r(t: &str) -> MNode {
     MNode::Run(MRun::new(t))
@@ -101,7 +101,7 @@ fn a_comma_between_digits_in_brackets_joins_them() {
 /// Linear text and back: the same tree.
 #[track_caller]
 fn prints_back(t: Vec<MNode>, want: &str) {
-    let lin = craft_math::math::to_linear(&t);
+    let lin = to_linear(&t);
     assert_eq!(lin, want);
     assert_eq!(parse_linear(&lin), t, "{lin}");
 }
@@ -120,18 +120,18 @@ fn a_comma_before_a_digit_after_a_script_stays_outside_it() {
     prints_back(vec![sup("x", "2"), r(",3")], "x^2 ,3");
     prints_back(vec![sup("x", "a"), r(",3")], "x^a ,3");
     // Also when the comma and the digit are separate runs (read back as one).
-    let lin = craft_math::math::to_linear(&[sup("x", "2"), r(","), r("3")]);
+    let lin = to_linear(&[sup("x", "2"), r(","), r("3")]);
     assert_eq!(lin, "x^2 ,3");
     assert_eq!(parse_linear(&lin), vec![sup("x", "2"), r(",3")]);
     // A comma before anything else ends the script on its own: no space is added.
-    assert_eq!(craft_math::math::to_linear(&[sup("x", "2"), r(", y")]), "x^2, y");
+    assert_eq!(to_linear(&[sup("x", "2"), r(", y")]), "x^2, y");
 }
 
 #[test]
 fn a_comma_before_a_digit_after_a_fraction_stays_outside_it() {
     // `a/2,3` would read `2,3` as the denominator.
     prints_back(vec![frac("a", "2"), r(",3")], "a/2 ,3");
-    assert_eq!(craft_math::math::to_linear(&[frac("a", "2"), r(", y")]), "a/2, y");
+    assert_eq!(to_linear(&[frac("a", "2"), r(", y")]), "a/2, y");
 }
 
 #[test]
@@ -167,8 +167,33 @@ fn a_structure_ending_in_an_operand_is_not_continued_by_what_follows() {
             let mut n = parse_linear(base);
             assert_eq!(n.len(), 1, "{base}");
             n.push(r(after));
-            let linear = craft_math::math::to_linear(&n);
+            let linear = to_linear(&n);
             assert_eq!(parse_linear(&linear), n, "{base} + {after}: {linear}");
         }
+    }
+}
+
+#[test]
+fn a_number_before_a_limit_or_an_accent_stays_outside_it() {
+    // A limit or accent reads the number before `┬` or the accent mark as its base, so a digit
+    // before that base is kept apart by a space (`2 3┬i`, not `23┬i`).
+    for t in ["2 3┬i", "2 3̂", "2.5 3┴n", "x^2 3̃"] {
+        let n = parse_linear(t);
+        let linear = to_linear(&n);
+        assert_eq!(parse_linear(&linear), n, "{t}: {linear}");
+    }
+}
+
+#[test]
+fn a_script_the_number_rule_would_cut_short_keeps_its_brackets() {
+    // A point ends a bare number unless a digit follows it, so `2.` or `2..3` as a script is written
+    // in brackets; `2.5` and `10a` stay bare.
+    for t in ["x^(2.)", "x^(2..3)", "x_(1.)", "lim┬(1.) x"] {
+        let n = parse_linear(t);
+        let linear = to_linear(&n);
+        assert_eq!(parse_linear(&linear), n, "{t}: {linear}");
+    }
+    for t in ["x^2.5", "V_10a"] {
+        assert_eq!(to_linear(&parse_linear(t)), t);
     }
 }

@@ -495,10 +495,11 @@ fn lin_arg(a: &[MNode], s: &mut String, depth: usize) {
         return;
     }
     for (i, n) in a.iter().enumerate() {
-        // A numerator starting with a number right after a digit, `.` or `,` would continue the number
-        // before it (`2.` then `5/3` reads `2.5/3`). The numerator takes everything before the `/`, so
-        // brackets can't keep them apart; a space does.
-        if matches!(n, MNode::Frac { .. })
+        // A numerator, limit base or accent base starting with a number right after a digit, `.` or `,`
+        // would continue the number before it (`2.` then `5/3` reads `2.5/3`, `2` then `3̂` reads `23̂`).
+        // The operand takes everything before the `/` or mark, so brackets can't keep them apart; a
+        // space does.
+        if matches!(n, MNode::Frac { .. } | MNode::Lim { .. } | MNode::Acc { .. })
             && s.chars().next_back().is_some_and(|c| c.is_ascii_digit() || matches!(c, '.' | ','))
             && first_lin_char(n).is_some_and(|c| c.is_ascii_digit() || c == '.')
         {
@@ -529,7 +530,7 @@ fn first_lin_char(n: &MNode) -> Option<char> {
         MNode::Run(r) => r.text.chars().next(),
         MNode::Func { name, .. } => name.first().and_then(first_lin_char),
         MNode::Script { kind, base, .. } if *kind != ScriptKind::Pre => base.first().and_then(first_lin_char),
-        MNode::Lim { e, .. } => e.first().and_then(first_lin_char),
+        MNode::Lim { e, .. } | MNode::Acc { e, .. } => e.first().and_then(first_lin_char),
         MNode::Frac { num, .. } => num.first().and_then(first_lin_char),
         _ => None,
     }
@@ -614,7 +615,10 @@ fn lin_script(a: &[MNode], s: &mut String, depth: usize) {
         && r.text.chars().nth(1).is_some()
     {
         let upright_name = r.sty == Some(MSty::Plain) && crate::math_linear::FUNCTION_NAMES.contains(&r.text.as_str());
-        let number = r.text.starts_with(|c: char| c.is_ascii_digit()) && r.text.chars().all(|c| c.is_alphanumeric() || c == '.');
+        // A point continues a number only before a digit: `2.` and `2..3` keep their brackets.
+        let cs: Vec<char> = r.text.chars().collect();
+        let number = cs.first().is_some_and(char::is_ascii_digit)
+            && cs.iter().enumerate().all(|(k, c)| c.is_alphanumeric() || (*c == '.' && cs.get(k + 1).is_some_and(char::is_ascii_digit)));
         let word = r.text.starts_with(char::is_alphabetic) && r.text.chars().all(char::is_alphanumeric);
         let upright_other = r.sty == Some(MSty::Plain) && !upright_name;
         if upright_other || (!number && !word) {
