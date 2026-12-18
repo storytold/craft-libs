@@ -80,6 +80,7 @@ impl<'a> Pattern<'a> {
             Self::Tiling(p) => {
                 p.non_stroking_paint = p.non_stroking_paint.clone().opaque();
                 p.stroke_paint = p.stroke_paint.clone().opaque();
+                p.opacity = 1.0;
             }
         }
         self
@@ -89,8 +90,9 @@ impl<'a> Pattern<'a> {
     /// painted. A `gs` can come after `scn`/`SCN`, so the alpha must not be captured when the
     /// pattern is selected.
     pub(crate) fn set_alpha(&mut self, alpha: f32) {
-        if let Self::Shading(p) = self {
-            p.opacity = alpha;
+        match self {
+            Self::Shading(p) => p.opacity = alpha,
+            Self::Tiling(p) => p.opacity = alpha,
         }
     }
 
@@ -165,7 +167,6 @@ pub struct TilingPattern<'a> {
     cache_key: u128,
     /// PdfCraft patch (78): see [`Self::instance`].
     instance: u64,
-    ctx_bbox: Rect,
     /// The bbox of the tiling pattern.
     pub bbox: Rect,
     /// The step in the x direction.
@@ -183,6 +184,8 @@ pub struct TilingPattern<'a> {
     pub(crate) settings: InterpreterSettings,
     pub(crate) xref: &'a XRef,
     nesting_depth: u32,
+    /// PdfCraft patch (107), #5318: fill or stroke opacity at paint time, applied to the whole cell.
+    pub opacity: f32,
     /// PdfCraft patch (89): the forms being drawn where the pattern was set; its cell is drawn
     /// nested in them, not in the forms that paint with it.
     forms_drawing: Vec<ObjectIdentifier>,
@@ -242,7 +245,6 @@ impl<'a> TilingPattern<'a> {
             .unwrap_or_default();
 
         let state = ctx.get().clone();
-        let ctx_bbox = ctx.bbox();
 
         let fill_cs = state
             .graphics_state
@@ -258,12 +260,12 @@ impl<'a> TilingPattern<'a> {
         let non_stroking_paint = Color::new(
             fill_cs,
             state.graphics_state.non_stroke_color.clone(),
-            state.graphics_state.non_stroke_alpha,
+            1.0,
         );
         let stroke_paint = Color::new(
             stroke_cs,
             state.graphics_state.stroke_color.clone(),
-            state.graphics_state.stroke_alpha,
+            1.0,
         );
         let nesting_depth = ctx.nesting_depth() + 1;
 
@@ -274,7 +276,6 @@ impl<'a> TilingPattern<'a> {
             x_step,
             y_step,
             matrix,
-            ctx_bbox,
             is_color,
             stream,
             stroke_paint,
@@ -284,6 +285,7 @@ impl<'a> TilingPattern<'a> {
             cache: ctx.interpreter_cache.clone(),
             xref: ctx.xref,
             nesting_depth,
+            opacity: 1.0,
             forms_drawing: forms_drawing(),
         })
     }
@@ -320,8 +322,9 @@ impl<'a> TilingPattern<'a> {
 
         let mut context = Context::new_with(
             state.ctm,
-            // TODO: bbox?
-            (initial_transform * self.ctx_bbox.to_path(0.1)).bounding_box(),
+            // Shadings cover the cell's device bounds. The caller may be a differently
+            // scaled page, or a page tile with a different origin.
+            initial_transform.transform_rect_bbox(self.bbox),
             &self.cache,
             self.xref,
             self.settings.clone(),

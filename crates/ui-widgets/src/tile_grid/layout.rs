@@ -220,6 +220,8 @@ pub enum Tiling {
         side: f32,
         /// Picture width divided by height.
         aspect: f32,
+        /// A fixed column count; `None` packs cards at their picture width.
+        columns: Option<usize>,
     },
 }
 
@@ -231,7 +233,12 @@ impl Tiling {
 
     /// Cards with pictures `side` wide.
     pub fn cards(side: f32, aspect: f32) -> Self {
-        Tiling::Cards { side, aspect }
+        Tiling::Cards { side, aspect, columns: None }
+    }
+
+    /// Cards in a fixed number of columns, so shrinking pictures to the view does not change the row breaks.
+    pub fn columns(side: f32, aspect: f32, columns: usize) -> Self {
+        Tiling::Cards { side, aspect, columns: Some(normalize_columns(columns)) }
     }
 }
 
@@ -265,6 +272,19 @@ pub struct TileArrangement {
     pub tails: Vec<Rect>,
     /// The whole height.
     pub height: f32,
+    /// Whether a header pins at the top while its group scrolls.
+    pub header_scroll: HeaderScroll,
+}
+
+/// How a group header scrolls.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum HeaderScroll {
+    /// The header of the group crossing the top edge stays pinned there, until the next header lifts it out.
+    #[default]
+    Pinned,
+    /// Every header scrolls with its tiles, as a section title in a slide pane does.
+    WithTiles,
 }
 
 impl TileArrangement {
@@ -341,8 +361,11 @@ impl TileArrangement {
     }
 
     /// The header pinned at the top of a view scrolled to `top`, and where it stands: the header of the group whose
-    /// tiles cross the top edge, lifted out by the next header.
+    /// tiles cross the top edge, lifted out by the next header. None while the headers scroll with their tiles.
     pub fn pinned(&self, top: f32) -> Option<(usize, Rect)> {
+        if self.header_scroll == HeaderScroll::WithTiles {
+            return None;
+        }
         let group = self.group_at(top)?;
         let header = *self.headers.get(group)?;
         if header.top() >= top {
@@ -493,15 +516,15 @@ pub fn arrange<K>(aspects: &[f32], groups: &[TileGroup<K>], width: f32, tiling: 
                     i = j;
                 }
             }
-            Tiling::Cards { side, aspect } => {
+            Tiling::Cards { side, aspect, columns, .. } => {
                 let aspect = if aspect.is_finite() && aspect > 0.0 { aspect } else { 1.0 };
                 let card = side + around.width();
-                let columns = columns_in(content, card, gap);
+                let columns = columns.unwrap_or_else(|| columns_in(content, card, gap));
                 let picture = vec2(side, side / aspect);
                 let height = picture.y + around.height();
                 let mut i = range.start;
                 while i < range.end {
-                    let j = (i + columns).min(range.end);
+                    let j = i.saturating_add(columns).min(range.end);
                     let top = place(&mut out, &mut y, i..j, height);
                     for (c, k) in (i..j).enumerate() {
                         out.tiles[k] = Rect::from_min_size(pos2(inset + around.start + c as f32 * (card + gap), top + around.top), picture);
@@ -519,36 +542,31 @@ pub fn arrange<K>(aspects: &[f32], groups: &[TileGroup<K>], width: f32, tiling: 
 const MIN_PICTURE: f32 = 1.0;
 
 /// Cards of `card` with `gap` between them that fit in `width`, at least one: the count `EqualTiles::columns` gives.
-fn columns_in(width: f32, card: f32, gap: f32) -> usize {
-    (((width + gap) / (card + gap)).floor() as usize).max(1)
+pub(super) fn columns_in(width: f32, card: f32, gap: f32) -> usize {
+    normalize_columns(((width + gap) / (card + gap)).floor() as usize)
+}
+
+/// A representable zero must not create an empty grid row or a division by zero.
+pub(super) fn normalize_columns(columns: usize) -> usize {
+    columns.max(1)
+}
+
+/// Searches column counts once for both grouped grids and the ungrouped fitting query.
+pub(super) fn fit_candidates(count: usize, most: usize, mut picture: impl FnMut(usize) -> f32) -> (usize, f32) {
+    let mut best = (1, 0.0_f32);
+    for columns in 1..=normalize_columns(count).min(normalize_columns(most)) {
+        let side = picture(columns);
+        if side.is_finite() && side > best.1 {
+            best = (columns, side);
+        }
+    }
+    best
 }
 
 /// The item layout of a tile grid.
 #[derive(Clone, Debug)]
 pub struct GridLayout {
     kind: Kind,
-    recipe: Option<Recipe>,
-}
-
-/// What an arrangement was made from. A pass whose recipe equals the last one's reuses the layout.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct Recipe {
-    /// The rows stamp: the set of tiles, as the app names it.
-    pub(super) stamp: u64,
-    pub(super) width: f32,
-    pub(super) tiles: usize,
-    pub(super) side: f32,
-    pub(super) aspect: f32,
-    pub(super) justified: bool,
-    pub(super) around: Around,
-    /// A group header's height.
-    pub(super) group_header: f32,
-    /// The group headers are dividers.
-    pub(super) ruled: bool,
-    /// Each group's first tile, count and open state.
-    pub(super) groups: Vec<(usize, usize, bool)>,
-    /// How many tail rows follow, and their height.
-    pub(super) tail: (usize, f32),
 }
 
 #[derive(Clone, Debug)]
@@ -563,7 +581,7 @@ impl GridLayout {
     /// Equal cards of `card` in no group: `craft_behavior::TileLayout` inside `inset` on every side.
     pub fn equal<K>(source: &dyn ItemSource<K>, width: f32, inset: f32, card: Vec2, gap: f32) -> Self {
         let tiles = EqualTiles::new(source, (width - 2.0 * inset).max(1.0), card, gap);
-        GridLayout { kind: Kind::Equal { tiles, inset }, recipe: None }
+        GridLayout { kind: Kind::Equal { tiles, inset } }
     }
 
     /// The layout `arrangement` makes in `width`; each card is its picture and `around`. The positions of the layout are
@@ -572,18 +590,7 @@ impl GridLayout {
     pub fn arranged(arrangement: TileArrangement, width: f32, around: Around) -> Self {
         let rows = arrangement.outline_rows().into();
         let starts = arrangement.starts.as_slice().into();
-        GridLayout { kind: Kind::Arranged { arrangement: Arc::new(arrangement), rows, starts, width, around }, recipe: None }
-    }
-
-    /// The layout remembers what it was made from.
-    pub(super) fn made_from(mut self, recipe: Recipe) -> Self {
-        self.recipe = Some(recipe);
-        self
-    }
-
-    /// Whether the layout was made from `recipe`.
-    pub(super) fn is_made_from(&self, recipe: &Recipe) -> bool {
-        self.recipe.as_ref() == Some(recipe)
+        GridLayout { kind: Kind::Arranged { arrangement: Arc::new(arrangement), rows, starts, width, around } }
     }
 
     /// The arrangement behind the layout, when it is not a plain equal grid.

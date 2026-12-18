@@ -121,3 +121,18 @@ fn icon_ink_on_reaches_non_text_contrast_minimum_under_standard_and_high_contras
         assert!(ratio_dark >= 4.5, "high contrast icon ink on dark paper reaches 4.5:1: {ratio_dark}");
     });
 }
+
+/// A small tool palette keeps its square corners and a shorter shadow than a floating window.
+#[trial]
+fn a_tool_palette_keeps_square_corners_and_a_close_shadow() {
+    let ctx = egui::Context::default();
+    let tokens = tokens(Mode::Light, Contrast::Standard);
+    with_cx(&ctx, &tokens, Variant::SECONDARY, ControlSize::Md, |cx| {
+        let palette = cx.surface(SurfaceKind::ToolPalette);
+        let window = cx.surface(SurfaceKind::Floating);
+        assert_eq!(palette.radius, egui::CornerRadius::ZERO);
+        assert_ne!(window.radius, palette.radius);
+        assert!(matches!((palette.shadow, window.shadow), (Some(p), Some(w)) if p.blur < w.blur && p.offset[1] < w.offset[1]));
+        assert_eq!(palette.fill, window.fill);
+    });
+}

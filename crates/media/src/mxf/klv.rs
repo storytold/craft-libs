@@ -107,7 +107,10 @@ pub fn classify(k: &Ul) -> KeyClass {
         return KeyClass::Fill;
     }
     // Generic container content: 06 0E 2B 34 xx xx xx xx 0D 01 03 01 ...
-    if b[8..12] == [0x0D, 0x01, 0x03, 0x01] {
+    // Camera-original DNxHD OP-Atom also uses this Avid picture element.
+    // Match the entire private UL; other vendor sets must not acquire an essence identity.
+    const AVID_DNXHD: [u8; 16] = [0x06, 0x0e, 0x2b, 0x34, 0x01, 0x02, 0x01, 0x01, 0x0e, 0x04, 0x03, 0x01, 0x15, 0x01, 0x06, 0x01];
+    if b[8..12] == [0x0D, 0x01, 0x03, 0x01] || b == &AVID_DNXHD {
         return KeyClass::Essence;
     }
     // Header metadata sets: 06 0E 2B 34 02 53 ... (local sets with 2-byte tags and lengths)
@@ -228,6 +231,14 @@ pub fn utf16_of(v: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_picture_element_does_not_classify_neighboring_private_keys_as_essence() {
+        let mut picture = Ul([0x06, 0x0e, 0x2b, 0x34, 0x01, 0x02, 0x01, 0x01, 0x0e, 0x04, 0x03, 0x01, 0x15, 0x01, 0x06, 0x01]);
+        assert_eq!(classify(&picture), KeyClass::Essence);
+        picture.0[15] = 2;
+        assert_ne!(classify(&picture), KeyClass::Essence);
+    }
 
     #[test]
     fn ber_lengths() {

@@ -158,7 +158,8 @@ impl Component for ConstraintLines<'_> {
             let points = self.screen(&space.view, self.curve(constraint.a, constraint.b));
             cx.part(CONSTRAINT.at(index as u64), HitShape::polyline(points, false))
                 .sense(Sense::CLICK | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
-                .focusable();
+                .focusable()
+                .deletes();
         }
         if !self.session.constraints.is_empty() {
             cx.roving(Roving::new(NavShape::Flat).page(Some(1)));

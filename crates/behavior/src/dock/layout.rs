@@ -267,6 +267,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
         location.group = Some(GroupLocation {
             minimized: own.minimized,
             height: own.height,
+            flyout_height: own.flyout_height,
             flyout_width: own.flyout_width,
             flyout_offset: own.flyout_offset,
             column: Some(ColumnLocation::of(column, side)),
@@ -331,6 +332,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
         let state = location.group.as_ref();
         if state.is_some_and(|s| {
             !valid_height(s.height)
+                || !valid_height(s.flyout_height)
                 || s.flyout_width.is_some_and(|w| !valid_width(w))
                 || s.flyout_offset.is_some_and(|o| !valid_offset(o))
                 || s.column.is_some_and(|c| {
@@ -346,6 +348,7 @@ impl<P: Clone + Eq + Hash> Layout<P> {
                 active: 0,
                 minimized: state.is_some_and(|s| s.minimized),
                 height: state.and_then(|s| s.height),
+                flyout_height: state.and_then(|s| s.flyout_height),
                 flyout_width: state.and_then(|s| s.flyout_width),
                 flyout_offset: state.and_then(|s| s.flyout_offset),
             };
