@@ -267,6 +267,14 @@ impl SystemClipboard {
         Self { handle: Reopen::new(&UNAVAILABLE_LOGGED), decode: None, offer: offer::Offer::new(), owner: owner_token(), written_image: None }
     }
 
+    /// A clipboard whose offer is `fake`, so a test drives [`read`](ClipboardBackend::read) without an OS clipboard.
+    #[cfg(all(test, unix, not(target_os = "macos")))]
+    pub(super) fn with_fake_offer(fake: offer::FakeOffer) -> Self {
+        let mut clipboard = Self::new();
+        clipboard.offer.set_fake(fake);
+        clipboard
+    }
+
     /// Decodes a `image/png` flavor to pixels for [`ClipboardBackend::write`](crate::clipboard::ClipboardBackend::write), which hands the
     /// platform pixels only. Without one, a PNG flavor gives a write no bitmap: that comes from an `RGBA8` flavor, if
     /// there is one. A write of pixels may still offer them as PNG (on Wayland this crate encodes it).
