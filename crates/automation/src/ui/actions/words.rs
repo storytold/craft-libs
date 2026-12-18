@@ -10,7 +10,7 @@ craft_ui::words! {
         /// The tree's accessible name.
         name: "actions.name" = "Actions";
         /// The empty list's text.
-        empty: "actions.empty" = "Record a sequence of edits, then play it on any document.";
+        empty: "actions.empty" = "Record ● a sequence of edits, then play ▶ it on any document.";
         /// A recording action's accessible name.
         recording_suffix: template "actions.recordingSuffix" = "{name}, recording";
         /// The recording dot's name.
