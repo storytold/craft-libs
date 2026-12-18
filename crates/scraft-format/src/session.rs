@@ -1043,10 +1043,18 @@ impl Session {
         // Saving writes the defaults into every following group, so a file's list is cut to
         // names that can be drawn, each once, and no more than a group could link.
         if let Some(defaults) = &mut self.group_attribute_defaults {
-            defaults.iter_mut().for_each(|a| truncate_chars(a, MAX_NAME_CHARS));
-            let mut seen = std::collections::HashSet::new();
-            defaults.retain(|a| seen.insert(a.clone()));
-            defaults.truncate(MAX_GROUP_ATTRIBUTE_DEFAULTS);
+            // Stop at the cap, so a huge list costs no more than the names kept.
+            let mut kept: Vec<String> = Vec::new();
+            for mut a in defaults.drain(..) {
+                if kept.len() == MAX_GROUP_ATTRIBUTE_DEFAULTS {
+                    break;
+                }
+                truncate_chars(&mut a, MAX_NAME_CHARS);
+                if !kept.contains(&a) {
+                    kept.push(a);
+                }
+            }
+            *defaults = kept;
         }
         self.sources.iter_mut().for_each(|s| truncate_chars(&mut s.name, MAX_NAME_CHARS));
         // A room tone must play part of a source the session still lists.
