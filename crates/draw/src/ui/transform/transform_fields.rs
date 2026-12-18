@@ -15,9 +15,10 @@ use craft_behavior::kurbo::Rect;
 use craft_behavior::{ColumnWidth, EditEvent, EditEvents, GestureId, IconId, Mixed};
 use craft_ui::buttons::ToggleButton;
 use craft_ui::canvas::CanvasRulers;
+use craft_ui::choice::Checkbox;
 use craft_ui::contract::{
-    Bind, BodyCx, Entry, FieldLayout, GlyphLabel, LabelKind, LabelPress, NoValue, Outcome, Props as _, Show as _, ShowContainer as _, SideLabel,
-    Sizing,
+    Bind, BodyCx, Bracket, Entry, FieldLayout, GlyphLabel, LabelKind, LabelPress, NoValue, Outcome, Props as _, Show as _, ShowContainer as _,
+    SideLabel, Sizing,
 };
 use craft_ui::display::Divider;
 use craft_ui::form::{Field, FieldGroup};
@@ -135,8 +136,11 @@ pub enum FieldArrangement {
     /// W, the link and H on the first row, then X and Y.
     #[default]
     SizeFirst,
-    /// X and W on the first row, Y and H on the second, the link after them: Tab runs X, W, Y, H.
+    /// X and W on the first row, Y and H on the second, the link beside them centred across the two rows: Tab runs X,
+    /// W, Y, H.
     PositionFirst,
+    /// The same two rows, with focus moving down the position column before the size column.
+    PositionFirstColumnOrder,
 }
 
 /// What the row edits and reports: the box and the V skew it reads with.
@@ -147,12 +151,14 @@ pub struct TransformRow {
     pub state: BoxState,
     /// The vertical skew, in degrees.
     pub skew_v: f64,
+    /// A session-origin readout branch, kept in the field's existing gesture basis. Not document geometry.
+    pub(super) half_turn_scales: bool,
 }
 
 impl TransformRow {
     /// The box `state` read with the V skew `skew_v`.
     pub fn new(state: BoxState, skew_v: f64) -> Self {
-        Self { state, skew_v }
+        Self { state, skew_v, half_turn_scales: false }
     }
 }
 
@@ -167,6 +173,10 @@ impl Bases {
         self.0[field as usize].filter(|(of, ..)| *of == id).map_or(*fallback, |(_, row, _)| row)
     }
 }
+
+/// The edit target the fields were last shown for ([`TransformFields::edit_target`]).
+#[derive(Clone, Debug, Default)]
+struct ShownTarget(Option<egui::IdSalt>);
 
 /// What the fields report.
 #[derive(Debug)]
@@ -185,6 +195,8 @@ pub struct TransformFieldsOutput {
     pub interpolation: Option<Interpolation>,
     /// The relative-position toggle was set to this state.
     pub relative: Option<bool>,
+    /// The bar form's Show Reference Point check (see `TransformFields::reference_toggle`) was set to this state.
+    pub reference_shown: Option<bool>,
     /// The part each entry of `events` came from, at the same index.
     pub sources: Vec<TransformSource>,
     /// The field an Enter committed this pass, with that Enter's modifiers; `None` for a commit by blur, Tab, scrub or
@@ -224,10 +236,12 @@ impl Outcome for TransformFieldsOutput {
 /// - **Panel form** (the default): two field columns that fill the width, the link's column between them: W, the
 ///   link and H on one row, X and Y on the next, the angle, then the H and V skews; the compact reference point, when
 ///   shown, leads the first row. [`groups`](Self::groups) leaves out the rows of hidden groups. With
-///   [`FieldArrangement::PositionFirst`] the grid is X and W, then Y and H, with the link after them.
+///   [`FieldArrangement::PositionFirst`] the grid is X and W, then Y and H, with the link beside it, centred across
+///   the two rows.
 /// - **Bar form** ([`bar`](Self::bar)): the compact reference point, then captioned fields in Photoshop's order with a
 ///   divider between the groups, the Δ toggle between X and Y, the interpolation select last.
-///   [`groups`](Self::groups) narrows the strip.
+///   [`groups`](Self::groups) narrows the strip. With [`reference_toggle`](Self::reference_toggle), an unlabelled
+///   Show Reference Point check stands immediately before the reference point, which takes input only while it is on.
 #[must_use = "show the fields with `show`"]
 #[derive(craft_ui::contract::Pattern)]
 pub struct TransformFields<'a> {
@@ -243,10 +257,16 @@ pub struct TransformFields<'a> {
     bar: bool,
     groups: TransformGroups,
     interpolation: Option<Bind<'a, Interpolation>>,
+    unavailable: &'a [Interpolation],
     size_units: Option<&'a [Entry<UnitKind>]>,
     enabled: bool,
     relative: Option<Bind<'a, bool>>,
+    reference_toggle: Option<Bind<'a, bool>>,
     document: Option<craft_behavior::kurbo::Size>,
+    /// The target of the number fields' edits, set by [`edit_target`](Self::edit_target).
+    edit_target: Option<egui::IdSalt>,
+    /// The decimals of the length fields, set by [`length_decimals`](Self::length_decimals).
+    length_decimals: Option<fn(UnitKind) -> usize>,
 }
 
 impl<'a> TransformFields<'a> {
@@ -265,10 +285,14 @@ impl<'a> TransformFields<'a> {
             bar: false,
             groups: TransformGroups::ALL,
             interpolation: None,
+            unavailable: &[],
             size_units: None,
             enabled: true,
             relative: None,
+            reference_toggle: None,
             document: None,
+            edit_target: None,
+            length_decimals: None,
         }
     }
 
@@ -321,6 +345,14 @@ impl<'a> TransformFields<'a> {
         self
     }
 
+    /// The bar form's Show Reference Point check, `on` its state: unlabelled (its name and tooltip say Show Reference
+    /// Point), immediately before the reference point, which is disabled while the check is off. The panel form
+    /// ignores it.
+    pub fn reference_toggle(mut self, on: Bind<'a, bool>) -> Self {
+        self.reference_toggle = Some(on);
+        self
+    }
+
     /// The document's size: X and Y read a typed percentage against its sides.
     pub fn document(mut self, size: craft_behavior::kurbo::Size) -> Self {
         self.document = Some(size);
@@ -333,6 +365,12 @@ impl<'a> TransformFields<'a> {
         self
     }
 
+    /// The interpolations the select lists greyed: shown in their place, never picked. All are available by default.
+    pub fn unavailable_interpolations(mut self, choices: &'a [Interpolation]) -> Self {
+        self.unavailable = choices;
+        self
+    }
+
     /// The units of the W and H menu, the current one checked.
     pub fn size_units(mut self, units: &'a [Entry<UnitKind>]) -> Self {
         self.size_units = Some(units);
@@ -342,6 +380,23 @@ impl<'a> TransformFields<'a> {
     /// Whether the fields take input; true by default.
     pub fn enabled(mut self, on: bool) -> Self {
         self.enabled = on;
+        self
+    }
+
+    /// Identifies the target of the number fields' edits, for fields reused across selections or drawings
+    /// ([`NumberField::edit_target`]). Changing the key discards a value typed into a field and not yet committed, with
+    /// its editor Undo/Redo and input-method composition, even when the two bound values are equal, so a later Enter or
+    /// blur does not commit it to the new target. The fields keep their identity and focus.
+    pub fn edit_target(mut self, key: impl egui::AsIdSalt) -> Self {
+        self.edit_target = Some(egui::IdSalt::new(key));
+        self
+    }
+
+    /// The most decimals X, Y and a length W or H show for their unit, in place of the unit's own
+    /// ([`UnitKind::decimals`]): `rule(UnitKind::Millimetres)` returning 4 shows a 100 pt side as 35.2778 mm. A
+    /// one-step value within half the last decimal shown of the current one is no change.
+    pub fn length_decimals(mut self, rule: fn(UnitKind) -> usize) -> Self {
+        self.length_decimals = Some(rule);
         self
     }
 
@@ -360,10 +415,14 @@ impl<'a> TransformFields<'a> {
             bar,
             groups,
             interpolation,
+            unavailable,
             size_units,
             enabled,
             relative,
+            reference_toggle,
             document,
+            edit_target,
+            length_decimals,
         } = self;
         let env = Env::of(ui);
         let mut cells = Cells {
@@ -374,6 +433,7 @@ impl<'a> TransformFields<'a> {
             row,
             linked,
             interpolation,
+            unavailable,
             size_units,
             start,
             size_unit,
@@ -384,7 +444,10 @@ impl<'a> TransformFields<'a> {
             groups,
             enabled,
             relative,
+            reference_toggle,
             document,
+            edit_target,
+            length_decimals,
             out: Out::default(),
         };
         let response = if bar {
@@ -392,8 +455,8 @@ impl<'a> TransformFields<'a> {
         } else {
             FieldGroup::new(label).enabled(enabled).show(ui, |ui, cx| cells.rows(ui, cx)).output
         };
-        let Out { events, sources, unit_picked, linked, interpolation, relative, submitted, link } = cells.out;
-        TransformFieldsOutput { response, events, unit_picked, linked, interpolation, relative, sources, submitted, link }
+        let Out { events, sources, unit_picked, linked, interpolation, relative, reference_shown, submitted, link } = cells.out;
+        TransformFieldsOutput { response, events, unit_picked, linked, interpolation, relative, reference_shown, sources, submitted, link }
     }
 }
 
@@ -408,6 +471,7 @@ struct Out {
     linked: Option<bool>,
     interpolation: Option<Interpolation>,
     relative: Option<bool>,
+    reference_shown: Option<bool>,
 }
 
 /// The pass's state while the cells are shown.
@@ -419,6 +483,7 @@ struct Cells<'a> {
     row: Bind<'a, TransformRow>,
     linked: Bind<'a, bool>,
     interpolation: Option<Bind<'a, Interpolation>>,
+    unavailable: &'a [Interpolation],
     size_units: Option<&'a [Entry<UnitKind>]>,
     start: Rect,
     size_unit: SizeUnit,
@@ -429,7 +494,10 @@ struct Cells<'a> {
     groups: TransformGroups,
     enabled: bool,
     relative: Option<Bind<'a, bool>>,
+    reference_toggle: Option<Bind<'a, bool>>,
     document: Option<craft_behavior::kurbo::Size>,
+    edit_target: Option<egui::IdSalt>,
+    length_decimals: Option<fn(UnitKind) -> usize>,
     out: Out,
 }
 
@@ -437,10 +505,10 @@ struct Cells<'a> {
 const FIELD_COLUMNS: [ColumnWidth; 3] = [ColumnWidth::fill(1.0), ColumnWidth::Content, ColumnWidth::fill(1.0)];
 /// The panel form's columns with the reference point before them.
 const REFERENCE_COLUMNS: [ColumnWidth; 4] = [ColumnWidth::Content, ColumnWidth::fill(1.0), ColumnWidth::Content, ColumnWidth::fill(1.0)];
-/// The position-first panel form's columns: two fields, then the link's column.
-const POSITION_COLUMNS: [ColumnWidth; 3] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0), ColumnWidth::Content];
+/// The position-first panel form's columns: two fields that share the width.
+const PAIR_COLUMNS: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
 /// The position-first panel form's columns with the reference point before them.
-const POSITION_REFERENCE_COLUMNS: [ColumnWidth; 4] = [ColumnWidth::Content, ColumnWidth::fill(1.0), ColumnWidth::fill(1.0), ColumnWidth::Content];
+const REFERENCE_PAIR_COLUMNS: [ColumnWidth; 3] = [ColumnWidth::Content, ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
 
 /// Which form the cells show in.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -477,7 +545,7 @@ struct Pass {
 
 impl Cells<'_> {
     fn pass(&mut self, cx: &mut BodyCx<'_>) -> Pass {
-        let start = TransformRow { state: BoxState::from_rect(self.start), skew_v: 0.0 };
+        let start = TransformRow::new(BoxState::from_rect(self.start), 0.0);
         let read = self.row.reborrow().read(cx);
         let blank = read.is_none();
         let before = match read {
@@ -486,9 +554,25 @@ impl Cells<'_> {
         };
         let linked = matches!(self.linked.reborrow().read(cx), Some(Mixed::Same(true)));
         let relative = self.relative.as_mut().is_some_and(|on| matches!(on.reborrow().read(cx), Some(Mixed::Same(true))));
-        let conversion =
-            Conversion { rect: self.start, rulers: self.rulers, size: self.size_unit.clone(), linked, document: self.document, relative };
-        Pass { before, conversion, bases: cx.memory::<Bases>().clone(), blank }
+        let conversion = Conversion {
+            rect: self.start,
+            rulers: self.rulers,
+            size: self.size_unit.clone(),
+            linked,
+            document: self.document,
+            relative,
+            length_decimals: self.length_decimals,
+        };
+        // A new edit target's fields read its own row and start box: the gestures begun for the old target are forgotten.
+        let shown = cx.memory::<ShownTarget>();
+        let target_changed = shown.0 != self.edit_target;
+        let bases = if !target_changed {
+            cx.memory::<Bases>().clone()
+        } else {
+            shown.0 = self.edit_target;
+            Bases::default()
+        };
+        Pass { before, conversion, bases, blank }
     }
 
     /// Writes `event` to the row and adds it, with the part it came from, to the pass's.
@@ -536,7 +620,7 @@ impl Cells<'_> {
         let (kind, decimals) = conversion.format(field);
         let bound = conversion.bound(field);
         let basis = running.map_or(pass.before, |(_, row, _)| row);
-        let current = conversion.shown(&basis.state, basis.skew_v, field);
+        let current = conversion.shown_row(&basis, field);
         let codec = conversion.codec(&self.units, field);
         let unit = Label::from(self.units.symbol(kind));
         let percent = kind == UnitKind::Percent;
@@ -558,6 +642,9 @@ impl Cells<'_> {
             }
             if menu.is_some() {
                 number = number.own_context_menu();
+            }
+            if let Some(target) = self.edit_target {
+                number = number.edit_target(target);
             }
             let shown = number.show(ui);
             events = shown.edit.events.clone();
@@ -584,10 +671,11 @@ impl Cells<'_> {
         }
     }
 
-    /// The reference point picker; a pick moves the reference point to that point of the box.
-    fn reference(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, pass: &Pass, compact: bool) {
+    /// The reference point picker, taking input when `live`; a pick moves the reference point to that point of the box.
+    fn reference(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, pass: &Pass, compact: bool, live: bool) {
         let anchor = pass.before.state.anchor_of_pivot().unwrap_or(Anchor9::Centre);
-        let mut picker = ReferencePoint::new(self.words.reference.clone(), Bind::given(Some(anchor))).enabled(self.enabled).look(self.reference_look);
+        let mut picker =
+            ReferencePoint::new(self.words.reference.clone(), Bind::given(Some(anchor))).enabled(self.enabled && live).look(self.reference_look);
         if compact {
             picker = picker.compact();
         }
@@ -595,8 +683,28 @@ impl Cells<'_> {
         let Some(picked) = shown.value().copied().flatten() else { return };
         let before = pass.before;
         let state = BoxState::new(before.state.quad, before.state.point_at(picked));
-        let event = EditEvent::set(Mixed::Same(before), TransformRow { state, skew_v: before.skew_v }, self.name.clone(), None);
+        let event = EditEvent::set(Mixed::Same(before), TransformRow { state, ..before }, self.name.clone(), None);
         self.report(cx, event, TransformSource::Reference);
+    }
+
+    /// The bar form's unlabelled Show Reference Point check, when the host gave its binding. Returns whether the
+    /// reference point takes input: the check's state after this pass, true without the check.
+    fn reference_check(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) -> bool {
+        let Some(bind) = self.reference_toggle.as_mut() else { return true };
+        let held = matches!(bind.reborrow().read(cx), Some(Mixed::Same(true)));
+        let name = self.bar_words.show_reference_point.clone();
+        let hidden = SideLabel::new().kind(LabelKind::Hidden);
+        let picked = Field::new(name.clone())
+            .side(hidden)
+            .id_salt("show-reference-point")
+            .enabled(self.enabled)
+            .show(ui, |ui, _| Checkbox::new(bind.reborrowed()).tooltip(name.clone()).show(ui).value().copied())
+            .inner
+            .flatten();
+        if let Some(on) = picked {
+            self.out.reference_shown = Some(on);
+        }
+        picked.unwrap_or(held)
     }
 
     /// The aspect link toggle between W and H.
@@ -632,13 +740,16 @@ impl Cells<'_> {
                     Interpolation::Bilinear => &words.bilinear,
                     _ => &words.nearest_neighbor,
                 };
-                Entry::new(choice, label.clone())
+                Entry::new(choice, label.clone()).enabled(!self.unavailable.contains(&choice))
             })
             .collect();
-        let shown = Select::new(words.interpolation.clone(), bind.reborrowed(), &entries).enabled(self.enabled).show(ui);
-        if let Some(choice) = shown.value().copied() {
-            self.out.interpolation = Some(choice);
-        }
+        let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::caption(words.interpolation.clone())));
+        Field::new(words.interpolation.clone()).side(side).sizing(Form::Bar.sizing()).enabled(self.enabled).show(ui, |ui, _| {
+            let shown = Select::new(words.interpolation.clone(), bind.reborrowed(), &entries).enabled(self.enabled).show(ui);
+            if let Some(choice) = shown.value().copied() {
+                self.out.interpolation = Some(choice);
+            }
+        });
     }
 
     /// The panel form: one grid whose two field columns fill the width, with the link's column between them. W, the
@@ -647,7 +758,8 @@ impl Cells<'_> {
     fn rows(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         let mut pass = self.pass(cx);
         match self.arrangement {
-            FieldArrangement::PositionFirst => self.position_first(ui, cx, &mut pass),
+            FieldArrangement::PositionFirst => self.position_first(ui, cx, &mut pass, false),
+            FieldArrangement::PositionFirstColumnOrder => self.position_first(ui, cx, &mut pass, true),
             _ => self.size_first(ui, cx, &mut pass),
         }
         *cx.memory::<Bases>() = pass.bases;
@@ -690,43 +802,50 @@ impl Cells<'_> {
         });
     }
 
-    /// The position-first grid of [`rows`](Self::rows): X and W, Y and H with the link after them, the angle, then the
-    /// skews; two field columns and the link's column, the reference point, when shown, in a column before them.
-    fn position_first(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, pass: &mut Pass) {
+    /// The position-first form of [`rows`](Self::rows): X and W, then Y and H, in a grid beside the link, which stands
+    /// centred across their two rows; the reference point, when shown, leads the grid's first row in a column of its
+    /// own. The angle and the skews follow in a grid of their own.
+    fn position_first(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, pass: &mut Pass, column_order: bool) {
         let groups = self.groups;
-        let columns: &'static [ColumnWidth] = if groups.reference { &POSITION_REFERENCE_COLUMNS } else { &POSITION_COLUMNS };
-        Grid::new(columns).id_salt("fields").fill_width().show(ui, |ui, _| {
-            let mut first = true;
-            let pair = [(groups.position, TransformField::X, TransformField::Y), (groups.size, TransformField::W, TransformField::H)];
-            if groups.position || groups.size || groups.reference {
-                self.lead(ui, cx, pass, &mut first);
-                for (shown, top, _) in pair {
-                    self.field_or_empty(ui, cx, pass, shown, top);
-                }
+        if groups.position || groups.size || groups.reference {
+            let columns: &'static [ColumnWidth] = if groups.reference { &REFERENCE_PAIR_COLUMNS } else { &PAIR_COLUMNS };
+            Row::new().bracket(Bracket::Unlinked).fill_width().show(ui, |ui, _| {
+                Grid::new(columns).id_salt("fields").fill_width().show(ui, |ui, _| {
+                    let mut first = true;
+                    let rows = if groups.position || groups.size { 2 } else { 1 };
+                    let focus_slot = cx.key("position-first-y-focus");
+                    let ctx = ui.ctx().clone();
+                    for (index, row) in
+                        [[TransformField::X, TransformField::W], [TransformField::Y, TransformField::H]].into_iter().take(rows).enumerate()
+                    {
+                        self.lead(ui, cx, pass, &mut first);
+                        if column_order && groups.position && index == 1 {
+                            craft_ui::runtime::focus::fill_slot(&ctx, focus_slot, || self.field(ui, cx, pass, row[0], Form::Panel));
+                        } else {
+                            self.field_or_empty(ui, cx, pass, groups.position, row[0]);
+                        }
+                        if column_order && groups.position && index == 0 {
+                            craft_ui::runtime::focus::reserve_slot(&ctx, focus_slot);
+                        }
+                        self.field_or_empty(ui, cx, pass, groups.size, row[1]);
+                    }
+                });
                 if groups.size {
                     self.link(ui);
-                } else {
-                    empty(ui);
                 }
-            }
-            if groups.position || groups.size {
-                self.lead(ui, cx, pass, &mut first);
-                for (shown, _, bottom) in pair {
-                    self.field_or_empty(ui, cx, pass, shown, bottom);
-                }
-                empty(ui);
-            }
+            });
+        }
+        if !(groups.angle || groups.skew) {
+            return;
+        }
+        Grid::new(&PAIR_COLUMNS).id_salt("turns").fill_width().show(ui, |ui, _| {
             if groups.angle {
-                self.lead(ui, cx, pass, &mut first);
                 self.field(ui, cx, pass, TransformField::Angle, Form::Panel);
-                empty(ui);
                 empty(ui);
             }
             if groups.skew {
-                self.lead(ui, cx, pass, &mut first);
                 self.field(ui, cx, pass, TransformField::SkewH, Form::Panel);
                 self.field(ui, cx, pass, TransformField::SkewV, Form::Panel);
-                empty(ui);
             }
         });
     }
@@ -747,14 +866,14 @@ impl Cells<'_> {
             return;
         }
         if std::mem::take(first) {
-            self.reference(ui, cx, pass, true);
+            self.reference(ui, cx, pass, true, true);
         } else {
             empty(ui);
         }
     }
 
-    /// The options-bar form: the compact reference point, X and Y, W with the link and H, the angle and the skews, the
-    /// interpolation, with a divider between the groups shown.
+    /// The options-bar form: the Show Reference Point check and the compact reference point, X and Y, W with the link
+    /// and H, the angle and the skews, the interpolation, with a divider between the groups shown.
     fn bar(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         let mut pass = self.pass(cx);
         let groups = self.groups;
@@ -766,7 +885,8 @@ impl Cells<'_> {
             shown
         };
         if divide(ui, groups.reference) {
-            self.reference(ui, cx, &pass, true);
+            let live = self.reference_check(ui, cx);
+            self.reference(ui, cx, &pass, true, live);
         }
         if groups.position {
             self.field(ui, cx, &mut pass, TransformField::X, Form::Bar);
@@ -796,8 +916,10 @@ impl Cells<'_> {
 }
 
 /// A field's event as an event of the row. Every value of a gesture is made from the row the gesture began from; a
-/// cancel restores that row. A one-step value that the field's rounding leaves where it was (within `tolerance` of
-/// `current`) is no change.
+/// cancel restores that row only while the fields still hold the gesture's base and the field's cancel restores
+/// something (a new edit target clears the bases, also when the earlier target is shown again; a document that moved
+/// restores nothing). A one-step value that the field's rounding leaves where it was (within `tolerance` of `current`)
+/// is no change.
 fn lift(
     bases: &mut Bases,
     before: &TransformRow,
@@ -822,10 +944,10 @@ fn lift(
             bases.0[slot] = None;
             Some(EditEvent::commit(id, Mixed::Same(origin), conversion.row(&origin, field, value)))
         }
-        EditEvent::Cancel { id, reason, .. } => {
-            let origin = bases.origin(field, id, before);
+        EditEvent::Cancel { id, reason, before: restored, .. } => {
+            let origin = restored.and_then(|_| bases.0[slot].filter(|(of, ..)| *of == id).map(|(_, row, _)| Mixed::Same(row)));
             bases.0[slot] = None;
-            Some(EditEvent::cancel(id, reason, Some(Mixed::Same(origin))))
+            Some(EditEvent::cancel(id, reason, origin))
         }
         EditEvent::Set { after: Some(value), label, doc_key, .. } => {
             if (value - current).abs() < tolerance {

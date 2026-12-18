@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle};
 
-use crate::{Answer, Dialogs, FileDialog, Reply, Request, STOPPED, Wake};
+use crate::{Answer, DialogAnswer, Dialogs, FileDialog, Reply, Request, STOPPED, Wake};
 
 /// No window: `show_pending(None::<&NoWindow>)`.
 struct NoWindow;
@@ -24,6 +24,21 @@ impl HasDisplayHandle for NoWindow {
 }
 
 const NONE: Option<&NoWindow> = None;
+
+#[trial]
+fn camera_files_are_visible_in_every_capitalization() {
+    let extensions = ["mp4", "mov", "m2ts", "wav", "fcproj", "*", "mp4"].map(str::to_owned);
+    let patterns = crate::filter::patterns(&extensions, true);
+    for ext in &extensions[..5] {
+        let class: String =
+            ext.chars().map(|c| if c.is_ascii_alphabetic() { format!("[{c}{}]", c.to_ascii_uppercase()) } else { c.to_string() }).collect();
+        assert!(patterns.contains(ext));
+        assert!(patterns.contains(&ext.to_uppercase()));
+        assert!(patterns.contains(&class));
+    }
+    assert_eq!(patterns.iter().filter(|p| *p == "*").count(), 1);
+    assert_eq!(patterns.iter().filter(|p| *p == "mp4").count(), 1);
+}
 
 /// The requests shown so far, with the replies a test answers them through.
 type Shown = Rc<RefCell<Vec<(Request, Reply)>>>;
@@ -47,6 +62,17 @@ fn held() -> (Dialogs<Rc<str>>, Shown, Arc<AtomicUsize>) {
 
 fn answered(dialogs: &mut Dialogs<Rc<str>>) -> Vec<(String, Answer)> {
     dialogs.take_answers().into_iter().map(|(then, answer)| (then.to_string(), answer)).collect()
+}
+
+#[trial]
+fn the_public_queue_reports_the_raw_save_path() {
+    let (mut dialogs, shown, _) = held();
+    dialogs.ask(FileDialog::save(), "save".into());
+    dialogs.show_pending(NONE);
+    let (_, reply) = shown.borrow_mut().remove(0);
+    let raw = Answer::Saved { path: "/scratch/drawing.svg".into(), filter: Some(0) };
+    reply.send(DialogAnswer { answer: raw.clone(), settled_portal_path: Some("/scratch/drawing.svg.png".into()) });
+    assert_eq!(answered(&mut dialogs), [("save".to_owned(), raw)]);
 }
 
 #[trial]

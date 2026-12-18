@@ -1,9 +1,9 @@
 //! Stories of `ToolRail`, and the commands its stories and the flyout's use as tools.
 
-use super::{LastUsed, RailTool, ToolRail, ToolRailOutput, ToolSlot, ToolTips};
-use crate::contract::{MemoProps, Show as _, Tracked};
+use super::{LastUsed, RailDensity, RailTool, ToolRail, ToolRailOutput, ToolSlot, ToolTips};
+use crate::buttons::ActiveLook;
+use crate::contract::{Props as _, Show as _, Tracked};
 use crate::display::{Shade, Text};
-use crate::docking::{DockGrid, DockSizes};
 use crate::runtime::env::Env;
 use crate::style::TypeRole;
 use crate::testing::{Drive, StoryData, StoryOutput, story};
@@ -66,10 +66,10 @@ fn captioned_slots() -> Vec<ToolSlot<u8>> {
     ]
 }
 
-/// Shows `rail` in a room as wide as the grid of `cells` cells at `columns` columns, the stage a dock column of that
+/// Shows `rail` in a room as wide as its grid of `cells` cells at `columns` columns, the stage a dock column of that
 /// many steps gives it, at the reading start and at most `height` high.
 fn in_columns(ui: &mut Ui, columns: u8, cells: usize, height: Option<f32>, rail: ToolRail<'_, u8>) -> ToolRailOutput<u8> {
-    let width = DockGrid::rail(cells).resolved(&DockSizes::of_scope(ui)).width(u16::from(columns));
+    let width = rail.grid(ui, cells).width(u16::from(columns));
     let room = Flow::new(ui.available_rect_before_wrap(), Env::of(ui).direction.is_rtl()).span(0.0, width);
     ui.scope_builder(UiBuilder::new().max_rect(room), |ui| {
         if let Some(height) = height {
@@ -98,7 +98,7 @@ fn tool_rail(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         *note = format!("selected {tool}");
     } else if let Some(tool) = out.double_clicked {
         *note = format!("double clicked {tool}");
-    } else if out.edit_toolbar.as_ref().is_some_and(crate::contract::clicked) {
+    } else if out.edit_toolbar_clicked || out.edit_toolbar_row {
         *note = "edit toolbar".to_owned();
     }
     let flyout = out.flyout.map_or_else(|| "closed".to_owned(), |slot| format!("of slot {slot} open"));
@@ -116,8 +116,30 @@ fn tool_rail_captions(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     in_columns(ui, columns, slots.len(), None, ToolRail::new("Tools", &slots, &0, &last).captions()).into()
 }
 
+/// The rail at each density in one or two columns: a dense rail's buttons are a control high, and its columns narrow
+/// with them.
+#[story(ToolRail<'static, u8>, covers = [], drive = Drive::Never)]
+fn tool_rail_density(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let columns = *data.ranged("columns", 1_u8, 1.0..=2.0);
+    let density = *data.choice("density", RailDensity::Dense, &[("Regular", RailDensity::Regular), ("Dense", RailDensity::Dense)]);
+    let slots = Tracked::new(slots());
+    let last = Tracked::new(LastUsed::default());
+    in_columns(ui, columns, slots.len(), None, ToolRail::new("Tools", &slots, &BRUSH, &last).density(density)).into()
+}
+
+/// The current tool (the brush) in each active look: the accent's soft fill and edge, the pressed fill with no
+/// edge, or the accent's solid fill with the glyph that reads on it.
+#[story(ToolRail<'static, u8>, covers = [], drive = Drive::Never)]
+fn tool_rail_active_look(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let looks = [("Accent", ActiveLook::Accent), ("Pressed", ActiveLook::Pressed), ("Solid", ActiveLook::Solid)];
+    let look = *data.choice("active look", ActiveLook::Pressed, &looks);
+    let slots = Tracked::new(slots());
+    let last = Tracked::new(LastUsed::default());
+    in_columns(ui, 1, slots.len(), None, ToolRail::new("Tools", &slots, &BRUSH, &last).active_look(look)).into()
+}
+
 /// The tips of the brush and the eraser: the tool's name over what it does.
-#[derive(MemoProps)]
+#[derive(Clone, Copy)]
 struct StoryTips;
 
 impl ToolTips<u8> for StoryTips {
@@ -139,6 +161,35 @@ fn tool_rail_tips(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let slots = Tracked::new(slots());
     let last = Tracked::new(LastUsed::default());
     in_columns(ui, 1, slots.len(), None, ToolRail::new("Tools", &slots, &0, &last).tips(&StoryTips)).into()
+}
+
+/// The story slots with each tool keyed by its name.
+fn keyed_slots() -> Vec<ToolSlot<u8>> {
+    const NAMES: [&str; 5] = ["Move", "Brush", "Pencil", "Eraser", "Stamp"];
+    slots()
+        .into_iter()
+        .map(|mut slot| {
+            slot.tools = slot
+                .tools
+                .into_iter()
+                .map(|tool| {
+                    let name = NAMES[usize::from(tool.id) % NAMES.len()];
+                    tool.key(name)
+                })
+                .collect();
+            slot
+        })
+        .collect()
+}
+
+/// The rail keyed `tools` with keyed tools: each slot's button is `tools.<shown tool>` (the brush slot's `tools.Brush`,
+/// its pencil has no key on the rail) and, with the brush slot's flyout open, its rows are `tools.select.Brush` and
+/// `tools.select.Pencil`.
+#[story(ToolRail<'static, u8>, covers = [], drive = Drive::Never)]
+fn tool_rail_keyed(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let slots = Tracked::new(keyed_slots());
+    let last = Tracked::new(LastUsed::default());
+    in_columns(ui, 1, slots.len(), None, ToolRail::new("Tools", &slots, &0, &last).automation_key("tools")).into()
 }
 
 /// The pencil marked while the brush slot shows the brush: the reveal of the first pass opens the slot's flyout, whose

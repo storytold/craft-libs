@@ -11,6 +11,7 @@ use crate::bytes::Reader;
 use crate::java_ops::{self, Insn};
 use crate::{FormatError, descriptor as dex};
 use serde::Serialize;
+use std::collections::HashMap;
 
 /// Most constant-pool entries, fields, methods, attributes or interfaces we read from one file.
 const MAX_ITEMS: usize = 1 << 20;
@@ -18,6 +19,9 @@ const MAX_ITEMS: usize = 1 << 20;
 const MAX_ATTRS: usize = 64 * 1024;
 /// Deepest annotation/element-value nesting we walk.
 const MAX_ANNO_DEPTH: usize = 32;
+/// Most bytes of constant-pool text copied into one parsed class. Many entries can name the same
+/// long `Utf8`; once the limit is reached, further names are kept as pool-index placeholders.
+pub(crate) const MAX_COPIED_TEXT: usize = 64 << 20;
 
 /// One constant-pool entry. Index 0 and the slot after a `Long`/`Double` are `Unusable`.
 #[derive(Debug, Clone, PartialEq)]
@@ -137,6 +141,9 @@ pub struct ClassFile {
     pub annotations: Vec<String>,
     /// Bootstrap method handle and static arguments, indexed by dynamic pool constants.
     pub bootstrap_methods: Vec<(u16, Vec<u16>)>,
+    pub deprecated: bool,
+    /// The `Synthetic` attribute (separate from the access flag).
+    pub synthetic_attr: bool,
     pub pool: Vec<Const>,
     pub warnings: Vec<String>,
 }
@@ -232,7 +239,7 @@ pub fn access_flags(flags: u16, kind: AccessKind) -> Vec<&'static str> {
             }
         }
         AccessKind::Class | AccessKind::InnerClass => {
-            for (bit, name) in [
+            let class_flags = [
                 (0x0020u16, "super"),
                 (0x0200, "interface"),
                 (0x0400, "abstract"),
@@ -240,10 +247,13 @@ pub fn access_flags(flags: u16, kind: AccessKind) -> Vec<&'static str> {
                 (0x2000, "annotation"),
                 (0x4000, "enum"),
                 (0x8000, "module"),
-            ] {
+            ];
+            // Bits with a class name; unmapped bits (such as 0x0040) are not flags of note.
+            let named = common.iter().chain(class_flags.iter()).fold(0u16, |m, (bit, _)| m | bit);
+            for (bit, name) in class_flags {
                 if flags & bit != 0 {
                     // "super" is an internal marker on classes; hide it unless it is the only flag of note.
-                    if name == "super" && kind == AccessKind::Class {
+                    if name == "super" && kind == AccessKind::Class && flags & named != 0x0020 {
                         continue;
                     }
                     v.push(name);
@@ -347,6 +357,80 @@ fn utf8_of(pool: &[Const], idx: u16) -> &str {
     }
 }
 
+/// Copies constant-pool text into the parse result within `MAX_COPIED_TEXT` bytes in total.
+pub(crate) struct Names<'p> {
+    pool: &'p [Const],
+    left: usize,
+    exhausted: bool,
+    /// The length of each text `keep` has built, by kind and pool index.
+    built: HashMap<(&'static str, u16), usize>,
+}
+
+impl<'p> Names<'p> {
+    pub(crate) fn new(pool: &'p [Const]) -> Self {
+        Names { pool, left: MAX_COPIED_TEXT, exhausted: false, built: HashMap::new() }
+    }
+
+    /// Charge `len` bytes; false once the budget cannot cover them.
+    fn admit(&mut self, len: usize) -> bool {
+        match self.left.checked_sub(len) {
+            Some(left) => {
+                self.left = left;
+                true
+            }
+            None => {
+                self.exhausted = true;
+                false
+            }
+        }
+    }
+
+    /// `render(pool, idx)` when the budget covers it, otherwise the placeholder `<kind#idx>`.
+    /// The length of each rendered text is kept by kind and index, so a text over the budget is
+    /// built at most once however many entries name it.
+    pub(crate) fn keep(&mut self, kind: &'static str, idx: u16, render: fn(&[Const], u16) -> String) -> String {
+        self.keep_as((kind, idx), kind, idx, render)
+    }
+
+    /// Like `keep` for a loadable constant. Constants that copy the same Utf8 the same way share
+    /// one kept length, so many `String` entries over one long Utf8 build its text at most once
+    /// past the budget. A `MethodHandle` joins several Utf8s, which any number of distinct keys
+    /// can share, so once the budget has refused a text no more handle text is built.
+    pub(crate) fn constant(&mut self, idx: u16, render: fn(&[Const], u16) -> String) -> String {
+        if self.exhausted && matches!(self.pool.get(idx as usize), Some(Const::MethodHandle(..))) {
+            return format!("<const#{idx}>");
+        }
+        let key = const_text_key(self.pool, idx);
+        self.keep_as(key, "const", idx, render)
+    }
+
+    fn keep_as(&mut self, key: (&'static str, u16), kind: &'static str, idx: u16, render: fn(&[Const], u16) -> String) -> String {
+        if let Some(&len) = self.built.get(&key) {
+            return if self.admit(len) { render(self.pool, idx) } else { format!("<{kind}#{idx}>") };
+        }
+        let text = render(self.pool, idx);
+        self.built.insert(key, text.len());
+        if self.admit(text.len()) { text } else { format!("<{kind}#{idx}>") }
+    }
+
+    /// The Utf8 at `idx` (empty when it is not a Utf8), or `<utf8#idx>` once the budget is spent.
+    fn utf8(&mut self, idx: u16) -> String {
+        let text = utf8_of(self.pool, idx);
+        if self.admit(text.len()) { text.to_string() } else { format!("<utf8#{idx}>") }
+    }
+
+    /// Like `class_name_at`, or `<class#idx>` once the budget is spent.
+    fn class(&mut self, idx: u16) -> String {
+        match self.pool.get(idx as usize) {
+            Some(Const::Class(name_idx)) => {
+                let text = utf8_of(self.pool, *name_idx);
+                if self.admit(text.len()) { text.to_string() } else { format!("<class#{idx}>") }
+            }
+            _ => format!("<class#{idx}>"),
+        }
+    }
+}
+
 /// Parse a class file.
 pub fn parse(data: &[u8]) -> Result<ClassFile, FormatError> {
     if !data.starts_with(&[0xca, 0xfe, 0xba, 0xbe]) {
@@ -369,8 +453,9 @@ pub fn parse(data: &[u8]) -> Result<ClassFile, FormatError> {
     let access = c.u16().ok_or_else(|| FormatError::Truncated("access flags".into()))?;
     let this_idx = c.u16().ok_or_else(|| FormatError::Truncated("this_class".into()))?;
     let super_idx = c.u16().ok_or_else(|| FormatError::Truncated("super_class".into()))?;
-    let this_class = class_name_at(&pool, this_idx);
-    let super_class = if super_idx == 0 { None } else { Some(class_name_at(&pool, super_idx)) };
+    let mut names = Names::new(&pool);
+    let this_class = names.class(this_idx);
+    let super_class = if super_idx == 0 { None } else { Some(names.class(super_idx)) };
     // Interfaces
     let n_iface = c.u16().ok_or_else(|| FormatError::Truncated("interfaces count".into()))? as usize;
     let mut interfaces = Vec::new();
@@ -379,12 +464,12 @@ pub fn parse(data: &[u8]) -> Result<ClassFile, FormatError> {
             warnings.push("interface list ended early".into());
             break;
         };
-        interfaces.push(class_name_at(&pool, i));
+        interfaces.push(names.class(i));
     }
     // Fields
-    let fields = parse_members(&mut c, &pool, &mut warnings, "field")?;
+    let fields = parse_members(&mut c, &mut names, &mut warnings, "field")?;
     // Methods
-    let methods = parse_members(&mut c, &pool, &mut warnings, "method")?;
+    let methods = parse_members(&mut c, &mut names, &mut warnings, "method")?;
     // Class attributes
     let (attrs, complete) = read_attrs(&mut c, &pool);
     if !complete {
@@ -395,27 +480,34 @@ pub fn parse(data: &[u8]) -> Result<ClassFile, FormatError> {
     let mut inner_classes = Vec::new();
     let mut annotations = Vec::new();
     let mut bootstrap_methods = Vec::new();
+    let mut deprecated = false;
+    let mut synthetic_attr = false;
     for a in &attrs {
         match a.name {
             "SourceFile" => {
                 if let Some(i) = Reader::new(a.info).u16_be(0) {
-                    source_file = Some(utf8_of(&pool, i).to_string());
+                    source_file = Some(names.utf8(i));
                 }
             }
             "Signature" => {
                 if let Some(i) = Reader::new(a.info).u16_be(0) {
-                    signature = Some(utf8_of(&pool, i).to_string());
+                    signature = Some(names.utf8(i));
                 }
             }
             "BootstrapMethods" => match bootstrap_table(a.info) {
                 Some(table) => bootstrap_methods = table,
                 None => warnings.push("invalid BootstrapMethods table".into()),
             },
-            "InnerClasses" => inner_classes = parse_inner_classes(a.info, &pool),
-            "RuntimeVisibleAnnotations" => annotations.extend(parse_annotation_types(a.info, &pool, "runtime")),
-            "RuntimeInvisibleAnnotations" => annotations.extend(parse_annotation_types(a.info, &pool, "class")),
+            "InnerClasses" => inner_classes = parse_inner_classes(a.info, &mut names),
+            "RuntimeVisibleAnnotations" => annotations.extend(parse_annotation_types(a.info, &mut names, "runtime")),
+            "RuntimeInvisibleAnnotations" => annotations.extend(parse_annotation_types(a.info, &mut names, "class")),
+            "Deprecated" => deprecated = true,
+            "Synthetic" => synthetic_attr = true,
             _ => {}
         }
+    }
+    if names.exhausted {
+        warnings.push(format!("names exceed {} MiB of copied text; later ones are shown as pool indices", MAX_COPIED_TEXT >> 20));
     }
     Ok(ClassFile {
         version,
@@ -430,6 +522,8 @@ pub fn parse(data: &[u8]) -> Result<ClassFile, FormatError> {
         inner_classes,
         annotations,
         bootstrap_methods,
+        deprecated,
+        synthetic_attr,
         pool,
         warnings,
     })
@@ -518,7 +612,8 @@ fn bootstrap_table(data: &[u8]) -> Option<Vec<(u16, Vec<u16>)>> {
     (cursor.pos == data.len()).then_some(table)
 }
 
-fn parse_members(c: &mut Cursor<'_>, pool: &[Const], warnings: &mut Vec<String>, what: &str) -> Result<Vec<Member>, FormatError> {
+fn parse_members(c: &mut Cursor<'_>, names: &mut Names<'_>, warnings: &mut Vec<String>, what: &str) -> Result<Vec<Member>, FormatError> {
+    let pool = names.pool;
     let n = c.u16().ok_or_else(|| FormatError::Truncated(format!("{what} count")))? as usize;
     let mut out = Vec::new();
     for _ in 0..n.min(MAX_ITEMS) {
@@ -526,21 +621,23 @@ fn parse_members(c: &mut Cursor<'_>, pool: &[Const], warnings: &mut Vec<String>,
             warnings.push(format!("{what} table ended early"));
             break;
         };
-        let mut m =
-            Member { access, name: utf8_of(pool, name_idx).to_string(), descriptor: utf8_of(pool, desc_idx).to_string(), ..Default::default() };
-        let (attrs, _) = read_attrs(c, pool);
+        let mut m = Member { access, name: names.utf8(name_idx), descriptor: names.utf8(desc_idx), ..Default::default() };
+        let (attrs, complete) = read_attrs(c, pool);
+        if !complete {
+            warnings.push(format!("{what} attribute table ended early"));
+        }
         for a in attrs {
             match a.name {
-                "Code" => m.code = parse_code(a.info, pool),
+                "Code" => m.code = parse_code(a.info, names, warnings),
                 "ConstantValue" => {
                     if let Some(i) = Reader::new(a.info).u16_be(0) {
-                        m.constant_value = Some(const_display(pool, i));
+                        m.constant_value = Some(names.constant(i, const_display));
                     }
                 }
-                "Exceptions" => m.exceptions = parse_exceptions_attr(a.info, pool),
+                "Exceptions" => m.exceptions = parse_exceptions_attr(a.info, names),
                 "Signature" => {
                     if let Some(i) = Reader::new(a.info).u16_be(0) {
-                        m.signature = Some(utf8_of(pool, i).to_string());
+                        m.signature = Some(names.utf8(i));
                     }
                 }
                 "Deprecated" => m.deprecated = true,
@@ -553,7 +650,8 @@ fn parse_members(c: &mut Cursor<'_>, pool: &[Const], warnings: &mut Vec<String>,
     Ok(out)
 }
 
-fn parse_code(info: &[u8], pool: &[Const]) -> Option<Code> {
+fn parse_code(info: &[u8], names: &mut Names<'_>, warnings: &mut Vec<String>) -> Option<Code> {
+    let pool = names.pool;
     let mut c = Cursor::new(info);
     let max_stack = c.u16()?;
     let max_locals = c.u16()?;
@@ -563,10 +661,13 @@ fn parse_code(info: &[u8], pool: &[Const]) -> Option<Code> {
     let mut exceptions = Vec::new();
     for _ in 0..n_exc.min(MAX_ITEMS) {
         let (Some(start_pc), Some(end_pc), Some(handler_pc), Some(catch)) = (c.u16(), c.u16(), c.u16(), c.u16()) else { break };
-        exceptions.push(ExceptionEntry { start_pc, end_pc, handler_pc, catch_type: (catch != 0).then(|| class_name_at(pool, catch)) });
+        exceptions.push(ExceptionEntry { start_pc, end_pc, handler_pc, catch_type: (catch != 0).then(|| names.class(catch)) });
     }
     let mut line_numbers = Vec::new();
-    let (attrs, _) = read_attrs(&mut c, pool);
+    let (attrs, complete) = read_attrs(&mut c, pool);
+    if !complete {
+        warnings.push("Code attribute table ended early".into());
+    }
     for a in attrs {
         if a.name == "LineNumberTable" {
             let mut lc = Cursor::new(a.info);
@@ -580,27 +681,27 @@ fn parse_code(info: &[u8], pool: &[Const]) -> Option<Code> {
     Some(Code { max_stack, max_locals, bytecode, exceptions, line_numbers })
 }
 
-fn parse_exceptions_attr(info: &[u8], pool: &[Const]) -> Vec<String> {
+fn parse_exceptions_attr(info: &[u8], names: &mut Names<'_>) -> Vec<String> {
     let mut c = Cursor::new(info);
     let n = c.u16().unwrap_or(0) as usize;
     let mut out = Vec::new();
     for _ in 0..n.min(MAX_ITEMS) {
         let Some(i) = c.u16() else { break };
-        out.push(class_name_at(pool, i));
+        out.push(names.class(i));
     }
     out
 }
 
-fn parse_inner_classes(info: &[u8], pool: &[Const]) -> Vec<InnerClass> {
+fn parse_inner_classes(info: &[u8], names: &mut Names<'_>) -> Vec<InnerClass> {
     let mut c = Cursor::new(info);
     let n = c.u16().unwrap_or(0) as usize;
     let mut out = Vec::new();
     for _ in 0..n.min(MAX_ITEMS) {
         let (Some(inner), Some(outer), Some(name), Some(access)) = (c.u16(), c.u16(), c.u16(), c.u16()) else { break };
         out.push(InnerClass {
-            inner: (inner != 0).then(|| class_name_at(pool, inner)),
-            outer: (outer != 0).then(|| class_name_at(pool, outer)),
-            name: (name != 0).then(|| utf8_of(pool, name).to_string()),
+            inner: (inner != 0).then(|| names.class(inner)),
+            outer: (outer != 0).then(|| names.class(outer)),
+            name: (name != 0).then(|| names.utf8(name)),
             access,
         });
     }
@@ -608,32 +709,35 @@ fn parse_inner_classes(info: &[u8], pool: &[Const]) -> Vec<InnerClass> {
 }
 
 /// Extract annotation type names (dotted) from a `Runtime*Annotations` attribute, best-effort.
-fn parse_annotation_types(info: &[u8], pool: &[Const], visibility: &str) -> Vec<String> {
+fn parse_annotation_types(info: &[u8], names: &mut Names<'_>, visibility: &str) -> Vec<String> {
     let mut c = Cursor::new(info);
     let n = c.u16().unwrap_or(0) as usize;
     let mut out = Vec::new();
     for _ in 0..n.min(MAX_ITEMS) {
-        match read_annotation(&mut c, pool, 0) {
-            Some(t) => out.push(format!("{t} ({visibility})")),
+        match read_annotation(&mut c, names.pool, 0) {
+            Some(idx) => {
+                let t = names.keep("utf8", idx, |pool, idx| field_type(utf8_of(pool, idx)));
+                out.push(format!("{t} ({visibility})"));
+            }
             None => break,
         }
     }
     out
 }
 
-/// Read one `annotation` structure, returning its (dotted) type name; advances past its values.
-fn read_annotation(c: &mut Cursor<'_>, pool: &[Const], depth: usize) -> Option<String> {
+/// Read one `annotation` structure, returning the pool index of its type descriptor; advances past
+/// its values.
+fn read_annotation(c: &mut Cursor<'_>, pool: &[Const], depth: usize) -> Option<u16> {
     if depth > MAX_ANNO_DEPTH {
         return None;
     }
     let type_idx = c.u16()?;
     let n_pairs = c.u16()? as usize;
-    let type_name = field_type(utf8_of(pool, type_idx));
     for _ in 0..n_pairs.min(MAX_ITEMS) {
         let _name_idx = c.u16()?;
         skip_element_value(c, pool, depth + 1)?;
     }
-    Some(type_name)
+    Some(type_idx)
 }
 
 fn skip_element_value(c: &mut Cursor<'_>, pool: &[Const], depth: usize) -> Option<()> {
@@ -671,6 +775,22 @@ fn class_name_at(pool: &[Const], idx: u16) -> String {
     }
 }
 
+/// Owner, name and descriptor of a method handle's field/method reference, only when the owner is a
+/// `Class` and the owner name, member name and descriptor are all `Utf8` entries.
+fn method_handle_target(pool: &[Const], target: u16) -> Option<(&str, &str, &str)> {
+    let utf8 = |idx: u16| match pool.get(idx as usize) {
+        Some(Const::Utf8(s)) => Some(s.as_str()),
+        _ => None,
+    };
+    let (class_idx, nat_idx) = match pool.get(target as usize)? {
+        Const::FieldRef(c, n) | Const::MethodRef(c, n) | Const::InterfaceMethodRef(c, n) => (*c, *n),
+        _ => return None,
+    };
+    let Const::Class(owner_idx) = pool.get(class_idx as usize)? else { return None };
+    let Const::NameAndType(name_idx, desc_idx) = pool.get(nat_idx as usize)? else { return None };
+    Some((utf8(*owner_idx)?, utf8(*name_idx)?, utf8(*desc_idx)?))
+}
+
 /// Render a loadable constant (for `ldc`/`ConstantValue`) to text.
 fn const_display(pool: &[Const], idx: u16) -> String {
     match pool.get(idx as usize) {
@@ -680,9 +800,55 @@ fn const_display(pool: &[Const], idx: u16) -> String {
         Some(Const::Double(v)) => v.to_string(),
         Some(Const::String(s)) => format!("{:?}", utf8_of(pool, *s)),
         Some(Const::Class(n)) => format!("{}.class", internal_to_dotted(utf8_of(pool, *n))),
-        Some(Const::MethodHandle(k, _)) => format!("MethodHandle(kind {k})"),
+        Some(Const::MethodHandle(k, target)) => {
+            let kind_name = match k {
+                1 => "REF_getField",
+                2 => "REF_getStatic",
+                3 => "REF_putField",
+                4 => "REF_putStatic",
+                5 => "REF_invokeVirtual",
+                6 => "REF_invokeStatic",
+                7 => "REF_invokeSpecial",
+                8 => "REF_newInvokeSpecial",
+                9 => "REF_invokeInterface",
+                _ => return format!("MethodHandle(kind {k})"),
+            };
+            match method_handle_target(pool, *target) {
+                Some((owner, name, desc)) => {
+                    let owner = internal_to_dotted(owner);
+                    let ty = if desc.starts_with('(') { desc.to_string() } else { field_type(desc) };
+                    format!("MethodHandle({kind_name} {owner}.{name}:{ty})")
+                }
+                None => format!("MethodHandle(kind {k})"),
+            }
+        }
         Some(Const::MethodType(d)) => format!("MethodType({})", utf8_of(pool, *d)),
         _ => format!("#{idx}"),
+    }
+}
+
+/// The key under which `Names` keeps the length of `const_display(pool, idx)`: the Utf8 a
+/// `String`, `Class` or `MethodType` constant copies, the kind and member reference a
+/// `MethodHandle` constant resolves, otherwise the constant itself.
+fn const_text_key(pool: &[Const], idx: u16) -> (&'static str, u16) {
+    match pool.get(idx as usize) {
+        Some(Const::String(s)) => ("const-string", *s),
+        Some(Const::Class(n)) => ("const-class", *n),
+        Some(Const::MethodType(d)) => ("const-method-type", *d),
+        // A resolved handle's text depends only on its kind and the member reference it names.
+        Some(Const::MethodHandle(k, target)) => match k {
+            1 => ("const-mh-1", *target),
+            2 => ("const-mh-2", *target),
+            3 => ("const-mh-3", *target),
+            4 => ("const-mh-4", *target),
+            5 => ("const-mh-5", *target),
+            6 => ("const-mh-6", *target),
+            7 => ("const-mh-7", *target),
+            8 => ("const-mh-8", *target),
+            9 => ("const-mh-9", *target),
+            _ => ("const", idx),
+        },
+        _ => ("const", idx),
     }
 }
 
@@ -785,7 +951,9 @@ impl ClassFile {
             // multianewarray class, dims
             operand = format!("{}, {}", operand, i.int.unwrap_or(0));
         }
-        let mut s = if operand.is_empty() { i.name.to_string() } else { format!("{} {}", i.name, operand) };
+        // `wide` is a prefix in the bytes but part of the mnemonic when shown, as in javap.
+        let mnemonic = if i.wide { format!("{}_w", i.name) } else { i.name.to_string() };
+        let mut s = if operand.is_empty() { mnemonic } else { format!("{mnemonic} {operand}") };
         if let Some(sw) = &i.switch {
             let cases: Vec<String> = sw.pairs.iter().take(32).map(|(k, t)| format!("{k} -> {t}")).collect();
             s.push_str(&format!("  # default -> {}; {}", sw.default, cases.join(", ")));
@@ -961,6 +1129,53 @@ mod tests {
         cf
     }
 
+    /// A minimal class with one `static void w()` whose code is made only of `wide` forms.
+    fn wide_class() -> ClassFile {
+        let utf8 = |s: &str| {
+            let mut bytes = vec![1];
+            bytes.extend_from_slice(&(s.len() as u16).to_be_bytes());
+            bytes.extend_from_slice(s.as_bytes());
+            bytes
+        };
+        let pool = [utf8("sample/Wide"), vec![7, 0, 1], utf8("java/lang/Object"), vec![7, 0, 3], utf8("w"), utf8("()V"), utf8("Code")];
+        // wide iload 300; wide iinc 300, 1; return
+        let code = [0xc4, 0x15, 0x01, 0x2c, 0xc4, 0x84, 0x01, 0x2c, 0x00, 0x01, 0xb1];
+        let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 52, 0, 8];
+        bytes.extend(pool.into_iter().flatten());
+        // public/super, this, super, no interfaces or fields, one method.
+        bytes.extend_from_slice(&[0, 0x21, 0, 2, 0, 4, 0, 0, 0, 0, 0, 1]);
+        for word in [9u16, 5, 6, 1, 7] {
+            bytes.extend_from_slice(&word.to_be_bytes());
+        }
+        bytes.extend_from_slice(&(12u32 + code.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(&[0, 1, 1, 0x2d]); // max_stack 1, max_locals 301
+        bytes.extend_from_slice(&(code.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(&code);
+        bytes.extend_from_slice(&[0, 0, 0, 0]); // exception table and nested attributes
+        bytes.extend_from_slice(&[0, 0]); // class attributes
+        let cf = parse(&bytes).unwrap();
+        assert!(cf.warnings.is_empty(), "{:?}", cf.warnings);
+        cf
+    }
+
+    #[test]
+    fn formatted_text_tells_a_wide_instruction_from_its_narrow_form() {
+        let cf = wide_class();
+        let code = &cf.methods[0].code.as_ref().unwrap().bytecode;
+        let (ins, complete) = java_ops::decode(code, 100);
+        assert!(complete, "{ins:?}");
+        assert_eq!((ins.len(), ins.iter().filter(|i| i.wide).count()), (3, 2), "{ins:?}");
+        let text: Vec<String> = ins.iter().map(|i| cf.format_insn(i)).collect();
+        // The operand is kept, and the mnemonic names the widened form javap prints.
+        assert!(text[0].contains("iload_w") && text[0].ends_with("300"), "{text:?}");
+        assert!(text[1].contains("iinc_w") && text[1].ends_with("300, 1"), "{text:?}");
+        // A narrow instruction with the same local must not render the same way.
+        let narrow_iload = cf.format_insn(&java_ops::decode_one(&[0x15, 0x01], 0).unwrap());
+        let narrow_iinc = cf.format_insn(&java_ops::decode_one(&[0x84, 0x01, 0x01], 0).unwrap());
+        assert_ne!(text[0], narrow_iload, "wide and narrow iload render alike");
+        assert_ne!(text[1], narrow_iinc, "wide and narrow iinc render alike");
+    }
+
     #[test]
     fn parentheses_in_reference_types_are_part_of_the_class_name() {
         let (params, result) = method_params("(Lpkg/A)B;[Lpkg/C(D;J)Lpkg/R)S;");
@@ -1044,6 +1259,27 @@ mod tests {
     }
 
     #[test]
+    fn acc_super_is_reported_when_it_is_the_only_class_flag() {
+        // JVMS: 0x0020 (ACC_SUPER) alone is still a class flag, and javap prints
+        // `flags: (0x0020) ACC_SUPER` for a package-private class with no others.
+        let lone = access_flags(0x0020, AccessKind::Class);
+        assert!(lone.contains(&"super"), "{lone:?}");
+        // A normal class (0x0021 = public|super) keeps ACC_SUPER hidden, reporting only public.
+        let normal = access_flags(0x0021, AccessKind::Class);
+        assert!(normal.contains(&"public"), "{normal:?}");
+        assert!(!normal.contains(&"super"), "{normal:?}");
+    }
+
+    #[test]
+    fn acc_super_ignores_unmapped_class_bits() {
+        // 0x0040 has no class meaning, so 0x0060 still has ACC_SUPER as its only flag of note.
+        assert_eq!(access_flags(0x0060, AccessKind::Class), ["super"]);
+        assert_eq!(access_flags(0x0120, AccessKind::Class), ["super"]);
+        // A mapped flag alongside it still hides ACC_SUPER.
+        assert_eq!(access_flags(0x0061, AccessKind::Class), ["public"]);
+    }
+
+    #[test]
     fn hostile() {
         let data = fx::hello_class();
         let walk = |cf: &ClassFile| {
@@ -1077,6 +1313,53 @@ mod tests {
             if let Ok(cf) = parse(&n) {
                 walk(&cf);
             }
+        }
+    }
+    #[test]
+    fn methodhandle_constant_resolves_target() {
+        let hex = "cafebabe00000037000c010007702f4d484d696e0700010100106a6176612f6c616e672f4f626a656374070003010006746172676574010003282956010001680c000500060a000200080f060009010004436f64650021000200040000000000020009000500060001000b0000000d0000000000000001b1000000000009000700060001000b000000100001000000000004120a57b1000000000000";
+        let mut bytes = Vec::with_capacity(hex.len() / 2);
+        for i in (0..hex.len()).step_by(2) {
+            bytes.push(u8::from_str_radix(&hex[i..i + 2], 16).unwrap());
+        }
+        let cf = parse(&bytes).unwrap();
+        assert!(cf.warnings.is_empty(), "{:?}", cf.warnings);
+        let h = cf.methods.iter().find(|m| m.name == "h").unwrap();
+        let code = h.code.as_ref().unwrap();
+        let (ins, complete) = java_ops::decode(&code.bytecode, 1000);
+        assert!(complete, "{ins:?}");
+        let text: Vec<String> = ins.iter().map(|i| cf.format_insn(i)).collect();
+        assert!(text.iter().any(|t| t.contains("MethodHandle(REF_invokeStatic") && t.contains("p.MHMin.target:()V")), "{text:?}");
+    }
+
+    #[test]
+    fn methodhandle_with_unresolvable_target_parts_uses_kind_fallback() {
+        use Const::*;
+        // #1 owner name, #2 Class(#1), #3 member name, #4 descriptor, #5 NameAndType(#3, #4),
+        // #6 Integer, #7 Class(#6), #8 NameAndType(#6, #4), #9 NameAndType(#3, #6).
+        let base = vec![
+            Unusable,
+            Utf8("p/Owner".into()),
+            Class(1),
+            Utf8("target".into()),
+            Utf8("()V".into()),
+            NameAndType(3, 4),
+            Integer(7),
+            Class(6),
+            NameAndType(6, 4),
+            NameAndType(3, 6),
+        ];
+        let show = |target: Const| {
+            let mut pool = base.clone();
+            pool.push(target); // #10
+            pool.push(MethodHandle(6, 10)); // #11
+            const_display(&pool, 11)
+        };
+        // A valid target keeps the detailed form.
+        assert_eq!(show(MethodRef(2, 5)), "MethodHandle(REF_invokeStatic p.Owner.target:()V)");
+        // Owner is not a Class, owner Class name is not Utf8, member name or descriptor is not Utf8.
+        for target in [MethodRef(6, 5), MethodRef(7, 5), MethodRef(2, 8), MethodRef(2, 9), MethodRef(99, 5)] {
+            assert_eq!(show(target.clone()), "MethodHandle(kind 6)", "{target:?}");
         }
     }
 }

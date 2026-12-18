@@ -4,12 +4,16 @@
 use super::*;
 use crate as spool;
 use crate::cups::{self as ipp, Server};
+use crate::submission::{Failure, JobId, NativeStatus, Receipt};
 use craft_ui::testing::trial;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -19,6 +23,8 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 struct FakeCups {
     server: Server,
     requests: Receiver<Vec<u8>>,
+    stopping: Arc<AtomicBool>,
+    listener: JoinHandle<()>,
 }
 
 impl FakeCups {
@@ -28,15 +34,17 @@ impl FakeCups {
         let listener = std::os::unix::net::UnixListener::bind(&path)?;
         // The socket must outlive this function; the folder is left for the process to reap.
         std::mem::forget(dir);
-        let requests = listen_unix(listener, replies);
-        Ok(FakeCups { server: Server::Unix(path), requests })
+        let stopping = Arc::new(AtomicBool::new(false));
+        let (requests, listener) = listen_unix(listener, replies, stopping.clone());
+        Ok(FakeCups { server: Server::Unix(path), requests, stopping, listener })
     }
 
     fn on_tcp(replies: Vec<Vec<u8>>) -> std::io::Result<Self> {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         let server = Server::Tcp(listener.local_addr()?);
-        let requests = listen_tcp(listener, replies);
-        Ok(FakeCups { server, requests })
+        let stopping = Arc::new(AtomicBool::new(false));
+        let (requests, listener) = listen_tcp(listener, replies, stopping.clone());
+        Ok(FakeCups { server, requests, stopping, listener })
     }
 
     fn request(&self) -> Result<Vec<u8>, mpsc::RecvTimeoutError> {
@@ -47,28 +55,44 @@ impl FakeCups {
     fn endpoint(&self) -> &[Server] {
         std::slice::from_ref(&self.server)
     }
+
+    /// Stops the server once it has served every connection made before this call, and returns
+    /// the requests it recorded: the channel is closed after the last of them.
+    fn stop(self) -> Receiver<Vec<u8>> {
+        self.stopping.store(true, Ordering::SeqCst);
+        // A connection of its own wakes the listener; it carries no request.
+        let _ = super::connect(&self.server);
+        self.listener.join().unwrap();
+        self.requests
+    }
 }
 
-fn listen_unix(listener: std::os::unix::net::UnixListener, replies: Vec<Vec<u8>>) -> Receiver<Vec<u8>> {
+fn listen_unix(listener: std::os::unix::net::UnixListener, replies: Vec<Vec<u8>>, stopping: Arc<AtomicBool>) -> (Receiver<Vec<u8>>, JoinHandle<()>) {
     let (tx, rx) = mpsc::channel();
     let replies = Mutex::new(VecDeque::from(replies));
-    std::thread::spawn(move || {
+    let listening = std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             serve(stream, &replies, &tx);
+            if stopping.load(Ordering::SeqCst) {
+                break;
+            }
         }
     });
-    rx
+    (rx, listening)
 }
 
-fn listen_tcp(listener: std::net::TcpListener, replies: Vec<Vec<u8>>) -> Receiver<Vec<u8>> {
+fn listen_tcp(listener: std::net::TcpListener, replies: Vec<Vec<u8>>, stopping: Arc<AtomicBool>) -> (Receiver<Vec<u8>>, JoinHandle<()>) {
     let (tx, rx) = mpsc::channel();
     let replies = Mutex::new(VecDeque::from(replies));
-    std::thread::spawn(move || {
+    let listening = std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             serve(stream, &replies, &tx);
+            if stopping.load(Ordering::SeqCst) {
+                break;
+            }
         }
     });
-    rx
+    (rx, listening)
 }
 
 fn serve(mut stream: impl Read + Write, replies: &Mutex<VecDeque<Vec<u8>>>, requests: &mpsc::Sender<Vec<u8>>) {
@@ -140,6 +164,62 @@ fn group(tag: u8) -> Vec<u8> {
 
 fn printer_name(name: &str) -> Vec<u8> {
     attr(0x42, "printer-name", name.as_bytes())
+}
+
+#[trial]
+fn printer_media_comes_from_one_driverless_queue() {
+    let mut printer = group(GROUP_PRINTER);
+    for (name, value) in [
+        ("media-supported", "iso_a4_210x297mm"),
+        ("", "na_letter_8.5x11in"),
+        ("", "custom_min_50x75mm"),
+        ("", "custom_max_600x1200mm"),
+        ("", "custom_card_63x90mm"),
+        ("", "vendor_unknown"),
+        ("media-default", "na_letter_8.5x11in"),
+    ] {
+        printer.extend(attr(TAG_KEYWORD, name, value.as_bytes()));
+    }
+    let fake = FakeCups::on_tcp(vec![http_reply(&ipp_reply(0, &[&printer]))]).unwrap();
+    let queue = Destination { name: "Label+Office".into(), is_class: false };
+    let result = ipp::media_catalog_at(fake.endpoint(), &queue);
+    let request = fake.request().unwrap();
+    fake.stop();
+    let catalog = result.unwrap();
+    assert!(request.starts_with(b"POST /printers/Label%2BOffice HTTP/1.1\r\n"));
+    let payload = ipp_body(&request).unwrap();
+    assert_eq!(&payload[2..4], &[0, 0x0B]);
+    assert!(has(payload, &attr(TAG_KEYWORD, "requested-attributes", b"media-supported")));
+    assert!(has(payload, &attr(TAG_KEYWORD, "", b"media-default")));
+    assert_eq!(catalog.default.as_deref(), Some("na_letter_8.5x11in"));
+    assert!(has(payload, &attr(TAG_KEYWORD, "", b"media-size-supported")));
+    let [a4, letter, card] = catalog.sizes.as_slice() else { panic!("expected both standards and the named card") };
+    assert!(a4.width < letter.width && card.width < a4.width);
+    assert!(catalog.custom_media(card.width, card.height).is_some());
+}
+
+#[trial]
+fn driverless_rolls_keep_the_width_and_length_limits_for_each_roll() {
+    let mut printer = group(GROUP_PRINTER);
+    // The old min/max keywords encompass both rolls. The actual supported sizes are disjoint.
+    printer.extend(attr(TAG_KEYWORD, "media-supported", b"custom_min_50x75mm"));
+    printer.extend(attr(TAG_KEYWORD, "", b"custom_max_200x500mm"));
+    for (name, width, lo, hi) in [("media-size-supported", 5_000_i32, 7_500_i32, 12_000_i32), ("", 20_000, 30_000, 50_000)] {
+        printer.extend(attr(0x34, name, &[]));
+        printer.extend(attr(0x4a, "", b"x-dimension"));
+        printer.extend(attr(0x21, "", &width.to_be_bytes()));
+        printer.extend(attr(0x4a, "", b"y-dimension"));
+        printer.extend(attr(0x33, "", &[lo.to_be_bytes(), hi.to_be_bytes()].concat()));
+        printer.extend(attr(0x37, "", &[]));
+    }
+    let fake = FakeCups::on_tcp(vec![http_reply(&ipp_reply(0, &[&printer]))]).unwrap();
+    let catalog = ipp::media_catalog_at(fake.endpoint(), &Destination { name: "Rolls".into(), is_class: false }).unwrap();
+    fake.stop();
+    assert_eq!(catalog.custom_ranges.len(), 2);
+    let pt = |hundredths_mm: i32| (f64::from(hundredths_mm) / 100.0) * 72.0 / 25.4;
+    for (width, length, accepted) in [(5000, 9000, true), (20000, 38000, true), (5000, 38000, false), (10000, 9000, false)] {
+        assert_eq!(catalog.custom_media(pt(width), pt(length)).is_some(), accepted);
+    }
 }
 
 /// One attribute, framed the way the client frames them, so `has` finds it in a request.
@@ -397,9 +477,59 @@ fn uncertain_submission_never_tries_the_second_endpoint() {
     let first = FakeCups::on_tcp(vec![]).unwrap();
     let second = FakeCups::on_tcp(vec![]).unwrap();
     let destination = super::Destination { name: "Studio".into(), is_class: false };
-    assert!(super::submit_at(&[first.server.clone(), second.server.clone()], &destination, b"pdf", &Job::default()).is_err());
+    let result = super::submit_with_receipt_at(&[first.server.clone(), second.server.clone()], &destination, b"pdf", &Job::default(), "artist");
+    assert!(matches!(result, Err(Failure::OutcomeUnknown { receipt: None, .. })));
     let _ = first.request().unwrap();
-    assert!(second.requests.recv_timeout(Duration::from_millis(100)).is_err());
+    // Every connection the client made has been served once the second server stops.
+    assert!(matches!(second.stop().try_recv(), Err(mpsc::TryRecvError::Disconnected)), "the second endpoint got no request");
+}
+
+#[trial]
+fn ipp_keeps_the_job_id_and_native_status_when_the_reply_disagrees() {
+    let first = FakeCups::on_tcp(vec![http_reply(&ipp_reply(0x0500, &[&group(2), &attr(0x21, "job-id", &42u32.to_be_bytes())]))]).unwrap();
+    let second = FakeCups::on_tcp(vec![]).unwrap();
+    let destination = super::Destination { name: "Studio".into(), is_class: false };
+    let result = super::submit_with_receipt_at(&[first.server.clone(), second.server.clone()], &destination, b"pdf", &Job::default(), "artist");
+    assert!(matches!(
+        result,
+        Err(Failure::OutcomeUnknown { status: Some(NativeStatus::Ipp(0x0500)), receipt: Some(Receipt { job_id: Some(JobId::Ipp(42)), .. }), .. })
+    ));
+    let _ = first.request().unwrap();
+    assert!(matches!(second.stop().try_recv(), Err(mpsc::TryRecvError::Disconnected)));
+}
+
+#[trial]
+fn ipp_distinguishes_scheduler_refusal_from_acceptance_without_an_id() {
+    let destination = super::Destination { name: "Studio".into(), is_class: false };
+    let refused = FakeCups::on_tcp(vec![http_reply(&ipp_reply(0x0406, &[&group(1)]))]).unwrap();
+    assert!(matches!(
+        super::submit_with_receipt_at(refused.endpoint(), &destination, b"pdf", &Job::default(), "artist"),
+        Err(Failure::NotSubmitted { status: Some(NativeStatus::Ipp(0x0406)), .. })
+    ));
+    let accepted = FakeCups::on_tcp(vec![http_reply(&ipp_reply(0, &[&group(1)]))]).unwrap();
+    assert!(matches!(
+        super::submit_with_receipt_at(accepted.endpoint(), &destination, b"pdf", &Job::default(), "artist"),
+        Ok(Receipt { job_id: None, status: Some(NativeStatus::Ipp(0)), .. })
+    ));
+}
+
+#[trial]
+fn direct_cups_cannot_silently_discard_secure_print_requirements() {
+    let server = FakeCups::on_tcp(vec![]).unwrap();
+    let destination = super::Destination { name: "Studio".into(), is_class: false };
+    for (choice, value) in [
+        ("job-password", "private choice"),
+        ("job-hold-until", "private choice"),
+        ("SecurePrint", "private choice"),
+        ("JobPIN", "private choice"),
+        ("JobType", "SecurePrint"),
+    ] {
+        let job = Job { options: vec![(choice.into(), value.into())], ..Job::default() };
+        let result = super::submit_with_receipt_at(server.endpoint(), &destination, b"pdf", &job, "artist").unwrap_err();
+        assert!(matches!(result, Failure::NotSubmitted { .. }));
+        assert!(!result.to_string().contains("private choice"));
+    }
+    assert!(matches!(server.stop().try_recv(), Err(mpsc::TryRecvError::Disconnected)));
 }
 
 #[trial]
@@ -440,34 +570,62 @@ fn reply_identity_and_metadata_request_are_checked() {
     assert!(super::validate_reply_identity(&request, &reply).is_err());
 }
 
+/// A peer that trickles: each read gives one byte and each write takes one, and each takes 20 ms
+/// on the clock `now` holds. It records every timeout it is given.
+struct Trickle<'a> {
+    now: &'a Cell<Instant>,
+    timeouts: RefCell<Vec<Duration>>,
+}
+
+impl Trickle<'_> {
+    fn step(&self) -> usize {
+        self.now.set(self.now.get() + Duration::from_millis(20));
+        1
+    }
+}
+
+impl Read for Trickle<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let Some(first) = buf.first_mut() else { return Ok(0) };
+        *first = b'x';
+        Ok(self.step())
+    }
+}
+
+impl Write for Trickle<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if buf.is_empty() { Ok(0) } else { Ok(self.step()) }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl super::Connection for Trickle<'_> {
+    fn set_timeouts(&self, timeout: Duration) -> std::io::Result<()> {
+        self.timeouts.borrow_mut().push(timeout);
+        Ok(())
+    }
+}
+
 #[trial]
 fn slow_reply_cannot_reset_the_absolute_deadline() {
-    let (client, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
-    let producer = std::thread::spawn(move || {
-        // Finite work and a joined handle: no abandoned timeout worker.
-        for _ in 0..20 {
-            if peer.write_all(b"x").is_err() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    });
-    let start = std::time::Instant::now();
-    let mut stream = super::Stream::Unix(client);
-    let mut reader = super::DeadlineReader { stream: &mut stream, end: start + Duration::from_millis(80) };
+    let start = Instant::now();
+    let now = Cell::new(start);
+    let mut peer = Trickle { now: &now, timeouts: RefCell::default() };
+    let mut reader = super::DeadlineReader { stream: &mut peer, end: start + Duration::from_millis(80), now: &|| now.get() };
     let mut bytes = [0; 20];
-    assert!(reader.read_exact(&mut bytes).is_err(), "trickle reads must not extend the absolute deadline");
-    drop(stream);
-    producer.join().unwrap();
-    assert!(start.elapsed() < Duration::from_secs(3));
+    let error = reader.read_exact(&mut bytes).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut, "trickle reads must not extend the absolute deadline");
+    assert_eq!(*peer.timeouts.borrow(), [80, 60, 40, 20].map(Duration::from_millis), "each read gets only the time left");
 }
 
 #[trial]
 fn blocked_upload_obeys_the_same_absolute_deadline() {
-    let (client, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
-    let start = std::time::Instant::now();
-    let mut stream = super::Stream::Unix(client);
-    let mut writer = super::DeadlineReader { stream: &mut stream, end: start + Duration::from_millis(80) };
+    let start = Instant::now();
+    let now = Cell::new(start);
+    let mut peer = Trickle { now: &now, timeouts: RefCell::default() };
+    let mut writer = super::DeadlineReader { stream: &mut peer, end: start + Duration::from_millis(80), now: &|| now.get() };
     let chunk = [0u8; 64 * 1024];
     let mut timed_out = false;
     // A peer that never drains cannot turn each partial write into a fresh timeout budget.
@@ -478,7 +636,7 @@ fn blocked_upload_obeys_the_same_absolute_deadline() {
         }
     }
     assert!(timed_out, "blocked upload must terminate without a reader");
-    assert!(start.elapsed() < Duration::from_secs(3));
+    assert_eq!(*peer.timeouts.borrow(), [80, 60, 40, 20].map(Duration::from_millis), "each partial write gets only the time left");
 }
 
 #[trial]
@@ -573,24 +731,28 @@ fn closed_unix_peer_keeps_its_buffered_reply_readable_with_a_deadline() {
     peer.write_all(&http_reply(&body)).unwrap();
     drop(peer);
     let mut stream = super::Stream::Unix(client);
-    let mut reader = super::DeadlineReader { stream: &mut stream, end: std::time::Instant::now() + Duration::from_secs(1) };
+    let start = Instant::now();
+    let mut reader = super::DeadlineReader { stream: &mut stream, end: start + Duration::from_secs(1), now: &|| start };
     assert_eq!(super::read_reply(&mut reader).unwrap(), body);
     let mut byte = [0];
     assert_eq!(reader.read(&mut byte).unwrap(), 0);
-    reader.end = std::time::Instant::now();
+    reader.end = start;
     assert_eq!(reader.read(&mut byte).unwrap_err().kind(), std::io::ErrorKind::TimedOut);
 }
 
+/// The read waits on the socket for the time left, then fails: the deadline is the socket's
+/// timeout, never a blocking read.
 #[trial]
 fn stalled_unix_peer_still_fails_within_the_absolute_read_deadline() {
     let (client, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     let mut stream = super::Stream::Unix(client);
-    let mut reader = super::DeadlineReader { stream: &mut stream, end: start + Duration::from_millis(80) };
+    let mut reader = super::DeadlineReader { stream: &mut stream, end: start + Duration::from_millis(80), now: &|| start };
     let mut byte = [0];
     let error = reader.read(&mut byte).unwrap_err();
     assert!(matches!(error.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock));
-    assert!(start.elapsed() < Duration::from_secs(3));
+    let super::Stream::Unix(client) = &stream else { panic!("the stream is the unix socket") };
+    assert_eq!(client.read_timeout().unwrap(), Some(Duration::from_millis(80)), "the socket waits only for the time left");
 }
 
 #[test]

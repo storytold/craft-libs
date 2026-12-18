@@ -150,7 +150,7 @@ fn pictures_convert_to_rgb_video_frames() {
             }
             let f = VideoFrame::try_from(&decoder).unwrap();
             assert_eq!((f.width(), f.height(), f.family(), f.bit_depth()), (w as u32, h as u32, ColorFamily::Rgb, 8));
-            assert_eq!(f.color.matrix, 0);
+            assert_eq!((f.color.matrix, f.color.full_range), (0, true));
             let plane = |p: usize| match f.plane(p).map(|p| p.samples()) {
                 Some(Samples::U8(s)) => s.clone(),
                 other => panic!("plane {p}: {other:?}"),
@@ -313,13 +313,10 @@ fn lz_unpacking_stops_at_what_a_picture_can_use() {
         data.push(0);
         data.extend([0x00, 0x0F, 0xFF].repeat(8));
     }
-    let start = std::time::Instant::now();
-    for _ in 0..200 {
-        d.decode(FULL, false, &data).unwrap();
-    }
+    d.decode(FULL, false, &data).unwrap();
     assert_eq!(d.indices(), [0x20; 32]);
-    // 87 MB of output for each frame without the stop: seconds, not milliseconds
-    assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
+    // the unit test `vmd::tests::lz_unpacking_stops_at_what_a_picture_can_use` counts the bytes
+    // this frame unpacks to: 1,152, against 87 MB without the stop
 
     // the stop leaves room for the largest body a frame needs: every two pixels as a run-length
     // run of their own, five bytes for two pixels
