@@ -68,7 +68,8 @@ pub enum LightKind {
     Spot {
         /// Where it is.
         position: [f64; 3],
-        /// The cone's axis, the way the light travels, unit length.
+        /// The cone's axis, the way the light travels, unit length. Under a projective
+        /// location it is the image of the ray along it at `position`.
         direction: [f64; 3],
         /// How it fades with distance.
         attenuation: [f64; 3],
@@ -107,7 +108,9 @@ impl LightKind {
             LightKind::Point { position, attenuation } => LightKind::Point { position: m.transform_point(position), attenuation },
             LightKind::Directional { direction } => LightKind::Directional { direction: turn(direction) },
             LightKind::Spot { position, direction, attenuation, angle, exponent } => {
-                LightKind::Spot { position: m.transform_point(position), direction: turn(direction), attenuation, angle, exponent }
+                let affine = (0..3).all(|j| m.at(3, j) == 0.0);
+                let direction = if affine { turn(direction) } else { ray_direction(m, position, direction).unwrap_or_else(|| turn(direction)) };
+                LightKind::Spot { position: m.transform_point(position), direction, attenuation, angle, exponent }
             }
         }
     }
@@ -132,11 +135,32 @@ pub struct ViewLights {
     pub lights: Vec<ModelLight>,
 }
 
-/// `v` scaled to length 1; `None` for a zero or non-finite vector, or one whose square
-/// overflows or underflows to zero.
+/// `v` scaled to length 1; `None` for a zero or non-finite vector. Each component is first
+/// divided by the largest, so squaring neither underflows nor overflows.
 fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
-    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    (n.is_finite() && n > 0.0).then(|| v.map(|c| c / n))
+    if !v.iter().all(|c| c.is_finite()) {
+        return None;
+    }
+    let big = v.iter().fold(0.0_f64, |a, c| a.max(c.abs()));
+    if big == 0.0 {
+        return None;
+    }
+    let s = v.map(|c| c / big);
+    let n = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
+    Some(s.map(|c| c / n))
+}
+
+/// The unit direction, at the image of `p`, of the ray `p + t d` mapped through `m`:
+/// `(A d) / w - (A p + t) (v d) / w^2` for the blocks `A`, `t`, `v` and `s` of `m` and
+/// `w = v p + s`. `None` where `w` is 0 or the result has no direction.
+fn ray_direction(m: &Matrix, p: [f64; 3], d: [f64; 3]) -> Option<[f64; 3]> {
+    let dot = |i: usize, q: [f64; 3]| m.at(i, 0) * q[0] + m.at(i, 1) * q[1] + m.at(i, 2) * q[2];
+    let w = dot(3, p) + m.at(3, 3);
+    if w == 0.0 || !w.is_finite() {
+        return None;
+    }
+    let vd = dot(3, d);
+    unit([0, 1, 2].map(|i| dot(i, d) / w - (dot(i, p) + m.at(i, 3)) * vd / (w * w)))
 }
 
 /// A direction as stored, made unit length, or [`DOWN`] when it has none.

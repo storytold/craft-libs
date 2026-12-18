@@ -165,6 +165,37 @@ fn a_negative_homogeneous_scale_reverses_a_direction() {
     assert_eq!(lights[0].kind, LightKind::Directional { direction: [-1., 0., 0.] });
 }
 
+/// A perspective location (`w = z / 2 + 1`) bends a spot light's axis: it follows the ray's
+/// image at the lamp, `(A d) / w - (A p + t) (v d) / w^2`, here (1/2, 0, 1/4) for `d` = (1, 0, 1)
+/// at `p` = (0, 0, 2); the 3x3 block alone would give (1, 0, 1).
+#[test]
+fn a_spot_axis_follows_the_ray_under_a_projective_location() {
+    let mut location = W::default();
+    location.uint(207);
+    for v in [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.5, 0., 0., 0., 1.] {
+        location.double(v);
+    }
+    let spot = light(734, None, [0, 0, 0], &[0., 0., 2., 1., 0., 0., 1., 0., 1., 45., 1.]);
+    let occs = [Occ { location: Some(location), scenes: vec![scene(&[spot], true, false)], ..Occ::default() }];
+    let lights = single(&[], &occs).lights().unwrap();
+    let LightKind::Spot { position, direction, .. } = lights[0].kind else { panic!("a spot light") };
+    assert!(close(position, [0., 0., 1.]));
+    let n = 5_f64.sqrt();
+    assert!(close(direction, [2. / n, 0., 1. / n]), "{direction:?}");
+}
+
+/// Squaring the components must not decide the length: a tiny or a huge direction still
+/// becomes a unit vector, and a zero one still has none.
+#[test]
+fn a_direction_of_any_finite_size_is_made_unit_length() {
+    use super::light::direction;
+    assert_eq!(direction([1e-200, 0., 0.]), [1., 0., 0.]);
+    assert_eq!(direction([0., 1e200, 0.]), [0., 1., 0.]);
+    assert_eq!(direction([0., 0., 2.]), [0., 0., 1.]);
+    assert_eq!(direction([0., 0., 0.]), [0., 0., -1.]);
+    assert_eq!(direction([f64::NAN, 0., 0.]), [0., 0., -1.]);
+}
+
 /// An ambient light that reuses the current name (`same_name`).
 fn same_name_light() -> W {
     let mut w = W::default();
