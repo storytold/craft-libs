@@ -184,3 +184,36 @@ fn the_last_cut_stands_in() -> Option<()> {
     assert!(registry.pending.borrow().is_empty(), "and asks for no cut of its own");
     Some(())
 }
+
+#[trial]
+fn a_queued_whole_preview_checks_the_replacement_at_the_limit_and_one_byte_over() {
+    assert!(a_queued_preview_checks_the_bytes_it_loads().is_some());
+}
+
+fn a_queued_preview_checks_the_bytes_it_loads() -> Option<()> {
+    let dir = std::env::temp_dir().join(format!("font-manager-grown-{}", std::process::id()));
+    present(std::fs::create_dir(&dir).ok(), "a private folder for the test face")?;
+    let path = dir.join("Sarabun-Regular.ttf");
+    present(std::fs::copy(SARABUN, &path).ok(), "the test face")?;
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let faces = present(catalog.add_file(&path, Source::Bundled, &Limits::default()).ok(), "the copied face")?;
+    let face = present(faces.first(), "a face")?;
+    // Queue both requests under the original catalog key, then replace the file before each load.
+    let at_limit = Loads::deferred();
+    let over = Loads::deferred();
+    let ask = |registry: &Loads| found(registry, &catalog, Owner::Installed, face, "Hamburg", UNCUT_FILE_MAX, Ask::Draw);
+    let queued = present(ask(&at_limit), "the queued preview")?;
+    assert!(matches!(queued.shown, FaceState::Loading));
+    assert_eq!(present(ask(&over), "the second request")?.key, queued.key);
+    for (registry, size) in [(&at_limit, UNCUT_FILE_MAX), (&over, UNCUT_FILE_MAX + 1)] {
+        let replacement = std::fs::copy(SARABUN, &path).and_then(|_| std::fs::OpenOptions::new().write(true).open(&path)?.set_len(size));
+        present(replacement.ok(), "the replacement face")?;
+        registry.land();
+    }
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_dir(&dir);
+    assert_eq!(at_limit.document_face_bytes(&queued.key).map(|b| b.bytes.len() as u64), Some(UNCUT_FILE_MAX));
+    assert!(matches!(ask(&over)?.shown, FaceState::Unavailable));
+    assert!(over.document_face_bytes(&queued.key).is_none());
+    Some(())
+}

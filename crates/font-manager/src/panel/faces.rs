@@ -105,9 +105,15 @@ impl Drawn {
     }
 }
 
-/// The bytes of `face` from `catalog`.
-fn load(catalog: &Catalog, face: &FaceInfo) -> Option<FaceBytes> {
-    let data = catalog.load(face).ok()?;
+/// The most bytes a face of a file is drawn whole from ([`Way::of`]): the file may have been replaced since the catalog
+/// read its size, so the load itself refuses more.
+fn whole_max(whole_file_max: u64) -> u64 {
+    if Cut::MADE { whole_file_max } else { whole_file_max.max(UNCUT_FILE_MAX) }
+}
+
+/// The bytes of `face` from `catalog`, at most `max` of them; `None`, logged, when there are more or they can't be read.
+fn load(catalog: &Catalog, face: &FaceInfo, max: u64) -> Option<FaceBytes> {
+    let data = catalog.load_within(face, max).inspect_err(|e| log::debug!("face {:?}#{}: {e}", face.path, face.index)).ok()?;
     Some(FaceBytes::new(data.bytes, data.index).coords(face.variations.iter().map(|(tag, v)| (*tag, *v))))
 }
 
@@ -209,8 +215,10 @@ fn found<'t>(
     match Drawn::of(face, text, whole_file_max) {
         Drawn::Whole => {
             let shown = at.document_face(&whole, || {
+                // A face with no file of its own is drawn whole at any size ([`Drawn::of`]).
+                let max = if face.path.is_some() { whole_max(whole_file_max) } else { u64::MAX };
                 let (catalog, info) = (Arc::clone(catalog), face.clone());
-                move || load(&catalog, &info)
+                move || load(&catalog, &info, max)
             });
             Some(Found { key: whole, shown, text: Cow::Borrowed(text), cut: false })
         }

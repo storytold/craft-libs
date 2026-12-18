@@ -1305,6 +1305,20 @@ impl Catalog {
     /// [`Catalog::add_static`] gets a copy of its static bytes, shared while it is held; [`Catalog::face_data`] uses
     /// them without copying.
     pub fn load(&self, face: &FaceInfo) -> Result<FontData, FontFileError> {
+        self.load_within(face, u64::MAX)
+    }
+
+    /// Like [`Catalog::load`], with a byte limit on the actual file, resource fork or shared bytes.
+    /// Reads at most one byte past `max` even if the file has grown since the scan.
+    ///
+    /// # Errors
+    ///
+    /// [`Catalog::load`]'s, and [`FontFileError::TooLarge`] when the face's bytes are more than `max`.
+    pub fn load_within(&self, face: &FaceInfo, max: u64) -> Result<FontData, FontFileError> {
+        let within = |bytes: Arc<[u8]>| match bytes.len() as u64 {
+            size if size > max => Err(FontFileError::TooLarge { size, max }),
+            _ => Ok(bytes),
+        };
         if let Some(blob) = face.blob {
             let mut added = lock(&self.added);
             let bytes = match added.blobs.get_mut(&blob).ok_or(FontFileError::Gone)? {
@@ -1315,14 +1329,14 @@ impl Catalog {
                     held
                 }),
             };
-            return Ok(FontData { bytes, index: face.index });
+            return Ok(FontData { bytes: within(bytes)?, index: face.index });
         }
         let path = face.path.as_deref().ok_or(FontFileError::Gone)?;
         if crate::suitcase::is_suitcase(path) {
-            let font = crate::suitcase::read_fonts(path).into_iter().nth(face.index as usize).ok_or(FontFileError::NotAFont)?;
-            return Ok(FontData { bytes: font.into(), index: 0 });
+            let font = crate::suitcase::read_fonts_within(path, max)?.into_iter().nth(face.index as usize).ok_or(FontFileError::NotAFont)?;
+            return Ok(FontData { bytes: within(font.into())?, index: 0 });
         }
-        Ok(FontData { bytes: self.file_bytes(path, face)?, index: face.index })
+        Ok(FontData { bytes: within(self.file_bytes(path, face, max.min(MAX_LOAD))?)?, index: face.index })
     }
 
     /// `face` as a single font in bytes of its own, for a caller that keeps only a part of it (a subset). For a face of
@@ -1349,7 +1363,7 @@ impl Catalog {
         self.load(face).map(FaceData::from)
     }
 
-    fn file_bytes(&self, path: &Path, face: &FaceInfo) -> Result<Arc<[u8]>, FontFileError> {
+    fn file_bytes(&self, path: &Path, face: &FaceInfo, max: u64) -> Result<Arc<[u8]>, FontFileError> {
         let slot = {
             let mut files = lock(&self.files);
             // A slot another thread holds (it reads the file) stays; the others go once their bytes are dropped.
@@ -1378,10 +1392,10 @@ impl Catalog {
             return Ok(bytes);
         }
         let size = stamp.len;
-        if size > MAX_LOAD {
-            return Err(FontFileError::TooLarge { size, max: MAX_LOAD });
+        if size > max {
+            return Err(FontFileError::TooLarge { size, max });
         }
-        let bytes: Arc<[u8]> = match read_capped(path, MAX_LOAD, stamp) {
+        let bytes: Arc<[u8]> = match read_capped(path, max, stamp) {
             Ok(bytes) => bytes.into(),
             Err(error @ (FontFileError::Io(_) | FontFileError::NotAFont)) => return indexed_bytes().ok_or(error),
             Err(error) => return Err(error),

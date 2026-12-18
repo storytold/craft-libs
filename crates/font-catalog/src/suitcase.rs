@@ -61,8 +61,17 @@ fn collect<'a>(fork: &'a [u8], fonts: &mut Vec<&'a [u8]>) -> Option<()> {
 /// The fonts of the suitcase font at `path`, read from its resource fork; none for a file
 /// without one, and off macOS, the only place such a fork is a part of a file.
 pub(crate) fn read_fonts(path: &Path) -> Vec<Vec<u8>> {
-    let Some(fork) = read_fork(path) else { return vec![] };
-    sfnt_resources(&fork).into_iter().map(<[u8]>::to_vec).collect()
+    read_fonts_within(path, MAX_FORK).unwrap_or_default()
+}
+
+/// Limit the entire resource fork, whose size the catalog reports for each face.
+pub(crate) fn read_fonts_within(path: &Path, max: u64) -> Result<Vec<Vec<u8>>, crate::FontFileError> {
+    let Some(fork) = read_fork(path, max.saturating_add(1).min(MAX_FORK)) else { return Ok(vec![]) };
+    let size = fork.len() as u64;
+    if size > max {
+        return Err(crate::FontFileError::TooLarge { size, max });
+    }
+    Ok(sfnt_resources(&fork).into_iter().map(<[u8]>::to_vec).collect())
 }
 
 /// Whether the file at `path` is a suitcase font: nothing in its data fork and something in its
@@ -83,10 +92,10 @@ pub(crate) fn fork_len(path: &Path) -> u64 {
 }
 
 #[cfg(target_os = "macos")]
-fn read_fork(path: &Path) -> Option<Vec<u8>> {
+fn read_fork(path: &Path, limit: u64) -> Option<Vec<u8>> {
     use std::io::Read;
     let mut fork = Vec::new();
-    std::fs::File::open(fork_path(path)).ok()?.take(MAX_FORK).read_to_end(&mut fork).ok()?;
+    std::fs::File::open(fork_path(path)).ok()?.take(limit).read_to_end(&mut fork).ok()?;
     Some(fork)
 }
 
@@ -96,8 +105,7 @@ pub(crate) fn fork_len(_: &Path) -> u64 {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn read_fork(_: &Path) -> Option<Vec<u8>> {
-    let _ = MAX_FORK;
+fn read_fork(_: &Path, _: u64) -> Option<Vec<u8>> {
     None
 }
 
