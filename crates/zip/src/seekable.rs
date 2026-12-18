@@ -288,10 +288,13 @@ impl<R: Read + Seek> SeekableArchive<R> {
         let Some(name) = self.virtual_entry_name(index)? else {
             return Ok(None);
         };
-        let file = self.zip.by_index_raw(index).map_err(|e| Error::Entry { name: name.clone(), msg: e.to_string() })?;
-        if file.compression() != zip::CompressionMethod::Stored || file.encrypted() || file.is_dir() {
+        // The central directory says whether the entry is stored as it is; only then is its local
+        // header read (for where its bytes start), so a damaged one costs only its own range.
+        let record = self.zip.by_index_data(index).map_err(|e| Error::Entry { name: name.clone(), msg: e.to_string() })?;
+        if record.compression() != zip::CompressionMethod::Stored || record.encrypted() || record.is_dir() {
             return Ok(None);
         }
+        let file = self.zip.by_index_raw(index).map_err(|e| Error::Entry { name: name.clone(), msg: e.to_string() })?;
         let (len, compressed) = (file.size(), file.compressed_size());
         let start = file.data_start().ok_or_else(|| Error::Entry { name: name.clone(), msg: "no data offset".into() })?;
         drop(file);

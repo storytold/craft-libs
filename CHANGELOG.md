@@ -9,7 +9,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `craft_opc::SeekablePackage` reads an OPC package from any `Read + Seek` (a file) instead of its bytes in memory:
   only the archive's index and the parts asked for are read, so a package larger than memory opens. It has
   `LazyPackage`'s methods, limits, part-name rules and running total; both readers now share one implementation.
-  `open` takes the most bytes of central directory and end records to read while indexing.
+  `open` takes how far from the end of the file the central directory may start; its documentation lists what
+  indexing reads within that and around the end records.
 - `SeekablePackage::stored_range(part)` gives a part stored without compression or encryption as a `StoredRange`
   (`start`, `len`) of the file, for reading or seeking in place (video and audio a player streams). Nothing is
   inflated or charged to the total; the range is checked to lie within the file and to match the declared size, and

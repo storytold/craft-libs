@@ -427,8 +427,19 @@ pub struct SeekablePackage<R: Read + Seek> {
 }
 
 impl<R: Read + Seek> SeekablePackage<R> {
-    /// Indexes the archive, reading at most `max_index_bytes` of its central directory and end
-    /// records. Nothing is inflated; [`Limits::max_work`] and [`Limits::oversized`] are not used.
+    /// Indexes the archive. Nothing is inflated; [`Limits::max_work`] and [`Limits::oversized`]
+    /// are not used.
+    ///
+    /// `max_index_bytes` is how far from the end of the file the central directory may start: an
+    /// archive whose index lies further back is refused. It is not one total for the whole open:
+    /// - before the index is parsed, [`craft_zip::check_entry_count_seekable`] reads the end
+    ///   records: the file's last 64 KiB and 22 bytes, then for each end record found there at
+    ///   most 64 KiB more where it points (a ZIP64 end record, or the central directory's first
+    ///   signature);
+    /// - each parse of the index reads at most twice `max_index_bytes`
+    ///   ([`craft_zip::MetadataReader`]);
+    /// - an archive that repeats an entry name is parsed twice, with a scan of at most
+    ///   `max_index_bytes` of index records between the two.
     pub fn open(reader: R, limits: &Limits, max_index_bytes: u64) -> Result<SeekablePackage<R>, Error> {
         let seekable =
             craft_zip::SeekableLimits { max_entries: limits.max_entries as u64, max_metadata_bytes: max_index_bytes, max_total_bytes: u64::MAX };

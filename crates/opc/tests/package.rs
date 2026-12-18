@@ -475,3 +475,16 @@ fn a_stored_range_past_the_file_is_refused() {
     let mut pkg = SeekablePackage::open(Cursor::new(&z), &LIMITS, INDEX).unwrap();
     assert!(pkg.stored_range("ppt/media/media1.mp4").is_err());
 }
+
+/// Whether a part is stored as it is comes from the central directory: a compressed part with a
+/// damaged local header has no range, rather than an error.
+#[test]
+fn a_compressed_part_with_a_damaged_header_has_no_range() {
+    let mut z = zip_of(&[("a.xml", b"<a/>".repeat(40)), ("ppt/media/media1.mp4", vec![3; 64])]);
+    let local = z.windows(5).position(|w| w == b"a.xml").unwrap() - 30;
+    assert_eq!(&z[local..local + 4], b"PK\x03\x04");
+    z[local] = b'X';
+    let mut pkg = SeekablePackage::open(Cursor::new(&z), &LIMITS, INDEX).unwrap();
+    assert_eq!(pkg.stored_range("a.xml"), Ok(None));
+    assert!(pkg.stored_range("ppt/media/media1.mp4").unwrap().is_some());
+}
