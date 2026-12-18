@@ -64,6 +64,14 @@ pub(super) fn x(s: &str) -> String {
     o
 }
 
+/// `name` as one family of a font family list (`fo:font-family`, `svg:font-family`: XSL 1.1
+/// §7.9.2, CSS 2 §15.3), ready for an attribute value: in quotes, its backslashes and quotes
+/// escaped, so a name with a comma or a quote stays one whole name
+/// ([`super::styles::first_family`] reads it back), and escaped for XML ([`x`]).
+pub(super) fn quoted_family(name: &str) -> String {
+    format!("'{}'", x(&name.replace('\\', "\\\\").replace('\'', "\\'")))
+}
+
 pub(super) const NS: &str = concat!(
     "xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" ",
     "xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" ",
@@ -1192,7 +1200,7 @@ impl Writer {
                     let font = out.label.and_then(|lb| lb.font).map_or(String::new(), |f| {
                         let symbol = own.as_deref().and_then(|c| c.chars().next()).is_some_and(|c| ('\u{F000}'..='\u{F0FF}').contains(&c));
                         let charset = if symbol { " style:font-charset=\"x-symbol\"" } else { "" };
-                        format!("<style:text-properties fo:font-family=\"{}\"{charset}/>", x(f.as_str()))
+                        format!("<style:text-properties fo:font-family=\"{}\"{charset}/>", quoted_family(f.as_str()))
                     });
                     let ch = x(ch);
                     s.push_str(&format!(

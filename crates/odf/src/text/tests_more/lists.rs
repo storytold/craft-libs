@@ -538,3 +538,31 @@ fn a_bullet_font_too_long_to_keep_is_left_out() {
     let lv = d.numbering.level(n.num, 0).unwrap();
     assert_eq!((lv.text.as_str(), lv.chr.font.as_deref()), ("✓", Some("Segoe UI Symbol")));
 }
+
+/// A bullet font named with a comma, a quote or a backslash keeps its whole name, read and
+/// written again: a quoted family is one name, commas and all; an unquoted list's first family is
+/// the font.
+#[test]
+fn a_bullet_font_keeps_its_whole_name() {
+    for (family, want) in [
+        ("'ACME, Symbols'", "ACME, Symbols"),
+        ("&quot;O'Neil Dings&quot;, Symbol", "O'Neil Dings"),
+        (r"'Back\\slash Dings'", r"Back\slash Dings"),
+        (r"'It\'s Dings'", "It's Dings"),
+        ("Wingdings, Symbol", "Wingdings"),
+        ("'Wing Dings', serif", "Wing Dings"),
+    ] {
+        let styles = format!(
+            r#"<text:list-style style:name="L"><text:list-level-style-bullet text:level="1" text:bullet-char="✓"><style:text-properties fo:font-family="{family}"/></text:list-level-style-bullet></text:list-style>"#
+        );
+        let font = |d: &Document| {
+            let n = d.body.iter().filter_map(|b| b.as_para()).find_map(|p| p.props.numbering).unwrap();
+            d.numbering.level(n.num, 0).unwrap().chr.font.clone()
+        };
+        let mut d = doc(&styles, &list("L", &["Tick"], ""));
+        assert_eq!(font(&d).as_deref(), Some(want), "{family}");
+        // Written from the model, the level keeps the whole name.
+        d.insert_text(&craft_wordmodel::Pos::body(0, 0), "Edited ", &Default::default()).unwrap();
+        assert_eq!(font(&import(&export(&d).unwrap()).unwrap()).as_deref(), Some(want), "{family}");
+    }
+}

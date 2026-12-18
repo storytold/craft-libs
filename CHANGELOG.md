@@ -12,6 +12,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `craft_flow::Label` has a `font` (`FontName`, a name of at most 32 bytes kept inline so labels stay `Copy`), set with
   `with_font`/`set_font`. Read from a document, a bullet level's label carries its font; the ODT writer writes it on the
   level, with `style:font-charset="x-symbol"` for a symbol font's character (U+F000–U+F0FF).
+- craft-odf writes a font family quoted with its quotes and backslashes escaped (`'ACME, Symbols'`), and reads a
+  quoted family as one name, commas and all. A font named with a comma kept only its part before the comma after a
+  save and reopen, and one named with an apostrophe lost it (bullet, run and default fonts alike).
+- Breaking: `craft_flow::Label` gains the public `font` field, so a struct literal or an exhaustive destructuring
+  pattern of it needs the field. Affected apps: none. No app builds or exhaustively matches a `Label` (checked: a
+  code search of the organization's repositories and WordCraft's main branch); in craft-libs only craft-odf builds
+  one, updated here.
 
 ### craft-audio: check a WAV file from its header alone
 

@@ -102,3 +102,38 @@ fn heading_styles_round_trip() {
         assert_eq!((pa.space_before, pa.space_after, pa.keep_next), (pb.space_before, pb.space_after, pb.keep_next), "{id}");
     }
 }
+
+/// A font named with a comma, a quote or a backslash keeps its whole name through a save: the
+/// family is written quoted (XSL `font-family`, CSS 2 §15.3) and read as the one family it quotes.
+#[test]
+fn a_font_name_with_a_comma_or_a_quote_survives_a_save() {
+    let content = format!(
+        r#"<office:document-content {NS_T}><office:body><office:text><text:p>x</text:p></office:text></office:body></office:document-content>"#
+    );
+    for name in ["ACME, Sans", "O'Neil Sans", r"Back\slash Sans", r#"Say "Hi" Sans"#] {
+        let mut d = import(&package(&content, None)).unwrap();
+        let named = Some(name.to_string());
+        let props = CharProps { font: named.clone(), font_ea: named.clone(), font_cs: named, ..Default::default() };
+        d.insert_text(&craft_wordmodel::Pos::body(0, 0), "Named ", &props).unwrap();
+        let back = import(&export(&d).unwrap()).unwrap();
+        let runs = &back.body[0].as_para().unwrap().runs;
+        let run = runs.iter().find(|r| r.props.font.is_some()).map(|r| r.props.clone()).unwrap_or_default();
+        assert_eq!((run.font.as_deref(), run.font_ea.as_deref(), run.font_cs.as_deref()), (Some(name), Some(name), Some(name)), "{runs:?}");
+    }
+}
+
+/// A font family list's first family: a quoted one is one name, commas and all, and a quote left
+/// open reads as unquoted.
+#[test]
+fn a_font_family_list_gives_its_first_family() {
+    for (list, family, rest) in [
+        ("Arial, serif", "Arial", " serif"),
+        ("Arial", "Arial", ""),
+        (" 'ACME, Sans' , serif", "ACME, Sans", " serif"),
+        (r#""O'Neil Sans""#, "O'Neil Sans", ""),
+        (r"'It\'s \\ Sans'", r"It's \ Sans", ""),
+        ("'Open, sans", "Open", " sans"),
+    ] {
+        assert_eq!(crate::text::styles::first_family(list), (family.to_string(), rest), "{list}");
+    }
+}

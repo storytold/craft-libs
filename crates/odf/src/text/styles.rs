@@ -131,8 +131,8 @@ fn underline_kind(a: &Attrs) -> Underline {
 fn script_properties(a: &Attrs, x: &mut craft_wordmodel::props::CharProps, faces: &HashMap<String, String>) {
     let family = |fam: &str, name: &str| {
         let v = get(a, fam).or_else(|| get(a, name).map(|n| faces.get(n).map_or(n, String::as_str)))?;
-        let v = v.split(',').next().unwrap_or("").trim().trim_matches(['\'', '"']);
-        (!v.is_empty() && v.len() <= model::MAX_FONT_NAME).then(|| v.to_string())
+        let (v, _) = first_family(v);
+        (!v.is_empty() && v.len() <= model::MAX_FONT_NAME).then_some(v)
     };
     if let Some(f) = family("style:font-family-asian", "style:font-name-asian") {
         x.font_ea = Some(f);
@@ -885,14 +885,38 @@ fn family_of<'a>(a: &'a Attrs, faces: &'a HashMap<String, String>) -> Option<&'a
 fn level_font(list: &mut Option<(String, Vec<ListLevel>)>, at: Option<usize>, a: &Attrs, faces: &HashMap<String, String>) {
     let label = list.as_mut().zip(at).and_then(|((_, v), i)| v.get_mut(i)).and_then(|slot| slot.label.as_mut());
     if let Some(label) = label.filter(|l| l.format == NumFormat::Bullet) {
-        label.set_font(family_of(a, faces).map(|f| f.split(',').next().unwrap_or("").trim().trim_matches(['\'', '"'])));
+        label.set_font(family_of(a, faces).map(|f| first_family(f).0).as_deref());
     }
 }
 
+/// The first family of a font family list (`fo:font-family`, `svg:font-family`: XSL 1.1 §7.9.2,
+/// CSS 2 §15.3), and the rest of the list after its comma. A quoted family is one name, commas
+/// and all, without its quotes and backslash escapes (as [`super::writer::quoted_family`] writes
+/// it); an unquoted one ends at the first comma.
+pub(super) fn first_family(list: &str) -> (String, &str) {
+    let list = list.trim_start();
+    if let Some(quote) = list.chars().next().filter(|c| matches!(c, '\'' | '"')) {
+        let mut name = String::new();
+        let mut chars = list.char_indices().skip(1);
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '\\' => name.extend(chars.next().map(|(_, c)| c)),
+                c if c == quote => {
+                    let rest = list.get(i + c.len_utf8()..).unwrap_or("").trim_start();
+                    return (name.trim().to_string(), rest.strip_prefix(',').unwrap_or(rest));
+                }
+                c => name.push(c),
+            }
+        }
+        // Never closed: read as unquoted.
+    }
+    let (first, rest) = list.split_once(',').unwrap_or((list, ""));
+    (first.trim().trim_matches(['\'', '"']).to_string(), rest)
+}
+
 fn default_font(a: &Attrs, faces: &HashMap<String, String>) -> Option<String> {
-    let family = family_of(a, faces)?;
-    let family = family.split(',').next().unwrap_or("").trim().trim_matches(['\'', '"']);
-    (!family.is_empty() && !model::is_mono(family)).then(|| family.to_string())
+    let (family, _) = first_family(family_of(a, faces)?);
+    (!family.is_empty() && !model::is_mono(&family)).then_some(family)
 }
 
 fn text_properties(a: &Attrs, style: &mut StyleInfo, faces: &HashMap<String, String>) {
@@ -957,7 +981,7 @@ fn text_properties(a: &Attrs, style: &mut StyleInfo, faces: &HashMap<String, Str
         style.relative_size = get(a, "style:font-size-rel").and_then(length).filter(|size| size.is_finite());
     }
     if let Some(family) = family_of(a, faces) {
-        let family = family.split(',').next().unwrap_or("").trim().trim_matches(['\'', '"']).to_string();
+        let (family, _) = first_family(family);
         // A monospaced font keeps its name (it is not "code" here, which would be Courier New).
         if !family.is_empty() {
             fmt.font = model::kept_font(&family);
@@ -1266,9 +1290,9 @@ impl Styles {
                 name if cur.as_mut().is_some_and(|(_, s)| style_child(name, &q, &a, s)) => {}
                 "font-face" if q.starts_with("style:") && self.faces.len() < MAX_FACES => {
                     if let (Some(n), Some(f)) = (get(&a, "style:name"), get(&a, "svg:font-family")) {
-                        let family = f.split(',').next().unwrap_or("").trim().trim_matches(['\'', '"']);
+                        let (family, _) = first_family(f);
                         if !family.is_empty() && family.len() <= model::MAX_FONT_NAME {
-                            self.faces.insert(n.to_string(), family.to_string());
+                            self.faces.insert(n.to_string(), family);
                         }
                     }
                 }
