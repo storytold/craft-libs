@@ -138,8 +138,9 @@ impl ClipboardHandle {
     /// Copies `items` in the caller's order, as one offer, with `local`, the app's own snapshot of what was copied,
     /// which [`own_copy`](Self::own_copy) gives back while the clipboard holds this copy. Each
     /// [`ClipItem::Later`] is rendered now, before the installed clipboard is taken, so a render may use this handle.
-    /// A copy whose items all render nothing is [`ClipboardError::NoFormat`] and leaves the clipboard as it was; no
-    /// items empty the clipboard. A measuring run, or a frame of synthetic input
+    /// An app item over the clipboard's app limit is left out and the rest is written. A copy with nothing left to
+    /// write leaves the clipboard as it was and is [`ClipboardError::TooLarge`] when an item was over the limit, else
+    /// [`ClipboardError::NoFormat`]; no items empty the clipboard. A measuring run, or a frame of synthetic input
     /// ([`Clipboard::set_synthetic`](craft_platform::clipboard::Clipboard::set_synthetic)), renders and writes nothing
     /// and answers `Written::Fenced`.
     pub fn copy(&self, local: Option<Arc<dyn Any + Send + Sync>>, items: &[ClipItem]) -> Result<Written, ClipboardError> {
