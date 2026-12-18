@@ -264,8 +264,10 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     let waiting_since = PerViewport::<Record>::with(ctx, viewport, |record| record.awaits_palettes_since);
     let waiting_to_reveal = waiting_since.is_some_and(|since| {
         // Window commands from one output can reach the system in either order. The palette's
-        // lowering must leave in an earlier frame than the dialog's reveal.
-        frame == since || (frame < since.saturating_add(PALETTES_LOWER_WITHIN) && palette_on_top(ctx, viewport))
+        // lowering must leave in an earlier frame than the dialog's reveal: a palette built lowered in this frame,
+        // before this window, no longer stands on top, but its lowering leaves with this frame's output.
+        let lowering = palette_on_top(ctx, viewport) || shared(ctx, |shared| shared.lowered_anew);
+        frame == since || (frame < since.saturating_add(PALETTES_LOWER_WITHIN) && lowering)
     });
     let (reveal, changed) = PerViewport::<Record>::with(ctx, viewport, |record| {
         let changed = std::mem::replace(&mut record.hidden, hidden) != hidden;
@@ -294,14 +296,22 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         }
         viewports::set_visible(ctx, viewport, true);
     }
-    PerViewport::<Record>::with(ctx, viewport, |record| {
+    let appeared = PerViewport::<Record>::with(ctx, viewport, |record| {
         let leveled = record.stood_at.replace(standing.level) != Some(standing.level);
-        record.in_front_since = match record.in_front_since {
+        let before = record.in_front_since;
+        record.in_front_since = match before {
             _ if hidden || waiting_to_reveal => None,
             Some(since) if !reveal && !leveled => Some(since),
             _ => Some(frame),
         };
+        before.is_none() && record.in_front_since.is_some()
     });
+    // A dialog opened from another window of the app comes in front of it as it appears. No window has an owner the
+    // window system keeps it above, and a window that appears is not always put in front of the one it was opened
+    // from: Windows left such a dialog hidden behind its opener.
+    if appeared && spec.kind == WindowKind::Dialog && owner != ViewportId::ROOT && super::mounted(ctx, owner) {
+        act(ctx, viewport, WindowAction::Raise);
+    }
 }
 
 /// Temporarily takes an existing Windows palette out of painting and hit-testing with zero opacity. Showing a
