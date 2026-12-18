@@ -13,8 +13,9 @@ use craft_ui::testing::input::key_press;
 use craft_ui::testing::pointer::click;
 use craft_ui::testing::{Frames, trial};
 use craft_ui_test_kit::contract::PlainStyle;
+use egui::accesskit::{Action, ActionData, ActionRequest, TreeId};
 use egui::{Event, Id, ImeEvent, Key, Modifiers, Pos2, Rect, Response};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 const AT: Rect = Rect { min: Pos2::new(10.0, 10.0), max: Pos2::new(210.0, 90.0) };
 const SHOWN: &str = "abc";
@@ -104,6 +105,32 @@ fn received(frames: &mut Frames, log: &RefCell<Vec<EditorInput>>, events: Vec<Ev
         Probe::new(log).label("Source").id_salt("capped").show_at(ui, AT);
     });
     log.take().into_iter().filter(|input| matches!(input, EditorInput::Text(_) | EditorInput::Preedit { .. })).collect()
+}
+
+#[trial]
+fn accessibility_replacement_obeys_the_text_event_limit() {
+    let log = RefCell::new(Vec::new());
+    let editor = Cell::new(Id::NULL);
+    let mut frames = Frames::new();
+    let mut show = |ui: &mut egui::Ui| {
+        let response = Probe::new(&log).label("Source").id_salt("capped").show_at(ui, AT);
+        editor.set(response.id);
+    };
+    frames.idle(3, &mut show);
+    click(&mut frames, AT.center(), &mut show);
+    log.take();
+
+    let event = Event::AccessKitActionRequest(ActionRequest {
+        action: Action::ReplaceSelectedText,
+        target_tree: TreeId::ROOT,
+        target_node: editor.get().accesskit_id(),
+        data: Some(ActionData::Value(long(INPUT_TEXT_LIMIT + 1).into())),
+    });
+    let size = match received(&mut frames, &log, vec![event]).as_slice() {
+        [EditorInput::Text(text)] => Some((text.chars().count(), text.len())),
+        _ => None,
+    };
+    assert_eq!(size, Some((INPUT_TEXT_LIMIT, INPUT_TEXT_LIMIT * 2)), "the editor receives one replacement cut at a character boundary");
 }
 
 #[trial]

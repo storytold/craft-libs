@@ -229,7 +229,7 @@ impl<'a> HarmonyWheel<'a> {
                 })
                 .unwrap_or_default();
             let value = (f64::from(level) * 100.0).round();
-            let rule = ChannelRule { range: 0.0..=100.0, step: 1.0, decimals: 0, round_trip_f32: false, track_range: None };
+            let rule = ChannelRule::ALPHA;
             Stack::new().enabled(selected.is_some()).show(ui, |ui, _| {
                 let row = ChannelRow::new(slider_name.clone(), Bind::given(value), rule.clone()).track(track.clone()).show(ui);
                 if let (Some(i), Some(row)) = (selected, row) {
@@ -484,7 +484,7 @@ impl<'a> HarmonyPanel<'a> {
             let rules: Vec<Entry<Harmony>> = Harmony::ALL.iter().map(|rule| Entry::new(*rule, words.rule_name(*rule).clone())).collect();
             Row::new().show(ui, |ui, _| {
                 set_base |= craft_ui::choice::Swatch::new(words.set_base.clone(), base).tooltip(words.set_base.clone()).show(ui).clicked;
-                if let Some(rule) = Select::new(words.rule.clone(), Bind::given(before.rule), &rules).show(ui).value().copied() {
+                if let Some(rule) = Select::new(words.rule.clone(), Bind::given(before.rule), &rules).show(ui).events.committed().copied() {
                     now.rule = rule;
                 }
             });

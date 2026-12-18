@@ -9,7 +9,7 @@ use craft_timeline::{
     ClipId, ClipInfo, FrameRate, Tick, TimeFormat, TimeRange, TimeView, TimelineModel, TrackId, TrackInfo, TrackKind, ValueKey, ValueLineInfo,
 };
 use craft_ui::testing::{Fixture, pointer, trial};
-use egui::{Key, Modifiers, Pos2, Rect, pos2, vec2};
+use egui::{Color32, Key, Modifiers, Pos2, Rect, Shape, pos2, vec2};
 
 const POINTS_PER_SECOND: f64 = 40.0;
 const A1: TrackId = TrackId(1);
@@ -32,6 +32,10 @@ struct Model {
     on_track: bool,
     /// A1's height, when not the default.
     height: Option<f32>,
+    /// A second clip, without a line, lies on the first over this time: a drag's preview carried it there.
+    over: Option<(f64, f64)>,
+    /// A third clip, without a line, listed after the second, over this time.
+    next: Option<(f64, f64)>,
 }
 
 impl Model {
@@ -87,7 +91,10 @@ impl TimelineModel for Model {
         if track != A1 || !range.overlaps(&visible) {
             return Vec::new();
         }
-        vec![ClipInfo { id: ALPHA, track: A1, range, name: "alpha", label: None, enabled: true, source: None, ..Default::default() }]
+        let clip = |id, name, range| ClipInfo { id, track: A1, range, name, label: None, enabled: true, source: None, ..Default::default() };
+        let over = self.over.map(|(start, end)| clip(ClipId(2), "beta", TimeRange::from_bounds(seconds(start), seconds(end))));
+        let next = self.next.map(|(start, end)| clip(ClipId(3), "gamma", TimeRange::from_bounds(seconds(start), seconds(end))));
+        std::iter::once(clip(ALPHA, "alpha", range)).chain(over).chain(next).collect()
     }
 
     fn selection(&self) -> &[ClipId] {
@@ -112,13 +119,19 @@ struct Seen {
 }
 
 fn panel() -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) {
+    panel_at(TimeView::new(Tick::ZERO, POINTS_PER_SECOND))
+}
+
+fn panel_at(view: TimeView) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) {
     let mut model = Model {
-        view: TimeView::new(Tick::ZERO, POINTS_PER_SECOND),
+        view,
         selection: Vec::new(),
         keys: vec![ValueKey::new(seconds(3.0), LEVEL), ValueKey::new(seconds(5.0), LEVEL)],
         points: Vec::new(),
         on_track: false,
         height: None,
+        over: None,
+        next: None,
     };
     model.redraw();
     let model = Rc::new(RefCell::new(model));
@@ -418,4 +431,144 @@ fn value_line_drags_levels_keys_and_ranks_between_body_and_edges() {
         "Delete removes the focused key: {deleted:?}"
     );
     assert!(model.borrow().keys.iter().all(|key| key.at != seconds(5.0)), "the host removed it");
+}
+
+/// The painted shapes in order, one by one.
+fn painted(shapes: &[Shape]) -> Vec<Shape> {
+    let each = |shape: &Shape| match shape {
+        Shape::Vec(children) => painted(children),
+        shape => vec![shape.clone()],
+    };
+    shapes.iter().flat_map(each).collect()
+}
+
+/// A clip over another hides that one's line with it, as a clip dragged over it does: the line is painted before the clip
+/// on top is.
+#[trial]
+fn a_clip_over_another_hides_its_line() {
+    let (mut fixture, model, _) = panel();
+    let line = Place::of(&fixture).line_y;
+    model.borrow_mut().over = Some((3.5, 4.5));
+    fixture.settle();
+    let over = fixture.by_label("beta").expect("the clip on top is in view").rect;
+    let shapes = painted(&fixture.frame_shapes());
+    let crosses = |shape: &Shape| {
+        let rect = shape.visual_bounding_rect();
+        rect.height() < over.height() / 4.0 && rect.y_range().contains(line) && rect.x_range().contains(over.center().x)
+    };
+    let on_top = shapes
+        .iter()
+        .rposition(|shape| matches!(shape, Shape::Rect(face) if face.fill != Color32::TRANSPARENT && face.rect.contains_rect(over.shrink(1.0))));
+    let under = shapes.iter().rposition(crosses);
+    assert!(under.is_some(), "premise: the line runs under the clip");
+    assert!(under < on_top, "the line is painted before the clip that lies on it: {under:?} {on_top:?}");
+}
+
+/// A key at a clip's end shows whole over a clip that only starts there.
+#[trial]
+fn a_key_at_a_clips_end_shows_over_the_next_clip() {
+    let (mut fixture, model, _) = panel();
+    model.borrow_mut().keys.push(ValueKey::new(seconds(CLIP_END), LEVEL));
+    model.borrow_mut().redraw();
+    model.borrow_mut().over = Some((CLIP_END, CLIP_END + 2.0));
+    fixture.settle();
+    let next = fixture.by_label("beta").expect("the next clip is in view").rect;
+    let shapes = painted(&fixture.frame_shapes());
+    let face = shapes
+        .iter()
+        .rposition(|shape| matches!(shape, Shape::Rect(face) if face.fill != Color32::TRANSPARENT && face.rect.contains_rect(next.shrink(1.0))));
+    let key = shapes.iter().rposition(|shape| {
+        let rect = shape.visual_bounding_rect();
+        let (width, middle) = (rect.width(), (rect.center().x - next.left()).abs());
+        middle < 1.0 && width > 4.0 && width < next.width() / 2.0
+    });
+    assert!(key.is_some() && face.is_some(), "premise: the key and the next clip are painted: {key:?} {face:?}");
+    assert!(key > face, "the key is painted after the clip it reaches over: {key:?} {face:?}");
+}
+
+/// A key at a clip's end shows whole over a clip that starts there, also when a clip listed between them lies on the
+/// first clip, which paints that clip's line before it.
+#[trial]
+fn a_key_at_a_covered_clips_end_shows_over_the_next_clip() {
+    let (mut fixture, model, _) = panel();
+    model.borrow_mut().keys.push(ValueKey::new(seconds(CLIP_END), LEVEL));
+    model.borrow_mut().redraw();
+    model.borrow_mut().over = Some((3.5, 4.5));
+    model.borrow_mut().next = Some((CLIP_END, CLIP_END + 2.0));
+    fixture.settle();
+    let next = fixture.by_label("gamma").expect("the next clip is in view").rect;
+    let shapes = painted(&fixture.frame_shapes());
+    let face = shapes
+        .iter()
+        .rposition(|shape| matches!(shape, Shape::Rect(face) if face.fill != Color32::TRANSPARENT && face.rect.contains_rect(next.shrink(1.0))));
+    let key = shapes.iter().rposition(|shape| {
+        let rect = shape.visual_bounding_rect();
+        let (width, middle) = (rect.width(), (rect.center().x - next.left()).abs());
+        middle < 1.0 && width > 4.0 && width < next.width() / 2.0
+    });
+    assert!(key.is_some() && face.is_some(), "premise: the key and the next clip are painted: {key:?} {face:?}");
+    assert!(key > face, "the key is painted after the clip it reaches over: {key:?} {face:?}");
+}
+
+#[trial]
+fn modifier_click_on_a_clip_line_adds_one_key_without_selecting_the_clip() {
+    for modifier in [Modifiers::ALT, Modifiers::COMMAND] {
+        let (mut fixture, model, seen) = panel();
+        let place = Place::of(&fixture);
+        seen.borrow_mut().twice = true;
+        fixture.hold(modifier).click_at(place.at(4.0) + vec2(3.0, 0.0));
+        let edits = sets(&seen.borrow());
+        match edits.as_slice() {
+            [ValueLineEdit::AddKey { at, position, .. }] => {
+                assert!(*at > seconds(3.0) && *at < seconds(5.0));
+                assert_eq!(FrameRate::FPS_24.snap_nearest(*at), *at);
+                assert!((*position - LEVEL).abs() < 0.001);
+            }
+            other => panic!("{modifier:?} click adds one key: {other:?}"),
+        }
+        assert!(model.borrow().selection.is_empty());
+        assert_eq!(model.borrow().keys.len(), 3);
+    }
+}
+
+#[trial]
+fn modifier_drag_on_a_clip_line_still_moves_the_level() {
+    for modifier in [Modifiers::ALT, Modifiers::COMMAND] {
+        let (mut fixture, model, seen) = panel();
+        let place = Place::of(&fixture);
+        fixture.hold(modifier).drag_at(place.at(4.0), vec2(0.0, -10.0));
+        assert!(matches!(committed(&seen.borrow()), Some(ValueLineEdit::Level { position, .. }) if position > LEVEL));
+        assert_eq!(model.borrow().keys.len(), 2);
+    }
+}
+
+#[trial]
+fn a_click_beside_a_key_does_not_add_a_second_key_on_the_same_frame() {
+    let (mut fixture, _, seen) = panel_at(TimeView::new(seconds(2.9), 2400.0));
+    let key = fixture.by_label("Volume 00:00:03:00").expect("first key in view").rect.center();
+    // At 24 fps a frame spans 100 points. Miss the key handle but snap back to its frame.
+    fixture.hold(Modifiers::ALT).click_at(key + vec2(24.0, 0.0));
+    assert!(sets(&seen.borrow()).is_empty(), "occupied frame: {:?}", sets(&seen.borrow()));
+    fixture.hold(Modifiers::COMMAND).click_at(key + vec2(100.0, 0.0));
+    let edits = sets(&seen.borrow());
+    assert!(matches!(edits.as_slice(), [ValueLineEdit::AddKey { at, .. }] if *at == seconds(3.0) + FrameRate::FPS_24.tick_of(1)), "{edits:?}");
+}
+
+#[trial]
+fn a_pen_click_beside_a_track_key_does_not_add_a_second_key_on_the_same_frame() {
+    let (mut fixture, model, seen) = panel_at(TimeView::new(seconds(6.9), 2400.0));
+    // Past the clip, where the track's band takes the click.
+    model.borrow_mut().keys.push(ValueKey::new(seconds(7.0), LEVEL));
+    model.borrow_mut().redraw();
+    model.borrow_mut().on_track = true;
+    seen.borrow_mut().tool = TimelineTool::Pen;
+    fixture.settle();
+    let key = fixture.by_label("Track volume 00:00:07:00").expect("the track key in view").rect.center();
+    // At 24 fps a frame spans 100 points. Miss the key handle and the line but snap back to the key's frame.
+    fixture.click_at(key + vec2(24.0, -8.0));
+    assert!(sets(&seen.borrow()).is_empty(), "occupied frame: {:?}", sets(&seen.borrow()));
+    fixture.click_at(key + vec2(100.0, -8.0));
+    let edits = sets(&seen.borrow());
+    assert!(matches!(edits.as_slice(), [ValueLineEdit::AddKey { at, .. }] if *at == seconds(7.0) + FrameRate::FPS_24.tick_of(1)), "{edits:?}");
+    assert_eq!(model.borrow().keys.len(), 4);
 }

@@ -1,6 +1,6 @@
 //! The app shell's named slots: a bar in a top or bottom slot fills it with its members on the slot's middle, and a
 //! versioned slot replays while its version holds and no input reaches it. A full-window page hides the slots and the
-//! body, and its band keeps the window's ends and moves the window. What the body opens stops above the bottom slots.
+//! body, and its band keeps the window's ends and moves the window. What the body opens stops above the bottom slots and below the top slots.
 
 use craft_host::target::{Os, ShellInfo};
 use craft_theme::Size;
@@ -1080,6 +1080,70 @@ fn a_status_bar_menu_opens_over_the_bottom_slots_inside_it() {
     assert!(menu.bottom() <= help.top() + 0.5, "the body's menu {menu:?} ends above the help slot {help:?}");
 }
 
+/// A long menu the body opens from a control low in the window stops below the title and options slots and scrolls
+/// there, so it never covers the title bar's controls. A short menu the title bar opens still drops from its control
+/// over the options slot below it.
+#[trial]
+fn popups_the_body_opens_stop_below_the_top_slots() {
+    let rects = Rc::new(Cell::new((Rect::NOTHING, Rect::NOTHING)));
+    let seen = Rc::clone(&rects);
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = AppShell::new(WindowKey::main())
+            .title_bar(
+                |_| None,
+                |ui, _, _: &mut ()| {
+                    let _ = TitleBar::new().show_titled(
+                        ui,
+                        Title::new("S"),
+                        |ui, _| {
+                            let opener = Button::new("Window").show(ui);
+                            Menu::new("Windows").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                                for at in 0..4 {
+                                    MenuItem::new(format!("Window {at}")).show(ui);
+                                }
+                            });
+                        },
+                        |_, _| {},
+                    );
+                },
+            )
+            .options_bar(
+                true,
+                |_| None,
+                |ui, _, _: &mut ()| {
+                    let _ = Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
+                        Button::new("Alpha").show(ui);
+                    });
+                },
+            )
+            .body(|ui, _, _| {
+                ui.add_space(150.0);
+                button_menu(ui);
+            })
+            .show(ui, &mut ());
+        let rect_of = |name| shown.regions.slots.iter().find(|(key, _)| *key == name).map_or(Rect::NOTHING, |(_, rect)| *rect);
+        seen.set((rect_of("title"), rect_of(slots::OPTIONS)));
+    });
+    fixture.os(Os::Linux);
+    fixture.room(Vec2::new(400.0, 300.0)).settle();
+
+    let open = fixture.by_label("Open").expect("the body's opener shows");
+    fixture.click(&open).settle();
+    let (title, options) = rects.get();
+    assert!(title.height() > 0.0 && options.height() > 0.0, "the title {title:?} and options {options:?} slots show");
+    let menu = fixture.by_role(Role::MENU).first().map(|node| node.rect).expect("the body's menu opens");
+    assert!(menu.height() > open.rect.height(), "the body's menu {menu:?} shows its rows");
+    assert!(menu.top() >= options.bottom() - 0.5, "the body's menu {menu:?} stops below the options slot {options:?}");
+    assert!(menu.top() >= title.bottom() - 0.5, "the body's menu {menu:?} stops below the title slot {title:?}");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+
+    let window = fixture.by_label("Window").expect("the title bar's opener shows");
+    fixture.click(&window).settle();
+    let menu = fixture.by_role(Role::MENU).first().map(|node| node.rect).expect("the title bar's menu opens");
+    assert!(menu.top() >= window.rect.bottom() - 0.5, "the title bar's menu {menu:?} drops from its control {:?}", window.rect);
+    assert!(menu.top() < options.bottom(), "the title bar's menu {menu:?} reaches over the options slot {options:?}");
+}
+
 thread_local! {
     /// The rect the options bar's button took when it last ran.
     static MEMO_BUTTON: Cell<Rect> = const { Cell::new(Rect::NOTHING) };
@@ -1189,4 +1253,37 @@ fn on_macos_a_drag_of_the_free_status_bar_moves_the_window() {
     let windows = framed(Frame::Integrated(Captions { family: CaptionFamily::Windows, layout }));
     let (free, _) = settle(&windows);
     assert!(!drag(&windows, free).0, "under an Integrated frame the status bar moves nothing");
+}
+
+#[trial]
+fn fixed_extent_slots_and_body_run_once_per_resize_frame() {
+    use craft_ui::bars::{Bar, BarKind};
+    use craft_ui::contract::ShowContainer as _;
+    let slot_runs = Rc::new(Cell::new(0usize));
+    let body_runs = Rc::new(Cell::new(0usize));
+    let (slot_seen, body_seen) = (Rc::clone(&slot_runs), Rc::clone(&body_runs));
+    let mut fixture = Fixture::new(move |ui| {
+        let (slot_seen, body_seen) = (Rc::clone(&slot_seen), Rc::clone(&body_seen));
+        AppShell::new(WindowKey::main())
+            .bottom(
+                Slot::new("bottom"),
+                |_| None,
+                move |ui, _, _: &mut ()| {
+                    slot_seen.set(slot_seen.get() + 1);
+                    Bar::new("Status", BarKind::Status).show(ui, |_, _| {});
+                },
+            )
+            .body(move |_, _, _| {
+                body_seen.set(body_seen.get() + 1);
+            })
+            .show(ui, &mut ());
+    });
+    fixture.room(Vec2::new(700.0, 400.0)).settle();
+    for width in [660.0, 620.0, 580.0] {
+        slot_runs.set(0);
+        body_runs.set(0);
+        fixture.room(Vec2::new(width, 400.0)).frame(vec![]);
+        assert_eq!(slot_runs.get(), 1, "fixed-extent bottom slot must run once on resize to {width}");
+        assert_eq!(body_runs.get(), 1, "fixed-extent body pane must run once on resize to {width}");
+    }
 }
