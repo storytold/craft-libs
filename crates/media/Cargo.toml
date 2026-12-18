@@ -42,6 +42,9 @@ serde = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The timed-text sample codec, for the subtitle muxing tests: encodes cues the way a host app
+# does. Dev-only: captions depends on this crate (through craft-timeline), never the reverse.
+craft-captions = { workspace = true, features = ["mov-text"] }
 craft-media-testkit = { workspace = true }
 proptest = { workspace = true }
 serde_json = { workspace = true }

@@ -89,12 +89,34 @@ pub(super) fn write_mvhd(b: &mut BoxBuf, timescale: u32, created: u64, duration:
     b.end(m);
 }
 
+/// QTFF "Base media information header" with a text media information atom (a matrix): the media
+/// header of a QuickTime text track (chapters, and timed text in a MOV file).
+fn write_gmhd_text(b: &mut BoxBuf) {
+    let g = b.start(b"gmhd");
+    let m = b.start_full(b"gmin", 0, 0);
+    b.u16(0x40);
+    b.u16(0x8000);
+    b.u16(0x8000);
+    b.u16(0x8000);
+    b.i16(0);
+    b.u16(0);
+    b.end(m);
+    let tx = b.start(b"text");
+    for v in MATRIX {
+        b.i32(v);
+    }
+    b.end(tx);
+    b.end(g);
+}
+
 pub(super) fn write_trak(b: &mut BoxBuf, t: &WTrack, movie_ts: u32, created: u64, qt: bool, shift: u64, force_co64: bool) -> Result<()> {
     let trak = b.start(b"trak");
     let dur = presentation_duration(t, movie_ts);
     let v1 = needs_v1(created, dur);
-    // a chapter track is in the movie but disabled: players list it as chapters, never show it
-    let m = b.start_full(b"tkhd", v1 as u8, if t.handler == Handler::Text { 2 } else { 3 });
+    // a chapter track is in the movie but disabled: players list it as chapters, never show it.
+    // Any other track follows its `enabled` (a disabled subtitle track is selectable, not shown).
+    let tkhd_flags = if t.handler == Handler::Text || !t.enabled { 2 } else { 3 };
+    let m = b.start_full(b"tkhd", v1 as u8, tkhd_flags);
     write_times(b, v1, created);
     if v1 {
         b.u32(t.id);
@@ -175,6 +197,9 @@ pub(super) fn write_trak(b: &mut BoxBuf, t: &WTrack, movie_ts: u32, created: u64
         Handler::Audio => (b"soun", "SoundHandler"),
         Handler::Timecode => (b"tmcd", "TimeCodeHandler"),
         Handler::Text => (b"text", "Chapters"),
+        // 3GPP TS 26.245 timed-text tracks carry the `text` handler type; the demuxer reads a
+        // `text` handler (like `sbtl`/`subt`/`clcp`) as a subtitle track.
+        Handler::Subtitle => (b"text", "SubtitleHandler"),
         Handler::Other => (b"meta", "MetaHandler"),
     };
     let name = t.cfg.handler_name.clone().unwrap_or_else(|| default_name.into());
@@ -228,21 +253,17 @@ pub(super) fn write_trak(b: &mut BoxBuf, t: &WTrack, movie_ts: u32, created: u64
         }
         Handler::Text => {
             // QTFF "Base media information header" with a text media information atom (a matrix)
-            let g = b.start(b"gmhd");
-            let m = b.start_full(b"gmin", 0, 0);
-            b.u16(0x40);
-            b.u16(0x8000);
-            b.u16(0x8000);
-            b.u16(0x8000);
-            b.i16(0);
-            b.u16(0);
-            b.end(m);
-            let tx = b.start(b"text");
-            for v in MATRIX {
-                b.i32(v);
+            write_gmhd_text(b);
+        }
+        Handler::Subtitle => {
+            if qt {
+                // A timed-text track in a QuickTime file carries the same text media header.
+                write_gmhd_text(b);
+            } else {
+                // ISO timed text has no media information of its own: the null header.
+                let m = b.start_full(b"nmhd", 0, 0);
+                b.end(m);
             }
-            b.end(tx);
-            b.end(g);
         }
         Handler::Other => {
             let m = b.start_full(b"nmhd", 0, 0);

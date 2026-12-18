@@ -103,8 +103,13 @@ enum Handler {
     Video,
     Audio,
     Timecode,
-    /// QuickTime text track carrying chapter titles.
+    /// QuickTime text track carrying chapter titles. Written only by the progressive writer
+    /// itself, always disabled; caller-supplied tracks never get this handler.
     Text,
+    /// 3GPP timed-text (`tx3g`) subtitle track: samples are handed to the writer already encoded,
+    /// either one by one in decode order (durations carry the cue timing, empty samples the gaps)
+    /// or whole with their starts (`add_subtitle_track`, gaps filled at finish).
+    Subtitle,
     Other,
 }
 
@@ -115,6 +120,10 @@ fn handler_of(e: &SampleEntry) -> Handler {
         Handler::Video
     } else if e.audio.is_some() {
         Handler::Audio
+    } else if e.format == b"tx3g" {
+        // `tx3g` reads back as `CodecConfig::Unknown` with its raw payload, so the sample entry
+        // type is what names it a subtitle track, as it does for a demuxed entry being remuxed.
+        Handler::Subtitle
     } else {
         Handler::Other
     }
@@ -198,6 +207,13 @@ fn too_many_samples() -> Error {
 /// demuxer among them) get samples of bounded size.
 const PCM_CHUNK_BYTES: u64 = 1 << 20;
 
+/// Byte length of one automatic-subtitle sample as the `u32` the sample table holds, checked
+/// before the writer writes (or mutates any table for) the sample: a subtitle sample at or past
+/// 2^32 bytes cannot be represented and is an error, never a silently truncated size.
+fn subtitle_sample_size(byte_len: u64) -> Result<u32> {
+    u32::try_from(byte_len).map_err(|_| Error::Mux("subtitle sample is longer than 2^32 bytes".into()))
+}
+
 /// Frames per PCM chunk: at most [`PCM_CHUNK_BYTES`], at least one frame.
 fn pcm_chunk_frames(frame_bytes: u32) -> u32 {
     (PCM_CHUNK_BYTES / u64::from(frame_bytes.max(1))).max(1) as u32
@@ -215,6 +231,51 @@ struct WTrack {
     tmcd_source: Option<(usize, u32)>,
     /// Track id of the chapter text track (`tref/chap`).
     chap_ref: Option<u32>,
+    /// The `tkhd` enabled flag: stated internally (not on [`TrackConfig`], whose struct
+    /// literals existing callers write) — set from `SubtitleOptions` for subtitle tracks and
+    /// by [`Mp4Writer::set_track_enabled`]; `true` unless told otherwise, and always `false`
+    /// for the writer's own chapter track.
+    enabled: bool,
+    /// Samples of a subtitle track added whole (`add_subtitle_track`): (start, duration, encoded
+    /// sample) in the media timescale, sorted and non-overlapping. Empty samples for the gaps
+    /// between them are written around them at finish, as a timecode or chapter track's samples
+    /// are. `None` on every other track, whose samples the caller writes with `write_sample`.
+    auto_subtitles: Option<Vec<(u64, u32, Vec<u8>)>>,
+}
+
+/// Options for [`Mp4Writer::add_subtitle_track`]: where a timed-text track sits and whether a
+/// player presents it by default. The samples themselves are the caller's, already encoded with
+/// the track's sample codec (for 3GPP timed text, `craft_captions::mov_text::write_sample` of
+/// `cue_to_sample` per cue), each with its start in the track's timescale; the writer fills the
+/// silences between them with empty samples. This crate does not depend on the captions codec
+/// crates: they depend on this one.
+#[derive(Clone, Debug)]
+pub struct SubtitleOptions {
+    /// Media timescale of the subtitle track, in ticks per second; sample starts and durations
+    /// handed to `add_subtitle_track` are in it.
+    pub timescale: u32,
+    /// ISO 639-2/T language of the track; a value that is not three lowercase letters is written
+    /// as `und` (see [`TrackConfig::language`]).
+    pub language: String,
+    /// The `tkhd` enabled flag: the track is presented by default when `true`, and only when a
+    /// player selects it when `false`.
+    pub enabled: bool,
+    /// `hdlr` name; "SubtitleHandler" when `None`.
+    pub handler_name: Option<String>,
+}
+
+impl Default for SubtitleOptions {
+    fn default() -> Self {
+        SubtitleOptions { timescale: 1000, language: "und".into(), enabled: true, handler_name: None }
+    }
+}
+
+impl SubtitleOptions {
+    /// Options for a subtitle track with media `timescale` ticks per second, language `und`,
+    /// presented by default.
+    pub fn new(timescale: u32) -> Self {
+        SubtitleOptions { timescale, ..Self::default() }
+    }
 }
 
 fn pack_language(lang: &str) -> u16 {
@@ -405,6 +466,359 @@ mod tests {
         let f = crate::isobmff::open(out.as_slice()).unwrap();
         assert_eq!(f.read_chapters(out.as_slice()).unwrap().len(), crate::isobmff::MAX_CHAPTERS);
         assert_eq!(f.chpl_chapters.len(), crate::isobmff::MAX_CHAPTERS);
+    }
+
+    /// A `tx3g` entry built the way a host builds one from the timed-text codec's configuration:
+    /// its serialization behind the standard 6 reserved bytes and data reference index.
+    fn tx3g_entry(config: &craft_captions::mov_text::Tx3gConfig) -> SampleEntry {
+        let mut raw = vec![0; 6];
+        raw.extend_from_slice(&1u16.to_be_bytes());
+        raw.extend_from_slice(&config.write());
+        SampleEntry::tx3g_raw(raw)
+    }
+
+    /// One cue encoded with the timed-text sample codec (`cue_to_sample`, then `write_sample`).
+    fn cue_bytes(text: &str) -> Vec<u8> {
+        let cue = craft_captions::Cue { text: text.into(), ..Default::default() };
+        craft_captions::mov_text::write_sample(&craft_captions::mov_text::cue_to_sample(&cue)).unwrap()
+    }
+
+    /// The movie of the subtitle tests: a video track, then a subtitle track added whole (samples
+    /// in a 1000 tick timescale: silence, a styled cue, silence, a Unicode cue).
+    fn subtitled(brand: Brand, fast: bool, enabled: bool) -> (Vec<u8>, craft_captions::mov_text::Tx3gConfig) {
+        let config = craft_captions::mov_text::Tx3gConfig {
+            background_color: [10, 20, 30, 255],
+            default_style: craft_captions::mov_text::StyleRecord { font_size: 20, ..Default::default() },
+            fonts: vec![(1, "Serif".into())],
+            ..Default::default()
+        };
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(brand)).unwrap();
+        let v = w.add_track(TrackConfig::new(avc_entry(), 1000)).unwrap();
+        for i in 0..4u8 {
+            w.write_sample(v, WriteSample { data: &[i + 1; 10], duration: 1000, composition_offset: 0, is_sync: true }).unwrap();
+        }
+        let opts = SubtitleOptions { language: "eng".into(), enabled, ..SubtitleOptions::new(1000) };
+        let samples = vec![(500, 1000, cue_bytes("First <b>bold</b>")), (2500, 1500, cue_bytes("日本語 🎬 — Привет"))];
+        let s = w.add_subtitle_track(tx3g_entry(&config), samples, opts).unwrap();
+        assert_eq!(s, 1);
+        (if fast { w.finish_faststart() } else { w.finish() }.unwrap().into_inner(), config)
+    }
+
+    #[test]
+    fn subtitle_track_preserves_cue_timing_gaps_text_and_entry() {
+        for brand in [Brand::Mp4, Brand::Mov] {
+            for fast in [false, true] {
+                let (out, config) = subtitled(brand, fast, true);
+                let f = crate::isobmff::open(out.as_slice()).unwrap();
+                assert_eq!(f.tracks.len(), 2, "{brand:?} faststart {fast}");
+                let t = &f.tracks[1];
+                assert_eq!(t.kind, crate::isobmff::TrackKind::Subtitle, "{brand:?}");
+                assert_eq!(t.handler, b"text");
+                assert!(t.enabled);
+                assert_eq!(t.language, "eng");
+                assert_eq!(t.timescale, 1000);
+                assert_eq!(t.entries[0].format, b"tx3g");
+                // the entry is the codec configuration the host built, byte for byte after its header
+                let CodecConfig::Unknown { raw, .. } = &t.entries[0].codec else { panic!("tx3g entry reads as its raw payload") };
+                assert_eq!(craft_captions::mov_text::Tx3gConfig::parse(&raw[8..]).unwrap(), config);
+                // silence before the first cue and between cues is an empty sample: the cues keep
+                // the starts and durations they were given
+                let timing: Vec<(i64, u32)> = t.samples.iter().map(|s| (s.pts, s.duration)).collect();
+                assert_eq!(timing, [(0, 500), (500, 1000), (1500, 1000), (2500, 1500)], "{brand:?} faststart {fast}");
+                assert_eq!(f.read_sample(out.as_slice(), 1, 0).unwrap(), [0, 0]);
+                assert_eq!(f.read_sample(out.as_slice(), 1, 2).unwrap(), [0, 0]);
+                let first = craft_captions::mov_text::read_sample(&f.read_sample(out.as_slice(), 1, 1).unwrap()).unwrap();
+                assert_eq!(craft_captions::mov_text::sample_to_markup(&first), "First <b>bold</b>");
+                let second = craft_captions::mov_text::read_sample(&f.read_sample(out.as_slice(), 1, 3).unwrap()).unwrap();
+                assert_eq!(second.text, "日本語 🎬 — Привет");
+                // the video track is untouched
+                assert_eq!(f.tracks[0].kind, crate::isobmff::TrackKind::Video);
+                assert_eq!(f.tracks[0].samples.len(), 4);
+                assert_eq!(f.read_sample(out.as_slice(), 0, 3).unwrap(), [4; 10]);
+                assert_eq!(f.duration, 4000);
+            }
+        }
+    }
+
+    #[test]
+    fn subtitle_track_enabled_flag_and_raw_samples() {
+        // added whole, disabled: in the movie, not presented by default, still selectable
+        let (out, _) = subtitled(Brand::Mp4, false, false);
+        let f = crate::isobmff::open(out.as_slice()).unwrap();
+        assert_eq!(f.tracks[1].kind, crate::isobmff::TrackKind::Subtitle);
+        assert!(!f.tracks[1].enabled);
+        assert_eq!(f.tracks[1].samples.len(), 4);
+        // fed sample by sample on a plain tx3g_raw track (the remux shape), enabled by default
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+        let cfg = TrackConfig::new(tx3g_entry(&craft_captions::mov_text::Tx3gConfig::default()), 1000);
+        let s = w.add_track(cfg).unwrap();
+        let gap = [0, 0];
+        w.write_sample(s, WriteSample { data: &gap, duration: 250, composition_offset: 0, is_sync: true }).unwrap();
+        let cue = cue_bytes("Raw cue");
+        w.write_sample(s, WriteSample { data: &cue, duration: 750, composition_offset: 0, is_sync: true }).unwrap();
+        let out = w.finish().unwrap().into_inner();
+        let f = crate::isobmff::open(out.as_slice()).unwrap();
+        let t = &f.tracks[0];
+        assert_eq!(t.kind, crate::isobmff::TrackKind::Subtitle);
+        assert!(t.enabled);
+        assert_eq!(t.samples.iter().map(|s| (s.pts, s.duration)).collect::<Vec<_>>(), [(0, 250), (250, 750)]);
+        assert_eq!(craft_captions::mov_text::read_sample(&f.read_sample(out.as_slice(), 0, 1).unwrap()).unwrap().text, "Raw cue");
+    }
+
+    /// A struct literal written against the pre-subtitle `TrackConfig` field set (plus the
+    /// later `name`) still compiles: the subtitle work must not add fields callers must name.
+    #[test]
+    fn legacy_track_config_literal_still_compiles() {
+        let cfg = TrackConfig {
+            entry: avc_entry(),
+            timescale: 1000,
+            language: "und".into(),
+            edits: Vec::new(),
+            media_start: None,
+            handler_name: None,
+            name: None,
+            roll_distance: None,
+        };
+        assert_eq!(cfg.timescale, 1000);
+        assert!(cfg.name.is_none());
+    }
+
+    /// The subtitle sample-size gate: at the limit passes, past it is an error — checked on
+    /// the length value alone, so the refusal path needs no multi-gigabyte allocation.
+    #[test]
+    fn subtitle_sample_size_rejects_oversized_samples() {
+        assert_eq!(subtitle_sample_size(0).unwrap(), 0);
+        assert_eq!(subtitle_sample_size(u64::from(u32::MAX)).unwrap(), u32::MAX);
+        assert!(matches!(subtitle_sample_size(u64::from(u32::MAX) + 1), Err(Error::Mux(_))));
+        assert!(matches!(subtitle_sample_size(u64::MAX), Err(Error::Mux(_))));
+    }
+
+    #[test]
+    fn subtitle_track_bad_input_and_overlaps() {
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+        let entry = tx3g_entry(&craft_captions::mov_text::Tx3gConfig::default());
+        // no samples, only zero-length ones, a zero timescale and a non-tx3g entry are refused:
+        // nothing is written as if it were a subtitle track
+        assert!(matches!(w.add_subtitle_track(entry.clone(), vec![], SubtitleOptions::new(1000)), Err(Error::Mux(_))));
+        assert!(matches!(w.add_subtitle_track(entry.clone(), vec![(0, 0, cue_bytes("x"))], SubtitleOptions::new(1000)), Err(Error::Mux(_))));
+        assert!(matches!(
+            w.add_subtitle_track(entry.clone(), vec![(0, 10, cue_bytes("x"))], SubtitleOptions { timescale: 0, ..SubtitleOptions::default() }),
+            Err(Error::Mux(_))
+        ));
+        assert!(matches!(w.add_subtitle_track(avc_entry(), vec![(0, 10, cue_bytes("x"))], SubtitleOptions::new(1000)), Err(Error::Mux(_))));
+        // overlaps are cut: the second sample keeps its end and loses its overlapped start
+        let s = w
+            .add_subtitle_track(
+                entry,
+                vec![(500, 1000, cue_bytes("first")), (0, 1000, cue_bytes("zeroth")), (1000, 1000, cue_bytes("second"))],
+                SubtitleOptions::new(1000),
+            )
+            .unwrap();
+        let late = cue_bytes("late");
+        assert!(matches!(w.write_sample(s, WriteSample { data: &late, duration: 10, composition_offset: 0, is_sync: true }), Err(Error::Mux(_))));
+        let out = w.finish().unwrap().into_inner();
+        let f = crate::isobmff::open(out.as_slice()).unwrap();
+        let t = &f.tracks[0];
+        assert_eq!(t.samples.iter().map(|s| (s.pts, s.duration)).collect::<Vec<_>>(), [(0, 1000), (1000, 500), (1500, 500)]);
+        let texts: Vec<String> = (0..t.samples.len())
+            .map(|i| craft_captions::mov_text::read_sample(&f.read_sample(out.as_slice(), 0, i).unwrap()).unwrap().text)
+            .collect();
+        assert_eq!(texts, ["zeroth", "first", "second"]);
+    }
+
+    /// A subtitle track refused at admission (a silence past 2^32 ticks; the size gate uses the
+    /// same pre-`encoded.push` position, see `subtitle_sample_size_rejects_oversized_samples`)
+    /// adds no track and writes nothing: the writer's next track index is the one the rejected
+    /// track would have taken, and a valid track added after it finishes normally.
+    #[test]
+    fn a_rejected_subtitle_track_leaves_the_writer_usable() {
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+        let entry = tx3g_entry(&craft_captions::mov_text::Tx3gConfig::default());
+        let first = w.add_subtitle_track(entry.clone(), vec![(0, 100, cue_bytes("one"))], SubtitleOptions::new(1000)).unwrap();
+        assert_eq!(first, 0);
+        // The silence before this sample alone is past 2^32 ticks.
+        let bad = w.add_subtitle_track(entry.clone(), vec![(u64::from(u32::MAX) + 10, 100, cue_bytes("bad"))], SubtitleOptions::new(1000));
+        assert!(matches!(bad, Err(Error::Mux(_))), "{bad:?}");
+        // No track was added: the next valid one gets index 1, not 2.
+        let second = w.add_subtitle_track(entry, vec![(200, 100, cue_bytes("two"))], SubtitleOptions::new(1000)).unwrap();
+        assert_eq!(second, 1, "the refused track left no trace");
+        let out = w.finish().unwrap().into_inner();
+        let f = crate::isobmff::open(out.as_slice()).unwrap();
+        let texts: Vec<String> = (0..2)
+            .map(|t| {
+                let last = f.tracks[t].samples.len() - 1;
+                craft_captions::mov_text::read_sample(&f.read_sample(out.as_slice(), t, last).unwrap()).unwrap().text
+            })
+            .collect();
+        assert_eq!(texts, ["one", "two"]);
+        assert_eq!(f.tracks.len(), 2);
+    }
+
+    #[test]
+    fn subtitle_track_leaves_chapters_audio_and_video_unchanged() {
+        let mut opts = WriterOptions::new(Brand::Mp4);
+        opts.chapters = vec![ch(0, "Eins"), ch(2000, "Zwei")];
+        let mut w = Mp4Writer::new(Cursor::new(Vec::new()), opts).unwrap();
+        let v = w.add_track(TrackConfig::new(avc_entry(), 1000)).unwrap();
+        let a = w.add_track(TrackConfig::new(SampleEntry::aac(vec![0x11, 0x90], 2, 48_000), 48_000)).unwrap();
+        for _ in 0..4 {
+            w.write_sample(v, WriteSample { data: &[7; 6], duration: 1000, composition_offset: 0, is_sync: true }).unwrap();
+            w.write_sample(a, WriteSample { data: &[3; 8], duration: 48000, composition_offset: 0, is_sync: true }).unwrap();
+        }
+        let entry = tx3g_entry(&craft_captions::mov_text::Tx3gConfig::default());
+        w.add_subtitle_track(entry, vec![(0, 1000, cue_bytes("Caption"))], SubtitleOptions::new(1000)).unwrap();
+        let out = w.finish().unwrap().into_inner();
+        let f = crate::isobmff::open(out.as_slice()).unwrap();
+        // video, audio, subtitle, then the writer's own (disabled) chapter text track
+        assert_eq!(f.tracks.len(), 4);
+        assert_eq!(f.tracks[0].kind, crate::isobmff::TrackKind::Video);
+        assert_eq!(f.tracks[1].kind, crate::isobmff::TrackKind::Audio);
+        assert_eq!(f.tracks[2].kind, crate::isobmff::TrackKind::Subtitle);
+        assert!(f.tracks[2].enabled);
+        assert_eq!(f.tracks[3].handler, b"text");
+        assert!(!f.tracks[3].enabled);
+        let want = vec![ch(0, "Eins"), ch(2000, "Zwei")];
+        assert_eq!(f.read_chapters(out.as_slice()).unwrap(), want);
+        assert_eq!(f.chpl_chapters, want);
+        assert_eq!(f.read_sample(out.as_slice(), 0, 3).unwrap(), [7; 6]);
+        assert_eq!(f.read_sample(out.as_slice(), 1, 3).unwrap(), [3; 8]);
+        assert_eq!(f.tracks[1].samples.len(), 4);
+        assert_eq!(craft_captions::mov_text::read_sample(&f.read_sample(out.as_slice(), 2, 0).unwrap()).unwrap().text, "Caption");
+    }
+
+    /// A sink the test can still read after the writer consumed it, so a failed finish's partial
+    /// output is inspectable.
+    #[derive(Clone, Debug)]
+    struct SharedSink(std::rc::Rc<std::cell::RefCell<Vec<u8>>>, u64);
+
+    impl SharedSink {
+        fn new() -> Self {
+            Self(std::rc::Rc::new(std::cell::RefCell::new(Vec::new())), 0)
+        }
+    }
+
+    impl std::io::Write for SharedSink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let mut v = self.0.borrow_mut();
+            let start = self.1 as usize;
+            if v.len() < start + buf.len() {
+                v.resize(start + buf.len(), 0);
+            }
+            v[start..start + buf.len()].copy_from_slice(buf);
+            self.1 += buf.len() as u64;
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl std::io::Seek for SharedSink {
+        fn seek(&mut self, from: std::io::SeekFrom) -> std::io::Result<u64> {
+            let len = self.0.borrow().len() as u64;
+            self.1 = match from {
+                std::io::SeekFrom::Start(p) => p,
+                std::io::SeekFrom::End(o) => len.saturating_add_signed(o),
+                std::io::SeekFrom::Current(o) => self.1.saturating_add_signed(o),
+            };
+            Ok(self.1)
+        }
+    }
+
+    impl std::io::Read for SharedSink {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let v = self.0.borrow();
+            let start = self.1 as usize;
+            let n = buf.len().min(v.len().saturating_sub(start));
+            buf[..n].copy_from_slice(&v[start..start + n]);
+            self.1 += n as u64;
+            Ok(n)
+        }
+    }
+
+    /// A chapter interval that overflows only because an admitted subtitle extended the movie is
+    /// refused before the chapter track writes anything: finish errors, and its only added bytes
+    /// are the subtitle sample (every chapter sample was validated first). A disabled subtitle is
+    /// ignored by default and does not extend the chapter duration at all.
+    #[test]
+    fn an_overlong_chapter_interval_after_a_long_subtitle_writes_no_chapter_bytes() {
+        // Five movie seconds of video; the second chapter sits at eight seconds.
+        let chapters = vec![ch(0, "One"), ch(8000, "Two")];
+        let movie = |chapters: Vec<Chapter>, video_secs: u32, subtitle: Option<(u32, bool)>, fast: bool| {
+            let sink = SharedSink::new();
+            let bytes = sink.0.clone();
+            let mut opts = WriterOptions::new(Brand::Mp4);
+            opts.chapters = chapters;
+            let mut w = Mp4Writer::new(sink, opts).unwrap();
+            let v = w.add_track(TrackConfig::new(avc_entry(), 1000)).unwrap();
+            for _ in 0..video_secs {
+                w.write_sample(v, WriteSample { data: &[1, 2, 3], duration: 1000, composition_offset: 0, is_sync: true }).unwrap();
+            }
+            let mut cue = None;
+            if let Some((duration, enabled)) = subtitle {
+                // A one tick per second subtitle track.
+                let data = cue_bytes("Caption");
+                let opts = SubtitleOptions { enabled, ..SubtitleOptions::new(1) };
+                w.add_subtitle_track(tx3g_entry(&craft_captions::mov_text::Tx3gConfig::default()), vec![(0, duration, data.clone())], opts).unwrap();
+                cue = Some(data);
+            }
+            let before = bytes.borrow().len();
+            let result = if fast { w.finish_faststart() } else { w.finish() };
+            (result, bytes, before, cue)
+        };
+
+        for fast in [false, true] {
+            // The chapters fit a five-second movie on their own.
+            assert!(movie(chapters.clone(), 5, None, fast).0.is_ok(), "faststart {fast}");
+
+            // A disabled ten-second subtitle is still in the movie and selectable, so the
+            // movie spans ten seconds and the chapter at eight seconds stays; a cutoff at the
+            // enabled tracks' five seconds would silently drop it.
+            let (finished, bytes, _, _) = movie(chapters.clone(), 5, Some((10, false)), fast);
+            assert!(finished.is_ok(), "faststart {fast}: {finished:?}");
+            let out = bytes.borrow();
+            let f = crate::isobmff::open(out.as_slice()).unwrap();
+            let read = f.read_chapters(out.as_slice()).unwrap();
+            assert!(read.iter().any(|c| c.start == 8000), "faststart {fast}: a marker inside the movie survives: {read:?}");
+            drop(out);
+
+            // A hostile subtitle past the 32-bit sample duration: a chapter error before any
+            // chapter bytes, whether the track is presented or not.
+            for enabled in [false, true] {
+                let (finished, bytes, before, cue) = movie(chapters.clone(), 5, Some((u32::MAX, enabled)), fast);
+                match finished {
+                    Err(Error::Mux(msg)) => assert!(msg.contains("chapter"), "faststart {fast}: {msg}"),
+                    other => panic!("faststart {fast}: expected a chapter error, got {other:?}"),
+                }
+                let out = bytes.borrow();
+                assert_eq!(
+                    out.len() - before,
+                    cue.expect("the subtitle was added").len(),
+                    "faststart {fast} enabled {enabled}: only the subtitle sample was written before the chapter validation failed"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fragmented_writer_carries_a_subtitle_track() {
+        let mut w = FragmentedWriter::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4));
+        let v = w.add_track(TrackConfig::new(avc_entry(), 1000)).unwrap();
+        let s = w.add_track(TrackConfig::new(tx3g_entry(&craft_captions::mov_text::Tx3gConfig::default()), 1000)).unwrap();
+        w.write_sample(v, WriteSample { data: &[9; 10], duration: 2000, composition_offset: 0, is_sync: true }).unwrap();
+        let gap = [0, 0];
+        w.write_sample(s, WriteSample { data: &gap, duration: 500, composition_offset: 0, is_sync: true }).unwrap();
+        let cue = cue_bytes("Fragment cue");
+        w.write_sample(s, WriteSample { data: &cue, duration: 1000, composition_offset: 0, is_sync: true }).unwrap();
+        let out = w.finish().unwrap().into_inner();
+        let f = crate::isobmff::open(out.as_slice()).unwrap();
+        let t = &f.tracks[1];
+        assert_eq!(t.kind, crate::isobmff::TrackKind::Subtitle);
+        assert_eq!(t.handler, b"text");
+        assert!(t.enabled);
+        assert_eq!(t.samples.iter().map(|s| (s.pts, s.duration)).collect::<Vec<_>>(), [(0, 500), (500, 1000)]);
+        assert_eq!(craft_captions::mov_text::read_sample(&f.read_sample(out.as_slice(), 1, 1).unwrap()).unwrap().text, "Fragment cue");
+        assert_eq!(f.read_sample(out.as_slice(), 0, 0).unwrap(), [9; 10]);
     }
 
     /// `roll_distance` puts every sample in one `roll` group; without it, or without samples,
