@@ -131,7 +131,7 @@ impl ListRow<'_> {
                                 let ground = Rgba::from(scx.surface(cx.env.surface()).fill);
                                 let row = over(row_fill, ground);
                                 let background = toggle.fill.map_or(row, |fill| over(Rgba::from(fill.0), row));
-                                scx.icon_ink_on(DataColor::new(scx.color(background).egui()))
+                                scx.ink_on(DataColor::new(scx.color(background).egui()))
                             })
                         };
                         let outline = PaintShape::Rect(Rect::from_center_size(cell.center(), Vec2::splat(icon)), CornerRadius::ZERO);

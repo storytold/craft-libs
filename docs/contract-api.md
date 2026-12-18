@@ -5530,8 +5530,7 @@ The style layer: the state set and its resolver, style parts and `ComponentStyle
   - `pub fn exiting<P: Clone + Send + Sync + 'static>(&self, name: &'static str, spec: MotionSpec, listed: &[impl Hash]) -> Vec<(Presence, P)>`. The keyed presences of `name` in the motion memory of the component this context is scoped to, for the keys not among `listed` (the keys its source lists now): each is still fading out, with the payload it was last given and the presence it has at this pass's clock, as `Animate::exiting` computes it.
   - `pub fn env<T: StyleValue>(&self) -> T`. An app value set by a scope.
   - `pub fn color(&self, color: Rgba) -> StyleColor`. The constructor of `StyleColor` for styles: a semantic token read or a token-group field becomes a style colour here.
-  - `pub fn ink_on(&self, fill: DataColor) -> StyleColor`. The ink for text on a user colour: the higher-contrast of `text.normal` and `text.on_accent_fill` on the fill, pushed to the contrast the text needs.
-  - `pub fn icon_ink_on(&self, fill: DataColor) -> StyleColor`. The ink for icons and non-text on a user colour, pushed to the non-text contrast it needs.
+  - `pub fn ink_on(&self, fill: DataColor) -> StyleColor`. The ink for text and icons on a colour the user or the data chose: white or black, whichever reads better on it, as a theme derives text on its solid fills.
   - `pub fn hue_ink(&self, hue: super::look::Hue, on: Rgba) -> StyleColor`. The ink of a glyph or label in `hue` on the surface `on`, pushed to the contrast the text needs: the one path for every hue consumer.
   - `pub fn ink_of(&self, color: DataColor, on: Rgba) -> StyleColor`. The ink of a glyph or label in the data colour `color` on the surface `on`, pushed to the contrast the text needs: the inverse of [`ink_on`].
   - `pub fn focus_look(&self) -> FocusLook`. The one builder of the focus ring: the line's focus colour at the medium stroke, on the shape's edge.

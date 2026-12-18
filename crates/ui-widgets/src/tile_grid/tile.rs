@@ -1552,7 +1552,7 @@ impl Component for Tile<'_> {
                 };
                 let color = match (face.color, paper) {
                     (Some(color), _) => color,
-                    (None, Some(paper)) => ui.with_style(Variant::SECONDARY, |cx| cx.icon_ink_on(paper)),
+                    (None, Some(paper)) => ui.with_style(Variant::SECONDARY, |cx| cx.ink_on(paper)),
                     (None, None) => face_ink,
                 };
                 draw.icon(icon, &face.color(color));

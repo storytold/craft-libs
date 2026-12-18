@@ -90,7 +90,7 @@ pub use color_model::{
     Channel, ChannelPrecision, ColorModel, DefaultOn, FloatRgbModel, HsbModel, LabModel, MAX_CHANNELS, ModelValues, OklchModel, RgbModel,
     builtin_models, kept_or_converted,
 };
-pub use contrast::{contrast_ratio, ensure_contrast, non_text_contrast_min, relative_luminance, text_contrast_min};
+pub use contrast::{contrast_ratio, ensure_contrast, extreme_ink, non_text_contrast_min, relative_luminance, text_contrast_min};
 pub use derive::{Anchoring, ContrastCheck, PassMove, Ramps, over};
 pub use explain::{ColorOrigin, Explained, PairReport, SizeLayer, SizeOrigin, explain, explain_sized};
 pub use id::{

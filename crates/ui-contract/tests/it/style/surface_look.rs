@@ -91,35 +91,27 @@ fn a_quiet_field_keeps_its_own_edge_where_the_quiet_one_would_not_show() {
     }
 }
 
+/// Text on a colour the user chose (a label chip, an avatar) reads on it, and the theme does not change it: a light
+/// yellow carries the same dark ink in light and dark mode, standard and high contrast.
 #[trial]
-fn icon_ink_on_reaches_non_text_contrast_minimum_under_standard_and_high_contrast() {
+fn ink_on_a_user_colour_reads_and_does_not_follow_the_theme() {
     let ctx = egui::Context::default();
-    let white_paper = craft_ui::style::DataColor::new(Color32::WHITE);
-    let dark_paper = craft_ui::style::DataColor::new(Color32::from_rgb(0x18, 0x18, 0x1b));
-
-    // Standard contrast: at least 3.0:1
-    let standard_tokens = tokens(Mode::Light, Contrast::Standard);
-    with_cx(&ctx, &standard_tokens, Variant::SECONDARY, ControlSize::Md, |cx| {
-        let ink_white = cx.icon_ink_on(white_paper);
-        let ratio_white = craft_theme::contrast_ratio(craft_theme::Rgba::from(ink_white.egui()), craft_theme::Rgba::from(white_paper.0));
-        assert!(ratio_white >= 3.0, "standard contrast icon ink on white paper reaches 3:1: {ratio_white}");
-
-        let ink_dark = cx.icon_ink_on(dark_paper);
-        let ratio_dark = craft_theme::contrast_ratio(craft_theme::Rgba::from(ink_dark.egui()), craft_theme::Rgba::from(dark_paper.0));
-        assert!(ratio_dark >= 3.0, "standard contrast icon ink on dark paper reaches 3:1: {ratio_dark}");
-    });
-
-    // High contrast: at least 4.5:1
-    let high_tokens = tokens(Mode::Light, Contrast::High);
-    with_cx(&ctx, &high_tokens, Variant::SECONDARY, ControlSize::Md, |cx| {
-        let ink_white = cx.icon_ink_on(white_paper);
-        let ratio_white = craft_theme::contrast_ratio(craft_theme::Rgba::from(ink_white.egui()), craft_theme::Rgba::from(white_paper.0));
-        assert!(ratio_white >= 4.5, "high contrast icon ink on white paper reaches 4.5:1: {ratio_white}");
-
-        let ink_dark = cx.icon_ink_on(dark_paper);
-        let ratio_dark = craft_theme::contrast_ratio(craft_theme::Rgba::from(ink_dark.egui()), craft_theme::Rgba::from(dark_paper.0));
-        assert!(ratio_dark >= 4.5, "high contrast icon ink on dark paper reaches 4.5:1: {ratio_dark}");
-    });
+    let mut inks = Vec::new();
+    for paper in [Color32::from_rgb(0xff, 0xe0, 0x66), Color32::from_rgb(0x18, 0x18, 0x1b), Color32::from_rgb(0x2f, 0x6b, 0xdf)] {
+        let fill = craft_ui::style::DataColor::new(paper);
+        for (mode, contrast) in [(Mode::Light, Contrast::Standard), (Mode::Dark, Contrast::Standard), (Mode::Dark, Contrast::High)] {
+            let tokens = tokens(mode, contrast);
+            with_cx(&ctx, &tokens, Variant::SECONDARY, ControlSize::Md, |cx| {
+                let ink = Rgba::from(cx.ink_on(fill).egui());
+                let ratio = craft_theme::contrast_ratio(ink, Rgba::from(paper));
+                assert!(ratio >= 4.5, "{mode:?} {contrast:?}: ink on {paper:?} reads: {ratio:.2}:1");
+                inks.push((paper, ink));
+            });
+        }
+    }
+    for pair in inks.windows(2).filter(|pair| pair[0].0 == pair[1].0) {
+        assert_eq!(pair[0].1, pair[1].1, "the ink on {:?} is the same in every mode and contrast", pair[0].0);
+    }
 }
 
 /// A small tool palette keeps its square corners and a shorter shadow than a floating window.

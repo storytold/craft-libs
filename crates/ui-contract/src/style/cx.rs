@@ -305,32 +305,11 @@ impl<'a> StyleCx<'a> {
         StyleColor(egui_color(color))
     }
 
-    /// The ink for text on a user colour: the higher-contrast of `text.normal` and `text.on_accent_fill` on the fill,
-    /// pushed to the contrast the text needs.
+    /// The ink for text and icons on a colour the user or the data chose: white or black, whichever reads better on it,
+    /// as a theme derives text on its solid fills. No theme colour enters it, so a label chip, avatar or node header
+    /// looks the same under every theme, and its ink reaches the text minimum wherever any ink can.
     pub fn ink_on(&self, fill: DataColor) -> StyleColor {
-        let fill = Rgba::from(fill.0);
-        let text = &self.tokens.color.text;
-        let start = if craft_theme::contrast_ratio(text.on_accent_fill, fill) > craft_theme::contrast_ratio(text.normal, fill) {
-            text.on_accent_fill
-        } else {
-            text.normal
-        };
-        self.color(craft_theme::ensure_contrast(start, fill, craft_theme::text_contrast_min(self.contrast())))
-    }
-
-    /// The ink for icons and non-text on a user colour, pushed to the non-text contrast it needs.
-    ///
-    /// The fill picks the higher-contrast of `text.normal` and `text.on_accent_fill`, and that colour is adjusted to the
-    /// non-text minimum: 3.0 in standard contrast, 4.5 in high contrast.
-    pub fn icon_ink_on(&self, fill: DataColor) -> StyleColor {
-        let fill = Rgba::from(fill.0);
-        let text = &self.tokens.color.text;
-        let start = if craft_theme::contrast_ratio(text.on_accent_fill, fill) > craft_theme::contrast_ratio(text.normal, fill) {
-            text.on_accent_fill
-        } else {
-            text.normal
-        };
-        self.color(craft_theme::ensure_contrast(start, fill, craft_theme::non_text_contrast_min(self.contrast())))
+        self.color(craft_theme::extreme_ink([Rgba::from(fill.0)]))
     }
 
     /// The ink of a glyph or label in `hue` on the surface `on`, pushed to the contrast the text needs: the one path for

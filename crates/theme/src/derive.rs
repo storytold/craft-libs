@@ -523,8 +523,7 @@ fn shifted(base: Rgba, from: Rgba, to: Rgba, text: Rgba, min: f64) -> Rgba {
 
 /// White or black, whichever has the higher lowest ratio on `solids`.
 fn best_extreme(c: &ColorTokens, solids: &[ColorToken]) -> Rgba {
-    let worst = |e: Rgba| solids.iter().map(|&s| contrast_ratio(e, bg_color(c, Bg::Token(s)))).fold(f64::INFINITY, f64::min);
-    if worst(Rgba::WHITE) >= worst(Rgba::BLACK) { Rgba::WHITE } else { Rgba::BLACK }
+    crate::contrast::extreme_ink(solids.iter().map(|&s| bg_color(c, Bg::Token(s))))
 }
 
 /// Linear interpolation in OKLab, opaque.
