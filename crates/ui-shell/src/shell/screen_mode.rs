@@ -156,16 +156,29 @@ impl ScreenModeCommands {
     }
 }
 
+/// What a pass of [`ScreenModeFollow::follow`] goes by besides the binding.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FollowBy {
+    /// Whether the shell brings its window to the mode (not an embedded shell).
+    pub(super) os: bool,
+    /// The modes the cycle commands step through.
+    pub(super) set: ScreenModeSet,
+    /// The mode a page holds the window in while it shows, without writing the binding.
+    pub(super) held: Option<ScreenMode>,
+}
+
 /// The shell's record of how its window follows the screen mode, kept between passes.
 ///
-/// The window is brought to the mode in one pass, with the actions of [`sequence`]; the shell acts whenever the
-/// bound mode and the mode last applied differ in full screen, whoever wrote the bound mode (the F key, a menu
-/// command, an app writing Standard on Escape). When the OS leaves full screen on its own (the macOS green button),
-/// the mode follows it back to Standard.
+/// A hold brings the window to its target without writing the bound mode, so hiding a presentation restores the
+/// user's window mode. An OS exit releases the hold and keeps the window in Standard until the hold ends, without
+/// writing the binding. Without a hold, an OS exit writes Standard. The actions of [`sequence`] bring the window to its target
+/// in one pass, whoever wrote the binding (the F key, a menu command, an app writing Standard on Escape).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct ScreenModeFollow {
     /// The mode last sent to the window.
     applied: ScreenMode,
+    /// An OS exit releases a held mode until the hold ends.
+    released: bool,
     /// The window was in OS full screen in the last pass that had its facts.
     os_full: bool,
     /// The window was maximized when it went to full screen, and returns to it on Windows.
@@ -173,19 +186,19 @@ pub(super) struct ScreenModeFollow {
 }
 
 impl ScreenModeFollow {
-    /// Reads the mode from `bind` and applies this pass's screen-mode commands. With `os`, follows the OS window and
-    /// brings it to the mode; an embedded shell passes false and its mode only changes what its own region shows.
-    /// Writes the mode back under `name` when this pass changed it. Returns the mode and whether it differs from the mode
-    /// the last pass applied, whoever wrote it.
+    /// Reads `bind` and drains only the commands delivered to this pass; a second pass does not replay them.
+    /// With `by.os`, brings the window to `by.held` or the bound mode; an embedded shell only changes its own region.
+    /// A hold never writes the binding; an OS exit keeps its target at Standard until `held` is None. Writes a changed bound mode
+    /// under `name`. Returns that bound mode and whether the window target differs from the last applied target.
     pub(super) fn follow(
         &mut self,
         ctx: &Context,
         cx: &mut BodyCx<'_>,
         mut bind: BindMut<'_, ScreenMode>,
         name: Arc<str>,
-        os: bool,
-        set: ScreenModeSet,
+        by: FollowBy,
     ) -> (ScreenMode, bool) {
+        let FollowBy { os, set, held } = by;
         let before = match bind.read(cx) {
             Some(Mixed::Same(held)) => held,
             _ => ScreenMode::default(),
@@ -195,20 +208,27 @@ impl ScreenModeFollow {
         while let Some((command, _)) = cx.take_command::<ScreenModeCommands>() {
             mode = command.apply(mode, set);
         }
-        if os {
-            mode = self.follow_window(ctx, mode);
+        if held.is_none() {
+            self.released = false;
         }
-        self.applied = mode;
+        let mut target = if self.released { ScreenMode::Standard } else { held.unwrap_or(mode) };
+        if os {
+            target = self.follow_window(ctx, target, held.is_some());
+            if held.is_none() {
+                mode = target;
+            }
+        }
+        self.applied = target;
         if mode != before {
             let event = EditEvent::set(Mixed::Same(before), mode, name, None);
             let _ = bind.write(cx, &event);
         }
-        (mode, mode != last)
+        (mode, target != last)
     }
 
-    /// Follows the OS window out of full screen and sends the actions that bring it to `mode`. Returns the mode the
-    /// window is in.
-    fn follow_window(&mut self, ctx: &Context, mut mode: ScreenMode) -> ScreenMode {
+    /// An OS exit selects Standard as the window target, releasing an active hold without writing its binding.
+    /// Sends the actions that bring the window to the target, keeping its maximized state through a full-screen hold.
+    fn follow_window(&mut self, ctx: &Context, mut target: ScreenMode, held: bool) -> ScreenMode {
         let host = WindowHost::of(ctx);
         let viewport = pass::current_viewport(ctx);
         let state = host.facts(viewport).map(|facts| facts.state);
@@ -216,20 +236,25 @@ impl ScreenModeFollow {
             let in_full_screen = state == WindowState::Fullscreen;
             let left = self.os_full && !in_full_screen;
             self.os_full = in_full_screen;
-            if left && mode.is_full_screen() && self.applied.is_full_screen() {
-                mode = ScreenMode::Standard;
-                self.applied = mode;
+            if left && target.is_full_screen() && self.applied.is_full_screen() {
+                if held && !self.released {
+                    self.released = true;
+                    target = ScreenMode::Standard;
+                } else if !held {
+                    target = ScreenMode::Standard;
+                }
+                self.applied = ScreenMode::Standard;
             }
         }
-        if mode.is_full_screen() != self.applied.is_full_screen() {
+        if target.is_full_screen() != self.applied.is_full_screen() {
             let keep_apart = os_of(ctx) == Os::Windows;
-            let (actions, was_maximized) = sequence(keep_apart, state.unwrap_or(WindowState::Normal), self.was_maximized, mode.is_full_screen());
+            let (actions, was_maximized) = sequence(keep_apart, state.unwrap_or(WindowState::Normal), self.was_maximized, target.is_full_screen());
             self.was_maximized = was_maximized;
             for action in actions {
                 host.act(viewport, action);
             }
         }
-        mode
+        target
     }
 }
 

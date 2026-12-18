@@ -211,6 +211,11 @@ pub struct Scene {
     /// for a shadows-only material.
     pub indices: Vec<u32>,
     pub opaque_count: u32,
+    /// The part ID of each triangle, in the order of [`Scene::indices`]: one per three indices.
+    /// [`crate::try_render_with_aux`] reports it for the surface of each pixel, and a triangle cut
+    /// by clipping keeps its ID. Any value but [`NO_PART`] is an ID, 0 included. The renderers
+    /// without auxiliary outputs do not read it, and it may be empty for them.
+    pub part_ids: Vec<u32>,
     pub materials: Vec<Material>,
     pub textures: Vec<TexInfo>,
     pub texels: Vec<[f32; 4]>,
@@ -221,6 +226,139 @@ pub struct Scene {
     pub ambient: [f32; 3],
     /// Shading inputs and outputs are linear (no sRGB conversion needed).
     pub linear_io: bool,
+}
+
+/// The part ID of a pixel with no surface; [`Scene::part_ids`] may not hold it.
+pub const NO_PART: u32 = u32::MAX;
+
+/// Checks what the auxiliary outputs need beyond [`validate`]: one part ID per triangle, none of
+/// them [`NO_PART`], and, when the scene has a triangle, a view whose upper-left 3 × 3 (the
+/// transform of normals) is invertible.
+pub(crate) fn validate_aux(s: &Scene) -> Result<(), RenderError> {
+    let expected = s.indices.len() / 3;
+    if s.part_ids.len() != expected {
+        return Err(RenderError::BadPartIdCount { expected, found: s.part_ids.len() });
+    }
+    if let Some(i) = s.part_ids.iter().position(|&p| p == NO_PART) {
+        return Err(RenderError::ReservedPartId(i));
+    }
+    if expected == 0 {
+        return Ok(());
+    }
+    if det_sign3(&s.view).is_none() {
+        return Err(RenderError::BadTransform);
+    }
+    Ok(())
+}
+
+/// Sums products using an exact expansion, barring overflow and underflow.
+pub(crate) fn sum_of_products<const N: usize>(terms: [(f64, f64); N]) -> f64 {
+    product_expansion(terms).sum()
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ProductExpansion<const N: usize> {
+    storage: [[f64; 2]; N],
+    len: usize,
+}
+
+impl<const N: usize> ProductExpansion<N> {
+    pub(crate) fn terms(&self) -> &[f64] {
+        &self.storage.as_flattened()[..self.len]
+    }
+
+    pub(crate) fn sum(&self) -> f64 {
+        self.terms().iter().fold(0.0, |sum, &x| sum + x)
+    }
+
+    pub(crate) fn negated(mut self) -> Self {
+        for x in &mut self.storage.as_flattened_mut()[..self.len] {
+            *x = -*x;
+        }
+        self
+    }
+}
+
+/// The exact expansion terms of a sum of products, barring overflow and underflow.
+pub(crate) fn product_expansion<const N: usize>(terms: [(f64, f64); N]) -> ProductExpansion<N> {
+    let mut storage = [[0.0f64; 2]; N];
+    let e = storage.as_flattened_mut();
+    let mut len = 0;
+    for (x, y) in terms {
+        if x == 0.0 || y == 0.0 {
+            continue;
+        }
+        let hi = x * y;
+        for part in [hi, x.mul_add(y, -hi)] {
+            if part == 0.0 {
+                continue;
+            }
+            let (used, q) = grow_expansion(&mut e[..len], part);
+            len = used;
+            if q != 0.0 {
+                e[len] = q;
+                len += 1;
+            }
+        }
+    }
+    // The components do not overlap and grow in magnitude.
+    ProductExpansion { storage, len }
+}
+
+/// Adds a nonzero component with exact two-sums, returning the nonzero prefix and final component.
+fn grow_expansion(e: &mut [f64], mut q: f64) -> (usize, f64) {
+    let mut len = 0;
+    for i in 0..e.len() {
+        let c = e[i];
+        let sum = q + c;
+        let bv = sum - q;
+        let err = (q - (sum - bv)) + (c - bv);
+        if err != 0.0 {
+            e[len] = err;
+            len += 1;
+        }
+        q = sum;
+    }
+    (len, q)
+}
+
+/// The sign of an exact sum of products, barring overflow and underflow. Zero terms are omitted.
+pub(crate) fn product_expansion_sign(terms: impl IntoIterator<Item = (f64, f64)>) -> f64 {
+    let mut e = Vec::new();
+    for (x, y) in terms {
+        if x == 0.0 || y == 0.0 {
+            continue;
+        }
+        let hi = x * y;
+        for part in [hi, x.mul_add(y, -hi)] {
+            if part == 0.0 {
+                continue;
+            }
+            let (len, q) = grow_expansion(&mut e, part);
+            e.truncate(len);
+            if q != 0.0 {
+                e.push(q);
+            }
+        }
+    }
+    e.last().map_or(0.0, |x| x.signum())
+}
+
+/// The sign of the determinant of the upper-left 3 × 3 of `m` (1 or −1), or `None` when the
+/// determinant is 0 or an entry is not finite. The sign is exact: each of the six terms of the
+/// expansion is an `f32` times an exact `f64` product of two `f32`s, summed with
+/// [`sum_of_products`]. Rounded arithmetic can cancel an invertible matrix to 0 or leave a
+/// singular one nonzero.
+pub(crate) fn det_sign3(m: &[[f32; 4]]) -> Option<f64> {
+    let a = |r: usize, c: usize| m.get(r).map_or(f64::NAN, |row| f64::from(row[c]));
+    if !(0..3).all(|r| (0..3).all(|c| a(r, c).is_finite())) {
+        return None;
+    }
+    // Exact: two 24-bit significands fit an f64's 53.
+    let terms = [(0, 1, 2, 1.0), (0, 2, 1, -1.0), (1, 0, 2, -1.0), (1, 2, 0, 1.0), (2, 0, 1, 1.0), (2, 1, 0, -1.0)]
+        .map(|(i, j, k, s)| (s * a(0, i), a(1, j) * a(2, k)));
+    let det = sum_of_products(terms);
+    (det != 0.0 && det.is_finite()).then_some(if det < 0.0 { -1.0 } else { 1.0 })
 }
 
 fn finite<const N: usize>(v: &[f32; N]) -> bool {
@@ -261,14 +399,7 @@ fn validate_indices(s: &Scene, limits: &Limits) -> Result<(), RenderError> {
     if opaque > len || !opaque.is_multiple_of(3) {
         return Err(RenderError::BadOpaqueCount { opaque: s.opaque_count, len });
     }
-    let count = (len / 3) as u64;
-    if count > limits.max_triangles {
-        return Err(RenderError::TooManyTriangles { count, limit: limits.max_triangles });
-    }
-    let vertices = s.vertices.len() as u64;
-    if vertices > limits.max_vertices {
-        return Err(RenderError::TooManyVertices { count: vertices, limit: limits.max_vertices });
-    }
+    limits.check_geometry((len / 3) as u64, s.vertices.len() as u64)?;
     if let Some((position, &index)) = s.indices.iter().enumerate().find(|(_, i)| **i as usize >= s.vertices.len()) {
         return Err(RenderError::BadIndex { position, index });
     }
@@ -407,5 +538,63 @@ fn validate_shadows(s: &Scene) -> Result<(), RenderError> {
     match s.shadow_texels.iter().position(|t| t.is_nan()) {
         Some(i) => Err(RenderError::BadShadowTexel(i)),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Light, Scene, det_sign3, validate_aux, validate_lights};
+    use crate::{Limits, RenderError};
+
+    #[test]
+    fn every_light_kind_rejects_unknown_falloff() {
+        let light = Light {
+            kind: 0,
+            pos: [0.0; 3],
+            dir: [0.0, 0.0, -1.0],
+            color: [1.0; 3],
+            cos_inner: 1.0,
+            cos_outer: 0.0,
+            falloff: 3,
+            radius: 0.0,
+            falloff_distance: 0.0,
+            shadow: -1,
+            shadow_darkness: 0.0,
+            shadow_diffusion: 0.0,
+        };
+        let mut s = Scene { lights: vec![light], ..Scene::default() };
+        let limits = Limits::default();
+        for kind in [0, 1, 2] {
+            s.lights[0].kind = kind;
+            assert!(matches!(validate_lights(&s, &limits), Err(RenderError::BadLight(0))));
+            for falloff in 0..=2 {
+                s.lights[0].falloff = falloff;
+                assert!(validate_lights(&s, &limits).is_ok());
+            }
+            s.lights[0].falloff = 3;
+        }
+    }
+
+    fn with_view(rows: [[f32; 3]; 3]) -> Scene {
+        let [a, b, c] = rows.map(|r| [r[0], r[1], r[2], 0.0]);
+        let view = [a, b, c, [0.0, 0.0, 0.0, 1.0]];
+        Scene { indices: vec![0, 1, 2], part_ids: vec![0], view, ..Scene::default() }
+    }
+
+    #[test]
+    fn a_view_whose_determinant_terms_cancel_is_still_invertible() {
+        let e = 2f32.powi(-30);
+        let cancel = with_view([[1.0, 1.0, 0.0], [1.0, 1.0, e], [0.0, e, 1.0]]);
+        assert!(validate_aux(&cancel).is_ok());
+        // The determinant is −2^-60.
+        assert_eq!(det_sign3(&cancel.view), Some(-1.0));
+        assert!(validate_aux(&with_view([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])).is_ok());
+        let dup = validate_aux(&with_view([[1.0, 2.0, 3.0], [1.0, 2.0, 3.0], [0.0, 0.0, 1.0]]));
+        assert!(matches!(dup, Err(RenderError::BadTransform)), "{dup:?}");
+        // Rounded elimination leaves a nonzero pivot here: 1/49 × 49 rounds below 1.
+        let scaled = validate_aux(&with_view([[49.0, 49.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 1.0]]));
+        assert!(matches!(scaled, Err(RenderError::BadTransform)), "{scaled:?}");
+        assert_eq!(det_sign3(&with_view([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]).view), Some(-1.0));
+        assert_eq!(det_sign3(&with_view([[2.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 0.5]]).view), Some(1.0));
     }
 }

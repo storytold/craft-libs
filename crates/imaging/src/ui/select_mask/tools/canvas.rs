@@ -1,14 +1,13 @@
 //! The Select and Mask canvas tool: the gesture state, the edits it builds and the `CanvasTool` impl.
 
 use craft_behavior::geometry::draft::{DraftEvent, DraftKind, DraftPoint, DraftReach, OutlineDraft};
-use craft_behavior::geometry::turn_to_45;
 use craft_behavior::kurbo::Point;
 use craft_behavior::{CancelReason, Cursor, CursorBadge, CursorIcon, GestureId, PaintedCursor, PointerButton};
 use craft_keymap::Mods;
 use craft_ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::canvas_controls::CanvasControlWords;
 use craft_ui::canvas_controls::brush::{
-    BrushCursor, BrushCursorOptions, BrushDimensions, BrushLevel, BrushResize, BrushResizeOptions, BrushTip, PaintingCursor,
+    BrushCursor, BrushCursorOptions, BrushDimensions, BrushLevel, BrushResize, BrushResizeOptions, BrushTip, PaintingCursor, ResizeAxes, ResizeChords,
 };
 use craft_ui::primitives::{Draw, PaintShape};
 use egui::Pos2;
@@ -234,7 +233,7 @@ fn build(tool: SelectMaskTool, options: &SelectMaskToolOptions, add: bool, point
 /// - **Object Selection**: a click, or a drag shorter than 4 screen points, picks the object under
 ///   the press (`ObjectTarget::Point`); a longer drag gives `ObjectTarget::Rect` from the press
 ///   to the release.
-/// - **Brush resize**: Alt + right-drag or Control + Alt + drag ([`BrushResize`] with
+/// - **Brush resize**: Alt + right-drag or Control + Alt + drag ([`ResizeChords::AltDrag`]; [`BrushResize`] with
 ///   `BrushLevel::Hardness` for the Brush; the size only for the others, `max_diameter` 5000).
 /// - Paint: the stroke as discs while the gesture is open, the outline and rectangle as marching ants, the polygon
 ///   with its rubber band; the brush outline is the pointer (`BrushCursor`). The resize preview is a canvas control
@@ -288,23 +287,21 @@ impl SelectMaskCanvasTool<'_> {
         }
     }
 
-    /// The resize's readout beside the pointer. Only the Brush has a hardness to show.
+    /// The resize's readout beside the circle's centre. Only the Brush has a hardness to show.
     fn resize_readout(&self, cx: &mut ToolContext<'_>) {
         if self.tool != SelectMaskTool::Brush {
             return;
         }
         let rows = self.canvas.resize.readout_rows(&cx.units(), &cx.words::<CanvasControlWords>());
-        if !rows.is_empty() {
-            cx.hud(rows);
-        }
+        self.canvas.resize.show_readout(cx, rows);
     }
 
-    fn begin_resize(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+    fn begin_resize(&mut self, pointer: &ToolPointer, axes: ResizeAxes, cx: &mut ToolContext<'_>) -> ToolAction {
         // pc: crates/ui-egui/src/tools/brush_resize.rs:71 `pointer` (Down).
         let Some(space) = cx.space() else { return ToolAction::Ignored };
         let options = BrushResizeOptions::new(*BrushSizes::RANGE.end()).level(BrushLevel::Hardness);
         let start = BrushDimensions::new(self.options.sizes.get(self.tool), self.level());
-        if self.canvas.resize.begin(&space.view, pointer.pos, start, &options).is_none() {
+        if self.canvas.resize.begin(&space.view, pointer.pos, axes, start, &options).is_none() {
             return ToolAction::Ignored;
         }
         self.canvas.resize_start = Some((start.diameter, self.options.hardness));
@@ -385,7 +382,7 @@ impl CanvasTool for SelectMaskCanvasTool<'_> {
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
         // The brush resize chord's secondary button is the brushes' only (a plain right-click stays
         // the canvas menu's).
-        if self.tool.brushes() { BrushResize::takes(button, mods) } else { button == PointerButton::Primary }
+        if self.tool.brushes() { ResizeChords::AltDrag.takes(button, mods) } else { button == PointerButton::Primary }
     }
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
@@ -395,8 +392,10 @@ impl CanvasTool for SelectMaskCanvasTool<'_> {
         if !tool.edits() {
             return ToolAction::Ignored;
         }
-        if tool.brushes() && BrushResize::chord(pointer.button, pointer.mods) {
-            return self.begin_resize(pointer, cx);
+        if tool.brushes()
+            && let Some(axes) = ResizeChords::AltDrag.axes(pointer.button, pointer.mods)
+        {
+            return self.begin_resize(pointer, axes, cx);
         }
         let doc = space.view.to_doc(pointer.pos);
         if tool == SelectMaskTool::PolygonalLasso {
@@ -416,7 +415,7 @@ impl CanvasTool for SelectMaskCanvasTool<'_> {
         // pc: crates/ui-egui/src/dialogs/select_mask_ui.rs:620 `extend`.
         let Some(space) = cx.space() else { return };
         if self.canvas.resize.active() {
-            if let Some(step) = self.canvas.resize.track(&space.view, pointer.pos) {
+            if let Some(step) = self.canvas.resize.track(&space.view, pointer.pos, pointer.mods) {
                 self.apply_resize(step.dimensions);
             }
             self.resize_readout(cx);
@@ -439,7 +438,7 @@ impl CanvasTool for SelectMaskCanvasTool<'_> {
         // `end_gesture`.
         let Some(space) = cx.space() else { return };
         if self.canvas.resize.active() {
-            if let Some(step) = self.canvas.resize.finish(&space.view, pointer.pos) {
+            if let Some(step) = self.canvas.resize.finish(&space.view, pointer.pos, pointer.mods) {
                 self.apply_resize(step.dimensions);
             }
             self.canvas.resize_start = None;
@@ -472,13 +471,8 @@ impl CanvasTool for SelectMaskCanvasTool<'_> {
         // polygon's rubber band).
         let Some(space) = cx.space() else { return };
         let Some(draft) = self.canvas.polygon.as_mut() else { return };
-        let mut at = DraftPoint::new(space.view.to_doc(pointer.pos), pointer.mods, space.view.zoom);
-        if pointer.mods.shift
-            && !pointer.mods.alt
-            && let Some(&last) = draft.points().last()
-        {
-            at.at = turn_to_45(last, at.at);
-        }
+        // The draft applies Shift's step itself, as it does for the press.
+        let at = DraftPoint::new(space.view.to_doc(pointer.pos), pointer.mods, space.view.zoom);
         if draft.hover(at).is_some() {
             cx.request_repaint();
         }

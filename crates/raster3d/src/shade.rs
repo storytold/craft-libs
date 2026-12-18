@@ -530,7 +530,8 @@ fn attenuation(l: &Light, p: [f32; 3], to_l: [f32; 3], dist: f32) -> f32 {
     };
     let _ = p;
     if l.kind == 1 {
-        let cos_a = dot(scale(to_l, -1.0), l.dir).clamp(-1.0, 1.0);
+        // Validation accepts an axis within 0.001 of unit length; the cone test normalizes it.
+        let cos_a = dot(scale(to_l, -1.0), norm(l.dir)).clamp(-1.0, 1.0);
         k *= if cos_a >= l.cos_inner {
             1.0
         } else if cos_a <= l.cos_outer {
@@ -684,7 +685,7 @@ fn shadow_only(s: &Scene, m: &Material, f: &Frag, alpha: f32) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
-    use super::{mix_levels, norm_dir, shadow_coord, shadow_factor, sub_f64, to_light};
+    use super::{attenuation, mix_levels, norm_dir, shadow_coord, shadow_factor, sub_f64, to_light};
     use crate::scene::{Light, ShadowMap};
 
     #[test]
@@ -742,6 +743,57 @@ mod tests {
                 assert_eq!(actual, expected, "ortho {ortho}, normal {normal:?}");
             }
         }
+    }
+
+    fn point_light(pos: [f32; 3], falloff: u32, radius: f32) -> Light {
+        Light {
+            kind: 2,
+            pos,
+            dir: [0.0, 0.0, 1.0],
+            color: [1.0; 3],
+            cos_inner: 1.0,
+            cos_outer: 1.0,
+            falloff,
+            radius,
+            falloff_distance: 0.0,
+            shadow: -1,
+            shadow_darkness: 0.0,
+            shadow_diffusion: 0.0,
+        }
+    }
+
+    #[test]
+    fn a_light_difference_that_overflows_f32_is_taken_in_f64() {
+        let l = point_light([2e38, 0.0, 0.0], 0, 0.0);
+        let (d, len) = to_light(&l, [-2e38, 0.0, 0.0]);
+        assert_eq!(d, [1.0, 0.0, 0.0]);
+        assert!(len.is_infinite() || len > 3e38, "{len}");
+    }
+
+    #[test]
+    fn a_spot_axis_short_of_unit_length_lights_a_receiver_on_its_axis() {
+        // Validation accepts an axis of length 0.9995; a receiver on the axis is inside a narrow cone.
+        let unit = Light { kind: 1, pos: [0.0; 3], cos_inner: 0.9999, cos_outer: 0.9999, ..point_light([0.0; 3], 0, 0.0) };
+        let short = Light { dir: [0.0, 0.0, 0.9995], ..unit };
+        let p = [0.0, 0.0, 10.0];
+        for l in [unit, short] {
+            let (to_l, dist) = to_light(&l, p);
+            assert_eq!(attenuation(&l, p, to_l, dist), 1.0, "axis {:?}", l.dir);
+        }
+    }
+
+    #[test]
+    fn an_overflowing_perspective_denominator_compares_like_a_scaled_down_receiver() {
+        // Scaling the receiver, its depth and the texels by 2^126 keeps every ratio, but
+        // focal × z overflows f32 at that scale.
+        let view = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let m = ShadowMap { view, focal: 4.0, ortho: false, size: 16, offset: 0, bias: 0.0, radius: 0.0 };
+        let ng = [0.6, 0.0, -0.8];
+        let k = f32::from_bits(253 << 23); // 2^126
+        let small = shadow_factor(&m, &vec![0.95; 256], [0.0, 0.0, 1.0], ng, 1.0);
+        let big = shadow_factor(&m, &vec![0.95 * k; 256], [0.0, 0.0, k], ng, 1.0);
+        assert!(small > 0.0 && small < 1.0, "{small}");
+        assert!((big - small).abs() < 1e-6, "{big} vs {small}");
     }
 
     #[test]

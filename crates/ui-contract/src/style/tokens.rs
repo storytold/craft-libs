@@ -70,6 +70,21 @@ impl UiTokens {
         UiTokens { key: content_key(&tokens, &groups, contrast, density, icons), tokens, groups, contrast, density, icons }
     }
 
+    /// The set a message box reads in (`ThemeScope::message_box`): its body, strong body and label text at the message
+    /// text's size (`typography.message_body`), its heading in the message title's style (`typography.message_title`)
+    /// and its footer buttons `size.dialog.message_button` high. Every other token is this set's.
+    pub(crate) fn message_box(&self) -> Self {
+        let mut tokens = (*self.tokens).clone();
+        let t = &mut tokens.typography;
+        let body = t.message_body;
+        t.body = body;
+        t.body_strong = craft_theme::TypeStyle { size: body.size, line_height: body.line_height, ..t.body_strong };
+        t.label = craft_theme::TypeStyle { size: body.size, line_height: body.line_height, ..t.label };
+        t.heading = t.message_title;
+        tokens.size.dialog.button_height = tokens.size.dialog.message_button;
+        Self::with_icons(Arc::new(tokens), self.contrast, self.density, self.icons)
+    }
+
     /// The icon set SVG icons are drawn from.
     pub(crate) fn icons(&self) -> IconSet {
         self.icons

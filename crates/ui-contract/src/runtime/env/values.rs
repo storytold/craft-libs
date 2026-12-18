@@ -71,6 +71,19 @@ impl Default for AltCodePages {
     }
 }
 
+/// The digits that start an Alt code on Windows and Linux when typed with Alt held.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AltCodeKeys {
+    /// The keypad digits and the top-row digits.
+    #[default]
+    AllDigits,
+    /// The keypad digits only, the ones Windows composes codes from. A top-row Alt+digit stays a key press: the app's
+    /// shortcuts can take it, and a focused text field types the digit's own text. A keypad digit starts or extends a
+    /// code also when a chord of the key target or a capture (`keys::capture`) claims its Alt+digit.
+    Keypad,
+}
+
 /// The motion mode in effect, carried in `Env.motion`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -187,4 +200,23 @@ pub enum PaneEdge {
     Top,
     /// The bottom edge.
     Bottom,
+}
+
+/// The screen rect the popups opened in an env are contained in, and the popups opened from those: the menus of a menu
+/// bar stay below the bar. `None`, the root's, lets popups take the whole safe rect.
+#[derive(Clone, Copy, Debug, Default, PartialEq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub struct PopupRegion(pub Option<egui::Rect>);
+
+impl PopupRegion {
+    /// Popups contained in `region`; `None` lets them take the whole safe rect.
+    pub fn new(region: Option<egui::Rect>) -> Self {
+        PopupRegion(region)
+    }
+}
+
+impl crate::runtime::env::EnvValue for PopupRegion {
+    fn root() -> Self {
+        PopupRegion(None)
+    }
 }

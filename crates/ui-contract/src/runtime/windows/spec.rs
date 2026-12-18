@@ -14,9 +14,12 @@ pub enum WindowLevel {
     #[default]
     Normal,
     /// A palette: above the app's other windows while the app is active, an ordinary window while an app-modal layer
-    /// in another window blocks it, and an ordinary window (behind other apps' windows on Windows) once none of the
+    /// in another window blocks it, and behind other apps' windows (an ordinary window on macOS) once none of the
     /// app's windows has focus, so it stays shown without covering other apps or the modal. Hidden while the main
-    /// window is minimized, except on macOS, where the app stays active and its palettes stay.
+    /// window is minimized, except on macOS, where the app stays active and its palettes stay. A palette other than a
+    /// document window also hides while the main window shows an app-modal layer, or a popup over the palette's window;
+    /// a document window stays shown, and stands as an ordinary window under the modal like any palette, so the modal
+    /// is not covered.
     Palette,
     /// Above every other window.
     AlwaysOnTop,
@@ -47,15 +50,16 @@ pub(super) struct Standing {
 impl WindowLevel {
     /// How `viewport`'s window at this level stands while the app is in `app`, on `os`. An inactive app's palette goes
     /// behind other apps' windows: on Windows `Normal` puts a window in front of every window that is not topmost, the
-    /// activated app's included, so the palette goes to the bottom. A palette blocked by a modal stands as an ordinary
-    /// window, so the modal's window can be raised above it.
+    /// activated app's included, and an X11 window manager that keeps a window's place in the stack when it leaves the
+    /// topmost layer leaves it in front of the activated app, so the palette goes to the bottom on both. A palette
+    /// blocked by a modal stands as an ordinary window, so the modal's window can be raised above it.
     pub(super) fn standing(self, viewport: ViewportId, app: AppState, os: Os) -> Standing {
         let palette = self == WindowLevel::Palette;
         let lowered = palette && !app.away && app.modal.is_some_and(|modal| modal != viewport);
         let level = match self {
             WindowLevel::Normal => egui::WindowLevel::Normal,
             WindowLevel::AlwaysOnTop => egui::WindowLevel::AlwaysOnTop,
-            WindowLevel::Palette if app.away && os == Os::Windows => egui::WindowLevel::AlwaysOnBottom,
+            WindowLevel::Palette if app.away && os != Os::Mac => egui::WindowLevel::AlwaysOnBottom,
             WindowLevel::Palette if app.away || lowered => egui::WindowLevel::Normal,
             WindowLevel::Palette => egui::WindowLevel::AlwaysOnTop,
         };
@@ -93,20 +97,28 @@ pub struct WindowSpec {
     /// Whether an Escape nothing in the window takes is the Cancel of the window it was opened from (a dock window's):
     /// no component, layer, capture or app widget of the window, and no reader of its intents.
     pub hands_on_cancel: bool,
+    /// Whether the window opens in an OS window of its own also from a full-screen or Wayland-maximized window
+    /// ([`over_full_screen`](Self::over_full_screen)).
+    pub over_full_screen: bool,
+    /// Whether the window is transparent where its content draws nothing, as around a popup's rounded frame.
+    pub transparent: bool,
 }
 
 impl WindowSpec {
     /// A tool window (a native dock window): its own title row in place of the OS title bar
-    /// (`craft_window::policy::tool_frame`), no caption buttons, a palette level, no taskbar entry.
+    /// (`craft_window::policy::tool_frame`), no caption buttons, a palette level, no taskbar entry. On Windows it has
+    /// the [tool-window style](https://learn.microsoft.com/en-us/windows/win32/winmsg/extended-window-styles), which
+    /// also keeps it out of Alt-Tab, while it has no taskbar entry.
     pub fn tool() -> Self {
         WindowSpec { kind: WindowKind::Tool, level: WindowLevel::Palette, taskbar: false, ..Self::dialog() }
     }
 
     /// A popup window: a layer opened from a palette window (a flyout, menu or tooltip) in an OS window of its own. It
     /// has no frame, no taskbar entry and a palette level, and appears once its first pass ran, at the size and place
-    /// its layer took in that pass.
+    /// its layer took in that pass. The window is transparent outside the layer's frame, so its rounded corners show
+    /// the windows behind.
     pub fn popup() -> Self {
-        WindowSpec { chrome: Some(WindowChrome::Integrated), shown_after_first_paint: true, ..Self::tool() }
+        WindowSpec { chrome: Some(WindowChrome::Integrated), shown_after_first_paint: true, transparent: true, ..Self::tool() }
     }
 
     /// A document window with the installed decision's frame.
@@ -114,7 +126,8 @@ impl WindowSpec {
         WindowSpec { kind: WindowKind::Document, ..Self::dialog() }
     }
 
-    /// A dialog window with the installed decision's frame.
+    /// A dialog window with the installed decision's frame; on Linux, without an integrated decision, a tool window's
+    /// frame.
     pub fn dialog() -> Self {
         WindowSpec {
             kind: WindowKind::Dialog,
@@ -126,6 +139,8 @@ impl WindowSpec {
             takes_focus: true,
             passes_pointer: false,
             hands_on_cancel: false,
+            over_full_screen: false,
+            transparent: false,
         }
     }
 
@@ -203,15 +218,40 @@ impl WindowSpec {
         self.shown_after_first_paint = hidden_until_painted;
         self
     }
+
+    /// Sets whether the window opens in an OS window of its own also from a full-screen (or, on Wayland, maximized)
+    /// window, where a window otherwise shows as a layer in its opener: a window that stands beside a full-screen one,
+    /// as a presenter's window beside its show, usually on another display.
+    #[must_use]
+    pub fn over_full_screen(mut self, over_full_screen: bool) -> Self {
+        self.over_full_screen = over_full_screen;
+        self
+    }
+
+    /// Sets whether the window is transparent where its content draws nothing.
+    #[must_use]
+    pub fn transparent(mut self, transparent: bool) -> Self {
+        self.transparent = transparent;
+        self
+    }
 }
 
 /// The frame a window of `kind` gets: a tool window's own ([`tool_frame`]), whatever the main window has; any other
 /// the installed decision's. `None` for those while no decision is installed.
+///
+/// On Linux a dialog window whose main window has no integrated frame takes a tool window's frame too: its own title
+/// row moves it and its grips resize it. With the system's decorations it would show two title rows, the system's
+/// above its own.
 fn installed_frame(ctx: &Context, kind: WindowKind) -> Option<Frame> {
+    let os = os_of(ctx);
     if kind == WindowKind::Tool {
-        return Some(tool_frame(os_of(ctx), base_shell(ctx).runtime));
+        return Some(tool_frame(os, base_shell(ctx).runtime));
     }
-    shared(ctx, |shared| shared.root_frame.clone())
+    let root = shared(ctx, |shared| shared.root_frame.clone());
+    if kind == WindowKind::Dialog && os == Os::Linux && !matches!(root, Some(Frame::Integrated(_))) {
+        return Some(tool_frame(os, base_shell(ctx).runtime));
+    }
+    root
 }
 
 /// The chrome and caption buttons `spec` opens with: its own, else the frame for its kind, else the OS's frame.
