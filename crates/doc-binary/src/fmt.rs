@@ -339,7 +339,7 @@ fn change_tabs(p: &mut ParaProps, prl: &Prl) {
     p.tabs = Some(tabs);
 }
 
-/// A paragraph SHDOperand ([MS-DOC] §§2.9.247, 2.9.249). The outer `None` means an
+/// A paragraph SHDOperand ([MS-DOC] §2.9.249). The outer `None` means an
 /// invalid or unsupported operand, not an automatic fill. The model keeps a flat colour:
 /// solid uses the foreground, other supported patterns the background, as for table fills.
 fn paragraph_shading(op: &[u8]) -> Option<Option<Rgb>> {
@@ -357,7 +357,13 @@ fn paragraph_shading(op: &[u8]) -> Option<Option<Rgb>> {
     if !matches!(ipat, 0..=0x19 | 0x23..=0x3D) {
         return None;
     }
-    Some(if ipat == 1 { fore } else { back })
+    automatic_only_if_clear(if ipat == 1 { fore } else { back }, ipat)
+}
+
+/// A chosen automatic colour is an explicit no-fill only for the clear pattern, as in DOCX; other
+/// patterns with an automatic colour set nothing.
+fn automatic_only_if_clear(color: Option<Rgb>, ipat: u16) -> Option<Option<Rgb>> {
+    (color.is_some() || ipat == 0).then_some(color)
 }
 
 /// The older two-byte paragraph Shd80 ([MS-DOC] §2.9.248). All bits set is the
@@ -374,7 +380,7 @@ fn paragraph_shading80(op: &[u8]) -> Option<Option<Rgb>> {
     if fore > 16 || back > 16 || !matches!(ipat, 0..=0x19 | 0x23..=0x3D) {
         return None;
     }
-    Some(ico(if ipat == 1 { fore } else { back }))
+    automatic_only_if_clear(ico(if ipat == 1 { fore } else { back }), ipat)
 }
 
 /// Apply a paragraph-property sprm.

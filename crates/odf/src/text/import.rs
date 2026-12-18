@@ -339,8 +339,8 @@ fn turned_off(mut chr: craft_wordmodel::props::CharProps, off: [bool; 4]) -> cra
 }
 
 /// Give the document's style for paragraph kind `kind` the look the file gives its own: its text
-/// formatting, spacing, alignment and keep with next replace WordCraft's (a heading the file
-/// leaves black isn't blue). Its outline level and other settings stay.
+/// formatting, spacing, alignment, keep with next and background replace WordCraft's (a heading
+/// the file leaves black isn't blue). Its outline level and other settings stay.
 fn apply_look(doc: &mut Document, kind: model::Kind, look: &super::styles::ParaLook) {
     let id = match kind {
         model::Kind::Heading(n) => format!("Heading{}", n.clamp(1, 6)),

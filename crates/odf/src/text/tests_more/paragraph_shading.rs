@@ -206,3 +206,19 @@ fn review_paragraph_shading_invalid_background_keeps_inherited_color() {
         }
     }
 }
+
+#[test]
+fn review_paragraph_shading_later_default_without_background_keeps_earlier_one() {
+    let yellow = (Some(Rgb(0xf1, 0xcc, 0x45)), false);
+    let styles = format!(
+        r##"<office:document-styles {NS_T}><office:styles>
+<style:default-style style:family="paragraph"><style:paragraph-properties fo:background-color="#f1cc45"/><style:paragraph-properties fo:background-color="not-a-color"/><style:paragraph-properties/></style:default-style>
+<style:default-style style:family="paragraph"><style:paragraph-properties/></style:default-style>
+</office:styles></office:document-styles>"##
+    );
+    let content = format!(
+        r##"<office:document-content {NS_T}><office:body><office:text><text:p>document default</text:p></office:text></office:body></office:document-content>"##
+    );
+    let doc = import(&package(&content, Some(&styles))).unwrap();
+    assert_eq!(fills(&doc), [yellow]);
+}

@@ -253,64 +253,20 @@ impl PropCtx {
     /// Paragraph shading has a presence state in addition to its fixed color. In Word,
     /// paragraph nil is ignored (MS-OI29500 §2.1.553); invalid input is not automatic shading.
     fn paragraph_shading(&self, e: &El) -> Option<(Option<Rgb>, bool)> {
-        let val = e.attr("w:val")?;
-        if !matches!(
-            val,
-            "clear"
-                | "solid"
-                | "horzStripe"
-                | "vertStripe"
-                | "reverseDiagStripe"
-                | "diagStripe"
-                | "horzCross"
-                | "diagCross"
-                | "thinHorzStripe"
-                | "thinVertStripe"
-                | "thinReverseDiagStripe"
-                | "thinDiagStripe"
-                | "thinHorzCross"
-                | "thinDiagCross"
-                | "pct5"
-                | "pct10"
-                | "pct12"
-                | "pct15"
-                | "pct20"
-                | "pct25"
-                | "pct30"
-                | "pct35"
-                | "pct37"
-                | "pct40"
-                | "pct45"
-                | "pct50"
-                | "pct55"
-                | "pct60"
-                | "pct62"
-                | "pct65"
-                | "pct70"
-                | "pct75"
-                | "pct80"
-                | "pct85"
-                | "pct87"
-                | "pct90"
-                | "pct95"
-        ) {
-            return None;
+        // A colour the base reader applies (theme fill first, then a fixed fill; `nil` gives none)
+        // stays applied whatever the pattern spelling.
+        if let Some(color) = self.shd_fill(e) {
+            return Some((Some(color), false));
         }
-        // A named theme must resolve; a missing theme must not turn a failed lookup into auto.
+        // Automatic only for a `clear` pattern whose fill is absent or `auto` and that names no
+        // theme: a failed theme lookup or an invalid fill must not turn into automatic shading.
         // The valid none sentinel instead leaves the plain fill in charge.
-        if e.attr("w:themeFill").is_some_and(|theme| theme != "none") {
-            return self.theme_color(e, "w:themeFill", "w:themeFillTint", "w:themeFillShade").map(|color| (Some(color), false));
-        }
-        // themeFill supersedes fill, so only validate a fallback that is actually used.
+        let theme_named = e.attr("w:themeFill").is_some_and(|theme| theme != "none");
         let fill = e.attr("w:fill").map(str::trim);
-        if fill.is_some_and(|v| v != "auto" && (v.len() != 6 || !v.bytes().all(|b| b.is_ascii_hexdigit()))) {
-            return None;
-        }
-        if val == "clear" && matches!(fill, None | Some("auto")) {
+        if e.attr("w:val") == Some("clear") && !theme_named && matches!(fill, None | Some("auto")) {
             return Some((None, true));
         }
-        // Keep the existing fixed-color behavior for other supported patterns; no averaging.
-        self.shd_fill(e).map(|color| (Some(color), false))
+        None
     }
 
     /// The character properties `e` (a `w:rPr`) sets: direct formatting, plus the fonts, size,

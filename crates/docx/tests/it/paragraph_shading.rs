@@ -90,12 +90,9 @@ fn automatic_shading_overrides_inherited_color() {
 fn invalid_or_unresolved_shading_keeps_inherited_color() {
     for shading in [
         r#"<w:shd/>"#,
-        r#"<w:shd w:fill="0000FF"/>"#,
-        r#"<w:shd w:val="bogus" w:fill="0000FF"/>"#,
         r#"<w:shd w:val="clear" w:fill="ZZZZZZ"/>"#,
         r#"<w:shd w:val="clear" w:fill="123"/>"#,
         r#"<w:shd w:val="clear" w:themeFill="accent1"/>"#,
-        r#"<w:shd w:val="clear" w:themeFill="accent1" w:fill="0000FF"/>"#,
         r#"<w:shd w:val="clear" w:themeFill="unknown"/>"#,
         r#"<w:shd w:val="nil" w:fill="0000FF"/>"#,
         r#"<w:shd w:val="pct20" w:fill="auto"/>"#,
@@ -103,6 +100,22 @@ fn invalid_or_unresolved_shading_keeps_inherited_color() {
         let doc = craft_docx::read(&package(&paragraph("Shaded", shading, "control"), false)).unwrap();
         assert_eq!(fills(&doc), [Some(YELLOW)], "{shading}");
         assert_eq!(fills(&reopen(&doc)), [Some(YELLOW)], "saved {shading}");
+    }
+}
+
+#[test]
+fn fixed_fill_applies_for_any_pattern_but_nil() {
+    for shading in [
+        r#"<w:shd w:val="pct100" w:fill="0000FF"/>"#,
+        r#"<w:shd w:fill="0000FF"/>"#,
+        r##"<w:shd w:val="clear" w:fill="#0000FF"/>"##,
+        r#"<w:shd w:val="bogus" w:fill="0000FF"/>"#,
+        r#"<w:shd w:val="clear" w:themeFill="accent1" w:fill="0000FF"/>"#,
+        r#"<w:shd w:val="clear" w:themeFill="unknown" w:fill="0000FF"/>"#,
+    ] {
+        let doc = craft_docx::read(&package(&paragraph("Shaded", shading, "fixed"), false)).unwrap();
+        assert_eq!(fills(&doc), [Some(BLUE)], "{shading}");
+        assert_eq!(fills(&reopen(&doc)), [Some(BLUE)], "saved {shading}");
     }
 }
 
@@ -153,8 +166,10 @@ fn review_paragraph_shading_theme_none_uses_its_plain_fill() {
         ]
         .concat();
         let doc = craft_docx::read(&package(&body, with_theme)).unwrap();
-        let named = Some(if with_theme { ACCENT } else { YELLOW });
-        let expected = [Some(YELLOW), Some(color), None, Some(YELLOW), named, Some(YELLOW), named];
+        // Without a resolvable theme colour the plain fill beside it stays in charge.
+        let named = Some(if with_theme { ACCENT } else { color });
+        let preceding = Some(if with_theme { ACCENT } else { YELLOW });
+        let expected = [Some(YELLOW), Some(color), None, Some(YELLOW), named, Some(color), preceding];
         assert_eq!(fills(&doc), expected, "themeFill none uses plain RGB/auto; with_theme={with_theme}");
         assert_eq!(fills(&reopen(&doc)), expected, "saved plain RGB/auto; with_theme={with_theme}");
     }

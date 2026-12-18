@@ -1199,7 +1199,8 @@ impl Styles {
                 }
                 "paragraph-properties" if in_default && cur.is_none() => {
                     paragraph_spacing(&a, &mut self.default_spacing);
-                    self.default_shading = table_background_of(&a);
+                    // A later one without a usable background keeps the earlier one.
+                    self.default_shading = table_background_of(&a).or(self.default_shading);
                     self.default_widows = widows(&a);
                     if let Some(d) = get(&a, "style:tab-stop-distance").and_then(length).filter(|d| d.is_finite() && *d > 0.0) {
                         self.default_tab = Some(d.clamp(1.0, MAX_LEN));

@@ -77,6 +77,11 @@ fn unsupported_paragraph_shading_does_not_clear_existing_fill() {
     bad_back[8] = 1;
     let mut short = AUTO[..10].to_vec();
     short[0] = 9;
+    // A patterned fill whose chosen colour is automatic sets nothing, as in DOCX; only clear does.
+    let mut pattern_auto_back = shd(RED, BLUE, 4);
+    pattern_auto_back[8] = 0xFF;
+    let mut solid_auto_fore = shd(RED, BLUE, 1);
+    solid_auto_fore[4] = 0xFF;
     let mut long = AUTO.to_vec();
     long[0] = 11;
     long.push(0);
@@ -85,6 +90,9 @@ fn unsupported_paragraph_shading_does_not_clear_existing_fill() {
     let invalid: &[(u16, &[u8])] = &[
         (P_SHD, &shd(RED, BLUE, 0xFFFF)),
         (P_SHD, &shd(RED, BLUE, 0x1A)),
+        (P_SHD, &pattern_auto_back),
+        (P_SHD, &solid_auto_fore),
+        (P_SHD80, &(6u16 | (4 << 10)).to_le_bytes()), // pattern 4 with an automatic background
         (P_SHD, &bad_fore),
         (P_SHD, &bad_back),
         (P_SHD, &short),
