@@ -4,7 +4,6 @@ use super::{Kit, LENGTH_UNITS, LinkedSize, Resample, SizeForm, SizingOutput, set
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id};
-use crate::form::Field;
 use crate::layout_components::Row;
 use crate::pickers::Select;
 use crate::runtime::env::{ColumnSize, Label, UnitKind};
@@ -297,12 +296,13 @@ impl<'a> ImageSize<'a> {
                     }
                     // Greyed, not hidden, while Resample is off: it keeps the method it returns to.
                     let resampling = state.size.is_resampling();
-                    Field::new(words.resample_method.clone()).id_salt("method").enabled(resampling).show(ui, |ui, _| {
-                        let picked = Select::new(words.resample_method.clone(), Bind::given(state.method), &entries).show(ui);
-                        if let (true, Some(method)) = (resampling, picked.value().copied()) {
-                            state.method = method;
-                        }
-                    });
+                    let picked = Select::new(words.resample_method.clone(), Bind::given(state.method), &entries)
+                        .id_salt("method")
+                        .enabled(resampling)
+                        .show(ui);
+                    if let (true, Some(method)) = (resampling, picked.value().copied()) {
+                        state.method = method;
+                    }
                 });
             },
             ImageSizeValues::result,
