@@ -13,7 +13,8 @@
 //!   §5.13.1) with AES-256, armoured. That is the form GnuPG and every RFC 9580 program open. It is not compressed, names no file, has no
 //!   date and isn't signed. Random numbers come from the operating system.
 //!
-//! **Nothing decrypts**, outside the tests. **Every call into rPGP is guarded**: a panic there is an error here. No error holds a User ID or any
+//! **Nothing here decrypts**, outside the tests; opening is `hold`'s, behind the `hold` feature.
+//! **Every call into rPGP is guarded**: a panic there is an error here. No error holds a User ID or any
 //! of the text.
 use std::fmt;
 use std::io::Read as _;
@@ -632,6 +633,9 @@ fn hides(c: char) -> bool {
     (c.is_control() && c != '\t')
         || matches!(c, '\u{ad}' | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}' | '\u{fe00}'..='\u{fe0d}' | '\u{e0100}'..='\u{e01ef}' | '\u{200b}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
 }
+
+#[cfg(feature = "hold")]
+pub mod hold;
 
 #[cfg(test)]
 #[path = "seal_tests.rs"]

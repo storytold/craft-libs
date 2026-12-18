@@ -1,6 +1,6 @@
 [package]
 name = "craft-openpgp"
-description = "OpenPGP for mail: PGP/MIME and cleartext Digital signatures checked, attached Public keys and Autocrypt headers read, a secret key file inspected; a text encrypted to Public keys; no I/O of its own."
+description = "OpenPGP for mail: PGP/MIME and cleartext Digital signatures checked, attached Public keys and Autocrypt headers read, a secret key file inspected; a text encrypted to Public keys, and with `hold` a key held to open it; no I/O of its own."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,6 +10,10 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Holding a secret key (`seal::hold`): making one, unlocking it, opening what was sealed to it. A server that only seals never turns it on.
+hold = ["dep:zeroize"]
+
 [dependencies]
 # rPGP: the OpenPGP packets and the cryptography (MIT OR Apache-2.0). Pinned: every size cap in
 # this crate was written against this version's parser.
@@ -17,6 +21,8 @@ pgp = { version = "=0.21.0", default-features = false }
 # Random numbers for encrypting (`seal`): the generation rPGP 0.21 takes, already in the tree through it (MIT OR Apache-2.0).
 rand = { version = "0.8", default-features = false, features = ["std", "std_rng"] }
 thiserror = { workspace = true }
+# Already in the tree through rPGP (Apache-2.0 OR MIT): what an opened message says is held in a buffer wiped when it goes.
+zeroize = { version = "1", default-features = false, features = ["alloc"], optional = true }
 # rPGP's generation of RustCrypto digests (MIT OR Apache-2.0).
 sha2 = { version = "0.10", default-features = false }
 sha3 = { version = "0.10", default-features = false }

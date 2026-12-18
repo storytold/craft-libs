@@ -26,8 +26,9 @@ pub const MAX_SECRET_PARTS: usize = 16;
 /// The most memory an Argon2 derivation of that trial may ask for, as RFC 9580's exponent of
 /// KiB (2^18 KiB: 256 MiB), and the most passes. A part asking for more isn't tried, and is
 /// taken as protected: nobody sets so costly a derivation for an empty passphrase.
-const MAX_ARGON2_MEMORY: u8 = 18;
-const MAX_ARGON2_PASSES: u8 = 8;
+pub const MAX_ARGON2_MEMORY: u8 = 18;
+/// The most passes of that derivation.
+pub const MAX_ARGON2_PASSES: u8 = 8;
 
 /// What a secret key is, read without using anything secret.
 #[derive(Clone, Debug)]
@@ -144,7 +145,7 @@ fn opens_without_passphrase(key: &SignedSecretKey) -> bool {
 }
 
 /// Whether a passphrase's derivation is cheap enough to try.
-fn bounded(params: &S2kParams) -> bool {
+pub(crate) fn bounded(params: &S2kParams) -> bool {
     let s2k = match params {
         S2kParams::Unprotected => return false,
         S2kParams::LegacyCfb { .. } => return true,

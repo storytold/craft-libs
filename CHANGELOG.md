@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-openpgp: holding a key (`seal::hold`, feature `hold`), moved from WebCraft
+
+- New module `seal::hold`, behind the feature `hold`, off by default, moved from WebCraft's `crates/offline` with
+  its behaviour, limits and tests (storytold/craft-libs#9774): `make_key` makes a version 4 Ed25519 key with a
+  Curve25519 encryption subkey, every part protected with a passphrase of at least `MIN_PASSPHRASE` characters;
+  `read_secret` and `import_key` read one back and check the passphrase unlocks all of it, refusing a key with a
+  part of a kind not used (RSA, DSA, ElGamal, or one not supported yet) or whose passphrase derivation costs more than `MAX_ARGON2_MEMORY` or
+  `MAX_ARGON2_PASSES`; `open` opens what was sealed to it, or what GnuPG wrote, refusing a message with more than
+  `MAX_SESSION_KEYS` session keys; `Secret::unlock` unlocks it once to open many with `Unlocked::open`, each to a
+  bound the caller gives. What is opened is held in a buffer wiped when it is let go, best effort. `zeroize`,
+  already in the tree through rPGP, is a dependency of the feature.
+
 ### craft-openpgp: encrypting to Public keys (`seal`), moved from WebCraft
 
 - New module `seal`, moved from WebCraft's `crates/seal` with its behaviour, limits and tests

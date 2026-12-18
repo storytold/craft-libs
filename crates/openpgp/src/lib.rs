@@ -1,7 +1,7 @@
 //! OpenPGP for mail: checking a message's Digital signature and reading the Public keys it
-//! carries. No I/O, no clock and no keys of its own: the caller hands in the message's
-//! original bytes (what `Message::original` keeps), the Public keys it keeps
-//! ([`KeyRing`]), the time, and whether the owner has Verified a key; so it builds for the
+//! carries. No I/O, no clock and no keys of its own (unless the `hold` feature is on): the
+//! caller hands in the message's original bytes (what `Message::original` keeps), the Public
+//! keys it keeps ([`KeyRing`]), the time, and whether the owner has Verified a key; so it builds for the
 //! browser too, which checks but never signs.
 //!
 //! - [`verify`] checks a PGP/MIME message (`multipart/signed;
@@ -15,7 +15,8 @@
 //!   address. Nothing is fetched or sent.
 //! - [`seal`] encrypts a text to Public keys, for a server that keeps only public halves: it reads
 //!   the key file, judges which part of each key can be encrypted to at the time given, and
-//!   writes one armoured message any of them opens. Nothing here decrypts.
+//!   writes one armoured message any of them opens. Without the `hold` feature nothing here
+//!   decrypts; with it, `seal::hold` holds a key on the machine that opens what was sealed.
 //!
 //! The cryptography is rPGP's (`pgp`, MIT OR Apache-2.0); the MIME around it, the armour and the
 //! Cleartext Signature Framework are read here, from RFC 2045/2046, RFC 3156 and RFC 9580, so
