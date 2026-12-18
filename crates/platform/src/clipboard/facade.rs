@@ -3,7 +3,7 @@
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
-use super::backend::{ClipboardBackend, LaterRead, TryLaterRead, Written};
+use super::backend::{ClipboardBackend, LaterRead, TryLaterRead, TryLaterReadWithText, Written};
 use super::types::{ClipboardError, ClipboardImage, ClipboardLimits, Flavor, SVG, TEXT};
 
 /// The app's clipboard: one per window, on the UI thread.
@@ -64,21 +64,28 @@ impl Clipboard {
         if !image.is_whole() {
             return Err(ClipboardError::BadImage);
         }
-        let written = self.write(&[Flavor::rgba8(image)])?;
-        if written == Written::Written {
-            self.ours = Some(Ours::Image(image_signature(image.width, image.height, &image.rgba)));
-        }
-        Ok(written)
+        self.write_remembering(&[Flavor::rgba8(image)], Some(image))
     }
 
     /// Replaces the clipboard with `flavors`, best first, unless fenced. What
-    /// [`holds_ours`](Self::holds_ours) compares is the flavour the backend reports it wrote.
+    /// [`holds_ours`](Self::holds_ours) compares is the flavour the backend reports it wrote, or
+    /// the bitmap's [`image_signature`] when the backend wrote pixels.
     pub fn write(&mut self, flavors: &[Flavor]) -> Result<Written, ClipboardError> {
+        self.write_remembering(flavors, None)
+    }
+
+    /// [`write`](Self::write); with `image`, a backend that reports no signature of its own
+    /// remembers `image`'s [`image_signature`] instead of a hash of the flavour, so the pixels are
+    /// hashed once.
+    fn write_remembering(&mut self, flavors: &[Flavor], image: Option<&ClipboardImage>) -> Result<Written, ClipboardError> {
         if self.synthetic {
             return Ok(Written::Fenced);
         }
         let wrote = self.backend.write(flavors)?;
-        self.ours = flavors.get(wrote).map(|f| Ours::Flavor { mime: f.mime.to_string(), hash: hash_bytes(&f.data) });
+        self.ours = self.backend.written_image_signature().map(Ours::Image).or_else(|| match image {
+            Some(image) => Some(Ours::Image(image_signature(image.width, image.height, &image.rgba))),
+            None => flavors.get(wrote).map(|f| Ours::Flavor { mime: f.mime.to_string(), hash: hash_bytes(&f.data) }),
+        });
         Ok(Written::Written)
     }
 
@@ -90,6 +97,15 @@ impl Clipboard {
 
     /// The first of `mimes` the clipboard holds, within [`ClipboardLimits::text_bytes`] for text
     /// types and [`ClipboardLimits::image_bytes`] for the rest.
+    ///
+    /// Runs synchronously on the calling thread. Prefer [`try_read_later`](Self::try_read_later)
+    /// on the UI thread for large or encoded formats. With `SystemClipboard` on X11, RTF, encoded
+    /// formats (SVG, PDF, PNG, EMF, EPS), and file lists share a short wait for X11 selection
+    /// requests. The wait starts before the backend tries any type in `mimes`, and earlier arboard
+    /// reads of text, HTML or bitmaps can use it up. When the wait expires, unfinished incremental
+    /// transfers count as absent and the backend skips new requests for the covered formats.
+    /// Arboard reads can still run after it expires. The wait does not bound the filesystem checks
+    /// made after a file list arrives.
     pub fn read(&mut self, mimes: &[&str]) -> Result<Option<Flavor>, ClipboardError> {
         let Some(flavor) = self.backend.read(mimes, read_limit(&self.limits, mimes))? else { return Ok(None) };
         let cap = read_limit(&self.limits, &[&*flavor.mime]);
@@ -124,6 +140,22 @@ impl Clipboard {
         })))
     }
 
+    /// As [`try_read_later`](Self::try_read_later), with optional text observed alongside the requested flavor.
+    /// An observation larger than [`ClipboardLimits::text_bytes`] is unavailable.
+    pub fn try_read_later_with_text(&mut self, mimes: &[&str]) -> Result<Option<TryLaterReadWithText>, ClipboardError> {
+        let limits = self.limits;
+        let Some(make) = self.backend.try_read_later_with_text(mimes, read_limit(&limits, mimes), limits.text_bytes)? else { return Ok(None) };
+        Ok(Some(Box::new(move || {
+            let Some(mut read) = make()? else { return Ok(None) };
+            let cap = read_limit(&limits, &[&*read.flavor.mime]);
+            if read.flavor.data.len() as u64 > cap {
+                return Err(ClipboardError::TooLarge { limit: cap });
+            }
+            read.text = read.text.filter(|text| text.len() as u64 <= limits.text_bytes);
+            Ok(Some(read))
+        })))
+    }
+
     /// Whether the clipboard can be read at any time; `false` where it can be read only inside a paste event (the
     /// web).
     pub fn readable_any_time(&self) -> bool {
@@ -145,7 +177,7 @@ impl Clipboard {
         let limit = self.limits.files;
         let Some(files) = self.backend.read_files(limit)? else { return Ok(None) };
         if files.len() > limit {
-            return Err(ClipboardError::TooLarge { limit: limit as u64 });
+            return Err(ClipboardError::TooManyFiles { limit });
         }
         Ok(Some(files).filter(|files| !files.is_empty()))
     }
@@ -170,6 +202,13 @@ impl Clipboard {
     /// another app)? Reads the clipboard's flavour of the type the backend wrote last and compares
     /// it with what was written (an image by [`image_signature`]); for a pasted image the app
     /// already read, [`is_ours`](Self::is_ours) answers without another read.
+    ///
+    /// The check runs synchronously. After an X11 write, `SystemClipboard` reads back the text,
+    /// HTML, file list or PNG it wrote with one read capped at the short wait for incremental
+    /// transfers, and compares a PNG by its decoded size and pixels. If that read times out or
+    /// fails, this method returns `false` without another read. The fallback read runs only when
+    /// the backend cannot tell ownership itself ([`ClipboardBackend::owns`] returns `None`), and it
+    /// reads the flavor written last through the backend's normal read path.
     // vectorcraft: crates/ui-egui/src/sysclip.rs:25 SystemClipboard::holds_ours
     pub fn holds_ours(&mut self) -> bool {
         if self.ours.is_none() {
@@ -219,15 +258,17 @@ impl Clipboard {
     }
 }
 
-/// A cheap fingerprint of an image: its size and every 997th byte, rotated in (PhotoCraft
-/// `clip_signature`). Two images with the same signature are taken to be the same copy.
+/// A fingerprint of an image: a 64-bit hash of its size and every RGBA byte. It depends on the
+/// decoded pixels only, so the same pixels read back from another encoding match. Two images with
+/// the same signature are taken to be the same copy; as with any 64-bit hash, two different images
+/// can collide, though a change to any byte changes the signature with high probability.
 // pc: crates/ui-egui/src/app/clipboard.rs:3 clip_signature
 pub fn image_signature(width: u32, height: u32, rgba: &[u8]) -> u64 {
-    let mut signature = u64::from(width) << 32 | u64::from(height);
-    for byte in rgba.iter().step_by(997) {
-        signature = signature.rotate_left(5) ^ u64::from(*byte);
-    }
-    signature
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    width.hash(&mut hasher);
+    height.hash(&mut hasher);
+    rgba.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Text types read under [`ClipboardLimits::text_bytes`]: plain, HTML and RTF text and SVG markup.

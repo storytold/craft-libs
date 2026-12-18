@@ -1,7 +1,7 @@
 //! Reading synthetic `.cmx` files built from the layouts in `PROVENANCE.md` (R53 to R63), and
 //! hostile ones.
 
-use craft_cdr::model::{Cap, Color, Geometry, Join, Object, Page, Shape};
+use craft_cdr::model::{Cap, Color, Geometry, Join, LeftOut, Object, Page, Shape};
 use craft_cdr::synth_cmx::*;
 use craft_cdr::{Drawing, Error, Limits, Warning, is_cdr, is_cmx, read_cmx};
 use proptest::prelude::*;
@@ -215,6 +215,10 @@ fn what_is_not_read_is_reported() {
         other(66),
         other(68),
         other(20),
+        other(65),
+        other(65),
+        other(21),
+        other(69),
         other(88),
         square(&attrs_fill_type(2), 0, 0, 1000),
         square(&attrs(Some(1), None, true), 0, 0, 1000),
@@ -224,10 +228,54 @@ fn what_is_not_read_is_reported() {
     for w in [Warning::UnsupportedObjects, Warning::UnsupportedFills, Warning::Lenses] {
         assert!(d.warnings.contains(&w), "{w:?}: {:?}", d.warnings);
     }
+    // The text counts once for its start and its two runs of characters; the clipping path is
+    // not an object.
+    assert_eq!(d.left_out, LeftOut { text: 1, bitmaps: 1, other: 2, ..LeftOut::default() });
     // A fill of another type leaves the curve unfilled; the curve is still read.
     let objects = &d.pages[0].layers[0].objects;
     assert_eq!(objects.len(), 2);
     assert!(shape(&objects[1]).fill.is_none());
+}
+
+/// The objects left out are counted for each page, and together for the file.
+#[test]
+fn objects_left_out_are_counted_across_pages() {
+    let other = |code: i16| instr(code, &fields(&[field(1, &[0; 8])]));
+    let first = page(&[begin_page(None), begin_layer("L", None), other(20), other(21), other(69), other(66), end_layer()]);
+    let second = page(&[begin_page(None), begin_layer("L", None), other(20), other(21), other(66), other(68), end_layer()]);
+    let d = read_checked(&file(std::slice::from_ref(&first)), Limits::default()).unwrap();
+    assert_eq!(d.left_out, LeftOut { text: 1, bitmaps: 1, other: 1, ..LeftOut::default() });
+    let d = read_checked(&file(&[first, second]), Limits::default()).unwrap();
+    assert_eq!(d.pages.len(), 2);
+    assert_eq!(d.left_out, LeftOut { text: 2, bitmaps: 1, other: 3, ..LeftOut::default() });
+}
+
+/// Objects in a group that the depth or object limit leaves out are not counted, as the
+/// too-deep warning says they were skipped; those outside it, and in the group above it, are.
+#[test]
+fn objects_in_skipped_groups_are_not_counted() {
+    let other = |code: i16| instr(code, &fields(&[field(1, &[0; 8])]));
+    let ins = [
+        begin_page(None),
+        begin_layer("L", None),
+        other(66),
+        begin_group(),
+        other(69),
+        begin_group(),
+        other(66),
+        other(69),
+        other(20),
+        end_group(),
+        end_group(),
+        end_layer(),
+    ];
+    for limits in [Limits { depth: 1, ..Limits::default() }, Limits { objects: 1, ..Limits::default() }] {
+        let d = read_checked(&file(&[page(&ins)]), limits).unwrap();
+        assert!(d.warnings.contains(&Warning::TooDeep), "{limits:?}: {:?}", d.warnings);
+        assert_eq!(d.left_out, LeftOut { bitmaps: 1, other: 1, ..LeftOut::default() }, "{limits:?}");
+    }
+    let d = read_checked(&file(&[page(&ins)]), Limits::default()).unwrap();
+    assert_eq!(d.left_out, LeftOut { text: 1, bitmaps: 2, other: 2, ..LeftOut::default() });
 }
 
 #[test]
@@ -304,8 +352,10 @@ fn a_long_instruction_and_a_jump_over_image_bytes() {
     let mut children = vec![cont(b'4', 1e-7), chunk(b"page", &body)];
     children.extend(tables());
     let d = read_checked(&riff(&children), Limits::default()).unwrap();
-    // The images jumped over are not read, and the warning says so.
+    // The images jumped over are not read, and the warning says so; how many there are isn't
+    // known, so none is counted.
     assert_eq!(d.warnings, [Warning::UnsupportedObjects]);
+    assert_eq!(d.left_out, LeftOut::default());
     assert_eq!(d.pages[0].layers[0].objects.len(), 1);
 }
 

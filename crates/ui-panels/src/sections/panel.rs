@@ -2,13 +2,13 @@
 //! titled panel shows it in a `TitleRow` header with optional icon, subtitle and actions. Its body scrolls vertically
 //! and an optional footer sits under the body. The panel is one pane for F6.
 
-use super::FooterBar;
 use super::title_row::{HeaderAction, HeaderCommand, HeaderStrength, MenuRows, TitleRow};
 use super::words::SectionWords;
+use super::{FooterBar, FooterEdge};
 use crate::contract::overlay::Popup;
 use crate::contract::{
     Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, FooterRegion, HeaderRegion, LabelScheme, NoValue, Outcome, Pad, PaintUi,
-    Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
+    PastEnd, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _,
 };
 use crate::primitives::{IconSpec, PaintShape, StrokeWidth};
 use crate::runtime::env::Label;
@@ -65,10 +65,14 @@ type FooterFn<'a> = Box<dyn FnMut(&mut Ui, &mut BodyCx<'_>) + 'a>;
 ///   action opens the rows given to `menu` under the title row; Close asks the panel to close, which hides its body
 ///   until the host stops showing it (bind the state with `opened` to keep it); Float is reported in
 ///   `PanelOutput::action` for the host.
-/// - Body: scrolls vertically; the panel fills the width and height offered.
+/// - Strip: the closure given to `strip` fills a band under the title row (or at the top edge) that stays put while
+///   the body scrolls.
+/// - Body: scrolls vertically; the panel fills the width and height offered. `past_end` adds room after its content.
 /// - Selected: `selected(true)` draws an accent ring inside the panel's edge, so a host can mark the picked panel.
 /// - Framed: `framed()` outlines the panel's edge in the border line colour.
-/// - Footer: the closure given to `footer` fills a footer bar under the body; a bar of panel actions draws the rule above it.
+/// - Footer: the closure given to `footer` fills a footer bar under the body; a bar of panel actions draws the rule above it,
+///   `footer_edge(FooterEdge::Ruled)` rules off any other footer, and `footer_edge(FooterEdge::Spaced)` stands it a
+///   section gap below the body's view.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(container)]
 pub struct Panel<'a> {
@@ -94,12 +98,22 @@ pub struct Panel<'a> {
     actions: Vec<HeaderAction>,
     commands: Vec<HeaderCommand>,
     footer: Option<FooterFn<'a>>,
+    /// A band between the title row (or the top edge) and the scrolling body, outside the scroll view.
+    strip: Option<FooterFn<'a>>,
+    /// Whether the header draws its title row: set by `titled` and `band`.
+    title_row: bool,
+    /// What separates the footer from the body.
+    #[prop]
+    footer_edge: FooterEdge,
     taken: Option<HeaderAction>,
     menu_opener: Option<Id>,
     closed: Option<CloseReason>,
     pickable: bool,
     framed: bool,
     strength: HeaderStrength,
+    /// Names the title row for automation with `key`, a whole key the host supplies.
+    #[prop(into)]
+    header_key: Option<std::sync::Arc<str>>,
 }
 
 impl<'a> Panel<'a> {
@@ -122,12 +136,16 @@ impl<'a> Panel<'a> {
             actions: Vec::new(),
             commands: Vec::new(),
             footer: None,
+            strip: None,
+            title_row: false,
+            footer_edge: FooterEdge::Open,
             taken: None,
             menu_opener: None,
             closed: None,
             pickable: false,
             framed: false,
             strength: HeaderStrength::Strong,
+            header_key: None,
         }
         .label(title)
     }
@@ -139,6 +157,7 @@ impl<'a> Panel<'a> {
     #[must_use]
     pub fn titled(mut self) -> Self {
         self.props.header = Some(HeaderRegion::new().rule(self.strength.ruled()).heads(true));
+        self.title_row = true;
         self
     }
 
@@ -169,6 +188,26 @@ impl<'a> Panel<'a> {
     #[must_use]
     pub fn band(mut self, kind: SurfaceKind) -> Self {
         self.props.header = Some(HeaderRegion::new().fill(kind).inset(Pad::Regular));
+        self.title_row = true;
+        self
+    }
+
+    /// How far the body's scroll goes past its end ([`PastEnd`]).
+    #[must_use]
+    pub fn past_end(mut self, past_end: PastEnd) -> Self {
+        self.props.scroll = self.props.scroll.take().map(|scroll| scroll.past_end(past_end));
+        self
+    }
+
+    /// A band between the title row (or the top edge) and the scrolling body, in the header region outside the scroll
+    /// view, so it stays put while the body scrolls: a strip of jump tabs over a panel's sections. Without `titled` or
+    /// `band` the header holds the strip alone, with no title row and no rule.
+    #[must_use]
+    pub fn strip(mut self, content: impl FnMut(&mut Ui, &mut BodyCx<'_>) + 'a) -> Self {
+        if self.props.header.is_none() {
+            self.props.header = Some(HeaderRegion::new());
+        }
+        self.strip = Some(Box::new(content));
         self
     }
 
@@ -260,8 +299,36 @@ impl Container for Panel<'_> {
         self.open.as_mut().map(Bind::reborrow)
     }
 
+    /// The title row while the panel is `titled` or a `band`, then the strip under it in the same header `Ui`, so the
+    /// header region measures both and neither scrolls with the body.
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+        if self.title_row {
+            self.show_title_row(ui, cx);
+        }
+        if let Some(strip) = self.strip.as_mut() {
+            strip(ui, cx);
+        }
+    }
+
+    fn footer(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        if let Some(content) = self.footer.as_mut() {
+            FooterBar::body().edge(self.footer_edge).show(ui, |ui, bar| content(ui, bar));
+        }
+    }
+
+    fn closed(&mut self, why: CloseReason) {
+        self.closed.get_or_insert(why);
+    }
+}
+
+impl Panel<'_> {
+    /// The header's title row: the title with its note, subtitle and icon, the commands and the actions; Close asks
+    /// the panel to close and Menu hangs the panel's menu from the row.
+    fn show_title_row(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         let mut row = TitleRow::new(cx.label()).strength(self.strength).actions(self.actions.iter().copied()).commands(self.commands.iter().cloned());
+        if let Some(key) = &self.header_key {
+            row = row.automation_key(key.clone());
+        }
         if let Some(note) = self.note.clone() {
             row = row.note(note);
         }
@@ -277,17 +344,8 @@ impl Container for Panel<'_> {
         }
         self.taken = shown.action.or(self.taken);
         if let Some(rows) = self.menu.as_mut() {
-            self.menu_opener = rows.hang(ui, &shown, cx.words::<SectionWords>().menu.clone());
+            let title = cx.env.resolve(&cx.label());
+            self.menu_opener = rows.hang(ui, &shown, cx.words::<SectionWords>().menu_of(title.as_str()));
         }
-    }
-
-    fn footer(&mut self, ui: &mut Ui, _: &mut BodyCx<'_>) {
-        if let Some(content) = self.footer.as_mut() {
-            FooterBar::body().show(ui, |ui, bar| content(ui, bar));
-        }
-    }
-
-    fn closed(&mut self, why: CloseReason) {
-        self.closed.get_or_insert(why);
     }
 }
