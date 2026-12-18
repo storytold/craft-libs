@@ -192,6 +192,19 @@ fn a_shared_diagonal_leaves_no_seam_at_any_subpixel_offset() {
     }
 }
 
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_square_split_on_its_diagonal_leaves_no_seam_at_a_fractional_corner() {
+    // A corner at 1.5603 puts the diagonal through pixel corners, so pixels on it are split in
+    // exactly two halves, each within float error of half.
+    let c = 1.5603_f32;
+    let content = format!("{c} {c} m {e} {c} l {e} {e} l h f {c} {c} m {e} {e} l {c} {e} l h f", e = c + 16.0);
+    let page = render(20, 20, &content, hard(), 0).unwrap();
+    assert_eq!(lightest(&page, 20, 3..17, 3..17), 0);
+    let page = render(20, 20, &content, Options::default(), 4).unwrap();
+    assert!(lightest(&page, 20, 3..17, 3..17) <= 8);
+}
+
 /// Four black boxes on a 20 × 20 page, one in each quadrant around (`x`, `y`).
 fn junction(x: f32, y: f32) -> String {
     format!("0 0 {x} {y} re f {x} 0 {} {y} re f 0 {y} {x} {} re f {x} {y} {} {} re f", 20.0 - x, 20.0 - y, 20.0 - x, 20.0 - y)

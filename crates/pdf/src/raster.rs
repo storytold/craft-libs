@@ -51,12 +51,14 @@ pub struct Options {
     ///
     /// Edges are rounded to whole pixels, so thin shapes change width: a hairline centred on a
     /// pixel boundary covers half of two pixels and is drawn two pixels wide, and a fill narrower
-    /// than half a pixel can vanish. [`render_supersampled_into`] keeps them at their width.
+    /// than half a pixel can vanish. [`render_supersampled_into`] rounds widths to a fine pixel
+    /// instead (see there for what it still changes).
     ///
     /// Where three or more shapes meet inside one pixel, each can cover less than half of it,
     /// and then none draws it: four boxes meeting at a pixel's centre leave that pixel showing
-    /// the background. [`render_supersampled_into`] shrinks such holes to fine pixels; how many
-    /// depends on the shapes (see there), so it is no guarantee that a junction is invisible.
+    /// the background. [`render_supersampled_into`] makes such holes smaller, but the hole grows
+    /// with the number of shapes that meet (see there), so it is no guarantee that a junction is
+    /// invisible.
     pub hard_edges: bool,
 }
 
@@ -215,18 +217,27 @@ pub const MAX_SUPERSAMPLE: u32 = 8;
 /// its `factor × factor` block. The mean of premultiplied samples is the coverage-weighted mix,
 /// so an edge is as smooth as `factor` allows while shapes that share an edge still tile.
 /// Where three or more shapes meet, fine pixels can be left uncovered (see
-/// [`Options::hard_edges`]), so a junction can still show faintly. This is not bounded in
-/// general: one four-box junction leaves one fine pixel in the tests, `1 / factor²` of an output
-/// pixel, but that fixture is an example, and other shapes or several junctions inside one
-/// output pixel can leave more.
+/// [`Options::hard_edges`]), so a junction can still show. This is not bounded in general: one
+/// four-box junction leaves one fine pixel in the tests, `1 / factor²` of an output pixel, but
+/// that fixture is an example. The hole grows with the number of shapes that meet: a fine pixel
+/// is covered only if one shape covers half of it, which a wedge of a fan of `n` shapes sharing
+/// a vertex does only from about `n / 2π` fine pixels out, so everything nearer is left
+/// uncovered (a 60-slice pie leaves a hole about ten fine pixels in radius at its centre). Several
+/// junctions inside one output pixel can also each leave a hole.
+///
+/// Supersampling rounds widths to a fine pixel, so it does not keep thin shapes at their exact
+/// width: a stroke thinner than the stroke floor is widened to it, and that floor is set in
+/// output pixels (about one), not fine ones, and a fill narrower than half a fine pixel, under
+/// `1 / (2 × factor)` of an output pixel, is still dropped.
 ///
 /// `factor` is 1 to [`MAX_SUPERSAMPLE`]; 1 renders hard-edged at the output size. The fine raster
 /// must itself fit [`MAX_SIDE`] and [`MAX_PIXELS`], or the render fails with
 /// [`Error::OutputLimit`]: render a large page in tiles (`size` and `offset`). It is allocated
 /// for the call, `factor²` times the output, and failing that is [`Error::Allocation`].
-/// `max_coverage` counts the fine raster's coverage values. The thinnest stroke stays one output
-/// pixel wide. Fails as [`render_into`] does otherwise, with [`Error::InvalidOptions`] for a
-/// `factor` out of range.
+/// `max_coverage` counts the fine raster's coverage values. Fails as [`render_into`] does
+/// otherwise, with [`Error::InvalidOptions`] for a `factor` out of range, and also for a finite
+/// `scale` or `offset` whose product with `factor` is not finite as an `f32` (`render_into`
+/// accepts such values with an explicit `size`).
 pub fn render_supersampled_into<'a>(
     page: &'a Page<'a>,
     cache: &RenderCache<'a>,
