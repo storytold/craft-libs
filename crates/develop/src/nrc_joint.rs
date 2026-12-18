@@ -370,8 +370,47 @@ impl Links {
         Self(crate::raster::Plane::new(2 * w, h))
     }
     fn axis(&self, y: usize, vertical: bool) -> &[f32] {
-        let (h, v) = self.0.row(y).split_at(self.0.width / 2);
-        if vertical { v } else { h }
+        let row = AxisRow::from_flat(self.0.row(y), self.0.width / 2);
+        if vertical { row.v } else { row.h }
+    }
+}
+
+/// Borrowed horizontal and vertical slices packed back-to-back within one row.
+struct AxisRow<'a> {
+    h: &'a [f32],
+    v: &'a [f32],
+}
+
+impl<'a> AxisRow<'a> {
+    #[inline]
+    fn from_flat(row: &'a [f32], w: usize) -> Self {
+        let (h, v) = row.split_at(w);
+        Self { h, v }
+    }
+
+    #[inline]
+    fn from_pairs(row: &'a [[f32; 2]]) -> Self {
+        Self::from_flat(row.as_flattened(), row.len())
+    }
+}
+
+/// Mutable horizontal and vertical slices packed back-to-back within one row.
+struct AxisRowMut<'a> {
+    h: &'a mut [f32],
+    v: &'a mut [f32],
+}
+
+impl<'a> AxisRowMut<'a> {
+    #[inline]
+    fn from_flat(row: &'a mut [f32], w: usize) -> Self {
+        let (h, v) = row.split_at_mut(w);
+        Self { h, v }
+    }
+
+    #[inline]
+    fn from_pairs(row: &'a mut [[f32; 2]]) -> Self {
+        let w = row.len();
+        Self::from_flat(row.as_flattened_mut(), w)
     }
 }
 
@@ -689,8 +728,8 @@ fn denoise_with(img: &mut Rgb32f, params: &NrcParams, step: usize, detail: f32, 
     };
     let init_row = |(dh, dv): &mut (Vec<f32>, Vec<f32>), y: usize, prow: &mut [[f32; 2]], lrow: &mut [f32]| {
         row_distances(y, 1, dh, dv);
-        let (ph, pv) = prow.as_flattened_mut().split_at_mut(w);
-        let (lh, lv) = lrow.split_at_mut(w);
+        let out_paths = AxisRowMut::from_pairs(prow);
+        let out_links = AxisRowMut::from_flat(lrow, w);
         let init = |d: &[f32], p: &mut [f32], l: &mut [f32], count: usize| {
             for ((o, b), &v) in p[..count].iter_mut().zip(&mut l[..count]).zip(d) {
                 *o = weight(v, v);
@@ -699,8 +738,8 @@ fn denoise_with(img: &mut Rgb32f, params: &NrcParams, step: usize, detail: f32, 
             p[count..].fill(1.0);
             l[count..].fill(0.0);
         };
-        init(dh, ph, lh, w.saturating_sub(1));
-        init(dv, pv, lv, if y + 1 < h { w } else { 0 });
+        init(dh, out_paths.h, out_links.h, w.saturating_sub(1));
+        init(dv, out_paths.v, out_links.v, if y + 1 < h { w } else { 0 });
     };
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -736,9 +775,9 @@ fn denoise_with(img: &mut Rgb32f, params: &NrcParams, step: usize, detail: f32, 
         let old = &paths;
         let step_row = |(dh, dv): &mut (Vec<f32>, Vec<f32>), y: usize, prow: &mut [[f32; 2]], lrow: &mut [f32]| {
             row_distances(y, next, dh, dv);
-            let (h0, v0) = old.row(y).as_flattened().split_at(w);
-            let (ph, pv) = prow.as_flattened_mut().split_at_mut(w);
-            let (lh, lv) = lrow.split_at_mut(w);
+            let old_row = AxisRow::from_pairs(old.row(y));
+            let out_paths = AxisRowMut::from_pairs(prow);
+            let out_links = AxisRowMut::from_flat(lrow, w);
             let keep = k + 2 < plan.len();
             let next_weights = |a: &[f32], b: &[f32], d: &[f32], p: &mut [f32], l: &mut [f32], count: usize| {
                 let shared = b.len().min(a.len());
@@ -754,9 +793,9 @@ fn denoise_with(img: &mut Rgb32f, params: &NrcParams, step: usize, detail: f32, 
                     p[shared..].copy_from_slice(&a[shared..]);
                 }
             };
-            next_weights(h0, &h0[delta.min(w)..], dh, ph, lh, w.saturating_sub(next));
-            let below = if y + delta < h { &old.row(y + delta).as_flattened()[w..] } else { &[] };
-            next_weights(v0, below, dv, pv, lv, if y + next < h { w } else { 0 });
+            next_weights(old_row.h, &old_row.h[delta.min(w)..], dh, out_paths.h, out_links.h, w.saturating_sub(next));
+            let below = if y + delta < h { AxisRow::from_pairs(old.row(y + delta)).v } else { &[] };
+            next_weights(old_row.v, below, dv, out_paths.v, out_links.v, if y + next < h { w } else { 0 });
         };
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1200,6 +1239,34 @@ mod tests {
         distance_run(planes.run(0, 0, 64).unwrap(), planes.run(2, 0, 64).unwrap(), &noise, &mut out);
         for (x, d) in out.iter().enumerate() {
             assert_eq!(d.to_bits(), distance(img.get(x, 0), img.get(x, 2), &noise).to_bits(), "pixel {x}");
+        }
+    }
+
+    #[test]
+    fn directional_links_match_reference_at_one_two_and_three_scales() {
+        for (w, h) in [(37usize, 23usize), (29, 41)] {
+            let clean = Rgb32f::from_fn(w, h, |x, y| {
+                if x < w / 2 && y < h / 2 {
+                    [0.04, 0.02, 0.01]
+                } else if y < h / 2 {
+                    [0.01, 0.05, 0.02]
+                } else {
+                    [0.015, 0.025, 0.045]
+                }
+            });
+            let input = noisy(&clean, 0x9e37_79b9_7f4a_7c15, 0.005);
+            for (sigma, expected_scales) in [(0.8f32, 1usize), (2.0, 2), (4.0, 3)] {
+                assert_eq!(scale_plan(sigma, w, h).len(), expected_scales, "{w}x{h} sigma {sigma}");
+                let p = NrcParams { off: 0.003, passes: vec![NrcPass { sigma, step: 1, k: 64.0, pct: 0.2 }] };
+                let (mut got, mut want) = (input.clone(), input.clone());
+                denoise_grid(&mut got, &p, 1, 0.5, 1.0, SpeckBrake::OFF);
+                crate::nrc_joint_reference::denoise_grid(&mut want, &p, 1, 0.5, 1.0);
+                for (i, (a, b)) in got.data.iter().zip(&want.data).enumerate() {
+                    for c in 0..3 {
+                        assert_eq!(a[c].to_bits(), b[c].to_bits(), "{w}x{h} scales {expected_scales} idx {i} ch {c}: {} vs {}", a[c], b[c]);
+                    }
+                }
+            }
         }
     }
 }
