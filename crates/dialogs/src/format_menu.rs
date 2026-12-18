@@ -103,7 +103,8 @@ pub(crate) fn allowed(filters: &[Filter], entries: &[usize], selected: usize) ->
 
 /// The extensions a Save panel without a Format menu allows (zero or one listed type): every extension of every
 /// type, in order and once each, as rfd's Save panel allowed them (rfd 0.17.2 `panel_ffi.rs:107-120`). `None` (any
-/// file) when no type has an extension or a type allows every file (`*`).
+/// file) when no type has an extension, or when a type allows every file (`*`), which rfd passed to AppKit as an
+/// extension named `*`.
 pub(crate) fn plain_allowed(filters: &[Filter]) -> Option<Vec<String>> {
     if filters.iter().any(|f| f.extensions.iter().any(|e| normal(e) == "*")) {
         return None;
