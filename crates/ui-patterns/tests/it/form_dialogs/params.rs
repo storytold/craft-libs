@@ -1224,7 +1224,7 @@ fn a_full_width_preview_fits_beside_its_name_field() {
     let choices = vec![
         Param::custom("preview", Label::Empty, |ui, _, _| {
             let render = || egui::ColorImage::filled([64, 64], Color32::BLACK);
-            Picture::new("Shape preview", 0, &render).extent(PictureSize::Sample(ThumbSize::Large)).checker(false).show(ui)
+            Picture::new("Shape preview", 0, render).extent(PictureSize::Sample(ThumbSize::Large)).checker(false).show(ui)
         })
         .full_width()
         .beside_next(),

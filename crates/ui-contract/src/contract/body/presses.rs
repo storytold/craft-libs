@@ -39,10 +39,12 @@ impl BodyCx<'_> {
         crate::primitives::sensing::part_press(self.memory.ctx(), self.resolved.id, part.into()).press
     }
 
-    /// Takes a held primary drag from a child into this container's declared part. The container must be an arena root.
+    /// Takes a held primary drag from a child into this container's declared part, to carry on the child's gesture: the
+    /// child hears nothing more of the press, so it neither commits nor cancels what it began. The container must be an
+    /// arena root.
     pub fn take_part_drag(&mut self, part: impl Into<PartRef>, origin: Pos2) {
         if !self.memory.is_peek() {
-            crate::primitives::sensing::hand_over_press(self.memory.ctx(), self.resolved.id, part.into(), origin);
+            crate::primitives::sensing::carry_press_on(self.memory.ctx(), self.resolved.id, part.into(), origin);
         }
     }
 

@@ -11,6 +11,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
   above that window, minimizes with it and has no taskbar or Alt-Tab entry of its own, and an app-modal
   dialog disables the window while it is shown. Other platforms are unchanged.
 
+### craft-draw: a placement menu for Free Transform, and a menu that opens upward
+
+- New `TransformSession::placement_menu` and `has_placement_menu`, off by default, so existing sessions keep the mode
+  menu. With it on, the box's right-click menu lists Place, Cancel, the modes without Free Transform, Rotate Object,
+  the rotations, Warp with its split rows, Convert Warp Anchor Point, Toggle Guides and the flips, greyed by phase, and
+  opens upward from the pointer. Place reports the new `ApplyBy::Menu` and Cancel a discard, so the app commits or
+  discards as for Enter and Escape. New `TransformChoice` variants and `TransformMenuWords` rows for the new entries
+  (storytold/photocraft#16732).
+- `craft-ui-widgets`: new `Menu::side`, so a menu can prefer to hang above its anchor; a right-click menu with
+  `Side::Above` has its bottom edge flush at the pointer, and opens below only when that side alone holds it. Menus
+  keep opening below by default.
+
 ### craft-gcode
 
 - `Writer::scan_line` writes one scan line of a sweep or raster pass: a rapid start followed by

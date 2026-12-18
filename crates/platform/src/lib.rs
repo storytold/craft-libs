@@ -50,8 +50,6 @@ pub mod pacing;
 mod pick_budget;
 #[cfg(test)]
 mod pick_budget_tests;
-#[cfg(feature = "pointer")]
-pub mod pointer;
 #[cfg(all(feature = "appearance", unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
 mod process;
 #[cfg(feature = "screen")]
