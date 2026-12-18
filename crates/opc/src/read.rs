@@ -506,6 +506,14 @@ impl<R: Read + Seek> SeekablePackage<R> {
         let Some(index) = self.inner.index(part) else { return Ok(None) };
         self.inner.zip.stored_range(index).map_err(|e| Error::Zip(format!("{part}: {e}")))
     }
+
+    /// Writes part `from` to `out` as entry `name`, as it is stored ([`craft_zip::Writer::copy_from`]).
+    pub(crate) fn copy_part<W: std::io::Write + Seek>(&mut self, from: &str, out: &mut craft_zip::Writer<W>, name: &str) -> Result<(), Error> {
+        let Some(index) = self.inner.index(from) else {
+            return Err(Error::Write(format!("{name}: the source package has no part {from}")));
+        };
+        out.copy_from(&mut self.inner.zip, index, name).map_err(crate::zip_error)
+    }
 }
 
 /// The first part whose declared size is over [`Limits::max_part`], with that size: for telling

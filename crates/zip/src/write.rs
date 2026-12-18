@@ -142,6 +142,25 @@ impl<W: Write + Seek> Writer<W> {
         Ok(())
     }
 
+    /// Adds entry `index` of `source` under `name`, copying its bytes as they are stored:
+    /// nothing is inflated or compressed again, so a large entry costs no memory. Its compression,
+    /// checksum, timestamp and extra fields are the source's, not this writer's; the checksum is
+    /// not verified while copying. The entry's stored bytes must lie within the source archive.
+    ///
+    /// A name the archive already has, a name with traversal components, and an index with no
+    /// entry ([`crate::SeekableArchive::virtual_entry_name`]) are errors. Discard the writer after a
+    /// write error, as for [`Self::add`].
+    pub fn copy_from<R: std::io::Read + Seek>(&mut self, source: &mut crate::SeekableArchive<R>, index: usize, name: &str) -> Result<(), Error> {
+        self.check_rollback()?;
+        if crate::entry::has_traversal_component(name) {
+            return Err(Error::Write(format!("{name}: path traversal components are not permitted")));
+        }
+        let Some((from, file)) = source.raw_entry(index)? else {
+            return Err(Error::Write(format!("{name}: the source has no entry {index}")));
+        };
+        self.zip.raw_copy_file_rename(file, name).map_err(|e| Error::Write(format!("{name} (from {from}): {e}")))
+    }
+
     fn check_rollback(&self) -> Result<(), Error> {
         if self.rollback_failed {
             return Err(Error::Write("an earlier ZIP entry could not be rolled back".into()));

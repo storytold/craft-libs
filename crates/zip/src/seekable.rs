@@ -38,6 +38,9 @@ pub fn inspect_seekable<R: Read + Seek>(archive: &mut zip::ZipArchive<R>, max_en
     Ok(())
 }
 
+/// An entry's name and the entry as stored: [`SeekableArchive::raw_entry`].
+pub(crate) type RawEntry<'a, R> = (String, zip::read::ZipFile<'a, MetadataReader<R>>);
+
 /// Where an entry stored as it is lies in its archive: [`SeekableArchive::stored_range`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -306,6 +309,23 @@ impl<R: Read + Seek> SeekableArchive<R> {
             return Err(Error::Entry { name, msg: format!("data ends at {end}, past the archive's {} bytes", self.archive_len) });
         }
         Ok(Some(StoredRange { start, len }))
+    }
+
+    /// The entry at `index` as stored, for [`crate::Writer::copy_from`]: its name as
+    /// [`Self::virtual_entry_name`] gives it, and the entry, once its stored bytes are checked to
+    /// lie within the archive. `Ok(None)` when it has no such name.
+    pub(crate) fn raw_entry(&mut self, index: usize) -> Result<Option<RawEntry<'_, R>>, Error> {
+        let Some(name) = self.virtual_entry_name(index)? else {
+            return Ok(None);
+        };
+        let archive_len = self.archive_len;
+        let file = self.zip.by_index_raw(index).map_err(|e| Error::Entry { name: name.clone(), msg: e.to_string() })?;
+        let start = file.data_start().ok_or_else(|| Error::Entry { name: name.clone(), msg: "no data offset".into() })?;
+        let end = start.checked_add(file.compressed_size()).filter(|end| *end <= archive_len);
+        if end.is_none() {
+            return Err(Error::Entry { name, msg: format!("stored bytes run past the archive's {archive_len} bytes") });
+        }
+        Ok(Some((name, file)))
     }
 
     /// Do two entries' compressed data ranges overlap?

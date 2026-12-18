@@ -488,3 +488,56 @@ fn a_compressed_part_with_a_damaged_header_has_no_range() {
     assert_eq!(pkg.stored_range("a.xml"), Ok(None));
     assert!(pkg.stored_range("ppt/media/media1.mp4").unwrap().is_some());
 }
+
+/// A package written to a file takes the parts it copies from its source as they are stored: the
+/// copy reads back byte for byte under its new name, and a stored part stays a range in place.
+#[test]
+fn copied_parts_are_written_as_stored() {
+    let video: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
+    let notes = b"<notes/>".repeat(30);
+    let source = zip_of(&[("ppt/media/media1.mp4", video.clone()), ("ppt/notes.xml", notes.clone())]);
+    let mut from = SeekablePackage::open(Cursor::new(&source), &LIMITS, INDEX).unwrap();
+    let mut out = PackageOut::default();
+    out.xml_part("ppt/presentation.xml", "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml", b"<p/>".to_vec());
+    out.copy("ppt/media/media7.mp4", "video/mp4", "PPT/Media/media1.mp4");
+    out.copy("ppt/kept.xml", "application/xml", "ppt/notes.xml");
+    let written = out.finish_to(Cursor::new(Vec::new()), &mut from).unwrap().into_inner();
+    let pkg = Package::open(&written, &LIMITS).unwrap();
+    assert_eq!(pkg.get("ppt/media/media7.mp4"), Some(&video[..]));
+    assert_eq!(pkg.get("ppt/kept.xml"), Some(&notes[..]));
+    assert_eq!(pkg.content_types().of("ppt/media/media7.mp4"), Some("video/mp4"));
+    let mut back = SeekablePackage::open(Cursor::new(&written), &LIMITS, INDEX).unwrap();
+    assert!(back.stored_range("ppt/media/media7.mp4").unwrap().is_some(), "still stored");
+    assert_eq!(from.spent(), 0, "nothing was inflated to copy");
+}
+
+/// Copied parts need their source: the in-memory writer refuses them, and a part the source
+/// doesn't have is an error.
+#[test]
+fn a_copied_part_needs_its_source() {
+    let source = zip_of(&[("ppt/media/media1.mp4", vec![1; 64])]);
+    let mut from = SeekablePackage::open(Cursor::new(&source), &LIMITS, INDEX).unwrap();
+    let mut out = PackageOut::default();
+    out.copy("ppt/media/media1.mp4", "video/mp4", "ppt/media/media1.mp4");
+    assert!(matches!(out.finish(), Err(Error::Write(_))));
+    let mut out = PackageOut::default();
+    out.copy("ppt/media/media1.mp4", "video/mp4", "ppt/media/missing.mp4");
+    assert!(matches!(out.finish_to(Cursor::new(Vec::new()), &mut from), Err(Error::Write(_))));
+}
+
+/// A source entry whose sizes claim more bytes than its file holds is not copied: the written
+/// package would otherwise carry an entry with sizes its bytes don't match.
+#[test]
+fn a_part_running_past_its_source_is_not_copied() {
+    let mut source = zip_of(&[("ppt/media/media1.mp4", vec![1; 64])]);
+    let huge = (source.len() as u32 + 1000).to_le_bytes();
+    for (sig, sizes) in [([0x50u8, 0x4B, 0x01, 0x02], 20), ([0x50, 0x4B, 0x03, 0x04], 18)] {
+        let pos = source.windows(4).position(|w| w == sig).unwrap();
+        source[pos + sizes..pos + sizes + 4].copy_from_slice(&huge);
+        source[pos + sizes + 4..pos + sizes + 8].copy_from_slice(&huge);
+    }
+    let mut from = SeekablePackage::open(Cursor::new(&source), &LIMITS, INDEX).unwrap();
+    let mut out = PackageOut::default();
+    out.copy("ppt/media/media1.mp4", "video/mp4", "ppt/media/media1.mp4");
+    assert!(out.finish_to(Cursor::new(Vec::new()), &mut from).is_err());
+}
