@@ -70,3 +70,14 @@ fn keyboard_layout_snapshot_uses_only_filled_handles_and_includes_current_once()
         assert_eq!(handles, expected);
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn share_file_refuses_a_missing_window_or_file_without_calling_com() {
+    use craft_win32::share::share_file;
+
+    let file = std::env::temp_dir().join("craft-win32-share-test.pdf");
+    assert!(share_file(0, &file).is_err());
+    let _ = std::fs::remove_file(&file);
+    assert!(share_file(1, &file).is_err());
+}
