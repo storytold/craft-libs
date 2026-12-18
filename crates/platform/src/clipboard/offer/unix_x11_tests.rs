@@ -1179,7 +1179,8 @@ fn native_x11_formats_and_grab_recovery() {
 }
 
 /// The native owner lists `TIMESTAMP` and `MULTIPLE` among its targets, answers `TIMESTAMP` with a time between
-/// before and after the copy, and answers each pair of a `MULTIPLE` request; a pair it can't answer gets no property.
+/// before and after the copy, and answers each pair of a `MULTIPLE` request, listed as `ATOM_PAIR` or `ATOM`; a pair it
+/// can't answer gets no property.
 fn native_owner_answers_timestamp_and_multiple() {
     use x11rb::connection::Connection;
     use x11rb::protocol::Event;
@@ -1265,6 +1266,13 @@ fn native_owner_answers_timestamp_and_multiple() {
     let pairs: Vec<Atom> = take(answer).value32().unwrap().collect();
     assert_eq!(pairs, [utf8, first, svg, x11rb::NONE, multiple, x11rb::NONE]);
     assert_eq!(take(first).value, b"text");
+
+    conn.change_property32(PropMode::REPLACE, window, answer, AtomEnum::ATOM, &[utf8, second]).unwrap();
+    assert_eq!(convert(multiple, answer), answer);
+    let listed = take(answer);
+    assert_eq!(listed.type_, u32::from(AtomEnum::ATOM));
+    assert_eq!(listed.value32().unwrap().collect::<Vec<_>>(), [utf8, second]);
+    assert_eq!(take(second).value, b"text");
 }
 
 /// A copy of an app type alone is offered by the native owner under its MIME type and read back by another handle,

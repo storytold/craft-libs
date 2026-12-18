@@ -351,14 +351,19 @@ impl Answer<'_> {
     }
 
     /// Answers each target and property pair of a `MULTIPLE` request in `requestor`'s `property`; a pair that is not
-    /// answered gets no property.
+    /// answered gets no property. The list is read as `ATOM_PAIR` or `ATOM`, which some requestors use, and written
+    /// back under the type it came in.
     fn write_multiple(&mut self, requestor: u32, property: u32) -> bool {
         let Names { multiple, atom_pair, .. } = *self.names;
         let Some(reply) =
-            self.conn.get_property(false, requestor, property, atom_pair, 0, (MAX_PAIRS * 2) as u32).ok().and_then(|cookie| cookie.reply().ok())
+            self.conn.get_property(false, requestor, property, AtomEnum::ANY, 0, (MAX_PAIRS * 2) as u32).ok().and_then(|cookie| cookie.reply().ok())
         else {
             return false;
         };
+        let list_type = reply.type_;
+        if list_type != atom_pair && list_type != u32::from(AtomEnum::ATOM) {
+            return false;
+        }
         let Some(values) = reply.value32() else { return false };
         let mut pairs: Vec<u32> = values.collect();
         pairs.truncate(pairs.len().min(MAX_PAIRS * 2) & !1);
@@ -368,6 +373,6 @@ impl Answer<'_> {
                 pair[1] = x11rb::NONE;
             }
         }
-        self.conn.change_property32(PropMode::REPLACE, requestor, property, atom_pair, &pairs).map(drop).is_ok()
+        self.conn.change_property32(PropMode::REPLACE, requestor, property, list_type, &pairs).map(drop).is_ok()
     }
 }
