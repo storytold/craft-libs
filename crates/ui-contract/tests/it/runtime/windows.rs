@@ -2061,6 +2061,54 @@ fn a_palette_stands_behind_the_window_that_holds_a_modal() {
     assert_eq!(frame(false), (on_top, vec![]), "the modal closed: the palette stands above again");
 }
 
+/// A dialog opened from the body of another dialog's own window comes in front of that window as it appears, after
+/// whatever the opener's window was told about its level: no window has an owner the window system keeps it above,
+/// and Windows left such a dialog hidden behind its opener.
+#[trial]
+fn a_dialog_opened_from_a_dialogs_window_comes_in_front_of_it() {
+    let windows = Windows::new();
+    let place = Some(Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::splat(300.0)));
+    windows.child_info(ViewportInfo { focused: Some(true), inner_rect: place, outer_rect: place, ..ViewportInfo::default() });
+    let dialog = || ContainerProps::new().mount(Mount::viewport_with(Overlay::modal(), WindowSpec::dialog()));
+    let frame = |nested: bool| {
+        windows.frame(vec![], vec![], |ui| {
+            Modal { common: Common::new(), props: dialog() }.label("opener").id_salt("opener").show(ui, |ui, _| {
+                if nested {
+                    Modal { common: Common::new(), props: dialog() }.label("nested").id_salt("nested").show(ui, |_, _| {});
+                }
+            });
+        })
+    };
+    for _ in 0..10 {
+        frame(false);
+    }
+    // What the two windows are told about their levels, whether they show and their focus, in order.
+    let mut told = Vec::new();
+    for _ in 0..30 {
+        let out = frame(true);
+        let named = |id: ViewportId| {
+            let title = out.builders.iter().find(|(own, _)| *own == id).and_then(|(_, builder)| builder.title.clone())?;
+            ["opener", "nested"].into_iter().find(|name| *name == title)
+        };
+        told.extend(out.commands.iter().filter_map(|(id, command)| {
+            let shown = matches!(command, ViewportCommand::WindowLevel(_) | ViewportCommand::Visible(_) | ViewportCommand::Focus);
+            shown.then(|| named(*id).map(|name| (name, command.clone()))).flatten()
+        }));
+    }
+    let raised = told
+        .iter()
+        .position(|told| *told == ("nested", ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop)))
+        .unwrap_or_else(|| panic!("the nested dialog's window comes in front: {told:?}"));
+    assert!(
+        told.iter().position(|told| *told == ("nested", ViewportCommand::Visible(true))).is_none_or(|shown| shown < raised),
+        "the nested dialog's window comes in front once it shows: {told:?}"
+    );
+    assert!(
+        told.iter().rposition(|(name, _)| *name == "opener").is_none_or(|last| last < raised),
+        "the nested dialog's window comes in front after the opener's window was last told anything: {told:?}"
+    );
+}
+
 /// A dialog that opens in a window of its own stands above a palette within the frames the app asks for, so an idle app
 /// leaves no palette over the dialog. A menu that showed above the palette before it, or was open as the dialog opened,
 /// changes nothing about that.
@@ -2816,7 +2864,7 @@ fn a_full_window_viewports_first_window_fits_the_work_area_of_its_openers_monito
     });
     let frame = || {
         windows.frame(vec![], vec![], |ui| {
-            Palette::full_window("Workspace").show(ui, |_, _| {});
+            Palette::full_window_with("Workspace", WindowSpec::dialog().chrome(WindowChrome::Native)).show(ui, |_, _| {});
         })
     };
     frame();

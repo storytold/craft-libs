@@ -31,6 +31,7 @@ pub(crate) mod pass_state;
 pub mod pen;
 pub mod pending;
 pub mod pointer;
+pub mod pointer_hold;
 pub(crate) mod reads;
 pub(crate) mod replay;
 pub mod requests;
@@ -43,6 +44,8 @@ pub mod wheel;
 pub mod windows;
 pub mod words;
 
+/// A pass of one viewport asked for from outside a pass: a component or tool keeps it instead of a context.
+pub use self::egui::repaint::Waker;
 pub use ::egui::RecordShift;
 pub use install::{InstallError, InstallSpec, LinkOpener, install};
 #[doc(hidden)]

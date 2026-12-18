@@ -617,19 +617,30 @@ impl DialogHost {
     /// `Context`, and the dialog shows from the next pass, after the components beneath have read the key.
     pub fn open_unless_open_in<D: StackDialog>(&mut self, ctx: &Context, dialog: D) -> Result<DialogId, D> {
         let from = self.opening_from.or_else(|| crate::runtime::overlay::drawing_parent(ctx));
+        let modal = !dialog.modeless();
         let opened = self.opened_from(from, |host| host.open_unless_open(dialog));
         if opened.is_ok() {
             crate::runtime::overlay::take_keys_for_new_dialog(ctx);
+            if modal {
+                crate::runtime::overlay::hold_for_new_modal(ctx);
+            }
         }
         opened
     }
 
     /// [`open`](Self::open) from inside a pass: a popup the dialog shows (a popover) is a child of the layer whose body
     /// is running now, as a popup opened in that body is. A flyout that closes on a press outside or on focus leaving
-    /// stays open while the user works in a popover one of its panels opened.
+    /// stays open while the user works in a popover one of its panels opened. A modal dialog holds the window from this
+    /// pass: the Escape and the AccessKit requests that arrived in it reach nothing beneath it, before its first show.
     pub fn open_in<D: StackDialog>(&mut self, ctx: &Context, dialog: D) -> DialogId {
         let from = self.opening_from.or_else(|| crate::runtime::overlay::drawing_parent(ctx));
-        self.opened_from(from, |host| host.open(dialog))
+        let modal = !dialog.modeless();
+        let id = self.opened_from(from, |host| host.open(dialog));
+        if modal {
+            crate::runtime::overlay::take_keys_for_new_dialog(ctx);
+            crate::runtime::overlay::hold_for_new_modal(ctx);
+        }
+        id
     }
 
     /// Runs `f`, with `layer` as the layer that the dialogs `f` opens without a parent dialog are opened from: a popup
