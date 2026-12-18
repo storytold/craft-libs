@@ -1234,18 +1234,21 @@ fn native_owner_answers_timestamp_and_multiple() {
     let server_time = || {
         conn.change_property8(PropMode::APPEND, window, answer, AtomEnum::STRING, &[]).unwrap();
         conn.flush().unwrap();
-        match next_event(&|event| matches!(event, Event::PropertyNotify(e) if e.window == window && e.atom == answer)) {
-            Event::PropertyNotify(event) => event.time,
-            _ => unreachable!(),
-        }
+        let Event::PropertyNotify(event) = next_event(&|event| matches!(event, Event::PropertyNotify(e) if e.window == window && e.atom == answer))
+        else {
+            panic!("the X server sent another event");
+        };
+        event.time
     };
     let convert_at = |target: Atom, property: Atom, time: u32| {
         conn.convert_selection(window, clipboard, target, property, time).unwrap();
         conn.flush().unwrap();
-        match next_event(&|event| matches!(event, Event::SelectionNotify(e) if e.requestor == window && e.target == target)) {
-            Event::SelectionNotify(event) => event.property,
-            _ => unreachable!(),
-        }
+        let Event::SelectionNotify(event) =
+            next_event(&|event| matches!(event, Event::SelectionNotify(e) if e.requestor == window && e.target == target))
+        else {
+            panic!("the X server sent another event");
+        };
+        event.property
     };
     let convert = |target: Atom, property: Atom| convert_at(target, property, x11rb::CURRENT_TIME);
     let take = |property: Atom| conn.get_property(true, window, property, AtomEnum::ANY, 0, 1024).unwrap().reply().unwrap();

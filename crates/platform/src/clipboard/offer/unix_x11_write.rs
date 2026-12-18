@@ -378,7 +378,7 @@ impl Answer<'_> {
         let Some(values) = reply.value32() else { return false };
         let mut pairs: Vec<u32> = values.collect();
         pairs.truncate(pairs.len().min(MAX_PAIRS * 2) & !1);
-        for pair in pairs.chunks_exact_mut(2) {
+        for pair in pairs.as_chunks_mut::<2>().0 {
             // Neither a list inside itself nor a pair with no property.
             if pair[0] == multiple || pair[1] == x11rb::NONE || !self.write(requestor, pair[1], pair[0]) {
                 pair[1] = x11rb::NONE;
