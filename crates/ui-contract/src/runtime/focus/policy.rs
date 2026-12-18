@@ -12,6 +12,11 @@ pub enum Initial {
     Keep,
     /// The scope's first stop.
     First,
+    /// A layer's first control, as `Control`, unless a pointer press or click on the part that toggles it opened it:
+    /// then focus stays where it is, so the user works on where they pointed from with the layer beside it (a collapsed
+    /// column's flyout with `Flyout::pointer_keeps_focus`). The keyboard, an accessibility action and the app opening it
+    /// move focus in.
+    FirstUnlessPointed,
     /// The scope's first editable text or number field (read-only text is passed over), else its default stop, else the
     /// first stop of its body, else nothing: a dialog's default. A footer's or a header's buttons are not taken by the
     /// last rule. A dialog's scope with this rule opens with nothing focused instead where the root says so
@@ -83,6 +88,13 @@ pub struct FocusPolicy {
     /// draft as on leaving it, and the dialog then closes. Off (the default), one Escape cancels the typing with the
     /// dialog. A window that applies its rows as they change (a live Preferences window) keeps what was typed.
     pub escape_keeps_typing: bool,
+    /// In a dialog whose Escape closes it, Escape in a focused text field first leaves the field: it takes the
+    /// Escape, reverts any typing and gives up the focus, and the dialog stays open; the next Escape, with no stop
+    /// focused, closes the dialog. Off (the default), the field keeps the focus and an Escape it does not take for its
+    /// typing closes the dialog. A field the dialog's opening focused leaves on Escape too, so such a dialog opens on a
+    /// stop that is not a field (`Initial::First`) when one Escape should close it. For a tool window whose fields the
+    /// user leaves by Escape before closing it.
+    pub escape_leaves_fields: bool,
     /// The dialog holds its rows' values until OK (a form's draft, as a hosted form does): one Escape cancels the
     /// typing with the dialog, modeless or modal. Off, only a modal dialog does, since a modeless window's edits are
     /// the app's: its field takes the first Escape back and the next one closes the window.
@@ -102,6 +114,7 @@ impl FocusPolicy {
         list_enter: true,
         list: None,
         escape_keeps_typing: false,
+        escape_leaves_fields: false,
         holds_edits: false,
     };
     /// A pane: an F6 stop.
@@ -118,6 +131,7 @@ impl FocusPolicy {
         list_enter: true,
         list: None,
         escape_keeps_typing: false,
+        escape_leaves_fields: false,
         holds_edits: false,
     };
     /// A popup: focus moves in, Escape closes and focus returns to the opener.
@@ -132,6 +146,7 @@ impl FocusPolicy {
         list_enter: true,
         list: None,
         escape_keeps_typing: false,
+        escape_leaves_fields: false,
         holds_edits: false,
     };
     /// A menu: like a popup.
@@ -179,6 +194,12 @@ impl FocusPolicy {
     /// Whether Escape in this dialog keeps the focused field's typing ([`FocusPolicy::escape_keeps_typing`]).
     pub const fn escape_keeps_typing(mut self, on: bool) -> Self {
         self.escape_keeps_typing = on;
+        self
+    }
+
+    /// Whether Escape in this dialog's text fields leaves the field first ([`FocusPolicy::escape_leaves_fields`]).
+    pub const fn escape_leaves_fields(mut self, on: bool) -> Self {
+        self.escape_leaves_fields = on;
         self
     }
 

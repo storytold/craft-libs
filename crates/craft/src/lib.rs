@@ -141,6 +141,8 @@ pub use craft_figma_rest as figma_rest;
 pub use craft_file_formats as file_formats;
 #[cfg(feature = "file-import")]
 pub use craft_file_import as file_import;
+#[cfg(feature = "fill-blend")]
+pub use craft_fill_blend as fill_blend;
 #[cfg(feature = "flags")]
 pub use craft_flags as flags;
 #[cfg(feature = "flow")]
@@ -149,6 +151,8 @@ pub use craft_flow as flow;
 pub use craft_font_catalog as font_catalog;
 #[cfg(feature = "font-features")]
 pub use craft_font_features as font_features;
+#[cfg(feature = "font-info")]
+pub use craft_font_info as font_info;
 #[cfg(feature = "font-manager")]
 pub use craft_font_manager as font_manager;
 #[cfg(feature = "font-os-windows")]
@@ -209,6 +213,8 @@ pub use craft_image_codecs as image_codecs;
 pub use craft_imaging as imaging;
 #[cfg(feature = "indd")]
 pub use craft_indd as indd;
+#[cfg(feature = "insv")]
+pub use craft_insv as insv;
 #[cfg(feature = "ipc")]
 pub use craft_ipc as ipc;
 #[cfg(feature = "ipp")]

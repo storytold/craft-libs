@@ -51,7 +51,7 @@ fn shift_left_and_right_are_no_moves_in_stacked_rows() {
 /// stack, whose host nudges its clips with Alt+arrow); elsewhere they open and close.
 #[test]
 fn alt_up_and_down_are_the_apps_in_rows_without_lead_arrows() {
-    let rows = KeyRole::new().space(true).moves(true).stacked(true);
+    let rows = KeyRole::new().space(true).moves(true);
     for os in [Os::Mac, Os::Windows] {
         for (key, opens) in [(Key::Down, Intent::Open), (Key::Up, Intent::Close)] {
             assert_eq!(intent(os, key, Mods::ALT, rows), Some(opens), "{os:?} {key:?}: plain rows");
@@ -59,6 +59,22 @@ fn alt_up_and_down_are_the_apps_in_rows_without_lead_arrows() {
                 assert_eq!(intent(os, key, Mods::ALT, role), None, "{os:?} {key:?}: the app's");
             }
         }
+    }
+}
+
+/// L-160c: Alt with Up or Down opens or closes nothing on rows stacked one per line, so the app's keys get it (a layer
+/// stack's Move Up and Move Down); an opener keeps Alt+Down to open and Alt+Up to close, and plain Left still moves
+/// back on the rows (a tree row's close).
+#[test]
+fn alt_up_and_down_open_and_close_nothing_on_stacked_rows() {
+    let stacked = KeyRole::new().space(true).moves(true).stacked(true);
+    let opener = KeyRole::new();
+    for os in [Os::Mac, Os::Windows, Os::Linux] {
+        assert_eq!(intent(os, Key::Up, Mods::ALT, stacked), None, "{os:?}: Alt+Up on stacked rows");
+        assert_eq!(intent(os, Key::Down, Mods::ALT, stacked), None, "{os:?}: Alt+Down on stacked rows");
+        assert_eq!(intent(os, Key::Down, Mods::ALT, opener), Some(Intent::Open), "{os:?}: an opener's Alt+Down");
+        assert_eq!(intent(os, Key::Up, Mods::ALT, opener), Some(Intent::Close), "{os:?}: an opener's Alt+Up");
+        assert!(matches!(intent(os, Key::Left, Mods::NONE, stacked), Some(Intent::Move(..))), "{os:?}: Left still moves back");
     }
 }
 

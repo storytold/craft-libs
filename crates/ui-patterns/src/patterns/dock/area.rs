@@ -743,6 +743,7 @@ enum HostPart {
     Body,
     Footer,
     RailFooter,
+    Strip,
     View,
 }
 
@@ -906,7 +907,10 @@ struct ColumnView<'v, 's, P> {
     pass: &'v mut Pass<'s, P>,
     #[memo_props(covered_by = "key", reason = "the arrangement in the key holds the column")]
     column: &'v Column<P>,
-    #[memo_props(covered_by = "key", reason = "the key holds the column's place")]
+    #[memo_props(
+        covered_by = "key",
+        reason = "the key holds the column's size and the inputs a replay shift leaves unshifted; the column's place moves by that shift"
+    )]
     at: ColumnAt<P>,
     name: Label,
 }
@@ -2143,6 +2147,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 GroupParts { titles, hosted, menu, tab, states }
             })
         };
+        // A flyout's Float button floats the shown panel where the flyout is, as far as the panel may float.
+        let floats_out = scene.permissions(shown).movable && scene.permissions(shown).floatable;
         // The host's key of each source the group emits (its tabs and its bar), asked while the group reports its nodes:
         // the borrow lasts the call, never across the header hook, which borrows the host mutably.
         let source_key = |kind: &SourceKind<P>| panels.borrow().source_key(kind);
@@ -2189,6 +2195,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             if look.in_window {
                 group = group.in_window();
             }
+            if look.flyout && floats_out {
+                group = group.float_button();
+            }
             if scene.config.current_outline && scene.current_panel == Some(&members[at]) {
                 group = group.current();
             }
@@ -2210,11 +2219,18 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     scene.hosted(&members[at], HostPart::Footer, ui, |ui| panels.borrow_mut().footer(&members[at], ui, body))
                 });
             }
+            if spec.strip && !minimized {
+                group = group
+                    .strip(move |ui, body| scene.hosted(&members[at], HostPart::Strip, ui, |ui| panels.borrow_mut().strip(&members[at], ui, body)));
+            }
             if scene.config.tab_close_buttons {
                 group = group.closable();
             }
             if scene.config.titled_headers {
                 group = group.titled();
+                if scene.config.centered_titled_headers || spec.menu_at_start {
+                    group = group.centered_title().menu_at_start(spec.menu_at_start);
+                }
             }
             if look.named {
                 group = group.headless();
@@ -2447,6 +2463,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             });
         }
         self.report.actions.extend(torn);
+        // The Float button of a flyout's group: the shown panel floats at the flyout's rect, and the flyout closes.
+        if output.float && floats_out {
+            self.report.actions.push(Action::float(shown.clone(), rect));
+            let label = Arc::from(body.words::<DockWords>().float_panel.as_str());
+            self.report.flyout.push(EditEvent::set(Mixed::Same(Some(shown.clone())), None, label, None));
+        }
         None
     }
 
@@ -2522,7 +2544,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// window, so the ids inside stay while its tabs move.
     fn shown_column(&mut self, ui: &mut Ui, name: &Label, column: &Column<P>, at: ColumnAt<P>, place: impl Hash + Debug) {
         let id = self.dock.with(("column", place));
-        let (Some(key), Some(first)) = (self.column_key(column, &at), column.panels().next().cloned()) else {
+        let (Some(key), Some(first)) = (self.column_key(ui.ctx(), column, &at), column.panels().next().cloned()) else {
             self.column(ui, name, column, at, id);
             return;
         };
@@ -2684,13 +2706,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     }
 
     /// A key fed with what every column and the docked tree read of the area: the pruned layout, the dock their spots
-    /// register in, the float bounds, the direction, the look and the host's requests.
+    /// register in, the direction, the look and the host's requests.
     fn area_key(&self, open: Option<&P>) -> MemoKey {
         let scene = self.scene;
         let mut key = MemoKey::new();
         scene.view.key(&mut key);
         self.dock.key(&mut key);
-        scene.bounds.key(&mut key);
         scene.rtl.key(&mut key);
         scene.auto_collapse.key(&mut key);
         key.feed_hash(scene.config);
@@ -2701,19 +2722,65 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         key
     }
 
-    /// The key of `column` shown at `at` ([`Pass::area_key`], its place and the versions of the panels it shows), or
-    /// `None` where one of those panels has no version ([`DockPanels::content`]).
-    fn column_key(&self, column: &Column<P>, at: &ColumnAt<P>) -> Option<u128> {
-        let mut key = self.area_key(at.open.as_ref());
-        at.cell.key(&mut key);
-        at.within.key(&mut key);
+    /// The key of `column` shown at `at` ([`Pass::area_key`], its size, any unshifted coordinates its splitters or open
+    /// flyout read, and the versions of the panels it shows), or `None` where one of those panels has no version
+    /// ([`DockPanels::content`]).
+    fn column_key(&self, ctx: &Context, column: &Column<P>, at: &ColumnAt<P>) -> Option<u128> {
+        let scene = self.scene;
+        let open = at.open.as_ref().filter(|panel| column.iconic && column.panels().any(|held| held == *panel));
+        let mut key = self.area_key(open);
+        at.cell.size().key(&mut key);
+        let in_window = at.bar == ColumnBar::Window;
+        if open.is_some() {
+            // An open flyout places its popup from the column's rect inside `within` (`IconicColumn::flyout_plan`).
+            at.cell.min.key(&mut key);
+            at.within.key(&mut key);
+        } else {
+            // While AccessKit builds nodes, each splitter describes its screen coordinate and travel (`divider::describe`),
+            // which `RecordShift` does not move: a docked column's inner edge (`Axis::X`) reads `cell.min.x` and its travel
+            // ceiling in `within`, and stacked open groups' dividers (`Axis::Y`) read `cell.min.y`.
+            if ctx.with_accesskit_parents(|_| ()).is_some() {
+                if at.bar == ColumnBar::Own {
+                    at.cell.min.x.key(&mut key);
+                    self.feed_edge_ceiling(&mut key, column, at);
+                }
+                if !column.iconic && column.groups.iter().filter(|group| !group.minimized).count() >= 2 {
+                    at.cell.min.y.key(&mut key);
+                }
+            }
+            // An iconic column in flyout mode registers its closed popup anchors only while `within` leaves positive room
+            // beside the column (`IconicColumn::overlay`).
+            if column.iconic && (in_window || scene.config.iconic_mode == IconicMode::Flyouts) {
+                let right = (at.edge == DockEdge::Start) != scene.rtl;
+                let within = if at.within.is_positive() { at.within } else { crate::contract::overlay::layer_room(ctx) };
+                let bounds =
+                    if right { within.with_min_x(within.min.x.max(at.cell.right())) } else { within.with_max_x(within.max.x.min(at.cell.left())) };
+                bounds.is_positive().key(&mut key);
+            }
+        }
         key.feed_hash(&(at.edge, at.bar, at.card));
         // A window's column shows every group in its window, and an iconic column in its flyout; an expanded docked
         // column leaves a group shown apart to the area.
-        let inline = self.revealing_dock || at.bar == ColumnBar::Window || column.iconic;
+        let inline = self.revealing_dock || in_window || column.iconic;
         self.revealing_dock.key(&mut key);
-        self.feed_column(&mut key, column, [at.open.as_ref(), self.scene.rail_footer], inline)?;
+        self.feed_column(&mut key, column, [open, scene.rail_footer], inline)?;
         Some(key.finish())
+    }
+
+    /// Feeds the room `within` leaves `column`'s inner-edge divider when that room lowers the divider's travel below the
+    /// column's own maximum width (`DockColumn::edge_divider`, `IconicColumn::edge_divider`).
+    fn feed_edge_ceiling(&self, key: &mut MemoKey, column: &Column<P>, at: &ColumnAt<P>) {
+        let scene = self.scene;
+        let spec = |panel: &P| scene.spec(panel).clone();
+        let inset = at.card.map_or(0.0, |place| scene.sizes.inset(place));
+        let most = if column.iconic {
+            scene.sizes.iconic_bounds(column, &spec).1 + inset
+        } else {
+            let expanded = scene.sizes.shown_bounds(column, &spec).1 + inset;
+            if scene.rail_beside(column) { expanded.max(scene.sizes.iconic_bounds(column, &spec).1) } else { expanded }
+        };
+        let room = at.within.width() - scene.sizes.least_pane;
+        (room < most || !room.is_finite()).then_some(room).key(key);
     }
 
     /// The key of the docked tree shown at `at` ([`Pass::area_key`], its room, name, the shell's body mode and reveal,
@@ -3137,6 +3204,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .mode(mode)
                     .tab_look(scene.config.tab_look)
                     .framed(scene.config.flush_docks && !in_window)
+                    .pointer_keeps_focus(scene.config.flyout_pointer_keeps_focus)
                     .icon_menu(&icon_rows);
                 let shown = if scene.config.tab_context_menu && !in_window { shown.icon_menu_after(&icon_after) } else { shown };
                 // The rail look is a docked rail's, as `framed` and the rail mode are: a floating window's icons keep

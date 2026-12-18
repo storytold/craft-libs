@@ -4,6 +4,10 @@ craft_ui::words! {
     /// The words of the dock's handles and chrome.
     pub struct DockWords {
         resize: "splitter.resize" = "Resize panels";
+        /// The name of a pair's fold button while its second pane is folded. `{pane}` stands for the pane's name.
+        show_pane: template "splitter.show" = "Show {pane}";
+        /// The name of a pair's fold button while its second pane shows. `{pane}` stands for the pane's name.
+        hide_pane: template "splitter.hide" = "Hide {pane}";
         /// The name of the dock area for assistive technology.
         panels: "dockRoot.panels" = "Panels";
         resize_window: "floatingGroup.resize" = "Resize panel window";
@@ -24,6 +28,8 @@ craft_ui::words! {
         panel_menu: "dockGroup.panelMenu" = "Panel Menu";
         /// The tooltip of a panel's tab that its command gives no hint: what a click on it does.
         panel_tab: template "dockGroup.panelTab" = "Click to show {panel}";
+        /// The tooltip and accessible name of the Float button in a flyout's header.
+        float_panel: "dockGroup.float" = "Float";
         /// The name of the close button in a titled group's header.
         close_panel: template "dockGroup.closePanel" = "Close {name}";
 

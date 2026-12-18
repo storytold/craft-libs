@@ -21,6 +21,7 @@ use crate::list::{List, ListRow, RowInk};
 use crate::notices::{Notice, NoticeLayout};
 use crate::patterns::form_dialogs::SectionList;
 use crate::popover::PopupList;
+use crate::primitives::IconSpec;
 use crate::runtime::access::{announce_focus_entry, part_key};
 use crate::runtime::env::{Env, Label, Units};
 use crate::runtime::memory::Remember as _;
@@ -30,7 +31,7 @@ use crate::sections::{GroupBox, Section};
 use crate::style::{SurfaceKind, TypeRole};
 use crate::tabs::{DialogTabLook, Tab, TabStrip, TabWidth};
 use crate::text::TextField;
-use craft_behavior::{ColumnWidth, DisplayOrder, EditEvent, ItemSource, Mixed, Proposal, Selection, SelectionChange};
+use craft_behavior::{ColumnWidth, DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Proposal, Selection, SelectionChange};
 use craft_i18n::matcher::Matcher;
 use craft_theme::variant::Tone;
 use egui::{Response, Ui};
@@ -286,6 +287,8 @@ struct PageEntry {
     title: Label,
     /// [`PageSpec::hint`](super::PageSpec::hint): the tab's or list row's tooltip.
     hint: Option<Label>,
+    /// Drawn before the title.
+    icon: Option<IconId>,
     dimmed: bool,
 }
 
@@ -336,11 +339,15 @@ fn snapshot<H: PreferencesModel + ?Sized>(host: &H, matcher: &Matcher, selected:
     let listed = search::list_pages(&pages, matcher);
     let list = listed
         .iter()
-        .map(|l| PageEntry {
-            id: pages[l.index].id.to_owned(),
-            title: Label::from(pages[l.index].title.to_owned()),
-            hint: pages[l.index].hint.map(|hint| Label::from(hint.to_owned())),
-            dimmed: l.dimmed,
+        .map(|l| {
+            let page = &pages[l.index];
+            PageEntry {
+                id: page.id.to_owned(),
+                title: Label::from(page.title.to_owned()),
+                hint: page.hint.map(|hint| Label::from(hint.to_owned())),
+                icon: page.icon.clone(),
+                dimmed: l.dimmed,
+            }
         })
         .collect();
     let shown = search::shown_position(&listed, &pages, selected).map(|at| shown_page(matcher, &listed[at], &pages[listed[at].index]));
@@ -478,6 +485,9 @@ fn show_body<H: PreferencesModel + ?Sized>(
             let mut row = ListRow::new(entry.map_or_else(Label::default, |entry| entry.title.clone()));
             if let Some(hint) = entry.and_then(|entry| entry.hint.clone()) {
                 row = row.tooltip(hint);
+            }
+            if let Some(icon) = entry.and_then(|entry| entry.icon.clone()) {
+                row = row.icon(IconSpec::svg(icon));
             }
             if entry.is_some_and(|entry| entry.dimmed) { row.ink(RowInk::Dimmed) } else { row }
         },

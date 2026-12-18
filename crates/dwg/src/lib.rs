@@ -171,8 +171,11 @@ mod native {
             // fewer bytes and which the DXF reader reads as well. Drawings under the limit never
             // take this path, so they read exactly as before.
             out = CappedWriter { buf: Vec::new(), limit: limits.max_dxf_bytes, exceeded: false };
-            let written = std::panic::catch_unwind(AssertUnwindSafe(|| acadrust::DxfWriter::new_binary(&doc).write_to_writer(&mut out)))
-                .map_err(|_| "the DWG→DXF conversion failed on this file".to_string())?;
+            let written = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                acadrust::DxfWriter::new_binary(&doc).write_to_writer(&mut out)?;
+                table_style_xdata_to_binary_dxf(&doc, &mut out)
+            }))
+            .map_err(|_| "the DWG→DXF conversion failed on this file".to_string())?;
             if !out.exceeded {
                 written.map_err(|e| format!("DWG→DXF: {e}"))?;
                 notes.push(format!(
@@ -207,7 +210,12 @@ mod native {
     /// otherwise. A DWG before AutoCAD 2004 has no table styles (its writer leaves them out), so
     /// nothing is checked or stored for one. So each string is re-split by its encoded length (the strings are joined when
     /// read, so the split points don't matter), and a block that would not be written is an error.
-    fn table_style_xdata_from_dxf(doc: &mut acadrust::CadDocument) -> Result<(), String> {
+    ///
+    /// The DWG keeps the strings as a DXF of R2007 or later writes them, which acadrust reads
+    /// without decoding `\U+` and `\M+` escapes. `decoded` indicates that acadrust read a DXF
+    /// before R2007 or that [`decode_escapes`] ran before the read. In either case, the DWG stores
+    /// a backslash that would start an escape as `\U+005C`.
+    fn table_style_xdata_from_dxf(doc: &mut acadrust::CadDocument, decoded: bool) -> Result<(), String> {
         use acadrust::io::dxf::code_page::{dwg_code_page_index, encode_legacy_string, encoding_from_dwg_code_page};
         use acadrust::objects::ObjectType;
         use acadrust::xdata::{ExtendedDataRecord, XDataValue};
@@ -227,17 +235,27 @@ mod native {
                 match code {
                     1001 => ours = value.trim() == CADCRAFT_APP,
                     1000 if ours => {
-                        let mut rest = value.as_str();
+                        // A value of more than 4 bytes for each byte the block can hold has more
+                        // characters than that, at least one byte each: it is over the limit
+                        // before its escapes are protected.
+                        if decoded && value.len() > 4 * usize::from(i16::MAX.unsigned_abs()) {
+                            size = usize::from(i16::MAX.unsigned_abs()) + 1;
+                            break 'codes;
+                        }
+                        let value = if decoded { protect_escapes(value) } else { std::borrow::Cow::Borrowed(value.as_str()) };
+                        let mut rest: &str = &value;
                         while !rest.is_empty() {
                             let mut end = 0;
                             let mut bytes = 0;
-                            for ch in rest.chars() {
-                                let n = if wide { 0 } else { encode_legacy_string(ch.encode_utf8(&mut [0u8; 4]), encoding).len() };
+                            // An escape stays in one string: the DWG reader decodes each on its own.
+                            while let Some(tail) = rest.get(end..).filter(|t| !t.is_empty()) {
+                                let unit = escape_unit(tail);
+                                let n = if wide { 0 } else { encode_legacy_string(tail.get(..unit).unwrap_or_default(), encoding).len() };
                                 if !wide && bytes + n > usize::from(u8::MAX) {
                                     break;
                                 }
                                 bytes += n;
-                                end += ch.len_utf8();
+                                end += unit;
                             }
                             // A character that alone is over the limit cannot happen (an escape is 7 bytes).
                             let (chunk, tail) = rest.split_at(end.max(rest.chars().next().map_or(0, char::len_utf8)));
@@ -276,74 +294,27 @@ mod native {
     /// from raw groups, which a style read from DWG has none of. The CADCraft strings are added
     /// after the style's groups in the DXF it wrote; every other group stays byte-for-byte.
     fn table_style_xdata_to_dxf(doc: &acadrust::CadDocument, out: &mut CappedWriter) -> acadrust::Result<()> {
-        use acadrust::io::dxf::{DxfStreamWriter, DxfTextWriter};
-        use acadrust::objects::ObjectType;
-        use acadrust::xdata::XDataValue;
-        let strings: std::collections::HashMap<u64, Vec<&str>> = doc
-            .objects
-            .iter()
-            .filter(|(_, o)| matches!(o, ObjectType::TableStyle(_)))
-            .filter_map(|(h, _)| {
-                let record = doc.object_xdata.get(h)?.get_record(CADCRAFT_APP)?;
-                let values: Vec<&str> = record
-                    .values
-                    .iter()
-                    .filter_map(|v| match v {
-                        XDataValue::String(s) => Some(s.as_str()),
-                        _ => None,
-                    })
-                    .collect();
-                (!values.is_empty()).then_some((h.value(), values))
-            })
-            .collect();
+        use acadrust::io::dxf::DxfTextWriter;
+        let strings = table_style_strings(doc);
         if strings.is_empty() {
             return Ok(());
         }
         let dxf = std::mem::take(&mut out.buf);
         let mut lines = dxf.split_inclusive(|b| *b == b'\n');
-        let (mut style, mut pending) = (false, None);
+        let (mut style, mut pending): (bool, Option<&Vec<&str>>) = (false, None);
         while let Some(code) = lines.next() {
             let value = lines.next().ok_or_else(|| std::io::Error::other("incomplete DWG bridge DXF pair"))?;
             match code.trim_ascii() {
                 b"0" => {
                     if let Some(values) = pending.take() {
                         let mut writer = DxfTextWriter::new(&mut *out);
-                        if doc.version < acadrust::DxfVersion::AC1021
-                            && let Some(encoding) = acadrust::io::dxf::code_page::encoding_from_code_page(&doc.header.code_page)
-                        {
-                            writer.set_encoding(encoding);
-                        }
-                        writer.write_string(1001, CADCRAFT_APP)?;
                         let encoding = (doc.version < acadrust::DxfVersion::AC1021)
                             .then(|| acadrust::io::dxf::code_page::encoding_from_code_page(&doc.header.code_page))
                             .flatten();
-                        for &v in values {
-                            // A group 1000 holds at most 255 bytes as written (escapes and the code
-                            // page included): a longer string is split, and the pieces join again.
-                            let mut rest: &str = v;
-                            while !rest.is_empty() {
-                                let (mut end, mut bytes) = (0, 0);
-                                for ch in rest.chars() {
-                                    let mut buf = [0u8; 4];
-                                    let escaped: &str = match ch {
-                                        '^' => "^ ",
-                                        '\r' => "^M",
-                                        '\n' => "^J",
-                                        '\t' => "^I",
-                                        _ => ch.encode_utf8(&mut buf),
-                                    };
-                                    let n = encoding.map_or(escaped.len(), |e| acadrust::io::dxf::code_page::encode_legacy_string(escaped, e).len());
-                                    if bytes + n > 255 && end > 0 {
-                                        break;
-                                    }
-                                    bytes += n;
-                                    end += ch.len_utf8();
-                                }
-                                let (chunk, tail) = rest.split_at(end);
-                                writer.write_xrecord_string(1000, chunk)?;
-                                rest = tail;
-                            }
+                        if let Some(encoding) = encoding {
+                            writer.set_encoding(encoding);
                         }
+                        write_cadcraft_strings(&mut writer, values, encoding, doc.version < acadrust::DxfVersion::AC1021)?;
                     }
                     style = value.trim_ascii() == b"TABLESTYLE";
                 }
@@ -358,6 +329,204 @@ mod native {
             out.write_all(value)?;
         }
         Ok(())
+    }
+
+    /// [`table_style_xdata_to_dxf`] for acadrust's binary DXF, which the bridge writes when the
+    /// ASCII DXF is over the limit: the same strings after each table style's groups, as two-byte
+    /// group codes and null-terminated UTF-8 strings (acadrust writes binary DXF as R2007 or
+    /// later). Every other group stays byte-for-byte, and data without the binary sentinel is left
+    /// unchanged. The groups are inserted into the buffer in place, so a drawing near the limit is
+    /// not held twice.
+    fn table_style_xdata_to_binary_dxf(doc: &acadrust::CadDocument, out: &mut CappedWriter) -> acadrust::Result<()> {
+        use acadrust::io::dxf::{DxfBinaryWriter, GroupCodeValueType};
+        const SENTINEL: &[u8] = b"AutoCAD Binary DXF\r\n\x1a\0";
+        let strings = table_style_strings(doc);
+        if strings.is_empty() || !out.buf.starts_with(SENTINEL) {
+            return Ok(());
+        }
+        let incomplete = || std::io::Error::other("incomplete DWG bridge binary DXF group");
+        let decoded = doc.version < acadrust::DxfVersion::AC1021;
+        let body = out.buf.get(SENTINEL.len()..).unwrap_or_default();
+        // Every style's groups, one after another, capped at what the limit leaves (and the room
+        // for one writer's sentinel, removed after each style).
+        let room = out.limit.saturating_sub(out.buf.len());
+        let mut groups = CappedWriter { buf: Vec::new(), limit: room.saturating_add(SENTINEL.len()), exceeded: out.exceeded };
+        // Where each style's groups go (an offset in `out.buf`), and how many bytes they take.
+        let mut inserts: Vec<(usize, usize)> = Vec::new();
+        let (mut at, mut style, mut pending): (usize, bool, Option<&Vec<&str>>) = (0, false, None);
+        while at < body.len() {
+            let start = at;
+            let code = body.get(at..at + 2).and_then(|b| <[u8; 2]>::try_from(b).ok()).ok_or_else(incomplete)?;
+            let code = i32::from(i16::from_le_bytes(code));
+            at += 2;
+            let len = match GroupCodeValueType::from_raw_code(code) {
+                GroupCodeValueType::Double | GroupCodeValueType::Point3D | GroupCodeValueType::Int64 => 8,
+                GroupCodeValueType::Int32 => 4,
+                GroupCodeValueType::Int16 | GroupCodeValueType::Byte => 2,
+                GroupCodeValueType::Bool => 1,
+                GroupCodeValueType::BinaryData => 1 + usize::from(*body.get(at).ok_or_else(incomplete)?),
+                // Strings, handles and unknown codes are null-terminated, as acadrust reads them.
+                _ => 1 + body.get(at..).and_then(|b| b.iter().position(|&c| c == 0)).ok_or_else(incomplete)?,
+            };
+            let value = body.get(at..at + len).ok_or_else(incomplete)?;
+            at += len;
+            let text = value.strip_suffix(b"\0").unwrap_or(value);
+            match code {
+                0 => {
+                    if let Some(values) = pending.take() {
+                        let before = groups.buf.len();
+                        let written = DxfBinaryWriter::new(&mut groups).and_then(|mut w| write_cadcraft_strings(&mut w, values, None, decoded));
+                        if groups.exceeded {
+                            out.exceeded = true;
+                        }
+                        written?;
+                        groups.buf.drain(before..before + SENTINEL.len());
+                        inserts.push((SENTINEL.len() + start, groups.buf.len() - before));
+                    }
+                    style = text == b"TABLESTYLE";
+                }
+                5 if style => {
+                    pending = std::str::from_utf8(text).ok().and_then(|s| u64::from_str_radix(s.trim(), 16).ok()).and_then(|h| strings.get(&h));
+                    style = false;
+                }
+                _ => {}
+            }
+        }
+        let added = groups.buf.len();
+        if out.exceeded || added > room {
+            out.exceeded = true;
+            return Err(std::io::Error::other("DXF size limit reached").into());
+        }
+        // Grow the buffer once and fill it from the end, so every byte after the first style
+        // moves once however many styles there are.
+        let old = out.buf.len();
+        out.buf.resize(old + added, 0);
+        let (mut end, mut shift, mut from) = (old, added, added);
+        for (at, len) in inserts.into_iter().rev() {
+            out.buf.copy_within(at..end, at + shift);
+            shift -= len;
+            from -= len;
+            let (Some(dst), Some(src)) = (out.buf.get_mut(at + shift..at + shift + len), groups.buf.get(from..from + len)) else {
+                return Err(incomplete().into());
+            };
+            dst.copy_from_slice(src);
+            end = at;
+        }
+        Ok(())
+    }
+
+    /// The CADCraft xdata strings of each table style, by the style's handle.
+    fn table_style_strings(doc: &acadrust::CadDocument) -> std::collections::HashMap<u64, Vec<&str>> {
+        use acadrust::objects::ObjectType;
+        use acadrust::xdata::XDataValue;
+        doc.objects
+            .iter()
+            .filter(|(_, o)| matches!(o, ObjectType::TableStyle(_)))
+            .filter_map(|(h, _)| {
+                let record = doc.object_xdata.get(h)?.get_record(CADCRAFT_APP)?;
+                let values: Vec<&str> = record
+                    .values
+                    .iter()
+                    .filter_map(|v| match v {
+                        XDataValue::String(s) => Some(s.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                (!values.is_empty()).then_some((h.value(), values))
+            })
+            .collect()
+    }
+
+    /// Write `1001 CADCRAFT` and `values` as groups 1000. A group 1000 holds at most 255 bytes as
+    /// written (the ASCII escapes and the code page included): a longer string is split, and the
+    /// pieces join again when read, each on its own, so an escape stays in one group.
+    ///
+    /// The strings are the group values of the DXF the DWG was made from, which acadrust reads
+    /// without decoding `\U+` and `\M+` escapes: a `\U+005C` that `craft_dxf` wrote for a literal
+    /// backslash is still in them. A DWG before R2007 decodes the escapes in its EED strings when
+    /// read, so for one (`decoded`) a backslash that would start an escape is written as
+    /// `\U+005C` again, as `craft_dxf` writes it.
+    fn write_cadcraft_strings(
+        writer: &mut impl acadrust::io::dxf::DxfStreamWriter,
+        values: &[&str],
+        encoding: Option<acadrust::io::dxf::code_page::LegacyEncoding>,
+        decoded: bool,
+    ) -> acadrust::Result<()> {
+        let binary = writer.is_binary();
+        writer.write_string(1001, CADCRAFT_APP)?;
+        for &v in values {
+            let v = if decoded { protect_escapes(v) } else { std::borrow::Cow::Borrowed(v) };
+            let v = if binary && v.contains('\0') { std::borrow::Cow::Owned(v.replace('\0', "\\U+0000")) } else { v };
+            let mut rest: &str = &v;
+            while !rest.is_empty() {
+                let (mut end, mut bytes) = (0, 0);
+                while let Some(tail) = rest.get(end..).filter(|t| !t.is_empty()) {
+                    let unit = escape_unit(tail);
+                    let mut n = 0;
+                    for ch in tail.get(..unit).unwrap_or_default().chars() {
+                        let mut buf = [0u8; 4];
+                        // Binary DXF strings are written as they are; ASCII DXF escapes these.
+                        let escaped: &str = match ch {
+                            '^' if !binary => "^ ",
+                            '\r' if !binary => "^M",
+                            '\n' if !binary => "^J",
+                            '\t' if !binary => "^I",
+                            _ => ch.encode_utf8(&mut buf),
+                        };
+                        n += encoding.map_or(escaped.len(), |e| acadrust::io::dxf::code_page::encode_legacy_string(escaped, e).len());
+                    }
+                    if bytes + n > 255 && end > 0 {
+                        break;
+                    }
+                    bytes += n;
+                    end += unit;
+                }
+                let (chunk, tail) = rest.split_at(end);
+                writer.write_xrecord_string(1000, chunk)?;
+                rest = tail;
+            }
+        }
+        Ok(())
+    }
+
+    /// Replaces the backslash at the start of each well-formed `\U+` or `\M+` escape with
+    /// `\U+005C`. The function borrows `text` when there are no well-formed escapes.
+    fn protect_escapes(text: &str) -> std::borrow::Cow<'_, str> {
+        let mut escapes = text.match_indices('\\').filter(|&(at, _)| text.get(at..).is_some_and(|tail| escape_unit(tail) > 1)).peekable();
+        if escapes.peek().is_none() {
+            return std::borrow::Cow::Borrowed(text);
+        }
+        let mut out = String::with_capacity(text.len() + 12);
+        let mut start = 0;
+        for (at, _) in escapes {
+            out.push_str(text.get(start..at).unwrap_or_default());
+            out.push_str("\\U+005C");
+            start = at + 1;
+        }
+        out.push_str(text.get(start..).unwrap_or_default());
+        std::borrow::Cow::Owned(out)
+    }
+
+    /// The length in bytes of the start of `text` that has to stay in one string when a string is
+    /// split: a `\U+XXXX` escape (a surrogate pair of them when the two make one character), a
+    /// `\M+nXXXX` escape (`n` from 1 to 5), or else one character. A reader decodes each string
+    /// on its own, so a split escape would read back as other text.
+    fn escape_unit(text: &str) -> usize {
+        let hex = |s: Option<&str>| {
+            s.and_then(|s| s.get(..4)).filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit())).and_then(|h| u16::from_str_radix(h, 16).ok())
+        };
+        let unit16 = |s: Option<&str>| hex(s.and_then(|s| s.strip_prefix("\\U+")));
+        if let Some(high) = unit16(Some(text)) {
+            let low = unit16(text.get(7..));
+            return if (0xD800..0xDC00).contains(&high) && low.is_some_and(|l| (0xDC00..0xE000).contains(&l)) { 14 } else { 7 };
+        }
+        if let Some(m) = text.strip_prefix("\\M+")
+            && matches!(m.as_bytes().first(), Some(b'1'..=b'5'))
+            && hex(m.get(1..)).is_some()
+        {
+            return 8;
+        }
+        text.chars().next().map_or(0, char::len_utf8)
     }
 
     #[cfg(test)]
@@ -386,6 +555,124 @@ mod native {
         Ok(())
     }
 
+    /// The binary DXF counterpart: the strings go after the groups of the 2A and 2C styles,
+    /// every value type before them is stepped over whole, and the 2B style and every group stay
+    /// byte-for-byte. One byte less than the result needs is the size error.
+    #[cfg(test)]
+    #[test]
+    fn table_style_xdata_goes_after_the_styles_groups_in_binary_dxf() -> acadrust::Result<()> {
+        use acadrust::io::dxf::{DxfBinaryWriter, DxfStreamWriter};
+        use acadrust::objects::{ObjectType, TableStyle};
+        use acadrust::xdata::{ExtendedDataRecord, XDataValue};
+        let mut doc = acadrust::CadDocument::new();
+        for (handle, values) in [(0x2A, vec!["CELLSTYLES", "^{\"v\":1}"]), (0x2B, vec![]), (0x2C, vec!["C"])] {
+            let mut style = TableStyle::new("Costs");
+            style.handle = acadrust::Handle::new(handle);
+            doc.objects.insert(style.handle, ObjectType::TableStyle(style));
+            if values.is_empty() {
+                continue;
+            }
+            let mut record = ExtendedDataRecord::new(CADCRAFT_APP);
+            for v in values {
+                record.add_value(XDataValue::String(v.into()));
+            }
+            doc.set_object_xdata_record(acadrust::Handle::new(handle), record);
+        }
+        let sentinel = b"AutoCAD Binary DXF\r\n\x1a\0".len();
+        // Each record's groups, without the sentinel the writer starts with.
+        let record = |handle: u64, more: bool| -> acadrust::Result<Vec<u8>> {
+            let mut w = DxfBinaryWriter::new(Vec::new())?;
+            w.write_string(0, "TABLESTYLE")?;
+            w.write_handle(5, acadrust::Handle::new(handle))?;
+            if more {
+                // A double, integers of each width, a bool and binary data whose bytes include a 0.
+                w.write_string(100, "AcDbTableStyle")?;
+                w.write_double(40, 0.06)?;
+                w.write_i16(70, 0)?;
+                w.write_i32(90, 0)?;
+                w.write_i64(160, 0)?;
+                w.write_bool(290, false)?;
+                w.write_binary(310, &[0, 0, 5])?;
+            }
+            Ok(w.into_inner().split_off(sentinel))
+        };
+        let head = b"AutoCAD Binary DXF\r\n\x1a\0".to_vec();
+        let (a, b, c) = (record(0x2A, true)?, record(0x2B, false)?, record(0x2C, true)?);
+        let end = b"\0\0ENDSEC\0".to_vec();
+        let input = [head.as_slice(), &a, &b, &c, &end].concat();
+        let mut out = CappedWriter { buf: input.clone(), limit: 4096, exceeded: false };
+        table_style_xdata_to_binary_dxf(&doc, &mut out)?;
+        let xa = b"\xe9\x03CADCRAFT\0\xe8\x03CELLSTYLES\0\xe8\x03^{\"v\":1}\0".as_slice();
+        let xc = b"\xe9\x03CADCRAFT\0\xe8\x03C\0".as_slice();
+        assert_eq!(out.buf, [head.as_slice(), &a, xa, &b, &c, xc, &end].concat());
+        let mut limited = CappedWriter { buf: input, limit: out.buf.len() - 1, exceeded: false };
+        assert!(table_style_xdata_to_binary_dxf(&doc, &mut limited).is_err());
+        assert!(limited.exceeded);
+        // ASCII DXF is left as it is.
+        let ascii = b"  0\r\nTABLESTYLE\r\n  5\r\n2A\r\n  0\r\nENDSEC\r\n";
+        let mut text = CappedWriter { buf: ascii.to_vec(), limit: 4096, exceeded: false };
+        table_style_xdata_to_binary_dxf(&doc, &mut text)?;
+        assert_eq!(text.buf, ascii);
+        Ok(())
+    }
+
+    /// A NUL ends a binary DXF string, so one in a value is written as `\U+0000`, kept in one group.
+    #[cfg(test)]
+    #[test]
+    fn table_style_xdata_escapes_nul_in_binary_dxf() -> acadrust::Result<()> {
+        use acadrust::io::dxf::{DxfBinaryWriter, DxfStreamWriter};
+        use acadrust::xdata::{ExtendedDataRecord, XDataValue};
+        let mut doc = doc_with_cadcraft_strings(acadrust::DxfVersion::AC1032, &[]);
+        let handle = acadrust::Handle::new(0x2A);
+        let prefix = "x".repeat(252);
+        let mut record = ExtendedDataRecord::new(CADCRAFT_APP);
+        record.add_value(XDataValue::String(format!("{prefix}\0end")));
+        doc.set_object_xdata_record(handle, record);
+
+        let mut writer = DxfBinaryWriter::new(Vec::new())?;
+        writer.write_string(0, "TABLESTYLE")?;
+        writer.write_handle(5, handle)?;
+        let head = writer.into_inner();
+        let end = b"\0\0ENDSEC\0";
+        let mut out = CappedWriter { buf: [head.as_slice(), end].concat(), limit: 4096, exceeded: false };
+        table_style_xdata_to_binary_dxf(&doc, &mut out)?;
+        assert_eq!(out.buf, [head.as_slice(), b"\xe9\x03CADCRAFT\0\xe8\x03", prefix.as_bytes(), b"\0\xe8\x03\\U+0000end\0", end].concat());
+        Ok(())
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn protect_escapes_only_protects_well_formed_escapes() {
+        let text = r"é \U+0041 \M+58BF0 \U+D83D\U+DE00 \M+x \U+12 \U+";
+        let expected = r"é \U+005CU+0041 \U+005CM+58BF0 \U+005CU+D83D\U+005CU+DE00 \M+x \U+12 \U+";
+        assert_eq!(protect_escapes(text), expected);
+
+        let malformed = r"\M+x \U+12 \U+";
+        assert!(matches!(protect_escapes(malformed), std::borrow::Cow::Borrowed(text) if text == malformed));
+    }
+
+    /// Only a well-formed escape is kept whole: a malformed prefix is one character, so the escape
+    /// after it starts a unit of its own.
+    #[cfg(test)]
+    #[test]
+    fn escape_units() {
+        for (text, unit) in [
+            ("\\U+0041x", 7),
+            ("\\U+D83D\\U+DE00x", 14),
+            ("\\U+D83D\\U+0041", 7),
+            ("\\U+DE00\\U+D83D", 7),
+            ("\\M+58BF0x", 8),
+            ("\\M+98BF0", 1),
+            ("\\U+\\U+0041", 1),
+            ("\\U++041", 1),
+            ("\\M+5\\U+0041", 1),
+            ("é", 2),
+            ("", 0),
+        ] {
+            assert_eq!(escape_unit(text), unit, "{text}");
+        }
+    }
+
     #[cfg(test)]
     fn doc_with_cadcraft_strings(version: acadrust::DxfVersion, strings: &[String]) -> acadrust::CadDocument {
         use acadrust::objects::{ObjectType, TableStyle};
@@ -408,7 +695,7 @@ mod native {
         // 80 characters the code page lacks: each is a 7-byte `\U+XXXX` escape, 560 bytes in all.
         let long = "中".repeat(80);
         let mut doc = doc_with_cadcraft_strings(acadrust::DxfVersion::AC1018, std::slice::from_ref(&long));
-        table_style_xdata_from_dxf(&mut doc)?;
+        table_style_xdata_from_dxf(&mut doc, false)?;
         let record = doc.object_xdata.get(&acadrust::Handle::new(0x2A)).and_then(|x| x.get_record(CADCRAFT_APP)).ok_or("no record")?;
         let encoding = encoding_from_dwg_code_page(dwg_code_page_index(&doc.header.code_page));
         let mut joined = String::new();
@@ -428,9 +715,21 @@ mod native {
         let strings = vec!["x".repeat(255); 140];
         for version in [acadrust::DxfVersion::AC1018, acadrust::DxfVersion::AC1032] {
             let mut doc = doc_with_cadcraft_strings(version, &strings);
-            let err = table_style_xdata_from_dxf(&mut doc).err().unwrap_or_default();
+            let err = table_style_xdata_from_dxf(&mut doc, false).err().unwrap_or_default();
             assert!(err.contains("Costs"), "{version:?}: {err:?}");
             assert!(doc.object_xdata.is_empty(), "{version:?}: nothing is stored for a style that cannot be written");
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn table_style_xdata_too_big_to_protect_escapes_is_an_error() {
+        let value = "\\U+0041".repeat(20_000);
+        for version in [acadrust::DxfVersion::AC1018, acadrust::DxfVersion::AC1032] {
+            let mut doc = doc_with_cadcraft_strings(version, std::slice::from_ref(&value));
+            let err = table_style_xdata_from_dxf(&mut doc, true).err().unwrap_or_default();
+            assert!(err.contains("table style \"Costs\" take more than the 32767 bytes"), "{version:?}: {err:?}");
+            assert!(doc.object_xdata.is_empty(), "{version:?}: {err:?}");
         }
     }
 
@@ -446,12 +745,12 @@ mod native {
             v
         };
         let mut doc = doc_with_cadcraft_strings(acadrust::DxfVersion::AC1018, &strings(129));
-        assert!(table_style_xdata_from_dxf(&mut doc).is_ok(), "32 767 bytes fit");
+        assert!(table_style_xdata_from_dxf(&mut doc, false).is_ok(), "32 767 bytes fit");
         assert!(!doc.object_xdata.is_empty());
         let mut doc = doc_with_cadcraft_strings(acadrust::DxfVersion::AC1018, &strings(130));
-        assert!(table_style_xdata_from_dxf(&mut doc).is_err(), "32 768 bytes don't");
+        assert!(table_style_xdata_from_dxf(&mut doc, false).is_err(), "32 768 bytes don't");
         let mut doc = doc_with_cadcraft_strings(acadrust::DxfVersion::AC1015, &strings(130));
-        assert!(table_style_xdata_from_dxf(&mut doc).is_ok(), "R2000 writes no table styles");
+        assert!(table_style_xdata_from_dxf(&mut doc, false).is_ok(), "R2000 writes no table styles");
         assert!(doc.object_xdata.is_empty());
     }
 
@@ -1805,8 +2104,13 @@ mod native {
     }
 
     /// DXF text with the code-page escapes (`\U+XXXX`, `\M+`) of each line decoded, as acadrust's
-    /// reader decodes them in a DXF before 2007, or `None` when it has none. A line whose escapes
-    /// stand for a line break keeps them, so no value is cut in two.
+    /// reader decodes them in a DXF before 2007, or `None` when it has none.
+    ///
+    /// acadrust's reader decodes a line's code-page escapes and then its caret escapes (`^J`,
+    /// `^M`, `^I`, `^ `), and drops a carriage return that ends the line. A line feed that an
+    /// escape stands for is written as `^J`, and a carriage return that ends the decoded line as
+    /// `^M`, so no value is cut in two and the reader of a later DXF reads the same text. Each of
+    /// those escapes is at least 7 bytes, so the text does not get longer.
     pub(super) fn decode_escapes(s: &str) -> Option<String> {
         use acadrust::io::dxf::code_page::{decode_legacy_escapes, has_legacy_escape};
         if !has_legacy_escape(s) {
@@ -1815,15 +2119,20 @@ mod native {
         let mut out = String::with_capacity(s.len());
         for line in s.split_inclusive('\n') {
             let body = line.trim_end_matches(['\r', '\n']);
-            if has_legacy_escape(body) {
-                let decoded = decode_legacy_escapes(body);
-                if !decoded.contains(['\r', '\n']) {
-                    out.push_str(&decoded);
-                    out.push_str(line.get(body.len()..).unwrap_or_default());
-                    continue;
+            if !has_legacy_escape(body) {
+                out.push_str(line);
+                continue;
+            }
+            let decoded = decode_legacy_escapes(body);
+            let mut chars = decoded.chars().peekable();
+            while let Some(c) = chars.next() {
+                match c {
+                    '\n' => out.push_str("^J"),
+                    '\r' if chars.peek().is_none() => out.push_str("^M"),
+                    c => out.push(c),
                 }
             }
-            out.push_str(line);
+            out.push_str(line.get(body.len()..).unwrap_or_default());
         }
         Some(out)
     }
@@ -2424,6 +2733,7 @@ mod native {
         let mut doc = std::panic::catch_unwind(move || acadrust::DxfReader::from_reader(Cursor::new(data)).and_then(acadrust::DxfReader::read))
             .map_err(|_| "the DXF→DWG conversion failed".to_string())?
             .map_err(|e| format!("DXF: {e}"))?;
+        let read_version = doc.version;
         // The reader gives handles too (to records without group 5, and one past the largest), and
         // wraps without checking in a release build, so a count at or below the largest handle
         // it kept means it wrapped during the read.
@@ -2461,7 +2771,7 @@ mod native {
             field_formats(&mut doc, &legacy);
             margin_error = table_style_row_margins(&mut doc).err();
             mleader_style_versions(&mut doc);
-            table_style_xdata_from_dxf(&mut doc)?;
+            table_style_xdata_from_dxf(&mut doc, older || read_version < acadrust::DxfVersion::AC1021)?;
             dimension_flags(&mut doc);
             heavy_polylines(&mut doc);
             let mut unwritten = drop_unwritable(&mut doc, &fixed_styles);
@@ -4321,6 +4631,143 @@ mod tests {
         assert_eq!(checked, styles);
     }
 
+    /// A drawing whose ASCII DXF is over the limit is read through binary DXF, and its table
+    /// styles keep CADCraft's custom cell style strings there too, split into groups of at most
+    /// 255 bytes without the ASCII caret escapes. When the strings take the binary DXF over the
+    /// limit, the conversion is the size error.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn table_style_xdata_survives_the_binary_dxf_fallback() {
+        use acadrust::objects::ObjectType;
+        let head = "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  0\nENDSEC\n  0\nEOF\n";
+        let mut doc = acadrust::DxfReader::from_reader(std::io::Cursor::new(head.as_bytes().to_vec())).unwrap().read().unwrap();
+        // The DWG keeps the strings as the DXF it was made from wrote them, `\U+` escapes
+        // included: CADCraft writes a literal backslash before `U+` or `M+` as `\U+005C`, and a
+        // character outside a pre-2007 code page as `\U+XXXX` (a surrogate pair above U+FFFF).
+        // The first escape, or the pair's second half, is placed across the first group's
+        // 255-byte mark. Each string is (as in the DWG, as read).
+        let strings: Vec<(String, String)> = (0..10)
+            .map(|i| {
+                let tail = "é".repeat(500);
+                if i % 2 == 0 {
+                    let a = "a".repeat(251);
+                    (format!("{i}{a}\\U+005CU+0041\\U+005CM+{tail}"), format!("{i}{a}\\U+0041\\M+{tail}"))
+                } else {
+                    let a = "a".repeat(247);
+                    (format!("{i}{a}\\U+D83D\\U+DE00{tail}"), format!("{i}{a}\u{1F600}{tail}"))
+                }
+            })
+            .collect();
+        let read: String = strings.iter().map(|(_, r)| r.as_str()).collect();
+        // The xdata's application is registered, as in the DXF CADCraft writes.
+        let mut app = acadrust::tables::AppId::new("CADCRAFT");
+        app.handle = doc.allocate_handle();
+        let _ = doc.app_ids.add(app);
+        let mut styles = 0;
+        for o in doc.objects.values_mut() {
+            let ObjectType::TableStyle(s) = o else { continue };
+            let mut codes = vec![(1001, "CADCRAFT".to_string())];
+            codes.extend(strings.iter().map(|(s, _)| (1000, s.clone())));
+            s.raw_dxf_codes = Some(codes);
+            styles += 1;
+        }
+        assert!(styles > 0, "the drawing has no table style");
+        // Read back as CADCraft reads it, each table style has the strings.
+        let check = |dxf: &[u8], form: &str| {
+            let tags = craft_dxf::parse(dxf).unwrap();
+            let text = |t: &craft_dxf::Tag| match &t.value {
+                craft_dxf::Value::Str(s) => s.clone(),
+                v => format!("{v:?}"),
+            };
+            let mut checked = 0;
+            for (at, _) in tags.iter().enumerate().filter(|(_, t)| t.code == 1001 && text(t) == "CADCRAFT") {
+                let joined: String = tags.iter().skip(at + 1).take_while(|t| t.code == 1000).map(text).collect();
+                assert_eq!(joined, read, "{form}");
+                checked += 1;
+            }
+            assert_eq!(checked, styles, "{form}");
+        };
+        // acadrust decodes the escapes in a DXF before R2007 and in the strings of a DWG before
+        // R2007 when it reads them, and leaves them in a DXF (ASCII or binary) or a DWG of R2007 or
+        // later: each DWG version is made from each kind of DXF.
+        // acadrust writes binary DXF as R2007 or later; craft_dxf writes the pre-R2007 one.
+        let kinds = [
+            (acadrust::DxfVersion::AC1018, false, "AC1018"),
+            (acadrust::DxfVersion::AC1018, true, "binary AC1018"),
+            (acadrust::DxfVersion::AC1032, false, "AC1032"),
+            (acadrust::DxfVersion::AC1032, true, "binary AC1032"),
+        ];
+        for ((dxf_version, binary_dxf, from), version) in kinds.into_iter().flat_map(|d| ["AC1018", "AC1032"].map(|v| (d, v))) {
+            doc.version = dxf_version;
+            doc.header.code_page = "ANSI_1252".into();
+            let dxf = match (binary_dxf, dxf_version < acadrust::DxfVersion::AC1021) {
+                (false, _) => acadrust::DxfWriter::new(&doc).write_to_vec().unwrap(),
+                (true, false) => acadrust::DxfWriter::new_binary(&doc).write_to_vec().unwrap(),
+                (true, true) => {
+                    let ascii = acadrust::DxfWriter::new(&doc).write_to_vec().unwrap();
+                    craft_dxf::write_binary_in(&craft_dxf::parse(&ascii).unwrap(), "ANSI_1252").unwrap()
+                }
+            };
+            let dwg = dxf_to_dwg_as(&dxf, version).unwrap();
+            let version = format!("{from} DXF to {version}");
+            let (ascii, _) = dwg_to_dxf_noted(&dwg, Limits::DEFAULT).unwrap();
+            check(&ascii, &format!("{version} ASCII"));
+            let limits = Limits { max_dxf_bytes: ascii.len() - 1, ..Limits::DEFAULT };
+            let (binary, notes) = dwg_to_dxf_noted(&dwg, limits).unwrap();
+            assert!(notes.iter().any(|n| n.contains("read through binary DXF")), "{version}: {notes:?}");
+            check(&binary, &format!("{version} binary"));
+            // The strings take about 10 000 bytes of the binary DXF: without them it would fit.
+            let limits = Limits { max_dxf_bytes: binary.len() - 5000, ..Limits::DEFAULT };
+            let err = dwg_to_dxf_noted(&dwg, limits).err().unwrap_or_default();
+            assert!(err.contains("(the limit)"), "{version}: {err:?}");
+        }
+    }
+
+    /// An older DXF saved as a newer kept version has its table styles' CADCraft strings decoded
+    /// once, a line feed escape included: they read back as from a DWG of the DXF's own version,
+    /// with the line feed and the character, and an escaped backslash stays a backslash.
+    #[cfg(not(no_dwg_bridge))]
+    #[test]
+    fn table_style_xdata_of_an_older_dxf_kept_newer_decodes_line_feeds_once() {
+        use acadrust::objects::ObjectType;
+        let head = "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1032\n  0\nENDSEC\n  0\nEOF\n";
+        let mut doc = acadrust::DxfReader::from_reader(std::io::Cursor::new(head.as_bytes().to_vec())).unwrap().read().unwrap();
+        let mut app = acadrust::tables::AppId::new("CADCRAFT");
+        app.handle = doc.allocate_handle();
+        let _ = doc.app_ids.add(app);
+        let mut styles = 0;
+        for o in doc.objects.values_mut() {
+            let ObjectType::TableStyle(s) = o else { continue };
+            let codes = [(1001, "CADCRAFT"), (1000, "one\\U+000Atwo \\U+00E7|"), (1000, "\\U+005CU+0041")];
+            s.raw_dxf_codes = Some(codes.iter().map(|&(c, v)| (c, v.to_string())).collect());
+            styles += 1;
+        }
+        assert!(styles > 0, "the drawing has no table style");
+        doc.version = acadrust::DxfVersion::AC1018;
+        doc.header.code_page = "ANSI_1252".into();
+        let dxf = acadrust::DxfWriter::new(&doc).write_to_vec().unwrap();
+        assert!(dxf.windows(12).any(|w| w == b"one\\U+000Atw"), "{}", String::from_utf8_lossy(&dxf));
+        let text = |t: &craft_dxf::Tag| match &t.value {
+            craft_dxf::Value::Str(s) => s.clone(),
+            v => format!("{v:?}"),
+        };
+        // Kept as 2007 or later, the strings read back as they do from the DXF's own version.
+        for (dwg, form) in
+            [(dxf_to_dwg_kept_noted(&dxf, "AC1032", "AC1032").map(|(d, _)| d), "kept AC1032"), (dxf_to_dwg_as(&dxf, "AC1018"), "AC1018")]
+        {
+            let (ascii, _) = dwg_to_dxf_noted(&dwg.unwrap(), Limits::DEFAULT).unwrap();
+            let tags = craft_dxf::parse(&ascii).unwrap();
+            let mut checked = 0;
+            for (at, _) in tags.iter().enumerate().filter(|(_, t)| t.code == 1001 && text(t) == "CADCRAFT") {
+                let joined: String = tags.iter().skip(at + 1).take_while(|t| t.code == 1000).map(text).collect();
+                // The ASCII DXF writes the line feed as `^J`.
+                assert_eq!(joined, "one^Jtwo ç|\\U+0041", "{form}");
+                checked += 1;
+            }
+            assert_eq!(checked, styles, "{form}");
+        }
+    }
+
     #[test]
     fn garbage_is_an_error_not_a_crash() {
         assert!(dwg_to_dxf(b"AC1032 this is not a dwg file at all").is_err());
@@ -4564,19 +5011,20 @@ mod tests {
     /// Declared as 2007 or later, `declare_version` leaves the escapes CADCraft's R2000 DXF writes
     /// alone; `decode_escapes`, which `convert` runs on it, turns them into their characters (a
     /// surrogate pair into one), and an escaped backslash (`\U+005C`) gives back a literal
-    /// escape. A malformed escape stays as it is, and so does one for a line break, so no value is
-    /// cut in two; acadrust drops a lone surrogate.
+    /// escape. A malformed escape stays as it is, one for a line feed gives a line feed, and
+    /// acadrust drops a lone surrogate.
     #[cfg(not(no_dwg_bridge))]
     #[test]
     fn declare_version_decodes_escapes_for_utf8_versions() {
-        let cases: [(&[u8], &str); 7] = [
+        let cases: [(&[u8], &str); 8] = [
             (b"A\\U+00E7\\U+00E3o", "Ação"),
             (b"M\xe9dia \\U+03A9 \\U+6F22", "Média Ω 漢"),
             (b"\\U+D83D\\U+DE00!", "😀!"),
             (b"\\U+005CU+00E9", "\\U+00E9"),
             (b"\\U+00G9 \\U+12", "\\U+00G9 \\U+12"),
             (b"\\U+D800x", "x"),
-            (b"a\\U+000Ab", "a\\U+000Ab"),
+            (b"a\\U+000Ab", "a\nb"),
+            (b"a\\U+000D", "a\r"),
         ];
         for (value, want) in cases {
             let out = native::declare_version(&r2000(value), acadrust::DxfVersion::AC1032).unwrap();
@@ -4595,17 +5043,18 @@ mod tests {
     }
 
     /// The code-page escapes of each line are decoded as acadrust decodes them before 2007
-    /// (a surrogate pair into one character, `\M+` too); a line whose escapes stand for a line
-    /// break keeps them, and text without escapes gives nothing.
+    /// (a surrogate pair into one character, `\M+` too); a line feed they stand for is written as
+    /// `^J`, and a carriage return that ends the line as `^M`, so no value is cut in two; text
+    /// without escapes gives nothing.
     #[cfg(not(no_dwg_bridge))]
     #[test]
     fn decode_escapes_decodes_each_line_once_and_keeps_line_breaks() {
         let line = "A\\U+00E7\\U+00E3o \\U+D83D\\U+DE00 \\M+182A1 \\U+005CU+0041";
-        let text = format!("  1\r\n{line}\r\n  1\r\none\\U+000Atwo \\U+00E7\r\n");
+        let text = format!("  1\r\n{line}\r\n  1\r\none\\U+000Atwo \\U+00E7\r\n  1\nx\\U+000Dy\\U+000D\n");
         let out = native::decode_escapes(&text).unwrap();
         let want = acadrust::io::dxf::code_page::decode_legacy_escapes(line);
         assert!(want.starts_with("Ação 😀 ") && want.ends_with(" \\U+0041"), "{want}");
-        assert_eq!(out, format!("  1\r\n{want}\r\n  1\r\none\\U+000Atwo \\U+00E7\r\n"));
+        assert_eq!(out, format!("  1\r\n{want}\r\n  1\r\none^Jtwo ç\r\n  1\nx\ry^M\n"));
         assert_eq!(native::decode_escapes("  1\nplain\n"), None);
     }
 

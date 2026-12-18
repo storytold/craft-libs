@@ -58,7 +58,7 @@ pub struct KeyRole {
     pub deletes: bool,
     /// A collection of rows stacked one per line (a list or tree, no cells): Shift with Left or Right is no move, so it
     /// stays a shortcut candidate (Photoshop's Show and Hide Effects in the Layers panel), unless the arrows move a
-    /// cursor of its own (`cursor_arrows`).
+    /// cursor of its own (`cursor_arrows`), and Alt with Up or Down is no Open or Close.
     pub stacked: bool,
     /// A collection that leaves its arrow keys to the component around it (`ItemKeys::Owner`): they are no moves
     /// of this role.
@@ -342,8 +342,10 @@ pub fn intent(os: Os, key: Key, mods: Mods, role: KeyRole) -> Option<Intent> {
     {
         return Some(reorder);
     }
-    // Rows that keep no arrow for their lead open and close nothing with one: Alt+arrow is the app's there.
-    let opens = !(role.owner_arrows || role.cursor_arrows);
+    // Rows that keep no arrow for their lead open and close nothing with one: Alt+arrow is the app's there. Rows
+    // stacked one per line open and close nothing on Alt+Down and Alt+Up either: those stay the app's (a layer stack's
+    // Move Up and Move Down), and a tree row closes on Left and its layer on Escape.
+    let opens = !(role.owner_arrows || role.cursor_arrows || role.stacked);
     match key {
         Key::Delete | Key::Backspace if plain && role.resettable => return Some(Intent::Reset),
         Key::Space if plain && role.space => return Some(Intent::Space),

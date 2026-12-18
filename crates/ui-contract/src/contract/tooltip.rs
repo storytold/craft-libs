@@ -503,8 +503,10 @@ fn show_tip(call: TipCall<'_>) {
     if pointer_on && let Some(hint) = text() {
         note_hint(ctx, if at_pointer { owner } else { id }, hint);
     }
-    // The host turned tooltips off: none shows, and one that was showing goes as it does when the pointer leaves.
-    let wants_input = wants_input && env.tooltips;
+    // The host turned tooltips off: none shows, and one that was showing goes as it does when the pointer leaves, except
+    // rich content the tooltip spec shows independently of them.
+    let independent = rich.is_some() && spec.is_some_and(|spec| spec.independent_rich_content);
+    let wants_input = wants_input && (env.tooltips || independent);
     let state_id = sub(id, "tip_state");
     let wants = wants_input && (rich.is_some() || text().is_some());
     // A component no pointer or keyboard wants a tooltip of, with no timer or fading layer left from before, has
@@ -581,6 +583,9 @@ fn show_tip(call: TipCall<'_>) {
     let mut rich = rich;
     overlay::host(ctx, &layer, &mut |ui| match rich.take() {
         Some(content) => content(ui),
+        // A rich tip that shows with plain tooltips off fades out empty once its host has none: the plain text the
+        // control takes back must not show in its layer.
+        None if !env.tooltips => {}
         None => {
             if let Some(text) = text() {
                 let tip = TipText { common: Common::default(), text }.id_salt(tip_id).show(ui);

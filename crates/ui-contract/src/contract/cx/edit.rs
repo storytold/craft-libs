@@ -123,6 +123,16 @@ pub(crate) struct ValueCx<'r, 'a, V> {
 }
 
 impl<'a, C: Component> Cx<'a, C> {
+    /// Commits a running edit and blocks its still-held scrub press until release.
+    /// The press block leaves keyboard edits and the next pointer press available.
+    pub fn commit_and_block_held_scrub(&mut self) {
+        let held = self.core.press_held();
+        self.vals().commit();
+        if held {
+            crate::contract::steps::block_held_scrub(self.core);
+        }
+    }
+
     /// The value half of this `Cx`.
     fn vals(&mut self) -> ValueCx<'_, 'a, ValueOf<C>> {
         ValueCx { core: &mut *self.core, shown: &mut self.shown, mixed: &mut self.mixed, events: &mut self.events }

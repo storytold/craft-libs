@@ -126,6 +126,8 @@ pub struct CxCore<'a> {
     pub(crate) state: StateSet,
     /// True once step 12 wrote `state` in this pass.
     pub(crate) stated: bool,
+    /// `update` asked for the `on` look of the style ([`Cx::show_on_look`]); step 12 reads it.
+    pub(crate) on_look: bool,
     /// True once the run reached step 7 with something to show. A measuring run, a sizing pass of the parent or host
     /// `Ui`, and a host that shows nothing (a layer in its parent's sizing pass) stop before it, and an inert run (a
     /// size the guard refuses) declares no parts: their core is blank and every part reads idle.
@@ -265,6 +267,13 @@ pub struct CxCore<'a> {
 }
 
 impl<C: Component> Cx<'_, C> {
+    /// Draws this pass with the `on` look of its style: a component whose style gives its `on` and `off` looks apart
+    /// for a state the flags do not reach (a greyed row under the pointer) calls it from `update`. It changes the look
+    /// of this pass only, not the component's flags or what assistive technology reads.
+    pub fn show_on_look(&mut self) {
+        self.core.on_look = true;
+    }
+
     /// The part a reset aimed at, when it declared `own_reset`; `update` proposes the value with that part at its
     /// default. Reads `None` when the reset was the whole binding's, which step 9 applied.
     pub fn reset_part(&self) -> Option<PartRef> {
@@ -305,6 +314,27 @@ impl<C: Component> Cx<'_, C> {
     pub fn roving_shape(&self) -> Option<craft_behavior::NavShape> {
         let group = self.core.env.roving().filter(|_| self.core.roving_member)?;
         focus::with(&self.core.ctx, |state| state.current_group(group)).map(|group| group.roving.shape)
+    }
+
+    /// Makes this component's stop the owner of one row group, as a collection row owns the children it shows: the
+    /// stops of the children `paint` shows through `PaintUi` join it, so Tab passes over them, Escape in one that
+    /// does not claim Escape returns focus to this stop (the key route's `leave_row`), and
+    /// [`enter_row_children`](Self::enter_row_children) moves focus in. Called from `update` in every pass the
+    /// children show; a pass without the call has no such group.
+    pub fn host_row_children(&mut self) {
+        let group = self.row_children_group();
+        focus::register_row_groups(&self.core.ctx, self.core.id, self.core.flow.is_rtl(), vec![group]);
+        self.core.paint.borrow_mut().row_group = Some(group);
+    }
+
+    /// Moves focus to the first stop of the row children, as the last pass registered them; `false` when they had none.
+    pub fn enter_row_children(&mut self) -> bool {
+        let group = self.row_children_group();
+        focus::row_has_stops(&self.core.ctx, group) && focus::enter_row(&self.core.ctx, group)
+    }
+
+    fn row_children_group(&self) -> Id {
+        crate::runtime::memory::sub(self.core.id, "row_children")
     }
 
     /// Asks for focus on the component's stop in this pass, as `Props::request_focus` does, for a component that

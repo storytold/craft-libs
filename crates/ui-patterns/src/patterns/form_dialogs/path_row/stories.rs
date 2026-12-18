@@ -1,6 +1,6 @@
 //! Stories of `PathRow`.
 
-use super::{BrowseLook, PathAction, PathRow, PathRowLook};
+use super::{BrowseLook, PathAction, PathEntry, PathRow, PathRowLook};
 use crate::contract::{Bind, ShowContainer as _};
 use crate::form::Field;
 use crate::testing::{Drive, StoryData, StoryOutput, story};
@@ -66,6 +66,17 @@ fn path_row_location(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
             .automation_key("files.backup")
             .show(ui)
             .into();
+    });
+    shown
+}
+
+/// A picked-only path: the field is read-only, and a click on it browses as Browse does.
+#[story(PathRow<'static>, covers = [], drive = Drive::Never)]
+fn path_row_picked(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let path = data.value("picked path", "/exports/brick/textures".to_owned());
+    let mut shown = StoryOutput::default();
+    Field::new("Output directory").show(ui, |ui, _| {
+        shown = PathRow::new("Output directory", Bind::bound(&mut *path)).entry(PathEntry::Picked).show(ui).into();
     });
     shown
 }

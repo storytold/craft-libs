@@ -2,6 +2,7 @@
 
 pub(crate) mod fixes;
 pub(crate) mod gesture;
+pub(crate) mod ghost;
 pub(crate) mod hit_order;
 pub(crate) mod hovered_hint;
 pub(crate) mod inspect_region;
