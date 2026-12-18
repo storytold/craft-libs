@@ -22,6 +22,7 @@ use crate::display::Icon;
 use crate::primitives::IconSpec;
 use crate::runtime::drag::OsFile;
 use crate::runtime::env::{Env, Label};
+use crate::runtime::focus::{FocusPolicy, Initial};
 use crate::runtime::memory::sub;
 use crate::runtime::overlay::CloseReason;
 use crate::runtime::windows::{ResizeEdge, WindowSpec};
@@ -266,6 +267,10 @@ impl Outcome for FloatingGroupOutput {
 ///   reported as the user makes them, and in an OS window the app runs them, so the window takes only the size the
 ///   host gives it. A column whose every group is minimized ([`WindowColumn::minimized`]) shows at the rect's place
 ///   and width and its strips' height; its sides resize the width, and the rect keeps its height.
+/// - Focus: a group that appears while a control has the keyboard (a tool window the app opens from a keyed button)
+///   takes the focus onto the first control of its body, and gives it back to that control when it goes; one that
+///   appears with nothing keyed (restored at start-up, opened by the pointer) leaves the focus where it is
+///   (`Initial::KeyboardControl`).
 /// - Docking: with [`window_of`](FloatingGroup::window_of) set, a move by the title starts a window-unit drag
 ///   (`GroupDrag`) for the dock's `DockDropTarget`, which shows the drop mark and docks the window on release.
 /// - Window: with `native` set the group opens in an OS window of that kind, with the layer as the fallback where
@@ -552,7 +557,12 @@ impl<'a> FloatingGroup<'a> {
         });
         let held = self.held_rect().zip(widths);
         let resizable = self.resizable && !self.minimized;
-        let mut overlay = Overlay::floating().movable(true).resizable(resizable).opacity(self.opacity).body_scroll(false);
+        let mut overlay = Overlay::floating()
+            .focus(FocusPolicy::PANE.initial(Initial::KeyboardControl).restore(true))
+            .movable(true)
+            .resizable(resizable)
+            .opacity(self.opacity)
+            .body_scroll(false);
         overlay = if let Some((shown, (least, most))) = held {
             // The sides resize the column's width; its content fixes its height.
             let height = shown.height();
