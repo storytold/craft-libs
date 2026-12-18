@@ -148,7 +148,7 @@ fn materialcraft_hover_and_pressed_accents_follow_its_teal() {
 /// keep the theme's own selection.
 #[test]
 fn vectorcraft_classic_text_selection_stands_out_from_the_field() {
-    for id in ["craft.artcraft", "craft.pro", "craft.pro-light-gray"] {
+    for id in ["craft.artcraft", "craft.legacy", "craft.pro", "craft.pro-light-gray"] {
         let theme = builtins().iter().find(|theme| theme.id.as_str() == id).unwrap();
         let app = theme.apps.keys().find(|app| app.as_str() == "vectorcraft").unwrap();
         let other = theme.apps.keys().find(|app| app.as_str() == "photocraft").unwrap();

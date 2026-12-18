@@ -2060,7 +2060,7 @@ fn lettered_mute_and_solo_faces_are_wider_than_an_icon_switch() {
             |ui| show(&shown, ui),
         );
     });
-    panel.fixture.room(PANEL_ROOM);
+    panel.fixture.rounded_theme().room(PANEL_ROOM);
     panel.fixture.settle();
     let a1 = panel.row("A1");
     let lock = panel.in_row("Toggle Track Lock", a1);
@@ -2095,7 +2095,7 @@ fn the_video_look_stands_the_header_faces_at_one_pitch() {
                 |ui| show(&shown, ui),
             );
         });
-        panel.fixture.room(PANEL_ROOM);
+        panel.fixture.rounded_theme().room(PANEL_ROOM);
         panel.fixture.settle();
         let a1 = panel.row("A1");
         ["Toggle Track Lock", "Mute Track", "Solo Track"].map(|name| panel.in_row(name, a1).rect)

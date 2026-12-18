@@ -356,9 +356,15 @@ fn a_framed_picture_has_an_edge_at_rest_and_a_rounded_selection_ring() {
     assert!(framed[0].corner_radius != egui::CornerRadius::ZERO, "a framed picture's ring is rounded");
 }
 
+/// The root of a theme with rounded surfaces and a panel apart from white paper; the default theme is square.
+fn rounded_root() -> craft_ui::runtime::env::RootEnv {
+    craft_ui::runtime::env::RootEnv::default().theme(craft_theme::ThemeId::parse("craft.pro").expect("a built-in theme id"))
+}
+
 /// The shapes a lone tile paints once it has settled.
 fn tile_shapes(tile: impl Fn() -> Tile<'static>) -> Vec<Shape> {
     let mut frames = Frames::new();
+    frames.root(rounded_root());
     let mut shapes = Vec::new();
     for _ in 0..3 {
         shapes = frames.frame_shapes(|ui| {
@@ -570,6 +576,7 @@ fn a_preset_cards_name_is_strong_only_when_the_card_asks_for_it() {
 #[trial]
 fn card_tile_with_paper_paints_paper_surface_frame_and_large_icon() {
     let mut frames = Frames::new();
+    frames.root(rounded_root());
     let mut tile_rect = Rect::NOTHING;
     let mut shapes = Vec::new();
     for _ in 0..3 {
@@ -703,11 +710,10 @@ fn card_tile_icon_zoom_hostile_values_handled_safely() {
 #[trial]
 fn flat_thumbnail_with_paper_keeps_standard_icon_and_no_paper_surface() {
     use craft_theme::{Contrast, Mode};
-    use craft_ui::runtime::env::RootEnv;
 
     for (mode, contrast) in [(Mode::Light, Contrast::Standard), (Mode::Dark, Contrast::Standard), (Mode::Dark, Contrast::High)] {
         let mut frames = Frames::new();
-        frames.root(RootEnv::default().mode(mode).contrast(contrast));
+        frames.root(rounded_root().mode(mode).contrast(contrast));
         let mut shapes = Vec::new();
         for _ in 0..3 {
             shapes = frames.frame_shapes(|ui| {

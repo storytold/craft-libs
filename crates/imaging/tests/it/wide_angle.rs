@@ -157,3 +157,33 @@ fn a_drag_over_six_points_adds_a_constraint_and_shift_aligns_it() {
     let orientations: Vec<_> = constraints(&app).iter().map(|c| c.orientation).collect();
     assert_eq!(orientations, [ConstraintOrientation::Free, ConstraintOrientation::Horizontal, ConstraintOrientation::Vertical]);
 }
+
+/// The line of a constraint being dragged stands out from the halo under it. Only the house themes are held to it: Pro
+/// pins an accent that reads at 2.93 there, on finished lines too.
+#[trial]
+fn the_constraint_being_drawn_stands_out_from_its_halo_in_the_house_themes() {
+    for id in ["craft.artcraft", "craft.legacy", "craft.pro-classic"] {
+        let theme = craft_theme::builtins().iter().find(|theme| theme.id.as_str() == id).expect("a built-in theme");
+        let (mut fixture, app) = fixture(Vec::new());
+        fixture.theme_id(theme.id.clone());
+        fixture.settle();
+        let from = screen(&fixture, &app, [200.0, 100.0]);
+        fixture.frame(vec![Event::PointerMoved(from)]);
+        fixture.frame(vec![Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+        fixture.frame(vec![Event::PointerMoved(from + along(60.0, 4.0))]);
+        let strokes: Vec<Color32> = fixture
+            .frame_shapes()
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Path(path) if !path.closed && path.points.len() > 16 => match path.stroke.color {
+                    egui::epaint::ColorMode::Solid(color) => Some(color),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        let [halo, line] = strokes[..] else { panic!("{}: a halo and a line, got {strokes:?}", theme.name) };
+        let ratio = craft_theme::contrast_ratio(line.into(), halo.into());
+        assert!(ratio >= 3.0, "{}: the line is {ratio:.2} on its halo", theme.name);
+    }
+}

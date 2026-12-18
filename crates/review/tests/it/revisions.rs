@@ -23,3 +23,15 @@ fn a_long_heading_leaves_the_card_buttons_whole() {
     assert!(narrow.width() >= wide.width() - 0.5, "Reject keeps its width: {narrow:?} against {wide:?}");
     assert!(narrow.right() <= 220.5, "Reject stays inside the pane: {narrow:?}");
 }
+
+/// Only the heading gives way as the pane narrows, at every width between a card that fits whole and one whose heading
+/// is cut well short: the button at the row's end is never left the rest of the room.
+#[trial]
+fn the_heading_gives_way_before_the_buttons_at_every_width() {
+    let wide = reject_in(900.0);
+    for width in (200..=300).step_by(10) {
+        let reject = reject_in(width as f32);
+        assert!(reject.width() >= wide.width() - 0.5, "Reject keeps its width in {width}: {reject:?} against {wide:?}");
+        assert!(reject.right() <= width as f32 + 0.5, "Reject stays inside a pane {width} wide: {reject:?}");
+    }
+}

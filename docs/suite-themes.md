@@ -79,12 +79,16 @@ the app's pins (`apps.<id>`), then the theme's high-contrast pins, then the app'
 
 ### Built-in themes
 
-`craft.artcraft`, `craft.graphite`, `craft.studio`, `craft.adwaita`, `craft.breeze`, `craft.pro`,
+`craft.artcraft`, `craft.legacy`, `craft.graphite`, `craft.studio`, `craft.adwaita`, `craft.breeze`, `craft.pro`,
 `craft.soft`, `craft.tokyo-night`, `craft.gruvbox`, `craft.vectorcraft-modern`,
-`craft.vectorcraft-modern-medium` (both variants); `craft.pro-light-gray`, `craft.classic`, `craft.solarized-light` (light only);
+`craft.vectorcraft-modern-medium` (both variants); `craft.pro-classic`, `craft.pro-light-gray`, `craft.classic`, `craft.solarized-light` (light only);
 `craft.solarized-dark`, `craft.nord`, `craft.one-dark` (dark only). `craft.soft` has `contrast_intent: low`. `craft.app-default` is not a theme: it stands for the
 app's own palette, and settings lists it beside the others. High contrast is a setting, not a
 theme. `SUITE_DEFAULT` is `craft.artcraft`.
+
+`craft.artcraft` is the ArtCraft Launcher's look and `craft.legacy` the launcher's look before its
+redesign. Every app draws ArtCraft with the same palette: it has no per-app palette, only
+PhotoCraft's white pointer and VectorCraft's text selection.
 
 ## Contrast rules
 

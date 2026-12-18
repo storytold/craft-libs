@@ -537,7 +537,7 @@ fn a_click_on_a_buttons_picture_activates_the_button_which_stays_one_access_node
 /// named `name`.
 fn seen(type_name: &str, name: &str, show: impl Fn(&mut Ui) + 'static) -> (Option<craft_ui::style::SurfaceLook>, f32) {
     let mut fixture = Fixture::new(move |ui| show(ui));
-    fixture.settle();
+    fixture.rounded_theme().settle();
     let style = fixture.styles_of(type_name).into_iter().next().expect("the control resolved its style");
     (style.looks.surface.clone(), fixture.by_label(name).expect("the control").rect.width())
 }

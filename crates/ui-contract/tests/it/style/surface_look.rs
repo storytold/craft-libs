@@ -2,7 +2,7 @@
 
 use craft_theme::{Contrast, ControlSize, Mode, Variant};
 use craft_ui::style::{Flags, State, StateMix, StateSet, Stateful, StyleColor, SurfaceKind, SurfaceLook};
-use craft_ui::testing::style::{tokens, with_cx};
+use craft_ui::testing::style::{tokens, tokens_named, with_cx};
 use craft_ui::testing::trial;
 use egui::Color32;
 
@@ -75,12 +75,12 @@ fn a_quiet_field_takes_the_background_fill_and_a_lighter_edge_at_rest_and_keeps_
 }
 
 /// A quiet field keeps the field's own edge where the quieter one would not show at rest: at high contrast, and in a
-/// theme whose `line.border` is the window background (Artcraft dark), where the field would have no edge at all.
+/// theme whose `line.border` is the window background (Pro dark), where the field would have no edge at all.
 #[trial]
 fn a_quiet_field_keeps_its_own_edge_where_the_quiet_one_would_not_show() {
     let ctx = egui::Context::default();
     for (mode, contrast) in [(Mode::Light, Contrast::High), (Mode::Dark, Contrast::High), (Mode::Dark, Contrast::Standard)] {
-        let tokens = tokens(mode, contrast);
+        let tokens = tokens_named("pro", mode, contrast);
         with_cx(&ctx, &tokens, Variant::SECONDARY, ControlSize::Md, |cx| {
             let (plain, quiet) = (cx.field(), cx.quiet_field());
             let rest = StateSet::new(State::Rest, Flags::empty(), StateMix::REST);
@@ -126,7 +126,7 @@ fn icon_ink_on_reaches_non_text_contrast_minimum_under_standard_and_high_contras
 #[trial]
 fn a_tool_palette_keeps_square_corners_and_a_close_shadow() {
     let ctx = egui::Context::default();
-    let tokens = tokens(Mode::Light, Contrast::Standard);
+    let tokens = tokens_named("pro", Mode::Light, Contrast::Standard);
     with_cx(&ctx, &tokens, Variant::SECONDARY, ControlSize::Md, |cx| {
         let palette = cx.surface(SurfaceKind::ToolPalette);
         let window = cx.surface(SurfaceKind::Floating);

@@ -479,6 +479,9 @@ fn place_skipped(ui: &mut Ui, env: &Env, (id, memo): (egui::Id, bool), rect: Rec
     if let Some(Shrink::Count(row)) = env.shrink {
         let width = rect.width();
         crate::layout::report_shrink(ui.ctx(), row, id, width, width, Some((width, width)), (false, None));
+        if let Some(view) = env.view().lazy_view().filter(|view| view.axes.0) {
+            crate::layout::report_past_view(ui.ctx(), row, view.past_end(rect));
+        }
     }
     took
 }

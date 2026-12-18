@@ -25,7 +25,7 @@ fn rig(mode: Mode, by: FilterBy) -> (Fixture, Rc<RefCell<LayerFilter>>) {
     let mut fixture = Fixture::new(move |ui| {
         let _ = LayerFilterBar::new(Bind::bound(&mut *shown.borrow_mut())).show(ui);
     });
-    fixture.theme(mode, Contrast::Standard).settle();
+    fixture.rounded_theme().theme(mode, Contrast::Standard).settle();
     (fixture, filter)
 }
 
