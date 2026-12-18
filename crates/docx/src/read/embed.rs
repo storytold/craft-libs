@@ -98,6 +98,8 @@ fn collect_rel_ids<'a>(e: &El, ids: &HashSet<&'a [u8]>, found: &mut HashSet<&'a 
     if depth > MAX_DEPTH {
         return;
     }
+    #[cfg(test)]
+    tests::SCANNED.with(|n| n.set(n.get() + 1));
     for (k, v) in &e.attrs {
         if is_rel_attr(&e.name, k)
             && let Some(id) = ids.get(v.as_bytes())
@@ -344,20 +346,27 @@ mod tests {
         d.passthrough.get(UNMODELLED_ROOTS).map(|v| String::from_utf8_lossy(v).to_string()).unwrap_or_default()
     }
 
+    thread_local! {
+        /// How many elements [`super::collect_rel_ids`] has visited on this thread.
+        pub(super) static SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
     /// Opening a document costs the size of its main part, not that size times the number of its
     /// relationships (#12). Eight megabytes of main part with a thousand relationships used to
-    /// take half a minute; the scan is now one pass over the markup.
+    /// take half a minute; the scan is now one pass over the markup, which visits each of the main
+    /// part's five elements once however many relationships the document has.
     #[test]
-    fn a_document_with_many_relationships_opens_in_the_time_its_part_takes() {
-        let rels: Vec<(String, String)> = (0..1024).map(|i| (format!("rIdT{i}"), format!("file{i}.bin"))).collect();
-        let rels: Vec<(&str, &str)> = rels.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    fn a_document_with_many_relationships_is_scanned_once() {
         let body = format!(r#"<w:p><w:r><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#, "a".repeat(8 << 20));
-        let bytes = package(&body, &rels, &[]);
-        let t = std::time::Instant::now();
-        let doc = crate::read(&bytes).unwrap();
-        let took = t.elapsed();
-        assert_eq!(doc.plain_text(craft_wordmodel::StoryRef::Body).len(), 8 << 20, "the text is there");
-        assert!(took.as_secs() < 15, "opening it took {took:?}");
+        for count in [1, 1024] {
+            let rels: Vec<(String, String)> = (0..count).map(|i| (format!("rIdT{i}"), format!("file{i}.bin"))).collect();
+            let rels: Vec<(&str, &str)> = rels.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+            let bytes = package(&body, &rels, &[]);
+            SCANNED.with(|n| n.set(0));
+            let doc = crate::read(&bytes).unwrap();
+            assert_eq!(doc.plain_text(craft_wordmodel::StoryRef::Body).len(), 8 << 20, "the text is there");
+            assert_eq!(SCANNED.with(|n| n.get()), 5, "{count} relationships: elements visited by the scan");
+        }
     }
 
     /// The scan finds the relationships the markup names, so a part the document already refers

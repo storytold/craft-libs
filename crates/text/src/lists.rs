@@ -19,6 +19,68 @@
 //! # };
 //! ```
 
+/// Formats a production autonumber scheme through the shared typed list format and punctuation engine.
+pub fn autonum(scheme: &str, n: u32) -> String {
+    let (style, punctuation) = autonum_format(scheme);
+    ListMarker::number_text(style, punctuation, n)
+}
+
+fn autonum_format(scheme: &str) -> (NumberStyle, NumberPunctuation) {
+    let style = if scheme.starts_with("romanUc") {
+        NumberStyle::UpperRoman
+    } else if scheme.starts_with("romanLc") {
+        NumberStyle::LowerRoman
+    } else if scheme.starts_with("alphaUc") {
+        NumberStyle::DrawingUpperLetters
+    } else if scheme.starts_with("alphaLc") {
+        NumberStyle::DrawingLowerLetters
+    } else if scheme.starts_with("circleNumWdWhite") {
+        NumberStyle::CircledWhite
+    } else if scheme.starts_with("circleNumWdBlack") {
+        NumberStyle::CircledBlack
+    } else if scheme.starts_with("circleNum") {
+        NumberStyle::Circled
+    } else if scheme.starts_with("ea1Chs") || scheme.starts_with("ea1Cht") {
+        NumberStyle::ChinesePositional
+    } else if scheme.starts_with("ea1Jpn") {
+        NumberStyle::Kanji
+    } else if scheme.starts_with("arabicDb") {
+        NumberStyle::FullWidthDigits
+    } else if scheme.starts_with("thaiAlpha") {
+        NumberStyle::ThaiLetters
+    } else if scheme.starts_with("thaiNum") {
+        NumberStyle::ThaiDigits
+    } else if scheme.starts_with("hindiAlpha1") {
+        NumberStyle::HindiConsonants
+    } else if scheme.starts_with("hindiAlpha") {
+        NumberStyle::HindiVowels
+    } else if scheme.starts_with("hindiNum") {
+        NumberStyle::HindiDigits
+    } else if scheme.starts_with("arabic1") {
+        NumberStyle::ArabicLetters
+    } else if scheme.starts_with("arabic2") {
+        NumberStyle::ArabicAbjad
+    } else if scheme.starts_with("hebrew2") {
+        NumberStyle::HebrewLetters
+    } else {
+        NumberStyle::Arabic
+    };
+    let punctuation = if matches!(style, NumberStyle::Circled | NumberStyle::CircledWhite | NumberStyle::CircledBlack) {
+        NumberPunctuation::Plain
+    } else if scheme.ends_with("ParenBoth") {
+        NumberPunctuation::ParenBoth
+    } else if scheme.ends_with("ParenR") {
+        NumberPunctuation::ParenRight
+    } else if scheme.ends_with("Period") {
+        if scheme.starts_with("ea1") || scheme.starts_with("arabicDb") { NumberPunctuation::WidePeriod } else { NumberPunctuation::Period }
+    } else if scheme.ends_with("Minus") {
+        NumberPunctuation::Minus
+    } else {
+        NumberPunctuation::Plain
+    };
+    (style, punctuation)
+}
+
 /// Numbers past this are written in Arabic digits by the styles that repeat characters (roman
 /// numerals, letters, symbols), so a hostile start number can't build a huge label
 /// (DesignCraft's `MAX_REPEATED_FORM`).
@@ -57,11 +119,41 @@ pub enum NumberStyle {
     Symbols,
     /// 一, 二, 三, …: Chinese numerals written digit by digit, so 10 is 一〇 and 38 is 三八.
     Kanji,
+    /// DrawingML's repeated uppercase letters, limited to fifty letters.
+    DrawingUpperLetters,
+    /// DrawingML's repeated lowercase letters, limited to fifty letters.
+    DrawingLowerLetters,
+    /// Chinese numerals with positional units, such as 十 and 百.
+    ChinesePositional,
+    /// Full-width decimal digits.
+    FullWidthDigits,
+    /// Thai decimal digits.
+    ThaiDigits,
+    /// Devanagari decimal digits.
+    HindiDigits,
+    /// Thai consonants, repeated after the alphabet ends.
+    ThaiLetters,
+    /// Hindi vowels, repeated after the alphabet ends.
+    HindiVowels,
+    /// Hindi consonants, repeated after the alphabet ends.
+    HindiConsonants,
+    /// Arabic alphabetic order.
+    ArabicLetters,
+    /// Arabic abjad order.
+    ArabicAbjad,
+    /// Hebrew letters.
+    HebrewLetters,
+    /// Circled numbers, saturating at twenty.
+    Circled,
+    /// White circled numbers cycling through one to ten.
+    CircledWhite,
+    /// Black circled numbers cycling through one to ten.
+    CircledBlack,
 }
 
 impl NumberStyle {
-    /// Every style, in the order a Style menu lists them: DesignCraft's page numbering order,
-    /// then Symbols and Kanji.
+    /// The generic Style menu's choices: page numbering order, then Symbols and Kanji.
+    /// DrawingML formats are opt-in so file-format choices do not change other apps' menus.
     pub const ALL: [NumberStyle; 10] = [
         NumberStyle::Arabic,
         NumberStyle::UpperRoman,
@@ -75,9 +167,9 @@ impl NumberStyle {
         NumberStyle::Kanji,
     ];
 
-    /// `n` in this style. A number above [`MAX_REPEATED_FORM`] is written in Arabic digits by
-    /// the roman, letter and symbol styles. 0 is "0" in the Arabic styles and an empty string in
-    /// the others.
+    /// `n` in this style. Roman, generic letter and symbol formats use Arabic digits above
+    /// [`MAX_REPEATED_FORM`]. DrawingML alphabetic formats repeat at most fifty letters.
+    /// Zero follows the format: decimal digits, no alphabetic letters, or the first circle.
     // designcraft: crates/doc/src/attrs/rules_lists.rs:144 `NumberStyle::format` (roman, letters,
     // symbols, kanji_digits; the 3999 cap).
     pub fn format(self, n: u32) -> String {
@@ -96,8 +188,8 @@ impl NumberStyle {
             NumberStyle::ArabicFourDigits => format!("{n:04}"),
             NumberStyle::UpperRoman => roman(n),
             NumberStyle::LowerRoman => roman(n).to_lowercase(),
-            NumberStyle::UpperLetters => letters(n),
-            NumberStyle::LowerLetters => letters(n).to_lowercase(),
+            NumberStyle::UpperLetters => alphabet("ABCDEFGHIJKLMNOPQRSTUVWXYZ", n, u32::MAX),
+            NumberStyle::LowerLetters => alphabet("abcdefghijklmnopqrstuvwxyz", n, u32::MAX),
             NumberStyle::Symbols => {
                 const SYMBOLS: [char; 6] = ['*', '†', '‡', '§', '¶', '‖'];
                 let i = n.max(1) as usize - 1;
@@ -107,6 +199,21 @@ impl NumberStyle {
                 const DIGITS: [char; 10] = ['〇', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
                 n.to_string().chars().map(|c| c.to_digit(10).map_or(c, |d| DIGITS[d as usize])).collect()
             }
+            NumberStyle::DrawingUpperLetters => alphabet("ABCDEFGHIJKLMNOPQRSTUVWXYZ", n, 50),
+            NumberStyle::DrawingLowerLetters => alphabet("abcdefghijklmnopqrstuvwxyz", n, 50),
+            NumberStyle::ChinesePositional => chinese_num(n),
+            NumberStyle::FullWidthDigits => digits_in(n, '０'),
+            NumberStyle::ThaiDigits => digits_in(n, '๐'),
+            NumberStyle::HindiDigits => digits_in(n, '०'),
+            NumberStyle::ThaiLetters => alphabet("กขคงจฉชซฌญฎฏฐฑฒณดตถทธนบปผฝพฟภมยรลวศษสหฬอฮ", n, 50),
+            NumberStyle::HindiVowels => alphabet("अआइईउऊऋएऐओऔ", n, 50),
+            NumberStyle::HindiConsonants => alphabet("कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसह", n, 50),
+            NumberStyle::ArabicLetters => alphabet("ابتثجحخدذرزسشصضطظعغفقكلمنهوي", n, 50),
+            NumberStyle::ArabicAbjad => alphabet("ابجدهوزحطيكلمنسعفصقرشتثخذضظغ", n, 50),
+            NumberStyle::HebrewLetters => alphabet("אבגדהוזחטיכלמנסעפצקרשת", n, 50),
+            NumberStyle::Circled => circled(0x2460, n.saturating_sub(1).min(19), n),
+            NumberStyle::CircledWhite => circled(0x2460, n.saturating_sub(1) % 10, n),
+            NumberStyle::CircledBlack => circled(0x2776, n.saturating_sub(1) % 10, n),
         }
     }
 
@@ -136,6 +243,10 @@ pub enum NumberPunctuation {
     ParenBoth,
     /// "1"
     Plain,
+    /// "1．", with a full-width period.
+    WidePeriod,
+    /// "1-".
+    Minus,
 }
 
 /// The marker a paragraph of a list starts with.
@@ -157,6 +268,12 @@ pub enum ListMarker {
 }
 
 impl ListMarker {
+    /// Creates the marker for a production autonumber scheme through the shared list format engine.
+    pub fn from_autonum(scheme: &str, start: u32) -> Self {
+        let (style, punctuation) = autonum_format(scheme);
+        Self::Number { style, start, punctuation }
+    }
+
     /// The number `n` (already counted from `start`) with its punctuation: "3.", "iv)", "(c)".
     // deckcraft: crates/ui-egui/src/panels/notes.rs:79 (`deckcraft_text::autonum(scheme, n)`).
     pub fn number_text(style: NumberStyle, punctuation: NumberPunctuation, n: u32) -> String {
@@ -166,6 +283,8 @@ impl ListMarker {
             NumberPunctuation::ParenRight => format!("{number})"),
             NumberPunctuation::ParenBoth => format!("({number})"),
             NumberPunctuation::Plain => number,
+            NumberPunctuation::WidePeriod => format!("{number}．"),
+            NumberPunctuation::Minus => format!("{number}-"),
         }
     }
 }
@@ -195,6 +314,7 @@ impl ListParagraph {
 // deckcraft: crates/ui-egui/src/panels/notes.rs:62 `bullets` (the per-level counters and their
 // reset rule).
 pub fn markers(paragraphs: &[ListParagraph]) -> Vec<Option<String>> {
+    // Levels [0, 1, 0] count [1, 1, 2]; an unnumbered outer paragraph also resets deeper counts.
     let mut counts = [0u32; MAX_LEVEL as usize + 1];
     paragraphs
         .iter()
@@ -250,13 +370,49 @@ fn roman(mut n: u32) -> String {
     out
 }
 
-/// A, B, …, Z, AA, BB, …: the letter repeats.
-fn letters(n: u32) -> String {
-    if n == 0 {
-        return String::new();
+fn alphabet(letters: &str, n: u32, limit: u32) -> String {
+    let Some(i) = n.checked_sub(1) else { return String::new() };
+    let len = letters.chars().count() as u32;
+    let Some(letter) = letters.chars().nth((i % len) as usize) else { return String::new() };
+    std::iter::repeat_n(letter, (i / len + 1).min(limit) as usize).collect()
+}
+
+fn digits_in(n: u32, zero: char) -> String {
+    n.to_string().chars().map(|d| d.to_digit(10).and_then(|v| char::from_u32(zero as u32 + v)).unwrap_or(d)).collect()
+}
+
+fn circled(first: u32, offset: u32, n: u32) -> String {
+    char::from_u32(first + offset).map(String::from).unwrap_or_else(|| n.to_string())
+}
+
+fn chinese_num(n: u32) -> String {
+    if n == 0 || n > 99_999 {
+        return n.to_string();
     }
-    let letter = char::from(b'A' + ((n - 1) % 26) as u8);
-    std::iter::repeat_n(letter, ((n - 1) / 26 + 1) as usize).collect()
+    const DIGITS: [char; 10] = ['〇', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+    const UNITS: [char; 5] = ['\0', '十', '百', '千', '万'];
+    let ds: Vec<u32> = n.to_string().chars().filter_map(|c| c.to_digit(10)).collect();
+    let mut out = String::new();
+    let mut zero = false;
+    for (i, d) in ds.iter().enumerate() {
+        let place = ds.len() - 1 - i;
+        if *d == 0 {
+            zero = true;
+            continue;
+        }
+        if zero {
+            out.push('零');
+            zero = false;
+        }
+        // Ten through nineteen omit the leading one.
+        if !(*d == 1 && place == 1 && i == 0) {
+            out.push(DIGITS[*d as usize]);
+        }
+        if place > 0 {
+            out.push(UNITS[place]);
+        }
+    }
+    out
 }
 
 /// Where a paragraph's first line and its other lines start, in points from the text box's

@@ -1,7 +1,7 @@
 //! The settings document without a window: rows, applied edits, rebase and row conditions.
 
-use craft_i18n::Folder;
 use craft_i18n::matcher::Matcher;
+use craft_i18n::{Folder, Word};
 use craft_theme::Rgba;
 use craft_ui::patterns::preferences::{
     CustomSettings, PageInfo, PrefValue, PreferencesDraft, PreferencesModel, RowKind, SettingRule, SettingsDocument, SettingsDraft, StandardPage,
@@ -11,6 +11,7 @@ use craft_ui::testing::{Fixture, trial};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 use toml::Value;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -249,6 +250,41 @@ fn a_row_with_several_conditions_shows_only_while_all_hold() {
     assert!(!shown(&doc, "export.never"), "an absent key fails shown_when");
 }
 
+/// A titled group with rows in its second column, an untitled group after it, and a choice with a separator: the groups
+/// stand in the order of their first rows (the page's own untitled group first), the second column reaches the rows,
+/// and the separator is a line in the options that `set` never takes.
+#[trial]
+fn untitled_groups_follow_their_first_row_and_second_column_rows_say_so() {
+    let rules = vec![
+        SettingRule::new("export.format").choices(&[("png", "PNG"), ("", ""), ("webp", "WebP")]).group("Format"),
+        SettingRule::new("export.enabled").group("Format").second_column(),
+        SettingRule::new("export.lossless").untitled_group("after the format"),
+    ];
+    let mut doc = SettingsDocument::new(ExportPrefs::default()).expect("serializes").rules(rules);
+    let pages = PreferencesModel::pages(&doc);
+    let page = pages.iter().find(|page| page.id == "export").expect("the export page");
+    /// A group's title and its rows' keys, each with whether it sits in the second column.
+    type Group<'a> = (Option<&'a str>, Vec<(&'a str, bool)>);
+    let groups: Vec<Group<'_>> =
+        page.groups.iter().map(|group| (group.title, group.rows.iter().map(|row| (row.key, row.second_column)).collect())).collect();
+    assert_eq!(
+        groups,
+        [
+            (None, vec![("export.quality", false), ("export.other", false), ("export.never", false)]),
+            (Some("Format"), vec![("export.format", false), ("export.enabled", true)]),
+            (None, vec![("export.lossless", false)]),
+        ]
+    );
+    let format = page.groups[1].rows.iter().find(|row| row.key == "export.format").expect("the format row");
+    let RowKind::Choice { options, .. } = &format.kind else { panic!("a choice row") };
+    assert_eq!(options.iter().map(|option| option.value().copied()).collect::<Vec<_>>(), [Some("png"), None, Some("webp")]);
+    doc.set("export.format", PrefValue::Choice(String::new()));
+    doc.set("export.format", PrefValue::Choice("webp".into()));
+    doc.set("export.format", PrefValue::Choice(String::new()));
+    doc.apply().expect("applies");
+    assert_eq!(doc.saved().export.format, "webp", "the separator is never a value");
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Memory {
@@ -304,4 +340,30 @@ fn the_search_finds_a_host_labelled_row_by_its_rules_label() {
         .map(|(row, _)| (row.key, matches!(row.kind, RowKind::CustomRows)))
         .collect();
     assert_eq!(found, [("export.tablet", true)], "the search shows the host-labelled row alone");
+}
+
+#[trial]
+fn search_words_find_a_custom_page_without_creating_rows() {
+    let (i18n, problems) = craft_i18n::I18n::from_owned([("de".into(), String::new(), "@id\ttrial.pressure\tStiftdruck\n".into())], &["de"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let lang = i18n.from_code("de").expect("German is available");
+    let host = craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(Arc::new(i18n)).lang(lang).build();
+    let mut doc = SettingsDocument::new(ExportPrefs::default())
+        .expect("serializes")
+        .pages(vec![PageInfo::new("export", "Export").search_words([Word::keyed("trial.pressure", "Tablet pressure")])])
+        .custom_page("export")
+        .custom_page("other");
+    doc.relabel(&host);
+    let pages = PreferencesModel::pages(&doc);
+    let find = |query| {
+        let matcher = Matcher::new(&Folder::new("de"), query);
+        list_pages(&pages, &matcher).into_iter().map(|listed| &pages[listed.index]).collect::<Vec<_>>()
+    };
+    let listed = find("tablet pressure");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, "export");
+    assert!(listed[0].custom && listed[0].groups.is_empty());
+    assert_eq!(find("stiftdruck")[0].id, "export");
+    assert_eq!(find("export")[0].id, "export");
+    assert!(find("unrelated").is_empty());
 }
