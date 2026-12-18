@@ -566,6 +566,11 @@ impl Srgb8Encoder {
 
 /// Encodes a clamped linear channel with the rounding of the scalar sRGB transfer.
 /// NaN encodes as black. After initialization each bucket needs at most one threshold comparison.
+///
+/// Unlike [`linear_to_srgb_u8_table`] (which quantizes inputs onto 4,096 uniform bins), this
+/// matches `(linear_to_srgb(v.clamp(0.0, 1.0)) * 255.0 + 0.5) as u8` exactly for every finite
+/// `f32`. Callers migrating from the 4,096-entry lookup can see an intentional ±1 code correction
+/// near steep dark transitions (for example `0.00014` rounds to `0` instead of `1`).
 #[inline]
 pub fn linear_to_srgb_u8(v: f32) -> u8 {
     static ENCODER: OnceLock<Srgb8Encoder> = OnceLock::new();
@@ -682,6 +687,21 @@ mod tests {
         for x in sweep.chain([f32::NAN, -0.0, -1.0, 1.01, f32::INFINITY, f32::NEG_INFINITY]) {
             assert_eq!(linear_to_srgb_u8(x), quantize_srgb8(x), "{x}");
         }
+    }
+
+    #[test]
+    fn srgb8_corrects_dark_transition_versus_4096_lut() {
+        // Linear 0.00014 falls into bin 1 of the old 4,096-entry LUT (code 1), while the
+        // exact scalar sRGB transfer (12.92 * 0.00014 * 255 = 0.4612) rounds to code 0.
+        let x = 0.00014f32;
+        let old_lut_code = linear_to_srgb_u8_table()[(x * 4095.0 + 0.5) as usize];
+        assert_eq!(old_lut_code, 1);
+        assert_eq!(quantize_srgb8(x), 0);
+        assert_eq!(linear_to_srgb_u8(x), 0);
+        // Just past the true 0 -> 1 threshold (~0.00015176), both scalar and encoder yield 1.
+        let above = 0.00016f32;
+        assert_eq!(quantize_srgb8(above), 1);
+        assert_eq!(linear_to_srgb_u8(above), 1);
     }
 
     #[test]
