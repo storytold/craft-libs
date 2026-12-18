@@ -29,6 +29,8 @@ struct Loads {
     faces: RefCell<HashMap<String, Option<FaceBytes>>>,
     deferred: bool,
     fail_then_rescan: RefCell<Option<Arc<Catalog>>>,
+    /// A catalog that completes a scan when a failed face is cleared for a retry, before the retry's job is made.
+    rescan_on_retry: RefCell<Option<Arc<Catalog>>>,
     pending: RefCell<HashMap<String, Load>>,
     kept: RefCell<HashMap<TypeId, Box<dyn Any>>>,
 }
@@ -79,6 +81,9 @@ impl FacesCx for Loads {
         let mut faces = self.faces.borrow_mut();
         if matches!(faces.get(key), Some(None)) {
             faces.remove(key);
+        }
+        if let Some(catalog) = self.rescan_on_retry.borrow_mut().take() {
+            catalog.rescan();
         }
     }
 
@@ -358,4 +363,28 @@ fn a_new_job_after_cancellation_waits_for_its_own_rescan() {
     assert!(registry.pending.borrow().is_empty());
     catalog.rescan();
     assert!(matches!(ask(), Some(FaceState::Loading)));
+}
+
+#[trial]
+fn a_scan_before_a_retried_job_is_made_cannot_retry_that_job_again() {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let faces = catalog.add_file(Path::new(SARABUN), Source::Bundled, &Limits::default()).unwrap_or_default();
+    let Some(mut face) = present(faces.first().cloned(), "a face") else { return };
+    let Some(dir) = present(tempfile::tempdir().ok(), "a private folder") else { return };
+    face.path = Some(dir.path().join("missing.ttf"));
+    let registry = Loads::deferred();
+    let ask = || found(&registry, &catalog, Owner::Installed, &face, "Hamburg", UNCUT_FILE_MAX, Ask::Draw).map(|f| f.shown);
+    assert!(matches!(ask(), Some(FaceState::Loading)));
+    registry.land();
+    catalog.rescan();
+    // The rescan qualifies the failure for a retry; another scan completes after the first ask of that pass and
+    // before the retry's job is made.
+    *registry.rescan_on_retry.borrow_mut() = Some(Arc::clone(&catalog));
+    assert!(matches!(ask(), Some(FaceState::Loading)), "a completed scan retries the failed load");
+    assert!(registry.rescan_on_retry.borrow().is_none(), "a scan completed before the retry's job");
+    registry.land();
+    assert!(matches!(ask(), Some(FaceState::Unavailable)), "a scan before the retry's job cannot retry it again");
+    assert!(registry.pending.borrow().is_empty());
+    catalog.rescan();
+    assert!(matches!(ask(), Some(FaceState::Loading)), "a later scan can");
 }

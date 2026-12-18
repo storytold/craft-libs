@@ -230,6 +230,13 @@ impl WholeLoads {
         retry
     }
 
+    /// A fresh job for `whole` was submitted under `scan` after its marker was last asked: the marker keeps that scan.
+    fn submitted(&mut self, whole: &str, scan: (u64, u64)) {
+        if let Some((asked, _)) = self.asked.get_mut(whole) {
+            *asked = scan;
+        }
+    }
+
     /// `whole` is ready: it needs no marker.
     fn ready(&mut self, whole: &str) {
         self.asked.remove(whole);
@@ -303,7 +310,14 @@ fn found<'t>(
                 });
                 if retry {
                     at.retry_failed_document_face(&whole);
-                    shown = ask(&whole).0;
+                    // A scan can also complete between the first ask and this one: the new job is tracked under the
+                    // scan it was submitted after, so that scan cannot qualify its failure for another retry.
+                    let resubmitted = (catalog.id(), catalog.completed_scans());
+                    let (again, submitted) = ask(&whole);
+                    if submitted && !matches!(again, Shown::Ready(_)) {
+                        at.faces_state(|loads: &mut WholeLoads| loads.submitted(&whole, resubmitted));
+                    }
+                    shown = again;
                 }
             }
             Some(Found { key: whole, shown, text: Cow::Borrowed(text), cut: false })
