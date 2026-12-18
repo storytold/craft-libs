@@ -87,8 +87,8 @@ warning for an unreadable one.
 - Saving a package that was opened with `SeekablePackage` without holding its large parts:
   `PackageOut::copy(name, content_type, from)` names a part of the source to keep, and
   `finish_to(file, &mut source)` writes the package straight to `file`, copying those parts as
-  they are stored (not inflated, not compressed again; their checksums, timestamps and extra
-  fields are the source's). `finish` refuses a package with copied parts. Write to a new file
+  they are stored (not inflated, not compressed again; their checksums and timestamps are the
+  source's, and their extra fields as the source's central directory gives them). `finish` refuses a package with copied parts. Write to a new file
   and replace the old one afterwards: the source must stay readable and unchanged until then.
 - `RelsOut`: `add` reuses the relationship already made for a type, target and mode; `add_new`
   never does. Ids are `rId1`, `rId2`…

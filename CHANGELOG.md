@@ -9,8 +9,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `PackageOut::copy(name, content_type, from)` adds a part whose bytes are part `from` of a source package, and
   `PackageOut::finish_to(destination, &mut source)` writes the package to `destination` (a file), copying those parts
   from a `SeekablePackage` as they are stored: not inflated or compressed again, so a large video kept from the file
-  being saved costs no memory. The copy keeps the source's compression, checksum, timestamp and extra fields; the
-  checksum is not verified while copying. `finish` refuses a package with copied parts, and a part the source doesn't
+  being saved costs no memory. The copy keeps the source's compression, checksum, timestamp and the extra fields of its
+  central directory record; the checksum is not verified while copying. `finish` refuses a package with copied parts, and a part the source doesn't
   have is an error.
 - `craft_zip::Writer::copy_from(&mut source, index, name)` copies an entry of a `SeekableArchive` as it is stored,
   after checking its stored bytes lie within the source archive.

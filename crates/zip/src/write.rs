@@ -144,8 +144,11 @@ impl<W: Write + Seek> Writer<W> {
 
     /// Adds entry `index` of `source` under `name`, copying its bytes as they are stored:
     /// nothing is inflated or compressed again, so a large entry costs no memory. Its compression,
-    /// checksum, timestamp and extra fields are the source's, not this writer's; the checksum is
-    /// not verified while copying. The entry's stored bytes must lie within the source archive.
+    /// checksum and timestamp are the source's, not this writer's, and so are its extra fields as
+    /// its central directory record gives them (`zip` rebuilds both headers from that record, so a
+    /// field only the source's local header carries is not copied, and a ZIP64 field is written
+    /// anew). The checksum is not verified while copying. The entry's stored bytes must lie within
+    /// the source archive.
     ///
     /// A name the archive already has, a name with traversal components, and an index with no
     /// entry ([`crate::SeekableArchive::virtual_entry_name`]) are errors. Discard the writer after a

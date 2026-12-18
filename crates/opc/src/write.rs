@@ -128,6 +128,8 @@ impl RelsOut {
 /// entry.
 pub struct PackageOut {
     files: Vec<(String, PartOut, Compression)>,
+    /// The normalized names of `files`, for [`PackageOut::claim`].
+    names: HashSet<String>,
     defaults: Vec<(String, String)>,
     overrides: Vec<(String, String)>,
 }
@@ -143,6 +145,7 @@ impl Default for PackageOut {
     fn default() -> PackageOut {
         PackageOut {
             files: Vec::new(),
+            names: HashSet::new(),
             defaults: vec![("rels".into(), CT_RELATIONSHIPS.into()), ("xml".into(), "application/xml".into())],
             overrides: Vec::new(),
         }
@@ -152,6 +155,9 @@ impl Default for PackageOut {
 impl PackageOut {
     /// Adds an XML part with a content type Override.
     pub fn xml_part(&mut self, name: &str, content_type: &str, data: Vec<u8>) {
+        if !self.claim(name) {
+            return;
+        }
         self.overrides.push((format!("/{name}"), content_type.to_string()));
         self.files.push((name.to_string(), PartOut::Bytes(data), Compression::Deflate));
     }
@@ -165,19 +171,26 @@ impl PackageOut {
         let path = rels_path(part);
         match self.files.iter_mut().find(|(name, ..)| *name == path) {
             Some(existing) => existing.1 = PartOut::Bytes(rels.to_xml()),
-            None => self.files.push((path, PartOut::Bytes(rels.to_xml()), Compression::Deflate)),
+            None => {
+                self.names.insert(normalize(&path));
+                self.files.push((path, PartOut::Bytes(rels.to_xml()), Compression::Deflate));
+            }
         }
     }
 
     /// Adds a part with no content type entry of its own: one the `rels` and `xml` Defaults
     /// cover.
     pub fn raw(&mut self, name: &str, data: Vec<u8>) {
+        self.names.insert(normalize(name));
         self.files.push((name.to_string(), PartOut::Bytes(data), compression_for(name)));
     }
 
     /// Adds a binary part. Its extension gets a Default content type; when the extension
     /// already has another, the part gets an Override.
     pub fn binary(&mut self, name: &str, content_type: &str, data: Vec<u8>) {
+        if !self.claim(name) {
+            return;
+        }
         self.binary_type(name, content_type);
         self.files.push((name.to_string(), PartOut::Bytes(data), compression_for(name)));
     }
@@ -187,8 +200,22 @@ impl PackageOut {
     /// never held in memory, so a large picture or video kept from the file being saved costs
     /// nothing to write. [`PackageOut::finish`] refuses a package with such a part.
     pub fn copy(&mut self, name: &str, content_type: &str, from: &str) {
+        if !self.claim(name) {
+            return;
+        }
         self.binary_type(name, content_type);
         self.files.push((name.to_string(), PartOut::Copy(from.to_string()), compression_for(name)));
+    }
+
+    /// Notes part `name`, or `false` when there is one of that name already (in any case). Only
+    /// the first part of a name is written ([`PackageOut::finish`]), so a later one must not
+    /// register a content type either: an Override for it would name the part that is kept.
+    fn claim(&mut self, name: &str) -> bool {
+        let new = self.names.insert(normalize(name));
+        if !new {
+            log::warn!("opc: part {name} written twice; keeping the first");
+        }
+        new
     }
 
     /// A Default content type for the extension of `name`, or an Override when the extension

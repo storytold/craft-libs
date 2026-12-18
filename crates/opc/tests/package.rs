@@ -541,3 +541,26 @@ fn a_part_running_past_its_source_is_not_copied() {
     out.copy("ppt/media/media1.mp4", "video/mp4", "ppt/media/media1.mp4");
     assert!(out.finish_to(Cursor::new(Vec::new()), &mut from).is_err());
 }
+
+/// A second part under a name already added is left out, and its content type with it: the part
+/// that is kept keeps the type it was added with.
+#[test]
+fn a_part_added_twice_keeps_its_first_content_type() {
+    let source = zip_of(&[("ppt/media/media1.mp4", vec![1; 64])]);
+    let mut from = SeekablePackage::open(Cursor::new(&source), &LIMITS, INDEX).unwrap();
+    let mut out = PackageOut::default();
+    out.binary("ppt/media/clip.bin", "video/mp4", vec![2; 8]);
+    out.binary("ppt/media/clip.bin", "audio/mpeg", vec![3; 8]);
+    out.copy("ppt/media/media1.mp4", "video/mp4", "ppt/media/media1.mp4");
+    out.copy("PPT/media/media1.mp4", "video/quicktime", "ppt/media/media1.mp4");
+    out.xml_part("ppt/a.xml", "application/vnd.first+xml", b"<a/>".to_vec());
+    out.xml_part("ppt/a.xml", "application/vnd.second+xml", b"<b/>".to_vec());
+    let written = out.finish_to(Cursor::new(Vec::new()), &mut from).unwrap().into_inner();
+    let pkg = Package::open(&written, &LIMITS).unwrap();
+    let types = pkg.content_types();
+    assert_eq!(types.of("ppt/media/clip.bin"), Some("video/mp4"));
+    assert_eq!(pkg.get("ppt/media/clip.bin"), Some(&[2u8; 8][..]));
+    assert_eq!(types.of("ppt/media/media1.mp4"), Some("video/mp4"));
+    assert_eq!(types.of("ppt/a.xml"), Some("application/vnd.first+xml"));
+    assert_eq!(pkg.get("ppt/a.xml"), Some(&b"<a/>"[..]));
+}
