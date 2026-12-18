@@ -133,20 +133,35 @@ fn fit_first(ctx: &Context) -> bool {
 ///
 /// `app::run` installs it over the app's own window system once the root window exists, so the placement the app saved
 /// is validated against the displays that are there — when the window opens and whenever the display list changes — for
-/// every app that passes a placement `Store`, with nothing for the app to call. The app's own
-/// [`WindowSystem::monitors`](craft_window::system::WindowSystem::monitors) is not asked: the root window's listing is
-/// the one the platform has. An app that hosts the runtime from its own eframe `App` calls [`listed_monitors`] instead.
+/// every app that passes a placement `Store`, with nothing for the app to call. While the root window exists the app's
+/// own [`WindowSystem::monitors`](craft_window::system::WindowSystem::monitors) is not asked: the root window's listing is
+/// the one the platform has. A creation context with no native root window — a windowless Wgpu app's — has no displays to
+/// list, so it keeps the supplied system unchanged, monitors and all. An app that hosts the runtime from its own eframe
+/// `App` calls [`listed_monitors`] instead.
 #[cfg(all(feature = "app", not(target_arch = "wasm32")))]
 pub fn with_listed_monitors(
     system: std::sync::Arc<dyn craft_window::system::WindowSystem>,
     cc: &eframe::CreationContext<'_>,
 ) -> std::sync::Arc<dyn craft_window::system::WindowSystem> {
-    use craft_window::system::ListingWindows;
-    use std::sync::{Arc, Weak};
+    use std::sync::Arc;
 
-    let window: Option<Weak<_>> = cc.winit_window().map(Arc::downgrade);
+    root_listing(system, cc.winit_window().map(Arc::downgrade))
+}
+
+/// The system the root's listing is installed over: `system` itself when there is no root window to list (a windowless
+/// Wgpu app's creation context), which keeps the app's own monitors; otherwise the app's services with the root
+/// window's monitors listed over them (#7294 review, dotCooCoo's reproduction).
+#[cfg(all(feature = "app", not(target_arch = "wasm32")))]
+fn root_listing(
+    system: std::sync::Arc<dyn craft_window::system::WindowSystem>,
+    window: Option<std::sync::Weak<winit::window::Window>>,
+) -> std::sync::Arc<dyn craft_window::system::WindowSystem> {
+    use craft_window::system::ListingWindows;
+    use std::sync::Arc;
+
+    let Some(window) = window else { return system };
     Arc::new(ListingWindows::over(system, move || {
-        let window = window.as_ref()?.upgrade()?;
+        let window = window.upgrade()?;
         window_monitors(&window)
     }))
 }
@@ -201,4 +216,23 @@ pub(crate) fn window_monitors(window: &winit::window::Window) -> Option<Vec<craf
 #[cfg(all(feature = "app", not(target_arch = "wasm32")))]
 pub fn listed_monitors(cc: &eframe::CreationContext<'_>) -> std::sync::Arc<dyn craft_window::system::WindowSystem> {
     with_listed_monitors(std::sync::Arc::new(craft_window::system::SystemWindows), cc)
+}
+
+#[cfg(all(test, feature = "app", not(target_arch = "wasm32")))]
+mod tests {
+    use super::root_listing;
+    use craft_behavior::{Monitor, MonitorKey};
+    use craft_window::system::{FakeSystem, WindowSystem};
+    use std::sync::Arc;
+
+    /// A windowless root has no displays to list: the app's own system, and its monitors, are kept as they are.
+    #[test]
+    fn a_windowless_root_keeps_the_apps_own_monitor_service() {
+        let inner = Arc::new(FakeSystem::new());
+        inner.set_monitors(vec![Monitor::new(MonitorKey::new("app", [1920, 1080]), [0, 0], [1920, 1080], 1.0)]);
+        let system: Arc<dyn WindowSystem> = inner.clone();
+        let installed = root_listing(Arc::clone(&system), None);
+        assert!(Arc::ptr_eq(&installed, &system), "the supplied system is installed unchanged");
+        assert_eq!(installed.monitors().len(), 1, "with the monitors the app supplied");
+    }
 }

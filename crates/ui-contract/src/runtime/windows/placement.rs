@@ -240,6 +240,9 @@ pub(super) fn follow_monitors(ctx: &Context, key: &str, facts: &viewports::Facts
     if !base_shell(ctx).window_positions() || facts.minimized || facts.maximized || facts.fullscreen {
         return;
     }
+    // A pass whose zoom has not settled measures the window at another zoom, so neither the monitor list nor the
+    // placement it would judge is trustworthy yet: the next settled frame does both (#7294 review).
+    let Some(zoom) = settled_zoom(ctx) else { return };
     let listed = monitors(ctx);
     let changed = shared(ctx, |shared| {
         let changed = shared.monitors_seen.as_ref() != Some(&listed);
@@ -264,8 +267,8 @@ pub(super) fn follow_monitors(ctx: &Context, key: &str, facts: &viewports::Facts
     if placed.position_px == saved.position_px {
         return;
     }
-    // The store keeps points at zoom 1 and pixels; a window command is in points at the interface zoom.
-    let zoom = ctx.zoom_factor().max(f32::EPSILON);
+    // The store keeps points at zoom 1 and pixels; a window command is in points at the interface zoom settled above.
+    let zoom = zoom.max(f32::EPSILON);
     if let Some(at) = placed.position() {
         act(ctx, ViewportId::ROOT, WindowAction::SetOuterPosition(Pos2::from(at) / zoom));
     }

@@ -490,6 +490,78 @@ fn a_root_window_whose_monitor_is_gone_comes_back_when_the_monitors_change() {
     assert!(moved.iter().all(|at| left.rect_px().contains(*at)), "it goes onto the display that is left: {moved:?}");
 }
 
+/// The monitor list and the interface zoom are read together: a display change during the pass that changes the zoom
+/// waits for the next settled pass, so a root already on a display that is still there is never moved by a placement
+/// measured at another zoom (#7294 review, dotCooCoo's reproduction).
+#[trial]
+fn a_display_change_during_a_zoom_change_waits_for_the_settled_zoom() {
+    let system = Arc::new(FakeSystem::new());
+    let left = desk_monitor("left", [0, 0]);
+    let right = desk_monitor("right", [1920, 0]);
+    system.set_monitors(vec![left.clone(), right.clone()]);
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()).placement(store.clone()));
+    let moves = |out: &Out| -> Vec<Pos2> {
+        out.commands
+            .iter()
+            .filter(|(viewport, _)| *viewport == ViewportId::ROOT)
+            .filter_map(|(_, command)| match command {
+                ViewportCommand::OuterPosition(at) => Some(*at),
+                _ => None,
+            })
+            .collect()
+    };
+    let at = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(900.0, 700.0));
+    windows.root_info(ViewportInfo { inner_rect: Some(at), outer_rect: Some(at), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+    (0..2).for_each(|_| drop(windows.frame(vec![], vec![], |_| {})));
+
+    // The second display goes in the pass that also changes the interface zoom.
+    system.set_monitors(vec![left.clone()]);
+    windows.root_env(RootEnv::default().scale(Scale::new(1.5)));
+    let out = windows.frame(vec![], vec![], |_| {});
+    assert!(moves(&out).is_empty(), "an unsettled zoom moves nothing: {:?}", out.commands);
+
+    // The next pass reads the list and the zoom together, and this window is already reachable.
+    let out = windows.frame(vec![], vec![], |_| {});
+    assert!(moves(&out).is_empty(), "a root on a display that is still there stays put: {:?}", out.commands);
+}
+
+/// The same wait, for a root that really did lose its display: nothing happens in the unsettled pass, and the settled
+/// pass moves it onto the display that is left.
+#[trial]
+fn a_root_on_a_display_that_goes_during_a_zoom_change_comes_back_when_the_zoom_settles() {
+    let system = Arc::new(FakeSystem::new());
+    let left = desk_monitor("left", [0, 0]);
+    let right = desk_monitor("right", [1920, 0]);
+    system.set_monitors(vec![left.clone(), right.clone()]);
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()).placement(store.clone()));
+    let moves = |out: &Out| -> Vec<Pos2> {
+        out.commands
+            .iter()
+            .filter(|(viewport, _)| *viewport == ViewportId::ROOT)
+            .filter_map(|(_, command)| match command {
+                ViewportCommand::OuterPosition(at) => Some(*at),
+                _ => None,
+            })
+            .collect()
+    };
+    let at = Rect::from_min_size(Pos2::new(2000.0, 100.0), Vec2::new(900.0, 700.0));
+    windows.root_info(ViewportInfo { inner_rect: Some(at), outer_rect: Some(at), native_pixels_per_point: Some(1.0), ..ViewportInfo::default() });
+    (0..2).for_each(|_| drop(windows.frame(vec![], vec![], |_| {})));
+
+    // The display the window is on goes in the pass that changes the zoom.
+    system.set_monitors(vec![left.clone()]);
+    windows.root_env(RootEnv::default().scale(Scale::new(1.25)));
+    let out = windows.frame(vec![], vec![], |_| {});
+    assert!(moves(&out).is_empty(), "an unsettled zoom moves nothing: {:?}", out.commands);
+
+    let out = windows.frame(vec![], vec![], |_| {});
+    let moved = moves(&out);
+    assert!(!moved.is_empty(), "the settled pass moves it back: {:?}", out.commands);
+    assert!(moved.iter().all(|at| left.rect_px().contains(*at)), "onto the display that is left: {moved:?}");
+}
+
 /// A 1920 × 1080 monitor, or the one at `pos`.
 fn desk_monitor(name: &str, pos: [i32; 2]) -> craft_behavior::Monitor {
     craft_behavior::Monitor::new(craft_behavior::MonitorKey::new(name, [1920, 1080]), pos, [1920, 1080], 1.0)
