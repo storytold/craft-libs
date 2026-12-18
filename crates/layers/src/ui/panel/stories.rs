@@ -42,6 +42,20 @@ fn layers_panel_tree(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     with_readout(data, shown)
 }
 
+/// TextureCraft's row marks: the accent bar down the selected rows' start edge and the accent chip behind each shown
+/// layer's eye, both from the theme's accent.
+#[story(LayersPanel<'static, FakeLayers>, covers = [], drive = Drive::Never)]
+fn layers_panel_selection_edge_and_eye_fill(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let tree = selected();
+    let env = craft_ui::runtime::env::Env::of(ui);
+    let (edge, chip) = (super::row::paint_color(env.tokens.color.accent.solid), super::row::paint_color(env.tokens.color.accent.soft));
+    let shown = LayersPanel::new(&Tracked::new(tree))
+        .selected_edge(craft_ui::style::DataColor::new(edge))
+        .eye_fill(craft_ui::style::DataColor::new(chip))
+        .show(ui);
+    with_readout(data, shown)
+}
+
 #[story(LayersPanel<'static, FakeLayers>, covers = [], drive = Drive::Never)]
 fn layers_panel_no_active_layer(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let tree = FakeLayers::sample();

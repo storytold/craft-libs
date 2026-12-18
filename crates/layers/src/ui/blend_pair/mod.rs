@@ -37,6 +37,10 @@ pub enum BlendArrangement {
     /// The select and the opacity field on one line, both as text on the row and each as wide as its text, the field
     /// without its pop-up slider and scrubbed by a drag, so the pair fits beside a row's name (an effect row's).
     Inline,
+    /// The select over the opacity field, each as text on the row as [`Inline`](Self::Inline) shows them and as wide as
+    /// its text, at the cell's end edge: a narrow blend column (TextureCraft's "Norm ⌄" over "100%") that leaves the
+    /// row's name the rest.
+    StackedText,
 }
 
 /// The style of the pair: no look of its own, the select and the field are children; the gap between them is a body
@@ -148,7 +152,7 @@ impl BlendPair {
         let tip = TooltipSpec::new(name.clone());
         let (look, sizing) = match self.arrangement {
             BlendArrangement::Stacked => (SelectLook::Quiet, Sizing::FillWidth),
-            BlendArrangement::Inline => (SelectLook::Mark, Sizing::Content),
+            BlendArrangement::Inline | BlendArrangement::StackedText => (SelectLook::Mark, Sizing::Content),
         };
         let select = Select::new(name.clone(), Bind::given(self.mode.clone()), &self.modes).look(look).sizing(sizing).enabled(!self.off);
         if self.off { select.tooltip(tip.disabled_text(reason.clone())).description(reason.as_str()) } else { select.tooltip(tip) }
@@ -161,7 +165,7 @@ impl BlendPair {
         let field = percent_number(name, self.opacity, !self.off, self.off.then_some(reason));
         let field = match self.arrangement {
             BlendArrangement::Stacked => field.popup_slider(PERCENT),
-            BlendArrangement::Inline => field.look(FieldLook::Inline).sizing(Sizing::Content),
+            BlendArrangement::Inline | BlendArrangement::StackedText => field.look(FieldLook::Inline).sizing(Sizing::Content),
         };
         if self.off { field.description(reason.as_str()) } else { field }
     }
@@ -193,7 +197,9 @@ impl Component for BlendPair {
         self.least = [least_select.x, least_field.x];
         if cx.proposal == Proposal::Min {
             return match self.arrangement {
-                BlendArrangement::Stacked => Vec2::new(least_select.x.max(least_field.x), least_select.y + gap + least_field.y),
+                BlendArrangement::Stacked | BlendArrangement::StackedText => {
+                    Vec2::new(least_select.x.max(least_field.x), least_select.y + gap + least_field.y)
+                }
                 BlendArrangement::Inline => Vec2::new(least_select.x + gap + least_field.x, least_select.y.max(least_field.y)),
             };
         }
@@ -209,14 +215,14 @@ impl Component for BlendPair {
         };
         self.sizes = [select, field];
         let natural = match self.arrangement {
-            BlendArrangement::Stacked => Vec2::new(select.x.max(field.x), select.y + gap + field.y),
+            BlendArrangement::Stacked | BlendArrangement::StackedText => Vec2::new(select.x.max(field.x), select.y + gap + field.y),
             BlendArrangement::Inline => Vec2::new(select.x + gap + field.x, select.y.max(field.y)),
         };
         match self.arrangement {
             BlendArrangement::Stacked => Vec2::new(cx.room.filter(|room| room.is_finite()).unwrap_or(natural.x).max(field.x), natural.y),
             // A cell beside a row's name asks for its own width: offered the row's room, it would leave the name only
             // its least.
-            BlendArrangement::Inline => natural,
+            BlendArrangement::Inline | BlendArrangement::StackedText => natural,
         }
     }
 
@@ -247,6 +253,16 @@ impl Component for BlendPair {
                 let centred =
                     |x: f32, width: f32, height: f32| Rect::from_min_size(egui::pos2(x, rect.center().y - height / 2.0), Vec2::new(width, height));
                 (centred(mode_x, rest, select.y), centred(field_x, field_width, field.y))
+            }
+            BlendArrangement::StackedText => {
+                // The two lines as one block in the middle of the cell, each at the end edge as wide as it is
+                let mode_width = select.x.min(rect.width());
+                let top = rect.center().y - (select.y + gap + field.y) / 2.0;
+                let at_end = |width: f32| if rtl { rect.min.x } else { rect.max.x - width };
+                (
+                    Rect::from_min_size(egui::pos2(at_end(mode_width), top), Vec2::new(mode_width, select.y)),
+                    Rect::from_min_size(egui::pos2(at_end(field_width), top + select.y + gap), Vec2::new(field_width, field.y)),
+                )
             }
         };
         let picked = ui.child("mode", mode_at, self.select(&blend, &reason));

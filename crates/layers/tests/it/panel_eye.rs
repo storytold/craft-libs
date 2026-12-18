@@ -1,5 +1,5 @@
 //! `LayersPanel` eye boxes: a hidden layer's box shows an outline (photocraft#20350); an effect row's off box stays
-//! empty; and the eye's Alt rule (`EyeAlt`).
+//! empty; the eye's Alt rule (`EyeAlt`); and the host's eye fill and selected edge (TextureCraft's row marks).
 
 use craft_layers::ui::mock::{FakeLayers, effects};
 use craft_layers::ui::panel::{EyeAlt, LayerColumn, LayersEvent, LayersPanel};
@@ -168,4 +168,66 @@ fn with_eye_alt_host_alt_and_alt_shift_on_an_eye_report_cell_clicks_and_toggle_n
         own[0]
     );
     assert!(cell_clicks(&own[0]).is_empty(), "and reports no cell click: {:?}", own[0]);
+}
+
+/// A host mark colour no theme paints by itself.
+const MARK: Color32 = Color32::from_rgb(200, 30, 160);
+
+/// Whether any shape wholly inside `cell` is filled with `color`.
+fn filled_in(fixture: &mut Fixture, cell: Rect, color: Color32) -> bool {
+    shapes_in(fixture, cell).iter().any(|shape| match shape {
+        Shape::Rect(rect) => rect.fill == color,
+        Shape::Path(path) => path.fill == color,
+        _ => false,
+    })
+}
+
+/// The host's eye fill sits behind a shown layer's eye only: a hidden layer's box keeps its empty outline (#1334)
+#[trial]
+fn the_hosts_eye_fill_marks_shown_layers_only() {
+    let mut tree = FakeLayers::default();
+    tree.add(None, LayerInfo::new("Shown", LayerKind::Pixel), false);
+    let mut hidden = LayerInfo::new("Hidden", LayerKind::Pixel);
+    hidden.visible = false;
+    tree.add(None, hidden, false);
+    let tree = Tracked::new(tree);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = LayersPanel::new(&tree).eye_fill(craft_ui::style::DataColor::new(MARK)).show(ui);
+    });
+    fixture.room(Vec2::new(420.0, 560.0));
+    fixture.settle();
+    let shown = fixture.by_label("Visibility Shown").unwrap_or_else(|| panic!("no eye box for Shown")).rect;
+    let hidden = fixture.by_label("Visibility Hidden").unwrap_or_else(|| panic!("no eye box for Hidden")).rect;
+
+    assert!(filled_in(&mut fixture, shown.expand(1.0), MARK), "the shown layer's eye sits on the host's fill");
+    assert!(!filled_in(&mut fixture, hidden.expand(1.0), MARK), "the hidden layer's eye has no fill");
+    assert_empty_outline(&mut fixture, hidden);
+}
+
+/// The host's selected edge marks the selected rows and no other (#1334)
+#[trial]
+fn the_hosts_selected_edge_marks_the_selected_rows_only() {
+    use craft_layers::ui::tree::{LayerPart, LayerSelection};
+    use craft_ui::contract::Role;
+
+    let mut tree = FakeLayers::default();
+    let picked = tree.add(None, LayerInfo::new("Picked", LayerKind::Pixel), false);
+    tree.add(None, LayerInfo::new("Other", LayerKind::Pixel), false);
+    tree.selection = LayerSelection::new(vec![picked], Some(picked), LayerPart::Pixels);
+    let tree = Tracked::new(tree);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = LayersPanel::new(&tree).selected_edge(craft_ui::style::DataColor::new(MARK)).show(ui);
+    });
+    fixture.room(Vec2::new(420.0, 560.0));
+    fixture.settle();
+    // A row is the tree item that holds the layer's eye box
+    let row = |fixture: &mut Fixture, name: &str| {
+        let eye = fixture.by_label(&format!("Visibility {name}"))?.rect.center();
+        fixture.by_role(Role::TREE_ITEM).into_iter().find(|row| row.rect.contains(eye)).map(|row| row.rect)
+    };
+    let picked = row(&mut fixture, "Picked").expect("the picked row");
+    let other = row(&mut fixture, "Other").expect("the other row");
+
+    assert!(filled_in(&mut fixture, picked.expand(1.0), MARK), "the selected row shows the host's edge");
+    assert!(!filled_in(&mut fixture, other.expand(1.0), MARK), "a row not selected shows no edge");
 }
