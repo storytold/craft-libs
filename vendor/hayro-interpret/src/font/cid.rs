@@ -108,6 +108,11 @@ impl Type0Font {
                         let mut query =
                             FallbackFontQuery::with_descriptor(dict, Some(font_descriptor.clone()));
                         query.character_collection = character_collection.clone();
+                        // PdfCraft patch: a resolver can tell a TrueType CIDFont, whose CIDs are
+                        // glyph ids of the font it names, from a CFF one.
+                        query.is_cid_font_type2 = descendant_font
+                            .get::<Name<'_>>(SUBTYPE)
+                            .is_some_and(|s| s.deref() == CID_FONT_TYPE2);
                         let is_italic = query.is_italic;
 
                         warn!(
