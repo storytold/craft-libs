@@ -600,6 +600,10 @@ impl<K> DisplayOrder<K> for Filtered<'_, K> {
         self.source.open(self.at[at])
     }
 
+    fn is_part(&self, at: usize) -> bool {
+        self.source.is_part(self.at[at])
+    }
+
     fn is_section(&self, at: usize) -> bool {
         self.source.is_section(self.at[at])
     }

@@ -200,6 +200,9 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         transparent: spec.transparent,
         app_id: &app,
         x11_type: x11_window_type(spec.kind),
+        // A dialog belongs to the window it was opened from, so that window can't cover it.
+        owner: (spec.kind == WindowKind::Dialog).then_some(owner),
+        modal: open.app_modal,
     };
     let ran = viewports::show_immediate(ctx, viewport, &opens, |ui| {
         let ctx = ui.ctx().clone();
