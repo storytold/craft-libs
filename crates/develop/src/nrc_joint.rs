@@ -103,12 +103,22 @@ pub fn tiles(full_w: usize, full_h: usize) -> Vec<PixelWindow> {
 /// The noise model of `tiles` of a frame (linear RGB at output scale, see [`tiles`]): the same
 /// measurement as for a whole image, with the samples of all tiles together.
 pub fn noise_of_tiles(tiles: &[Rgb32f]) -> JointNoise {
-    let transformed: Vec<Rgb32f> = tiles.iter().map(|t| t.map(yuv)).collect();
-    let stride = noise_sample_stride(transformed.iter().map(Rgb32f::len).sum());
-    let mut samples = Vec::new();
-    for t in &transformed {
-        push_samples(t, stride, &mut samples);
-    }
+    let stride = noise_sample_stride(tiles.iter().map(|tile| tile.width * tile.height).sum());
+    let collect = |tile: &Rgb32f| {
+        let mut samples = Vec::with_capacity((tile.width * tile.height).div_ceil(stride));
+        let transformed = if tiles.len() == 1 { tile.map(yuv) } else { Rgb32f::from_fn(tile.width, tile.height, |x, y| yuv(tile.get(x, y))) };
+        push_samples(&transformed, stride, &mut samples);
+        samples
+    };
+    // Collect in tile order to preserve equal-brightness ties and the cache key.
+    #[cfg(not(target_arch = "wasm32"))]
+    let batches: Vec<_> = {
+        use rayon::prelude::*;
+        tiles.par_iter().map(collect).collect()
+    };
+    #[cfg(target_arch = "wasm32")]
+    let batches: Vec<_> = tiles.iter().map(collect).collect();
+    let samples: Vec<_> = batches.into_iter().flatten().collect();
     if samples.is_empty() {
         return JointNoise { model: NrcNoise { alpha: [0.0; 3], beta: [1e-14; 3] }, ymax: [0.0; 3], tolerance: 1.0 };
     }
