@@ -117,7 +117,7 @@ when the inputs together are refused.
   are counted exactly before the sweep, in O(n log n). This bounds what the sweep is given, not how many times the
   segments cross: a compact path that crosses itself many times can stay under it. The sweep itself is held to the
   thread's [`Limits`](src/limits.rs) (read with `limits`, set for a closure with `with_limits`): past
-  `sweep_work` units of work (`MAX_SWEEP_WORK` by default, a few seconds of a release build), `sweep_output` units of
+  `sweep_work` units of work (`MAX_SWEEP_WORK` by default, several seconds of a release build), `sweep_output` units of
   output (`MAX_SWEEP_OUTPUT`) or `elements` path elements (`MAX_ELEMENTS`) the operation is `TooComplex` too. A star
   of 2,001 points whose edges cross about two million times is then refused instead of sweeping for half a minute.
 
