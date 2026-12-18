@@ -472,25 +472,39 @@ fn the_interpreter_stops_for_either_cancel_flag_before_the_next_operator() {
     assert_eq!(drawn(false, true), 0, "the second flag stops the operator loop as well");
 }
 
-#[test]
-fn svg_export_draws_the_neighbouring_cells_that_reach_into_a_small_step_tile() {
-    // The box is 20 wide and the steps 10, so each tile also holds what its neighbours' cells draw into it.
+/// A 200×100 page filled with a tiling pattern whose 20×20 box is repeated by `step`, its cell a red 5×5 square at the box's right edge.
+fn stepped_tiles(step: u32) -> Doc {
     let stream = |dict: &str, data: &str| format!("<< {dict} /Length {} >> stream\n{data}\nendstream", data.len());
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << /Pattern << /P1 5 0 R >> >> >>".to_string(),
         stream("", "/Pattern cs /P1 scn 0 0 200 100 re f"),
-        stream("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 20 20] /XStep 10 /YStep 10 /Resources << >>", "1 0 0 rg 15 0 5 5 re f"),
+        stream(
+            &format!("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 20 20] /XStep {step} /YStep {step} /Resources << >>"),
+            "1 0 0 rg 15 0 5 5 re f",
+        ),
     ];
     let mut pdf = String::from("%PDF-1.7\n");
     for (i, o) in objects.iter().enumerate() {
         pdf += &format!("{} 0 obj {o} endobj\n", i + 1);
     }
     pdf += "trailer << /Root 1 0 R >>\n%%EOF";
-    let doc = Doc(pdf.into_bytes());
+    Doc(pdf.into_bytes())
+}
+
+#[test]
+fn svg_export_draws_the_neighbouring_cells_that_reach_into_a_small_step_tile() {
+    // The box is 20 wide and the steps 10, so each tile also holds what its neighbours' cells draw into it.
+    let doc = stepped_tiles(10);
     let svg = doc.svg().expect("an SVG");
-    let cell = svg.matches("fill=\"#ff0000\"").count();
-    assert_eq!(cell, 4, "the cell and its three neighbours that reach the tile: {svg}");
+    assert_eq!(svg.matches("fill=\"#ff0000\"").count(), 4, "the cell and its three neighbours that reach the tile: {svg}");
+    // The neighbours are the cells one step before it, so they sit left of and below the tile's corner.
+    for shift in ["translate(-10 -0)", "translate(-0 -10)", "translate(-10 -10)"] {
+        assert!(svg.contains(shift), "{shift}: {svg}");
+    }
     assert!(doc.size() >= svg.len() as u64, "{} {}", doc.size(), svg.len());
+    // A step that is a twentieth of the box would take 400 cells: eight a side are drawn.
+    assert_eq!(stepped_tiles(1).svg().expect("an SVG").matches("fill=\"#ff0000\"").count(), 64);
+    assert_eq!(stepped_tiles(20).svg().expect("an SVG").matches("fill=\"#ff0000\"").count(), 1, "a step as big as the box draws the cell once");
 }

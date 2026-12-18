@@ -136,8 +136,9 @@ pub struct InterpreterSettings {
     /// operator. What was drawn is then incomplete, so only set it when the output will be
     /// thrown away (a viewer's render whose result nobody can receive any more).
     pub cancelled: Option<Arc<AtomicBool>>,
-    /// PdfCraft patch: a second flag with the same effect as `cancelled`, for a caller whose
-    /// own cancel flag must be honoured beside one the interpreter's user sets itself.
+    /// PdfCraft patch: a second flag with the same effect as `cancelled`. craft-pdf's SVG size
+    /// estimate sets `cancelled` itself (its budget) and gives the caller's flag here. Read both
+    /// through [`Self::is_cancelled`].
     pub also_cancelled: Option<Arc<AtomicBool>>,
     /// PdfCraft patch: a low-detail render for previews (page backdrops, thumbnails). Images
     /// that would cover only a few device pixels are skipped: redrawing them at full detail

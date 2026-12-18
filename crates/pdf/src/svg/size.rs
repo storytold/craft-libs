@@ -74,6 +74,8 @@ fn mask_pixels(s: &Stream<'_>) -> u64 {
 
 /// [`SvgSize`]'s estimate of the SVG `page` becomes, stopping soon after it passes `limit`.
 pub(super) fn estimate(page: &Page<'_>, w: f32, h: f32, settings: &InterpreterSettings, limit: u64) -> u64 {
+    // The counting pass takes the caller's flag as `also_cancelled` (of the caller's two flags,
+    // `cancelled` first), beside its own budget flag, so either stops it at the next operator.
     // The writing pass stops at once for a caller who has already cancelled, so there is nothing
     // to count; one who cancels during the count stops it at the next operator.
     let caller = settings.cancelled.clone();
