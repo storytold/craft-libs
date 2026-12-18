@@ -114,7 +114,8 @@ impl<'a> Popover<'a> {
         self
     }
 
-    /// The control the popover hangs from. The popover closes when the opener is no longer shown.
+    /// The control the popover hangs from. The popover closes when the opener is no longer shown, unless its
+    /// [`dismiss`](Self::dismiss) rules leave out an opener out of view.
     #[must_use]
     pub fn opened_by(self, opener: &Response) -> Self {
         self.overlay(|overlay| overlay.opened_by(opener, Trigger::Manual))
