@@ -170,6 +170,17 @@ fn root_listing(
     }))
 }
 
+/// [`root_listing`] for the shell's integration trials: the production helper stays private, and a normal build has
+/// nothing to call. The suite's own tests enable `suite` through this crate's dev-dependency.
+#[cfg(all(feature = "app", feature = "testing", any(test, feature = "suite"), not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub fn root_listing_for_tests(
+    system: std::sync::Arc<dyn craft_window::system::WindowSystem>,
+    window: Option<std::sync::Weak<winit::window::Window>>,
+) -> std::sync::Arc<dyn craft_window::system::WindowSystem> {
+    root_listing(system, window)
+}
+
 /// The root window's monitors as winit lists them, for the placement to adjust
 /// ([`ListingWindows`](craft_window::system::ListingWindows) adds each display's work area and, on macOS, lists none
 /// while the displays have different scales). `None` when a listing fails, as when a display went away while it was
@@ -220,35 +231,4 @@ pub(crate) fn window_monitors(window: &winit::window::Window) -> Option<Vec<craf
 #[cfg(all(feature = "app", not(target_arch = "wasm32")))]
 pub fn listed_monitors(cc: &eframe::CreationContext<'_>) -> std::sync::Arc<dyn craft_window::system::WindowSystem> {
     with_listed_monitors(std::sync::Arc::new(craft_window::system::SystemWindows), cc)
-}
-
-#[cfg(all(test, feature = "app", not(target_arch = "wasm32")))]
-mod tests {
-    use super::root_listing;
-    use craft_behavior::{Monitor, MonitorKey};
-    use craft_window::system::{FakeSystem, WindowSystem};
-    use std::sync::Arc;
-
-    /// A windowless root has no displays to list: the app's own system, and its monitors, are kept as they are.
-    #[test]
-    fn a_windowless_root_keeps_the_apps_own_monitor_service() {
-        let inner = Arc::new(FakeSystem::new());
-        inner.set_monitors(vec![Monitor::new(MonitorKey::new("app", [1920, 1080]), [0, 0], [1920, 1080], 1.0)]);
-        let system: Arc<dyn WindowSystem> = inner.clone();
-        let installed = root_listing(Arc::clone(&system), None);
-        assert!(Arc::ptr_eq(&installed, &system), "the supplied system is installed unchanged");
-        assert_eq!(installed.monitors().len(), 1, "with the monitors the app supplied");
-    }
-
-    /// A root window means the platform's listing: the app's own monitors are replaced by what the root lists, and a
-    /// window that is gone reports none. A dangling `Weak` stands in for that window here, so no winit window is needed.
-    #[test]
-    fn a_root_window_lists_the_platforms_monitors_over_the_apps() {
-        let inner = Arc::new(FakeSystem::new());
-        inner.set_monitors(vec![Monitor::new(MonitorKey::new("app", [1920, 1080]), [0, 0], [1920, 1080], 1.0)]);
-        let system: Arc<dyn WindowSystem> = inner.clone();
-        let installed = root_listing(Arc::clone(&system), Some(std::sync::Weak::new()));
-        assert!(!Arc::ptr_eq(&installed, &system), "the root's listing is installed over the app's system");
-        assert!(installed.monitors().is_empty(), "a window that is gone lists nothing, not the app's monitor");
-    }
 }

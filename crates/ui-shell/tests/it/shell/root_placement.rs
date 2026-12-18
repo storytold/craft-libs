@@ -77,3 +77,33 @@ fn a_root_saved_within_the_displays_it_knows_stays_and_a_larger_one_opens_within
     let opened = opened(&options(&wide, vec![monitor.clone()]));
     assert!(opened.max.x <= 1920.0 && opened.max.y <= 1080.0, "the saved size is clamped to the monitor: {opened:?}");
 }
+
+/// A windowless root has no displays to list: the app's own system, and its monitors, are kept as they are.
+#[cfg(not(target_arch = "wasm32"))]
+#[trial]
+fn a_windowless_root_keeps_the_apps_own_monitor_service() {
+    use craft_ui::shell::embed::root_listing_for_tests;
+    use craft_window::system::WindowSystem;
+    let inner = Arc::new(FakeSystem::new());
+    inner.set_monitors(vec![primary()]);
+    let system: Arc<dyn WindowSystem> = inner.clone();
+    let installed = root_listing_for_tests(Arc::clone(&system), None);
+    assert!(Arc::ptr_eq(&installed, &system), "the supplied system is installed unchanged");
+    assert_eq!(installed.monitors().len(), 1, "with the monitors the app supplied");
+}
+
+/// A root window means the platform's listing: the app's own monitors are replaced by what the root lists, and a
+/// window that is gone reports none. A dangling `Weak` stands in for that window, so no winit window is needed.
+#[cfg(not(target_arch = "wasm32"))]
+#[trial]
+fn a_root_window_lists_the_platforms_monitors_over_the_apps() {
+    use craft_ui::shell::embed::root_listing_for_tests;
+    use craft_window::system::WindowSystem;
+    let inner = Arc::new(FakeSystem::new());
+    inner.set_monitors(vec![primary()]);
+    let system: Arc<dyn WindowSystem> = inner.clone();
+    let gone: std::sync::Weak<winit::window::Window> = std::sync::Weak::new();
+    let installed = root_listing_for_tests(Arc::clone(&system), Some(gone));
+    assert!(!Arc::ptr_eq(&installed, &system), "the root's listing is installed over the app's system");
+    assert!(installed.monitors().is_empty(), "a window that is gone lists nothing, not the app's monitor");
+}
