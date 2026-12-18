@@ -468,6 +468,32 @@ fn menu_icons_hidden(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     )
 }
 
+/// The menu of an app whose menu headings are overlines (`MenuHeadingLook::Overline`, TextureCraft's): the heading over
+/// the rows it names reads in small capitals, its accessible name as written.
+#[story(Menu<'static>, covers = [], drive = Drive::Never, title = "Menu with overline headings")]
+fn menu_heading_overline(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    crate::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::MenuHeadingLook::Overline);
+        },
+        |ui| {
+            in_row(ui, |ui| {
+                let opener = Button::new("Add effect").show(ui);
+                let mut ran = false;
+                let shown = Menu::new("Add effect menu").open(data.bind("open", true)).opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                    MenuItem::heading("Add effect").show(ui);
+                    ran |= MenuItem::new("Blur").show(ui).ran;
+                    ran |= MenuItem::new("Levels").show(ui).ran;
+                });
+                let mut output = StoryOutput::from(shown.output);
+                output.clicked |= ran;
+                output
+            })
+        },
+    )
+}
+
 /// An open context menu with a row of alignment icons between two rows, its middle icon disabled.
 #[story(MenuIconRow<'static>, covers = [Default], drive = Drive::Never)]
 fn menu_icon_row(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
