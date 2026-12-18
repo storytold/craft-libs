@@ -7,7 +7,9 @@ use craft_behavior::Selection;
 use craft_drawingml::color::{ColorScheme, ColorTransform, Rgba, STANDARD_COLORS, SchemeSlot, VARIANT_ROWS, variants_of};
 use craft_theme::Srgba;
 use craft_ui::choice::{SwatchSpacing, SwatchTable};
-use craft_ui::contract::{Bind, BodyCx, Gap, LeastWidth, NoValue, Outcome, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{
+    Bind, BodyCx, Gap, LeadOnOpen, LeastWidth, NoValue, Outcome, Pattern, Props as _, Remember as _, Show as _, ShowContainer as _,
+};
 use craft_ui::display::{Divider, Text};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::menu::MenuItem;
@@ -115,7 +117,7 @@ impl<'a> ThemeColorMenu<'a> {
 
     /// Marks the swatch matching `pick` and seeds More Colors with the resolved RGB digits on opening.
     ///
-    /// Scheme picks match by style alias and transforms. RGB picks match only exact standard swatches.
+    /// Scheme picks match by style alias and transforms; Lt1, Dk1, Lt2 and Dk2 count as Bg1, Tx1, Bg2 and Tx2. RGB picks match only exact standard swatches.
     /// A custom RGB value can seed the field without selecting a swatch. `ColorPick::None` resets to
     /// neutral. This display state reports no pick until the user chooses or submits a value.
     pub fn current_color(mut self, pick: ColorPick, resolved: Rgba) -> Self {
@@ -157,13 +159,20 @@ impl<'a> ThemeColorMenu<'a> {
             }
         }
         let standard: Vec<_> = STANDARD_COLORS.iter().map(|(color, name)| (Label::from(*name), MenuColor::from(*color).swatch())).collect();
-        let current = self.current.as_ref().map(|(pick, _)| pick);
+        // The rows carry style aliases, so a caller's Lt1, Dk1, Lt2 or Dk2 compares as its alias.
+        let current = self.current.as_ref().map(|(pick, _)| match pick {
+            ColorPick::Scheme { slot, mods } => ColorPick::Scheme { slot: style_slot(*slot), mods: mods.clone() },
+            other => other.clone(),
+        });
+        let current = current.as_ref();
         let theme_selection = picks.iter().position(|pick| Some(pick) == current);
         let standard_selection = match current {
             Some(ColorPick::Rgb(rgb)) => STANDARD_COLORS.iter().position(|(color, _)| color == rgb),
             _ => None,
         };
-        let hex_seed = self.current.as_ref().map(|(_, color)| craft_theme::Rgba::rgb(color.r, color.g, color.b));
+        let hex_seed = self.current.as_ref().map(|(_, color)| MenuColor::from(*color).0);
+        // With a colour shown, Enter on opening must not pick the first cell of a table that shows no selection.
+        let theme_lead = if self.current.is_some() { LeadOnOpen::Selected } else { LeadOnOpen::First };
         let stack = Stack::new().id(cx.id.with("theme-color-menu")).gap(Gap::None).least_width(LeastWidth::Popup);
         let mut shown = stack.show(ui, |ui, _| {
             let mut eyedropper = None;
@@ -174,6 +183,7 @@ impl<'a> ThemeColorMenu<'a> {
                     let table = SwatchTable::new(words.theme_table.fill(&[("label", label.as_str())]), &theme)
                         .per_row(slots.len())
                         .selection(Bind::given(theme_selection.map_or_else(Selection::default, Selection::single)))
+                        .lead_on_open(theme_lead)
                         .tips(true)
                         .spacing(SwatchSpacing::Spaced)
                         .show_all(ui);
@@ -229,7 +239,9 @@ struct HexDraft {
     opening: u64,
 }
 
-fn more_colors(ui: &mut Ui, label: &Label, seed: Option<craft_theme::Rgba>) -> Option<ColorPick> {
+fn more_colors(ui: &mut Ui, label: &Label, current: Option<craft_theme::Rgba>) -> Option<ColorPick> {
+    // The six-digit field holds RGB only; confirming it unchanged keeps the current colour's alpha.
+    let seed = current.map(|color| craft_theme::Rgba::rgb(color.0[0], color.0[1], color.0[2]));
     let hex = Row::new().gap(Gap::Tight).show(ui, |ui, body| {
         let mut state = body.recall::<HexDraft>();
         let mut draft = seed.map(|seed| {
@@ -256,7 +268,10 @@ fn more_colors(ui: &mut Ui, label: &Label, seed: Option<craft_theme::Rgba>) -> O
     });
     // Blur and Tab can commit a draft to the field. Only explicit submission picks a colour.
     let hex = hex.inner.filter(|hex| hex.submitted && !hex.unparsed)?;
-    hex.shown.as_ref().and_then(|value| value.same()).map(|color| MenuColor::from(**color).pick())
+    hex.shown.as_ref().and_then(|value| value.same()).map(|color| {
+        let color = **color;
+        MenuColor::from(if Some(color) == seed { current.unwrap_or(color) } else { color }).pick()
+    })
 }
 
 /// The menu's one pick or eyedropper request of this pass.

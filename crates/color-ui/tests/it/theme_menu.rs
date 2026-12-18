@@ -89,6 +89,15 @@ fn a_current_theme_variant_is_selected_without_picking_and_can_be_repicked() {
     let mut scheme = Theme::default().colors;
     let (standard, standard_name) = STANDARD_COLORS[0];
     scheme.set(SchemeSlot::Accent2, standard);
+    // The Accent 2 base shares its RGB with a standard swatch; the scheme pick selects only the theme cell.
+    let mut shared = MenuTrial::with_current(scheme.clone(), None, Some((ColorPick::scheme(SchemeSlot::Accent2, vec![]), standard)));
+    shared.open();
+    let base = shared.fixture.by_role(Role::LIST_BOX_OPTION).into_iter().nth(5).expect("the Accent 2 base");
+    let selected = shared.selected_swatches();
+    assert_eq!(selected.len(), 1, "the standard swatch with the same RGB stays unselected");
+    assert_eq!(selected[0].node, base.node);
+    assert!(shared.picks.borrow().is_empty());
+
     let variant = variants_of(standard, None, true).remove(0);
     let expected = ColorPick::scheme(SchemeSlot::Accent2, variant.mods.expect("the variant supplies its transforms"));
     let mut trial = MenuTrial::with_current(scheme, None, Some((expected.clone(), variant.color)));
@@ -138,6 +147,48 @@ fn enter_picks_and_closes_on_a_preselected_swatch() {
         assert_eq!(trial.picks.borrow().as_slice(), &[expected]);
         assert_eq!(trial.fixture.tree().expanded_of(arrow.node), Some(false));
     }
+}
+
+/// Enter straight after opening applies nothing while a colour is shown, whichever table shows its selection.
+#[trial]
+fn enter_straight_after_opening_picks_nothing_when_a_color_is_shown() {
+    let scheme = Theme::default().colors;
+    let shown =
+        [(ColorPick::Rgb(STANDARD_COLORS[0].0), STANDARD_COLORS[0].0), (ColorPick::Rgb(Rgba::rgb(0x2E, 0x8B, 0xC0)), Rgba::rgb(0x2E, 0x8B, 0xC0))];
+    for (pick, resolved) in shown {
+        let mut trial = MenuTrial::with_current(scheme.clone(), None, Some((pick, resolved)));
+        trial.open();
+        trial.fixture.key(Key::Enter, Modifiers::NONE).settle();
+        assert!(trial.picks.borrow().is_empty(), "Enter without choosing a swatch keeps the shown colour");
+    }
+}
+
+/// A scheme pick given as Lt1, Dk1, Lt2 or Dk2 selects the swatch of its style alias.
+#[trial]
+fn a_current_scheme_pick_given_by_its_base_slot_selects_the_alias_swatch() {
+    let scheme = Theme::default().colors;
+    for (index, slot) in [(0, SchemeSlot::Lt1), (1, SchemeSlot::Dk1), (2, SchemeSlot::Lt2), (3, SchemeSlot::Dk2)] {
+        let mut trial = MenuTrial::with_current(scheme.clone(), None, Some((ColorPick::scheme(slot, vec![]), scheme.get(slot))));
+        trial.open();
+        let cells = trial.fixture.by_role(Role::LIST_BOX_OPTION);
+        let selected = trial.selected_swatches();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].node, cells[index].node);
+        assert!(trial.picks.borrow().is_empty());
+    }
+}
+
+/// Confirming the seeded field unchanged keeps the current colour's alpha.
+#[trial]
+fn confirming_the_seeded_hex_field_unchanged_keeps_the_current_alpha() {
+    let seed = Rgba::rgba(0x2E, 0x8B, 0xC0, 0x80);
+    let mut trial = MenuTrial::with_current(Theme::default().colors, None, Some((ColorPick::Rgb(seed), seed)));
+    let arrow = trial.open();
+    let field = trial.hex();
+    trial.fixture.click(&field);
+    trial.fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(trial.picks.borrow().as_slice(), &[ColorPick::Rgb(seed)]);
+    assert_eq!(trial.fixture.tree().expanded_of(arrow.node), Some(false));
 }
 
 /// The field opens on the supplied RGB, preserves an unsubmitted draft through blur, and resets on reopening.
