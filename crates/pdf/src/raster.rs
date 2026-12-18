@@ -17,6 +17,10 @@ pub const MAX_SIDE: u32 = 8192;
 pub const MAX_PIXELS: u64 = 64_000_000;
 
 /// Geometry and colour options for one render.
+///
+/// Build it from [`Options::default`] with struct-update syntax
+/// (`Options { scale, ..Default::default() }`). Fields are added over time, and a literal that
+/// names every field stops compiling when one is: adding `hard_edges` broke such literals.
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
     /// Device pixels per page unit (x, y). Both must be finite and above 0.
@@ -38,8 +42,11 @@ pub struct Options {
     pub max_coverage: Option<usize>,
     /// Draw fills, strokes, glyph outlines and clips with hard edges, each pixel covered or not,
     /// instead of anti-aliased. Anti-aliased shapes that meet partway across a pixel each cover
-    /// part of it, so the background shows through the join; two hard-edged shapes that share
-    /// an edge leave no seam (but see the junction note below).
+    /// part of it, so the background shows through the join. With hard edges, where two shapes
+    /// share an edge and together cover a pixel, at least one of them draws it, wherever the edge
+    /// falls in the pixel: a pixel counts as covered from about half its area, and the rasterizer
+    /// rounds coverage to nearest, so the two coverages of a split pixel cannot both fall short.
+    /// That holds for two shapes only (see the junction note below).
     /// Images and soft masks are drawn as before. [`render_supersampled_into`] sets it.
     ///
     /// Edges are rounded to whole pixels, so thin shapes change width: a hairline centred on a
@@ -48,8 +55,8 @@ pub struct Options {
     ///
     /// Where three or more shapes meet inside one pixel, each can cover less than half of it,
     /// and then none draws it: four boxes meeting at a pixel's centre leave that pixel showing
-    /// the background. [`render_supersampled_into`] shrinks such a hole to about one fine pixel
-    /// per junction, a sixteenth of an output pixel at a factor of 4.
+    /// the background. [`render_supersampled_into`] shrinks such holes to fine pixels; how many
+    /// depends on the shapes (see there), so it is no guarantee that a junction is invisible.
     pub hard_edges: bool,
 }
 
@@ -207,10 +214,11 @@ pub const MAX_SUPERSAMPLE: u32 = 8;
 /// [`Options::hard_edges`] at `factor`× the resolution, and each output pixel is the mean of
 /// its `factor × factor` block. The mean of premultiplied samples is the coverage-weighted mix,
 /// so an edge is as smooth as `factor` allows while shapes that share an edge still tile.
-/// Where three or more shapes meet, a fine pixel can be left uncovered (see
-/// [`Options::hard_edges`]): for one four-shape junction the test sweep measures at most one
-/// fine pixel, `1 / factor²` of an output pixel, but several junctions inside one output pixel
-/// can each leave one.
+/// Where three or more shapes meet, fine pixels can be left uncovered (see
+/// [`Options::hard_edges`]), so a junction can still show faintly. This is not bounded in
+/// general: one four-box junction leaves one fine pixel in the tests, `1 / factor²` of an output
+/// pixel, but that fixture is an example, and other shapes or several junctions inside one
+/// output pixel can leave more.
 ///
 /// `factor` is 1 to [`MAX_SUPERSAMPLE`]; 1 renders hard-edged at the output size. The fine raster
 /// must itself fit [`MAX_SIDE`] and [`MAX_PIXELS`], or the render fails with

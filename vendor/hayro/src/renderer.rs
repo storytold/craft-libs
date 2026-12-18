@@ -900,11 +900,15 @@ impl Edges {
         output_pixel: 1.0,
     };
 
-    /// Coverage of at least half a pixel covers it: two shapes that share an edge cover every
-    /// pixel along it at least once between them, and neither grows by more than half a pixel.
-    /// Three or more shapes meeting inside a pixel can each cover less than half of it and leave
-    /// it uncovered; vello_cpu's coverage is an area, so no threshold tiles every junction.
-    const HARD_THRESHOLD: u8 = 128;
+    /// Coverage of about half a pixel or more covers it. vello_cpu rounds `255 × area` to the
+    /// nearest integer, so where two shapes share an edge and together cover a pixel, their two
+    /// coverages sum to at least 255 and one is at least 128. The cutoff is one below that, so
+    /// float error in the two areas at an exact half (both a hair under 127.5) still leaves one
+    /// side drawing the pixel; both falling below 127 would need an error near 1% of a pixel.
+    /// A shape grows by at most about half a pixel. Three or more shapes meeting inside a pixel
+    /// can each cover less than half of it and leave it uncovered; vello_cpu's coverage is an
+    /// area, so no threshold tiles every junction.
+    const HARD_THRESHOLD: u8 = 127;
 
     /// The edges `hard` asks for, with `output_pixel` device pixels per output pixel (a value
     /// that is not finite or below one counts as one).

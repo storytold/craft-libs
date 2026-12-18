@@ -118,8 +118,9 @@ overprints. Masks in other color spaces are unchanged. A test in
 A craft-libs patch, labeled `Craft patch (hard edges)` in code comments, adds
 `RenderSettings::hard_edges` and `RenderSettings::output_pixel` to hayro. With `hard_edges`, the
 page's renderer, its tiling cells and its ink passes draw fills, strokes, glyph outlines and clips
-through vello_cpu's aliasing threshold (a pixel at least half covered is covered), so shapes that
-share an edge leave no anti-aliasing seam (three or more meeting inside one pixel can leave it
+through vello_cpu's aliasing threshold (a coverage of 127 of 255 or more is covered, one below
+half so float error at an exact half can't leave both sides short), so two shapes that share an
+edge leave no anti-aliasing seam (three or more meeting inside one pixel can leave it
 uncovered); images and soft masks are drawn as before, and the image path restores the renderer's
 threshold instead of clearing it. `output_pixel` scales the thinnest-stroke floor for a caller
 that reduces the render, in soft masks as on the page. Both default to the unpatched

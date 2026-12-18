@@ -171,6 +171,27 @@ fn a_hairline_on_a_pixel_boundary_doubles_with_hard_edges() {
     assert!((192..320).contains(&smooth), "about one pixel: {smooth}");
 }
 
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_shared_diagonal_leaves_no_seam_at_any_subpixel_offset() {
+    // Two triangles share a diagonal of slope `rise / 16`, moved by a fraction of a pixel. Each
+    // pixel on the diagonal is split between them, and somewhere along it the two parts are
+    // within rounding of a half each; one of them must still draw it.
+    // This pins rounding to nearest (it fails with a cutoff of 129); the cutoff's margin for
+    // float error at an exact half is argued at `Edges::HARD_THRESHOLD`, not tested.
+    let hard = Options { hard_edges: true, ..Default::default() };
+    for rise in [16.0, 13.0, 8.0, 7.0, 3.0] {
+        for i in 0..8 {
+            for j in 0..8 {
+                let (dx, dy) = (0.05 + i as f32 * 0.117, 0.05 + j as f32 * 0.113);
+                let content = format!("1 0 0 1 {dx} {dy} cm 2 2 m 18 2 l 18 {top} l h f 2 2 m 18 {top} l 18 18 l 2 18 l h f", top = 2.0 + rise);
+                let page = render(20, 20, &content, hard, 0).unwrap();
+                assert_eq!(lightest(&page, 20, 3..17, 3..17), 0, "rise {rise}, offset ({dx}, {dy})");
+            }
+        }
+    }
+}
+
 /// Four black boxes on a 20 × 20 page, one in each quadrant around (`x`, `y`).
 fn junction(x: f32, y: f32) -> String {
     format!("0 0 {x} {y} re f {x} 0 {} {y} re f 0 {y} {x} {} re f {x} {y} {} {} re f", 20.0 - x, 20.0 - y, 20.0 - x, 20.0 - y)
@@ -190,9 +211,10 @@ fn four_shapes_meeting_at_a_pixel_centre_leave_a_hole_with_hard_edges() {
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn a_supersampled_render_bounds_a_junction_hole_to_one_fine_pixel() {
-    // The hole is one fine pixel, a sixteenth of the output pixel at factor 4. Swept over junction
-    // positions a sixteenth of a pixel apart, the lightest pixel anywhere is at most that sixteenth
-    // (16 of 255), and a hole does show.
+    // For this fixture, four boxes, the hole is one fine pixel, a sixteenth of the output pixel at
+    // factor 4. Swept over junction positions a sixteenth of a pixel apart, the lightest pixel
+    // anywhere is at most that sixteenth (16 of 255), and a hole does show. Other shapes are not
+    // bounded by this.
     let mut worst = 0;
     for i in 0..16 {
         for j in 0..16 {
