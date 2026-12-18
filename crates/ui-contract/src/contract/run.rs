@@ -753,7 +753,7 @@ fn expand_for_overflow(ui: &mut Ui, at: ShowAt, rect: Rect, overflow: f32, rtl: 
 /// edit command, or one in a region that keeps the focus (`PressKeepsFocus`) and takes no typed letters, keeps the focus
 /// where it is on a press, so its action reaches the focused component.
 fn own_sense(e: &dyn ErasedPass<'_>, resolved: &Resolved, inert: bool, keeps: bool) -> Sense {
-    match (inert, resolved.enabled) {
+    let sense = match (inert, resolved.enabled) {
         (true, _) => Sense::HOVER,
         (false, true) if keeps || resolved.command.is_some_and(|command| command.edit) => {
             e.sense().difference(Sense::TAKE_FOCUS).union(Sense::KEEP_FOCUS)
@@ -761,7 +761,11 @@ fn own_sense(e: &dyn ErasedPass<'_>, resolved: &Resolved, inert: bool, keeps: bo
         (false, true) => e.sense(),
         (false, false) if steps::takes_focus(resolved) => Sense::HOVER | e.comp_sense().intersection(Sense::FOCUS),
         (false, false) => Sense::HOVER | Sense::CLICK | Sense::KEEP_FOCUS,
-    }
+    };
+    // A passive root's egui widget can show its tooltip. Give it a hover shape too, so a hint
+    // reader shown earlier can keep that hint while the pointer rests on it. Step 1 moved
+    // the tooltip out of the component's Common, so its own sense may see no tooltip.
+    if sense.is_empty() && resolved.tooltip.is_some() { Sense::HOVER } else { sense }
 }
 
 /// The widget that holds the component's text or editor and the keys it keeps, when it has either. `drafting` is
