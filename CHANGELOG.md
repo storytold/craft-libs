@@ -69,6 +69,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   on the types they concern.
 - `fixtures` has sample payloads, and `fixtures/v1.0-sample.craftobjects` is the version 1.0 sample a test decodes.
 
+### craft-ui-contract, craft-pages: Select All in a list keeps the lead, and a page list can leave it to the app
+
+- Select All on a focused multi-select collection keeps the lead on its row when that row is in the new selection:
+  the `SelectionChange::Set` it reports lists the shown rows in display order with the lead's key moved last, since
+  `Set` makes its last key the lead. A click on a row followed by Cmd/Ctrl+A leaves that row current, as in Finder and
+  the Adobe panels; before, the last row became the lead. Select All came to collections in craft-libs#7965.
+- `PageList::select_all(false)` leaves Select All to the app's commands, as `CollectionProps::select_all` does for any
+  collection: an app whose Select All selects the art outside the artboard tool sets it from its tool.
+
 ### craft-audio: check a WAV file from its header alone
 
 - `wav_range::probe_header(source)` reads a RIFF/WAVE header without loading sample data: the file header, chunk headers

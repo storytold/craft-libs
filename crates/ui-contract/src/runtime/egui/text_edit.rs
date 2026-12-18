@@ -608,10 +608,10 @@ fn ink_of(env: &Env, ink: RangeInk) -> Color32 {
     let token = match ink {
         RangeInk::Muted => colors.text.muted,
         RangeInk::Accent => colors.accent.text,
-        RangeInk::Good => colors.status.good.fg,
-        RangeInk::Warn => colors.status.warn.fg,
-        RangeInk::Bad => colors.status.bad.fg,
-        RangeInk::Info => colors.status.info.fg,
+        RangeInk::Good => colors.status.good.text,
+        RangeInk::Warn => colors.status.warn.text,
+        RangeInk::Bad => colors.status.bad.text,
+        RangeInk::Info => colors.status.info.text,
     };
     let min = craft_theme::text_contrast_min(env.tokens.contrast());
     crate::style::rgba_color(craft_theme::ensure_contrast(token, colors.surface.sunken, min))

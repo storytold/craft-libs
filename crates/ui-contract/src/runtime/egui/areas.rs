@@ -572,6 +572,16 @@ pub(crate) fn safe_rect_raw(ctx: &Context) -> Rect {
     craft_window::desktop::visible_part(content, size, inner, state)
 }
 
+/// Makes each of `layers` click-through for egui's next hit test and every reader of the layers under a point
+/// (`pointer::pass_through`): its area takes no input until its host shows it again.
+pub(crate) fn pass_pointer_through(ctx: &Context, layers: &[LayerId]) {
+    for layer in layers {
+        if let Some(state) = egui::AreaState::load(ctx, layer.id).filter(|state| state.interactable) {
+            ctx.memory_mut(|memory| memory.areas_mut().set_state(*layer, egui::AreaState { interactable: false, ..state }));
+        }
+    }
+}
+
 /// Hands egui the whole layer order of the running pass, bottom first. egui consumes it by the end of the pass.
 pub(crate) fn set_layer_order(ctx: &Context, order: &[LayerId]) {
     ctx.set_layer_order(order);

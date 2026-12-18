@@ -179,8 +179,12 @@ impl Component for RulerOverlay<'_> {
     fn style(cx: &StyleCx<'_>, _: RulerOverlayStyleKey) -> RulerOverlayStyle {
         let (overlay, accent) = (&cx.tokens.color.overlay, &cx.tokens.color.accent);
         let rest = cx.color(overlay.stroke);
-        let line =
-            Stateful::new(rest).off(States::new(rest, cx.color(accent.hover), cx.color(accent.pressed), cx.color(cx.tokens.color.text.disabled)));
+        let line = Stateful::new(rest).off(States::new(
+            rest,
+            cx.color(accent.indicator_hover),
+            cx.color(accent.indicator_pressed),
+            cx.color(cx.tokens.color.text.disabled),
+        ));
         let arm = cx.tokens.size.handle.sm;
         RulerOverlayStyle {
             metrics: Metrics::new().min_size(Vec2::splat(2.0 * arm)),
