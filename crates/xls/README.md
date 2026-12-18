@@ -41,8 +41,8 @@ No third-party implementation was consulted.
   formulas relative to the bounding range, and the DXFN as a `DifferentialFormat` whose unset
   parts are `None`.
 - Pictures: the drawing group's BLIP store and each sheet's picture shapes with their client
-  anchors (cells and fractions): PNG, JPEG, EMF and WMF (inflated, a WMF given its placeable
-  header back), and DIB decoded as PNG (kept as BMP when it can't be decoded). Shapes that show
+  anchors (cells and fractions): PNG, JPEG, GIF (stored in a PNG BLIP), EMF and WMF (inflated, a
+  WMF given its placeable header back), and DIB decoded as PNG (kept as BMP when it can't be decoded). Shapes that show
   one picture share its bytes.
 - The AutoFilter range (AutoFilterInfo with the `_FilterDatabase` name); not its criteria.
 
