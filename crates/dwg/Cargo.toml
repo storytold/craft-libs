@@ -16,3 +16,15 @@ workspace = true
 acadrust = { workspace = true }
 craft-dxf = { workspace = true }
 log = { workspace = true }
+
+[features]
+# Requests only the tests send (a worker that stalls, the worker's process id). Off in every build
+# that is not this crate's own tests: nothing in the worker or in a caller can reach them.
+test-hooks = []
+
+[dev-dependencies]
+craft-dwg = { path = ".", features = ["test-hooks"] }
+
+[[test]]
+name = "worker_cancel"
+harness = false

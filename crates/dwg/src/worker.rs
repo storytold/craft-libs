@@ -21,11 +21,12 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::Limits;
+use super::progress::{DecodeError, DecodeProgress, DecodeStage};
 
 /// The argument that makes the app a worker.
 pub const WORKER_ARG: &str = "--dwg-worker";
@@ -34,6 +35,11 @@ const PROTOCOL: u8 = 2;
 const DECODE: u8 = 1;
 const ENCODE: u8 = 2;
 const CRASH: u8 = 0xff;
+/// Only with `test-hooks`: the worker reports a little progress, then waits for ever.
+#[cfg(feature = "test-hooks")]
+const STALL: u8 = 0xfe;
+/// How often a cancellable call looks at its cancel check and at what the worker has reported.
+const SLICE: Duration = Duration::from_millis(25);
 /// How long one file may take before the worker is stopped. It can't be interrupted otherwise.
 const TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// Most bytes accepted for what a reply carries besides the drawing.
@@ -155,6 +161,173 @@ fn unwritten_from(notes: &[String]) -> super::Unwritten {
     )
 }
 
+/// [`decode`] for a read the user can stop, with progress.
+///
+/// `cancel` is asked every few milliseconds while the worker runs. When it says stop, the worker
+/// process is killed and the call returns [`DecodeError::Cancelled`]; so it does when `cancel` says
+/// stop on the call's last look, even though the worker had finished, because nobody wants the
+/// drawing then. `progress` gets each stage the worker reaches and, while the DWG's objects are
+/// decoded, how far it is. It only ever moves forward, and it ends in [`DecodeStage::Writing`] when
+/// the conversion succeeds. Both callbacks run on this thread.
+///
+/// Without a worker, and with [`allow_in_process`] called, the conversion runs in this process
+/// and cannot be stopped part-way (the reader has no cancel check): `cancel` is asked before and
+/// after, and nothing is reported. A configured worker that cannot start is an error.
+///
+/// # Errors
+///
+/// [`DecodeError::Cancelled`], or [`DecodeError::Failed`] with what [`decode`] would return.
+pub fn decode_with_cancel(
+    bytes: &[u8],
+    limits: Limits,
+    cancel: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(DecodeProgress),
+) -> Result<(Vec<u8>, Vec<String>), DecodeError> {
+    if cancel() {
+        return Err(DecodeError::Cancelled);
+    }
+    // Before starting a process, and so the same limit holds with or without one.
+    if bytes.len() > limits.max_dwg_bytes {
+        return super::dwg_to_dxf_noted(bytes, limits).map_err(DecodeError::Failed);
+    }
+    let reply_limit = (limits.max_dxf_bytes as u64).saturating_add(MAX_NOTES_BYTES);
+    let mut watch = Watch { cancel, progress, last: 0 };
+    match call_watched(&request(DECODE, limits, ""), bytes, reply_limit, "reading this file", Some(&mut watch)) {
+        Some(Ok(reply)) => reply.map_err(DecodeError::Failed),
+        Some(Err(Stop::Cancelled)) => Err(DecodeError::Cancelled),
+        Some(Err(Stop::Message(m))) => Err(DecodeError::Failed(m)),
+        None if in_process_allowed() => {
+            let done = super::dwg_to_dxf_noted(bytes, limits).map_err(DecodeError::Failed);
+            if cancel() { Err(DecodeError::Cancelled) } else { done }
+        }
+        None => Err(DecodeError::Failed(NO_WORKER.to_string())),
+    }
+}
+
+/// A request that makes the worker report a little progress and then wait for ever, so a test can
+/// show that a cancel stops it. Only with the `test-hooks` feature: without it the worker has no such
+/// request.
+///
+/// # Errors
+///
+/// [`DecodeError::Cancelled`] when `cancel` says stop; anything else is a failure of the test.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn stall_worker_for_test(cancel: &dyn Fn() -> bool, progress: &mut dyn FnMut(DecodeProgress)) -> Result<(), DecodeError> {
+    let mut watch = Watch { cancel, progress, last: 0 };
+    match call_watched(&request(STALL, Limits::DEFAULT, ""), &[], 1024, "testing", Some(&mut watch)) {
+        Some(Err(Stop::Cancelled)) => Err(DecodeError::Cancelled),
+        Some(Err(Stop::Message(m)) | Ok(Err(m))) => Err(DecodeError::Failed(m)),
+        Some(Ok(Ok(_))) => Ok(()),
+        None => Err(DecodeError::Failed("no worker".to_string())),
+    }
+}
+
+/// The process id of the worker the last call started, for a test that checks it is gone.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn last_worker_pid_for_test() -> Option<u32> {
+    Some(LAST_PID.load(Ordering::Relaxed)).filter(|&p| p != 0)
+}
+
+#[cfg(feature = "test-hooks")]
+static LAST_PID: AtomicU32 = AtomicU32::new(0);
+
+/// What a caller watching a call sees and can do: its cancel check, and where it sends progress.
+struct Watch<'a> {
+    cancel: &'a dyn Fn() -> bool,
+    progress: &'a mut dyn FnMut(DecodeProgress),
+    /// The last mark sent on, in the form [`mark`] makes.
+    last: u32,
+}
+
+impl Watch<'_> {
+    /// Send on what the worker has reported (the packed mark of [`pump_stderr`]) when it is further on.
+    fn poll(&mut self, packed: u32) {
+        if packed > self.last {
+            self.last = packed;
+            (self.progress)(unmark(packed));
+        }
+    }
+}
+
+/// Kills the worker when a panic goes through the call.
+struct KillOnUnwind<'a>(&'a mut std::process::Child);
+
+impl Drop for KillOnUnwind<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = self.0.kill();
+        }
+    }
+}
+
+/// Why a watched call returned no reply.
+enum Stop {
+    Cancelled,
+    Message(String),
+}
+
+/// A stage and thousandths done in one number that only grows: the stage in the high half.
+fn mark(stage: DecodeStage, per_mille: u16) -> u32 {
+    ((stage as u32) << 16) | u32::from(per_mille)
+}
+
+fn unmark(packed: u32) -> DecodeProgress {
+    let stage = match packed >> 16 {
+        0 => DecodeStage::Starting,
+        1 => DecodeStage::Reading,
+        2 => DecodeStage::Converting,
+        _ => DecodeStage::Writing,
+    };
+    DecodeProgress { stage, per_mille: (stage == DecodeStage::Reading).then(|| u16::try_from(packed & 0xffff).unwrap_or(1000)) }
+}
+
+/// What one line the worker wrote to its standard error says, as a mark: `P <0..=1000>` is how far
+/// the reader is, `S read|convert|write` the stage begun. Anything else (a library's own message, an
+/// over-long line) says nothing.
+fn parse_line(line: &[u8]) -> Option<u32> {
+    let text = std::str::from_utf8(line).ok()?.trim_end_matches('\r');
+    if let Some(n) = text.strip_prefix("P ") {
+        let n: u16 = n.parse().ok().filter(|&n| n <= 1000)?;
+        return Some(mark(DecodeStage::Reading, n));
+    }
+    match text.strip_prefix("S ")? {
+        "read" => Some(mark(DecodeStage::Reading, 0)),
+        "convert" => Some(mark(DecodeStage::Converting, 0)),
+        "write" => Some(mark(DecodeStage::Writing, 0)),
+        _ => None,
+    }
+}
+
+/// Read what a worker writes to its standard error until it closes it, keeping the furthest mark
+/// in `furthest`. Always reads to the end, so the worker is never held up by a full pipe; keeps at
+/// most one short line.
+fn pump_stderr(mut from: impl Read, furthest: &AtomicU32) {
+    const LONGEST: usize = 32;
+    let (mut buf, mut line, mut too_long) = ([0u8; 4096], Vec::with_capacity(LONGEST), false);
+    loop {
+        let n = match from.read(&mut buf) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        for &b in &buf[..n] {
+            if b == b'\n' {
+                if let Some(m) = (!too_long).then(|| parse_line(&line)).flatten() {
+                    furthest.fetch_max(m, Ordering::Relaxed);
+                }
+                line.clear();
+                too_long = false;
+            } else if line.len() < LONGEST {
+                line.push(b);
+            } else {
+                too_long = true;
+            }
+        }
+    }
+}
+
 /// Make the worker abort, as the third-party code can: what the tests prove isolation with.
 #[doc(hidden)]
 pub fn crash_worker_for_test() -> Result<(), String> {
@@ -181,6 +354,17 @@ type Reply = Result<(Vec<u8>, Vec<String>), String>;
 /// (convert here only with [`allow_in_process`], or refuse). `Err`: a configured worker could not
 /// start or went wrong, and `doing` says at what, for the user.
 fn call(header: &[u8], payload: &[u8], reply_limit: u64, doing: &str) -> Option<Result<Reply, String>> {
+    Some(match call_watched(header, payload, reply_limit, doing, None)? {
+        Ok(reply) => Ok(reply),
+        Err(Stop::Message(m)) => Err(m),
+        // Nothing watches this call, so nothing can stop it.
+        Err(Stop::Cancelled) => Err(format!("{doing} was cancelled")),
+    })
+}
+
+/// [`call`] that a `watch` can stop and that tells it what the worker reports. The worker's
+/// standard error is read for the whole call either way, so a worker that writes there is never held up.
+fn call_watched(header: &[u8], payload: &[u8], reply_limit: u64, doing: &str, mut watch: Option<&mut Watch<'_>>) -> Option<Result<Reply, Stop>> {
     let mut command = {
         let worker = WORKER.lock().ok()?;
         let worker = worker.as_ref()?;
@@ -188,7 +372,7 @@ fn call(header: &[u8], payload: &[u8], reply_limit: u64, doing: &str) -> Option<
         c.args(&worker.args);
         c
     };
-    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -200,14 +384,18 @@ fn call(header: &[u8], payload: &[u8], reply_limit: u64, doing: &str) -> Option<
         Err(e) => {
             // A worker is configured but cannot run: never fall back to decoding here.
             log::warn!("DWG worker: can't start it: {e}");
-            return Some(Err(format!("the DWG worker could not start ({e}); nothing else is affected")));
+            return Some(Err(Stop::Message(format!("the DWG worker could not start ({e}); nothing else is affected"))));
         }
     };
-    let (Some(mut to_child), Some(from_child)) = (child.stdin.take(), child.stdout.take()) else {
+    #[cfg(feature = "test-hooks")]
+    LAST_PID.store(child.id(), Ordering::Relaxed);
+    let (Some(mut to_child), Some(from_child), Some(from_child_err)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
         let _ = child.kill();
         let _ = child.wait();
-        return Some(Err("the DWG worker could not start (no pipes); nothing else is affected".to_string()));
+        return Some(Err(Stop::Message("the DWG worker could not start (no pipes); nothing else is affected".to_string())));
     };
+    let furthest = AtomicU32::new(0);
+    let mut cancelled = false;
     let received = std::thread::scope(|scope| {
         // Written beside the read: a worker that replies before it has read everything, or dies,
         // must block neither side. A failed write shows up as the reply going wrong.
@@ -220,19 +408,57 @@ fn call(header: &[u8], payload: &[u8], reply_limit: u64, doing: &str) -> Option<
             let read = from_child.take(reply_limit).read_to_end(&mut reply);
             let _ = tx.send(read.map(|_| reply));
         });
-        let received = rx.recv_timeout(TIMEOUT);
+        let furthest = &furthest;
+        scope.spawn(move || pump_stderr(from_child_err, furthest));
+        // A call nobody watches waits the whole time at once; a watched one in short slices, so it
+        // sees a cancel soon and passes on what the worker has reported.
+        // A callback that panics must not leave the worker running: the threads above wait for its pipes to
+        // close, and the scope waits for them before the panic goes on.
+        let guard = KillOnUnwind(&mut child);
+        let deadline = Instant::now() + TIMEOUT;
+        let slice = if watch.is_some() { SLICE } else { TIMEOUT };
+        let received = loop {
+            match rx.recv_timeout(slice) {
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Some(w) = watch.as_deref_mut() {
+                        w.poll(furthest.load(Ordering::Relaxed));
+                        if (w.cancel)() {
+                            cancelled = true;
+                            break Err(RecvTimeoutError::Timeout);
+                        }
+                    }
+                    if Instant::now() >= deadline {
+                        break Err(RecvTimeoutError::Timeout);
+                    }
+                }
+                other => break other,
+            }
+        };
+        // Stopping it ends its pipes, so the threads above finish and the scope can end.
         if matches!(received, Err(RecvTimeoutError::Timeout)) {
-            let _ = child.kill();
+            let _ = guard.0.kill();
         }
         received
     });
     let status = child.wait();
     let stopped = || format!("the DWG worker stopped while {doing}; nothing else is affected");
-    Some(match (received, status) {
+    let reply = match (received, status) {
+        (Err(RecvTimeoutError::Timeout), _) if cancelled => return Some(Err(Stop::Cancelled)),
         (Err(RecvTimeoutError::Timeout), _) => Err(format!("{doing} took too long, so the DWG worker was stopped; nothing else is affected")),
         (Ok(Ok(reply)), Ok(status)) if status.success() => parse_reply(reply).ok_or_else(stopped),
         _ => Err(stopped()),
-    })
+    };
+    if let Some(w) = watch {
+        // The worker has ended, so everything it reported is in. A reply that came with a cancel is not wanted.
+        w.poll(furthest.load(Ordering::Relaxed));
+        if matches!(reply, Ok(Ok(_))) {
+            w.poll(mark(DecodeStage::Writing, 0));
+        }
+        if (w.cancel)() {
+            return Some(Err(Stop::Cancelled));
+        }
+    }
+    Some(reply.map_err(Stop::Message))
 }
 
 /// Take `n` bytes off the front of `b`.
@@ -311,7 +537,7 @@ fn handle(mut b: &[u8]) -> Reply {
     let version_len = take(&mut b, 1).and_then(<[u8]>::first).copied().ok_or_else(bad)?;
     let version = take(&mut b, usize::from(version_len)).and_then(|v| std::str::from_utf8(v).ok()).ok_or_else(bad)?;
     match op {
-        DECODE => super::dwg_to_dxf_noted(b, Limits { max_dwg_bytes, max_dxf_bytes }),
+        DECODE => super::dwg_to_dxf_noted_with(b, Limits { max_dwg_bytes, max_dxf_bytes }, &stderr_hooks()),
         ENCODE => {
             // The version the DXF's carried-over groups were read from; empty for none.
             let kept_len = take(&mut b, 1).and_then(<[u8]>::first).copied().ok_or_else(bad)?;
@@ -320,7 +546,34 @@ fn handle(mut b: &[u8]) -> Reply {
                 .map(|(dwg, left_out)| (dwg, left_out.iter().map(|(kind, n)| format!("{kind}\t{n}")).collect()))
         }
         CRASH => std::process::abort(),
+        #[cfg(feature = "test-hooks")]
+        STALL => stall(),
         _ => Err(bad()),
+    }
+}
+
+/// What the conversion reports, as lines on standard error for [`pump_stderr`]: `P n` when the
+/// reader's progress changes, `S name` at each stage.
+fn stderr_hooks() -> super::Hooks {
+    let last = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(u32::MAX));
+    super::Hooks {
+        progress: Some(std::sync::Arc::new(move |n: u16| {
+            if last.swap(u32::from(n), Ordering::Relaxed) != u32::from(n) {
+                let _ = writeln!(std::io::stderr().lock(), "P {n}");
+            }
+        })),
+        stage: |name| {
+            let _ = writeln!(std::io::stderr().lock(), "S {name}");
+        },
+    }
+}
+
+/// The `test-hooks` request that never ends: a stage and some progress, then nothing.
+#[cfg(feature = "test-hooks")]
+fn stall() -> Reply {
+    let _ = write!(std::io::stderr().lock(), "S read\nP 250\n");
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
     }
 }
 
@@ -342,6 +595,26 @@ mod tests {
         let mut out = Vec::new();
         write_reply(&mut out, reply).unwrap();
         out
+    }
+
+    #[test]
+    fn the_stderr_of_a_worker_says_where_it_is_and_nothing_else_counts() {
+        let furthest = AtomicU32::new(0);
+        let long = "x".repeat(100);
+        let noise = format!("S read\nwarning: something\nP 5000\nP -1\nP 12\r\n{long}P 900\nP 7\nS bogus\n{long}\nS convert\nP 999\nS wri");
+        pump_stderr(noise.as_bytes(), &furthest);
+        // 900 came after a long line, so it was skipped with it; the cut-off last line is skipped too.
+        let seen = unmark(furthest.load(Ordering::Relaxed));
+        assert_eq!(seen, DecodeProgress { stage: DecodeStage::Converting, per_mille: None });
+        assert_eq!(unmark(mark(DecodeStage::Reading, 250)), DecodeProgress { stage: DecodeStage::Reading, per_mille: Some(250) });
+        assert!(mark(DecodeStage::Reading, 1000) < mark(DecodeStage::Converting, 0), "a later stage is always further on");
+        assert_eq!(parse_line(b"P 1001"), None);
+    }
+
+    #[test]
+    fn a_decode_that_is_cancelled_before_it_starts_is_cancelled_whatever_the_worker() {
+        let r = decode_with_cancel(b"AC1032", Limits::DEFAULT, &|| true, &mut |_| panic!("nothing is reported"));
+        assert_eq!(r.unwrap_err(), DecodeError::Cancelled, "not the refusal for having no worker");
     }
 
     #[test]

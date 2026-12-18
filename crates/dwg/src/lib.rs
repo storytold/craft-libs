@@ -79,13 +79,17 @@ fn mb(n: u64) -> String {
     if m >= 100.0 { format!("{m:.0} MB") } else { format!("{m:.1} MB") }
 }
 
+mod progress;
+pub use progress::{DecodeError, DecodeProgress, DecodeStage};
 #[cfg(not(no_dwg_bridge))]
 pub mod worker;
 #[cfg(not(no_dwg_bridge))]
 pub use worker::{
-    WORKER_ARG, allow_in_process, crash_worker_for_test, decode, encode_as, encode_kept_noted, encode_noted, serve_if_asked, use_own_worker,
-    use_worker,
+    WORKER_ARG, allow_in_process, crash_worker_for_test, decode, decode_with_cancel, encode_as, encode_kept_noted, encode_noted, serve_if_asked,
+    use_own_worker, use_worker,
 };
+#[cfg(all(not(no_dwg_bridge), feature = "test-hooks"))]
+pub use worker::{last_worker_pid_for_test, stall_worker_for_test};
 #[cfg(not(no_dwg_bridge))]
 mod proxy_transport;
 
@@ -126,6 +130,24 @@ mod native {
     ///
     /// Returns an error when the input exceeds `limits`, decoding fails, or the DXF output exceeds `limits`.
     pub fn dwg_to_dxf_noted(bytes: &[u8], limits: Limits) -> Result<(Vec<u8>, Vec<String>), String> {
+        dwg_to_dxf_noted_with(bytes, limits, &Hooks::none())
+    }
+
+    /// What a conversion tells its caller while it runs: how far the reader is (thousandths, from
+    /// acadrust) and the name of each later stage. The worker turns them into lines on its standard error.
+    pub(crate) struct Hooks {
+        pub(crate) progress: Option<std::sync::Arc<dyn Fn(u16) + Send + Sync>>,
+        pub(crate) stage: fn(&str),
+    }
+
+    impl Hooks {
+        pub(crate) fn none() -> Self {
+            Self { progress: None, stage: |_| {} }
+        }
+    }
+
+    /// [`dwg_to_dxf_noted`] that also reports to `hooks`.
+    pub(crate) fn dwg_to_dxf_noted_with(bytes: &[u8], limits: Limits, hooks: &Hooks) -> Result<(Vec<u8>, Vec<String>), String> {
         if bytes.len() > limits.max_dwg_bytes {
             return Err(format!(
                 "DWG: the file is {}, larger than the {} accepted by this bridge",
@@ -133,9 +155,14 @@ mod native {
                 mb(limits.max_dwg_bytes as u64)
             ));
         }
-        let outcome = std::panic::catch_unwind(|| {
-            acadrust::DwgReader::from_stream_with_options(Cursor::new(bytes), acadrust::DwgReadOptions::failsafe()).read_with_stats()
-        })
+        (hooks.stage)("read");
+        let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let mut reader = acadrust::DwgReader::from_stream_with_options(Cursor::new(bytes), acadrust::DwgReadOptions::failsafe());
+            if let Some(progress) = &hooks.progress {
+                reader.set_progress_callback(progress.clone());
+            }
+            reader.read_with_stats()
+        }))
         .map_err(|_| "the DWG reader failed on this file".to_string())?
         .map_err(|e| format!("DWG: {e}"))?;
         // Failsafe skips records, not whole files: when the objects stream itself couldn't be
@@ -144,6 +171,7 @@ mod native {
             let why = outcome.stats.diagnostics.first().map(|d| d.message.trim_start_matches("Failsafe: ").to_string());
             return Err(format!("DWG: {}", why.unwrap_or_else(|| "the file's objects couldn't be read".to_string())));
         }
+        (hooks.stage)("convert");
         let mut notes = read_notes(&outcome.stats);
         let mut doc = outcome.document;
         notes.extend(
@@ -158,6 +186,7 @@ mod native {
             let (s, were) = if orphans == 1 { ("", "was") } else { ("s", "were") };
             notes.push(format!("DWG: {orphans} DGN line style component{s} that no line style definition uses {were} left out"));
         }
+        (hooks.stage)("write");
         let mut out = CappedWriter { buf: Vec::new(), limit: limits.max_dxf_bytes, exceeded: false };
         let written = std::panic::catch_unwind(AssertUnwindSafe(|| {
             acadrust::DxfWriter::new(&doc).write_to_writer(&mut out)?;
@@ -4064,6 +4093,8 @@ mod native {
 }
 
 #[cfg(not(no_dwg_bridge))]
+pub(crate) use native::{Hooks, dwg_to_dxf_noted_with};
+#[cfg(not(no_dwg_bridge))]
 pub use native::{
     dwg_to_dxf, dwg_to_dxf_noted, dwg_to_dxf_with, dxf_to_dwg, dxf_to_dwg_as, dxf_to_dwg_kept_as, dxf_to_dwg_kept_noted, dxf_to_dwg_noted,
 };
@@ -4114,6 +4145,15 @@ pub fn allow_in_process() {}
 #[cfg(no_dwg_bridge)]
 pub fn decode(bytes: &[u8], limits: Limits) -> Result<(Vec<u8>, Vec<String>), String> {
     dwg_to_dxf_noted(bytes, limits)
+}
+#[cfg(no_dwg_bridge)]
+pub fn decode_with_cancel(
+    bytes: &[u8],
+    limits: Limits,
+    cancel: &dyn Fn() -> bool,
+    _progress: &mut dyn FnMut(DecodeProgress),
+) -> Result<(Vec<u8>, Vec<String>), DecodeError> {
+    if cancel() { Err(DecodeError::Cancelled) } else { decode(bytes, limits).map_err(DecodeError::Failed) }
 }
 #[cfg(no_dwg_bridge)]
 pub fn encode_as(dxf: &[u8], version: &str) -> Result<Vec<u8>, String> {

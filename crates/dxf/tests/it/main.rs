@@ -1,5 +1,6 @@
 mod audit_followups;
 mod binary_write;
+mod cancel;
 mod code_page_write;
 mod conformance;
 mod hardening;

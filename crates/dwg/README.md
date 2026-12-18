@@ -15,6 +15,12 @@ configured worker, conversions are refused rather than run in the current proces
 `allow_in_process()` only for input that is known to be trusted (tests, or bytes this process
 produced itself). Conversions, once a worker is configured but cannot start, also fail closed.
 
+`decode_with_cancel` is `decode` for a read the user can stop. It takes a cancel check and a progress
+sink, both called on the calling thread. Cancel stops the worker process (`DecodeError::Cancelled`); the
+worker reports how far the DWG objects are decoded (thousandths) and each later stage on its standard error,
+which the reply format and protocol version do not carry. Without a worker, and with `allow_in_process()`,
+the conversion runs in this process and cannot be stopped part-way: cancel is checked before and after.
+
 The bridge is not built for `wasm32` or FreeBSD/aarch64. Those targets retain the public API and
 return a clear unsupported-build error. The `acadrust` 0.6.9 dependency comes unmodified from the
 [storytold/acadrust fork](https://github.com/storytold/acadrust/tree/468b9d8e317755209020d5d3f2f1c8a76210c47f)

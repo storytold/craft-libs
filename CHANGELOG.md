@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-dwg, craft-dxf: a read that can be cancelled and shows progress (cadcraft#3830)
+
+- craft-dwg: `decode_with_cancel(bytes, limits, cancel, progress)` runs `decode` in the worker with a cancel check
+  and a progress sink (`DecodeProgress`: a `DecodeStage` and, while the DWG's objects are decoded, thousandths done).
+  A cancel stops the worker process at once and returns `DecodeError::Cancelled`; both callbacks run on the calling
+  thread. The worker reports its progress on its standard error, so the reply format and protocol version are
+  unchanged. `decode`, `encode_*` and the worker's 30-minute limit are unchanged.
+- craft-dxf: `parse_with_cancel` and `parse_with_limit_and_cancel` read as `parse` and `parse_with_limit` do, check a
+  cancel callback every few thousand groups (and during the group count of an ASCII file), and report groups done of
+  the total (bytes done of the length for binary DXF). A stopped read returns `CancellableParseError::Cancelled`.
+  `parse_recovering` and `visit_with_limit` have no cancellable form yet.
+- Additive only; nothing existing changes. The `test-hooks` feature of craft-dwg is for its own tests.
+
 ### craft-scraft-format: a basic folder track kind
 
 - `TrackKind::BasicFolder`: a folder that groups tracks with no audio path (no bus, fader, inserts, sends or meter).

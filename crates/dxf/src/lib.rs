@@ -305,9 +305,113 @@ pub fn parse_recovering(bytes: &[u8]) -> Result<(Vec<Tag>, Option<usize>)> {
     ascii_tags(&codepage::decode_ascii_file(bytes), limit, tags, true)
 }
 
+/// How many groups a cancellable parse reads between two looks at its cancel check.
+const CANCEL_EVERY_GROUPS: usize = 4096;
+/// How many group-code/value pairs the counting pass of an ASCII file passes between two looks.
+const CANCEL_EVERY_PAIRS: usize = 32_768;
+
+/// Why a cancellable parse did not return tags.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum CancellableParseError {
+    /// The caller's cancel check said stop.
+    #[error("DXF parsing canceled")]
+    Cancelled,
+    /// The file could not be parsed.
+    #[error(transparent)]
+    Parse(#[from] DxfError),
+}
+
+/// [`parse`] that can be stopped and reports progress; see [`parse_with_limit_and_cancel`].
+///
+/// # Errors
+///
+/// As [`parse`], or [`CancellableParseError::Cancelled`].
+pub fn parse_with_cancel(
+    bytes: &[u8],
+    cancel: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> std::result::Result<Vec<Tag>, CancellableParseError> {
+    parse_with_limit_and_cancel(bytes, max_tags(), cancel, progress)
+}
+
+/// [`parse_with_limit`] that can be stopped and reports progress.
+///
+/// `cancel` is asked before the read, every few thousand groups while it runs, and (for an ASCII
+/// file) during the group count that comes first; the first time it says stop the read ends with
+/// [`CancellableParseError::Cancelled`] and no tags. `progress(done, total)` is called as the read
+/// goes: for ASCII, groups read of the groups in the file; for binary DXF, bytes read of the length
+/// (a binary file's group count is not known beforehand). `done` never goes back, `total` does not
+/// change, and a successful read ends with `progress(total, total)`; a binary file with a pre-2007
+/// code page is read twice, and `done` waits out the second reading. Both callbacks run on this thread. The tags and the
+/// errors are those of [`parse_with_limit`].
+///
+/// # Errors
+///
+/// As [`parse_with_limit`], or [`CancellableParseError::Cancelled`].
+pub fn parse_with_limit_and_cancel(
+    bytes: &[u8],
+    max_tags: usize,
+    cancel: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> std::result::Result<Vec<Tag>, CancellableParseError> {
+    if cancel() {
+        return Err(CancellableParseError::Cancelled);
+    }
+    // A stop travels through the readers as an error of theirs; this says it was one.
+    let stopped = std::cell::Cell::new(false);
+    let stop = || {
+        stopped.set(true);
+        DxfError::NotDxf
+    };
+    let mut best = 0_u64;
+    let mut report = |done: u64, total: u64| -> Result<()> {
+        if cancel() {
+            return Err(stop());
+        }
+        let done = done.min(total);
+        if done > best {
+            best = done;
+            progress(done, total);
+        }
+        Ok(())
+    };
+    let read = (|| -> Result<(Vec<Tag>, u64)> {
+        if let Some(body) = bytes.strip_prefix(BINARY_SENTINEL) {
+            let total = body.len() as u64;
+            return Ok((parse_binary_ticked(body, max_tags, |at| report(at as u64, total))?, total));
+        }
+        let bytes = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
+        // Counted first, as `parse_with_limit` does, before the text is decoded or any tag allocated.
+        let Some(tags) = count_ascii_pairs_checked(bytes, cancel) else { return Err(stop()) };
+        if tags > max_tags {
+            return Err(DxfError::TooLarge { tags, limit: max_tags });
+        }
+        let total = tags as u64;
+        let tags = ascii_tags_ticked(&codepage::decode_ascii_file(bytes), max_tags, tags, false, |n| report(n as u64, total))?.0;
+        Ok((tags, total))
+    })();
+    match read {
+        Ok((tags, total)) => {
+            if total > best {
+                progress(total, total);
+            }
+            Ok(tags)
+        }
+        Err(_) if stopped.get() => Err(CancellableParseError::Cancelled),
+        Err(e) => Err(CancellableParseError::Parse(e)),
+    }
+}
+
 /// The nonblank group-code/value pairs of an ASCII file (LF, CRLF and a lone CR each end a
 /// line), up to EOF just as the parser stops there. Blank lines do not count.
 fn count_ascii_pairs(bytes: &[u8]) -> usize {
+    count_ascii_pairs_checked(bytes, || false).unwrap_or(0)
+}
+
+/// [`count_ascii_pairs`] that asks `stop` every [`CANCEL_EVERY_PAIRS`] pairs and gives up with `None`
+/// when it says so.
+fn count_ascii_pairs_checked(bytes: &[u8], mut stop: impl FnMut() -> bool) -> Option<usize> {
     let mut lines = byte_lines(bytes);
     let mut tags = 0;
     while let Some(code) = lines.next() {
@@ -315,13 +419,16 @@ fn count_ascii_pairs(bytes: &[u8]) -> usize {
         if code.is_empty() {
             continue;
         }
+        if tags % CANCEL_EVERY_PAIRS == CANCEL_EVERY_PAIRS - 1 && stop() {
+            return None;
+        }
         let Some(value) = lines.next() else { break };
         tags += 1;
         if code == b"0" && value.trim_ascii() == b"EOF" {
             break;
         }
     }
-    tags
+    Some(tags)
 }
 
 /// [`parse`] with an explicit group-code limit. For ASCII DXF the limit is checked up front from
@@ -548,17 +655,45 @@ fn unescape_invalid(code: i32, s: String) -> String {
 /// with no value after it, ends the reading instead of failing it: the tags before it are
 /// returned with the 1-based number of that line.
 fn ascii_tags(text: &str, max_tags: usize, expected: usize, recover: bool) -> Result<(Vec<Tag>, Option<usize>)> {
+    ascii_tags_ticked(text, max_tags, expected, recover, |_| Ok(()))
+}
+
+/// [`ascii_tags`] that calls `tick` with the number of groups read every [`CANCEL_EVERY_GROUPS`]
+/// groups; an error from it ends the reading.
+fn ascii_tags_ticked(
+    text: &str,
+    max_tags: usize,
+    expected: usize,
+    recover: bool,
+    tick: impl FnMut(usize) -> Result<()>,
+) -> Result<(Vec<Tag>, Option<usize>)> {
     let mut tags = Vec::new();
     tags.try_reserve_exact(expected.min(max_tags)).map_err(|_| DxfError::OutOfMemory { tags: expected })?;
-    let damaged = visit_ascii_tags(text, max_tags, recover, |tag| {
-        tags.push(tag);
-        Ok(())
-    })?;
+    let damaged = visit_ascii_ticked(
+        text,
+        max_tags,
+        recover,
+        |tag| {
+            tags.push(tag);
+            Ok(())
+        },
+        tick,
+    )?;
     Ok((tags, damaged))
 }
 
+fn visit_ascii_tags(text: &str, max_tags: usize, recover: bool, visit: impl FnMut(Tag) -> Result<()>) -> Result<Option<usize>> {
+    visit_ascii_ticked(text, max_tags, recover, visit, |_| Ok(()))
+}
+
 #[allow(clippy::while_let_loop)]
-fn visit_ascii_tags(text: &str, max_tags: usize, recover: bool, mut visit: impl FnMut(Tag) -> Result<()>) -> Result<Option<usize>> {
+fn visit_ascii_ticked(
+    text: &str,
+    max_tags: usize,
+    recover: bool,
+    mut visit: impl FnMut(Tag) -> Result<()>,
+    mut tick: impl FnMut(usize) -> Result<()>,
+) -> Result<Option<usize>> {
     let mut count = 0;
     let mut lines = ascii_lines(text.strip_prefix('\u{feff}').unwrap_or(text)).enumerate();
     let mut damaged = None;
@@ -593,6 +728,9 @@ fn visit_ascii_tags(text: &str, max_tags: usize, recover: bool, mut visit: impl 
         count += 1;
         if count > max_tags {
             return Err(DxfError::TooLarge { tags: count, limit: max_tags });
+        }
+        if count % CANCEL_EVERY_GROUPS == 0 {
+            tick(count)?;
         }
         if eof {
             break;
@@ -680,28 +818,51 @@ fn legacy_binary_layout(b: &[u8]) -> bool {
 }
 
 fn parse_binary_with_limit(b: &[u8], max_tags: usize) -> Result<Vec<Tag>> {
+    parse_binary_ticked(b, max_tags, |_| Ok(()))
+}
+
+/// [`parse_binary_with_limit`] that calls `tick` with the bytes read every [`CANCEL_EVERY_GROUPS`] groups;
+/// an error from it ends the reading. A file that needs a second pass for its code page starts the
+/// count again in it.
+fn parse_binary_ticked(b: &[u8], max_tags: usize, mut tick: impl FnMut(usize) -> Result<()>) -> Result<Vec<Tag>> {
     let mut text = codepage::BinaryText::default();
-    let tags = parse_binary_pass(b, max_tags, &mut text)?;
+    let tags = parse_binary_pass(b, max_tags, &mut text, &mut tick)?;
     if !text.needs_code_page_pass() {
         return Ok(tags);
     }
     // The first pass's tags go before the second pass runs: both held at once would double
     // the peak near the tag limit.
     drop(tags);
-    parse_binary_pass(b, max_tags, &mut codepage::BinaryText::code_page_pass())
+    parse_binary_pass(b, max_tags, &mut codepage::BinaryText::code_page_pass(), &mut tick)
 }
 
-fn parse_binary_pass(b: &[u8], max_tags: usize, text: &mut codepage::BinaryText) -> Result<Vec<Tag>> {
+fn parse_binary_pass(b: &[u8], max_tags: usize, text: &mut codepage::BinaryText, tick: &mut impl FnMut(usize) -> Result<()>) -> Result<Vec<Tag>> {
     let mut tags = Vec::new();
-    visit_binary_pass(b, max_tags, text, |tag| {
-        reserve_tags(&mut tags, 1)?;
-        tags.push(tag);
-        Ok(())
-    })?;
+    visit_binary_ticked(
+        b,
+        max_tags,
+        text,
+        |tag| {
+            reserve_tags(&mut tags, 1)?;
+            tags.push(tag);
+            Ok(())
+        },
+        tick,
+    )?;
     Ok(tags)
 }
 
-fn visit_binary_pass(b: &[u8], max_tags: usize, text: &mut codepage::BinaryText, mut visit: impl FnMut(Tag) -> Result<()>) -> Result<()> {
+fn visit_binary_pass(b: &[u8], max_tags: usize, text: &mut codepage::BinaryText, visit: impl FnMut(Tag) -> Result<()>) -> Result<()> {
+    visit_binary_ticked(b, max_tags, text, visit, &mut |_| Ok(()))
+}
+
+fn visit_binary_ticked(
+    b: &[u8],
+    max_tags: usize,
+    text: &mut codepage::BinaryText,
+    mut visit: impl FnMut(Tag) -> Result<()>,
+    tick: &mut impl FnMut(usize) -> Result<()>,
+) -> Result<()> {
     let mut c = Cur { b, p: 0 };
     let mut count = 0;
     let legacy = legacy_binary_layout(b);
@@ -741,6 +902,9 @@ fn visit_binary_pass(b: &[u8], max_tags: usize, text: &mut codepage::BinaryText,
         count += 1;
         if count > max_tags {
             return Err(DxfError::TooLarge { tags: count, limit: max_tags });
+        }
+        if count % CANCEL_EVERY_GROUPS == 0 {
+            tick(c.p)?;
         }
         if eof {
             break;
