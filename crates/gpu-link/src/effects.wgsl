@@ -112,7 +112,16 @@ fn point_brightness_contrast(pixel: vec4<f32>, mode: u32, settings: vec4<f32>) -
         let ct = settings.z;
         if (mode == 1u) {
             let adjusted = max(finite_product(c + br - 0.5, k) + 0.5, vec3<f32>(0.0));
-            px = vec4<f32>(finite_product(adjusted, a), a);
+            var rgb = finite_product(adjusted, a);
+            // Above 2^120 the straight value or its product with k (up to 100)
+            // can saturate even when the final premultiplied result fits. At
+            // this magnitude the offsets round away for every nonzero k.
+            // Apply the gain to the original channel so only the result clips.
+            let extreme = c >= vec3<f32>(0x1p+120f);
+            if (k > 0.0 && any(extreme)) {
+                rgb = select(rgb, finite_product(pixel.rgb, k), extreme);
+            }
+            px = vec4<f32>(rgb, a);
         } else if (mode == 2u) {
             // Modern Brightness & Contrast tone curves.
             var o = c;
@@ -141,7 +150,9 @@ fn point_brightness_contrast(pixel: vec4<f32>, mode: u32, settings: vec4<f32>) -
                     o[i] = v;
                 }
             }
-            px = vec4<f32>(o * a, a);
+            // Channels above the curve are unchanged. Keep their original
+            // values instead of re-multiplying a rounded HDR quotient.
+            px = vec4<f32>(select(pixel.rgb, finite_product(o, a), c < vec3<f32>(1.0)), a);
         }
     }
     return px;
