@@ -713,12 +713,12 @@ pub enum ClipFill {
     /// Each clip in its colour label, as a track row shows it.
     #[default]
     Label,
-    /// Every clip in the neutral clip colour ([`NEUTRAL_CLIP`]) with its name in the normal text colour: a lane that
-    /// stands for where a clip sits rather than which clip it is (an inspector's lane header, a transition's mini
-    /// timeline).
+    /// Every clip in the neutral clip colour (a fixed blue-grey, by mode) with its name in the normal text colour: a
+    /// lane that stands for where a clip sits rather than which clip it is (an inspector's lane header, a transition's
+    /// mini timeline).
     Neutral,
-    /// Each labelled clip in its colour label, a clip with no label in the caption clip colour ([`CAPTION_CLIP`], its
-    /// selected colour while selected): a caption track's row.
+    /// Each labelled clip in its colour label, a clip with no label in the caption clip colour (a fixed purple,
+    /// lighter while selected): a caption track's row.
     Caption,
 }
 
