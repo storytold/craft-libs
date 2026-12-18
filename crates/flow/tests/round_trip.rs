@@ -291,3 +291,20 @@ fn vml_hyperlinks_survive_flow_for_roots_and_nested_members() {
     }
     check_oversized_drawing_links(image);
 }
+
+#[test]
+fn paragraph_direction_survives_rich_flow() {
+    use craft_wordmodel::{Document, Path, StoryRef, props::ParagraphTextDirection};
+    let mut doc = Document::from_text("up");
+    std::sync::Arc::make_mut(&mut doc.styles).default_para.text_direction = Some(ParagraphTextDirection::BtLrV);
+    let convert = |d: &Document| {
+        to_doc(&craft_flow::from_doc_with(d, craft_flow::FlowOpts { paras: true, ..Default::default() })).body[0]
+            .as_para()
+            .unwrap()
+            .props
+            .text_direction
+    };
+    assert_eq!(convert(&doc), Some(ParagraphTextDirection::BtLrV));
+    doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap().props.text_direction = Some(ParagraphTextDirection::LrTb);
+    assert_eq!(convert(&doc), Some(ParagraphTextDirection::LrTb));
+}

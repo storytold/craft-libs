@@ -17,7 +17,7 @@ pub(super) use indexes::{IndexKind, index_instr};
 use notes::annotation_name;
 pub(super) use props::{
     align_attr, border_attrs, generated_style, generating_style, is_script, lang_attrs, odf_border, odf_name, props_text, script_attrs,
-    spacing_props, tab_stops,
+    spacing_props, tab_stops, writing_mode_attrs,
 };
 use props::{parent_style, text_props};
 use tracked::{Item, join_deleted_marks};
@@ -434,9 +434,7 @@ impl Writer {
         if let Some(c) = p.extra.as_ref().and_then(|x| x.contextual_spacing) {
             props.push_str(&format!(" style:contextual-spacing=\"{c}\""));
         }
-        if p.extra.as_ref().and_then(|x| x.bidi) == Some(true) {
-            props.push_str(" style:writing-mode=\"rl-tb\"");
-        }
+        props.push_str(&writing_mode_attrs(p.extra.as_ref().and_then(|x| x.bidi), p.extra.as_ref().and_then(|x| x.text_direction)));
         // How its lines break across pages (§20.247, §20.251, §20.250).
         if p.extra.as_ref().and_then(|x| x.keep_lines) == Some(true) {
             props.push_str(" fo:keep-together=\"always\"");

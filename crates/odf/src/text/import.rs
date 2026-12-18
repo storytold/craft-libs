@@ -299,6 +299,7 @@ fn add_custom_styles(doc: &mut Document, named: &[super::styles::NamedStyle], od
             }),
             contextual_spacing: look.contextual,
             bidi: look.rtl.filter(|r| *r),
+            text_direction: look.direction,
             // The document's nine levels; ODF's tenth is the last of them.
             outline_level: def.outline.map(|o| o.clamp(1, 9) - 1),
             ..Default::default()
@@ -358,6 +359,11 @@ fn apply_look(doc: &mut Document, kind: model::Kind, look: &super::styles::ParaL
     p.keep_next = look.keep_next.then_some(true);
     if look.contextual.is_some() {
         p.contextual_spacing = look.contextual;
+    }
+    // Its writing mode, as a custom style's: a heading the style turns runs turned.
+    if look.direction.is_some() {
+        p.bidi = look.rtl.filter(|r| *r);
+        p.text_direction = look.direction;
     }
 }
 
@@ -439,6 +445,17 @@ fn number_headings(doc: &mut Document, levels: &[super::styles::ListLevel]) {
         if own != style.numbering {
             // (`num: 0` switches the style's number off.)
             p.props.numbering = Some(own.unwrap_or(NumRef { num: 0, level: 0 }));
+        }
+    });
+}
+
+/// A body paragraph's `lr-tb` is a left-to-right mode of its own only where its style reads right
+/// to left: elsewhere it says what the style does, and is left unsaid.
+fn keep_ltr_overrides_only(doc: &mut Document) {
+    let styles = doc.styles.clone();
+    each_body_para(&mut doc.body, 0, &mut |p| {
+        if p.props.bidi == Some(false) && !styles.resolve_para(&craft_wordmodel::props::ParaProps { bidi: None, ..p.props.clone() }).bidi {
+            p.props.bidi = None;
         }
     });
 }
@@ -1148,6 +1165,7 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
         doc.passthrough.insert(super::package::SETTINGS_PART.into(), std::sync::Arc::new(s));
     }
     add_custom_styles(&mut doc, &named, &named_odt, tabs_from_indent);
+    keep_ltr_overrides_only(&mut doc);
     add_char_styles(&mut doc, &char_styles, &char_defs);
     if let Some(levels) = &outline {
         number_headings(&mut doc, levels);

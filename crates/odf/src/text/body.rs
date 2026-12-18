@@ -1173,8 +1173,12 @@ impl Body<'_> {
         if let Some(c) = look.contextual {
             p.extra.get_or_insert_with(Default::default).contextual_spacing = Some(c);
         }
-        if look.rtl == Some(true) {
-            p.extra.get_or_insert_with(Default::default).bidi = Some(true);
+        if let Some(direction) = look.direction {
+            p.extra.get_or_insert_with(Default::default).text_direction = Some(direction);
+        }
+        // An explicit left-to-right mode is kept too: it overrides a right-to-left style.
+        if let Some(rtl) = look.rtl {
+            p.extra.get_or_insert_with(Default::default).bidi = Some(rtl);
         }
         if let Some((lines, distance)) = look.drop_cap {
             let x = p.extra.get_or_insert_with(Default::default);

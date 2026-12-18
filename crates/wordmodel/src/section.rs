@@ -811,6 +811,10 @@ pub struct SectionProps {
     /// The file states the horizontal direction (`lrTb`) outright; saving writes it back.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub text_direction_set: bool,
+    /// An OOXML glyph variant that the rotation alone cannot express.
+    /// Ignore this if the direction has since been edited.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_direction_variant: Option<crate::props::ParagraphTextDirection>,
     /// Tracked change of the section's properties (`w:sectPrChange`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fmt_change: Option<Box<crate::props::PropChange<SectionProps>>>,
@@ -868,6 +872,7 @@ impl Default for SectionProps {
             rtl: false,
             text_direction: crate::props::TextDirection::Horizontal,
             text_direction_set: false,
+            text_direction_variant: None,
             fmt_change: None,
             doc_grid: None,
             footnote_pr: NoteProps::default(),

@@ -281,6 +281,33 @@ pub(in crate::text) fn spacing_props(sp: &model::Spacing) -> String {
     p
 }
 
+/// A paragraph's `style:writing-mode` (ODF 1.3 §20.404; LibreOffice's upward `bt-lr` is its own
+/// `loext:writing-mode`) from its bidi and text direction, the same for a paragraph's automatic
+/// style as for a common style: a vertical mode sets line progression independently of bidi,
+/// and an explicit horizontal direction is written, so it still overrides a vertical parent.
+pub(in crate::text) fn writing_mode_attrs(bidi: Option<bool>, direction: Option<craft_wordmodel::props::ParagraphTextDirection>) -> String {
+    use craft_wordmodel::props::TextDirection;
+    let mode = direction.map(|d| d.turn());
+    let mut s = String::new();
+    // ODF has one writing mode for both axes. Preserve the independent
+    // bidi override in a foreign attribute when the mode is vertical.
+    if let Some(bidi) = bidi
+        && !matches!(mode, None | Some(TextDirection::Horizontal))
+    {
+        s.push_str(&format!(r#" xmlns:wc="urn:storytold:wordcraft:odf:1.0" wc:bidi="{bidi}""#));
+    }
+    s.push_str(match mode {
+        Some(TextDirection::Down) => r#" style:writing-mode="tb-rl""#,
+        Some(TextDirection::DownLeftToRight) => r#" style:writing-mode="tb-lr""#,
+        Some(TextDirection::Up) => r#" loext:writing-mode="bt-lr""#,
+        _ if bidi == Some(true) => r#" style:writing-mode="rl-tb""#,
+        Some(TextDirection::Horizontal) => r#" style:writing-mode="lr-tb""#,
+        None if bidi == Some(false) => r#" style:writing-mode="lr-tb""#,
+        None => "",
+    });
+    s
+}
+
 /// `style:tab-stops` (ODF 1.3 §17.7) for `tabs`, measured from the margin (the package's
 /// settings say so); bar and clearing stops have no ODF form and are left out.
 pub(in crate::text) fn tab_stops(tabs: &[craft_wordmodel::props::TabStop]) -> String {

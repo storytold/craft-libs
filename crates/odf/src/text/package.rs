@@ -1,4 +1,4 @@
-use super::writer::{NS, Writer, align_attr, props_text, pt, spacing_props, x};
+use super::writer::{NS, Writer, align_attr, props_text, pt, spacing_props, writing_mode_attrs, x};
 use super::{Columns, Document, FBlock, Meta, SectionProps, SectionStart, model};
 
 /// `style:columns` (ODF 1.3 §17.12) of equal columns with their gap and, when on, the line between.
@@ -63,6 +63,8 @@ fn kind_styles(doc: &Document, on_outline: &std::collections::BTreeSet<String>) 
         if let Some(c) = pp.contextual_spacing {
             para.push_str(&format!(" style:contextual-spacing=\"{c}\""));
         }
+        // Its writing mode as a paragraph's (§20.404): a vertical heading style stays vertical.
+        para.push_str(&writing_mode_attrs(pp.bidi, pp.text_direction));
         let outline = outline.map(|n| outline_attrs(doc, n, &pp, on_outline.contains(&id))).unwrap_or_default();
         s.push_str(&format!(
             "<style:style style:name=\"{name}\" style:display-name=\"{display}\" style:family=\"paragraph\" style:parent-style-name=\"Standard\" style:next-style-name=\"Standard\"{outline} style:class=\"{class}\"><style:paragraph-properties{para}/><style:text-properties{}/></style:style>",
@@ -156,9 +158,9 @@ fn custom_styles(doc: &Document, named: &std::collections::BTreeSet<String>, on_
         if let Some(c) = pp.contextual_spacing {
             attrs.push_str(&format!(" style:contextual-spacing=\"{c}\""));
         }
-        if pp.bidi == Some(true) {
-            attrs.push_str(" style:writing-mode=\"rl-tb\"");
-        }
+        // The style's own writing mode, as a paragraph's (§20.404): a paragraph given the style
+        // later takes it, and a horizontal mode stated over a vertical parent stays stated.
+        attrs.push_str(&writing_mode_attrs(pp.bidi, pp.text_direction));
         // At the width each side is drawn at, as the paragraph's own borders already are by the
         // time the flow model holds them: ODF has no border that is drawn and takes no room
         // (storytold/wordcraft#5065).

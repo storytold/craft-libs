@@ -749,8 +749,7 @@ pub fn tcpr(pc: &PropCtx, e: &El) -> (CellProps, bool) {
                 }
             }
             "w:textDirection" => {
-                c.text_direction = TextDirection::from_ooxml(k.attr("w:val").unwrap_or(""));
-                c.text_direction_set = k.attr("w:val") == Some("lrTb");
+                (c.text_direction, c.text_direction_set, c.text_direction_variant) = direction(k);
             }
             "w:vAlign" => {
                 c.valign = Some(match k.attr("w:val") {
@@ -844,8 +843,7 @@ pub fn sectpr(pc: &PropCtx, e: &El) -> (SectionProps, Vec<HfRef>) {
             "w:titlePg" => s.title_page = on_off(k),
             "w:bidi" => s.rtl = on_off(k),
             "w:textDirection" => {
-                s.text_direction = craft_wordmodel::props::TextDirection::from_ooxml(k.attr("w:val").unwrap_or(""));
-                s.text_direction_set = k.attr("w:val") == Some("lrTb");
+                (s.text_direction, s.text_direction_set, s.text_direction_variant) = direction(k);
             }
             "w:pgNumType" => {
                 s.page_num_start = k.attr("w:start").and_then(u32_of);
@@ -969,4 +967,26 @@ fn east_asian_layout(e: &El) -> EastAsianLayout {
         vert: flag("w:vert"),
         vert_compress: flag("w:vertCompress"),
     }
+}
+
+/// Keep any value the editable rotation alone would not write back, so a
+/// save reproduces it. Strict aliases use the equivalent transitional
+/// spelling on save. The variant is derived from the rotation's own
+/// spelling rather than listed, so every value is covered.
+fn direction(k: &El) -> (TextDirection, bool, Option<ParagraphTextDirection>) {
+    use ParagraphTextDirection::*;
+    let Some(value) = k.attr("w:val").and_then(ParagraphTextDirection::from_ooxml) else {
+        return (TextDirection::Horizontal, false, None);
+    };
+    let transitional = match value {
+        Tb => LrTb,
+        TbV => LrTbV,
+        Rl => TbRl,
+        RlV => TbRlV,
+        Lr => BtLr,
+        LrV => TbLrV,
+        other => other,
+    };
+    let variant = Some(transitional).filter(|v| v.ooxml() != v.turn().ooxml());
+    (value.turn(), transitional == LrTb, variant)
 }

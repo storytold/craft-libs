@@ -33,12 +33,7 @@ impl TextDirection {
     /// The East Asian vertical layout turns like `Down`, `tbLrV` stacks its lines from left to
     /// right; unknown values are horizontal.
     pub fn from_ooxml(v: &str) -> TextDirection {
-        match v {
-            "tbRl" | "tbRlV" | "rl" | "rlV" => TextDirection::Down,
-            "tbLrV" | "lrV" => TextDirection::DownLeftToRight,
-            "btLr" | "lr" => TextDirection::Up,
-            _ => TextDirection::Horizontal,
-        }
+        super::ParagraphTextDirection::from_ooxml(v).map_or(Self::Horizontal, super::ParagraphTextDirection::turn)
     }
     /// The transitional OOXML name.
     pub fn ooxml(self) -> &'static str {
@@ -322,6 +317,10 @@ pub struct CellProps {
     /// The file states the horizontal direction (`lrTb`) outright; saving writes it back.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub text_direction_set: bool,
+    /// An OOXML glyph variant that the rotation alone cannot express.
+    /// Ignore this if the direction has since been edited.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_direction_variant: Option<crate::props::ParagraphTextDirection>,
     pub no_wrap: bool,
     /// The cell's last paragraph takes no room when it is empty (`w:hideMark`): a row of such
     /// empty cells shrinks to its borders.
