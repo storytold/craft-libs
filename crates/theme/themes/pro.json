@@ -130,7 +130,7 @@
         "surface.sunken": "#222222",
         "text.faint": "#bbbbbb",
         "text.muted": "#d0d1d0",
-        "text.normal": "#d1d1d1",
+        "text.normal": "#ffffff",
         "text.on_accent": "#ffffff",
         "text.on_strong": "#ffffff"
       }
