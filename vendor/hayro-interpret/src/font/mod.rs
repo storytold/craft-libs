@@ -225,6 +225,9 @@ pub struct Type3Glyph<'a> {
     pub(crate) xref: &'a XRef,
     pub(crate) settings: InterpreterSettings,
     pub(crate) nesting_depth: u32,
+    // PdfCraft patch (#7380).
+    /// The Type 3 glyph procedures the glyph was shown inside.
+    pub(crate) glyph_procs: crate::context::GlyphProcs,
     pub(crate) char_code: u32,
     /// PdfCraft patch (89): the forms being drawn where the glyph was shown; its procedure is
     /// drawn nested in them, not in the forms the device is drawing when it interprets it.
@@ -397,6 +400,7 @@ impl<'a> Font<'a> {
                     xref: ctx.xref,
                     settings: ctx.settings.clone(),
                     nesting_depth,
+                    glyph_procs: ctx.glyph_procs().clone(),
                     char_code,
                     forms_drawing: crate::context::forms_drawing(),
                 };
