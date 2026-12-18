@@ -75,6 +75,11 @@ fn a_number_script_is_read_by_the_same_rule() {
     // Letters after the digits stay in the script (#1609).
     parses("x_10a", vec![sub("x", "10a")]);
     parses("2^10", vec![sup("2", "10")]);
+    // After a letter the number is over: a `,` is the next item.
+    parses("x_2a,3", vec![sub("x", "2a"), r(",3")]);
+    let [MNode::Run(f), MNode::Delim { elems, .. }] = &parse_linear("f(x_1a,2)")[..] else { panic!() };
+    assert_eq!(f.text, "f");
+    assert_eq!(elems, &vec![vec![sub("x", "1a"), r(",2")]]);
 }
 
 #[test]
@@ -120,6 +125,23 @@ fn a_comma_before_a_digit_after_a_script_stays_outside_it() {
     assert_eq!(parse_linear(&lin), vec![sup("x", "2"), r(",3")]);
     // A comma before anything else ends the script on its own: no space is added.
     assert_eq!(craft_math::math::to_linear(&[sup("x", "2"), r(", y")]), "x^2, y");
+}
+
+#[test]
+fn a_comma_before_a_digit_after_a_fraction_stays_outside_it() {
+    // `a/2,3` would read `2,3` as the denominator.
+    prints_back(vec![frac("a", "2"), r(",3")], "a/2 ,3");
+    assert_eq!(craft_math::math::to_linear(&[frac("a", "2"), r(", y")]), "a/2, y");
+}
+
+#[test]
+fn a_number_numerator_after_a_number_is_kept_apart() {
+    // Bare, the numerator would continue the number before it: `2.` then `5/3` would read `2.5/3`.
+    // A numerator takes everything before the `/`, so brackets can't keep it apart; a space does.
+    for (before, num, want) in [("2.", "5", "2. 5/3"), ("1", "23", "1 23/4"), ("1,", "5", "1, 5/3"), ("1", ".5", "1 .5/4")] {
+        let den = if want.ends_with('4') { "4" } else { "3" };
+        prints_back(vec![r(before), frac(num, den)], want);
+    }
 }
 
 #[test]
