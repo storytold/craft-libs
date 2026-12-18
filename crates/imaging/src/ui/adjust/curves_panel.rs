@@ -178,7 +178,7 @@ fn display_check(ui: &mut Ui, cx: &mut BodyCx<'_>, key: &'static str, label: Lab
 fn display_options(ui: &mut Ui, id: Id, display: &mut DisplayOptions, words: &AdjustWords, composite: bool, pencil: bool) {
     Stack::new().id(id).show(ui, |ui, cx| {
         Row::new().show(ui, |ui, _| {
-            for (fine, name, icon) in [(false, words.grid_quarters.clone(), "grid-four"), (true, words.grid_tenths.clone(), "grid-nine")] {
+            for (fine, name, icon) in [(false, words.grid_quarters.clone(), "grid_small"), (true, words.grid_tenths.clone(), "grid")] {
                 let shown =
                     ToggleButton::new(name, Bind::given(display.fine_grid == fine)).icon(IconId::new(icon)).icon_only().id_salt(fine).show(ui);
                 if shown.value() == Some(&true) {
@@ -214,7 +214,7 @@ fn editor_and_display(
         .fold(0.0, f32::max);
     let buttons = 2.0
         * ToggleButton::new(words.grid_quarters.clone(), Bind::given(true))
-            .icon(IconId::new("grid-four"))
+            .icon(IconId::new("grid_small"))
             .icon_only()
             .measure_in(ui, Proposal::Ideal)
             .x
