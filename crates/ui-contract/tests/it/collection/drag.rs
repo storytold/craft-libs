@@ -308,16 +308,17 @@ fn a_drag_held_at_a_scroll_bodys_edge_scrolls_it_once_per_frame() {
 fn a_drag_at_a_lazy_bodys_edge_keeps_scrolling_its_children() {
     let source = Scene::default();
     let side = ORIGIN + Vec2::new(320.0, 0.0);
-    let child_top = Cell::new(None);
+    let child = Cell::new(None);
     let mut frames = Frames::new();
     let mut show = |ui: &mut Ui| {
         in_region(ui, Rect::from_min_size(ORIGIN, PANEL), |ui| {
             Slab::new(ContainerProps::new().scroll(Scroll::vertical())).id_salt("target").show(ui, |ui, _| {
                 for i in 0..40 {
                     Lazy::new(i, ROW_H).show(ui, |ui| {
-                        let row = Block::new(Vec2::new(COL, ROW_H)).show(ui);
+                        // Match the target to the panel. The drag enters at the centre of its bottom edge.
+                        let row = Block::new(Vec2::new(PANEL.x, ROW_H)).show(ui);
                         if i == 2 && !is_measuring(ui.ctx()) {
-                            child_top.set(Some(row.rect.top()));
+                            child.set(Some(row.rect));
                         }
                     });
                 }
@@ -329,13 +330,15 @@ fn a_drag_at_a_lazy_bodys_edge_keeps_scrolling_its_children() {
     let idle = frames.frame(vec![], &mut show);
     let edge = Pos2::new(ORIGIN.x + PANEL.x / 2.0, ORIGIN.y + PANEL.y - 5.0);
     pull(&mut frames, source.row(2).center(), edge, &mut show);
-    let before = child_top.take().expect("a lazy row in the view");
+    let row = child.take().expect("a lazy row in the view");
+    assert!(row.x_range().contains(edge.x), "the drag is over the scrolling rows");
+    let before = row.top();
     let passes: usize = (0..HELD).map(|_| frames.frame(vec![], &mut show)).sum();
-    let after = child_top.take().expect("the row remains in view during the drag");
+    let after = child.take().expect("the row remains in view during the drag").top();
     assert!(after < before, "the drag keeps moving the row up: {before} to {after}");
     assert!(passes < HELD * (idle + 1), "edge scrolling asked for another pass every frame");
     let_go(&mut frames, edge, &mut show);
-    assert!(child_top.get().expect("the row stays in view on release") <= after, "releasing the drag keeps the scroll");
+    assert!(child.get().expect("the row stays in view on release").top() <= after, "releasing the drag keeps the scroll");
 }
 
 /// A press-drag with the secondary or the middle button on a row moves nothing; the primary one reorders.
