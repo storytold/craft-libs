@@ -414,6 +414,20 @@ products match its vertices (moving the points alone skewed barycentric coordina
 `restore_state` doesn't when the saved-state bound skipped the save; and a resolved JP2
 palette decodes to 8 bits whatever `/BitsPerComponent` the dictionary gives.
 
+hayro-interpret, marked `Craft patch (ICC fallback)`: an `/ICCBased` space that does not use its
+embedded profile reports why through `extended_warning_sink`, as
+`ExtendedWarning::IccProfileFallback(IccFallback)`. The reasons are `ProfileUnreadable` (the
+stream does not decode or the profile does not parse), `UnsupportedComponents` (`/N` other than
+1, 3 or 4) and `TransformRefused` (the colour transform is refused, e.g. `/N` disagrees with the
+profile). It is reported once per profile per page, also when a later page takes the space, or the
+failed read of a space it left unreadable, from a shared cache; the record is capped at 64
+profiles. The record is per thread, reset in `Context::new`
+and `interpret_page`.
+`IccFallback` is `#[non_exhaustive]`, so a later reason does not break callers. `ExtendedWarning` is
+exhaustive and gains the `IccProfileFallback` variant: a caller that matches it without a wildcard arm
+must add one (pdfcraft's `crates/render/src/raster.rs` does, on its next craft-libs pin bump).
+Tests: `color::icc_fallback_tests`.
+
 `hayro-syntax` compiles `filter::ccitt_max_rows` and its unit tests only with the
 `images` feature, matching `filter::ccitt`.
 
@@ -598,6 +612,19 @@ SIMD-capable decoders. `craft-pdf/read` depends on it with `default-features = f
 features = ["std"]`, so the feature stays off; a review of the resolved graph should keep it
 that way. The CI check for that resolved feature set is a CI change under AGENTS.md rule 11 and
 is proposed separately rather than in a fix pull request.
+
+## Viewport cull (craft-libs #3434)
+
+A craft-libs patch, labeled `Craft patch (viewport cull)` in code comments, adapted from pdfcer
+(MIT, same author as the change) commits e36f96e0 (forms) and 8d787709 (images), rewritten to
+hayro's device and context types. `hayro-interpret` adds `Device::culls_outside_view` (default
+`false`) in `device.rs`; `Do` in `interpret/mod.rs` asks it, and `x_object.rs` decides whether the
+XObject's box lies wholly outside the context area, before `XObject::new` decodes it. `hayro`'s
+`Renderer` opts in for a page's own content, not during an ink pass, in a Type 3 glyph, a tiling
+cell or a soft mask. Nothing is skipped while an `ink_sink` is set. The same change restores
+`in_type3_glyph` after a glyph that shows another glyph, instead of clearing it, so the rest of the
+outer glyph keeps glyph rules. Tests: `crates/pdf/tests/interpretation.rs`, `plates.rs` and
+`upstream_raster.rs`.
 
 ## Overdeep dictionary entries (PdfCraft #5320)
 

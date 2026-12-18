@@ -4,6 +4,7 @@
 use crate::runtime::env::Scale;
 use craft_host::target::Os;
 use craft_i18n::Direction;
+use craft_theme::variant::Tone;
 use std::hash::{Hash, Hasher};
 
 /// A `'static` key of the instance inputs a style depends on: unique per component type, so two components that
@@ -24,6 +25,22 @@ pub enum Ink {
     /// The secondary text colour on panels and sunken surfaces: a glyph that marks its neighbour without drawing the
     /// eye, such as a sampler's eyedropper beside its swatch.
     Muted,
+    /// The text colour of a status or accent tone on panels and sunken surfaces: a glyph that says what its row is in
+    /// (a warning mark on an issues tab, an accent mark on a running job). The neutral tone reads as `OnPanel`.
+    Tone(Tone),
+}
+
+impl Ink {
+    /// A number for the style cache key: each ink, and each tone of `Tone`, keys apart.
+    pub(crate) const fn key(self) -> u64 {
+        match self {
+            Ink::OnPanel => 0,
+            Ink::OnDark => 1,
+            Ink::Accent => 2,
+            Ink::Muted => 3,
+            Ink::Tone(tone) => 16 + tone as u64,
+        }
+    }
 }
 
 /// How strongly a control's text reads, on whatever surface ink it has: one idea for a list row's label and a
@@ -44,13 +61,16 @@ pub enum TextInk {
     /// `accent.text` for a row's label, with its icon and text cells in `text.normal`: a row that reads as a link,
     /// such as a start page's recent file. Elsewhere it reads as `Normal`.
     Accent,
+    /// The row's tone colour (`ListRow::tone`) for its label, as an event log line of a warning or an error; a
+    /// neutral tone, and anywhere else, reads as `Normal`.
+    Tone,
 }
 
 impl TextInk {
     /// The colour of this ink among the theme's `text` colours.
     pub fn color(self, text: &craft_theme::TextColors) -> craft_theme::Rgba {
         match self {
-            TextInk::Normal | TextInk::Accent => text.normal,
+            TextInk::Normal | TextInk::Accent | TextInk::Tone => text.normal,
             TextInk::Muted => text.muted,
             TextInk::Dimmed => text.faint,
             TextInk::Disabled => text.disabled,
