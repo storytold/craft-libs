@@ -93,10 +93,15 @@ impl Region {
 
 /// The arrangement of `shapes`, its faces refit to `precision` and its slivers thinner than it dropped.
 fn arrangement(shapes: &[Shape], precision: f64) -> Option<Arrangement> {
+    try_arrangement(shapes, precision).ok()
+}
+
+/// [`arrangement`], and why there is none.
+fn try_arrangement(shapes: &[Shape], precision: f64) -> Result<Arrangement, crate::PathOpsError> {
     let bps: Vec<(BezPath, FillRule)> = shapes.iter().map(|s| (fill_bezpath(&s.path), s.rule)).collect();
-    let mut arr = Arrangement::new(bps).ok()?;
+    let mut arr = Arrangement::new(bps)?;
     arr.tidy.precision = precision;
-    Some(arr)
+    Ok(arr)
 }
 
 /// The one item of `it`, if it has exactly one.
@@ -127,6 +132,26 @@ pub fn try_pathfinder_with(op: PathfinderOp, shapes: &[Shape], precision: f64) -
         return if capped { Err(crate::TooManyPieces) } else { Ok(faces) };
     }
     Ok(pathfinder_with(op, shapes, precision))
+}
+
+/// [`pathfinder_with`], or why it gave nothing: [`PathOpsError::NonFinite`](crate::PathOpsError::NonFinite)
+/// for a coordinate that is not finite, [`PathOpsError::TooComplex`](crate::PathOpsError::TooComplex)
+/// past the [`Limits`](crate::Limits) (or, for Divide with open paths, past the Shape Builder's map
+/// caps, where [`pathfinder_with`] falls back to the filled areas), and the other errors of the
+/// sweep. An empty `Ok` is a result: the shapes have no area in common, or nothing is left.
+pub fn try_pathfinder_checked(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Result<Vec<Shape>, crate::PathOpsError> {
+    let precision = if precision.is_finite() && precision > 0.0 { precision } else { DEFAULT_PRECISION };
+    let Some(front) = shapes.last() else { return Ok(Vec::new()) };
+    if op == PathfinderOp::Unite {
+        let v: Vec<(&PathData, FillRule)> = shapes.iter().map(|s| (&s.path, s.rule)).collect();
+        return crate::try_unite_all_with(&v, precision).map(|path| one(path, front.key));
+    }
+    if op == PathfinderOp::Divide && crate::has_open_path(shapes) {
+        let (faces, capped) = divide_with_open_paths(shapes, precision, false);
+        return if capped { Err(crate::PathOpsError::TooComplex) } else { Ok(faces) };
+    }
+    let arr = try_arrangement(shapes, precision)?;
+    Ok(from_arrangement(op, shapes, &arr, precision))
 }
 
 /// Divide with open paths as cutting edges, through the Shape Builder's bounded planar map (and,
@@ -168,6 +193,17 @@ pub fn pathfinder_with(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Ve
         return divide_with_open_paths(shapes, precision, true).0;
     }
     let Some(arr) = arrangement(shapes, precision) else { return Vec::new() };
+    from_arrangement(op, shapes, &arr, precision)
+}
+
+/// The Pathfinder operation `op` on `shapes` (back → front, at least one) from their arrangement.
+fn from_arrangement(op: PathfinderOp, shapes: &[Shape], arr: &Arrangement, precision: f64) -> Vec<Shape> {
+    let n = shapes.len();
+    let Some(front_key) = shapes.last().map(|s| s.key) else { return Vec::new() };
+    let unite = || {
+        let v: Vec<(&PathData, FillRule)> = shapes.iter().map(|s| (&s.path, s.rule)).collect();
+        one(unite_all_with(&v, precision), front_key)
+    };
     let p = &arr.tidy;
     match op {
         PathfinderOp::Unite => unite(),
@@ -181,7 +217,7 @@ pub fn pathfinder_with(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Ve
         PathfinderOp::Intersect => one(all_contours_to_path(&arr.contours_where(|w| arr.covered(w).count() == n), p), front_key),
         // m.count() is odd
         PathfinderOp::Exclude => one(all_contours_to_path(&arr.contours_where(|w| arr.covered(w).count() % 2 == 1), p), front_key),
-        PathfinderOp::Divide => regions_of(&arr)
+        PathfinderOp::Divide => regions_of(arr)
             .into_iter()
             .filter_map(|r| {
                 let key = shapes.get(r.top()?)?.key;
@@ -192,7 +228,7 @@ pub fn pathfinder_with(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Ve
         PathfinderOp::Trim => {
             let mut subpaths = vec![Vec::new(); n];
             each_classified_face(
-                &arr,
+                arr,
                 n,
                 |w| arr.covered(w).next_back(),
                 |i, c, group| {
@@ -221,7 +257,7 @@ pub fn pathfinder_with(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Ve
             // contour around it, as `Contours::grouped` keeps it.
             let mut faces: Vec<Vec<PathData>> = vec![Vec::new(); keys.len()];
             each_classified_group(
-                &arr,
+                arr,
                 keys.len(),
                 |w| arr.covered(w).next_back().and_then(|t| class.get(t).copied()),
                 |c, owner| contour_trees(c, owner, false),
@@ -239,7 +275,7 @@ pub fn pathfinder_with(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Ve
             }
             let mut subpaths = vec![Vec::new(); n - 1];
             each_classified_face(
-                &arr,
+                arr,
                 n - 1,
                 |w| {
                     let mut c = arr.covered(w).rev();
@@ -254,8 +290,8 @@ pub fn pathfinder_with(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Ve
             );
             subpaths.into_iter().zip(shapes).filter(|(sp, _)| !sp.is_empty()).flat_map(|(sp, s)| one(PathData::new(sp), s.key)).collect()
         }
-        PathfinderOp::Outline => outline_edges(&arr, shapes, precision),
-        PathfinderOp::HardMix | PathfinderOp::SoftMix => regions_of(&arr)
+        PathfinderOp::Outline => outline_edges(arr, shapes, precision),
+        PathfinderOp::HardMix | PathfinderOp::SoftMix => regions_of(arr)
             .into_iter()
             .filter_map(|r| {
                 let key = shapes.get(r.top()?)?.key;

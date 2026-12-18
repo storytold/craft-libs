@@ -32,6 +32,7 @@ Output contours are simple and consistently oriented: outer contours and holes w
 pub struct Shape { pub path: PathData, pub rule: FillRule, pub key: u64 } // key = paint identity
 pub enum PathfinderOp { Unite, MinusFront, Intersect, Exclude, Divide, Trim, Merge, Crop, Outline, MinusBack }
 pub fn pathfinder(op: PathfinderOp, shapes: &[Shape] /* back → front */) -> Vec<Shape>;
+pub fn try_pathfinder_checked(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Result<Vec<Shape>, PathOpsError>;
 
 pub struct Region { pub path: PathData, pub sources: Vec<usize> }
 pub fn regions(shapes: &[Shape]) -> Vec<Region>;            // all faces of the arrangement
@@ -106,7 +107,8 @@ Every boolean, Pathfinder operation, region map and normalization goes through o
 (`try_boolean`, `try_normalize`, `try_unite_all`, …) refuse input it can't sweep with a [`PathOpsError`](src/lib.rs)
 rather than answering with part of the art missing. The others have no error to return: `boolean`, `normalize` and
 `area` answer an empty path or 0, and `unite_all` leaves a refused input out of the union, or answers an empty path
-when the inputs together are refused.
+when the inputs together are refused. `pathfinder` and `pathfinder_with` answer no shapes;
+`try_pathfinder_checked` tells that refusal from an empty result.
 
 - `NonFinite`: a coordinate is NaN or infinite.
 - `Degenerate`: the coordinates are so large that the sweep's tolerance would pass one unit (`MAX_SWEEP_EPS`), so
@@ -115,7 +117,11 @@ when the inputs together are refused.
 - `OpenPath`: the sweep could not form closed contours from what it was given (open subpaths are closed before it).
 - `TooComplex`: more than [`MAX_SEGMENT_PAIRS`](src/budget.rs) pairs of segments have overlapping bounds. They
   are counted exactly before the sweep, in O(n log n). This bounds what the sweep is given, not how many times the
-  segments cross: a compact path that crosses itself many times can stay under it and still take seconds.
+  segments cross: a compact path that crosses itself many times can stay under it. The sweep itself is held to the
+  thread's [`Limits`](src/limits.rs) (read with `limits`, set for a closure with `with_limits`): past
+  `sweep_work` units of work (`MAX_SWEEP_WORK` by default, several seconds of a release build), `sweep_output` units of
+  output (`MAX_SWEEP_OUTPUT`) or `elements` path elements (`MAX_ELEMENTS`) the operation is `TooComplex` too. A star
+  of 2,001 points whose edges cross about two million times is then refused instead of sweeping for half a minute.
 
 Results are refitted within the precision (`DEFAULT_PRECISION`, unless `try_boolean`, `unite_all_with`,
 `try_unite_all_with` or `pathfinder_with` is given one) and contours thinner than it on average are dropped as slivers

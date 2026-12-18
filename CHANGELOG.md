@@ -4,6 +4,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: a Pathfinder call that tells a refusal from an empty result
+
+- New `try_pathfinder_checked(op, shapes, precision)` gives what `pathfinder_with` gives, or why it gave nothing:
+  `PathOpsError::NonFinite` for a coordinate that is not finite, `TooComplex` past the `Limits` (or, for Divide with
+  open paths, past the Shape Builder's map caps, where `pathfinder_with` falls back to the filled areas), and the
+  sweep's other errors. An empty `Ok` is a result: the shapes have no area in common, or nothing is left.
+  `pathfinder_with` and `try_pathfinder_with` are unchanged.
+
+### craft-pathops: limits of work for every sweep
+
+- New `Limits` holds how much one operation may sweep: `sweep_work` units of work (`MAX_SWEEP_WORK` by default),
+  `sweep_output` units of output (`MAX_SWEEP_OUTPUT`) and `elements` path elements (`MAX_ELEMENTS`). Every boolean,
+  Pathfinder operation, region map and normalization reads the calling thread's limits (`limits`); `with_limits` sets
+  them for a closure and puts the earlier ones back after it, also when it panics. Past a limit a `try_` function
+  returns `PathOpsError::TooComplex`, and the others answer as they do for other input they refuse. A star of 2,001
+  points whose edges cross about two million times is refused in about a third of the time and a quarter of the
+  memory it took to sweep.
+
 ### craft-audio: check a WAV file from its header alone
 
 - `wav_range::probe_header(source)` reads a RIFF/WAVE header without loading sample data: the file header, chunk headers
