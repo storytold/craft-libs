@@ -191,6 +191,19 @@ fn confirming_the_seeded_hex_field_unchanged_keeps_the_current_alpha() {
     assert_eq!(trial.fixture.tree().expanded_of(arrow.node), Some(false));
 }
 
+/// Confirming the seeded field unchanged keeps a theme colour linked to the theme.
+#[trial]
+fn confirming_the_seeded_hex_field_unchanged_keeps_the_scheme_pick() {
+    let scheme = Theme::default().colors;
+    let current = ColorPick::scheme(SchemeSlot::Accent1, vec![]);
+    let mut trial = MenuTrial::with_current(scheme.clone(), None, Some((current.clone(), scheme.get(SchemeSlot::Accent1))));
+    trial.open();
+    let field = trial.hex();
+    trial.fixture.click(&field);
+    trial.fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(trial.picks.borrow().as_slice(), &[current]);
+}
+
 /// The field opens on the supplied RGB, preserves an unsubmitted draft through blur, and resets on reopening.
 #[trial]
 fn more_colors_seeds_custom_rgb_and_resets_the_draft_on_reopening() {

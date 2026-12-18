@@ -170,7 +170,7 @@ impl<'a> ThemeColorMenu<'a> {
             Some(ColorPick::Rgb(rgb)) => STANDARD_COLORS.iter().position(|(color, _)| color == rgb),
             _ => None,
         };
-        let hex_seed = self.current.as_ref().map(|(_, color)| MenuColor::from(*color).0);
+        let hex_seed = self.current.as_ref().map(|(pick, color)| (MenuColor::from(*color).0, pick));
         // With a colour shown, Enter on opening must not pick the first cell of a table that shows no selection.
         let theme_lead = if self.current.is_some() { LeadOnOpen::Selected } else { LeadOnOpen::First };
         let stack = Stack::new().id(cx.id.with("theme-color-menu")).gap(Gap::None).least_width(LeastWidth::Popup);
@@ -239,9 +239,9 @@ struct HexDraft {
     opening: u64,
 }
 
-fn more_colors(ui: &mut Ui, label: &Label, current: Option<craft_theme::Rgba>) -> Option<ColorPick> {
-    // The six-digit field holds RGB only; confirming it unchanged keeps the current colour's alpha.
-    let seed = current.map(|color| craft_theme::Rgba::rgb(color.0[0], color.0[1], color.0[2]));
+fn more_colors(ui: &mut Ui, label: &Label, current: Option<(craft_theme::Rgba, &ColorPick)>) -> Option<ColorPick> {
+    // The six-digit field holds RGB only; confirming it unchanged keeps the current pick, with its theme link and alpha.
+    let seed = current.map(|(color, _)| craft_theme::Rgba::rgb(color.0[0], color.0[1], color.0[2]));
     let hex = Row::new().gap(Gap::Tight).show(ui, |ui, body| {
         let mut state = body.recall::<HexDraft>();
         let mut draft = seed.map(|seed| {
@@ -268,9 +268,9 @@ fn more_colors(ui: &mut Ui, label: &Label, current: Option<craft_theme::Rgba>) -
     });
     // Blur and Tab can commit a draft to the field. Only explicit submission picks a colour.
     let hex = hex.inner.filter(|hex| hex.submitted && !hex.unparsed)?;
-    hex.shown.as_ref().and_then(|value| value.same()).map(|color| {
-        let color = **color;
-        MenuColor::from(if Some(color) == seed { current.unwrap_or(color) } else { color }).pick()
+    hex.shown.as_ref().and_then(|value| value.same()).map(|color| match current {
+        Some((_, pick)) if Some(**color) == seed => pick.clone(),
+        _ => MenuColor::from(**color).pick(),
     })
 }
 
