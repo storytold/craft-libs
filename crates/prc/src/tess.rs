@@ -134,16 +134,30 @@ impl FileStructure {
     /// As [`crate::Schema::read`] for the globals' schema; [`PrcError::Truncated`] or
     /// [`PrcError::Malformed`] for a damaged section; [`PrcError::Unsupported`] for
     /// optimised vertex colours.
+    ///
+    /// Each call is allowed a whole stream's [`Budget::FULL`]; to decode several of a
+    /// stream's file structures under one allowance, use [`Self::tessellations_within`].
     pub fn tessellations(&self) -> Result<Vec<Tessellation>, PrcError> {
-        self.tessellations_within(Budget::FULL)
+        let mut budget = Budget::FULL;
+        self.tessellations_within(&mut budget)
     }
 
-    /// As [`Self::tessellations`], the globals' schema and the section sharing `budget`.
-    pub(crate) fn tessellations_within(&self, budget: Budget) -> Result<Vec<Tessellation>, PrcError> {
-        let mut globals = BitReader::with_budget(self.section(SectionKind::Globals), budget);
-        let schema = crate::Schema::read(&mut globals)?;
-        let r = BitReader::with_budget(self.section(SectionKind::Tessellation), globals.budget());
-        Ctx::new(r, &schema, self.authoring_version).file_structure_tessellation()
+    /// As [`Self::tessellations`], the globals' schema and the section spending `budget`,
+    /// which is left holding what they did not spend: pass the same budget to each of a
+    /// stream's file structures so that together they stay within one allowance.
+    ///
+    /// # Errors
+    /// As [`Self::tessellations`]; [`PrcError::TooManyElements`] once `budget` has too few
+    /// array elements left.
+    pub fn tessellations_within(&self, budget: &mut Budget) -> Result<Vec<Tessellation>, PrcError> {
+        let mut globals = BitReader::with_budget(self.section(SectionKind::Globals), *budget);
+        let schema = crate::Schema::read(&mut globals);
+        *budget = globals.budget();
+        let schema = schema?;
+        let mut ctx = Ctx::new(BitReader::with_budget(self.section(SectionKind::Tessellation), *budget), &schema, self.authoring_version);
+        let out = ctx.file_structure_tessellation();
+        *budget = ctx.r.budget();
+        out
     }
 }
 
@@ -299,10 +313,12 @@ impl Ctx<'_, '_> {
         let mut wires: Vec<Vec<[f64; 3]>> = Vec::new();
         let mut colours = 0usize;
         if words.is_empty() {
+            // Without indices the points are one polyline, taken as they are.
             colours = pts.len();
             if !pts.is_empty() {
-                wires.push(pts.clone());
+                wires.push(pts);
             }
+            return self.wire_end(wires, colours);
         }
         let mut it = words.iter().copied();
         while let Some(header) = it.next() {
@@ -324,6 +340,12 @@ impl Ctx<'_, '_> {
                 _ => wires.push(wire),
             }
         }
+        self.wire_end(wires, colours)
+    }
+
+    /// The rest of a `TESS_3D_Wire` after its indices [WD 7.8.7]: `colours` vertex colours,
+    /// split like `wires`.
+    fn wire_end(&mut self, wires: Vec<Vec<[f64; 3]>>, colours: usize) -> Result<WireTessellation, PrcError> {
         let flat = if self.r.bit()? { self.vertex_colors(colours, true, true)? } else { Vec::new() };
         self.schema.skip_added_fields(TESS_3D_WIRE, &mut self.r)?;
         Ok(WireTessellation { colours: split_like(&wires, flat), polylines: wires })
