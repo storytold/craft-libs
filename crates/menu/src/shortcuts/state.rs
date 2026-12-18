@@ -3,14 +3,14 @@
 
 use std::collections::BTreeSet;
 
-use craft_keymap::editor::{self, DOUBLE_PRESS, EditSession, Recorded, Recorder};
+use craft_keymap::editor::{self, ClickRecorded, DOUBLE_PRESS, EditSession, Recorded, Recorder};
 use craft_keymap::import::{self, ForeignEntry, ForeignSet, ImportOptions, ImportPlan, ImportReport, Start};
 use craft_keymap::profiles::{Builtins, ProfileError, Profiles, set_name};
 use craft_keymap::{
-    AssignError, Assigned, Binding, BindingError, Chord, CommandRef, Holder, Key, Keymap, MAX_BINDINGS, Overrides, ParseError, Platform, Policy,
-    Scope, Trigger,
+    AssignError, Assigned, Binding, BindingError, Chord, CommandRef, Holder, Key, Keymap, Overrides, ParseError, Platform, Policy, Scope, Trigger,
 };
 use craft_ui::primitives::ChordText;
+use craft_ui::runtime::pointer::RecordedClick;
 
 use super::keyboard::KeyboardState;
 use super::pages::TabSet;
@@ -92,6 +92,9 @@ pub(crate) enum Target {
     /// A row's hold cell: the chord recorded becomes a hold that replaces the hold `old`, or adds one when `None`.
     /// Commits at once.
     HoldCell { command: CommandRef, old: Option<Binding> },
+    /// A row's Mouse cell ([`ClickCells::Column`](super::ClickCells::Column)): the click recorded replaces the click
+    /// `old`, or adds one when `None`. Commits at once.
+    ClickCell { command: CommandRef, old: Option<Binding> },
     /// An existing binding in the detail pane. Commits a replacement in the binding's scope.
     Detail { command: CommandRef, old: Binding },
     /// The detail pane's New Shortcut field: the chord waits for Assign.
@@ -105,9 +108,11 @@ pub(crate) enum Target {
 impl Target {
     pub(crate) fn command(&self) -> Option<&CommandRef> {
         match self {
-            Target::Cell { command, .. } | Target::HoldCell { command, .. } | Target::Detail { command, .. } | Target::Field { command } => {
-                Some(command)
-            }
+            Target::Cell { command, .. }
+            | Target::HoldCell { command, .. }
+            | Target::ClickCell { command, .. }
+            | Target::Detail { command, .. }
+            | Target::Field { command } => Some(command),
             Target::Search | Target::Code { .. } => None,
         }
     }
@@ -123,7 +128,7 @@ impl Target {
     /// A single press waits for a second one ([`Options::double_press`]) only where a double press means something:
     /// a hold or a code takes the chord alone.
     fn takes_double(&self) -> bool {
-        !self.is_hold() && !matches!(self, Target::Code { .. })
+        !self.is_hold() && !matches!(self, Target::Code { .. } | Target::ClickCell { .. })
     }
 }
 
@@ -134,6 +139,9 @@ pub(crate) struct Recording {
     pub waiting: Option<(Trigger, f64)>,
     /// The recorder field has been shown since the recording began, so it took key focus.
     pub started: bool,
+    /// A click cell refused a press of more than [`Click::MAX_INPUTS`](craft_keymap::Click::MAX_INPUTS) inputs and
+    /// still waits for a button.
+    pub too_many: bool,
 }
 
 /// [`CellEdit::Pending`]: the chord pressed into a row's shortcut cell, waiting there to be committed.
@@ -654,7 +662,7 @@ impl DialogState {
             self.last_change = None;
             self.select_row(command);
         }
-        self.recording = Some(Recording { target, waiting: None, started: false });
+        self.recording = Some(Recording { target, waiting: None, started: false, too_many: false });
     }
 
     pub(crate) fn stop_recording(&mut self) {
@@ -688,11 +696,44 @@ impl DialogState {
         }
     }
 
+    /// Feeds the button presses a click cell took ([`Target::ClickCell`]) to the recorder: a click commits, a press of
+    /// too many inputs is refused and the cell waits on, and a plain primary press outside a gesture's row ends the
+    /// recording (the press went on to the control under the pointer).
+    pub(crate) fn feed_clicks(&mut self, env: &mut Env, clicks: &[RecordedClick]) {
+        let layout = craft_keymap::Layout::new();
+        for click in clicks {
+            let Some(rec) = &mut self.recording else { return };
+            let Target::ClickCell { command, .. } = &rec.target else { return };
+            let plain_binds = env.keymap.bindable(command).is_some_and(|b| b.kind.is_gesture());
+            match self.recorder.click(&layout, click.mods, &click.held, click.button, plain_binds) {
+                ClickRecorded::Click(recorded) => self.commit_recorded(env, Trigger::Click(recorded)),
+                ClickRecorded::TooMany => rec.too_many = true,
+                _ => self.stop_recording(),
+            }
+        }
+    }
+
     /// Feeds captured presses to the recorder.
     pub(crate) fn feed(&mut self, env: &mut Env, chords: &[Chord], now: f64) {
         for &chord in chords {
             self.tick(env, now);
             let Some(rec) = &mut self.recording else { return };
+            // A click cell takes keys only to stop: Escape, and Delete or Backspace, which remove the click it records
+            // over when that is an alternate, not the command's first shortcut.
+            if let Target::ClickCell { command, old } = &rec.target {
+                let (command, old) = (command.clone(), old.clone());
+                if chord.mods.is_none() && matches!(chord.key, Key::Delete | Key::Backspace) {
+                    self.stop_recording();
+                    if let Some(old) = old
+                        && env.keymap.bindings(&command).first().is_some_and(|first| *first != old)
+                    {
+                        self.remove(env, &command, &old);
+                    }
+                } else if chord.mods.is_none() && chord.key == Key::Escape {
+                    self.stop_recording();
+                }
+                continue;
+            }
             // A cell with pending edits takes Enter and Escape, with or without modifiers, as commit and revert.
             if env.options.cell_edit == CellEdit::Pending
                 && matches!(rec.target, Target::Cell { .. })
@@ -741,18 +782,27 @@ impl DialogState {
             Target::Cell { command, old } if env.options.cell_edit == CellEdit::Pending => self.hold_pending(env, command, old, trigger),
             Target::Cell { command, old } => self.commit_cell(env, &command, old, trigger),
             // A double press held is the same hold: the cell takes the chord alone.
-            Target::HoldCell { command, old } => self.commit_cell(env, &command, old, Trigger::hold(trigger.chord)),
-            Target::Field { command } => self.set_field(env, command, trigger),
-            Target::Code { code } => {
-                if trigger.chord.mods.is_none() {
-                    self.answer_code(env, code, Some(trigger.chord.key.name().to_owned()));
-                } else {
-                    self.refuse(word!(env, press_a_key_without_modifiers));
+            Target::HoldCell { command, old } => {
+                if let Some(chord) = trigger.chord() {
+                    self.commit_cell(env, &command, old, Trigger::hold(chord));
                 }
             }
+            Target::ClickCell { command, old } => {
+                if trigger.is_click() {
+                    self.commit_cell(env, &command, old, trigger);
+                }
+            }
+            Target::Field { command } => self.set_field(env, command, trigger),
+            Target::Code { code } => match trigger.chord() {
+                Some(chord) if chord.mods.is_none() => self.answer_code(env, code, Some(chord.key.name().to_owned())),
+                _ => self.refuse(word!(env, press_a_key_without_modifiers)),
+            },
             Target::Detail { command, old } => {
                 if self.selected.as_ref() == Some(&command) && env.keymap.bindings(&command).contains(&old) {
-                    let trigger = if old.trigger.is_hold() { Trigger::hold(trigger.chord) } else { trigger };
+                    let trigger = match trigger.chord() {
+                        Some(chord) if old.trigger.is_hold() => Trigger::hold(chord),
+                        _ => trigger,
+                    };
                     self.commit_cell(env, &command, Some(old), trigger);
                 }
             }
@@ -776,7 +826,7 @@ impl DialogState {
         let chord = env.chord_text(&binding.trigger);
         self.message = None;
         self.pending = None;
-        if env.keymap.is_reserved(&binding.trigger.chord) {
+        if env.keymap.reserves(&binding.trigger) {
             self.refuse_chord(fill!(env, chord_is_reserved_by_the_system, ("chord", &chord)), chord);
             return;
         }
@@ -789,14 +839,22 @@ impl DialogState {
         let holders = editor::holders(env.keymap, &command, &binding);
         let text = if holders.is_empty() {
             env.options.pending_note.as_ref().zip(env.keymap.bindable(&command)).and_then(|(note, b)| note(b, &binding))
-        } else if env.options.conflicts == ConflictMode::Keep {
-            // Accept keeps the chord where it is too (`commit_pending`).
-            Some(fill!(env, chord_is_used_by_label_accept_keeps_both, ("chord", &chord), ("label", &env.holder_labels(&holders))))
         } else {
-            Some(fill!(env, chord_is_used_by_label_accept_takes_it, ("chord", &chord), ("label", &env.holder_labels(&holders))))
+            let used = if env.options.conflicts == ConflictMode::Keep {
+                // Accept keeps the chord where it is too (`commit_pending`).
+                fill!(env, chord_is_used_by_label_accept_keeps_both, ("chord", &chord), ("label", &env.holder_labels(&holders)))
+            } else {
+                fill!(env, chord_is_used_by_label_accept_takes_it, ("chord", &chord), ("label", &env.holder_labels(&holders)))
+            };
+            // The app's own warning for the chord goes on its own lines under the conflict.
+            let note = env.options.conflict_note.as_ref().zip(env.keymap.bindable(&command)).and_then(|(note, b)| note(b, &binding));
+            Some(match note {
+                Some(note) => format!("{used}\n{note}"),
+                None => used,
+            })
         };
         let target = Target::Cell { command, old };
-        self.recording = Some(Recording { target: target.clone(), waiting: None, started: true });
+        self.recording = Some(Recording { target: target.clone(), waiting: None, started: true, too_many: false });
         self.pending = Some(PendingCell { target, binding, holders, text, chord, reset });
     }
 
@@ -810,7 +868,7 @@ impl DialogState {
         if self.recording.is_none()
             && let Some(p) = &self.pending
         {
-            self.recording = Some(Recording { target: p.target.clone(), waiting: None, started: true });
+            self.recording = Some(Recording { target: p.target.clone(), waiting: None, started: true, too_many: false });
         }
     }
 
@@ -1002,7 +1060,7 @@ impl DialogState {
         self.message = None;
         let binding = stored(env, command, binding);
         let chord = env.chord_text(&binding.trigger);
-        if env.keymap.is_reserved(&binding.trigger.chord) {
+        if env.keymap.reserves(&binding.trigger) {
             self.refuse_chord(fill!(env, chord_is_reserved_by_the_system, ("chord", &chord)), chord);
             return;
         }
@@ -1057,6 +1115,10 @@ impl DialogState {
 
     fn apply(&mut self, env: &mut Env, command: &CommandRef, old: Option<Binding>, binding: Binding, policy: Policy) -> Option<Assigned> {
         let chord = env.chord_text(&binding.trigger);
+        if old.is_none() && env.keymap.bindings(command).len() >= env.options.binding_cap() {
+            self.refuse_chord(assign_error(env, &AssignError::TooMany), chord);
+            return None;
+        }
         let session = self.session.get_or_insert_with(|| EditSession::begin(env.keymap));
         let result = of_command(env, command, |km| match &old {
             Some(o) => session.replace(km, command, o, binding, policy),
@@ -1260,13 +1322,29 @@ impl DialogState {
         if env.options.cell_edit == CellEdit::Pending
             && env.options.editable
             && let [default] = defaults.as_slice()
+            && !default.trigger.is_click()
         {
             self.message = None;
-            let old = env.keymap.bindings(command).first().cloned();
+            let old = env.keymap.bindings(command).into_iter().find(|binding| !binding.trigger.is_click());
             self.hold_binding(env, command.clone(), old, default.clone(), true);
             return;
         }
-        self.edit_command(env, command, |s, km| s.reset(km, command));
+        // A gesture's default clicks are its own: restoring them takes them from the commands that hold them now, in
+        // the same step.
+        let gesture = env.keymap.bindable(command).is_some_and(|b| b.kind.is_gesture());
+        self.edit_command(env, command, |s, km| {
+            s.edit(km, |km| {
+                let mut changed = km.reset(command);
+                if gesture {
+                    for binding in km.bindings(command).into_iter().filter(|binding| binding.trigger.is_click()) {
+                        for holder in editor::holders(km, command, &binding) {
+                            changed |= km.remove(&holder.command, &holder.binding);
+                        }
+                    }
+                }
+                changed
+            })
+        });
     }
 
     /// Whether Use Default does anything.
@@ -1835,7 +1913,7 @@ fn of_command<R>(env: &mut Env, command: &CommandRef, f: impl FnOnce(&mut Keymap
 fn assign_error(env: &Env, e: &AssignError) -> String {
     match e {
         AssignError::Reserved(t) => fill!(env, chord_is_reserved_by_the_system, ("chord", &env.chord_text(t))),
-        AssignError::TooMany => fill!(env, a_command_can_have_at_most, ("n", &MAX_BINDINGS.to_string())),
+        AssignError::TooMany => fill!(env, a_command_can_have_at_most, ("n", &env.options.binding_cap().to_string())),
         AssignError::UnknownScope(s) => fill!(env, the_scope_scope_is_unknown, ("scope", s.as_str())),
         AssignError::Full => word!(env, too_many_shortcuts_are_assigned),
         AssignError::Unstorable { command, trigger } => {

@@ -730,12 +730,12 @@ impl GridLook {
 
 /// The lines of `grid` as `ink` draws them: minor lines first, then the major ones, each running across
 /// the grid's extent and mapped through its view.
-pub fn grid_lines(tokens: &UiTokens, grid: &GridLines, ink: &GridInk, pixels_per_point: f32) -> Vec<Shape> {
-    grid_lines_with(&GridLook::of(tokens), grid, ink, pixels_per_point)
+pub fn grid_lines(tokens: &UiTokens, grid: &GridLines, ink: &GridInk, pixels_per_point: f32, clip: Rect) -> Vec<Shape> {
+    grid_lines_with(&GridLook::of(tokens), grid, ink, pixels_per_point, clip)
 }
 
-/// [`grid_lines`] from a look read earlier.
-pub fn grid_lines_with(look: &GridLook, grid: &GridLines, ink: &GridInk, pixels_per_point: f32) -> Vec<Shape> {
+/// [`grid_lines`] from a look read earlier. Dashed lines are dashed only where `clip` shows them.
+pub fn grid_lines_with(look: &GridLook, grid: &GridLines, ink: &GridInk, pixels_per_point: f32, clip: Rect) -> Vec<Shape> {
     let Some(extent) = grid.extent else { return Vec::new() };
     let (major, minor) = ink.colors(look);
     let screen = |x: f64, y: f64| match &grid.view {
@@ -749,7 +749,9 @@ pub fn grid_lines_with(look: &GridLook, grid: &GridLines, ink: &GridInk, pixels_
         for (a, b) in ends {
             match ink.stroke {
                 GridStroke::Solid => shapes.extend(Rule::shapes(&RuleLook { color, width: look.width }, a, b, pixels_per_point)),
-                GridStroke::Dashed => shapes.extend(dashed(&[a, b], Dashes::new(look.dash, look.gap), look.width.points(pixels_per_point), color)),
+                GridStroke::Dashed => {
+                    shapes.extend(dashed(&[a, b], Dashes::new(look.dash, look.gap), look.width.points(pixels_per_point), color, clip))
+                }
                 GridStroke::Dots => shapes.extend(Rule::dotted(&RuleLook { color, width: look.width }, a, b, look.gap, pixels_per_point)),
             }
         }
@@ -789,11 +791,76 @@ pub fn outline_with(halo: Stroke, line: Stroke, shapes: &[PaintShape]) -> Vec<Sh
     halos.chain(shapes.iter().flat_map(|shape| stroked(shape, line))).collect()
 }
 
-/// A dashed line along `points` in `color`, `width` thick, with the lengths and phase of `pattern`. The pattern
-/// continues across the segments; the corners are not closed. The one dashed-line implementation: `Draw::dashed` and
-/// the painter's `dashed` call it.
-pub fn dashed(points: &[Pos2], pattern: Dashes, width: f32, color: Color32) -> Vec<Shape> {
-    Shape::dashed_line_with_offset(points, Stroke::new(width, color), &[pattern.dash], &[pattern.gap], pattern.phase)
+/// A dashed line along `points` in `color`, `width` thick, with the lengths and phase of `pattern`: the first dash
+/// starts `pattern.phase` along the path (a negative phase starts the pattern before the path). The pattern
+/// continues across the segments; the corners are not closed. Only the part inside `clip` grown by one period is
+/// dashed, so a line that runs far out of view costs what its visible part does; the dashes are placed by the
+/// distance from the path's start, so the clip never moves a visible dash. A dash of no length draws nothing. The one
+/// dashed-line implementation: `Draw::dashed` and the painter's `dashed` call it.
+pub fn dashed(points: &[Pos2], pattern: Dashes, width: f32, color: Color32, clip: Rect) -> Vec<Shape> {
+    let stroke = Stroke::new(width, color);
+    let dash = f64::from(pattern.dash);
+    let gap = f64::from(pattern.gap.max(0.0));
+    let period = dash + gap;
+    if !(dash > 0.0 && period.is_finite()) {
+        return Vec::new();
+    }
+    let phase = if pattern.phase.is_finite() { f64::from(pattern.phase) } else { 0.0 };
+    let view = clip.expand(period as f32);
+    let mut shapes = Vec::new();
+    // Distance along the path to the start of the segment, in f64 so a start far out of view keeps the phase exact.
+    let mut start = 0.0_f64;
+    for pair in points.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let length = f64::from((b - a).length());
+        if !(length > 0.0 && length.is_finite()) {
+            continue;
+        }
+        if let Some((t0, t1)) = segment_in_rect(a, b, view) {
+            let at = |s: f64| a + (b - a) * ((s - start) / length) as f32;
+            let (s0, s1) = (start + f64::from(t0) * length, start + f64::from(t1) * length);
+            // The start of the dash whose period holds `s0`, which may lie before it; no dash starts before a
+            // phase of zero or more.
+            let period_nr = ((s0 - phase) / period).floor();
+            let period_nr = if phase >= 0.0 { period_nr.max(0.0) } else { period_nr };
+            let mut s = phase + period_nr * period;
+            while s < s1 {
+                let (from, to) = (s.max(s0), (s + dash).min(s1));
+                if to > from {
+                    shapes.push(Shape::line_segment([at(from), at(to)], stroke));
+                }
+                s += period;
+            }
+        }
+        start += length;
+    }
+    shapes
+}
+
+/// The part of the segment `a`-`b` inside `rect`, as the fractions of the way from `a` where it enters and leaves;
+/// `None` when the segment misses `rect`.
+fn segment_in_rect(a: Pos2, b: Pos2, rect: Rect) -> Option<(f32, f32)> {
+    let d = b - a;
+    let (mut t0, mut t1) = (0.0_f32, 1.0_f32);
+    for (p, q) in [(-d.x, a.x - rect.min.x), (d.x, rect.max.x - a.x), (-d.y, a.y - rect.min.y), (d.y, rect.max.y - a.y)] {
+        if p == 0.0 {
+            // Parallel to this edge: inside its half-plane or wholly out.
+            if q < 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let r = q / p;
+        if p < 0.0 {
+            t0 = t0.max(r);
+        } else {
+            t1 = t1.min(r);
+        }
+        if t0 > t1 {
+            return None;
+        }
+    }
+    Some((t0, t1))
 }
 
 /// Longer than any line that fits the view: only its part in view is dashed.
@@ -1052,7 +1119,7 @@ impl ContentPainterCx<'_> {
 
     /// Paints the lines of `grid` in `ink`; see [`grid_lines`].
     pub fn grid_lines(&self, grid: &GridLines, ink: &GridInk) {
-        self.painter.extend(grid_lines(self.tokens, grid, ink, self.ppp()));
+        self.painter.extend(grid_lines(self.tokens, grid, ink, self.ppp(), self.painter.clip_rect()));
     }
 
     /// Paints the checkerboard `checker` over `rect` with corners of `radius`. It shows through data, so it paints as
@@ -1083,7 +1150,7 @@ impl ContentPainterCx<'_> {
 
     /// Paints a dashed line along `points`; see [`dashed`].
     pub fn dashed(&self, points: &[Pos2], pattern: Dashes, width: StrokeWidth, color: Color32) {
-        self.painter.extend(dashed(points, pattern, width.points(self.tokens, self.ppp()), color));
+        self.painter.extend(dashed(points, pattern, width.points(self.tokens, self.ppp()), color, self.painter.clip_rect()));
     }
 
     /// Paints marching ants along `points`, shifted `phase` points; see [`marching_ants`].

@@ -425,9 +425,24 @@ fn area_sizes(mut sizes: DockSizes, config: &DockConfig) -> DockSizes {
     sizes
 }
 
+/// A proposed rect for an in-app floating window sized by its content.
+struct Fit<P> {
+    /// The id of the window that was measured.
+    window: u64,
+    /// The panel that identifies the window for the move action.
+    panel: P,
+    /// The rect at the measured size.
+    rect: Rect,
+    /// The edge the window keeps to.
+    edge: Option<DockEdge>,
+}
+
 /// What the area collects while it shows its parts.
 struct Report<P> {
     actions: Vec<Action<P>>,
+    /// The proposed rect changes for in-app windows sized by their content ([`shown_size_edit`]), applied before
+    /// `actions` so a drop that moves a panel elsewhere leaves the edit with the window it measured.
+    fitted: Vec<Fit<P>>,
     events: Vec<DockEvent<P>>,
     pressed: Option<P>,
     picked: Option<P>,
@@ -734,6 +749,7 @@ enum HostPart {
     Body,
     Footer,
     RailFooter,
+    Strip,
     View,
 }
 
@@ -924,6 +940,8 @@ struct Passed<P> {
     geometry: Vec<Action<P>>,
     /// The pass's other actions: as `show_area` proposes them, then the ones the workspace took.
     actions: Vec<Action<P>>,
+    /// The proposed fits at the start of `actions`, checked against the installed workspace.
+    fitted: Vec<Fit<P>>,
     events: Vec<DockEvent<P>>,
     focused: Option<P>,
     pressed: Option<P>,
@@ -1224,16 +1242,26 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
                 };
                 let proposed = std::mem::take(&mut result.actions);
                 let applied = apply_actions(body, workspace, before, specs, locked, (&label, id), proposed);
+                // Repaint when the measured window holds its proposed rect after the binding's checks and the pass's other actions.
+                if applied.installed.as_ref().is_some_and(|installed| {
+                    result
+                        .fitted
+                        .iter()
+                        .any(|fit| installed.layout().floating.iter().any(|window| window.id == fit.window && window.rect == fit.rect))
+                }) {
+                    ctx.request_repaint();
+                }
                 result.actions = applied.actions;
                 result.edit.extend(applied.edit);
             }
             passed = Some(result);
         });
         let requested = close_requests::<P>(&ctx);
-        let Passed { geometry, actions, events, focused, pressed, picked, edit, space, columns, windows, files, window_events, sources } = passed
-            .unwrap_or_else(|| Passed {
+        let Passed { geometry, actions, fitted: _, events, focused, pressed, picked, edit, space, columns, windows, files, window_events, sources } =
+            passed.unwrap_or_else(|| Passed {
                 geometry: Vec::new(),
                 actions: Vec::new(),
+                fitted: Vec::new(),
                 events: Vec::new(),
                 focused: None,
                 pressed: None,
@@ -1278,6 +1306,9 @@ impl<'a, P: Clone + Eq + Hash + Debug + Send + Sync + 'static> DockArea<'a, P> {
 struct Applied<P> {
     actions: Vec<Action<P>>,
     edit: Option<EditEvent<Arc<Workspace<P>>>>,
+    /// The workspace read back after a successful binding write, including any changes the binding made.
+    /// A given workspace leaves installation to the host and returns `None` here.
+    installed: Option<Arc<Workspace<P>>>,
 }
 
 /// Applies `proposed` after this pass's geometry edits. Permissions come from `specs`, narrowed when `locked`.
@@ -1304,15 +1335,18 @@ fn apply_actions<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         }
     }
     if actions.is_empty() {
-        return Applied { actions, edit: None };
+        return Applied { actions, edit: None, installed: None };
     }
     let edit = EditEvent::set(Mixed::Same(Arc::clone(&before)), Arc::new(next), Arc::from(label.as_str()), None);
-    if workspace.write(body, &edit)
+    let installed = if workspace.write(body, &edit)
         && let Some(Mixed::Same(installed)) = workspace.read(body)
     {
         before.acknowledge_native_changes(&installed, Some(dock.value()));
-    }
-    Applied { actions, edit: Some(edit) }
+        Some(installed)
+    } else {
+        None
+    };
+    Applied { actions, edit: Some(edit), installed }
 }
 
 /// What the pattern gives one pass.
@@ -1434,6 +1468,7 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
         panels: &host,
         report: Report {
             actions: Vec::new(),
+            fitted: Vec::new(),
             events: Vec::new(),
             pressed: None,
             picked: None,
@@ -1609,7 +1644,13 @@ fn show_area<P: Clone + Eq + Hash + Debug + Send + Sync + 'static>(
     *body.memory::<AreaMemory<P>>() = memory;
     Passed {
         geometry,
-        actions: report.actions,
+        actions: report
+            .fitted
+            .iter()
+            .map(|fit| Action::move_floating_with_edge(fit.panel.clone(), fit.rect, fit.edge))
+            .chain(report.actions)
+            .collect(),
+        fitted: report.fitted,
         events: report.events,
         focused,
         pressed: report.pressed,
@@ -2095,6 +2136,8 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 GroupParts { titles, hosted, menu, tab, states }
             })
         };
+        // A flyout's Float button floats the shown panel where the flyout is, as far as the panel may float.
+        let floats_out = scene.permissions(shown).movable && scene.permissions(shown).floatable;
         // The host's key of each source the group emits (its tabs and its bar), asked while the group reports its nodes:
         // the borrow lasts the call, never across the header hook, which borrows the host mutably.
         let source_key = |kind: &SourceKind<P>| panels.borrow().source_key(kind);
@@ -2133,6 +2176,9 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             if look.in_window {
                 group = group.in_window();
             }
+            if look.flyout && floats_out {
+                group = group.float_button();
+            }
             if scene.config.current_outline && scene.current_panel == Some(&members[at]) {
                 group = group.current();
             }
@@ -2153,6 +2199,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 group = group.footer(move |ui, body| {
                     scene.hosted(&members[at], HostPart::Footer, ui, |ui| panels.borrow_mut().footer(&members[at], ui, body))
                 });
+            }
+            if spec.strip && !minimized {
+                group = group
+                    .strip(move |ui, body| scene.hosted(&members[at], HostPart::Strip, ui, |ui| panels.borrow_mut().strip(&members[at], ui, body)));
             }
             if scene.config.tab_close_buttons {
                 group = group.closable();
@@ -2378,6 +2428,12 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             });
         }
         self.report.actions.extend(torn);
+        // The Float button of a flyout's group: the shown panel floats at the flyout's rect, and the flyout closes.
+        if output.float && floats_out {
+            self.report.actions.push(Action::float(shown.clone(), rect));
+            let label = Arc::from(body.words::<DockWords>().float_panel.as_str());
+            self.report.flyout.push(EditEvent::set(Mixed::Same(Some(shown.clone())), None, label, None));
+        }
         None
     }
 
@@ -3060,6 +3116,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .mode(mode)
                     .tab_look(scene.config.tab_look)
                     .framed(scene.config.flush_docks && !in_window)
+                    .pointer_keeps_focus(scene.config.flyout_pointer_keeps_focus)
                     .icon_menu(&icon_rows);
                 let shown = if scene.config.tab_context_menu && !in_window { shown.icon_menu_after(&icon_after) } else { shown };
                 // The rail look is a docked rail's, as `framed` and the rail mode are: a floating window's icons keep
@@ -3308,7 +3365,10 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// bottom the fewest whose content fits the height, and the window keeps its place; a drag of its left side keeps
     /// its right edge. An OS window takes that rect at once ([`native::place`]); the app runs its grips, so the OS
     /// sizes it no other way. An OS window that is not yet at a recorded place opens at that size inside the work area
-    /// of its monitor, and one taller than the work area first wraps to the fewest steps whose content fits it.
+    /// of its monitor, and one taller than the work area first wraps to the fewest steps whose content fits it. A
+    /// resize of an in-app window records the rect of the steps it sets. An in-app window at rest whose rect holds
+    /// another size than the one it shows at records the shown size at its rect's place (`Action::MoveFloating`) when
+    /// it shows every panel it holds and all of them may move. Its move and its drop outline then take that size.
     fn windows(
         &mut self,
         ui: &mut Ui,
@@ -3522,15 +3582,29 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 if change.phase == GesturePhase::Commit && output.collapsed_width.is_none() {
                     (change.rect, keeps) = shape.dropped(change.rect, scene.bounds, scene.rtl);
                 }
-                // The window keeps the place of its steps; its size is the steps' own, whatever the rect keeps.
+                // The window records the place and the size of its steps.
                 if let Some(rect) = resized {
-                    change.rect = Rect::from_min_size(rect.min, opening.rect.size());
+                    change.rect = rect;
                 }
                 if change.phase == GesturePhase::Commit {
                     self.report.events.push(DockEvent::FloatPlaced { panel: anchor.clone(), rect: change.rect });
                 }
                 moved = Some((anchor.clone(), change, keeps));
             }
+            // A fit records the shown size of an in-app window at rest when it shows every panel it holds and every
+            // panel may move.
+            let at_rest = output.placed.is_none() && !output.moving && began.is_none() && continued.is_none();
+            let fitted = shape.fitted.filter(|_| {
+                at_rest
+                    && opening.spec.is_none()
+                    && scene
+                        .unpruned
+                        .floating
+                        .iter()
+                        .find(|held| held.id == window.id)
+                        .is_some_and(|held| held.panels().eq(window.panels()) && held.panels().all(|panel| scene.permissions(panel).movable))
+            });
+            self.report.fitted.extend(shown_size_edit(window, &anchor, &opening, (fitted, chrome)));
             // The sides of a collapsed window set its column's width, as a docked collapsed column's inner edge does.
             if let Some(width) = output.collapsed_width {
                 let work = ColumnWork { iconic: None, picked: None, icon_picked: None, resized: Vec::new(), width: Some(width), flyout: None };
@@ -3576,6 +3650,18 @@ fn split_changes<P>(from: &Node<P>, to: &Node<P>) -> Vec<(Vec<bool>, SplitSize)>
     let mut out = Vec::new();
     walk(from, to, &mut Vec::new(), &mut out);
     out
+}
+
+/// The fit that records the size an in-app floating window shows at, when the rect it opened at (`opening`) holds
+/// another size: a new or copied window's rect, or one whose content grew or shrank. The window keeps its place and
+/// edge, and takes `fitted`, its content's size, with its `chrome` above it. The caller supplies `fitted` for a window
+/// at rest that shows every panel it holds and whose panels may all move. The move of its title row and the outline
+/// of its drop then take that rect. Returns `None` for an OS window, one waiting to open as one, one without a
+/// `fitted` size, and one whose rect is within half a point of that size.
+fn shown_size_edit<P: Clone>(window: &Floating<P>, panel: &P, opening: &native::Opening, (fitted, chrome): (Option<Vec2>, f32)) -> Option<Fit<P>> {
+    let size = fitted.filter(|_| opening.spec.is_none() && !opening.waits)? + Vec2::new(0.0, chrome);
+    let differs = (opening.rect.size() - size).abs().max_elem() > 0.5;
+    differs.then(|| Fit { window: window.id, panel: panel.clone(), rect: Rect::from_min_size(opening.rect.min, size), edge: window.edge })
 }
 
 /// The workspace `current` with the window of the gesture `held` back at the rect and edge the gesture began with,

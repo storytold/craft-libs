@@ -4,6 +4,37 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-scraft-format: a basic folder track kind
+
+- `TrackKind::BasicFolder`: a folder that groups tracks with no audio path (no bus, fader, inserts, sends or meter).
+  New `TrackKind::is_folder()` is true for both folder kinds; `Track::is_folder()` uses it (craft-libs#7265).
+- A session holding a basic folder declares `format_version` 4, so readers up to v3 refuse it with
+  `SessionError::Version`. Existing v1 through v3 requirements are unchanged for sessions without a basic folder.
+- Breaking: `TrackKind` gains a variant, so exhaustive matches on it need an arm, and `TrackKind::ALL` changes type
+  from `[TrackKind; 8]` to `[TrackKind; 9]`. `Track::is_folder()` is now also true for a basic folder, so a caller
+  that took it to mean a routing folder (one with a bus) must check `kind == TrackKind::Folder`. Affected app:
+  SoundCraft (one exhaustive match in `crates/ui-egui/src/mix_window.rs`; `TrackKind::ALL` feeds its New Tracks
+  dialog).
+
+### craft-ui-contract: a dialog's OS window is owned by the window it was opened from
+
+- A dialog shown in its own OS window names the viewport it was opened from as its owner (egui
+  `ViewportBuilder::with_owner`), and an app-modal one asks for `with_modal`. On Windows the dialog stays
+  above that window, minimizes with it and has no taskbar or Alt-Tab entry of its own, and an app-modal
+  dialog disables the window while it is shown. Other platforms are unchanged.
+
+### craft-draw: a placement menu for Free Transform, and a menu that opens upward
+
+- New `TransformSession::placement_menu` and `has_placement_menu`, off by default, so existing sessions keep the mode
+  menu. With it on, the box's right-click menu lists Place, Cancel, the modes without Free Transform, Rotate Object,
+  the rotations, Warp with its split rows, Convert Warp Anchor Point, Toggle Guides and the flips, greyed by phase, and
+  opens upward from the pointer. Place reports the new `ApplyBy::Menu` and Cancel a discard, so the app commits or
+  discards as for Enter and Escape. New `TransformChoice` variants and `TransformMenuWords` rows for the new entries
+  (storytold/photocraft#16732).
+- `craft-ui-widgets`: new `Menu::side`, so a menu can prefer to hang above its anchor; a right-click menu with
+  `Side::Above` has its bottom edge flush at the pointer, and opens below only when that side alone holds it. Menus
+  keep opening below by default.
+
 ### craft-gcode
 
 - `Writer::scan_line` writes one scan line of a sweep or raster pass: a rapid start followed by
@@ -28,6 +59,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
   families as before. New `FontScript::of_language` names that script for a language code (Chinese, Japanese, Korean,
   Thai and the Indic scripts the picker reads); a language written in Latin has none, so its list is unchanged. New
   `FamilyRow::language_group` marks the group's rows for apps that draw their own list (storytold/photocraft#15305).
+
+### craft-font-manager and craft-font-catalog: samples of very large font files
+
+- The font picker and the panel draw a sample in a face whose file is larger than 8 MiB from a cut of the face that
+  holds only the sample's characters, so a CJK collection of hundreds of megabytes costs the registry a few kilobytes
+  per sample. A cut reads only the face's own tables into memory, on the registry's background loader, and drops them
+  once it is made. A new sample whose characters the face's last ready cut holds is drawn from that cut at once, and
+  while the cut for a sample with other characters loads the face keeps drawing the text it drew before, so typing a
+  sample never blanks it (the face remembers its last cut in the context's new `FacesCx::faces_state`). The cuts are
+  made with `craft-font-subset` (HarfBuzz, compiled from C++), which craft-font-manager builds only with its new
+  `subset` feature (facade: `font-manager-subset`); `ui` does not turn it on. On the web and in builds without
+  `subset`, faces of files up to 48 MiB are drawn whole and larger ones are not drawn (storytold/craft-libs#9484).
+- A face's registry key carries its file's revision, so a font file saved again is drawn from its new contents once
+  the catalog has read it again.
+- New `Catalog::load_single`: a face as a single font in bytes of its own. For a face of a file it reads only the
+  face's table directory and tables, at most 512 MiB, without waiting on a FIFO, and refuses a file that
+  changes meanwhile; a suitcase font's face and a face added as bytes load as `Catalog::load` loads them. New
+  `read_single_face` does the same for a font file and face index the catalog doesn't list. New
+  `FaceInfo::file_revision`: a number that changes when the face's file is saved again.
 
 ### craft-ui-canvas: a raster display that samples without filtering
 
@@ -206,6 +256,15 @@ even when the embedding binary disables defaults.
   stack has it. `Regular` draws the title and its `*` in the label's semibold face at the label's size, and the strip
   widens the tabs to fit. An app can offer it as a preference. Large tabs and the other document tab looks are
   unaffected.
+
+### egui pin on egui's next branch; right-to-left menus align their items to the right
+
+- Repinned egui at `58dd45e6ca9dad66a23207499769e4b8c76fbee0`, the merge of storytold/egui#127 into egui's `next`
+  branch, matching `craft::egui_fork::REV`. The previous pin, `2d57eb58`, was the head of #127's branch and is in this
+  one. The new pin also brings storytold/egui#82: with `Style::right_to_left`, menus (`Popup::menu`, submenus, context
+  menus and combo box lists) align their items to the right and stay as wide as their contents, and a button's
+  `shortcut_text` goes to the left while `left_text` and `right_text` keep their sides. Left-to-right menus are
+  unchanged. storytold/egui#128 changes only documentation comments. The winit pin does not change.
 
 ### Font tags that break the OpenType tag rules no longer panic
 

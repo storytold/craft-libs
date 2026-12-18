@@ -59,6 +59,7 @@ pub use disc::{ColorDisc, ColorDiscOutput, ColorDiscStyle, ColorDiscWords, DiscH
 pub use droppers::{DropperButton, DropperButtonOutput, DropperKind, DropperMode, DropperTool};
 pub use eyedropper::{
     EyedropperBar, EyedropperBarOutput, EyedropperOptions, EyedropperPick, EyedropperRing, EyedropperTool, EyedropperWords, SampleSize, SampleSource,
+    eyedropper_cursor,
 };
 pub use harmony::{
     GuideCell, GuideCellAt, HarmonyCommand, HarmonyMenu, HarmonyMenuAction, HarmonyPanel, HarmonyPanelOutput, HarmonyPanelState, HarmonyPicked,
@@ -80,13 +81,13 @@ pub use panel::{
 };
 pub use picker::{
     ChannelRow, ChannelRowOutput, ChannelRule, ChannelUnit, ColorConstraint, ColorPicker, ColorPickerLayout, ColorPickerOutput, ColorPickerWords,
-    HeldInput, InkDecimals, PanelSession, PickedColor, ScreenPickGesture, SystemPanel, TrackRamp,
+    HeldInput, InkDecimals, PanelSession, PickedColor, ScreenPickGesture, ShownSpace, SystemPanel, TrackRamp,
 };
 pub use picker_dialog::{
     ColorPickerDialog, ColorPickerDialogLayout, ColorPickerDialogWords, ColorPickerMemory, ColorPickerResult, ColorPickerTab, PickedSwatch,
     PickerLibrary, PickerSwatches,
 };
-pub use popover::{ColorPopover, ColorPopoverOutput};
+pub use popover::{ColorPopover, ColorPopoverKind, ColorPopoverOutput};
 pub use profile_prompts::{ProfileAction, ProfileAnswer, ProfileMismatchDialog, ProfileMode, ProfileQuestion, ProfileStatus, ProfileWords};
 pub use ramp::{ColorRamp, ColorRampOutput, ColorRampStyle, ColorRampWords, Gamut, RampKind, RampPick, RampRecolor};
 pub use readout::{ChannelEdit, ColorReadout, ColorReadoutOutput, ColorReadoutWords, ReadoutChannel};

@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use craft_i18n::Folder;
 use craft_keymap::chord::{Platform, Trigger};
 use craft_keymap::command::CommandRef;
-use craft_keymap::keymap::{Binding, CommandDef, CommandKind, ConflictKind, Keymap, MAX_BINDINGS, Overrides};
+use craft_keymap::keymap::{Binding, CommandDef, CommandKind, ConflictKind, Keymap, Overrides};
 
 use crate::shortcuts::words::{Say, around_chord};
 use crate::shortcuts::{Area, Options};
@@ -99,12 +99,21 @@ pub(crate) struct Row {
     pub key: String,
     /// The translated label.
     pub label: String,
+    /// The command's optional glyph name.
+    pub icon: Option<String>,
+    /// The area-specific display rank, independent of catalog order.
+    pub order: Option<usize>,
     /// Translated path parts between the group header and the label, shown dim before it.
     pub prefix: Vec<String>,
     /// The shortcut column's bindings: single and double presses.
     pub chips: Vec<Chip>,
     /// The Hold column's bindings; empty while the keymap leaves holds out.
     pub hold_chips: Vec<Chip>,
+    /// The Mouse column's bindings ([`ClickCells::Column`](super::ClickCells::Column)); empty without the column, where
+    /// clicks are among `chips`.
+    pub click_chips: Vec<Chip>,
+    /// A pointer gesture ([`CommandKind::Gesture`]): only its Mouse cell records.
+    pub gesture: bool,
     /// Override texts that do not parse, as written.
     pub unparsed: Vec<String>,
     /// An overrides entry exists.
@@ -116,9 +125,10 @@ pub(crate) struct Row {
 }
 
 impl Row {
-    /// The command has [`MAX_BINDINGS`] bindings, holds counted: neither column takes another.
-    pub(crate) fn full(&self) -> bool {
-        self.chips.len() + self.hold_chips.len() >= MAX_BINDINGS
+    /// The command has `cap` bindings ([`Options::binding_cap`](super::Options::binding_cap)), holds and clicks
+    /// counted: no column takes another.
+    pub(crate) fn full(&self, cap: usize) -> bool {
+        self.chips.len() + self.hold_chips.len() + self.click_chips.len() >= cap
     }
 }
 
@@ -134,7 +144,7 @@ pub(crate) struct FixedLine {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Line {
     Header { name: String, collapsed: bool },
-    Row(Row),
+    Row(Box<Row>),
     Fixed(FixedLine),
 }
 
@@ -183,9 +193,17 @@ struct Key {
     platform: Platform,
     /// The keymap's holds: the switch changes the bindings without changing the overrides.
     holds: bool,
+    /// Each area's presentation, by id: its icons switch and its display order (the order function's address, which
+    /// tells one order function from another).
+    presentation: Vec<(&'static str, bool, Option<usize>)>,
 }
 
-/// The built lines, rebuilt only when the view, the keymap's overrides or its holds change.
+/// The areas' presentation settings, for [`Key::presentation`].
+fn presentation(options: &Options) -> Vec<(&'static str, bool, Option<usize>)> {
+    options.areas.iter().map(|a| (a.id, a.show_icons, a.order.map(|f| f as usize))).collect()
+}
+
+/// The built lines, rebuilt only when the view, the keymap's overrides or its holds, or an area's presentation change.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RowCache {
     key: Option<Key>,
@@ -204,6 +222,7 @@ impl RowCache {
                 && k.platform == keymap.platform()
                 && k.overrides == *keymap.overrides()
                 && k.holds == keymap.holds()
+                && k.presentation == presentation(options)
         });
         if !fresh {
             self.built = build(keymap, options, text, view);
@@ -217,6 +236,7 @@ impl RowCache {
                 overrides: keymap.overrides().clone(),
                 platform: keymap.platform(),
                 holds: keymap.holds(),
+                presentation: presentation(options),
             });
         }
         &self.built
@@ -430,6 +450,20 @@ impl Query {
     }
 }
 
+/// Count non-held triggers within tool groups to mark keys that cycle.
+fn tool_key_counts<'a>(keymap: &Keymap, catalog: &'a [CommandDef], bindings: &[Vec<Binding>]) -> HashMap<(Option<&'a str>, Trigger), usize> {
+    let platform = keymap.platform();
+    let mut counts = HashMap::new();
+    for (b, list) in catalog.iter().zip(bindings) {
+        if let CommandKind::Tool { group } = &b.kind {
+            for x in list.iter().filter(|x| !x.trigger.is_hold()) {
+                *counts.entry((group.as_deref().filter(|_| !keymap.shares_tool_keys()), x.trigger.effective(platform))).or_default() += 1;
+            }
+        }
+    }
+    counts
+}
+
 fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
     let platform = keymap.platform();
     let catalog = keymap.catalog();
@@ -451,21 +485,23 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
         build_fixed(keymap, options, text, view, &query, &mut built);
         return built;
     }
+    let selected_areas: Vec<_> = match view.area {
+        AreaId::App(id) => options.areas.iter().filter(|a| a.id == *id).collect(),
+        _ => Vec::new(),
+    };
+    let selected_area = selected_areas.first().copied();
+    let in_selected_area = |b: &CommandDef| match view.area {
+        AreaId::App(_) => selected_areas.iter().any(|a| (a.rows)(b)),
+        _ => in_area(view.area, b, options),
+    };
+    let order_fn = selected_area.and_then(|a| a.order);
+    let show_icons = selected_area.is_some_and(|a| a.show_icons);
     // An app's own entry that lists no catalog entry at all: its empty table says the category has none yet, which a
     // query that finds nothing does not. A built-in entry with no rows keeps today's message.
-    built.category_empty = matches!(view.area, AreaId::App(_)) && !listed(keymap, options).any(|b| in_area(view.area, b, options));
+    built.category_empty = matches!(view.area, AreaId::App(_)) && !listed(keymap, options).any(in_selected_area);
 
     let bindings: Vec<Vec<Binding>> = catalog.iter().map(|b| keymap.bindings(&b.command)).collect();
-    // How many tools of a group hold each effective trigger. A hold has no repeated press to cycle with, so holds
-    // are not counted.
-    let mut tool_keys: HashMap<(Option<&str>, Trigger), usize> = HashMap::new();
-    for (b, list) in catalog.iter().zip(&bindings) {
-        if let CommandKind::Tool { group } = &b.kind {
-            for x in list.iter().filter(|x| !x.trigger.is_hold()) {
-                *tool_keys.entry((group.as_deref().filter(|_| !keymap.shares_tool_keys()), x.trigger.effective(platform))).or_default() += 1;
-            }
-        }
-    }
+    let tool_keys = tool_key_counts(keymap, catalog, &bindings);
     let submenus = match view.area {
         AreaId::Menu(m) => listed(keymap, options).any(|b| top_menu(b) == Some(m.as_str()) && b.paths.first().is_some_and(|p| p.len() >= 3)),
         _ => false,
@@ -475,7 +511,7 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
     let mut groups: Vec<(u8, Option<String>, Vec<Row>)> = Vec::new();
     for (index, (b, list)) in catalog.iter().zip(&bindings).enumerate() {
         let hidden = options.visible.is_some_and(|f| !f(b));
-        if hidden || !in_area(view.area, b, options) || !query.matches(b, list, text, keymap.scopes(), platform) {
+        if hidden || !in_selected_area(b) || !query.matches(b, list, text, keymap.scopes(), platform) {
             continue;
         }
         let key = b.command.key();
@@ -490,7 +526,11 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
         if !keep {
             continue;
         }
-        let (rank, header, depth) = group(view.area, b, submenus, text, keymap.scopes());
+        let (mut rank, mut header, depth) = group(view.area, b, submenus, text, keymap.scopes());
+        if order_fn.is_some() {
+            rank = 0;
+            header = None;
+        }
         let path = b.paths.first().map(Vec::as_slice).unwrap_or_default();
         let prefix = path.get(depth..path.len().saturating_sub(1)).unwrap_or_default().iter().map(|s| text.segment(s).into_owned()).collect();
         let defaults = &b.defaults;
@@ -503,8 +543,11 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
             }
             Chip { binding: x.clone(), text: t, changed: !defaults.contains(x) }
         };
-        let chips = list.iter().filter(|x| !x.trigger.is_hold()).map(chip).collect();
+        let click_column = options.clicks == super::ClickCells::Column;
+        let chips = list.iter().filter(|x| !x.trigger.is_hold() && !(click_column && x.trigger.is_click())).map(chip).collect();
         let hold_chips = list.iter().filter(|x| x.trigger.is_hold()).map(chip).collect();
+        let click_chips = if click_column { list.iter().filter(|x| x.trigger.is_click()).map(chip).collect() } else { Vec::new() };
+        let gesture = b.kind.is_gesture();
         let cycles = match &b.kind {
             CommandKind::Tool { group } => list.iter().filter(|x| !x.trigger.is_hold()).any(|x| {
                 tool_keys.get(&(group.as_deref().filter(|_| !keymap.shares_tool_keys()), x.trigger.effective(platform))).is_some_and(|n| *n > 1)
@@ -512,8 +555,24 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
             _ => false,
         };
         let unparsed = keymap.unparsed_texts(&b.command).into_iter().map(str::to_owned).collect();
-        let row =
-            Row { index, command: b.command.clone(), key, label: text.command(b), prefix, chips, hold_chips, unparsed, changed, cycles, conflict };
+        let order = order_fn.and_then(|f| f(b));
+        let row = Row {
+            index,
+            command: b.command.clone(),
+            key,
+            label: text.command(b),
+            icon: if show_icons { b.icon.as_deref().map(str::to_owned) } else { None },
+            order,
+            prefix,
+            chips,
+            hold_chips,
+            click_chips,
+            gesture,
+            unparsed,
+            changed,
+            cycles,
+            conflict,
+        };
         match groups.iter_mut().find(|(r, h, _)| *r == rank && *h == header) {
             Some((_, _, rows)) => rows.push(row),
             None => groups.push((rank, header, vec![row])),
@@ -521,7 +580,9 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
     }
     groups.sort_by_key(|(rank, _, _)| *rank);
     for (_, header, mut rows) in groups {
-        if options.sort_by_label {
+        if order_fn.is_some() {
+            rows.sort_by_key(|r| (r.order.is_none(), r.order));
+        } else if options.sort_by_label {
             rows.sort_by_cached_key(|r| r.label.to_lowercase());
         }
         built.matches += rows.len();
@@ -530,7 +591,7 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
             built.lines.push(Line::Header { name, collapsed });
         }
         if !collapsed {
-            built.lines.extend(rows.into_iter().map(Line::Row));
+            built.lines.extend(rows.into_iter().map(|row| Line::Row(Box::new(row))));
         }
     }
     built

@@ -293,6 +293,9 @@ pub enum ItemRole {
     Appearance,
     /// The app's language chooser, a submenu.
     Language,
+    /// The row ending a menu that has rows the user hid, which shows them again
+    /// ([`crate::Customization::apply_showing`]): it stays last in its menu.
+    ShowAllMenuItems,
 }
 
 /// The items AppKit provides.

@@ -136,10 +136,12 @@ mod session_io_tests {
         };
         assert_eq!(written(&session), Some(1), "a plain managed WAV stays v1");
         session.sources[0].reference.external = true;
-        assert_eq!(written(&session), Some(u64::from(Session::FORMAT_VERSION)), "a linked source is v3 through the bounded writer");
+        assert_eq!(written(&session), Some(3), "a linked source is v3 through the bounded writer");
         session.sources[0].reference.external = false;
         session.sources[0].format = FileFormat::Mxf;
-        assert_eq!(written(&session), Some(u64::from(Session::FORMAT_VERSION)), "an MXF source is v3 through the bounded writer");
+        assert_eq!(written(&session), Some(3), "an MXF source is v3 through the bounded writer");
+        session.add_track(TrackKind::BasicFolder, ChannelFormat::Stereo, None);
+        assert_eq!(written(&session), Some(4), "a basic folder with MXF raises the bounded writer to v4");
     }
 
     #[test]
