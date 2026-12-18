@@ -6,7 +6,7 @@ use craft_host::target::Os;
 use craft_ui::contract::overlay::{Anchor, Place};
 use craft_ui::contract::{
     Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Edit as _, EditResponse, Mount, Overlay, Pointer as _, Props as _, Role,
-    Show as _, ShowContainer as _, Sizing,
+    Show as _, ShowContainer as _, Sizing, reset_scroll,
 };
 use craft_ui::runtime::env::{RootEnv, WheelSpeed};
 use craft_ui::style::StyleCx;
@@ -49,6 +49,40 @@ fn a_press_arms_a_gated_taker_until_the_pointer_leaves() {
     frames.frame(vec![pointer::moved(Pos2::new(300.0, 300.0))], &mut show_frame);
     frames.frame(vec![pointer::wheel(-30.0)], &mut show_frame);
     assert_eq!(read.get(), (scroll, None), "once the pointer leaves, the panel takes it again");
+}
+
+/// A held press keeps the wheel wherever the pointer goes, until its release: a turn that comes after the release in
+/// the same pass goes by position, as one in a later pass does.
+#[trial]
+fn a_held_press_keeps_the_wheel_only_until_its_release_in_the_pass() {
+    let held = ProbeRoot::id("held_press");
+    let region = Id::unique("held_press_region");
+    let held_rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0));
+    let region_rect = Rect::from_min_size(Pos2::new(250.0, 0.0), Vec2::new(150.0, 400.0));
+    let probe = ProbeRoot::new("held_press", held_rect, Sense::CLICK | Sense::DRAG);
+    let read = Cell::new((None, None));
+    let mut show_frame = |ui: &mut Ui| {
+        show(ui, std::slice::from_ref(&probe));
+        register(ui.ctx(), WheelTaker::new(held, held_rect).vertical(true));
+        register(ui.ctx(), WheelTaker::new(region, region_rect).vertical(true).scrolls(true));
+        read.set((take(ui.ctx(), held), take(ui.ctx(), region)));
+    };
+    let (on_held, beside) = (held_rect.center(), region_rect.center());
+    let scroll = Some(Vec2::new(0.0, -30.0));
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show_frame);
+    let mut turn = |last: Vec<Event>| {
+        frames.advance(GESTURE_GAP);
+        frames.frame(vec![pointer::moved(on_held)], &mut show_frame);
+        frames.frame(vec![pointer::press(on_held)], &mut show_frame);
+        frames.frame(vec![pointer::moved(beside)], &mut show_frame);
+        frames.frame(last, &mut show_frame);
+        read.get()
+    };
+    let before = turn(vec![pointer::wheel(-30.0), pointer::release(beside)]);
+    assert_eq!(before, (scroll, None), "a turn before the release is the held press's, away from it");
+    let after = turn(vec![pointer::release(beside), pointer::wheel(-30.0)]);
+    assert_eq!(after, (None, scroll), "a turn after the release goes to what the pointer is over");
 }
 
 /// A leaf over a `u8` binding the wheel steps: a bound value control that declares the wheel in its sense.
@@ -178,6 +212,57 @@ fn pointer_scoped_field_wheel_scrolls_the_panel_outside_the_focused_field() {
     assert_eq!(read.get(), (true, false), "the panel scrolls when the pointer is outside the focused field");
 }
 
+/// #4078: a dialog that opens with the focus on its first field does not hand that field the wheel over the rest of
+/// its body, so scrolling the body does not change the number. A field the user chose keeps the wheel everywhere.
+#[trial]
+fn a_field_focused_by_its_dialog_opening_takes_the_wheel_only_under_the_pointer() {
+    use craft_behavior::Input;
+    use craft_ui::runtime::focus::{FocusPolicy, FocusTarget, KeyUse, request};
+    use craft_ui::testing::focus::{Stop, egui_focused, named_id, pop_scope, push_scope, register_stop, widget};
+
+    let body = named_id("opening_dialog_body");
+    let field = named_id("opening_dialog_field");
+    let other = named_id("opening_dialog_other");
+    let field_rect = Cell::new(Rect::NOTHING);
+    let body_rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0));
+    let read = Cell::new((false, false));
+    let mut show_frame = |ui: &mut Ui| {
+        push_scope(ui.ctx(), named_id("opening_dialog"), FocusPolicy::DIALOG, None);
+        field_rect.set(widget(ui, field));
+        register_stop(ui.ctx(), Stop::new(field, KeyUse::of(Input::Pointer)).text());
+        widget(ui, other);
+        register_stop(ui.ctx(), Stop::new(other, KeyUse::of(Input::Pointer)));
+        pop_scope(ui.ctx());
+        register(ui.ctx(), WheelTaker::new(body, body_rect).vertical(true).scrolls(true));
+        register(ui.ctx(), WheelTaker::new(field, field_rect.get()).vertical(true).value(true).field(true).gated(true));
+        let moved = |owner| take_share(ui.ctx(), owner).is_some_and(|share| share.scroll.y != 0.0);
+        read.set((moved(body), moved(field)));
+    };
+    let mut frames = Frames::new();
+    frames.idle(3, &mut show_frame);
+    assert_eq!(egui_focused(&frames.ctx), Some(field), "the dialog opens with the focus on its field");
+    let away = Pos2::new(300.0, 300.0);
+    assert!(!field_rect.get().contains(away), "the pointer is over the body, away from the field");
+    frames.frame(vec![pointer::moved(away)], &mut show_frame);
+    frames.frame(vec![pointer::wheel(-30.0)], &mut show_frame);
+    assert_eq!(read.get(), (true, false), "away from the field the wheel scrolls the body");
+
+    frames.advance(GESTURE_GAP);
+    frames.frame(vec![pointer::moved(field_rect.get().center())], &mut show_frame);
+    frames.frame(vec![pointer::wheel(-30.0)], &mut show_frame);
+    assert_eq!(read.get(), (false, true), "over the field the wheel steps it");
+
+    frames.advance(GESTURE_GAP);
+    // The user moves the focus off the field and back, as Tab and Shift+Tab do.
+    request(&frames.ctx, FocusTarget::Id(other));
+    frames.frame(Vec::new(), &mut show_frame);
+    request(&frames.ctx, FocusTarget::Id(field));
+    frames.frame(vec![pointer::moved(away)], &mut show_frame);
+    assert_eq!(egui_focused(&frames.ctx), Some(field), "the focus is back on the field");
+    frames.frame(vec![pointer::wheel(-30.0)], &mut show_frame);
+    assert_eq!(read.get(), (false, true), "a field the user moved the focus to keeps the wheel away from it");
+}
+
 /// A wheel event of `delta` in `unit` with `modifiers`, in device phase `phase`.
 fn wheel_event(unit: MouseWheelUnit, delta: Vec2, phase: TouchPhase, modifiers: Modifiers) -> Event {
     Event::MouseWheel { unit, delta, phase, modifiers, source: MouseWheelSource::Wheel }
@@ -240,6 +325,41 @@ fn a_fractional_ctrl_wheel_is_a_pinch_and_a_whole_notch_stays_a_scroll() {
         let unfolded = step(&mut fixture, vec![ctrl_lines(0.4)]);
         assert!(scrolled(&unfolded), "{os:?}: with `ctrl_wheel_pinch` off a fractional Ctrl+wheel is a wheel event: {unfolded:?}");
     }
+}
+
+/// The zoom share carries its motion in points too: a Ctrl+wheel notch at the line speed the scroll share uses, a
+/// trackpad's point event as the points it sent, so a taker that sizes by the wheel reads one rate on every target.
+#[trial]
+fn a_wheel_that_zooms_carries_its_motion_in_points() {
+    let ctrl = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let shares = Rc::clone(&seen);
+    let view = Id::unique("zoom_points_view");
+    let mut fixture = Fixture::new(move |ui| {
+        register(ui.ctx(), WheelTaker::new(view, Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0))).vertical(true).zoom(true));
+        shares.borrow_mut().extend(take_share(ui.ctx(), view));
+    });
+    fixture.os(Os::Windows);
+    fixture.settle();
+    fixture.frame(vec![pointer::moved(Pos2::new(200.0, 150.0))]);
+    seen.borrow_mut().clear();
+    let line = fixture.ctx().options(|options| options.input_options.line_scroll_speed);
+    let near = |a: Vec2, b: Vec2| (a - b).length() < 1e-3;
+
+    fixture.frame(vec![wheel_event(MouseWheelUnit::Line, Vec2::new(0.0, 1.0), TouchPhase::Move, ctrl)]);
+    let notch = std::mem::take(&mut *seen.borrow_mut());
+    assert!(notch.len() == 1 && near(notch[0].zoom_points, notch[0].zoom_lines * line), "a notch counts its lines at the line speed: {notch:?}");
+    assert!(notch[0].zoom_points.y > notch[0].zoom_lines.y, "a line is more than a point: {notch:?}");
+
+    fixture.advance(1.0);
+    fixture.frame(vec![wheel_event(MouseWheelUnit::Point, Vec2::new(0.0, 12.0), TouchPhase::Move, ctrl)]);
+    let points = std::mem::take(&mut *seen.borrow_mut());
+    assert!(points.len() == 1 && near(points[0].zoom_points, Vec2::new(0.0, 12.0)), "a point event zooms by the points it sent: {points:?}");
+
+    fixture.advance(1.0);
+    fixture.frame(vec![pointer::wheel_lines(1.0)]);
+    let plain = std::mem::take(&mut *seen.borrow_mut());
+    assert!(plain.iter().all(|share| share.zoom_points == Vec2::ZERO), "a wheel without the modifier zooms by nothing: {plain:?}");
 }
 
 #[trial]
@@ -818,7 +938,7 @@ fn an_app_modal_mark_on_an_end_share_does_not_mark_the_next_gesture() {
 /// the field, which received nothing, does not.
 #[trial]
 fn a_scroll_owner_inside_a_focused_field_marks_the_gesture_in_the_fields_place() {
-    for field_marks in [true, false] {
+    for (field_marks, reset) in [(true, false), (false, false), (false, true)] {
         let text = Id::unique("stand_in_text");
         let field = Cell::new(Id::NULL);
         let field_rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0));
@@ -831,6 +951,10 @@ fn a_scroll_owner_inside_a_focused_field_marks_the_gesture_in_the_fields_place()
             field.set(Probe::new(&seen).size(field_rect.size()).sense(Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS).show(ui).id);
             register(ui.ctx(), WheelTaker::new(field.get(), field_rect).vertical(true).field(true));
             register(ui.ctx(), WheelTaker::new(text, text_rect).vertical(true).scrolls(true));
+            if reset && marking.replace(false) {
+                reset_scroll(ui.ctx(), text);
+                craft_ui::runtime::wheel::mark_modal(ui.ctx(), text);
+            }
             if take_share(ui.ctx(), field.get()).is_some() {
                 field_shares.set(field_shares.get() + 1);
             }
@@ -848,12 +972,16 @@ fn a_scroll_owner_inside_a_focused_field_marks_the_gesture_in_the_fields_place()
         marking.set(true);
         frames.frame(vec![pointer::wheel(-30.0)], &mut show_frame);
         marking.set(false);
-        let first = last.take().expect("the text inside the focused field takes the wheel");
-        assert!(!first.modal, "{first:?}");
+        let first = last.take();
+        if reset {
+            assert!(first.is_none(), "the reset removes the first share");
+        } else {
+            assert!(first.is_some_and(|share| !share.modal), "the first share reaches the text before its modal mark: {first:?}");
+        }
         frames.frame(vec![pointer::wheel(-30.0)], &mut show_frame);
         let next = last.take().expect("the text takes the rest of the gesture");
         assert_eq!(field_shares.get(), 0, "the field receives no share");
-        assert_eq!(next.modal, !field_marks, "field marks {field_marks}: {next:?}");
+        assert_eq!(next.modal, !field_marks && !reset, "field marks {field_marks}, reset {reset}: {next:?}");
     }
 }
 
@@ -1383,13 +1511,7 @@ fn speed_steps(os: Os, speed: WheelSpeed) -> [Took; 4] {
     frames.root(RootEnv::default().wheel_speed(speed));
     frames.idle(2, &mut show);
     frames.frame(vec![pointer::moved(at)], &mut show);
-    // egui reports Ctrl as `ctrl` and `command` off macOS, and Cmd as `mac_cmd` and `command` on it: egui's zoom
-    // modifier either way.
-    let zoom_mods = if os == Os::Mac {
-        Modifiers { mac_cmd: true, command: true, ..Modifiers::NONE }
-    } else {
-        Modifiers { ctrl: true, command: true, ..Modifiers::NONE }
-    };
+    let zoom_mods = craft_keymap::Mods::CMD.to_egui(os);
     let zoom_notch = wheel_event(MouseWheelUnit::Line, Vec2::new(0.0, 1.0), TouchPhase::Move, zoom_mods);
     let root = ViewportId::ROOT;
     let line = speed_step(&mut frames, root, vec![pointer::wheel_lines(-1.0)], &mut show, &rerun, &seen);

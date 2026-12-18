@@ -36,6 +36,8 @@ use crate::sources::{MAX_SOURCES_BYTES, SourceEntry, SourcesFile};
 use crate::verify::{VerifyError, is_font, sha256_hex, verify_font};
 use crate::{Conflict, UserSource};
 
+pub(crate) mod archive;
+use archive::{Archives, Wanted};
 mod os_fonts;
 mod sources;
 mod transaction;
@@ -271,6 +273,16 @@ pub struct Problem {
 
 /// A licence or NOTICE file's size and sha256, when the index has them. A format 1.0 index has
 /// neither for the licence: the size cap is then the only check.
+/// Appends the URLs `urls` doesn't have yet: an index's `{sha256}` template can name the preview
+/// service already asked.
+fn add_new(urls: &mut Vec<String>, more: Vec<String>) {
+    for u in more {
+        if !urls.contains(&u) {
+            urls.push(u);
+        }
+    }
+}
+
 fn check_license(file: Option<&LicenseFile>, bytes: &[u8]) -> Result<(), VerifyError> {
     match file {
         Some(f) if bytes.len() as u64 != f.size => Err(VerifyError::Size { expected: f.size, actual: bytes.len() as u64 }),
@@ -457,13 +469,11 @@ impl FontStore {
         let total: u64 = wanted.iter().map(|f| f.size).sum();
         let mut done_before = 0u64;
         let mut staged: Vec<(String, PathBuf)> = Vec::new();
+        let mut archives = Archives::new();
         for (i, file) in wanted.iter().enumerate() {
             let mut on_bytes = |n: u64| progress(Progress { file: i, files: wanted.len(), done: done_before + n, total });
-            let check = |bytes: &[u8]| verify_font(file, bytes);
-            let mut urls = self.mirror_urls(family, "files", &file.sha256);
-            let mirrors = urls.len();
-            urls.extend(index.file_urls(family, file));
-            let bytes = self.fetch(&urls, mirrors, file.size, file.file_name(), cancel, &mut on_bytes, &check)?;
+            let bytes =
+                self.fetch_or_unpack(&self.font_wanted(index, family, file), &mut archives, cancel, &mut on_bytes, &|b| verify_font(file, b))?;
             done_before += file.size;
             staged.push((file.file_name().to_string(), stage.write(file.file_name(), &bytes)?));
         }
@@ -475,8 +485,10 @@ impl FontStore {
             // Without a sha256 there is no mirror address.
             let mut urls = family.license_file.as_ref().map(|f| self.mirror_urls(family, "licences", &f.sha256)).unwrap_or_default();
             let mirrors = urls.len();
-            urls.extend(index.license_urls(family));
-            let bytes = self.fetch(&urls, mirrors, max, name, cancel, &mut |_| {}, &check)?;
+            add_new(&mut urls, index.license_urls(family));
+            let archive = family.license_file.as_ref().and_then(|f| f.archive.as_ref());
+            let want = Wanted { urls, mirrors, max, what: name, archive };
+            let bytes = self.fetch_or_unpack(&want, &mut archives, cancel, &mut |_| {}, &check)?;
             staged.push((name.to_string(), stage.write(name, &bytes)?));
         }
         if cancel.is_cancelled() {
@@ -507,6 +519,38 @@ impl FontStore {
         result
     }
 
+    /// The bytes of `files` of `family`, in order, each checked as an install checks it (size,
+    /// sha256, faces), without installing them: from the preview service, the index's URLs, or the
+    /// archive a file is in. `progress` gets the bytes done of all the files. Every file comes, or
+    /// the call fails.
+    pub fn download_files(
+        &self,
+        index: &Index,
+        family: &Family,
+        files: &[&FontFile],
+        cancel: &Cancel,
+        progress: &mut dyn FnMut(u64),
+    ) -> Result<Vec<Vec<u8>>, Error> {
+        self.require_network()?;
+        let mut archives = Archives::new();
+        let mut done = 0u64;
+        let mut out = Vec::with_capacity(files.len());
+        for file in files {
+            let mut on_bytes = |n: u64| progress(done.saturating_add(n));
+            out.push(self.fetch_or_unpack(&self.font_wanted(index, family, file), &mut archives, cancel, &mut on_bytes, &|b| verify_font(file, b))?);
+            done = done.saturating_add(file.size);
+        }
+        Ok(out)
+    }
+
+    /// Where a font file comes from: the preview service, then the index's URLs, then its archive.
+    fn font_wanted<'a>(&self, index: &Index, family: &Family, file: &'a FontFile) -> Wanted<'a> {
+        let mut urls = self.mirror_urls(family, "files", &file.sha256);
+        let mirrors = urls.len();
+        add_new(&mut urls, index.file_urls(family, file));
+        Wanted { urls, mirrors, max: file.size, what: file.file_name(), archive: file.archive.as_ref() }
+    }
+
     /// The text of `family`'s licence or NOTICE file: the copy installed beside its fonts, else
     /// downloaded and checked like an install's licence, from the preview service first.
     /// `Ok(None)` when the family has no such file.
@@ -528,8 +572,9 @@ impl FontStore {
         self.require_network()?;
         let mut all = file.map(|f| self.mirror_urls(family, "licences", &f.sha256)).unwrap_or_default();
         let mirrors = all.len();
-        all.extend(urls);
-        let bytes = self.fetch(&all, mirrors, max, name, cancel, &mut |_| {}, &|b| check_license(file, b))?;
+        add_new(&mut all, urls);
+        let want = Wanted { urls: all, mirrors, max, what: name, archive: file.and_then(|f| f.archive.as_ref()) };
+        let bytes = self.fetch_or_unpack(&want, &mut Archives::new(), cancel, &mut |_| {}, &|b| check_license(file, b))?;
         Ok(Some(text(&bytes)))
     }
 

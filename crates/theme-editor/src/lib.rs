@@ -1,38 +1,33 @@
-//! The theme workspace: the panels that explain a theme and its appearance. The host holds one [`ThemeWorkspace`],
-//! refreshes it for the theme on show and passes what it holds to the panels. The panels edit the workspace's pick
-//! and app sizes through bindings, and the Problems view reports the pick it makes.
+//! The theme editor's model: the editing sessions of themes and the document commands over them. The host holds one
+//! [`Sessions`] and opens a [`ThemeSession`] per document it shows (a built-in or library theme, or a theme file,
+//! [`SessionKey`]), sends the edits of its controls to the session, and runs the document commands ([`ThemeCommands`])
+//! through [`ThemeDocuments`], which asks its questions as data ([`DocumentDialog`]) for the host to show. The
+//! `drafts` feature keeps unsaved drafts across runs.
 
 #![warn(missing_docs)]
 
-pub(crate) mod browser;
-mod chip;
-pub(crate) mod detail;
-pub(crate) mod layer;
-pub(crate) mod problems;
-mod rows;
-#[cfg(feature = "suite")]
-pub(crate) mod stories;
-mod subject;
-mod words;
+mod document;
+#[cfg(feature = "drafts")]
+pub mod drafts;
+mod editing;
+mod info;
+mod listing;
+mod new_theme;
+mod session;
+mod stroke;
 
-pub use browser::TokenBrowser;
-pub use detail::TokenDetail;
-pub use layer::{AppLayerEditor, parse_sizes};
-pub use problems::{Problems, ProblemsOutput};
-pub use rows::Row;
-pub use subject::{Pick, ThemeSubject, ThemeWorkspace};
-pub use words::summary;
-
-/// The stories this crate registers for the integration binary.
-#[cfg(feature = "screen-testing")]
-pub mod testing {
-
-    #[cfg(feature = "suite")]
-    craft_ui::registry!();
-}
-
-#[cfg(test)]
-fn main() {
-    craft_ui::registry!();
-    craft_ui::testing::run(module_path!(), env!("CARGO_PKG_NAME"), &craft_ui::testing::Registry::of(&[register]));
-}
+pub use document::{
+    ConflictChoice, ConflictDialog, DocumentCx, DocumentDialog, DocumentsOutput, InfoDialog, NameAnswer, NameDialog, NewThemeDialog, Place,
+    SavesInFlight, StrokeDialog, THEME_EXTENSION, THEME_EXTENSIONS, ThemeCommands, ThemeDocuments, UnsavedDialog,
+};
+#[cfg(feature = "drafts")]
+pub use drafts::Drafts;
+pub use editing::{ReadOnly, Refusal};
+pub use info::InfoAnswer;
+pub use listing::{Held, ListedTheme, Synced, ThemeLibrary, ThemeList, ThemeOrigin};
+pub use new_theme::NewTheme;
+pub use session::{
+    Companion, CompanionEdit, CompanionFile, CompanionSource, Compound, EditRefused, SessionEdit, SessionKey, SessionStatus, Sessions, ThemeSession,
+    ThemeSource,
+};
+pub use stroke::{DEFAULT_STROKE_WIDTH, StrokeAnswer};

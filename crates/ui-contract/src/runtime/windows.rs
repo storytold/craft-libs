@@ -8,8 +8,11 @@ use crate::runtime::egui::input::{self as raw_input, RawInput};
 use crate::runtime::egui::{injected, pass, repaint, root, viewports};
 use crate::runtime::frame::PerViewport;
 use crate::runtime::ime;
+use crate::runtime::memory::{self, MemoryStage};
 use crate::runtime::overlay;
 use crate::runtime::pass_state;
+use crate::runtime::pending::{self, Job, Pending};
+use crate::style::AppIconArt;
 use craft_behavior::{Cursor, CursorIcon, CursorPriority};
 use craft_host::target::{Backend, Caps, EdgeInsets, Os, ShellInfo, WindowChrome, WindowKind, WindowState};
 use craft_window::desktop::Desktop;
@@ -18,6 +21,7 @@ use craft_window::policy::{Captions, Decision, Frame, LayoutWatch};
 use craft_window::restore::Store;
 use craft_window::system::{HeldButtons, WindowSystem};
 use egui::{Context, Id, Pos2, Rect, Vec2, ViewportId};
+use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 
 pub use crate::runtime::egui::injected::{InjectedPointer, Released};
@@ -47,15 +51,16 @@ pub(crate) use lift::{LiftOpen, LiftedButtons, begin_liftable, finish_lifted_inp
 #[doc(hidden)]
 pub use native::route_root;
 pub use native::{WindowAction, act, double_click_action};
+pub use placement::StandardRestart;
 use placement::record_placement;
 pub(crate) use shell::base_shell;
 #[doc(hidden)]
 pub use shell::os_of;
 #[doc(hidden)]
 pub use shell::shell_of;
-use shell::{refresh, window_info};
 #[cfg(feature = "testing")]
-pub(crate) use shell::{set_chrome, set_os};
+pub(crate) use shell::{has_machine_shell, set_chrome, set_machine_shell, set_os};
+use shell::{refresh, window_info};
 use spec::{AppState, chrome_of};
 pub use spec::{WindowLevel, WindowSpec};
 pub(crate) use viewport::{PopupOpen, ViewportOpen, close_popup, place_popup, show_popup, show_viewport, take_close_request, unplaced};
@@ -86,10 +91,21 @@ pub(crate) struct Shared {
     #[cfg(feature = "testing")]
     sent: Vec<(ViewportId, WindowAction)>,
     shell: Option<ShellInfo>,
+    /// The shell is the machine's own, as the testing fixtures install it, and no trial set an OS on it since.
+    #[cfg(feature = "testing")]
+    machine_shell: bool,
     /// The app id from `InstallSpec::app_id`, which every OS window carries; empty when the app set none.
     app_id: String,
+    /// The app's icon as the root's theme shows it ([`follow_app_icon`]).
+    app_icon: Option<Arc<AppIconArt>>,
+    /// Its window icon, which every OS window carries; `None` on macOS, where the bundle's icon stays. It stays the
+    /// last icon's while [`app_icon`](Self::app_icon)'s is being made.
+    window_icon: Option<Arc<egui::IconData>>,
+    /// Whether `app_icon`'s window icon is still being made on the context's jobs.
+    window_icon_due: bool,
     system: Option<Arc<dyn WindowSystem>>,
     store: Option<Arc<Mutex<Store>>>,
+    standard_restart: placement::RootStandardRestart,
     /// The system pointer read in `set_input`.
     system_pointer: Option<Pos2>,
     /// The same reading in physical desktop pixels, when the platform has them.
@@ -217,6 +233,8 @@ pub(crate) struct Record {
     buttons_down: Vec<egui::PointerButton>,
     /// The buttons whose releases the input hook added to the pass's events because the platform sent none.
     synthesized_releases: Vec<egui::PointerButton>,
+    /// This pass replayed a synthetic caption cancellation that owns numeric contact cleanup.
+    caption_numeric_cleanup: bool,
     /// The held keys the system reported down during their hold, each with the quiet frames in a row since in which it
     /// reported the key up ([`lost_key_releases`]).
     keys_seen_down: Vec<(egui::Key, u8)>,
@@ -263,19 +281,27 @@ pub(crate) struct Record {
     moved_pointer: Option<Pos2>,
     /// The `movable` flag last set on the OS window.
     movable_applied: Option<bool>,
-    /// Where a window `show_viewport` opened is as far as its caller knows: its outer top-left corner and inner size,
-    /// as its own pass last saw them, or as [`act`] last commanded. A caller that records the window's place records
-    /// this one, so a caller that follows the window places it here and sends it nothing.
+    /// The window's normal inner size and corner, from reports and geometry commands. Without an outer rect,
+    /// the report's inner origin is a fallback for geometry tracking.
     known: Option<Rect>,
     /// Whether the window's own pass last saw it minimized, maximized or full screen. Its own pass reads the window
-    /// now; the facts the root's input lists for it can be passes older (wordcraft#8838), so a known place taken from a
-    /// maximized window is never read as a normal window that moved.
+    /// before the root's listing may reflect that state.
     known_held: bool,
-    /// The place the window's own pass last saw. Where the platform tells no window position (Wayland) its corner is
-    /// the origin and its size is the pass's content rect's.
+    /// The latest position and size commands in this root frame. Child reports do not erase them.
+    queued_place: (Option<Pos2>, Option<Vec2>),
+    /// An explicit outer corner, retained until a later outer report moves it.
+    commanded_outer: Option<Pos2>,
+    /// The last normal place the window's own pass reported. On Wayland its corner is the origin and its size
+    /// comes from the pass's content rect.
     seen: Option<Rect>,
+    /// Whether that normal report supplied the outer rect.
+    seen_outer: bool,
+    /// Whether the window's own pass has reported geometry, including when it opened in a held state.
+    has_reported_place: bool,
     /// The smallest inner size its caller asks for, as the window's builder carries it.
     min_size: Option<Vec2>,
+    /// The largest inner size its caller asks for, as the window's builder carries it.
+    max_size: Option<Vec2>,
     /// For a popup window ([`show_popup`]) or a lifted layer's ([`lift_layer`]): the window its layer was opened from,
     /// while the layer shows.
     opener: Option<ViewportId>,
@@ -326,6 +352,12 @@ struct Geometry {
 }
 
 impl Record {
+    /// The known geometry with the latest commands queued in this root frame.
+    fn queued_geometry(&self) -> Option<Rect> {
+        let (pos, size) = self.queued_place;
+        self.known.map(|known| Rect::from_min_size(pos.unwrap_or(known.min), size.unwrap_or(known.size())))
+    }
+
     /// A window that shows no pixels is out of desktop hit testing and the tool-window keyboard cycle.
     fn is_hidden(&self) -> bool {
         self.hidden || self.opacity_yields_to_popup
@@ -371,6 +403,63 @@ pub(crate) fn cancel_to(ctx: &Context) -> Option<ViewportId> {
 /// Whether the app runs the move of `viewport`'s window (`Overlay::moved_by_app`).
 pub(crate) fn app_moves(ctx: &Context, viewport: ViewportId) -> bool {
     PerViewport::<Record>::with(ctx, viewport, |record| record.moved_by_app)
+}
+
+/// Keeps `icon`, the app's icon as the root's theme shows it (`EnvView::app_icon`), as the icon of the app's windows:
+/// on a change its window icon is made on the context's jobs, so a large master never decodes in a frame, and once it
+/// lands the root window takes it and every child window carries it from its next pass; the windows keep the last
+/// icon meanwhile. Called once per root pass; an unchanged icon whose window icon is made costs one pointer compare.
+/// macOS keeps the bundle's icon, which the system draws in its own style, and a windowless root has no window of its
+/// own.
+pub(crate) fn follow_app_icon(ctx: &Context, icon: Option<Arc<AppIconArt>>) {
+    let (same, due) = shared(ctx, |shared| {
+        let same = match (&shared.app_icon, &icon) {
+            (Some(held), Some(given)) => Arc::ptr_eq(held, given),
+            (None, None) => true,
+            _ => false,
+        };
+        (same, shared.window_icon_due)
+    });
+    if same && !due {
+        return;
+    }
+    if !same {
+        shared(ctx, |shared| shared.app_icon = icon.clone());
+    }
+    let shell = shell::base_shell(ctx);
+    let shown = shell.runtime == craft_host::target::Runtime::Native && shell.os != Os::Mac;
+    let window_icon = match icon.filter(|_| shown) {
+        None => None,
+        Some(art) => match made_window_icon(ctx, art) {
+            Some(made) => made,
+            None => {
+                shared(ctx, |shared| shared.window_icon_due = true);
+                return;
+            }
+        },
+    };
+    shared(ctx, |shared| {
+        shared.window_icon = window_icon.clone();
+        shared.window_icon_due = false;
+    });
+    if shown && !windowless_root(ctx) {
+        ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::Icon(window_icon));
+    }
+}
+
+/// The window icon of `art`, made by a job on the context's queue: `None` while the job runs.
+fn made_window_icon(ctx: &Context, art: Arc<AppIconArt>) -> Option<Option<Arc<egui::IconData>>> {
+    let base = memory::global("craft-window-icon", ());
+    let mut stage = MemoryStage::open(ctx, base);
+    let id = memory::sub(base, art.key());
+    let made = match pending::poll(&mut stage, id, || Job::new(move |_, _| Ok::<_, Infallible>(art.window_icon()))) {
+        Pending::Ready(icon) => Some(icon.clone()),
+        Pending::Failed(never) => match *never {},
+        Pending::Lost => Some(None),
+        Pending::Loading { .. } => None,
+    };
+    stage.write_back();
+    made
 }
 
 /// Called by `install`: keeps the shell, the app id, the OS services and the placement store.
@@ -589,9 +678,11 @@ fn size_changed(before: egui::Vec2, now: egui::Vec2) -> bool {
 /// touch contact, which egui makes from a touch or a pen on a touch screen or a pen tablet, is not released while the
 /// contact is down: the system's mouse button state does not include it. Reads only the raw input, the system's
 /// pointer, button and modifier state, the injected holds and the viewport's record. Returns whether it added an event.
-pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
+pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> (bool, bool) {
     let viewport = input.viewport_id;
-    replay_caption_events(ctx, viewport, input);
+    let caption = replay_caption_events(ctx, viewport, input);
+    // Overwrite on every input pass, including an empty replay, and only for its viewport.
+    PerViewport::<Record>::with(ctx, viewport, |record| record.caption_numeric_cleanup = caption.numeric_cleanup);
     let located = locate_wheel(ctx, input);
     let base = base_shell(ctx);
     let undecorated = base.caps.contains(Caps::OS_RESIZES_UNDECORATED) && window_info(ctx, viewport, &base).chrome == WindowChrome::Integrated;
@@ -605,8 +696,7 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
     if tracked.is_some()
         && let Some(command) = command
     {
-        let mac = base.os == Os::Mac;
-        let modifiers = egui::Modifiers { command, mac_cmd: command && mac, ctrl: command && !mac, ..egui::Modifiers::NONE };
+        let modifiers = craft_keymap::Mods { cmd: command, ..craft_keymap::Mods::NONE }.to_egui(base.os);
         input.events.push(egui::Event::ModifiersChanged(modifiers));
     }
     // Under a modal in another viewport the contact was followed before the key stage, on every event of the input.
@@ -717,12 +807,17 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
             repaint::request_of(ctx, ViewportId::ROOT);
         }
     }
-    released || located
+    (released || located, caption.pointed)
 }
 
 /// The buttons whose releases the input hook added to the running viewport's events in this pass.
 pub(crate) fn synthesized_releases(ctx: &Context) -> Vec<egui::PointerButton> {
     PerViewport::<Record>::with(ctx, pass::current_viewport(ctx), |record| record.synthesized_releases.clone())
+}
+
+/// Whether this pass's caption replay owns synthetic numeric contact cleanup.
+pub(crate) fn caption_numeric_cleanup(ctx: &Context) -> bool {
+    PerViewport::<Record>::with(ctx, pass::current_viewport(ctx), |record| record.caption_numeric_cleanup)
 }
 
 /// #1518: after the user switches back to a window, the platform sends no pointer move until the mouse moves, so a
@@ -767,6 +862,17 @@ pub(crate) fn is_document(ctx: &Context, viewport: ViewportId) -> bool {
 /// a modal in another viewport blocks it (the modal's window then comes forward with the window the user clicked).
 pub(crate) fn begin(ctx: &Context) {
     let viewport = pass::current_viewport(ctx);
+    let frame = pass::root_frame_nr(ctx);
+    // Every pass shares the root frame's output. Carry the last queued size into the next frame.
+    // Explicit moves already update the known corner, where a subsequent outer report can supersede them.
+    if viewport == ViewportId::ROOT && PerViewport::<Record>::with(ctx, viewport, |record| record.facts_frame != Some(frame)) {
+        PerViewport::<Record>::each(ctx, |record| {
+            if let (Some(known), Some(size)) = (record.known, record.queued_place.1) {
+                record.known = Some(Rect::from_min_size(known.min, size));
+            }
+            record.queued_place = (None, None);
+        });
+    }
     root::flush(ctx);
     // A viewport's first pass has no previous facts and is not a focus gain.
     let had_focus_before = PerViewport::<Record>::with(ctx, viewport, |record| record.facts.map(|facts| facts.focused));
@@ -775,7 +881,6 @@ pub(crate) fn begin(ctx: &Context) {
         facts.zoom = shared(ctx, |shared| shared.input_zoom);
     }
     refresh(ctx, viewport, facts);
-    let frame = pass::root_frame_nr(ctx);
     PerViewport::<Record>::with(ctx, viewport, |record| record.facts_frame = Some(frame));
     viewport::take_pending_focus_return(ctx, viewport, &facts);
     let title = PerViewport::<Record>::with(ctx, viewport, |record| {
@@ -1095,10 +1200,18 @@ pub(crate) fn end(ctx: &Context) {
     follow_overlays(ctx);
     follow_layout(ctx, viewports::current(ctx).focused);
     // The root window's placement is the app's `main` entry; a windowless root has no window to place.
-    if !root::windowless(ctx) && shared(ctx, |shared| shared.store.is_some()) {
-        record_placement(ctx, ViewportId::ROOT, craft_window::restore::MAIN, &viewports::current(ctx));
+    if !root::windowless(ctx) {
+        placement::observe_root_standard(ctx);
+        if shared(ctx, |shared| shared.store.is_some()) {
+            record_placement(ctx, ViewportId::ROOT, craft_window::restore::MAIN, &viewports::current(ctx));
+        }
     }
     flush_store(ctx);
+}
+
+/// Makes the saved Standard position available to the application's final persistence callback.
+pub(crate) fn on_exit(ctx: &Context) {
+    shared(ctx, |shared| shared.standard_restart.graceful = true);
 }
 
 /// A root close the focused field's typed text has to reach the app before.

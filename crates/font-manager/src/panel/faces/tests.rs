@@ -1,0 +1,186 @@
+//! A face whose file is too large to draw whole is drawn from a cut of the file for its sample.
+
+use std::any::{Any, TypeId};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use craft_ui::fonts::{FaceBytes, FaceState, FontRef};
+use craft_ui::primitives::FacesCx;
+use craft_ui::testing::trial;
+use skrifa::MetadataProvider as _;
+
+use super::{Ask, Owner, UNCUT_FILE_MAX, WHOLE_FILE_MAX, Way, chosen_within, found, shown_within};
+use crate::craft_font_catalog::{Limits, Os};
+use crate::picker::rank::sample_choice;
+use crate::{Catalog, FontEnv, Source};
+
+/// A Thai and Latin face, read in place.
+const SARABUN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../font-subset/tests/data/sarabun/Sarabun-Regular.ttf");
+
+/// A face's load, as `document_face`'s job makes it.
+type Load = Box<dyn FnOnce() -> Option<FaceBytes>>;
+
+/// Document faces loaded on the caller's thread, by key: as they are first asked for, or, when `deferred`, once
+/// [`Loads::land`] runs the loads asked for since.
+#[derive(Default)]
+struct Loads {
+    faces: RefCell<HashMap<String, Option<FaceBytes>>>,
+    deferred: bool,
+    pending: RefCell<HashMap<String, Load>>,
+    kept: RefCell<HashMap<TypeId, Box<dyn Any>>>,
+}
+
+impl Loads {
+    fn deferred() -> Self {
+        Loads { deferred: true, ..Loads::default() }
+    }
+
+    /// Runs the loads asked for since the last call.
+    fn land(&self) {
+        let pending: Vec<_> = self.pending.borrow_mut().drain().collect();
+        for (key, load) in pending {
+            self.faces.borrow_mut().insert(key, load());
+        }
+    }
+}
+
+impl FacesCx for Loads {
+    fn document_face<L>(&self, key: &str, job: impl FnOnce() -> L) -> FaceState
+    where
+        L: FnOnce() -> Option<FaceBytes> + Send + 'static,
+    {
+        if !self.faces.borrow().contains_key(key) {
+            if !self.deferred {
+                let face = job()();
+                self.faces.borrow_mut().insert(key.to_owned(), face);
+            } else if !self.pending.borrow().contains_key(key) {
+                let load: Load = Box::new(job());
+                self.pending.borrow_mut().insert(key.to_owned(), load);
+            }
+        }
+        match self.faces.borrow().get(key) {
+            Some(Some(_)) => FaceState::Ready(FontRef::named(key)),
+            Some(None) => FaceState::Unavailable,
+            None => FaceState::Loading,
+        }
+    }
+
+    fn document_face_bytes(&self, key: &str) -> Option<FaceBytes> {
+        self.faces.borrow().get(key).cloned().flatten()
+    }
+
+    fn faces_state<S: Default + Send + 'static, R>(&self, f: impl FnOnce(&mut S) -> R) -> R {
+        let mut kept = self.kept.borrow_mut();
+        let state = kept.entry(TypeId::of::<S>()).or_insert_with(|| Box::new(S::default()));
+        match state.downcast_mut::<S>() {
+            Some(state) => f(state),
+            None => f(&mut S::default()),
+        }
+    }
+}
+
+/// `value`, after asserting it is there: the crate denies `expect`, and the test stops at the failed assertion.
+fn present<T>(value: Option<T>, what: &str) -> Option<T> {
+    assert!(value.is_some(), "{what}");
+    value
+}
+
+/// Whether `face` maps every character of `text`.
+fn maps(face: &FaceBytes, text: &str) -> bool {
+    let font = skrifa::FontRef::from_index(&face.bytes, face.index).ok();
+    present(font, "an sfnt").is_some_and(|font| text.chars().all(|c| font.charmap().map(c).is_some()))
+}
+
+#[trial]
+fn a_face_of_a_file_too_large_to_draw_whole_draws_each_sample_from_its_own_cut() {
+    assert!(each_sample_is_drawn_from_its_own_cut().is_some());
+}
+
+fn each_sample_is_drawn_from_its_own_cut() -> Option<()> {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let faces = catalog.add_file(Path::new(SARABUN), Source::Bundled, &Limits::default()).ok();
+    let faces = present(faces, "the test face")?;
+    let face = present(faces.first(), "a face")?;
+    let file = present(face.file_bytes, "the file's size")?;
+    let registry = Loads::default();
+    let drawn = |text: &str, whole_file_max: u64| {
+        let found = present(found(&registry, &catalog, Owner::Installed, face, text, whole_file_max, Ask::Draw), "a drawn face")?;
+        assert!(matches!(found.shown, FaceState::Ready(_)), "{text:?} is drawn");
+        present(registry.document_face_bytes(&found.key), "the drawn face's bytes")
+    };
+    let (thai, latin) = ("สวัสดีครับ", "Hamburg");
+    let (thai_cut, latin_cut) = (drawn(thai, file - 1)?, drawn(latin, file - 1)?);
+    assert!(maps(&thai_cut, thai) && maps(&latin_cut, latin), "each cut draws its sample");
+    assert!(!maps(&thai_cut, latin), "another text gets a cut of its own");
+    assert!(thai_cut.bytes.len() as u64 * 4 < file && latin_cut.bytes.len() as u64 * 4 < file, "the registry holds far less than the file");
+    assert_eq!(drawn(thai, file)?.bytes.len() as u64, file, "a file at the limit is drawn whole");
+    Some(())
+}
+
+#[trial]
+fn a_face_too_large_to_draw_whole_that_lacks_the_sample_shows_what_the_whole_face_would() {
+    assert!(lacking_the_sample_shows_what_the_whole_face_would().is_some());
+}
+
+fn lacking_the_sample_shows_what_the_whole_face_would() -> Option<()> {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let faces = catalog.add_file(Path::new(SARABUN), Source::Bundled, &Limits::default()).ok();
+    let faces = present(faces, "the test face")?;
+    let face = present(faces.first(), "a face")?;
+    let file = present(face.file_bytes, "the file's size")?;
+    let registry = Loads::default();
+    let (sample, shown) = ("漢字", face.family.as_str());
+    let chosen = |whole_file_max: u64| {
+        chosen_within(&registry, &catalog, Owner::Installed, face, (sample, shown), sample_choice(sample, shown), whole_file_max)
+    };
+    let whole = present(chosen(file), "the whole face's choice")?;
+    assert_eq!(whole, shown, "the whole face, lacking the sample, shows its name");
+    assert_eq!(chosen(file - 1).as_deref(), Some(shown), "a cut face shows what the whole face would");
+    Some(())
+}
+
+#[trial]
+fn where_there_are_no_cuts_a_file_too_large_to_draw_whole_with_cuts_is_still_drawn_whole() {
+    let between = (WHOLE_FILE_MAX + UNCUT_FILE_MAX) / 2;
+    assert_eq!(Way::of(Some(between), true, WHOLE_FILE_MAX), Way::Cut, "cut where cuts are made");
+    assert_eq!(Way::of(Some(between), false, WHOLE_FILE_MAX), Way::Whole, "drawn whole where they are not");
+    assert_eq!(Way::of(Some(UNCUT_FILE_MAX + 1), false, WHOLE_FILE_MAX), Way::Unavailable, "a larger file is not drawn there");
+}
+
+#[trial]
+fn a_face_too_large_to_draw_whole_keeps_drawing_from_its_last_cut_while_a_new_sample_loads() {
+    assert!(the_last_cut_stands_in().is_some());
+}
+
+fn the_last_cut_stands_in() -> Option<()> {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let faces = catalog.add_file(Path::new(SARABUN), Source::Bundled, &Limits::default()).ok();
+    let faces = present(faces, "the test face")?;
+    let face = present(faces.first(), "a face")?;
+    let cut = present(face.file_bytes, "the file's size")? - 1;
+    let registry = Loads::deferred();
+    let shown = |text: &str| {
+        let (shown, drawn) = shown_within(&registry, &catalog, Owner::Installed, face, text, cut);
+        let font = match shown {
+            FaceState::Ready(font) => Some(font),
+            _ => None,
+        };
+        (font, drawn.into_owned())
+    };
+    let (first, typed, erased) = ("Hamburg", "Hamburg สวัสดี", "Ham");
+    assert!(shown(first).0.is_none(), "with no cut ready yet, the sample waits");
+    registry.land();
+    let (first_font, drawn) = shown(first);
+    assert!(first_font.is_some() && drawn == first, "the first cut draws its sample");
+    let (font, drawn) = shown(typed);
+    assert!(font == first_font && drawn == first, "while the cut for a new character loads, the last cut draws the text it drew");
+    registry.land();
+    let (typed_font, drawn) = shown(typed);
+    assert!(typed_font.is_some() && typed_font != first_font && drawn == typed, "the new cut draws the new sample once it lands");
+    let (font, drawn) = shown(erased);
+    assert!(font == typed_font && drawn == erased, "a sample within the last cut's characters is drawn from it at once");
+    assert!(registry.pending.borrow().is_empty(), "and asks for no cut of its own");
+    Some(())
+}

@@ -8,11 +8,15 @@ pub(crate) mod render;
 
 pub(crate) mod body_drag;
 pub(crate) mod current_outline;
+pub(crate) mod flyout_content;
+pub(crate) mod flyout_float;
+pub(crate) mod flyout_focus;
 pub(crate) mod flyout_passes;
 pub(crate) mod focus;
 pub(crate) mod menu_requests;
 pub(crate) mod panel_menu;
 pub(crate) mod runs;
+pub(crate) mod tab_menu;
 
 pub(crate) mod split;
 
