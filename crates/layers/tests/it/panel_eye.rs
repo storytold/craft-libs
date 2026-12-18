@@ -150,26 +150,6 @@ fn toggles(events: &[LayersEvent<u32>]) -> bool {
     events.iter().any(|event| matches!(event, LayersEvent::Toggle(_) | LayersEvent::ShowOnly(_)))
 }
 
-/// With `EyeAlt::Host`, Alt and Alt+Shift on an eye report a cell click with the modifiers held and switch no eye; with
-/// the default `EyeAlt::ShowOnly`, Alt on an eye still shows only that layer. On Linux many window managers take
-/// Alt+press for moving the window, so the press may never reach the app; the panel reads the modifiers of the
-/// framework's press, as production did, and has no other path there.
-#[trial]
-fn with_eye_alt_host_alt_and_alt_shift_on_an_eye_report_cell_clicks_and_toggle_nothing() {
-    let host = eye_clicks(EyeAlt::Host, &[Modifiers::ALT, Modifiers::ALT | Modifiers::SHIFT]);
-    assert_eq!(cell_clicks(&host[0]), [(true, false)], "Alt is the host's: {:?}", host[0]);
-    assert_eq!(cell_clicks(&host[1]), [(true, true)], "Alt+Shift is the host's: {:?}", host[1]);
-    assert!(!host.iter().any(|events| toggles(events)), "no eye switches: {host:?}");
-
-    let own = eye_clicks(EyeAlt::ShowOnly, &[Modifiers::ALT]);
-    assert!(
-        own[0].iter().any(|event| matches!(event, LayersEvent::ShowOnly(LayerRowKey::Layer(1)))),
-        "by default Alt shows only that layer: {:?}",
-        own[0]
-    );
-    assert!(cell_clicks(&own[0]).is_empty(), "and reports no cell click: {:?}", own[0]);
-}
-
 /// The tooltip a resting pointer shows on the eye of "Shown", over a panel given `tooltip` as its eyes' tooltip.
 fn eye_tooltip_shown(tooltip: Option<&'static str>) -> bool {
     let mut tree = FakeLayers::default();
@@ -235,4 +215,24 @@ fn an_eye_tooltip_keeps_the_visibility_key_apart_from_the_hosts_hint() {
         own.starts_with("Visibility Shown") && own.len() > "Visibility Shown".len(),
         "the eye's own action, before the hint, carries the chord: {tip:?}"
     );
+}
+
+/// With `EyeAlt::Host`, Alt and Alt+Shift on an eye report a cell click with the modifiers held and switch no eye; with
+/// the default `EyeAlt::ShowOnly`, Alt on an eye still shows only that layer. On Linux many window managers take
+/// Alt+press for moving the window, so the press may never reach the app; the panel reads the modifiers of the
+/// framework's press, as production did, and has no other path there.
+#[trial]
+fn with_eye_alt_host_alt_and_alt_shift_on_an_eye_report_cell_clicks_and_toggle_nothing() {
+    let host = eye_clicks(EyeAlt::Host, &[Modifiers::ALT, Modifiers::ALT | Modifiers::SHIFT]);
+    assert_eq!(cell_clicks(&host[0]), [(true, false)], "Alt is the host's: {:?}", host[0]);
+    assert_eq!(cell_clicks(&host[1]), [(true, true)], "Alt+Shift is the host's: {:?}", host[1]);
+    assert!(!host.iter().any(|events| toggles(events)), "no eye switches: {host:?}");
+
+    let own = eye_clicks(EyeAlt::ShowOnly, &[Modifiers::ALT]);
+    assert!(
+        own[0].iter().any(|event| matches!(event, LayersEvent::ShowOnly(LayerRowKey::Layer(1)))),
+        "by default Alt shows only that layer: {:?}",
+        own[0]
+    );
+    assert!(cell_clicks(&own[0]).is_empty(), "and reports no cell click: {:?}", own[0]);
 }
