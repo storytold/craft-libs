@@ -225,14 +225,40 @@ struct Key {
     platform: Platform,
     /// The keymap's holds: the switch changes the bindings without changing the overrides.
     holds: bool,
-    /// Each area's presentation, by id: its icons switch and its display order (the order function's address, which
-    /// tells one order function from another).
-    presentation: Vec<(&'static str, bool, Option<usize>)>,
+    /// Each area's presentation, by id.
+    presentation: Vec<Presentation>,
+    /// The dialog's layout: a tree and the shortcut lines are the table's only.
+    layout: Layout,
+}
+
+/// How an area lists its rows, for [`Key::presentation`]: function addresses tell one order or rank function from
+/// another.
+#[derive(Clone, Debug, PartialEq)]
+struct Presentation {
+    id: &'static str,
+    icons: bool,
+    order: Option<usize>,
+    tree: bool,
+    tree_order: &'static [&'static str],
+    tree_rank: Option<usize>,
+    key_rows: bool,
 }
 
 /// The areas' presentation settings, for [`Key::presentation`].
-fn presentation(options: &Options) -> Vec<(&'static str, bool, Option<usize>)> {
-    options.areas.iter().map(|a| (a.id, a.show_icons, a.order.map(|f| f as usize))).collect()
+fn presentation(options: &Options) -> Vec<Presentation> {
+    options
+        .areas
+        .iter()
+        .map(|a| Presentation {
+            id: a.id,
+            icons: a.show_icons,
+            order: a.order.map(|f| f as usize),
+            tree: a.tree,
+            tree_order: a.tree_order,
+            tree_rank: a.tree_rank.map(|f| f as usize),
+            key_rows: a.key_rows,
+        })
+        .collect()
 }
 
 /// The built lines, rebuilt only when the view, the keymap's overrides or its holds, or an area's presentation change.
@@ -256,6 +282,7 @@ impl RowCache {
                 && k.overrides == *keymap.overrides()
                 && k.holds == keymap.holds()
                 && k.presentation == presentation(options)
+                && k.layout == options.layout
         });
         if !fresh {
             self.built = build(keymap, options, text, view);
@@ -271,6 +298,7 @@ impl RowCache {
                 platform: keymap.platform(),
                 holds: keymap.holds(),
                 presentation: presentation(options),
+                layout: options.layout,
             });
         }
         &self.built

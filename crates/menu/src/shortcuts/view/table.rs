@@ -799,6 +799,13 @@ pub(super) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogS
     let words = env.text.words();
     let built = state.lines(env).clone();
     let position = state.selected.as_ref().and_then(|command| built.position_at(command, state.chip));
+    // With a line per shortcut, the selected line names the shortcut Enter and Delete act on: a line that went (an undo
+    // took its shortcut) leaves the selection on the command's first line, and the shortcut with it.
+    if let Some(Line::Row(row)) = position.and_then(|at| built.lines.get(at))
+        && let Some(chip) = row.shown
+    {
+        state.chip = chip;
+    }
     let editable = env.options.editable;
     let shown = recording_text(env, state);
     let start = state.recording.as_ref().is_some_and(|recording| !recording.started);
@@ -881,7 +888,7 @@ fn apply(env: &mut Env<'_>, state: &mut DialogState, now: f64, lines: &[Line], o
                 Some(Line::Header { key, starts_closed, .. }) => state.toggle_group(key, *starts_closed),
                 Some(Line::Row(row)) if env.options.editable => {
                     state.select_row(&row.command);
-                    let chip = state.chip.min(row.chips.len().saturating_sub(1));
+                    let chip = row.shown.unwrap_or(state.chip).min(row.chips.len().saturating_sub(1));
                     let old = row.chips.get(chip).map(|chip| chip.binding.clone());
                     state.record(env, Target::Cell { command: row.command.clone(), old });
                     state.chip = chip;
@@ -898,7 +905,7 @@ fn apply(env: &mut Env<'_>, state: &mut DialogState, now: f64, lines: &[Line], o
             CollectionEvent::Delete(keys) if env.options.editable => {
                 for key in keys {
                     let Some(Line::Row(row)) = lines.get(key) else { continue };
-                    let chip = state.chip.min(row.chips.len().saturating_sub(1));
+                    let chip = row.shown.unwrap_or(state.chip).min(row.chips.len().saturating_sub(1));
                     if let Some(binding) = row.chips.get(chip).map(|chip| chip.binding.clone()) {
                         state.remove(env, &row.command, &binding);
                         state.chip = chip.saturating_sub(1);

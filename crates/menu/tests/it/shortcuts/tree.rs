@@ -4,7 +4,7 @@ use craft_keymap::{Binding, CommandDef, CommandKind, CommandRef, Platform, Polic
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use craft_menu::shortcuts::{Area, HostedShortcuts, Layout};
+use craft_menu::shortcuts::{Area, DialogState, HostedShortcuts, Layout};
 use craft_ui::contract::Role;
 use craft_ui::dialog::DialogHost;
 use craft_ui::testing::{Fixture, trial};
@@ -182,4 +182,58 @@ fn the_command_lists_layout_stays_flat() {
     assert!(rig.has("Bring to Front"), "a command under a submenu is listed");
     let saves = rig.fixture.tree().update().nodes.iter().filter(|(_, node)| node.label() == Some("Save")).count();
     assert_eq!(saves, 1, "Save is listed once");
+}
+
+/// Turning an entry into a tree while the dialog is open shows at once: its menus close over the rows it listed flat.
+#[trial]
+fn a_tree_set_on_an_open_dialog_shows_at_once() {
+    let mut rig = Rig::tuned(Platform::Mac, |options| {
+        options.own_areas = true;
+        options.areas = vec![Area::new("menus", "Menus", |def| !is_tool(def))];
+    });
+    assert!(rows(&rig).iter().any(|row| row.starts_with("Save")), "listed flat: {:?}", rows(&rig));
+    rig.shared.borrow_mut().options.areas[0] = Area::new("menus", "Menus", |def| !is_tool(def)).tree();
+    rig.pass();
+    assert!(!rows(&rig).iter().any(|row| row.starts_with("Save")), "the tree opens closed: {:?}", rows(&rig));
+}
+
+/// A command selected before the dialog opens (Edit Shortcut) shows with the menus over it open; the others stay
+/// closed.
+#[trial]
+fn a_command_selected_before_opening_shows_in_the_tree() {
+    let mut options = fixture::options();
+    options.own_areas = true;
+    options.areas = vec![Area::new("menus", "Menus", |def| !is_tool(def)).tree()];
+    let mut state = DialogState::new();
+    state.select(&CommandRef::from("object.front"));
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(egui::vec2(1000.0, 700.0));
+    host.borrow_mut().open(HostedShortcuts::new(fixture::keymap(Platform::Mac)).options(options).state(state));
+    fixture.settle();
+    let rows: Vec<String> = fixture.by_role(Role::ROW).iter().filter_map(|row| fixture.tree().name_of(row.node).map(str::to_owned)).collect();
+    assert!(rows.iter().any(|row| row.starts_with("Bring to Front")), "the selected command's row shows: {rows:?}");
+    assert!(!rows.iter().any(|row| row.starts_with("Save")), "a menu over no selection stays closed: {rows:?}");
+}
+
+/// When the selected shortcut's line goes (its shortcut removed elsewhere), Delete acts on the line the selection
+/// falls back to, the command's first, not on a shortcut picked by the gone line's place.
+#[trial]
+fn delete_after_the_selected_line_went_removes_the_shortcut_still_selected() {
+    let mut rig = tree_rig();
+    for key in ["F2", "F4"] {
+        rig.shared.borrow_mut().km.assign(&CommandRef::from("file.save"), Binding::parse(key).expect("a chord"), Policy::Keep).expect("assigns");
+    }
+    rig.pass();
+    rig.fixture.click(&rig.named("File", Role::HEADING));
+    rig.fixture.settle();
+    let third = rig.named("Save: F4", Role::BUTTON).rect;
+    let row = rig.fixture.by_role(Role::ROW).into_iter().find(|row| row.rect.contains(third.center())).expect("the third shortcut's row");
+    rig.fixture.click_at(egui::pos2(row.rect.left() + 20.0, row.rect.center().y));
+    rig.fixture.settle();
+    rig.shared.borrow_mut().km.remove(&CommandRef::from("file.save"), &Binding::parse("F4").expect("a chord"));
+    rig.pass();
+    rig.press(Modifiers::NONE, Key::Delete);
+    assert_eq!(rig.bindings("file.save"), vec!["F2".to_owned()], "Delete removed the first line's shortcut");
 }
