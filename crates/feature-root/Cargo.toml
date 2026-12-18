@@ -43,7 +43,7 @@ craft-print = { workspace = true, features = ["suite"] }
 craft-review = { workspace = true, features = ["suite"] }
 craft-table = { workspace = true, features = ["suite"] }
 craft-text = { workspace = true, features = ["suite", "find"] }
-craft-theme-store = { workspace = true, features = ["suite"] }
+craft-theme-store = { workspace = true }
 craft-timeline = { workspace = true, features = ["suite", "xml", "otio"] }
 craft-audio = { workspace = true, features = ["suite"] }
 

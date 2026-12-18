@@ -265,6 +265,11 @@ pub struct Button<'a> {
     /// the press reaches the button (`ButtonOutput::wheel`), and the pointer comes back where the press began.
     #[prop(flag)]
     holds_pointer: bool,
+    /// When the button shows the default ring (`line.default_edge`), the mark of the button Enter presses now: while
+    /// focused unless its dialog footer sets otherwise.
+    #[style_key]
+    #[prop]
+    default_ring: super::DefaultRing,
 }
 
 impl<'a> Button<'a> {
@@ -292,6 +297,7 @@ impl<'a> Button<'a> {
             frame: super::ButtonFrame::Face,
             tight: false,
             holds_pointer: false,
+            default_ring: super::DefaultRing::WhileFocused,
         }
         .label(label)
     }
@@ -382,7 +388,8 @@ impl<'a> Button<'a> {
 /// `IconButton`).
 pub(super) fn side_menu_ink(cx: &StyleCx<'_>) -> (craft_theme::Stateful<StyleColor>, craft_theme::Stateful<StyleColor>) {
     let ink = match cx.surface_ink {
-        Ink::OnDark => cx.tokens.color.text.on_strong,
+        Ink::OnDark => cx.tokens.color.text.on_picture,
+        Ink::OnAccentFill => cx.tokens.color.text.on_accent_fill,
         Ink::Accent => cx.tokens.color.accent.text,
         _ => cx.tokens.color.text.normal,
     };
@@ -534,6 +541,7 @@ impl Component for Button<'_> {
             style.text.color = set_aside(&style.text.color);
             style.icon.color = set_aside(&style.icon.color);
         }
+        style.surface = face::default_ring(cx, style.surface, key.default_ring, key.frame);
         style
     }
 
