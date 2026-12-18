@@ -508,6 +508,63 @@ pub(super) fn read_gnome_copied_files(offer: &mut Offer, limit: u64) -> Result<O
     platform::file_list(&mut offer.state, super::types::GNOME_COPIED_FILES, limit)
 }
 
+/// The bitmap on offer in a format arboard does not read, as `decode` reads it: the first `image/*` type other than
+/// PNG and SVG, in the order the source offers them, that decodes (a screenshot tool or an image viewer may offer
+/// only `image/jpeg`, `image/bmp` or `image/webp`). Each type's read takes at most `limit` bytes, and the pixels
+/// must fit `limit` too; a type over either limit gives way to the next, and the read is `TooLarge` only when no
+/// later type fits. Linux and the BSDs only: arboard asks for PNG alone there.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn read_other_bitmap(offer: &mut Offer, decode: &Decode, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+    let offered = formats(offer);
+    other_bitmap(&offered, |mime| platform::encoded(&mut offer.state, mime, limit), decode, limit)
+}
+
+/// [`read_other_bitmap`] over the type names `offered`, reading a type's bytes with `read`.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn other_bitmap(
+    offered: &[String],
+    mut read: impl FnMut(&str) -> Result<Option<Vec<u8>>, ClipboardError>,
+    decode: &Decode,
+    limit: u64,
+) -> Result<Option<ClipboardImage>, ClipboardError> {
+    let mut too_large = None;
+    for name in offered.iter().filter(|name| other_bitmap_type(name)) {
+        let bytes = match read(name) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => continue,
+            Err(error @ ClipboardError::TooLarge { .. }) => {
+                too_large.get_or_insert(error);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let Some(image) = decode(&bytes) else { continue };
+        if image.rgba.len() as u64 > limit {
+            too_large.get_or_insert(ClipboardError::TooLarge { limit });
+            continue;
+        }
+        return Ok(Some(image));
+    }
+    too_large.map_or(Ok(None), Err)
+}
+
+/// Whether the offered type `name` is a bitmap [`read_other_bitmap`] reads: `image/*`, not SVG (with or without
+/// parameters such as `;charset=utf-8`) and not the bare `image/png` arboard reads.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn other_bitmap_type(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let essence = name.split(';').next().unwrap_or_default().trim();
+    essence.starts_with("image/") && name != PNG && essence != SVG
+}
+
+/// Whether the offer holds a bitmap [`read_other_bitmap`] reads. The formats on offer are listed once into `offered`,
+/// as [`holds`] lists them, or as the paste probe lists them when `probe` is true.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn holds_other_bitmap(offer: &mut Offer, offered: &mut Option<Offered>, probe: bool) -> bool {
+    let list = |offer: &mut Offer| if probe { platform::probe_offered(&mut offer.state) } else { platform::offered(&mut offer.state) };
+    offered.get_or_insert_with(|| list(offer)).formats.iter().any(|name| other_bitmap_type(name))
+}
+
 /// Files granted via XDG `org.freedesktop.portal.FileTransfer` (`application/vnd.portal.filetransfer`).
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(super) fn read_portal_files(offer: &mut Offer, limit: usize) -> Result<Option<Vec<std::path::PathBuf>>, ClipboardError> {
