@@ -1789,6 +1789,7 @@ dependencies = [
  "craft-flow",
  "craft-font-catalog",
  "craft-font-features",
+ "craft-font-info",
  "craft-font-manager",
  "craft-font-os-windows",
  "craft-font-store",
@@ -1891,6 +1892,7 @@ dependencies = [
  "craft-ps",
  "craft-psd",
  "craft-pst",
+ "craft-publish",
  "craft-quit",
  "craft-raster-codecs",
  "craft-raster3d",
@@ -2853,11 +2855,20 @@ name = "craft-font-features"
 version = "0.1.0"
 
 [[package]]
+name = "craft-font-info"
+version = "0.1.0"
+dependencies = [
+ "skrifa 0.47.0",
+ "write-fonts 0.54.1",
+]
+
+[[package]]
 name = "craft-font-manager"
 version = "0.1.0"
 dependencies = [
  "craft-behavior",
  "craft-font-catalog",
+ "craft-font-info",
  "craft-font-manager",
  "craft-font-store",
  "craft-font-subset",
@@ -2894,6 +2905,7 @@ dependencies = [
  "craft-atomic",
  "craft-font-catalog",
  "craft-font-os-windows",
+ "craft-zip",
  "flate2",
  "log",
  "ruzstd",
@@ -3953,7 +3965,6 @@ dependencies = [
  "async-io",
  "async-process",
  "clipboard-win",
- "core-graphics",
  "craft-appkit",
  "craft-atomic",
  "craft-docpath",
@@ -4190,6 +4201,20 @@ dependencies = [
  "craft-pst",
  "craft-testkit",
  "proptest",
+]
+
+[[package]]
+name = "craft-publish"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "craft-publish",
+ "getrandom 0.3.4",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "ureq",
 ]
 
 [[package]]
@@ -4930,6 +4955,7 @@ dependencies = [
  "craft-theme",
  "craft-ui-macros",
  "craft-ui-panels",
+ "craft-ui-test-kit",
  "craft-ui-widgets",
  "egui",
  "serde",
@@ -5992,7 +6018,7 @@ dependencies = [
 [[package]]
 name = "ecolor"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=58dd45e6ca9dad66a23207499769e4b8c76fbee0#58dd45e6ca9dad66a23207499769e4b8c76fbee0"
+source = "git+https://github.com/storytold/egui.git?rev=327a96f97134fe6b677b902a02534d4583043c4c#327a96f97134fe6b677b902a02534d4583043c4c"
 dependencies = [
  "bytemuck",
  "emath",
@@ -6051,7 +6077,7 @@ dependencies = [
 [[package]]
 name = "eframe"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=58dd45e6ca9dad66a23207499769e4b8c76fbee0#58dd45e6ca9dad66a23207499769e4b8c76fbee0"
+source = "git+https://github.com/storytold/egui.git?rev=327a96f97134fe6b677b902a02534d4583043c4c#327a96f97134fe6b677b902a02534d4583043c4c"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -6086,7 +6112,7 @@ dependencies = [
 [[package]]
 name = "egui"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=58dd45e6ca9dad66a23207499769e4b8c76fbee0#58dd45e6ca9dad66a23207499769e4b8c76fbee0"
+source = "git+https://github.com/storytold/egui.git?rev=327a96f97134fe6b677b902a02534d4583043c4c#327a96f97134fe6b677b902a02534d4583043c4c"
 dependencies = [
  "accesskit",
  "ahash",
@@ -6105,7 +6131,7 @@ dependencies = [
 [[package]]
 name = "egui-wgpu"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=58dd45e6ca9dad66a23207499769e4b8c76fbee0#58dd45e6ca9dad66a23207499769e4b8c76fbee0"
+source = "git+https://github.com/storytold/egui.git?rev=327a96f97134fe6b677b902a02534d4583043c4c#327a96f97134fe6b677b902a02534d4583043c4c"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -6124,7 +6150,7 @@ dependencies = [
 [[package]]
 name = "egui-winit"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=58dd45e6ca9dad66a23207499769e4b8c76fbee0#58dd45e6ca9dad66a23207499769e4b8c76fbee0"
+source = "git+https://github.com/storytold/egui.git?rev=327a96f97134fe6b677b902a02534d4583043c4c#327a96f97134fe6b677b902a02534d4583043c4c"
 dependencies = [
  "arboard",
  "block2 0.6.2",
@@ -6145,7 +6171,7 @@ dependencies = [
 [[package]]
 name = "egui_glow"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=58dd45e6ca9dad66a23207499769e4b8c76fbee0#58dd45e6ca9dad66a23207499769e4b8c76fbee0"
+source = "git+https://github.com/storytold/egui.git?rev=327a96f97134fe6b677b902a02534d4583043c4c#327a96f97134fe6b677b902a02534d4583043c4c"
 dependencies = [
  "bytemuck",
  "egui",
@@ -6158,7 +6184,7 @@ dependencies = [
 [[package]]
 name = "egui_kittest"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=58dd45e6ca9dad66a23207499769e4b8c76fbee0#58dd45e6ca9dad66a23207499769e4b8c76fbee0"
+source = "git+https://github.com/storytold/egui.git?rev=327a96f97134fe6b677b902a02534d4583043c4c#327a96f97134fe6b677b902a02534d4583043c4c"
 dependencies = [
  "eframe",
  "egui",
@@ -6235,7 +6261,7 @@ dependencies = [
 [[package]]
 name = "emath"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=58dd45e6ca9dad66a23207499769e4b8c76fbee0#58dd45e6ca9dad66a23207499769e4b8c76fbee0"
+source = "git+https://github.com/storytold/egui.git?rev=327a96f97134fe6b677b902a02534d4583043c4c#327a96f97134fe6b677b902a02534d4583043c4c"
 dependencies = [
  "bytemuck",
 ]
@@ -6308,7 +6334,7 @@ dependencies = [
 [[package]]
 name = "epaint"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=58dd45e6ca9dad66a23207499769e4b8c76fbee0#58dd45e6ca9dad66a23207499769e4b8c76fbee0"
+source = "git+https://github.com/storytold/egui.git?rev=327a96f97134fe6b677b902a02534d4583043c4c#327a96f97134fe6b677b902a02534d4583043c4c"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -6334,7 +6360,7 @@ dependencies = [
 [[package]]
 name = "epaint_default_fonts"
 version = "0.37.0"
-source = "git+https://github.com/storytold/egui.git?rev=58dd45e6ca9dad66a23207499769e4b8c76fbee0#58dd45e6ca9dad66a23207499769e4b8c76fbee0"
+source = "git+https://github.com/storytold/egui.git?rev=327a96f97134fe6b677b902a02534d4583043c4c#327a96f97134fe6b677b902a02534d4583043c4c"
 dependencies = [
  "brotli 9.1.1",
  "brotli-decompressor 6.3.1",
@@ -7362,7 +7388,7 @@ dependencies = [
 [[package]]
 name = "harfbuzz-subset-sys"
 version = "0.1.0+harfbuzz-15.0.0"
-source = "git+https://github.com/storytold/harfbuzz.git?rev=f32ed1e548eaa8852bff47e49a90629a013a2faa#f32ed1e548eaa8852bff47e49a90629a013a2faa"
+source = "git+https://github.com/storytold/harfbuzz.git?rev=cc507829e86aaddaefaf7087a6399dfe76204e77#cc507829e86aaddaefaf7087a6399dfe76204e77"
 dependencies = [
  "cc",
 ]

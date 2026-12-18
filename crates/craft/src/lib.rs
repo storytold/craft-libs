@@ -151,6 +151,8 @@ pub use craft_flow as flow;
 pub use craft_font_catalog as font_catalog;
 #[cfg(feature = "font-features")]
 pub use craft_font_features as font_features;
+#[cfg(feature = "font-info")]
+pub use craft_font_info as font_info;
 #[cfg(feature = "font-manager")]
 pub use craft_font_manager as font_manager;
 #[cfg(feature = "font-os-windows")]
@@ -353,6 +355,8 @@ pub use craft_ps as ps;
 pub use craft_psd as psd;
 #[cfg(feature = "pst")]
 pub use craft_pst as pst;
+#[cfg(feature = "publish")]
+pub use craft_publish as publish;
 #[cfg(feature = "quit")]
 pub use craft_quit as quit;
 #[cfg(feature = "raster-codecs")]

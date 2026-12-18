@@ -4,6 +4,7 @@ mod adorn;
 pub(crate) mod alt_text;
 pub(crate) mod chips;
 mod completions;
+pub(crate) mod detail_text;
 pub(crate) mod hex;
 pub(crate) mod linked;
 pub(crate) mod number;
@@ -16,6 +17,7 @@ pub(crate) mod zoom_field;
 pub use adorn::{Adornment, Placed, place, reserve};
 pub use alt_text::{AltText, AltTextField, AltTextFieldStyle, AltTextWords};
 pub use chips::{ChipCodec, ChipField, ChipFieldOutput, ChipFieldStyle, ChipWords, PartialChips};
+pub use detail_text::{DetailText, DetailTextStyle};
 pub use hex::{HexCodec, HexField, HexPrefix, HexShorthand};
 pub use linked::{LinkMode, LinkedFields, LinkedFieldsStyle, LinkedLayout, LinkedOutput, LinkedWords, follow_equal, follow_ratio, link_toggle};
 pub use number::{
