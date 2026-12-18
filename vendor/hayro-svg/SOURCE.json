@@ -12,7 +12,7 @@
     "In `src/paint.rs`, `write_paint` registers a tiling cell's resources with the transform `write_tiling_pattern_defs` draws the cell with (a translation by the cell's BBox origin), not `IDENTITY`. A shading's key includes its box, so a cell whose BBox does not start at 0,0 named a shading definition that was never written. The test `svg::tests::svg_export_defines_every_paint_a_tiling_cell_uses` in craft-pdf covers it.",
     "New `src/region.rs` and `convert_region` in `src/lib.rs`: one rectangle of a page. The root's view box is the rectangle, its size in `pt`, everything sits under a clip to it, an opaque background is a `<rect>`, and top-level paths, outline glyphs and images whose device box misses the rectangle are skipped; draws inside patterns, masks and Type 3 glyphs are never skipped. `convert` is unchanged. The craft-pdf tests `svg::tests::svg_region_*` cover it.",
     "In `src/glyph.rs`, a glyph's shading paint is placed and sized by the outline with the glyph transform applied. In `src/lib.rs` the root's CSS background alpha is divided by 255, and in `src/region.rs` a stroked outline glyph is culled by its stroke at page scale. In `src/mask.rs` an image mask's cache key includes its width and height. In `src/paint.rs` a tiling cell's `<pattern>` width and height are its `XStep` and `YStep`. The craft-pdf tests `svg::tests::svg_export_sizes_a_glyphs_paint_by_the_glyph_as_displayed`, `svg_export_writes_a_background_alpha_as_a_fraction`, `svg_region_keeps_a_stroked_glyph_whose_stroke_reaches_it`, `svg_export_keeps_masks_of_other_dimensions_apart` and `svg_export_repeats_a_tiling_cell_by_its_steps` cover them.",
-    "In `src/lib.rs` the XML writer uses no indentation, so what an element writes does not grow with its nesting depth. In `src/paint.rs` a tiling pattern's resources are registered for every overlapping cell, and its `patternTransform` is moved to the BBox origin the cell is drawn from."
+    "In `src/lib.rs` the XML writer uses no indentation, so what an element writes does not grow with its nesting depth. In `src/paint.rs` a tiling pattern's resources are registered for every overlapping cell, and its `patternTransform` is moved to the BBox origin the cell is drawn from. That discovery runs under `hayro_interpret::with_discovery_budget`, so it does not spend the nested-paint allowance the drawing pass needs."
   ],
   "files": [
     {
@@ -97,7 +97,7 @@
       "path": "src/paint.rs",
       "source_sha256": "4de3f0657da2bebe504a3e921fe595467f4a13e0e1b8e8762216912d94d0ed0b",
       "source_git_blob": null,
-      "sha256": "17e015db4d52054fd783b1809b0815cc15b4532e8f93a832f9f2b6848a56a438"
+      "sha256": "039a26bbd49f05ee3cd12532944026550e12b2670bda514c92b3c19b25777196"
     },
     {
       "path": "src/path.rs",

@@ -218,10 +218,14 @@ impl TilingPattern<'_> {
         over(self.x_step, self.bbox.width()) || over(self.y_step, self.bbox.height())
     }
 
-    /// How many cells of `side` a tile of `step` is reached by (1 when `step` is no use).
+    /// How many cells of `side` a tile of `step` is reached by (1 when `step` is no use;
+    /// infinite when the count cannot be represented, so it reports over the cap).
     fn overlap_along(step: f64, side: f64) -> f64 {
-        let n = if step.is_finite() && step > 0.0 { (side / step).ceil() } else { 1.0 };
-        if n.is_finite() { n } else { 1.0 }
+        if !(step.is_finite() && step > 0.0) {
+            return 1.0;
+        }
+        let n = (side / step).ceil();
+        if n.is_finite() { n } else { f64::INFINITY }
     }
 
     /// PdfCraft patch (35): an uncoloured pattern draws its cell in the colour it is used

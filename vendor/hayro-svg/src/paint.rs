@@ -106,10 +106,14 @@ impl<'a> SvgRenderer<'a> {
                             // referred to a shading whose definition was never written.
                             // Every overlapping cell is drawn, so each one's resources are
                             // registered: a shading's key includes its translated box.
+                            // Finding them has a paint budget of its own, so the drawing
+                            // pass still has all of its own.
                             self.with_dummy(|r| {
-                                for (dx, dy) in t.tile_cell_offsets() {
-                                    t.interpret(r, Affine::translate((dx - t.bbox.x0, dy - t.bbox.y0)), false);
-                                }
+                                hayro_interpret::with_discovery_budget(|| {
+                                    for (dx, dy) in t.tile_cell_offsets() {
+                                        t.interpret(r, Affine::translate((dx - t.bbox.x0, dy - t.bbox.y0)), false);
+                                    }
+                                });
                             });
                         }
 

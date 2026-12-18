@@ -581,3 +581,68 @@ fn svg_export_places_a_tile_at_its_boxs_own_origin() {
     let svg = pdf_of("/Pattern << /P1 5 0 R >>", "/Pattern cs /P1 scn 0 0 200 100 re f", &objects).svg().expect("an SVG");
     assert!(svg.contains("patternTransform=\"matrix(1 0 0 1 10 10)\""), "{svg}");
 }
+
+/// A page filled with a tiling pattern whose box is `bbox` and whose step is 10.
+fn boxed_tiles(bbox: &str) -> Doc {
+    let stream = |dict: &str, data: &str| format!("<< {dict} /Length {} >> stream\n{data}\nendstream", data.len());
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << /Pattern << /P1 5 0 R >> >> >>".to_string(),
+        stream("", "/Pattern cs /P1 scn 0 0 200 100 re f"),
+        stream(&format!("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [{bbox}] /XStep 10 /YStep 10 /Resources << >>"), "1 0 0 rg 0 0 5 5 re f"),
+    ];
+    let mut pdf = String::from("%PDF-1.7\n");
+    for (i, o) in objects.iter().enumerate() {
+        pdf += &format!("{} 0 obj {o} endobj\n", i + 1);
+    }
+    pdf += "trailer << /Root 1 0 R >>\n%%EOF";
+    Doc(pdf.into_bytes())
+}
+
+#[test]
+fn svg_export_refuses_a_tile_box_too_wide_to_count_its_overlap() {
+    // A real past f32::MAX reads as infinite; the box then reaches over no countable number of steps.
+    let huge = format!("0 0 1{} 20", "0".repeat(45));
+    assert_eq!(boxed_tiles(&huge).svg(), Err(Error::TilingOverlap));
+    assert!(boxed_tiles("0 0 20 20").svg().is_ok());
+}
+
+/// A page painting one pattern (no overlap) that paints `inner` different 20x20 patterns of step 3 (49 cells each).
+fn nested_tiles(inner: usize) -> Doc {
+    let stream = |dict: &str, data: &str| format!("<< {dict} /Length {} >> stream\n{data}\nendstream", data.len());
+    let names: String = (0..inner).map(|i| format!("/I{i} {} 0 R ", 6 + i)).collect();
+    let paints: String = (0..inner).map(|i| format!("/Pattern cs /I{i} scn 0 0 20 20 re f ")).collect();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << /Pattern << /P1 5 0 R >> >> >>".to_string(),
+        stream("", "/Pattern cs /P1 scn 0 0 200 100 re f"),
+        stream(
+            &format!("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 200 100] /XStep 200 /YStep 200 /Resources << /Pattern << {names}>> >>"),
+            &paints,
+        ),
+    ];
+    for i in 0..inner {
+        objects.push(stream(
+            &format!(
+                "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 20 20] /XStep 3 /YStep 3 /Matrix [1 0 0 1 {} 0] /Resources << >>",
+                i as f32 / 100.0
+            ),
+            &format!("1 0 0 rg {i} 0 1 1 re f"),
+        ));
+    }
+    let mut pdf = String::from("%PDF-1.7\n");
+    for (i, o) in objects.iter().enumerate() {
+        pdf += &format!("{} 0 obj {o} endobj\n", i + 1);
+    }
+    pdf += "trailer << /Root 1 0 R >>\n%%EOF";
+    Doc(pdf.into_bytes())
+}
+
+#[test]
+fn svg_export_draws_every_cell_of_nested_patterns_once_discovery_is_done() {
+    // Finding the cells' resources and writing them are separate passes over the same cells.
+    let svg = nested_tiles(600).svg().expect("an SVG");
+    assert_eq!(svg.matches("fill=\"#ff0000\"").count(), 600 * 49);
+}
