@@ -627,6 +627,8 @@ html-standalone = ["html", "craft-html/standalone"]
 http-url = ["dep:craft-http-url"]
 
 i18n-collate = ["craft-i18n/collate"]
+i18n-dates = ["craft-i18n/dates"]
+i18n-local-time = ["craft-i18n/local-time"]
 
 i18n-build = ["dep:craft-i18n-build"]
 
