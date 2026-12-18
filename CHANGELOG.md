@@ -4,6 +4,19 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-wordmodel, craft-text: Thai Distributed and Khmer Justify paragraph alignments
+
+- `Align` has `ThaiDistribute` and `KhmerJustify`. DOCX reads `w:jc="thaiDistribute"` as Thai Distributed instead of
+  Distribute and writes it back as it; Khmer Justify is written as `thaiDistribute` with an ignorable `wc:khmer="1"`
+  mark (the `wc` namespace is declared and listed in `mc:Ignorable`), so Word shows Thai Distributed and a reader that
+  knows the mark (in that namespace only) restores Khmer Justify. RTF reads `\qt` as Thai Distributed and writes it for both; binary `.doc`
+  reads and writes `sprmPJc` 9 (with 3 in `sprmPJc80`, which takes 0 to 5); ODT and HTML write both as justify. `Align::stretches` tells the alignments that
+  stretch a wrapped line.
+- `ParagraphAlign` has `ThaiDistributed` and `KhmerJustify`, labelled "Thai Distributed" and "Khmer Justify"
+  (`paragraphDialog.thaiDistributed`, `paragraphDialog.khmerJustify`). `ParagraphDialog::script_aligns(true)` offers
+  them in the Alignment list; without it they are listed only while the paragraphs have one, so existing dialogs are
+  unchanged.
+
 ### craft-audio: check a WAV file from its header alone
 
 - `wav_range::probe_header(source)` reads a RIFF/WAVE header without loading sample data: the file header, chunk headers

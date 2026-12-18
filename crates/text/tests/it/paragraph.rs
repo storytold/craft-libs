@@ -3,7 +3,7 @@
 
 use craft_behavior::{Mixed, Proposal};
 use craft_text::ui::character::{
-    AsianTypography, LineBreakOptions, ParagraphControls, ParagraphDialog, ParagraphFormat, ParagraphTab, ParagraphValues,
+    AsianTypography, LineBreakOptions, ParagraphAlign, ParagraphControls, ParagraphDialog, ParagraphFormat, ParagraphTab, ParagraphValues,
 };
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
@@ -71,6 +71,44 @@ fn a_mixed_contextual_spacing_box_clicked_is_on_in_the_answer() {
     fixture.click(&ok).idle(4);
     let answer = dialog.borrow_mut().take_ok().expect("OK filed its answer");
     assert_eq!(answer.format.contextual_spacing, Some(Some(true)), "the answer carries the box");
+}
+
+/// Thai Distributed and Khmer Justify are in the Alignment list of a dialog that offers them: picked, OK answers
+/// it. A dialog that does not offer them lists them only while the paragraphs have one.
+#[trial]
+fn thai_distributed_and_khmer_justify_are_offered_on_request() {
+    for (label, want) in [("Thai Distributed", ParagraphAlign::ThaiDistributed), ("Khmer Justify", ParagraphAlign::KhmerJustify)] {
+        let dialog = Rc::new(RefCell::new(ParagraphDialog::new(ParagraphFormat::default()).word(true).script_aligns(true).held_ok()));
+        let shown = dialog.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = shown.borrow_mut().show(ui, &DialogStack::default());
+        });
+        fixture.idle(30);
+        let alignment = fixture.by_label("Alignment").expect("the Alignment field is shown");
+        fixture.click(&alignment).idle(4);
+        let row = fixture.by_label(label).unwrap_or_else(|| panic!("{label} is listed"));
+        fixture.click(&row).idle(4);
+        let ok = fixture.by_label("OK").expect("OK is shown");
+        fixture.click(&ok).idle(4);
+        let answer = dialog.borrow_mut().take_ok().expect("OK filed its answer");
+        assert_eq!(answer.format.align, Some(want), "{label}");
+    }
+
+    for (format, listed) in [
+        (ParagraphFormat::default(), None),
+        (ParagraphFormat { align: Some(ParagraphAlign::KhmerJustify), ..ParagraphFormat::default() }, Some("Khmer Justify")),
+    ] {
+        let dialog = Rc::new(RefCell::new(ParagraphDialog::new(format).word(true)));
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = dialog.borrow_mut().show(ui, &DialogStack::default());
+        });
+        fixture.idle(30);
+        let alignment = fixture.by_label("Alignment").expect("the Alignment field is shown");
+        fixture.click(&alignment).idle(4);
+        assert!(fixture.by_label("Justify").is_some(), "the list is open");
+        assert!(fixture.by_label("Thai Distributed").is_none(), "Thai Distributed is not offered");
+        assert_eq!(fixture.by_label("Khmer Justify").is_some(), listed.is_some(), "Khmer Justify is listed only while the paragraphs have it");
+    }
 }
 
 /// The command key follows the host's result path even on cancellation, which has no typed answer to carry it.

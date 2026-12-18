@@ -52,6 +52,8 @@ craft_ui::words! {
         justify: "paragraphDialog.justify" = "Justify";
         justify_low: "paragraphDialog.justifyLow" = "Justify low";
         distributed: "paragraphDialog.distributed" = "Distributed";
+        thai_distributed: "paragraphDialog.thaiDistributed" = "Thai Distributed";
+        khmer_justify: "paragraphDialog.khmerJustify" = "Khmer Justify";
         indentation: "paragraphDialog.indentation" = "Indentation";
         before_text: "paragraphDialog.beforeText" = "Before text";
         after_text: "paragraphDialog.afterText" = "After text";
@@ -104,7 +106,8 @@ craft_ui::words! {
     }
 }
 
-/// PowerPoint's alignments (Word has the first four).
+/// PowerPoint's alignments (Word has the first four), and the two for scripts written without spaces between words
+/// that a host offers with [`ParagraphDialog::script_aligns`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub enum ParagraphAlign {
@@ -121,6 +124,12 @@ pub enum ParagraphAlign {
     JustifyLow,
     /// Distributed.
     Distributed,
+    /// Word's Thai Distributed (`w:jc="thaiDistribute"`): a wrapped line's spare room is spread evenly between the
+    /// character clusters; the paragraph's last line is not stretched.
+    ThaiDistributed,
+    /// Khmer Justify: a wrapped line's spare room goes to phrase spaces, then word boundaries, then syllables; the
+    /// paragraph's last line is not stretched.
+    KhmerJustify,
 }
 
 /// The first line against the others.
@@ -311,6 +320,8 @@ pub struct ParagraphDialog {
     format: ParagraphFormat,
     unit: DocUnit,
     word: bool,
+    /// Whether Thai Distributed and Khmer Justify are offered.
+    script_aligns: bool,
     /// The format the dialog opened with: a spacing that returns to its value takes its kind back.
     opened: ParagraphFormat,
     tab: ParagraphTab,
@@ -335,6 +346,7 @@ impl ParagraphDialog {
             format,
             unit: DocUnit::new(UnitKind::Inches, UnitKind::POINTS_PER_INCH),
             word: false,
+            script_aligns: false,
             tab: ParagraphTab::default(),
             hold: false,
             held: HeldAnswer::new(),
@@ -359,6 +371,14 @@ impl ParagraphDialog {
     #[must_use]
     pub fn word(mut self, word: bool) -> Self {
         self.word = word;
+        self
+    }
+
+    /// Offers Thai Distributed and Khmer Justify among the alignments, for an app that lays them out. Without it they
+    /// are listed only while the paragraphs have one of them.
+    #[must_use]
+    pub fn script_aligns(mut self, on: bool) -> Self {
+        self.script_aligns = on;
         self
     }
 
@@ -765,12 +785,18 @@ impl ParagraphDialog {
             (ParagraphAlign::Justify, &words.justify),
             (ParagraphAlign::JustifyLow, &words.justify_low),
             (ParagraphAlign::Distributed, &words.distributed),
+            (ParagraphAlign::ThaiDistributed, &words.thai_distributed),
+            (ParagraphAlign::KhmerJustify, &words.khmer_justify),
         ];
         let entries: Vec<Entry<ParagraphAlign>> = every
             .into_iter()
             .filter(|(value, _)| {
-                let word_only = matches!(value, ParagraphAlign::JustifyLow | ParagraphAlign::Distributed);
-                !self.word || !word_only || self.format.align == Some(*value)
+                let hidden = match value {
+                    ParagraphAlign::JustifyLow | ParagraphAlign::Distributed => self.word,
+                    ParagraphAlign::ThaiDistributed | ParagraphAlign::KhmerJustify => !self.script_aligns,
+                    _ => false,
+                };
+                !hidden || self.format.align == Some(*value)
             })
             .map(|(value, text)| Entry::new(value, text.clone()))
             .collect();
