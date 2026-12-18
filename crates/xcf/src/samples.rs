@@ -475,6 +475,13 @@ impl<'a> Xcf<'a> {
         Err(invalid("unterminated channel effects").into())
     }
 
+    /// End of the image header, including the path-pointer slots kept out of
+    /// pixel data. A missing path-table zero leaves the general cursor at the
+    /// table start, so the recovered slots are taken from the table.
+    fn header_end(&self) -> usize {
+        self.path_sources.map_or(self.c.pos, |table| table.tile_start.max(self.c.pos))
+    }
+
     pub(super) fn hierarchy_head(&self, pointer: usize, channels: usize) -> Result<HierarchyHead> {
         Ok(self.hierarchy_head_with_budget(pointer, channels, None)?)
     }
@@ -494,7 +501,7 @@ impl<'a> Xcf<'a> {
             }
             Ok(())
         };
-        if pointer < self.c.pos {
+        if pointer < self.header_end() {
             return Err(invalid("hierarchy starts inside the image header").into());
         }
         charge(12)?;
@@ -539,7 +546,7 @@ impl<'a> Xcf<'a> {
 
     pub(super) fn validate_first_level(&self, head: &HierarchyHead) -> Result<usize> {
         let mut level = self.c.at(head.level);
-        if head.level < self.c.pos || (level.u32()?, level.u32()?) != (head.width, head.height) {
+        if head.level < self.header_end() || (level.u32()?, level.u32()?) != (head.width, head.height) {
             return Err(invalid("the level does not match its hierarchy"));
         }
         let first = level.ptr()?;
@@ -580,7 +587,7 @@ impl<'a> Xcf<'a> {
         let mut frames = crate::tile_framing::read(self.c.b, head.header.clone(), head.level, pointer_bytes, count, keep_going)?;
         // A missing path-table zero leaves the general cursor at the channel
         // boundary. Tiles must still stay out of the recovered path slots.
-        let image_header = 0..self.path_sources.map_or(self.c.pos, |table| table.tile_start);
+        let image_header = 0..self.header_end();
         frames.exclude_owner(&image_header)?;
         for span in excluded {
             frames.exclude_owner(span)?;

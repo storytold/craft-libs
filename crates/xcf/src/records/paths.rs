@@ -172,6 +172,12 @@ impl<'a> Reader<'a, '_> {
         self.budget.work(bytes)?;
         self.cursor.take(bytes).map_err(|_| StopReason::Malformed.into())
     }
+    /// Frame bytes whose words are charged individually by a sub-reader, so
+    /// the frame is not also charged as a whole.
+    fn take_framed(&mut self, bytes: usize) -> ReadResult<&'a [u8]> {
+        self.check()?;
+        self.cursor.take(bytes).map_err(|_| StopReason::Malformed.into())
+    }
     fn word(&mut self) -> ReadResult<u32> {
         Ok(crate::be_u32(self.take(4)?).unwrap_or(0))
     }
@@ -241,7 +247,9 @@ impl<'a> Reader<'a, '_> {
             // frame. Retain other kind tags within this bounded frame only;
             // do not guess a different point layout from an unknown tag.
             let length = points.checked_mul((axes + 1) * 4).ok_or(Failure::Stop(StopReason::Malformed))?;
-            let raw = self.take(length)?;
+            // A kind-1 frame is charged word by word below; any other frame
+            // is only skipped, so it is charged here. Each byte is charged once.
+            let raw = if kind == 1 { self.take_framed(length)? } else { self.take(length)? };
             let mut knots = Vec::new();
             if kind == 1 {
                 if !points.is_multiple_of(3) {
@@ -324,8 +332,9 @@ impl<'a> Reader<'a, '_> {
 impl<'a> Reader<'a, '_> {
     fn legacy_point(&mut self, raw: &'a [u8], index: usize, version: u32) -> ReadResult<(u32, Point)> {
         let start = index.checked_mul(12).ok_or(Failure::Stop(StopReason::Malformed))?;
+        // The whole point table was charged when it was taken; re-reading a
+        // point does not charge it again.
         self.check()?;
-        self.budget.work(12)?;
         let mut cursor = Cursor { b: raw, pos: start, wide: false };
         let kind = cursor.u32().map_err(|_| Failure::Stop(StopReason::Malformed))?;
         if kind > 3 {
@@ -623,7 +632,9 @@ fn standalone_with_points<'a>(
             return Err(StopReason::PayloadLimit.into());
         }
         let payload_start = reader.cursor.pos;
-        let raw = reader.take(length)?;
+        // The property scan and the stroke reader below charge every byte of
+        // the payload as they read it, so the payload is not charged here too.
+        let raw = reader.take_framed(length)?;
         let scan = local_properties(raw, limits, reader.budget, keep_going).map_err(|_| Failure::Cancelled)?;
         if let Some(diagnostic) = scan.stopped {
             return Err(diagnostic.reason.into());
