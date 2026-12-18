@@ -883,6 +883,49 @@ fn portal_checks_the_host_name_after_renaming() -> io::Result<()> {
     assert_eq!(std::fs::read(&target)?, b"no attribute");
     assert_no_temp(&d.0);
 
+    // The checked writers in a folder named like a portal mount. The stage carries the attribute the
+    // portal would set, which the rename or the link keeps.
+    {
+        use rustix::fs::XattrFlags;
+        use std::os::unix::fs::MetadataExt;
+        const NAME: &str = "user.document-portal.host-path";
+        let uid = std::fs::metadata("/proc/self")?.uid();
+        let mount = PathBuf::from(format!("/run/user/{uid}/doc/craft-atomic-{}", std::process::id()));
+        let made = std::fs::create_dir_all(&mount);
+        let mount = TempDir(mount);
+        let probe = mount.0.join("probe");
+        let usable = made.and_then(|()| std::fs::write(&probe, b"x")).is_ok()
+            && rustix::fs::lsetxattr(&probe, NAME, b"/host/probe", XattrFlags::empty()).is_ok();
+        if usable {
+            let reported = |value: Option<&'static str>| {
+                move |f: &mut File| {
+                    if let Some(value) = value {
+                        rustix::fs::fsetxattr(&*f, NAME, value.as_bytes(), XattrFlags::empty())?;
+                    }
+                    f.write_all(b"checked")
+                }
+            };
+            let target = mount.0.join("edit.psd");
+            let err = atomic_write_checked(&target, reported(Some("/host/.xdp-staging")), |_| Ok(())).unwrap_err();
+            assert!(err.to_string().contains("document portal"), "{err}");
+            assert!(err.to_string().contains(&target.display().to_string()), "{err}");
+            assert!(err.to_string().contains("/host/.xdp-staging"), "{err}");
+            assert!(!read_only_location(&err));
+            assert_eq!(std::fs::read(&target)?, b"checked");
+            atomic_write_checked(&target, reported(Some("/host/edit.psd")), |_| Ok(()))?;
+            atomic_write_checked(&target, reported(None), |_| Ok(()))?;
+
+            let created = mount.0.join("created.psd");
+            let err = write_new_checked(&created, reported(Some("/host/.xdp-staging")), |_| Ok(())).unwrap_err();
+            assert!(err.to_string().contains("document portal"), "{err}");
+            assert_eq!(std::fs::read(&created)?, b"checked");
+            let granted = mount.0.join("granted.psd");
+            write_new_checked(&granted, reported(Some("/host/granted.psd")), |_| Ok(()))?;
+        } else {
+            eprintln!("skipped: no writable portal-like folder with user attributes here");
+        }
+    }
+
     // The lookup the checked writer makes through its open folder reads the name the portal reports.
     {
         use rustix::fs::{Mode, OFlags, XattrFlags};
