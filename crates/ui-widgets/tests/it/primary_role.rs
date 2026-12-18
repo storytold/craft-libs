@@ -4,7 +4,7 @@
 use craft_behavior::IconId;
 use craft_theme::variant::{Emphasis, Tone};
 use craft_theme::{ColorToken, Contrast, Mode, Rgba, ThemeDef, ThemeId, Variant, builtins};
-use craft_ui::buttons::{ActiveLook, Button, TextToggleLook, ToggleButton};
+use craft_ui::buttons::{ActiveLook, Button, DefaultRing, TextToggleLook, ToggleButton};
 use craft_ui::contract::{Bind, Props as _, Show as _};
 use craft_ui::display::{Badge, Progress};
 use craft_ui::runtime::env::{RootEnv, with_env};
@@ -91,7 +91,7 @@ fn a_theme_that_sets_the_primary_fill_recolours_primary_buttons_only() {
 #[trial]
 fn classic_frames_its_default_button_around_the_bevel() {
     let mut fixture = Fixture::new(|ui| {
-        let _ = Button::new("OK").variant(Variant::PRIMARY).enter_default().show(ui);
+        let _ = Button::new("OK").variant(Variant::PRIMARY).default_ring(DefaultRing::Always).show(ui);
     });
     fixture.theme_id(ThemeId::parse("craft.classic").expect("a theme id")).theme(Mode::Light, Contrast::Standard).pixels_per_point(1.0);
     fixture.settle();

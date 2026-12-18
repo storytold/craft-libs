@@ -315,6 +315,12 @@ pub struct SurfaceLook {
     /// The border replaces the kind's flat edge instead of drawing over it, so a state whose border is transparent
     /// shows no frame. A bevel stays.
     pub border_replaces_edge: bool,
+    /// A ring at the outer edge that frames the rest of the look: in a state where it shows (any colour but clear),
+    /// the kind's surface, the border and the inner line stand inside it, so it covers none of a bevel, as Windows
+    /// frames its default push button.
+    pub ring: Option<Stateful<StyleColor>>,
+    /// The ring width.
+    pub ring_width: f32,
 }
 
 impl SurfaceLook {
@@ -331,6 +337,8 @@ impl SurfaceLook {
             radius: CornerRadius::ZERO,
             corners: Corners::All,
             border_replaces_edge: false,
+            ring: None,
+            ring_width: 0.0,
         }
     }
 
@@ -382,6 +390,13 @@ impl SurfaceLook {
     pub fn border(mut self, border: Stateful<StyleColor>, width: f32) -> Self {
         self.border = Some(border);
         self.border_width = width;
+        self
+    }
+
+    /// Sets the ring colours and width.
+    pub fn ring(mut self, ring: Stateful<StyleColor>, width: f32) -> Self {
+        self.ring = Some(ring);
+        self.ring_width = width;
         self
     }
 

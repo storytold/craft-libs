@@ -1272,9 +1272,8 @@ pub(super) fn faded_painter(painter: &Painter, share: f32) -> Painter {
 }
 
 /// The shapes of `look` over `rect` in `state`: the kind's surface (its edge and bevel) with the state fill, or the
-/// fill alone without a kind, then the state border. A bevel draws inside a border that shows at rest, so the border
-/// frames it, as Windows frames its default push button, and covers none of it; the geometry is the same in every
-/// state.
+/// fill alone without a kind, then the state border and the inner line. A ring that shows in `state` takes the outer
+/// edge, and the rest stands inside it.
 pub(crate) fn surface_look_shapes(
     tokens: &UiTokens,
     look: &crate::style::SurfaceLook,
@@ -1284,14 +1283,15 @@ pub(crate) fn surface_look_shapes(
     ppp: f32,
 ) -> Vec<egui::Shape> {
     let fill = state.resolve(&look.fill);
-    let radius = look.corners.apply(look.radius, direction);
+    let (outer, outer_radius) = (rect, look.corners.apply(look.radius, direction));
+    let ring = look.ring.as_ref().map(|ring| state.resolve(ring)).filter(|ring| ring.egui().a() > 0);
+    let inset = if ring.is_some() { look.ring_width } else { 0.0 };
+    let (rect, radius) = (outer.shrink(inset), shrink_radius(outer_radius, inset));
     let mut shapes = match look.kind_in(state) {
         Some(kind) => {
             let mut style = look.kind_style(tokens, kind);
-            let framed = look.border.as_ref().is_some_and(|border| border.off.rest.egui().a() > 0);
-            let inset = if framed && matches!(style.edge, crate::style::SurfaceEdge::Bevel { .. }) { look.border_width } else { 0.0 };
             style.radius = shrink_radius(style.radius, inset);
-            Surface::shapes(&style, Some(fill.egui()), rect.shrink(inset), look.corners, direction, ppp)
+            Surface::shapes(&style, Some(fill.egui()), rect, look.corners, direction, ppp)
         }
         None => super::StateLayer::shapes(super::StateLayerKind::Fill, fill, rect, radius, 0.0),
     };
@@ -1307,6 +1307,9 @@ pub(crate) fn surface_look_shapes(
             shrink_radius(radius, inset),
             look.border_width,
         ));
+    }
+    if let Some(ring) = ring {
+        shapes.extend(super::StateLayer::shapes(super::StateLayerKind::Outline, ring, outer, outer_radius, look.ring_width));
     }
     shapes
 }

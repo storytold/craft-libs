@@ -234,6 +234,23 @@ pub enum ButtonFrame {
     Dropdown,
 }
 
+/// When a push button shows the default ring (`line.default_edge`), the mark of the button Enter presses now. A dialog
+/// footer sets it on its buttons from the focus; every other button keeps `WhileFocused`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DefaultRing {
+    /// While the button has the focus, which takes Enter. Only a push face in the standard place (`ButtonFrame::Face`,
+    /// `ControlPlace::Standard`) shows it: a dropdown's box, a ribbon's or a page's buttons and a side menu's rows are
+    /// no dialog push buttons.
+    #[default]
+    WhileFocused,
+    /// Always: the dialog's default button while the focused part leaves Enter untaken, in the disabled ink while
+    /// disabled.
+    Always,
+    /// Never: Enter presses no button of the dialog, the focused one included (a question that holds Enter).
+    Never,
+}
+
 /// The least size of a dialog's footer buttons, in points, over the size set's (`size.dialog.button` across and
 /// `size.dialog.button_height` high): a dialog that keeps its old interface's buttons (FilmCraft's Preferences, 82 by
 /// 30). Zero in either axis (the default) keeps the size set's.

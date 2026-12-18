@@ -1,7 +1,7 @@
 //! What a push or toggle button shows: a leading icon (or spinner), a label and a trailing icon, centred in the
 //! button unless it aligns them to an edge, and the look parts the buttons share.
 
-use super::{ActiveLook, ControlPlace, GroupLevel, RibbonLook};
+use super::{ActiveLook, ButtonFrame, ControlPlace, DefaultRing, GroupLevel, RibbonLook};
 use crate::contract::{Component, Cx, MeasureCx, PaintUi, Styled as _};
 use crate::list::ThumbAspect;
 use crate::primitives::{HAlign, IconSpec, TextLayout, TextRun, Wrap};
@@ -10,7 +10,7 @@ use crate::style::{
 };
 use craft_behavior::{Flow, Insets, Metrics, Proposal};
 use craft_theme::{
-    Stateful, States, Variant,
+    Flags, Rgba, Stateful, States, Variant,
     variant::{Emphasis, Tone},
 };
 use egui::{Rect, Vec2, pos2};
@@ -407,17 +407,21 @@ pub(super) fn surface(cx: &StyleCx<'_>, parts: &VariantParts) -> SurfaceLook {
     }
 }
 
-/// The surface of the default button (`Button::enter_default`): the theme's ring (`line.default_edge`) as its
-/// border, inside its bounds with the kind's bevel inside the ring, the disabled ink while disabled. A clear ring (every
-/// theme but Classic) leaves the surface as it is: a border in a clear colour would still leave anti-aliased traces.
-pub(super) fn default_ring(cx: &StyleCx<'_>, look: SurfaceLook) -> SurfaceLook {
-    let ring = cx.tokens.color.line.default_edge;
-    if ring.a() == 0 {
+/// The surface of a push button with the default ring (`line.default_edge`) as `ring` asks: a ring at its edge with
+/// the face inside it, in the disabled ink while disabled. `WhileFocused` shows it only on a push face in the standard
+/// place, and only while focused. A clear ring (every theme but Classic) leaves the surface as it is.
+pub(super) fn default_ring(cx: &StyleCx<'_>, look: SurfaceLook, ring: DefaultRing, frame: ButtonFrame) -> SurfaceLook {
+    let edge = cx.tokens.color.line.default_edge;
+    let push = frame == ButtonFrame::Face && cx.env::<ControlPlace>() == ControlPlace::Standard;
+    if edge.a() == 0 || ring == DefaultRing::Never || (ring == DefaultRing::WhileFocused && !push) {
         return look;
     }
-    let (ring, disabled) = (cx.color(ring), cx.color(cx.tokens.color.text.disabled));
-    let edge = Stateful::new(ring).off(States::new(ring, ring, ring, disabled));
-    look.border(edge, cx.tokens.stroke.thin).border_replaces_edge()
+    let (edge, clear) = (cx.color(edge), cx.color(Rgba::TRANSPARENT));
+    let shown = match ring {
+        DefaultRing::Always => Stateful::new(edge).off(States::new(edge, edge, edge, cx.color(cx.tokens.color.text.disabled))),
+        _ => Stateful::new(clear).when(Flags::FOCUSED, edge),
+    };
+    look.ring(shown, cx.tokens.stroke.thin)
 }
 
 /// The surface of a button that shows the on look while on: the variant's surface, with the on plate and edge in

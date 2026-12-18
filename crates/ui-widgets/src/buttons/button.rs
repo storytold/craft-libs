@@ -265,11 +265,11 @@ pub struct Button<'a> {
     /// the press reaches the button (`ButtonOutput::wheel`), and the pointer comes back where the press began.
     #[prop(flag)]
     holds_pointer: bool,
-    /// The default button: the one Enter activates when the focused part leaves Enter untaken (a dialog footer's OK,
-    /// which the footer marks). A theme that sets `line.default_edge` rings it, whatever its variant.
+    /// When the button shows the default ring (`line.default_edge`), the mark of the button Enter presses now: while
+    /// focused unless its dialog footer sets otherwise.
     #[style_key]
-    #[prop(flag)]
-    enter_default: bool,
+    #[prop]
+    default_ring: super::DefaultRing,
 }
 
 impl<'a> Button<'a> {
@@ -297,7 +297,7 @@ impl<'a> Button<'a> {
             frame: super::ButtonFrame::Face,
             tight: false,
             holds_pointer: false,
-            enter_default: false,
+            default_ring: super::DefaultRing::WhileFocused,
         }
         .label(label)
     }
@@ -541,9 +541,7 @@ impl Component for Button<'_> {
             style.text.color = set_aside(&style.text.color);
             style.icon.color = set_aside(&style.icon.color);
         }
-        if key.enter_default {
-            style.surface = face::default_ring(cx, style.surface);
-        }
+        style.surface = face::default_ring(cx, style.surface, key.default_ring, key.frame);
         style
     }
 

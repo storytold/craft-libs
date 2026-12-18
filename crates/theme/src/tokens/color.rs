@@ -166,9 +166,9 @@ pub struct LineColors {
     /// A quiet outline in the focus colour that marks a state rather than keyboard focus (a view ganged to another):
     /// `line.focus` at half strength unless pinned.
     pub focus_weak: Rgba,
-    /// The ring around the default button, the one Enter activates when the focused part leaves Enter untaken (a
-    /// dialog's OK): inside its bounds and around its bevel under a bevel theme. Clear (no ring) unless pinned, as
-    /// Windows frames its default push button.
+    /// The ring that marks the push button Enter presses now: a focused push button, else a dialog's default button
+    /// (its OK) while the focused part leaves Enter to it. Inside the button's bounds and around its bevel under a
+    /// bevel theme. Clear (no ring) unless pinned, as Windows frames its default push button.
     pub default_edge: Rgba,
 }
 
