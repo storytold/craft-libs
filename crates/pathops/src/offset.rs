@@ -82,6 +82,40 @@ pub fn outline_stroke(path: &PathData, width: f64, cap: Cap, join: Join, miter_l
     stroke_region(&[stroke_bez(&path.to_bezpath(), width, cap, join, miter_limit)])
 }
 
+/// [`outline_stroke`], or why it gave nothing: [`PathOpsError::NonFinite`] for a coordinate or a
+/// width that is not finite, [`PathOpsError::TooComplex`] when the path, or the outline the stroker
+/// makes of it, has more elements than [`Limits::elements`](crate::Limits::elements) or the sweep
+/// that removes the outline's overlaps passes the [`Limits`](crate::Limits), and the other errors of
+/// that sweep. A width of zero or less, or an empty path, paints nothing: an empty `Ok`.
+pub fn try_outline_stroke(path: &PathData, width: f64, cap: Cap, join: Join, miter_limit: f64) -> Result<PathData, PathOpsError> {
+    if !width.is_finite() || !path_is_finite(path) {
+        return Err(PathOpsError::NonFinite);
+    }
+    if width <= 0.0 || path.is_empty() {
+        return Ok(PathData::default());
+    }
+    let elements = crate::limits().elements;
+    let spine = path.to_bezpath();
+    if spine.elements().len() > elements {
+        return Err(PathOpsError::TooComplex);
+    }
+    let outline = stroke_bez(&spine, width, cap, join, miter_limit);
+    if outline.elements().len() > elements {
+        return Err(PathOpsError::TooComplex);
+    }
+    let region = |o: &BezPath| -> Result<PathData, PathOpsError> {
+        if o.elements().is_empty() {
+            return Ok(PathData::default());
+        }
+        normalize_bez(o, FillRule::NonZero).map(|c| all_contours_to_path(&c, &Tidy::free(DEFAULT_PRECISION)))
+    };
+    // As in `stroke_region`: swept a quarter turn round where that is clearly cheaper.
+    match crate::sweep_axis::turned_outlines(std::slice::from_ref(&outline)) {
+        Some(turned) => turned.first().map_or(Ok(PathData::default()), region).map(crate::sweep_axis::unturn),
+        None => region(&outline),
+    }
+}
+
 /// The area covered by stroke outlines (each filled with the non-zero rule, open subpaths
 /// closed) as one clean path: overlaps removed and the stroker's pieces refitted.
 pub fn stroke_region(outlines: &[BezPath]) -> PathData {

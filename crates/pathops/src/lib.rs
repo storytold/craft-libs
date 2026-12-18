@@ -33,7 +33,7 @@ pub use edit::{
 };
 pub use fit::{fit_cubics, fit_cubics_through};
 pub use limits::{Limits, MAX_ELEMENTS, MAX_SWEEP_OUTPUT, MAX_SWEEP_WORK, limits, with_limits};
-pub use offset::{Cap, Join, MAX_OFFSET_SEGMENT_PAIRS, offset_path, outline_stroke, stroke_region, try_offset_path};
+pub use offset::{Cap, Join, MAX_OFFSET_SEGMENT_PAIRS, offset_path, outline_stroke, stroke_region, try_offset_path, try_outline_stroke};
 pub use pathfinder::{
     FaceMerger, PathfinderOp, Region, Shape, merge_regions, pathfinder, pathfinder_with, region_at, regions, regions_with, regions_within,
     try_pathfinder_with,

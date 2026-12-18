@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: an Outline Stroke call that tells a refusal from an empty result
+
+- New `try_outline_stroke` gives what `outline_stroke` gives, or why it gave nothing: `PathOpsError::NonFinite` for a
+  coordinate or a width that is not finite, and `TooComplex` when the path, or the outline the stroker makes of it, has
+  more elements than `Limits::elements`, or the sweep that removes the outline's overlaps passes the `Limits`. A width
+  of zero or less, or an empty path, is an empty `Ok`. `outline_stroke` is unchanged.
+
 ### craft-pathops: limits of work for every sweep
 
 - New `Limits` holds how much one operation may sweep: `sweep_work` units of work (`MAX_SWEEP_WORK` by default),
