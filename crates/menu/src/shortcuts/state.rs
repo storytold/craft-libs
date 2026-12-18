@@ -349,6 +349,11 @@ pub struct DialogState {
     /// The query is a chord recorded by Search by key, so it finds bindings even with Match Case ticked.
     pub(crate) query_by_key: bool,
     pub(crate) collapsed: BTreeSet<String>,
+    /// The menus of an entry listed as a tree ([`Area::tree`](super::Area::tree)) opened while no search is typed: they
+    /// start closed. With a search typed every menu over a hit shows open, and `collapsed` holds the ones closed.
+    pub(crate) tree_open: BTreeSet<String>,
+    /// The header opened or closed last, which keeps the table's lead while the rows under it come and go.
+    pub(crate) toggled: Option<String>,
     /// The detail pane's Context: `None` is the command's home scope.
     pub(crate) context: Option<Scope>,
     pub(crate) recording: Option<Recording>,
@@ -369,6 +374,9 @@ pub struct DialogState {
     // ---- The view's own state ----
     /// The chip of the selected row that Enter and Delete act on.
     pub(crate) chip: usize,
+    /// With a line per shortcut, the binding of the selected line: the line is found by it while the binding stays,
+    /// so a shortcut an undo brings back above it doesn't move the selection to another shortcut. `None`: by `chip`.
+    pub(crate) chip_binding: Option<Binding>,
     /// The row of the selected command's current keys picked for Remove in [`Layout::CommandLists`].
     pub(crate) keys_pick: Option<usize>,
     /// Typed entry in the detail pane, and the parse error shown under it.
@@ -412,6 +420,8 @@ impl DialogState {
             match_case: false,
             query_by_key: false,
             collapsed: BTreeSet::new(),
+            tree_open: BTreeSet::new(),
+            toggled: None,
             context: None,
             recording: None,
             pending: None,
@@ -426,6 +436,7 @@ impl DialogState {
             outcome: None,
             last_change: None,
             chip: 0,
+            chip_binding: None,
             keys_pick: None,
             typing: None,
             typing_focus: false,
@@ -491,6 +502,9 @@ impl DialogState {
 
     /// Selects a command and scrolls to it, as when the dialog opens from "Edit Shortcut…".
     pub fn select(&mut self, command: &CommandRef) {
+        if self.selected.as_ref() != Some(command) {
+            self.chip_binding = None;
+        }
         self.selected = Some(command.clone());
         self.reveal = true;
         self.context = None;
@@ -555,6 +569,7 @@ impl DialogState {
             area: &self.area,
             filter: self.filter,
             collapsed: &self.collapsed,
+            opened: &self.tree_open,
         };
         self.rows.get(env.keymap, env.options, env.text, &view)
     }
@@ -566,7 +581,7 @@ impl DialogState {
             self.selected = Some(command.clone());
             self.context = None;
             self.field = None;
-            self.chip = 0;
+            self.set_chip(0);
             // The command's first key, as in Word; a command without keys has nothing at that row.
             self.keys_pick = Some(0);
             self.typing = None;
@@ -591,10 +606,14 @@ impl DialogState {
         self.match_case = on;
     }
 
-    pub(crate) fn toggle_group(&mut self, name: &str) {
-        if !self.collapsed.remove(name) {
-            self.collapsed.insert(name.to_string());
+    /// Opens or closes a group header by its key: one that starts closed (a tree's menu while no search is typed) in
+    /// `tree_open`, the others in `collapsed`.
+    pub(crate) fn toggle_group(&mut self, key: &str, starts_closed: bool) {
+        let set = if starts_closed { &mut self.tree_open } else { &mut self.collapsed };
+        if !set.remove(key) {
+            set.insert(key.to_string());
         }
+        self.toggled = Some(key.to_string());
     }
 
     /// Selects a command and shows its row: area All (or, when Show does not list All, the first listed area that holds
@@ -607,7 +626,25 @@ impl DialogState {
         self.query_by_key = false;
         self.filter = Filter::All;
         self.collapsed.clear();
+        self.open_menus_over(env, command);
         self.reveal = true;
+    }
+
+    /// Picks the selected command's chip `n` for Enter and Delete, by its place.
+    pub(crate) fn set_chip(&mut self, n: usize) {
+        self.chip = n;
+        self.chip_binding = None;
+    }
+
+    /// In a tree, opens the menus over `command` so its row shows, with or without a search typed; the other menus keep
+    /// their state.
+    pub(crate) fn open_menus_over(&mut self, env: &Env, command: &CommandRef) {
+        let path = env.keymap.bindable(command).and_then(|b| b.paths.first()).cloned().unwrap_or_default();
+        for depth in 1..path.len() {
+            let key = rows::tree_key(&path[..depth]);
+            self.collapsed.remove(&key);
+            self.tree_open.insert(key);
+        }
     }
 
     /// The Context entries for a command: its home scope (`None`, shown as Default), Application,
