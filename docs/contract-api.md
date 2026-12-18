@@ -4260,11 +4260,14 @@ The command board: the registry and typed sets, per-frame state, the queue, firi
   - `pub const fn toggle(self) -> ChromeToggle`. The toggle the command writes to the output.
 - `craft_ui::runtime::commands::ClipContent`: `pub struct ClipContent { pub text: Option<Arc<str>>, pub image: Option<Arc<ColorImage>> }`. What a paste delivers.
 - `craft_ui::runtime::commands::ClipError`: `pub struct ClipError(pub String)`. Why a paste has no content.
-- `craft_ui::runtime::commands::ClipItem`: `pub enum ClipItem { Text(Arc<str>), Html(Arc<str>), Image(Arc<ColorImage>), Rtf(Arc<str>), MathMl(Arc<str>), Custom { mime: Arc<str>, bytes: Arc<[u8]> } }`. One clipboard item.
+- `craft_ui::runtime::commands::ClipItem`: `pub enum ClipItem { Text(Arc<str>), Html(Arc<str>), Image(Arc<ColorImage>), Rtf(Arc<str>), MathMl(Arc<str>), Custom { mime: Arc<str>, bytes: Arc<[u8]> }, Later { mime: Arc<str>, render: Render } }`. One clipboard item.
   - `pub fn custom(mime: impl Into<Arc<str>>, bytes: impl Into<Arc<[u8]>>) -> ClipItem`. An item of an app-defined type: `bytes` under the MIME type `mime`.
+  - `pub fn later(mime: impl Into<Arc<str>>, render: impl Fn() -> Option<Vec<u8>> + Send + Sync + 'static) -> ClipItem`. An item of type `mime` that `render` makes when the copy is written.
 - `craft_ui::runtime::commands::ClipboardHandle`: `pub struct ClipboardHandle`. The component's paste slot over the installed clipboard (the host's, else egui's).
   - `pub fn of(ctx: &Context) -> ClipboardHandle`. The clipboard handle of `ctx`, over the installed clipboard, for code outside a component; its paste slot stays loading, as no component takes the paste.
-  - `pub fn offer(&self, items: &[ClipItem]) -> Result<Written, ClipboardError>`. Offers `items` in the caller's order, as one offer, and says which flavour the clipboard kept.
+  - `pub fn offer(&self, items: &[ClipItem]) -> Result<Written, ClipboardError>`. Offers `items` in the caller's order, as one offer: a [`copy`] with no snapshot.
+  - `pub fn copy(&self, local: Option<Arc<dyn Any + Send + Sync>>, items: &[ClipItem]) -> Result<Written, ClipboardError>`. Copies `items` in the caller's order, as one offer, with `local`, the app's own snapshot of what was copied, which [`own_copy`] gives back while the clipboard holds this copy.
+  - `pub fn own_copy<T: Any + Send + Sync>(&self) -> Option<Arc<T>>`. The snapshot of this process's last [`copy`] while the clipboard still holds it, if it is a `T` ([`Clipboard::own_copy`]); none over egui's own clipboard, which can't be read back to tell the copy is still there.
   - `pub fn read(&self, mimes: &[&str]) -> Result<Option<Flavor>, ClipboardError>`. The first of `mimes` the installed clipboard holds.
   - `pub fn read_text(&self) -> Result<Option<String>, ClipboardError>`. The clipboard's text.
   - `pub fn read_image(&self) -> Result<Option<ClipboardImage>, ClipboardError>`. The clipboard's image as straight-alpha RGBA8 pixels; `ColorImage::from_rgba_unmultiplied` turns them back.

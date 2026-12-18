@@ -1857,6 +1857,7 @@ dependencies = [
  "craft-naming",
  "craft-nest",
  "craft-nightly",
+ "craft-objects",
  "craft-odf",
  "craft-ods",
  "craft-offcrypto",
@@ -2547,6 +2548,7 @@ name = "craft-document-bundle"
 version = "0.1.0"
 dependencies = [
  "craft-zip",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
  "zip",
@@ -3672,6 +3674,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-objects"
+version = "0.1.0"
+dependencies = [
+ "craft-document-bundle",
+ "craft-geom",
+ "kurbo",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "craft-odf"
 version = "0.1.0"
 dependencies = [
@@ -3976,6 +3989,7 @@ dependencies = [
  "craft-png",
  "craft-testkit",
  "craft-theme",
+ "craft-tiff",
  "craft-wayland",
  "craft-win32",
  "fmv-macos-events",
@@ -3986,6 +4000,7 @@ dependencies = [
  "libc",
  "log",
  "notify",
+ "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-core-graphics",
