@@ -177,10 +177,10 @@ impl<'a> ChannelStrip<'a> {
         let mut head = None;
         let strip = built_apart(|| Row::new().sizing(Sizing::FillHeight).gap(Gap::None));
         let response = strip
-            .show(ui, |ui, _| {
+            .show(ui, |ui, cx| {
                 match self.layout {
                     StripLayout::Console => self.console(ui, sizing),
-                    StripLayout::Desk => self.desk(ui, sizing, &mut head),
+                    StripLayout::Desk => craft_ui::runtime::focus::in_spatial_column(ui, cx.id, |ui| self.desk(ui, sizing, &mut head)),
                 }
                 Divider::vertical().show(ui);
             })

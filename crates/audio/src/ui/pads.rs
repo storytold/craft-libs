@@ -167,14 +167,15 @@ impl Pad {
         self
     }
 
-    /// Shows the pad held: the pressed face. The host's item closure sets it from the pads it holds.
+    /// A held pad lights like a held piano key and gains a thick inner rim. The host's item closure sets this
+    /// from the pads it holds.
     pub fn lit(mut self, lit: bool) -> Self {
         self.lit = lit;
         self
     }
 
     /// Shows the pad muted: its text in the faint ink, as a pad that holds nothing or is muted reads, while it is not
-    /// lit (a held pad keeps the pressed face's ink). The host's item closure sets it, as it sets [`lit`](Self::lit).
+    /// lit (a held pad keeps the accent face's ink). The host's item closure sets it, as it sets [`lit`](Self::lit).
     pub fn dim(mut self, dim: bool) -> Self {
         self.dim = dim;
         self
@@ -397,15 +398,15 @@ impl Component for Pad {
         PadStyle {
             metrics: Metrics::new(),
             face: c(colors.surface.control),
-            // A lit pad takes the face a pointer press gives, whatever its row's state; a selected one the selection fill.
+            // A sounding pad matches its piano key, even while the pointer is elsewhere or the row is selected.
             fill: Stateful::new(clear)
                 .off(States::new(clear, c(state.hover), c(state.pressed), clear))
                 .on(States::new(c(state.selected), c(state.selected_hover), c(state.pressed), clear))
-                .when(Flags::CHECKED, c(state.pressed)),
+                .when(Flags::CHECKED, c(colors.accent.solid)),
             ink: Stateful::new(c(text.normal))
                 .off(States::new(c(text.normal), c(text.normal), c(text.normal), c(text.disabled)))
                 .on(States::new(c(text.on_selected), c(text.on_selected), c(text.on_selected), c(text.disabled)))
-                .when(Flags::CHECKED, c(text.normal)),
+                .when(Flags::CHECKED, c(text.on_accent)),
             edge: c(colors.line.control_edge),
             dim_ink: c(text.faint),
             height,
@@ -442,8 +443,12 @@ impl Component for Pad {
         let shape = PaintShape::Rect(rect, CornerRadius::ZERO);
         draw.fill(&shape, style.face);
         draw.fill(&shape, cx.resolve(&style.fill));
-        draw.stroke(&shape, StrokeWidth::Thin, style.edge);
         let ink = if self.dim && !self.lit { style.dim_ink } else { cx.resolve(&style.ink) };
+        if self.lit {
+            draw.stroke(&shape, StrokeWidth::Thick, ink);
+        } else {
+            draw.stroke(&shape, StrokeWidth::Thin, style.edge);
+        }
         let room = rect.shrink(style.inset);
         if !room.is_positive() {
             return;
@@ -477,7 +482,7 @@ pub struct PadStyle {
     metrics: Metrics,
     /// The pad's face under its state.
     face: StyleColor,
-    /// The state over the face: hover and press, the selection fill, and the pressed face of a lit pad.
+    /// The state over the face: hover and press, the selection fill, and the accent face of a held pad.
     fill: Stateful<StyleColor>,
     /// The text, on whichever fill the pad shows.
     ink: Stateful<StyleColor>,

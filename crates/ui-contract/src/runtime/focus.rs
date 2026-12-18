@@ -33,6 +33,22 @@ pub use policy::{
     NudgeMods, TabReach,
 };
 
+/// The column a spatial group's vertical arrows stay in, when the host declares columns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+pub(crate) struct SpatialColumn(pub(crate) Option<Id>);
+
+/// Keeps Up and Down among the spatial group members in this column, even where an adjacent column has a nearer
+/// control. Left and Right still move across columns and the group remains a single Tab stop.
+pub fn in_spatial_column<R>(ui: &mut egui::Ui, id: Id, show: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    crate::runtime::env::with_values(
+        ui,
+        |values| {
+            values.set(SpatialColumn(Some(id)));
+        },
+        show,
+    )
+}
+
 /// Consumes one keyboard, request or opening arrival at the focused own stop.
 /// Measurement and held, pointer or removal focus do not consume an arrival.
 /// Each pass starts with no event; navigation and requests emit only in the pass that receives them.

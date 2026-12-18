@@ -1148,6 +1148,55 @@ fn node_keyed(fixture: &Fixture, key: &str) -> craft_ui::testing::access::NodeKe
     fixture.tree().find_key(key).first().copied().unwrap_or_else(|| panic!("{key} shows"))
 }
 
+/// Journey 17: the next strip's peak can sit just below the master's, much nearer than the centre of a tall
+/// fader. Down still reaches the master's own fader, and Right then reaches the next strip's fader.
+#[trial]
+fn down_from_a_desk_peak_stays_in_its_strip_when_the_next_peak_is_lower() {
+    use craft_behavior::Roving;
+    use craft_behavior::nav::NavShape;
+    use egui::{Key, Modifiers};
+    let mut fixture = Fixture::new(|ui| {
+        Row::new().roving(Roving::new(NavShape::Spatial)).show(ui, |ui, _| {
+            for index in 0..2 {
+                let key = move |what: &str| format!("mixer.{index}.{what}");
+                let strip = ChannelStrip::new("Strip", format!("Insert {index}"))
+                    .layout(StripLayout::Desk)
+                    .width(if index == 0 { StripWidth::MasterNarrow } else { StripWidth::Narrow })
+                    .automation_key(format!("mixer.{index}"));
+                let strip = if index == 0 {
+                    strip
+                } else {
+                    strip.pan(|ui, _| {
+                        Text::new("Pan").show(ui);
+                    })
+                };
+                strip
+                    .value(move |ui, _| {
+                        let _ = Button::new("Peak").tight().automation_key(key("peak")).show(ui);
+                    })
+                    .fader_meter(fader_meter(
+                        move |ui| {
+                            let _ = Fader::new("Volume", Bind::given(0.0), -60.0..=6.0).automation_key(key("volume")).show(ui);
+                        },
+                        |_| {},
+                    ))
+                    .show(ui);
+            }
+        });
+    });
+    fixture.room(Vec2::new(600.0, 1000.0)).settle();
+    let peak = keyed(&fixture, "mixer.0.peak").expect("master peak").center();
+    let next = keyed(&fixture, "mixer.1.peak").expect("insert peak").center();
+    let fader = keyed(&fixture, "mixer.0.volume").expect("master fader").center();
+    assert!(peak.y < next.y && peak.distance(next) < peak.distance(fader), "the adjacent peak is below and nearer: {peak:?}, {next:?}, {fader:?}");
+    let target = fixture.target(node_keyed(&fixture, "mixer.0.peak")).expect("master peak");
+    fixture.access(AccessActionKind::Focus, &target).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert_eq!(fixture.tree().focused_key(), node_keyed(&fixture, "mixer.0.volume"));
+    fixture.key(Key::ArrowRight, Modifiers::NONE).settle();
+    assert_eq!(fixture.tree().focused_key(), node_keyed(&fixture, "mixer.1.volume"));
+}
+
 /// L-234 (app-r30a): the desk head was a Tab stop of its own outside the strip row's roving group, so Up from a strip's
 /// mute went to the first strip's mute and the arrows did nothing on the head. Up from the mute reaches its own head,
 /// Down comes back, and Tab leaves the row, which is one stop.

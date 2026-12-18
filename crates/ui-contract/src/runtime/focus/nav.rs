@@ -805,22 +805,32 @@ impl State {
         if group.row && mv == NavMove::Back && at == Some(0) {
             return Some(self.row_owner(&group).map(|rec| self.focus_stop(rec)).unwrap_or_default());
         }
+        // A tall control's centre may be farther down than a control one column over. Keep vertical arrows
+        // in a declared column, including at its ends. Other spatial groups still use the whole layout.
+        let column = match (group.roving.shape, mv) {
+            (NavShape::Spatial, NavMove::Up | NavMove::Down) => current.stop.column,
+            _ => None,
+        };
+        let in_column = |rec: &StopRec| column.is_none() || rec.stop.column == column;
         // A member's place: a stop's own bounds, a nested group's the union of its stops'.
         let rects: Vec<_> = members
             .iter()
             .map(|slot| match slot {
+                Slot::Stop(rec) if !in_column(rec) => None,
                 Slot::Stop(rec) => bounds.get(&rec.stop.key()).copied(),
                 Slot::Group(id) => self
                     .last_stops
                     .iter()
-                    .filter(|rec| rec.stop.group == Some(*id))
+                    .filter(|rec| rec.stop.group == Some(*id) && in_column(rec))
                     .filter_map(|rec| bounds.get(&rec.stop.key()).copied())
                     .reduce(|all, next| all.union(next)),
             })
             .collect();
         // Home and End go to the group's ends among its members, not past them.
         let unbuilt = match (group.roving.shape, beside) {
-            (NavShape::Spatial, Some(beside)) if !matches!(mv, NavMove::Start | NavMove::End) => self.unbuilt_members(&members, &rects, beside),
+            (NavShape::Spatial, Some(beside)) if column.is_none() && !matches!(mv, NavMove::Start | NavMove::End) => {
+                self.unbuilt_members(&members, &rects, beside)
+            }
             _ => Vec::new(),
         };
         // The unbuilt members come first, so a member that stands where one of them would (a fixed strip beside the
