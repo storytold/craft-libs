@@ -420,4 +420,85 @@ mod tests {
             }
         }
     }
+
+    /// Previous separable box blur (all horizontal passes on a cloned buffer, then full-width
+    /// vertical band passes), retained as an independent bit-exactness oracle across strip, band,
+    /// and small-image bounds.
+    fn legacy_gaussian<T: Pixel>(img: &Image<T>, sigma: f32) -> Image<T> {
+        let Some(radii) = radii_for(sigma, img.width, img.height) else {
+            return img.clone();
+        };
+        let (w, h) = (img.width, img.height);
+        let mut a = img.clone();
+        let mut tmp = vec![T::zero(); w];
+        for y in 0..h {
+            for r in radii {
+                if r == 0 {
+                    continue;
+                }
+                box_row_into(a.row(y), &mut tmp, r);
+                a.row_mut(y).copy_from_slice(&tmp);
+            }
+        }
+        let mut b = Image::<T>::new(w, h);
+        for r in radii {
+            if r == 0 {
+                continue;
+            }
+            let inv = 1.0 / (2 * r + 1) as f32;
+            let last = h - 1;
+            for band in 0..h.div_ceil(BAND) {
+                let y0 = band * BAND;
+                let rows = (h - y0).min(BAND);
+                let mut acc = vec![T::zero(); w];
+                for i in 0..=2 * r {
+                    let yy = (y0 + i).saturating_sub(r).min(last);
+                    for (ac, v) in acc.iter_mut().zip(a.row(yy)) {
+                        *ac = ac.madd(*v, 1.0);
+                    }
+                }
+                for k in 0..rows {
+                    let y = y0 + k;
+                    for (d, ac) in b.row_mut(y).iter_mut().zip(&acc) {
+                        *d = T::zero().madd(*ac, inv);
+                    }
+                    if k + 1 < rows {
+                        let add = a.row((y + r + 1).min(last));
+                        let sub = a.row(y.saturating_sub(r));
+                        for ((ac, p), m) in acc.iter_mut().zip(add).zip(sub) {
+                            *ac = ac.madd(*p, 1.0).madd(*m, -1.0);
+                        }
+                    }
+                }
+            }
+            std::mem::swap(&mut a, &mut b);
+        }
+        a
+    }
+
+    #[test]
+    fn gaussian_matches_legacy_bit_for_bit_across_strip_band_and_small_bounds() {
+        // 520x69 crosses both the 512-column strip boundary and two 32-row bands;
+        // 3x4 with sigma 6.0 has boxes wider than the entire image.
+        for (w, h, sigmas) in [(520usize, 69usize, &[0.8f32, 1.5, 2.5][..]), (3, 4, &[0.8, 6.0])] {
+            let plane = Image::<f32>::from_fn(w, h, |x, y| ((x * 31 + y * 17) % 97) as f32 / 19.0 - 2.3);
+            let rgb = Image::<[f32; 3]>::from_fn(w, h, |x, y| {
+                [((x * 13 + y * 7) % 53) as f32 / 17.0 - 0.5, ((x * 29 + y * 3) % 71) as f32 / 23.0 - 1.1, ((x * 11 + y * 19) % 89) as f32 / 31.0]
+            });
+            for &sigma in sigmas {
+                let got_p = gaussian(&plane, sigma);
+                let want_p = legacy_gaussian(&plane, sigma);
+                for (i, (g, e)) in got_p.data.iter().zip(&want_p.data).enumerate() {
+                    assert_eq!(g.to_bits(), e.to_bits(), "plane {w}x{h} sigma {sigma} idx {i}: {g} vs {e}");
+                }
+                let got_rgb = gaussian(&rgb, sigma);
+                let want_rgb = legacy_gaussian(&rgb, sigma);
+                for (i, (g, e)) in got_rgb.data.iter().zip(&want_rgb.data).enumerate() {
+                    for c in 0..3 {
+                        assert_eq!(g[c].to_bits(), e[c].to_bits(), "rgb {w}x{h} sigma {sigma} idx {i} ch {c}: {} vs {}", g[c], e[c]);
+                    }
+                }
+            }
+        }
+    }
 }
