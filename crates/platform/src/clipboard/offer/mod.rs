@@ -541,7 +541,7 @@ pub(super) fn has(offer: &mut Offer, mimes: &[&str]) -> bool {
     })
 }
 
-/// Whether the offer holds `mime`. [`RTF`], [`SVG`] and [`PNG`] on Windows, and [`RTF`], [`SVG`], [`PDF`] and [`PNG`]
+/// Whether the offer holds `mime`. [`RTF`], [`SVG`], [`PNG`] and HTML on Windows, and [`RTF`], [`SVG`], [`PDF`] and [`PNG`]
 /// on macOS, are looked up by the one format [`read_rtf`] or [`read_encoded`] reads, so a bitmap in another format does not count as PNG, and a
 /// format past the fixed count [`formats`] lists is still found. Any other type is looked up in [`formats`], which
 /// is asked once and kept in `offered` for the next lookup.

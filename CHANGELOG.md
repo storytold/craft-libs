@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-platform: a paste that asks for HTML first finds the text on Windows
+
+- On Windows, `SystemClipboard::read` with HTML before text (or another type) returned an error when the clipboard
+  held no HTML, because arboard's HTML reader fails instead of finding nothing, so the paste failed. HTML is now read
+  only when the clipboard holds its format, and the read goes on to the next type when it doesn't. `has` asks the
+  HTML format alone, as it does for RTF, SVG and PNG.
+
 ### craft-gcode
 
 - `Writer::scan_line` writes one scan line of a sweep or raster pass: a rapid start followed by
