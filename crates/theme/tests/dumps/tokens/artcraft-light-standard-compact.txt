@@ -306,5 +306,3 @@ motion.outline.millis = 120
 motion.outline.easing = standard
 motion.reduced = false
 warning = accent.indicator on surface.panel: 2.93 < 3.00
-warning = text.on_accent_indicator on accent.indicator: 3.34 < 4.50
-warning = text.on_accent_indicator on accent.indicator_hover: 4.49 < 4.50

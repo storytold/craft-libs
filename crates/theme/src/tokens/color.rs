@@ -117,7 +117,9 @@ pub struct TextColors {
     /// Disabled text; exempt from contrast minimums.
     pub disabled: Rgba,
     /// The check, dash and dot marks on `accent.indicator`, `accent.indicator_hover` and `accent.indicator_pressed`:
-    /// white or black, whichever reads better, unless pinned. No text stands on the indicator accent.
+    /// white or black, whichever reads better, unless pinned. No text stands on the indicator accent, so the marks are
+    /// held to the non-text minimum (3:1, 4.5:1 in high contrast), and an unpinned hover or pressed shade the pinned
+    /// marks miss darkens or lightens until they reach it.
     pub on_accent_indicator: Rgba,
     /// Text on `accent.fill`, `accent.fill_hover` and `accent.fill_pressed`, held to the text minimum: white unless
     /// pinned.

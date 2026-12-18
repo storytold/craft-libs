@@ -308,4 +308,3 @@ motion.reduced = false
 warning = accent.indicator on surface.panel: 1.68 < 3.00
 warning = accent.indicator on surface.raised: 1.78 < 3.00
 warning = accent.indicator on surface.sunken: 2.30 < 3.00
-warning = text.on_accent_indicator on accent.indicator: 3.34 < 4.50

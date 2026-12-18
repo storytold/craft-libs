@@ -508,13 +508,14 @@ pub(super) const RULES: &[PairRule] = &[
     rule(&[T::StatusWarnText], &[Token(T::SurfacePanel), Token(T::SurfaceRaised), Token(T::StatusWarnSoft)], TEXT_MIN.0, TEXT_MIN.1),
     rule(&[T::StatusBadText], &[Token(T::SurfacePanel), Token(T::SurfaceRaised), Token(T::StatusBadSoft)], TEXT_MIN.0, TEXT_MIN.1),
     rule(&[T::StatusInfoText], &[Token(T::SurfacePanel), Token(T::SurfaceRaised), Token(T::StatusInfoSoft)], TEXT_MIN.0, TEXT_MIN.1),
+    // The check, dash and dot marks are graphics, not text: the non-text minimum.
     PairRule {
         on_solid: true,
         ..rule(
             &[T::TextOnAccentIndicator],
             &[Token(T::AccentIndicator), Token(T::AccentIndicatorHover), Token(T::AccentIndicatorPressed)],
-            TEXT_MIN.0,
-            TEXT_MIN.1,
+            NON_TEXT_MIN.0,
+            NON_TEXT_MIN.1,
         )
     },
     // After every rule that moves `accent.indicator`, which `accent.fill` starts from.

@@ -305,4 +305,3 @@ motion.caret.easing = enter
 motion.outline.millis = 120
 motion.outline.easing = standard
 motion.reduced = false
-warning = text.on_accent_indicator on accent.indicator: 3.66 < 4.50

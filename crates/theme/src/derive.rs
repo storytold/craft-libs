@@ -609,11 +609,12 @@ fn fix_rule(c: &mut ColorTokens, pass: &Pass, rule: &PairRule, done: &[PairRule]
     for round in 0..2 {
         for &fg in rule.fgs {
             if pinned.contains(&fg) && !pass.correct_pins {
-                // Pinned text stays and the pairs it misses are reported. The anchored greys
-                // under it still move; the solids under it stay where the theme's ramps put them
-                // (PhotoCraft's white on its accent must not darken the hover and pressed
-                // accents), and move in high contrast.
-                if !rule.on_solid {
+                // Pinned text stays and the pairs it misses on pinned fills are reported. The
+                // anchored greys under it still move, and so does a solid the theme leaves to its
+                // ramps (a pressed indicator under pinned white marks) where the text misses it.
+                if rule.on_solid {
+                    move_solids(c, &s, fg, moves);
+                } else {
                     pull(c, &s, fg, moves);
                 }
                 continue;

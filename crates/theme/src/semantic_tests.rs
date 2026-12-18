@@ -133,7 +133,8 @@ fn spec_pairs() -> Vec<(T, T, f64, f64)> {
     p.push((T::TextOnInverse, T::SurfaceInverse, 4.5, 7.0));
     p.extend(CONTROL_BGS.map(|bg| (T::AccentText, bg, 4.5, 7.0)));
     p.push((T::AccentOnSoft, T::AccentSoft, 4.5, 7.0));
-    p.extend([T::AccentIndicator, T::AccentIndicatorHover, T::AccentIndicatorPressed].map(|bg| (T::TextOnAccentIndicator, bg, 4.5, 7.0)));
+    // The check, dash and dot marks are graphics: the non-text minimum.
+    p.extend([T::AccentIndicator, T::AccentIndicatorHover, T::AccentIndicatorPressed].map(|bg| (T::TextOnAccentIndicator, bg, 3.0, 4.5)));
     p.extend([T::AccentFill, T::AccentFillHover, T::AccentFillPressed].map(|bg| (T::TextOnAccentFill, bg, 4.5, 7.0)));
     for (fg, bg, solids) in [
         (T::StatusGoodText, T::StatusGoodSoft, [T::StatusGoodSolid, T::StatusGoodSolidHover, T::StatusGoodSolidPressed]),
