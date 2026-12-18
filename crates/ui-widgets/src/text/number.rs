@@ -2119,8 +2119,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         }
     }
 
-    /// The numeric value, the painted unit, and a button node per chevron named by its word (the painted face). The
-    /// text part adds the text value, read with the unit, the selection and the text actions to the same node.
+    /// A readout or split face paints the value itself until editing begins. Expose that same
+    /// reading alongside the number. During editing the text part supplies the draft and selection.
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         let rule = self.rule();
         // A value that is not finite shows the dash, as a mixed one does, and has no number to read. A pending draft
@@ -2129,6 +2129,13 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         let numeric = match number.filter(|value| value.is_finite()) {
             Some(value) => Numeric::new(value, rule.bounds()),
             None => Numeric::empty(rule.bounds()),
+        };
+        let numeric = if self.text_declared {
+            numeric
+        } else {
+            let names = self.names(|row| cx.env.resolve(&row.label().clone()));
+            let ruled = self.ruled(&cx.env, cx.value().is_none(), names);
+            numeric.text(self.face_text(cx, &ruled))
         };
         let access_step = self.scalar_access_step;
         access.numeric(numeric.step(if access_step.is_finite() && access_step > 0.0 { access_step } else { rule.step }));

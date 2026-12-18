@@ -50,7 +50,7 @@ pub struct Lamp {
 impl Lamp {
     /// A lamp named `label`, lit to `level` (0 to 1).
     pub fn new(label: impl Into<Label>, level: f32) -> Self {
-        Lamp { common: Common::new(), level, tone: Tone::Neutral }.label(label)
+        Lamp { common: Common::new(), level, tone: Tone::Neutral }.label(label).read_only(true)
     }
 
     /// The level as shown and reported: clamped to 0 to 1, and 0 when it is not a number.
