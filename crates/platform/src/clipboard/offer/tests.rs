@@ -722,13 +722,13 @@ fn synchronous_incr_wait_is_capped_shorter_than_deferred() {
 fn data_control_read_ends_when_the_owner_stops_sending() {
     use std::io::Write;
     use std::time::{Duration, Instant};
-    let (total, stall) = (Duration::from_millis(300), Duration::from_millis(50));
+    let (total, stall) = (Duration::from_secs(30), Duration::from_millis(50));
 
     let (reader, mut writer) = std::io::pipe().unwrap();
     writer.write_all(b"part").unwrap();
     let started = Instant::now();
     assert_eq!(super::unix::data_control_bytes(&reader, 1024, started + total, stall), Ok(None));
-    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(started.elapsed() < Duration::from_secs(10)); // time-bound: allow(checks that the stall limit ends the read; without it the read waits the 30 s total, so the 10 s cap is 200 times the 50 ms stall)
 
     let (reader, mut writer) = std::io::pipe().unwrap();
     writer.write_all(b"whole").unwrap();
@@ -751,7 +751,7 @@ fn a_stalling_owner_holds_a_read_of_several_types_once() {
     assert_eq!(state.read_deadline(), end);
     state.end_read();
 
-    let (limit, stall) = (Duration::from_millis(200), Duration::from_millis(150));
+    let (limit, stall) = (Duration::from_millis(100), Duration::from_secs(5));
     let mut writers = Vec::new();
     let started = Instant::now();
     let end = started + limit;
@@ -761,7 +761,7 @@ fn a_stalling_owner_holds_a_read_of_several_types_once() {
         Ok(super::unix::data_control_bytes(&reader, 1024, end, stall)?.map(|data| Flavor::new(mime.to_owned(), data)))
     });
     assert_eq!(read, Ok(None));
-    assert!(started.elapsed() < Duration::from_millis(500), "{:?}", started.elapsed());
+    assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed()); // time-bound: allow(checks that one end bounds the whole read; a stall per type would take 25 s, the shared end 100 ms)
 }
 
 // Lookups that share one list of the formats on offer ask the platform for it once, so a deferred
