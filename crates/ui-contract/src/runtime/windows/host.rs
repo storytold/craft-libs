@@ -398,17 +398,20 @@ impl WindowHost {
         super::native::native_of(&self.ctx, viewport)?.raw_handle()
     }
 
-    /// Moves the system pointer to `to` in desktop points; false where the platform cannot.
-    pub fn warp_pointer(&self, to: Pos2) -> bool {
-        let system = shared(&self.ctx, |shared| shared.system.clone());
-        system.is_some_and(|system| system.warp_pointer([to.x, to.y]))
-    }
-
     /// `viewport`'s window facts, once it has reported its inner rect.
     pub fn facts(&self, viewport: ViewportId) -> Option<WindowFacts> {
         let facts = PerViewport::<Record>::with(&self.ctx, viewport, |record| record.facts)?;
         let info = window_info(&self.ctx, viewport, &base_shell(&self.ctx));
         Some(WindowFacts { inner: facts.inner?, outer: facts.outer, scale: scale_of(&self.ctx, &facts), state: info.state, focused: facts.focused })
+    }
+
+    /// True while some open app window reports [`WindowFacts::focused`]; a window that has not reported its facts yet
+    /// counts as focused.
+    pub fn any_focused(&self) -> bool {
+        // The open windows come from the input: a record may not exist yet for a window that has run no pass.
+        viewports::reported(&self.ctx).iter().any(|(viewport, _)| {
+            PerViewport::<Record>::with_existing(&self.ctx, *viewport, |record| record.facts).flatten().is_none_or(|facts| facts.focused)
+        })
     }
 
     /// The window that has the keys: the one the platform reports focused, else the main window. A key the platform

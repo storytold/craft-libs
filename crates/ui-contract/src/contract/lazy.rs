@@ -9,7 +9,6 @@ use crate::runtime::layout_memory;
 use crate::runtime::lazy::{self, Call, Decision, Key, Place};
 #[cfg(feature = "testing")]
 use crate::runtime::measure::{MemoRun, count_memo_run};
-use crate::runtime::memory::sub;
 use crate::runtime::replay;
 use craft_behavior::Axis;
 use egui::{Pos2, Rect, Ui, UiBuilder, Vec2};
@@ -37,7 +36,8 @@ use std::hash::Hash;
 #[must_use]
 pub struct Lazy {
     key: u64,
-    estimate: f32,
+    /// The extent before the first run; `None` takes one section header's height (`Lazy::measured`).
+    estimate: Option<f32>,
     reveal: bool,
     /// Out of view in a scroll area it takes its remembered extent in place of running; a memoized view shown out of
     /// view ([`MemoView::shown_out_of_view`](super::MemoView::shown_out_of_view)) does not.
@@ -48,10 +48,13 @@ impl Lazy {
     /// The child keyed `key` in its scroll area. `estimate` is how long it is along the axes the area scrolls, an
     /// app's guess from what it knows without running the child; the child's real extent replaces it once it ran.
     pub fn new(key: impl Hash, estimate: f32) -> Lazy {
-        use std::hash::Hasher;
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        key.hash(&mut hasher);
-        Lazy { key: hasher.finish(), estimate, reveal: false, culls: true }
+        Lazy { key: lazy::lazy_key(key), estimate: Some(estimate), reveal: false, culls: true }
+    }
+
+    /// The child keyed `key` in its scroll area, with no guess from the app: it takes its last measured extent, and
+    /// before its first run one panel header's height (`size.panel_header`), the least a section of a panel shows.
+    pub fn measured(key: impl Hash) -> Lazy {
+        Lazy { key: lazy::lazy_key(key), estimate: None, reveal: false, culls: true }
     }
 
     /// When `reveal` holds, the scroll area glides until the child starts at the view's start (as far as the
@@ -97,10 +100,7 @@ impl Lazy {
     /// The id of the child in `ui`, whose children are placed under `env`: under its scroll area, or under `ui`'s scope
     /// outside every scroll area.
     pub(super) fn id(&self, ui: &Ui, env: &Env) -> egui::Id {
-        match env.view().lazy_view() {
-            Some(view) => sub(view.owner, ("lazy", self.key)),
-            None => sub(ui.scope_id(), ("lazy", self.key)),
-        }
+        lazy::lazy_child(env.view().lazy_view().map_or_else(|| ui.scope_id(), |view| view.owner), self.key)
     }
 
     fn grid_run(&self, ctx: &egui::Context, env: &Env, (sizing, real): (bool, bool), view: Option<lazy::View>) -> Option<lazy::GridRun> {
@@ -164,7 +164,7 @@ impl Lazy {
             replay::note_input(&ctx, crate::runtime::inputs::Input::Scroll);
             let settled_top_row = real && memo && env.grid_top && crate::layout::next_grid_row(&ctx, &env).is_some();
             let at = visibility_rect(ui, &env, (id, key), content_room);
-            let estimate = view.estimate(self.estimate);
+            let estimate = view.estimate(self.estimate.unwrap_or(env.tokens.size.panel_header));
             if self.reveal {
                 crate::contract::queue_child_reveal(&ctx, view.owner, id);
             }

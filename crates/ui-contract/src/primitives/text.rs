@@ -18,39 +18,7 @@ use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 use unicode_bidi::{BidiClass, bidi_class};
 
-/// How a run fits its room.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[non_exhaustive]
-pub enum Wrap {
-    /// One line at its natural width.
-    #[default]
-    Line,
-    /// Wraps at the room's width.
-    Wrap,
-    /// One line, cut at the room's edge with no ellipsis, as many characters as fit: tabs that shrink to their first
-    /// letters. The full text is the tooltip and accessible name, as for an elided run.
-    Clip,
-    /// One line, cut with an ellipsis at the end: names, titles, labels beside fixed controls.
-    Elide,
-    /// One line, cut with an ellipsis at the start: anything whose end says the most.
-    ElideStart,
-    /// One line, cut with an ellipsis in the middle, the end keeping a quarter of what stays: file names, where the
-    /// extension and version suffix say as much as the start.
-    ElideMiddle,
-    /// One line, a folder or file path that drops leading folders first (`…/Pictures/Library`, `…\Pictures`), so the
-    /// name at its end stays; a last name too long by itself is cut at its end.
-    ElidePath,
-    /// Wraps at the room's width and is cut with an ellipsis at the end of the given number of lines (at least 1). A
-    /// word wider than the room is cut with the ellipsis at the end of its line, and the lines after it are not shown.
-    Clamp(u8),
-}
-
-impl Wrap {
-    /// Whether the run is one line cut to its room.
-    pub const fn cuts(self) -> bool {
-        matches!(self, Wrap::Elide | Wrap::ElideStart | Wrap::ElideMiddle | Wrap::ElidePath)
-    }
-}
+pub use super::wrap::Wrap;
 
 /// Where the lines of a multi-line run sit within the run's width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -726,19 +694,7 @@ impl TextRun<'_> {
         parts: impl Iterator<Item = (&'s Span<'s>, &'s str, bool)>,
         max_width: f32,
     ) -> (LayoutJob, Vec<(Range<usize>, Tone)>) {
-        let elide = self.wrap.cuts();
-        let clip = self.wrap == Wrap::Clip;
-        let wrap = TextWrapping {
-            max_width: if self.wrap == Wrap::Line { f32::INFINITY } else { max_width },
-            max_rows: match self.wrap {
-                Wrap::Clamp(lines) => usize::from(lines.max(1)),
-                _ if elide || clip => 1,
-                _ => usize::MAX,
-            },
-            break_anywhere: elide || clip,
-            overflow_character: if clip { None } else { TextWrapping::default().overflow_character },
-        };
-        let mut job = paragraph_job(env.direction, self.ltr, wrap);
+        let mut job = paragraph_job(env.direction, self.ltr, line_wrapping(self.wrap, max_width));
         let base = self.color.map_or(env.ink, StyleColor::egui);
         let text = &env.tokens.color.text;
         let to_color = |c: craft_theme::Rgba| Color32::from_rgba_unmultiplied(c.0[0], c.0[1], c.0[2], c.0[3]);
@@ -793,7 +749,12 @@ impl TextRun<'_> {
             let (job, flags) = self.job_cut(env, full, pieces, rtl_text);
             (text_layout::layout(ctx, job), flags)
         };
-        if self.wrap == Wrap::ElidePath {
+        Self::cut_to(&layout, full, self.wrap, max_width)
+    }
+
+    /// The cut of `full`, too wide for `max_width`, at `wrap`'s place, laid out by `layout` from its pieces.
+    fn cut_to(layout: &dyn Fn(&[Piece]) -> Cut, full: &str, wrap: Wrap, max_width: f32) -> Cut {
+        if wrap == Wrap::ElidePath {
             // Leading folders go first, up to the separator before the last name, then the name itself is cut.
             let (name, separator) = path_name(full);
             for (at, _) in full.match_indices(['/', '\\']).filter(|(at, _)| *at > 0 && separator.is_some_and(|last| *at <= last)) {
@@ -802,9 +763,9 @@ impl TextRun<'_> {
                     return galley;
                 }
             }
-            return Self::fit(&layout, full, name, Wrap::Elide, max_width);
+            return Self::fit(layout, full, name, Wrap::Elide, max_width);
         }
-        Self::fit(&layout, full, 0..full.len(), self.wrap, max_width)
+        Self::fit(layout, full, 0..full.len(), wrap, max_width)
     }
 
     /// The cut of `kept` (bytes of `full`) at `wrap`'s place that keeps the most characters within `max_width`, found
@@ -866,6 +827,92 @@ const RTL_ELLIPSIS: &str = "\u{2026}\u{200f}";
 
 /// A laid-out cut of a text and the tone of each of its ranges.
 type Cut = (Arc<Galley>, Vec<(Range<usize>, Tone)>);
+
+/// The wrapping of a text laid out at `max_width` under `wrap`: a cut or clipped text keeps one row and breaks
+/// anywhere, and only a clipped one shows no overflow mark. A run's job and a text field's line both take it, so the two
+/// cut alike.
+pub(crate) fn line_wrapping(wrap: Wrap, max_width: f32) -> TextWrapping {
+    let one_line = cuts_line(wrap);
+    TextWrapping {
+        max_width: if wrap == Wrap::Line { f32::INFINITY } else { max_width },
+        max_rows: match wrap {
+            Wrap::Clamp(lines) => usize::from(lines.max(1)),
+            _ if one_line => 1,
+            _ => usize::MAX,
+        },
+        break_anywhere: one_line,
+        overflow_character: if wrap == Wrap::Clip { None } else { TextWrapping::default().overflow_character },
+    }
+}
+
+/// Whether `wrap` keeps one line and cuts it to its room, with an ellipsis or at the edge.
+pub(crate) fn cuts_line(wrap: Wrap) -> bool {
+    wrap.cuts() || wrap == Wrap::Clip
+}
+
+/// The single line `job`, laid out by `layout` and cut to `max_width` at `wrap`'s place as a run with that wrap is cut:
+/// a `Clip` at the room's edge, a cutting wrap ([`Wrap::cuts`]) with one ellipsis that keeps the most characters that
+/// fit, in the format of the text it stands before. `rtl_paragraph` is the line's paragraph direction. The flag is true
+/// when the line was cut; a line that fits, or a `wrap` that does not cut, is laid out whole.
+pub(crate) fn cut_line_job(
+    job: &LayoutJob,
+    wrap: Wrap,
+    max_width: f32,
+    rtl_paragraph: bool,
+    layout: &dyn Fn(LayoutJob) -> Arc<Galley>,
+) -> (Arc<Galley>, bool) {
+    let whole = layout(job.clone());
+    if !cuts_line(wrap) || !max_width.is_finite() || whole.size().x <= max_width {
+        return (whole, false);
+    }
+    if wrap == Wrap::Clip {
+        let mut clipped = job.clone();
+        clipped.wrap = line_wrapping(wrap, max_width);
+        return (layout(clipped), true);
+    }
+    let full = job.text.as_str();
+    // Right-to-left text in a left-to-right paragraph keeps its ellipsis at its own end, as a run's cut does.
+    let rtl_text = !rtl_paragraph && craft_i18n::base_direction(full) == Some(Direction::Rtl);
+    let cut = |pieces: &[Piece]| -> Cut { (layout(job_of_pieces(job, pieces, rtl_text)), Vec::new()) };
+    (TextRun::cut_to(&cut, full, wrap, max_width).0, true)
+}
+
+/// The job of `pieces` of `job`'s text: each kept range in the formats of the sections it covers, each ellipsis in the
+/// format of the section the text resumes in (the last one at the end), followed by a right-to-left mark with
+/// `rtl_text`.
+fn job_of_pieces(job: &LayoutJob, pieces: &[Piece], rtl_text: bool) -> LayoutJob {
+    let mut out = job.clone();
+    out.text.clear();
+    out.sections.clear();
+    for (index, piece) in pieces.iter().enumerate() {
+        match piece {
+            Piece::Keep(range) => {
+                for section in &job.sections {
+                    let bytes = section.byte_range.start.0..section.byte_range.end.0;
+                    let (from, to) = (range.start.max(bytes.start), range.end.min(bytes.end));
+                    if let Some(text) = job.text.get(from..to).filter(|text| !text.is_empty()) {
+                        out.append(text, 0.0, section.format.clone());
+                    }
+                }
+            }
+            Piece::Ellipsis => {
+                let next = match pieces.get(index + 1) {
+                    Some(Piece::Keep(range)) => range.start,
+                    _ => job.text.len().saturating_sub(1),
+                };
+                let section = job
+                    .sections
+                    .iter()
+                    .find(|section| (section.byte_range.start.0..section.byte_range.end.0).contains(&next))
+                    .or(job.sections.last());
+                if let Some(section) = section {
+                    out.append(if rtl_text { RTL_ELLIPSIS } else { ELLIPSIS }, 0.0, section.format.clone());
+                }
+            }
+        }
+    }
+    out
+}
 
 /// A piece of a cut run: a byte range of its text kept, or the ellipsis.
 enum Piece {
