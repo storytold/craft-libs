@@ -1,8 +1,8 @@
-//! `ColorSamplerMarks`: the marker look measured in photocraft #11739 — the centre dot, the 9 px circle, the four
-//! 3 px ticks outside it, the number below-right, and the inverted colours when the host hands in the displayed
-//! pixels. The measured rows: at 100 % zoom a sampler on the pixel at screen 578, 350 shows a 1 px dot, a circle
-//! spanning 574 to 582 on both axes, ticks at 571 to 573 and 583 to 585 on row 350 and at 343 to 345 and 355 to
-//! 357 in column 578, and the digit's top-left at +8, +5.
+//! `ColorSamplerMarks` with the host's displayed pixels: the marker is a dot on the sampled pixel inside a ring, with
+//! ticks standing outside the ring and the number below-right, all one device pixel per mark pixel, and every mark
+//! pixel is the displayed pixel under it with its channels flipped. The tests state those rules as relations on the
+//! painted shapes — symmetry, nesting, the same device-pixel geometry at every zoom and interface scale, the colour
+//! flip on synthetic colours — not as a recorded raster.
 
 use craft_behavior::CanvasView;
 use craft_behavior::kurbo::Point;
@@ -12,48 +12,10 @@ use craft_ui::contract::Show as _;
 use craft_ui::testing::{ToolFixture, trial};
 use egui::{Color32, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
-const WHITE: Srgba = Srgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
-const BLACK: Srgba = Srgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
-const RED: Srgba = Srgba { r: 0.862_745_1, g: 0.117_647_06, b: 0.117_647_06, a: 1.0 };
-
-/// The marker pixels of the measured look, as offsets from the centre pixel: the dot, the circle whose pixels span
-/// −4 to +4 on both axes (screen 574 to 582 around 578), and the four 3 px ticks at ±5 to ±7 on the axes (screen
-/// 571 to 573 and 583 to 585). The ring is one pixel thick between the axes and the diagonals.
-const MARKER: [(i32, i32); 33] = [
-    (0, 0),
-    (-4, 0),
-    (4, 0),
-    (0, -4),
-    (0, 4),
-    (-4, -1),
-    (-4, 1),
-    (4, -1),
-    (4, 1),
-    (-1, -4),
-    (1, -4),
-    (-1, 4),
-    (1, 4),
-    (-3, -2),
-    (-3, 2),
-    (3, -2),
-    (3, 2),
-    (-2, -3),
-    (2, -3),
-    (-2, 3),
-    (2, 3),
-    (-7, 0),
-    (-6, 0),
-    (-5, 0),
-    (5, 0),
-    (6, 0),
-    (7, 0),
-    (0, -7),
-    (0, -6),
-    (0, -5),
-    (0, 5),
-    (0, 6),
-    (0, 7),
-];
+/// The colour with these 8-bit channels.
+fn rgb(r: u8, g: u8, b: u8) -> Srgba {
+    Srgba { r: f32::from(r) / 255.0, g: f32::from(g) / 255.0, b: f32::from(b) / 255.0, a: 1.0 }
+}
 
 /// The document size the fixture's canvas carries.
 const SIZE: [u32; 2] = [1200, 900];
@@ -162,126 +124,170 @@ fn number_at(numbers: &[Number<'_>], at: Pos2) -> Option<usize> {
     numbers.iter().position(|n| (n.at.x - at.x).abs() < 20.0 && (n.at.y - at.y).abs() < 20.0)
 }
 
+/// The rules the marker's pixels, as offsets in device pixels from the sampled pixel, keep: a dot on the sampled
+/// pixel, a ring around it that is mirror-symmetric on both axes and the diagonal and leaves the centre clear, and
+/// ticks on the axes that stand outside the ring.
+fn assert_marker_rules(offsets: &[[i32; 2]], what: &str) {
+    assert!(offsets.contains(&[0, 0]), "{what}: a dot on the sampled pixel");
+    let mut unique = offsets.to_vec();
+    unique.dedup();
+    assert_eq!(unique.len(), offsets.len(), "{what}: no pixel is painted twice");
+    for [x, y] in offsets {
+        for mirrored in [[-x, *y], [*x, -y], [*y, *x]] {
+            assert!(offsets.contains(&mirrored), "{what}: the pixel {:?} has its mirror {mirrored:?}", [x, y]);
+        }
+    }
+
+    let ring_reach = offsets.iter().filter(|[x, y]| *x != 0 && *y != 0).map(|[x, y]| x.abs().max(y.abs())).max().expect("ring pixels off the axes");
+    assert!(ring_reach >= 2, "{what}: a ring with room for the dot inside");
+    assert!(
+        offsets.iter().filter(|o| **o != [0, 0]).all(|[x, y]| x.abs().max(y.abs()) >= ring_reach / 2),
+        "{what}: nothing but the dot inside the ring's hollow"
+    );
+    assert!(offsets.contains(&[ring_reach, 0]) && offsets.contains(&[0, -ring_reach]), "{what}: the ring reaches the axes at its reach");
+
+    let ticks: Vec<i32> = offsets.iter().filter(|[x, y]| *y == 0 && x.abs() > ring_reach).map(|[x, _]| x.abs()).collect();
+    assert!(!ticks.is_empty(), "{what}: ticks outside the ring");
+    let column: Vec<i32> = offsets.iter().filter(|[x, y]| *x == 0 && y.abs() > ring_reach).map(|[_, y]| y.abs()).collect();
+    assert_eq!(column.len(), ticks.len(), "{what}: the same ticks on the column as on the row");
+}
+
+/// Where the number's top-left lies from the sampled pixel, in device pixels, rounded.
+fn number_offset(numbers: &[Number<'_>], at: Pos2, pixels_per_point: f32) -> [i32; 2] {
+    let found = number_at(numbers, at + vec2(8.0, 5.0) / pixels_per_point).expect("a number near the point");
+    [((numbers[found].at.x - at.x) * pixels_per_point).round() as i32, ((numbers[found].at.y - at.y) * pixels_per_point).round() as i32]
+}
+
+/// The marker's contract, written down independently of the library's code: the ring is the eight-fold mirror of
+/// these (far, near) offsets from the sampled pixel, a nine-pixel-wide outline with its corners left out; the ticks
+/// run along the axes over `TICKS` on each side; the number's top-left lies at `NUMBER`. All in device pixels.
+const RING: [(i32, i32); 3] = [(4, 0), (4, 1), (3, 2)];
+const TICKS: std::ops::RangeInclusive<i32> = 5..=7;
+const NUMBER: [i32; 2] = [8, 5];
+
+/// The marker's pixel offsets by the contract, sorted: the dot, the ring and the ticks.
+fn contract_offsets() -> Vec<[i32; 2]> {
+    let mut out = vec![[0, 0]];
+    for (far, near) in RING {
+        for (a, b) in [(far, near), (near, far)] {
+            for (sa, sb) in [(1, 1), (1, -1), (-1, 1), (-1, -1)] {
+                out.push([a * sa, b * sb]);
+            }
+        }
+    }
+    for arm in TICKS {
+        out.extend([[arm, 0], [-arm, 0], [0, arm], [0, -arm]]);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 #[trial]
-fn the_marker_paints_the_measured_dot_circle_and_ticks_at_100_percent_zoom() {
-    let mut fixture = marks_fixture(&[[300.0, 150.0], [390.0, 240.0]], 1.0, 1.0, Some(WHITE), None);
+fn the_marker_is_a_dot_in_a_ring_with_ticks_outside_it_and_the_number_below_right() {
+    let docs = [[300.0, 150.0], [390.0, 240.0]];
+    let mut fixture = marks_fixture(&docs, 1.0, 1.0, Some(rgb(200, 200, 200)), None);
     let canvas = fixture.canvas().rect;
     let shapes = fixture.fixture().frame_shapes();
     let pixels = painted_pixels(&shapes, 1.0);
-
-    // Exactly the measured pixels, and nothing else of the marker but the number.
-    let mut expected: Vec<[i32; 2]> = MARKER.iter().map(|(dx, dy)| [*dx, *dy]).collect();
-    expected.sort();
-    for doc in [[300.0, 150.0], [390.0, 240.0]] {
-        let at = screen_at(canvas, doc, 1.0);
-        assert_eq!(offsets_around(&pixels, at, 1.0), expected, "the marker of the point on {}", doc.map(|v| v.to_string()).join(", "));
-    }
-    assert_eq!(pixels.len(), 2 * MARKER.len(), "no marker pixel outside the measured set");
-    assert!(!shapes.iter().any(|s| matches!(s, Shape::Circle(_))), "no circle reticle stroke remains");
-
-    // The number's top-left at +8, +5 below-right of the dot, one number per point (no shadow run).
     let numbers = painted_numbers(&shapes);
-    assert_eq!(numbers.len(), 2, "one number per point, no drop shadow");
-    for (index, doc) in [[300.0, 150.0], [390.0, 240.0]].into_iter().enumerate() {
+    assert_eq!(numbers.len(), 2, "one number per point, no drop shadow run");
+
+    let mut first = None;
+    for (index, doc) in docs.into_iter().enumerate() {
         let at = screen_at(canvas, doc, 1.0);
-        let found = number_at(&numbers, at + vec2(8.0, 5.0)).expect("the number below-right");
-        assert_eq!(numbers[found].text, (index + 1).to_string());
-        assert_eq!((numbers[found].at.x - at.x).round() as i32, 8, "the number's top-left is +8 right");
-        assert_eq!((numbers[found].at.y - at.y).round() as i32, 5, "and +5 down of the dot");
+        let offsets = offsets_around(&pixels, at, 1.0);
+        assert_marker_rules(&offsets, &format!("the point {index}"));
+        // The geometry is a rule in the centre: every point gets the contract's offsets.
+        assert_eq!(offsets, contract_offsets(), "the marker of the point {index}");
+        first.get_or_insert(offsets);
+
+        assert_eq!(number_offset(&numbers, at, 1.0), NUMBER, "the number's top-left is right of and below the sampled pixel");
+        assert_eq!(numbers[number_at(&numbers, at + vec2(8.0, 5.0)).expect("its number")].text, (index + 1).to_string());
     }
+    assert_eq!(pixels.len(), 2 * first.expect("a marker").len(), "no marker pixel outside the two markers");
+    assert!(!shapes.iter().any(|s| matches!(s, Shape::Circle(_))), "no circle reticle stroke remains");
 }
 
 #[trial]
 fn the_marker_keeps_its_device_pixel_size_and_centre_at_a_hidpi_interface_scale() {
+    let (offsets, number) = (contract_offsets(), NUMBER);
     // One document pixel per device pixel at two device pixels per point: the view shows 0.5 points per unit.
     let ppp = 2.0_f32;
     let docs = [[300.0, 150.0], [391.0, 241.0]];
-    let mut fixture = marks_fixture(&docs, 0.5, ppp, Some(WHITE), None);
+    let mut fixture = marks_fixture(&docs, 0.5, ppp, Some(rgb(200, 200, 200)), None);
     let canvas = fixture.canvas().rect;
     let shapes = fixture.fixture().frame_shapes();
     let pixels = painted_pixels(&shapes, ppp);
+    let numbers = painted_numbers(&shapes);
+    assert_eq!(numbers.len(), 2);
 
-    let mut expected: Vec<[i32; 2]> = MARKER.iter().map(|(dx, dy)| [*dx, *dy]).collect();
-    expected.sort();
     for doc in docs {
         let at = screen_at(canvas, doc, 0.5);
-        assert_eq!(offsets_around(&pixels, at, ppp), expected, "the marker spans the same device pixels as at scale 1, at {doc:?}");
+        assert_eq!(offsets_around(&pixels, at, ppp), offsets, "the marker spans the contract's device pixels, at {doc:?}");
+        assert_eq!(number_offset(&numbers, at, ppp), number, "the number keeps its device-pixel offset, at {doc:?}");
 
         // The dot is the sampled device pixel itself: one device pixel wide, with its corner on that pixel's.
         let dot = pixels.iter().find(|(min, _)| ((min.x - at.x) * ppp).abs() < 0.01 && ((min.y - at.y) * ppp).abs() < 0.01);
         assert!(dot.is_some(), "the dot sits on the sampled device pixel at {doc:?}");
     }
-    assert_eq!(pixels.len(), 2 * MARKER.len(), "no marker pixel outside the set");
-
-    let numbers = painted_numbers(&shapes);
-    assert_eq!(numbers.len(), 2);
-    for doc in docs {
-        let at = screen_at(canvas, doc, 0.5);
-        let found = number_at(&numbers, at + vec2(8.0, 5.0) / ppp).expect("the number below-right");
-        assert_eq!(((numbers[found].at.x - at.x) * ppp).round() as i32, 8, "+8 device pixels right");
-        assert_eq!(((numbers[found].at.y - at.y) * ppp).round() as i32, 5, "and +5 down");
-    }
+    assert_eq!(pixels.len(), 2 * offsets.len(), "no marker pixel outside the two markers");
 }
 
 #[trial]
 fn every_marker_pixel_is_the_displayed_pixel_under_it_flipped() {
-    // The measured rows: 127 on white, 128 on black, 92/158/158 on 220/30/30.
-    let cases = [(WHITE, Color32::from_rgb(127, 127, 127)), (BLACK, Color32::from_rgb(128, 128, 128)), (RED, Color32::from_rgb(92, 158, 158))];
-    for (displayed, flip) in cases {
+    // Synthetic colours with channels in both halves of the range.
+    for (r, g, b) in [(10_u8, 200_u8, 99_u8), (130, 5, 250), (127, 128, 0)] {
+        let displayed = rgb(r, g, b);
+        let flip = |c: u8| if c < 128 { c + 128 } else { c - 128 };
+        let expected = Color32::from_rgb(flip(r), flip(g), flip(b));
         let mut fixture = marks_fixture(&[[300.0, 150.0]], 1.0, 1.0, Some(displayed), None);
         fixture.canvas();
         let shapes = fixture.fixture().frame_shapes();
 
         let pixels = painted_pixels(&shapes, 1.0);
-        assert_eq!(pixels.len(), MARKER.len(), "the marker pixels of the displayed {displayed:?}");
-        assert!(pixels.iter().all(|(_, fill)| *fill == flip), "every marker pixel is the displayed pixel under it flipped at 0x80");
+        assert!(!pixels.is_empty(), "marker pixels for the displayed {displayed:?}");
+        assert!(pixels.iter().all(|(_, fill)| *fill == expected), "every marker pixel is the displayed pixel under it with each channel flipped");
 
         let numbers = painted_numbers(&shapes);
         assert_eq!(numbers.len(), 1);
-        assert!(numbers[0].colors.iter().all(|c| *c == flip), "the number is flipped too, with no halo-coloured shadow run");
+        assert!(numbers[0].colors.iter().all(|c| *c == expected), "the number is flipped too, with no halo-coloured shadow run");
     }
 }
 
 #[trial]
 fn the_marker_and_the_number_keep_their_screen_geometry_at_66_7_percent_zoom() {
-    let mut fixture = marks_fixture(&[[300.0, 150.0], [600.0, 240.0]], 2.0 / 3.0, 1.0, Some(WHITE), None);
+    let (offsets, number) = (contract_offsets(), NUMBER);
+    let docs = [[300.0, 150.0], [600.0, 240.0]];
+    let mut fixture = marks_fixture(&docs, 2.0 / 3.0, 1.0, Some(rgb(200, 200, 200)), None);
     let canvas = fixture.canvas().rect;
     let shapes = fixture.fixture().frame_shapes();
     let pixels = painted_pixels(&shapes, 1.0);
-
-    let mut expected: Vec<[i32; 2]> = MARKER.iter().map(|(dx, dy)| [*dx, *dy]).collect();
-    expected.sort();
-    for doc in [[300.0, 150.0], [600.0, 240.0]] {
-        let at = screen_at(canvas, doc, 2.0 / 3.0);
-        assert_eq!(offsets_around(&pixels, at, 1.0), expected, "the same screen geometry as at 100 %, at {}", doc.map(|v| v.to_string()).join(", "));
-    }
-    assert_eq!(pixels.len(), 2 * MARKER.len());
-
     let numbers = painted_numbers(&shapes);
     assert_eq!(numbers.len(), 2);
-    for doc in [[300.0, 150.0], [600.0, 240.0]] {
+
+    for doc in docs {
         let at = screen_at(canvas, doc, 2.0 / 3.0);
-        let found = number_at(&numbers, at + vec2(8.0, 5.0)).expect("the number below-right, same place as at 100 %");
-        assert_eq!((numbers[found].at.x - at.x).round() as i32, 8);
-        assert_eq!((numbers[found].at.y - at.y).round() as i32, 5);
+        assert_eq!(offsets_around(&pixels, at, 1.0), offsets, "the same screen geometry as at 100 %, at {doc:?}");
+        assert_eq!(number_offset(&numbers, at, 1.0), number, "the number keeps its place, at {doc:?}");
     }
+    assert_eq!(pixels.len(), 2 * offsets.len());
 }
 
 #[trial]
-fn a_carried_point_draws_the_same_measured_marker() {
+fn a_carried_point_draws_the_same_marker() {
+    let offsets = contract_offsets();
     let carried = SamplerCarry { index: None, at: [450.0, 240.0] };
-    let mut fixture = marks_fixture(&[[300.0, 150.0]], 1.0, 1.0, Some(WHITE), Some(carried));
+    let mut fixture = marks_fixture(&[[300.0, 150.0]], 1.0, 1.0, Some(rgb(200, 200, 200)), Some(carried));
     let canvas = fixture.canvas().rect;
     let shapes = fixture.fixture().frame_shapes();
     let pixels = painted_pixels(&shapes, 1.0);
 
-    let mut expected: Vec<[i32; 2]> = MARKER.iter().map(|(dx, dy)| [*dx, *dy]).collect();
-    expected.sort();
     for doc in [[300.0, 150.0], [450.0, 240.0]] {
         let at = screen_at(canvas, doc, 1.0);
-        assert_eq!(offsets_around(&pixels, at, 1.0), expected, "the carried point draws at the pointer in the same look");
+        assert_eq!(offsets_around(&pixels, at, 1.0), offsets, "the carried point draws at the pointer in the same look");
     }
-    assert_eq!(pixels.len(), 2 * MARKER.len());
+    assert_eq!(pixels.len(), 2 * offsets.len());
     let numbers = painted_numbers(&shapes);
     assert_eq!(numbers.len(), 2, "and under the next number");
     assert!(numbers.iter().any(|n| n.text == "2"), "the new point is number 2");

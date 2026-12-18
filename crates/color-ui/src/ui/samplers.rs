@@ -188,19 +188,18 @@ pub struct ColorSamplerMarksStyle {
     shadow: f32,
 }
 
-/// The measured marker's reach: the circle's pixels span this many device pixels off the centre pixel on both axes,
-/// which is the 9 px circle measured at 100 % zoom (photocraft #11739). The marker keeps this device-pixel size at
-/// every zoom and at every interface scale (pixels per point), as the reference application does at the measured
-/// 100 % and 66.7 %.
+/// The marker's reach, by this crate's design: the circle's pixels span this many device pixels off the centre pixel
+/// on both axes, a circle nine device pixels across. The marker keeps this device-pixel size at every zoom and at
+/// every interface scale (pixels per point).
 const MARKER_REACH: i32 = 4;
 
-/// The four ticks stand outside the circle with a gap: they run along the axes from this many device pixels off the
-/// centre pixel to [`MARKER_TICK_TO`], three pixels each as measured.
+/// The four ticks stand outside the circle: they run along the axes from this many device pixels off the
+/// centre pixel to [`MARKER_TICK_TO`], three pixels each.
 const MARKER_TICK_FROM: i32 = 5;
 const MARKER_TICK_TO: i32 = 7;
 
-/// Where the number sits: its top-left corner this many device pixels right and down of the centre pixel's top-left
-/// (measured).
+/// Where the number sits, by design: its top-left corner this many device pixels right and down of the centre
+/// pixel's top-left, clear of the circle and the ticks.
 const MARKER_NUMBER: [i32; 2] = [8, 5];
 
 /// How far below a whole device pixel a screen position may fall from rounding and still count as on that pixel.
@@ -237,8 +236,8 @@ fn marker_pixel_offsets() -> Vec<[i32; 2]> {
 }
 
 /// A displayed colour as the marks paint it: each of its 8-bit R, G and B channels with the top bit flipped
-/// (`c ^ 0x80`), the alpha kept — the reference application's marker colours, measured on white, black and red
-/// (photocraft #11739).
+/// (`c ^ 0x80`), the alpha kept: a channel in the lower half of its range moves to the upper half and the other way
+/// round, so the mark contrasts with the pixel under it, and flipping twice gives the colour back.
 fn flipped(color: Srgba) -> Color32 {
     let c = Color32::from(color);
     Color32::from_rgba_unmultiplied(c.r() ^ 0x80, c.g() ^ 0x80, c.b() ^ 0x80, c.a())
@@ -267,8 +266,8 @@ impl<'a> ColorSamplerMarks<'a> {
 
     /// The marks take their colour from the pixels they draw on: `displayed` answers the colour shown at a screen
     /// point, and every mark pixel — the dot, the circle, the ticks and the number — becomes that colour with each
-    /// 8-bit R, G and B channel flipped at 0x80. This is the reference application's marker look, measured at
-    /// 100 % zoom (photocraft #11739). Without it the marks keep the theme's overlay stroke and halo.
+    /// 8-bit R, G and B channel flipped at 0x80, so the marks contrast with the image under them. Without it the
+    /// marks keep the theme's overlay stroke and halo.
     #[must_use]
     pub fn displayed(mut self, displayed: &'a dyn Fn(Pos2) -> Srgba) -> Self {
         self.displayed = Some(displayed);
