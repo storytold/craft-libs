@@ -18,24 +18,24 @@ use egui::{Color32, Pos2, Rect};
 use crate::panel::subsets::SubsetFont;
 use crate::{Catalog, FaceInfo};
 
-#[cfg(all(feature = "ui", not(target_arch = "wasm32")))]
+#[cfg(all(feature = "subset", not(target_arch = "wasm32")))]
 mod cut;
-#[cfg(any(not(feature = "ui"), target_arch = "wasm32"))]
+#[cfg(not(all(feature = "subset", not(target_arch = "wasm32"))))]
 mod none;
 #[cfg(feature = "suite")]
 pub(crate) mod tests;
 
-#[cfg(all(feature = "ui", not(target_arch = "wasm32")))]
+#[cfg(all(feature = "subset", not(target_arch = "wasm32")))]
 use cut::Cut;
-#[cfg(any(not(feature = "ui"), target_arch = "wasm32"))]
+#[cfg(not(all(feature = "subset", not(target_arch = "wasm32"))))]
 use none::Cut;
 
 /// The largest font file a face is drawn from whole, in bytes. A face of a larger file (a CJK collection can be
 /// hundreds of megabytes) is drawn from a cut of it that holds only the sample's characters.
 pub(crate) const WHOLE_FILE_MAX: u64 = 8 << 20;
 
-/// Where there are no cuts, the largest font file a face is drawn from whole, in bytes; a face of a larger
-/// file is not drawn there.
+/// Where there are no cuts (the web, and builds without the `subset` feature), the largest font file a face is drawn
+/// from whole, in bytes; a face of a larger file is not drawn there.
 const UNCUT_FILE_MAX: u64 = 48 << 20;
 
 /// Whose catalog a face belongs to.
@@ -118,6 +118,7 @@ fn load(catalog: &Catalog, face: &FaceInfo, max: u64) -> Option<FaceBytes> {
 }
 
 /// The most faces whose last ready cut a context remembers ([`Lasts`]): more than a window shows at once.
+#[cfg(all(feature = "subset", not(target_arch = "wasm32")))]
 const LASTS_MAX: usize = 256;
 
 /// A face's last cut that was ready, and the last text drawn from it.
@@ -131,7 +132,7 @@ struct Last {
 }
 
 /// The last ready cut of each face drawn from cuts, by the face's whole key ([`key`]), kept in the context
-/// ([`FacesCx::faces_state`]) for at most [`LASTS_MAX`] faces, those drawn from longest ago going first. A new sample
+/// ([`FacesCx::faces_state`]) for at most `LASTS_MAX` faces, those drawn from longest ago going first. A new sample
 /// whose characters that cut holds is drawn from it at once; while the cut for any other sample loads, the face draws
 /// the text it last drew from it, so typing a sample never leaves the face blank.
 #[derive(Default)]
@@ -157,7 +158,14 @@ impl Lasts {
         }
     }
 
+    /// Without the subsetter no cut is ever ready.
+    #[cfg(not(all(feature = "subset", not(target_arch = "wasm32"))))]
+    fn ready(&mut self, _: &str, _: &str, cut: &Cut, _: &str) {
+        match *cut {}
+    }
+
     /// `cut`, with the registry key `key`, is ready and draws `text` in the face `whole`.
+    #[cfg(all(feature = "subset", not(target_arch = "wasm32")))]
     fn ready(&mut self, whole: &str, key: &str, cut: &Cut, text: &str) {
         if self.faces.get(whole).is_some_and(|last| last.key == key) {
             self.drew(whole, key, text);

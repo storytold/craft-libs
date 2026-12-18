@@ -727,7 +727,8 @@ pub(crate) struct RowOptions {
     codec: Option<NumberCodec>,
     /// The step arrows of a number row's field.
     step_arrows: Option<StepArrows>,
-    /// A number row takes whole numbers only ([`Param::whole_only`]).
+    /// A plain number row, a shared-unit number row or a popup slider row takes whole numbers only
+    /// ([`Param::whole_only`]).
     whole_only: bool,
     /// A number row takes no typed decimal separator ([`Param::refuse_typed_decimal`]).
     refuse_typed_decimal: bool,
@@ -811,7 +812,7 @@ impl RowOptions {
         self.step_arrows
     }
 
-    /// Whether a number row takes whole numbers only.
+    /// Whether a plain number row, a shared-unit number row or a popup slider row takes whole numbers only.
     pub(crate) fn whole_only(&self) -> bool {
         self.whole_only
     }
@@ -1454,11 +1455,16 @@ impl Param {
         self
     }
 
-    /// The `Number` row takes whole numbers only (`NumberField::whole_only`): a typed number with a fraction commits
-    /// rounded to the nearest whole number with the range alert ([`HostedParamDialog::take_range_alert`](super::HostedParamDialog::take_range_alert)), and the
-    /// Enter that commits it leaves the dialog open, as one past the range does in such a row. It applies to a plain
-    /// number row and to one shown in a shared unit ([`Param::number_in_units`]); a row with a unit menu of its own
-    /// ([`Param::number_with_units`]) does not take it.
+    /// The row takes whole numbers only (`NumberField::whole_only`): a typed number with a fraction commits rounded to
+    /// the nearest whole number with the range alert
+    /// ([`HostedParamDialog::take_range_alert`](super::HostedParamDialog::take_range_alert)), and the Enter that
+    /// commits it leaves the dialog open, as one past the range does in such a row.
+    ///
+    /// It applies to a plain number row, to a number row shown in a shared unit ([`Param::number_in_units`]) and to a
+    /// range row with a popup slider. A popup slider row also steps and snaps by whole shown units: a step of its own
+    /// is kept only when it is whole in the shown unit, otherwise the row steps by one. A range row without a popup
+    /// slider (an inline `SliderField`) and a row with a unit menu of its own ([`Param::number_with_units`]) do not
+    /// take it.
     #[must_use]
     pub fn whole_only(mut self) -> Self {
         self.options.get_or_insert_default().whole_only = true;
@@ -1472,9 +1478,7 @@ impl Param {
     /// applies to a plain number row, one shown in a shared unit ([`Param::number_in_units`]), a row with a unit
     /// menu of its own ([`Param::number_with_units`], through `UnitSelect::refuse_typed_decimal`) and a range row with a
     /// popup slider; a range row without a popup slider (a `SliderField`) does not take it. A unit-menu row refuses the
-    /// typed separator but still ignores [`Param::whole_only`], so a pasted fraction there is not rounded, and a popup
-    /// range row does not wire `whole_only` either, so the rounding of a pasted fraction above holds for plain and
-    /// shared-unit number rows only.
+    /// typed separator but still ignores [`Param::whole_only`], so a pasted fraction there is not rounded.
     #[must_use]
     pub fn refuse_typed_decimal(mut self) -> Self {
         self.options.get_or_insert_default().refuse_typed_decimal = true;
@@ -1702,7 +1706,8 @@ impl Param {
     /// The most digits shown after the decimal mark on a [`ParamKind::OptionalNumber`] or [`ParamKind::Range`] row
     /// (`0` for an integer); other kinds are unchanged. A Range row stores its value rounded to these digits, and `0`
     /// stores a [`FieldValue::Int`]. A row with an [`arrow_step`](Self::arrow_step) keeps exact endpoints, including
-    /// fractional endpoints when `places` is zero.
+    /// fractional endpoints when `places` is zero. A whole-only length popup with different stored and shown units
+    /// retains the precision needed to represent a whole value in the shown unit.
     #[must_use]
     pub fn decimals(mut self, places: u32) -> Self {
         match &mut self.kind {
@@ -2063,7 +2068,11 @@ impl Param {
 
     /// Store a Range value at the row's decimals, keeping arrow-step rows within their exact stored bounds.
     pub(crate) fn range_value(&self, value: f64) -> FieldValue {
-        let places = self.options.as_deref().and_then(RowOptions::range_places);
+        self.range_value_at(value, self.options.as_deref().and_then(RowOptions::range_places))
+    }
+
+    /// [`range_value`](Self::range_value) at `places` instead of the row's decimals (`None` keeps every digit).
+    pub(crate) fn range_value_at(&self, value: f64, places: Option<u32>) -> FieldValue {
         let bounds = match self.kind {
             ParamKind::Range { min, max, .. } if self.options.as_deref().is_some_and(|option| option.arrow_step) => {
                 let (low, high) = (min.min(max), min.max(max));
