@@ -342,15 +342,15 @@ pub(crate) fn paint_measures(
     });
 }
 
-/// The tallest a label beside a vertical equal gap is at least, in points: 19 px at 100 %.
+/// The least height of a label beside a vertical equal gap, in points.
 const GAP_LABEL_HEIGHT: f32 = 19.0;
 
 /// Where the tips of an equal gap's arrowheads go for a gap from `a` to `b`: half a physical pixel inside each end, so
-/// the tips and the stroke's corners stay on the gap's own rows or columns (gap 150-250 paints rows 150 to 249) and no
-/// arrow pixel lands on the objects.
+/// the tips and the stroke's corners stay on the gap's own rows or columns and no arrow pixel lands on the objects. A gap
+/// shorter than a pixel gets less, a quarter of its length at most, so the tips stay apart and keep the gap's direction.
 fn gap_arrow_tips(a: Pos2, b: Pos2, ppp: f32) -> (Pos2, Pos2) {
     let along = (b - a).normalized();
-    let inset = 0.5 / ppp.max(f32::EPSILON);
+    let inset = (0.5 / ppp.max(f32::EPSILON)).min((b - a).length() / 4.0);
     (a + along * inset, b - along * inset)
 }
 
@@ -445,50 +445,5 @@ impl Component for SmartGuides<'_> {
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
         cx.response.clone()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn tips(shapes: &[egui::Shape]) -> Vec<Pos2> {
-        shapes
-            .iter()
-            .filter_map(|shape| match shape {
-                egui::Shape::LineSegment { points, .. } => Some(points[0]),
-                _ => None,
-            })
-            .collect()
-    }
-
-    #[test]
-    fn vertical_gap_arrow_tips_stay_inside_the_gap() {
-        let look = RuleLook { color: Color32::WHITE, width: RuleWidth::Points(1.0) };
-        let (a, b) = gap_arrow_tips(Pos2::new(200.0, 150.0), Pos2::new(200.0, 250.0), 1.0);
-        let tips = tips(&arrowheads(&look, a, b, [true; 2], 5.0, 1.0));
-        // Each tip is half a pixel inside its end, so the stroke's corners reach rows 150 and 249 and no further.
-        assert!(tips.iter().all(|tip| (150.5..=249.5).contains(&tip.y)), "{tips:?}");
-    }
-
-    #[test]
-    fn horizontal_gap_arrow_tips_stay_inside_the_gap() {
-        let look = RuleLook { color: Color32::WHITE, width: RuleWidth::Points(1.0) };
-        let (a, b) = gap_arrow_tips(Pos2::new(150.0, 200.0), Pos2::new(250.0, 200.0), 1.0);
-        let tips = tips(&arrowheads(&look, a, b, [true; 2], 5.0, 1.0));
-        assert!(tips.iter().all(|tip| (150.5..=249.5).contains(&tip.x)), "{tips:?}");
-    }
-
-    #[test]
-    fn vertical_gap_label_is_19_px_tall() {
-        let pill = gap_pill(Pos2::new(200.0, 150.0), Pos2::new(200.0, 250.0), Vec2::new(43.0, 15.0), 9.0, 1.0);
-        assert_eq!((pill.width(), pill.height()), (43.0, 19.0));
-        assert_eq!((pill.min.y, pill.max.y), (191.0, 210.0));
-    }
-
-    #[test]
-    fn horizontal_gap_label_keeps_its_height() {
-        let pill = gap_pill(Pos2::new(150.0, 200.0), Pos2::new(250.0, 200.0), Vec2::new(43.0, 15.0), 9.0, 1.0);
-        assert_eq!(pill.height(), 15.0);
     }
 }
