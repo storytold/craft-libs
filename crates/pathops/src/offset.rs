@@ -204,9 +204,27 @@ fn offset_faces(parts: Vec<BezPath>, delta: f64, within: impl Fn(kurbo::Point, f
     // winding, leaving faces uncovered that are really within `d` of the path. Every face of the
     // true offset is bounded by arrangement edges, so a contour is spurious iff a point deep inside
     // it lies closer than `d`: holes when growing, islands when insetting.
+    // The point is taken inside the face the contour bounds, its children cut out: a point inside
+    // the outer boundary alone may fall in a counter, next to the path, and drop a true island
+    // (vectorcraft#12686).
     let drop_outer = delta < 0.0;
-    let spurious: Vec<bool> =
-        c.contours().map(|k| k.outer == drop_outer && deep_point(&k.path).is_some_and(|p| within(p, d * (1.0 - 1e-4) - 1e-6))).collect();
+    let contours: Vec<_> = c.contours().collect();
+    let mut children = vec![Vec::new(); contours.len()];
+    for (i, k) in contours.iter().enumerate() {
+        if let Some(ContourIdx(p)) = k.parent {
+            children[p].push(i);
+        }
+    }
+    let face = |i: usize| {
+        let mut f = contours[i].path.clone();
+        for &ch in &children[i] {
+            f.extend(contours[ch].path.iter());
+        }
+        f
+    };
+    let spurious: Vec<bool> = (0..contours.len())
+        .map(|i| contours[i].outer == drop_outer && deep_point(&face(i)).is_some_and(|p| within(p, d * (1.0 - 1e-4) - 1e-6)))
+        .collect();
     if !spurious.contains(&true) {
         return Ok(all_contours_to_path(&c, &Tidy::free(DEFAULT_PRECISION)));
     }
@@ -419,6 +437,34 @@ mod tests {
         /// A coordinate on a coarse grid, so segments touch, coincide and nest often.
         fn grid(&mut self, n: f64) -> f64 {
             (self.next() * n).floor()
+        }
+    }
+
+    /// A filled bar whose only counter is a thin slit across its middle: the widest span of the
+    /// outer boundary runs through the slit, within any small inset of the outline.
+    fn slit_bar() -> PathData {
+        let mut bp = BezPath::new();
+        bp.move_to((0.0, 0.0));
+        bp.line_to((100.0, 0.0));
+        bp.line_to((100.0, 40.0));
+        bp.line_to((0.0, 40.0));
+        bp.close_path();
+        bp.move_to((10.0, 19.5));
+        bp.line_to((10.0, 20.5));
+        bp.line_to((90.0, 20.5));
+        bp.line_to((90.0, 19.5));
+        bp.close_path();
+        PathData::from_bezpath(&bp)
+    }
+
+    /// An inset keeps a shape whose counter runs through its middle (vectorcraft#12686: glyphs such
+    /// as a "g" vanished under small negative offsets and came back under larger ones).
+    #[test]
+    fn inset_keeps_a_shape_with_a_counter_through_its_middle() {
+        let bar = slit_bar();
+        for d in [0.25, 0.5, 1.0, 2.0] {
+            let inset = offset_path(&bar, -d, Join::Round, 4.0);
+            assert!(inset.to_bezpath().bounding_box().width() > 90.0, "inset by {d} lost the bar");
         }
     }
 
