@@ -181,10 +181,56 @@ impl Lasts {
     }
 }
 
+/// The most whole-file loads a context keeps a scan marker for ([`WholeLoads`]): more than a window shows at once.
+const WHOLE_LOADS_MAX: usize = 256;
+
 /// Only outstanding or failed whole-file loads need a scan marker. Reuse the original
 /// registry key when retrying so repeated scans cannot accumulate failed registrations.
+///
+/// The registry cancels a load nobody asks for again without telling us, so a marker is kept for at most
+/// [`WHOLE_LOADS_MAX`] keys, those asked for longest ago going first. A dropped marker leaves only the newest scan any
+/// dropped marker held: a failed key asked for again without a marker retries once if a scan completed since then, so
+/// a restored file shows after one rescan, and never retries under the scan its marker was dropped in.
 #[derive(Default)]
-struct WholeLoads(HashMap<String, (u64, u64)>);
+struct WholeLoads {
+    /// The catalog and completed scan a whole key was last asked under, and when, in `clock` ticks.
+    asked: HashMap<String, ((u64, u64), u64)>,
+    /// The newest scan of a dropped marker, for the catalog that dropped one last.
+    dropped: Option<(u64, u64)>,
+    clock: u64,
+}
+
+impl WholeLoads {
+    /// `whole`, not ready, is asked for under `scan`, and is `unavailable` or still loading. Whether a failed load may
+    /// be retried: a scan completed since the marker's. A loading key keeps the scan it was submitted under, since a
+    /// scan can finish before its failure is seen.
+    fn asked(&mut self, whole: &str, scan: (u64, u64), unavailable: bool) -> bool {
+        self.clock += 1;
+        let used = self.clock;
+        if let Some((asked, at)) = self.asked.get_mut(whole) {
+            *at = used;
+            return unavailable && std::mem::replace(asked, scan) != scan;
+        }
+        // No marker: if one was dropped, it held at most the newest dropped scan.
+        let retry = unavailable && self.dropped.is_some_and(|dropped| dropped.0 == scan.0 && dropped.1 < scan.1);
+        self.asked.insert(whole.to_owned(), (scan, used));
+        if self.asked.len() > WHOLE_LOADS_MAX
+            && let Some(oldest) = self.asked.iter().min_by_key(|(_, (_, at))| *at).map(|(whole, _)| whole.clone())
+            && let Some((gone, _)) = self.asked.remove(&oldest)
+        {
+            self.dropped = Some(match self.dropped {
+                Some(dropped) if dropped.0 == gone.0 => dropped.max(gone),
+                _ => gone,
+            });
+        }
+        retry
+    }
+
+    /// `whole` is ready: it needs no marker.
+    fn ready(&mut self, whole: &str) {
+        self.asked.remove(whole);
+    }
+}
 
 /// The face's last ready cut as [`found`] reads it: its key, whether it holds the new sample's characters, and the text
 /// last drawn from it.
@@ -241,11 +287,10 @@ fn found<'t>(
             if let Some(scan) = scan {
                 let retry = at.faces_state(|loads: &mut WholeLoads| {
                     if matches!(shown, Shown::Ready(_)) {
-                        loads.0.remove(&whole);
+                        loads.ready(&whole);
                         return false;
                     }
-                    let asked = loads.0.entry(whole.clone()).or_insert(scan);
-                    matches!(shown, Shown::Unavailable) && std::mem::replace(asked, scan) != scan
+                    loads.asked(&whole, scan, matches!(shown, Shown::Unavailable))
                 });
                 if retry {
                     at.retry_failed_document_face(&whole);

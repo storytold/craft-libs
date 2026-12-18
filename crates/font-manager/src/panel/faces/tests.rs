@@ -11,7 +11,7 @@ use craft_ui::primitives::FacesCx;
 use craft_ui::testing::trial;
 use skrifa::MetadataProvider as _;
 
-use super::{Ask, Owner, UNCUT_FILE_MAX, WHOLE_FILE_MAX, Way, chosen_within, found, shown_within};
+use super::{Ask, Owner, UNCUT_FILE_MAX, WHOLE_FILE_MAX, WHOLE_LOADS_MAX, Way, WholeLoads, chosen_within, found, key, shown_within};
 use crate::craft_font_catalog::{Limits, Os};
 use crate::picker::rank::sample_choice;
 use crate::{Catalog, FontEnv, Source};
@@ -281,4 +281,61 @@ fn a_scan_during_a_failed_whole_request_allows_a_retry_on_the_next_pass() {
     let ask = || found(&registry, &catalog, Owner::Installed, face, "Hamburg", UNCUT_FILE_MAX, Ask::Draw).map(|f| f.shown);
     assert!(matches!(ask(), Some(FaceState::Loading)));
     assert!(matches!(ask(), Some(FaceState::Ready(_))));
+}
+
+#[trial]
+fn abandoned_whole_previews_keep_a_bounded_number_of_retry_markers() {
+    assert!(abandoned_previews_are_bounded().is_some());
+}
+
+fn abandoned_previews_are_bounded() -> Option<()> {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let faces = catalog.add_file(Path::new(SARABUN), Source::Bundled, &Limits::default()).ok();
+    let face = present(present(faces, "the test face")?.first().cloned(), "a face")?;
+    let registry = Loads::deferred();
+    let ask = |face: &crate::FaceInfo| found(&registry, &catalog, Owner::Installed, face, "Hamburg", UNCUT_FILE_MAX, Ask::Draw);
+    let markers = || registry.faces_state(|loads: &mut WholeLoads| loads.asked.len());
+    let marked = |face: &crate::FaceInfo| registry.faces_state(|loads: &mut WholeLoads| loads.asked.contains_key(&key(Owner::Installed, face)));
+    // Distinct faces of files that are gone are asked for once while loading, then never again.
+    let gone = std::env::temp_dir().join(format!("font-manager-abandoned-{}", std::process::id()));
+    let abandoned: Vec<_> = (0..WHOLE_LOADS_MAX + 44)
+        .map(|n| {
+            let mut missing = face.clone();
+            missing.path = Some(gone.join(format!("{n}.ttf")));
+            missing
+        })
+        .collect();
+    for face in &abandoned {
+        assert!(matches!(ask(face)?.shown, FaceState::Loading));
+    }
+    assert_eq!(markers(), WHOLE_LOADS_MAX, "abandoned previews keep at most the bound of markers");
+    let (first, last) = (present(abandoned.first(), "the first")?, present(abandoned.last(), "the last")?);
+    assert!(!marked(first) && marked(last), "the ones asked for longest ago go first");
+    // A ready preview drops its marker and keeps its key across a scan.
+    let ready = present(ask(&face), "the preview")?;
+    registry.land();
+    assert!(matches!(ask(&face)?.shown, FaceState::Ready(_)) && !marked(&face));
+    // The kept marker of a failed load (its file is gone) retries once a later scan completes; a dropped one
+    // retries only after a scan newer than any dropped marker's.
+    assert!(matches!(ask(last)?.shown, FaceState::Unavailable), "the same scan does not retry");
+    let second = present(abandoned.get(1), "the second")?;
+    assert!(!marked(second) && matches!(ask(second)?.shown, FaceState::Unavailable), "a dropped marker does not retry under its scan");
+    // A dropped marker's file is restored: the first visit after one rescan retries it under the same key.
+    let restored = present(first.path.clone(), "the first face's path")?;
+    present(std::fs::create_dir_all(&gone).ok(), "the restored folder")?;
+    present(std::fs::copy(SARABUN, &restored).ok(), "the restored face")?;
+    catalog.rescan();
+    assert!(matches!(ask(last)?.shown, FaceState::Loading), "a later scan retries under the same key");
+    let retried = present(ask(first), "the restored preview")?;
+    assert!(matches!(retried.shown, FaceState::Loading), "the first visit after the rescan retries");
+    registry.land();
+    let shown = present(ask(first), "the restored preview, landed")?;
+    assert!(shown.key == retried.key && matches!(shown.shown, FaceState::Ready(_)), "and shows under the same key");
+    assert!(!marked(first), "a ready preview keeps no marker");
+    let _ = std::fs::remove_file(&restored);
+    let _ = std::fs::remove_dir(&gone);
+    let again = present(ask(&face), "the preview after a rescan")?;
+    assert!(again.key == ready.key && matches!(again.shown, FaceState::Ready(_)), "the ready key is kept");
+    assert!(markers() <= WHOLE_LOADS_MAX);
+    Some(())
 }
