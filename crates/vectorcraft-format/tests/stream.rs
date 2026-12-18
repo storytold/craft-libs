@@ -84,9 +84,13 @@ fn tail_calls_hook_in_order_and_propagates_errors() {
 
 #[test]
 fn native_schema_order_and_versions() {
-    use craft_vectorcraft_format::stream::{FileHeader, write_file_json};
+    use craft_vectorcraft_format::{
+        Contents, MIN_VERSION, VERSION,
+        stream::{FileHeader, write_file_json},
+    };
     let profiles = Default::default();
-    for (version, name) in [(1, "drawcraft"), (4, "vectorcraft")] {
+    for version in MIN_VERSION..=VERSION {
+        let name = if version < 3 { "drawcraft" } else { "vectorcraft" };
         for pretty in [false, true] {
             let header = FileHeader { version, generator: "test", pdf_compatible: Some(false), preview: None, profiles: &profiles, pdf: None };
             let mut out = Vec::new();
@@ -98,13 +102,20 @@ fn native_schema_order_and_versions() {
             let value: serde_json::Value = serde_json::from_slice(&out).unwrap();
             assert_eq!(value["format"], name);
             assert_eq!(value["pdfCompatible"], false);
+            let read = Contents::<serde_json::Value>::read(&out).unwrap();
+            assert_eq!(read.version, version);
+            assert_eq!(read.document, value["document"]);
             let text = std::str::from_utf8(&out).unwrap();
             assert!(text.find("\"format\"").unwrap() < text.find("\"version\"").unwrap());
             assert!(text.find("\"document\"").unwrap() < text.find("\"images\"").unwrap());
         }
     }
-    let header = FileHeader { version: 0, generator: "test", pdf_compatible: None, preview: None, profiles: &profiles, pdf: None };
-    assert!(write_file_json(Vec::new(), &header, false, |_| Ok(Default::default())).is_err());
+    for version in [0, VERSION + 1] {
+        let header = FileHeader { version, generator: "test", pdf_compatible: None, preview: None, profiles: &profiles, pdf: None };
+        let mut out = Vec::new();
+        assert!(write_file_json(&mut out, &header, false, |_| panic!("invalid archive version reached the document writer")).is_err());
+        assert!(out.is_empty());
+    }
 }
 
 // Oracle for the previous app writer: each member was first serialized to a Vec, then
@@ -131,7 +142,7 @@ fn streamed_native_file_matches_previous_framing() {
     }
 
     let payload = vec![42; craft_vectorcraft_format::INLINE_MAX];
-    for version in [1, 3, 4] {
+    for version in craft_vectorcraft_format::MIN_VERSION..=craft_vectorcraft_format::VERSION {
         for pretty in [false, true] {
             let mut tail = Tail::new(version);
             let image = tail.image("image/png", &payload, false);
