@@ -267,10 +267,13 @@ pub(super) fn follow_monitors(ctx: &Context, key: &str, facts: &viewports::Facts
     if placed.position_px == saved.position_px {
         return;
     }
-    // The store keeps points at zoom 1 and pixels; a window command is in points at the interface zoom settled above.
-    let zoom = zoom.max(f32::EPSILON);
-    if let Some(at) = placed.position() {
-        act(ctx, ViewportId::ROOT, WindowAction::SetOuterPosition(Pos2::from(at) / zoom));
+    // A window command is in points at the root's own pixels per point, its native scale times the zoom settled above,
+    // which is what the integration turns it back into pixels with. The placement's scale is its new display's, which
+    // can differ from the root's while the root recovers from a display that went (#7294 review).
+    let scale = scale_of(ctx, facts).unwrap_or(placed.scale).max(f32::EPSILON);
+    let per_point = scale * zoom.max(f32::EPSILON);
+    if let Some([x, y]) = placed.position_px {
+        act(ctx, ViewportId::ROOT, WindowAction::SetOuterPosition(Pos2::new(x as f32, y as f32) / per_point));
     }
 }
 

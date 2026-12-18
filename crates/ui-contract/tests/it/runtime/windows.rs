@@ -562,6 +562,52 @@ fn a_root_on_a_display_that_goes_during_a_zoom_change_comes_back_when_the_zoom_s
     assert!(moved.iter().all(|at| left.rect_px().contains(*at)), "onto the display that is left: {moved:?}");
 }
 
+/// A root whose display goes recovers onto the one that is left in that display's pixels, whatever the two scales: the
+/// position is sent in points at the root's own scale, which is what the integration turns back into pixels, while the
+/// root still reports the scale of the display that went (#7294 review).
+#[trial]
+fn a_scale_2_root_whose_display_goes_lands_on_the_scale_1_display_left() {
+    let left = craft_behavior::Monitor::new(craft_behavior::MonitorKey::new("left", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
+    let right = craft_behavior::Monitor::new(craft_behavior::MonitorKey::new("right", [3840, 2160]), [1920, 0], [3840, 2160], 2.0);
+    let landed = recovered_root(left.clone(), right, 2.0);
+    assert!(!landed.is_empty(), "the root is moved back");
+    assert!(landed.iter().all(|px| left.rect_px().contains(*px)), "in the left display's pixels: {landed:?}");
+}
+
+/// The same recovery between two displays of one scale lands where the placement's own scale put it, as before.
+#[trial]
+fn a_root_recovering_between_displays_of_one_scale_lands_where_it_did() {
+    let left = craft_behavior::Monitor::new(craft_behavior::MonitorKey::new("left", [3840, 2160]), [0, 0], [3840, 2160], 2.0);
+    let right = craft_behavior::Monitor::new(craft_behavior::MonitorKey::new("right", [3840, 2160]), [3840, 0], [3840, 2160], 2.0);
+    let landed = recovered_root(left.clone(), right, 2.0);
+    assert!(!landed.is_empty(), "the root is moved back");
+    assert!(landed.iter().all(|px| left.rect_px().contains(*px)), "in the left display's pixels: {landed:?}");
+}
+
+/// Where, in desktop pixels, a root on `right` at native `scale` is moved once `right` goes: each position command,
+/// turned back into pixels at the root's pixels per point (its native scale at zoom 1).
+fn recovered_root(left: craft_behavior::Monitor, right: craft_behavior::Monitor, scale: f32) -> Vec<Pos2> {
+    let system = Arc::new(FakeSystem::new());
+    system.set_monitors(vec![left.clone(), right.clone()]);
+    let store = Arc::new(Mutex::new(Store::in_memory()));
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), system.clone()).placement(store.clone()));
+    // 100 pixels into `right`, in the root's points.
+    let corner = Pos2::new((right.pos_px[0] + 100) as f32 / scale, 100.0 / scale);
+    let at = Rect::from_min_size(corner, Vec2::new(900.0, 700.0));
+    windows.root_info(ViewportInfo { inner_rect: Some(at), outer_rect: Some(at), native_pixels_per_point: Some(scale), ..ViewportInfo::default() });
+    (0..2).for_each(|_| drop(windows.frame(vec![], vec![], |_| {})));
+    system.set_monitors(vec![left]);
+    let out = windows.frame(vec![], vec![], |_| {});
+    out.commands
+        .iter()
+        .filter(|(viewport, _)| *viewport == ViewportId::ROOT)
+        .filter_map(|(_, command)| match command {
+            ViewportCommand::OuterPosition(at) => Some(*at * scale),
+            _ => None,
+        })
+        .collect()
+}
+
 /// A 1920 × 1080 monitor, or the one at `pos`.
 fn desk_monitor(name: &str, pos: [i32; 2]) -> craft_behavior::Monitor {
     craft_behavior::Monitor::new(craft_behavior::MonitorKey::new(name, [1920, 1080]), pos, [1920, 1080], 1.0)
