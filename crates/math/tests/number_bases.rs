@@ -156,3 +156,19 @@ fn a_number_base_after_a_number_keeps_its_brackets() {
     prints_back(vec![r("a"), sup("2", "4")], "a2^4");
     prints_back(vec![r("1+"), sup("2", "4")], "1+2^4");
 }
+
+#[test]
+fn a_structure_ending_in_an_operand_is_not_continued_by_what_follows() {
+    // Build-up writes the equation back as text and reads it again, so what follows a fraction,
+    // radical, n-ary operator, function or bar must not join its last operand: `a/2` then `3` was
+    // written `a/23`, which reads back as a over 23.
+    for base in ["a/2", "√2", "∑_i▒2", "sin 2", "lim┬(n→∞) 2", "▭2", "□2", "¯2", "▁2", "⏞2", "_i^2▒x", "x^2"] {
+        for after in ["3", ".5", ",3", "x"] {
+            let mut n = parse_linear(base);
+            assert_eq!(n.len(), 1, "{base}");
+            n.push(r(after));
+            let linear = craft_math::math::to_linear(&n);
+            assert_eq!(parse_linear(&linear), n, "{base} + {after}: {linear}");
+        }
+    }
+}

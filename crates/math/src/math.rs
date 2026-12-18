@@ -505,18 +505,19 @@ fn lin_arg(a: &[MNode], s: &mut String, depth: usize) {
             s.push(' ');
         }
         lin_node(n, s, depth + 1);
-        let ends_bare = || s.chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '.');
-        // A `,` before a digit would continue a number script or denominator (`x^2,3`, `a/2,3`).
+        // A structure written with a bare last operand (a script, `a/2`, `√2`, `∑▒2`, `sin 2`, `¯2`…)
+        // ends at a space: a letter, digit or period after it would join that operand (`a/2` then
+        // `3` as `a/23` reads back as a over 23), and so would a `,` before a digit, which a number
+        // takes (`x^2,3`).
+        let ends_bare = s.chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '.');
         let comma_digit = || {
             let mut cs = a[i + 1..].iter().map_while(|n| if let MNode::Run(r) = n { Some(r.text.chars()) } else { None }).flatten();
             cs.next() == Some(',') && cs.next().is_some_and(|c| c.is_ascii_digit())
         };
-        // A bare script or limit ends at a space: a letter, digit or period after it is its own item.
-        if matches!(n, MNode::Script { kind, .. } if *kind != ScriptKind::Pre) || matches!(n, MNode::Lim { .. }) {
-            if ends_bare() && (a.get(i + 1).and_then(first_lin_char).is_some_and(|c| c.is_alphanumeric() || c == '.') || comma_digit()) {
-                s.push(' ');
-            }
-        } else if matches!(n, MNode::Frac { .. }) && ends_bare() && comma_digit() {
+        if !matches!(n, MNode::Run(_))
+            && ends_bare
+            && (a.get(i + 1).and_then(first_lin_char).is_some_and(|c| c.is_alphanumeric() || c == '.') || comma_digit())
+        {
             s.push(' ');
         }
     }
