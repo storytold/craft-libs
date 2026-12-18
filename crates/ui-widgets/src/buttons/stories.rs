@@ -86,7 +86,7 @@ fn button_drag_source(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .show(ui, |ui, _| {
             let mut output = StoryOutput::from(Button::new("Drums").drag_source("Drums", crate::contract::DragPreview::None).show(ui));
             for name in ["Bass", "Keys"] {
-                output.clicked |= Button::new(name).drag_source(name, crate::contract::DragPreview::None).show(ui).clicked();
+                output.clicked |= StoryOutput::from(Button::new(name).drag_source(name, crate::contract::DragPreview::None).show(ui)).clicked;
             }
             output
         })

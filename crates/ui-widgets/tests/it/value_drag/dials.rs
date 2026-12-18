@@ -331,7 +331,7 @@ fn a_relative_picker_moves_by_the_drag_and_not_to_the_press() {
     assert!(edits(&mut fixture).contains(&EditKind::Commit));
 }
 
-/// A relative dial under `DialTravel::Points` turns by a drag's share of those points: half of them is half the range.
+/// A relative dial under `DialTravel::Fixed` turns by a drag's share of those points: half of them is half the range.
 /// Guards the root value reaching the drag: a dial that keeps the track's length turns by another amount.
 #[trial]
 fn a_dial_turns_by_its_share_of_the_apps_travel() {
@@ -339,7 +339,7 @@ fn a_dial_turns_by_its_share_of_the_apps_travel() {
         craft_ui::runtime::env::with_env(
             ui,
             |overrides| {
-                overrides.values.set(craft_ui::value_drag::DialTravel::Points(POINTS));
+                overrides.values.set(craft_ui::value_drag::DialTravel::Fixed(POINTS));
             },
             |ui| relative_dial(ui, data),
         )

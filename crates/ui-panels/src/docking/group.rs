@@ -323,7 +323,7 @@ impl<'a> HeaderHook<'a> {
     /// the keys after them go (`PressKeepsFocus`).
     fn run(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         let keeps = |values: &mut crate::runtime::env::AppValues| {
-            values.set(crate::contract::PressKeepsFocus(true));
+            values.set(crate::contract::PressKeepsFocus::new(true));
         };
         crate::runtime::env::with_values(ui, keeps, |ui| (self.0)(ui, cx));
     }
@@ -1191,8 +1191,8 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     // The title cells keep the header's first line, centred on it, when the items take more lines.
                     let mut band = ui.available_rect_before_wrap();
                     band.max.y = band.min.y + line;
+                    // The band's ui inherits the header layout's gap.
                     ui.scope_builder(egui::UiBuilder::new().max_rect(band).layout(layout), |ui| {
-                        ui.spacing_mut().item_spacing.x = gap; // design: allow[style-mutation](the title cells keep the header layout's gap)
                         let (keys, words) = (self.tab_keys(), cx.words::<DockWords>());
                         let count = self.panels.as_slice().len();
                         let stop = TitleStop::Shown { take_focus: self.take_focus };

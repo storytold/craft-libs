@@ -183,7 +183,15 @@ impl super::StyleValue for InBar {}
 /// bar in a tool bar). Tab and a keyboard press reach the controls as before. A layer opened from
 /// the region starts without it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, crate::contract::MemoProps)]
+#[non_exhaustive]
 pub struct PressKeepsFocus(pub bool);
+
+impl PressKeepsFocus {
+    /// The region's presses keep the focus where it is when `keeps` is true.
+    pub const fn new(keeps: bool) -> Self {
+        PressKeepsFocus(keeps)
+    }
+}
 
 /// The component set: an app sets it on its root (`RootEnv::set`) and a container may set another for its subtree
 /// (`Overrides::values`); every window, layer and popup opened inside takes the scope's. A component with variants

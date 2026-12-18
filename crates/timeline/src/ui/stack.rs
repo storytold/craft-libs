@@ -922,7 +922,9 @@ pub struct TrackStack<'a> {
     ringed: bool,
     /// Where Enter or Insert activated the cursor this pass.
     activated: Option<(Tick, TrackId)>,
-    /// Words the cell cursor's place for the stack's value: the host's spoken time and track.
+    /// Words the cell cursor's place (its time and track) as the stack's value, which a screen reader and a script
+    /// read: the host's spoken place ("track 2, bar 3 beat 1"), as `PianoRoll::places` words the roll's cursor.
+    #[prop(must_use)]
     cursor_words: Option<&'a dyn Fn(Tick, TrackId) -> String>,
 }
 
@@ -976,14 +978,6 @@ impl<'a> TrackStack<'a> {
             cursor_words: None,
         }
         .label(label)
-    }
-
-    /// Words the cell cursor's place (its time and track) as the stack's value, which a screen reader and a script
-    /// read: the host's spoken place ("track 2, bar 3 beat 1"), as `PianoRoll::places` words the roll's cursor.
-    #[must_use]
-    pub fn cursor_words(mut self, words: &'a dyn Fn(Tick, TrackId) -> String) -> Self {
-        self.cursor_words = Some(words);
-        self
     }
 
     /// The stack takes the height its rows need, up to the room, instead of all the room: a pane that sits above others.

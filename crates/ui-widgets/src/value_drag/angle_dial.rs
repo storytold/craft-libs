@@ -122,8 +122,9 @@ pub enum DialTravel {
     /// The length of a slider's track (`size.length.track`), so a dial and a slider turn at one rate.
     #[default]
     Track,
-    /// This many points, whatever the density: an app whose users know its knobs' rate keeps it.
-    Points(u16),
+    /// A drag of this many points goes over the whole range, whatever the density: an app whose users know its knobs'
+    /// rate keeps it. A rate of drag, not a size the dial draws.
+    Fixed(u16),
 }
 
 /// Where the lit value arc of a swept [`AngleDial`] starts.
@@ -494,7 +495,7 @@ impl Component for AngleDial<'_> {
             dead_zone: standard * DEAD_ZONE_IN_CONTROLS,
             travel: match cx.env::<DialTravel>() {
                 DialTravel::Track => cx.tokens.size.length.track,
-                DialTravel::Points(points) => f32::from(points),
+                DialTravel::Fixed(points) => f32::from(points),
             },
         }
     }

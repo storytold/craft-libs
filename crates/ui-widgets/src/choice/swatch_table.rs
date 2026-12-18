@@ -462,7 +462,9 @@ pub struct SwatchTable<'a> {
     arrangement: SwatchArrangement,
     /// The icon cell after the entries: its name and glyph.
     trailing: Option<(Label, IconId)>,
-    /// The prefix of the entries' automation keys: entry `n` is keyed `<prefix><n>`.
+    /// Keys each entry for automation as `prefix` followed by its index (`menu.color5` for a prefix `menu.color`), so
+    /// a script finds and picks a colour cell by key, as it does any other control.
+    #[prop(into, must_use)]
     cell_keys: Option<std::sync::Arc<str>>,
 }
 
@@ -501,14 +503,6 @@ impl<'a> SwatchTable<'a> {
             cell_keys: None,
         }
         .label(label)
-    }
-
-    /// Keys each entry for automation as `prefix` followed by its index (`menu.color5` for a prefix `menu.color`), so
-    /// a script finds and picks a colour cell by key, as it does any other control.
-    #[must_use]
-    pub fn cell_keys(mut self, prefix: impl Into<std::sync::Arc<str>>) -> Self {
-        self.cell_keys = Some(prefix.into());
-        self
     }
 
     /// Hands the drag of the cells to the host as `map` gives its payload, as `TileGrid::drag_payload` does.

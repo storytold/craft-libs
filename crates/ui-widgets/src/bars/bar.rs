@@ -467,7 +467,7 @@ impl Component for Bar<'_> {
     fn content_env(&self, _: &Cx<'_, Self>, values: &mut crate::runtime::env::AppValues) {
         values.set(InBar(true));
         if self.kind == BarKind::Tool {
-            values.set(PressKeepsFocus(true));
+            values.set(PressKeepsFocus::new(true));
         }
         if self.look == BarLook::OverPicture {
             values.set(crate::buttons::ControlPlace::OverPicture);

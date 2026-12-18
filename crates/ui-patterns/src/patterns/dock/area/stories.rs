@@ -30,6 +30,8 @@ const SIDE: f32 = 220.0;
 const WINDOW: Rect = Rect { min: Pos2::new(320.0, 80.0), max: Pos2::new(520.0, 220.0) };
 /// Where the collapsed floating window keeps its expanded size.
 const COLLAPSED_WINDOW: Rect = Rect { min: Pos2::new(320.0, 240.0), max: Pos2::new(520.0, 380.0) };
+/// The saved rect of the window sized to its content: the window keeps its place but not its size.
+const FITTED_WINDOW: Rect = Rect { min: Pos2::new(120.0, 80.0), max: Pos2::new(240.0, 140.0) };
 
 /// Panels that show their own name.
 struct Demo {
@@ -172,7 +174,7 @@ fn a_minimized_floating_window(ui: &mut Ui, data: &mut StoryData) -> StoryOutput
 #[story(DockArea<'static, usize>, covers = [Default], drive = Drive::Never)]
 fn a_floating_window_sized_to_its_content(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let (workspace, workspace_at) = data.value_at("fitted workspace", {
-        let editor = Floating::single(1, vec![EDITOR], 0, Rect::from_min_size(Pos2::new(120.0, 80.0), egui::Vec2::new(120.0, 60.0)));
+        let editor = Floating::single(1, vec![EDITOR], 0, FITTED_WINDOW);
         Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![CANVAS], 0)), vec![editor])))
     });
     let mut demo = Demo { canvas_view: false, host_rows: false };

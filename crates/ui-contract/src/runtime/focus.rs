@@ -101,11 +101,19 @@ pub(crate) struct ScopeRec {
 /// One of the windows a pane holds (`pane_windows`): its owner's key for it, and its name, which the window cycle
 /// announces when it lands there.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PaneWindow {
     /// The owner's key of the window, which `take_brought` gives back.
     pub key: u64,
     /// The window's name.
     pub label: Arc<str>,
+}
+
+impl PaneWindow {
+    /// The window the owner keys `key`, named `label`.
+    pub fn new(key: u64, label: impl Into<Arc<str>>) -> Self {
+        PaneWindow { key, label: label.into() }
+    }
 }
 
 /// The windows a pane holds, in the window cycle's order, and the one it shows.

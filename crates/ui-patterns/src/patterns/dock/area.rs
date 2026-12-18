@@ -3798,10 +3798,8 @@ fn window_edit<P: Clone + Eq + Hash>(
 /// Declares a group's panels as the windows its pane holds, `shown` in front, so the window cycle visits each of them,
 /// a covered one included, and brings the one it lands on to the front through the area (`focus::pane_windows`).
 fn pane_windows<P: Clone + Eq + Hash>(ctx: &Context, scene: &Scene<'_, P>, members: &[P], shown: &P) {
-    let windows = members
-        .iter()
-        .map(|panel| crate::runtime::focus::PaneWindow { key: PanelKey::of(panel).0, label: Arc::from(scene.spec(panel).label.as_str()) })
-        .collect();
+    let windows =
+        members.iter().map(|panel| crate::runtime::focus::PaneWindow::new(PanelKey::of(panel).0, scene.spec(panel).label.as_str())).collect();
     crate::runtime::focus::pane_windows(ctx, scene.dock, windows, PanelKey::of(shown).0);
 }
 

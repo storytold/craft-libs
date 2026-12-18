@@ -49,7 +49,7 @@ pub(crate) fn interface_zoom(ctx: &Context, root: &super::RootEnv, native: Optio
         };
         if let Some((_, since)) = window.candidate {
             // The settle ends without waiting for input.
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64((since + SETTLE_SECS - now).max(0.0)));
+            crate::runtime::egui::repaint::request_after(ctx, egui::ViewportId::ROOT, since + SETTLE_SECS - now);
         }
         let scale = match root.scale_choice {
             super::ScaleChoice::System => text.clamp(0.5, 2.5),
