@@ -5905,26 +5905,28 @@ fn whole_popup_wheel_keeps_converted_steps_with_coarse_stored_offsets() {
     use craft_ui::runtime::env::LengthUnits;
     use craft_ui::testing::pointer::{moved, wheel_lines};
 
-    let model = std::rc::Rc::new(Cell::new(Some(0.0)));
-    let host = model.clone();
-    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
-        let mut value = host.get();
-        NumberField::length("Amount", Bind::bound(&mut value), LengthUnits::new(UnitKind::Inches, UnitKind::Points, 72.0))
-            .range(0.0..=10.0)
-            .popup_slider(0.0..=10.0)
-            .whole_only(true)
-            .step(7.2)
-            .stored_offsets(Some(1))
-            .show(ui);
-        host.set(value);
-    });
-    fixture.settle();
-    let field = fixture.by_label("Amount").expect("the field");
-    fixture.click(&field).settle();
-    fixture.frame(vec![moved(field.center())]);
-    fixture.frame(vec![wheel_lines(1.0)]).settle();
-    let shown = model.get().expect("stepped value") * 72.0;
-    assert!((shown - 1.0).abs() < 1e-9, "a wheel notch lands on one shown point: {shown}");
+    for start in [0.0, 30_000.0] {
+        let model = std::rc::Rc::new(Cell::new(Some(start)));
+        let host = model.clone();
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let mut value = host.get();
+            NumberField::length("Amount", Bind::bound(&mut value), LengthUnits::new(UnitKind::Inches, UnitKind::Points, 72.0))
+                .range(start..=start + 10.0)
+                .popup_slider(start..=start + 10.0)
+                .whole_only(true)
+                .step(7.2)
+                .stored_offsets(Some(1))
+                .show(ui);
+            host.set(value);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Amount").expect("the field");
+        fixture.click(&field).settle();
+        fixture.frame(vec![moved(field.center())]);
+        fixture.frame(vec![wheel_lines(1.0)]).settle();
+        let shown_delta = (model.get().expect("stepped value") - start) * 72.0;
+        assert!((shown_delta - 1.0).abs() < 1e-9, "from {start} in, a wheel notch advances one shown point: {shown_delta}");
+    }
 }
 
 #[trial]

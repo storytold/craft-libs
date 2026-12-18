@@ -128,7 +128,7 @@ impl Rule {
     pub(super) fn store_whole_offset(&self, shown: f64, scale: f64, places: Option<usize>, start: Option<f64>) -> f64 {
         let exact = self.store_shown(shown, scale);
         let rounded = self.store_offset_from(shown, scale, places, start);
-        if craft_behavior::same_in_f32(rounded, exact) { rounded } else { exact }
+        if rounded * scale == exact * scale { rounded } else { exact }
     }
 
     /// The visible/interaction origin may be bounded while the binding and edit history retain the stored value.
