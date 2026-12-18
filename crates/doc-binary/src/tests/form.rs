@@ -5,7 +5,7 @@
 use craft_wordmodel::legacy_form::{LegacyForm, MAX_FF_DATA_XML};
 use craft_wordmodel::para::InlineObject;
 
-use super::{StructSpec, grpprl, read, struct_doc, structured_spec};
+use super::{RichExtra, RichSpec, StructSpec, grpprl, picf_with_png, read, rich_doc_with, struct_doc, structured_spec};
 
 /// An Xstz: the count, the UTF-16 text and the 0 terminator.
 fn xstz(s: &str) -> Vec<u8> {
@@ -301,15 +301,16 @@ fn form_data_sprms_follow_the_chpx_then_the_piece_prm() {
     let twice = grpprl(&[(0x6A03, &at(10)), (0x0806, &[1]), (0x6A03, &at(30))]);
     assert_eq!(crate::form_sprms(&twice, PrmRef::None, &work), (true, Some(30)));
     assert_eq!(crate::pic_location(&twice), Some(30));
-    // Once the budget is spent, a Prm1 grpprl is skipped: the CHPX's flag counts, but its location
-    // is not trusted (see the next test).
+    // Once the budget is spent, a Prm1 grpprl is skipped, and the CHPX's flag and location are not
+    // trusted (see the next tests).
     let spent = crate::Work::new(0);
-    assert_eq!(crate::form_sprms(&on, PrmRef::Grpprl { index: 0, grpprl: Some(&off) }, &spent), (true, None));
+    assert_eq!(crate::form_sprms(&on, PrmRef::Grpprl { index: 0, grpprl: Some(&off) }, &spent), (false, None));
 }
 
 /// When the budget can't pay to read the piece's Prm1, which would apply after the CHPX, the
-/// record the CHPX names is not attached: the Prm1 might name another one. The marker stays a form
-/// field's, without settings, even though the budget left could decode the CHPX's record.
+/// record the CHPX names is not attached: the Prm1 might name another one, or turn the flag off.
+/// The marker is not taken for a form field's, even though the budget left could decode the
+/// CHPX's record.
 #[test]
 fn an_unread_prm1_attaches_no_ff_data() {
     use crate::piece::PrmRef;
@@ -323,12 +324,36 @@ fn an_unread_prm1_attaches_no_ff_data() {
     let work = crate::Work::new(8192);
     assert!(prm.len() > 8192);
     let (on, at) = crate::form_sprms(&chpx, PrmRef::Grpprl { index: 0, grpprl: Some(&prm) }, &work);
-    assert!(on, "still a form field's marker, not a picture");
+    assert!(!on, "the flag the Prm1 might turn off is not trusted");
     assert_eq!(at, None, "the CHPX's record is not taken for the field's");
     assert!(crate::form_xml(&data, 16, &work).is_some(), "the budget left could have decoded the CHPX's record");
     // Read, the same Prm1 picks its own record.
     let work = crate::Work::new(1 << 20);
     assert_eq!(crate::form_sprms(&chpx, PrmRef::Grpprl { index: 0, grpprl: Some(&prm) }, &work), (true, Some(4096)));
+}
+
+/// Once the budget can't pay to read the piece's Prm1, a 0x01 character whose CHPX has
+/// `sprmCFData` on is read as the picture its CHPX locates, as it was before form data was read,
+/// rather than consumed as a form field's marker without settings.
+#[test]
+fn a_marker_past_an_unread_prm1_keeps_its_picture() {
+    // A Prc of 63,000 bytes, charged at every marker: about 1,065 markers spend the budget.
+    let prc = grpprl(&vec![(0x0835u16, &[0x01u8][..]); 21_000]);
+    let markers = 1_500;
+    let text: &'static str = Box::leak(format!("{}\r", "\u{13} \u{1}\u{15}".repeat(markers)).into_boxed_str());
+    let spec = RichSpec {
+        text,
+        styles: vec![(1, 0x0FFF, "Normal", Vec::new(), Vec::new())],
+        fonts: vec!["Times New Roman"],
+        chpx_runs: vec![(0, grpprl(&[(0x0806, &[1]), (0x6A03, &0u32.to_le_bytes())]))],
+        papx_entries: vec![(0, 0, Vec::new())],
+    };
+    let extra = RichExtra { prcs: vec![prc], prm: 0x0001, data_stream: picf_with_png(64), ..Default::default() };
+    let doc = read(&rich_doc_with(&spec, &extra)).expect("opens");
+    let p = doc.body.first().and_then(|b| b.as_para()).expect("paragraph");
+    let images = p.objects.iter().filter(|o| matches!(o, InlineObject::Image { media, .. } if media == "image1.png")).count();
+    assert!(images > 0 && images < markers, "past the budget the markers are pictures: {images} of {markers}");
+    assert_eq!(doc.media.len(), 1);
 }
 
 /// A Prm0 with isprm 0x47 is `sprmCFData` ([MS-DOC] Prm0): it turns the flag on for a CHPX that

@@ -641,6 +641,8 @@ struct RichExtra {
     style_next: Vec<u16>,
     /// The stylesheet's standard fonts (ASCII, East Asian, other, complex script).
     standard_fonts: Option<[u16; 4]>,
+    /// The Data stream (pictures, form field settings), written when non-empty.
+    data_stream: Vec<u8>,
 }
 
 fn rich_doc(spec: &RichSpec) -> Vec<u8> {
@@ -715,7 +717,11 @@ fn rich_doc_with(spec: &RichSpec, extra: &RichExtra) -> Vec<u8> {
     };
     let fib = fib_bytes(&spec_fib);
     word[..fib.len()].copy_from_slice(&fib);
-    cfb_file(&[("WordDocument", &word), ("0Table", &table)])
+    if extra.data_stream.is_empty() {
+        cfb_file(&[("WordDocument", &word), ("0Table", &table)])
+    } else {
+        cfb_file(&[("WordDocument", &word), ("0Table", &table), ("Data", &extra.data_stream)])
+    }
 }
 
 fn para0(doc: &craft_wordmodel::Document) -> craft_wordmodel::Paragraph {

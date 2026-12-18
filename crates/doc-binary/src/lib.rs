@@ -1012,8 +1012,9 @@ fn form_data(ctx: &WalkCtx<'_>, field: Option<&mut FieldBuild>, chpx: &[u8], prm
 /// `sprmCFData` (on or off) and `sprmCPicLocation` of a character: those of its CHPX `grpprl`,
 /// then those of its piece's `prm`, which apply after the CHPX's; the last one of each wins, as
 /// in [`apply_prm`]. A Prm1 grpprl is charged to `work`, and skipped once that is spent; the
-/// location is then `None`, since the skipped grpprl might have named another record than the
-/// CHPX's, and the field keeps no settings rather than those of the wrong record.
+/// flag is then off and the location `None`, since the skipped grpprl might have set either: the
+/// character is not taken for a form field's, and is read as a picture from its CHPX, as when
+/// form data is not read at all.
 fn form_sprms(chpx: &[u8], prm: PrmRef<'_>, work: &Work) -> (bool, Option<u32>) {
     let mut on = false;
     let mut at = None;
@@ -1039,7 +1040,7 @@ fn form_sprms(chpx: &[u8], prm: PrmRef<'_>, work: &Work) -> (bool, Option<u32>) 
         }
         PrmRef::None | PrmRef::Grpprl { grpprl: None, .. } => {}
     }
-    (on, at.filter(|_| resolved))
+    if resolved { (on, at) } else { (false, None) }
 }
 
 /// The `w:ffData` of the FFData at `at` in the Data stream, charged to `work` as
