@@ -514,7 +514,7 @@ seeds -> ramps -> semantic tokens -> pins -> contrast pass -> resolved Tokens ->
 
 Semantic colour tokens fall in ten groups: surface, text, line, accent, status, state, canvas overlay, data, window caption and bevel. Every token, with where it shows, is in [color-tokens.md](color-tokens.md), generated from `ColorToken::ALL` ([Appendix A](#semantic-colour-tokens)).
 
-Accent fills that carry text use the strong pair: the accent moved in lightness only as far as white text needs. Primary buttons use the primary role (`surface.primary`, `text.on_primary`, `line.primary_edge`), which is the strong pair unless a theme sets it.
+Accent fills that carry text use the fill pair: the accent moved in lightness only as far as white text needs. Primary buttons use the primary role (`surface.primary`, `text.on_primary`, `line.primary_edge`), which is the fill pair unless a theme sets it.
 
 A disabled component looks one of two ways (`Component::DISABLED`). A control whose look is chrome (a button, a field, a slider) takes its style's Disabled state: `text.disabled` ink and the disabled fills, and the data colours it shows (a tone dot on a picker, a swatch icon, a gradient ramp) paint at `Opacity::DISABLED`, so they dim and keep their hues: its `Draw` paints them so, and so do a content painter's data paths (`ContentPainterCx::data_shapes`, `picture`, `checker`, `ramp`). A component that shows data (a picture, a colour, a plot, a tile), or paints data with a content painter's bare `painter`, declares `DisabledLook::Faded`: step 13 paints its enabled look, faces included, at `Opacity::DISABLED`, so its data dims with the rest. The children it shows stay outside its fade and show their own disabled look.
 
@@ -946,7 +946,7 @@ Maintainer reference. The rule is in [5.4 Dimensions](#54-dimensions): component
 
 Every colour token, by group, with where it shows: [color-tokens.md](color-tokens.md). The token tests generate it from `ColorToken::ALL` and `where_it_shows` (crates/theme/src/shows.rs), so it lists exactly the tokens a theme file can pin.
 
-The strong accent pair fills solid accent badges and on states, and primary buttons unless the theme sets the primary role. The menu highlight fills its lead row with `accent.solid` under `text.on_accent`.
+The accent fill pair fills solid accent badges and on states, and primary buttons unless the theme sets the primary role. The menu highlight fills its lead row with `accent.indicator` under `text.on_accent_indicator`.
 
 `surface.raised` fills cards and raised plates on a panel (preference and form cards, comment cards, mixer strips, key caps, graph nodes, tile cards). Popups, menus, dialogs, floating windows and tool palettes fill with `surface.panel`. Text and marks over pictures, scrims and data-coloured bodies read in `text.on_picture`, white in every theme.
 

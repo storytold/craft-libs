@@ -19,8 +19,8 @@ pub enum Ink {
     OnPanel,
     /// Over pictures and scrims: `text.on_picture`, white in every theme.
     OnDark,
-    /// On a strong accent fill (a brand rail): `text.on_strong`.
-    OnStrong,
+    /// On an accent fill (a brand rail): `text.on_accent_fill`.
+    OnAccentFill,
     /// Accent-coloured text on panels and sunken surfaces: a prominent readout.
     Accent,
     /// The secondary text colour on panels and sunken surfaces: a glyph that marks its neighbour without drawing the
@@ -29,9 +29,9 @@ pub enum Ink {
 }
 
 impl Ink {
-    /// Whether the ink reads on a fill of its own colour, a strong fill or a scrim, where `accent.solid` would vanish.
+    /// Whether the ink reads on a fill of its own colour, an accent fill or a scrim, where `accent.indicator` would vanish.
     pub const fn on_fill(self) -> bool {
-        matches!(self, Ink::OnDark | Ink::OnStrong)
+        matches!(self, Ink::OnDark | Ink::OnAccentFill)
     }
 }
 

@@ -36,8 +36,8 @@ A theme pins a token by its path in its `light` and `dark` maps ([suite-themes.m
 | `text.muted` | secondary text |
 | `text.faint` | placeholders and hints |
 | `text.disabled` | disabled text |
-| `text.on_accent` | text on accent fills |
-| `text.on_strong` | text on solid accent badges |
+| `text.on_accent_indicator` | text on accent fills |
+| `text.on_accent_fill` | text on solid accent badges |
 | `text.on_picture` | text and icons over pictures |
 | `text.on_primary` | text on primary buttons |
 | `text.on_status` | text on status fills |
@@ -64,12 +64,12 @@ A theme pins a token by its path in its `light` and `dark` maps ([suite-themes.m
 
 | Token | Shows |
 | --- | --- |
-| `accent.solid` | check boxes, rings and indicators |
-| `accent.solid_hover` | accent fills under the pointer |
-| `accent.solid_pressed` | accent fills while pressed |
-| `accent.strong` | solid accent badges and on states |
-| `accent.strong_hover` | on states under pointer |
-| `accent.strong_pressed` | on states while pressed |
+| `accent.indicator` | check boxes, rings and indicators |
+| `accent.indicator_hover` | accent fills under the pointer |
+| `accent.indicator_pressed` | accent fills while pressed |
+| `accent.fill` | solid accent badges and on states |
+| `accent.fill_hover` | on states under pointer |
+| `accent.fill_pressed` | on states while pressed |
 | `accent.soft` | selected icon buttons |
 | `accent.border` | outline of selected controls |
 | `accent.text` | links and accent text |

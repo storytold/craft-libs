@@ -83,7 +83,7 @@ fn plan_writes_what_the_editor_functions_write() {
     );
 
     // A role the accent scale drives, set by hand, is an override the seed clear removes.
-    run(&mut host, "theme.edit", &json!({ "theme": id.as_str(), "ops": [{ "role": "accent.solid", "source": "#123456" }] })).expect("pin");
+    run(&mut host, "theme.edit", &json!({ "theme": id.as_str(), "ops": [{ "role": "accent.indicator", "source": "#123456" }] })).expect("pin");
     let loaded = host.load(&id).expect("reload");
     let theme = loaded.theme();
     let explained = explained_modes(theme, &scope);
@@ -100,7 +100,7 @@ fn a_seed_edit_reports_the_overrides_it_leaves() {
     let (_dir, mut host) = library();
     let id = new_theme(&mut host, "Overrides");
     let theme = id.as_str();
-    run(&mut host, "theme.edit", &json!({ "theme": theme, "ops": [{ "role": "accent.solid", "source": "#123456" }] })).expect("pin");
+    run(&mut host, "theme.edit", &json!({ "theme": theme, "ops": [{ "role": "accent.indicator", "source": "#123456" }] })).expect("pin");
 
     let edited = run(&mut host, "theme.edit", &json!({ "theme": theme, "ops": [{ "seed": "accent", "color": "#3366cc" }] })).expect("edit");
     assert!(edited["seeds"]["accent"]["overrides"].as_u64().is_some_and(|n| n > 0), "{edited}");
@@ -205,11 +205,14 @@ fn fix_contrast_apply_never_adds_failing_pairs_and_reports_what_it_skipped() {
 fn a_step_source_reports_that_it_is_stored_as_a_colour() {
     let (_dir, mut host) = library();
     let id = new_theme(&mut host, "Converted");
-    let ops = json!([{ "role": "accent.solid", "source": "accent-10", "mode": "light" }, { "role": "text.normal", "source": "surface.panel", "mode": "light" }]);
+    let ops = json!([{ "role": "accent.indicator", "source": "accent-10", "mode": "light" }, { "role": "text.normal", "source": "surface.panel", "mode": "light" }]);
     let edited = run(&mut host, "theme.edit", &json!({ "theme": id.as_str(), "ops": ops })).expect("edit");
     let converted = edited["converted"].as_array().expect("converted");
     assert_eq!(converted.len(), 1, "{edited}");
-    assert_eq!((&converted[0]["role"], &converted[0]["mode"], &converted[0]["from"]), (&json!("accent.solid"), &json!("light"), &json!("accent-10")));
+    assert_eq!(
+        (&converted[0]["role"], &converted[0]["mode"], &converted[0]["from"]),
+        (&json!("accent.indicator"), &json!("light"), &json!("accent-10"))
+    );
     assert!(converted[0]["to"].as_str().is_some_and(|hex| hex.starts_with('#')), "{edited}");
 }
 
@@ -244,7 +247,7 @@ fn describe_lists_each_background_once_and_tells_mixes_apart() {
         assert_eq!(once.len(), bgs.len(), "{}", role["role"]);
     }
     let rule = |name: &str| roles.iter().find(|role| role["role"] == name).expect("role")["rule"]["light"].clone();
-    assert_ne!(rule("accent.solid_hover"), rule("accent.solid_pressed"));
+    assert_ne!(rule("accent.indicator_hover"), rule("accent.indicator_pressed"));
 }
 
 #[test]
@@ -276,12 +279,12 @@ fn a_controls_op_round_trips_and_a_bad_value_lists_the_valid_ones() {
 fn a_step_code_on_a_mix_rule_is_a_colour_pin_and_is_reported() {
     let (_dir, mut host) = library();
     let id = new_theme(&mut host, "Mix Rule");
-    let edit = |source: &str| json!({ "theme": id.as_str(), "ops": [{ "role": "accent.solid_pressed", "source": source, "mode": "light" }] });
-    // accent.solid_pressed is a mix of two accent steps, so even its own first step is a different colour.
+    let edit = |source: &str| json!({ "theme": id.as_str(), "ops": [{ "role": "accent.indicator_pressed", "source": source, "mode": "light" }] });
+    // accent.indicator_pressed is a mix of two accent steps, so even its own first step is a different colour.
     let edited = run(&mut host, "theme.edit", &edit("accent-10")).expect("edit");
-    assert_eq!(edited["converted"][0]["role"], "accent.solid_pressed", "{edited}");
-    // accent.solid_hover is exactly accent-10: following it needs no pin and nothing is converted.
-    let hover = json!({ "theme": id.as_str(), "ops": [{ "role": "accent.solid_hover", "source": "accent-10", "mode": "light" }] });
+    assert_eq!(edited["converted"][0]["role"], "accent.indicator_pressed", "{edited}");
+    // accent.indicator_hover is exactly accent-10: following it needs no pin and nothing is converted.
+    let hover = json!({ "theme": id.as_str(), "ops": [{ "role": "accent.indicator_hover", "source": "accent-10", "mode": "light" }] });
     assert!(run(&mut host, "theme.edit", &hover).expect("hover").get("converted").is_none());
 }
 

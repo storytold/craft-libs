@@ -1140,7 +1140,7 @@ impl Component for Tile<'_> {
             Stateful::new(c(clear))
         };
         let framed = key.picture_edge == PictureEdge::Framed;
-        let (line, accent) = (c(if framed { colors.line.frame } else { clear }), c(colors.accent.solid));
+        let (line, accent) = (c(if framed { colors.line.frame } else { clear }), c(colors.accent.indicator));
         // A framed band tile keeps the frame line round its picture in every state: the whole tile shows the selection
         // (fill and border), so the picture needs no accent ring, only its edge.
         let band_framed = framed && key.action_place == TileActionPlace::Band;
@@ -1178,7 +1178,7 @@ impl Component for Tile<'_> {
         let mut surface = SurfaceLook::new(fill).radius(radius);
         if whole {
             // A band tile, a page card or a whole-card mark: the selected tile is outlined as a whole.
-            let (line, accent) = (c(clear), c(colors.accent.solid));
+            let (line, accent) = (c(clear), c(colors.accent.indicator));
             surface = surface.border(Stateful::new(line).on(States::new(accent, accent, accent, accent)), tokens.stroke.medium);
         }
         let surface = if key.card && !page_card { surface.kind(SurfaceKind::Raised) } else { surface };
@@ -1242,8 +1242,8 @@ impl Component for Tile<'_> {
             plate,
             pill: pill.fill.off.rest,
             band: c(colors.status.bad.solid),
-            range: c(colors.accent.solid),
-            scrub: c(colors.accent.solid),
+            range: c(colors.accent.indicator),
+            scrub: c(colors.accent.indicator),
             dot_edge: c(colors.line.mark),
             sheet: c(colors.surface.raised),
             sheet_edge: c(colors.line.frame),

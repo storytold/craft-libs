@@ -121,9 +121,9 @@ impl Component for Avatar {
         AvatarStyle {
             metrics: Metrics::new().min_size(Vec2::splat(control.height)),
             focus: cx.focus_look(),
-            fill: cx.color(colors.accent.strong),
-            letters: cx.color(colors.text.on_strong),
-            ring: cx.color(colors.accent.solid),
+            fill: cx.color(colors.accent.fill),
+            letters: cx.color(colors.text.on_accent_fill),
+            ring: cx.color(colors.accent.indicator),
             side: control.height,
         }
     }

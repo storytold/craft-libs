@@ -33,8 +33,8 @@
     "knob": "tab"
   },
   "light": {
-    "accent.soft": "{accent.solid}",
-    "accent.solid": "#0a246a",
+    "accent.indicator": "#0a246a",
+    "accent.soft": "{accent.indicator}",
     "bevel.dark": "#404040",
     "bevel.light": "#ffffff",
     "caption.close_hover": "#c42b1c",
@@ -45,8 +45,8 @@
     "line.primary_edge": "{text.normal}",
     "state.hover": "#e2ded6",
     "state.pressed": "#bebab2",
-    "state.selected": "{accent.solid}",
-    "state.selected_hover": "{accent.solid}",
+    "state.selected": "{accent.indicator}",
+    "state.selected_hover": "{accent.indicator}",
     "surface.background": "{surface.panel}",
     "surface.canvas": "#808080",
     "surface.knob": "{surface.panel}",
@@ -63,7 +63,7 @@
     "text.muted": "#3c3c3c",
     "text.normal": "#000000",
     "text.on_primary": "{text.normal}",
-    "text.on_selected": "{text.on_accent}"
+    "text.on_selected": "{text.on_accent_indicator}"
   },
   "apps": {
     "photocraft": {

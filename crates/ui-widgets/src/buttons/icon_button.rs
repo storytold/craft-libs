@@ -41,7 +41,7 @@ pub(crate) struct MarkerStyle {
 impl MarkerStyle {
     /// The marker look from the tokens.
     pub(crate) fn of(cx: &StyleCx<'_>) -> MarkerStyle {
-        MarkerStyle { side: cx.tokens.size.handle.sm, color: cx.color(cx.tokens.color.accent.solid), edge: cx.color(cx.tokens.color.line.mark) }
+        MarkerStyle { side: cx.tokens.size.handle.sm, color: cx.color(cx.tokens.color.accent.indicator), edge: cx.color(cx.tokens.color.line.mark) }
     }
 }
 
@@ -188,7 +188,7 @@ pub struct IconButton<'a> {
 }
 
 impl<'a> IconButton<'a> {
-    /// Round scrim fill at full radius with an on-strong glyph in every state.
+    /// Round scrim fill at full radius with an `text.on_picture` glyph in every state.
     pub const OVER_PICTURE: Variant = OVER_PICTURE;
 
     /// An icon button showing `icon`; `label` it with the accessible name.

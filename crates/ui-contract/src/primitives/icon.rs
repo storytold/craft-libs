@@ -342,8 +342,8 @@ pub fn paint_icon(painter: &Painter, tokens: &UiTokens, direction: Direction, re
 
 /// Paints `spec`'s glyph centred in the square of `rect`'s shorter side; `Draw::icon` adds the badge. `single_ink` paints
 /// every layer of an app icon in the one colour: the icon of a component in its disabled state. `on_dark` is whether
-/// the icon stands on a strong fill or scrim (the surface's ink is `Ink::OnDark` or `Ink::OnStrong`): its accent parts then paint in the
-/// icon's colour, since `accent.solid` would vanish on the brand fill.
+/// the icon stands on an accent fill or scrim (the surface's ink is `Ink::OnDark` or `Ink::OnAccentFill`): its accent parts then paint in the
+/// icon's colour, since `accent.indicator` would vanish on the brand fill.
 pub(crate) fn paint(painter: &Painter, tokens: &UiTokens, direction: Direction, rect: Rect, spec: &IconSpec<'_>, single_ink: bool, on_dark: bool) {
     let color = spec.color_in(tokens);
     let side = rect.width().min(rect.height());
@@ -552,8 +552,8 @@ pub(crate) enum LayerInks {
 }
 
 impl LayerInks {
-    /// The inks of an icon painted in `color`: the accent parts in `colors.accent.solid` and the fixed parts as drawn,
-    /// except that with `single_ink` (a disabled component) every layer paints in `color`, and with `on_dark` (a strong
+    /// The inks of an icon painted in `color`: the accent parts in `colors.accent.indicator` and the fixed parts as drawn,
+    /// except that with `single_ink` (a disabled component) every layer paints in `color`, and with `on_dark` (an accent
     /// fill or scrim, where the accent colour would vanish) the accent parts paint in `color` and the fixed parts stay
     /// as drawn.
     pub(crate) fn of(tokens: &UiTokens, color: Color32, single_ink: bool, on_dark: bool) -> Self {
@@ -563,7 +563,7 @@ impl LayerInks {
         if single_ink {
             return LayerInks::Single(color);
         }
-        LayerInks::Layered { ink: color, accent: crate::style::rgba_color(tokens.color.accent.solid) }
+        LayerInks::Layered { ink: color, accent: crate::style::rgba_color(tokens.color.accent.indicator) }
     }
 }
 

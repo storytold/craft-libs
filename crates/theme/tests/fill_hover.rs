@@ -1,4 +1,4 @@
-//! Solid accent fills (`accent.strong`) and primary buttons (`surface.primary`) must show hover and press in every
+//! Solid accent fills (`accent.fill`) and primary buttons (`surface.primary`) must show hover and press in every
 //! built-in theme, in both modes, without the text on them dropping below the text minimum (wordcraft#7317 C7-14). A
 //! state a theme sets is its own choice: Classic shows a press with its bevel.
 
@@ -11,10 +11,10 @@ const HOVER_MIN: f64 = 0.05;
 const PRESSED_MIN: f64 = 0.08;
 
 #[test]
-fn strong_accent_and_primary_hover_and_pressed_are_visible_and_keep_text_contrast() {
+fn accent_fill_and_primary_hover_and_pressed_are_visible_and_keep_text_contrast() {
     use ColorToken as T;
     let triples = [
-        (T::AccentStrong, T::AccentStrongHover, T::AccentStrongPressed, T::TextOnStrong),
+        (T::AccentFill, T::AccentFillHover, T::AccentFillPressed, T::TextOnAccentFill),
         (T::SurfacePrimary, T::SurfacePrimaryHover, T::SurfacePrimaryPressed, T::TextOnPrimary),
     ];
     for theme in builtins() {
@@ -47,15 +47,15 @@ fn strong_accent_and_primary_hover_and_pressed_are_visible_and_keep_text_contras
 /// A user asking why the hover fill differs from rest is told which token it starts from and how much
 /// lightness it moves at least; the floor shown is the one the colour is held to.
 #[test]
-fn explaining_strong_hover_names_its_base_and_the_lightness_floor() {
+fn explaining_fill_hover_names_its_base_and_the_lightness_floor() {
     use craft_theme::{ColorSource, ColorToken, explain};
     let theme = builtins().iter().find(|t| t.variants != Variants::LightOnly).unwrap();
     let appearance =
         Appearance { mode: Mode::Dark, contrast: Contrast::Standard, size: Size::Comfortable, text_size: TextSize::Small, reduced_motion: false };
     let e = explain(theme, appearance, None);
-    let origin = e.color(ColorToken::AccentStrongHover).unwrap();
+    let origin = e.color(ColorToken::AccentFillHover).unwrap();
     let ColorSource::ShiftedFrom { min, .. } = origin.source else { panic!("hover is a shifted colour: {:?}", origin.source) };
     let words = origin.source_words();
-    assert!(words.contains(ColorToken::AccentStrong.path()), "names the base token: {words}");
+    assert!(words.contains(ColorToken::AccentFill.path()), "names the base token: {words}");
     assert!(words.contains(&min.to_string()), "names the floor {min}: {words}");
 }

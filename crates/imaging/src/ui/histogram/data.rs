@@ -26,7 +26,7 @@ pub enum ChannelColor {
     Magenta,
     /// `data.yellow`, also Lab b.
     Yellow,
-    /// `accent.solid`: the one curve of a value that is no colour channel (a node parameter's curve).
+    /// `accent.indicator`: the one curve of a value that is no colour channel (a node parameter's curve).
     Accent,
 }
 
@@ -60,7 +60,7 @@ impl ChannelColor {
             ChannelColor::Cyan => data.cyan,
             ChannelColor::Magenta => data.magenta,
             ChannelColor::Yellow => data.yellow,
-            ChannelColor::Accent => cx.tokens.color.accent.solid,
+            ChannelColor::Accent => cx.tokens.color.accent.indicator,
         }
     }
 

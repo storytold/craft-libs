@@ -446,7 +446,7 @@ impl ClipLook {
             dash: (tokens.stroke.dash, tokens.stroke.dash_gap),
             lines: ValueLineLook::of(cx),
             // A video editor's is as light as the name: the accent would vanish on a clip of the accent's own hue.
-            outline: cx.color(if video { tokens.color.text.on_picture } else { tokens.color.accent.solid }),
+            outline: cx.color(if video { tokens.color.text.on_picture } else { tokens.color.accent.indicator }),
             separator: cx.color(tokens.color.surface.canvas),
             hatch: cx.color(tokens.color.text.faint),
             locked_shade: cx.color(tokens.color.surface.scrim),

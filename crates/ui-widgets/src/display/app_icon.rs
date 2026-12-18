@@ -46,9 +46,9 @@ pub struct AppIconStyle {
     metrics: Metrics,
     /// The icon's side.
     side: f32,
-    /// The placeholder's tile: `accent.solid`.
+    /// The placeholder's tile: `accent.indicator`.
     tile: StyleColor,
-    /// The placeholder's letter: `text.on_accent`.
+    /// The placeholder's letter: `text.on_accent_indicator`.
     ink: StyleColor,
     /// The scale of [`INITIAL_ROLE`] that sets the placeholder's letter at [`INITIAL_SHARE`] of the side.
     initial_scale: f32,
@@ -157,7 +157,7 @@ impl Component for AppIcon {
         let color = &cx.tokens.color;
         let role_size = cx.tokens.typography.get(INITIAL_ROLE).size;
         let initial_scale = if role_size > 0.0 { side * INITIAL_SHARE / role_size } else { 1.0 };
-        AppIconStyle { metrics: Metrics::new(), side, tile: cx.color(color.accent.solid), ink: cx.color(color.text.on_accent), initial_scale }
+        AppIconStyle { metrics: Metrics::new(), side, tile: cx.color(color.accent.indicator), ink: cx.color(color.text.on_accent_indicator), initial_scale }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {

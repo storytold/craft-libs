@@ -352,8 +352,8 @@ impl Component for SlicerTile {
 
     fn style(cx: &StyleCx<'_>, _: SlicerTileStyleKey) -> SlicerTileStyle {
         let colors = &cx.tokens.color;
-        let (hover, solid): (StyleColor, StyleColor) = (cx.color(colors.state.hover), cx.color(colors.accent.solid));
-        let (muted, on_accent): (StyleColor, StyleColor) = (cx.color(colors.text.muted), cx.color(colors.text.on_accent));
+        let (hover, solid): (StyleColor, StyleColor) = (cx.color(colors.state.hover), cx.color(colors.accent.indicator));
+        let (muted, on_accent): (StyleColor, StyleColor) = (cx.color(colors.text.muted), cx.color(colors.text.on_accent_indicator));
         SlicerTileStyle {
             surface: SurfaceLook::new(Stateful::new(hover).when(Flags::CHECKED, solid)).radius(UiTokens::corner(cx.tokens.shape.radius.control)),
             metrics: Metrics::new().min_size(Vec2::new(0.0, cx.control().height)),

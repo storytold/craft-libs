@@ -305,7 +305,7 @@ pub(crate) fn placed<'a>(cx: &crate::style::StyleCx<'a>) -> crate::style::StyleC
 }
 
 /// The style context a control draws in over a picture (`ControlPlace::OverPicture`): the secondary and ghost
-/// variants become the flat over-picture look, whose label and glyph take the on-strong ink of the picture's scrim
+/// variants become the flat over-picture look, whose label and glyph take the `text.on_picture` ink of the picture's scrim
 /// where the ghost's would take the panel's.
 pub(crate) fn over_picture<'a>(cx: &crate::style::StyleCx<'a>) -> crate::style::StyleCx<'a> {
     let neutral = cx.variant == craft_theme::Variant::SECONDARY || cx.variant == craft_theme::Variant::GHOST;

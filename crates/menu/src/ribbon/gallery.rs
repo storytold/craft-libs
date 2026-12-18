@@ -401,7 +401,7 @@ struct GalleryTileStyle {
     pad: f32,
     /// The current tile's fill: `accent.soft`, so the tile still reads as current under the focus ring.
     fill: StyleColor,
-    /// The current tile's edge: `accent.solid`, not the translucent `accent.border`.
+    /// The current tile's edge: `accent.indicator`, not the translucent `accent.border`.
     edge: StyleColor,
     /// The ink of the item's name under the picture, in a captioned gallery.
     caption: StyleColor,
@@ -477,7 +477,7 @@ impl Component for GalleryTile<'_> {
             focus: cx.focus_look(),
             pad,
             fill: cx.color(colors.accent.soft),
-            edge: cx.color(colors.accent.solid),
+            edge: cx.color(colors.accent.indicator),
             caption: cx.color(colors.text.normal),
             caption_current: cx.color(colors.accent.on_soft),
             gap: cx.tokens.space.gap.tight,

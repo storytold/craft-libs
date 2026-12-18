@@ -33,11 +33,11 @@ pub use swatch_table::{
 #[env(style)]
 #[non_exhaustive]
 pub enum ChoiceLook {
-    /// `accent.solid` with a `text.on_accent` mark.
+    /// `accent.indicator` with a `text.on_accent_indicator` mark.
     #[default]
     Accent,
-    /// `accent.strong` with a white `text.on_strong` mark: VectorCraft's.
-    Strong,
+    /// `accent.fill` with a white `text.on_accent_fill` mark: VectorCraft's.
+    Fill,
     /// No on fill: the sunken well in both states, edged with `line.control_edge` in a hairline as a field is, and the mark in
     /// `text.normal`, so the mark alone tells the state; a switch's track lights in `text.normal` while on, under a knob
     /// of the panel's colour that is ringed while off: FilmCraft's.
@@ -103,8 +103,8 @@ fn on_fill(cx: &crate::style::StyleCx<'_>) -> craft_theme::Stateful<crate::style
     use craft_theme::{Stateful, States};
     let accent = &cx.tokens.color.accent;
     let (solid, pressed) = match cx.env::<ChoiceLook>() {
-        ChoiceLook::Accent | ChoiceLook::Well => (accent.solid, accent.solid_pressed),
-        ChoiceLook::Strong => (accent.strong, accent.strong_pressed),
+        ChoiceLook::Accent | ChoiceLook::Well => (accent.indicator, accent.indicator_pressed),
+        ChoiceLook::Fill => (accent.fill, accent.fill_pressed),
     };
     let (solid, pressed, disabled) = (cx.color(solid), cx.color(pressed), cx.color(cx.tokens.color.text.disabled));
     Stateful::new(solid).off(States::new(solid, solid, pressed, disabled))
@@ -117,8 +117,8 @@ fn mark(cx: &crate::style::StyleCx<'_>) -> craft_theme::Stateful<crate::style::S
     use craft_theme::{Stateful, States};
     let colors = &cx.tokens.color;
     let (mark, disabled) = match cx.env::<ChoiceLook>() {
-        ChoiceLook::Accent => (colors.text.on_accent, colors.state.disabled_fill),
-        ChoiceLook::Strong => (colors.text.on_strong, colors.state.disabled_fill),
+        ChoiceLook::Accent => (colors.text.on_accent_indicator, colors.state.disabled_fill),
+        ChoiceLook::Fill => (colors.text.on_accent_fill, colors.state.disabled_fill),
         ChoiceLook::Well => (colors.text.normal, colors.text.disabled),
     };
     let (mark, disabled) = (cx.color(mark), cx.color(disabled));

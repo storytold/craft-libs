@@ -372,7 +372,7 @@ impl Component for EdgePicker<'_> {
             sample_side: cx.tokens.size.thumb.sample.lg,
             inset: cx.tokens.space.pad.regular,
             fill: cx.color(colors.surface.sunken),
-            on: Stateful::new(cx.color(colors.accent.solid)),
+            on: Stateful::new(cx.color(colors.accent.indicator)),
             off: Stateful::new(cx.color(colors.text.faint)),
         }
     }

@@ -150,11 +150,11 @@ fn a_picked_library_theme_resolves_from_its_file() {
 
     let stamp = other.theme_stamp(&sample).expect("a readable file").expect("the sample's file");
     let replaced = SAMPLE_THEME_JSON
-        .replace(r##""accent.solid": "#E8C27A""##, r##""accent.solid": "#AA2200""##)
+        .replace(r##""accent.indicator": "#E8C27A""##, r##""accent.indicator": "#AA2200""##)
         .replace("Navy and cream", "Navy and cream, replaced");
     other.save_theme(&sample, replaced.as_bytes(), stamp).expect("the file saved over");
     follow.client().watch().request(Op::Rescan);
-    let accent = tokens.iter().position(|token| *token == ColorToken::AccentSolid).expect("the sample pins accent.solid");
+    let accent = tokens.iter().position(|token| *token == ColorToken::AccentIndicator).expect("the sample pins accent.indicator");
     let shown = frame(&mut frames, &mut follow, &app, &tokens);
     assert_eq!(shown.colors[accent], Rgba::from_hex("#aa2200").expect("a colour"), "the new file's accent");
     assert_eq!(root_token_resolves(&frames.ctx), resolves + 1, "the new definition resolves once");
@@ -188,7 +188,7 @@ fn the_apps_own_choice_wins_over_the_suites() {
 #[trial]
 fn the_apps_accent_survives_the_follow() {
     let mut follow = SuiteFollow::new(SuiteClient::memory(), this_app(), defaults());
-    let accent = [ColorToken::AccentSolid];
+    let accent = [ColorToken::AccentIndicator];
     let seeds = AccentSeeds::same(Rgba::rgb(0xff, 0xd8, 0x00));
     let plain = frame(&mut Frames::new(), &mut follow, &RootEnv::new(), &accent);
     let accented = frame(&mut Frames::new(), &mut follow, &RootEnv::new().accents(Some(seeds)), &accent);
@@ -196,7 +196,7 @@ fn the_apps_accent_survives_the_follow() {
         let mut frames = Frames::new();
         frames.root(RootEnv::new().theme(id("craft.artcraft")).mode(ModeChoice::Dark).density(Size::Compact).accents(Some(seeds)));
         let mut seen = None;
-        frames.frame(Vec::new(), |ui| seen = Some(Env::of(ui).tokens.tokens().color(ColorToken::AccentSolid)));
+        frames.frame(Vec::new(), |ui| seen = Some(Env::of(ui).tokens.tokens().color(ColorToken::AccentIndicator)));
         seen.expect("a pass ran")
     };
     assert_ne!(accented.colors, plain.colors, "the app's accent shows");

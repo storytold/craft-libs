@@ -684,7 +684,7 @@ fn a_selected_guide_is_drawn_pure_blue_not_in_the_accent() {
     let blue = egui::Color32::from_rgb(0x00, 0x00, 0xff);
     for mode in [Mode::Dark, Mode::Light] {
         let color = tokens(mode, Contrast::Standard).color;
-        let (line, accent) = (rgba(color.overlay.guide), rgba(color.accent.solid));
+        let (line, accent) = (rgba(color.overlay.guide), rgba(color.accent.indicator));
         assert!(blue != line && blue != accent, "{mode:?}: the selected guide stands apart: {line:?} {accent:?}");
     }
     let theme = tokens(Mode::Dark, Contrast::Standard).color;

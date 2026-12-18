@@ -641,7 +641,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
         let metrics = SwatchMetrics::of(cx);
         let clear = cx.color(Rgba::TRANSPARENT);
         let rest = cx.color(colors.line.control_edge);
-        let accent = cx.color(colors.accent.solid);
+        let accent = cx.color(colors.accent.indicator);
         SwatchStyle {
             metrics: Metrics::new(),
             focus: cx.focus_look(),

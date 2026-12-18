@@ -36,7 +36,7 @@ fn neutral_drives_greys_and_what_follows_them() {
         assert!(matches!(find(ColorToken::StatePressed), Some(Reached::Step(_))));
         assert_eq!(find(ColorToken::SurfaceCanvas), Some(Reached::Through(ColorToken::SurfaceBackground)));
         assert_eq!(find(ColorToken::SurfaceChrome), Some(Reached::Through(ColorToken::SurfacePanel)));
-        assert_eq!(find(ColorToken::AccentSolid), None);
+        assert_eq!(find(ColorToken::AccentIndicator), None);
         assert_eq!(find(ColorToken::StatusGoodSolid), None);
         assert!(g.parents(ColorToken::StateSelected).contains(&Parent::Role(ColorToken::SurfacePanel)));
     }
@@ -47,14 +47,14 @@ fn accent_drives_fills_and_the_text_on_them() {
     let g = graph(&theme(), Mode::Light);
     let all = g.driven_by(Seed::Accent);
     let find = |t| all.iter().find(|d| d.token == t).map(|d| d.reached);
-    assert_eq!(find(ColorToken::AccentSolid), Some(Reached::Step(9)));
-    assert_eq!(find(ColorToken::AccentStrongHover), Some(Reached::Through(ColorToken::AccentStrong)));
-    assert_eq!(find(ColorToken::StateTextSelection), Some(Reached::Through(ColorToken::AccentSolid)));
-    assert!(find(ColorToken::TextOnAccent).is_some());
+    assert_eq!(find(ColorToken::AccentIndicator), Some(Reached::Step(9)));
+    assert_eq!(find(ColorToken::AccentFillHover), Some(Reached::Through(ColorToken::AccentFill)));
+    assert_eq!(find(ColorToken::StateTextSelection), Some(Reached::Through(ColorToken::AccentIndicator)));
+    assert!(find(ColorToken::TextOnAccentIndicator).is_some());
     assert_eq!(find(ColorToken::SurfacePanel), None);
-    let followers = g.followers(ColorToken::AccentSolid);
+    let followers = g.followers(ColorToken::AccentIndicator);
     assert!(followers.iter().any(|f| f.token == ColorToken::AccentBorder && f.via.is_none()));
-    assert!(followers.iter().any(|f| f.token == ColorToken::AccentStrongHover && f.via == Some(ColorToken::AccentStrong)));
+    assert!(followers.iter().any(|f| f.token == ColorToken::AccentFillHover && f.via == Some(ColorToken::AccentFill)));
 }
 
 #[test]
@@ -91,16 +91,16 @@ fn a_pinned_role_leaves_its_seed_and_a_followed_one_moves_to_the_other() {
 #[test]
 fn hand_set_roles_are_listed_under_the_seeds_they_would_read() {
     let mut pinned = theme();
-    for token in [ColorToken::AccentSolid, ColorToken::TextOnAccent] {
+    for token in [ColorToken::AccentIndicator, ColorToken::TextOnAccentIndicator] {
         pinned.pins.dark.colors.insert(token, Rgba::rgb(0x40, 0x40, 0x40));
     }
     let g = graph(&pinned, Mode::Dark);
     let by_hand = g.hand_set_under(Seed::Accent);
-    assert!(by_hand.contains(&ColorToken::AccentSolid), "a pin on a step the seed takes");
-    assert!(by_hand.contains(&ColorToken::TextOnAccent), "a pin on a role that reads another pinned role of the seed");
-    assert!(!driven(&g, Seed::Accent).contains(&ColorToken::AccentSolid), "driven_by still stops at pins");
+    assert!(by_hand.contains(&ColorToken::AccentIndicator), "a pin on a step the seed takes");
+    assert!(by_hand.contains(&ColorToken::TextOnAccentIndicator), "a pin on a role that reads another pinned role of the seed");
+    assert!(!driven(&g, Seed::Accent).contains(&ColorToken::AccentIndicator), "driven_by still stops at pins");
     assert!(!by_hand.contains(&ColorToken::AccentBorder), "a role that follows a pinned role is in neither list");
-    assert!(!g.hand_set_under(Seed::Neutral).contains(&ColorToken::AccentSolid));
+    assert!(!g.hand_set_under(Seed::Neutral).contains(&ColorToken::AccentIndicator));
 }
 
 #[test]

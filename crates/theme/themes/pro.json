@@ -19,7 +19,7 @@
   "shape": null,
   "light": {
     "accent.soft": "#d6d6d6",
-    "accent.solid": "#378ef0",
+    "accent.indicator": "#378ef0",
     "accent.text": "#1062c4",
     "caption.close_hover": "#c42b1c",
     "caption.close_text": "#ffffff",
@@ -43,11 +43,11 @@
     "text.faint": "#585858",
     "text.muted": "#404040",
     "text.normal": "#141414",
-    "text.on_accent": "#ffffff"
+    "text.on_accent_indicator": "#ffffff"
   },
   "dark": {
+    "accent.indicator": "#378ef0",
     "accent.soft": "#4e4e4e",
-    "accent.solid": "#378ef0",
     "caption.close_hover": "#c42b1c",
     "caption.close_text": "#ffffff",
     "line.border": "#1e1e1e",
@@ -67,7 +67,7 @@
     "text.faint": "#bfbfbf",
     "text.muted": "#d5d5d5",
     "text.normal": "#dedede",
-    "text.on_accent": "#ffffff"
+    "text.on_accent_indicator": "#ffffff"
   },
   "apps": {
     "filmcraft": {
@@ -77,9 +77,9 @@
         }
       },
       "light": {
+        "accent.fill": "#2f6bdf",
+        "accent.indicator": "#2f6bdf",
         "accent.soft": "#c7d2e6",
-        "accent.solid": "#2f6bdf",
-        "accent.strong": "#2f6bdf",
         "accent.text": "#2f6bdf",
         "line.border": "#aaaaaa",
         "line.control_edge": "#969696",
@@ -101,13 +101,13 @@
         "text.faint": "#464646",
         "text.muted": "#373737",
         "text.normal": "#222222",
-        "text.on_accent": "#ffffff",
-        "text.on_strong": "#ffffff"
+        "text.on_accent_fill": "#ffffff",
+        "text.on_accent_indicator": "#ffffff"
       },
       "dark": {
+        "accent.fill": "#2f6bdf",
+        "accent.indicator": "#2f6bdf",
         "accent.soft": "#313c51",
-        "accent.solid": "#2f6bdf",
-        "accent.strong": "#2f6bdf",
         "accent.text": "#4096f3",
         "data.luma": "#ffffff",
         "line.border": "#303030",
@@ -129,8 +129,8 @@
         "text.faint": "#bbbbbb",
         "text.muted": "#d0d1d0",
         "text.normal": "#d1d1d1",
-        "text.on_accent": "#ffffff",
-        "text.on_strong": "#ffffff"
+        "text.on_accent_fill": "#ffffff",
+        "text.on_accent_indicator": "#ffffff"
       }
     },
     "photocraft": {

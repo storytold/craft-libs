@@ -81,7 +81,7 @@ impl Component for ListRow<'_> {
         if form == RowForm::List {
             // The collection's current item is framed in the accent, as a grid's current tile is; a selected layer row
             // is outlined where its fill alone does not show.
-            let edge = Stateful::new(c(clear)).when(Flags::CURRENT, c(colors.accent.solid));
+            let edge = Stateful::new(c(clear)).when(Flags::CURRENT, c(colors.accent.indicator));
             let edge = if key.layer { edge.when(Flags::SELECTED, c(selected_outline(cx))) } else { edge };
             surface = surface.border(edge, tokens.stroke.thin);
         }

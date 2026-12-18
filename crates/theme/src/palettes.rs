@@ -104,7 +104,7 @@ struct Palette {
     button: u32,
     button_edge: u32,
     accent: u32,
-    strong: u32,
+    fill: u32,
     shade: u32,
 }
 
@@ -127,7 +127,7 @@ fn flat(brightness: Brightness) -> Palette {
         button: 0x2d2e33,
         button_edge: 0x4a4d55,
         accent: 0x5b8def,
-        strong: 0x4a7de6,
+        fill: 0x4a7de6,
         shade: 0x313236,
     };
     match brightness {
@@ -166,7 +166,7 @@ fn flat(brightness: Brightness) -> Palette {
             button: 0xd5d7db,
             button_edge: 0x9a9ea6,
             accent: 0x2f6be0,
-            strong: 0x2a60cc,
+            fill: 0x2a60cc,
             ..base
         },
         Brightness::Light => Palette {
@@ -187,7 +187,7 @@ fn flat(brightness: Brightness) -> Palette {
             button: 0xe4e5e8,
             button_edge: 0xa9adb4,
             accent: 0x2f6be0,
-            strong: 0x2a60cc,
+            fill: 0x2a60cc,
             ..base
         },
     }
@@ -212,7 +212,7 @@ fn quiet(brightness: Brightness) -> Palette {
         button: 0x2c2e33,
         button_edge: 0x4a4d55,
         accent: 0x6e97f2,
-        strong: 0x5b86e6,
+        fill: 0x5b86e6,
         shade: 0x0e0f11,
     };
     match brightness {
@@ -252,7 +252,7 @@ fn quiet(brightness: Brightness) -> Palette {
             button: 0xf7f8f9,
             button_edge: 0x9a9ea6,
             accent: 0x3d6fe0,
-            strong: 0x3563cc,
+            fill: 0x3563cc,
             shade: 0xcbced2,
         },
         Brightness::Light => Palette {
@@ -273,7 +273,7 @@ fn quiet(brightness: Brightness) -> Palette {
             button: 0xffffff,
             button_edge: 0xa9adb4,
             accent: 0x3d6fe0,
-            strong: 0x3563cc,
+            fill: 0x3563cc,
             shade: 0xd9dbdf,
         },
     }
@@ -322,8 +322,8 @@ fn build(scheme: Scheme, brightness: Brightness) -> Arc<ThemeDef> {
         (C::LineButtonEdge, p.button_edge),
         (C::LineMark, p.button_edge),
         (C::LineFocus, p.accent),
-        (C::AccentSolid, p.accent),
-        (C::AccentStrong, p.strong),
+        (C::AccentIndicator, p.accent),
+        (C::AccentFill, p.fill),
         (C::AccentText, p.accent),
         (C::AccentSoft, p.selected),
         (C::AccentBorder, p.accent),

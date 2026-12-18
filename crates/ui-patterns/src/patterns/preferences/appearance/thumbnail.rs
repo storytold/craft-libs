@@ -47,7 +47,7 @@ impl Swatches {
             divider: tokens.color(ColorToken::LineDivider),
             text: tokens.color(ColorToken::TextNormal),
             muted: tokens.color(ColorToken::TextMuted),
-            accent: tokens.color(ColorToken::AccentSolid),
+            accent: tokens.color(ColorToken::AccentIndicator),
         }
     }
 

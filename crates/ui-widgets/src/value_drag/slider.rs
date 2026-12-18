@@ -438,7 +438,7 @@ impl Component for Slider<'_> {
             (track::knob(cx, shape), track::knob_size(cx, key.axis), shape)
         };
         let mut cap = knob.clone();
-        cap.off.pressed.fill = cx.color(cx.tokens.color.accent.solid).egui();
+        cap.off.pressed.fill = cx.color(cx.tokens.color.accent.indicator).egui();
         SliderStyle {
             // Where a row shrinks it, the track narrows down to a square of the control's height.
             metrics: Metrics::new()

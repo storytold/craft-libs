@@ -1,4 +1,4 @@
-//! The primary role (`surface.primary`, `text.on_primary`, `line.primary_edge`): it is the strong accent pair in
+//! The primary role (`surface.primary`, `text.on_primary`, `line.primary_edge`): it is the accent fill pair in
 //! every theme that does not set it, and a theme that sets it changes primary buttons only.
 
 use craft_theme::contrast::contrast_ratio;
@@ -36,7 +36,7 @@ fn sets_primary(theme: &ThemeDef) -> bool {
 }
 
 /// A theme that sets no primary role draws its primary button as the solid accent, in every mode, contrast and app
-/// section, the pinned strong accents of Pro, Studio, Breeze, Soft and the palettes included.
+/// section, the pinned accent fills of Pro, Studio, Breeze, Soft and the palettes included.
 #[test]
 fn primary_is_the_solid_accent_where_the_theme_sets_no_primary_role() {
     let palettes = [Scheme::Flat, Scheme::Quiet]
@@ -59,8 +59,8 @@ fn primary_is_the_solid_accent_where_the_theme_sets_no_primary_role() {
                     let c = &tokens.color;
                     assert_eq!(
                         [c.surface.primary, c.surface.primary_hover, c.surface.primary_pressed, c.text.on_primary],
-                        [c.accent.strong, c.accent.strong_hover, c.accent.strong_pressed, c.text.on_strong],
-                        "{who}: the primary tokens are the strong pair"
+                        [c.accent.fill, c.accent.fill_hover, c.accent.fill_pressed, c.text.on_accent_fill],
+                        "{who}: the primary tokens are the fill pair"
                     );
                     assert_eq!(c.line.primary_edge.a(), 0, "{who}: no ring");
                 }
@@ -130,7 +130,7 @@ fn a_users_accent_leaves_classics_primary_buttons_grey() {
     ] {
         assert_eq!(after.color(token), before.color(token), "{} keeps Classic's value under a user's accent", token.path());
     }
-    for token in [ColorToken::AccentSolid, ColorToken::AccentStrong, ColorToken::StateSelected] {
+    for token in [ColorToken::AccentIndicator, ColorToken::AccentFill, ColorToken::StateSelected] {
         assert_ne!(after.color(token), before.color(token), "{} takes the user's accent", token.path());
     }
 }

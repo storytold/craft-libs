@@ -17,7 +17,7 @@
     }
   },
   "light": {
-    "accent.solid": "#d9472f",
+    "accent.indicator": "#d9472f",
     "caption.close_hover": "#c42b1c",
     "caption.close_text": "#ffffff",
     "line.border": "#d0d5dd",
@@ -46,7 +46,7 @@
     "text.normal": "#1b1f27"
   },
   "dark": {
-    "accent.solid": "#f06a52",
+    "accent.indicator": "#f06a52",
     "caption.close_hover": "#c42b1c",
     "caption.close_text": "#ffffff",
     "line.border": "#06070a",
@@ -73,20 +73,20 @@
   "apps": {
     "materialcraft": {
       "light": {
+        "accent.indicator": "#0e7489",
+        "accent.indicator_hover": "#0c6878",
+        "accent.indicator_pressed": "#0a5b69",
         "accent.soft": "#e8eff3",
-        "accent.solid": "#0e7489",
-        "accent.solid_hover": "#0c6878",
-        "accent.solid_pressed": "#0a5b69",
         "accent.text": "#0e7489",
         "state.pressed": "#bcd7dd",
         "state.selected": "#c5dbe2",
         "state.text_selection": "#0e74898c"
       },
       "dark": {
+        "accent.indicator": "#4cc6de",
+        "accent.indicator_hover": "#6dd2e6",
+        "accent.indicator_pressed": "#3cb4cb",
         "accent.soft": "#24444f",
-        "accent.solid": "#4cc6de",
-        "accent.solid_hover": "#6dd2e6",
-        "accent.solid_pressed": "#3cb4cb",
         "accent.text": "#4cc6de",
         "state.pressed": "#1e414f",
         "state.selected": "#24444f",

@@ -139,7 +139,7 @@ pub enum SurfaceKind {
     Scrim,
     /// An outlined box without fill.
     Frame,
-    /// The app's colour as a surface: the strong accent, square corners, no edge.
+    /// The app's colour as a surface: the accent fill, square corners, no edge.
     Brand,
 }
 
@@ -178,7 +178,7 @@ impl SurfaceKind {
             SurfaceKind::Knob => T::SurfaceKnob,
             SurfaceKind::Scrim => T::SurfaceScrim,
             SurfaceKind::Frame => return None,
-            SurfaceKind::Brand => T::AccentStrong,
+            SurfaceKind::Brand => T::AccentFill,
         })
     }
 
@@ -186,7 +186,7 @@ impl SurfaceKind {
     pub const fn ink(self) -> super::Ink {
         match self {
             SurfaceKind::Scrim => super::Ink::OnDark,
-            SurfaceKind::Brand => super::Ink::OnStrong,
+            SurfaceKind::Brand => super::Ink::OnAccentFill,
             _ => super::Ink::OnPanel,
         }
     }
@@ -402,7 +402,7 @@ pub enum TrackFill {
     /// `text.muted` on a `line.control_edge` groove.
     #[default]
     Muted,
-    /// `accent.solid` on a `line.button_edge` groove: VectorCraft's.
+    /// `accent.indicator` on a `line.button_edge` groove: VectorCraft's.
     Accent,
     /// The `line.control_edge` groove alone, the thumb the one mark of the value: FilmCraft's.
     Plain,

@@ -77,13 +77,13 @@ pub struct SurfaceColors {
     /// `state.hover` unless pinned.
     pub control: Rgba,
     /// The fill of a primary button (`Emphasis::Primary`), the action a dialog or page leads with, under
-    /// `text.on_primary`. Follows `accent.strong`, its pins included, unless pinned.
+    /// `text.on_primary`. Follows `accent.fill`, its pins included, unless pinned.
     pub primary: Rgba,
-    /// `surface.primary` under the pointer: moved away from `text.on_primary` as `accent.strong_hover` moves from
-    /// `accent.strong`.
+    /// `surface.primary` under the pointer: moved away from `text.on_primary` as `accent.fill_hover` moves from
+    /// `accent.fill`.
     pub primary_hover: Rgba,
-    /// `surface.primary` while pressed: moved away from `text.on_primary` as `accent.strong_pressed` moves from
-    /// `accent.strong`.
+    /// `surface.primary` while pressed: moved away from `text.on_primary` as `accent.fill_pressed` moves from
+    /// `accent.fill`.
     pub primary_pressed: Rgba,
     /// A disabled primary button's fill: `surface.primary` dimmed towards `state.disabled_fill`, as a disabled solid
     /// variant's fill dims, so the button keeps its shape.
@@ -112,16 +112,16 @@ pub struct TextColors {
     pub faint: Rgba,
     /// Disabled text; exempt from contrast minimums.
     pub disabled: Rgba,
-    /// Text on `accent.solid`, `accent.solid_hover` and `accent.solid_pressed`: the lead row of a command menu. The other accent
-    /// fills that carry text use `accent.strong` and `text.on_strong`.
-    pub on_accent: Rgba,
-    /// Text on `accent.strong`, `accent.strong_hover` and `accent.strong_pressed`: white. Solid accent badges and
+    /// Text on `accent.indicator`, `accent.indicator_hover` and `accent.indicator_pressed`: the lead row of a command menu. The other accent
+    /// fills that carry text use `accent.fill` and `text.on_accent_fill`.
+    pub on_accent_indicator: Rgba,
+    /// Text on `accent.fill`, `accent.fill_hover` and `accent.fill_pressed`: white. Solid accent badges and
     /// other accent fills that carry text use this pair.
-    pub on_strong: Rgba,
+    pub on_accent_fill: Rgba,
     /// Text and marks over a picture, a scrim or a data-coloured body (a timeline clip, a scope): white in every theme
     /// and mode, as what lies under it is the user's content, not the theme's.
     pub on_picture: Rgba,
-    /// Text on `surface.primary` and its hover and pressed fills. Follows `text.on_strong`, its pins included, unless
+    /// Text on `surface.primary` and its hover and pressed fills. Follows `text.on_accent_fill`, its pins included, unless
     /// pinned.
     pub on_primary: Rgba,
     /// Text on every `status.<s>.solid`, `solid_hover` and `solid_pressed`.
@@ -171,28 +171,28 @@ pub struct LineColors {
 pub struct AccentColors {
     /// The accent fill of check boxes, radio rings and other indicators that carry no text, and the colour the other
     /// accent roles start from.
-    pub solid: Rgba,
-    /// `accent.solid` under the pointer.
-    pub solid_hover: Rgba,
-    /// `accent.solid` while pressed.
-    pub solid_pressed: Rgba,
-    /// Solid fill under `text.on_strong`: `accent.solid` with its lightness moved away from that
-    /// text only as far as the text needs to reach its minimum, and `accent.solid` itself where
+    pub indicator: Rgba,
+    /// `accent.indicator` under the pointer.
+    pub indicator_hover: Rgba,
+    /// `accent.indicator` while pressed.
+    pub indicator_pressed: Rgba,
+    /// Solid fill under `text.on_accent_fill`: `accent.indicator` with its lightness moved away from that
+    /// text only as far as the text needs to reach its minimum, and `accent.indicator` itself where
     /// the text already does. Accent fills that carry text (solid badges, on states) use the strong
     /// pair, and primary buttons follow it unless the theme sets `surface.primary`; fills without
-    /// text (check boxes, rings and indicators) use `accent.solid`.
-    pub strong: Rgba,
-    /// `accent.strong` under the pointer: its lightness moved away from `text.on_strong` (darker
-    /// under white text) by the distance `accent.solid_hover` lies from `accent.solid`, so it always
-    /// differs from `accent.strong` and meets the text minimum wherever `accent.strong` does.
-    pub strong_hover: Rgba,
-    /// `accent.strong` while pressed: its lightness moved away from `text.on_strong` by the
-    /// distance `accent.solid_pressed` lies from `accent.solid`, further than `accent.strong_hover`.
-    pub strong_pressed: Rgba,
+    /// text (check boxes, rings and indicators) use `accent.indicator`.
+    pub fill: Rgba,
+    /// `accent.fill` under the pointer: its lightness moved away from `text.on_accent_fill` (darker
+    /// under white text) by the distance `accent.indicator_hover` lies from `accent.indicator`, so it always
+    /// differs from `accent.fill` and meets the text minimum wherever `accent.fill` does.
+    pub fill_hover: Rgba,
+    /// `accent.fill` while pressed: its lightness moved away from `text.on_accent_fill` by the
+    /// distance `accent.indicator_pressed` lies from `accent.indicator`, further than `accent.fill_hover`.
+    pub fill_pressed: Rgba,
     /// Tinted background.
     pub soft: Rgba,
     /// The outline of a selected or on control (a selected icon button, a toggle button that is
-    /// on): `accent.solid` unless pinned. PhotoCraft's is translucent in several themes, so it
+    /// on): `accent.indicator` unless pinned. PhotoCraft's is translucent in several themes, so it
     /// reads on the control's own fill; high contrast draws it opaque.
     pub border: Rgba,
     /// Accent-coloured text and links.
@@ -234,7 +234,7 @@ pub struct StateColors {
     pub selected_hover: Rgba,
     /// Fill of disabled controls.
     pub disabled_fill: Rgba,
-    /// Selected text and table cells: `accent.solid` at 27 %.
+    /// Selected text and table cells: `accent.indicator` at 27 %.
     pub text_selection: Rgba,
     /// Selected text drawn on `text_selection`; follows `text.normal` unless pinned.
     pub text_selection_ink: Rgba,
@@ -378,8 +378,8 @@ impl ColorTokens {
                 muted: c,
                 faint: c,
                 disabled: c,
-                on_accent: c,
-                on_strong: c,
+                on_accent_indicator: c,
+                on_accent_fill: c,
                 on_picture: c,
                 on_primary: c,
                 on_status: c,
@@ -400,12 +400,12 @@ impl ColorTokens {
                 primary_edge: c,
             },
             accent: AccentColors {
-                solid: c,
-                solid_hover: c,
-                solid_pressed: c,
-                strong: c,
-                strong_hover: c,
-                strong_pressed: c,
+                indicator: c,
+                indicator_hover: c,
+                indicator_pressed: c,
+                fill: c,
+                fill_hover: c,
+                fill_pressed: c,
                 soft: c,
                 border: c,
                 text: c,
@@ -532,10 +532,10 @@ color_tokens! {
     TextFaint = "text.faint" => text.faint;
     /// `text.disabled`
     TextDisabled = "text.disabled" => text.disabled;
-    /// `text.on_accent`
-    TextOnAccent = "text.on_accent" => text.on_accent;
-    /// `text.on_strong`
-    TextOnStrong = "text.on_strong" => text.on_strong;
+    /// `text.on_accent_indicator`
+    TextOnAccentIndicator = "text.on_accent_indicator" => text.on_accent_indicator;
+    /// `text.on_accent_fill`
+    TextOnAccentFill = "text.on_accent_fill" => text.on_accent_fill;
     /// `text.on_picture`
     TextOnPicture = "text.on_picture" => text.on_picture;
     /// `text.on_primary`
@@ -568,18 +568,18 @@ color_tokens! {
     LineFocusWeak = "line.focus_weak" => line.focus_weak;
     /// `line.primary_edge`
     LinePrimaryEdge = "line.primary_edge" => line.primary_edge;
-    /// `accent.solid`
-    AccentSolid = "accent.solid" => accent.solid;
-    /// `accent.solid_hover`
-    AccentSolidHover = "accent.solid_hover" => accent.solid_hover;
-    /// `accent.solid_pressed`
-    AccentSolidPressed = "accent.solid_pressed" => accent.solid_pressed;
-    /// `accent.strong`
-    AccentStrong = "accent.strong" => accent.strong;
-    /// `accent.strong_hover`
-    AccentStrongHover = "accent.strong_hover" => accent.strong_hover;
-    /// `accent.strong_pressed`
-    AccentStrongPressed = "accent.strong_pressed" => accent.strong_pressed;
+    /// `accent.indicator`
+    AccentIndicator = "accent.indicator" => accent.indicator;
+    /// `accent.indicator_hover`
+    AccentIndicatorHover = "accent.indicator_hover" => accent.indicator_hover;
+    /// `accent.indicator_pressed`
+    AccentIndicatorPressed = "accent.indicator_pressed" => accent.indicator_pressed;
+    /// `accent.fill`
+    AccentFill = "accent.fill" => accent.fill;
+    /// `accent.fill_hover`
+    AccentFillHover = "accent.fill_hover" => accent.fill_hover;
+    /// `accent.fill_pressed`
+    AccentFillPressed = "accent.fill_pressed" => accent.fill_pressed;
     /// `accent.soft`
     AccentSoft = "accent.soft" => accent.soft;
     /// `accent.border`

@@ -643,8 +643,8 @@ impl Component for Tab<'_> {
             // On a filled tab's chosen fill the detail takes that fill's ink.
             detail: TextLook::new(TypeRole::Caption, ink(colors.text.faint, if filled { chosen.1 } else { colors.text.faint })),
             icon: IconLook::new(sizes.icon, label_ink),
-            underline: c(if accent_text { colors.accent.solid } else { colors.text.normal }),
-            indicator: (!text_only && (strong || cx.contrast() == Contrast::High)).then(|| c(colors.accent.solid)),
+            underline: c(if accent_text { colors.accent.indicator } else { colors.text.normal }),
+            indicator: (!text_only && (strong || cx.contrast() == Contrast::High)).then(|| c(colors.accent.indicator)),
             divider: key.kind.trailing_divider() && !bare_underlined,
             pill,
             close_side: close_side(cx.os, cx.direction.is_rtl()),

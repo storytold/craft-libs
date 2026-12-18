@@ -240,7 +240,7 @@ impl Component for Panel<'_> {
         let clear = cx.color(craft_theme::Rgba::TRANSPARENT);
         PanelStyle {
             metrics: Metrics::new(),
-            ring: cx.color(cx.tokens.color.accent.solid),
+            ring: cx.color(cx.tokens.color.accent.indicator),
             edge: SurfaceLook::new(Stateful::new(clear))
                 .kind(SurfaceKind::Frame)
                 .radius(corners)

@@ -77,7 +77,7 @@ fn parse_with(bytes: &[u8], find_cycles: bool, shared: bool) -> Result<ThemeFile
     }
 }
 
-/// The token path inside a reference, `"{accent.solid}"` giving `accent.solid`.
+/// The token path inside a reference, `"{accent.indicator}"` giving `accent.indicator`.
 fn reference_name(s: &str) -> Option<&str> {
     s.strip_prefix('{')?.strip_suffix('}')
 }

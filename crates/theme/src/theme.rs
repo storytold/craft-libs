@@ -9,7 +9,7 @@ use crate::{AppIconSetId, AppId, IconPackId, ThemeId};
 
 /// Colours whose default follows the accent but whose pin is a theme's own colour, not an accent shade: a user's accent
 /// ([`ThemeDef::with_accent`]) leaves their pins as they are. The pointer and canvas inks, and the primary-button fills
-/// a theme sets in place of the strong accent (Classic's grey default buttons).
+/// a theme sets in place of the accent fill (Classic's grey default buttons).
 const PINS_OUTLAST_ACCENT: [ColorToken; 7] = [
     ColorToken::OverlayCursor,
     ColorToken::OverlayGhost,
@@ -230,7 +230,7 @@ impl ModeSeeds {
 }
 
 /// Fixed colours for some colour tokens, and references: tokens
-/// that take another token's final value (`"{accent.solid}"` in a theme file).
+/// that take another token's final value (`"{accent.indicator}"` in a theme file).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
 pub struct Pins {
     /// Tokens pinned to a colour.

@@ -237,7 +237,7 @@ pub fn source_edits(
     edits
 }
 
-/// How a seed reaches a role: the scale step the role takes (`accent-9`), or the role it follows (`via accent.solid`).
+/// How a seed reaches a role: the scale step the role takes (`accent-9`), or the role it follows (`via accent.indicator`).
 pub fn reached_code(seed: Seed, reached: Reached) -> String {
     match reached {
         Reached::Step(n) => step_code(seed, n),

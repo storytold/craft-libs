@@ -305,13 +305,13 @@ impl<'a> StyleCx<'a> {
         StyleColor(egui_color(color))
     }
 
-    /// The ink for text on a user colour: the higher-contrast of `text.normal` and `text.on_strong` on the fill,
+    /// The ink for text on a user colour: the higher-contrast of `text.normal` and `text.on_accent_fill` on the fill,
     /// pushed to the contrast the text needs.
     pub fn ink_on(&self, fill: DataColor) -> StyleColor {
         let fill = Rgba::from(fill.0);
         let text = &self.tokens.color.text;
-        let start = if craft_theme::contrast_ratio(text.on_strong, fill) > craft_theme::contrast_ratio(text.normal, fill) {
-            text.on_strong
+        let start = if craft_theme::contrast_ratio(text.on_accent_fill, fill) > craft_theme::contrast_ratio(text.normal, fill) {
+            text.on_accent_fill
         } else {
             text.normal
         };
@@ -320,13 +320,13 @@ impl<'a> StyleCx<'a> {
 
     /// The ink for icons and non-text on a user colour, pushed to the non-text contrast it needs.
     ///
-    /// The fill picks the higher-contrast of `text.normal` and `text.on_strong`, and that colour is adjusted to the
+    /// The fill picks the higher-contrast of `text.normal` and `text.on_accent_fill`, and that colour is adjusted to the
     /// non-text minimum: 3.0 in standard contrast, 4.5 in high contrast.
     pub fn icon_ink_on(&self, fill: DataColor) -> StyleColor {
         let fill = Rgba::from(fill.0);
         let text = &self.tokens.color.text;
-        let start = if craft_theme::contrast_ratio(text.on_strong, fill) > craft_theme::contrast_ratio(text.normal, fill) {
-            text.on_strong
+        let start = if craft_theme::contrast_ratio(text.on_accent_fill, fill) > craft_theme::contrast_ratio(text.normal, fill) {
+            text.on_accent_fill
         } else {
             text.normal
         };
@@ -381,17 +381,12 @@ impl<'a> StyleCx<'a> {
         Stateful::new(muted).off(States::new(muted, normal, normal, off))
     }
 
-    /// The fill of an accent control that is on or filled: the strong accent at rest, with its hover and pressed
+    /// The fill of an accent control that is on or filled: the accent fill at rest, with its hover and pressed
     /// shades, and the disabled fill when disabled.
     pub fn accent_fill(&self) -> Stateful<StyleColor> {
         let (accent, state) = (&self.tokens.color.accent, &self.tokens.color.state);
-        let rest = self.color(accent.strong);
-        Stateful::new(rest).off(States::new(
-            rest,
-            self.color(accent.strong_hover),
-            self.color(accent.strong_pressed),
-            self.color(state.disabled_fill),
-        ))
+        let rest = self.color(accent.fill);
+        Stateful::new(rest).off(States::new(rest, self.color(accent.fill_hover), self.color(accent.fill_pressed), self.color(state.disabled_fill)))
     }
 
     /// A track fill keeps its base colour while hovered or pressed and uses disabled text ink when disabled.
@@ -405,7 +400,7 @@ impl<'a> StyleCx<'a> {
         let colors = &self.tokens.color;
         let (groove, fill) = match self.env::<TrackFill>() {
             TrackFill::Muted => (colors.line.control_edge, colors.text.muted),
-            TrackFill::Accent => (colors.line.button_edge, colors.accent.solid),
+            TrackFill::Accent => (colors.line.button_edge, colors.accent.indicator),
             TrackFill::Plain => (colors.line.control_edge, colors.line.control_edge),
         };
         let (groove, fill) = (self.color(groove), self.color(fill));
@@ -428,7 +423,7 @@ impl<'a> StyleCx<'a> {
         self.color(match ink {
             Ink::OnPanel => c.normal,
             Ink::OnDark => c.on_picture,
-            Ink::OnStrong => c.on_strong,
+            Ink::OnAccentFill => c.on_accent_fill,
             Ink::Accent => self.tokens.color.accent.text,
             Ink::Muted => c.muted,
         })

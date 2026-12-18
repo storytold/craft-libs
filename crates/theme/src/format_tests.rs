@@ -23,7 +23,7 @@ fn full() -> Value {
             "radius": { "control": 3, "surface": 4, "window": 6, "panel": 0, "button": "full", "x_radius": 1 },
             "edge": { "bevel": { "width": 1 } }, "knob": "tab", "wells": "round", "x_shape": true
         },
-        "light": { "surface.panel": "#F0F0F0", "accent.solid": "#1062C4" },
+        "light": { "surface.panel": "#F0F0F0", "accent.indicator": "#1062C4" },
         "dark": { "surface.panel": "#535353" },
         "high_contrast": { "light": { "text.normal": "#000000" }, "dark": {}, "x_hc": "kept" },
         "apps": {

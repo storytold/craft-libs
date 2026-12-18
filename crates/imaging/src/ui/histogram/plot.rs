@@ -19,7 +19,7 @@ use craft_ui::runtime::focus::{ActivateKeys, KeepKeys, KeyUse};
 use craft_ui::style::{ComponentStyle, FocusLook, IconLook, StyleCx, TextLook};
 use egui::{Color32, Pos2, Rect, Response, Vec2};
 
-/// The alpha (0..=255) of the band over a histogram's selected range, on `accent.solid`: 35 %.
+/// The alpha (0..=255) of the band over a histogram's selected range, on `accent.indicator`: 35 %.
 const SELECTION_ALPHA: u8 = 0x59;
 
 /// The plot of the whole histogram.
@@ -75,9 +75,9 @@ pub struct HistogramStyle {
     inks: HistogramInks,
     /// The plot's well and edge.
     frame: PlotFrame,
-    /// The selected range's band: `accent.solid` at [`SELECTION_ALPHA`].
+    /// The selected range's band: `accent.indicator` at [`SELECTION_ALPHA`].
     selection: Color32,
-    /// The cut line and the transfer line: `accent.solid`.
+    /// The cut line and the transfer line: `accent.indicator`.
     cut: Color32,
     /// Over the bins outside the kept range: `surface.scrim`.
     scrim: Color32,
@@ -318,7 +318,7 @@ impl Component for Histogram<'_> {
         let tall = cx.control().height * key.height.controls();
         let inks = HistogramInks::new(cx);
         let marker = if key.ribbons { sum(&inks.ribbons(), 0b111) } else { super::data::color32(colors.text.normal) };
-        let accent = super::data::color32(colors.accent.solid.with_alpha(SELECTION_ALPHA));
+        let accent = super::data::color32(colors.accent.indicator.with_alpha(SELECTION_ALPHA));
         let warn = cx.tone(craft_theme::variant::Tone::Warn);
         HistogramStyle {
             // The width's floor is `measure`'s (`picture_width`), which a narrow room may take below the plot width.
@@ -329,7 +329,7 @@ impl Component for Histogram<'_> {
             frame: PlotFrame::new(cx),
             inks,
             selection: accent,
-            cut: super::data::color32(colors.accent.solid),
+            cut: super::data::color32(colors.accent.indicator),
             scrim: super::data::color32(colors.surface.scrim),
             hatch: cx.tokens.space.gap.inline,
             marker,

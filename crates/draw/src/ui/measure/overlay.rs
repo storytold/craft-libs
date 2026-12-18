@@ -175,8 +175,8 @@ impl Component for RulerOverlay<'_> {
         let rest = cx.color(overlay.stroke);
         let line = Stateful::new(rest).off(States::new(
             rest,
-            cx.color(accent.solid_hover),
-            cx.color(accent.solid_pressed),
+            cx.color(accent.indicator_hover),
+            cx.color(accent.indicator_pressed),
             cx.color(cx.tokens.color.text.disabled),
         ));
         let arm = cx.tokens.size.handle.sm;

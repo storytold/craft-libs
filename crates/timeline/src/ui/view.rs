@@ -835,7 +835,7 @@ impl Component for TimelineView<'_> {
         let video = cx.env::<TimelineLook>() == TimelineLook::Video;
         // A video editor's zoom bar is docked in its own row; the standard one floats over the time area's bottom.
         let bar = if video { cx.scroll_bar_of(ScrollBarKind::Docked) } else { cx.scroll_bar() };
-        let playhead = if video { cx.tokens.color.line.focus } else { cx.tokens.color.accent.solid };
+        let playhead = if video { cx.tokens.color.line.focus } else { cx.tokens.color.accent.indicator };
         let fit_gutter = if video { bar.thickness } else { 0.0 };
         TimelineViewStyle {
             metrics: Metrics::new(),
@@ -849,7 +849,7 @@ impl Component for TimelineView<'_> {
             ghost: cx.tokens.size.drop.ghost,
             well: cx.color(cx.tokens.color.surface.lane),
             drop_fill: cx.color(cx.tokens.color.accent.soft),
-            drop_edge: cx.color(cx.tokens.color.accent.solid),
+            drop_edge: cx.color(cx.tokens.color.accent.indicator),
             end_room: end_room(cx.tokens),
             fit_margin: if video { VIDEO_FIT_MARGIN_SHARE } else { FIT_MARGIN_SHARE },
             fit_gutter,

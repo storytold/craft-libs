@@ -204,7 +204,7 @@ pub enum ErrorKind {
     NoSuchMode,
     /// `seeds` in a map that does not take them (high-contrast and app maps).
     SeedsNotAllowed,
-    /// A reference such as `"{accent.solid}"` naming no token.
+    /// A reference such as `"{accent.indicator}"` naming no token.
     UnknownReference {
         /// The name between the braces.
         name: String,

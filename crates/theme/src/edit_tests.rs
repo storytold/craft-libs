@@ -57,8 +57,8 @@ fn translucent_surface_pin_is_refused() {
 #[test]
 fn reference_cycle_is_refused() {
     let follow = |token, target| Edit::SetReference { slot: PinSlot::theme(), mode: Mode::Light, token, target };
-    let t = apply(&bare(), &follow(ColorToken::AccentSolidHover, ColorToken::AccentSolidPressed)).unwrap();
-    let errors = apply(&t, &follow(ColorToken::AccentSolidPressed, ColorToken::AccentSolidHover)).unwrap_err();
+    let t = apply(&bare(), &follow(ColorToken::AccentIndicatorHover, ColorToken::AccentIndicatorPressed)).unwrap();
+    let errors = apply(&t, &follow(ColorToken::AccentIndicatorPressed, ColorToken::AccentIndicatorHover)).unwrap_err();
     assert!(has(&errors, |k| matches!(k, ErrorKind::ReferenceCycle { .. })));
 }
 
@@ -66,7 +66,7 @@ fn reference_cycle_is_refused() {
 fn diff_lists_each_change_and_reverts_alone() {
     let follow = |token, target| Edit::SetReference { slot: PinSlot::theme(), mode: Mode::Light, token, target };
     let mut saved = bare();
-    for edit in [pin(ColorToken::TextMuted, Rgba::rgb(9, 9, 9)), follow(ColorToken::AccentSolidHover, ColorToken::AccentSolid)] {
+    for edit in [pin(ColorToken::TextMuted, Rgba::rgb(9, 9, 9)), follow(ColorToken::AccentIndicatorHover, ColorToken::AccentIndicator)] {
         saved = apply(&saved, &edit).unwrap();
     }
     let mut draft = saved.clone();
@@ -74,7 +74,7 @@ fn diff_lists_each_change_and_reverts_alone() {
         Edit::SetSeed { seed: Seed::Accent, color: Rgba::rgb(200, 30, 60) },
         pin(ColorToken::SurfaceRaised, Rgba::rgb(240, 240, 240)),
         Edit::ClearPin { slot: PinSlot::theme(), mode: Mode::Light, token: ColorToken::TextMuted },
-        follow(ColorToken::AccentSolidHover, ColorToken::AccentSolidPressed),
+        follow(ColorToken::AccentIndicatorHover, ColorToken::AccentIndicatorPressed),
     ] {
         draft = apply(&draft, &edit).unwrap();
     }
@@ -122,7 +122,7 @@ fn turning_a_mode_off_drops_its_pins_and_seeds_and_reverts_back() {
     for edit in [
         dark(PinSlot::theme(), ColorToken::TextMuted, Rgba::rgb(150, 150, 150)),
         dark(PinSlot::theme_high_contrast(), ColorToken::TextNormal, Rgba::rgb(250, 250, 250)),
-        dark(PinSlot { app: Some(app.clone()), high_contrast: false }, ColorToken::AccentSolid, Rgba::rgb(20, 90, 200)),
+        dark(PinSlot { app: Some(app.clone()), high_contrast: false }, ColorToken::AccentIndicator, Rgba::rgb(20, 90, 200)),
         pin(ColorToken::TextMuted, Rgba::rgb(90, 90, 90)),
         Edit::SetModeSeed { mode: Mode::Dark, seed: Seed::Accent, color: Some(Rgba::rgb(80, 140, 250)) },
     ] {
@@ -136,7 +136,7 @@ fn turning_a_mode_off_drops_its_pins_and_seeds_and_reverts_back() {
     assert!(changes.iter().any(|c| c.key == Key::Variants && c.kind == ChangeKind::Changed));
     assert!(removed(&Key::Pin(PinSlot::theme(), Mode::Dark, ColorToken::TextMuted)));
     assert!(removed(&Key::Pin(PinSlot::theme_high_contrast(), Mode::Dark, ColorToken::TextNormal)));
-    assert!(removed(&Key::Pin(PinSlot { app: Some(app), high_contrast: false }, Mode::Dark, ColorToken::AccentSolid)));
+    assert!(removed(&Key::Pin(PinSlot { app: Some(app), high_contrast: false }, Mode::Dark, ColorToken::AccentIndicator)));
     assert!(removed(&Key::ModeSeed(Mode::Dark, Seed::Accent)));
     assert_eq!(changes.len(), 5, "the light pin stays: {changes:?}");
 
@@ -164,7 +164,12 @@ fn an_edit_names_the_key_diff_reports_for_it() {
         (&base, Edit::SetPin { slot: slot.clone(), mode: Mode::Dark, token: ColorToken::TextNormal, color: Rgba::rgb(240, 240, 240) }),
         (
             &base,
-            Edit::SetReference { slot: PinSlot::theme(), mode: Mode::Light, token: ColorToken::AccentSolidHover, target: ColorToken::AccentSolid },
+            Edit::SetReference {
+                slot: PinSlot::theme(),
+                mode: Mode::Light,
+                token: ColorToken::AccentIndicatorHover,
+                target: ColorToken::AccentIndicator,
+            },
         ),
         (&pinned, Edit::ClearPin { slot: slot.clone(), mode: Mode::Light, token: ColorToken::TextMuted }),
         (&base, Edit::SetShape(ShapeValue::Radius(Some(radius)))),
@@ -198,8 +203,8 @@ fn app() -> AppId {
 #[test]
 fn clearing_the_last_pin_keeps_a_section_with_a_shape_or_controls() {
     let slot = PinSlot { app: Some(app()), high_contrast: false };
-    let set = Edit::SetPin { slot: slot.clone(), mode: Mode::Light, token: ColorToken::AccentSolid, color: Rgba::rgb(20, 90, 200) };
-    let clear = Edit::ClearPin { slot, mode: Mode::Light, token: ColorToken::AccentSolid };
+    let set = Edit::SetPin { slot: slot.clone(), mode: Mode::Light, token: ColorToken::AccentIndicator, color: Rgba::rgb(20, 90, 200) };
+    let clear = Edit::ClearPin { slot, mode: Mode::Light, token: ColorToken::AccentIndicator };
     let shaped =
         apply(&bare(), &Edit::SetAppShape { app: app(), value: ShapeValue::Radius(Some(RadiusSeed { button: Some(4.0), ..RadiusSeed::default() })) })
             .unwrap();

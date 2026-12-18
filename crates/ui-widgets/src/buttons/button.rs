@@ -333,7 +333,7 @@ impl<'a> Button<'a> {
 pub(super) fn side_menu_ink(cx: &StyleCx<'_>) -> (craft_theme::Stateful<StyleColor>, craft_theme::Stateful<StyleColor>) {
     let ink = match cx.surface_ink {
         Ink::OnDark => cx.tokens.color.text.on_picture,
-        Ink::OnStrong => cx.tokens.color.text.on_strong,
+        Ink::OnAccentFill => cx.tokens.color.text.on_accent_fill,
         Ink::Accent => cx.tokens.color.accent.text,
         _ => cx.tokens.color.text.normal,
     };

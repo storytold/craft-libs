@@ -233,7 +233,7 @@ fn view_3d(_: &mut Still, ui: &mut Ui) {
         let colors = &style.tokens.color;
         cx.painter.rect_filled(rect, 0.0, style.color(colors.surface.canvas).egui());
         let (centre, radius) = (rect.center(), rect.width().min(rect.height()) * 0.38);
-        cx.painter.circle_filled(centre, radius, style.color(colors.accent.solid).egui());
+        cx.painter.circle_filled(centre, radius, style.color(colors.accent.indicator).egui());
         cx.painter.circle_filled(centre - vec2(radius, radius) * 0.3, radius * 0.45, style.color(colors.accent.on_soft).egui().gamma_multiply(0.45));
     })
     .extent(PictureSize::Fill)

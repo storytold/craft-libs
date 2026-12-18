@@ -94,7 +94,7 @@ impl RowForm {
 #[env(style)]
 #[non_exhaustive]
 pub enum CommandHighlight {
-    /// `accent.solid` with `text.on_accent`.
+    /// `accent.indicator` with `text.on_accent_indicator`.
     #[default]
     Accent,
     /// The hover tint (`state.hover`) with the row's own ink, as a row with an open submenu shows it.
@@ -152,7 +152,7 @@ pub enum ChosenOption {
     /// `state.selected` with `text.on_selected`, and a check mark before the chosen row's text.
     #[default]
     Selected,
-    /// `accent.solid` with `text.on_accent`, apart from a list's selected rows, and no mark column: the fill alone
+    /// `accent.indicator` with `text.on_accent_indicator`, apart from a list's selected rows, and no mark column: the fill alone
     /// marks the chosen row. FilmCraft's.
     Accent,
 }
@@ -163,7 +163,7 @@ impl ChosenOption {
     pub fn fill_and_ink(self, colors: &craft_theme::ColorTokens) -> (Rgba, Rgba) {
         match self {
             ChosenOption::Selected => (colors.state.selected, colors.text.on_selected),
-            ChosenOption::Accent => (colors.accent.solid, colors.text.on_accent),
+            ChosenOption::Accent => (colors.accent.indicator, colors.text.on_accent_indicator),
         }
     }
 }
@@ -262,7 +262,7 @@ pub(super) fn fill_of(cx: &StyleCx<'_>, key: FillKey) -> Stateful<StyleColor> {
             RuleFill::Tinted => tinted,
             RuleFill::Selected => selected,
             RuleFill::SelectedHover => selected_hover,
-            RuleFill::Accent => cx.tokens.color.accent.solid,
+            RuleFill::Accent => cx.tokens.color.accent.indicator,
             RuleFill::Hover => hover,
         };
         fill = fill.when(rule.flags, c(rgba));
@@ -313,9 +313,9 @@ struct FlagRule {
 /// the fill under it: the lead row on a selected row paints the selected hover fill with `text.on_selected`, a
 /// selected row shows its selection whether or not it is emphasized, an emphasized row that is not selected keeps its
 /// hover-like fill and base ink, and the lead row alone keeps the hover tint. The command
-/// form of a menu paints the lead row as `highlight` says: `accent.solid` with `text.on_accent`, or the hover tint with
+/// form of a menu paints the lead row as `highlight` says: `accent.indicator` with `text.on_accent_indicator`, or the hover tint with
 /// the base ink. The option form paints the chosen row as `chosen` says, `state.selected` with `text.on_selected` or
-/// `accent.solid` with `text.on_accent`, lead or not, and the lead row alone with `state.hover`.
+/// `accent.indicator` with `text.on_accent_indicator`, lead or not, and the lead row alone with `state.hover`.
 fn flag_rules(form: RowForm, highlight: CommandHighlight, chosen: ChosenOption) -> Vec<FlagRule> {
     let emphasized = FlagRule { flags: Flags::EMPHASIZED, fill: RuleFill::Tinted, ink: RuleInk::Base };
     match form {
@@ -401,7 +401,7 @@ pub(super) fn hued_ink(cx: &StyleCx<'_>, color: DataColor, surface: Rgba, form: 
 /// `row_ink` for a base that is already a style colour (a tone). A disabled row's ink is `text.disabled`.
 pub(super) fn row_ink_of(cx: &StyleCx<'_>, base: StyleColor, form: RowForm) -> Stateful<StyleColor> {
     let on_selected = cx.color(cx.tokens.color.text.on_selected);
-    let on_accent = cx.color(cx.tokens.color.text.on_accent);
+    let on_accent = cx.color(cx.tokens.color.text.on_accent_indicator);
     let disabled = cx.color(cx.tokens.color.text.disabled);
     let mut ink = Stateful::new(base).off(States::new(base, base, base, disabled)).on(States::new(on_selected, on_selected, on_selected, disabled));
     for rule in flag_rules(form, cx.env::<CommandHighlight>(), cx.env::<ChosenOption>()) {

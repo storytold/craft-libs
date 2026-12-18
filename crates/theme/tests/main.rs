@@ -3,7 +3,7 @@
 mod block_tab;
 mod disabled_solid;
 mod dumps;
+mod fill_hover;
 mod primary;
 mod reset_black;
 mod selection;
-mod strong_hover;

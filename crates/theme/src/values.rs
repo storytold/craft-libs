@@ -141,7 +141,7 @@ pub enum ColorSource {
     },
     /// White or black, whichever has the higher lowest contrast on all of these tokens.
     OnSolid(&'static [ColorToken]),
-    /// Another token's value, its pin included: a role that refines another (`surface.primary` of `accent.strong`)
+    /// Another token's value, its pin included: a role that refines another (`surface.primary` of `accent.fill`)
     /// and is that token until the theme sets the role. Where the theme pins the other token, this one holds the pin
     /// too; otherwise it starts from the other token's value where the contrast pass reaches its own rule, which then
     /// moves it as the other token's rule moves that one.
@@ -179,16 +179,16 @@ const STATUS_SOLIDS: &[ColorToken] = &[
     T::StatusInfoSolidPressed,
 ];
 
-/// The ramp step of a solid fill under the pointer (`accent.solid_hover`, `status.<s>.solid_hover`).
+/// The ramp step of a solid fill under the pointer (`accent.indicator_hover`, `status.<s>.solid_hover`).
 const SOLID_HOVER: usize = 10;
-/// A pressed solid fill: step `.0` moved `.2` of the way toward step `.1` (`accent.solid_pressed`,
+/// A pressed solid fill: step `.0` moved `.2` of the way toward step `.1` (`accent.indicator_pressed`,
 /// `status.<s>.solid_pressed`).
 const SOLID_PRESSED: (usize, usize, f64) = (10, 11, 0.5);
 
-/// The least OKLCH lightness a hovered `accent.strong` moves from rest, and a pressed one. The
+/// The least OKLCH lightness a hovered `accent.fill` moves from rest, and a pressed one. The
 /// dark ramp's steps 9 and 10 lie 0.01 apart for a light seed, which hides the hover.
-const STRONG_HOVER_MIN: f64 = 0.06;
-const STRONG_PRESSED_MIN: f64 = 0.10;
+const FILL_HOVER_MIN: f64 = 0.06;
+const FILL_PRESSED_MIN: f64 = 0.10;
 
 /// How far a bevel's lit edge (`bevel.light`) lies above `surface.panel` in OKLCH lightness, in
 /// either mode. Windows 2000's #d4d0c8 face (L 0.86) has a white lit edge.
@@ -249,18 +249,22 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::SurfaceSunken => Anchored(1),
         // A filled tile rests on the theme's own hover fill, so the pointer adds only its edge.
         T::SurfaceControl => Same(T::StateHover),
-        T::SurfacePrimary => Follows(T::AccentStrong),
-        // The rule `accent.strong_hover` and `accent.strong_pressed` take, on the primary fill and its text: unpinned,
+        T::SurfacePrimary => Follows(T::AccentFill),
+        // The rule `accent.fill_hover` and `accent.fill_pressed` take, on the primary fill and its text: unpinned,
         // the inputs and so the values are theirs.
-        T::SurfacePrimaryHover => {
-            ShiftedFrom { base: T::SurfacePrimary, from: T::AccentSolid, to: T::AccentSolidHover, away_from: T::TextOnPrimary, min: STRONG_HOVER_MIN }
-        }
+        T::SurfacePrimaryHover => ShiftedFrom {
+            base: T::SurfacePrimary,
+            from: T::AccentIndicator,
+            to: T::AccentIndicatorHover,
+            away_from: T::TextOnPrimary,
+            min: FILL_HOVER_MIN,
+        },
         T::SurfacePrimaryPressed => ShiftedFrom {
             base: T::SurfacePrimary,
-            from: T::AccentSolid,
-            to: T::AccentSolidPressed,
+            from: T::AccentIndicator,
+            to: T::AccentIndicatorPressed,
             away_from: T::TextOnPrimary,
-            min: STRONG_PRESSED_MIN,
+            min: FILL_PRESSED_MIN,
         },
         T::SurfacePrimaryDisabled => DisabledSolid(T::SurfacePrimary),
         // Near white in both modes (dark: about 236/255), as macOS, GNOME and PhotoCraft knobs. A
@@ -275,10 +279,10 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::TextMuted => Neutral(11),
         T::TextFaint => Neutral(10),
         T::TextDisabled => Neutral(9),
-        T::TextOnAccent => OnSolid(&[T::AccentSolid]),
-        T::TextOnStrong => Fixed(Rgba::WHITE),
+        T::TextOnAccentIndicator => OnSolid(&[T::AccentIndicator]),
+        T::TextOnAccentFill => Fixed(Rgba::WHITE),
         T::TextOnPicture => Fixed(Rgba::WHITE),
-        T::TextOnPrimary => Follows(T::TextOnStrong),
+        T::TextOnPrimary => Follows(T::TextOnAccentFill),
         T::TextOnStatus => OnSolid(STATUS_SOLIDS),
         // `text.normal`'s step, so neutral selections look like the rest of the text.
         T::TextOnSelected => Neutral(12),
@@ -316,22 +320,26 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::LineFocusWeak => Faded(T::LineFocus, 0x80),
         // No ring unless the theme draws one; a clear ring draws nothing.
         T::LinePrimaryEdge => Fixed(Rgba::TRANSPARENT),
-        T::AccentSolid => Accent(9),
-        T::AccentSolidHover => Accent(SOLID_HOVER),
-        T::AccentSolidPressed => AccentMix { from: pressed_from, to: pressed_to, t: pressed_t },
-        T::AccentStrong => SolidFrom(T::AccentSolid),
-        T::AccentStrongHover => {
-            ShiftedFrom { base: T::AccentStrong, from: T::AccentSolid, to: T::AccentSolidHover, away_from: T::TextOnStrong, min: STRONG_HOVER_MIN }
-        }
-        T::AccentStrongPressed => ShiftedFrom {
-            base: T::AccentStrong,
-            from: T::AccentSolid,
-            to: T::AccentSolidPressed,
-            away_from: T::TextOnStrong,
-            min: STRONG_PRESSED_MIN,
+        T::AccentIndicator => Accent(9),
+        T::AccentIndicatorHover => Accent(SOLID_HOVER),
+        T::AccentIndicatorPressed => AccentMix { from: pressed_from, to: pressed_to, t: pressed_t },
+        T::AccentFill => SolidFrom(T::AccentIndicator),
+        T::AccentFillHover => ShiftedFrom {
+            base: T::AccentFill,
+            from: T::AccentIndicator,
+            to: T::AccentIndicatorHover,
+            away_from: T::TextOnAccentFill,
+            min: FILL_HOVER_MIN,
+        },
+        T::AccentFillPressed => ShiftedFrom {
+            base: T::AccentFill,
+            from: T::AccentIndicator,
+            to: T::AccentIndicatorPressed,
+            away_from: T::TextOnAccentFill,
+            min: FILL_PRESSED_MIN,
         },
         T::AccentSoft => Accent(pick(4, 3)),
-        T::AccentBorder => Same(T::AccentSolid),
+        T::AccentBorder => Same(T::AccentIndicator),
         T::AccentText => Accent(11),
         T::AccentOnSoft => Same(T::AccentText),
         T::StatusGoodText => Status(Good, 11),
@@ -368,19 +376,19 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::StateSelected => Anchored(pick(6, 5)),
         T::StateSelectedHover => StateVariant { base: T::StateSelected, step: pick(7, 6) },
         T::StateDisabledFill => Same(T::SurfacePanel),
-        T::StateTextSelection => Faded(T::AccentSolid, 0x46),
+        T::StateTextSelection => Faded(T::AccentIndicator, 0x46),
         T::StateTextSelectionInk => Same(T::TextNormal),
         T::StateMatch => Faded(T::DataYellow, 0x5a),
         T::StateMatchCurrent => Faded(T::StatusWarnSolid, 0x6e),
         T::StateStripe => Faded(T::StateHover, 0x40),
         T::OverlayStroke => Accent(9),
         T::OverlayCursor => Same(T::OverlayStroke),
-        T::OverlayLine => Same(T::AccentSolid),
+        T::OverlayLine => Same(T::AccentIndicator),
         T::OverlayGhost => Same(T::OverlayLine),
         T::OverlayCaret => Same(T::OverlayStroke),
         T::OverlayHalo => Fixed(Rgba::BLACK.with_alpha(alpha(0.6))),
         T::OverlayHandleFill => Fixed(Rgba::WHITE),
-        T::OverlayHandleStroke => Same(T::AccentSolid),
+        T::OverlayHandleStroke => Same(T::AccentIndicator),
         T::OverlayMarquee => Fixed(Rgba::WHITE),
         // Guides sit on the document, not the panel, so they keep one colour in both modes.
         T::OverlayGuide => Fixed(Rgba::rgb(0x4a, 0xff, 0xff)),
@@ -477,12 +485,12 @@ const MARK_BGS: &[Bg] = &[Token(T::SurfacePanel), Token(T::SurfaceRaised), Token
 const HALO_BGS: &[Bg] = &[HaloOver(Rgba::BLACK), HaloOver(Rgba::WHITE)];
 
 /// Every contrast pair, in the order the contrast pass fixes them: fills that serve as
-/// backgrounds later (state fills, `accent.solid`) come before the text drawn on them.
+/// backgrounds later (state fills, `accent.indicator`) come before the text drawn on them.
 pub(super) const RULES: &[PairRule] = &[
     rule(&[T::LineFocus], FOCUS_BGS, NON_TEXT_MIN.0, NON_TEXT_MIN.1),
-    rule(&[T::AccentSolid], CONTROL_BGS, NON_TEXT_MIN.0, NON_TEXT_MIN.1),
+    rule(&[T::AccentIndicator], CONTROL_BGS, NON_TEXT_MIN.0, NON_TEXT_MIN.1),
     // The outline of a selected or on control is a state cue: Standard keeps PhotoCraft's translucent
-    // one. Unpinned, it is the final `accent.solid`.
+    // one. Unpinned, it is the final `accent.indicator`.
     rule(&[T::AccentBorder], CONTROL_BGS, STATE_CUE_MIN.0, STATE_CUE_MIN.1),
     rule(&[T::LineMark], MARK_BGS, NON_TEXT_MIN.0, NON_TEXT_MIN.1),
     rule(&[T::TextNormal, T::TextMuted, T::TextFaint], TEXT_BGS, TEXT_MIN.0, TEXT_MIN.1),
@@ -502,14 +510,19 @@ pub(super) const RULES: &[PairRule] = &[
     rule(&[T::StatusInfoText], &[Token(T::SurfacePanel), Token(T::SurfaceRaised), Token(T::StatusInfoSoft)], TEXT_MIN.0, TEXT_MIN.1),
     PairRule {
         on_solid: true,
-        ..rule(&[T::TextOnAccent], &[Token(T::AccentSolid), Token(T::AccentSolidHover), Token(T::AccentSolidPressed)], TEXT_MIN.0, TEXT_MIN.1)
+        ..rule(
+            &[T::TextOnAccentIndicator],
+            &[Token(T::AccentIndicator), Token(T::AccentIndicatorHover), Token(T::AccentIndicatorPressed)],
+            TEXT_MIN.0,
+            TEXT_MIN.1,
+        )
     },
-    // After every rule that moves `accent.solid`, which `accent.strong` starts from.
-    PairRule { on_solid: true, ..rule(&[T::TextOnStrong], &[Token(T::AccentStrong)], TEXT_MIN.0, TEXT_MIN.1) },
-    // After the rule on `accent.strong`, which the variants start from.
-    PairRule { on_solid: true, ..rule(&[T::TextOnStrong], &[Token(T::AccentStrongHover), Token(T::AccentStrongPressed)], TEXT_MIN.0, TEXT_MIN.1) },
-    // The primary pair after the strong pair it follows, in the same two steps, so a theme that sets no primary role
-    // gets the strong pair's values.
+    // After every rule that moves `accent.indicator`, which `accent.fill` starts from.
+    PairRule { on_solid: true, ..rule(&[T::TextOnAccentFill], &[Token(T::AccentFill)], TEXT_MIN.0, TEXT_MIN.1) },
+    // After the rule on `accent.fill`, which the variants start from.
+    PairRule { on_solid: true, ..rule(&[T::TextOnAccentFill], &[Token(T::AccentFillHover), Token(T::AccentFillPressed)], TEXT_MIN.0, TEXT_MIN.1) },
+    // The primary pair after the fill pair it follows, in the same two steps, so a theme that sets no primary role
+    // gets the fill pair's values.
     PairRule { on_solid: true, ..rule(&[T::TextOnPrimary], &[Token(T::SurfacePrimary)], TEXT_MIN.0, TEXT_MIN.1) },
     PairRule {
         on_solid: true,

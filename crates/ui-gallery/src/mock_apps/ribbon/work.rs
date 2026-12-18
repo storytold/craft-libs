@@ -168,7 +168,7 @@ fn grid(cx: &ContentPainterCx, at: Rect) {
     let range = Rect::from_two_pos(cell_at(RANGE.0.0, RANGE.0.1).min, cell_at(RANGE.1.0, RANGE.1.1).max);
     rect(cx, range, |c| c.state.selected);
     outline(cx, range, |c| c.accent.border);
-    outline(cx, cell_at(ACTIVE.0, ACTIVE.1).shrink(1.0), |c| c.accent.solid);
+    outline(cx, cell_at(ACTIVE.0, ACTIVE.1).shrink(1.0), |c| c.accent.indicator);
 }
 
 /// A slide: a title bar band, bullet lines and an accent shape.
@@ -189,7 +189,7 @@ fn slide_face(cx: &ContentPainterCx, at: Rect, which: usize) {
         pos2(inner.max.x - inner.width() * 0.25, inner.max.y - inner.height() * 0.3),
         vec2(inner.width() * 0.25, inner.height() * 0.3),
     );
-    rect(cx, shape, |c| c.accent.solid);
+    rect(cx, shape, |c| c.accent.indicator);
 }
 
 /// The slide strip: one thumbnail per slide, the shown one in the primary look. Each thumbnail is its own view, so a

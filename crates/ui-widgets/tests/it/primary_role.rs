@@ -81,7 +81,7 @@ fn a_theme_that_sets_the_primary_fill_recolours_primary_buttons_only() {
     for (what, show) in others {
         let (set, unset) = (painted(graphite(Some(GREEN)), show), painted(graphite(None), show));
         assert!(!unset.is_empty(), "{what} paints a fill");
-        assert_eq!(set, unset, "{what} keeps the strong accent");
+        assert_eq!(set, unset, "{what} keeps the accent fill");
     }
 }
 

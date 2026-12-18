@@ -175,7 +175,7 @@ pub(super) fn colors(theme: &ThemeDef, app: Option<&AppId>, mode: Mode, contrast
     follow(&mut c, &unpinned, &pinned, mode, controls, false);
     // An unpinned outline is the accent the pass settled on, which later rules may still move.
     if !pinned.contains(&ColorToken::AccentBorder) {
-        c.set(ColorToken::AccentBorder, c.accent.solid);
+        c.set(ColorToken::AccentBorder, c.accent.indicator);
     }
     moves.retain(|&t, _| c.get(t) != before_pass.get(t));
     let steps = ColorSteps {
