@@ -469,7 +469,7 @@ pub struct DialogHost {
     opens: u64,
     /// Dialogs [`close_by_id`](DialogHost::close_by_id) asked to close, closed by the next `run`
     /// (which has the `Context` a close needs).
-    closing: Vec<DialogId>,
+    closing: Vec<u64>,
     /// Actions of dialogs that closed before the app took them, by dialog id, in the order raised.
     kept_actions: Vec<(DialogId, Vec<Value>)>,
     /// The layer the dialogs opened now are opened from ([`opened_from`](DialogHost::opened_from)).
@@ -676,8 +676,10 @@ impl DialogHost {
     pub fn run(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.release_replaced(&ctx);
-        for id in std::mem::take(&mut self.closing) {
-            self.cancel_by_id(&ctx, id);
+        for serial in std::mem::take(&mut self.closing) {
+            if let Some(at) = self.open.iter().position(|dialog| dialog.serial == serial) {
+                self.cancel_at(&ctx, at);
+            }
         }
         self.open_next_queued();
         self.finish_hidden_accepted(ui);
@@ -927,10 +929,12 @@ impl DialogHost {
     /// Asks for the open dialog `id` names to close as a cancel, for a caller with no `Context`
     /// (a service that drops the request the dialog answers). The close lands at the next
     /// [`run`](DialogHost::run); asking again before then, or for a dialog that is not open, does
-    /// nothing more.
+    /// nothing more. A later opening with the same id keeps its own lifetime.
     pub fn close_by_id(&mut self, id: DialogId) {
-        if self.position_by_id(id).is_some() && !self.closing.contains(&id) {
-            self.closing.push(id);
+        if let Some(serial) = self.position_by_id(id).map(|at| self.open[at].serial)
+            && !self.closing.contains(&serial)
+        {
+            self.closing.push(serial);
         }
     }
 
