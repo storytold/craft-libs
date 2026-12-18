@@ -123,7 +123,19 @@ pub fn pad_key(grid: &str, index: usize) -> Arc<str> {
     part_key(grid, &format!("pad{index}"))
 }
 
-/// One pad's face: its number at the top start, its name at the bottom start, and corner text at the top end.
+/// Where a pad places its label.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PadLayout {
+    /// The number at the top start, the sample name at the bottom start and the corner text at the top end.
+    #[default]
+    Numbered,
+    /// A single label, such as a note name, in the centre. A pad with a second name or corner text uses
+    /// the numbered layout to leave room for both.
+    Centered,
+}
+
+/// One pad's face with a label and optional sample name and corner text.
 #[derive(Clone, Debug, Component, Props)]
 #[non_exhaustive]
 pub struct Pad {
@@ -135,6 +147,9 @@ pub struct Pad {
     pub name: Option<Label>,
     /// The corner text.
     pub corner: Option<Label>,
+    /// The placement of the label on this pad.
+    #[prop]
+    layout: PadLayout,
     lit: bool,
     dim: bool,
 }
@@ -142,7 +157,12 @@ pub struct Pad {
 // `Common` has no equality, so a pad compares by what the host gave it.
 impl PartialEq for Pad {
     fn eq(&self, other: &Self) -> bool {
-        self.number == other.number && self.name == other.name && self.corner == other.corner && self.lit == other.lit && self.dim == other.dim
+        self.layout == other.layout
+            && self.number == other.number
+            && self.name == other.name
+            && self.corner == other.corner
+            && self.lit == other.lit
+            && self.dim == other.dim
     }
 }
 
@@ -152,7 +172,7 @@ impl Pad {
         let number = number.into();
         let mut common = Common::new();
         common.label = number.clone();
-        Pad { common, number, name: None, corner: None, lit: false, dim: false }
+        Pad { common, number, name: None, corner: None, layout: PadLayout::default(), lit: false, dim: false }
     }
 
     /// Sets the pad's name.
@@ -453,12 +473,16 @@ impl Component for Pad {
         if !room.is_positive() {
             return;
         }
+        let caption = |text: &'_ str| TextRun::new(text.to_owned()).role(TypeRole::Caption).color(ink).elide();
+        if self.layout == PadLayout::Centered && self.name.is_none() && self.corner.is_none() {
+            draw.text(room, &caption(self.number.as_str()).align(HAlign::Center));
+            return;
+        }
         // The number at the top start and the corner text at the top end share the top line, a half each.
         let top = Rect::from_min_size(room.min, vec2(room.width(), style.line.min(room.height())));
         let half = top.width() / 2.0;
         let (left, right) = (Rect::from_min_size(top.min, vec2(half, top.height())), Rect::from_min_max(pos2(top.left() + half, top.top()), top.max));
         let (start, end) = if cx.flow.is_rtl() { (right, left) } else { (left, right) };
-        let caption = |text: &'_ str| TextRun::new(text.to_owned()).role(TypeRole::Caption).color(ink).elide();
         draw.text(if self.corner.is_some() { start } else { top }, &caption(self.number.as_str()));
         if let Some(corner) = &self.corner {
             draw.text(end, &caption(corner.as_str()).align(HAlign::End));

@@ -1,7 +1,7 @@
 //! Stories of `PadGrid` and `Pad`: a bank of sixteen pads bottom-up, a named kit with its notes in the corners, pads
 //! the host holds, a selected pad, and the empty and one-pad grids.
 
-use super::{Pad, PadGrid, PadOrder, pad_key};
+use super::{Pad, PadGrid, PadLayout, PadOrder, pad_key};
 use craft_behavior::{Selection, keyed};
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowCollection as _};
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
@@ -106,6 +106,12 @@ fn pad_grid_one(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
     let pads = bank(1);
     let source = keyed(&pads, |pad: &usize| *pad);
     PadGrid::new("Pads").automation_key(GRID).show_items(ui, &source, &mut |key, _| numbered(*key).name(KIT[0])).into()
+}
+
+/// A note pad on a playing surface, showing its note in the centre while held.
+#[story(Pad, covers = [], drive = Drive::Never, title = "Centred note")]
+fn pad_centred_note(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
+    Pad::new("C#5").layout(PadLayout::Centered).lit(true).show(ui).into()
 }
 
 /// One pad alone, with its number, name and corner text.
