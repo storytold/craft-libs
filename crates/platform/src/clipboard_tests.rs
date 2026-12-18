@@ -480,8 +480,13 @@ fn a_gnome_list_reads_as_files_and_a_long_list_is_too_large() {
     let gnome = Flavor::new(GNOME_COPIED_FILES, b"copy\nfile:///tmp/a.svg\nfile:///tmp/b.png".to_vec());
     let files = held(std::slice::from_ref(&gnome)).read_files().unwrap().unwrap();
     assert_eq!(files, [PathBuf::from("/tmp/a.svg"), PathBuf::from("/tmp/b.png")]);
+    let web = Flavor::new(URI_LIST, b"https://server/a.svg\r\n".to_vec());
+    assert_eq!(held(&[web, gnome.clone()]).read_files().unwrap().unwrap(), files);
+    // A file URI with another host names no local file, except on Windows, where it is the
+    // network path `//server/a.svg` (RFC 8089, appendix E.3) and wins over GNOME Files' list.
     let remote = Flavor::new(URI_LIST, b"file://server/a.svg\r\n".to_vec());
-    assert_eq!(held(&[remote, gnome]).read_files().unwrap().unwrap().len(), 2);
+    let from_remote = if cfg!(windows) { vec![PathBuf::from("//server/a.svg")] } else { files };
+    assert_eq!(held(&[remote, gnome]).read_files().unwrap().unwrap(), from_remote);
     assert_eq!(ClipboardLimits::DEFAULT.files, 10_000);
     let list = |n: usize| (0..n).map(|i| format!("file:///tmp/f{i}.svg\r\n")).collect::<String>().into_bytes();
     assert_eq!(held(&[Flavor::new(URI_LIST, list(10_000))]).read_files().unwrap().unwrap().len(), 10_000);
