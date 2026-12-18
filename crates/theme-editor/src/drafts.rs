@@ -15,13 +15,15 @@ use craft_theme::format;
 use craft_theme_store::FileStamp;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 use web_time::Instant;
 
 mod backend;
+#[cfg(feature = "testing")]
+pub mod testing;
 use backend::{Backend, SettingsBox};
 use craft_platform::autosave::{Autosave, AutosaveDoc};
 use craft_settings::SettingsFiles;
@@ -151,8 +153,8 @@ pub struct Drafts {
     store: Arc<Backend>,
     timer: Autosave,
     docs: BTreeMap<SessionKey, u64>,
-    /// Per document, a count `discard` bumps; a write job started under an older count is stale and writes nothing.
-    generations: BTreeMap<u64, Arc<AtomicU64>>,
+    /// Per document, the order of the changes to its record.
+    lanes: BTreeMap<u64, Arc<Lane>>,
     sent: Sender<Written>,
     written: Receiver<Written>,
     /// What the last failed write said, for the host to show once.
@@ -184,7 +186,7 @@ impl Drafts {
             store: Arc::new(store),
             timer: Autosave::new(Some(INTERVAL)),
             docs: BTreeMap::new(),
-            generations: BTreeMap::new(),
+            lanes: BTreeMap::new(),
             sent,
             written,
             note: None,
@@ -195,15 +197,19 @@ impl Drafts {
     fn doc(&mut self, key: SessionKey) -> u64 {
         let next = self.docs.len() as u64 + 1;
         let doc = *self.docs.entry(key).or_insert(next);
-        self.generations.entry(doc).or_default();
+        self.lanes.entry(doc).or_default();
         doc
     }
 
-    /// Marks the writes of `doc` that are already running as stale.
-    fn invalidate(&self, doc: u64) {
-        if let Some(generation) = self.generations.get(&doc) {
-            generation.fetch_add(1, Ordering::SeqCst);
-        }
+    /// The lane of `doc`.
+    fn lane(&mut self, doc: u64) -> Arc<Lane> {
+        Arc::clone(self.lanes.entry(doc).or_default())
+    }
+
+    /// Removes the record of `doc` without waiting: a write of it that is running removes it as it finishes, and one
+    /// that has not started writes nothing.
+    fn remove(&mut self, doc: u64) {
+        self.lane(doc).remove(&self.store, doc);
     }
 
     /// The sessions of the drafts earlier runs left, read through `files`, the newest record of each document. Each
@@ -245,8 +251,7 @@ impl Drafts {
             .collect();
         let due = self.timer.due(now, docs.iter().copied());
         for doc in due.discard {
-            self.invalidate(doc);
-            self.store.discard(doc);
+            self.remove(doc);
         }
         for doc in due.save {
             let Some((session, revision)) = editable.iter().zip(&docs).find(|(_, d)| d.id == doc).map(|(session, d)| (*session, d.revision)) else {
@@ -261,15 +266,18 @@ impl Drafts {
             };
             let name = session.id().as_str().to_owned();
             let (store, sent) = (Arc::clone(&self.store), self.sent.clone());
-            let generation = Arc::clone(self.generations.entry(doc).or_default());
-            let started = generation.load(Ordering::SeqCst);
+            let lane = self.lane(doc);
+            let started = lane.generation.load(Ordering::SeqCst);
             jobs.spawn(
                 "theme-draft",
                 Box::new(move || {
-                    if generation.load(Ordering::SeqCst) != started {
+                    let held = lane.hold(&store, doc);
+                    if lane.generation.load(Ordering::SeqCst) != started {
+                        lane.let_go(held, &store, doc);
                         return;
                     }
                     let result = store.write(doc, &name, revision, &bytes);
+                    lane.let_go(held, &store, doc);
                     let _ = sent.send(Written { doc, revision, result });
                 }),
             );
@@ -278,31 +286,106 @@ impl Drafts {
     }
 
     /// Writes the record of every editable session with changes now, on this thread: what the app does as it quits, so
-    /// the edits of the last interval are kept too. A write already running for such a session writes nothing.
+    /// the edits of the last interval are kept too. A write of such a session that is running finishes first, and one
+    /// that has not started writes nothing. A removal left to a write that is running is made before this returns.
     pub fn flush(&mut self, sessions: &Sessions) {
-        for session in sessions.iter().filter(|session| !session.is_read_only() && session.is_dirty()) {
-            let doc = self.doc(session.key());
-            self.invalidate(doc);
+        let dirty: Vec<&ThemeSession> = sessions.iter().filter(|session| !session.is_read_only() && session.is_dirty()).collect();
+        let docs: Vec<u64> = dirty.iter().map(|session| self.doc(session.key())).collect();
+        for &doc in &docs {
+            self.lane(doc).generation.fetch_add(1, Ordering::SeqCst);
+        }
+        for (&doc, lane) in &self.lanes {
+            let held = lane.hold(&self.store, doc);
+            lane.let_go(held, &self.store, doc);
+        }
+        for (session, doc) in dirty.into_iter().zip(docs) {
+            let lane = self.lane(doc);
+            let held = lane.hold(&self.store, doc);
             let (revision, name) = (session.revision(), session.id().as_str().to_owned());
-            match record_bytes(session).and_then(|bytes| self.store.write(doc, &name, revision, &bytes)) {
+            let result = record_bytes(session).and_then(|bytes| self.store.write(doc, &name, revision, &bytes));
+            lane.let_go(held, &self.store, doc);
+            match result {
                 Ok(()) => self.timer.mark_autosaved(doc, revision),
                 Err(error) => self.note = Some(error),
             }
         }
     }
 
-    /// Removes the record of the session of `key`, whose draft was saved or dropped.
+    /// Removes the record of the session of `key`, whose draft was saved or dropped, without waiting: a write of it
+    /// that is running removes the record as it finishes, and one that has not started writes nothing.
     pub fn discard(&mut self, key: impl Into<SessionKey>) {
         if let Some(&doc) = self.docs.get(&key.into()) {
             self.timer.forget(doc);
-            self.invalidate(doc);
-            self.store.discard(doc);
+            self.remove(doc);
         }
     }
 
     /// What the last failed write said, once.
     pub fn take_note(&mut self) -> Option<String> {
         self.note.take()
+    }
+}
+
+/// The order of the changes to one document's record. A write holds `record` from its generation check to its end, so a
+/// flush waits for it and writes last. A discard does not wait: it asks for a removal, which whoever holds `record`
+/// makes before letting go, and which the discard makes itself when nobody holds it.
+#[derive(Default)]
+struct Lane {
+    /// Bumped by a discard or a flush; a write job started under an older value writes nothing.
+    generation: AtomicU64,
+    /// A removal asked for and not made yet.
+    removal: AtomicBool,
+    /// Held while the record is written or removed.
+    record: Mutex<()>,
+}
+
+impl Lane {
+    /// Holds the record, after the change of it that is running, and makes a removal asked for before.
+    fn hold(&self, store: &Backend, doc: u64) -> MutexGuard<'_, ()> {
+        let held = match self.record.try_lock() {
+            Ok(held) => held,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                store.waiting(doc);
+                self.record.lock().unwrap_or_else(PoisonError::into_inner)
+            }
+        };
+        self.removed(store, doc);
+        held
+    }
+
+    /// Lets go of the record, making a removal asked for while it was held, also one asked for as it was let go.
+    fn let_go(&self, held: MutexGuard<'_, ()>, store: &Backend, doc: u64) {
+        let mut held = Some(held);
+        while let Some(guard) = held.take() {
+            self.removed(store, doc);
+            drop(guard);
+            // Pairs with the fence in `remove`: a removal asked for while the record was held is seen here.
+            fence(Ordering::SeqCst);
+            if self.removal.load(Ordering::SeqCst) {
+                held = self.record.try_lock().ok();
+            }
+        }
+    }
+
+    /// Removes the record now, or, while a change of it is running, leaves the removal to that change; a write that has
+    /// not started writes nothing.
+    fn remove(&self, store: &Backend, doc: u64) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.removal.store(true, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        match self.record.try_lock() {
+            Ok(held) => self.let_go(held, store, doc),
+            Err(TryLockError::Poisoned(poisoned)) => self.let_go(poisoned.into_inner(), store, doc),
+            Err(TryLockError::WouldBlock) => store.deferred(doc),
+        }
+    }
+
+    /// Makes the removal asked for, if any.
+    fn removed(&self, store: &Backend, doc: u64) {
+        if self.removal.swap(false, Ordering::SeqCst) {
+            store.discard(doc);
+        }
     }
 }
 

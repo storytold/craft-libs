@@ -29,6 +29,9 @@ pub(super) enum Backend {
     #[cfg(not(target_arch = "wasm32"))]
     Recovery(Box<RecoveryStore>),
     Settings(Box<SettingsBox>),
+    /// The trials' store, which reports each step and can hold a write.
+    #[cfg(feature = "testing")]
+    Probe(Arc<super::testing::Probe>),
 }
 
 impl Backend {
@@ -41,6 +44,11 @@ impl Backend {
                 store.write(doc, &meta, bytes).map_err(|error| error.to_string())
             }
             Backend::Settings(settings) => settings.write(doc, name, revision, bytes),
+            #[cfg(feature = "testing")]
+            Backend::Probe(probe) => {
+                probe.write(doc, revision);
+                Ok(())
+            }
         }
     }
 
@@ -52,7 +60,29 @@ impl Backend {
                 let _ = store.discard(doc);
             }
             Backend::Settings(settings) => settings.discard(doc),
+            #[cfg(feature = "testing")]
+            Backend::Probe(probe) => probe.discard(doc),
         }
+    }
+
+    /// Notes that a change to document `doc`'s record waits for the change of it that is running.
+    pub(super) fn waiting(&self, doc: u64) {
+        #[cfg(feature = "testing")]
+        if let Backend::Probe(probe) = self {
+            probe.waiting(doc);
+        }
+        #[cfg(not(feature = "testing"))]
+        let _ = doc;
+    }
+
+    /// Notes that the removal of document `doc`'s record is left to the change of it that is running.
+    pub(super) fn deferred(&self, doc: u64) {
+        #[cfg(feature = "testing")]
+        if let Backend::Probe(probe) = self {
+            probe.deferred(doc);
+        }
+        #[cfg(not(feature = "testing"))]
+        let _ = doc;
     }
 
     /// The records earlier runs left, read through `files` where they are files.
@@ -69,6 +99,8 @@ impl Backend {
                 let _ = files;
                 settings.leftovers()
             }
+            #[cfg(feature = "testing")]
+            Backend::Probe(_) => Vec::new(),
         }
     }
 
@@ -78,6 +110,8 @@ impl Backend {
             #[cfg(not(target_arch = "wasm32"))]
             (Backend::Recovery(store), Origin::Recovery(entry)) => store.adopt(doc, entry),
             (Backend::Settings(settings), Origin::Settings(key)) => settings.adopt(doc, key),
+            #[cfg(feature = "testing")]
+            (Backend::Probe(_), _) => {}
             #[cfg(not(target_arch = "wasm32"))]
             _ => {}
         }
@@ -91,6 +125,8 @@ impl Backend {
                 let _ = store.remove(entry);
             }
             (Backend::Settings(settings), Origin::Settings(key)) => settings.remove(key),
+            #[cfg(feature = "testing")]
+            (Backend::Probe(_), _) => {}
             #[cfg(not(target_arch = "wasm32"))]
             _ => {}
         }
@@ -122,6 +158,9 @@ pub(super) struct SettingsBox {
     store: Mutex<SettingsStore<DraftBox>>,
     /// The key each document of this run writes under.
     keys: Mutex<HashMap<u64, String>>,
+    /// The document whose record each key holds, for the keys this run wrote or adopted. Two documents of one theme
+    /// write under the same key, and a document's discard leaves the other's record in place. Locked before `store`.
+    owners: Mutex<HashMap<String, u64>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -135,7 +174,7 @@ impl SettingsBox {
         if let Some(reason) = &report.read_only {
             return Err(std::io::Error::other(reason.to_string()));
         }
-        Ok(SettingsBox { store: Mutex::new(store), keys: Mutex::default() })
+        Ok(SettingsBox { store: Mutex::new(store), keys: Mutex::default(), owners: Mutex::default() })
     }
 
     /// Replaces the stored value and writes it; a write that fails leaves the stored value as it was.
@@ -152,15 +191,22 @@ impl SettingsBox {
     fn write(&self, doc: u64, name: &str, revision: u64, bytes: &[u8]) -> Result<(), String> {
         let record = String::from_utf8(bytes.to_vec()).map_err(|error| error.to_string())?;
         lock(&self.keys).insert(doc, name.to_owned());
+        let mut owners = lock(&self.owners);
         self.change(|draft_box| {
             draft_box.records.insert(name.to_owned(), Stored { revision, record });
-        })
+        })?;
+        owners.insert(name.to_owned(), doc);
+        Ok(())
     }
 
     fn discard(&self, doc: u64) {
-        if let Some(key) = lock(&self.keys).remove(&doc) {
-            self.remove(&key);
+        let Some(key) = lock(&self.keys).remove(&doc) else { return };
+        let mut owners = lock(&self.owners);
+        if owners.get(&key).is_some_and(|&owner| owner != doc) {
+            return;
         }
+        owners.remove(&key);
+        self.remove(&key);
     }
 
     fn remove(&self, key: &str) {
@@ -181,5 +227,6 @@ impl SettingsBox {
 
     fn adopt(&self, doc: u64, key: &str) {
         lock(&self.keys).insert(doc, key.to_owned());
+        lock(&self.owners).insert(key.to_owned(), doc);
     }
 }
