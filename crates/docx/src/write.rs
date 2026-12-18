@@ -120,19 +120,21 @@ pub(crate) struct AnnotationIds {
     perms: BTreeMap<u32, u32>,
 }
 
-fn each_story_para(doc: &Document, f: &mut impl FnMut(&craft_wordmodel::Paragraph)) {
+fn each_story_para(doc: &Document, include_glossary: bool, f: &mut impl FnMut(&craft_wordmodel::Paragraph)) {
     let separators = [&doc.footnote_separators, &doc.endnote_separators]
         .into_iter()
         .flat_map(|s| [&s.separator, &s.continuation_separator, &s.continuation_notice])
         .flatten();
-    let stories =
-        std::iter::once(&doc.body).chain(doc.parts.values().map(|p| &p.blocks)).chain(separators).chain(doc.glossary.iter().map(|e| &e.blocks));
+    let glossary = include_glossary.then_some(doc.glossary.iter().map(|e| &e.blocks)).into_iter().flatten();
+    let stories = std::iter::once(&doc.body).chain(doc.parts.values().map(|p| &p.blocks)).chain(separators).chain(glossary);
     for b in stories.flat_map(|blocks| blocks.iter()) {
         craft_wordmodel::walk::each_para(b, 0, f);
     }
 }
 
-/// Unanchored comment replies grouped by the anchored ancestor whose range they share.
+/// Unanchored comment replies in regenerated main-document stories, grouped by the anchored
+/// ancestor whose range they share. Retained passthrough glossary packages keep their own verbatim
+/// markup and separate comment identifiers.
 #[derive(Default)]
 pub(crate) struct CommentReplyAnchors {
     pub(crate) starts: HashMap<u32, Vec<u32>>,
@@ -146,7 +148,7 @@ impl CommentReplyAnchors {
         }
         let mut has_start = HashSet::new();
         let mut has_end = HashSet::new();
-        each_story_para(doc, &mut |p| {
+        each_story_para(doc, false, &mut |p| {
             for o in &p.objects {
                 match o {
                     InlineObject::CommentStart { id } => {
@@ -160,34 +162,57 @@ impl CommentReplyAnchors {
             }
         });
         let mut out = Self::default();
+        let mut resolved = HashMap::with_capacity(doc.comments.len());
+        let mut path = Vec::new();
         for (&cid, c) in &doc.comments {
-            if c.parent.is_none() {
+            if c.parent.is_none() || has_start.contains(&cid) || has_end.contains(&cid) {
                 continue;
             }
-            if !has_start.contains(&cid)
-                && let Some(anc) = anchored_ancestor(doc, c.parent, &has_start)
-            {
-                out.starts.entry(anc).or_default().push(cid);
-            }
-            if !has_end.contains(&cid)
-                && let Some(anc) = anchored_ancestor(doc, c.parent, &has_end)
-            {
-                out.ends.entry(anc).or_default().push(cid);
+            let anc = anchored_ancestor(doc, c.parent, &has_start, &has_end, &mut resolved, &mut path);
+            resolved.insert(cid, anc);
+            if let Some(anc) = anc {
+                if has_start.contains(&anc) {
+                    out.starts.entry(anc).or_default().push(cid);
+                }
+                if has_end.contains(&anc) {
+                    out.ends.entry(anc).or_default().push(cid);
+                }
             }
         }
         out
     }
 }
 
-fn anchored_ancestor(doc: &Document, mut parent: Option<u32>, anchored: &HashSet<u32>) -> Option<u32> {
-    for _ in 0..doc.comments.len() {
-        let pid = parent?;
-        if anchored.contains(&pid) {
-            return Some(pid);
+fn anchored_ancestor(
+    doc: &Document,
+    mut parent: Option<u32>,
+    has_start: &HashSet<u32>,
+    has_end: &HashSet<u32>,
+    resolved: &mut HashMap<u32, Option<u32>>,
+    path: &mut Vec<u32>,
+) -> Option<u32> {
+    path.clear();
+    let anc = loop {
+        let Some(pid) = parent else {
+            break None;
+        };
+        if has_start.contains(&pid) || has_end.contains(&pid) {
+            break Some(pid);
         }
-        parent = doc.comments.get(&pid)?.parent;
+        if let Some(&cached) = resolved.get(&pid) {
+            break cached;
+        }
+        // Mark visited before stepping so cycles terminate in O(1) and aggregate work stays O(N).
+        resolved.insert(pid, None);
+        path.push(pid);
+        parent = doc.comments.get(&pid).and_then(|c| c.parent);
+    };
+    if let Some(anc) = anc {
+        for &pid in path.iter() {
+            resolved.insert(pid, Some(anc));
+        }
     }
-    None
+    anc
 }
 
 impl AnnotationIds {
@@ -197,7 +222,7 @@ impl AnnotationIds {
         // Every story the writer writes: the body, the parts (headers, notes, comments, text
         // boxes), the note separators and the building blocks.
         let mut perms = BTreeSet::new();
-        each_story_para(doc, &mut |p| {
+        each_story_para(doc, true, &mut |p| {
             for o in &p.objects {
                 if let InlineObject::PermStart { id, .. } | InlineObject::PermEnd { id } = o {
                     perms.insert(*id);

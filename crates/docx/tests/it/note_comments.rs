@@ -172,3 +172,49 @@ fn unanchored_comment_replies_in_footnotes_get_anchors() {
         assert_eq!(fn_xml.matches(&format!(r#"<w:commentReference w:id="{id}"/>"#)).count(), 1, "ref {id} in {fn_xml}");
     }
 }
+
+#[test]
+fn point_anchored_reply_stays_point_anchored_and_cycles_terminate() {
+    use craft_wordmodel::{Block, CharProps, Comment, Paragraph, PartKind};
+    let para_block = |p| std::sync::Arc::new(Block::Para(p));
+
+    let mut d = Document::new();
+    let c0 = d.add_part(PartKind::Comment, vec![para_block(Paragraph::with_text("Parent", CharProps::default()))]);
+    let c1 = d.add_part(PartKind::Comment, vec![para_block(Paragraph::with_text("Point reply", CharProps::default()))]);
+    let c2 = d.add_part(PartKind::Comment, vec![para_block(Paragraph::with_text("Child of point", CharProps::default()))]);
+    let c3 = d.add_part(PartKind::Comment, vec![para_block(Paragraph::with_text("Cycle A", CharProps::default()))]);
+    let c4 = d.add_part(PartKind::Comment, vec![para_block(Paragraph::with_text("Cycle B", CharProps::default()))]);
+    d.comments.insert(0, Comment { author: "Ann".into(), part: c0, ..Default::default() });
+    d.comments.insert(1, Comment { author: "Ben".into(), parent: Some(0), part: c1, ..Default::default() });
+    d.comments.insert(2, Comment { author: "Cat".into(), parent: Some(1), part: c2, ..Default::default() });
+    d.comments.insert(3, Comment { author: "Dan".into(), parent: Some(4), part: c3, ..Default::default() });
+    d.comments.insert(4, Comment { author: "Eva".into(), parent: Some(3), part: c4, ..Default::default() });
+
+    let mut p = Paragraph::with_text("Hello world.", CharProps::default());
+    let start = p.text.find("world").unwrap();
+    let end = start + "world".len();
+    // Comment 1 is point-anchored at the end only (CommentEnd without CommentStart).
+    p.insert_object(end, InlineObject::CommentEnd { id: 1 }, &CharProps::default()).unwrap();
+    p.insert_object(end, InlineObject::CommentEnd { id: 0 }, &CharProps::default()).unwrap();
+    p.insert_object(start, InlineObject::CommentStart { id: 0 }, &CharProps::default()).unwrap();
+    d.body = vec![para_block(p)];
+
+    let bytes = craft_docx::write(&d).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    let mut doc_xml = String::new();
+    std::io::Read::read_to_string(&mut archive.by_name("word/document.xml").unwrap(), &mut doc_xml).unwrap();
+
+    // Parent 0 keeps start + end; point-anchored 1 and its unanchored child 2 must not get a range start.
+    assert_eq!(doc_xml.matches(r#"<w:commentRangeStart w:id="0"/>"#).count(), 1);
+    assert_eq!(doc_xml.matches(r#"<w:commentRangeStart w:id="1"/>"#).count(), 0);
+    assert_eq!(doc_xml.matches(r#"<w:commentRangeStart w:id="2"/>"#).count(), 0);
+    for id in [0, 1, 2] {
+        assert_eq!(doc_xml.matches(&format!(r#"<w:commentRangeEnd w:id="{id}"/>"#)).count(), 1, "end {id}");
+        assert_eq!(doc_xml.matches(&format!(r#"<w:commentReference w:id="{id}"/>"#)).count(), 1, "ref {id}");
+    }
+    // Cyclic unanchored comments (3 <-> 4) emit no anchors.
+    for id in [3, 4] {
+        assert_eq!(doc_xml.matches(&format!(r#"<w:commentRangeStart w:id="{id}"/>"#)).count(), 0);
+        assert_eq!(doc_xml.matches(&format!(r#"<w:commentRangeEnd w:id="{id}"/>"#)).count(), 0);
+    }
+}
