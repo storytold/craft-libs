@@ -29,6 +29,7 @@ itself omits those texts. Its examples and four CC0 ICC profiles are retained wi
 | `patches/17-color-precision.patch` | Color precision | `graphics/{color,shading_function}.rs` |
 | `patches/18-subset-os2.patch` | Embedding permissions in TrueType subsets | `text/cid.rs` |
 | `patches/19-image-row-prediction.patch` | Sampled-image row prediction | `graphics/image.rs`, `stream.rs` |
+| `patches/20-colr-backport.patch` | COLR backport | `text/glyph/colr.rs` |
 
 Each patch applies with `patch -p1` from this directory, in numeric order, to the pristine
 crate. `SOURCE.json` records, for every retained file, the upstream hash (`upstream_sha256`)
@@ -482,3 +483,21 @@ metadata for the original synthetic gradient, all sampled layouts/depths and mas
 raw fallback. JPEG DCT data and inversion remain unchanged by source review. The original #561 investigation is by OPUZZLES; no unpublished
 patch or historical measurement is used as new validation. Execution results are recorded by the
 consumer test run rather than inferred from this ledger.
+
+## 20: COLR backport
+
+The patch is the diff from 0.8.2 to `src/text/glyph/colr.rs` at upstream Krilla commit
+[`acd6891f`](https://github.com/LaurenzV/krilla/commit/acd6891f7435d3272274989faa0cb12b79203258),
+the only three upstream changes to that file since 0.8.2, unchanged:
+
+- [#436](https://github.com/LaurenzV/krilla/pull/436) (`d29cec50`) looks colours up in palette 0
+  through its colour record index and rejects out-of-range palette indices. 0.8.2 indexed into
+  the whole record array, ignoring the palette offset, and panicked past its end.
+- [#437](https://github.com/LaurenzV/krilla/pull/437) (`dc97b994`) rejects colour glyphs that no
+  glyph or clip box bounds, and fills unclipped paints within the glyph's bounds, where 0.8.2
+  panicked on a fill without a clip.
+- [#438](https://github.com/LaurenzV/krilla/pull/438) (`acd6891f`) clamps paint alpha to 0–1,
+  which 0.8.2 rejected.
+
+A rejected colour glyph falls back to its outline. `crates/pdf/tests/colr.rs` covers each change
+with a font built in the test. Drop this patch when a Krilla release includes these commits.
