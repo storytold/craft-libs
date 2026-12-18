@@ -686,6 +686,51 @@ fn portal_key_validation_and_wayland_file_offer_and_limits() {
     assert_eq!(offered_name(&kept, "application/x-craft-clipboard-owner"), Some("application/x-craft-clipboard-owner"));
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn wayland_data_device_keeps_explicit_text_beside_files() {
+    use super::Plan;
+    use super::unix::build_wayland_offer;
+    use crate::clipboard::types::{Flavor, GNOME_COPIED_FILES, HTML, URI_LIST};
+
+    const UTF8_TEXT: &str = "text/plain;charset=utf-8";
+    const OWNER: &str = "application/x-craft-clipboard-owner";
+    let paths = vec![std::path::PathBuf::from("/tmp/example file.txt")];
+    let list = b"file:///tmp/example%20file.txt\r\n".to_vec();
+    let gnome = b"copy\nfile:///tmp/example%20file.txt\r\n".to_vec();
+
+    // Files first, then explicit text: both are offered, files first.
+    let flavors = [Flavor::files(&paths), Flavor::text("hello")];
+    let plan = Plan::new(&flavors, None);
+    let (first, offer) = build_wayland_offer(&plan, b"owner", true).unwrap().unwrap();
+    assert_eq!(first, 0);
+    let names: Vec<&str> = offer.iter().map(|(mime, _)| *mime).collect();
+    assert_eq!(&names[..3], &[URI_LIST, GNOME_COPIED_FILES, UTF8_TEXT]);
+    assert_eq!(names.last(), Some(&OWNER));
+    assert_eq!(offer[0].1, list);
+    assert_eq!(offer[1].1, gnome);
+    for (mime, data) in &offer[2..offer.len() - 1] {
+        assert_eq!(data, b"hello", "{mime} carries the explicit text, not the URI list");
+    }
+    let aliases = ["text/plain", "UTF8_STRING", "STRING", "TEXT"];
+    assert!(aliases.iter().all(|alias| names.contains(alias)), "text aliases are offered");
+    assert!(!names.contains(&HTML));
+    // data-control still leaves file lists to arboard.
+    assert!(super::unix::wayland_offer(&plan, b"owner").unwrap().is_none());
+
+    // Files only: exactly the file types and the marker, no text aliases.
+    let flavors = [Flavor::files(&paths)];
+    let plan = Plan::new(&flavors, None);
+    let (first, offer) = build_wayland_offer(&plan, b"owner", true).unwrap().unwrap();
+    assert_eq!(first, 0);
+    assert_eq!(offer, vec![(URI_LIST, list), (GNOME_COPIED_FILES, gnome), (OWNER, b"owner".to_vec())]);
+
+    // Without include_files the plan is left to the other backends.
+    let flavors = [Flavor::files(&paths), Flavor::text("hello")];
+    let plan = Plan::new(&flavors, None);
+    assert!(build_wayland_offer(&plan, b"owner", false).unwrap().is_none());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn wayland_html_bom_and_image_decoding_respect_limits() {
