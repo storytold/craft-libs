@@ -16,10 +16,10 @@ mod timing;
 mod wait;
 
 #[cfg(feature = "host")]
-pub use client::{Client, FrameSource, Host, OpenRenderer, Renderer, Source};
+pub use client::{Client, FrameSource, Host, OpenRenderer, OpenSnapshot, Renderer, Source};
 #[cfg(feature = "host")]
 pub use effects::BufferEffects;
-pub use protocol::serve;
+pub use protocol::{serve, serve_verified};
 use serde::{Deserialize, Serialize};
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 

@@ -13,6 +13,8 @@ pub(super) struct Hello {
     version: u32,
     pid: u32,
     extent: [u32; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    digest: Option<[u8; 32]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,10 +75,13 @@ fn read<T: DeserializeOwned>(r: &mut impl BufRead) -> Result<Option<(T, usize)>>
 }
 
 #[cfg(feature = "host")]
-pub(super) fn connect(r: &mut impl BufRead, pid: u32) -> Result<([u32; 2], usize)> {
+pub(super) fn connect(r: &mut impl BufRead, pid: u32, expected: Option<[u8; 32]>) -> Result<([u32; 2], usize)> {
     let (hello, bytes) = read::<Hello>(r)?.ok_or("evaluator closed during setup")?;
     if hello.pid != pid || hello.version != VERSION {
         return Err("incompatible evaluator".into());
+    }
+    if expected.is_some() && hello.digest != expected {
+        return Err("evaluator did not load the requested project snapshot".into());
     }
     Ok((hello.extent, bytes))
 }
@@ -94,10 +99,20 @@ pub(super) fn evaluate(r: &mut impl BufRead, w: &mut impl Write, request: Reques
 
 /// Evaluate a fixed project on private pipes. Reload and validate it on a
 /// revision change. Any unsupported edit closes this session before rendering.
-pub fn serve(extent: [u32; 2], mut evaluate: impl FnMut(i64, u64) -> Result<Vec<BufferEffect>>) -> Result<()> {
+pub fn serve(extent: [u32; 2], evaluate: impl FnMut(i64, u64) -> Result<Vec<BufferEffect>>) -> Result<()> {
+    serve_project(extent, None, evaluate)
+}
+
+/// Announce the SHA-256 digest of the bytes actually parsed for this session.
+/// Keep evaluating that immutable document. The host can require an exact match.
+pub fn serve_verified(extent: [u32; 2], digest: [u8; 32], evaluate: impl FnMut(i64, u64) -> Result<Vec<BufferEffect>>) -> Result<()> {
+    serve_project(extent, Some(digest), evaluate)
+}
+
+fn serve_project(extent: [u32; 2], digest: Option<[u8; 32]>, mut evaluate: impl FnMut(i64, u64) -> Result<Vec<BufferEffect>>) -> Result<()> {
     let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();
-    send(&mut output, &Hello { version: VERSION, pid: std::process::id(), extent })?;
+    send(&mut output, &Hello { version: VERSION, pid: std::process::id(), extent, digest })?;
     let mut last = 0;
     while let Some((request, _)) = read::<Request>(&mut input)? {
         if request.id <= last {
@@ -114,6 +129,21 @@ pub fn serve(extent: [u32; 2], mut evaluate: impl FnMut(i64, u64) -> Result<Vec<
 #[cfg(all(test, feature = "host"))]
 mod tests {
     use super::*;
+    #[test]
+    fn verified_exports_require_a_matching_digest_but_preview_accepts_legacy_hello() {
+        let expected = [17; 32];
+        let connect_to = |digest, required| {
+            let mut line = Vec::new();
+            send(&mut line, &Hello { version: VERSION, pid: 7, extent: [8, 8], digest }).unwrap();
+            connect(&mut line.as_slice(), 7, required)
+        };
+        assert!(connect_to(None, None).is_ok());
+        assert!(connect_to(Some(expected), None).is_ok());
+        assert!(connect_to(None, Some(expected)).is_err());
+        assert!(connect_to(Some([42; 32]), Some(expected)).is_err());
+        assert!(connect_to(Some(expected), Some(expected)).is_ok());
+    }
+
     #[test]
     fn rejects_wrong_edit_and_untrusted_control_data() {
         let key = Request { id: 12, tick: -4, revision: 23 };

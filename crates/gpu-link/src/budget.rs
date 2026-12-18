@@ -2,7 +2,7 @@
 //! serializes this decision with reserving the returned bytes. The reservation
 //! must stay live while any consumer can still use the images.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 const MIB: u64 = 1024 * 1024;
 const FALLBACK_ROOM: u64 = 512 * MIB;
@@ -89,6 +89,14 @@ fn renderer_ram(frame: u64) -> Option<u64> {
 #[derive(Default)]
 pub struct RendererMemory(Arc<Mutex<u64>>);
 
+/// One connection attempt, including any admission retries for that same scene.
+/// The first worker is already open when the host learns the image size.
+#[derive(Clone)]
+pub struct RendererStartup {
+    ledger: Arc<Mutex<u64>>,
+    first: Arc<OnceLock<Charge>>,
+}
+
 struct Charge {
     ledger: Arc<Mutex<u64>>,
     bytes: u64,
@@ -101,6 +109,12 @@ impl Drop for Charge {
 }
 
 impl RendererMemory {
+    /// Use a fresh account for each connection. Attach it to the worker before
+    /// opening the scene and use its reserve method inside the callback.
+    pub fn startup(&self) -> RendererStartup {
+        RendererStartup { ledger: self.0.clone(), first: Arc::default() }
+    }
+
     /// Account for one renderer even when several lanes share it. Supply the free
     /// RAM sample only when asking for an independent second renderer. Preserve
     /// the first renderer on unknown or tight RAM. The GPU planner can still
@@ -111,27 +125,74 @@ impl RendererMemory {
         free_for_pair: Option<u64>,
         admit: impl FnOnce(bool) -> Result<(usize, Arc<dyn Send + Sync>), String>,
     ) -> Result<(usize, Arc<dyn Send + Sync>), String> {
+        self.startup().reserve(frame, free_for_pair, admit)
+    }
+}
+
+impl RendererStartup {
+    /// Retry the same renderer without double-counting it. Only a successful
+    /// independent second lane needs a second renderer after admission.
+    pub fn reserve(
+        &self,
+        frame: u64,
+        free_for_pair: Option<u64>,
+        admit: impl FnOnce(bool) -> Result<(usize, Arc<dyn Send + Sync>), String>,
+    ) -> Result<(usize, Arc<dyn Send + Sync>), String> {
         let one = renderer_ram(frame).ok_or("renderer memory overflow")?;
-        let (pair, mut charge) = {
-            let mut active = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            let pair = free_for_pair.is_some_and(|free| free / 2 >= *active && one <= (free / 2 - *active) / 2);
-            let bytes = if pair { one * 2 } else { one };
-            *active = active.checked_add(bytes).ok_or("renderer memory overflow")?;
-            (pair, Charge { ledger: self.0.clone(), bytes })
+        let mut second = {
+            let mut active = self.ledger.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(first) = self.first.get() {
+                if first.bytes != one {
+                    return Err("renderer size changed during admission".into());
+                }
+            } else {
+                *active = active.checked_add(one).ok_or("renderer memory overflow")?;
+                self.first.get_or_init(|| Charge { ledger: self.ledger.clone(), bytes: one });
+            }
+            if free_for_pair.is_some_and(|free| one <= (free / 2).saturating_sub(*active)) {
+                *active += one;
+                Some(Charge { ledger: self.ledger.clone(), bytes: one })
+            } else {
+                None
+            }
         };
         // Never hold the RAM lock across driver queries or GPU admission.
-        let (lanes, gpu) = admit(pair)?;
-        if pair && lanes == 1 {
-            *self.0.lock().unwrap_or_else(PoisonError::into_inner) -= one;
-            charge.bytes = one;
+        let (lanes, gpu) = admit(second.is_some())?;
+        if lanes == 1 {
+            second = None;
         }
-        Ok((lanes, Arc::new((gpu, charge))))
+        Ok((lanes, Arc::new((gpu, self.first.clone(), second))))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Buffers, MIB, choose};
+
+    #[test]
+    fn rejected_admission_charges_the_first_renderer_once_across_retries() {
+        let memory = super::RendererMemory::default();
+        let startup = memory.startup();
+        let worker = startup.clone();
+        let frame = 1920 * 1080 * 16;
+        let one = super::renderer_ram(frame).unwrap();
+        let budget = Some(one * 4);
+        for _ in 0..2 {
+            assert!(
+                startup
+                    .reserve(frame, budget, |pair| {
+                        assert!(pair);
+                        Err("device busy".into())
+                    })
+                    .is_err()
+            );
+        }
+        drop(startup);
+        let probe = || memory.reserve(frame, budget, |pair| Ok((if pair { 2 } else { 1 }, std::sync::Arc::new(())))).unwrap().0;
+        assert_eq!(probe(), 1, "the rejected worker is still retiring");
+        drop(worker);
+        assert_eq!(probe(), 2);
+    }
 
     struct Heap {
         budget: u64,

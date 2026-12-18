@@ -29,10 +29,11 @@ pub struct Host {
     device: wgpu::Device,
     queue: wgpu::Queue,
     timing: Option<PathBuf>,
+    startup: Option<crate::budget::RendererStartup>,
 }
 impl Host {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
-        Self { device, queue, timing: None }
+        Self { device, queue, timing: None, startup: None }
     }
     pub fn device(&self) -> &wgpu::Device {
         &self.device
@@ -40,6 +41,13 @@ impl Host {
     pub fn queue(&self) -> &wgpu::Queue {
         &self.queue
     }
+    /// Attach the same per-connection RAM account used by the admission callback.
+    /// The worker keeps it through teardown even after a rejected admission.
+    pub fn with_startup(mut self, startup: &crate::budget::RendererStartup) -> Self {
+        self.startup = Some(startup.clone());
+        self
+    }
+
     pub fn with_timing(mut self, path: Option<PathBuf>) -> Self {
         self.timing = path;
         self
@@ -225,11 +233,42 @@ impl Renderer for FrameSource {
 
 pub type OpenRenderer = fn(&std::path::Path, &wgpu::Adapter, &wgpu::Device, &wgpu::Queue) -> std::result::Result<Box<dyn Renderer>, String>;
 
+/// Open the exact project contents selected by the host. The path anchors
+/// relative media, while the provided bytes identify the immutable document.
+pub type OpenSnapshot = fn(&std::path::Path, &wgpu::Adapter, &wgpu::Device, &wgpu::Queue, &[u8]) -> std::result::Result<Box<dyn Renderer>, String>;
+
 /// The application selects the renderer. Projects cannot specify a program.
 pub enum Source {
-    Resident { open: OpenRenderer, adapter: wgpu::Adapter, project: PathBuf },
+    Resident {
+        open: OpenRenderer,
+        adapter: wgpu::Adapter,
+        project: PathBuf,
+    },
+    /// Independent renderers receive the same captured bytes even if the file changes.
+    Snapshot {
+        open: OpenSnapshot,
+        adapter: wgpu::Adapter,
+        project: PathBuf,
+        expected: Arc<[u8]>,
+    },
     Parameters(Command),
+    /// Reject a worker that did not parse the selected project bytes.
+    VerifiedParameters(Command, [u8; 32]),
 }
+impl Source {
+    fn is_resident(&self) -> bool {
+        matches!(self, Self::Resident { .. } | Self::Snapshot { .. })
+    }
+
+    fn open(self, host: &Host) -> std::result::Result<Box<dyn Renderer>, String> {
+        match self {
+            Self::Resident { open, adapter, project } => open(&project, &adapter, host.device(), host.queue()),
+            Self::Snapshot { open, adapter, project, expected } => open(&project, &adapter, host.device(), host.queue(), &expected),
+            Self::Parameters(_) | Self::VerifiedParameters(..) => Err("expected a resident renderer".into()),
+        }
+    }
+}
+
 impl From<Command> for Source {
     fn from(command: Command) -> Self {
         Self::Parameters(command)
@@ -251,14 +290,19 @@ fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool, reservation
     }
     let (setup, hello) = mpsc::sync_channel(1);
     let (tx, rx) = mpsc::sync_channel::<Job>(2);
+    let digest = match &source {
+        Source::VerifiedParameters(_, digest) => Some(*digest),
+        _ => None,
+    };
     let process = match source {
-        Source::Resident { open, adapter, project } => {
+        Source::Resident { .. } | Source::Snapshot { .. } => {
             std::thread::Builder::new().name("composition-renderer".into()).spawn(move || {
                 // Drop after the renderer, whose caches can outlive the last
                 // image and queue callback. The first worker learns its charge
                 // after reporting the extent. A second is charged before open.
                 let _reservation = reservation;
-                let mut renderer = match open(&project, &adapter, host.device(), host.queue()) {
+                let _startup = host.startup.clone();
+                let mut renderer = match source.open(&host) {
                     Ok(renderer) => renderer,
                     Err(error) => {
                         let _ = setup.send(Err(error));
@@ -271,7 +315,11 @@ fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool, reservation
                 }
                 let mut timing = Timing::new(host.device(), host.queue(), host.timing.clone());
                 let mut composite = None;
-                while let Ok(mut job) = rx.recv() {
+                // Drop the receiver before the renderer and its caches, even
+                // on unwind. This rejects late arrivals and wakes any job
+                // admitted between the terminal drain and receiver closure.
+                let jobs = rx;
+                while let Ok(mut job) = jobs.recv() {
                     if job.cancelled.load(Ordering::Acquire) {
                         continue;
                     }
@@ -325,20 +373,20 @@ fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool, reservation
                         }
                         None => job.discard.evaluate(compose),
                     };
-                    if job.complete(result, &rx) {
+                    if job.complete(result, &jobs) {
                         break;
                     }
                 }
             })?;
             None
         }
-        Source::Parameters(mut command) => {
+        Source::Parameters(mut command) | Source::VerifiedParameters(mut command, _) => {
             let mut process = Process(command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?);
             let mut pipe = process.0.stdin.take().ok_or("missing evaluator input")?;
             let mut reader = BufReader::new(process.0.stdout.take().ok_or("missing evaluator output")?);
             let pid = process.0.id();
             std::thread::Builder::new().name("composition-parameters".into()).spawn(move || {
-                let (extent, bytes) = match protocol::connect(&mut reader, pid) {
+                let (extent, bytes) = match protocol::connect(&mut reader, pid, digest) {
                     Ok(hello) => hello,
                     Err(error) => {
                         let _ = setup.send(Err(error.to_string()));
@@ -371,7 +419,9 @@ fn parameter_jobs(
     let mut timing = Timing::new(host.device(), host.queue(), host.timing.clone());
     let mut effects = None;
     let mut id = 0u64;
-    while let Ok(job) = rx.recv() {
+    // As with resident jobs, close admission before dropping GPU state.
+    let jobs = rx;
+    while let Ok(job) = jobs.recv() {
         if job.cancelled.load(Ordering::Acquire) {
             continue;
         }
@@ -382,6 +432,7 @@ fn parameter_jobs(
             sent_bytes = sent_bytes.saturating_add(sent as u64);
             received_bytes = received_bytes.saturating_add(reply as u64);
             let received = Instant::now();
+            timing.record_control(sent_bytes, received_bytes);
             // The matching reply was consumed. The pipe remains synchronized
             // and the retired lane needs no GPU submission.
             if job.cancelled.load(Ordering::Acquire) {
@@ -392,12 +443,11 @@ fn parameter_jobs(
             }
             let stage = effects.as_mut().ok_or("missing GPU stage")?;
             let (w, h) = job.size;
-            timing.record_control(sent_bytes, received_bytes);
             let source = job.images.buffers.source.as_ref().ok_or("missing parameter input")?;
             timing.submit(|ts| stage.apply_with_timestamps(source, &job.images.buffers.output, w, h, &stack, ts))?;
             Ok((received, Instant::now(), Transfers::default()))
         });
-        if job.complete(result, &rx) {
+        if job.complete(result, &jobs) {
             break;
         }
     }
@@ -504,7 +554,7 @@ impl Client {
         admit: impl FnOnce((u64, u64), bool, bool) -> Admission,
     ) -> Result<Vec<Self>> {
         let source = command.into();
-        let double = matches!(source, Source::Resident { .. });
+        let double = source.is_resident();
         Self::start(host, source, Mode::Preview, double, cancelled, admit)
     }
 
@@ -552,10 +602,13 @@ impl Client {
         cancelled: impl Fn() -> bool,
         admit: impl FnOnce(u64) -> Admission,
     ) -> Result<Vec<Self>> {
-        let Source::Resident { open, adapter, project } = &source else {
-            return Err("parallel export requires a resident renderer".into());
+        let other = match &source {
+            Source::Resident { open, adapter, project } => Source::Resident { open: *open, adapter: adapter.clone(), project: project.clone() },
+            Source::Snapshot { open, adapter, project, expected } => {
+                Source::Snapshot { open: *open, adapter: adapter.clone(), project: project.clone(), expected: expected.clone() }
+            }
+            Source::Parameters(_) | Source::VerifiedParameters(..) => return Err("parallel export requires a resident renderer".into()),
         };
-        let other = Source::Resident { open: *open, adapter: adapter.clone(), project: project.clone() };
         let mut clients = Self::connect_foreground_export_cancellable(host.clone(), source, true, &cancelled, |bytes, _| admit(bytes))?;
         if let [first, second] = clients.as_mut_slice() {
             // Give each producer its own trace series across repeated exports.
@@ -582,7 +635,7 @@ impl Client {
         admit: impl FnOnce((u64, u64), bool, bool) -> Admission,
     ) -> Result<Vec<Self>> {
         let source = command.into();
-        if mode == Mode::ForegroundExport && !matches!(source, Source::Resident { .. }) {
+        if mode == Mode::ForegroundExport && !source.is_resident() {
             return Err("foreground export requires a resident renderer".into());
         }
         let reservation = Arc::new(OnceLock::new());
@@ -812,6 +865,38 @@ mod tests {
     }
 
     #[test]
+    fn both_independent_workers_open_the_captured_document() {
+        let (adapter, device, queue) = noop();
+        let source = Source::Snapshot {
+            adapter,
+            project: PathBuf::from("captured.ec"),
+            expected: Arc::from(&b"saved revision"[..]),
+            open: |path, _, _, _, bytes| {
+                assert_eq!(path, std::path::Path::new("captured.ec"));
+                assert_eq!(bytes, b"saved revision");
+                let len = bytes.len() as u64;
+                let mut rendered = false;
+                let source: FrameSource = (
+                    [8, 8],
+                    Box::new(move |_, _, _| {
+                        assert!(!std::mem::replace(&mut rendered, true), "both lanes used the same worker");
+                        Ok(len)
+                    }),
+                );
+                Ok(Box::new(source))
+            },
+        };
+        let mut lanes =
+            Client::connect_parallel_foreground_export_cancellable(Host::new(device, queue), source, || false, |_| Ok((2, Arc::new(())))).unwrap();
+        assert_eq!(lanes.len(), 2);
+        for lane in &mut lanes {
+            lane.begin_foreground_export(1, 0, (8, 8)).unwrap();
+            lane.finish_cancellable(|| false, |_| {}).unwrap();
+            assert_eq!(lane.last_transfers().renderer_upload_bytes, b"saved revision".len() as u64);
+        }
+    }
+
+    #[test]
     fn dropping_a_rendering_lane_does_not_disconnect_a_queued_foreground() {
         let (adapter, device, queue) = noop();
         let (entered, started) = mpsc::channel();
@@ -944,6 +1029,62 @@ mod tests {
             lane.pending.as_ref().unwrap().reply.try_recv().unwrap().unwrap_err()
         };
         assert_eq!(error(&a, ready_a), error(&b, ready_b));
+    }
+
+    #[test]
+    fn retiring_renderer_rejects_late_work_and_preserves_a_declined_startup_charge() {
+        struct Gate(mpsc::Sender<()>, mpsc::Receiver<()>);
+        impl Drop for Gate {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+                let _ = self.1.recv();
+            }
+        }
+        static OPEN: std::sync::Mutex<Option<Gate>> = std::sync::Mutex::new(None);
+        let (adapter, device, queue) = noop();
+        for rejected in [false, true] {
+            let (closing, started) = mpsc::channel();
+            let (resume, wait) = mpsc::channel();
+            *OPEN.lock().unwrap() = Some(Gate(closing, wait));
+            let source = Source::Resident {
+                adapter: adapter.clone(),
+                project: PathBuf::new(),
+                open: |_, _, _, _| {
+                    let gate = OPEN.lock().unwrap().take().unwrap();
+                    let source: FrameSource = (
+                        [8, 8],
+                        Box::new(move |_, _, _| {
+                            let _keep = &gate;
+                            Err("renderer stopped".into())
+                        }),
+                    );
+                    Ok(Box::new(source))
+                },
+            };
+            let memory = crate::budget::RendererMemory::default();
+            let startup = memory.startup();
+            let host = Host::new(device.clone(), queue.clone()).with_startup(&startup);
+            let mut lanes = Client::connect_foreground_export_cancellable(
+                host,
+                source,
+                true,
+                || false,
+                |frame, _| startup.reserve(frame, None, |_| if rejected { Err("admission rejected".into()) } else { Ok((2, Arc::new(()))) }),
+            );
+            drop(startup);
+            if rejected {
+                assert!(lanes.is_err());
+            } else {
+                lanes.as_mut().unwrap()[0].begin_foreground_export(1, 0, (8, 8)).unwrap();
+            }
+            started.recv_timeout(Duration::from_secs(10)).unwrap();
+            if let Ok(ref mut lanes) = lanes {
+                assert!(lanes[1].begin_foreground_export(2, 0, (8, 8)).is_err(), "admitted during teardown");
+            }
+            let (count, _) = memory.reserve(8 * 8 * 16, Some(5 << 30), |pair| Ok((1 + usize::from(pair), Arc::new(())))).unwrap();
+            assert_eq!(count, 1, "teardown still holds the first renderer");
+            resume.send(()).unwrap();
+        }
     }
 
     #[test]
