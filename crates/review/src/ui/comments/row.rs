@@ -164,6 +164,9 @@ trait Sink {
     fn badge(&mut self, slot: Slot, rect: Rect, label: &str, status: ReviewStatus);
     /// The extent of reply `index` (a message after the first), from its author line to the bottom of its text.
     fn reply(&mut self, index: usize, rect: Rect);
+    /// The text of message `index` as a balloon card shows it, set as `text` sets it: read-only text that a press
+    /// focuses, and that drag, double click and Copy select and copy.
+    fn body(&mut self, index: usize, at: Rect, spec: Spec, text: &str) -> Vec2;
 }
 
 /// The "..." button of message `index` of a card: a part of the row that opens the message's menu.
@@ -171,6 +174,9 @@ pub(super) const MORE: PartKey = PartKey::new("more");
 
 /// Reply `index` of a card: the access node that names it.
 const REPLY: PartKey = PartKey::new("reply");
+
+/// The text of message `index` of a balloon card: a selection part, which a press focuses to select and copy.
+const BODY: PartKey = PartKey::new("body");
 
 /// What a card offers for acting on its thread.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -238,6 +244,8 @@ pub(crate) struct CommentRow<'r> {
     mores: Vec<usize>,
     /// Each reply's index and its rect on the screen, from the parts step.
     replies: Vec<(usize, Rect)>,
+    /// Each selectable message text's index and its rect on the screen, from the parts step.
+    bodies: Vec<(usize, Rect)>,
     events: Vec<CardEvent>,
 }
 
@@ -267,6 +275,7 @@ impl<'r> CommentRow<'r> {
             badges: Vec::new(),
             mores: Vec::new(),
             replies: Vec::new(),
+            bodies: Vec::new(),
             events: Vec::new(),
         }
         .label(name)
@@ -593,8 +602,15 @@ impl CommentRow<'_> {
                 y + post_size.y.max(cancel_size.y)
             }
             _ => {
-                let body = Spec::new(TypeRole::Body, Tone::Normal, Wrap::Wrap);
-                at.y + sink.text(strip(at, room), body.max_rows(self.body_rows), &message.text).y
+                let body = Spec::new(TypeRole::Body, Tone::Normal, Wrap::Wrap).max_rows(self.body_rows);
+                // A balloon card's text can be selected and copied. The panel's rows leave theirs to the collection,
+                // whose press selects a row and whose double click edits it.
+                let size = if self.actions == CardActions::Buttons {
+                    sink.body(index, strip(at, room), body, &message.text)
+                } else {
+                    sink.text(strip(at, room), body, &message.text)
+                };
+                at.y + size.y
             }
         }
     }
@@ -611,6 +627,8 @@ struct Measure<'a, 'b, 'r> {
     badges: Vec<Vec2>,
     /// The message index and left-to-right rect of each reply.
     replies: Vec<(usize, Rect)>,
+    /// The message index, left-to-right rect and text of each selectable message text.
+    bodies: Vec<(usize, Rect, String)>,
 }
 
 impl Sink for Measure<'_, '_, '_> {
@@ -666,6 +684,12 @@ impl Sink for Measure<'_, '_, '_> {
     fn reply(&mut self, index: usize, rect: Rect) {
         self.replies.push((index, rect));
     }
+
+    fn body(&mut self, index: usize, at: Rect, spec: Spec, text: &str) -> Vec2 {
+        let size = self.text(at, spec, text);
+        self.bodies.push((index, Rect::from_min_size(at.min, vec2(at.width(), size.y)), text.to_owned()));
+        size
+    }
 }
 
 /// Where the push button `slot`'s measured size is kept.
@@ -701,6 +725,8 @@ struct Paint<'a, 'b> {
     focus_edit: bool,
     /// The reply field's id once it is shown, for the Reply button to focus.
     reply_id: Option<egui::Id>,
+    /// A double click on the comment's text opens its editor: the card can be edited and its thread is open.
+    edits_on_double_click: bool,
     events: &'a mut Vec<CardEvent>,
 }
 
@@ -876,6 +902,23 @@ impl Sink for Paint<'_, '_> {
     }
 
     fn reply(&mut self, _: usize, _: Rect) {}
+
+    fn body(&mut self, index: usize, at: Rect, spec: Spec, text: &str) -> Vec2 {
+        let run = TextRun::new(text).role(spec.role).wrap(spec.wrap).color(self.color(spec.tone));
+        let size = self.ui.draw().layout(&run, at.width()).size();
+        let rect = self.place(Rect::from_min_size(at.min, vec2(at.width(), size.y)));
+        // A cut text shows cut while the part declares it whole, so a selection and Copy reach all of it.
+        self.ui.selectable_text(BODY.at(index as u64), rect, &run);
+        // A double click on the comment's text edits it, as a double click on a card of the panel does; the press
+        // before it selected the card.
+        let double = self.ctx.input(|input| {
+            input.pointer.button_double_clicked(egui::PointerButton::Primary) && input.pointer.interact_pos().is_some_and(|at| rect.contains(at))
+        });
+        if let (0, true, true, Some(thread)) = (index, double, self.edits_on_double_click, self.thread) {
+            self.events.push(CardEvent::Edit { thread, index, text: text.to_owned() });
+        }
+        size
+    }
 }
 
 impl Component for CommentRow<'_> {
@@ -916,6 +959,13 @@ impl Component for CommentRow<'_> {
             access.name(craft_ui::contract::Name::Joined(if caption.is_empty() { vec![name] } else { vec![name, caption] }));
         } else {
             access.name(named(cx.resolved.label.to_owned(), first));
+        }
+        // Each selectable text is a read-only text node named by what it says.
+        for &(index, rect) in &self.bodies {
+            let Some(message) = thread.messages.get(index) else { continue };
+            let node = access.node(BODY.at(index as u64), Role::LABEL);
+            node.name = craft_ui::contract::Name::Text(message.text.clone());
+            node.bounds(rect);
         }
         // Each reply is a node of its own inside the card, named as the card is by its comment.
         for &(index, rect) in &self.replies {
@@ -960,8 +1010,15 @@ impl Component for CommentRow<'_> {
         };
         self.words = Some(cx.words::<CommentsWords>());
         let age = |then: i64| self.when(&cx.env, then);
-        let mut sink =
-            Measure { cx, fields: [0.0; 2], buttons: [Vec2::ZERO; PUSH_BUTTONS], more: Vec::new(), badges: Vec::new(), replies: Vec::new() };
+        let mut sink = Measure {
+            cx,
+            fields: [0.0; 2],
+            buttons: [Vec2::ZERO; PUSH_BUTTONS],
+            more: Vec::new(),
+            badges: Vec::new(),
+            replies: Vec::new(),
+            bodies: Vec::new(),
+        };
         let height = self.lay(cx.style, width, &age, &mut sink);
         self.heights = sink.fields;
         self.buttons = sink.buttons;
@@ -973,14 +1030,28 @@ impl Component for CommentRow<'_> {
         self.words = Some(cx.words::<CommentsWords>());
         let rtl = cx.flow.is_rtl();
         let age = |then: i64| self.when(&cx.env, then);
-        let mut sink = Measure { cx, fields: self.heights, buttons: self.buttons, more: Vec::new(), badges: Vec::new(), replies: Vec::new() };
+        let mut sink = Measure {
+            cx,
+            fields: self.heights,
+            buttons: self.buttons,
+            more: Vec::new(),
+            badges: Vec::new(),
+            replies: Vec::new(),
+            bodies: Vec::new(),
+        };
         self.lay(cx.style, rect.width(), &age, &mut sink);
         self.mores = sink.more.iter().map(|(index, _)| *index).collect();
         self.replies = sink.replies.iter().map(|&(index, local)| (index, placed(rect.min, rect.width(), rtl, local))).collect();
-        for (index, local) in sink.more {
+        self.bodies = sink.bodies.iter().map(|&(index, local, _)| (index, placed(rect.min, rect.width(), rtl, local))).collect();
+        let (more, bodies) = (sink.more, sink.bodies);
+        for (index, local) in more {
             cx.part(MORE.at(index as u64), placed(rect.min, rect.width(), rtl, local))
                 .sense(Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS)
                 .focusable();
+        }
+        // Each text is declared whole: a cut one shows cut, and a selection and Copy reach all of it.
+        for (index, _, text) in bodies {
+            cx.selectable_text(BODY.at(index as u64), &TextRun::new(&text).role(TypeRole::Body).wrap(Wrap::Wrap));
         }
     }
 
@@ -1039,13 +1110,20 @@ impl Component for CommentRow<'_> {
             focus_reply: self.focus_reply,
             focus_edit: self.focus_edit,
             reply_id: None,
+            edits_on_double_click: self.editable && self.thread.is_some_and(|thread| !thread.resolved),
             events: &mut events,
         };
         self.lay(st, rect.width(), &age, &mut sink);
         self.events = events;
     }
 
+    /// A click on a message's text, which the text takes for its selection, is the card's click, so it still selects
+    /// the card.
     fn finish(self, cx: Cx<'_, Self>) -> RowOut {
-        RowOut { response: cx.response.clone(), events: self.events }
+        let mut response = cx.response.clone();
+        if self.bodies.iter().any(|&(index, _)| cx.selection_click(BODY.at(index as u64)).is_some()) {
+            response.flags.insert(egui::response::Flags::CLICKED);
+        }
+        RowOut { response, events: self.events }
     }
 }

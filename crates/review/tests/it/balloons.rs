@@ -401,3 +401,72 @@ fn balloons_stack_without_overlap_clip_long_bodies_and_keep_the_next_card_in_vie
     let body = rtl.fixture.texts().iter().find(|text| text.text == "الهامش ضيق").expect("the right-to-left body").clone();
     assert!(body.rect.max.x >= card.max.x - pad - 0.5, "a right-to-left card's text starts at its right edge: {:?} in {card:?}", body.rect);
 }
+
+/// Where `text` was painted.
+fn painted(shown: &Shown, text: &str) -> Rect {
+    shown.fixture.texts().iter().find(|painted| painted.text == text).map(|painted| painted.rect).expect("the text is painted")
+}
+
+/// A card's comment can be selected and copied, as storytold/wordcraft#11351 asks: a drag across its text selects a
+/// part of it and Copy copies that part. So it is on a resolved thread and while the balloons are read-only.
+#[trial]
+fn a_cards_text_can_be_selected_and_copied_also_when_resolved_or_read_only() {
+    let text = "Check the figures in this table";
+    for (resolved, read_only) in [(false, false), (true, false), (false, true)] {
+        let mut comment = thread(1, text);
+        comment.resolved = resolved;
+        let mut shown = Shown::with(vec![(comment, 100.0)], CommentsPanelState::default(), BalloonPlace::Column, room(), Direction::Ltr, read_only);
+        let body = painted(&shown, text);
+        shown.fixture.drag_at(body.left_center() + vec2(1.0, 0.0), vec2(body.width() / 2.0, 0.0));
+        shown.fixture.frame(vec![egui::Event::Copy]);
+        let copied = shown.fixture.copied().last().cloned().unwrap_or_default();
+        assert!(
+            !copied.is_empty() && text.starts_with(&copied) && copied != text,
+            "resolved {resolved}, read-only {read_only}: the drag selected and Copy copied {copied:?}"
+        );
+    }
+}
+
+/// The comment's text is a read-only text node of its card, named by what it says; a press on it gives it the focus.
+#[trial]
+fn a_cards_text_is_a_read_only_text_node_that_a_press_focuses() {
+    let text = "Check the figures in this table";
+    let mut shown = Shown::new(vec![(thread(1, text), 100.0)], CommentsPanelState::default(), BalloonPlace::Column, room(), Direction::Ltr);
+    let tree = shown.fixture.tree();
+    let node = tree.with_role(craft_ui::contract::Role::LABEL).into_iter().find(|&node| tree.name_of(node) == Some(text));
+    let node = node.expect("the comment's text has a label node named by it");
+    let card = shown.card(1);
+    let bounds = tree.bounds_of(node).expect("the text node has bounds");
+    assert!(card.contains_rect(bounds), "the text node lies inside its card: {bounds:?} in {card:?}");
+
+    let body = painted(&shown, text);
+    shown.fixture.click_at(body.center()).settle();
+    assert!(shown.fixture.focused_stop().is_some_and(|(_, part)| part.is_some()), "a press focuses the text: {:?}", shown.fixture.focused_stop());
+}
+
+/// A click on a card's text still selects the card, and a double click on it opens the comment's editor while the card
+/// can be edited; a read-only or resolved card opens none.
+#[trial]
+fn a_click_on_a_cards_text_selects_it_and_a_double_click_edits_it() {
+    let text = "Check the figures in this table";
+    let mut shown = Shown::new(vec![(thread(1, text), 100.0)], CommentsPanelState::default(), BalloonPlace::Column, room(), Direction::Ltr);
+    let body = painted(&shown, text);
+    shown.fixture.click_at(body.center()).settle();
+    assert!(
+        shown.edits.borrow().iter().any(|edit| matches!(edit, CommentEdit::Select(threads) if threads == &[ThreadId(1)])),
+        "the click on the text selects the card: {:?}",
+        shown.edits.borrow()
+    );
+    let body = painted(&shown, text);
+    shown.fixture.click_at(body.center()).click_at(body.center()).settle();
+    assert_eq!(shown.state.borrow().editing, Some((ThreadId(1), 0, text.to_owned())), "the double click opens the comment's editor");
+
+    let mut resolved = thread(1, text);
+    resolved.resolved = true;
+    for (comment, read_only) in [(thread(1, text), true), (resolved, false)] {
+        let mut shown = Shown::with(vec![(comment, 100.0)], selecting(1), BalloonPlace::Column, room(), Direction::Ltr, read_only);
+        let body = painted(&shown, text);
+        shown.fixture.click_at(body.center()).click_at(body.center()).settle();
+        assert_eq!(shown.state.borrow().editing, None, "read-only {read_only}: no editor opens");
+    }
+}
