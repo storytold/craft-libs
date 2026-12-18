@@ -860,6 +860,19 @@ pub enum ScrollIndicator {
     Overlay,
 }
 
+/// Room after a scrolling body's content.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PastEnd {
+    /// No room past the content.
+    #[default]
+    None,
+    /// Room past the content always, so the last `Lazy` child can start at the view's start.
+    Always,
+    /// Room past the content only while the body is scrolling.
+    WhenScrolling,
+}
+
 /// A scrolling body.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -874,13 +887,29 @@ pub struct Scroll {
     pub indicator: ScrollIndicator,
     /// Whether an overlay bar also shows while the pointer is away from the container.
     pub at_rest: bool,
+    /// Room after the content, part of the bounded extent.
+    pub past_end: PastEnd,
     /// The distance a vertical overlay bar keeps from the container's end edge, in points ([`Scroll::clear`]).
     pub clear: f32,
 }
 
 impl Scroll {
     const fn on(axes: ScrollAxes) -> Scroll {
-        Scroll { axes, anchor: ScrollAnchor::Start, notch: Notch::Lines(3.0), indicator: ScrollIndicator::Bar, at_rest: false, clear: 0.0 }
+        Scroll {
+            axes,
+            anchor: ScrollAnchor::Start,
+            notch: Notch::Lines(3.0),
+            indicator: ScrollIndicator::Bar,
+            at_rest: false,
+            past_end: PastEnd::None,
+            clear: 0.0,
+        }
+    }
+
+    /// Leaves room after the content, so the last `Lazy` child can start at the view's start.
+    pub const fn past_end(mut self, past_end: PastEnd) -> Scroll {
+        self.past_end = past_end;
+        self
     }
 
     /// Shows the overflow along y as scroll strips instead of a bar.
@@ -1129,6 +1158,9 @@ pub struct ContainerProps {
     pub least_width: Option<LeastWidth>,
     /// The most width of the content of a container sized from its content, from a size role; wider content is cut to it.
     pub most_width: Option<LeastWidth>,
+    /// The least width of the content in points, for a width that comes from content and no size role names (a column
+    /// that rows share). The wider of it and `least_width` holds.
+    pub least_points: f32,
     /// The least height of an unwrapped `Row` body's line: the line is at least this high, as if a child of more than
     /// one line this high stood in it, so the children that fill the line's height take at least it. Other layouts
     /// ignore it.
@@ -1226,6 +1258,7 @@ impl ContainerProps {
             && self.body_gap == other.body_gap
             && self.least_width == other.least_width
             && self.most_width == other.most_width
+            && self.least_points == other.least_points
             && self.least_height == other.least_height
             && self.wrap_width == other.wrap_width
             && self.child_size == other.child_size
@@ -1267,6 +1300,7 @@ impl ContainerProps {
             body_gap: Gap::Row,
             least_width: None,
             most_width: None,
+            least_points: 0.0,
             least_height: None,
             wrap_width: None,
             edge_rule: false,
@@ -1462,6 +1496,12 @@ impl ContainerProps {
     /// The least width of the content, from a size role.
     pub const fn least_width(mut self, least: LeastWidth) -> Self {
         self.least_width = Some(least);
+        self
+    }
+
+    /// The least width of the content in points ([`least_points`](Self::least_points)).
+    pub const fn least_points(mut self, width: f32) -> Self {
+        self.least_points = width;
         self
     }
 

@@ -33,6 +33,8 @@ craft-atomic = { workspace = true }
 craft-font-catalog = { workspace = true }
 # The Windows font registry and session calls; empty elsewhere.
 craft-font-os-windows = { workspace = true }
+# Format 1.3 files unpacked from a release's zip.
+craft-zip = { workspace = true }
 log = "0.4"
 # Language packs (`language_packs`): `<locale>.tar.zst` archives, unpacked in pure Rust.
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }

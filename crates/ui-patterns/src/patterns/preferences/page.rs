@@ -21,6 +21,7 @@ use crate::list::{List, ListRow, RowInk};
 use crate::notices::{Notice, NoticeLayout};
 use crate::patterns::form_dialogs::SectionList;
 use crate::popover::PopupList;
+use crate::primitives::IconSpec;
 use crate::runtime::access::announce_focus_entry;
 use crate::runtime::env::{Env, Label, Units};
 use crate::runtime::memory::Remember as _;
@@ -276,8 +277,9 @@ impl<'a> PreferencesPage<'a> {
 struct PageEntry {
     id: String,
     title: Label,
-    dimmed: bool,
+    /// Drawn before the title.
     icon: Option<IconId>,
+    dimmed: bool,
 }
 
 /// A group of the shown page: its title and the rows the search keeps.
@@ -329,11 +331,12 @@ fn snapshot<H: PreferencesModel + ?Sized>(host: &H, matcher: &Matcher, selected:
         .iter()
         .map(|l| {
             let page = &pages[l.index];
+            let icon = if spacious { host.page_icon(page.id) } else { None };
             PageEntry {
                 id: page.id.to_owned(),
                 title: Label::from(page.title.to_owned()),
+                icon: icon.or_else(|| page.icon.clone()),
                 dimmed: l.dimmed,
-                icon: if spacious { host.page_icon(page.id) } else { None },
             }
         })
         .collect();
@@ -510,14 +513,13 @@ fn show_body<H: PreferencesModel + ?Sized>(
     let picked = sections.show(
         ui,
         |key| {
-            let Some(entry) = snap.list.iter().find(|entry| entry.id == *key) else {
-                return ListRow::new(Label::default());
+            let entry = snap.list.iter().find(|entry| entry.id == *key);
+            let row = ListRow::new(entry.map_or_else(Label::default, |entry| entry.title.clone()));
+            let row = match entry.and_then(|entry| entry.icon.clone()) {
+                Some(icon) => row.icon(IconSpec::svg(icon)),
+                None => row,
             };
-            let mut row = ListRow::new(entry.title.clone());
-            if let Some(icon) = &entry.icon {
-                row = row.icon(icon.clone().into());
-            }
-            if entry.dimmed { row.ink(RowInk::Dimmed) } else { row }
+            if entry.is_some_and(|entry| entry.dimmed) { row.ink(RowInk::Dimmed) } else { row }
         },
         |ui| match &snap.shown {
             Some(page) => show_page(ui, host, page, snap.searching, look, out),

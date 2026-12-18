@@ -44,15 +44,15 @@ mod store;
 
 pub use collection::{FontCollectionError, encode_font_collection};
 pub use index::{
-    Axis, Face, Family, FontFile, FontSource, GOOGLE_FONTS, Index, IndexError, Instance, LICENSES, Language, LicenseFile, MAJOR_VERSION,
-    MAX_FILE_BYTES, MAX_INDEX_BYTES, MAX_LICENSE_BYTES, Sample, Script, SourceProblem, Unavailable, parse_style,
+    ArchiveMember, Axis, Face, Family, FontFile, FontSource, GOOGLE_FONTS, Index, IndexError, Instance, LICENSES, Language, LicenseFile,
+    MAJOR_VERSION, MAX_ARCHIVE_BYTES, MAX_FILE_BYTES, MAX_INDEX_BYTES, MAX_LICENSE_BYTES, Sample, Script, SourceProblem, Unavailable, parse_style,
 };
 pub use pin::{IndexPin, PINNED_INDEX};
 pub use preflight::{FontBinaryFormat, FontPreflight, FontPreflightError, preflight_font};
 pub use service::{Conflict, LegalText, PREVIEW_SERVICE_ENV, PreviewServiceSource, PreviewStore};
 pub use sources::{SourceEntry, SourcesFile};
 pub use verify::{VerifyError, is_font, sha256_hex, verify_face, verify_font};
-pub use webfont::{Woff2DecodeError, WoffDecodeError, decode_woff, decode_woff2};
+pub use webfont::{Woff2BoundedDecodeError, Woff2DecodeError, WoffDecodeError, decode_woff, decode_woff2, decode_woff2_bounded};
 
 /// A source the user added: an index file at an https URL, never curated. Plain data, so it builds on every target
 /// for the interfaces that list the sources.

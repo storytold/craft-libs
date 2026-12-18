@@ -735,6 +735,15 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
         self
     }
 
+    /// Leaving the field with text that is no number keeps that text, marked invalid ([`NumberOutput::invalid`] stays
+    /// set), and the value the field last gave, instead of putting the value back (`TextOptions::keeps_rejected`), as
+    /// [`TextField::keeps_rejected`](crate::text::TextField::keeps_rejected) does. Escape still puts the value back.
+    #[must_use]
+    pub fn keeps_rejected(mut self) -> Self {
+        self.options.keeps_rejected = true;
+        self
+    }
+
     /// Text that is no number is an invalid entry in [`NumberOutput::invalid_entry`]: the field lets go of it when
     /// focus leaves it or Enter commits it, so the value goes back.
     #[must_use]
@@ -1688,12 +1697,8 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
     fn scrub(&self) -> Option<Scrub<V>> {
         let rule = self.rule();
         let step = self.scrub_step.filter(|step| step.is_finite() && *step > 0.0).unwrap_or(rule.step);
-        let drag = ValueDrag::relative(step, rule.bounds())
-            .warp(true)
-            .hide_cursor(true)
-            .coarse(LARGE_STEPS)
-            .fine(1.0 / LARGE_STEPS)
-            .modifiers(self.pointer_modifiers);
+        let drag =
+            ValueDrag::relative(step, rule.bounds()).hold_pointer(true).coarse(LARGE_STEPS).fine(1.0 / LARGE_STEPS).modifiers(self.pointer_modifiers);
         // Rounded to the field's decimals, and to the step's where the step needs more, so a scrubbed value carries no
         // float noise and keeps the step's precision even where the field shows fewer decimals: a field of hundredths
         // that shows no decimals still moves by a hundredth, not by nothing. The step is not a grid here: an Alt drag
@@ -1956,8 +1961,20 @@ impl<V: NumberValue + 'static> Component for NumberField<'_, V> {
         {
             unit.paint(ui, *at, cx.resolve(&cx.style.unit.color), self.options.role);
         }
-        for (adornment, at) in [self.steps_at(&placed), self.leading_at(&placed, false)].into_iter().flatten() {
-            adornment.paint(ui, at, cx.resolve(&cx.style.handle), self.options.role);
+        let handle = cx.resolve(&cx.style.handle);
+        // An inside glyph with a hue takes its ink against the field's fill; a disabled field keeps the disabled handle.
+        let glyph = match cx.env.inside_label().and_then(|inside| inside.hue()).filter(|_| cx.resolved.enabled) {
+            Some(hue) => {
+                let on = Rgba::from(cx.resolve(&cx.style.surface.fill).egui());
+                ui.with_style(cx.resolved.variant, |scx| scx.hue_ink(hue, on))
+            }
+            None => handle,
+        };
+        if let Some((strip, at)) = self.steps_at(&placed) {
+            strip.paint(ui, at, handle, self.options.role);
+        }
+        if let Some((label, at)) = self.leading_at(&placed, false) {
+            label.paint(ui, at, glyph, self.options.role);
         }
         for (key, name) in chevrons {
             ui.face(key, IconButton::new(crate::controls::disclosure::DisclosureGlyph::dropdown_of(cx.env.get())).label(name));
