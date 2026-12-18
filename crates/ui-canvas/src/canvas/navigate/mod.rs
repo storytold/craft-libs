@@ -20,7 +20,7 @@ pub(crate) use autoscroll::{MiddleAutoscroll, paint_mark};
 pub use bar::{NavigateBar, NavigateBarOutput};
 pub use birds_eye::BirdsEyeView;
 pub use keys::PageKey;
-pub use options::{MiddleAutoscrollFeel, MiddleButton, NavigationOptions, WheelScheme};
+pub use options::{MiddleAutoscrollFeel, MiddleButton, MiddlePress, NavigationOptions, WheelScheme};
 pub use turn::{TurnAxis, wheel_turn};
 pub use wheel::{WheelAction, WheelInput, WheelNavigation};
 
@@ -114,6 +114,11 @@ impl PanRest {
 /// Flick panning: releasing a Hand drag (the selected Hand, the Space Hand or a middle-button drag) while the pointer
 /// still moves keeps the view gliding that way, slowing to a stop. A click, a new drag or a key stops it
 /// ([`stop`](Self::stop)). The Hand tool or the app keeps one per view.
+///
+/// The glide follows the reference application's, measured with its GPU canvas (photocraft#16007): the speed halves
+/// about every 0.33 s, so the glide runs on for about the release speed times 0.48 s, and a release at 5000 points per
+/// second stops after about 1.85 s. A pointer that rests before the release glides much less: after 0.1 s of rest
+/// only a small part of the glide is left, after 0.3 s none.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FlickPan {
     /// Recent drag steps: time, pass interval, delta.
@@ -125,14 +130,24 @@ pub struct FlickPan {
 }
 
 impl FlickPan {
-    /// Pointer movement this recent (seconds) sets the release velocity.
+    /// Pointer movement this long (seconds) before the last move sets the release velocity.
     const WINDOW: f64 = 0.08;
-    /// Time constant of the exponential friction (seconds).
-    const TAU: f32 = 0.18;
+    /// A release this soon (seconds) after the last move counts as one while moving: the release comes a pass or two
+    /// after the last move.
+    const GRACE: f64 = 0.05;
+    /// Time constant (seconds) with which a rest before the release takes speed out of the flick: the reference
+    /// application kept about an eighth of the glide after a 0.1 s rest and none after 0.3 s.
+    const STILL: f64 = 0.025;
+    /// Drag steps kept for the release: the window and the longest rest that can still glide.
+    const KEEP: f64 = 0.4;
+    /// Time constant of the exponential friction (seconds): the speed halves about every 0.33 s, as in the reference
+    /// application.
+    const TAU: f32 = 0.48;
     /// A release slower than this (points per second) does not glide.
     const MIN_START: f32 = 150.0;
-    /// The glide stops below this speed.
-    const MIN_SPEED: f32 = 15.0;
+    /// The glide stops below this speed: a release at 5000 points per second stops after about 1.85 s, as in the
+    /// reference application.
+    const MIN_SPEED: f32 = 100.0;
     /// Fastest glide; a glitchy delta cannot fling the view away.
     const MAX_SPEED: f32 = 6000.0;
 
@@ -151,7 +166,7 @@ impl FlickPan {
         if delta.is_finite() {
             self.samples.push((now, dt, delta));
         }
-        self.samples.retain(|sample| now - sample.0 <= Self::WINDOW);
+        self.samples.retain(|sample| now - sample.0 <= Self::KEEP);
     }
 
     /// The drag ended at `now`. With `enabled` (Enable Flick Panning) and a release still moving, a glide starts.
@@ -165,11 +180,15 @@ impl FlickPan {
         self.velocity = (enabled && v.length() >= Self::MIN_START).then_some(v);
     }
 
-    /// Pointer velocity over the last `WINDOW` seconds before `now`.
+    /// Pointer velocity over the `WINDOW` seconds up to the last move, less what a rest from that move to `now`
+    /// takes out of it.
     fn release_velocity(&self, now: f64) -> Vec2 {
+        let Some(&(moved_at, _, _)) = self.samples.iter().rev().find(|sample| sample.2 != Vec2::ZERO) else {
+            return Vec2::ZERO;
+        };
         let (mut moved, mut seconds) = (Vec2::ZERO, 0.0f32);
         for &(at, dt, delta) in &self.samples {
-            if now - at <= Self::WINDOW {
+            if at <= moved_at && moved_at - at <= Self::WINDOW {
                 moved += delta;
                 seconds += dt;
             }
@@ -177,7 +196,8 @@ impl FlickPan {
         if seconds <= 1e-4 {
             return Vec2::ZERO;
         }
-        let v = moved / seconds;
+        let rest = (now - moved_at - Self::GRACE).max(0.0);
+        let v = moved / seconds * (-rest / Self::STILL).exp() as f32;
         if !v.is_finite() {
             return Vec2::ZERO;
         }

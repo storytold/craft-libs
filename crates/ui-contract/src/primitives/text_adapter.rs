@@ -8,6 +8,7 @@ use crate::runtime::access::text::{Line, Run, Splice};
 use crate::runtime::egui::{clipboard, focus as egui_focus, input as egui_input, memory as egui_memory, repaint, text_edit};
 use crate::runtime::focus::{EditSet, KeepKeys, KeyUse};
 use crate::runtime::keys::{self, Intents};
+use crate::runtime::text_budget::utf16_insert;
 use crate::runtime::{commands, ime, wheel};
 use craft_behavior::{EditCommand, EditorInput, EscapeRule, Intent, NavMove, PartKey, TextPos};
 use craft_keymap::Mods;
@@ -140,6 +141,13 @@ pub(crate) struct TextState {
     /// The pass time the caret last moved or text was typed, for the blink.
     pub caret_moved: f64,
     pub focused: bool,
+    /// The component's value when the part took the focus (a `K::Value`), kept while it has the focus for
+    /// `TextOptions::restore_on_escape`: `None` until it is recorded, `Some(None)` when the part took the focus while
+    /// mixed (a value typed since is not one to put back).
+    pub at_focus: Option<Option<Arc<dyn Any + Send + Sync>>>,
+    /// Whether an Escape the adapter ended the edit with this pass puts back `at_focus`: off in a dialog that Escape
+    /// closes, on a disabled or read-only part, with `EscapeRule::Clear` or `EscapeRule::Keep`, and with `keep_on_escape`.
+    pub escape_restores: bool,
     pub completions: completion::Completions,
     /// The draft change `Cx::set_draft` asked for, applied at the start of the next pass.
     pub change: Option<DraftChange>,
@@ -241,6 +249,8 @@ pub(crate) struct AdapterIn<'a> {
     pub rect: Rect,
     pub shown: &'a str,
     pub options: &'a TextOptions,
+    pub arrow_only_step_separator: bool,
+    pub escape_leaves: bool,
     pub filter_draft: &'a dyn Fn(&str) -> String,
     /// Whether a typed key reaches the text (`Codec::takes_key`), for `TextOptions::refuse_keys`.
     pub takes_key: &'a dyn Fn(char) -> bool,
@@ -457,31 +467,34 @@ fn scroll_after(ui: &Ui, widget: Id, view: Rect, shown: &text_edit::Shown, ran: 
                 .gated(gated)
                 .notch(craft_behavior::WheelNotch::Points(line))
                 .room(craft_behavior::WheelRoom::new(egui::vec2(0.0, next), egui::vec2(0.0, max - next))),
+            Some(ui.clip_rect()),
         );
     }
 }
 
-/// Inserts `insert` over the selection `(a, b)` (characters) of `text`; returns the caret after it.
-fn replace(text: &mut String, selection: (usize, usize), insert: &str) -> usize {
+/// Inserts `insert` over the selection `(a, b)` (characters); returns the caret and accepted character count.
+fn replace(text: &mut String, selection: (usize, usize), insert: &str, max_utf16_units: Option<usize>) -> (usize, usize) {
     let len = text.chars().count();
     let (lo, hi) = (selection.0.min(selection.1).min(len), selection.0.max(selection.1).min(len));
     let (start, end) = (byte_of(text, lo), byte_of(text, hi));
+    let insert = utf16_insert(text, lo..hi, insert, max_utf16_units);
+    let inserted = insert.chars().count();
     text.replace_range(start..end, insert);
-    lo + insert.chars().count()
+    (lo + inserted, inserted)
 }
 
-/// Replaces `selection` (characters) of `text` with `insert` and puts the caret after it, in the widget as well.
-fn replace_selection(ctx: &Context, widget: Id, text: &mut String, selection: (usize, usize), insert: &str) {
-    let caret = replace(text, selection, insert);
+/// Replaces `selection` and moves the widget's caret after the accepted text; returns the accepted character count.
+fn replace_selection(ctx: &Context, widget: Id, text: &mut String, selection: (usize, usize), insert: &str, max_utf16_units: Option<usize>) -> usize {
+    let (caret, inserted) = replace(text, selection, insert, max_utf16_units);
     text_edit::select(ctx, widget, caret, caret);
+    inserted
 }
 
-/// `text` with the selection of the text widget `widget` replaced by `insert` as typed text replaces it, the caret put
-/// after it. A widget with no selection takes `insert` at the end of the text.
-pub(crate) fn replace_selected(ctx: &Context, widget: Id, text: &str, insert: &str) -> String {
+/// Replaces the widget's selection (or inserts at the end) with the accepted prefix of `insert`.
+pub(crate) fn replace_selected(ctx: &Context, widget: Id, text: &str, insert: &str, max_utf16_units: Option<usize>) -> String {
     let end = text.chars().count();
     let mut text = text.to_owned();
-    replace_selection(ctx, widget, &mut text, text_edit::selection(ctx, widget).unwrap_or((end, end)), insert);
+    replace_selection(ctx, widget, &mut text, text_edit::selection(ctx, widget).unwrap_or((end, end)), insert, max_utf16_units);
     text
 }
 
@@ -490,9 +503,11 @@ fn paste(input: &AdapterIn<'_>, state: &mut TextState, text: &mut String, widget
     let before = text.clone();
     let end = before.chars().count();
     let (lo, hi) = (a.min(b).min(end), a.max(b).min(end));
+    // A UTF-16 budget cuts the clipboard text first; the filter below only drops characters, so it stays within it.
+    let pasted = utf16_insert(&before, lo..hi, pasted, input.options.max_utf16_units);
     let inserted = pasted.chars().count();
     let Some(limit) = input.options.limit.filter(|&limit| end - (hi - lo) + inserted > limit) else {
-        replace_selection(input.ctx, widget, text, (lo, hi), pasted);
+        replace_selection(input.ctx, widget, text, (lo, hi), pasted, input.options.max_utf16_units);
         record_access_edits(input.ctx, input.id, state, &before, text, &[(lo, hi - lo, inserted)]);
         return;
     };
@@ -539,13 +554,15 @@ fn paste(input: &AdapterIn<'_>, state: &mut TextState, text: &mut String, widget
     record_access_edits(input.ctx, input.id, state, &before, text, &changes);
 }
 
-/// Applies the IME engine's edits to the draft, recording changes in displayed-text coordinates.
+/// Applies the IME engine's edits to the draft, recording changes in displayed-text coordinates. Committed text
+/// takes only what the UTF-16 budget `max_utf16_units` leaves room for, and its change records that much.
 pub(crate) fn apply_ime(
     ctx: &Context,
     state: &mut TextState,
     text: &mut String,
     widget: Id,
     edits: Vec<EditorInput>,
+    max_utf16_units: Option<usize>,
     changes: &mut Vec<Splice>,
 ) -> bool {
     let mut changed = false;
@@ -574,13 +591,20 @@ pub(crate) fn apply_ime(
             EditorInput::Text(typed) => {
                 let preedit = state.preedit.take();
                 let at = preedit.as_ref().map_or_else(|| selection(text), |p| (p.at, p.at));
-                if preedit.as_ref().is_none_or(|p| p.text != typed.as_ref()) {
-                    let end = text.chars().count();
-                    let (lo, hi) = (at.0.min(at.1).min(end), at.0.max(at.1).min(end));
-                    let removed = preedit.as_ref().map_or(hi - lo, |p| p.text.chars().count());
-                    changes.push(Splice::replacement(lo, removed, typed.chars().count()));
+                let end = text.chars().count();
+                let (lo, hi) = (at.0.min(at.1).min(end), at.0.max(at.1).min(end));
+                let accepted = utf16_insert(text, lo..hi, &typed, max_utf16_units);
+                let inserted = accepted.chars().count();
+                let removed = preedit.as_ref().map_or(hi - lo, |p| p.text.chars().count());
+                match preedit.as_ref().map(|p| p.text.as_str()) {
+                    // The composing text shown is committed as it stands.
+                    Some(marked) if marked == accepted => {}
+                    // An identical commit cut by the budget keeps its displayed prefix. Only the removed suffix shifts
+                    // reported selections, including selections inside that retained prefix.
+                    Some(marked) if marked == &*typed => changes.push(Splice::replacement(lo + inserted, removed.saturating_sub(inserted), 0)),
+                    _ => changes.push(Splice::replacement(lo, removed, inserted)),
                 }
-                replace_selection(ctx, widget, text, at, &typed);
+                replace_selection(ctx, widget, text, at, &typed, max_utf16_units);
                 changed = true;
             }
             // The input method deletes around the caret, or around the marked text while it composes: the characters the
@@ -658,11 +682,11 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
     let selection = |text: &str| text_edit::selection(ctx, widget).unwrap_or((text.chars().count(), text.chars().count()));
     if let Some(preedit) = ime::take_leaving(ctx, widget).filter(|preedit| !preedit.is_empty()) {
         let at = state.preedit.take().map_or_else(|| text.chars().count(), |p| p.at);
-        replace_selection(ctx, widget, text, (at, at), &preedit);
+        replace_selection(ctx, widget, text, (at, at), &preedit, input.options.max_utf16_units);
         changed = true;
     }
     if let Some(insert) = &input.options.replace_selection {
-        replace_selection(ctx, widget, text, selection(text), insert);
+        replace_selection(ctx, widget, text, selection(text), insert, input.options.max_utf16_units);
         changed = true;
     }
     let edits = ime::take(ctx, widget, input.read_only);
@@ -673,7 +697,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
     let report = (!edits.is_empty()).then(|| crate::runtime::access::text::reported(ctx, crate::runtime::egui::access::node_key(input.id))).flatten();
     let before = report.as_ref().map(|_| displayed_text(text, state.preedit.as_ref()));
     let mut splices = Vec::new();
-    changed |= apply_ime(ctx, state, text, widget, edits, &mut splices);
+    changed |= apply_ime(ctx, state, text, widget, edits, input.options.max_utf16_units, &mut splices);
     if let (Some(report), Some(before)) = (report, before)
         && !splices.is_empty()
     {
@@ -692,7 +716,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
                     let (lo, hi) = (a.min(b), a.max(b));
                     clipboard::copy_text(ctx, text[byte_of(text, lo)..byte_of(text, hi)].to_owned());
                     let before = text.clone();
-                    replace_selection(ctx, widget, text, (lo, hi), "");
+                    replace_selection(ctx, widget, text, (lo, hi), "", input.options.max_utf16_units);
                     record_access_edits(ctx, input.id, state, &before, text, &[(lo, hi - lo, 0)]);
                     changed = true;
                 }
@@ -700,7 +724,7 @@ fn apply(input: &mut AdapterIn<'_>, state: &mut TextState, text: &mut String, wi
             EditCommand::Delete => {
                 let (a, b) = selection(text);
                 if a != b {
-                    replace_selection(ctx, widget, text, (a.min(b), a.max(b)), "");
+                    replace_selection(ctx, widget, text, (a.min(b), a.max(b)), "", input.options.max_utf16_units);
                     changed = true;
                 }
             }
@@ -895,7 +919,10 @@ fn handle_escape(state: &mut TextState, input: &mut AdapterIn<'_>, base: &str, w
     let clear = input.options.escape == EscapeRule::Clear;
     let keep = input.options.escape == EscapeRule::Keep;
     let keep_on_escape = input.options.keep_on_escape && !clear && input.enabled && !input.read_only;
+    // A dialog whose fields Escape leaves first (`FocusPolicy::escape_leaves_fields`) leaves its fields' Escape to them.
+    let dialog_leaves = focused_before && crate::runtime::focus::escape_leaves_dialog_fields(ctx);
     let closes_dialog = focused_before
+        && !dialog_leaves
         && !keep_on_escape
         && state.preedit.is_none()
         && !clear
@@ -909,12 +936,40 @@ fn handle_escape(state: &mut TextState, input: &mut AdapterIn<'_>, base: &str, w
     }
     let draft_takes = state.draft.is_some() && !dialog_escape && !(focused_before && keys::focus_in_modal_dialog(ctx));
     // With `RootEnv::escape_leaves_fields` a field takes Escape with nothing to revert too, and gives up the focus;
-    // A dialog reached by Escape keeps the field's focus, whether modal or modeless.
-    let in_closing_dialog = focused_before && crate::runtime::focus::escape_reaches_dialog(ctx);
-    let leaves = !clear && !in_closing_dialog && (keep || input.options.enter_leaves || crate::runtime::env::Env::of(input.ui).escape_leaves_fields);
+    // A dialog reached by Escape keeps the field's focus, whether modal or modeless. A dialog that opts in
+    // (`FocusPolicy::escape_leaves_fields`) has its fields leave on Escape whatever the root says.
+    let in_closing_dialog = focused_before && !dialog_leaves && crate::runtime::focus::escape_reaches_dialog(ctx);
+    let leaves = !clear
+        && !in_closing_dialog
+        && (dialog_leaves
+            || keep
+            || input.options.enter_leaves
+            || (input.escape_leaves && input.enabled && !input.read_only && state.preedit.is_none())
+            || crate::runtime::env::Env::of(input.ui).escape_leaves_fields);
+    // A part that restores its value on Escape takes Escape with nothing typed too (after steps), and leaves.
+    let restores = input.options.restore_on_escape && !clear && !keep && !keep_on_escape && !in_closing_dialog && input.enabled && !input.read_only;
+    state.escape_restores = restores;
+    let leaves = leaves || restores;
     let takes_escape =
         keep_on_escape || if clear { !base.is_empty() || state.preedit.is_some() } else { draft_takes || state.preedit.is_some() || leaves };
     let list_first = input.list_open && !clear;
+    // An opted-in field (`text_escape_leaves`) leaves the Escape to its open list, which closes on it, and gives up the
+    // focus on the same press, dropping its typing (committing it under `EscapeRule::Keep`).
+    if list_first
+        && input.escape_leaves
+        && input.enabled
+        && !input.read_only
+        && !in_closing_dialog
+        && focused_before
+        && !state.completions.open
+        && state.preedit.is_none()
+        && input.intents.untaken(&Intent::Cancel)
+    {
+        if state.draft.is_some() {
+            state.end = Some(if keep { End::Blur } else { End::Escape });
+        }
+        crate::runtime::focus::apply(ctx, vec![crate::runtime::focus::Act::Surrender(widget)]);
+    }
     if focused_before && takes_escape && !state.completions.open && !list_first && input.intents.take(Intent::Cancel) {
         // Escape over a composition alone ends the composition and leaves the text.
         if state.draft.is_some() || state.preedit.is_none() {
@@ -951,13 +1006,13 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     if let Some((range, insert)) = state.completions.take(&base) {
         let chars = |byte: usize| base.get(..byte).map_or_else(|| base.chars().count(), |head| head.chars().count());
         let selection = (chars(range.start), chars(range.end));
-        replace_selection(ctx, widget, &mut base, selection, &insert);
+        replace_selection(ctx, widget, &mut base, selection, &insert, input.options.max_utf16_units);
         edited = true;
     }
     match state.change.take() {
         Some(DraftChange::Text(text)) => {
             let all = (0, base.chars().count());
-            replace_selection(ctx, widget, &mut base, all, &text);
+            replace_selection(ctx, widget, &mut base, all, &text, input.options.max_utf16_units);
             edited = true;
         }
         Some(DraftChange::Revert) => state.end = Some(End::Revert),
@@ -1025,9 +1080,8 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         super::text::line_baseline(ctx, &text_env, input.options.role, input.rect.center().y)
     });
     let before_widget = display.clone();
-    // A part with nothing going on is drawn without running egui's widget: no focus this pass or the last, no draft,
-    // composition, edit or selection set this pass, no press on it, and no AccessKit nodes to build.
-    let idle = !focused_before
+    // A single line no one was editing: no focus last pass, no draft, composition, edit or selection set this pass.
+    let quiet = !multiline
         && !state.focused
         && !input.held
         && !input.keeps_selection
@@ -1035,10 +1089,22 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         && state.preedit.is_none()
         && state.end.is_none()
         && !edited
-        && !input.selected
-        && input.press.is_none()
-        && !multiline
-        && !crate::runtime::egui::access::builds_nodes(ctx);
+        && !input.selected;
+    // A part with nothing going on is drawn without running egui's widget: quiet, no focus this pass, no press on it,
+    // and no AccessKit nodes to build.
+    let idle = quiet && !focused_before && input.press.is_none() && !crate::runtime::egui::access::builds_nodes(ctx);
+    // A quiet line is cut where its options say; editing shows the whole text. Unlike `idle`, this holds while
+    // AccessKit builds nodes, so a screen reader's user sees the same line as everyone else.
+    // PLAN: the pass of a press on the text keeps the cut, though the review's gate leaves it out: the whole line,
+    // not yet scrolled, would put the caret under the pointer near its start. The widget maps the caret it places on
+    // the cut line to the same character of the whole text.
+    let pressed_on_text = input.press.is_some_and(|at| input.rect.contains(at));
+    let cut = (quiet && (!focused_before || pressed_on_text)).then_some(input.options.elide).filter(|wrap| super::text::cuts_line(*wrap));
+    let cut_line = cut.map(|wrap| {
+        move |job: &egui::text::LayoutJob, width: f32, rtl: bool, lay: &dyn Fn(egui::text::LayoutJob) -> Arc<egui::Galley>| {
+            super::text::cut_line_job(job, wrap, width, rtl, lay)
+        }
+    });
     let edit = text_edit::Edit {
         id: widget,
         rect: input.rect,
@@ -1060,6 +1126,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         ink: input.ink,
         filter,
         char_limit: input.options.limit,
+        max_utf16_units: input.options.max_utf16_units,
         preedit: preedit.clone(),
         rtl: input.rtl,
         centred: input.options.centred,
@@ -1071,6 +1138,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         scroll,
         line_break: self::line_break(input.options.submit_key),
         colors: input.options.color_ranges.as_deref(),
+        cut: cut_line.as_ref().map(|cut| cut as text_edit::LineCut<'_>),
         idle,
     };
     // A secondary press inside the selection keeps the selection for the edit menu it opens, as native fields do.
@@ -1129,6 +1197,8 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     // Alt+Down arrives as Open, so it does not count as a value step.
     let key_steps = || {
         egui_input::step_key_pressed(ctx)
+            && (!input.arrow_only_step_separator
+                || input.intents.clone().take_move_where(|mv, _| matches!(mv, NavMove::Up | NavMove::Down)).is_some())
             && (input.options.steps_value
                 || (input.options.commit_before_step
                     && input
@@ -1155,8 +1225,10 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
                 std::iter::from_fn(|| intents.take_keyed_move()).any(|(mv, _, keyed)| !keyed && matches!(mv, NavMove::Forward | NavMove::Back))
             })
     };
+    // A field that steps its draft itself (`steps_draft`) keeps the draft unapplied under every step source.
     let stepped = shown.focused
         && !input.read_only
+        && !input.options.steps_draft
         && !input.options.multiline()
         && state.preedit.is_none()
         && state.draft.is_some()
@@ -1185,7 +1257,9 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     }
     state.focused = shown.focused || input.held;
     let full = display;
-    let layout = TextLayout::new(shown.galley, false, full);
+    // A cut line keeps the whole text as the layout's full text, which the field's access value reads.
+    let layout = TextLayout::new(shown.galley, shown.elided, full);
+    super::text::note_painted(ctx, input.ui.layer_id(), &layout);
     let baseline = (!layout.full().is_empty()).then_some(shown.galley_pos.y + layout.first_baseline);
     AdapterOut { layout, selection, focused: shown.focused, tab, clicked: shown.clicked, baseline, line_break, origin: shown.galley_pos }
 }
@@ -1249,6 +1323,7 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) -> Option<crate
             ink,
             filter: egui_focus::event_filter(keep, false),
             char_limit: None,
+            max_utf16_units: None,
             preedit: None,
             rtl: false,
             centred: false,
@@ -1260,6 +1335,7 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) -> Option<crate
             scroll: 0.0,
             line_break: line_break(SubmitKey::default()),
             colors: None,
+            cut: None,
             idle: false,
         },
     );

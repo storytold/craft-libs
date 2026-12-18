@@ -56,6 +56,7 @@ craft-review = { workspace = true, optional = true }
 craft-table = { workspace = true, optional = true }
 craft-text = { workspace = true, optional = true }
 craft-timeline = { workspace = true, optional = true }
+craft-theme-automation = { workspace = true, optional = true }
 craft-theme-editor = { workspace = true, optional = true }
 craft-theme-store = { workspace = true, optional = true }
 craft-update = { workspace = true, optional = true }
@@ -245,6 +246,7 @@ craft-embroidery = { workspace = true, optional = true }
 craft-raster3d = { workspace = true, optional = true }
 craft-media-catalog = { workspace = true, optional = true }
 craft-tablet = { workspace = true, optional = true }
+craft-fill-blend = { workspace = true, optional = true }
 craft-crop-geom = { workspace = true, optional = true }
 craft-pathops = { workspace = true, optional = true }
 craft-trace = { workspace = true, optional = true }
@@ -253,6 +255,10 @@ craft-nest = { workspace = true, optional = true }
 craft-naming = { workspace = true, optional = true }
 craft-preview-policy = { workspace = true, optional = true }
 craft-font-features = { workspace = true, optional = true }
+craft-insv = { workspace = true, optional = true }
+craft-objects = { workspace = true, optional = true }
+craft-font-info = { workspace = true, optional = true }
+craft-publish = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -273,7 +279,6 @@ ui = [
     "craft-review?/ui",
     "craft-table?/ui",
     "craft-text?/ui",
-    "craft-theme-store?/ui",
     "craft-timeline?/ui",
     "craft-update?/ui",
     "craft-window?/ui",
@@ -296,8 +301,6 @@ screen-testing = [
     "craft-review?/screen-testing",
     "craft-table?/screen-testing",
     "craft-text?/screen-testing",
-    "craft-theme-editor?/screen-testing",
-    "craft-theme-store?/screen-testing",
     "craft-timeline?/screen-testing",
     "craft-update?/screen-testing",
 ]
@@ -319,11 +322,10 @@ suite = [
     "craft-review?/suite",
     "craft-table?/suite",
     "craft-text?/suite",
-    "craft-theme-editor?/suite",
-    "craft-theme-store?/suite",
     "craft-timeline?/suite",
     "craft-update?/suite",
 ]
+js = ["craft-host/js", "craft-i18n/js", "craft-platform?/js"]
 aaf = ["dep:craft-aaf"]
 
 aep = ["dep:craft-aep"]
@@ -536,6 +538,9 @@ file-formats-svg = ["file-formats", "craft-file-formats/svg"]
 file-formats-xcf = ["file-formats", "craft-file-formats/xcf"]
 
 file-import = ["dep:craft-file-import"]
+file-import-heif = ["file-import", "craft-file-import/heif"]
+
+fill-blend = ["dep:craft-fill-blend"]
 
 flags = ["dep:craft-flags"]
 
@@ -546,7 +551,10 @@ font-catalog-system = ["font-catalog", "craft-font-catalog/system"]
 
 font-features = ["dep:craft-font-features"]
 
+font-info = ["dep:craft-font-info"]
+
 font-manager = ["dep:craft-font-manager"]
+font-manager-subset = ["font-manager", "craft-font-manager/subset"]
 
 font-os-windows = ["dep:craft-font-os-windows"]
 font-os-windows-test-support = ["font-os-windows", "craft-font-os-windows/test-support"]
@@ -654,6 +662,8 @@ imaging = ["dep:craft-imaging", "color-ui", "develop-model", "keymap"]
 
 indd = ["dep:craft-indd"]
 
+insv = ["dep:craft-insv"]
+
 ipc = ["dep:craft-ipc"]
 
 ipp = ["dep:craft-ipp"]
@@ -754,6 +764,8 @@ nest-voxel = ["nest", "craft-nest/voxel"]
 
 nightly = ["dep:craft-nightly"]
 
+objects = ["dep:craft-objects"]
+
 odf = ["dep:craft-odf"]
 odf-text = ["odf", "craft-odf/text"]
 
@@ -819,7 +831,6 @@ platform-browser = ["platform", "craft-platform/browser"]
 platform-clipboard = ["platform", "craft-platform/clipboard"]
 platform-clipboard-system = ["platform", "craft-platform/clipboard-system"]
 platform-diagnostics = ["platform", "craft-platform/diagnostics"]
-platform-pointer = ["platform", "craft-platform/pointer"]
 platform-screen = ["platform", "craft-platform/screen"]
 platform-testing = ["platform", "craft-platform/testing"]
 platform-trash = ["platform", "craft-platform/trash"]
@@ -867,6 +878,9 @@ psd-testgen = ["psd", "craft-psd/testgen"]
 pst = ["dep:craft-pst"]
 pst-test-support = ["pst", "craft-pst/test-support"]
 pst-test-writer = ["pst", "craft-pst/test-writer"]
+
+publish = ["dep:craft-publish"]
+publish-net = ["publish", "craft-publish/net"]
 
 quit = ["dep:craft-quit"]
 
@@ -996,7 +1010,11 @@ texture-tiff = ["texture", "craft-texture/tiff"]
 
 tga = ["dep:craft-tga"]
 
+theme-automation = ["dep:craft-theme-automation"]
+theme-automation-mcp = ["theme-automation", "craft-theme-automation/mcp"]
+
 theme-editor = ["dep:craft-theme-editor"]
+theme-editor-drafts = ["theme-editor", "craft-theme-editor/drafts"]
 
 theme-store = ["dep:craft-theme-store"]
 
@@ -1045,6 +1063,8 @@ video-av1-encode = ["video", "craft-video/av1-encode"]
 video-av1-large-encode = ["video", "craft-video/av1-large-encode"]
 video-bink = ["video", "craft-video/bink"]
 video-bink-decode = ["video", "craft-video/bink-decode"]
+video-cinepak = ["video", "craft-video/cinepak"]
+video-cinepak-decode = ["video", "craft-video/cinepak-decode"]
 video-dnx = ["video", "craft-video/dnx"]
 video-dv = ["video", "craft-video/dv"]
 video-dv-decode = ["video", "craft-video/dv-decode"]

@@ -5,6 +5,7 @@ use craft_behavior::{EditEvent, GesturePhase, IconId};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, LabelScheme, Role};
 use craft_ui::dialog::DialogHost;
+use craft_ui::form::AfterSlider;
 use craft_ui::list::ThumbAspect;
 use craft_ui::patterns::blend_keys::{BlendKeyEntry, BlendShortcut};
 use craft_ui::patterns::form_dialogs::{
@@ -663,6 +664,30 @@ fn a_range_row_moves_and_snaps_by_its_step() {
     assert_eq!(Param::new("on", "On", ParamKind::bool(false)).step(0.5), Param::new("on", "On", ParamKind::bool(false)), "other kinds are unchanged");
 }
 
+/// A range row's slider keeps focus after a click unless the rows opt in with `after_slider`, which hands it to the row's
+/// number field.
+#[trial]
+fn a_range_row_hands_focus_to_its_number_field_only_when_the_rows_opt_in() {
+    for opt_in in [false, true] {
+        let params = vec![Param::new("gain", "Gain", ParamKind::range(-30.0, 30.0, 0.0, SliderScale::Linear))];
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let shown = values.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut fields = shown.borrow_mut();
+            let rows = ParamRows::new("Form", &params, Bind::bound(&mut *fields));
+            let rows = if opt_in { rows.after_slider(AfterSlider::FocusNumber) } else { rows };
+            let _ = rows.show(ui);
+        });
+        fixture.settle();
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider");
+        fixture.click_at(slider.center()).settle();
+        let tree = fixture.tree();
+        let focused = tree.role_of(tree.focused_key());
+        let expected = if opt_in { Role::SPIN_BUTTON } else { Role::SLIDER };
+        assert_eq!(focused, Some(expected), "focus after a click on the track (opted in: {opt_in})");
+    }
+}
+
 /// A whole-percent popup-slider row that steps from typed text (`step_from_typed`, photocraft#19641): Up over a typed,
 /// uncommitted number steps from it rather than from the value committed before, over an empty field from blank, and
 /// over text that is no number from the committed value; after each step the whole text is selected, so the next
@@ -1099,6 +1124,37 @@ fn a_read_only_row_shows_its_text_and_keeps_no_value() {
     assert!(!values.borrow().contains("make"), "the row keeps no value");
 }
 
+/// An unlisted mode keeps its stored value until a listed mode is actually chosen, even when
+/// the readable fallback already shows that listed mode's label.
+#[trial]
+fn a_blend_row_can_label_an_unlisted_mode_without_picking_it() {
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let shown = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let modes = vec![
+            (BlendKeyEntry::new("normal".to_owned(), BlendShortcut::Normal), "Normal".into()),
+            (BlendKeyEntry::new("multiply".to_owned(), BlendShortcut::Multiply), "Multiply".into()),
+        ];
+        let kind = ParamKind::blend_with_unlisted_label(modes, Some("historical-mode".into()), "Normal");
+        let params = vec![Param::new("mode", "Mode", kind)];
+        let _ = ParamRows::new("Effect", &params, Bind::bound(&mut *shown.borrow_mut())).show(ui);
+    });
+    fixture.room(Vec2::new(800.0, 600.0)).settle();
+    assert_eq!(values.borrow().text("mode"), Some("historical-mode"), "idle preserves the unlisted stored mode");
+    assert!(fixture.texts().iter().any(|run| run.text == "Normal"), "the readable fallback is shown");
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the blend field");
+    fixture.click(&field).settle();
+    let options = fixture.by_role(Role::LIST_BOX_OPTION);
+    assert_eq!(options.len(), 2, "the stored value adds no popup option");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(values.borrow().text("mode"), Some("historical-mode"), "cancel preserves the stored mode");
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the blend field");
+    fixture.click(&field).settle();
+    let normal = fixture.by_label("Normal").expect("the actual Normal option");
+    fixture.click(&normal).settle();
+    assert_eq!(values.borrow().text("mode"), Some("normal"), "an explicit same-label pick repairs the stored mode");
+}
+
 /// The blend keys work inside the dialog's modal layer, on the first Blend row only: Shift+= steps to the next mode,
 /// Shift+Alt+M picks Multiply, and a second Blend row does not move.
 #[trial]
@@ -1168,7 +1224,7 @@ fn a_full_width_preview_fits_beside_its_name_field() {
     let choices = vec![
         Param::custom("preview", Label::Empty, |ui, _, _| {
             let render = || egui::ColorImage::filled([64, 64], Color32::BLACK);
-            Picture::new("Shape preview", 0, &render).extent(PictureSize::Sample(ThumbSize::Large)).checker(false).show(ui)
+            Picture::new("Shape preview", 0, render).extent(PictureSize::Sample(ThumbSize::Large)).checker(false).show(ui)
         })
         .full_width()
         .beside_next(),
@@ -2084,6 +2140,23 @@ fn a_disabled_row_shows_its_disabled_value_and_keeps_its_own() {
     assert_eq!(ink(&fixture), Some(craft_behavior::Mixed::Same(false)), "enabled, it shows its own value again");
 }
 
+#[trial]
+fn whole_popup_arrow_steps_stay_inside_whole_bounds_and_recover_from_fractional_values() {
+    for (whole, start, key, expected) in
+        [(true, 4.0, Key::ArrowUp, 4.0), (true, 4.8, Key::ArrowDown, 4.0), (true, 1.0, Key::ArrowDown, 1.0), (false, 4.79, Key::ArrowUp, 4.8)]
+    {
+        let row = Param::new("depth", "Depth", ParamKind::range(0.2, 4.8, start, SliderScale::Linear)).popup_slider();
+        let row = if whole { row.whole_only() } else { row };
+        let values = Rc::new(RefCell::new(DialogFields::from_pairs([("depth", FieldValue::Number(start))])));
+        let mut fixture = rows(vec![row], &values);
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+        fixture.click(&field).settle();
+        fixture.key(key, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("depth"), Some(expected), "{key:?} from {start}, whole={whole}");
+    }
+}
+
 // A length row reads typed text with the row's codec when it has one, as a plain number row does.
 #[trial]
 fn a_length_row_reads_with_its_codec() {
@@ -2180,6 +2253,108 @@ fn a_length_range_row_steps_and_snaps_its_field_by_the_set_step() {
         let typed = values.borrow().number("depth");
         assert!(typed.is_some_and(|points| (points - 144.0).abs() < 1e-6), "1.4 in snaps to 2 in, 144 pt, popup {popup}: {typed:?}");
     }
+}
+
+/// A whole-only popup row with lengths and no step of its own steps its field by one shown unit, not the length's
+/// fine step; a row that is not whole-only keeps the fine step.
+#[trial]
+fn a_whole_only_length_popup_row_steps_by_whole_shown_units() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
+    let up_from_two_inches = |whole: bool| {
+        let depth = Param::new("depth", "Depth", ParamKind::range(0.0, 720.0, 144.0, SliderScale::Linear)).length(lengths).popup_slider();
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("depth", FieldValue::Number(144.0));
+        let mut fixture = rows(vec![if whole { depth.whole_only() } else { depth }], &values);
+        fixture.room(Vec2::new(1280.0, 800.0)).settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        values.borrow().number("depth")
+    };
+    let whole = up_from_two_inches(true);
+    assert!(whole.is_some_and(|points| (points - 216.0).abs() < 1e-6), "2 in steps to 3 in, 216 pt: {whole:?}");
+    let fine = up_from_two_inches(false);
+    assert!(
+        fine.is_some_and(|points| (points - 144.0).abs() > 1e-6 && (points - 216.0).abs() > 1e-6),
+        "a row that is not whole-only steps finely: {fine:?}"
+    );
+}
+
+/// A whole-only popup length row keeps a set step only when it is whole in the shown unit: 36 pt is half an inch, so
+/// the field steps by one inch, while 144 pt is two inches and is kept.
+#[trial]
+fn a_whole_only_length_popup_row_ignores_a_step_that_is_a_fraction_of_the_shown_unit() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
+    let up_from_two_inches = |step: f64| {
+        let depth = Param::new("depth", "Depth", ParamKind::range(0.0, 720.0, 144.0, SliderScale::Linear))
+            .length(lengths)
+            .popup_slider()
+            .step(step)
+            .whole_only();
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("depth", FieldValue::Number(144.0));
+        let mut fixture = rows(vec![depth], &values);
+        fixture.room(Vec2::new(1280.0, 800.0)).settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        values.borrow().number("depth")
+    };
+    let half = up_from_two_inches(36.0);
+    assert!(half.is_some_and(|points| (points - 216.0).abs() < 1e-6), "a half-inch step is ignored, 2 in to 3 in: {half:?}");
+    let two = up_from_two_inches(144.0);
+    assert!(two.is_some_and(|points| (points - 288.0).abs() < 1e-6), "a two-inch step is kept, 2 in to 4 in: {two:?}");
+}
+
+/// A whole-only length popup row judges its set step in the shown unit: half an inch stored is 36 pt shown, a whole
+/// step, so ArrowUp moves by it and not by one point.
+#[trial]
+fn a_whole_only_length_popup_row_keeps_a_step_that_is_whole_in_the_shown_unit() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Inches, UnitKind::Points, 72.0);
+    let depth =
+        Param::new("depth", "Depth", ParamKind::range(0.0, 10.0, 2.0, SliderScale::Linear)).length(lengths).popup_slider().step(0.5).whole_only();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    values.borrow_mut().set("depth", FieldValue::Number(2.0));
+    let mut fixture = rows(vec![depth], &values);
+    fixture.room(Vec2::new(1280.0, 800.0)).settle();
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+    fixture.click(&field).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let after = values.borrow().number("depth");
+    assert!(after.is_some_and(|inches| (inches - 2.5).abs() <= 1e-6), "the step is 0.5 in (36 pt), not 1 pt: {after:?}");
+}
+
+/// A converted step that is whole only up to rounding error still counts: 25.4 cm is 9.999999999999998 in.
+#[trial]
+fn a_whole_only_length_popup_step_survives_coarse_stored_decimals() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Inches, UnitKind::Points, 72.0);
+    let depth =
+        Param::new("depth", "Depth", ParamKind::range(0.0, 10.0, 0.0, SliderScale::Linear)).length(lengths).popup_slider().decimals(1).whole_only();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    values.borrow_mut().set("depth", FieldValue::Number(0.0));
+    let mut fixture = rows(vec![depth], &values);
+    fixture.room(Vec2::new(1280.0, 800.0)).settle();
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+    fixture.click(&field).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let shown = values.borrow().number("depth").expect("the stepped length") * 72.0;
+    assert!((shown - 1.0).abs() < 1e-9, "the step stored one point: {shown}");
+}
+
+#[trial]
+fn a_whole_only_length_popup_row_keeps_a_step_that_is_whole_up_to_rounding() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Centimetres, UnitKind::Inches, 72.0);
+    let depth =
+        Param::new("depth", "Depth", ParamKind::range(0.0, 1000.0, 0.0, SliderScale::Linear)).length(lengths).popup_slider().step(25.4).whole_only();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    values.borrow_mut().set("depth", FieldValue::Number(0.0));
+    let mut fixture = rows(vec![depth], &values);
+    fixture.room(Vec2::new(1280.0, 800.0)).settle();
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+    fixture.click(&field).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let after = values.borrow().number("depth");
+    assert!(after.is_some_and(|cm| (cm - 25.4).abs() <= 1e-6), "the step is 25.4 cm (10 in), not 1 in: {after:?}");
 }
 
 /// A row marked `beside_previous` stands on the line of the row before it, where an unmarked one stands below.
@@ -2605,6 +2780,79 @@ fn a_colour_options_picker_opens_at_the_colour_the_resets_leave() {
     assert_eq!(again.color.map(|color| color.to_rgb_array()), Some([1.0, 0.0, 0.0]), "a repeat pick resets nothing");
 }
 
+/// Both text-row branches forward the insertion budget; a path answer is never cut into another filename.
+#[trial]
+fn text_row_utf16_budget_limits_ui_and_automation() {
+    for browse in [false, true] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = host.clone();
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        let id = host.borrow_mut().open(HostedParamDialog::new(fixture.ctx(), "utf16", DialogFields::new(), move |fields| {
+            let mut row = Param::new("name", "Name", ParamKind::text("")).max_utf16_units(6);
+            if browse {
+                row = row.browse(craft_ui::runtime::requests::PathKind::SaveFile);
+            }
+            ParamDialog::new("utf16", "UTF-16 name", vec![row]).values(Bind::bound(fields))
+        }));
+        fixture.settle();
+        let field = fixture.by_label("Name").expect("name field");
+        fixture.click(&field).type_text("😀😀😀Z").settle();
+        let fields = host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().clone();
+        assert_eq!(fields.text("name"), Some("😀😀😀"), "Browse: {browse}");
+        let ctx = fixture.ctx().clone();
+        assert!(host.borrow_mut().set_json_field(&ctx, id, "name", json!("😀😀😀Z")).is_err());
+        host.borrow_mut().set_json_field(&ctx, id, "name", json!("abcdef")).expect("six UTF-16 units");
+        if browse {
+            let picked = "folder/complete-file-name.pdf";
+            host.borrow_mut().get_mut_by_id::<HostedParamDialog>(id).expect("open").answer_path("name", picked.into());
+            fixture.settle();
+            let fields = host.borrow().get_by_id::<HostedParamDialog>(id).expect("open").fields().clone();
+            assert_eq!(fields.text("name"), Some(picked), "a host path must never be silently renamed by truncation");
+        }
+    }
+}
+
+/// A full Browse answer remains a path when the remembering form is reopened.
+#[trial]
+fn remembered_browse_text_preserves_full_paths_without_relaxing_automation() {
+    let row = Param::new("path", "Path", ParamKind::text("default"))
+        .browse(craft_ui::runtime::requests::PathKind::SaveFile)
+        .remember_text()
+        .max_chars(4)
+        .max_utf16_units(4);
+    let picked = "folder/😀-complete.pdf";
+    let mut values = DialogFields::new();
+    values.set("path", picked);
+    assert!(!row.accepts("path", &FieldValue::Text(picked.into())), "automation still rejects over-budget input");
+    let mut reopened = ParamDialog::remembered(std::slice::from_ref(&row), &values);
+    open_fields(std::slice::from_ref(&row), &mut reopened);
+    assert_eq!(reopened.text("path"), Some(picked));
+    values.set("path", true);
+    let mut reopened = ParamDialog::remembered(std::slice::from_ref(&row), &values);
+    open_fields(std::slice::from_ref(&row), &mut reopened);
+    assert_eq!(reopened.text("path"), Some("default"), "wrong types still use the default");
+    values.set("path", picked);
+    assert!(ParamDialog::remembered(&[row.not_remembered()], &values).get("path").is_none());
+    let plain = Param::new("path", "Path", ParamKind::text("default")).remember_text().max_utf16_units(4);
+    assert!(ParamDialog::remembered(&[plain], &values).get("path").is_none(), "ordinary limited text keeps its validation");
+}
+
+/// Scalar-only Browse rows keep their pre-existing character validation when remembering text.
+#[trial]
+fn scalar_only_remembered_browse_rows_keep_their_character_limit() {
+    let row =
+        Param::new("path", "Path", ParamKind::text("base")).browse(craft_ui::runtime::requests::PathKind::SaveFile).remember_text().max_chars(4);
+    for (text, accepted) in [("abcd", true), ("abcde", false), ("😀😀😀😀", true), ("😀😀😀😀😀", false)] {
+        let mut values = DialogFields::new();
+        values.set("path", text);
+        assert_eq!(row.accepts("path", &FieldValue::Text(text.into())), accepted);
+        let mut reopened = ParamDialog::remembered(std::slice::from_ref(&row), &values);
+        assert_eq!(reopened.text("path"), accepted.then_some(text), "remembered input: {text}");
+        open_fields(std::slice::from_ref(&row), &mut reopened);
+        assert_eq!(reopened.text("path"), Some(if accepted { text } else { "base" }));
+    }
+}
+
 /// The display-only limit must not rewrite legacy values, even if focus visits the field without an edit.
 #[trial]
 fn number_row_display_clamp_and_numeric_filter_are_opt_in() {
@@ -2628,6 +2876,32 @@ fn number_row_display_clamp_and_numeric_filter_are_opt_in() {
             assert_eq!(values.borrow().number("pixels"), Some(13.0));
         } else {
             assert_ne!(values.borrow().number("pixels"), Some(13.0), "ordinary number fields retain expression typing");
+        }
+    }
+}
+
+/// A letter-refusing number row keeps typed arithmetic and drops letters; a plain row keeps every character.
+#[trial]
+fn number_row_refuse_letters_keeps_arithmetic_operators() {
+    for opt_in in [false, true] {
+        for (typed, draft, expected) in [("100/2", "100/2", 50.0), ("10+5", "10+5", 15.0), ("3*4", "3*4", 12.0), ("1q0a0/2", "100/2", 50.0)] {
+            let values = Rc::new(RefCell::new(DialogFields::new()));
+            values.borrow_mut().set("opacity", 7.0);
+            let mut row = Param::new("opacity", "Opacity", ParamKind::number(Some(0.0), Some(1000.0), 1.0, 1.0, 0));
+            if opt_in {
+                row = row.refuse_letters();
+            }
+            let mut fixture = rows(vec![row, Param::new("next", "Next", ParamKind::bool(false))], &values);
+            let field = fixture.by_label("Opacity").expect("number field");
+            fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text(typed).settle();
+            let shown = fixture.tree().value_of(field.node).map(str::to_owned);
+            fixture.key(Key::Tab, Modifiers::NONE).settle();
+            if opt_in {
+                assert_eq!(shown.as_deref(), Some(draft), "letters are refused, operators kept: {typed:?}");
+                assert_eq!(values.borrow().number("opacity"), Some(expected), "{typed:?}");
+            } else {
+                assert_eq!(shown.as_deref(), Some(typed), "a plain row keeps every character: {typed:?}");
+            }
         }
     }
 }
@@ -2839,4 +3113,81 @@ fn choice_enter_policy_preserves_popup_escape_and_defers_closed_enter() {
     }
     // The new activation policy must preserve the form row's existing Escape writeback semantics.
     assert_eq!(cancelled[0], cancelled[1]);
+}
+
+/// The actual hosted range row forwards the dialog-only keyboard choice without changing sibling rows.
+#[trial]
+fn a_hosted_popup_range_forwards_dialog_step_keys() {
+    for opted_in in [false, true] {
+        let opacity = Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 51.0, SliderScale::Linear)).step(1.0).decimals(0).popup_slider();
+        let opacity = if opted_in { opacity.dialog_step_keys() } else { opacity };
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = host.clone();
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "dialog-step-keys", DialogFields::new(), move |fields| {
+            ParamDialog::new("dialog-step-keys", "Layer", vec![opacity.clone()]).values(Bind::bound(fields))
+        }));
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the actual hosted field");
+        fixture.click(&field).key(Key::ArrowUp, Modifiers::SHIFT).settle();
+        let number = || host.borrow().get_by_id::<HostedParamDialog>(id).expect("the form remains open").fields().number("opacity");
+        assert_eq!(number(), Some(if opted_in { 61.0 } else { 60.0 }));
+        fixture.key(Key::PageUp, Modifiers::NONE).settle();
+        assert_eq!(number(), Some(if opted_in { 61.0 } else { 70.0 }));
+    }
+}
+
+/// Raw Page presses must not finalize snap-typed text before the opted-in field ignores the move.
+#[trial]
+fn dialog_step_pages_leave_the_hosted_snap_typed_draft_pending() {
+    for opted_in in [false, true] {
+        let opacity = Param::new("opacity", "Opacity", ParamKind::range(0.0, 100.0, 51.0, SliderScale::Linear)).step(1.0).decimals(0).popup_slider();
+        let opacity = if opted_in { opacity.dialog_step_keys() } else { opacity };
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = host.clone();
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        let ctx = fixture.ctx().clone();
+        let id = host.borrow_mut().open(HostedParamDialog::new(&ctx, "pending-dialog-steps", DialogFields::new(), move |fields| {
+            ParamDialog::new("pending-dialog-steps", "Layer", vec![opacity.clone()])
+                .values(Bind::bound(fields))
+                .shaped(|dialog| dialog.close_on_enter(false))
+        }));
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the hosted snap-typed field");
+        fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("63.4").settle();
+        let number = || host.borrow().get_by_id::<HostedParamDialog>(id).expect("the form remains open").fields().number("opacity");
+        assert_eq!(number(), Some(51.0), "the initial draft is pending");
+        fixture.key(Key::PageUp, Modifiers::NONE).settle();
+        assert_eq!(number(), Some(if opted_in { 51.0 } else { 60.0 }));
+        if opted_in {
+            assert!(fixture.texts().iter().any(|text| text.text == "63.4"), "Page Up keeps the actual pending draft");
+        }
+        fixture.key(Key::PageDown, Modifiers::NONE).settle();
+        assert_eq!(number(), Some(if opted_in { 51.0 } else { 50.0 }));
+        if opted_in {
+            assert!(fixture.texts().iter().any(|text| text.text == "63.4"), "Page Down keeps the actual pending draft");
+            fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+            assert_eq!(number(), Some(64.0), "the intended arrow commits the rounded draft then steps");
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("63.4").key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(number(), Some(63.0), "Enter still commits the snap-typed draft");
+        }
+    }
+}
+#[trial]
+fn whole_popup_length_fallback_keeps_integer_storage() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Inches, UnitKind::Pixels, 0.0);
+    let depth = Param::new("depth", "Depth", ParamKind::range(0.0, 10.0, 2.0, SliderScale::Linear))
+        .length(lengths)
+        .popup_slider()
+        .decimals(0)
+        .step(1.0)
+        .whole_only();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(vec![depth], &values);
+    fixture.settle();
+    let field = fixture.by_label("Depth").expect("the length field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("3").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(values.borrow().get("depth"), Some(&FieldValue::Int(3)));
 }

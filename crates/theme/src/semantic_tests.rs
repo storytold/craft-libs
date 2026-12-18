@@ -15,6 +15,9 @@ fn theme(id: &str, neutral: &str, accent: &str, status: [&str; 4]) -> ThemeDef {
         id: ThemeId::parse(id).unwrap(),
         name: id.to_owned(),
         version: 1,
+        based_on: None,
+        author: None,
+        description: None,
         seeds: Seeds {
             neutral: hex(neutral),
             accent: hex(accent),
@@ -27,6 +30,7 @@ fn theme(id: &str, neutral: &str, accent: &str, status: [&str; 4]) -> ThemeDef {
         high_contrast: ModePins::default(),
         contrast_intent: ContrastIntent::Standard,
         icon_pack: None,
+        app_icons: None,
         apps: BTreeMap::new(),
     }
 }
@@ -129,19 +133,20 @@ fn spec_pairs() -> Vec<(T, T, f64, f64)> {
     p.push((T::TextOnInverse, T::SurfaceInverse, 4.5, 7.0));
     p.extend(CONTROL_BGS.map(|bg| (T::AccentText, bg, 4.5, 7.0)));
     p.push((T::AccentOnSoft, T::AccentSoft, 4.5, 7.0));
-    p.extend([T::AccentSolid, T::AccentHover, T::AccentPressed].map(|bg| (T::TextOnAccent, bg, 4.5, 7.0)));
-    p.extend([T::AccentStrong, T::AccentStrongHover, T::AccentStrongPressed].map(|bg| (T::TextOnStrong, bg, 4.5, 7.0)));
+    // The check, dash and dot marks are graphics: the non-text minimum.
+    p.extend([T::AccentIndicator, T::AccentIndicatorHover, T::AccentIndicatorPressed].map(|bg| (T::TextOnAccentIndicator, bg, 3.0, 4.5)));
+    p.extend([T::AccentFill, T::AccentFillHover, T::AccentFillPressed].map(|bg| (T::TextOnAccentFill, bg, 4.5, 7.0)));
     for (fg, bg, solids) in [
-        (T::StatusGoodFg, T::StatusGoodBg, [T::StatusGoodSolid, T::StatusGoodSolidHover, T::StatusGoodSolidPressed]),
-        (T::StatusWarnFg, T::StatusWarnBg, [T::StatusWarnSolid, T::StatusWarnSolidHover, T::StatusWarnSolidPressed]),
-        (T::StatusBadFg, T::StatusBadBg, [T::StatusBadSolid, T::StatusBadSolidHover, T::StatusBadSolidPressed]),
-        (T::StatusInfoFg, T::StatusInfoBg, [T::StatusInfoSolid, T::StatusInfoSolidHover, T::StatusInfoSolidPressed]),
+        (T::StatusGoodText, T::StatusGoodSoft, [T::StatusGoodSolid, T::StatusGoodSolidHover, T::StatusGoodSolidPressed]),
+        (T::StatusWarnText, T::StatusWarnSoft, [T::StatusWarnSolid, T::StatusWarnSolidHover, T::StatusWarnSolidPressed]),
+        (T::StatusBadText, T::StatusBadSoft, [T::StatusBadSolid, T::StatusBadSolidHover, T::StatusBadSolidPressed]),
+        (T::StatusInfoText, T::StatusInfoSoft, [T::StatusInfoSolid, T::StatusInfoSolidHover, T::StatusInfoSolidPressed]),
     ] {
         p.extend([T::SurfacePanel, T::SurfaceRaised, bg].map(|b| (fg, b, 4.5, 7.0)));
         p.extend(solids.map(|solid| (T::TextOnStatus, solid, 4.5, 7.0)));
     }
     p.extend([T::SurfaceBackground, T::SurfacePanel, T::SurfaceChrome, T::SurfaceRaised, T::SurfaceSunken].map(|bg| (T::LineFocus, bg, 3.0, 4.5)));
-    p.extend([T::SurfacePanel, T::SurfaceRaised, T::SurfaceSunken].map(|bg| (T::AccentSolid, bg, 3.0, 4.5)));
+    p.extend([T::SurfacePanel, T::SurfaceRaised, T::SurfaceSunken].map(|bg| (T::AccentIndicator, bg, 3.0, 4.5)));
     p
 }
 
@@ -166,6 +171,19 @@ fn assert_meets_spec(name: &str, r: &Resolved, contrast: Contrast) {
     }
     let ratio = contrast_ratio(t.color(T::OverlayHandleStroke), t.color(T::OverlayHandleFill));
     assert!(ratio >= min, "{name} {contrast:?}: overlay.handle_stroke on overlay.handle_fill is {ratio:.2}");
+}
+
+/// Every ink the variant table draws on a fill is a pair of the contrast pass at the text minimum, so the pass corrects
+/// it like any other text. A pair counts in either order: the neutral solid's panel-coloured text on the muted fill is
+/// the muted text on the panel.
+#[test]
+fn every_variant_pair_is_a_contrast_pair() {
+    use crate::values::{Bg, RULES, TEXT_MIN};
+    let measured =
+        |fg: T, bg: T| RULES.iter().any(|rule| (rule.standard, rule.high) == TEXT_MIN && rule.fgs.contains(&fg) && rule.bgs.contains(&Bg::Token(bg)));
+    for (ink, fill) in crate::variant::variant_pairs() {
+        assert!(measured(ink, fill) || measured(fill, ink), "{} on {} has no contrast rule", ink.path(), fill.path());
+    }
 }
 
 #[test]

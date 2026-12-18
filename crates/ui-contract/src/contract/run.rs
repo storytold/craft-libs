@@ -396,6 +396,7 @@ fn blank_core<'a>(
         command,
         state: StateSet::default(),
         stated: false,
+        on_look: false,
         parted: false,
         ink,
         intents: keys::Intents::default(),
@@ -420,7 +421,9 @@ fn blank_core<'a>(
         cursor: None,
         part_cursors: Vec::new(),
         claims: Vec::new(),
+        strip_row: None,
         reveal: None,
+        forwarded_reveal: None,
         member_tip: None,
         header_stops: Vec::new(),
         roving_member: false,
@@ -678,6 +681,7 @@ pub(super) fn paint_ui<'a>(ui: &'a mut Ui, env: &'a Env, core: &'a CxCore<'_>, s
         text: if core.results.is_empty() { None } else { style.texts().first().map(|text| &text.color) },
         muted: if core.results.is_empty() { None } else { style.texts().get(1).map(|text| &text.color) },
         flags: core.state.flags & HOST_FLAGS,
+        on_look: core.on_look,
         enabled: core.resolved.enabled,
         read_only: core.resolved.read_only,
         size: core.resolved.size,
@@ -870,11 +874,17 @@ fn activation_of(ctx: &Context, ui: &Ui, rect: Rect, resolved: &Resolved<'_>, ke
 }
 
 /// Step 8: the sense of a root, a member of an arena, or a component with nothing to sense.
-fn sense_root(ui: &Ui, member: Option<crate::runtime::env::ArenaId>, spec: RootSpec<'_>, owns_arena: bool) -> sensing::RootResult {
+fn sense_root(
+    ui: &Ui,
+    member: Option<crate::runtime::env::ArenaId>,
+    spec: RootSpec<'_>,
+    owns_arena: bool,
+    canvas_control: bool,
+) -> sensing::RootResult {
     match member {
         Some(arena) => {
             let RootSpec { id, rect, own_sense, own, enabled } = spec;
-            let sensed = sensing::sense_member(ui, arena, MemberSpec { id, rect, sense: own_sense, parts: own, enabled });
+            let sensed = sensing::sense_member(ui, arena, MemberSpec { id, rect, sense: own_sense, parts: own, enabled, canvas_control });
             sensing::RootResult {
                 response: sensed.response,
                 parts: sensed.parts,
@@ -961,7 +971,11 @@ fn run_in_host(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, h
     let env = host_env.unwrap_or(p.env);
     // A host that runs the pass in a `Ui` of its own installs the env it gives for it; else the pass runs in the parent.
     let place = host_env.unwrap_or(p.place);
+    let shown_clip = ui.clip_rect();
     if let Some(mut h) = sense_steps(p, ui, (host_at, place), env) {
+        let strip_env = h.strip_row.map(|row| env.derive_local(|scoped| scoped.scroll_reveal_row = Some(row)));
+        let installed = strip_env.clone().map(|env| Env::install_for(ui, env));
+        let env = strip_env.as_ref().unwrap_or(env);
         sensing::open_host(ui);
         update_steps(p, env, &h);
         overlay_step(p, ui, env, &h);
@@ -970,6 +984,13 @@ fn run_in_host(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, host_at: Option<ShowAt>, h
         content_step(p, ui, env, &h);
         paint_over_step(p, ui, env, &h);
         report_steps(p, ui, env, &h);
+        if let Some(installed) = installed {
+            Env::restore(ui.ctx(), installed);
+        }
+    }
+    // Inert members can be clipped too, and they return before the reporting step.
+    if ui.clip_rect() != shown_clip {
+        ui.set_clip_rect(shown_clip);
     }
     if let Some(ctx) = scope {
         focus::pop_scope(&ctx);
@@ -1005,9 +1026,10 @@ struct HostStep {
     member: Option<crate::runtime::env::ArenaId>,
     /// The bar line the member sits in, in the run that paints: a rule notes itself to it instead of painting.
     line: Option<Id>,
-    /// A bar's view cut the member: it shows nothing until the clip is restored.
+    /// A scroll view cut the member: it shows nothing until the clip is restored.
     cut: bool,
-    shown_clip: Rect,
+    /// The strip row whose bounds a descendant uses when asking to scroll into view.
+    strip_row: Option<crate::runtime::lazy::StripRow>,
     inspected: bool,
     /// The values `content_env` gave the content at step 13.
     values: AppValues,
@@ -1181,18 +1203,6 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     let report_sense = own | (unnarrowed & Sense::CLICK);
     let arena = e.arena();
     let member = if arena || facts.text() { None } else { env.arena };
-    // A body's wheel share is its scroll taker (body step, step 7); the gate value does not take the wheel. A body root that
-    // senses the wheel itself (a canvas) registers like any other component. A collection that senses the wheel itself
-    // registers in the item step, with its notch.
-    let registers = match e.shape() {
-        ShapeKind::Leaf => true,
-        ShapeKind::Body => own.intersects(Sense::WHEEL | Sense::WHEEL_X),
-        ShapeKind::Item => !own.intersects(Sense::WHEELS),
-    };
-    if !inert && registers {
-        let sensed = craft_behavior::WheelTaker::for_sense(id, rect, own).map(|taker| taker.notch(e.wheel_notch()));
-        steps::register_wheel(&ctx, sensed, e.bound().0 && !facts.binds_view, facts.text(), env.wheel, env.wheel_area);
-    }
     // 8 sense
     p.trace.mark(Step::Sense);
     let decls = parts.decls.parts();
@@ -1205,9 +1215,15 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     let hit = label.map_or(rect, |label| rect.union(label));
     // Only a member in flow is judged: a part shown at a rect, and a control in a label scope, belong to the member
     // around them (a labelled control's pair is judged by the label step).
-    let shown_clip = ui.clip_rect();
     let judged = !p.dropped && e.member() && matches!(at, ShowAt::Flow) && !scope::in_label(&ctx);
-    let cut = judged && bar_member(&ctx, env, hit, facts.rule);
+    // A collection's rows are judged individually, so its root keeps its normal strip clip.
+    let strips = e.shape() != ShapeKind::Item;
+    let cut = judged && scroll_member(ui, env, hit, facts.rule, strips);
+    let enclosing_row = env.view().scroll_reveal_row();
+    let strip_row = env
+        .lazy
+        .filter(|view| judged && strips && enclosing_row.is_none() && view.whole_rows)
+        .and_then(|view| view.reveal_row(view.rect_from(ui, hit)));
     // A bar's line takes its rules only in the run that paints.
     let line = bar_line(env).filter(|_| judged && !crate::runtime::measure::active(&ctx));
     if cut {
@@ -1224,7 +1240,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
             sense: Sense::empty(),
         }
     } else {
-        sense_root(ui, member, RootSpec { id, rect: hit, own_sense: own, own: decls, enabled }, arena)
+        sense_root(ui, member, RootSpec { id, rect: hit, own_sense: own, own: decls, enabled }, arena, facts.canvas_control)
     };
     let sensing::RootResult { mut response, parts: results, press, activation, activated_member, sense: root_sense } = sensed;
     if label.is_some() {
@@ -1249,6 +1265,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     core.part_cursors =
         sensing::hovered_cursor(decls, &results).or_else(|| facts.role.hover_cursor().filter(|_| own_hovered).map(Into::into)).into_iter().collect();
     core.rect = rect;
+    core.strip_row = enclosing_row.or(strip_row);
     core.content_rect = content_rect;
     core.flow = flow;
     // A component shows, and takes drops, as far as it paints: a node's port centred on its edge takes a wire on both
@@ -1297,6 +1314,18 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     if !p.explicitly_inert {
         e.sensed();
     }
+    // Body and collection hooks register their scroll takers with the final clip. A body root that senses the wheel
+    // itself (a canvas) also registers here. A collection that senses the wheel itself registers with its own notch
+    // in the item hook.
+    let registers = match e.shape() {
+        ShapeKind::Leaf => true,
+        ShapeKind::Body => own.intersects(Sense::WHEEL | Sense::WHEEL_X),
+        ShapeKind::Item => !own.intersects(Sense::WHEELS),
+    };
+    if !inert && registers {
+        let sensed = craft_behavior::WheelTaker::for_sense(id, rect, own).map(|taker| taker.notch(e.wheel_notch()));
+        steps::register_wheel(ui, sensed, e.bound().0 && !facts.binds_view, facts.text(), env.wheel, env.wheel_area);
+    }
     if inert {
         if node {
             steps::report_inert(e.core_ref(), facts);
@@ -1339,7 +1368,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
         member,
         line,
         cut,
-        shown_clip,
+        strip_row,
         inspected,
         values: AppValues::default(),
         outer_clip: Rect::NOTHING,
@@ -1458,7 +1487,7 @@ fn paint_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &mut HostStep
             let rect = e.core_ref().rect;
             let axis = e.fills().unwrap_or(craft_behavior::Axis::Y);
             let look = crate::style::rule_look(&env.tokens, crate::primitives::RuleKind::Divider);
-            let item = LineItem::Rule { rect, clip: crate::runtime::Clip::new(h.inside), axis, look };
+            let item = LineItem::Rule { layer: ui.layer_id(), rect, clip: crate::runtime::Clip::new(h.inside), axis, look };
             crate::runtime::lazy::note_line(&h.ctx, line, item);
         }
         None => {
@@ -1596,9 +1625,6 @@ fn report_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) 
         let core = e.core_ref();
         inspect::close_element(ctx, id, core.rect, core.content_rect);
     }
-    if h.cut {
-        ui.set_clip_rect(h.shown_clip);
-    }
 }
 
 /// The bar line a component in `env` sits in: the scrolling body of a bar, by its id.
@@ -1609,14 +1635,17 @@ fn bar_line(env: &Env) -> Option<Id> {
     env.lazy.filter(|view| view.axes.0).map(|view| view.owner)
 }
 
-/// Judges a member of a bar's line whose hit target is `hit` (a control with the label it claims): whether its view
+/// Judges a scroll member whose hit target is `hit` (a control with the label it claims): whether its view
 /// shows it only in part. Such a member is not shown until a scroll brings it in whole; it keeps its stop, so Tab
 /// reaches it and the reveal scrolls it in. In the run that paints, a member that is not itself a `rule` is noted to
-/// the line, so the rules before it show with it or not (`draw_bar_rules`). Outside a bar's line nothing is cut.
-pub(crate) fn bar_member(ctx: &Context, env: &Env, hit: Rect, rule: bool) -> bool {
-    let Some(line) = bar_line(env) else { return false };
-    let cut = cut_by_bar_view(env, hit);
-    if !rule && !crate::runtime::measure::active(ctx) {
+/// the line, so the rules before it show with it or not (`draw_bar_rules`).
+pub(crate) fn scroll_member(ui: &Ui, env: &Env, hit: Rect, rule: bool, strips: bool) -> bool {
+    let ctx = ui.ctx();
+    let cut = cut_by_scroll_view(ui, env, hit, strips);
+    if !rule
+        && !crate::runtime::measure::active(ctx)
+        && let Some(line) = bar_line(env)
+    {
         crate::runtime::lazy::note_line(ctx, line, LineItem::Member { cut });
     }
     cut
@@ -1654,27 +1683,35 @@ pub(crate) fn draw_bar_rules(ui: &Ui, line: &[LineItem]) {
     }
 }
 
-/// Draws the rule `rule` of a bar's line in `ui`.
+/// Draws a deferred rule in its own layer, inside the bar's clip.
 fn draw_bar_rule(ui: &Ui, rule: &LineItem) {
-    let LineItem::Rule { rect, clip, axis, look } = rule else { return };
+    let LineItem::Rule { layer, rect, clip, axis, look } = rule else { return };
     let (from, to) = match axis {
         craft_behavior::Axis::X => (rect.left_center(), rect.right_center()),
         _ => (rect.center_top(), rect.center_bottom()),
     };
-    let painter = ui.painter().with_clip_rect(clip.rect());
+    let mut painter = ui.painter().clone().with_layer_id(*layer);
+    let bar_clip = ui.clip_rect();
+    let bar_clip =
+        if *layer == ui.layer_id() { bar_clip } else { crate::runtime::egui::areas::between_layers(ui.ctx(), ui.layer_id(), *layer, bar_clip) };
+    painter.set_clip_rect(bar_clip.intersect(clip.rect()));
     painter.extend(crate::primitives::Rule::shapes(look, from, to, painter.pixels_per_point()));
 }
 
-/// Whether `rect`, in the scrolling body of a bar, lies partly outside the body's view along x. A member wider than the
-/// view shows in part, since no scroll shows it whole.
-pub(crate) fn cut_by_bar_view(env: &Env, rect: Rect) -> bool {
-    if !env.values.get::<crate::contract::InBar>().0 {
+/// Bars show whole members horizontally. A strip-scrolled view shows whole rows vertically. A member larger
+/// than the view still shows in part so that it can be reached by scrolling.
+/// Collection roots pass `strips = false` and are eligible only for horizontal bar clipping.
+pub(crate) fn cut_by_scroll_view(ui: &Ui, env: &Env, rect: Rect, strips: bool) -> bool {
+    let Some(view) = env.lazy else { return false };
+    let bar = view.axes.0 && env.values.get::<crate::contract::InBar>().0;
+    if !view.whole_rows && !bar {
         return false;
     }
-    let Some(view) = env.lazy.filter(|view| view.axes.0) else { return false };
-    // Half a point: less than a pixel shows at any scale the box runs.
-    let outside = rect.min.x < view.rect.min.x - 0.5 || rect.max.x > view.rect.max.x + 0.5;
-    outside && rect.width() <= view.rect.width() + 0.5
+    crate::runtime::replay::note_whole_scroll_clipping(ui.ctx());
+    let rect = view.rect_from(ui, rect);
+    let room = view.rect.expand(0.5);
+    (strips && view.fits_strip_row(rect) && (rect.top() < room.top() || rect.bottom() > room.bottom()))
+        || (bar && rect.width() <= view.rect.width() + 0.5 && (rect.left() < room.left() || rect.right() > room.right()))
 }
 
 /// Step 5's size for `input`: what the component measures plus `extent`, padded and bounded by its style.
@@ -2297,6 +2334,8 @@ pub(crate) struct FaceSource<'a> {
     pub muted: Option<&'a crate::style::Stateful<crate::style::StyleColor>>,
     /// The flags the host owns for its faces: whether its value is invalid or warns.
     pub flags: crate::style::Flags,
+    /// The host asked for the `on` look of its style: its faces take it.
+    pub on_look: bool,
     /// Whether the host is enabled: a face of a disabled host paints with the Disabled state.
     pub enabled: bool,
     /// The host is faded (`DisabledLook::Faded`): its faces paint their enabled look inside its fade.

@@ -13,7 +13,7 @@ use craft_ui::form::Field;
 use craft_ui::layout_components::Row;
 use craft_ui::patterns::form_dialogs::HostRequests;
 use craft_ui::pickers::Select;
-use craft_ui::primitives::IconSpec;
+use craft_ui::primitives::{IconSpec, MixedMark};
 use craft_ui::runtime::env::Env;
 use craft_ui::text::RangeAlert;
 use egui::{Response, Ui};
@@ -23,7 +23,7 @@ use crate::ui::character::rows::{LengthRow, Lengths, family_field, hidden_side, 
 use crate::ui::character::{
     BAR_SIZE_RANGE, COLOR_KEY, CharacterChange, CharacterValues, CharacterWords, ParagraphChange, ParagraphValues, ParagraphWords,
 };
-use crate::ui::length::{DocUnit, fraction_decimals};
+use crate::ui::length::{DocUnit, fraction_decimals, report_decimals};
 use crate::ui::type_options::{TextAntiAlias, TextOrientation, TypeOptionWords};
 
 #[cfg(feature = "font-picker")]
@@ -82,6 +82,10 @@ pub struct TypeBarOutput {
     /// report as the out-of-range alert (PhotoCraft #12053). Its ends, its decimals and whether they are whole
     /// are the size field's own, in the unit the bar shows.
     pub size_out_of_range: Option<RangeAlert>,
+    /// The size field took text with the other decimal mark ("12,5" where the decimal mark is the dot) and kept the
+    /// number in front of it, in the pass it committed: the host raises the invalid-entry alert (`Alert::restored`)
+    /// over the field's range, in the unit it shows.
+    pub size_invalid_entry: Option<RangeAlert>,
     /// The Warp Text button was pressed.
     pub warp: bool,
     /// The Character and Paragraph panels button was pressed.
@@ -98,7 +102,9 @@ impl Outcome for TypeBarOutput {
 
 /// The options bar of the type tool: the family and style, the size, the anti-aliasing menu, the alignment buttons,
 /// the colour well, Warp Text and the panels button. Show it as children of the app's `Bar::new(label,
-/// BarKind::Options)`. The alignment buttons show the vertical glyphs when `orientation` is `Some(Vertical)`.
+/// BarKind::Options)`. The alignment buttons show the vertical glyphs when `orientation` is `Some(Vertical)`. The size
+/// changes when its typed or stepped text commits (Enter, Tab, a click elsewhere), not on each key; Escape puts the
+/// text back.
 #[must_use = "show the bar with `show`"]
 #[derive(craft_ui::contract::Pattern, craft_ui::contract::Props)]
 pub struct TypeBar<'a> {
@@ -128,6 +134,12 @@ pub struct TypeBar<'a> {
     /// is clicked, and that request carries no colour, so what the host makes of the answer is the host's decision.
     #[prop(into)]
     color_placeholder: Option<IconId>,
+    /// The mark the colour well shows while the characters in hand differ in colour. Default
+    /// [`MixedMark::Dash`], the shared mixed well; a host whose picker opens such a target at white names
+    /// [`MixedMark::QuestionOnWhite`], the black question mark on white. The well still reads "Mixed" and its request
+    /// still carries no colour, whichever mark it shows. A [`color_placeholder`](Self::color_placeholder) glyph wins over it.
+    #[prop]
+    mixed_mark: MixedMark,
     /// The orientation toggle is available: the host has a text layer whose orientation can change. Default `true`,
     /// which is how the toggle has always been shown.
     #[prop]
@@ -156,6 +168,7 @@ impl<'a> TypeBar<'a> {
             anti_alias_methods: &TextAntiAlias::BAR,
             can_warp: false,
             color_placeholder: None,
+            mixed_mark: MixedMark::default(),
             can_orient: true,
             vertical_orientation_icon: None,
             #[cfg(feature = "font-picker")]
@@ -173,6 +186,7 @@ impl<'a> TypeBar<'a> {
             (self.orientation, self.anti_alias, self.anti_alias_methods, self.can_warp, self.can_orient);
         let vertical_icon = self.vertical_orientation_icon;
         let placeholder = self.color_placeholder;
+        let mixed_mark = self.mixed_mark;
         #[cfg(feature = "font-picker")]
         let mut picker = self.picker;
         let env = Env::of(ui);
@@ -198,6 +212,7 @@ impl<'a> TypeBar<'a> {
         let mut requests = HostRequests::new();
         let (mut warp, mut panels) = (false, false);
         let mut size_out_of_range = None;
+        let mut size_invalid_entry = None;
 
         let row = Row::new().gap(Gap::Item).show(ui, |ui, _| {
             let shown_vertical = orientation.map(|o| o == TextOrientation::Vertical);
@@ -233,10 +248,12 @@ impl<'a> TypeBar<'a> {
 
             // The size glyph the Character panel's size row shows. The bar's range ends in fractions (0.01 pt), so
             // the field writes up to its own decimals, without trailing zeros ("12 pt", "0.01 pt"): what it paints
-            // stays inside its range, and the report names its ends at exactly those decimals, in the unit the field
-            // shows (PhotoCraft #12053).
+            // stays inside its range, and the report names its ends at one count of decimals that keeps both inside
+            // it, in the unit the field shows (PhotoCraft #12053). The two counts are separate: the report's can be
+            // higher (0.0833 px at 600 ppi), and must not lengthen every size the field paints.
             let side = mark(GlyphLabel::text("tT"), None, FieldLayout::Inside);
             let decimals = fraction_decimals(&units, unit, BAR_SIZE_RANGE);
+            let report = report_decimals(&units, unit, BAR_SIZE_RANGE);
             let size = LengthRow {
                 label: bar_words.size.clone(),
                 side,
@@ -245,8 +262,10 @@ impl<'a> TypeBar<'a> {
                 presets: &size_presets,
                 disabled: None,
             };
-            let (event, _, alert) = lengths.row_with_alert(ui, size, decimals);
-            size_out_of_range = alert;
+            // The size changes when its typed or stepped text commits, not on each key.
+            let (event, _, alerts) = lengths.row_with_alert(ui, size, decimals, report);
+            size_out_of_range = alerts.out_of_range;
+            size_invalid_entry = alerts.invalid_entry;
             edits.extend(number_change(event, CharacterChange::Size).into_iter().map(|event| event.map(TypeBarChange::Character)));
 
             let method = Field::new(option_words.anti_alias.clone()).side(hidden_side()).show(ui, |ui, _| {
@@ -265,7 +284,7 @@ impl<'a> TypeBar<'a> {
             let well = Field::new(character_words.text_color.clone()).side(side).show(ui, |ui, _| {
                 let swatch = match placeholder.as_ref() {
                     Some(icon) => Swatch::icon(character_words.text_color.clone(), icon.clone()),
-                    None => Swatch::new(character_words.text_color.clone(), color),
+                    None => Swatch::new(character_words.text_color.clone(), color).mixed_mark(mixed_mark),
                 };
                 swatch.picker(COLOR_KEY).show(ui).pick_color
             });
@@ -286,6 +305,7 @@ impl<'a> TypeBar<'a> {
             rested_family,
             requests,
             size_out_of_range,
+            size_invalid_entry,
             warp,
             panels,
         }

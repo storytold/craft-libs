@@ -2,12 +2,20 @@
 
 pub(crate) mod crop;
 
+pub(crate) mod ctrl_shift_wheel_page;
+
 pub(crate) mod display_part;
 
 pub(crate) mod document_origin;
 pub(crate) mod editor;
 
+pub(crate) mod flick_glide;
+
 pub(crate) mod focus_on_show;
+
+pub(crate) mod hand_over_press;
+
+pub(crate) mod hand_pan_limit;
 
 pub(crate) mod list_reveal;
 
@@ -29,9 +37,13 @@ pub(crate) mod overscroll_off_one_axis;
 
 pub(crate) mod overscroll_off_limit;
 
+pub(crate) mod overscroll_one_axis_pan;
+
 pub(crate) mod page_step_overlap;
 
 pub(crate) mod pan_whole_pixels;
+
+pub(crate) mod pan_limit_rotated;
 
 pub(crate) mod press_focus;
 
@@ -43,9 +55,12 @@ pub(crate) mod rotate_angle_field;
 
 pub(crate) mod rulers;
 
+pub(crate) mod rotate_all_windows;
 pub(crate) mod rotate_compass_overlay;
 
 pub(crate) mod rotate_view_cursor;
+
+pub(crate) mod rotate_options_dial;
 
 pub(crate) mod scrollbars;
 
@@ -59,6 +74,8 @@ pub(crate) mod split;
 
 pub(crate) mod story_canvas;
 
+pub(crate) mod surface_space;
+
 pub(crate) mod tool;
 
 pub(crate) mod tool_keys;
@@ -66,6 +83,8 @@ pub(crate) mod tool_keys;
 pub(crate) mod tool_story;
 
 pub(crate) mod tools;
+
+pub(crate) mod wheel_shift_page;
 
 pub(crate) mod wheel_turn;
 

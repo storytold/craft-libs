@@ -110,7 +110,7 @@ impl PenStyle {
         PenStyle {
             line,
             handle: cx.handle(),
-            selected: cx.color(tokens.color.accent.solid),
+            selected: cx.color(tokens.color.overlay.line),
             halo: cx.color(tokens.color.overlay.halo),
             halo_width: tokens.stroke.thin,
             dash: tokens.stroke.dash,

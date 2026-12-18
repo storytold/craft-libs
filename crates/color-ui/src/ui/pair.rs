@@ -481,6 +481,16 @@ impl<'a, P: Clone + Send + Sync + 'static> SwatchPair<'a, P> {
     }
 }
 
+/// The side of one well of a pair: the large icon size.
+pub fn well_side(tokens: &UiTokens) -> f32 {
+    tokens.size.icon.lg
+}
+
+/// The corners of a pair's wells: half the side when the theme's wells are `round`, else `square`.
+pub fn well_radius(tokens: &UiTokens, round: bool, square: CornerRadius) -> CornerRadius {
+    if round { UiTokens::corner(well_side(tokens) / 2.0) } else { square }
+}
+
 impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
     const ROLE: Role = Role::GROUP;
 
@@ -498,9 +508,10 @@ impl<P: Clone + Send + Sync + 'static> Component for SwatchPair<'_, P> {
             let usable = (rail - 2.0 * cx.tokens.stroke.thin).max(0.0);
             (usable * 2.0 / 3.0, usable / 3.0, true)
         } else {
-            (cx.tokens.size.icon.lg, cx.tokens.size.icon.sm, false)
+            (well_side(cx.tokens), cx.tokens.size.icon.sm, false)
         };
         let round = cx.tokens.shape.wells == WellShape::Round;
+        // The pair's own well, which a rail pair makes larger than `well_side`.
         let radius = if round { UiTokens::corner(well / 2.0) } else { SwatchMetrics::of(cx).radius };
         SwatchPairStyle {
             metrics: Metrics::new(),

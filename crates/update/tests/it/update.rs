@@ -162,7 +162,7 @@ fn the_update_dialogs_show_the_icon_the_app_gives_its_host() {
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .unwrap_or_else(|error| panic!("the icon encodes: {error}"));
     let icon: &'static [u8] = Box::leak(png.into_boxed_slice());
-    let (with_icon, initial_with_icon) = check_dialog_head(photocraft().icon_png(icon).build());
+    let (with_icon, initial_with_icon) = check_dialog_head(photocraft().app_icon(craft_host::AppIconSource::new(icon)).build());
     let (without, initial_without) = check_dialog_head(photocraft().build());
     assert!(with_icon > without, "the icon paints a picture: {with_icon} textured shapes against {without}");
     assert!(!initial_with_icon, "the icon takes the initial's place");
@@ -515,7 +515,7 @@ fn prompt_head(look: craft_update::stack_dialogs::UpdateHeadLook) -> (Vec<String
     let dialogs: Dialogs = Rc::new(RefCell::new(dialogs));
     let shown = dialogs.clone();
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
-    fixture.host(Arc::new(photocraft().icon_png(icon).build()));
+    fixture.host(Arc::new(photocraft().app_icon(craft_host::AppIconSource::new(icon)).build()));
     fixture.root_value(look);
     fixture.settle();
     let lines = fixture.texts().iter().filter(|t| t.text.starts_with("v0.1.0")).map(|t| t.text.clone()).collect();
