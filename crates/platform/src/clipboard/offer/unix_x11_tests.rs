@@ -1128,6 +1128,11 @@ fn native_x11_formats_and_grab_recovery() {
         "a file offer must fail while setup is blocked"
     );
     conn.ungrab_server().unwrap().check().unwrap();
+    assert_eq!(
+        conn.get_selection_owner(clipboard).unwrap().reply().unwrap().owner,
+        window,
+        "a copy that runs out of time before asking for the selection must leave the previous owner"
+    );
     assert!(
         reopened(&mut cached.x11, Asker::User, || admission, super::x11::Targets::connect).is_none(),
         "the same cache must retire the timed-out connection"
@@ -1175,6 +1180,7 @@ fn native_x11_formats_and_grab_recovery() {
     worker.join().unwrap();
     native_app_type_is_served();
     native_concurrent_publication();
+    native_late_answer_keeps_the_selection();
     native_owner_answers_timestamp_and_multiple();
 }
 
@@ -1304,7 +1310,7 @@ fn native_concurrent_publication() {
     let (paused, pause) = mpsc::sync_channel(1);
     let (release, resume) = mpsc::sync_channel(1);
     let older = std::thread::spawn(move || {
-        super::x11_write::NativeOffer::publish_with(vec![("UTF8_STRING", b"older".to_vec())], || {
+        super::x11_write::NativeOffer::publish_with(vec![("UTF8_STRING", b"older".to_vec())], move || {
             paused.send(()).unwrap();
             resume.recv_timeout(Duration::from_secs(5)).unwrap();
         })
@@ -1331,6 +1337,17 @@ fn native_concurrent_publication() {
     let mut reader = Reopen::new(&LOGGED);
     let bytes = super::x11::read(&mut reader, "UTF8_STRING", 10, Duration::from_secs(2)).unwrap().unwrap();
     assert_eq!(bytes, b"newer", "the newer owner must remain readable after both writers return");
+}
+
+/// An owner thread whose answer comes after the copy's deadline, once it has asked for the selection, keeps serving
+/// it and the copy succeeds: the previous owner has lost the selection, so giving it up would leave the clipboard empty.
+fn native_late_answer_keeps_the_selection() {
+    super::x11_write::NativeOffer::publish_with(vec![("UTF8_STRING", b"late".to_vec())], || std::thread::sleep(ANSWER_WAIT))
+        .expect("a copy that has asked for the selection must hold it");
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let mut reader = Reopen::new(&LOGGED);
+    let bytes = super::x11::read(&mut reader, "UTF8_STRING", 10, Duration::from_secs(2)).unwrap().unwrap();
+    assert_eq!(bytes, b"late", "the late owner must serve its offer");
 }
 
 fn native_manager_handoff() {

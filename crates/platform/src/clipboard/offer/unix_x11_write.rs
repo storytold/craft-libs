@@ -92,7 +92,15 @@ impl NativeOffer {
         }
     }
 
-    pub(super) fn publish_with(parts: Vec<(&str, Vec<u8>)>, acquired: impl FnOnce()) -> Option<()> {
+    /// Publishes `parts`; `taken` runs on the owner thread once it has asked for the selection.
+    ///
+    /// Asking for the selection commits the offer. Every step before it runs on the connection, whose reads and writes
+    /// fail from the copy's deadline on, so a copy that runs out of time leaves the previous owner in place and
+    /// answers `None`. Once the request is out, the server may already have told the previous owner it lost the
+    /// selection, and that owner, possibly another client, may have dropped its content; from then on the thread
+    /// serves this offer until it loses the selection or is stopped, and only a server answer naming another owner
+    /// makes the copy fail. So the process never owns the selection without an offer behind it.
+    pub(super) fn publish_with(parts: Vec<(&str, Vec<u8>)>, taken: impl FnOnce() + Send + 'static) -> Option<()> {
         // Cover ownership acquisition and publication with the same lock. Otherwise an older
         // publisher can replace (and stop) the actual, newer selection owner.
         let mut offers = OFFERS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -136,31 +144,40 @@ impl NativeOffer {
         std::thread::Builder::new()
             .name("craft-x11-offer".to_owned())
             .spawn(move || {
-                let time = server_time(&conn, window, selection);
-                let owned = time
-                    .is_some_and(|time| conn.set_selection_owner(window, selection, time).ok().and_then(|cookie| cookie.check().ok()).is_some())
-                    && conn.get_selection_owner(selection).ok().and_then(|cookie| cookie.reply().ok()).is_some_and(|reply| reply.owner == window);
-                if send.send(owned).is_ok()
-                    && owned
-                    && let Some(time) = time
-                {
+                let Some(time) = ask(&conn, window, selection) else {
+                    let _ = send.send(false);
+                    return;
+                };
+                taken();
+                // The reply also orders this copy before any later request of the process: a read that follows the
+                // copy sees its owner. A late or lost reply leaves the selection with this offer.
+                let other =
+                    conn.get_selection_owner(selection).ok().and_then(|cookie| cookie.reply().ok()).is_some_and(|reply| reply.owner != window);
+                if send.send(!other).is_ok() && !other {
                     let names = Names { window, selection, targets, timestamp, multiple, atom_pair, incr, manager, save_targets, time };
                     serve(conn, names, &data, &stopped, saves);
                 }
             })
             .ok()?;
         let offer = Self { stop, save };
-        // The thread's answer alone says whether this offer holds the selection: once it has taken it, the previous
-        // owner has been told it lost it, so giving up here on a clock of our own would leave the clipboard empty. It
-        // answers by `end`, as each read and write on its connection fails from then on.
+        // The thread's answer alone says whether this offer holds the selection. It comes by `end`, as each step on its
+        // connection fails from then on.
         if !receive.recv().ok()? {
             return None;
         }
         // The current offer is shared so its data outlives the object that wrote it.
-        acquired();
         offers.current = Some(offer);
         Some(())
     }
+}
+
+/// Asks the server to give `window` the selection at the server's time now, and returns that time; `None` when the
+/// request did not go out before the connection's deadline.
+fn ask(conn: &Connection, window: Window, selection: Atom) -> Option<Timestamp> {
+    let time = server_time(conn, window, selection)?;
+    conn.set_selection_owner(window, selection, time).ok()?;
+    conn.flush().ok()?;
+    Some(time)
 }
 
 /// The server's time now, from the property change event of an empty append to `window`'s `property`; `None` when the
