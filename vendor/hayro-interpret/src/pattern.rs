@@ -201,8 +201,7 @@ impl TilingPattern<'_> {
         let along = |step: f32, side: f64| {
             let step = f64::from(step).abs();
             let usable = step.is_finite() && step > 0.0;
-            let n = if usable { (side / step).ceil() } else { 1.0 };
-            let n = if n.is_finite() { n.clamp(1.0, f64::from(Self::MAX_OVERLAP)) as u32 } else { 1 };
+            let n = Self::overlap_along(step, side).clamp(1.0, f64::from(Self::MAX_OVERLAP)) as u32;
             (0..n).map(|k| if usable { -f64::from(k) * step } else { 0.0 }).collect::<Vec<_>>()
         };
         let (xs, ys) = (along(self.x_step, self.bbox.width()), along(self.y_step, self.bbox.height()));
@@ -211,6 +210,19 @@ impl TilingPattern<'_> {
 
     /// The most cells of overlap [`Self::tile_cell_offsets`] gives along one side.
     pub const MAX_OVERLAP: u32 = 8;
+
+    /// Whether the box reaches over more than [`Self::MAX_OVERLAP`] steps on a side, so
+    /// [`Self::tile_cell_offsets`] leaves cells out that a repeating tile would draw.
+    pub fn overlap_exceeds_cap(&self) -> bool {
+        let over = |step: f32, side: f64| Self::overlap_along(f64::from(step).abs(), side) > f64::from(Self::MAX_OVERLAP);
+        over(self.x_step, self.bbox.width()) || over(self.y_step, self.bbox.height())
+    }
+
+    /// How many cells of `side` a tile of `step` is reached by (1 when `step` is no use).
+    fn overlap_along(step: f64, side: f64) -> f64 {
+        let n = if step.is_finite() && step > 0.0 { (side / step).ceil() } else { 1.0 };
+        if n.is_finite() { n } else { 1.0 }
+    }
 
     /// PdfCraft patch (35): an uncoloured pattern draws its cell in the colour it is used
     /// with, so on a plate it draws that colour's film. A coloured pattern's cell is separated

@@ -136,10 +136,10 @@ pub struct InterpreterSettings {
     /// operator. What was drawn is then incomplete, so only set it when the output will be
     /// thrown away (a viewer's render whose result nobody can receive any more).
     pub cancelled: Option<Arc<AtomicBool>>,
-    /// PdfCraft patch: a second flag with the same effect as `cancelled`. craft-pdf's SVG size
-    /// estimate sets `cancelled` itself (its budget) and gives the caller's flag here. Read both
+    /// PdfCraft patch: more flags with the same effect as `cancelled`. craft-pdf's SVG size
+    /// estimate sets `cancelled` itself (its budget) and gives the caller's flags here. Read all
     /// through [`Self::is_cancelled`].
-    pub also_cancelled: Option<Arc<AtomicBool>>,
+    pub also_cancelled: Vec<Arc<AtomicBool>>,
     /// PdfCraft patch: a low-detail render for previews (page backdrops, thumbnails). Images
     /// that would cover only a few device pixels are skipped: redrawing them at full detail
     /// costs a decode and a resample each for pixels nobody can see. Never set it for a final
@@ -161,9 +161,9 @@ pub struct InterpreterSettings {
 }
 
 impl InterpreterSettings {
-    /// Whether either cancel flag is set.
+    /// Whether any cancel flag is set.
     pub fn is_cancelled(&self) -> bool {
-        [&self.cancelled, &self.also_cancelled].into_iter().flatten().any(|c| c.load(Ordering::Relaxed))
+        self.cancelled.iter().chain(&self.also_cancelled).any(|c| c.load(Ordering::Relaxed))
     }
 }
 
@@ -190,7 +190,7 @@ impl Default for InterpreterSettings {
             annotation_overrides: Arc::new(Vec::new()),
             appearance_overrides: Arc::new(Vec::new()),
             cancelled: None,
-            also_cancelled: None,
+            also_cancelled: Vec::new(),
             preview: false,
             plate: None,
             ink_sink: None,

@@ -104,8 +104,12 @@ impl<'a> SvgRenderer<'a> {
                             // `write_tiling_pattern_defs` draws it with. A shading's key includes
                             // its box, so under IDENTITY a cell whose BBox doesn't start at 0,0
                             // referred to a shading whose definition was never written.
+                            // Every overlapping cell is drawn, so each one's resources are
+                            // registered: a shading's key includes its translated box.
                             self.with_dummy(|r| {
-                                t.interpret(r, Affine::translate((-t.bbox.x0, -t.bbox.y0)), false);
+                                for (dx, dy) in t.tile_cell_offsets() {
+                                    t.interpret(r, Affine::translate((dx - t.bbox.x0, dy - t.bbox.y0)), false);
+                                }
                             });
                         }
 
@@ -186,7 +190,14 @@ impl<'a> SvgRenderer<'a> {
 
         for (id, pattern) in patterns {
             let pattern = pattern.clone();
-            let transform = pattern.transform * pattern.tiling_pattern.matrix;
+            // PdfCraft patch: the cell is drawn from the box's corner (0,0 in the tile), which
+            // sits at the box's own origin in pattern space.
+            let transform = pattern.transform
+                * pattern.tiling_pattern.matrix
+                * Affine::translate((
+                    pattern.tiling_pattern.bbox.x0,
+                    pattern.tiling_pattern.bbox.y0,
+                ));
 
             self.xml.start_element("pattern");
             self.xml.write_attribute("id", &id);

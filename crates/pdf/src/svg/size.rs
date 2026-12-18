@@ -1,5 +1,6 @@
 //! An estimate, meant to err high, of how much SVG text hayro-svg writes for a page, without writing it.
 
+use super::Error;
 use crate::interpret::font::Glyph;
 use crate::interpret::pattern::Pattern;
 use crate::interpret::{
@@ -55,6 +56,17 @@ fn path_bytes(path: &kurbo::BezPath) -> u64 {
     total
 }
 
+/// The bytes of the `transform` attribute hayro-svg writes for `t`: counted as the longest form
+/// (a `matrix`), and nothing for the identity it leaves out.
+fn transform_bytes(t: kurbo::Affine) -> u64 {
+    let c = t.as_coeffs();
+    if c == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] {
+        return 0;
+    }
+    // ` transform="matrix(` + `)"`, six numbers and the five spaces between.
+    c.iter().fold(25u64, |n, v| n.saturating_add(f32_len(*v)).saturating_add(1))
+}
+
 /// The extra bytes the stroke properties `s` write on a stroked draw: the width, miter limit,
 /// dash offset, and every dash entry as hayro-svg writes them, and the attribute names.
 fn stroke_bytes(s: &StrokeProps) -> u64 {
@@ -73,24 +85,27 @@ fn mask_pixels(s: &Stream<'_>) -> u64 {
 }
 
 /// [`SvgSize`]'s estimate of the SVG `page` becomes, stopping soon after it passes `limit`.
-pub(super) fn estimate(page: &Page<'_>, w: f32, h: f32, settings: &InterpreterSettings, limit: u64) -> u64 {
-    // The counting pass takes the caller's flag as `also_cancelled` (of the caller's two flags,
-    // `cancelled` first), beside its own budget flag, so either stops it at the next operator.
-    // The writing pass stops at once for a caller who has already cancelled, so there is nothing
-    // to count; one who cancels during the count stops it at the next operator.
-    let caller = settings.cancelled.clone();
-    if caller.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
-        return 0;
+///
+/// Fails with [`Error::TilingOverlap`] for a tiling pattern the writer cannot lay out.
+pub(super) fn estimate(page: &Page<'_>, w: f32, h: f32, settings: &InterpreterSettings, limit: u64) -> Result<u64, Error> {
+    // The counting pass takes all of the caller's flags as `also_cancelled`, beside its own
+    // budget flag, so any of them stops it at the next operator. The writing pass stops at once
+    // for a caller who has already cancelled, so there is nothing to count.
+    if settings.is_cancelled() {
+        return Ok(0);
     }
     let stop = Arc::new(AtomicBool::new(false));
-    let settings =
-        InterpreterSettings { cancelled: Some(stop.clone()), also_cancelled: caller.clone().or(settings.also_cancelled.clone()), ..settings.clone() };
+    let settings = InterpreterSettings {
+        cancelled: Some(stop.clone()),
+        also_cancelled: settings.cancelled.iter().chain(&settings.also_cancelled).cloned().collect(),
+        ..settings.clone()
+    };
     let cache = InterpreterCache::new();
     let mut ctx =
         Context::new(page.initial_transform(true).to_kurbo(), kurbo::Rect::new(0.0, 0.0, w.into(), h.into()), &cache, page.xref(), settings);
-    let mut size = SvgSize { bytes: DOCUMENT_BYTES, limit, stop, seen: HashSet::new(), masked: false, blended: false };
+    let mut size = SvgSize { bytes: DOCUMENT_BYTES, limit, stop, seen: HashSet::new(), masked: false, blended: false, overlap: false };
     interpret_page(page, &mut ctx, &mut size);
-    size.bytes
+    if size.overlap { Err(Error::TilingOverlap) } else { Ok(size.bytes) }
 }
 
 /// A device that only adds up about how much SVG each draw becomes: an element with its paint
@@ -107,6 +122,8 @@ struct SvgSize {
     seen: HashSet<u128>,
     masked: bool,
     blended: bool,
+    /// A tiling pattern reaches over more cells than the writer lays out.
+    overlap: bool,
 }
 
 impl SvgSize {
@@ -151,6 +168,11 @@ impl SvgSize {
             }
             Pattern::Tiling(t) => {
                 if self.first((t.cache_key(), transform.inverse().cache_key()).cache_key()) {
+                    if t.overlap_exceeds_cap() {
+                        self.overlap = true;
+                        self.stop.store(true, Ordering::Relaxed);
+                        return;
+                    }
                     for (dx, dy) in t.tile_cell_offsets() {
                         let _ = t.interpret(self, kurbo::Affine::translate((dx - t.bbox.x0, dy - t.bbox.y0)), false);
                     }
@@ -185,7 +207,7 @@ impl<'a> Device<'a> for SvgSize {
     }
     fn draw_path(&mut self, path: &kurbo::BezPath, transform: kurbo::Affine, paint: &Paint<'a>, mode: &PathDrawMode) {
         self.group();
-        self.add_path(path);
+        self.element(path_bytes(path).saturating_add(transform_bytes(transform)));
         let line_width = match mode {
             PathDrawMode::Stroke(s) => {
                 self.stroke(s);
@@ -205,7 +227,7 @@ impl<'a> Device<'a> for SvgSize {
     fn draw_glyph(&mut self, glyph: &Glyph<'a>, transform: kurbo::Affine, glyph_transform: kurbo::Affine, paint: &Paint<'a>, mode: &GlyphDrawMode) {
         // hayro-svg writes the group even around a glyph it then leaves out.
         self.group();
-        self.element(0);
+        self.element(transform_bytes(transform).saturating_add(transform_bytes(glyph_transform)));
         let line_width = match mode {
             GlyphDrawMode::Invisible | GlyphDrawMode::Clip => return,
             GlyphDrawMode::Stroke(s) => {
@@ -238,7 +260,7 @@ impl<'a> Device<'a> for SvgSize {
     }
     fn draw_image(&mut self, image: Image<'a, '_>, transform: kurbo::Affine) {
         let (w, h) = (image.width(), image.height());
-        self.element(PIXEL_BYTES.saturating_mul(u64::from(w)).saturating_mul(u64::from(h)));
+        self.element(PIXEL_BYTES.saturating_mul(u64::from(w)).saturating_mul(u64::from(h)).saturating_add(transform_bytes(transform)));
         // An alpha image has a size of its own, and is written as a PNG of its own.
         if let Image::Raster(r) = &image {
             self.element(PIXEL_BYTES.saturating_mul(mask_pixels(r.stream())));
@@ -255,7 +277,7 @@ impl<'a> Device<'a> for SvgSize {
                 |_, paint| {
                     if matches!(paint, Paint::Pattern(_)) {
                         self.element(0);
-                        self.add_path(&rect);
+                        self.element(path_bytes(&rect).saturating_add(transform_bytes(transform)));
                         self.paint(paint, &rect, transform, None);
                     }
                 },

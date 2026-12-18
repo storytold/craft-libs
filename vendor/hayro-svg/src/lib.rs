@@ -33,7 +33,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fmt::{Display, Formatter};
 use std::hash::Hash;
-use xmlwriter::{Options, XmlWriter};
+use xmlwriter::{Indent, Options, XmlWriter};
 
 pub use hayro_interpret;
 pub use hayro_interpret::hayro_syntax;
@@ -390,7 +390,7 @@ impl<'a> SvgRenderer<'a> {
     pub(crate) fn new(page: &'a Page<'a>, render_settings: SvgRenderSettings) -> Self {
         Self {
             render_settings,
-            xml: XmlWriter::new(Options::default()),
+            xml: XmlWriter::new(xml_options()),
             outline_glyphs: Deduplicator::new('g'),
             type3_glyphs: Deduplicator::new('e'),
             clip_paths: Deduplicator::new('c'),
@@ -440,7 +440,7 @@ impl<'a> SvgRenderer<'a> {
     // we get to `finish` all of the registerd resources must already have been registered. This isn't
     // the case if masks or patterns use new resources that haven't been registered before. As a result,
     pub(crate) fn with_dummy(&mut self, f: impl FnOnce(&mut Self)) {
-        let mut old_xml = std::mem::replace(&mut self.xml, XmlWriter::new(Options::default()));
+        let mut old_xml = std::mem::replace(&mut self.xml, XmlWriter::new(xml_options()));
         // PdfCraft patch: nested content is in its own coordinates, so it is never culled.
         let cull = self.cull.take();
         f(self);
@@ -464,6 +464,12 @@ impl<'a> SvgRenderer<'a> {
         self.xml.end_element();
         self.xml.end_document()
     }
+}
+
+/// PdfCraft patch: no indentation, so each element's size does not grow with its nesting depth
+/// (the output is counted before it is written).
+fn xml_options() -> Options {
+    Options { indent: Indent::None, ..Options::default() }
 }
 
 pub(crate) fn convert_transform(transform: &Affine) -> String {

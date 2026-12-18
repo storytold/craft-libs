@@ -28,7 +28,7 @@ re-sync brings these PdfCraft changes:
 | #3378 | hayro-syntax | Patch 20: spaces or tabs between `stream` and its line break are accepted |
 | #3363 | hayro-syntax | A JP2 image in a color space the decoder refuses is drawn by its component count |
 | #3412 | hayro-interpret | Type 3 glyph bounding boxes are transformed to device space before shading bounds are intersected |
-| #9773 | hayro-interpret | `InterpreterSettings::also_cancelled` (a second cancel flag, read with `is_cancelled()` at each operator) and `TilingPattern::tile_cell_offsets` (the cells that overlap a tile smaller than its box, at most 8 a side) |
+| #9773 | hayro-interpret | `InterpreterSettings::also_cancelled` (more cancel flags, read with `is_cancelled()` at each operator) and `TilingPattern::tile_cell_offsets` (the cells that overlap a tile smaller than its box, at most 8 a side; `overlap_exceeds_cap` says when more are needed) |
 
 PdfCraft's vendored `vello_common` patch (clip-intersection performance) is not part of this
 reader snapshot.

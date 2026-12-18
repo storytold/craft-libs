@@ -53,6 +53,10 @@ pub enum Error {
     /// The estimated SVG is larger than [`Options::max_bytes`].
     #[error("page is too complex to write as SVG within the size limit")]
     OutputLimit,
+    /// A tiling pattern's box reaches over more than eight steps on a side, which the writer does
+    /// not lay out (it would need a cell for each).
+    #[error("a tiling pattern repeats too finely to write as SVG")]
+    TilingOverlap,
     /// After this error callers must discard the document parser.
     #[error("PDF to SVG conversion failed internally")]
     BackendPanic,
@@ -71,7 +75,7 @@ pub fn page_to_svg(page: &Page<'_>, settings: &InterpreterSettings, options: &Op
     };
     catch_unwind(AssertUnwindSafe(|| {
         // A region is sized as its whole page, which only ever over-counts.
-        if size::estimate(page, w, h, settings, options.max_bytes) > options.max_bytes {
+        if size::estimate(page, w, h, settings, options.max_bytes)? > options.max_bytes {
             return Err(Error::OutputLimit);
         }
         let render = SvgRenderSettings { bg_color: options.background };

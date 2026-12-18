@@ -26,7 +26,7 @@ impl Doc {
         let pdf = open_slice(&self.0, None).expect("a PDF");
         let page = pdf.pages().first().expect("a page");
         let (w, h) = page.render_dimensions();
-        size::estimate(page, w, h, &Default::default(), u64::MAX)
+        size::estimate(page, w, h, &Default::default(), u64::MAX).expect("a size")
     }
 }
 
@@ -63,7 +63,7 @@ fn svg_export_sizes_the_page_from_its_crop_box_and_rotation() {
 #[test]
 fn svg_export_draws_shapes_as_paths_and_text_as_outlines() {
     let svg = svg_page("/MediaBox [0 0 200 100]", "0 0 1 rg 10 10 30 20 re f BT /F1 12 Tf 20 70 Td (Hello) Tj ET").svg().expect("an SVG");
-    assert!(svg.lines().any(|l| l.trim_start().starts_with("<path d=\"M") && l.contains("fill=\"#0000ff\"")), "the blue rectangle: {svg}");
+    assert!(svg.split('<').any(|l| l.starts_with("path d=\"M") && l.contains("fill=\"#0000ff\"")), "the blue rectangle: {svg}");
     // Each glyph is a `<use>` of its outline path, never SVG text.
     assert!(svg.contains("<use ") && !svg.contains("<text"), "{svg}");
 }
@@ -125,6 +125,9 @@ fn svg_export_defines_every_paint_a_tiling_cell_uses() {
     }
 }
 
+/// The `transform="matrix(1 0 0 -1 0 100)"` every draw on these 100 pt pages carries, as the size counts it.
+const FLIP: u64 = 40;
+
 /// [`size::estimate`]'s figure for [`paint_page`] drawing `content`.
 fn size(content: &str) -> u64 {
     paint_page(content).size()
@@ -132,11 +135,11 @@ fn size(content: &str) -> u64 {
 
 #[test]
 fn svg_size_counts_what_hayro_svg_writes_beyond_the_page_draws() {
-    let square = 128 + 29; // `0 0 10 10 re f`: one element and its `M0,0 L10,0 L10,10 L0,10 Z`, two spare bytes a point
+    let square = 128 + 29 + FLIP; // `0 0 10 10 re f`: one element and its `M0,0 L10,0 L10,10 L0,10 Z`, two spare bytes a point
     // A shading fill adds its unclipped raster, 100 × 50 pixels of 4 bytes, once per box.
     let shaded = size("/Pattern cs /S1 scn 0 0 100 50 re f");
     assert!(shaded >= square + 128 + 100 * 50 * 4, "{shaded}");
-    assert_eq!(size("/Pattern cs /S1 scn 0 0 100 50 re f 0 0 100 50 re f") - shaded, 128 + 31); // the 100 × 50 box is 31 bytes of path
+    assert_eq!(size("/Pattern cs /S1 scn 0 0 100 50 re f 0 0 100 50 re f") - shaded, 128 + 31 + FLIP); // the 100 × 50 box is 31 bytes of path
     // A tiling cell is written once for each transform it is drawn under.
     let same = size("/Pattern cs /P1 scn 0 0 10 10 re f 20 0 10 10 re f 40 0 10 10 re f");
     let moved = size("/Pattern cs /P1 scn 0 0 10 10 re f 1 0 0 1 20 0 cm 0 0 10 10 re f 1 0 0 1 20 0 cm 0 0 10 10 re f");
@@ -153,7 +156,7 @@ fn svg_size_counts_what_hayro_svg_writes_beyond_the_page_draws() {
 
 #[test]
 fn svg_size_counts_groups_and_pixels_as_hayro_svg_writes_them() {
-    let square = 128 + 29; // `0 0 10 10 re f`: one element and its `M0,0 L10,0 L10,10 L0,10 Z`, two spare bytes a point
+    let square = 128 + 29 + FLIP; // `0 0 10 10 re f`: one element and its `M0,0 L10,0 L10,10 L0,10 Z`, two spare bytes a point
     // While a soft mask or a blend mode is set, hayro-svg wraps each draw in a group of its own.
     let masked = size("/GS1 gs 0 0 10 10 re f");
     assert_eq!(size("/GS1 gs 0 0 10 10 re f 0 0 10 10 re f") - masked, 128 + square);
@@ -167,7 +170,9 @@ fn svg_size_counts_groups_and_pixels_as_hayro_svg_writes_them() {
     let shaded = size("q 100 0 0 50 0 0 cm /Pattern cs /S1 scn /Im1 Do Q");
     assert!(shaded >= plain + 128 + 100 * 50 * size::PIXEL_BYTES, "{plain} {shaded}");
     let twice = size("q 100 0 0 50 0 0 cm /Pattern cs /S1 scn /Im1 Do /Im1 Do Q");
-    assert_eq!(twice - shaded, plain - size::DOCUMENT_BYTES + 128 + 128 + 31, "{plain} {shaded} {twice}"); // the image, the group, and its 100 × 50 box path
+    // The image, the group, and its 100 × 50 box path (31 bytes) with the transform it carries.
+    let extra = twice - shaded - (plain - size::DOCUMENT_BYTES + 128 + 128 + 31);
+    assert!((1..=64).contains(&extra), "{plain} {shaded} {twice}");
 }
 
 /// hayro-svg writes an outline glyph's path once, into `<defs>`, for each glyph and glyph transform
@@ -322,7 +327,7 @@ fn svg_size_covers_a_cancelling_caller_and_the_coordinates_it_counts() {
         cancelled: Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true))),
         ..Default::default()
     };
-    assert_eq!(size::estimate(page, w, h, &cancelled, u64::MAX), 0, "a caller who has cancelled gets no counting pass");
+    assert_eq!(size::estimate(page, w, h, &cancelled, u64::MAX), Ok(0), "a caller who has cancelled gets no counting pass");
     // The writing pass then stops at once, so a cancelled call is never refused as too big.
     let options = Options { max_bytes: 1, ..Default::default() };
     assert!(page_to_svg(page, &cancelled, &options).is_ok());
@@ -451,7 +456,7 @@ fn the_interpreter_stops_for_either_cancel_flag_before_the_next_operator() {
     let drawn = |first: bool, second: bool| {
         let settings = crate::interpret::InterpreterSettings {
             cancelled: Some(Arc::new(AtomicBool::new(first))),
-            also_cancelled: Some(Arc::new(AtomicBool::new(second))),
+            also_cancelled: vec![Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(second))],
             ..Default::default()
         };
         let (w, h) = page.render_dimensions();
@@ -469,7 +474,7 @@ fn the_interpreter_stops_for_either_cancel_flag_before_the_next_operator() {
     };
     assert_eq!(drawn(false, false), 50);
     assert_eq!(drawn(true, false), 0);
-    assert_eq!(drawn(false, true), 0, "the second flag stops the operator loop as well");
+    assert_eq!(drawn(false, true), 0, "every further flag stops the operator loop as well");
 }
 
 /// A 200×100 page filled with a tiling pattern whose 20×20 box is repeated by `step`, its cell a red 5×5 square at the box's right edge.
@@ -504,7 +509,75 @@ fn svg_export_draws_the_neighbouring_cells_that_reach_into_a_small_step_tile() {
         assert!(svg.contains(shift), "{shift}: {svg}");
     }
     assert!(doc.size() >= svg.len() as u64, "{} {}", doc.size(), svg.len());
-    // A step that is a twentieth of the box would take 400 cells: eight a side are drawn.
-    assert_eq!(stepped_tiles(1).svg().expect("an SVG").matches("fill=\"#ff0000\"").count(), 64);
+    // Eight steps a side is the most laid out; past it the page is refused, not drawn wrongly.
+    assert_eq!(stepped_tiles(3).svg().expect("an SVG").matches("fill=\"#ff0000\"").count(), 49);
+    assert_eq!(stepped_tiles(1).svg(), Err(Error::TilingOverlap));
     assert_eq!(stepped_tiles(20).svg().expect("an SVG").matches("fill=\"#ff0000\"").count(), 1, "a step as big as the box draws the cell once");
+}
+
+#[test]
+fn svg_size_covers_a_cancelling_caller_whose_second_flag_is_the_one_set() {
+    use std::sync::{Arc, atomic::AtomicBool};
+    let doc = svg_page("/MediaBox [0 0 200 100]", &"0 0 10 10 re f ".repeat(50));
+    let pdf = open_slice(&doc.0, None).expect("a PDF");
+    let page = pdf.pages().first().expect("a page");
+    let (w, h) = page.render_dimensions();
+    let settings = crate::interpret::InterpreterSettings {
+        cancelled: Some(Arc::new(AtomicBool::new(false))),
+        also_cancelled: vec![Arc::new(AtomicBool::new(true))],
+        ..Default::default()
+    };
+    assert_eq!(size::estimate(page, w, h, &settings, u64::MAX), Ok(0));
+}
+
+#[test]
+fn svg_size_counts_the_indentation_of_nested_clips() {
+    // 64 strictly shrinking clips stay open, and every element under them is nested that deep.
+    let clips: String = (1..=64).map(|i| format!("0 0 {} {} re W n ", 200 - i, 100 - i)).collect();
+    let doc = svg_page("/MediaBox [0 0 200 100]", &format!("{clips}{}", "0 0 m 1 0 l 0 1 l h f ".repeat(1000)));
+    let svg = doc.svg().expect("an SVG");
+    assert!(doc.size() >= svg.len() as u64, "{} {}", doc.size(), svg.len());
+    assert!(!svg.contains('\n'), "nothing is indented, so a draw costs the same at any depth");
+}
+
+#[test]
+fn svg_size_counts_a_long_transform_on_every_draw() {
+    let doc = svg_page(
+        "/MediaBox [0 0 200 100]",
+        &format!(
+            "0.0000000000000000000000000001 0.5 0 0.0000000000000000000000000001 1000000000000000000000000000000 1000000000000000000000000000000 cm {}",
+            "0 0 10 10 re f ".repeat(200)
+        ),
+    );
+    let svg = doc.svg().expect("an SVG");
+    assert!(svg.contains("transform=\"matrix("), "{svg}");
+    assert!(doc.size() >= svg.len() as u64, "{} {}", doc.size(), svg.len());
+}
+
+#[test]
+fn svg_export_defines_the_shading_every_overlapping_cell_uses() {
+    // The box is 20 wide, the steps 10: four cells reach the tile, each with its shading
+    // translated, so each shading has a key of its own.
+    let objects = [
+        stream(
+            "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 20 20] /XStep 10 /YStep 10 /Resources << /Pattern << /S1 6 0 R >> >>",
+            "/Pattern cs /S1 scn 0 0 20 20 re f",
+        ),
+        AXIAL.to_string(),
+    ];
+    let svg = pdf_of("/Pattern << /P1 5 0 R >>", "/Pattern cs /P1 scn 0 0 200 100 re f", &objects).svg().expect("an SVG");
+    let refs: Vec<&str> = svg.split("href=\"#").skip(1).filter_map(|s| s.split('"').next()).collect();
+    assert!(refs.len() >= 4, "{svg}");
+    for id in refs {
+        assert!(svg.contains(&format!("id=\"{id}\"")), "#{id} has no definition: {svg}");
+    }
+}
+
+#[test]
+fn svg_export_places_a_tile_at_its_boxs_own_origin() {
+    // The cell is drawn from the box corner, so the tile is moved to the box origin (10, 10) in page space.
+    let objects =
+        [stream("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [10 10 30 30] /XStep 40 /YStep 50 /Resources << >>", "1 0 0 rg 10 10 5 5 re f")];
+    let svg = pdf_of("/Pattern << /P1 5 0 R >>", "/Pattern cs /P1 scn 0 0 200 100 re f", &objects).svg().expect("an SVG");
+    assert!(svg.contains("patternTransform=\"matrix(1 0 0 1 10 10)\""), "{svg}");
 }
