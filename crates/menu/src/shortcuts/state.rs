@@ -374,6 +374,9 @@ pub struct DialogState {
     // ---- The view's own state ----
     /// The chip of the selected row that Enter and Delete act on.
     pub(crate) chip: usize,
+    /// With a line per shortcut, the binding of the selected line: the line is found by it while the binding stays,
+    /// so a shortcut an undo brings back above it doesn't move the selection to another shortcut. `None`: by `chip`.
+    pub(crate) chip_binding: Option<Binding>,
     /// The row of the selected command's current keys picked for Remove in [`Layout::CommandLists`].
     pub(crate) keys_pick: Option<usize>,
     /// Typed entry in the detail pane, and the parse error shown under it.
@@ -433,6 +436,7 @@ impl DialogState {
             outcome: None,
             last_change: None,
             chip: 0,
+            chip_binding: None,
             keys_pick: None,
             typing: None,
             typing_focus: false,
@@ -498,6 +502,9 @@ impl DialogState {
 
     /// Selects a command and scrolls to it, as when the dialog opens from "Edit Shortcut…".
     pub fn select(&mut self, command: &CommandRef) {
+        if self.selected.as_ref() != Some(command) {
+            self.chip_binding = None;
+        }
         self.selected = Some(command.clone());
         self.reveal = true;
         self.context = None;
@@ -534,10 +541,6 @@ impl DialogState {
             if let Some(area) = home.or_else(|| self.areas.first().map(|area| area.id.clone())) {
                 self.area = area;
             }
-        }
-        // A command selected before the dialog opens ("Edit Shortcut…") shows in a tree; with none it opens closed.
-        if let Some(command) = self.selected.clone() {
-            self.open_menus_over(env, &command);
         }
         self.sync_set(env);
     }
@@ -578,7 +581,7 @@ impl DialogState {
             self.selected = Some(command.clone());
             self.context = None;
             self.field = None;
-            self.chip = 0;
+            self.set_chip(0);
             // The command's first key, as in Word; a command without keys has nothing at that row.
             self.keys_pick = Some(0);
             self.typing = None;
@@ -627,8 +630,14 @@ impl DialogState {
         self.reveal = true;
     }
 
+    /// Picks the selected command's chip `n` for Enter and Delete, by its place.
+    pub(crate) fn set_chip(&mut self, n: usize) {
+        self.chip = n;
+        self.chip_binding = None;
+    }
+
     /// In a tree, opens the menus over `command` so its row shows.
-    fn open_menus_over(&mut self, env: &Env, command: &CommandRef) {
+    pub(crate) fn open_menus_over(&mut self, env: &Env, command: &CommandRef) {
         let path = env.keymap.bindable(command).and_then(|b| b.paths.first()).cloned().unwrap_or_default();
         for depth in 1..path.len() {
             self.tree_open.insert(rows::tree_key(&path[..depth]));

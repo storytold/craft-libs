@@ -797,14 +797,31 @@ impl CommandRow<'_> {
 /// records into the selected row, Delete removes its current chip, and a group header opens and closes.
 pub(super) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
     let words = env.text.words();
+    // A selection made from outside ("Edit Shortcut…", Go To) opens the menus over it in a tree, once: the request
+    // lasts a frame, so a menu closed afterwards stays closed.
+    if state.reveal
+        && rows::app_area(env.options, &state.area).is_some_and(|area| area.tree)
+        && let Some(command) = state.selected.clone()
+    {
+        state.open_menus_over(env, &command);
+    }
     let built = state.lines(env).clone();
+    // With a line per shortcut, the selected line's binding finds it again where the command's shortcuts moved.
+    if let Some(command) = &state.selected
+        && let Some(binding) = &state.chip_binding
+        && let Some(Line::Row(row)) = built.position(command).and_then(|at| built.lines.get(at))
+        && let Some(n) = row.chips.iter().position(|chip| chip.binding == *binding)
+    {
+        state.chip = n;
+    }
     let position = state.selected.as_ref().and_then(|command| built.position_at(command, state.chip));
-    // With a line per shortcut, the selected line names the shortcut Enter and Delete act on: a line that went (an undo
-    // took its shortcut) leaves the selection on the command's first line, and the shortcut with it.
+    // The selected line names the shortcut Enter and Delete act on: a line that went (an undo took its shortcut) leaves
+    // the selection on the command's first line, and the shortcut with it.
     if let Some(Line::Row(row)) = position.and_then(|at| built.lines.get(at))
         && let Some(chip) = row.shown
     {
         state.chip = chip;
+        state.chip_binding = row.chips.get(chip).map(|chip| chip.binding.clone());
     }
     let editable = env.options.editable;
     let shown = recording_text(env, state);
@@ -880,7 +897,7 @@ fn apply(env: &mut Env<'_>, state: &mut DialogState, now: f64, lines: &[Line], o
                     state.select_row(&row.command);
                     // A line of one shortcut picks it for Enter and Delete.
                     if let Some(chip) = row.shown {
-                        state.chip = chip;
+                        state.set_chip(chip);
                     }
                 }
             }
@@ -891,7 +908,7 @@ fn apply(env: &mut Env<'_>, state: &mut DialogState, now: f64, lines: &[Line], o
                     let chip = row.shown.unwrap_or(state.chip).min(row.chips.len().saturating_sub(1));
                     let old = row.chips.get(chip).map(|chip| chip.binding.clone());
                     state.record(env, Target::Cell { command: row.command.clone(), old });
-                    state.chip = chip;
+                    state.set_chip(chip);
                 }
                 _ => {}
             },
@@ -908,7 +925,7 @@ fn apply(env: &mut Env<'_>, state: &mut DialogState, now: f64, lines: &[Line], o
                     let chip = row.shown.unwrap_or(state.chip).min(row.chips.len().saturating_sub(1));
                     if let Some(binding) = row.chips.get(chip).map(|chip| chip.binding.clone()) {
                         state.remove(env, &row.command, &binding);
-                        state.chip = chip.saturating_sub(1);
+                        state.set_chip(chip.saturating_sub(1));
                     }
                 }
             }
@@ -919,7 +936,7 @@ fn apply(env: &mut Env<'_>, state: &mut DialogState, now: f64, lines: &[Line], o
                         let old: Option<Binding> = chip.and_then(|n| row.chips.get(n)).map(|chip| chip.binding.clone());
                         state.select_row(&row.command);
                         state.record(env, Target::Cell { command: row.command.clone(), old });
-                        state.chip = chip.unwrap_or(row.chips.len());
+                        state.set_chip(chip.unwrap_or(row.chips.len()));
                     }
                     RowAct::RecordHold(chip) => {
                         let old: Option<Binding> = chip.and_then(|n| row.hold_chips.get(n)).map(|chip| chip.binding.clone());
