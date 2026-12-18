@@ -93,6 +93,11 @@ pub struct Dismiss {
     pub on_activate: bool,
     /// The anchor is no longer shown.
     pub anchor_gone: bool,
+    /// With `anchor_gone`, the opener lies outside its clip (a scroll moved it out of its view) while the layer hangs
+    /// from it. Off, a disabled opener is the only gone anchor: for a layer hung beside the view that holds its opener
+    /// (the All Tools drawer beside its rail), whose anchor rect also takes in the view's padding where the hidden
+    /// opener can lie.
+    pub opener_out_of_view: bool,
     /// A command a key, a native menu pick or the palette ran, from outside the layer and the layers opened from it.
     pub commands: bool,
     /// A modal layer opened above it: a popup closes in the pass the modal first shows. Off, it stays open under the
@@ -104,7 +109,8 @@ pub struct Dismiss {
 }
 
 impl Dismiss {
-    /// An outside press or a command closes; nothing else does.
+    /// An outside press, a command, a modal opening above, a disabled opener, and an opener out of its view while the
+    /// layer hangs from it close; nothing else does.
     pub const fn new() -> Self {
         Dismiss {
             outside: Outside::Close,
@@ -114,6 +120,7 @@ impl Dismiss {
             unfocused_escape: UnfocusedEscape::Window,
             on_activate: false,
             anchor_gone: true,
+            opener_out_of_view: true,
             commands: true,
             modal: true,
             timeout: None,
@@ -155,6 +162,13 @@ impl Dismiss {
     /// Closes when a component inside is activated, except an opener toggling its popup.
     pub const fn on_activate(mut self, on: bool) -> Self {
         self.on_activate = on;
+        self
+    }
+
+    /// With `anchor_gone`, closes when the opener lies outside its view while the layer hangs from it; off, of the
+    /// opener's changes only a disabled opener closes it ([`Dismiss::opener_out_of_view`]).
+    pub const fn opener_out_of_view(mut self, on: bool) -> Self {
+        self.opener_out_of_view = on;
         self
     }
 
@@ -255,6 +269,10 @@ pub struct Overlay {
     /// title row, whose move docks the window). The window is opened knowing it, so its hit test never hands the band
     /// to the system. A layer is always moved by the app.
     pub moved_by_app: bool,
+    /// Whether the OS window of a viewport mount takes its size from the container's content: it opens at that size,
+    /// and never gets smaller than it, or keeps it when nothing resizes the container. Set by
+    /// `Dialog::viewport`; other viewport mounts keep the size limits of their fallback layer.
+    pub window_from_content: bool,
     /// A request of the pass for a movable layer: its move band takes over the primary press that is held, with the
     /// pointer at this point inside the layer, so the layer follows a press that began elsewhere (a group torn off a
     /// tool rail's flyout). With no press held it does nothing.
@@ -330,6 +348,7 @@ impl Overlay {
             pad: POPUP_PAD,
             moves_window: false,
             moved_by_app: false,
+            window_from_content: false,
             continue_move: None,
             role: LayerRole::default(),
             passive_input: false,
@@ -759,6 +778,12 @@ impl Overlay {
     /// The app moves the OS window from the move band ([`Overlay::moved_by_app`]).
     pub fn moved_by_app(mut self) -> Overlay {
         self.moved_by_app = true;
+        self
+    }
+
+    /// The OS window of a viewport mount takes its size from the container's content ([`Overlay::window_from_content`]).
+    pub fn window_from_content(mut self) -> Overlay {
+        self.window_from_content = true;
         self
     }
 

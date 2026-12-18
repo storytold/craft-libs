@@ -257,6 +257,7 @@ craft-preview-policy = { workspace = true, optional = true }
 craft-font-features = { workspace = true, optional = true }
 craft-insv = { workspace = true, optional = true }
 craft-font-info = { workspace = true, optional = true }
+craft-publish = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -552,6 +553,7 @@ font-features = ["dep:craft-font-features"]
 font-info = ["dep:craft-font-info"]
 
 font-manager = ["dep:craft-font-manager"]
+font-manager-subset = ["font-manager", "craft-font-manager/subset"]
 
 font-os-windows = ["dep:craft-font-os-windows"]
 font-os-windows-test-support = ["font-os-windows", "craft-font-os-windows/test-support"]
@@ -873,6 +875,9 @@ psd-testgen = ["psd", "craft-psd/testgen"]
 pst = ["dep:craft-pst"]
 pst-test-support = ["pst", "craft-pst/test-support"]
 pst-test-writer = ["pst", "craft-pst/test-writer"]
+
+publish = ["dep:craft-publish"]
+publish-net = ["publish", "craft-publish/net"]
 
 quit = ["dep:craft-quit"]
 

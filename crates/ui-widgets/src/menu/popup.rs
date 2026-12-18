@@ -434,14 +434,16 @@ impl<'a> Menu<'a> {
         })
     }
 
-    /// The side of where it hangs that the menu opens on: [`Side::Below`] by default. [`Side::Above`] opens it upward: a
-    /// context menu the pointer opened has its bottom-left corner at the pointer (bottom-right right to left). A menu
-    /// with no room on that side still moves to fit, as on the default side.
+    /// Which side of its anchor the menu prefers to hang on, instead of below it: `Side::Above` puts a context menu a
+    /// right click opened with its bottom edge at the pointer, flush with no gap, so it opens upward. A context menu
+    /// covers its anchor, the pointer, so it flips to the other side only when that side holds the whole menu;
+    /// otherwise it keeps the requested side, even if the other side is larger, and slides over the pointer. The
+    /// window keeps the menu inside it, which can also shift it sideways.
     #[must_use]
     pub fn side(self, side: Side) -> Self {
         self.with_layer(|mut overlay| {
-            if let Place::Anchored { side: hung, .. } = &mut overlay.place {
-                *hung = side;
+            if let Place::Anchored { side: at, .. } = &mut overlay.place {
+                *at = side;
             }
             overlay
         })

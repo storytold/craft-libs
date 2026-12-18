@@ -510,6 +510,7 @@ impl BodyHooks<'_> {
         let mut column = Vec2::ZERO;
         let mut settled = false;
         let mut fit = None;
+        let mut window = None;
         loop {
             let mut run = || {
                 let squeezed = self.squeezed;
@@ -519,13 +520,14 @@ impl BodyHooks<'_> {
                     let mut stage = MemoryStage::open_peek(&ctx, id);
                     let mut fresh = self.measuring_hooks(fading);
                     fresh.squeezed = squeezed;
-                    comp.measuring_run(&mut fresh, at, &mut stage);
+                    let extent = comp.measuring_run(&mut fresh, at, &mut stage);
                     let (takes_room, flow_unbounded, band) = (fresh.takes_room, fresh.flow_unbounded, fresh.footer_band);
                     drop(fresh);
                     self.takes_room = takes_room;
                     self.flow_unbounded = flow_unbounded;
                     // The real run places the regions by the band the measuring run kept.
                     self.footer_band = band;
+                    window = Some(extent);
                 }
                 self.fills_share = layout_memory::measured(&ctx, sub(sub(id, "layout"), "share")).is_some_and(|found| found.took.y >= 1.0);
                 let took = |key: Id| layout_memory::measured(&ctx, key).map(|measured| measured.took);
@@ -595,6 +597,13 @@ impl BodyHooks<'_> {
                     let mut stage = MemoryStage::open_after(&ctx, fit_id, id);
                     *stage.shown::<Option<FooterFit>>(fit_id) = fit;
                     stage.write_back();
+                }
+                // A window sized by its content takes the whole container as the measuring run sized it, recorded before
+                // the host opens or keeps the window in this pass. The regions' sizes in the window would not serve: the
+                // container fills the window there, so a size taken from them follows the window's own.
+                if let Some(window) = window.filter(|_| self.window_from_content) {
+                    let whole = crate::contract::steps::padded(comp.style(), window, at.resolved);
+                    crate::contract::steps::record_window_size(&ctx, id, whole);
                 }
                 return extent;
             }
@@ -1066,6 +1075,12 @@ impl BodyHooks<'_> {
             _ => Presence { t: f32::from(u8::from(self.open)), visible: self.open, exiting: false },
         };
         self.mode = stage.session::<WindowMode>(sub(id, "window_mode")).clone();
+        self.window_from_content = match &props.mount {
+            Mount::Viewport { fallback, spec } => {
+                windows::mount_window(&ctx, id, spec.as_ref()) && crate::contract::mount::window_sized_by_content(fallback)
+            }
+            _ => false,
+        };
         self.fixed = match &props.mount {
             Mount::FullWindow => true,
             // A viewport whose fallback covers the window is fixed in both modes, as a full-window mount is: its body
@@ -2809,7 +2824,7 @@ impl BodyHooks<'_> {
         Box::new(BodyHooks {
             save: self.save.clone(),
             layer: self.layer,
-            fixed: self.fixed,
+            fixed: self.fixed && !self.window_from_content,
             open_bound: self.open_bound,
             scroll_bound: self.scroll_bound,
             last_extent: self.last_extent,

@@ -4,6 +4,54 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-audio: check a WAV file from its header alone
+
+- `wav_range::probe_header(source)` reads a RIFF/WAVE header without loading sample data: the file header, chunk headers
+  up to the first `data` chunk, and at most 40 bytes of each `fmt ` chunk. The `WavHeader` it returns gives the format
+  tag, the extensible sub-format GUID, channels, rate, container bits, the data offset, the declared data length and
+  the data the file actually holds, and whether the file is integer PCM: tag 1, or `WAVE_FORMAT_EXTENSIBLE` with the
+  whole PCM sub-format GUID (`wav_range::SUBTYPE_PCM`), not only its first two bytes.
+- Chunks are padded to even sizes. Malformed input is an `AudioError::Malformed`: a `fmt ` chunk shorter than 16 bytes
+  or running past the end of the file (reported as truncated), `data` before any `fmt `, a zero channel count or rate,
+  a zero sample size in an uncompressed format (compressed formats such as MPEG audio may write zero), and no `data`
+  within `wav_range::MAX_HEADER_CHUNKS` (4096) chunks. RF64 and RIFX are refused; `WavRange` still reads RF64.
+- `WavHeader::frames()` and `frame_bytes()` are `None` for block-compressed formats such as ADPCM, whose frame count
+  the header alone does not give; integer PCM and float (tag 3, or extensible with `SUBTYPE_IEEE_FLOAT`) have them.
+  When `fmt ` repeats, these follow the last one, while `integer_pcm` holds only if every one was integer PCM.
+- `probe_header_with(source, ProbeOptions::integer_pcm_only())` refuses at the first `fmt ` chunk that is not integer
+  PCM, instead of walking on to `data`.
+
+### craft-scraft-format: a basic folder track kind
+
+- `TrackKind::BasicFolder`: a folder that groups tracks with no audio path (no bus, fader, inserts, sends or meter).
+  New `TrackKind::is_folder()` is true for both folder kinds; `Track::is_folder()` uses it (craft-libs#7265).
+- A session holding a basic folder declares `format_version` 4, so readers up to v3 refuse it with
+  `SessionError::Version`. Existing v1 through v3 requirements are unchanged for sessions without a basic folder.
+- Breaking: `TrackKind` gains a variant, so exhaustive matches on it need an arm, and `TrackKind::ALL` changes type
+  from `[TrackKind; 8]` to `[TrackKind; 9]`. `Track::is_folder()` is now also true for a basic folder, so a caller
+  that took it to mean a routing folder (one with a bus) must check `kind == TrackKind::Folder`. Affected app:
+  SoundCraft (one exhaustive match in `crates/ui-egui/src/mix_window.rs`; `TrackKind::ALL` feeds its New Tracks
+  dialog).
+
+### craft-ui-contract: a dialog's OS window is owned by the window it was opened from
+
+- A dialog shown in its own OS window names the viewport it was opened from as its owner (egui
+  `ViewportBuilder::with_owner`), and an app-modal one asks for `with_modal`. On Windows the dialog stays
+  above that window, minimizes with it and has no taskbar or Alt-Tab entry of its own, and an app-modal
+  dialog disables the window while it is shown. Other platforms are unchanged.
+
+### craft-draw: a placement menu for Free Transform, and a menu that opens upward
+
+- New `TransformSession::placement_menu` and `has_placement_menu`, off by default, so existing sessions keep the mode
+  menu. With it on, the box's right-click menu lists Place, Cancel, the modes without Free Transform, Rotate Object,
+  the rotations, Warp with its split rows, Convert Warp Anchor Point, Toggle Guides and the flips, greyed by phase, and
+  opens upward from the pointer. Place reports the new `ApplyBy::Menu` and Cancel a discard, so the app commits or
+  discards as for Enter and Escape. New `TransformChoice` variants and `TransformMenuWords` rows for the new entries
+  (storytold/photocraft#16732).
+- `craft-ui-widgets`: new `Menu::side`, so a menu can prefer to hang above its anchor; a right-click menu with
+  `Side::Above` has its bottom edge flush at the pointer, and opens below only when that side alone holds it. Menus
+  keep opening below by default.
+
 ### craft-gcode
 
 - `Writer::scan_line` writes one scan line of a sweep or raster pass: a rapid start followed by
@@ -36,9 +84,10 @@ All crates share the workspace version. See [the versioning policy](docs/version
   per sample. A cut reads only the face's own tables into memory, on the registry's background loader, and drops them
   once it is made. A new sample whose characters the face's last ready cut holds is drawn from that cut at once, and
   while the cut for a sample with other characters loads the face keeps drawing the text it drew before, so typing a
-  sample never blanks it (the face remembers its last cut in the context's new `FacesCx::faces_state`). On the web,
-  where there is no subsetter, faces of files up to 48 MiB are drawn whole and larger ones are not drawn
-  (storytold/craft-libs#9484).
+  sample never blanks it (the face remembers its last cut in the context's new `FacesCx::faces_state`). The cuts are
+  made with `craft-font-subset` (HarfBuzz, compiled from C++), which craft-font-manager builds only with its new
+  `subset` feature (facade: `font-manager-subset`); `ui` does not turn it on. On the web and in builds without
+  `subset`, faces of files up to 48 MiB are drawn whole and larger ones are not drawn (storytold/craft-libs#9484).
 - A face's registry key carries its file's revision, so a font file saved again is drawn from its new contents once
   the catalog has read it again.
 - New `Catalog::load_single`: a face as a single font in bytes of its own. For a face of a file it reads only the
@@ -46,6 +95,24 @@ All crates share the workspace version. See [the versioning policy](docs/version
   changes meanwhile; a suitcase font's face and a face added as bytes load as `Catalog::load` loads them. New
   `read_single_face` does the same for a font file and face index the catalog doesn't list. New
   `FaceInfo::file_revision`: a number that changes when the face's file is saved again.
+
+### craft-scraft-format: default group attributes
+
+- `Session::group_attribute_defaults: Option<Vec<String>>`: the attributes a new mix group links. `None` is the app's
+  built-in set. `Group::use_defaults: bool`: the group links those defaults and follows them when they change
+  (storytold/soundcraft#2230). In memory a following group's `attributes` is left as it was and may be out of date.
+  When the session defaults are set, every writer saves a following group with them as its `attributes`, whatever
+  its own list held, so the file lists what each group links; with `None` the group's own list is written. Defaults
+  read from a file are cut to at most 64 distinct names of at most 256 characters each.
+- Both are skipped when unset (`None`, `false`), so a session that uses neither saves exactly as before and keeps
+  declaring 1, 2 with an instrument route, or 3 with MXF or external media. A session using either new field declares `format_version` 5
+  (`Session::FORMAT_VERSION` is now 5; v4 is the basic folder track kind), so readers up to v4 refuse it with `SessionError::Version` instead of opening
+  it and dropping the fields on their next save.
+- Breaking: `Group` and `Session` gain public fields, so struct literals and exhaustive destructuring patterns of
+  them need the new field. Affected app: SoundCraft (a `Group` literal in `crates/engine/src/cmd/track.rs`, and an
+  exhaustive `Session` pattern in `crates/engine/src/dirty.rs`). There is no additive form: the file is these
+  structs' serde form, so new saved data needs a new field, and marking them `#[non_exhaustive]` instead would break
+  every struct literal outside this crate too.
 
 ### craft-ui-canvas: a raster display that samples without filtering
 
@@ -593,6 +660,14 @@ even when the embedding binary disables defaults.
   (their formats can't carry one). Of the apps, only EffectCraft builds one, in `crates/media/src/craft_source.rs`
   and `crates/media/src/craft_source/raw_avi.rs`. FilmCraft and craft-libs' `timeline` crate have
   `VideoStreamInfo` types of their own.
+
+### craft-publish: YouTube uploads and Google sign-in (new crate)
+
+- FilmCraft's publishing crate, moved here: `youtube` (`videos.insert` over the resumable upload
+  protocol, with YouTube's metadata limits, retries and mapped errors), `oauth` (sign-in for
+  installed apps with PKCE and a loopback redirect, token exchange and refresh) and `http` (the
+  `Transport` trait, with an HTTPS client behind the `net` feature). The app passes its name for the
+  sign-in page and its `User-Agent` (storytold/filmcraft#3819).
 
 ### craft-naming: file-name templates (new crate)
 

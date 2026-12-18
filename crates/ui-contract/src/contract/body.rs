@@ -179,6 +179,10 @@ pub(super) struct BodyHooks<'b> {
     reports: Vec<PlacementChange>,
     /// The host gives the container a rect of its own size: a full window, an OS viewport or a layer the user sized.
     fixed: bool,
+    /// The container shows in an OS window of its own that takes its size from the container's content
+    /// (`mount::window_sized_by_content`). In the window it fills the window (`fixed`); its measuring runs size it from
+    /// its content in the room its fallback layer would have, so the size they find never follows the window's.
+    window_from_content: bool,
     /// The axes (horizontal, vertical) the container is given: it fills them, and its own container was given them
     /// too or it is shown at a rect. Along the others it sizes from its content.
     given: (bool, bool),
@@ -305,6 +309,7 @@ impl<'b> BodyHooks<'b> {
             pane_grip: None,
             reports: Vec::new(),
             fixed: false,
+            window_from_content: false,
             given: (false, false),
             takes_room: false,
             fixed_shortcut: false,

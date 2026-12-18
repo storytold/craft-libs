@@ -203,6 +203,9 @@ pub(crate) struct CommentRow<'r> {
     #[prop(vis = "pub(crate)")]
     lead: bool,
     editable: bool,
+    /// Whether the card offers a reply field and its actions.
+    #[prop(vis = "pub(crate)")]
+    can_reply: bool,
     now: i64,
     editing: Option<(usize, &'r str)>,
     reply: &'r str,
@@ -248,6 +251,7 @@ impl<'r> CommentRow<'r> {
             selected: false,
             lead: false,
             editable: false,
+            can_reply: true,
             now: 0,
             editing: None,
             reply: "",
@@ -470,7 +474,7 @@ impl CommentRow<'_> {
             // While a message of the card is in its editor (a new comment not yet saved among them) the card offers no
             // reply: the reply box, its Post and the Reply button that focuses it come back once the edit ends. An edit
             // of a message the thread no longer has (a reply deleted while edited) shows no editor, so it hides nothing.
-            let replying = !self.editing.is_some_and(|(index, _)| index < thread.messages.len());
+            let replying = self.can_reply && !self.editing.is_some_and(|(index, _)| index < thread.messages.len());
             if replying {
                 let field = sink.field(Slot::ReplyField, strip(Pos2::new(name_at, y), under.room), &words.reply, self.reply, REPLY_LINES);
                 y += field + gap;
