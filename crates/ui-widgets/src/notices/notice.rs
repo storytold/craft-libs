@@ -778,7 +778,7 @@ impl Component for Notice<'_> {
                 Tone::Good => colors.status.good.solid,
                 Tone::Warn => colors.status.warn.solid,
                 Tone::Bad => colors.status.bad.solid,
-                Tone::Accent => colors.accent.indicator,
+                Tone::Accent => colors.accent.fill,
                 _ => colors.text.on_inverse,
             };
             cx.color(craft_theme::ensure_contrast(solid, colors.surface.inverse, craft_theme::text_contrast_min(cx.contrast())))
