@@ -524,6 +524,10 @@ impl DialogState {
                 self.area = area;
             }
         }
+        // A command selected before the dialog opens ("Edit Shortcut…") shows in a tree; with none it opens closed.
+        if let Some(command) = self.selected.clone() {
+            self.open_menus_over(env, &command);
+        }
         self.sync_set(env);
     }
 
@@ -607,12 +611,16 @@ impl DialogState {
         self.query_by_key = false;
         self.filter = Filter::All;
         self.collapsed.clear();
-        // In a tree, the menus over the command open so its row shows.
+        self.open_menus_over(env, command);
+        self.reveal = true;
+    }
+
+    /// In a tree, opens the menus over `command` so its row shows.
+    fn open_menus_over(&mut self, env: &Env, command: &CommandRef) {
         let path = env.keymap.bindable(command).and_then(|b| b.paths.first()).cloned().unwrap_or_default();
         for depth in 1..path.len() {
             self.tree_open.insert(rows::tree_key(&path[..depth]));
         }
-        self.reveal = true;
     }
 
     /// The Context entries for a command: its home scope (`None`, shown as Default), Application,

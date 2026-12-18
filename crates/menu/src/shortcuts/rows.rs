@@ -215,9 +215,32 @@ struct Key {
     platform: Platform,
     /// The keymap's holds: the switch changes the bindings without changing the overrides.
     holds: bool,
+    /// Each area's presentation, by id.
+    presentation: Vec<Presentation>,
+    /// The dialog's layout: a tree and the shortcut lines are the table's only.
+    layout: Layout,
 }
 
-/// The built lines, rebuilt only when the view, the keymap's overrides or its holds change.
+/// How an area lists its rows, for [`Key::presentation`]: a function address tells one rank function from another.
+#[derive(Clone, Debug, PartialEq)]
+struct Presentation {
+    id: &'static str,
+    tree: bool,
+    tree_order: &'static [&'static str],
+    tree_rank: Option<usize>,
+    key_rows: bool,
+}
+
+/// The areas' presentation settings, for [`Key::presentation`].
+fn presentation(options: &Options) -> Vec<Presentation> {
+    options
+        .areas
+        .iter()
+        .map(|a| Presentation { id: a.id, tree: a.tree, tree_order: a.tree_order, tree_rank: a.tree_rank.map(|f| f as usize), key_rows: a.key_rows })
+        .collect()
+}
+
+/// The built lines, rebuilt only when the view, the keymap's overrides or its holds, or an area's presentation change.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RowCache {
     key: Option<Key>,
@@ -237,6 +260,8 @@ impl RowCache {
                 && k.platform == keymap.platform()
                 && k.overrides == *keymap.overrides()
                 && k.holds == keymap.holds()
+                && k.presentation == presentation(options)
+                && k.layout == options.layout
         });
         if !fresh {
             self.built = build(keymap, options, text, view);
@@ -251,6 +276,8 @@ impl RowCache {
                 overrides: keymap.overrides().clone(),
                 platform: keymap.platform(),
                 holds: keymap.holds(),
+                presentation: presentation(options),
+                layout: options.layout,
             });
         }
         &self.built
