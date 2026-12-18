@@ -279,6 +279,32 @@ fn a_server_that_keeps_nothing_stalls() {
     assert!(matches!(e, PublishError::Stalled), "{e:?}");
 }
 
+/// A link that cuts every chunk partway still moves the upload: what the status query shows the
+/// server kept ends the run of failures, so more cuts than `max_failures` in all don't end it.
+#[test]
+fn progress_seen_by_a_status_query_ends_the_run_of_failures() {
+    let total = C;
+    let server = Script::new(vec![fresh(), dropped(), has(1000), dropped(), has(2000), dropped(), has(3000), dropped(), has(4000), done("abc")]);
+    Uploader::new(&server, TOKEN).with_max_failures(2).upload(&session(total), &mut file(total as usize), &mut Recorder::default()).unwrap();
+    // the same cuts with nothing kept in between still run out
+    let server = Script::new(vec![fresh(), dropped(), fresh(), dropped(), fresh(), dropped(), fresh(), done("abc")]);
+    let e = Uploader::new(&server, TOKEN).with_max_failures(2).upload(&session(total), &mut file(total as usize), &mut Recorder::default());
+    assert!(matches!(e, Err(PublishError::Network(_))), "{e:?}");
+}
+
+/// A session saved by an app can hold any content type: it fails at once, not after the retries.
+#[test]
+fn a_saved_session_with_a_bad_content_type_fails_at_once() {
+    let server = Script::default();
+    let mut c = Recorder::default();
+    for bad in ["video/mp4\r\nX: y", "text/html", ""] {
+        let bad = UploadSession { content_type: bad.into(), ..session(10) };
+        let e = Uploader::new(&server, TOKEN).upload(&bad, &mut file(10), &mut c).unwrap_err();
+        assert!(matches!(e, PublishError::InvalidMetadata(_)), "{e:?}");
+    }
+    assert!(server.seen().is_empty() && c.waits.is_empty());
+}
+
 #[test]
 fn session_errors_end_the_upload() {
     let cases: Vec<(Result<Response, TransportError>, Expected)> = vec![

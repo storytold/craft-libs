@@ -364,7 +364,10 @@ mod loopback {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
+    /// The most of a request head that is kept (the request line is in it).
     const HEAD_MAX: usize = 8192;
+    /// The most of a request head that is read before the rest is left unread.
+    const DRAIN_MAX: usize = 1 << 20;
     /// How long one connection may take to send its request head, in all.
     const HEAD_TIME: Duration = Duration::from_secs(5);
     /// How often a slow connection is checked for the deadline and the Cancel button.
@@ -410,7 +413,16 @@ mod loopback {
                             return result;
                         }
                     }
-                    Err(e) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
+                    // A connection that was reset or given up before it was accepted is not the
+                    // browser's answer, and says nothing about the listener.
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            ErrorKind::WouldBlock | ErrorKind::Interrupted | ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset
+                        ) =>
+                    {
+                        std::thread::sleep(Duration::from_millis(50))
+                    }
                     Err(e) => return Err(e.into()),
                 }
             }
@@ -445,24 +457,40 @@ mod loopback {
         Some(result)
     }
 
+    /// The request line, read from the head. Only that is needed, so the first `HEAD_MAX` bytes
+    /// are kept and the rest of a long head (a browser sends every cookie it has for 127.0.0.1
+    /// to any port) is read and dropped, up to `DRAIN_MAX` bytes, so the answer isn't cut off by
+    /// unread data. Bytes that aren't UTF-8 become U+FFFD, which no sign-in answer holds.
     fn read_head(stream: &mut TcpStream, until: Instant, cancel: &AtomicBool) -> Option<String> {
         let mut head = Vec::new();
         let mut buf = [0u8; 1024];
-        while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+        let mut read = 0usize;
+        let mut last = 0u32;
+        while last != u32::from_be_bytes(*b"\r\n\r\n") && read < DRAIN_MAX {
             if cancel.load(Ordering::Relaxed) || Instant::now() >= until {
-                return None;
+                // The request line may be all there is to wait for, but a stalled head is not
+                // worth waiting out once the line is in.
+                break;
             }
             let n = match stream.read(&mut buf) {
+                Ok(0) => break,
                 Ok(n) => n,
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => continue,
-                Err(_) => return None,
+                Err(_) => break,
             };
-            if n == 0 || head.len() + n > HEAD_MAX {
-                return None;
+            for &b in buf.get(..n)? {
+                if head.len() < HEAD_MAX {
+                    head.push(b);
+                }
+                last = (last << 8) | u32::from(b);
             }
-            head.extend_from_slice(buf.get(..n)?);
+            read += n;
         }
-        String::from_utf8(head).ok()
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let line_end = head.iter().position(|&b| b == b'\n')?;
+        Some(String::from_utf8_lossy(head.get(..line_end)?).into_owned())
     }
 
     fn respond(stream: &mut TcpStream, app: &str, status: &str, text: &str) -> std::io::Result<()> {

@@ -60,7 +60,7 @@ fn publish(client_json: &[u8], path: &str, meta: &VideoMetadata, control: &mut d
       caller can keep it.
     - Status 500, 502, 503, 504 and 429, the reasons `rateLimitExceeded`, `userRateLimitExceeded`
       and `backendError`, and lost connections are retried with exponential backoff (1 s … 64 s)
-      or the server's `Retry-After` (at most 10 minutes). It gives up after 8 failures in a row.
+      or the server's `Retry-After` (at most 10 minutes). It gives up when a ninth failure in a row follows 8 retries. A status query that shows the server kept more bytes than before ends the run, so a flaky link that still moves the upload isn't given up on.
       Other 5xx answers are not retried: the step fails at once.
   - Account and quota errors map to `PublishError` variants with messages a user can act on:
     - `Unauthorized`: refresh the token

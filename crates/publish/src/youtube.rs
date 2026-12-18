@@ -259,6 +259,11 @@ impl<'a> Uploader<'a> {
         if !same_origin(&session.uri, &self.upload_url) {
             return Err(PublishError::Protocol("the upload session is on another server".into()));
         }
+        // A saved session may hold anything: a bad type fails here, not in the transport, where
+        // it would be retried as a network error.
+        if !valid_content_type(&session.content_type) {
+            return Err(PublishError::InvalidMetadata(format!("YouTube doesn't take files of type {:?}", session.content_type)));
+        }
         if source.seek(SeekFrom::End(0))? != total {
             return Err(PublishError::FileChanged);
         }
@@ -267,6 +272,8 @@ impl<'a> Uploader<'a> {
         let mut failures = 0;
         // None: ask the server how many bytes it has before sending more.
         let mut at: Option<u64> = None;
+        // The most bytes the server has been seen to hold.
+        let mut known = 0;
         loop {
             if let Some(from) = at
                 && !control.progress(from, total)
@@ -291,8 +298,12 @@ impl<'a> Uploader<'a> {
                     match at {
                         Some(from) if next <= from => self.retry(&mut failures, None, control, PublishError::Stalled)?,
                         Some(_) => failures = 0,
+                        // A status query after a failure: the server kept part of the chunk that
+                        // failed, so the upload moved and the failures before it are over.
+                        None if next > known => failures = 0,
                         None => {}
                     }
+                    known = known.max(next);
                     at = Some(next);
                 }
                 Reply::Retry(after, why) => {

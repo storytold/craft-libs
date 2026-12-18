@@ -206,6 +206,30 @@ fn a_request_of_another_sign_in_does_not_end_this_one() {
     assert!(page.contains("Test &lt;App&gt; is signed in"), "{page}");
 }
 
+/// The browser's answer still counts when the rest of its request head is long (cookies other
+/// local sites set for 127.0.0.1) or isn't UTF-8: only the request line matters.
+#[test]
+fn a_long_or_odd_request_head_does_not_drop_the_answer() {
+    let client = client("http://127.0.0.1:9/token");
+    let (sign_in, loopback) = SignIn::start(&client, UPLOAD_SCOPE, "Test <App>").unwrap();
+    let addr = query_param(&sign_in.url, "redirect_uri").strip_prefix("http://").unwrap().to_string();
+    let state = query_param(&sign_in.url, "state");
+    let browser = std::thread::spawn(move || {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        let mut request = format!("GET /?state={state}&code=4%2F0Ae-fake-code HTTP/1.1\r\nCookie: ").into_bytes();
+        request.extend(std::iter::repeat_n(b'a', 20_000));
+        request.extend_from_slice(b"\xff\xfe\r\nAccept: text/html\r\n\r\n");
+        stream.write_all(&request).unwrap();
+        let mut page = String::new();
+        stream.read_to_string(&mut page).unwrap();
+        page
+    });
+    let code = loopback.wait(&sign_in, &AtomicBool::new(false), Duration::from_secs(20)).unwrap();
+    assert_eq!(code, CODE);
+    let page = browser.join().unwrap();
+    assert!(page.starts_with("HTTP/1.1 200") && page.contains("is signed in"), "{page}");
+}
+
 /// A local connection that sends its request a byte at a time can't hold the wait: Cancel and
 /// the overall timeout end it while the connection is still sending.
 #[test]
