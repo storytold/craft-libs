@@ -22,6 +22,7 @@ craft-har = { path = "crates/har" }
 craft-xfdf = { path = "crates/xfdf" }
 craft-jsonc = { path = "crates/jsonc" }
 craft-palette = { path = "crates/palette" }
+craft-publish = { path = "crates/publish" }
 craft-score = { path = "crates/score" }
 craft-sqlite = { path = "crates/sqlite" }
 craft-shx = { path = "crates/shx" }

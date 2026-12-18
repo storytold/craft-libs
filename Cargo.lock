@@ -1892,6 +1892,7 @@ dependencies = [
  "craft-ps",
  "craft-psd",
  "craft-pst",
+ "craft-publish",
  "craft-quit",
  "craft-raster-codecs",
  "craft-raster3d",
@@ -4200,6 +4201,20 @@ dependencies = [
  "craft-pst",
  "craft-testkit",
  "proptest",
+]
+
+[[package]]
+name = "craft-publish"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "craft-publish",
+ "getrandom 0.3.4",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "ureq",
 ]
 
 [[package]]
