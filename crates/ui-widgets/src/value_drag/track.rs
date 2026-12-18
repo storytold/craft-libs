@@ -112,7 +112,7 @@ pub(crate) fn paint_knob(draw: &Draw<'_>, rect: Rect, face: &SurfaceStyle, shape
     };
     let edge = match face.edge {
         SurfaceEdge::Border(stroke) => stroke.color,
-        SurfaceEdge::Bevel { bottom_right, .. } => bottom_right,
+        SurfaceEdge::Bevel { inner, outer, .. } => inner.unwrap_or(outer).bottom_right,
         _ => face.fill,
     };
     draw.stroke(&PaintShape::Path(points), StrokeWidth::Thin, StyleColor(edge));
@@ -122,7 +122,7 @@ pub(crate) fn paint_knob(draw: &Draw<'_>, rect: Rect, face: &SurfaceStyle, shape
 pub(crate) fn paint_pointer(draw: &Draw<'_>, points: Vec<Pos2>, face: &SurfaceStyle) {
     let edge = match face.edge {
         SurfaceEdge::Border(stroke) => stroke.color,
-        SurfaceEdge::Bevel { bottom_right, .. } => bottom_right,
+        SurfaceEdge::Bevel { outer, .. } => outer.bottom_right,
         _ => face.fill,
     };
     let shape = PaintShape::Polygon(points);

@@ -568,7 +568,7 @@ Sizes are runtime tokens. The rule runs from the general to the specific:
 
 Push buttons take the button radius and the pill-shaped parts take the pill radius. Both are fully rounded by default and square in Classic, and each clamps to half the part's height.
 
-Themes never set sizes. The Size preset sets them, and apps may override them within validator limits. Adwaita, Breeze, Soft and Classic define their own corner radii and edge style (flat or bevel; only the Surface primitive reads the edge). Under a bevel, raised controls, popups, dialogs, floating windows and tool palettes are lit on their top and left sides, and sunken areas, wells and frames on their bottom and right; a component whose own edge outlines one of these surfaces asks for it through `StyleCx::kind_edge`, so it keeps its line on a flat theme and shows the bevel on a bevelled one. These change how a component is drawn, not its geometry, placement or the workspace structure.
+Themes never set sizes. The Size preset sets them, and apps may override them within validator limits. Adwaita, Breeze, Soft and Classic define their own corner radii and edge style (flat or bevel; only the Surface primitive reads the edge). A bevel draws Windows' 3D edges: two rings, each `width` wide, in four tones (`bevel.light`, `bevel.midlight`, `bevel.shadow`, `bevel.dark`, Windows' 3DHILIGHT, 3DLIGHT, 3DSHADOW and 3DDKSHADOW). Raised controls and knobs are lit on their top and left sides; popups, dialogs, floating windows and tool palettes too, with their brightest ring one in; sunken areas, wells and pressed controls on their bottom and right; and frames (group boxes, dock columns, lists) are etched, a shadow line with a light line inside it. A disabled bevel keeps its relief. `SurfaceEdge::thickness` gives how far an edge reaches in, and `Draw::surface_look` returns the rect inside it, so content painted over a surface (a bar's fill) never covers the edge. A state ring over a bevel (invalid, focus) is a ring wide and covers the outer ring. A component whose own edge outlines one of these surfaces asks for it through `StyleCx::kind_edge`, so it keeps its line on a flat theme and shows the bevel on a bevelled one. These change how a component is drawn, not its geometry, placement or the workspace structure.
 
 ### 5.5 Elevation
 
@@ -981,7 +981,7 @@ Seventeen themes, 28 mode variants. The suite default is ArtCraft.
 | Adwaita | light, dark | Rounded, light grey; radii 6 / 9 / 12 |
 | Breeze | light, dark | Flat; 5 px corners |
 | Soft | light, dark | Low contrast (declared); corners rounder by +1 / +2 / +2 |
-| Classic | light | Square, bevelled; 1 pt bevel, all radii 0 |
+| Classic | light | Square, bevelled; two 1 pt bevel rings, all radii 0 |
 | VectorCraft Modern | light, dark | Coral accent; blue-black dark, cool near-white light |
 | VectorCraft Modern Medium | light, dark | The same accent; lighter dark, light grey light |
 | Solarized Light | light | Warm cream, the light side of Solarized |

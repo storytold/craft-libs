@@ -173,5 +173,7 @@ A theme pins a token by its path in its `light` and `dark` maps ([suite-themes.m
 
 | Token | Shows |
 | --- | --- |
-| `bevel.light` | lit edge of raised parts |
-| `bevel.dark` | shaded edge of raised parts |
+| `bevel.light` | lit outer edge of buttons |
+| `bevel.midlight` | lit inner edge of buttons |
+| `bevel.shadow` | shaded inner edge of buttons |
+| `bevel.dark` | shaded outer edge of buttons |

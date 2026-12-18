@@ -400,6 +400,39 @@ impl SurfaceLook {
         self
     }
 
+    /// The rect inside this look's edges over `rect` in `state` at `pixels_per_point`, where content painted over the
+    /// surface (a bar's fill) starts so it never covers the edge: inside the ring when it shows, then inside the kind's
+    /// edge or the border, whichever reaches further in. [`Draw::surface_look`](crate::primitives::Draw::surface_look)
+    /// returns it.
+    pub fn content_rect(&self, tokens: &super::UiTokens, state: &super::StateSet, rect: egui::Rect, pixels_per_point: f32) -> egui::Rect {
+        use egui::emath::GuiRounding as _;
+        let (style, ring, border_width) = self.edges(tokens, state, pixels_per_point);
+        let inset = if ring.is_some() { self.ring_width } else { 0.0 };
+        let edge = style.map_or(0.0, |style| style.edge.thickness(pixels_per_point));
+        let border = if self.border.is_some() { border_width } else { 0.0 };
+        // A kind's surface lies on the pixel grid.
+        let rect = if style.is_some() { rect.round_to_pixels(pixels_per_point) } else { rect };
+        rect.shrink(inset + edge.max(border))
+    }
+
+    /// How this look lays its edges in `state`: the kind's surface style, the ring when it shows in `state` (the rest
+    /// stands `ring_width` inside it), and the width the border draws at. Under a bevel the border (a state line:
+    /// invalid, focus) is a bevel ring wide and covers the outer ring exactly, so the inner ring still shows.
+    pub(crate) fn edges(
+        &self,
+        tokens: &super::UiTokens,
+        state: &super::StateSet,
+        pixels_per_point: f32,
+    ) -> (Option<super::surface::SurfaceStyle>, Option<StyleColor>, f32) {
+        let style = self.kind_in(state).map(|kind| self.kind_style(tokens, kind));
+        let ring = self.ring.as_ref().map(|ring| state.resolve(ring)).filter(|ring| ring.egui().a() > 0);
+        let border_width = match style.map(|style| style.edge) {
+            Some(super::surface::SurfaceEdge::Bevel { width, .. }) => super::surface::ring_width(width, pixels_per_point),
+            _ => self.border_width,
+        };
+        (style, ring, border_width)
+    }
+
     /// What the surface kind `kind` draws under this look in `tokens`: the kind's surface with this look's radius when
     /// it names one, and no flat edge when the border replaces it. The state fill replaces the kind's fill.
     pub(crate) fn kind_style(&self, tokens: &super::UiTokens, kind: SurfaceKind) -> super::surface::SurfaceStyle {

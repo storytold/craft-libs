@@ -183,9 +183,11 @@ impl Component for Progress {
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        let thickness = cx.style.thickness;
-        let track = Rect::from_center_size(cx.content_rect.center(), Vec2::new(cx.content_rect.width(), thickness));
-        let width = track.width();
+        let track = Rect::from_center_size(cx.content_rect.center(), Vec2::new(cx.content_rect.width(), cx.style.thickness));
+        let draw = ui.draw();
+        // The fill stays inside the well's edge, so it never covers the bevel or the outline.
+        let inside = draw.surface_look(track, &cx.style.bar, cx.state());
+        let (width, thickness) = (inside.width(), inside.height());
         let spans = match self.fraction() {
             Some(fraction) if fraction > 0.0 => vec![(0.0, fraction.max(thickness / width.max(1.0)).min(1.0))],
             Some(_) => Vec::new(),
@@ -197,10 +199,8 @@ impl Component for Progress {
                 None => dashes(width, thickness),
             },
         };
-        let flow = Flow::new(track, cx.flow.is_rtl());
+        let flow = Flow::new(inside, cx.flow.is_rtl());
         let color = cx.resolve(&cx.style.fill);
-        let draw = ui.draw();
-        draw.surface_look(track, &cx.style.bar, cx.state());
         for (from, to) in spans {
             let span = flow.span(from * width, (to - from) * width);
             if span.width() > 0.0 {

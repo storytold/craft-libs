@@ -37,6 +37,7 @@
     "accent.soft": "{accent.indicator}",
     "bevel.dark": "#404040",
     "bevel.light": "#ffffff",
+    "bevel.shadow": "#808080",
     "caption.close_hover": "#c42b1c",
     "caption.close_text": "#ffffff",
     "line.border": "#808080",

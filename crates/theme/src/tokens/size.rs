@@ -31,13 +31,18 @@ pub enum Edge {
     /// No edge effect.
     #[default]
     Flat,
-    /// A two-tone bevel: `light` on the lit sides, `dark` on the shaded ones.
+    /// A bevel of two rings, each `width` wide, drawn in four tones as Windows draws its 3D edges. Which tone goes
+    /// on which ring and side depends on the surface kind (raised, window, sunken, pressed, etched).
     Bevel {
-        /// The lit edge colour.
+        /// The brightest tone (Windows' 3DHILIGHT).
         light: Rgba,
-        /// The shaded edge colour.
+        /// The tone between the face and `light` (Windows' 3DLIGHT).
+        midlight: Rgba,
+        /// The tone between the face and `dark` (Windows' 3DSHADOW).
+        shadow: Rgba,
+        /// The darkest tone (Windows' 3DDKSHADOW).
         dark: Rgba,
-        /// Line width in logical pixels.
+        /// The width of each ring in logical pixels.
         width: f32,
     },
 }

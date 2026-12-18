@@ -193,9 +193,12 @@ const FILL_PRESSED_MIN: f64 = 0.10;
 /// How far a bevel's lit edge (`bevel.light`) lies above `surface.panel` in OKLCH lightness, in
 /// either mode. Windows 2000's #d4d0c8 face (L 0.86) has a white lit edge.
 pub const BEVEL_LIT: f64 = 0.15;
-/// How far a bevel's shaded edge (`bevel.dark`) lies below `surface.panel` in OKLCH lightness, in
-/// either mode: Windows 2000's #808080 shade of its #d4d0c8 face.
+/// How far a bevel's shadow tone (`bevel.shadow`) lies below `surface.panel` in OKLCH lightness, in
+/// either mode: Windows 2000's #808080 shadow of its #d4d0c8 face.
 pub const BEVEL_SHADED: f64 = 0.26;
+/// How far a bevel's darkest tone (`bevel.dark`) lies below `surface.panel` in OKLCH lightness, in
+/// either mode: Windows 2000's #404040 dark shadow of its #d4d0c8 face.
+pub const BEVEL_DARK: f64 = 0.49;
 
 /// The neutral step of `surface.panel` in `mode`: the step every [`ColorSource::Anchored`] token
 /// keeps its distance from.
@@ -416,7 +419,10 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         T::CaptionCloseHover => Fixed(Rgba::rgb(0xc4, 0x2b, 0x1c)),
         T::CaptionCloseText => Fixed(Rgba::WHITE),
         T::BevelLight => Lighting(BEVEL_LIT),
-        T::BevelDark => Lighting(-BEVEL_SHADED),
+        // Windows 2000's 3DLIGHT is its face colour; a theme with a lighter one (Windows 98's) pins it.
+        T::BevelMidlight => Same(T::SurfacePanel),
+        T::BevelShadow => Lighting(-BEVEL_SHADED),
+        T::BevelDark => Lighting(-BEVEL_DARK),
     }
 }
 

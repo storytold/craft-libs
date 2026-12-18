@@ -326,12 +326,23 @@ pub struct CaptionColors {
     pub close_text: Rgba,
 }
 
-/// Bevel colours, used when `shape.edge` is `Edge::Bevel`.
+/// Bevel colours, used when `shape.edge` is `Edge::Bevel`: the four tones of Windows' 3D edges. A bevel is two
+/// rings; each colour's doc names the rings and sides it draws (top-left / bottom-right).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BevelColors {
-    /// The lit edge (top and left of a raised surface).
+    /// The brightest tone (3DHILIGHT): the outer top-left ring of a raised control, the inner top-left ring of a
+    /// window, the outer bottom-right ring of a sunken well or a pressed control, and both rings of an etched frame
+    /// (outer bottom-right, inner top-left).
     pub light: Rgba,
-    /// The shaded edge (bottom and right of a raised surface).
+    /// The tone between the face and `light` (3DLIGHT): the inner top-left ring of a raised control, the outer
+    /// top-left ring of a window, and the inner bottom-right ring of a sunken well or a pressed control.
+    pub midlight: Rgba,
+    /// The tone between the face and `dark` (3DSHADOW): the inner bottom-right ring of a raised control or a window,
+    /// the outer top-left ring of a sunken well, the inner top-left ring of a pressed control, and both rings of an
+    /// etched frame (outer top-left, inner bottom-right).
+    pub shadow: Rgba,
+    /// The darkest tone (3DDKSHADOW): the outer bottom-right ring of a raised control or a window, the inner top-left
+    /// ring of a sunken well, and the outer top-left ring of a pressed control.
     pub dark: Rgba,
 }
 
@@ -454,7 +465,7 @@ impl ColorTokens {
             },
             data: DataColors { series: [c; 8], red: c, green: c, blue: c, luma: c, cyan: c, magenta: c, yellow: c, scope: c },
             caption: CaptionColors { close_hover: c, close_text: c },
-            bevel: BevelColors { light: c, dark: c },
+            bevel: BevelColors { light: c, midlight: c, shadow: c, dark: c },
         }
     }
 }
@@ -741,6 +752,10 @@ color_tokens! {
     CaptionCloseText = "caption.close_text" => caption.close_text;
     /// `bevel.light`
     BevelLight = "bevel.light" => bevel.light;
+    /// `bevel.midlight`
+    BevelMidlight = "bevel.midlight" => bevel.midlight;
+    /// `bevel.shadow`
+    BevelShadow = "bevel.shadow" => bevel.shadow;
     /// `bevel.dark`
     BevelDark = "bevel.dark" => bevel.dark;
 }

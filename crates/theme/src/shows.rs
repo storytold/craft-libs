@@ -105,7 +105,9 @@ pub fn where_it_shows(token: ColorToken) -> &'static str {
         T::DataScope => "histogram plot background",
         T::CaptionCloseHover => "window close button hover",
         T::CaptionCloseText => "close button glyph",
-        T::BevelLight => "lit edge of raised parts",
-        T::BevelDark => "shaded edge of raised parts",
+        T::BevelLight => "lit outer edge of buttons",
+        T::BevelMidlight => "lit inner edge of buttons",
+        T::BevelShadow => "shaded inner edge of buttons",
+        T::BevelDark => "shaded outer edge of buttons",
     }
 }

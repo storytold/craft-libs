@@ -3542,7 +3542,7 @@ Painters, `Draw`, the sensing core, the text adapter and `ImeSurface`.
   - `pub fn surface(&self, rect: Rect, kind: SurfaceKind, corners: Corners)`. Paints a surface of `kind` (tracks, plot wells).
   - `pub fn surface_edge(&self, rect: Rect, kind: SurfaceKind)`. Paints the edge alone of a surface of `kind` over `rect`, with no shadow or fill: a floating window draws its edge again over its content, which covers it where it reaches the window's sides.
   - `pub fn surface_styled(&self, rect: Rect, style: &SurfaceStyle)`. Paints a surface of an already resolved `style` (a kind's look with one field changed, as a knob's round radius).
-  - `pub fn surface_look(&self, rect: Rect, look: &crate::style::SurfaceLook, state: &crate::style::StateSet)`. Paints `look` over `rect` in `state`, as the paint step paints a component's surface: a part's own surface (an indicator's well) keeps the kind's edge and bevel.
+  - `pub fn surface_look(&self, rect: Rect, look: &crate::style::SurfaceLook, state: &crate::style::StateSet) -> Rect`. Paints `look` over `rect` in `state`, as the paint step paints a component's surface: a part's own surface (an indicator's well) keeps the kind's edge and bevel.
   - `pub fn fill(&self, shape: &PaintShape, color: StyleColor)`. Fills `shape`.
   - `pub fn stroke(&self, shape: &PaintShape, width: impl Into<DataStrokeWidth>, color: impl Into<StrokeColor>)`. Strokes `shape` at a theme width or a width from the document, in a theme colour or a colour from data (a chart series, a curve).
   - `pub fn stroke_path(&self, points: Vec<Pos2>, width: impl Into<DataStrokeWidth>, color: impl Into<StrokeColor>)`. Move an open path into the painter with the same theme and data stroke as an ordinary path.
@@ -4851,6 +4851,7 @@ The focus service: stops, scopes and roving groups registered per pass, the focu
   - `pub const fn with_deletes(mut self) -> Self`. The same use declaring that the component acts on Delete and Backspace.
   - `pub const fn with_session(mut self) -> Self`. The same use declaring that the component holds its arena's edit session (`session`).
   - `pub const fn with_submits(mut self) -> Self`. The same use declaring that the component acts on Enter and takes `Intent::Submit`.
+  - `pub const fn takes_enter(&self) -> bool`. Whether the focused component takes a plain Enter itself, as the key stage routes it: Enter activates it, or it takes the `Submit` intent.
   - `pub const fn with_end(mut self, end: EndKey) -> Self`. The same use with `end` as the meaning of a bare End.
   - `pub const fn with_keep(mut self, keep: KeepKeys) -> Self`. The same use with `keep` as the keys it keeps from the key stage.
   - `pub const fn with_chrome_key(mut self, chrome_key: bool) -> Self`. The same use with `chrome_key` as whether the component marks its window as showing a document: a canvas control that is no document sets it to `false`.
@@ -5438,6 +5439,8 @@ The style layer: the state set and its resolver, style parts and `ComponentStyle
   - `pub fn iter(&self) -> impl Iterator<Item = &Arc<AppIconSet>>`. The sets, by id.
 - `craft_ui::style::AutoScrollMarkLook`: `pub struct AutoScrollMarkLook { pub ring: StyleColor, pub fill: StyleColor, pub ink: StyleColor, pub ring_width: f32, pub diameter: f32 }`. The auto-scroll mark's colours and sizes: a ring on the panel fill, a dot and two arrowheads in text ink.
 - `craft_ui::style::BandFill`: `pub enum BandFill { Surface(SurfaceKind), Tone(Tone), Clear }`. What the band behind a header paints.
+- `craft_ui::style::BevelRing`: `pub struct BevelRing { pub top_left: Color32, pub bottom_right: Color32 }`. One ring of a bevel: `top_left` on the top and left sides, `bottom_right` on the bottom and right.
+  - `pub const fn new(top_left: Color32, bottom_right: Color32) -> Self`. A ring with `top_left` on the top and left sides and `bottom_right` on the bottom and right.
 - `craft_ui::style::ComponentStyle`: re-export of `craft_ui_macros::ComponentStyle` (outside these crates).
 - `craft_ui::style::ControlMetrics`: re-export of `craft_behavior::sizing::ControlMetrics`.
 - `craft_ui::style::Corners`: `pub enum Corners { All, Top, Start, End, None }`. Which corners of a surface are rounded. `Start` and `End` mirror under right-to-left.
@@ -5579,12 +5582,13 @@ The style layer: the state set and its resolver, style parts and `ComponentStyle
 - `craft_ui::style::StyleReplacements`: `pub struct StyleReplacements`. The replacements an app asks for, collected before `runtime::install` freezes them.
   - `pub const fn new() -> Self`. No replacements.
   - `pub fn push<K: StyleKey, S: ComponentStyle>(&mut self, f: Replacement<K, S>) -> &mut Self`. Replaces the style function of the component whose style key is `K`.
-- `craft_ui::style::SurfaceEdge`: `pub enum SurfaceEdge { None, Border(Stroke), Bevel { top_left: Color32, bottom_right: Color32, width: f32 } }`. A surface's edge, resolved from the theme's edge style.
+- `craft_ui::style::SurfaceEdge`: `pub enum SurfaceEdge { None, Border(Stroke), Bevel { outer: BevelRing, inner: Option<BevelRing>, width: f32 } }`. A surface's edge, resolved from the theme's edge style.
+  - `pub fn thickness(&self, pixels_per_point: f32) -> f32`. How far the edge reaches into its rect at `pixels_per_point`, in points: where the surface's content starts.
 - `craft_ui::style::SurfaceKind`: `pub enum SurfaceKind { Background, Canvas, Chrome, Panel, Raised, Pressed, Sunken, Well, Knob, Popup, Dialog, Floating, ToolPalette, Scrim, Frame, Brand }`. The surface a container or part sits on, which picks fill, edge, shadow and ink.
   - `pub const ALL: [SurfaceKind; 16]`. Every kind, in the order the gallery shows them.
   - `pub const fn fill_token(self) -> Option<craft_theme::ColorToken>`. The colour role the surface fills with; `None` for a frame, which has no fill.
   - `pub const fn ink(self) -> super::Ink`. The ink text and icons read on this surface.
-- `craft_ui::style::SurfaceLook`: `pub struct SurfaceLook { pub kind: Option<SurfaceKind>, pub kind_down: Option<SurfaceKind>, pub kind_on: Option<SurfaceKind>, pub fill: Stateful<StyleColor>, pub border: Option<Stateful<StyleColor>>, pub border_width: f32, pub inner: Option<Stateful<StyleColor>>, pub radius: CornerRadius, pub corners: Corners, pub border_replaces_edge: bool }`. A component's or part's surface.
+- `craft_ui::style::SurfaceLook`: `pub struct SurfaceLook { pub kind: Option<SurfaceKind>, pub kind_down: Option<SurfaceKind>, pub kind_on: Option<SurfaceKind>, pub fill: Stateful<StyleColor>, pub border: Option<Stateful<StyleColor>>, pub border_width: f32, pub inner: Option<Stateful<StyleColor>>, pub radius: CornerRadius, pub corners: Corners, pub border_replaces_edge: bool, pub ring: Option<Stateful<StyleColor>>, pub ring_width: f32 }`. A component's or part's surface.
   - `pub fn new(fill: Stateful<StyleColor>) -> Self`. A look with `fill` and no kind, border or radius.
   - `pub fn kind_in(&self, state: &super::StateSet) -> Option<SurfaceKind>`. The surface kind in `state`: `kind_down` while pressed, `kind_on` while on, else `kind`.
   - `pub fn kind(mut self, kind: SurfaceKind) -> Self`. Sets the surface kind.
@@ -5594,8 +5598,10 @@ The style layer: the state set and its resolver, style parts and `ComponentStyle
   - `pub fn corners(mut self, corners: Corners) -> Self`. Sets which corners are rounded.
   - `pub fn border_replaces_edge(mut self) -> Self`. The border replaces the kind's flat edge.
   - `pub fn border(mut self, border: Stateful<StyleColor>, width: f32) -> Self`. Sets the border colours and width.
+  - `pub fn ring(mut self, ring: Stateful<StyleColor>, width: f32) -> Self`. Sets the ring colours and width.
+  - `pub fn content_rect(&self, tokens: &super::UiTokens, state: &super::StateSet, rect: egui::Rect, pixels_per_point: f32) -> egui::Rect`. The rect inside this look's edges over `rect` in `state` at `pixels_per_point`, where content painted over the surface (a bar's fill) starts so it never covers the edge: inside the ring when it shows, then inside the kind's edge or the border, whichever reaches further in. [`Draw::surface_look`](crate::primitives::Draw::surface_look) returns it.
 - `craft_ui::style::SurfaceStyle`: `pub struct SurfaceStyle { pub fill: Color32, pub radius: CornerRadius, pub edge: SurfaceEdge, pub shadow: Option<Shadow> }`. Everything a surface of one kind draws.
-  - `pub fn disabled(&self, panel: Color32, edge: Color32) -> SurfaceStyle`. This look while disabled: opaque, the fill moved toward `panel` (the disabled fill) by `Opacity::DISABLED`, the edge `edge`, and no shadow.
+  - `pub fn disabled(&self, panel: Color32, edge: Color32) -> SurfaceStyle`. This look while disabled: opaque, the fill moved toward `panel` (the disabled fill) by `Opacity::DISABLED`, a line edge in `edge`, and no shadow.
 - `craft_ui::style::SurroundLook`: `pub struct SurroundLook { pub fill: Color32, pub pattern: Option<Color32> }`. How the surround around a canvas looks: its fill and the pattern drawn over it.
   - `pub fn of(tokens: &UiTokens) -> Self`. The surround of the theme `tokens` resolve from: the `surface.canvas` fill, and `surface.canvas_pattern` as the pattern where the theme sets one.
   - `pub fn shown(self, pattern_on: bool) -> Self`. The same look with the pattern kept when `pattern_on`, else dropped.

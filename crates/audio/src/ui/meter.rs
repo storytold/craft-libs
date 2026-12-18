@@ -172,8 +172,9 @@ impl Component for LevelMeter {
                 if self.peak.is_some_and(|peak| peak >= threshold) { cx.resolve(&cx.style.bad) } else { cx.resolve(&cx.style.track.unfilled) };
             draw.fill(&PaintShape::Rect(cell, CornerRadius::ZERO), color);
         }
+        // The bars stay inside the well's edge; a bridge's bars come inside its shared well's edge already.
         if !self.in_well {
-            draw.surface_look(bar, &cx.style.well, cx.state());
+            bar = draw.surface_look(bar, &cx.style.well, cx.state());
         }
         let lo = *self.range.start();
         let hi = *self.range.end();
@@ -631,12 +632,15 @@ impl Component for MeterBridge<'_> {
         let video = cx.style.look == MeterLook::Video;
         // One sunken well holds every bar, as a mixer's meter bridge draws it; the bars stand in it without edges of
         // their own. The video look's well is edgeless and holds the scale too.
+        let mut inside = None;
         if let Some(well) = parts.well {
             ui.draw().fill(&PaintShape::Rect(well, CornerRadius::ZERO), cx.resolve(&cx.style.track.unfilled));
         } else if let Some(well) = parts.bars.iter().copied().reduce(|a, b| a.union(b)) {
-            ui.draw().surface_look(well, &cx.style.well, cx.state());
+            inside = Some(ui.draw().surface_look(well, &cx.style.well, cx.state()));
         }
         for (i, (channel, rect)) in self.channels.iter().zip(&parts.bars).enumerate() {
+            // The bars stand inside the shared well's edge, so the outer ones never cover it.
+            let rect = inside.map_or(*rect, |inside| rect.intersect(inside));
             let name = self.names.get(i).map(|n| cx.env.resolve(n).as_str().to_owned()).unwrap_or_else(|| i.to_string());
             let mut meter = LevelMeter::new(name.clone(), channel.level).peak(channel.peak).range(range.clone());
             meter.in_well = true;
@@ -646,7 +650,7 @@ impl Component for MeterBridge<'_> {
             if let Some(threshold) = self.clip_light {
                 meter = meter.clip_light(threshold);
             }
-            ui.child(("meter", i), *rect, meter);
+            ui.child(("meter", i), rect, meter);
         }
         let draw = ui.draw();
         let color = cx.resolve(&cx.style.text);

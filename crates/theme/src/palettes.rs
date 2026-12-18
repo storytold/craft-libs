@@ -332,6 +332,7 @@ fn build(scheme: Scheme, brightness: Brightness) -> Arc<ThemeDef> {
         (C::StateSelected, p.selected),
         (C::StateDisabledFill, p.darker),
         (C::BevelLight, p.button_edge),
+        (C::BevelShadow, p.shade),
         (C::BevelDark, p.shade),
     ]
     .into_iter()

@@ -1,7 +1,7 @@
 //! What a surface look shows in each state: its kind, its edges and its fill.
 
 use craft_theme::{Contrast, ControlSize, Edge, Mode, Rgba, States, Variant};
-use craft_ui::style::{Flags, State, StateMix, StateSet, Stateful, StyleColor, SurfaceEdge, SurfaceKind, SurfaceLook};
+use craft_ui::style::{BevelRing, Flags, State, StateMix, StateSet, Stateful, StyleColor, SurfaceEdge, SurfaceKind, SurfaceLook};
 use craft_ui::testing::style::{tokens, tokens_named, with_cx};
 use craft_ui::testing::trial;
 use egui::Color32;
@@ -132,24 +132,38 @@ fn a_tool_palette_keeps_square_corners_and_a_close_shadow() {
 /// The surfaces a window draws: popups, dialogs, floating windows, tool palettes and frames.
 const WINDOW_KINDS: [SurfaceKind; 5] = [SurfaceKind::Popup, SurfaceKind::Dialog, SurfaceKind::Floating, SurfaceKind::ToolPalette, SurfaceKind::Frame];
 
-/// Under a bevel theme (Classic) every window surface draws the theme's bevel: popups, dialogs, floating windows and
-/// tool palettes lit as a raised control, a frame as a sunken area. Under a flat theme (Graphite) each keeps the line a
-/// raised control has.
+/// Under a bevel theme (Classic) each bevelled kind draws Windows' two rings in its four tones (Windows 2000's
+/// #ffffff, #d4d0c8, #808080 and #404040), outer ring then inner, each top-left / bottom-right: a raised control,
+/// a window with its brightest ring one in, a sunken well, a pressed control, and an etched frame. Under a flat theme
+/// (Graphite) each window surface keeps the line a raised control has.
 #[trial]
-fn window_surfaces_bevel_under_a_bevel_theme_and_keep_their_line_under_a_flat_one() {
+fn bevelled_kinds_draw_windows_two_rings_and_flat_window_surfaces_keep_their_line() {
     let ctx = egui::Context::default();
     let classic = tokens_named("classic", Mode::Light, Contrast::Standard);
-    let Edge::Bevel { width: theme_width, .. } = classic.shape.edge else { panic!("Classic bevels") };
+    let Edge::Bevel { light: h, midlight: l, shadow: s, dark: d, width: theme_width } = classic.shape.edge else { panic!("Classic bevels") };
+    let windows = [0xffffff, 0xd4d0c8, 0x808080, 0x404040].map(|hex: u32| Rgba::rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8));
+    assert_eq!([h, l, s, d], windows, "Classic's bevel tones are Windows 2000's");
     with_cx(&ctx, &classic, Variant::SECONDARY, ControlSize::Md, |cx| {
-        let bevel = |kind: SurfaceKind| match cx.surface(kind).edge {
-            SurfaceEdge::Bevel { top_left, bottom_right, width, .. } => (top_left, bottom_right, width),
-            other => panic!("{kind:?} bevels under Classic: {other:?}"),
-        };
-        let (raised, sunken) = (bevel(SurfaceKind::Raised), bevel(SurfaceKind::Sunken));
-        assert_eq!(raised.2, theme_width, "a bevel is the theme's width");
-        for kind in WINDOW_KINDS {
-            let want = if kind == SurfaceKind::Frame { sunken } else { raised };
-            assert_eq!(bevel(kind), want, "{kind:?} is lit as a {} control", if kind == SurfaceKind::Frame { "sunken" } else { "raised" });
+        let ring = |top_left: Rgba, bottom_right: Rgba| BevelRing::new(cx.color(top_left).egui(), cx.color(bottom_right).egui());
+        let (raised, window, sunken) = ((ring(h, d), ring(l, s)), (ring(l, d), ring(h, s)), (ring(s, h), ring(d, l)));
+        let cases = [
+            (SurfaceKind::Raised, raised),
+            (SurfaceKind::Knob, raised),
+            (SurfaceKind::Popup, window),
+            (SurfaceKind::Dialog, window),
+            (SurfaceKind::Floating, window),
+            (SurfaceKind::ToolPalette, window),
+            (SurfaceKind::Sunken, sunken),
+            (SurfaceKind::Well, sunken),
+            (SurfaceKind::Pressed, (ring(d, h), ring(s, l))),
+            (SurfaceKind::Frame, (ring(s, h), ring(h, s))),
+        ];
+        for (kind, (outer, inner)) in cases {
+            let edge = cx.surface(kind).edge;
+            let SurfaceEdge::Bevel { outer: drawn, inner: drawn_inner, width, .. } = edge else { panic!("{kind:?} bevels under Classic: {edge:?}") };
+            assert_eq!((drawn, drawn_inner), (outer, Some(inner)), "{kind:?}: outer and inner rings");
+            assert_eq!(width, theme_width, "{kind:?}: each ring is the theme's width");
+            assert_eq!(edge.thickness(1.0), 2.0 * theme_width, "{kind:?}: content starts inside both rings");
         }
     });
     let graphite = tokens_named("graphite", Mode::Light, Contrast::Standard);

@@ -437,25 +437,28 @@ impl RadiusOffset {
     }
 }
 
-/// A theme's edge style. A bevel's colours are the `bevel.light` and `bevel.dark` colour tokens:
-/// `surface.panel` lit and shaded unless pinned.
+/// A theme's edge style. A bevel's colours are the `bevel.*` colour tokens: `surface.panel` lit and
+/// shaded unless pinned.
 #[derive(Clone, Copy, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub enum EdgeSeed {
     /// No edge effect.
     Flat,
-    /// A two-tone bevel.
+    /// A bevel of two rings.
     Bevel {
-        /// Line width in logical pixels.
+        /// The width of each ring in logical pixels.
         width: f32,
     },
 }
 
 impl EdgeSeed {
-    /// The edge this seed gives, a bevel taking `bevel.light` and `bevel.dark` from `color`.
+    /// The edge this seed gives, a bevel taking its four tones from the `bevel.*` tokens of `color`.
     pub fn resolve(self, color: &ColorTokens) -> Edge {
         match self {
             EdgeSeed::Flat => Edge::Flat,
-            EdgeSeed::Bevel { width } => Edge::Bevel { light: color.bevel.light, dark: color.bevel.dark, width },
+            EdgeSeed::Bevel { width } => {
+                let b = color.bevel;
+                Edge::Bevel { light: b.light, midlight: b.midlight, shadow: b.shadow, dark: b.dark, width }
+            }
         }
     }
 }

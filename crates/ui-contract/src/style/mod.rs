@@ -43,7 +43,7 @@ pub(crate) use paint::{auto_scroll_mark_look, min_thumb, scroll_bar_look, scroll
 pub use replacements::{DuplicateStyle, StyleReplacements};
 pub use span::Span;
 pub use state::StateSet;
-pub use surface::{BandFill, SurfaceEdge, SurfaceStyle};
+pub use surface::{BandFill, BevelRing, SurfaceEdge, SurfaceStyle};
 pub use surround::SurroundLook;
 pub use tokens::UiTokens;
 pub(crate) use tokens::log_once;
@@ -55,4 +55,4 @@ pub use paint::color as rgba_color;
 #[doc(hidden)]
 pub use paint::ink_color;
 pub(crate) use paint::{rule_look, scrim_color, state_layer_look};
-pub(crate) use surface::{band_color, surface_style};
+pub(crate) use surface::{band_color, ring_width, surface_style};
