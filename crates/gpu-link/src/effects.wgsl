@@ -67,6 +67,11 @@ fn unpremul_needs_scaling(rgb: vec3<f32>, a: f32) -> bool {
 }
 
 fn unpremul_rgb(rgb: vec3<f32>, a: f32) -> vec3<f32> {
+    // A very large alpha can flush its reciprocal to zero during division.
+    // Scale both operands by an exact power of two to keep the reciprocal normal.
+    if (a >= 0x1p+125f) {
+        return (rgb * 0.0625) / (a * 0.0625);
+    }
     if (!unpremul_needs_scaling(rgb, a)) {
         return rgb / a;
     }
