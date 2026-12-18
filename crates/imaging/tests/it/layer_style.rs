@@ -341,6 +341,67 @@ fn a_blend_preview_keeps_its_list_when_an_inline_check_appears() {
     assert_eq!(host.borrow().draft.style.effect(EffectId(1)).unwrap().params.bool("dither"), Some(false));
 }
 
+/// A room narrower than the Blend Mode and Dither row the page shows in [`ROOM`], wide enough for either alone.
+const NARROW: Vec2 = Vec2::new(450.0, 1400.0);
+
+/// When the page cannot hold a select and its inline check side by side, the check wraps below the select, whole, and
+/// still takes clicks and the keyboard, editing only itself.
+#[trial]
+fn an_inline_check_wraps_below_its_select_in_a_narrow_page() {
+    let rig = |room: Vec2| {
+        let overlay = instance(1, EffectKind::GradientOverlay, true);
+        let mut draft = LayerStyleDraft::new(LayerStyle { effects: vec![overlay], ..LayerStyle::default() });
+        draft.page = LayerStylePage::Effect(EffectId(1));
+        let mut spec = spec(EffectKind::GradientOverlay);
+        spec.fields = vec![
+            EffectField { key: "blend".into(), label: "Blend Mode".into(), kind: FieldKind::Blend },
+            EffectField { key: "dither".into(), label: "Dither".into(), kind: FieldKind::InlineCheck },
+        ];
+        spec.defaults.set("blend", StyleValue::Text("Normal".into()));
+        spec.defaults.set("dither", StyleValue::Bool(false));
+        let modes = ["Normal", "Multiply"].map(|mode| craft_ui::contract::Entry::new(mode.to_owned(), mode.to_owned())).to_vec();
+        let (mut fixture, host) = rig_of_modes(host(draft, vec![spec]), modes);
+        fixture.room(room).settle();
+        (fixture, host)
+    };
+
+    let (wide, _) = rig(ROOM);
+    let wide_blend = one(&wide, Role::COMBO_BOX, "Blend Mode");
+    let wide_dither = one(&wide, Role::CHECK_BOX, "Dither");
+    assert!(wide_blend.rect.y_range().contains(wide_dither.center().y), "in the wide room Dither shares the Blend Mode row");
+    let wide_label = painted_after(&wide, &wide_dither, "Dither").expect("Dither's label is painted after its box");
+    let pair = wide_label.right() - one(&wide, Role::GROUP, "Gradient Overlay").rect.left();
+
+    let (mut fixture, host) = rig(NARROW);
+    let page = one(&fixture, Role::GROUP, "Gradient Overlay").rect;
+    assert!(pair > page.width(), "the narrow page cannot hold the pair's row: {pair} in {page:?}");
+    let blend = one(&fixture, Role::COMBO_BOX, "Blend Mode");
+    assert!(blend.rect.width() >= wide_blend.rect.width() - 0.5 && page.contains_rect(blend.rect), "Blend Mode fits alone: {blend:?} in {page:?}");
+    let dither = one(&fixture, Role::CHECK_BOX, "Dither");
+    let label = painted_after(&fixture, &dither, "Dither").expect("Dither's label is painted whole after its box");
+    assert!(dither.rect.top() >= blend.rect.bottom(), "Dither wraps below Blend Mode: {dither:?} under {blend:?}");
+    assert!(page.contains_rect(dither.rect.union(label)), "Dither fits alone: {dither:?} and {label:?} in {page:?}");
+    assert!(host.borrow().edits.is_empty(), "drawing the default emits no edit");
+
+    fixture.click(&dither);
+    {
+        let host = host.borrow();
+        let params = &host.draft.style.effect(EffectId(1)).unwrap().params;
+        assert_eq!(params.bool("dither"), Some(true), "a click on the wrapped Dither checks it");
+        assert_eq!(params.get("blend"), None, "the click leaves Blend Mode alone");
+        assert!(matches!(host.edits.as_slice(), [EditEvent::Set { .. }]), "the click is one edit: {:?}", host.edits);
+    }
+
+    focus(&mut fixture, &blend);
+    fixture.key(Key::Tab, Modifiers::NONE);
+    assert!(fixture.focused_stop().is_some_and(|(id, _)| NodeKey::of(id) == dither.node), "Tab from Blend Mode reaches the wrapped Dither");
+    fixture.key(Key::Space, Modifiers::NONE);
+    let host = host.borrow();
+    let params = &host.draft.style.effect(EffectId(1)).unwrap().params;
+    assert_eq!(params.bool("dither"), Some(false), "Space toggles the wrapped Dither");
+    assert_eq!(params.get("blend"), None, "the key leaves Blend Mode alone");
+}
+
 fn size_spec(kind: EffectKind) -> EffectSpec {
     let field = EffectField { key: "size".into(), label: "Size".into(), kind: FieldKind::Slider { min: 0.0, max: 250.0, unit: FieldUnit::Pixels } };
     let mut defaults = StyleParams::default();
