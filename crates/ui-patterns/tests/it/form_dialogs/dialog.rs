@@ -396,6 +396,8 @@ fn undo_steps_the_dialog_values_and_a_drag_is_one_step() {
     fixture.drag(&slider, vec2(60.0, 0.0)).settle();
     let dragged = radius();
     assert_ne!(dragged, opened, "the drag moved the radius");
+    let tree = fixture.tree();
+    assert_eq!(tree.role_of(tree.focused_key()), Some(Role::SPIN_BUTTON), "the slider handed focus to its number field");
     let check = fixture.by_label("Smooth").expect("the smooth row has a check box");
     fixture.click(&check).settle();
     assert!(smooth());
@@ -406,6 +408,145 @@ fn undo_steps_the_dialog_values_and_a_drag_is_one_step() {
     assert_eq!(radius(), opened, "the second Undo takes back the whole drag");
     fixture.key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT).settle();
     assert_eq!(radius(), dragged, "Redo brings the drag back");
+}
+
+#[trial]
+fn dialog_history_keeps_stepping_with_the_slider_number_field_focused() {
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let shown = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        ParamDialog::new("blur", "Blur", Param::parse_list(SPEC)).values(Bind::bound(&mut *shown.borrow_mut())).history(true).show(ui);
+    });
+    fixture.settle();
+    let radius = || values.borrow().number("radius");
+    let opened = radius();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the radius row has a slider");
+    fixture.drag(&slider, vec2(45.0, 0.0)).settle();
+    let first = radius();
+    fixture.drag(&slider, vec2(110.0, 0.0)).settle();
+    let second = radius();
+    assert_ne!(first, opened);
+    assert_ne!(second, first);
+
+    let undo = Modifiers::COMMAND;
+    let redo = Modifiers::COMMAND | Modifiers::SHIFT;
+    for (modifiers, expected) in [(undo, first), (undo, opened), (redo, first), (redo, second)] {
+        fixture.key(Key::Z, modifiers).settle();
+        assert_eq!(radius(), expected);
+        let tree = fixture.tree();
+        assert_eq!(tree.role_of(tree.focused_key()), Some(Role::SPIN_BUTTON));
+    }
+}
+
+/// Typing into the number field a slider handed focus to is the field's to undo first. Once the dialog's own Undo steps
+/// the values, Undo and Redo stay with the dialog's steps and never bring the typed text back, and focus stays in the
+/// field.
+#[trial]
+fn dialog_undo_and_redo_pass_over_text_typed_after_a_slider_handoff() {
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let shown = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        ParamDialog::new("blur", "Blur", Param::parse_list(SPEC)).values(Bind::bound(&mut *shown.borrow_mut())).history(true).show(ui);
+    });
+    fixture.settle();
+    let radius = || values.borrow().number("radius");
+    let opened = radius();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the radius row has a slider");
+    fixture.drag(&slider, vec2(45.0, 0.0)).settle();
+    let dragged = radius();
+    assert_ne!(dragged, opened, "the drag moved the radius");
+    fixture.type_text("3+3").advance(2.0).settle();
+    assert!(fixture.texts().iter().any(|text| text.text == "3+3"), "the typed text shows in the number field");
+
+    let undo = Modifiers::COMMAND;
+    let redo = Modifiers::COMMAND | Modifiers::SHIFT;
+    // The first Undo takes back the typing, to the dragged value as the field writes it.
+    fixture.key(Key::Z, undo).settle();
+    assert!(!fixture.texts().iter().any(|text| text.text == "3+3"), "Undo takes back the typing first");
+    let kept = radius();
+    assert_ne!(kept, opened, "the dialog's drag still stands");
+    // The rest are the dialog's.
+    for (modifiers, expected) in [(undo, opened), (redo, kept), (undo, opened)] {
+        fixture.key(Key::Z, modifiers).settle();
+        assert_eq!(radius(), expected);
+        assert!(!fixture.texts().iter().any(|text| text.text == "3+3"), "the typed text stays gone");
+        let tree = fixture.tree();
+        assert_eq!(tree.role_of(tree.focused_key()), Some(Role::SPIN_BUTTON), "focus stays in the number field");
+    }
+}
+
+/// After the dialog's own Undo, a plain number row starts a fresh text session: its editor Undo cannot step through
+/// text typed before that step, so the next Cmd+Z in it is the dialog's.
+#[trial]
+fn a_dialog_undo_starts_a_fresh_text_session_in_a_plain_number_row() {
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let shown = values.clone();
+    let mut params = Param::parse_list(SPEC);
+    params.push(Param::new("count", "Count", ParamKind::number(Some(0.0), Some(100.0), 5.0, 1.0, 0)));
+    let mut fixture = Fixture::new(move |ui| {
+        ParamDialog::new("blur", "Blur", params.clone()).values(Bind::bound(&mut *shown.borrow_mut())).history(true).show(ui);
+    });
+    fixture.settle();
+    let count = || values.borrow().number("count");
+    let radius = || values.borrow().number("radius");
+    let field = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        let key = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some("Count") && tree.role_of(*key) == Some(Role::SPIN_BUTTON));
+        key.and_then(|key| fixture.target(key)).expect("the count row has a number field")
+    };
+    let opened = count();
+    // Type into the number field, sealing two groups in its editor history, and commit with Tab.
+    fixture.click(&field(&fixture)).key(Key::A, Modifiers::COMMAND).type_text("3+3").settle();
+    fixture.advance(2.0).settle();
+    fixture.type_text("+1").advance(2.0).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    let typed = count();
+    assert_ne!(typed, opened, "the typed value was committed");
+    // A slider drag is the dialog's next step; its Undo then takes the drag back.
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the radius row has a slider");
+    let before = radius();
+    fixture.drag(&slider, vec2(60.0, 0.0)).settle();
+    assert_ne!(radius(), before, "the drag moved the radius");
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(radius(), before, "the dialog's Undo took the drag back");
+    // The count row's editor session is fresh: Cmd+Z in it is the dialog's Undo of the commit, not an editor step
+    // through the text typed before.
+    fixture.click(&field(&fixture)).key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(count(), opened, "Undo in the number row undoes the dialog's commit");
+}
+
+/// The same fresh text session after the dialog's Undo holds in a grid row's cells.
+#[trial]
+fn a_dialog_undo_starts_a_fresh_text_session_in_a_grid_cell() {
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let shown = values.clone();
+    let mut params = Param::parse_list(SPEC);
+    params.push(Param::new("kernel", "Kernel", ParamKind::grid(4, 0)));
+    let mut fixture = Fixture::new(move |ui| {
+        ParamDialog::new("blur", "Blur", params.clone()).values(Bind::bound(&mut *shown.borrow_mut())).history(true).show(ui);
+    });
+    fixture.settle();
+    let first = || values.borrow().grid("kernel").and_then(|cells| cells.first().copied());
+    let radius = || values.borrow().number("radius");
+    let cell = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        let key = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some("Kernel 1, 1") && tree.role_of(*key) == Some(Role::SPIN_BUTTON));
+        key.and_then(|key| fixture.target(key)).expect("the kernel row has a first cell")
+    };
+    let opened = first();
+    fixture.click(&cell(&fixture)).key(Key::A, Modifiers::COMMAND).type_text("3+3").settle();
+    fixture.advance(2.0).settle();
+    fixture.type_text("+1").advance(2.0).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_ne!(first(), opened, "the typed cell value was committed");
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the radius row has a slider");
+    let before = radius();
+    fixture.drag(&slider, vec2(60.0, 0.0)).settle();
+    assert_ne!(radius(), before, "the drag moved the radius");
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(radius(), before, "the dialog's Undo took the drag back");
+    fixture.click(&cell(&fixture)).key(Key::Z, Modifiers::COMMAND).settle();
+    assert_eq!(first(), opened, "Undo in the grid cell undoes the dialog's commit");
 }
 
 // Holding the Preview box compares and leaves the preview on; the release turns it off.
@@ -1258,6 +1399,8 @@ fn enter_on_a_focused_cancel_cancels_the_form() {
 
 #[trial]
 fn enter_closes_an_opted_in_slider_before_it_accepts_the_form() {
+    use craft_ui::testing::focus::key_release;
+    use craft_ui::testing::input::key_press;
     use craft_ui::value_drag::SliderScale;
 
     let values = Rc::new(RefCell::new(DialogFields::new()));
@@ -1286,7 +1429,9 @@ fn enter_closes_an_opted_in_slider_before_it_accepts_the_form() {
     assert!((10.0..50.0).contains(&opacity), "the slider changed opacity to {opacity}");
     assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the slider stays open after changing the value");
 
-    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    fixture.frame(vec![key_press(Key::Enter, Modifiers::NONE)]);
+    assert!(fixture.next_frame_asked(), "closing the slider schedules the focus-restoration pass");
+    fixture.frame(vec![key_release(Key::Enter, Modifiers::NONE)]);
     assert_eq!(accepted.get(), None, "the first Enter only closes the slider");
     assert!(fixture.by_role(Role::SLIDER).is_empty());
     assert_eq!(values.borrow().number("opacity"), Some(opacity));
@@ -1785,7 +1930,7 @@ fn opacity() -> Param {
 
 /// Runs a one-row dialog over `row`, labelled Opacity; the values of its answer and the number of range alerts it
 /// raised are filed in the returned cells.
-fn opacity_row(row: Param) -> (Fixture, Answered, Rc<Cell<usize>>) {
+fn opacity_row(row: Param, format_tag: &str) -> (Fixture, Answered, Rc<Cell<usize>>) {
     let (answered, alerts) = (Rc::new(RefCell::new(None::<DialogFields>)), Rc::new(Cell::new(0)));
     let (out, seen) = (Rc::clone(&answered), Rc::clone(&alerts));
     let mut fixture = Fixture::new(move |ui| {
@@ -1797,7 +1942,7 @@ fn opacity_row(row: Param) -> (Fixture, Answered, Rc<Cell<usize>>) {
             *out.borrow_mut() = Some(result.fields);
         }
     });
-    // A decimal point, whatever the machine's region is. English is the source language, not a catalog.
+    // The format is explicit so these keyboard tests never depend on the machine's region.
     let (i18n, problems) = craft_i18n::I18n::from_owned(
         [(
             "de".to_owned(),
@@ -1809,7 +1954,7 @@ fn opacity_row(row: Param) -> (Fixture, Answered, Rc<Cell<usize>>) {
         &["de"],
     );
     assert!(problems.is_empty(), "{problems:?}");
-    i18n.set_format(craft_i18n::Format::from_tag("en"));
+    i18n.set_format(craft_i18n::Format::from_tag(format_tag));
     fixture.host(std::sync::Arc::new(
         craft_host::Host::builder(craft_host::AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(std::sync::Arc::new(i18n)).build(),
     ));
@@ -1832,10 +1977,18 @@ fn enter_over_a_fraction_in_a_whole_only_row_raises_the_alert_and_holds_ok() {
     let percent = vec![NumberUnit::new("percent", UnitKind::Percent, "Percent", 1.0)];
     let rows = [
         ("a plain row", opacity().whole_only()),
+        (
+            "a popup slider row",
+            Param::new("opacity", "Opacity", ParamKind::range(1.0, 100.0, 100.0, Default::default()))
+                .decimals(0)
+                .step(1.0)
+                .popup_slider()
+                .whole_only(),
+        ),
         ("a row in a shared unit", Param::number_in_units("opacity", "Opacity", 100.0, 1.0, 0, "units", percent).whole_only()),
     ];
     for (kind, row) in rows {
-        let (mut fixture, answered, alerts) = opacity_row(row);
+        let (mut fixture, answered, alerts) = opacity_row(row, "en");
         fixture.settle();
         typed_enter(&mut fixture, "20.5");
         assert_eq!(alerts.get(), 1, "{kind}: the fraction raises the range alert");
@@ -1845,15 +1998,46 @@ fn enter_over_a_fraction_in_a_whole_only_row_raises_the_alert_and_holds_ok() {
         assert_eq!(alerts.get(), 1, "{kind}: and raises no second alert");
     }
 
-    let (mut fixture, answered, alerts) = opacity_row(opacity().whole_only());
+    let popup =
+        Param::new("opacity", "Opacity", ParamKind::range(1.0, 100.0, 100.0, Default::default())).decimals(0).step(1.0).popup_slider().whole_only();
+    let (mut fixture, answered, alerts) = opacity_row(popup, "de");
+    fixture.settle();
+    typed_enter(&mut fixture, "33,6");
+    assert_eq!(alerts.get(), 1, "a localized fraction raises the alert");
+    assert!(answered.borrow().is_none(), "the invalid draft does not answer the dialog");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(opacity_of(&answered), Some(34.0), "the next Enter answers the rounded value");
+
+    let (mut fixture, answered, alerts) = opacity_row(opacity().whole_only(), "en");
     fixture.settle();
     typed_enter(&mut fixture, "50.0");
     assert_eq!((opacity_of(&answered), alerts.get()), (Some(50.0), 0), "a whole number answers at once");
 
-    let (mut fixture, answered, alerts) = opacity_row(opacity());
+    let (mut fixture, answered, alerts) = opacity_row(opacity(), "en");
     fixture.settle();
     typed_enter(&mut fixture, "20.5");
     assert_eq!((opacity_of(&answered), alerts.get()), (Some(20.5), 0), "a row that is not whole-only answers the fraction");
+}
+
+// A whole-only popup slider row with no step of its own (a short range would default to a hundredth) still moves by
+// whole units from the arrow keys; a popup row that is not whole-only keeps its fine default step.
+#[trial]
+fn arrow_keys_in_a_whole_only_popup_row_without_a_step_move_by_whole_units() {
+    let row = |whole: bool| {
+        let row = Param::new("opacity", "Opacity", ParamKind::range(0.0, 5.0, 2.0, Default::default())).popup_slider();
+        if whole { row.whole_only() } else { row }
+    };
+    let answer = |whole: bool| {
+        let (mut fixture, answered, _) = opacity_row(row(whole), "en");
+        fixture.settle();
+        let field = fixture.by_label("Opacity").expect("the opacity row has a field");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        fixture.key(Key::Enter, Modifiers::NONE).settle();
+        answered.take().and_then(|fields| fields.number("opacity"))
+    };
+    assert_eq!(answer(true), Some(3.0), "a whole-only row steps a whole unit");
+    assert!(answer(false).is_some_and(|value| value.fract() != 0.0), "an ordinary short popup keeps its fine step");
 }
 
 // A row with its own unit menu forwards the refusal to its number field: "2.5" typed is 25; without the option the
@@ -1867,7 +2051,7 @@ fn a_row_with_its_own_unit_menu_refuses_a_typed_decimal() {
         if refuse { row.refuse_typed_decimal() } else { row }
     };
     for (refuse, expected) in [(true, 25.0), (false, 2.5)] {
-        let (mut fixture, answered, _alerts) = opacity_row(row(refuse));
+        let (mut fixture, answered, _alerts) = opacity_row(row(refuse), "en");
         fixture.settle();
         let field = fixture.by_label("Opacity").expect("the opacity row has a field");
         fixture.click(&field).settle();
@@ -1889,14 +2073,14 @@ fn a_whole_only_row_that_refuses_a_typed_decimal_ignores_it_and_rounds_a_paste()
         entry(fixture);
         fixture.key(Key::Enter, Modifiers::NONE).settle();
     };
-    let (mut fixture, answered, alerts) = opacity_row(opacity().whole_only().refuse_typed_decimal());
+    let (mut fixture, answered, alerts) = opacity_row(opacity().whole_only().refuse_typed_decimal(), "en");
     fixture.settle();
     enter_with(&mut fixture, &|fixture| {
         fixture.type_text("2.5");
     });
     assert_eq!((opacity_of(&answered), alerts.get()), (Some(25.0), 0), "a typed point is ignored");
 
-    let (mut fixture, answered, alerts) = opacity_row(opacity().whole_only().refuse_typed_decimal());
+    let (mut fixture, answered, alerts) = opacity_row(opacity().whole_only().refuse_typed_decimal(), "en");
     fixture.settle();
     enter_with(&mut fixture, &|fixture| {
         fixture.frame(vec![egui::Event::Paste("20.5".into())]);

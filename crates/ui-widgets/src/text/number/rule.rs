@@ -124,6 +124,13 @@ impl Rule {
         self.settle(value)
     }
 
+    /// A whole shown landing may need more storage precision after a unit conversion.
+    pub(super) fn store_whole_offset(&self, shown: f64, scale: f64, places: Option<usize>, start: Option<f64>) -> f64 {
+        let exact = self.store_shown(shown, scale);
+        let rounded = self.store_offset_from(shown, scale, places, start);
+        if rounded * scale == exact * scale { rounded } else { exact }
+    }
+
     /// The visible/interaction origin may be bounded while the binding and edit history retain the stored value.
     pub(super) fn displayed(&self, value: f64, clamp: bool) -> f64 {
         // Non-finite origins show no number; do not expose a finite range endpoint in their place.

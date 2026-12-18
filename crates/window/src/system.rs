@@ -1,6 +1,6 @@
 //! `WindowSystem`: the OS calls the window host makes outside egui (desktop pointer, mouse button, modifier and key
-//! state, pointer warp, monitors). egui-free. `SystemWindows` is the running platform's, `ListingWindows` the running
-//! platform's with the monitors from a listing the app supplies, `FakeSystem` the scripted implementation for tests.
+//! state, monitors). egui-free. `SystemWindows` is the running platform's, `ListingWindows` the running platform's
+//! with the monitors from a listing the app supplies, `FakeSystem` the scripted implementation for tests.
 
 use craft_behavior::Monitor;
 use std::sync::Mutex;
@@ -97,14 +97,11 @@ pub trait WindowSystem: Send + Sync {
         None
     }
 
-    /// Moves the system pointer to `to` in desktop points. Returns whether the platform moved it.
-    fn warp_pointer(&self, to: [f32; 2]) -> bool;
-
     /// The connected monitors.
     fn monitors(&self) -> Vec<Monitor>;
 }
 
-/// A platform with none of the services: the pointer is unknown, cannot be moved, and no monitors are listed.
+/// A platform with none of the services: the pointer is unknown and no monitors are listed.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoWindows;
 
@@ -125,10 +122,6 @@ impl WindowSystem for NoWindows {
         None
     }
 
-    fn warp_pointer(&self, _: [f32; 2]) -> bool {
-        false
-    }
-
     fn monitors(&self) -> Vec<Monitor> {
         Vec::new()
     }
@@ -136,7 +129,7 @@ impl WindowSystem for NoWindows {
 
 /// The running platform's services. AppKit tells the pointer, the primary button and Cmd on macOS, and Core Graphics
 /// the state of a key (with the `appkit` feature); Windows tells the pointer, the mouse buttons and Ctrl; elsewhere
-/// none is told. It warps no pointer and lists no monitors.
+/// none is told. It lists no monitors.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemWindows;
 
@@ -247,10 +240,6 @@ impl WindowSystem for SystemWindows {
             let _ = name;
             None
         }
-    }
-
-    fn warp_pointer(&self, _: [f32; 2]) -> bool {
-        false
     }
 
     fn monitors(&self) -> Vec<Monitor> {
@@ -462,10 +451,6 @@ impl WindowSystem for ListingWindows {
         SystemWindows.key_held(name)
     }
 
-    fn warp_pointer(&self, to: [f32; 2]) -> bool {
-        SystemWindows.warp_pointer(to)
-    }
-
     /// The monitors of the last listing that succeeded, listed again once [`RELIST_AFTER`] has passed since the last
     /// listing. A listing that fails keeps the monitors listed before it.
     fn monitors(&self) -> Vec<Monitor> {
@@ -629,8 +614,7 @@ fn from_edges(left: i32, top: i32, right: i32, bottom: i32) -> Option<([i32; 2],
     Some(([left, top], [width, height]))
 }
 
-/// A scripted system: the pointer, the button, modifier and key state and the monitors are set by the test, warps are
-/// recorded.
+/// A scripted system: the pointer, the button, modifier and key state and the monitors are set by the test.
 #[derive(Debug, Default)]
 pub struct FakeSystem {
     state: Mutex<FakeState>,
@@ -645,7 +629,6 @@ struct FakeState {
     /// The keys reported down, by name; `None` where the platform does not tell.
     keys: Option<Vec<String>>,
     monitors: Vec<Monitor>,
-    warps: Vec<[f32; 2]>,
 }
 
 impl FakeSystem {
@@ -689,11 +672,6 @@ impl FakeSystem {
         self.with(|state| state.monitors = monitors);
     }
 
-    /// The targets of every warp so far.
-    pub fn warps(&self) -> Vec<[f32; 2]> {
-        self.with(|state| state.warps.clone())
-    }
-
     fn with<R>(&self, f: impl FnOnce(&mut FakeState) -> R) -> R {
         // A poisoned lock still holds consistent plain data.
         let mut guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -725,14 +703,6 @@ impl WindowSystem for FakeSystem {
 
     fn key_held(&self, name: &str) -> Option<bool> {
         self.with(|state| state.keys.as_ref().map(|keys| keys.iter().any(|key| key == name)))
-    }
-
-    fn warp_pointer(&self, to: [f32; 2]) -> bool {
-        self.with(|state| {
-            state.warps.push(to);
-            state.pointer = Some(DesktopPointer { points: Some(to), pixels: None });
-        });
-        true
     }
 
     fn monitors(&self) -> Vec<Monitor> {

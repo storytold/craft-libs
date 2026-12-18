@@ -366,13 +366,12 @@ fn wheel_rig(os: Platform, options: NavigationOptions) -> WheelRig {
 
 /// A mouse wheel's line of `dy` with `modifiers`.
 fn line_event(dy: f32, modifiers: Modifiers) -> egui::Event {
-    egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Line,
-        delta: Vec2::new(0.0, dy),
-        phase: egui::TouchPhase::Move,
-        modifiers,
-        source: egui::MouseWheelSource::Wheel,
-    }
+    line_event_from(dy, modifiers, egui::MouseWheelSource::Wheel)
+}
+
+/// A wheel line of `dy` with `modifiers` from `source`.
+fn line_event_from(dy: f32, modifiers: Modifiers, source: egui::MouseWheelSource) -> egui::Event {
+    egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: Vec2::new(0.0, dy), phase: egui::TouchPhase::Move, modifiers, source }
 }
 
 /// One wheel line of `dy` with `modifiers` over the middle of the canvas.
@@ -914,6 +913,351 @@ fn an_eased_wheel_zoom_spreads_a_notch_over_the_frames_after_it_and_lands_where_
     let paged = view.get().zoom;
     fixture.idle(5);
     assert_eq!(view.get().zoom, paged, "a key move ends the owed zoom");
+}
+
+/// The zoom after a wheel line of `dy` with `modifiers` under `scheme` on `os`, with `eased_wheel_zoom` as `eased`:
+/// the zoom before it, after the line's frame, after the next frame and once settled.
+fn zooms_after_wheel_line(os: Platform, scheme: WheelScheme, eased: bool, dy: f32, modifiers: Modifiers) -> [f64; 4] {
+    let mut options = NavigationOptions::default();
+    options.wheel = scheme;
+    options.eased_wheel_zoom = eased;
+    let (mut fixture, view, _, _) = wheel_rig(os, options);
+    let before = view.get().zoom;
+    wheel_line(&mut fixture, &view, dy, modifiers);
+    let first = view.get().zoom;
+    fixture.idle(1);
+    let next = view.get().zoom;
+    fixture.idle(60);
+    [before, first, next, view.get().zoom]
+}
+
+#[trial]
+fn an_eased_wheel_zoom_spreads_an_alt_wheel_notch_and_a_zoom_scheme_notch_and_lands_on_one_notch() {
+    let cases = [
+        (Platform::Windows, WheelScheme::Scroll, Modifiers::ALT),
+        (Platform::Mac, WheelScheme::Scroll, Modifiers::ALT),
+        (Platform::Windows, WheelScheme::Zoom, Modifiers::NONE),
+    ];
+    for (os, scheme, modifiers) in cases {
+        let [before, jump, jump_next, _] = zooms_after_wheel_line(os, scheme, false, 1.0, modifiers);
+        let target = before * WheelNavigation::NOTCH;
+        assert!((jump - target).abs() < 1e-3, "{os:?} {scheme:?}: without easing the notch zooms at once: {jump}");
+        assert_eq!(jump_next, jump, "{os:?} {scheme:?}: without easing nothing is owed");
+
+        let [before, first, next, settled] = zooms_after_wheel_line(os, scheme, true, 1.0, modifiers);
+        assert!(first > before && first < target, "{os:?} {scheme:?}: the notch's frame pays part of it: {first}");
+        assert!(next > first, "{os:?} {scheme:?}: a frame after the notch still zooms: {first} then {next}");
+        assert!((settled / jump - 1.0).abs() < 1e-3, "{os:?} {scheme:?}: the ease lands where the jump lands: {settled}");
+    }
+}
+
+#[trial]
+fn an_eased_wheel_zoom_leaves_a_line_finer_than_a_notch_and_a_pinch_immediate() {
+    // Half a line zooms by 1.1^0.5 at once, even from a known mouse wheel.
+    let [before, first, next, _] = zooms_after_wheel_line(Platform::Windows, WheelScheme::Scroll, true, 0.5, Modifiers::ALT);
+    assert!((first / before - WheelNavigation::NOTCH.sqrt()).abs() < 1e-3, "the fine line zooms by half a notch: {first}");
+    assert!((next / first - 1.0).abs() < 1e-3, "the fine line zooms at once");
+
+    // A whole line later in the same gesture, as a touchpad rounds some of its steps, zooms at once too.
+    let mut options = NavigationOptions::default();
+    options.eased_wheel_zoom = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    fixture.frame(vec![pointer::moved(view.get().rect.center())]);
+    fixture.frame(vec![line_event_from(0.5, Modifiers::ALT, egui::MouseWheelSource::Unknown)]);
+    let half = view.get().zoom;
+    fixture.frame(vec![line_event_from(1.0, Modifiers::ALT, egui::MouseWheelSource::Unknown)]);
+    let whole = view.get().zoom;
+    assert!((whole / half - WheelNavigation::NOTCH).abs() < 1e-3, "the whole line zooms a notch in its frame: {half} -> {whole}");
+    fixture.idle(5);
+    assert!((view.get().zoom / whole - 1.0).abs() < 1e-3, "the whole line owes nothing after its frame");
+
+    let mut options = NavigationOptions::default();
+    options.wheel = WheelScheme::Zoom;
+    options.eased_wheel_zoom = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    fixture.frame(vec![pointer::moved(view.get().rect.center())]);
+    let before = view.get().zoom;
+    fixture.frame(vec![egui::Event::Zoom(1.2)]);
+    let pinched = view.get().zoom;
+    assert!((pinched / before - 1.2).abs() < 1e-3, "the pinch applies its whole factor in its frame: {pinched}");
+    fixture.idle(5);
+    assert!((view.get().zoom / pinched - 1.0).abs() < 1e-3, "the pinch owes nothing after its frame");
+}
+
+#[trial]
+fn a_mouse_wheel_notch_eases_right_after_fine_trackpad_motion() {
+    let mut options = NavigationOptions::default();
+    options.eased_wheel_zoom = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    fixture.frame(vec![pointer::moved(view.get().rect.center())]);
+    fixture.frame(vec![line_event_from(0.5, Modifiers::ALT, egui::MouseWheelSource::Trackpad)]);
+    let before = view.get().zoom;
+
+    fixture.frame(vec![line_event(1.0, Modifiers::ALT)]);
+    let first = view.get().zoom;
+    let target = before * WheelNavigation::NOTCH;
+    assert!(first > before + 1e-3 && first < target - 1e-3, "the notch's frame pays part of it: {before} -> {first} of {target}");
+    fixture.idle(1);
+    assert!(view.get().zoom > first + 1e-3, "the next frame pays more of the notch");
+}
+
+/// A fine line applies the part of the preceding notch that is still owed in the same frame.
+#[trial]
+fn an_eased_wheel_notch_followed_by_a_fine_line_applies_both_factors_immediately() {
+    let mut options = NavigationOptions::default();
+    options.eased_wheel_zoom = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    let before = view.get().zoom;
+    wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
+    let first = view.get().zoom;
+    assert!(first > before && first < before * WheelNavigation::NOTCH, "the first frame pays part of the notch: {first}");
+
+    fixture.frame(vec![line_event(0.5, Modifiers::ALT)]);
+    let fine = view.get().zoom;
+    let target = before * WheelNavigation::NOTCH.powf(1.5);
+    assert!((fine / target - 1.0).abs() < 1e-3, "the fine line's frame lands one and a half notches in: {fine}");
+    fixture.idle(5);
+    assert!((view.get().zoom / fine - 1.0).abs() < 1e-3, "the fine line leaves no zoom owed");
+}
+
+#[trial]
+fn a_pinch_during_an_eased_wheel_notch_applies_its_factor_and_ends_the_ease() {
+    let mut options = NavigationOptions::default();
+    options.eased_wheel_zoom = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    let before = view.get().zoom;
+    wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
+    let easing = view.get().zoom;
+    assert!(easing > before && easing < before * WheelNavigation::NOTCH, "the notch is still easing: {easing}");
+
+    let factor = 0.97_f32;
+    fixture.frame(vec![egui::Event::Zoom(factor)]);
+    let pinched = view.get().zoom;
+    assert!((pinched / easing - f64::from(factor)).abs() < 1e-3, "the pinch applies its factor in its frame: {easing} -> {pinched}");
+
+    fixture.idle(5);
+    assert!((view.get().zoom / pinched - 1.0).abs() < 1e-3, "the pinch leaves no zoom owed");
+}
+
+#[trial]
+fn a_trackpad_pan_after_an_eased_alt_notch_cancels_the_zoom_and_glides() {
+    let mut options = NavigationOptions::default();
+    options.eased_wheel_zoom = true;
+    options.touchpad_glide = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
+    let easing = view.get().zoom;
+
+    swipe(&mut fixture, 30.0, 0.0);
+    let lifted = view.get();
+    fixture.idle(1);
+    let gliding = view.get();
+    assert!((gliding.zoom / easing - 1.0).abs() < 1e-3, "the swipe cancels the remaining notch: {easing} -> {}", gliding.zoom);
+    assert!(gliding.center.x > lifted.center.x, "the swipe keeps gliding after lift: {lifted:?} -> {gliding:?}");
+}
+
+#[trial]
+fn a_trackpad_zoom_during_an_eased_wheel_notch_applies_its_factor_and_ends_the_ease() {
+    let mut options = NavigationOptions::default();
+    options.wheel = WheelScheme::Zoom;
+    options.eased_wheel_zoom = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    let before = view.get().zoom;
+    wheel_line(&mut fixture, &view, 1.0, Modifiers::NONE);
+    let easing = view.get().zoom;
+    assert!(easing > before && easing < before * WheelNavigation::NOTCH, "the notch is still easing: {easing}");
+
+    fixture.frame(vec![line_event_from(0.5, Modifiers::NONE, egui::MouseWheelSource::Trackpad)]);
+    let scrolled = view.get().zoom;
+    assert!((scrolled / easing - WheelNavigation::NOTCH.sqrt()).abs() < 1e-3, "the trackpad applies its factor in its frame: {easing} -> {scrolled}");
+    fixture.idle(5);
+    assert!((view.get().zoom / scrolled - 1.0).abs() < 1e-3, "the trackpad leaves no zoom owed");
+}
+
+#[trial]
+fn a_shift_wheel_page_right_after_an_eased_alt_notch_moves_the_view_and_ends_the_ease() {
+    let mut options = NavigationOptions::default();
+    options.eased_wheel_zoom = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    let start = view.get().zoom;
+    wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
+    let before = view.get();
+    assert!(before.zoom > start && before.zoom < start * WheelNavigation::NOTCH, "the notch is still easing: {}", before.zoom);
+
+    fixture.frame(vec![line_event(-1.0, Modifiers::SHIFT)]);
+    let paged = view.get();
+    let page = f64::from((before.rect.height() - options.wheel_line).max(0.0)) / before.zoom;
+    assert!((paged.center.y - before.center.y - page).abs() < 1e-3, "the wheel moves the view down by a page: {before:?} -> {paged:?}");
+    assert!((paged.center.x - before.center.x).abs() < 1e-3, "the page moves along y: {before:?} -> {paged:?}");
+    assert!((paged.zoom / before.zoom - 1.0).abs() < 1e-3, "the page frame keeps its zoom");
+    fixture.idle(5);
+    assert!((view.get().zoom / paged.zoom - 1.0).abs() < 1e-3, "the page leaves no zoom owed");
+}
+
+#[trial]
+fn an_app_s_own_pan_during_an_eased_alt_notch_ends_the_ease_before_it_pays() {
+    let mut options = NavigationOptions::default();
+    options.eased_wheel_zoom = true;
+    let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
+    let pan = Rc::new(Cell::new(None::<f64>));
+    let (shown, panned) = (Rc::clone(&view), Rc::clone(&pan));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut given = shown.get();
+        given.rect = ui.available_rect_before_wrap();
+        let mut canvas = Canvas::new("Document").document(Size::new(4000.0, 4000.0)).navigation(options);
+        // The app pans the view itself and says so.
+        if let Some(dx) = panned.take() {
+            given.center.x += dx;
+            canvas = canvas.jumped();
+        }
+        let canvas = canvas.view(given).show(ui, |_, _| {});
+        shown.set(canvas.output.view.unwrap_or(given));
+    });
+    fixture.os(Platform::Windows);
+    fixture.ctx().options_mut(|options| options.input_options.zoom_modifier = Modifiers::NONE);
+    fixture.settle();
+    wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
+    let easing = view.get();
+    assert!(easing.zoom > 1.0 && easing.zoom < WheelNavigation::NOTCH, "the notch is still easing: {}", easing.zoom);
+
+    pan.set(Some(100.0));
+    fixture.frame(vec![]);
+    let moved = view.get();
+    assert!((moved.center.x - easing.center.x - 100.0).abs() < 1e-3, "the app's pan moves the view: {easing:?} -> {moved:?}");
+    assert!((moved.zoom / easing.zoom - 1.0).abs() < 1e-12, "the app's pan pass pays no more zoom: {} -> {}", easing.zoom, moved.zoom);
+    fixture.idle(5);
+    assert!((view.get().zoom / easing.zoom - 1.0).abs() < 1e-12, "the app's pan leaves no zoom owed: {}", view.get().zoom);
+
+    // A fine line in the pass of the app's pan zooms by its own factor alone: the notch still owed is gone first.
+    wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
+    let easing = view.get().zoom;
+    pan.set(Some(100.0));
+    fixture.frame(vec![line_event(0.5, Modifiers::ALT)]);
+    let fine = view.get().zoom;
+    assert!((fine / easing - WheelNavigation::NOTCH.sqrt()).abs() < 1e-3, "the fine line zooms by half a notch alone: {easing} -> {fine}");
+    fixture.idle(5);
+    assert!((view.get().zoom / fine - 1.0).abs() < 1e-12, "nothing is owed after the fine line: {}", view.get().zoom);
+}
+
+#[trial]
+fn a_wheel_line_right_after_an_eased_alt_wheel_notch_still_pans() {
+    let mut options = NavigationOptions::default();
+    options.eased_wheel = true;
+    options.eased_wheel_zoom = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
+    assert!(view.get().zoom > 1.0, "the Alt notch starts to zoom");
+    let before = view.get();
+    fixture.frame(vec![line_event(-1.0, Modifiers::NONE)]);
+    let panned = view.get();
+    fixture.idle(60);
+    let after = view.get();
+    assert!(after.zoom >= before.zoom, "the pan does not zoom out: {} then {}", before.zoom, after.zoom);
+    assert!((after.zoom / panned.zoom - 1.0).abs() < 1e-9, "the pan leaves no zoom owed");
+    let line = f64::from(options.wheel_line) / after.zoom;
+    assert!(after.center.y - before.center.y > 0.5 * line, "the line pans the view down: {before:?} -> {after:?}");
+}
+
+#[trial]
+fn an_eased_wheel_notch_against_the_zoom_limit_leaves_the_next_notch_back_whole() {
+    let mut options = NavigationOptions::default();
+    options.eased_wheel_zoom = true;
+    // The start above the maximum clamps on the first payment while part of the correction is still owed.
+    // From below, the closer start reaches the limit in one frame and the farther start is still easing.
+    for (gap, reaches_limit) in [(0.5, true), (1.002, true), (1.05, false)] {
+        let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+        let ppp = f64::from(fixture.ctx().pixels_per_point());
+        let largest = ZoomScheme::PHOTOSHOP.max_device() / ppp;
+        let mut start = view.get();
+        start.zoom = largest / gap;
+        view.set(start);
+        fixture.settle();
+        wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
+        let first = view.get().zoom;
+        assert!((first - largest).abs() < (start.zoom - largest).abs(), "the first frame moves toward the maximum: {first}");
+        assert_eq!((first / largest - 1.0).abs() < 1e-9, reaches_limit, "first payment from a gap of {gap}: {first}");
+
+        // The notch back comes in the very next frame.
+        fixture.frame(vec![line_event(-1.0, Modifiers::ALT)]);
+        fixture.idle(60);
+        let back = view.get().zoom;
+        assert!((largest / back - WheelNavigation::NOTCH).abs() < 1e-3, "the notch back lands one notch below the limit: {back}");
+    }
+
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    let ppp = f64::from(fixture.ctx().pixels_per_point());
+    let smallest = ZoomScheme::PHOTOSHOP.min(Size::new(4000.0, 4000.0)) / ppp;
+    let mut start = view.get();
+    start.zoom = smallest * 1.002;
+    view.set(start);
+    fixture.settle();
+    wheel_line(&mut fixture, &view, -1.0, Modifiers::ALT);
+    let first = view.get().zoom;
+    assert!((first / smallest - 1.0).abs() < 1e-9, "the first payment lands at the minimum: {first}");
+
+    fixture.frame(vec![line_event(1.0, Modifiers::ALT)]);
+    fixture.idle(60);
+    let back = view.get().zoom;
+    assert!((back / smallest - WheelNavigation::NOTCH).abs() < 1e-3, "the notch back lands one notch above the limit: {back}");
+}
+
+#[trial]
+fn an_eased_wheel_notch_in_from_above_the_maximum_stops_at_the_maximum() {
+    let mut options = NavigationOptions::default();
+    options.eased_wheel_zoom = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    let ppp = f64::from(fixture.ctx().pixels_per_point());
+    let largest = ZoomScheme::PHOTOSHOP.max_device() / ppp;
+    let mut start = view.get();
+    start.zoom = largest * 2.0;
+    view.set(start);
+    fixture.settle();
+    wheel_line(&mut fixture, &view, 1.0, Modifiers::ALT);
+    let first = view.get().zoom;
+    assert!((first / largest - 1.0).abs() < 1e-9, "the first payment clamps to the maximum: {first}");
+
+    fixture.idle(60);
+    let settled = view.get().zoom;
+    assert!((settled / largest - 1.0).abs() < 1e-9, "the remaining payments leave the view at the maximum: {settled}");
+}
+
+#[trial]
+fn a_wheel_notch_from_an_invalid_zoom_applies_immediately() {
+    let mut options = NavigationOptions::default();
+    options.eased_wheel_zoom = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    let ppp = f64::from(fixture.ctx().pixels_per_point());
+    let scheme = ZoomScheme::PHOTOSHOP;
+    let smallest = scheme.min(Size::new(4000.0, 4000.0)) / ppp;
+    let start = view.get();
+    fixture.frame(vec![pointer::moved(start.rect.center())]);
+    // A zoom so small that the factors to the scheme's limits overflow applies at once too.
+    for (invalid, expected) in [(0.0, smallest), (f64::INFINITY, scheme.hundred / ppp), (1e-312, smallest)] {
+        let mut given = start;
+        given.zoom = invalid;
+        view.set(given);
+        fixture.frame(vec![line_event(1.0, Modifiers::ALT)]);
+        let first = view.get().zoom;
+        assert!((first / expected - 1.0).abs() < 1e-9, "the notch clamps {invalid} in its frame: {first}");
+    }
+}
+
+#[trial]
+fn a_ladder_step_during_an_eased_zoom_scheme_notch_lands_on_its_rung() {
+    let mut options = NavigationOptions::default();
+    options.wheel = WheelScheme::Zoom;
+    options.eased_wheel_zoom = true;
+    let (mut fixture, view, _, _) = wheel_rig(Platform::Windows, options);
+    let ppp = fixture.ctx().pixels_per_point();
+    let before = zoom::device(&view.get(), ppp);
+    wheel_line(&mut fixture, &view, 1.0, Modifiers::NONE);
+    let easing = zoom::device(&view.get(), ppp);
+    assert!(easing > before && easing < before * WheelNavigation::NOTCH, "the notch is still easing: {easing}");
+    fixture.frame(vec![line_event(1.0, Modifiers::SHIFT)]);
+    fixture.idle(60);
+    let rung = ZoomScheme::PHOTOSHOP.step(easing, 1, Size::new(4000.0, 4000.0));
+    let landed = zoom::device(&view.get(), ppp);
+    assert!((landed / rung - 1.0).abs() < 1e-9, "the Shift notch lands on the next rung: {landed} and {rung}");
 }
 
 #[trial]

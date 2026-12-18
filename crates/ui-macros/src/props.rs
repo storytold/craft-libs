@@ -204,6 +204,7 @@ const COLLECTION: &[Forwarded] = &[
     ("activate", "$ui::contract::ActivateOn", "Which gesture activates a row."),
     ("striped", "bool", "Odd rows are tinted: the item reads `ItemCx::row.striped`."),
     ("allow_empty", "bool", "A press on the empty space below the rows empties the selection."),
+    ("select_all", "bool", "Select All on the focused multi-select collection selects its rows; off, it stays with the commands around it."),
     ("lead_on_open", "$ui::contract::LeadOnOpen", "Where the lead lands when rows first show."),
     ("hover_lead", "$ui::contract::HoverLead", "What the pointer moving over the rows changes: nothing, the lead, or the lead and the selection."),
     ("arrows_select", "bool", "The arrow keys select the row they move the lead to; off, they move the lead only."),
@@ -247,6 +248,12 @@ const COLLECTION: &[Forwarded] = &[
         "::core::option::Option<impl ::core::marker::Send + ::core::marker::Sync + 'static>",
         "The key of the current item, which shows the current mark and reports itself as the current one of its set.",
     ),
+    (
+        "current_keys",
+        "::std::vec::Vec<impl ::core::marker::Send + ::core::marker::Sync + 'static>",
+        "Several current items: each listed key shows the current mark and reports itself as a current one of its set.",
+    ),
+    ("drag_picture", "$ui::contract::DragPicture", "The picture an item drag shows by the pointer, mapped from the row drag (`RowPreview::Item`)."),
     (
         "picks_beside_current",
         "bool",

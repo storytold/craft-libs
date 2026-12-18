@@ -799,6 +799,57 @@ fn a_drag_from_the_slider_chevron_moves_the_value_and_its_release_closes_the_sli
     assert!(fixture.by_role(Role::SLIDER).is_empty(), "the release closed the slider");
 }
 
+/// Enter commits the chevron-owned scrub while its pointer is still down; later movement and release cannot edit it again.
+#[trial]
+fn enter_closing_a_popup_slider_commits_its_held_chevron_scrub_once() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let value = Rc::new(Cell::new(Some(50.0)));
+    let proposed = Rc::new(Cell::new(None::<f64>));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (shown, latest, seen) = (value.clone(), proposed.clone(), events.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = shown.get();
+        let out = NumberField::new("Opacity", Bind::bound(&mut now).policy(craft_behavior::EditPolicy::OnCommit))
+            .range(0.0..=100.0)
+            .popup_slider(0.0..=100.0)
+            .popup_slider_close_on_enter(true)
+            .show(ui);
+        shown.set(now);
+        for event in &out.edit.events {
+            if let craft_behavior::EditEvent::Update { value: Some(value), .. } = event {
+                latest.set(Some(*value));
+            }
+        }
+        seen.borrow_mut().extend(out.edit.events.iter().map(step_name));
+    });
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the slider chevron");
+    let by = Vec2::new(30.0, 0.0);
+    fixture.drag_hold_at(chevron.center(), by).settle();
+    assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the held chevron drag opened the slider");
+    let held = proposed.get().expect("the held scrub proposed a preview value");
+    assert!(held > 50.0, "the held chevron scrub previewed a larger value: {held}");
+    assert_eq!(value.get(), Some(50.0), "OnCommit kept the consumer's value unchanged during the held scrub");
+
+    events.borrow_mut().clear();
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(fixture.by_role(Role::SLIDER).is_empty(), "Enter closed the popup slider");
+    assert!(fixture.focused().is_some(), "the field's text receives focus after Enter");
+    assert_eq!(value.get(), Some(held), "OnCommit wrote the current preview on Enter");
+    assert_eq!(events.borrow().iter().filter(|event| **event == "commit").count(), 1, "the active scrub committed once");
+    assert_eq!(events.borrow().last().copied(), Some("commit"), "the commit is the gesture's terminal event");
+
+    events.borrow_mut().clear();
+    let after = chevron.center() + by + Vec2::new(40.0, 16.0);
+    fixture.frame(vec![Event::PointerMoved(after)]).settle();
+    fixture.release_at(after);
+    assert!(events.borrow().is_empty(), "later pointer movement and release did not edit a committed scrub");
+    assert_eq!(value.get(), Some(held), "later pointer movement and release kept the committed value");
+}
+
 /// How the popup slider is closed after a click near its track's end raised the value.
 #[derive(Clone, Copy, Debug)]
 enum SliderClose {
@@ -930,6 +981,42 @@ fn a_restoring_popup_slider_closed_by_a_queued_request_commits_its_value() {
     assert!(fixture.by_role(Role::SLIDER).is_empty(), "the queued close closes the slider");
     assert_eq!(value.get(), Some(set), "the value stays");
     assert_eq!(events.borrow().last().copied(), Some("commit"), "the edit ends with a commit: {:?}", events.borrow());
+}
+
+#[trial]
+fn a_whole_restoring_popup_slider_commits_when_its_bounds_disappear() {
+    use craft_ui::contract::Role;
+
+    let value = std::rc::Rc::new(Cell::new(Some(2.0)));
+    let empty = std::rc::Rc::new(Cell::new(false));
+    let events = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let (shown, lost_bounds, seen) = (value.clone(), empty.clone(), events.clone());
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut now = shown.get();
+        let range = if lost_bounds.get() { 0.2..=0.8 } else { 0.0..=10.0 };
+        let out = NumberField::new("Opacity", Bind::bound(&mut now))
+            .range(0.0..=10.0)
+            .popup_slider(range)
+            .whole_only(true)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .show(ui);
+        shown.set(now);
+        seen.borrow_mut().extend(out.edit.events.iter().map(step_name));
+    });
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+    fixture.click(&chevron).settle();
+    let track = fixture.by_role(Role::SLIDER).first().expect("the click opened the slider").rect;
+    fixture.click_at(egui::pos2(track.left() + track.width() * 0.6, track.center().y)).settle();
+    let proposed = value.get();
+    assert!(proposed.is_some_and(|value| value > 2.0));
+    events.borrow_mut().clear();
+    empty.set(true);
+    craft_ui::runtime::overlay::close_popups(fixture.ctx());
+    fixture.settle();
+    assert!(fixture.by_role(Role::SLIDER).is_empty());
+    assert_eq!(value.get(), proposed);
+    assert_eq!(events.borrow().as_slice(), ["commit"], "the outstanding slider proposal commits once");
 }
 
 /// A restoring popup slider rounds to the field's commit decimals, so a percent field of whole numbers stores the whole
@@ -2324,6 +2411,243 @@ fn a_popup_slider_drag_on_a_given_value_runs_one_pass_a_frame() {
     assert!(passes.iter().all(|&n| n == 1), "slider drag frames ran {passes:?} passes");
 }
 
+#[trial]
+fn a_whole_only_popup_slider_drags_in_whole_units_without_a_step() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::pointer::moved;
+
+    for whole_only in [true, false] {
+        let model = std::rc::Rc::new(Cell::new(50.0));
+        let host = model.clone();
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let field = NumberField::new("Opacity", Bind::given(Some(host.get()))).range(0.0..=100.0).popup_slider(0.0..=100.0);
+            let field = field.whole_only(whole_only);
+            if let Some(value) = field.show(ui).edit.events.value().copied().flatten() {
+                host.set(value);
+            }
+        });
+        fixture.settle();
+        let chevron = fixture.by_role(Role::BUTTON).first().expect("the chevron").center();
+        fixture.drag_hold_at(chevron, Vec2::new(10.0, 0.0)).settle();
+        let before = model.get();
+        let mut fractional = false;
+        for shift in [15.3, 20.7, 25.4, 31.2, 37.8] {
+            fixture.frame(vec![moved(chevron + Vec2::new(shift, 0.0))]);
+            fractional |= model.get().fract() != 0.0;
+        }
+        assert!(model.get() > before, "the pointer moved the slider");
+        assert_eq!(fractional, !whole_only, "dragging on the chevron uses the same precision as the popup");
+        fixture.release_at(chevron + Vec2::new(37.8, 0.0)).settle();
+
+        fixture.click_at(chevron).settle();
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the click opened the popup");
+        let before = model.get();
+        let mut fractional = false;
+        for share in [0.23, 0.31, 0.41] {
+            fixture.click_at(egui::pos2(slider.rect.left() + share * slider.rect.width(), slider.rect.center().y)).settle();
+            fractional |= model.get().fract() != 0.0;
+        }
+        assert_ne!(model.get(), before, "clicking the track moved the slider");
+        assert_eq!(fractional, !whole_only, "clicking the popup track follows the field's whole-number policy");
+    }
+}
+
+#[trial]
+fn a_whole_popup_length_steps_by_whole_shown_units_with_or_without_a_valid_step() {
+    use craft_ui::runtime::env::LengthUnits;
+
+    let lengths = LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
+    for (step, expected) in [(None, 216.0), (Some(1.5), 216.0), (Some(2.0), 288.0)] {
+        let model = std::rc::Rc::new(RefCell::new(Some(144.0)));
+        let host = model.clone();
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let mut held = host.borrow_mut();
+            let mut field =
+                NumberField::length("Depth", Bind::bound(&mut *held), lengths).range(0.0..=720.0).popup_slider(0.0..=720.0).whole_only(true);
+            if let Some(step) = step {
+                field = field.step(step);
+            }
+            field.show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Depth").expect("the length field");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert_eq!(*model.borrow(), Some(expected), "ArrowUp, step {step:?}");
+        fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+        assert_eq!(*model.borrow(), Some(144.0), "ArrowDown, step {step:?}");
+    }
+}
+
+#[trial]
+fn a_whole_popup_field_can_opt_into_keeping_decimal_keyboard_steps() {
+    for (keeps, expected) in [(true, 3.5), (false, 3.0)] {
+        let model = std::rc::Rc::new(RefCell::new(Some(2.5)));
+        let host = model.clone();
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let mut held = host.borrow_mut();
+            let field = NumberField::new("Depth", Bind::bound(&mut *held)).range(0.0..=10.0).popup_slider(0.0..=10.0).step(1.0).whole_only(true);
+            let field = if keeps { field.step_keeps_decimals() } else { field };
+            field.show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Depth").expect("the number field");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert_eq!(*model.borrow(), Some(expected), "keep decimals={keeps}");
+    }
+}
+
+#[trial]
+fn a_whole_only_popup_field_moves_by_whole_units_with_alt_wheel() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+
+    for whole_only in [true, false] {
+        let model = std::rc::Rc::new(Cell::new(2.0));
+        let host = model.clone();
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let field = NumberField::new("Depth", Bind::given(Some(host.get()))).range(0.0..=5.0).popup_slider(0.0..=5.0);
+            if let Some(value) = field.step(1.0).whole_only(whole_only).show(ui).edit.events.value().copied().flatten() {
+                host.set(value);
+            }
+        });
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the field");
+        fixture.click(&field).settle();
+        let mut wheel = wheel_lines(1.0);
+        if let egui::Event::MouseWheel { modifiers, .. } = &mut wheel {
+            *modifiers = Modifiers::ALT;
+        }
+        fixture.hold(Modifiers::ALT).frame(vec![moved(field.center()), wheel]).advance(craft_behavior::GESTURE_GAP * 2.0).idle(3);
+        let delta = model.get() - 2.0;
+        if whole_only {
+            assert_eq!(delta, 1.0, "Alt+wheel steps by a whole unit");
+        } else {
+            assert!(delta > 0.0 && delta < 1.0, "Alt+wheel retains fine stepping: {delta}");
+        }
+    }
+}
+
+#[trial]
+fn whole_popup_wheel_uses_whole_steps_unless_preserving_decimals() {
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+
+    for (whole, whole_steps, keeps, step, start, modifiers, expected) in [
+        (true, false, false, 0.1, 2.0, Modifiers::NONE, 3.0),
+        (true, false, false, 0.1, 2.0, Modifiers::SHIFT, 12.0),
+        (true, true, false, 0.1, 2.0, Modifiers::NONE, 3.0),
+        (true, false, false, 2.0, 2.0, Modifiers::NONE, 4.0),
+        (false, false, false, 0.1, 2.0, Modifiers::NONE, 2.1),
+        (true, true, true, 1.0, 2.5, Modifiers::NONE, 3.5),
+    ] {
+        let model = std::rc::Rc::new(RefCell::new(Some(start)));
+        let host = model.clone();
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let mut held = host.borrow_mut();
+            let field = NumberField::new("Depth", Bind::bound(&mut *held)).range(0.0..=20.0).popup_slider(0.0..=20.0).step(step).whole_only(whole);
+            let field = if whole_steps { field.whole_steps() } else { field };
+            let field = if keeps { field.step_keeps_decimals() } else { field };
+            field.show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Depth").expect("the field");
+        fixture.click(&field).settle();
+        let mut wheel = wheel_lines(1.0);
+        if let egui::Event::MouseWheel { modifiers: event_modifiers, .. } = &mut wheel {
+            *event_modifiers = modifiers;
+        }
+        fixture.hold(modifiers).frame(vec![moved(field.center()), wheel]).advance(craft_behavior::GESTURE_GAP * 2.0).idle(3);
+        assert_eq!(*model.borrow(), Some(expected), "whole={whole}, whole_steps={whole_steps}, keeps={keeps}, step={step}, {modifiers:?}");
+    }
+}
+
+#[trial]
+fn a_custom_stepper_keeps_fractional_wheel_steps_in_a_whole_popup() {
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+
+    for by_wheel in [false, true] {
+        let model = std::rc::Rc::new(RefCell::new(Some(2.0)));
+        let host = model.clone();
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let mut held = host.borrow_mut();
+            NumberField::new("Depth", Bind::bound(&mut *held))
+                .range(0.0..=10.0)
+                .popup_slider(0.0..=10.0)
+                .stepper(|from, direction, scale| from + 0.25 * f64::from(direction) * scale)
+                .whole_only(true)
+                .show(ui);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Depth").expect("the field");
+        fixture.click(&field).settle();
+        if by_wheel {
+            fixture.frame(vec![moved(field.center()), wheel_lines(1.0)]).advance(craft_behavior::GESTURE_GAP * 2.0).idle(3);
+        } else {
+            fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        }
+        assert_eq!(*model.borrow(), Some(2.25), "custom stepping by wheel={by_wheel}");
+    }
+}
+
+#[trial]
+fn a_whole_popup_chevron_drag_honors_the_fields_fractional_bounds() {
+    use craft_ui::contract::Role;
+
+    let model = std::rc::Rc::new(RefCell::new(Some(2.0)));
+    let host = model.clone();
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut held = host.borrow_mut();
+        NumberField::new("Depth", Bind::bound(&mut *held)).range(1.5..=4.5).popup_slider(0.0..=10.0).whole_only(true).show(ui);
+    });
+    fixture.settle();
+    let chevron = fixture.by_role(Role::BUTTON).first().expect("the chevron").center();
+    fixture.drag_at(chevron, Vec2::new(29.0, 0.0)).settle();
+    assert_eq!(*model.borrow(), Some(2.0), "a short drag uses the narrower two-unit slider span");
+    fixture.drag_at(chevron, Vec2::new(500.0, 0.0)).settle();
+    assert_eq!(*model.borrow(), Some(4.0), "the chevron stops at the last whole value in the field");
+}
+
+#[trial]
+fn whole_length_popup_slider_and_scrub_reach_a_converted_endpoint() {
+    use craft_ui::contract::Role;
+    use craft_ui::runtime::env::LengthUnits;
+
+    let lengths = LengthUnits::new(UnitKind::Centimetres, UnitKind::Inches, 72.0);
+    let model = std::rc::Rc::new(Cell::new(0.0));
+    let host = model.clone();
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let field = NumberField::length("Depth", Bind::given(Some(host.get())), lengths).range(0.0..=25.4).popup_slider(0.0..=25.4);
+        if let Some(value) = field.whole_only(true).show(ui).edit.events.value().copied().flatten() {
+            host.set(value);
+        }
+    });
+    fixture.settle();
+    let chevron = fixture.by_role(Role::BUTTON).first().expect("the chevron").center();
+    fixture.drag_at(chevron, Vec2::new(500.0, 0.0)).settle();
+    assert!((model.get() - 25.4).abs() < 1e-9, "the scrub reaches ten inches: {}", model.get());
+
+    model.set(0.0);
+    fixture.settle().click_at(chevron).settle();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the click opened the popup");
+    fixture.click_at(egui::pos2(slider.rect.right() - 1.0, slider.rect.center().y)).settle();
+    assert!((model.get() - 25.4).abs() < 1e-9, "the popup slider reaches ten inches: {}", model.get());
+}
+
+#[trial]
+fn a_reversed_fractional_popup_slider_decreases_when_dragged_right() {
+    use craft_ui::contract::Role;
+    let story = craft_ui::testing::Story::new("reversed_popup_slider", |ui, data| {
+        let (min, max) = (0.0, 100.0);
+        NumberField::new("Opacity", data.bind("value", Some(50.0))).range(min..=max).popup_slider(max..=min).show(ui).into()
+    });
+    let mut fixture = craft_ui::testing::Fixture::story(&story);
+    fixture.settle();
+    let chevron = fixture.by_role(Role::BUTTON).first().expect("the chevron").center();
+    fixture.drag_at(chevron, Vec2::new(30.0, 0.0)).settle();
+    assert!(fixture.data().value("value", Some(50.0)).is_some_and(|value| value < 50.0));
+}
+
 /// The wheel over a field's open presets list scrolls the list, though the field keeps focus after Enter: the focused
 /// field's share of the wheel stops at a popup opened above it.
 #[trial]
@@ -2400,6 +2724,68 @@ fn alt_down_opens_the_presets_enter_picks_without_the_dialog_and_escape_returns(
     assert!(picked.take().is_none(), "and picks nothing");
     assert_eq!(fixture.tree().value(id.get()), Some("5"), "the draft stays in the field");
     assert_eq!(fixture.focused_stop(), focus, "and the field keeps the focus");
+}
+
+/// A disabled preset cannot be picked from the keyboard: Down from the lead passes over it, and Enter never picks it.
+#[trial]
+fn the_keyboard_cannot_pick_a_disabled_preset() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+    let value = Rc::new(Cell::new(Some(24.0)));
+    let picked: Rc<RefCell<Vec<NumberPick>>> = Rc::default();
+    let (held, pick) = (value.clone(), picked.clone());
+    let presets = vec![
+        Entry::new(NumberPick::Number(24.0), "24 px"),
+        Entry::new(NumberPick::Number(12.0), "12 px").enabled(false),
+        Entry::new(NumberPick::Number(36.0), "36 px"),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        let out = NumberField::new("Size", Bind::bound(&mut now)).id_salt("size").presets(&presets).show(ui);
+        held.set(now);
+        pick.borrow_mut().extend(out.preset);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert!(fixture.focused_stop().is_some(), "Tab puts the field in focus");
+
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    assert!(fixture.by_label("12 px").is_some(), "Alt+Down opens the presets, the lead on the held 24 px");
+    fixture.key(Key::ArrowDown, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).settle();
+    let picks = picked.borrow().clone();
+    assert!(!picks.iter().any(|pick| matches!(pick, NumberPick::Number(n) if *n == 12.0)), "the disabled 12 px is never picked: {picks:?}");
+    assert_ne!(value.get(), Some(12.0), "the field never takes the disabled preset's value");
+    assert!(picks.iter().any(|pick| matches!(pick, NumberPick::Number(n) if *n == 36.0)), "Down reaches the next enabled preset, 36 px: {picks:?}");
+}
+
+/// A held value that is a disabled preset gives the list no lead on it: the list opens on an enabled row, and Enter picks it.
+#[trial]
+fn a_held_disabled_preset_does_not_take_the_lead() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+    let value = Rc::new(Cell::new(Some(12.0)));
+    let picked: Rc<RefCell<Vec<NumberPick>>> = Rc::default();
+    let (held, pick) = (value.clone(), picked.clone());
+    let presets = vec![
+        Entry::new(NumberPick::Number(24.0), "24 px"),
+        Entry::new(NumberPick::Number(12.0), "12 px").enabled(false),
+        Entry::new(NumberPick::Number(36.0), "36 px"),
+    ];
+    let mut fixture = Fixture::new(move |ui| {
+        let mut now = held.get();
+        let out = NumberField::new("Size", Bind::bound(&mut now)).id_salt("size").presets(&presets).show(ui);
+        held.set(now);
+        pick.borrow_mut().extend(out.preset);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    fixture.key(Key::ArrowDown, Modifiers::ALT).settle();
+    assert!(fixture.by_label("12 px").is_some(), "Alt+Down opens the presets");
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    let picks = picked.borrow().clone();
+    assert!(fixture.by_label("12 px").is_none(), "Enter closes the list, as the lead is on an enabled row: {picks:?}");
+    assert!(picks.iter().any(|pick| matches!(pick, NumberPick::Number(n) if *n == 24.0)), "Enter picks the first enabled preset, 24 px: {picks:?}");
+    assert!(!picks.iter().any(|pick| matches!(pick, NumberPick::Number(n) if *n == 12.0)), "the disabled 12 px is never picked: {picks:?}");
 }
 
 /// Preset hover neither changes the field nor reports an edit. Cancellation and activation end it once.
@@ -4945,6 +5331,43 @@ fn changing_a_number_fields_edit_target_discards_the_old_objects_undo_history() 
     assert_eq!((values[0].get(), values[1].get()), (Some(START), Some(13.0)), "the new object still accepts a fresh edit");
 }
 
+/// The app's Undo puts back the value a committed edit replaced. That is a host write, so it ends the field's typed
+/// history: refocused, Undo and Redo in the field cannot bring the reverted text back, and Enter commits nothing of it.
+#[trial]
+fn an_app_undo_then_refocus_cannot_reapply_the_reverted_value() {
+    use craft_ui::testing::Fixture;
+    use std::rc::Rc;
+
+    let model = Rc::new(Cell::new(Some(20.0)));
+    let shown = model.clone();
+    let mut other = Some(5.0);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut value = shown.get();
+        NumberField::new("Size", Bind::bound(&mut value)).id_salt("size").show(ui);
+        shown.set(value);
+        // Somewhere for Tab to take the focus.
+        NumberField::new("Other", Bind::bound(&mut other)).id_salt("other").show(ui);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Size").expect("the number field");
+    fixture.click(&field).key(Key::A, Modifiers::COMMAND).type_text("9+9").advance(2.0).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(model.get(), Some(18.0), "the focus loss commits the sum");
+    // The app's Undo takes the commit back.
+    model.set(Some(20.0));
+    fixture.advance(2.0).settle();
+    fixture.click(&field).settle();
+    for modifiers in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT] {
+        fixture.key(Key::Z, modifiers).settle();
+        assert!(
+            !fixture.texts().iter().any(|text| text.text == "18" || text.text.starts_with("9+9")),
+            "the field's Undo and Redo do not bring back the reverted value ({modifiers:?})"
+        );
+    }
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(model.get(), Some(20.0), "the app's Undo stands");
+}
+
 /// Reappearing after a hidden pass forgets the old object's editor history and composition, even for equal values.
 #[trial]
 fn a_hidden_number_field_discards_the_old_objects_history_when_switching_targets() {
@@ -5367,6 +5790,31 @@ fn two_ups_in_one_pass_over_an_emptied_field_step_twice() {
     assert!(twice > once, "the second Up of the pass steps on from the first's value: once {once}, twice {twice}");
 }
 
+/// A field over 0.1 to 1296 under `host`'s locale, reading the decimal mark strictly or not, with `text` typed over 30
+/// and committed with Enter: the value kept and the invalid-entry reports of every pass.
+fn strict_entered(host: Arc<Host>, text: &str, strict: bool) -> (Option<f64>, Vec<craft_ui::text::RangeAlert>) {
+    let mut frames = Frames::new();
+    frames.host(host);
+    let value = RefCell::new(Some(30.0));
+    let reports = RefCell::new(Vec::new());
+    let at = Cell::new(Pos2::ZERO);
+    let mut show = |ui: &mut Ui| {
+        let mut guard = value.borrow_mut();
+        let field = NumberField::new("Size", Bind::bound(&mut *guard)).id_salt("size").range(0.1..=1296.0);
+        let out = if strict { field.strict_decimal() } else { field }.show(ui);
+        at.set(out.response.rect.center());
+        reports.borrow_mut().extend(out.invalid_entry);
+    };
+    frames.idle(3, &mut show);
+    click(&mut frames, at.get(), &mut show);
+    frames.frame(vec![key_press(Key::A, Modifiers::COMMAND)], &mut show);
+    frames.frame(vec![Event::Text(text.into())], &mut show);
+    frames.idle(1, &mut show);
+    frames.frame(vec![key_press(Key::Enter, Modifiers::NONE)], &mut show);
+    frames.idle(3, &mut show);
+    (value.into_inner(), reports.into_inner())
+}
+
 /// A field over 0.1 to 1296 under a decimal-comma host, strict and cancelling a rejected Enter or not, with `text`
 /// typed over 30 and committed with Enter: the value kept and the invalid-entry reports of every pass.
 fn rejected_entered(text: &str, cancels: bool) -> (Option<f64>, Vec<craft_ui::text::RangeAlert>) {
@@ -5392,6 +5840,26 @@ fn rejected_entered(text: &str, cancels: bool) -> (Option<f64>, Vec<craft_ui::te
     (value.into_inner(), reports.into_inner())
 }
 
+/// A field that reads the decimal mark strictly takes the other mark for no digit group under a decimal comma: "12.345"
+/// and "0.004" commit the number in front of the mark, held to the range, and Enter reports each once with the field's
+/// range. The comma still reads, and a decimal point keeps its own mark (PhotoCraft #17865).
+#[trial]
+fn a_strict_decimal_field_reports_text_with_the_other_mark_on_enter() {
+    for (text, kept) in [("0.004", 0.1), ("12.345", 12.0)] {
+        let (value, reports) = strict_entered(region_host("de"), text, true);
+        assert_eq!(value, Some(kept), "{text}: the number in front of the mark, held to the range");
+        assert_eq!(reports.len(), 1, "{text}: one report, in the pass Enter committed: {reports:?}");
+        assert!(reports[0].range.contains(&reports[0].kept), "{text}: {:?}", reports[0]);
+    }
+    let (lenient, _) = strict_entered(region_host("de"), "12.345", false);
+    assert_ne!(lenient, Some(30.0), "without the option the dot reads as a digit group");
+    for (tag, text) in [("de", "12,5"), ("en", "12.5")] {
+        let (value, reports) = strict_entered(region_host(tag), text, true);
+        assert_eq!(value, Some(12.5), "{text} under {tag}");
+        assert!(reports.is_empty(), "{text} under {tag} is a number: {reports:?}");
+    }
+}
+
 /// A strict field that cancels a rejected Enter reports text that is no number as an invalid entry once, over its
 /// range, and keeps its value; without the cancel it reports nothing, as before (PhotoCraft #17865).
 #[trial]
@@ -5402,4 +5870,213 @@ fn a_strict_field_that_cancels_a_rejected_enter_reports_text_that_is_no_number()
     assert!(reports[0].range.contains(&30.0) && reports[0].kept == 30.0, "the report names the range and the value kept: {:?}", reports[0]);
     let (_, reports) = rejected_entered("abc", false);
     assert!(reports.is_empty(), "a field that keeps the rejected draft reports nothing: {reports:?}");
+}
+
+#[trial]
+fn whole_popup_keys_preserve_additive_steps() {
+    for mode in 0..3 {
+        let model = std::rc::Rc::new(Cell::new(Some(3.0)));
+        let host = model.clone();
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let mut value = host.get();
+            let field = NumberField::new("Amount", Bind::bound(&mut value)).range(0.0..=10.0).popup_slider(0.0..=10.0).step(2.0).whole_only(true);
+            match mode {
+                0 => field,
+                1 => field.dialog_step_keys(),
+                _ => field.bar_steps(),
+            }
+            .show(ui);
+            host.set(value);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Amount").expect("the field");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert_eq!(model.get(), Some(if mode == 0 { 4.0 } else { 5.0 }), "mode {mode}");
+    }
+}
+
+#[trial]
+fn whole_popup_reversed_chevron_scrubs_in_whole_shown_units_with_stored_offsets() {
+    use craft_ui::contract::Role;
+    use craft_ui::testing::pointer::moved;
+
+    let model = std::rc::Rc::new(Cell::new(Some(50.0)));
+    let host = model.clone();
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut value = host.get();
+        NumberField::new("Amount", Bind::bound(&mut value))
+            .range(0.0..=100.0)
+            .popup_slider(RangeInclusive::new(100.0, 0.0))
+            .whole_only(true)
+            .stored_offsets(Some(2))
+            .show(ui);
+        host.set(value);
+    });
+    fixture.settle();
+    let chevron = fixture.by_role(Role::BUTTON).first().expect("the chevron").center();
+    fixture.drag_hold_at(chevron, Vec2::new(10.0, 0.0)).settle();
+    for shift in [15.3, 20.7, 25.4] {
+        fixture.frame(vec![moved(chevron + Vec2::new(shift, 0.0))]).settle();
+        let value = model.get().expect("the scrubbed value");
+        assert!(value < 50.0, "a rightward drag decreases the reversed range");
+        assert_eq!(value.fract(), 0.0, "stored offsets preserve whole shown values");
+    }
+    fixture.release_at(chevron + Vec2::new(25.4, 0.0)).settle();
+}
+
+#[trial]
+fn whole_popup_losing_its_bounds_settles_the_active_edit() {
+    use craft_behavior::{CancelReason, EditEvent};
+    use craft_ui::contract::Role;
+
+    for restores in [false, true] {
+        let model = std::rc::Rc::new(Cell::new(Some(50.0)));
+        let narrow = std::rc::Rc::new(Cell::new(false));
+        let events = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let (host, host_narrow, host_events) = (model.clone(), narrow.clone(), events.clone());
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let mut value = host.get();
+            let range = if host_narrow.get() { 20.2..=20.8 } else { 0.0..=100.0 };
+            let escape = if restores { PopupSliderEscape::Restore } else { PopupSliderEscape::KeepLast };
+            let edit = NumberField::new("Amount", Bind::bound(&mut value))
+                .range(0.0..=100.0)
+                .popup_slider(range)
+                .whole_only(true)
+                .popup_slider_escape(escape)
+                .show(ui)
+                .edit;
+            host_events.borrow_mut().extend(edit.events.iter().cloned());
+            host.set(value);
+        });
+        fixture.settle();
+        let chevron = *fixture.by_role(Role::BUTTON).first().expect("the chevron");
+        fixture.click(&chevron).settle();
+        let track = fixture.by_role(Role::SLIDER).first().expect("the popup slider").rect;
+        let from = egui::pos2(track.left() + track.width() * 0.6, track.center().y);
+        let by = Vec2::new(track.width() * 0.25, 0.0);
+        fixture.drag_hold_at(from, by).settle();
+        let held = model.get();
+        assert!(held.is_some_and(|value| value > 50.0));
+        let id = events
+            .borrow()
+            .iter()
+            .find_map(|event| match event {
+                EditEvent::Begin { id, .. } => Some(*id),
+                _ => None,
+            })
+            .expect("the number field started the popup edit");
+
+        narrow.set(true);
+        if restores {
+            fixture.key(Key::Escape, Modifiers::NONE).settle();
+        } else {
+            fixture.frame(Vec::new()).settle();
+        }
+        fixture.release_at(from + by).settle();
+        assert!(fixture.by_role(Role::SLIDER).is_empty(), "the popup closed");
+        assert_eq!(model.get(), if restores { Some(50.0) } else { held });
+        let events = events.borrow();
+        let terminal: Vec<_> = events
+            .iter()
+            .filter(|event| matches!(event, EditEvent::Commit { id: gesture, .. } | EditEvent::Cancel { id: gesture, .. } if *gesture == id))
+            .collect();
+        assert_eq!(terminal.len(), 1, "the field settles its popup edit once");
+        if restores {
+            assert!(matches!(terminal[0], EditEvent::Cancel { reason: CancelReason::Escape, .. }));
+        } else {
+            assert!(matches!(terminal[0], EditEvent::Commit { .. }));
+        }
+    }
+}
+
+#[trial]
+fn whole_popup_rejects_disjoint_bounds_close_to_the_same_integer() {
+    use craft_ui::contract::Role;
+
+    let mut fixture = craft_ui::testing::Fixture::new(|ui| {
+        NumberField::new("Amount", Bind::given(Some(3.0)))
+            .range(2.0f64.next_up()..=10.0)
+            .popup_slider(0.0..=2.0f64.next_down())
+            .whole_only(true)
+            .show(ui);
+    });
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the popup chevron");
+    fixture.click(&chevron).settle();
+    assert!(fixture.by_role(Role::SLIDER).is_empty(), "disjoint ranges do not expose a slider");
+}
+
+#[trial]
+fn whole_popup_wheel_keeps_converted_steps_with_coarse_stored_offsets() {
+    use craft_ui::runtime::env::LengthUnits;
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+
+    for start in [0.0, 30_000.0] {
+        let model = std::rc::Rc::new(Cell::new(Some(start)));
+        let host = model.clone();
+        let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+            let mut value = host.get();
+            NumberField::length("Amount", Bind::bound(&mut value), LengthUnits::new(UnitKind::Inches, UnitKind::Points, 72.0))
+                .range(start..=start + 10.0)
+                .popup_slider(start..=start + 10.0)
+                .whole_only(true)
+                .step(7.2)
+                .stored_offsets(Some(1))
+                .show(ui);
+            host.set(value);
+        });
+        fixture.settle();
+        let field = fixture.by_label("Amount").expect("the field");
+        fixture.click(&field).settle();
+        fixture.frame(vec![moved(field.center())]);
+        fixture.frame(vec![wheel_lines(1.0)]).settle();
+        let shown_delta = (model.get().expect("stepped value") - start) * 72.0;
+        assert!((shown_delta - 1.0).abs() < 1e-9, "from {start} in, a wheel notch advances one shown point: {shown_delta}");
+    }
+}
+
+#[trial]
+fn whole_popup_losing_its_bounds_on_enter_selects_the_field_text() {
+    use craft_ui::contract::Role;
+
+    let model = std::rc::Rc::new(Cell::new(Some(50.0)));
+    let narrow = std::rc::Rc::new(Cell::new(false));
+    let (host, host_narrow) = (model.clone(), narrow.clone());
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut value = host.get();
+        let range = if host_narrow.get() { 20.2..=20.8 } else { 0.0..=100.0 };
+        NumberField::new("Amount", Bind::bound(&mut value))
+            .range(0.0..=100.0)
+            .popup_slider(range)
+            .whole_only(true)
+            .popup_slider_escape(PopupSliderEscape::Restore)
+            .popup_slider_close_on_enter(true)
+            .show(ui);
+        host.set(value);
+    });
+    fixture.settle();
+    let chevron = *fixture.by_role(Role::BUTTON).first().expect("the popup chevron");
+    fixture.click(&chevron).settle();
+    assert!(!fixture.by_role(Role::SLIDER).is_empty(), "the slider opened");
+    narrow.set(true);
+    fixture.key(Key::Enter, Modifiers::NONE).settle();
+    assert!(fixture.by_role(Role::SLIDER).is_empty(), "Enter closed the slider");
+    fixture.type_text("7").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(model.get(), Some(7.0), "typing replaces the selected text");
+}
+
+#[trial]
+fn whole_field_without_a_popup_can_scrub_to_fractional_bounds() {
+    let model = std::rc::Rc::new(Cell::new(Some(0.5)));
+    let host = model.clone();
+    let mut fixture = craft_ui::testing::Fixture::new(move |ui| {
+        let mut value = host.get();
+        NumberField::new("Amount", Bind::bound(&mut value)).range(0.2..=0.8).whole_only(true).show(ui);
+        host.set(value);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Amount").expect("the field");
+    fixture.drag_at(field.center(), Vec2::new(30.0, 0.0)).settle();
+    assert_eq!(model.get(), Some(0.8), "the scrub keeps the configured upper bound");
 }
