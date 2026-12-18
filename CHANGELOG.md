@@ -17,6 +17,23 @@ All crates share the workspace version. See [the versioning policy](docs/version
   them in the Alignment list; without it they are listed only while the paragraphs have one, so existing dialogs are
   unchanged.
 
+### craft-audio: check a WAV file from its header alone
+
+- `wav_range::probe_header(source)` reads a RIFF/WAVE header without loading sample data: the file header, chunk headers
+  up to the first `data` chunk, and at most 40 bytes of each `fmt ` chunk. The `WavHeader` it returns gives the format
+  tag, the extensible sub-format GUID, channels, rate, container bits, the data offset, the declared data length and
+  the data the file actually holds, and whether the file is integer PCM: tag 1, or `WAVE_FORMAT_EXTENSIBLE` with the
+  whole PCM sub-format GUID (`wav_range::SUBTYPE_PCM`), not only its first two bytes.
+- Chunks are padded to even sizes. Malformed input is an `AudioError::Malformed`: a `fmt ` chunk shorter than 16 bytes
+  or running past the end of the file (reported as truncated), `data` before any `fmt `, a zero channel count or rate,
+  a zero sample size in an uncompressed format (compressed formats such as MPEG audio may write zero), and no `data`
+  within `wav_range::MAX_HEADER_CHUNKS` (4096) chunks. RF64 and RIFX are refused; `WavRange` still reads RF64.
+- `WavHeader::frames()` and `frame_bytes()` are `None` for block-compressed formats such as ADPCM, whose frame count
+  the header alone does not give; integer PCM and float (tag 3, or extensible with `SUBTYPE_IEEE_FLOAT`) have them.
+  When `fmt ` repeats, these follow the last one, while `integer_pcm` holds only if every one was integer PCM.
+- `probe_header_with(source, ProbeOptions::integer_pcm_only())` refuses at the first `fmt ` chunk that is not integer
+  PCM, instead of walking on to `data`.
+
 ### craft-scraft-format: a basic folder track kind
 
 - `TrackKind::BasicFolder`: a folder that groups tracks with no audio path (no bus, fader, inserts, sends or meter).
