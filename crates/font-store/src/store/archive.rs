@@ -82,6 +82,10 @@ impl FontStore {
     /// `member` of the archive `a`, at most `max` bytes. The archive is downloaded from its https
     /// URL and checked against its sha256 once; its declared size is checked for every member.
     pub(super) fn unpack(&self, a: &ArchiveMember, max: u64, cancel: &Cancel, archives: &mut Archives) -> Result<Vec<u8>, Error> {
+        // A cached archive is unpacked without a request, so nothing else sees a cancel.
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         let name = a.url.rsplit('/').next().unwrap_or(&a.url).to_string();
         if !archives.cached.contains_key(&a.sha256) {
             let limit = a.size.unwrap_or(MAX_ARCHIVE_BYTES);

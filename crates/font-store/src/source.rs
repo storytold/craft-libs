@@ -681,7 +681,10 @@ fn check_family(fam: &mut Family, ctx: &Ctx<'_>) -> Result<(), IndexError> {
     if let Some(lp) = &fam.license_path {
         beside("licence", lp)?;
         if fam.license_file.is_none() {
-            fill(templates, lp, None, repo(None).as_deref(), git_ref(None).as_deref())?;
+            // A format 1.0 licence has no sha256, so it needs a template that names its path.
+            if fill(templates, lp, None, repo(None).as_deref(), git_ref(None).as_deref())?.is_empty() {
+                return invalid(format!("the licence of `{name}` has no URL"));
+            }
         }
     }
     fam.dir = if ctx.google { google_dir(fam)? } else { format!("{}/{}", ctx.slug, slug(&fam.family)) };

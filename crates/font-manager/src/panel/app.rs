@@ -916,18 +916,19 @@ impl FontsPanel {
             Pending::InstallFile(..) => file.into_iter().collect(),
             _ => family.files.iter().collect(),
         };
-        // A file with no URL of its own comes from its archive: the archive's size counts, once, when the index gives it.
-        let mut archives: Vec<&str> = Vec::new();
-        let mut size = 0u64;
+        // A file with no URL of its own comes from its archive: an archive whose size any of its files gives counts
+        // that size once; the files of one without a size count their own.
+        let archive_only = |f: &FontFile| f.archive.as_ref().filter(|_| c.index.file_urls(family, f).is_empty()).map(|a| a.sha256.clone());
+        let mut sized: HashMap<String, u64> = HashMap::new();
         for f in &files {
-            let archive_only = f.archive.as_ref().filter(|_| c.index.file_urls(family, f).is_empty());
-            match archive_only.and_then(|a| a.size.map(|n| (a.sha256.as_str(), n))) {
-                Some((sha, n)) if !archives.contains(&sha) => {
-                    archives.push(sha);
-                    size = size.saturating_add(n);
-                }
-                Some(_) => {}
-                None => size = size.saturating_add(f.size),
+            if let (Some(sha), Some(n)) = (archive_only(f), f.archive.as_ref().and_then(|a| a.size)) {
+                sized.entry(sha).or_insert(n);
+            }
+        }
+        let mut size: u64 = sized.values().sum();
+        for f in &files {
+            if !archive_only(f).is_some_and(|sha| sized.contains_key(&sha)) {
+                size = size.saturating_add(f.size);
             }
         }
         let (source, curated) = source_label(&c.index, family);

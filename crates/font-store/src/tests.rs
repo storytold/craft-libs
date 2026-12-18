@@ -375,6 +375,12 @@ fn format_1_3_reads_entry_urls_sha256_templates_archives_and_more_licences() {
     assert!(rejected(&|b| b["families"][2]["files"][0]["archive"]["url"] = json!("http://example.org/a.zip")));
     assert!(rejected(&|b| b["families"][2]["files"][0]["archive"]["member"] = json!("../ttf/CascadiaCodeNF.ttf")));
     assert!(rejected(&|b| b["families"][2]["files"][0]["archive"]["sha256"] = json!("abc")));
+    // A licence without a sha256 needs a template that names its path.
+    assert!(rejected(&|b| {
+        b["source_info"]["file_urls"] = json!(["https://fonts.artcraft.build/v1/files/{sha256}"]);
+        b["families"][0]["license_file"] = json!(null);
+        b["families"][0]["license_path"] = json!("OFL.txt");
+    }));
 
     // A host's consumers fetch by URL only: a file there needs one besides its archive.
     let host = |v: &serde_json::Value| Index::from_host_bytes(v.to_string().as_bytes(), "fonts-host");
@@ -1371,6 +1377,17 @@ mod store {
         // Downloading without installing gets every file, from the archive too.
         let files: Vec<&FontFile> = family.files.iter().collect();
         assert_eq!(store.download_files(&index, family, &files, &Cancel::new(), &mut |_| {}).unwrap(), [bold.clone(), regular.clone()]);
+        // A cancel stops the next file even when it comes from the archive already downloaded.
+        let mut by_path = v.clone();
+        by_path["source_info"]["file_urls"] = json!(["https://raw.githubusercontent.com/{repo}/{ref}/{path}"]);
+        let index = index_of(&by_path).unwrap();
+        let family = index.family("Test Sans").unwrap();
+        let files: Vec<&FontFile> = family.files.iter().collect();
+        let cancel = Cancel::new();
+        let got = store.download_files(&index, family, &files, &cancel, &mut |_| cancel.cancel());
+        assert!(matches!(got, Err(Error::Cancelled)), "{got:?}");
+        let index = index_of(&v).unwrap();
+        let family = index.family("Test Sans").unwrap();
 
         // Each file's own declared archive size holds, also when another file downloaded the archive.
         let mut sized = v.clone();
