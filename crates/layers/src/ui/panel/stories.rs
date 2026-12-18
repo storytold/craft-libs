@@ -48,7 +48,7 @@ fn layers_panel_tree(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 fn layers_panel_selection_edge_and_eye_fill(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let tree = selected();
     let env = craft_ui::runtime::env::Env::of(ui);
-    let (edge, chip) = (super::row::paint_color(env.tokens.color.accent.solid), super::row::paint_color(env.tokens.color.accent.soft));
+    let (edge, chip) = (super::row::paint_color(env.tokens.color.accent.border), super::row::paint_color(env.tokens.color.accent.soft));
     let shown = LayersPanel::new(&Tracked::new(tree))
         .selected_edge(craft_ui::style::DataColor::new(edge))
         .eye_fill(craft_ui::style::DataColor::new(chip))

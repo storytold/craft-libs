@@ -257,11 +257,17 @@ impl Component for BlendPair {
             BlendArrangement::StackedText => {
                 // The two lines as one block in the middle of the cell, each at the end edge as wide as it is
                 let mode_width = select.x.min(rect.width());
-                let top = rect.center().y - (select.y + gap + field.y) / 2.0;
+                // The host can give the pair less than its ideal height. Lose the gap first, then share the
+                // remaining height so neither control takes input from the neighbouring row.
+                let gap = gap.min((rect.height() - select.y - field.y).max(0.0));
+                let line = (rect.height() - gap) * 0.5;
+                let mode_height = select.y.min(line);
+                let field_height = field.y.min(line);
+                let top = rect.center().y - (mode_height + gap + field_height) / 2.0;
                 let at_end = |width: f32| if rtl { rect.min.x } else { rect.max.x - width };
                 (
-                    Rect::from_min_size(egui::pos2(at_end(mode_width), top), Vec2::new(mode_width, select.y)),
-                    Rect::from_min_size(egui::pos2(at_end(field_width), top + select.y + gap), Vec2::new(field_width, field.y)),
+                    Rect::from_min_size(egui::pos2(at_end(mode_width), top), Vec2::new(mode_width, mode_height)),
+                    Rect::from_min_size(egui::pos2(at_end(field_width), top + mode_height + gap), Vec2::new(field_width, field_height)),
                 )
             }
         };

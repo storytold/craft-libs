@@ -110,6 +110,31 @@ fn a_stacked_text_pair_is_a_narrow_column_at_the_cells_end() {
     assert!(ends(mode) && ends(field), "both lines end at the cell's end edge {cell:?}: {mode:?}, {field:?}");
 }
 
+/// In a normal layer row the two full-height fields would extend into both adjacent rows.
+#[trial]
+fn a_stacked_text_pair_stays_inside_a_layer_row() {
+    use craft_layers::ui::panel::LayersPanel;
+    use craft_layers::ui::tree::{LayerInfo, LayerKind};
+    use craft_ui::contract::{Role, Tracked};
+
+    let mut tree = FakeLayers::default();
+    tree.add(None, LayerInfo::new(OWNER, LayerKind::Pixel), false);
+    let modes = tree.blend_modes(false, "normal");
+    let tree = Tracked::new(tree);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = LayersPanel::new(&tree)
+            .trailing(|_, _| Some(BlendPair::new(modes.clone(), "normal", START).arrangement(BlendArrangement::StackedText).name(OWNER)), |_, _| {})
+            .show(ui);
+    });
+    fixture.room(egui::vec2(320.0, 360.0)).settle();
+    let row = fixture.by_role(Role::TREE_ITEM).first().expect("a layer row").rect;
+    let words = BlendPairWords::default();
+    let mode = fixture.by_label(&words.blend_mode_of.fill(&[("owner", OWNER)]).to_string()).expect("the select").rect;
+    let field = fixture.by_label(&words.opacity_of.fill(&[("owner", OWNER)]).to_string()).expect("the field").rect;
+    assert!(row.expand(0.5).contains_rect(mode.union(field)), "both controls fit in {row:?}: {mode:?} {field:?}");
+    assert!(mode.bottom() <= field.top(), "the select and field stay apart");
+}
+
 /// An inline pair a panel's rows host as a cell that drops first narrows toward its least before it drops: across
 /// panel widths, some width shows the pair narrower than at a wide panel, inside its row, its two controls apart. The
 /// pair shows a mode with a long name, which its select can elide; a short one is already at its least.
