@@ -422,19 +422,31 @@ mod icc_profile_cache {
     }
 }
 
+/// Whether rendering a page that draws `/Big` by `content` with `settings` reports its decode failure.
+fn decoded_with(content: &str, settings: &craft_pdf::interpret::InterpreterSettings) -> bool {
+    let page = "/MediaBox [0 0 100 100] /Resources << /XObject << /Big 5 0 R >> >>";
+    let big = b"5 0 obj << /Type /XObject /Subtype /Image /Width 20000 /Height 20000 /ColorSpace /DeviceRGB \
+                /BitsPerComponent 8 /Length 3 >> stream\n\0\0\x01\nendstream endobj\n";
+    let pdf = open_slice(&one_page(page, content.as_bytes(), big), None).unwrap();
+    raster::render(&pdf.pages()[0], &RenderCache::new(), settings, &Options::default()).unwrap().diagnostics.image_decode_failed
+}
+
+/// Raster diagnostics describe what was drawn, so a culled image reports nothing; while inks are
+/// reported nothing is culled, and that render reports every image's decode failure.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn a_render_that_reports_inks_decodes_an_image_outside_the_clip() {
+    let settings = craft_pdf::interpret::InterpreterSettings { ink_sink: Some(std::sync::Arc::new(|_, _| {})), ..Default::default() };
+    assert!(decoded_with("0 0 40 40 re W n q 30 0 0 30 60 60 cm /Big Do Q", &settings));
+}
+
 /// PdfCraft patch (107), adapted from pdfcer (MIT, same author): an image the page shows none
 /// of, here outside the clip in force, is skipped before it is decoded. `/Big`, a 20000 × 20000
 /// image, fails to decode whenever it is reached, which the raster's diagnostics report.
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn an_image_outside_the_clip_is_not_decoded() {
-    let decoded = |content: &str| {
-        let page = "/MediaBox [0 0 100 100] /Resources << /XObject << /Big 5 0 R >> >>";
-        let big = b"5 0 obj << /Type /XObject /Subtype /Image /Width 20000 /Height 20000 /ColorSpace /DeviceRGB \
-                    /BitsPerComponent 8 /Length 3 >> stream\n\0\0\x01\nendstream endobj\n";
-        let pdf = open_slice(&one_page(page, content.as_bytes(), big), None).unwrap();
-        raster::render(&pdf.pages()[0], &RenderCache::new(), &Default::default(), &Options::default()).unwrap().diagnostics.image_decode_failed
-    };
+    let decoded = |content: &str| decoded_with(content, &Default::default());
     assert!(!decoded("0 0 40 40 re W n q 30 0 0 30 60 60 cm /Big Do Q"), "on the page, outside the clip");
     assert!(decoded("0 0 40 40 re W n q 30 0 0 30 30 30 cm /Big Do Q"), "overlapping the clip");
     assert!(decoded("q 0 0 40 40 re W n Q q 30 0 0 30 60 60 cm /Big Do Q"), "after the clip is restored");

@@ -149,7 +149,8 @@ pub struct InterpreterSettings {
     /// `simulation` converts process colour to an output intent's CMYK.
     pub plate: Option<crate::color::Plate>,
     /// PdfCraft patch (35): told about each spot ink a paint uses (colours, images, shadings
-    /// and uncoloured patterns), whether or not `plate` is set.
+    /// and uncoloured patterns), whether or not `plate` is set. Patch 107: while it is set, no
+    /// form or image is skipped for lying outside the device's view, so the report covers them all.
     pub ink_sink: Option<crate::color::InkSinkFn>,
     /// PdfCraft patch (73): the steps of JBIG2 decoding a page's images may take between them
     /// ([`hayro_syntax::MAX_PAGE_JBIG2_WORK`] by default). Images past it aren't drawn, nor images
