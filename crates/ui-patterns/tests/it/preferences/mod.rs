@@ -2,6 +2,7 @@
 //! window's answers and the hex codec.
 
 pub(crate) mod alt_keys;
+pub(crate) mod appearance;
 pub(crate) mod classic;
 pub(crate) mod description;
 pub(crate) mod help;

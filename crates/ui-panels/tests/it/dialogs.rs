@@ -3393,7 +3393,12 @@ fn a_dialog_window_that_is_not_resizable_is_fixed_at_its_content_size() {
 #[trial]
 fn a_dialog_window_on_linux_has_one_title_row_that_moves_it_and_edges_only_when_resizable() {
     for resizable in [true, false] {
-        let windows = craft_ui_test_kit::windows::Windows::new();
+        // The rule is Linux's: the shell runs on Linux whatever the OS the trial runs on.
+        let shell = craft_host::target::ShellInfo::default().os(Os::Linux).caps(craft_host::target::Caps::native(Os::Linux));
+        let windows = craft_ui_test_kit::windows::Windows::with(craft_ui::runtime::InstallSpec::new(
+            shell,
+            Arc::new(craft_ui::testing::windows::FakeSystem::new()),
+        ));
         windows.child_info(window_at(Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(900.0, 700.0))));
         let first = options_window_frame(&windows, resizable);
         let (window, builder) =

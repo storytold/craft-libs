@@ -362,7 +362,7 @@ impl Component for AngleDial<'_> {
                 let face = states(colors.surface.sunken, colors.surface.sunken, colors.surface.sunken, disabled);
                 let edge = states(colors.line.control_edge, colors.text.normal, colors.text.normal, colors.line.control_edge);
                 let surface = SurfaceLook::new(face).radius(radius).border(edge, cx.tokens.stroke.thin);
-                (surface, cx.accent_fill(), StrokeWidth::Thick, Some(muted.clone()), cx.tokens.size.handle.sm / 2.0)
+                (surface, cx.accent_indicator(), StrokeWidth::Thick, Some(muted.clone()), cx.tokens.size.handle.sm / 2.0)
             }
         };
         AngleDialStyle {
