@@ -20,6 +20,10 @@ const RESOURCE_NOT_FOUND: i64 = -32002;
 
 /// Most messages in one JSON-RPC batch.
 const MAX_BATCH: usize = 1000;
+/// Most bytes of replies one JSON-RPC batch keeps: a tool result can copy much of a document, so
+/// a batch of a thousand such calls would otherwise hold a thousand copies until its reply is
+/// written. Past it, the reply that crossed it and every request after it get a short error.
+const MAX_BATCH_OUTPUT: usize = 64 << 20;
 /// Most suggestions in one `completion/complete` reply (the MCP limit).
 const MAX_COMPLETIONS: usize = 100;
 
@@ -166,6 +170,24 @@ pub fn read_message(input: &mut impl BufRead, max_line: usize) -> std::io::Resul
     }))
 }
 
+/// Length of `v` written as compact JSON, counted without keeping the text.
+fn json_len(v: &Value) -> usize {
+    struct Count(usize);
+    impl Write for Count {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(buf.len());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    // Writing a `Value` to a sink that never fails cannot fail.
+    let _ = serde_json::to_writer(&mut count, v);
+    count.0
+}
+
 /// The JSON-RPC response to request `id`, as [`Server::handle`] sends it.
 pub fn response(id: Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
@@ -219,14 +241,46 @@ impl<T: Tools> Server<T> {
         let reply = match serde_json::from_str::<Value>(line) {
             Ok(Value::Array(batch)) if batch.is_empty() => Some(error(Value::Null, INVALID_REQUEST, "empty batch")),
             Ok(Value::Array(batch)) if batch.len() > MAX_BATCH => Some(error(Value::Null, INVALID_REQUEST, "batch too large")),
-            Ok(Value::Array(batch)) => {
-                let replies: Vec<Value> = batch.into_iter().filter_map(|m| self.handle(m)).collect();
-                (!replies.is_empty()).then_some(Value::Array(replies))
-            }
+            Ok(Value::Array(batch)) => self.handle_batch(batch),
             Ok(msg) => self.handle(msg),
             Err(e) => Some(error(Value::Null, PARSE_ERROR, format!("parse error: {e}"))),
         };
         reply.map(|r| r.to_string())
+    }
+
+    /// Answer each request in a batch (1 to [`MAX_BATCH`] messages) until the replies kept pass
+    /// [`MAX_BATCH_OUTPUT`]. The reply that passed it is replaced by an error (the request still
+    /// ran), and the messages after it are not run: each request among them gets an error.
+    fn handle_batch(&mut self, batch: Vec<Value>) -> Option<Value> {
+        let mut used = 0usize;
+        let mut replies: Vec<Value> = Vec::new();
+        for m in batch {
+            if used > MAX_BATCH_OUTPUT {
+                if let Some(id) = self.request_id(&m) {
+                    replies.push(error(id, INTERNAL_ERROR, format!("the batch's replies passed {MAX_BATCH_OUTPUT} bytes; not run")));
+                }
+                continue;
+            }
+            let Some(r) = self.handle(m) else { continue };
+            // As the reply line holds it, with the comma that separates it from the next one.
+            used = used.saturating_add(json_len(&r)).saturating_add(1);
+            replies.push(if used > MAX_BATCH_OUTPUT {
+                let id = r.get("id").cloned().unwrap_or(Value::Null);
+                error(id, INTERNAL_ERROR, format!("the batch's replies passed {MAX_BATCH_OUTPUT} bytes; this reply is left out"))
+            } else {
+                r
+            });
+        }
+        (!replies.is_empty()).then_some(Value::Array(replies))
+    }
+
+    /// The id to answer `msg` with when it is a request, as [`Server::handle`] would echo it;
+    /// `None` for a notification, a response or junk.
+    fn request_id(&self, msg: &Value) -> Option<Value> {
+        let o = msg.as_object()?;
+        o.get("method")?;
+        let id = o.get("id")?;
+        Some(if self.options.strict_request_ids && !(id.is_string() || id.is_number()) { Value::Null } else { id.clone() })
     }
 
     pub fn handle(&mut self, msg: Value) -> Option<Value> {

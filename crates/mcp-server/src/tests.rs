@@ -202,6 +202,50 @@ fn batches_answer_their_requests_up_to_the_limit() {
     assert_eq!(r, json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "batch too large"}}));
 }
 
+/// A tool whose every result is 1 MiB of text, counting its calls.
+#[derive(Default)]
+struct Large {
+    calls: usize,
+}
+
+impl Tools for Large {
+    fn instructions(&self) -> String {
+        "Large results.".into()
+    }
+    fn list(&mut self) -> Vec<Value> {
+        vec![tool("large", "Large", "Return 1 MiB.", object(json!({}), &[]), Effect::ReadOnly)]
+    }
+    fn call(&mut self, _: &str, _: &Value) -> Value {
+        self.calls += 1;
+        text_result("x".repeat(1 << 20), false)
+    }
+}
+
+/// A batch stops running once the replies it keeps pass its output budget: the reply that passed
+/// it and every request after it get an error, so each request is still answered while the reply
+/// stays near the budget instead of holding every result.
+#[test]
+fn a_batch_stops_once_its_replies_pass_the_output_budget() {
+    let mut s = Server::new(info(), Large::default());
+    let call = |id: usize| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "large"}});
+    let mut batch: Vec<Value> = (0..200).map(call).collect();
+    batch.push(notification());
+    batch.push(ping(200));
+    let line = s.handle_line(&Value::Array(batch).to_string()).unwrap();
+    let ran = s.tools().calls;
+    assert!(ran < 200, "{ran} calls ran");
+    assert!(line.len() < 200 << 20, "{} bytes", line.len());
+    let replies: Vec<Value> = serde_json::from_str::<Value>(&line).unwrap().as_array().cloned().unwrap();
+    // Every request is answered, in order, and only the ones that fitted carry a result.
+    assert_eq!(replies.len(), 201);
+    assert!(replies.iter().enumerate().all(|(i, r)| r["id"] == json!(i)));
+    assert_eq!(replies.iter().filter(|r| r.get("result").is_some()).count(), ran - 1);
+    assert!(replies[ran - 1..].iter().all(|r| r.get("error").is_some()));
+    // The next batch starts with a fresh budget.
+    let r = reply(&mut s, &json!([call(1)])).unwrap();
+    assert!(r[0].get("result").is_some());
+}
+
 /// We send no requests, so a response is never answered, alone or in a batch; a message with
 /// neither a method nor a result, or one that is not an object, is refused; a blank line is skipped.
 #[test]
