@@ -8,6 +8,7 @@ use crate::util::{BezPathExt, Float64Ext};
 use crate::{ClipPath, Device, FillRule, InterpreterSettings, StrokeProps};
 use hayro_syntax::content::ops::Transform;
 use hayro_syntax::object::Dict;
+use hayro_syntax::object::dict::keys::{ACTUAL_TEXT, LANG};
 use hayro_syntax::object::Name;
 use hayro_syntax::object::Stream;
 use hayro_syntax::page::Resources;
@@ -283,10 +284,134 @@ pub(crate) struct TextClip {
     pub(crate) path: BezPath,
 }
 
+/// Craft patch (marked text once): most property lists all the [`MarkedTextCache`]s alive on a
+/// thread keep together: those of a page's content streams and of every pattern cell, Type 3
+/// glyph, soft mask or group painted inside it, each of which has a context of its own. A page names a few hundred property lists
+/// at most in practice (one per optional content group or tagged span), so this only stops a
+/// file from growing the map without end.
+pub(crate) const MAX_MARKED_TEXT_ENTRIES: usize = 4096;
+/// Craft patch (marked text once): most bytes of names and decoded `/ActualText` and `/Lang`
+/// strings all the [`MarkedTextCache`]s alive on a thread keep together. Real replacement text is a few words; this keeps the cost of one page's cache well under
+/// what its content may already decode to, while a string longer than this is decoded at each
+/// use as before.
+pub(crate) const MAX_MARKED_TEXT_BYTES: usize = 16 << 20;
+
+/// Craft patch (marked text once): the `/ActualText` and `/Lang` of a property list.
+struct MarkedText {
+    actual_text: Option<Vec<u8>>,
+    lang: Option<Vec<u8>>,
+}
+
+thread_local! {
+    /// Craft patch (marked text once): the property lists and bytes all the caches alive on this
+    /// thread keep. A nested context (a pattern cell, a Type 3 glyph, a soft mask, a group) is
+    /// built where the device paints it, apart from the context it is painted in, so the limits
+    /// are counted here rather than passed down.
+    static MARKED_TEXT_HELD: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Craft patch (marked text once): how many named property lists this thread decoded.
+    static NAMED_MARKED_TEXT_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Craft patch (marked text once): the most bytes [`MARKED_TEXT_HELD`] counted at once.
+    static MARKED_TEXT_PEAK_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Craft patch (marked text once): the most bytes this thread's caches kept at once since the
+/// last call, for tests.
+#[cfg(test)]
+pub(crate) fn take_marked_text_peak_bytes() -> usize {
+    MARKED_TEXT_PEAK_BYTES.with(|peak| peak.replace(0))
+}
+
+/// Craft patch (marked text once): how many named property lists this thread decoded, for tests.
+#[cfg(test)]
+pub(crate) fn named_marked_text_decodes() -> usize {
+    NAMED_MARKED_TEXT_DECODES.with(std::cell::Cell::get)
+}
+
+/// Craft patch (marked text once): hand `device` the `/ActualText` and then the `/Lang` of the
+/// property list `props`, the calls a `BDC` operator makes for it.
+pub(crate) fn send_marked_text<'a>(props: &Dict<'_>, device: &mut impl Device<'a>) {
+    if let Some(text) = props.get::<hayro_syntax::object::String<'_>>(ACTUAL_TEXT) {
+        device.actual_text(text.as_bytes());
+    }
+    if let Some(lang) = props.get::<hayro_syntax::object::String<'_>>(LANG) {
+        device.language(lang.as_bytes());
+    }
+}
+
+/// Craft patch (marked text once): the `/ActualText` and `/Lang` of the property lists one
+/// content stream's `BDC` operators named in its resources' `/Properties`, decoded once each.
+/// Reading a string decodes (and decrypts) it anew, so a stream that names one property list
+/// with a long `/ActualText` from many `BDC` operators decoded it at each of them, before any
+/// device budget could stop it. A stream has one resources dictionary, and each content stream
+/// gets its own cache (see [`Context::enter_stream`]), so a name in a form's `/Properties` is
+/// never answered with the page's list of that name. What a cache keeps counts in
+/// [`MARKED_TEXT_HELD`] until it is dropped.
+#[derive(Default)]
+pub(crate) struct MarkedTextCache {
+    entries: HashMap<Vec<u8>, MarkedText>,
+    bytes: usize,
+}
+
+impl Drop for MarkedTextCache {
+    fn drop(&mut self) {
+        MARKED_TEXT_HELD.with(|held| {
+            let (entries, bytes) = held.get();
+            held.set((entries.saturating_sub(self.entries.len()), bytes.saturating_sub(self.bytes)));
+        });
+    }
+}
+
+impl MarkedTextCache {
+    /// Hand `device` the `/ActualText` and `/Lang` of the property list `name` in `properties`
+    /// (the `/Properties` of this stream's resources), decoding them only the first time. Past
+    /// the limits a list is decoded at each use, as without the cache.
+    pub(crate) fn send<'a>(&mut self, name: &[u8], properties: &Dict<'_>, device: &mut impl Device<'a>) {
+        if let Some(text) = self.entries.get(name) {
+            text.send(device);
+            return;
+        }
+        let Some(props) = properties.get::<Dict<'_>>(name) else {
+            return;
+        };
+        #[cfg(test)]
+        NAMED_MARKED_TEXT_DECODES.with(|decodes| decodes.set(decodes.get().saturating_add(1)));
+        let read = |key: &[u8]| props.get::<hayro_syntax::object::String<'_>>(key).map(|text| text.as_bytes().to_vec());
+        let text = MarkedText { actual_text: read(ACTUAL_TEXT), lang: read(LANG) };
+        text.send(device);
+        let cost = name.len().saturating_add(text.actual_text.as_ref().map_or(0, Vec::len)).saturating_add(text.lang.as_ref().map_or(0, Vec::len));
+        let (entries, bytes) = MARKED_TEXT_HELD.with(std::cell::Cell::get);
+        let bytes = bytes.saturating_add(cost);
+        if entries < MAX_MARKED_TEXT_ENTRIES && bytes <= MAX_MARKED_TEXT_BYTES {
+            MARKED_TEXT_HELD.with(|held| held.set((entries.saturating_add(1), bytes)));
+            #[cfg(test)]
+            MARKED_TEXT_PEAK_BYTES.with(|peak| peak.set(peak.get().max(bytes)));
+            self.bytes = self.bytes.saturating_add(cost);
+            self.entries.insert(name.to_vec(), text);
+        }
+    }
+}
+
+impl MarkedText {
+    fn send<'a>(&self, device: &mut impl Device<'a>) {
+        if let Some(text) = &self.actual_text {
+            device.actual_text(text);
+        }
+        if let Some(lang) = &self.lang {
+            device.language(lang);
+        }
+    }
+}
+
 /// The stream-local state to restore when interpretation returns to the caller.
 pub(crate) struct StreamState {
     floor: usize,
     text_clip: TextClip,
+    // Craft patch (marked text once): the enclosing stream's property lists.
+    marked_text: MarkedTextCache,
 }
 
 /// A per-page interpretation context that borrows shared data from an [`InterpreterCache`].
@@ -317,6 +442,8 @@ pub struct Context<'a> {
     /// so a `/DeviceCMYK` fill or stroke colour paints as its gray (ISO 32000-2 §11.5.3,
     /// §10.4.2.3) rather than through the CMYK profile used for display.
     pub(crate) luminosity_in_device_cmyk: bool,
+    /// Craft patch (marked text once): the current content stream's named property lists.
+    pub(crate) marked_text: MarkedTextCache,
 }
 
 /// PdfCraft patch: most graphics states saved at once. Every `q` copies the current state, dash
@@ -402,6 +529,7 @@ impl<'a> Context<'a> {
             skipped_saves: Vec::new(),
             stream_floor: 0,
             luminosity_in_device_cmyk: false,
+            marked_text: MarkedTextCache::default(),
         }
     }
 
@@ -667,6 +795,7 @@ impl<'a> Context<'a> {
         StreamState {
             floor: std::mem::replace(&mut self.stream_floor, depth),
             text_clip: std::mem::take(&mut self.text_clip),
+            marked_text: std::mem::take(&mut self.marked_text),
         }
     }
 
@@ -674,6 +803,7 @@ impl<'a> Context<'a> {
     pub(crate) fn leave_stream(&mut self, outer: StreamState) {
         self.stream_floor = outer.floor;
         self.text_clip = outer.text_clip;
+        self.marked_text = outer.marked_text;
     }
 
     /// PdfCraft patch (68): every `q` of the current content stream has been matched, so a `Q`

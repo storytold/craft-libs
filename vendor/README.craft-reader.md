@@ -474,6 +474,19 @@ property list (ISO 32000-2 §14.9.2), inline or named in the resources' `/Proper
 `begin_marked_content` and `actual_text`. It defaults to a no-op. Test:
 `marked_content_tests::a_sequences_language_reaches_the_device`.
 
+Marked text decoded once, marked `Craft patch (marked text once)` in hayro-interpret `context.rs`
+and `interpret/mod.rs`: the `/ActualText` and `/Lang` of a property list a `BDC` names in the
+resources' `/Properties` are decoded once per content stream, not at every `BDC` that names it.
+Each content stream (page, form, pattern, glyph) gets its own cache, so a name is only answered
+from its own resources. All the caches alive on a thread, those of nested contexts (pattern cells,
+Type 3 glyphs, soft masks, groups) included, keep at most 4096 lists and 16 MiB together; past
+that a list is decoded at each use, as before. Inline property lists are read as before. Devices
+get the same calls with the same bytes. Tests:
+`marked_content_tests::a_named_property_list_is_decoded_once_per_stream`,
+`the_device_gets_the_same_marked_text_from_the_cache`,
+`property_lists_past_the_cache_limit_still_reach_the_device` and
+`a_pattern_painted_inside_a_page_shares_the_pages_cache_limit`.
+
 Repair scan, ported from PdfCraft [4a0b1dd1](https://github.com/storytold/pdfcraft/commit/4a0b1dd15)
 (hayro-syntax patch 34, `xref.rs`, #5580): in a table rebuilt by scanning the file, an object whose
 header names a generation the reference does not (`3 99999 obj`, or `3 18446744073709551616 obj` as in
