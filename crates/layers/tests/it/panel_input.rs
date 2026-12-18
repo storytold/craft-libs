@@ -599,9 +599,11 @@ fn the_lower_edge_of_an_open_group_with_effects_marks_the_group() {
     let (tree, group, source) = styled_group(true);
     let (mut fixture, app) = rig(tree);
     let from = row(&fixture, "Dragged").center();
-    let to = at(&row(&fixture, "Group"), 0.9);
+    let group_row = row(&fixture, "Group");
+    let to = at(&group_row, 0.9);
     let (mark, landed) = marked_drop(&mut fixture, &app, from, to);
-    assert!(matches!(mark, Some(DropMark::Into(_))), "the group row is marked as the target: {mark:?}");
+    let Some(DropMark::Into(marked)) = mark else { panic!("the group row is marked as the target: {mark:?}") };
+    assert_eq!(marked, group_row.rect, "the mark is on the group row");
     assert_eq!(landed, Some((vec![source], group, LayerPosition::Into, false)), "the drop lands first inside the group");
 }
 

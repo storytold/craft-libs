@@ -58,8 +58,9 @@ pub trait DisplayOrder<K> {
         false
     }
 
-    /// Whether entry `at` is a part of the row above it that holds it (a layer's effects), not one of its children: a
-    /// drop never lands between that row and its parts.
+    /// Whether entry `at` is a part of the row above it that holds it (a layer's effects), not one of its children.
+    /// Over the lower edge of an open row whose next entry is a part, a tree drop is marked on the whole row instead of
+    /// as a line between the row and its parts. Refusing a drop among the parts is left to the host.
     fn is_part(&self, _at: usize) -> bool {
         false
     }
