@@ -100,7 +100,8 @@ The vendored source patches are in `vendor/krilla/patches`, described in `vendor
 ## Assets retained with the optional PDF reader
 
 The shared reader centralizes the five patched Hayro source trees from PdfCraft and the
-patched crates.io `hayro-postscript` 0.1.0 scanner, which bundles no assets.
+patched crates.io `hayro-postscript` 0.1.0 scanner and `hayro-svg` 0.7.0 page-to-SVG writer,
+which bundle no assets.
 The standard-14 fonts, CMYK profile and generated metrics listed below remain byte-identical
 in `vendor/hayro-interpret`, and the CMaps in `vendor/hayro-cmap/assets`; no application
 document fonts are added. The removed upstream LAB.icc profile is not restored. Source hashes

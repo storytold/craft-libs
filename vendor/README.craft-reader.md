@@ -56,6 +56,13 @@ ignored"), so `\737` decodes to `0xDF` instead of being dropped; code comments l
 registry hashes. Consuming workspaces need a `hayro-postscript` patch entry beside the other
 Hayro entries.
 
+`hayro-svg` 0.7.0 is the crates.io package (upstream revision
+0c98904d2ced8e37b63ed2bd1e60f95bc0c7c774), the page-to-SVG writer behind craft-pdf's `svg`
+feature. Three local patches, listed in `hayro-svg/README.craft.md`: clipping text paints nothing,
+a tiling cell's resources are registered with the cell's own transform, and `convert_region` writes
+one rectangle of a page. Its `SOURCE.json` records the registry hashes. Consuming workspaces that
+enable `svg` need a `hayro-svg` patch entry beside the other Hayro entries.
+
 Changes ported from PdfCraft pull requests that were open when they were ported, under the
 same MIT OR Apache-2.0 license. Code comments keep the pull request's patch numbers, except
 where noted below.
