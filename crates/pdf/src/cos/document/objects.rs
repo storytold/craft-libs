@@ -8,6 +8,7 @@ use super::state::{
 use super::xref::{Revision, XrefEntry, XrefIndex};
 use super::{
     Arc, CosError, Cow, Dict, Document, Lexer, MAX_DECODED, MAX_JBIG2_GLOBALS, ObjRef, Object, Stream, is_whitespace, parse_indirect_shared,
+    parse_indirect_sharing,
 };
 
 /// The most decoded `/JBIG2Globals` a document keeps for its images to share (see
@@ -786,7 +787,7 @@ impl Document {
                         let limit = super::tests::OFFSET_PARSE_LIMIT.with(std::cell::Cell::get);
                         assert!(parses <= limit, "object {num} parsed {parses} times at an offset, more than the {limit} allowed");
                     }
-                    match parse_indirect_shared(&self.data, off, &resolve, &self.endstreams) {
+                    match parse_indirect_sharing(&self.data, off, &resolve, &self.endstreams, &self.shared_dicts) {
                         Ok((id, o)) if id.num == num => Some(self.decrypted(id, o)),
                         _ => None,
                     }
@@ -806,7 +807,7 @@ impl Document {
                 // The member at the entry's position, else wherever the stream lists `num`.
                 let at = usize::try_from(index).ok().and_then(|i| stm.index.get(i)).copied().flatten().filter(|(n, _)| *n == num);
                 let (_, off) = at.or_else(|| stm.index.iter().flatten().find(|(n, _)| *n == num).copied()).ok_or(CosError::MissingObject(num))?;
-                Lexer::new(&stm.data, off).object()
+                Lexer::new(&stm.data, off).sharing(&self.shared_dicts).object()
             }
         }
     }
@@ -914,7 +915,9 @@ impl Document {
             // in a misspelt `endstream` is searched on into a later object's. A header that parses
             // as far as the `/Length` starts with `num` itself, after white space. A budget shared
             // with the scans this leads to bounds how often the file is read again ([`ScanLengths`]).
-            if let Ok((id, o)) = parse_indirect_shared(data, p, &resolve, &self.endstreams)
+            // Through the shared dictionaries as `load` reads: a recovered file whose objects repeat
+            // one large resource list parses it once here too.
+            if let Ok((id, o)) = parse_indirect_sharing(data, p, &resolve, &self.endstreams, &self.shared_dicts)
                 && id.num == num
             {
                 found = Some((id, o)); // keep the last (newest) definition
