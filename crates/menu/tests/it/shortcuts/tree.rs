@@ -237,3 +237,41 @@ fn delete_after_the_selected_line_went_removes_the_shortcut_still_selected() {
     rig.press(Modifiers::NONE, Key::Delete);
     assert_eq!(rig.bindings("file.save"), vec!["F2".to_owned()], "Delete removed the first line's shortcut");
 }
+
+/// A command selected while the dialog is open shows with the menus over it open, once: closing its menu afterwards
+/// closes it.
+#[trial]
+fn a_command_selected_while_open_shows_in_the_tree_once() {
+    let mut rig = tree_rig();
+    rig.shared.borrow_mut().state.select(&CommandRef::from("object.front"));
+    rig.pass();
+    rig.fixture.settle();
+    assert!(rows(&rig).iter().any(|row| row.starts_with("Bring to Front")), "the selected command's row shows: {:?}", rows(&rig));
+    rig.fixture.click(&rig.named("Object", Role::HEADING));
+    rig.fixture.settle();
+    assert!(!rows(&rig).iter().any(|row| row.starts_with("Bring to Front")), "its menu closes again: {:?}", rows(&rig));
+}
+
+/// A shortcut put back above the selected line (an undo) leaves the selection on the selected shortcut: Delete
+/// removes it, not the shortcut that took its place.
+#[trial]
+fn a_shortcut_put_back_above_the_selected_line_keeps_the_selection() {
+    let mut rig = tree_rig();
+    for key in ["F2", "F4"] {
+        rig.shared.borrow_mut().km.assign(&CommandRef::from("file.save"), Binding::parse(key).expect("a chord"), Policy::Keep).expect("assigns");
+    }
+    rig.pass();
+    let all = rig.shared.borrow().km.overrides().clone();
+    rig.shared.borrow_mut().km.remove(&CommandRef::from("file.save"), &Binding::parse("Cmd+S").expect("a chord"));
+    rig.pass();
+    rig.fixture.click(&rig.named("File", Role::HEADING));
+    rig.fixture.settle();
+    let f4 = rig.named("Save: F4", Role::BUTTON).rect;
+    let row = rig.fixture.by_role(Role::ROW).into_iter().find(|row| row.rect.contains(f4.center())).expect("F4's row");
+    rig.fixture.click_at(egui::pos2(row.rect.left() + 20.0, row.rect.center().y));
+    rig.fixture.settle();
+    rig.shared.borrow_mut().km.set_overrides(all);
+    rig.pass();
+    rig.press(Modifiers::NONE, Key::Delete);
+    assert_eq!(rig.bindings("file.save"), vec!["Cmd+S".to_owned(), "F2".to_owned()], "Delete removed F4, the selected shortcut");
+}
