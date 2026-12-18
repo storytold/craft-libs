@@ -892,6 +892,11 @@ impl BodyHooks<'_> {
         if let Some(scroll) = scroll_of(comp.container_props())
             && let Some(to) = self.edge_step_body(scroll, &core.ctx, self.offset)
         {
+            // This step lands after placement, so follow_anchor has already accounted for the wheel and
+            // any jumps. Move its child by just the edge step or the next pass will undo the scroll.
+            if let Some(anchor) = self.anchor.as_mut() {
+                anchor.at -= Vec2::new((to.x - self.offset.x) as f32, (to.y - self.offset.y) as f32);
+            }
             self.offset = to;
         }
         if self.offset != self.offset_at_read || self.anchor != self.anchor_at_read {
