@@ -807,12 +807,15 @@ pub(super) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogS
     }
     let built = state.lines(env).clone();
     // With a line per shortcut, the selected line's binding finds it again where the command's shortcuts moved.
+    // A binding that went leaves the selection on the command's first line.
     if let Some(command) = &state.selected
-        && let Some(binding) = &state.chip_binding
+        && let Some(binding) = state.chip_binding.clone()
         && let Some(Line::Row(row)) = built.position(command).and_then(|at| built.lines.get(at))
-        && let Some(n) = row.chips.iter().position(|chip| chip.binding == *binding)
     {
-        state.chip = n;
+        match row.chips.iter().position(|chip| chip.binding == binding) {
+            Some(n) => state.chip = n,
+            None => state.set_chip(0),
+        }
     }
     let position = state.selected.as_ref().and_then(|command| built.position_at(command, state.chip));
     // The selected line names the shortcut Enter and Delete act on: a line that went (an undo took its shortcut) leaves
@@ -974,27 +977,28 @@ fn apply(env: &mut Env<'_>, state: &mut DialogState, now: f64, lines: &[Line], o
     }
 }
 
-/// The rows of `lines` as (line position, command key), in order, for [`stamp_of`]. Headers take positions too, so a
-/// change that only adds or drops headers still moves the rows.
-pub(super) fn row_keys(lines: &[Line]) -> impl Iterator<Item = (usize, &str)> {
+/// The rows of `lines` as (line position, command key, the shortcut a line per shortcut shows), in order, for
+/// [`stamp_of`]. Headers take positions too, so a change that only adds or drops headers still moves the rows.
+pub(super) fn row_keys(lines: &[Line]) -> impl Iterator<Item = (usize, &str, Option<&str>)> {
     lines.iter().enumerate().filter_map(|(at, line)| match line {
-        Line::Row(row) => Some((at, row.key.as_str())),
+        Line::Row(row) => Some((at, row.key.as_str(), row.shown.and_then(|n| row.chips.get(n)).map(|chip| chip.text.as_str()))),
         _ => None,
     })
 }
 
 /// Identifies what the rows are, so the lead starts over when the area, the filter, the query or the rows' order changes.
-pub(super) fn stamp_of<'a>(area: &AreaId, query: &str, filter: &str, rows: impl IntoIterator<Item = (usize, &'a str)>) -> u64 {
+pub(super) fn stamp_of<'a>(area: &AreaId, query: &str, filter: &str, rows: impl IntoIterator<Item = (usize, &'a str, Option<&'a str>)>) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     area_key(area).hash(&mut hasher);
     query.hash(&mut hasher);
     filter.hash(&mut hasher);
     // Each command at its position: a new display order (`Area::order_by`), or one that only drops the group headers,
-    // moves rows under a lead kept by index.
-    for (at, key) in rows {
+    // moves rows under a lead kept by index. With a line per shortcut, so does a command's shortcuts in a new order.
+    for (at, key, shortcut) in rows {
         at.hash(&mut hasher);
         key.hash(&mut hasher);
+        shortcut.hash(&mut hasher);
     }
     hasher.finish()
 }

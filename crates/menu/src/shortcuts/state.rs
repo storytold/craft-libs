@@ -636,11 +636,14 @@ impl DialogState {
         self.chip_binding = None;
     }
 
-    /// In a tree, opens the menus over `command` so its row shows.
+    /// In a tree, opens the menus over `command` so its row shows, with or without a search typed; the other menus keep
+    /// their state.
     pub(crate) fn open_menus_over(&mut self, env: &Env, command: &CommandRef) {
         let path = env.keymap.bindable(command).and_then(|b| b.paths.first()).cloned().unwrap_or_default();
         for depth in 1..path.len() {
-            self.tree_open.insert(rows::tree_key(&path[..depth]));
+            let key = rows::tree_key(&path[..depth]);
+            self.collapsed.remove(&key);
+            self.tree_open.insert(key);
         }
     }
 
