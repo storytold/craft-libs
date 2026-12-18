@@ -28,6 +28,7 @@ mod glossary;
 mod heading_levels;
 mod kashida;
 mod kept_omml_check;
+mod khmer_mark;
 mod latin_theme_slots;
 mod legacy_forms;
 mod level_override_counting;

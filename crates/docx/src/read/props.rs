@@ -479,7 +479,7 @@ impl PropCtx {
                 }
                 "w:jc" => {
                     if let Some(v) = k.attr("w:val") {
-                        p.align = Some(match (v, k.attr("wc:khmer")) {
+                        p.align = Some(match (v, k.attr_exact("wc:khmer")) {
                             ("thaiDistribute", Some("1" | "true")) => Align::KhmerJustify,
                             _ => align(v),
                         });
