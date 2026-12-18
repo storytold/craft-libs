@@ -120,13 +120,13 @@ pub struct ValueLineLook {
 }
 
 impl ValueLineLook {
-    /// The look the tokens give: a clip's line and its keys in `text.on_strong` (they lie on the clip's strong fill, as
-    /// its name does) over a `surface.canvas` shadow, a hovered key in `accent.solid`; a track's line, a data mark over
+    /// The look the tokens give: a clip's line and its keys in `text.on_picture` (they lie on the clip's coloured body, as
+    /// its name does) over a `surface.canvas` shadow, a hovered key in `accent.indicator`; a track's line, a data mark over
     /// the whole lane, in `data.yellow`.
     pub fn of(cx: &StyleCx<'_>) -> Self {
         let tokens = cx.tokens;
-        let rest = cx.color(tokens.color.text.on_strong);
-        let hot = cx.color(tokens.color.accent.solid);
+        let rest = cx.color(tokens.color.text.on_picture);
+        let hot = cx.color(tokens.color.accent.indicator);
         let track = cx.color(tokens.color.data.yellow);
         ValueLineLook {
             line: rest,

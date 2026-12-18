@@ -199,7 +199,7 @@ impl Component for ColumnBar<'_> {
             focus: cx.focus_look(),
             outline: cx.color(colors.line.control_edge),
             divider: cx.color(colors.line.control_edge),
-            divider_active: cx.color(colors.accent.solid),
+            divider_active: cx.color(colors.accent.indicator),
             fill: cx.color(colors.accent.soft),
             fill_alt: cx.color(colors.surface.sunken),
             label: cx.color(colors.text.normal),

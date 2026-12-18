@@ -85,7 +85,7 @@ impl Component for ListRow<'_> {
         if form == RowForm::List {
             // The collection's current item is framed in the accent, as a grid's current tile is; a selected layer row
             // is outlined where its fill alone does not show.
-            let edge = Stateful::new(c(clear)).when(Flags::CURRENT, c(colors.accent.solid));
+            let edge = Stateful::new(c(clear)).when(Flags::CURRENT, c(colors.accent.indicator));
             let edge = if key.layer { edge.when(Flags::SELECTED, c(selected_outline(cx))) } else { edge };
             surface = surface.border(edge, tokens.stroke.thin);
         }
@@ -149,9 +149,9 @@ impl Component for ListRow<'_> {
             cell: TextLook::new(role, text_ink(base)),
             cell_muted: TextLook::new(role, ink(muted)),
 
+            accent_text: c(colors.accent.text),
             toggle_box: c(colors.line.control_edge),
             toggle_box_fill: c(colors.surface.sunken),
-            time: c(colors.accent.text),
             thumb_frame: c(colors.line.frame),
             separator: crate::display::divider::SeparatorRule::of(cx),
             card_fill,
@@ -280,7 +280,7 @@ impl Component for ListRow<'_> {
         }
         let placed = self.place(&cx.style.sizes, &widths, rect, cx.flow.is_rtl());
         let badge = self.badge_slot(&placed, &cx.style.sizes, cx.flow.is_rtl());
-        self.record_cell_bounds(&placed, badge);
+        self.record_cell_bounds(&placed, cx.style.sizes.icon, badge);
         self.toggle_parts(&placed, cx);
         for (at, position, _) in &placed.texts {
             if self.cell_selects(*at) {
@@ -804,6 +804,9 @@ impl ListRow<'_> {
             let shape = Rect::from_center_size(slot.center(), Vec2::splat(side));
             match &trailing.item {
                 TrailingItem::Text { name: None, .. } | TrailingItem::Hosted(_) => {}
+                TrailingItem::Text { name: Some(name), short: Some(_), .. } if placed.short => {
+                    cx.part(TRAILING_ICON.at(at as u64), shape).tooltip(name.clone());
+                }
                 TrailingItem::Text { name: Some(name), .. } => {
                     cx.part(TRAILING_TEXT.at(at as u64), *slot).tooltip(name.clone());
                 }
@@ -887,7 +890,7 @@ impl ListRow<'_> {
                 LeadLine::Text(text) | LeadLine::Time(text) => {
                     let draw = ui.draw();
                     let run = if time {
-                        lead_run(text, TypeRole::Mono).color(cx.style.time)
+                        lead_run(text, TypeRole::Mono).color(cx.style.accent_text)
                     } else {
                         lead_run(text, self.lead_role).color(cx.resolve(&cx.style.detail.color))
                     };
@@ -1061,6 +1064,13 @@ impl ListRow<'_> {
         let trailing_key = |at: usize| self.trailing_keys.iter().find(|(held, _)| *held == at).map(|(_, key)| key.clone());
         for (at, trailing) in self.trailing.iter().enumerate() {
             match &trailing.item {
+                TrailingItem::Text { name: Some(name), short: Some(_), .. } => {
+                    if let Some(rect) = self.cell_rect(TRAILING_ICON.at(at as u64)) {
+                        let node = access.node(TRAILING_ICON.at(at as u64), Role::IMAGE);
+                        node.bounds(rect);
+                        node.name = Name::Text(name.as_str().to_owned());
+                    }
+                }
                 TrailingItem::Text { .. } | TrailingItem::Hosted(_) => {}
                 TrailingItem::Part { part, .. } if self.drag_at(RowDragSpot::Trailing(*part)).is_some() => {}
                 TrailingItem::Icon { name, .. } => {
@@ -1146,10 +1156,17 @@ impl ListRow<'_> {
 
     /// Keeps the placed rect of each node the access step bounds: the cells (the label cell's is the label band, which
     /// spans the label column and the empty toggle columns beside it), the thumbnails and the status `badge`.
-    fn record_cell_bounds(&mut self, placed: &Placed, badge: Option<Rect>) {
+    /// A trailing text shown as its short icon keeps the icon's square under the part key of a trailing icon.
+    fn record_cell_bounds(&mut self, placed: &Placed, icon: f32, badge: Option<Rect>) {
         let toggles = placed.toggles.iter().map(|(at, cell)| (TOGGLE_CELL.at(*at as u64), *cell));
         let texts = placed.texts.iter().map(|(_, position, cell)| (TEXT_CELL.at(*position as u64), *cell));
         let statuses = placed.statuses.iter().map(|(_, position, cell)| (STATUS.at(*position as u64), *cell));
+        let shorts = self.trailing.iter().zip(&placed.items).enumerate().filter_map(|(at, (trailing, slot))| match (&trailing.item, slot) {
+            (TrailingItem::Text { short: Some(_), .. }, Some(slot)) if placed.short => {
+                Some((TRAILING_ICON.at(at as u64), Rect::from_center_size(slot.center(), Vec2::splat(icon))))
+            }
+            _ => None,
+        });
         let thumbs = placed
             .first
             .into_iter()
@@ -1157,8 +1174,14 @@ impl ListRow<'_> {
             .enumerate()
             .map(|(at, thumb)| (target_at(at).part(), thumb));
         let badge = badge.map(|rect| (PartRef::from(THUMB_STATUS), rect));
-        self.cell_bounds =
-            std::iter::once((LABEL_CELL.into(), placed.band)).chain(toggles).chain(texts).chain(statuses).chain(thumbs).chain(badge).collect();
+        self.cell_bounds = std::iter::once((LABEL_CELL.into(), placed.band))
+            .chain(toggles)
+            .chain(texts)
+            .chain(statuses)
+            .chain(shorts)
+            .chain(thumbs)
+            .chain(badge)
+            .collect();
     }
 
     /// Whether the thumbnail `target` acts as a button (`ListRow::thumb_button`), and the expanded state of what it opens.

@@ -3,7 +3,7 @@
 use super::host::{monitors, scale_of};
 use super::native::{WindowAction, act, keep_borderless, native_of, route_hit_test};
 use super::placement::{content_room, record_placement, saved_placement};
-use super::shell::{app_id, base_shell, os_of, refresh, shell_of, window_info};
+use super::shell::{app_id, base_shell, os_of, refresh, shell_of, window_icon, window_info};
 use super::spec::{WindowLevel, WindowSpec, frame_of_spec};
 use super::{Record, refuse_close_under_modal, shared};
 use crate::runtime::egui::viewports;
@@ -199,6 +199,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         passes_pointer: spec.passes_pointer,
         transparent: spec.transparent,
         app_id: &app,
+        icon: window_icon(ctx),
         x11_type: x11_window_type(spec.kind),
         // A dialog belongs to the window it was opened from, so that window can't cover it.
         owner: (spec.kind == WindowKind::Dialog).then_some(owner),

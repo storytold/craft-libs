@@ -9,7 +9,7 @@ use craft_keymap::command::CommandRef;
 use craft_keymap::keymap::{Binding, CommandDef, CommandKind, ConflictKind, Keymap, Overrides};
 
 use crate::shortcuts::words::{Say, around_chord};
-use crate::shortcuts::{Area, Options};
+use crate::shortcuts::{Area, Layout, Options};
 
 /// One entry of the Show menu.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -122,6 +122,11 @@ pub(crate) struct Row {
     pub cycles: bool,
     /// In a clash.
     pub conflict: bool,
+    /// The row's depth in an entry listed as a tree ([`Area::tree`]): 0 at the top level, one more per menu above it.
+    pub depth: usize,
+    /// With [`Area::key_rows`], the one chip of [`Row::chips`] this line shows; `None` shows them all. A line showing
+    /// a chip after the first has an empty command cell.
+    pub shown: Option<usize>,
 }
 
 impl Row {
@@ -129,6 +134,16 @@ impl Row {
     /// counted: no column takes another.
     pub(crate) fn full(&self, cap: usize) -> bool {
         self.chips.len() + self.hold_chips.len() + self.click_chips.len() >= cap
+    }
+
+    /// A line below the command's own row, showing one of its later shortcuts ([`Area::key_rows`]).
+    pub(crate) fn continued(&self) -> bool {
+        self.shown.is_some_and(|n| n > 0)
+    }
+
+    /// The last of the command's lines, which holds its add button.
+    pub(crate) fn last(&self) -> bool {
+        self.shown.is_none_or(|n| n + 1 >= self.chips.len())
     }
 }
 
@@ -143,7 +158,15 @@ pub(crate) struct FixedLine {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Line {
-    Header { name: String, collapsed: bool },
+    /// A group header, or in a tree ([`Area::tree`]) a menu: `key` names it in the dialog's open and closed groups,
+    /// `depth` is its level in the tree (`None` for a flat group).
+    Header {
+        name: String,
+        key: String,
+        depth: Option<usize>,
+        starts_closed: bool,
+        collapsed: bool,
+    },
     Row(Box<Row>),
     Fixed(FixedLine),
 }
@@ -168,6 +191,12 @@ impl Built {
     pub(crate) fn position(&self, command: &CommandRef) -> Option<usize> {
         self.lines.iter().position(|l| matches!(l, Line::Row(r) if r.command == *command))
     }
+
+    /// The line index of a command's line that shows its chip `chip`: with [`Area::key_rows`] each later chip has a
+    /// line of its own, else the command's row.
+    pub(crate) fn position_at(&self, command: &CommandRef, chip: usize) -> Option<usize> {
+        self.lines.iter().position(|l| matches!(l, Line::Row(r) if r.command == *command && r.shown == Some(chip))).or_else(|| self.position(command))
+    }
 }
 
 /// What the lines were built from.
@@ -179,6 +208,8 @@ pub(crate) struct View<'a> {
     pub area: &'a AreaId,
     pub filter: Filter,
     pub collapsed: &'a BTreeSet<String>,
+    /// The menus of a tree ([`Area::tree`]) opened while no search is typed; they start closed.
+    pub opened: &'a BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -189,18 +220,45 @@ struct Key {
     area: AreaId,
     filter: Filter,
     collapsed: BTreeSet<String>,
+    opened: BTreeSet<String>,
     overrides: Overrides,
     platform: Platform,
     /// The keymap's holds: the switch changes the bindings without changing the overrides.
     holds: bool,
-    /// Each area's presentation, by id: its icons switch and its display order (the order function's address, which
-    /// tells one order function from another).
-    presentation: Vec<(&'static str, bool, Option<usize>)>,
+    /// Each area's presentation, by id.
+    presentation: Vec<Presentation>,
+    /// The dialog's layout: a tree and the shortcut lines are the table's only.
+    layout: Layout,
+}
+
+/// How an area lists its rows, for [`Key::presentation`]: function addresses tell one order or rank function from
+/// another.
+#[derive(Clone, Debug, PartialEq)]
+struct Presentation {
+    id: &'static str,
+    icons: bool,
+    order: Option<usize>,
+    tree: bool,
+    tree_order: &'static [&'static str],
+    tree_rank: Option<usize>,
+    key_rows: bool,
 }
 
 /// The areas' presentation settings, for [`Key::presentation`].
-fn presentation(options: &Options) -> Vec<(&'static str, bool, Option<usize>)> {
-    options.areas.iter().map(|a| (a.id, a.show_icons, a.order.map(|f| f as usize))).collect()
+fn presentation(options: &Options) -> Vec<Presentation> {
+    options
+        .areas
+        .iter()
+        .map(|a| Presentation {
+            id: a.id,
+            icons: a.show_icons,
+            order: a.order.map(|f| f as usize),
+            tree: a.tree,
+            tree_order: a.tree_order,
+            tree_rank: a.tree_rank.map(|f| f as usize),
+            key_rows: a.key_rows,
+        })
+        .collect()
 }
 
 /// The built lines, rebuilt only when the view, the keymap's overrides or its holds, or an area's presentation change.
@@ -219,10 +277,12 @@ impl RowCache {
                 && k.area == *view.area
                 && k.filter == view.filter
                 && k.collapsed == *view.collapsed
+                && k.opened == *view.opened
                 && k.platform == keymap.platform()
                 && k.overrides == *keymap.overrides()
                 && k.holds == keymap.holds()
                 && k.presentation == presentation(options)
+                && k.layout == options.layout
         });
         if !fresh {
             self.built = build(keymap, options, text, view);
@@ -233,10 +293,12 @@ impl RowCache {
                 area: view.area.clone(),
                 filter: view.filter,
                 collapsed: view.collapsed.clone(),
+                opened: view.opened.clone(),
                 overrides: keymap.overrides().clone(),
                 platform: keymap.platform(),
                 holds: keymap.holds(),
                 presentation: presentation(options),
+                layout: options.layout,
             });
         }
         &self.built
@@ -502,6 +564,12 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
 
     let bindings: Vec<Vec<Binding>> = catalog.iter().map(|b| keymap.bindings(&b.command)).collect();
     let tool_keys = tool_key_counts(keymap, catalog, &bindings);
+    // The tree and the shortcut lines are the table's: the Commands list of `Layout::CommandLists` is one flat entry
+    // per command, with no header to open.
+    let own = app_area(options, view.area).filter(|_| options.layout == Layout::Table);
+    let key_rows = own.is_some_and(|area| area.key_rows);
+    // An entry listed as a tree gathers its rows with their menus and its rank first, and places them once sorted.
+    let mut tree_rows: Option<Vec<(usize, Vec<String>, Row)>> = own.is_some_and(|area| area.tree).then(Vec::new);
     let submenus = match view.area {
         AreaId::Menu(m) => listed(keymap, options).any(|b| top_menu(b) == Some(m.as_str()) && b.paths.first().is_some_and(|p| p.len() >= 3)),
         _ => false,
@@ -572,11 +640,31 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
             changed,
             cycles,
             conflict,
+            depth: 0,
+            shown: None,
         };
+        if let Some(tree_rows) = tree_rows.as_mut() {
+            let rank = own.and_then(|area| area.tree_rank).map_or(0, |rank| rank(b));
+            let menus = path.get(..path.len().saturating_sub(1)).unwrap_or_default().to_vec();
+            // The menus above the command are rows of the tree, not a dim path before its name.
+            tree_rows.push((rank, menus, Row { prefix: Vec::new(), ..row }));
+            continue;
+        }
         match groups.iter_mut().find(|(r, h, _)| *r == rank && *h == header) {
             Some((_, _, rows)) => rows.push(row),
             None => groups.push((rank, header, vec![row])),
         }
+    }
+    if let Some(mut tree_rows) = tree_rows {
+        // A stable sort: commands of one rank keep catalog order.
+        tree_rows.sort_by_key(|(rank, _, _)| *rank);
+        let mut tree = Tree::default();
+        for (_, menus, row) in tree_rows {
+            tree.insert(&menus, row);
+        }
+        tree.order(own.map_or(&[], |area| area.tree_order));
+        tree.emit(&mut built, &mut Vec::new(), text, view, !query.is_empty(), key_rows);
+        return built;
     }
     groups.sort_by_key(|(rank, _, _)| *rank);
     for (_, header, mut rows) in groups {
@@ -588,13 +676,116 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
         built.matches += rows.len();
         let collapsed = header.as_ref().is_some_and(|h| view.collapsed.contains(h));
         if let Some(name) = header {
-            built.lines.push(Line::Header { name, collapsed });
+            built.lines.push(Line::Header { key: name.clone(), name, depth: None, starts_closed: false, collapsed });
         }
         if !collapsed {
-            built.lines.extend(rows.into_iter().map(|row| Line::Row(Box::new(row))));
+            for row in rows {
+                push_row(&mut built.lines, row, key_rows);
+            }
         }
     }
     built
+}
+
+/// Pushes a command's row; with `key_rows`, one line per shortcut, the later ones with an empty command cell.
+fn push_row(lines: &mut Vec<Line>, row: Row, key_rows: bool) {
+    if !key_rows || row.chips.len() < 2 {
+        lines.push(Line::Row(Box::new(row)));
+        return;
+    }
+    for n in 0..row.chips.len() {
+        lines.push(Line::Row(Box::new(Row { shown: Some(n), ..row.clone() })));
+    }
+}
+
+/// The key a tree's menu is opened and closed by: its path, apart from every flat group's name.
+pub(crate) fn tree_key(path: &[String]) -> String {
+    let mut key = String::from("\u{1f}tree");
+    for part in path {
+        key.push('\u{1f}');
+        key.push_str(part);
+    }
+    key
+}
+
+/// The commands of an entry listed as a tree ([`Area::tree`]): the menus and commands of one level, each where its
+/// first command comes in the catalog, as the menu bar orders them.
+#[derive(Default)]
+struct Tree {
+    entries: Vec<TreeEntry>,
+}
+
+enum TreeEntry {
+    Menu(String, Tree),
+    Row(Box<Row>),
+}
+
+impl Tree {
+    /// Adds `row` under the menus `path` names, from the top level down.
+    fn insert(&mut self, path: &[String], row: Row) {
+        let Some((first, rest)) = path.split_first() else {
+            self.entries.push(TreeEntry::Row(Box::new(row)));
+            return;
+        };
+        let at = match self.entries.iter().position(|entry| matches!(entry, TreeEntry::Menu(name, _) if name == first)) {
+            Some(at) => at,
+            None => {
+                self.entries.push(TreeEntry::Menu(first.clone(), Tree::default()));
+                self.entries.len() - 1
+            }
+        };
+        if let Some(TreeEntry::Menu(_, menu)) = self.entries.get_mut(at) {
+            menu.insert(rest, row);
+        }
+    }
+
+    /// Puts the top-level menus in `menus`' order, a menu it leaves out after them and a command outside every menu
+    /// last, each kind keeping catalog order.
+    fn order(&mut self, menus: &[&str]) {
+        if menus.is_empty() {
+            return;
+        }
+        self.entries.sort_by_key(|entry| match entry {
+            TreeEntry::Menu(name, _) => menus.iter().position(|menu| menu == name).unwrap_or(menus.len()),
+            TreeEntry::Row(_) => menus.len() + 1,
+        });
+    }
+
+    /// The commands under this level, the ones in closed menus too.
+    fn count(&self) -> usize {
+        self.entries.iter().map(|entry| if let TreeEntry::Menu(_, menu) = entry { menu.count() } else { 1 }).sum()
+    }
+
+    /// Pushes this level's lines at the depth `path` gives: a menu's header, and its lines while it is open. With no
+    /// search a menu is open once opened; a search shows every menu over a hit open until it is closed.
+    fn emit(self, built: &mut Built, path: &mut Vec<String>, text: &Say, view: &View, searching: bool, key_rows: bool) {
+        let depth = path.len();
+        for entry in self.entries {
+            match entry {
+                TreeEntry::Row(row) => {
+                    built.matches += 1;
+                    push_row(&mut built.lines, Row { depth, ..*row }, key_rows);
+                }
+                TreeEntry::Menu(segment, menu) => {
+                    let mut name = text.segment(&segment).into_owned();
+                    path.push(segment);
+                    let key = tree_key(path);
+                    let collapsed = if searching { view.collapsed.contains(&key) } else { !view.opened.contains(&key) };
+                    // A submenu's name ends in ">", as the reference lists it; a top-level menu's does not.
+                    if depth > 0 {
+                        name.push('>');
+                    }
+                    built.lines.push(Line::Header { name, key, depth: Some(depth), starts_closed: !searching, collapsed });
+                    if collapsed {
+                        built.matches += menu.count();
+                    } else {
+                        menu.emit(built, path, text, view, searching, key_rows);
+                    }
+                    path.pop();
+                }
+            }
+        }
+    }
 }
 
 fn build_fixed(keymap: &Keymap, options: &Options, text: &Say, view: &View, query: &Query, built: &mut Built) {
@@ -627,7 +818,7 @@ fn build_fixed(keymap: &Keymap, options: &Options, text: &Say, view: &View, quer
     for (name, lines) in groups {
         built.matches += lines.len();
         let collapsed = view.collapsed.contains(name);
-        built.lines.push(Line::Header { name: name.to_string(), collapsed });
+        built.lines.push(Line::Header { name: name.to_string(), key: name.to_string(), depth: None, starts_closed: false, collapsed });
         if !collapsed {
             built.lines.extend(lines.into_iter().map(Line::Fixed));
         }
