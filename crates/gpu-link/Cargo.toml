@@ -18,5 +18,9 @@ serde_json.workspace = true
 wgpu = { workspace = true, optional = true }
 pollster = { workspace = true, optional = true }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+# Exercise queue completion and renderer teardown without a physical GPU.
+wgpu = { workspace = true, features = ["noop"] }
+
 [lints]
 workspace = true

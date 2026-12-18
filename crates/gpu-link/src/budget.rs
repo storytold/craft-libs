@@ -2,6 +2,8 @@
 //! serializes this decision with reserving the returned bytes. The reservation
 //! must stay live while any consumer can still use the images.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 const MIB: u64 = 1024 * 1024;
 const FALLBACK_ROOM: u64 = 512 * MIB;
 
@@ -75,8 +77,56 @@ pub fn choose(room: Option<u64>, storage: Option<u64>, active: u64, buffers: Buf
 /// Each headless renderer can retain 1 GiB of media plus working images.
 /// Leave half the available physical memory for the project, host and other caches.
 pub fn parallel_foreground_fits_ram(free: Option<u64>, frame: u64) -> bool {
-    let both = (2_u64 << 30).saturating_add(frame.saturating_mul(4));
-    free.is_some_and(|bytes| both <= bytes / 2)
+    free.is_some_and(|bytes| renderer_ram(frame).is_some_and(|one| one <= bytes / 4))
+}
+
+fn renderer_ram(frame: u64) -> Option<u64> {
+    (1_u64 << 30).checked_add(frame.checked_mul(2)?)
+}
+
+/// One ledger per desktop. Physical free memory alone cannot account for
+/// cache growth promised to other open or retiring renderers.
+#[derive(Default)]
+pub struct RendererMemory(Arc<Mutex<u64>>);
+
+struct Charge {
+    ledger: Arc<Mutex<u64>>,
+    bytes: u64,
+}
+
+impl Drop for Charge {
+    fn drop(&mut self) {
+        *self.ledger.lock().unwrap_or_else(PoisonError::into_inner) -= self.bytes;
+    }
+}
+
+impl RendererMemory {
+    /// Account for one renderer even when several lanes share it. Supply the free
+    /// RAM sample only when asking for an independent second renderer. Preserve
+    /// the first renderer on unknown or tight RAM. The GPU planner can still
+    /// decline a second renderer. Keep the returned lease with every reader.
+    pub fn reserve(
+        &self,
+        frame: u64,
+        free_for_pair: Option<u64>,
+        admit: impl FnOnce(bool) -> Result<(usize, Arc<dyn Send + Sync>), String>,
+    ) -> Result<(usize, Arc<dyn Send + Sync>), String> {
+        let one = renderer_ram(frame).ok_or("renderer memory overflow")?;
+        let (pair, mut charge) = {
+            let mut active = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let pair = free_for_pair.is_some_and(|free| free / 2 >= *active && one <= (free / 2 - *active) / 2);
+            let bytes = if pair { one * 2 } else { one };
+            *active = active.checked_add(bytes).ok_or("renderer memory overflow")?;
+            (pair, Charge { ledger: self.0.clone(), bytes })
+        };
+        // Never hold the RAM lock across driver queries or GPU admission.
+        let (lanes, gpu) = admit(pair)?;
+        if pair && lanes == 1 {
+            *self.0.lock().unwrap_or_else(PoisonError::into_inner) -= one;
+            charge.bytes = one;
+        }
+        Ok((lanes, Arc::new((gpu, charge))))
+    }
 }
 
 #[cfg(test)]
@@ -92,6 +142,42 @@ mod tests {
         // Model the same driver margin as the original desktop measurements.
         fn room(&self) -> u64 {
             self.budget - self.usage - (self.budget / 8).clamp(128 * MIB, 1024 * MIB)
+        }
+    }
+
+    #[test]
+    fn a_retiring_preview_blocks_speculative_export_until_its_last_reader_leaves() {
+        use super::{Arc, RendererMemory};
+        let ram = RendererMemory::default();
+        let frame = 1920 * 1080 * 16;
+        let admit = |pair: bool| Ok((1 + usize::from(pair), Arc::new(()) as Arc<dyn Send + Sync>));
+        let export = || ram.reserve(frame, Some(5 << 30), admit).unwrap();
+        let (_, preview) = ram.reserve(frame, None, admit).unwrap();
+        let reader = preview.clone();
+        drop(preview);
+        let limited = export().0;
+        drop(reader);
+        assert!(export().0 > limited);
+        assert!(ram.reserve(frame, Some(5 << 30), |_| Err("GPU unavailable".into())).is_err());
+        assert!(export().0 > limited);
+    }
+
+    #[test]
+    fn two_shared_lanes_and_a_gpu_downgrade_each_charge_one_renderer() {
+        use super::{Arc, RendererMemory};
+        let ram = RendererMemory::default();
+        let frame = 1920 * 1080 * 16;
+        let free = Some(7 << 30);
+        for parallel in [false, true] {
+            let (_, lease) = ram
+                .reserve(frame, parallel.then_some(7 << 30), |pair| {
+                    assert_eq!(pair, parallel);
+                    Ok((if parallel { 1 } else { 2 }, Arc::new(())))
+                })
+                .unwrap();
+            let (lanes, _) = ram.reserve(frame, free, |pair| Ok((1 + usize::from(pair), Arc::new(())))).unwrap();
+            assert!(lanes > 1, "one active renderer leaves room for a pair");
+            drop(lease);
         }
     }
 

@@ -12,7 +12,7 @@ use std::io::BufReader;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
@@ -245,7 +245,7 @@ fn startup_reply<T>(hello: &mpsc::Receiver<T>, cancelled: &impl Fn() -> bool) ->
     Ok(reply)
 }
 
-fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool, reservation: Option<Lease>) -> Result<Session> {
+fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool, reservation: Arc<OnceLock<Lease>>) -> Result<Session> {
     if cancelled() {
         return Err("linked setup cancelled".into());
     }
@@ -254,8 +254,9 @@ fn launch(source: Source, host: Host, cancelled: &impl Fn() -> bool, reservation
     let process = match source {
         Source::Resident { open, adapter, project } => {
             std::thread::Builder::new().name("composition-renderer".into()).spawn(move || {
-                // Keep a second renderer charged even if its caller cancels
-                // while this worker is opening the scene.
+                // Drop after the renderer, whose caches can outlive the last
+                // image and queue callback. The first worker learns its charge
+                // after reporting the extent. A second is charged before open.
                 let _reservation = reservation;
                 let mut renderer = match open(&project, &adapter, host.device(), host.queue()) {
                     Ok(renderer) => renderer,
@@ -518,7 +519,7 @@ impl Client {
         if let [first, second] = clients.as_mut_slice() {
             // Give each producer its own trace series across repeated exports.
             host.timing = host.timing.map(|path| path.with_extension("parallel.jsonl"));
-            let worker = launch(other, host, &cancelled, Some(second.images.lease.clone()))?;
+            let worker = launch(other, host, &cancelled, Arc::new(OnceLock::from(second.images.lease.clone())))?;
             if worker.extent != first.extent {
                 return Err("composition dimensions changed between renderer opens".into());
             }
@@ -543,7 +544,8 @@ impl Client {
         if mode == Mode::ForegroundExport && !matches!(source, Source::Resident { .. }) {
             return Err("foreground export requires a resident renderer".into());
         }
-        let Session { process, jobs, extent, frames } = launch(source, host.clone(), &cancelled, None)?;
+        let reservation = Arc::new(OnceLock::new());
+        let Session { process, jobs, extent, frames } = launch(source, host.clone(), &cancelled, reservation.clone())?;
         let bytes = capacity(extent, &host.device.limits())?;
         let export = mode != Mode::Preview;
         // A composite uses two shares of 1.5 images each. The foreground
@@ -554,6 +556,9 @@ impl Client {
             (_, false) => (Layout::Parameters, bytes),
         };
         let (lanes, lease) = admit((bytes, share), export, double)?;
+        // Even a cancelled setup or a failed buffer allocation must keep the
+        // renderer's working memory charged through its asynchronous teardown.
+        reservation.set(lease.clone()).map_err(|_| "duplicate worker reservation")?;
         if lanes == 0 || lanes > 1 + usize::from(double) {
             return Err("invalid resource admission".into());
         }
@@ -745,6 +750,57 @@ impl Drop for Client {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn renderer_keeps_memory_charged_after_the_last_image_and_queue_callback() {
+        // The opener is a function pointer. Pass this test's teardown gate to
+        // the worker once, then synchronize only through the channels.
+        struct Gate {
+            closing: mpsc::Sender<()>,
+            resume: mpsc::Receiver<()>,
+        }
+        impl Drop for Gate {
+            fn drop(&mut self) {
+                let _ = self.closing.send(());
+                let _ = self.resume.recv();
+            }
+        }
+        static OPEN: std::sync::Mutex<Option<Gate>> = std::sync::Mutex::new(None);
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::NOOP;
+        desc.backend_options.noop.enable = true;
+        let instance = wgpu::Instance::new(desc);
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let (closing, started) = mpsc::channel();
+        let (resume, wait) = mpsc::channel();
+        *OPEN.lock().unwrap() = Some(Gate { closing, resume: wait });
+        let source = Source::Resident {
+            adapter,
+            project: PathBuf::new(),
+            open: |_, _, _, _| {
+                let gate = OPEN.lock().unwrap().take().unwrap();
+                let source: FrameSource = (
+                    [8, 8],
+                    Box::new(move |_, _, _| {
+                        let _keep = &gate;
+                        Ok(0)
+                    }),
+                );
+                Ok(Box::new(source))
+            },
+        };
+        let (charge, released) = mpsc::channel::<()>();
+        let host = Host::new(device.clone(), queue.clone());
+        let client = Client::connect(host, source, |_, _, _| Ok((1, Arc::new(charge)))).unwrap();
+        drop(client);
+        started.recv_timeout(Duration::from_secs(10)).unwrap();
+        queue.submit([]);
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        assert_eq!(released.try_recv(), Err(mpsc::TryRecvError::Empty), "the renderer still owns its caches");
+        resume.send(()).unwrap();
+        assert_eq!(released.recv_timeout(Duration::from_secs(10)), Err(mpsc::RecvTimeoutError::Disconnected));
+    }
 
     #[test]
     fn foreground_only_exposes_the_renderer_output_without_an_input_or_temporary_image() {
