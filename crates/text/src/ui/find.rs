@@ -111,7 +111,9 @@ craft_ui::words! {
         regex_reversed_range: "find.regexReversedRange" = "A range of a [ ] class must go up, as in [a-z]";
         regex_bad_escape: "find.regexBadEscape" = "A \\ must be followed by a character it can escape";
         regex_bad_group_name: "find.regexBadGroupName" = "A group name must be a word, used once";
-        regex_unsupported: "find.regexUnsupported" = "Back-references and look-around are not supported";
+        regex_unsupported: "find.regexUnsupported" = "This kind of expression is not supported";
+        regex_recursion: "find.regexRecursion" = "Recursion ((?R)) is not supported";
+        regex_too_complex: "find.regexTooComplex" = "The expression takes too long to search this text";
         regex_bad_flag: "find.regexBadFlag" = "This flag is not supported";
         regex_too_big: "find.regexTooBig" = "The expression is too big";
         regex_invalid: "find.regexInvalid" = "This is not a valid regular expression";
@@ -145,6 +147,8 @@ impl FindLabels {
                 RegexError::BadEscape => self.regex_bad_escape.as_str().to_owned(),
                 RegexError::BadGroupName => self.regex_bad_group_name.as_str().to_owned(),
                 RegexError::Unsupported => self.regex_unsupported.as_str().to_owned(),
+                RegexError::Recursion => self.regex_recursion.as_str().to_owned(),
+                RegexError::TooComplex => self.regex_too_complex.as_str().to_owned(),
                 RegexError::BadFlag => self.regex_bad_flag.as_str().to_owned(),
                 RegexError::TooBig => self.regex_too_big.as_str().to_owned(),
                 _ => self.regex_invalid.as_str().to_owned(),
