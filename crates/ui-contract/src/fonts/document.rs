@@ -381,7 +381,12 @@ impl DocumentFaces {
     {
         let name = Kind::Alone.family_name(key);
         match Self::known(ctx, &name) {
-            Known::Failed => FaceState::Unavailable,
+            Known::Failed => {
+                // A catalog rescan can make this key retryable without changing the view's
+                // props. Recheck on the next pass, without scheduling a repaint or a load.
+                frame::note_unsettled(ctx);
+                FaceState::Unavailable
+            }
             Known::Ready => Self::ready(ctx, &name),
             Known::Loading => {
                 // The asking view runs again in the next pass (its replay would hold the loading state) and keeps the
