@@ -17,6 +17,7 @@ use crate::runtime::env::Label;
 use crate::style::{ComponentStyle, FocusLook, GlyphRole, StyleColor, StyleCx};
 use craft_behavior::overlay::{Align, Side};
 use craft_behavior::{CursorIcon, HitLevel, HitPriority, IconId, Metrics, PartKey, PointerButton, PressPhase, Sense, Value};
+use craft_host::target::Os;
 use egui::{Pos2, Rect, Response, Vec2};
 use std::sync::Arc;
 
@@ -39,9 +40,10 @@ pub enum FlyoutReleaseAway {
 
 /// The face over the whole button.
 const FACE: PartKey = PartKey::new("face");
-/// Tool slots reveal their flyout after 150 ms, and a held second press is told from a click by
-/// the same deadline; other popup holds keep the shared default.
-const TOOL_HOLD: f64 = 0.15;
+/// Tool slots reveal their flyout after this long, and a held second press is told from a click by the same deadline;
+/// other popup holds keep the shared default. On Linux a touchpad tap with tap-to-drag on holds the button for 150-250 ms,
+/// so the deadline is 300 ms (as in GIMP) to keep a tap a click; elsewhere it is 150 ms.
+const TOOL_HOLD: f64 = if matches!(Os::current(), Os::Linux) { 0.3 } else { 0.15 };
 /// The corner mark: a press on it opens the flyout at once, and releasing over a row picks it.
 const MARK: PartKey = PartKey::new("mark");
 /// The tear-off bar's one part, over the whole bar.
