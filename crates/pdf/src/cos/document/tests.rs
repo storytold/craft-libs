@@ -2176,6 +2176,48 @@ fn revision_ends_split_incremental_updates() {
     assert!(old.get(ObjRef::new(1, 0)).as_dict().unwrap().get(b"Lang").is_none());
 }
 
+/// Prefix `body` with `n` bytes and rewrite its classic xref table so offsets count from byte 0
+/// of the result, not from `%PDF-`.
+fn with_absolute_xref_after_prefix(body: &[u8], n: usize) -> Vec<u8> {
+    let mut input = vec![b'#'; n];
+    input.extend_from_slice(body);
+    let xref = input.windows(6).rposition(|w| w == b"\nxref\n").unwrap() + 1;
+    let table: String = String::from_utf8_lossy(&input[xref..])
+        .lines()
+        .map(|line| match line.strip_suffix(" 00000 n ").and_then(|o| o.parse::<usize>().ok()) {
+            Some(o) => format!("{:010} 00000 n \n", o + n),
+            None if line.parse::<usize>().is_ok() => format!("{xref}\n"),
+            None => format!("{line}\n"),
+        })
+        .collect();
+    input.truncate(xref);
+    input.extend_from_slice(table.as_bytes());
+    input
+}
+
+/// A file with bytes before `%PDF-` whose xref offsets count from byte 0: `revision_ends` must
+/// still find each `%%EOF`. Searching from the header would start too late, or past the end.
+#[test]
+fn revision_ends_of_absolute_offsets_after_a_prefix() {
+    let body = build(&["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>"], "/Root 1 0 R");
+    let input = with_absolute_xref_after_prefix(&body, body.len());
+    let mut doc = Document::open(Arc::new(input.clone())).unwrap();
+    assert!(doc.repair_log().is_empty(), "{:?}", doc.repair_log());
+    assert!(!doc.revisions().iter().any(|r| r.header_relative));
+    assert_eq!(doc.revision_ends(), vec![input.len()]);
+
+    doc.update_dict(ObjRef::new(1, 0), |d| d.set(b"Lang".to_vec(), Object::String(crate::cos::PdfString::literal("en")))).unwrap();
+    let saved = crate::cos::write_incremental(&doc, &crate::cos::SaveOptions::default()).unwrap();
+    let back = Document::open(Arc::new(saved.clone())).unwrap();
+    assert!(back.repair_log().is_empty(), "{:?}", back.repair_log());
+    assert!(!back.revisions().iter().any(|r| r.header_relative));
+    let ends = back.revision_ends();
+    assert_eq!(ends.len(), 2, "{ends:?}");
+    assert!(ends[0] >= input.len() && ends[0] < saved.len() && ends[1] == saved.len(), "{ends:?} of {}", saved.len());
+    let old = Document::open(Arc::new(saved[..ends[0]].to_vec())).unwrap();
+    assert!(old.get(ObjRef::new(1, 0)).as_dict().unwrap().get(b"Lang").is_none());
+}
+
 /// qpdf's `xref-compressed-in-compressed.pdf` in miniature: object 3 is an object stream
 /// holding object 4, and the cross-reference stream says object 3 itself lives in stream 99.
 fn compressed_in_compressed_fixture() -> Document {
@@ -3077,7 +3119,7 @@ fn a_string_past_the_copy_budget_is_not_read() {
         "/Root 3 0 R",
     )))
     .unwrap();
-    doc.budget().unwrap().set_for_test(4);
+    doc.set_copy_limit_for_test(4).unwrap();
     assert_eq!(doc.get(ObjRef::new(1, 0)).as_string().map(|s| s.bytes.as_slice()), Some(b"hi".as_slice()));
     assert!(doc.get(ObjRef::new(2, 0)).as_string().is_none());
 }
@@ -3092,6 +3134,6 @@ fn an_exact_entry_charges_the_string_it_copies() {
     )))
     .unwrap();
     assert!(doc.xref_entry_is_exact(1));
-    doc.budget().unwrap().set_for_test(4);
+    doc.set_copy_limit_for_test(4).unwrap();
     assert!(!doc.xref_entry_is_exact(1));
 }

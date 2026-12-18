@@ -57,10 +57,26 @@ impl Document {
         self.header_offset
     }
 
-    /// The allowance for bytes copied out of this file ([`crate::cos::Budget`]). A poisoned
-    /// lock is an error.
-    pub fn budget(&self) -> Result<std::sync::MutexGuard<'_, crate::cos::Budget>, CosError> {
-        self.copy_budget.lock().map_err(|_| CosError::Poisoned)
+    /// Bytes still allowed to be copied out of this file ([`crate::cos::Budget`]). The lock is
+    /// taken and released here, so a later load cannot deadlock the thread. A poisoned lock is
+    /// an error.
+    ///
+    /// Holding the budget while loading an object is not possible:
+    ///
+    /// ```compile_fail
+    /// # let doc = craft_pdf::cos::Document::new_empty();
+    /// let _guard = doc.budget().unwrap();
+    /// let _ = doc.get(craft_pdf::cos::ObjRef::new(1, 0));
+    /// ```
+    pub fn copy_remaining(&self) -> Result<usize, CosError> {
+        Ok(self.copy_budget.lock().map_err(|_| CosError::Poisoned)?.remaining())
+    }
+
+    /// Sets the copy allowance for a test, then releases the lock. A poisoned lock is an error.
+    #[cfg(test)]
+    pub(crate) fn set_copy_limit_for_test(&self, limit: usize) -> Result<(), CosError> {
+        self.copy_budget.lock().map_err(|_| CosError::Poisoned)?.set_for_test(limit);
+        Ok(())
     }
 
     /// There is no cross-reference chain to append to: the index was rebuilt from object
@@ -79,7 +95,8 @@ impl Document {
         let d = &self.data[..];
         let mut ends: Vec<usize> = Vec::with_capacity(self.revisions.len());
         for r in self.revisions.iter() {
-            let Some(from) = super::reader::xref_pos(r.xref_offset, self.header_offset, d.len()) else { continue };
+            let shift = if r.header_relative { self.header_offset } else { 0 };
+            let Some(from) = super::reader::xref_pos(r.xref_offset, shift, d.len()) else { continue };
             let Some(at) = d[from..].windows(5).position(|w| w == b"%%EOF") else { continue };
             let mut end = from + at + 5;
             while end < d.len() && matches!(d[end], b'\r' | b'\n') && end - (from + at + 5) < 2 {
