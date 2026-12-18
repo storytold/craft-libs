@@ -1,6 +1,6 @@
 //! `Surface`: the pure shapes of a surface kind.
 
-use crate::style::{Corners, SurfaceEdge, SurfaceKind, SurfaceStyle, UiTokens, surface_style};
+use crate::style::{Corners, SurfaceEdge, SurfaceKind, SurfaceStyle, UiTokens, ring_width, surface_style};
 use craft_i18n::Direction;
 use egui::emath::GuiRounding as _;
 use egui::epaint::{Mesh, RectShape};
@@ -12,7 +12,8 @@ pub struct Surface;
 
 impl Surface {
     /// The shapes of `style` over `rect`, snapped to the pixel grid: shadow, fill, edge. `fill` replaces the
-    /// kind's fill (the state fill), so washes never stack. A bevel is whole physical pixels wide.
+    /// kind's fill (the state fill), so washes never stack. Each bevel ring is whole physical pixels wide, the inner
+    /// one inside the outer one.
     pub fn shapes(
         style: &SurfaceStyle,
         fill: Option<Color32>,
@@ -23,19 +24,29 @@ impl Surface {
     ) -> Vec<Shape> {
         let rect = rect.round_to_pixels(pixels_per_point);
         let radius = corners.apply(style.radius, direction);
-        let mut out = Vec::with_capacity(3);
+        let mut out = Vec::with_capacity(4);
         if let Some(shadow) = style.shadow {
             out.push(Shape::Rect(shadow.as_shape(rect, radius)));
         }
         let fill = fill.unwrap_or(style.fill);
         if fill != Color32::TRANSPARENT {
-            out.push(Shape::Rect(RectShape::filled(rect, radius, fill)));
+            // Under a bevel the fill starts inside the outer ring, so its soft round edge lies under the ring instead of
+            // past it: the ring's mesh has no soft edge to cover it.
+            let inset = match style.edge {
+                SurfaceEdge::Bevel { width, .. } => ring_width(width, pixels_per_point),
+                _ => 0.0,
+            };
+            out.push(Shape::Rect(RectShape::filled(rect.shrink(inset), shrink_radius(radius, inset), fill)));
         }
         match style.edge {
             SurfaceEdge::Border(stroke) => out.push(Shape::Rect(RectShape::stroke(rect, radius, stroke, StrokeKind::Inside))),
-            SurfaceEdge::Bevel { top_left, bottom_right, width } => {
-                let width = (width * pixels_per_point).round().max(1.0) / pixels_per_point;
-                out.push(Shape::mesh(bevel(rect, radius, width, top_left, bottom_right)));
+            SurfaceEdge::Bevel { outer, inner, width } => {
+                let width = ring_width(width, pixels_per_point);
+                out.push(Shape::mesh(bevel(rect, radius, width, outer.top_left, outer.bottom_right)));
+                if let Some(inner) = inner {
+                    let radius = shrink_radius(radius, width);
+                    out.push(Shape::mesh(bevel(rect.shrink(width), radius, width, inner.top_left, inner.bottom_right)));
+                }
             }
             _ => {}
         }
@@ -196,7 +207,13 @@ impl SurfaceSlot {
     }
 }
 
-/// The bevel inside `rect`: two strips between the outline and the outline inset by `width`, split at 45 degrees on
+/// `radius` of a rect shrunk by `inset` on every side, so the inner shape follows the outer one's curve.
+pub(crate) fn shrink_radius(radius: CornerRadius, inset: f32) -> CornerRadius {
+    let shrink = |r: u8| (f32::from(r) - inset).max(0.0).round() as u8;
+    CornerRadius { nw: shrink(radius.nw), ne: shrink(radius.ne), sw: shrink(radius.sw), se: shrink(radius.se) }
+}
+
+/// One bevel ring inside `rect`: two strips between the outline and the outline inset by `width`, split at 45 degrees on
 /// the top-right and bottom-left corners. Both outlines are sampled at the same angles, so square corners get
 /// mitred joins and round ones follow the radius.
 fn bevel(rect: Rect, radius: CornerRadius, width: f32, top_left: Color32, bottom_right: Color32) -> Mesh {

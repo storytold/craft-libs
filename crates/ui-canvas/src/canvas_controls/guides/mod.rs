@@ -94,6 +94,28 @@ impl GuideCommands {
     }
 }
 
+/// The selected guide: pure blue in both modes, whatever colour the guides have, so it stands apart from them
+/// (PhotoCraft's, photocraft#19592).
+const SELECTED_GUIDE: Rgba = Rgba::rgb(0x00, 0x00, 0xff);
+/// The line under the pointer while a guide is dragged, under [`GuideDragLine::Dark`]: dark grey in both modes
+/// (PhotoCraft's, photocraft#19591).
+const DARK_DRAG_LINE: Rgba = Rgba::rgb(0x33, 0x33, 0x33);
+/// The least contrast of the drag line's outline on the line, so the line reads over artwork and the pasteboard.
+const DRAG_OUTLINE_MIN: f64 = 4.5;
+
+/// The colour of the line that follows the pointer while a guide is dragged, app-wide. An app sets it once at its root
+/// (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum GuideDragLine {
+    /// Dark grey in every theme and mode, apart from any guide colour: PhotoCraft's.
+    #[default]
+    Dark,
+    /// The guides' own colour (`overlay.guide`), so the dragged guide looks as it will once dropped: FilmCraft's.
+    GuideColor,
+}
+
 /// The style of the guides.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -548,12 +570,16 @@ impl Component for Guides<'_> {
     fn style(cx: &StyleCx<'_>, _: GuidesStyleKey) -> GuideStyle {
         let tokens = cx.tokens;
         let focus = cx.focus_look();
+        let drag = match cx.env::<GuideDragLine>() {
+            GuideDragLine::GuideColor => tokens.color.overlay.guide,
+            _ => DARK_DRAG_LINE,
+        };
         GuideStyle {
             metrics: Metrics::new(),
             line: cx.color(tokens.color.overlay.guide),
-            selected: cx.color(tokens.color.overlay.guide_selected),
-            drag: cx.color(tokens.color.overlay.guide_drag),
-            drag_outline: cx.color(craft_theme::ensure_contrast(tokens.color.overlay.handle_fill, tokens.color.overlay.guide_drag, 4.5)),
+            selected: cx.color(SELECTED_GUIDE),
+            drag: cx.color(drag),
+            drag_outline: cx.color(craft_theme::ensure_contrast(tokens.color.overlay.handle_fill, drag, DRAG_OUTLINE_MIN)),
             focus,
             width: tokens.stroke.thin,
             key_width: tokens.stroke.medium,

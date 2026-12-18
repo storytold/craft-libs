@@ -51,6 +51,40 @@ fn a_press_arms_a_gated_taker_until_the_pointer_leaves() {
     assert_eq!(read.get(), (scroll, None), "once the pointer leaves, the panel takes it again");
 }
 
+/// A held press keeps the wheel wherever the pointer goes, until its release: a turn that comes after the release in
+/// the same pass goes by position, as one in a later pass does.
+#[trial]
+fn a_held_press_keeps_the_wheel_only_until_its_release_in_the_pass() {
+    let held = ProbeRoot::id("held_press");
+    let region = Id::unique("held_press_region");
+    let held_rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0));
+    let region_rect = Rect::from_min_size(Pos2::new(250.0, 0.0), Vec2::new(150.0, 400.0));
+    let probe = ProbeRoot::new("held_press", held_rect, Sense::CLICK | Sense::DRAG);
+    let read = Cell::new((None, None));
+    let mut show_frame = |ui: &mut Ui| {
+        show(ui, std::slice::from_ref(&probe));
+        register(ui.ctx(), WheelTaker::new(held, held_rect).vertical(true));
+        register(ui.ctx(), WheelTaker::new(region, region_rect).vertical(true).scrolls(true));
+        read.set((take(ui.ctx(), held), take(ui.ctx(), region)));
+    };
+    let (on_held, beside) = (held_rect.center(), region_rect.center());
+    let scroll = Some(Vec2::new(0.0, -30.0));
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show_frame);
+    let mut turn = |last: Vec<Event>| {
+        frames.advance(GESTURE_GAP);
+        frames.frame(vec![pointer::moved(on_held)], &mut show_frame);
+        frames.frame(vec![pointer::press(on_held)], &mut show_frame);
+        frames.frame(vec![pointer::moved(beside)], &mut show_frame);
+        frames.frame(last, &mut show_frame);
+        read.get()
+    };
+    let before = turn(vec![pointer::wheel(-30.0), pointer::release(beside)]);
+    assert_eq!(before, (scroll, None), "a turn before the release is the held press's, away from it");
+    let after = turn(vec![pointer::release(beside), pointer::wheel(-30.0)]);
+    assert_eq!(after, (None, scroll), "a turn after the release goes to what the pointer is over");
+}
+
 /// A leaf over a `u8` binding the wheel steps: a bound value control that declares the wheel in its sense.
 #[derive(craft_ui::contract::Component)]
 struct Stepped<'a> {

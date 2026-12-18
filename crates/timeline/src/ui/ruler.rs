@@ -806,9 +806,9 @@ impl Component for TimelineRuler<'_> {
             shade: cx.color(c.state.selected),
             // a video editor's work-area bar is a quiet grey with brighter ends (its dim text over its text)
             bar: cx.color(if video { c.text.faint } else { c.text.muted }),
-            cap: cx.color(if video { c.text.normal } else { c.accent.solid }),
+            cap: cx.color(if video { c.text.normal } else { c.accent.indicator }),
             bracket: cx.color(c.text.muted),
-            head: cx.color(if video { c.line.focus } else { c.accent.solid }),
+            head: cx.color(if video { c.line.focus } else { c.accent.indicator }),
             rendered: cx.color(c.data.green),
             real_time: cx.color(c.data.yellow),
             needs_render: cx.color(c.data.red),

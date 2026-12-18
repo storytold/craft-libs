@@ -1156,7 +1156,7 @@ pub(crate) mod memo_tests {
     fn tokens() -> UiTokens {
         let appearance =
             Appearance { mode: Mode::Dark, contrast: Contrast::Standard, size: Size::Compact, text_size: TextSize::Small, reduced_motion: false };
-        UiTokens::new(Arc::new(resolve(&builtins()[0], appearance, None).tokens), Contrast::Standard, Size::Compact)
+        UiTokens::new(Arc::new(resolve(&builtins()[0], appearance, None).tokens), Mode::Dark, Contrast::Standard, Size::Compact)
     }
 
     fn env(tokens: &UiTokens) -> TextEnv<'_> {
@@ -1346,12 +1346,12 @@ pub(crate) mod memo_tests {
                 assert_eq!(entries(ctx), before + 1);
             }
             let mut changed_tokens = (**tokens.tokens()).clone();
-            let equal_tokens = UiTokens::new(Arc::new(changed_tokens.clone()), Contrast::Standard, Size::Compact);
+            let equal_tokens = UiTokens::new(Arc::new(changed_tokens.clone()), Mode::Dark, Contrast::Standard, Size::Compact);
             let equal_env = TextEnv { tokens: &equal_tokens, ..env };
             let equal_key = run.layout_key(ctx, &equal_env, 80.0);
             with_memo(ctx, |memo| assert!(memo.get(&equal_key).is_some(), "equal token values from distinct Arcs may reuse the entry"));
             changed_tokens.color.text.muted = craft_theme::Rgba([12, 34, 56, 255]);
-            let changed_tokens = UiTokens::new(Arc::new(changed_tokens), Contrast::Standard, Size::Compact);
+            let changed_tokens = UiTokens::new(Arc::new(changed_tokens), Mode::Dark, Contrast::Standard, Size::Compact);
             let styled = TextEnv { tokens: &changed_tokens, ..env };
             let mut collision = run.layout_key(ctx, &styled, 80.0);
             collision.tokens = tokens.key();
