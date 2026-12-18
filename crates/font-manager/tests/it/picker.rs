@@ -18,7 +18,7 @@ use craft_ui::buttons::{Button, ControlPlace, PushButtonLook};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Show as _};
 use craft_ui::fonts::FontRef;
-use craft_ui::runtime::env::{Label, with_env};
+use craft_ui::runtime::env::{Label, RootEnv, with_env};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::focus::AccessActionKind;
 use craft_ui::testing::pointer::{moved, secondary, wheel_lines};
@@ -1300,6 +1300,31 @@ fn samples_on_white_also_put_a_host_rows_sample_on_a_white_paper() {
     let host = || vec![vec![HostFontRow::face("document", "Document Sans", Some(FontRef::proportional()))]];
     assert_eq!(white_papers(true, host()), white_papers(true, Vec::new()) + 1, "the host face row's sample sits on a white paper too");
     assert_eq!(white_papers(false, host()), 0, "without the setting no sample paper is white");
+}
+
+/// A Small preview row is at least the caption line high, so the band where a sample shows its "Unavailable" note lies
+/// whole inside the row in sizes whose caption line is taller than the row. Where the caption line fits, the row keeps
+/// its height.
+#[trial]
+fn a_small_preview_row_holds_a_caption_line_taller_than_the_row() {
+    let shown = |sizes: &[u8]| {
+        let mut settings = FontPickerSettings::default();
+        settings.preview = FontPreviewSize::Small;
+        let (mut fx, _) = rig_with(catalog_of(&[INTER_REGULAR]), vec![], settings, None);
+        let mut root = RootEnv::default();
+        root.sizes = Arc::new(craft_theme::AppSizes::parse(sizes).expect("the sizes parse"));
+        fx.root(root).settle();
+        open(&mut fx);
+        let row = fx.by_label("Inter").expect("the Inter row").rect;
+        let sample = fx.by_label("Inter: Sample").expect("the row's sample").rect;
+        (row, sample)
+    };
+    let (row, sample) = shown(br#"{"all":{"typography.caption.line_height":48}}"#);
+    assert!(sample.height() >= 47.5, "the sample's band holds the 48-point caption line: {sample:?} in {row:?}");
+    assert!(row.expand(0.5).contains_rect(sample), "the band lies whole inside its row: {sample:?} in {row:?}");
+    let (plain, _) = shown(br#"{"all":{}}"#);
+    let (short, _) = shown(br#"{"all":{"typography.caption.size":8,"typography.caption.line_height":8}}"#);
+    assert_eq!(plain.height(), short.height(), "a caption line the row already holds leaves the row's height alone");
 }
 
 /// A picker as the character controls host it: a given value, the filters (so the class column shows beside the

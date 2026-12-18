@@ -1556,7 +1556,7 @@ pub struct FontPickerStyle {
     warning: Stateful<StyleColor>,
     /// The list's sample height and family row height at each preview size, in the order of [`FontPreviewSize`], none
     /// first: the thumbnail sides (`size.thumb.*`, Extra Large and Huge in steps of the large one) and the height of a
-    /// list row holding one.
+    /// list row holding one, at least the caption line that a sample's "Unavailable" note takes.
     pub(crate) samples: [Sample; 6],
     /// The width of the list's name column: [`NAME_SAMPLE`] in a row's text, the names the field holds, with the
     /// disclosure, the check and the format badge around it.
@@ -1627,13 +1627,17 @@ impl Component for FontPicker<'_> {
             let side = large.side * steps;
             Sample { side, row: large.row + (side - large.side) }
         };
+        // A row with a sample is at least the caption line high: the line of the sample's "Unavailable" note
+        // (`FontSample`), which the row would otherwise clip in a theme whose caption line is taller than the row.
+        let note_line = cx.tokens.typography.get(craft_theme::TypeRole::Caption).line_height;
+        let holds_note = |sample: Sample| Sample { row: sample.row.max(note_line), ..sample };
         let samples = [
             sample(ThumbSize::None, 0.0),
-            sample(ThumbSize::Small, thumb.sm),
-            sample(ThumbSize::Medium, thumb.md),
-            large,
-            past_large(EXTRA_LARGE_SAMPLE),
-            past_large(HUGE_SAMPLE),
+            holds_note(sample(ThumbSize::Small, thumb.sm)),
+            holds_note(sample(ThumbSize::Medium, thumb.md)),
+            holds_note(large),
+            holds_note(past_large(EXTRA_LARGE_SAMPLE)),
+            holds_note(past_large(HUGE_SAMPLE)),
         ];
         let warning = Stateful::new(warn).off(States::new(warn, warn, warn, off));
         let control = cx.control();
