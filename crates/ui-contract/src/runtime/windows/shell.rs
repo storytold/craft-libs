@@ -15,6 +15,14 @@ pub(crate) fn base_shell(ctx: &Context) -> ShellInfo {
     shared(ctx, |shared| shared.shell.clone()).unwrap_or_default()
 }
 
+/// Whether the context holds a shell that was set (installed, or given an OS or chrome by a trial) rather than the one
+/// the host machine reports. A test run on a Mac or Windows host without one has the host's pointer hold, which its
+/// fake pointer events cannot drive.
+#[cfg(feature = "testing")]
+pub(crate) fn has_set_shell(ctx: &Context) -> bool {
+    shared(ctx, |shared| shared.shell.is_some())
+}
+
 /// The app id the app installed, which every OS window carries; empty when it set none.
 pub(crate) fn app_id(ctx: &Context) -> String {
     shared(ctx, |shared| shared.app_id.clone())

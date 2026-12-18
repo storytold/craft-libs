@@ -27,7 +27,13 @@ pub fn hold_pointer(ctx: &Context) {
     if !measure::effect(ctx, "pointer_hold::hold_pointer") {
         return;
     }
-    let hold = PointerHold::of(&windows::base_shell(ctx));
+    let shell = windows::base_shell(ctx);
+    // A trial that set no shell has the machine's own: the pointer events it sends are the hand's moves, which only
+    // the put-back hold reads the way every host does, so it runs the same on every OS.
+    #[cfg(feature = "testing")]
+    let hold = if windows::has_set_shell(ctx) { PointerHold::of(&shell) } else { PointerHold::PutBack };
+    #[cfg(not(feature = "testing"))]
+    let hold = PointerHold::of(&shell);
     if hold == PointerHold::Free {
         return;
     }
