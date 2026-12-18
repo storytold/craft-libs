@@ -155,11 +155,15 @@ fn layers_panel_mask_slot(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 }
 
 /// The solo marks: "Scratches" soloed, its row outlined and its eye in the warning tone, and "Rust"'s mask the view,
-/// its thumbnail outlined. Alt and Alt+Shift on an eye are the host's (`EyeAlt::Host`): the readout shows the cell click.
+/// its thumbnail outlined. Alt and Alt+Shift on an eye are the host's (`EyeAlt::Host`): the readout shows the cell click,
+/// and each eye's tooltip tells them (`eye_tooltip`).
 #[story(LayersPanel<'static, FakeLayers>, covers = [], drive = Drive::Never)]
 fn layers_panel_solo_marks(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let tree = FakeLayers::stacks();
-    let shown = LayersPanel::new(&Tracked::new(tree)).eye_alt(EyeAlt::Host).show(ui);
+    let shown = LayersPanel::new(&Tracked::new(tree))
+        .eye_alt(EyeAlt::Host)
+        .eye_tooltip("Show or hide the layer\nAlt+click: show only this layer. Alt+Shift+click: without its mask.")
+        .show(ui);
     with_readout(data, shown)
 }
 

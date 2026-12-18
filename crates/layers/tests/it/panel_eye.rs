@@ -169,3 +169,70 @@ fn with_eye_alt_host_alt_and_alt_shift_on_an_eye_report_cell_clicks_and_toggle_n
     );
     assert!(cell_clicks(&own[0]).is_empty(), "and reports no cell click: {:?}", own[0]);
 }
+
+/// The tooltip a resting pointer shows on the eye of "Shown", over a panel given `tooltip` as its eyes' tooltip.
+fn eye_tooltip_shown(tooltip: Option<&'static str>) -> bool {
+    let mut tree = FakeLayers::default();
+    tree.add(None, LayerInfo::new("Shown", LayerKind::Pixel), false);
+    let tree = Tracked::new(tree);
+    let mut fixture = Fixture::new(move |ui| {
+        let panel = LayersPanel::new(&tree).eye_alt(EyeAlt::Host);
+        let panel = match tooltip {
+            Some(tooltip) => panel.eye_tooltip(tooltip),
+            None => panel,
+        };
+        let _ = panel.show(ui);
+    });
+    fixture.room(Vec2::new(420.0, 560.0));
+    fixture.settle();
+    let eye = fixture.by_label("Visibility Shown").unwrap_or_else(|| panic!("no eye box for Shown")).rect.center();
+    fixture.frame(vec![pointer::moved(eye)]).idle(1);
+    // Past the tooltip delay
+    fixture.advance(1.0).idle(2);
+    fixture.by_label(EYE_TIP).is_some()
+}
+
+const EYE_TIP: &str = "Alt+click: show only this layer";
+
+/// A host whose Alt clicks on an eye do its own thing (`EyeAlt::Host`) says so in the eye's tooltip (`eye_tooltip`),
+/// as TextureCraft's eye said "Alt+click: show only this layer" (texturecraft#1326); a panel given none shows none.
+#[trial]
+fn an_eye_shows_the_hosts_tooltip_on_hover() {
+    assert!(eye_tooltip_shown(Some(EYE_TIP)), "the host's eye tooltip shows on a resting pointer");
+    assert!(!eye_tooltip_shown(None), "no eye tooltip without one");
+}
+
+/// The text of the tooltip a resting pointer shows on the eye of "Shown", over a panel that gives its eyes
+/// `EYE_TIP` and a visibility key.
+fn eye_tooltip_with_key() -> Option<String> {
+    let mut tree = FakeLayers::default();
+    tree.add(None, LayerInfo::new("Shown", LayerKind::Pixel), false);
+    let tree = Tracked::new(tree);
+    let key = craft_keymap::Chord::new(craft_keymap::Mods::CMD, craft_keymap::Key::Comma);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = LayersPanel::new(&tree).eye_alt(EyeAlt::Host).visibility_key(key).eye_tooltip(EYE_TIP).show(ui);
+    });
+    fixture.room(Vec2::new(420.0, 560.0));
+    fixture.settle();
+    let eye = fixture.by_label("Visibility Shown").unwrap_or_else(|| panic!("no eye box for Shown")).rect.center();
+    fixture.frame(vec![pointer::moved(eye)]).idle(1);
+    // Past the tooltip delay
+    fixture.advance(1.0).idle(2);
+    let tree = fixture.tree();
+    tree.keys().into_iter().filter_map(|key| tree.name_of(key)).find(|name| name.contains(EYE_TIP)).map(str::to_owned)
+}
+
+/// With a visibility key, the key's chord joins the eye's own action in its tooltip, apart from the host's Alt-click
+/// hint, which the key does not do.
+#[trial]
+fn an_eye_tooltip_keeps_the_visibility_key_apart_from_the_hosts_hint() {
+    let tip = eye_tooltip_with_key().unwrap_or_else(|| panic!("the host's eye tooltip shows on a resting pointer"));
+    // The tooltip's node joins its lines into one name.
+    let (own, hint) = tip.split_once(EYE_TIP).unwrap_or_else(|| panic!("the host's hint is in the tooltip: {tip:?}"));
+    assert!(hint.trim().is_empty(), "nothing, the chord least of all, follows the host's hint: {tip:?}");
+    let own = own.trim();
+    assert!(
+        own.starts_with("Visibility Shown") && own.len() > "Visibility Shown".len(),
+        "the eye's own action, before the hint, carries the chord: {tip:?}"
+    );
+}

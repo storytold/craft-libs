@@ -868,3 +868,93 @@ fn a_child_field_steps_in_and_keeps_the_control_column() {
     assert_eq!(boxes.len(), 2, "both check boxes");
     assert!(boxes[1] > boxes[0] + 0.5, "the child's check box steps in with its label: {boxes:?}");
 }
+
+/// The tooltip of the info icon at a check box row's end.
+const ROW_TIP: &str = "Splits every face with more than three corners into triangles";
+
+/// Whether resting on the info icon at the end of a check box row shows its tooltip, with the row shown among the
+/// radios of a group (`in_group`, an option under its choice as TextureCraft's Mesh Export Options has it) or on its own.
+fn row_icon_tip_shows(in_group: bool) -> bool {
+    use craft_behavior::IconId;
+    use craft_ui::choice::{Checkbox, Radio, RadioGroup};
+    use craft_ui::contract::FieldLayout;
+    use craft_ui::display::Icon;
+    use craft_ui::primitives::IconSpec;
+    use craft_ui::testing::pointer;
+
+    let mut fixture = Fixture::new(move |ui| {
+        let row = |ui: &mut egui::Ui| {
+            Field::new("Apply triangulation")
+                .layout(FieldLayout::After)
+                .trailing(|ui, _| {
+                    Icon::new(IconSpec::svg(IconId::new("info"))).label("About Apply triangulation").tooltip(TooltipSpec::new(ROW_TIP)).show(ui);
+                })
+                .show(ui, |ui, _| {
+                    Checkbox::new(Bind::given(true)).show(ui);
+                });
+        };
+        if in_group {
+            RadioGroup::new("Mode", Bind::given(1_u8)).show(ui, |ui, _| {
+                Radio::new(1_u8).label("Without").show(ui);
+                row(ui);
+                Radio::new(2_u8).label("With").show(ui);
+            });
+        } else {
+            row(ui);
+        }
+    });
+    fixture.settle();
+    let icon = fixture.by_label("About Apply triangulation").unwrap_or_else(|| panic!("the info icon")).rect.center();
+    fixture.frame(vec![pointer::moved(icon)]).idle(1);
+    // Past the tooltip delay
+    fixture.advance(1.0).idle(2);
+    fixture.by_label(ROW_TIP).is_some()
+}
+
+/// The info icon at the end of an option row explains it on hover, also where the row stands among a group's radios
+/// (texturecraft#1326: Mesh Export Options' info icons showed nothing).
+#[trial]
+fn an_info_icon_in_a_radio_groups_body_shows_its_tooltip() {
+    assert!(row_icon_tip_shows(false), "on its own");
+    assert!(row_icon_tip_shows(true), "among a group's radios");
+}
+
+/// The rich tooltip content of the text among a group's radios.
+const RICH_TIP: &str = "Every face becomes triangles before export";
+
+/// Whether resting on a text that shows rich tooltip content (`show_with_tip`) and no tooltip of its own shows that
+/// content, with the text among the radios of a group (`in_group`) or on its own.
+fn rich_tip_shows(in_group: bool) -> bool {
+    use craft_ui::choice::{Radio, RadioGroup};
+    use craft_ui::testing::pointer;
+
+    let mut fixture = Fixture::new(move |ui| {
+        let text = |ui: &mut egui::Ui| {
+            Text::new("Triangulated").show_with_tip(ui, |ui| {
+                ui.label(RICH_TIP);
+            });
+        };
+        if in_group {
+            RadioGroup::new("Mode", Bind::given(1_u8)).show(ui, |ui, _| {
+                Radio::new(1_u8).label("Without").show(ui);
+                text(ui);
+                Radio::new(2_u8).label("With").show(ui);
+            });
+        } else {
+            text(ui);
+        }
+    });
+    fixture.settle();
+    let text = fixture.by_label("Triangulated").unwrap_or_else(|| panic!("the text")).rect.center();
+    fixture.frame(vec![pointer::moved(text)]).idle(1);
+    // Past the tooltip delay
+    fixture.advance(1.0).idle(2);
+    fixture.texts().iter().any(|run| run.text == RICH_TIP)
+}
+
+/// Rich tooltip content shows on hover also where its component stands among a group's radios and senses nothing else.
+#[trial]
+fn rich_tooltip_content_in_a_radio_groups_body_shows() {
+    assert!(rich_tip_shows(false), "on its own");
+    assert!(rich_tip_shows(true), "among a group's radios");
+}
