@@ -422,6 +422,21 @@ impl<'a> Menu<'a> {
         })
     }
 
+    /// Which side of its anchor the menu prefers to hang on, instead of below it: `Side::Above` puts a context menu a
+    /// right click opened with its bottom edge at the pointer, flush with no gap, so it opens upward. A context menu
+    /// covers its anchor, the pointer, so it flips to the other side only when that side holds the whole menu;
+    /// otherwise it keeps the requested side, even if the other side is larger, and slides over the pointer. The
+    /// window keeps the menu inside it, which can also shift it sideways.
+    #[must_use]
+    pub fn side(self, side: Side) -> Self {
+        self.with_layer(|mut overlay| {
+            if let Place::Anchored { side: at, .. } = &mut overlay.place {
+                *at = side;
+            }
+            overlay
+        })
+    }
+
     /// A row that opens a submenu showing the rows of `body`, for use inside a menu body. The menu level holds which
     /// submenu row is open, so resting on a second submenu row closes the first.
     pub fn submenu_row(ui: &mut Ui, label: impl Into<Label>, body: impl FnMut(&mut Ui, &mut BodyCx<'_>)) -> MenuItemOutput {

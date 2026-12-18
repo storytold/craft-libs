@@ -207,6 +207,8 @@ pub struct TransformSession<W = ()> {
     last_nudge: Option<f64>,
     /// See [`revision`](Self::revision).
     revision: u64,
+    /// Whether [`menu`](Self::menu) lists the placement menu instead of the mode menu.
+    placement_menu: bool,
 }
 
 impl<W: TransformWarp> TransformSession<W> {
@@ -233,6 +235,7 @@ impl<W: TransformWarp> TransformSession<W> {
             nudge_pause: None,
             last_nudge: None,
             revision: 0,
+            placement_menu: false,
         }
     }
 
@@ -262,6 +265,21 @@ impl<W: TransformWarp> TransformSession<W> {
     pub fn nudge_pause(mut self, seconds: Option<f64>) -> Self {
         self.nudge_pause = seconds;
         self
+    }
+
+    /// Whether the box's right-click menu is the placement menu (on) or the mode menu (off, the default): the
+    /// menu an app shows while it places content it can still take back, such as an embedded smart object, with
+    /// Place and Cancel on top. See [`menu`](Self::menu) for its rows; the overlay prefers to open it upward from the
+    /// pointer and reports Place as [`ApplyBy::Menu`](super::ApplyBy::Menu) and Cancel as a discard.
+    #[must_use]
+    pub fn placement_menu(mut self, on: bool) -> Self {
+        self.placement_menu = on;
+        self
+    }
+
+    /// Whether the session shows the placement menu ([`placement_menu`](Self::placement_menu)).
+    pub fn has_placement_menu(&self) -> bool {
+        self.placement_menu
     }
 
     /// The source frame: the one the session opened on, or the open warp's own ([`TransformWarp::frame`]).
@@ -533,23 +551,64 @@ impl<W: TransformWarp> TransformSession<W> {
     /// `allow.distort == false`), Warp when the content refuses it (`allow.warp == false`) and every
     /// preset in the Warp phase are disabled. Puppet Warp and Content-Aware Scale rows are the app's to
     /// add, after Warp, with [`TransformOverlay::menu_rows`](super::TransformOverlay::menu_rows).
+    ///
+    /// With the [placement menu](Self::placement_menu) on, the rows are instead: Place, Cancel, a separator, Scale,
+    /// Rotate, Skew, Perspective, Distort, a separator, Rotate Object, a separator, the three rotations, a separator,
+    /// Warp, Split Warp Horizontally, Split Warp Vertically, Split Warp Crosswise, Remove Warp Split, a separator,
+    /// Convert Warp Anchor Point, a separator, Toggle Guides, a separator, Flip Horizontal, Flip Vertical. It has no
+    /// Free Transform row. The modes, Warp and the presets follow the mode menu's rules. The three Split Warp rows
+    /// and Toggle Guides are enabled only in the Warp phase, where the app runs them; Rotate Object, Remove Warp Split
+    /// and Convert Warp Anchor Point are always disabled. Place and Cancel are always enabled.
     pub fn menu(&self, words: &TransformMenuWords) -> Vec<Entry<TransformChoice>> {
         // pc: crates/ui-egui/src/canvas/canvas_tool_menu.rs:75 (`TRANSFORM_MENU`).
         let warping = self.phase() == TransformPhase::Warp;
         let allow = self.allow;
-        let mode = |label: &Label, mode: TransformMode, allowed: bool, checked: bool| {
-            Entry::new(TransformChoice::Mode(mode), label.clone()).checked(checked && !warping).enabled(allowed)
+        let mode = |label: &Label, mode: TransformMode, allowed: bool| {
+            Entry::new(TransformChoice::Mode(mode), label.clone()).checked(self.mode == mode && !warping).enabled(allowed)
         };
-        let free = self.mode == TransformMode::Free;
         let preset = |label: &Label, preset: TransformPreset| Entry::new(TransformChoice::Preset(preset), label.clone()).enabled(!warping);
+        let warp = Entry::new(TransformChoice::Warp, words.warp.clone()).checked(warping).enabled(allow.warp);
+        if self.placement_menu {
+            // The measured placement menu of an embedded smart object (storytold/photocraft#16732).
+            let row = |label: &Label, choice: TransformChoice, enabled: bool| Entry::new(choice, label.clone()).enabled(enabled);
+            return vec![
+                row(&words.place, TransformChoice::Place, true),
+                row(&words.cancel, TransformChoice::Cancel, true),
+                Entry::separator(),
+                mode(&words.scale, TransformMode::Scale, true),
+                mode(&words.rotate, TransformMode::Rotate, allow.rotate),
+                mode(&words.skew, TransformMode::Skew, allow.skew),
+                mode(&words.perspective, TransformMode::Perspective, allow.distort),
+                mode(&words.distort, TransformMode::Distort, allow.distort),
+                Entry::separator(),
+                row(&words.rotate_object, TransformChoice::RotateObject, false),
+                Entry::separator(),
+                preset(&words.rotate_180, TransformPreset::Rotate180),
+                preset(&words.rotate_90_clockwise, TransformPreset::Rotate90Clockwise),
+                preset(&words.rotate_90_counter_clockwise, TransformPreset::Rotate90CounterClockwise),
+                Entry::separator(),
+                warp,
+                row(&words.split_warp_horizontally, TransformChoice::SplitWarpHorizontally, warping),
+                row(&words.split_warp_vertically, TransformChoice::SplitWarpVertically, warping),
+                row(&words.split_warp_crosswise, TransformChoice::SplitWarpCrosswise, warping),
+                row(&words.remove_warp_split, TransformChoice::RemoveWarpSplit, false),
+                Entry::separator(),
+                row(&words.convert_warp_anchor_point, TransformChoice::ConvertWarpAnchorPoint, false),
+                Entry::separator(),
+                row(&words.toggle_guides, TransformChoice::ToggleGuides, warping),
+                Entry::separator(),
+                preset(&words.flip_horizontal, TransformPreset::FlipHorizontal),
+                preset(&words.flip_vertical, TransformPreset::FlipVertical),
+            ];
+        }
         vec![
-            mode(&words.free_transform, TransformMode::Free, true, free),
-            mode(&words.scale, TransformMode::Scale, true, self.mode == TransformMode::Scale),
-            mode(&words.rotate, TransformMode::Rotate, allow.rotate, self.mode == TransformMode::Rotate),
-            mode(&words.skew, TransformMode::Skew, allow.skew, self.mode == TransformMode::Skew),
-            mode(&words.distort, TransformMode::Distort, allow.distort, self.mode == TransformMode::Distort),
-            mode(&words.perspective, TransformMode::Perspective, allow.distort, self.mode == TransformMode::Perspective),
-            Entry::new(TransformChoice::Warp, words.warp.clone()).checked(warping).enabled(allow.warp),
+            mode(&words.free_transform, TransformMode::Free, true),
+            mode(&words.scale, TransformMode::Scale, true),
+            mode(&words.rotate, TransformMode::Rotate, allow.rotate),
+            mode(&words.skew, TransformMode::Skew, allow.skew),
+            mode(&words.distort, TransformMode::Distort, allow.distort),
+            mode(&words.perspective, TransformMode::Perspective, allow.distort),
+            warp,
             Entry::separator(),
             preset(&words.rotate_180, TransformPreset::Rotate180),
             preset(&words.rotate_90_clockwise, TransformPreset::Rotate90Clockwise),

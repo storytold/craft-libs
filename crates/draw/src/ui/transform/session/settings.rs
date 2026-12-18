@@ -96,6 +96,25 @@ pub enum TransformChoice {
     Preset(TransformPreset),
     /// The app's menu row at this index in [`TransformOverlay::menu_rows`](super::super::TransformOverlay::menu_rows).
     Row(usize),
+    /// The placement menu's Place: the app commits the session, as for Enter. The overlay reports it as
+    /// [`ApplyBy::Menu`](super::super::ApplyBy::Menu).
+    Place,
+    /// The placement menu's Cancel: the app discards the session, as for Escape. The overlay reports it as a discard.
+    Cancel,
+    /// The placement menu's Rotate Object; always disabled.
+    RotateObject,
+    /// The placement menu's Split Warp Horizontally: enabled in the Warp phase, where the app splits its warp.
+    SplitWarpHorizontally,
+    /// The placement menu's Split Warp Vertically: enabled in the Warp phase, where the app splits its warp.
+    SplitWarpVertically,
+    /// The placement menu's Split Warp Crosswise: enabled in the Warp phase, where the app splits its warp.
+    SplitWarpCrosswise,
+    /// The placement menu's Remove Warp Split; always disabled.
+    RemoveWarpSplit,
+    /// The placement menu's Convert Warp Anchor Point; always disabled.
+    ConvertWarpAnchorPoint,
+    /// The placement menu's Toggle Guides: enabled in the Warp phase, where the app shows or hides its warp's guides.
+    ToggleGuides,
 }
 
 /// Free Transform's persisted section: the app keeps it with its preferences. Unknown fields are
@@ -183,5 +202,14 @@ craft_ui::words! {
         rotate_90_counter_clockwise: "transformMenu.rotate90CounterClockwise" = "Rotate 90° Counter Clockwise";
         flip_horizontal: "transformMenu.flipHorizontal" = "Flip Horizontal";
         flip_vertical: "transformMenu.flipVertical" = "Flip Vertical";
+        place: "transformMenu.place" = "Place";
+        cancel: "transformMenu.cancel" = "Cancel";
+        rotate_object: "transformMenu.rotateObject" = "Rotate Object";
+        split_warp_horizontally: "transformMenu.splitWarpHorizontally" = "Split Warp Horizontally";
+        split_warp_vertically: "transformMenu.splitWarpVertically" = "Split Warp Vertically";
+        split_warp_crosswise: "transformMenu.splitWarpCrosswise" = "Split Warp Crosswise";
+        remove_warp_split: "transformMenu.removeWarpSplit" = "Remove Warp Split";
+        convert_warp_anchor_point: "transformMenu.convertWarpAnchorPoint" = "Convert Warp Anchor Point";
+        toggle_guides: "transformMenu.toggleGuides" = "Toggle Guides";
     }
 }
