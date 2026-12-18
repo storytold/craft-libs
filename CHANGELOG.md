@@ -4,6 +4,14 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: a Pathfinder call that tells a refusal from an empty result
+
+- New `try_pathfinder_checked(op, shapes, precision)` gives what `pathfinder_with` gives, or why it gave nothing:
+  `PathOpsError::NonFinite` for a coordinate that is not finite, `TooComplex` past the `Limits` (or, for Divide with
+  open paths, past the Shape Builder's map caps, where `pathfinder_with` falls back to the filled areas), and the
+  sweep's other errors. An empty `Ok` is a result: the shapes have no area in common, or nothing is left.
+  `pathfinder_with` and `try_pathfinder_with` are unchanged.
+
 ### craft-pathops: limits of work for every sweep
 
 - New `Limits` holds how much one operation may sweep: `sweep_work` units of work (`MAX_SWEEP_WORK` by default),

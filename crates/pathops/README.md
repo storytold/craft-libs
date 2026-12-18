@@ -32,6 +32,7 @@ Output contours are simple and consistently oriented: outer contours and holes w
 pub struct Shape { pub path: PathData, pub rule: FillRule, pub key: u64 } // key = paint identity
 pub enum PathfinderOp { Unite, MinusFront, Intersect, Exclude, Divide, Trim, Merge, Crop, Outline, MinusBack }
 pub fn pathfinder(op: PathfinderOp, shapes: &[Shape] /* back → front */) -> Vec<Shape>;
+pub fn try_pathfinder_checked(op: PathfinderOp, shapes: &[Shape], precision: f64) -> Result<Vec<Shape>, PathOpsError>;
 
 pub struct Region { pub path: PathData, pub sources: Vec<usize> }
 pub fn regions(shapes: &[Shape]) -> Vec<Region>;            // all faces of the arrangement
@@ -106,7 +107,8 @@ Every boolean, Pathfinder operation, region map and normalization goes through o
 (`try_boolean`, `try_normalize`, `try_unite_all`, …) refuse input it can't sweep with a [`PathOpsError`](src/lib.rs)
 rather than answering with part of the art missing. The others have no error to return: `boolean`, `normalize` and
 `area` answer an empty path or 0, and `unite_all` leaves a refused input out of the union, or answers an empty path
-when the inputs together are refused.
+when the inputs together are refused. `pathfinder` and `pathfinder_with` answer no shapes;
+`try_pathfinder_checked` tells that refusal from an empty result.
 
 - `NonFinite`: a coordinate is NaN or infinite.
 - `Degenerate`: the coordinates are so large that the sweep's tolerance would pass one unit (`MAX_SWEEP_EPS`), so
