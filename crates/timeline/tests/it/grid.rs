@@ -6,13 +6,13 @@ use craft_ui::testing::trial;
 use std::sync::Arc;
 
 /// A fixed meter: cells of one beat, bars of `beats` beats.
-struct Meter {
+pub(super) struct Meter {
     beat: Tick,
     beats: i64,
 }
 
 impl Meter {
-    fn new(beat: Tick, beats: i64) -> Self {
+    pub(super) fn new(beat: Tick, beats: i64) -> Self {
         Meter { beat, beats }
     }
 

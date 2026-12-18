@@ -26,7 +26,7 @@ use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, pos2};
 
 use super::clips::context_menu;
 use super::{TimeAxis, label_palette, time_axis};
-use crate::clips::{SnapTargets, snap_time};
+use crate::clips::{SnapTargets, snap_time_where};
 use crate::markers::{Marker, MarkerColor, MarkerId};
 use crate::time::Tick;
 use crate::timecode::format_time;
@@ -352,16 +352,9 @@ impl<'a> MarkerStrip<'a> {
     /// Where a dragged time lands: on a snap target other than the marker's own place; while `suspended`, where the
     /// pointer is.
     fn settle(&self, axis: &TimeAxis, reach: f32, t: Tick, own: Option<Tick>, suspended: bool) -> Tick {
-        match self.snap {
-            Some(targets) => {
-                let mut others = SnapTargets::new();
-                others.suspend(suspended);
-                others.extend(targets.times().filter(|target| Some(*target) != own));
-                // The marker's own place is filtered by value above, so no owner is skipped.
-                snap_time(&others, t.max(Tick::ZERO), &axis.view, reach).0
-            }
-            None => t.max(Tick::ZERO),
-        }
+        let t = t.max(Tick::ZERO);
+        let Some(targets) = self.snap.filter(|_| !suspended) else { return t };
+        snap_time_where(targets, t, &axis.view, reach, |_, time| Some(time) != own).0
     }
 
     /// The marker's start and duration as drawn: the dragged marker's, while it is dragged.

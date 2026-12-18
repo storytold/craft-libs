@@ -408,15 +408,15 @@ impl<C: Component> Cx<'_, C> {
     /// it goes no further, and it is the component's context request of the pass, made at `part`, as a secondary click
     /// on the part is: a context opener on the component opens. A part that is not declared is never asked.
     ///
-    /// The component answers the part's request itself, so a menu opens: while enabled, the call declares it as a
-    /// `Trigger::Context` opener does (`overlay::offer_context_menu`), and the component's node and its parts that take
-    /// context requests offer the context menu action. Call it in each pass that shows the part.
+    /// While enabled, the component's node and its parts that take context requests offer the context menu action.
+    /// Only the parts sensing `Sense::CONTEXT_CLICK` take secondary presses. Gaps between them may belong to a
+    /// control underneath. Call this in each pass that shows the part.
     pub fn part_context_menu(&mut self, part: impl Into<PartRef>) -> Option<(egui::Pos2, bool)> {
         let part = part.into();
         let result = self.core.part_if_declared(part)?;
         let (press, rect) = (result.press, result.rect);
         if self.core.resolved.enabled {
-            crate::contract::overlay::offer_context_menu(&self.core.ctx, self.core.id);
+            crate::runtime::egui::access::offer_context_action(&self.core.ctx, self.core.id);
         }
         if let craft_behavior::PressPhase::Release { start, pos, .. } = press.phase
             && start.button == craft_behavior::PointerButton::Secondary
