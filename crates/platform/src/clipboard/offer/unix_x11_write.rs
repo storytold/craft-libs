@@ -150,7 +150,10 @@ impl NativeOffer {
             })
             .ok()?;
         let offer = Self { stop, save };
-        if !receive.recv_timeout(end.saturating_duration_since(Instant::now())).ok()? || Instant::now() >= end {
+        // The thread's answer alone says whether this offer holds the selection: once it has taken it, the previous
+        // owner has been told it lost it, so giving up here on a clock of our own would leave the clipboard empty. It
+        // answers by `end`, as each read and write on its connection fails from then on.
+        if !receive.recv().ok()? {
             return None;
         }
         // The current offer is shared so its data outlives the object that wrote it.
