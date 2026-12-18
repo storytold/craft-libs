@@ -114,15 +114,54 @@ fn built_in_page_border_art_and_point_sizes_survive_save_and_reopen() {
     assert!(reopened_sections[1].1.page_border_art.is_none());
 
     let first = doc.section_mut(0);
-    let lines = first.page_borders;
+    let mut lines = first.page_borders;
+    lines.as_mut().unwrap().bottom.as_mut().unwrap().width = 1.0;
     first.set_page_borders(lines);
     assert!(first.page_border_art.is_none());
     let replaced = document_xml(&craft_docx::write(&doc).unwrap());
-    assert!(replaced.contains(r#"<w:bottom w:val="single" w:sz="18" w:space="24" w:color="auto"/>"#), "{replaced}");
+    assert!(replaced.contains(r#"<w:bottom w:val="single" w:sz="8" w:space="24" w:color="auto"/>"#), "{replaced}");
     assert!(!replaced.contains(r#"w:val="apples""#), "{replaced}");
+    assert!(!replaced.contains(r#"w:val="stars""#), "{replaced}");
 
     doc.section_mut(0).set_page_borders(None);
     let cleared = document_xml(&craft_docx::write(&doc).unwrap());
     assert_eq!(cleared.matches("<w:pgBorders").count(), 1, "{cleared}");
     assert!(cleared.contains(r#"w:val="double" w:sz="8""#), "{cleared}");
+}
+
+const ART_SECTION: &str = r#"<w:sectPr><w:pgBorders w:offsetFrom="text">
+    <w:top w:val="stars" w:sz="31" w:space="3"/>
+    <w:bottom w:val="apples" w:sz="18" w:space="24"/>
+  </w:pgBorders></w:sectPr>"#;
+
+#[test]
+fn page_border_lines_assigned_or_edited_directly_replace_the_art_on_save() {
+    let mut doc = craft_docx::read(&docx(ART_SECTION)).unwrap();
+    // One edge edited in place: it is written as the new line, the untouched edge keeps its art.
+    doc.section_mut(0).page_borders.as_mut().unwrap().bottom.as_mut().unwrap().width = 1.0;
+    let edited = document_xml(&craft_docx::write(&doc).unwrap());
+    assert!(edited.contains(r#"<w:bottom w:val="single" w:sz="8" w:space="24" w:color="auto"/>"#), "{edited}");
+    assert!(!edited.contains(r#"w:val="apples""#), "{edited}");
+    assert!(edited.contains(r#"<w:top w:val="stars" w:space="3" w:sz="31"/>"#), "{edited}");
+
+    // The whole value assigned, as an editor command does: no art is written.
+    let mut doc = craft_docx::read(&docx(ART_SECTION)).unwrap();
+    let mut lines = doc.section_mut(0).page_borders;
+    lines.as_mut().unwrap().top.as_mut().unwrap().color = craft_wordmodel::Rgb::parse("010203");
+    doc.section_mut(0).page_borders = lines;
+    let assigned = document_xml(&craft_docx::write(&doc).unwrap());
+    assert!(assigned.contains(r#"<w:top w:val="single" w:sz="31" w:space="3" w:color="010203"/>"#), "{assigned}");
+    assert!(!assigned.contains(r#"w:val="stars""#), "{assigned}");
+    assert!(assigned.contains(r#"<w:bottom w:val="apples" w:space="24" w:sz="18"/>"#), "{assigned}");
+}
+
+#[test]
+fn art_edge_with_an_out_of_range_size_keeps_its_line_width_on_save() {
+    let body = r#"<w:sectPr><w:pgBorders><w:top w:val="stars" w:sz="32" w:space="3"/></w:pgBorders></w:sectPr>"#;
+    let doc = craft_docx::read(&docx(body)).unwrap();
+    let width = |d: &craft_wordmodel::Document| d.sections()[0].1.page_borders.unwrap().top.unwrap().width;
+    let bytes = craft_docx::write(&doc).unwrap();
+    let xml = document_xml(&bytes);
+    assert!(xml.contains(r#"<w:top w:val="stars" w:space="3" w:sz="32"/>"#), "{xml}");
+    assert_eq!(width(&craft_docx::read(&bytes).unwrap()), width(&doc));
 }

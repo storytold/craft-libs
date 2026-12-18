@@ -321,14 +321,17 @@ pub(super) fn page_borders(w: &mut W, b: &Borders, art: Option<&craft_wordmodel:
         [("w:top", &b.top, &art.top), ("w:left", &b.left, &art.left), ("w:bottom", &b.bottom, &art.bottom), ("w:right", &b.right, &art.right)]
     {
         let Some(border) = border else { continue };
-        if let Some(art) = art.as_ref().filter(|a| border.style == BorderStyle::Single && crate::page_border_art::is_builtin(&a.token)) {
+        if let Some(art) =
+            art.as_ref().filter(|a| border.style == BorderStyle::Single && a.line == *border && crate::page_border_art::is_builtin(&a.token))
+        {
             let space = n(round(border.space.clamp(0.0, 31.0)));
-            let size = art.size.filter(|size| (1..=31).contains(size)).map(|size| n(i64::from(size)));
+            // An art size outside 1..=31 was not kept; the edge's line width stands in for `w:sz`.
+            let size = match art.size.filter(|size| (1..=31).contains(size)) {
+                Some(size) => n(i64::from(size)),
+                None => n(round(border.width.clamp(0.0, 12.0) * 8.0)),
+            };
             let color = border.color.map(|color| color.hex());
-            let mut attrs = vec![("w:val", art.token.as_str()), ("w:space", space.as_str())];
-            if let Some(size) = size.as_deref() {
-                attrs.push(("w:sz", size));
-            }
+            let mut attrs = vec![("w:val", art.token.as_str()), ("w:space", space.as_str()), ("w:sz", size.as_str())];
             if let Some(color) = color.as_deref() {
                 attrs.push(("w:color", color));
             }

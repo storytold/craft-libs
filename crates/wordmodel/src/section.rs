@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::props::Borders;
+use crate::props::{Border, Borders};
 
 /// How a section's text sits on its pages, top to bottom (`w:vAlign`, ECMA-376 §17.6.23,
 /// ST_VerticalJc). Table cells and text boxes use [`crate::props::VAlign`], which has no
@@ -658,16 +658,30 @@ impl Default for Columns {
 }
 
 /// A built-in DOCX art border retained for one page edge.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageBorderArtSide {
     pub token: String,
     /// The declared art size is in points, independently of the fallback line width.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<u8>,
+    /// The fallback line the section's `page_borders` held for this edge when the art was read.
+    /// A writer keeps the art only while the edge still holds this line, so a line that was
+    /// assigned or edited since replaces the art instead of being overridden by it.
+    #[serde(default)]
+    pub line: Border,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+impl PageBorderArtSide {
+    /// The art `token` with its declared `size` in points, drawn as the fallback `line` by layout.
+    pub fn new(token: impl Into<String>, size: Option<u8>, line: Border) -> Self {
+        Self { token: token.into(), size, line }
+    }
+}
+
+/// The built-in DOCX art borders a section was read with, per page edge. Build one from
+/// `Default` and set the edges.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PageBorderArt {
     pub top: Option<PageBorderArtSide>,
@@ -823,7 +837,8 @@ pub struct SectionProps {
     pub page_borders: Option<Borders>,
     /// Text direction / bidi section.
     pub rtl: bool,
-    /// Built-in art from the DOCX page borders. Layout uses the fallback lines above.
+    /// Built-in art from the DOCX page borders. Layout uses the fallback lines above; a writer
+    /// keeps an edge's art only while that edge's line is still the one the art was read with.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_border_art: Option<Box<PageBorderArt>>,
     /// Which way the section's text runs (`w:textDirection`, ECMA-376 §17.6.20): vertical

@@ -1,3 +1,4 @@
+use craft_wordmodel::props::Borders;
 use craft_wordmodel::section::{PageBorderArt, PageBorderArtSide};
 
 use crate::xml::El;
@@ -174,19 +175,20 @@ pub(crate) fn is_builtin(token: &str) -> bool {
     BUILT_IN_ART.binary_search(&token).is_ok()
 }
 
-pub(crate) fn read(page_borders: &El) -> Option<Box<PageBorderArt>> {
+/// The art of a `w:pgBorders`, each edge with the fallback line `lines` holds for it.
+pub(crate) fn read(page_borders: &El, lines: &Borders) -> Option<Box<PageBorderArt>> {
     let mut art = PageBorderArt::default();
     for edge in page_borders.els() {
-        let slot = match edge.local() {
-            "top" => &mut art.top,
-            "left" | "start" => &mut art.left,
-            "bottom" => &mut art.bottom,
-            "right" | "end" => &mut art.right,
+        let (slot, line) = match edge.local() {
+            "top" => (&mut art.top, lines.top),
+            "left" | "start" => (&mut art.left, lines.left),
+            "bottom" => (&mut art.bottom, lines.bottom),
+            "right" | "end" => (&mut art.right, lines.right),
             _ => continue,
         };
-        *slot = edge.attr("w:val").filter(|token| is_builtin(token)).map(|token| PageBorderArtSide {
-            token: token.to_string(),
-            size: edge.attr("w:sz").and_then(|value| value.trim().parse::<u8>().ok()).filter(|size| (1..=31).contains(size)),
+        *slot = edge.attr("w:val").filter(|token| is_builtin(token)).zip(line).map(|(token, line)| {
+            let size = edge.attr("w:sz").and_then(|value| value.trim().parse::<u8>().ok()).filter(|size| (1..=31).contains(size));
+            PageBorderArtSide::new(token, size, line)
         });
     }
     (art != PageBorderArt::default()).then(|| Box::new(art))
