@@ -11,6 +11,8 @@ pub(crate) mod resized_raster;
 pub(crate) mod full_window_parts;
 // end of full-window parts
 
+mod detail_plan;
+
 craft_ui::registry!();
 
 fn main() {

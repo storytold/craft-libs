@@ -3,22 +3,23 @@
 
 use super::group_box::SECTION_LEVEL;
 use super::stack::StackSlot;
-use super::title_row::{HeaderAction, HeaderStrength, MenuRows, TitleRow};
+use super::title_row::{GateLook, HeaderAction, HeaderStrength, MenuRows, TitleRow};
 use super::words::SectionWords;
 use crate::contract::overlay::Popup;
 use crate::contract::{
-    Access, Bind, BindMut, BodyCx, Collapse, Common, Component, Container, ContainerProps, Cx, DragBand, Gap, HeaderRegion, NoValue, Outcome, Pad,
+    Access, Bind, BindMut, BodyCx, Collapse, Common, Component, Container, ContainerProps, Cx, DragBand, Edit as _, Gap, HeaderRegion, Outcome, Pad,
     Pointer as _, Props as _, REORDER_BAND, Role, SaveKey, Show as _, Sizing, WordSetCx as _, reorder,
 };
 use crate::runtime::env::Label;
 use crate::style::{BandFill, ComponentStyle, StyleCx, SurfaceKind};
-use craft_behavior::{Metrics, PointerButton, PressPhase, Sense};
+use craft_behavior::{EditEvents, Insets, Metrics, PointerButton, PressPhase, Sense};
 use egui::{Id, Response, Ui};
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-/// The style of a section: no surface or padding of its own; the header and body carry the look.
+/// The style of a section: no surface, and padding only at the start edge, a sub-section's child inset; the header
+/// and body carry the look.
 #[derive(Clone, Debug, Default, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 pub struct SectionStyle {
@@ -39,13 +40,22 @@ pub struct SectionOutput {
     pub grabbed: Option<Label>,
     /// A stacking key was pressed with focus in the section.
     pub nudged: Option<reorder::ItemMove>,
+    /// The gate's edits this pass, in order; empty for an ungated section or a pass that left the gate alone.
+    pub gate: EditEvents<bool>,
 }
 
+/// The section's value is its gate (`Section::gate`): the container's bound bool, which the body step reads as the
+/// gate that enables the body. An ungated section binds nothing.
 impl Outcome for SectionOutput {
-    type Value = NoValue;
+    type Value = bool;
 
     fn response(&self) -> &Response {
         &self.response
+    }
+
+    #[cfg(feature = "testing")]
+    fn story_facts(&self) -> crate::testing::StoryOutput {
+        crate::testing::StoryOutput::of_edit(&self.response, &self.gate)
     }
 }
 
@@ -78,6 +88,11 @@ pub struct Section<'a> {
     open: Option<Bind<'a, bool>>,
     collapsible: bool,
     strength: HeaderStrength,
+    /// The gate that enables the body while it is on.
+    gate: Option<Bind<'a, bool>>,
+    /// How the header's gate looks, forwarded to its title row.
+    #[prop(must_use)]
+    gate_look: GateLook,
     /// The rows of the menu the header's Menu action, a right click, the Menu key and Shift+F10 open.
     #[prop(func = "FnMut(&mut Ui, &mut BodyCx<'_>)")]
     menu: Option<MenuRows<'a>>,
@@ -86,6 +101,14 @@ pub struct Section<'a> {
     taken: Option<HeaderAction>,
     menu_opener: Option<Id>,
     nudged: Option<reorder::ItemMove>,
+    /// Makes the section a sub-section `level` levels under the section it belongs to (a Tile Generator's Pattern
+    /// under its Parameters): its rule, header and body start [`child_inset`] in from the start edge, the inset a child
+    /// field's label takes (`Field::level`). 0 is a section of its own.
+    ///
+    /// [`child_inset`]: crate::contract::child_inset
+    #[style_key]
+    #[prop(must_use)]
+    level: u8,
     /// The section's resolved key, which its header's disclosure carries under `SectionKeyOn::Disclosure`.
     key: Option<std::sync::Arc<str>>,
 }
@@ -109,15 +132,27 @@ impl<'a> Section<'a> {
             open: None,
             collapsible,
             strength: HeaderStrength::Section,
+            gate: None,
+            gate_look: GateLook::default(),
             menu: None,
             actions: Vec::new(),
             controls: None,
             taken: None,
             menu_opener: None,
             nudged: None,
+            level: 0,
             key: None,
         }
         .label(title)
+    }
+
+    /// A gate for the section: the body is disabled while it is off, as a `GroupBox`'s gate does. A collapsible
+    /// section's disclosure holds the header's lead slot, so its gate shows as the end switch whatever its look.
+    #[must_use]
+    pub fn gate(mut self, gate: Bind<'a, bool>) -> Self {
+        self.props = self.props.gates();
+        self.gate = Some(gate);
+        self
     }
 
     /// Whether the section starts open (the default). The state lives in the container unless `open` binds it.
@@ -210,12 +245,19 @@ impl Component for Section<'_> {
     type Style = SectionStyle;
     type Output = SectionOutput;
 
-    fn style(_: &StyleCx<'_>, _: SectionStyleKey) -> SectionStyle {
-        SectionStyle::default()
+    /// A sub-section's padding at the start edge is its child inset, so everything it shows steps in.
+    fn style(cx: &StyleCx<'_>, key: SectionStyleKey) -> SectionStyle {
+        let inset = crate::contract::child_inset(cx.tokens, key.level);
+        SectionStyle { metrics: Metrics::new().padding(Insets::new(inset, 0.0, 0.0, 0.0)) }
     }
 
     fn sense(&self) -> Sense {
         Sense::empty()
+    }
+
+    /// The gate is the container's value, so the body step reads it as the gate (`ContainerProps::gates`).
+    fn bind(&mut self) -> Option<BindMut<'_, bool>> {
+        self.gate.as_mut().map(Bind::reborrow)
     }
 
     fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
@@ -242,7 +284,8 @@ impl Component for Section<'_> {
             .part_if_declared(REORDER_BAND)
             .is_some_and(|band| matches!(band.press.phase, PressPhase::DragStart { start, .. } if start.button == PointerButton::Primary))
             .then(|| cx.label());
-        SectionOutput { response: cx.response.clone(), action: self.taken, grabbed, nudged: self.nudged }
+        let gate = cx.edit_response().events;
+        SectionOutput { response: cx.response.clone(), action: self.taken, grabbed, nudged: self.nudged, gate }
     }
 }
 
@@ -258,20 +301,33 @@ impl Container for Section<'_> {
     }
 
     fn header(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>) {
-        let row = TitleRow::new(cx.label()).heads_section().strength(self.strength).level(SECTION_LEVEL).actions(self.actions.iter().copied());
+        let row = TitleRow::new(cx.label())
+            .heads_section()
+            .strength(self.strength)
+            .level(SECTION_LEVEL)
+            .actions(self.actions.iter().copied())
+            .gate_look(self.gate_look)
+            .gate_mixed(cx.gate_is_mixed());
+        // The row edits the shown copies of the open state and the gate, which step 15 applies.
+        let (open, gate) = cx.open_and_gate();
         // Under `SectionKeyOn::Disclosure` a collapsible section's key names its disclosure, the part a click opens and
         // closes it by.
         let row = match (self.collapsible, self.key.clone()) {
-            (true, Some(key)) => row.disclosure(Bind::bound(cx.open())).lead_key(key),
-            (true, None) => row.disclosure(Bind::bound(cx.open())),
+            (true, Some(key)) => row.disclosure(Bind::bound(open)).lead_key(key),
+            (true, None) => row.disclosure(Bind::bound(open)),
             (false, _) => row,
+        };
+        let row = match gate {
+            Some(gate) => row.gate(Bind::bound(gate)),
+            None => row,
         };
         let shown = row.show(ui);
         if let Some(action) = shown.action {
             self.taken = Some(action);
         }
         if let Some(rows) = self.menu.as_mut() {
-            self.menu_opener = rows.hang(ui, &shown, cx.words::<SectionWords>().menu.clone());
+            let title = cx.env.resolve(&cx.label());
+            self.menu_opener = rows.hang(ui, &shown, cx.words::<SectionWords>().menu_of(title.as_str()));
         }
     }
 }

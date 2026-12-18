@@ -426,6 +426,54 @@ fn icons_taller_than_the_column_scroll_into_reach() {
     assert!(fixture.by_label("Body 36").is_some(), "the scrolled icon opens its panel's flyout");
 }
 
+/// Named panels at least 120 points tall, whose bodies name them too.
+#[derive(PlainData)]
+struct TallBodies;
+
+impl PanelSpecs<u32> for TallBodies {
+    fn spec(&self, panel: &u32) -> PanelSpec {
+        PanelSpec::new(format!("Panel {panel}")).limits(SizeLimits::at_least(Vec2::new(0.0, 120.0)))
+    }
+}
+
+impl DockPanels<u32> for TallBodies {
+    fn body(&mut self, panel: &u32, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        Text::new(format!("Body {panel}")).show(ui);
+    }
+}
+
+/// An expanded column whose groups' least heights are taller than the window scrolls its groups: each group keeps
+/// its least height, and the wheel brings the last group's body into the window.
+#[trial]
+fn groups_taller_than_the_column_scroll_into_reach() {
+    let groups = (10..16).map(|panel| Group::new(vec![panel], 0)).collect();
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![Column::new(groups)]));
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+    let (held, specs) = (Rc::clone(&workspace), Tracked::new(TallBodies));
+    let mut fixture = Fixture::new(move |ui| {
+        let mut workspace = Arc::clone(&held.borrow());
+        let out = DockArea::new("Group dock", Bind::given(Arc::clone(&workspace)), &specs, &mut TallBodies, DockConfig::default()).show(ui);
+        for action in out.actions {
+            drop(Arc::make_mut(&mut workspace).apply(action, false, |_| Permissions::ALL));
+        }
+        *held.borrow_mut() = workspace;
+    });
+    fixture.room(Vec2::new(900.0, 300.0)).settle();
+    let (first, second) = (fixture.by_label("Panel 10").expect("the first tab shows").rect, fixture.by_label("Panel 11").map(|node| node.rect));
+    let second = second.expect("the second tab shows");
+    assert!(second.top() - first.top() >= 120.0, "the first group keeps its least height: {first:?} then {second:?}");
+    let hidden = fixture.by_label("Body 15").map(|node| node.rect);
+    assert!(hidden.is_none_or(|rect| rect.top() >= 300.0), "the last group starts below the window: {hidden:?}");
+    let body = fixture.by_label("Body 10").expect("the first body shows").rect;
+    fixture.frame(vec![pointer::moved(body.center())]);
+    for _ in 0..12 {
+        fixture.frame(vec![pointer::wheel(-200.0)]);
+    }
+    fixture.settle();
+    let last = fixture.by_label("Body 15").expect("the last body shows after scrolling").rect;
+    assert!(last.top() >= 0.0 && last.bottom() <= 300.0, "scrolling brings the last group's body inside the window: {last:?}");
+}
+
 #[trial]
 fn clicking_a_tab_in_an_open_flyout_switches_the_bound_panel_and_its_body() {
     let side = Column::new(vec![Group::new(vec![10, 11], 0)]).with_iconic(true);
@@ -708,6 +756,127 @@ fn a_flyout_opened_again_during_its_fade_is_above_the_window_over_it() {
     fixture.frame(vec![pointer::moved(icon)]).frame(vec![pointer::press(icon)]).frame(vec![pointer::release(icon)]).frame(Vec::new());
     assert!(flyout.get().is_some(), "the icon opens the flyout again while it fades");
     assert_eq!(ctx.layer_id_at(tab), Some(flyout_layer), "the flyout opened again during its fade is above the window over it");
+}
+
+/// A titled column with a long label keeps its title centered beside both header buttons.
+#[trial]
+fn centered_titled_headers_leave_room_for_the_panel_menu_and_close() {
+    use craft_ui::menu::PanelRow;
+
+    #[derive(PlainData)]
+    struct ThumbnailPanels;
+
+    impl PanelSpecs<u32> for ThumbnailPanels {
+        fn spec(&self, panel: &u32) -> PanelSpec {
+            PanelSpec::new(if *panel == 10 { "Page thumbnails" } else { "Canvas" })
+        }
+    }
+
+    impl DockPanels<u32> for ThumbnailPanels {
+        fn body(&mut self, _: &u32, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+        fn panel_rows(&mut self, panel: &u32) -> Vec<PanelRow> {
+            if *panel == 10 { vec![PanelRow::Separator] } else { Vec::new() }
+        }
+    }
+
+    let side = Column::new(vec![Group::new(vec![10], 0)]).with_width(340.0);
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![side]));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+    let specs = Tracked::new(ThumbnailPanels);
+    let mut fixture = Fixture::new(move |ui| {
+        let config = DockConfig::default().iconic_mode(IconicMode::Rail).titled_headers(true).tab_close_buttons(true).centered_titled_headers(true);
+        DockArea::new("Rail dock", Bind::bound(&mut workspace), &specs, &mut ThumbnailPanels, config).show(ui);
+    });
+    fixture.room(Vec2::new(900.0, 500.0)).settle();
+
+    let named = |role| {
+        fixture
+            .by_role(role)
+            .into_iter()
+            .find(|node| fixture.tree().name_of(node.node) == Some("Page thumbnails"))
+            .expect("the Page thumbnails pane and title")
+    };
+    let (pane, title) = (named(Role::TAB_PANEL), named(Role::LABEL));
+    let menu = fixture.by_label("Panel Menu").expect("the host's separate menu");
+    let close = fixture.by_label("Close Page thumbnails").expect("the trailing close button");
+    assert!((title.rect.center().x - pane.rect.center().x).abs() <= 1.0, "the title is centered across the pane");
+    assert!(title.rect.right() < menu.rect.left() && menu.rect.right() < close.rect.left(), "the title and controls do not overlap");
+    fixture.access(craft_ui::testing::focus::AccessActionKind::Focus, &close).settle();
+    assert_eq!(fixture.tree().focused_key(), close.node);
+    fixture.access(craft_ui::testing::focus::AccessActionKind::Click, &close).settle();
+    assert!(!fixture.by_role(Role::TAB_PANEL).iter().any(|node| fixture.tree().name_of(node.node) == Some("Page thumbnails")));
+}
+
+#[trial]
+fn a_leading_panel_menu_leaves_header_text_and_actions_available_at_both_widths() {
+    use craft_ui::contract::Entry;
+    use craft_ui::docking::PanelDocument;
+    use craft_ui::menu::{GroupItem, PanelRow};
+    use craft_ui::testing::focus::AccessActionKind;
+
+    #[derive(PlainData)]
+    struct ThumbnailPanels;
+
+    impl PanelSpecs<u32> for ThumbnailPanels {
+        fn spec(&self, panel: &u32) -> PanelSpec {
+            if *panel == 10 {
+                PanelSpec::new("Page thumbnails").menu_at_start().documents(vec![PanelDocument::new(1, "Review.pdf").shown(true)]).count(12)
+            } else {
+                PanelSpec::new("Canvas").canvas()
+            }
+        }
+    }
+
+    impl DockPanels<u32> for ThumbnailPanels {
+        fn body(&mut self, _: &u32, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+        fn panel_rows(&mut self, panel: &u32) -> Vec<PanelRow> {
+            if *panel == 10 { vec![PanelRow::Item(Entry::new(GroupItem::CollapseToIcons, "Page options"))] } else { Vec::new() }
+        }
+    }
+
+    let mut normal_count_width = None;
+    for width in [380.0, 300.0] {
+        let side = Column::new(vec![Group::new(vec![10], 0)]).with_width(width);
+        let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![side]));
+        let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+        let specs = Tracked::new(ThumbnailPanels);
+        let config = DockConfig::default().iconic_mode(IconicMode::Rail).titled_headers(true).tab_close_buttons(true);
+        let mut fixture = Fixture::new(move |ui| {
+            DockArea::new("Rail dock", Bind::bound(&mut workspace), &specs, &mut ThumbnailPanels, config.clone()).show(ui);
+        });
+        fixture.room(Vec2::new(900.0, 500.0)).settle();
+
+        let named = |role, name| fixture.by_role(role).into_iter().find(|node| fixture.tree().name_of(node.node) == Some(name)).expect(name);
+        let pane = named(Role::TAB_PANEL, "Page thumbnails").rect;
+        let title = named(Role::LABEL, "Page thumbnails").rect;
+        let document = named(Role::LABEL, "Review.pdf").rect;
+        let count = named(Role::LABEL, "12").rect;
+        let menu = fixture.by_label("Panel Menu").expect("the leading menu");
+        let close = fixture.by_label("Close Page thumbnails").expect("the trailing Close");
+        let title_midpoint = (title.left() + count.right()) / 2.0;
+        if width == 380.0 {
+            assert!((title_midpoint - pane.center().x).abs() <= 1.0, "normal pane {pane:?}, heading midpoint {title_midpoint}");
+            normal_count_width = Some(count.width());
+        } else {
+            assert!(title_midpoint < pane.center().x - 1.0, "narrow pane {pane:?}, heading midpoint {title_midpoint}");
+            assert!((count.width() - normal_count_width.expect("normal width was checked")).abs() <= 1.0, "the narrow header keeps the full count");
+        }
+        assert!(menu.rect.right() < title.left() && title.right() < document.left());
+        assert!(document.right() < count.left() && count.right() < close.rect.left());
+        assert!((menu.rect.center().y - close.rect.center().y).abs() <= 1.0);
+
+        fixture.access(AccessActionKind::Focus, &menu).settle();
+        assert_eq!(fixture.tree().focused_key(), menu.node);
+        fixture.access(AccessActionKind::Click, &menu).settle();
+        assert!(fixture.by_label("Page options").is_some());
+        fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+        fixture.access(AccessActionKind::Focus, &close).settle();
+        assert_eq!(fixture.tree().focused_key(), close.node);
+        fixture.access(AccessActionKind::Click, &close).settle();
+        assert!(!fixture.by_role(Role::TAB_PANEL).iter().any(|node| fixture.tree().name_of(node.node) == Some("Page thumbnails")));
+    }
 }
 
 #[derive(PlainData)]
@@ -1317,4 +1486,130 @@ fn a_non_anchor_panels_content_does_not_widen_a_stepped_window() {
     fixture.frame(Vec::new()).settle();
     let (after, _) = wide_shown(&fixture);
     assert!((after.width() - before.width()).abs() <= 0.5, "the steps keep their width as content grows");
+}
+
+/// Groups and controls keep their identity across scrolling transitions and tab reordering.
+#[trial]
+fn expanded_column_ids_survive_the_scrolling_boundary() {
+    for iconic in [false, true] {
+        let columns = vec![Column::new(vec![Group::new(vec![10, 13], 0), Group::new(vec![11], 0)]), Column::new(vec![Group::new(vec![12], 0)])];
+        let columns = columns.into_iter().map(|column| column.with_iconic(iconic)).collect();
+        let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, columns));
+        let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
+        let held = Rc::clone(&workspace);
+        let specs = Tracked::new(TallBodies);
+        let mut fixture = Fixture::new(move |ui| {
+            DockArea::new("Stable dock", Bind::given(Arc::clone(&held.borrow())), &specs, &mut TallBodies, DockConfig::default()).show(ui);
+        });
+        craft_ui::testing::audit_replays(fixture.ctx(), true);
+        fixture.room(Vec2::new(900.0, 700.0)).settle();
+        let identities = |fixture: &Fixture| {
+            let role = if iconic { Role::BUTTON } else { Role::TAB };
+            // Iconic buttons are positional CELL parts; keep the first slot's ID as its panel changes.
+            let first = if iconic { end_columns(workspace.borrow().layout())[0].groups[0].panels[0] } else { 10 };
+            let mut ids: Vec<_> = [format!("Panel {first}"), "Panel 12".to_owned()]
+                .iter()
+                .map(|label| {
+                    fixture
+                        .by_role(role)
+                        .into_iter()
+                        .find(|node| craft_ui::testing::access::name(fixture.tree(), node.node) == Some(label.as_str()))
+                        .expect("the panel control shows")
+                        .node
+                })
+                .collect();
+            if !iconic {
+                ids.extend(["Body 10", "Body 12"].iter().map(|label| fixture.by_label(label).expect("the body shows").node));
+            }
+            ids
+        };
+        let before = identities(&fixture);
+        let short = if iconic { 60.0 } else { 200.0 };
+        for height in [700.0, short, 700.0, short] {
+            fixture.room(Vec2::new(900.0, height)).settle();
+            assert_eq!(identities(&fixture), before, "group and control IDs survive height {height}");
+            let mut layout = workspace.borrow().layout().clone();
+            let Some(Node::Split { second, .. }) = layout.root.as_mut() else { panic!("the split remains") };
+            let Node::Dock { columns, .. } = &mut **second else { panic!("the dock remains") };
+            let group = &mut columns[0].groups[0];
+            group.panels.swap(0, 1);
+            group.active = 1 - group.active;
+            *workspace.borrow_mut() = Arc::new(Workspace::new(layout));
+            fixture.settle();
+            assert_eq!(identities(&fixture), before, "group and control IDs survive reordering at height {height}");
+        }
+    }
+}
+
+#[derive(PlainData)]
+struct FloorSpecs;
+
+impl PanelSpecs<u32> for FloorSpecs {
+    fn spec(&self, panel: &u32) -> PanelSpec {
+        let spec = PanelSpec::new(format!("Panel {panel}")).limits(SizeLimits::at_least(Vec2::new(0.0, 80.0)));
+        if *panel == 11 { spec.heights(DockHeights::new(380.0).compact(380.0)) } else { spec }
+    }
+}
+
+struct FloorViews {
+    shown: Rc<RefCell<Vec<(u32, Rect, Rect)>>>,
+    apart: bool,
+}
+
+impl DockPanels<u32> for FloorViews {
+    fn body(&mut self, _: &u32, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn group_view(&mut self, panels: &[u32], _: usize, ui: &mut Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
+        let panel = *panels.first()?;
+        if panel < 10 {
+            return None;
+        }
+        Some(match at {
+            GroupAt::Measure(_) => 100.0,
+            GroupAt::Show(rect) => {
+                self.shown.borrow_mut().push((panel, rect, ui.clip_rect()));
+                rect.height()
+            }
+        })
+    }
+
+    fn group_view_apart(&self, panels: &[u32], _: usize) -> bool {
+        self.apart && panels.iter().all(|panel| *panel >= 10)
+    }
+}
+
+/// The scrolling sizing path reaches host views too, including those drawn apart from the dock tree.
+#[trial]
+fn scrolling_host_views_keep_saved_heights_and_viewport_clips() {
+    for apart in [false, true] {
+        for saved_at in [0, 2] {
+            let mut groups: Vec<_> = (10..13).map(|panel| Group::new(vec![panel], 0)).collect();
+            groups[saved_at].height = Some(400.0);
+            let column = Column::new(groups);
+            let root = Node::split(Axis::X, SplitSize::Ratio(0.6), Node::tabs(vec![1], 0), Node::dock(DockEdge::End, vec![column]));
+            let workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+            let shown = Rc::new(RefCell::new(Vec::new()));
+            let mut panels = FloorViews { shown: Rc::clone(&shown), apart };
+            let specs = Tracked::new(FloorSpecs);
+            let mut fixture = Fixture::new(move |ui| {
+                panels.shown.borrow_mut().clear();
+                DockArea::new("Saved heights", Bind::given(Arc::clone(&workspace)), &specs, &mut panels, DockConfig::default()).show(ui);
+            });
+            for height in [300.0, 1000.0, 300.0] {
+                fixture.room(Vec2::new(900.0, height)).settle();
+                let views = shown.borrow();
+                let (_, saved, _) = views.iter().find(|(panel, _, _)| *panel == 10 + saved_at as u32).expect("the saved group's view runs");
+                if height < 400.0 {
+                    assert!(saved.height() >= 400.0, "apart {apart}, saved {saved_at}, room {height}: {saved:?}");
+                }
+                assert!(
+                    views.iter().all(|(_, _, clip)| clip.top() >= 0.0 && clip.bottom() <= height),
+                    "host views keep the viewport clip: {views:?}"
+                );
+                if height > 400.0 {
+                    assert!(views.iter().all(|(_, rect, clip)| clip.contains_rect(*rect)), "fitting views keep their whole rect: {views:?}");
+                }
+            }
+        }
+    }
 }

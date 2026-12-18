@@ -2,7 +2,7 @@
 //! member of the strip's run.
 
 use craft_behavior::{SelectionChange, keyed};
-use craft_ui::contract::{CollectionEvent, Role, ShowCollection as _};
+use craft_ui::contract::{CollectionEvent, Props as _, Role, ShowCollection as _};
 use craft_ui::runtime::egui::access::AccessTree;
 use craft_ui::tabs::{DocumentTabLook, Tab, TabKind, TabRole, TabStrip};
 use craft_ui::testing::focus::AccessActionKind;
@@ -1107,6 +1107,28 @@ fn tabs_with_the_same_label_keep_their_own_selection_and_click() {
     assert_eq!(shown.get(), 0, "a click on the first tab shows the first");
 }
 
+/// Two tabs with the same label but different descriptions each report their own description on the node named by
+/// the label, so a reader can tell them apart.
+#[trial]
+fn tabs_in_a_strip_report_their_own_descriptions() {
+    let mut fixture = Fixture::new(move |ui| {
+        let keys = [0_usize, 1];
+        let source = keyed(&keys, |key: &usize| *key);
+        let paths = ["Folder/Alpha.md", "Other/Alpha.md"];
+        let _ = TabStrip::new("Notes").kind(TabKind::Text).shown(0).show_items(ui, &source, &mut |key, _| Tab::new("Alpha").description(paths[*key]));
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    let mut tabs: Vec<_> = tree.with_role(Role::TAB).into_iter().filter(|key| tree.name_of(*key) == Some("Alpha")).collect();
+    tabs.sort_by(|a, b| tree.bounds_of(*a).map(|r| r.left()).unwrap_or(0.0).total_cmp(&tree.bounds_of(*b).map(|r| r.left()).unwrap_or(0.0)));
+    let descriptions: Vec<_> = tabs.iter().map(|key| tree.description_of(*key)).collect();
+    assert_eq!(
+        descriptions,
+        [Some("Folder/Alpha.md"), Some("Other/Alpha.md")],
+        "each tab keeps its label as its name and reports its own description"
+    );
+}
+
 /// The strip reports the tab under the pointer, also while a press held on another component is dragged over it, and
 /// none over the empty room.
 #[trial]
@@ -1241,6 +1263,75 @@ fn a_semibold_document_tab_title_draws_in_the_tab_title_face() {
     assert!(condensed < plain - 2.0, "the semibold tab's title draws in the condensed tab-title face: {plain} vs {condensed}");
     let (whole, whole_with) = (width(DocumentTabLook::Whole, &[]), width(DocumentTabLook::Whole, &[TAB]));
     assert!((whole - whole_with).abs() < 0.01, "a default tab's title keeps its face: {whole} vs {whole_with}");
+}
+
+/// Under `TabTitleWidth::Regular` a standard-size semibold document tab's title draws in the label's semibold face even
+/// where the app embeds the tab-title face: the shown title and an unselected modified one are as wide, and their tabs
+/// as wide, as where the stack has no tab-title family. With the value unset the titles keep the condensed face.
+/// Switching the value on a mounted strip refits its tabs both ways. Large semibold tabs and tabs in another look keep
+/// their widths. The stand-in condensed face is Abel, as above.
+#[trial]
+fn a_regular_width_semibold_document_tab_title_leaves_the_tab_title_face() {
+    use craft_ui::fonts::{EmbeddedFace, I18nScripts, SystemFonts, UiFonts};
+    use craft_ui::tabs::{DocumentTab, DocumentTabs, TabTitleWidth};
+    const TAB: EmbeddedFace = EmbeddedFace {
+        family: "Abel",
+        style: "Regular",
+        scripts: &["Latn"],
+        bytes: include_bytes!("../../../font-subset/tests/data/abel/Abel-Regular.ttf"),
+        index: 0,
+        // craft-fonts-build's `TAB_ROLE`.
+        role: Some("tab"),
+    };
+    const TITLES: [&str; 2] = ["Poster draft one", "Second sheet"];
+    let mount = |look: DocumentTabLook, large: bool, faces: &'static [EmbeddedFace]| {
+        let mut fixture = Fixture::new(move |ui| {
+            let tabs = [DocumentTab::new(0, TITLES[0]), DocumentTab::new(1, TITLES[1]).modified(true)];
+            let _ = DocumentTabs::new("Documents", &tabs).selected(0).large(large).show(ui);
+        });
+        fixture.root_value(look);
+        fixture.room(egui::vec2(800.0, 100.0)).settle();
+        UiFonts::new(&I18nScripts).craft_faces(faces).languages(&["en"]).ui_language("en").system_fonts(SystemFonts::Off).install(fixture.ctx());
+        fixture.settle();
+        fixture
+    };
+    // Each tab's (title width, tab width), the shown tab first; NaN where the title is not painted whole.
+    let read = |fixture: &Fixture| -> [(f32, f32); 2] {
+        let tabs: Vec<f32> = fixture.by_role(Role::TAB).iter().map(|tab| tab.rect.width()).collect();
+        [0, 1].map(|at| {
+            let text = fixture.texts().iter().find(|run| run.text.starts_with(TITLES[at]) && !run.elided).map_or(f32::NAN, |run| run.rect.width());
+            (text, tabs.get(at).copied().unwrap_or(f32::NAN))
+        })
+    };
+    // The width of the modified tab's `*`, painted as its own run; NaN where it is not painted.
+    let mark = |fixture: &Fixture| fixture.texts().iter().find(|run| run.text.trim() == "*").map_or(f32::NAN, |run| run.rect.width());
+    let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01;
+    let plain_fixture = mount(DocumentTabLook::Semibold, false, &[]);
+    let (plain, plain_mark) = (read(&plain_fixture), mark(&plain_fixture));
+    let mut fixture = mount(DocumentTabLook::Semibold, false, &[TAB]);
+    let (condensed, condensed_mark) = (read(&fixture), mark(&fixture));
+    fixture.root_value(TabTitleWidth::Regular).settle();
+    let (regular, regular_mark) = (read(&fixture), mark(&fixture));
+    fixture.root_value(TabTitleWidth::Condensed).settle();
+    let back = read(&fixture);
+    assert!(condensed_mark.is_finite() && regular_mark.is_finite(), "the modified tab's * is painted: {condensed_mark} {regular_mark}");
+    assert!((regular_mark - plain_mark).abs() < 0.01, "a regular-width * is in the label's semibold face: {regular_mark} vs {plain_mark}");
+    for at in 0..2 {
+        let (c, r, p, b) = (condensed[at], regular[at], plain[at], back[at]);
+        assert!([c, r, p, b].iter().all(|w| w.0.is_finite() && w.1.is_finite()), "tab {at} is painted whole: {c:?} {r:?} {p:?} {b:?}");
+        assert!(c.0 < r.0 - 2.0, "unset, tab {at}'s title draws in the condensed face: {c:?} vs {r:?}");
+        assert!(c.1 < r.1 - 2.0, "the strip widens tab {at} for its regular-width title: {c:?} vs {r:?}");
+        assert!(near(r, p), "tab {at}'s regular-width title is in the label's semibold face: {r:?} vs {p:?}");
+        assert!(near(b, c), "setting Condensed again narrows tab {at} back: {b:?} vs {c:?}");
+    }
+    for (look, large) in [(DocumentTabLook::Whole, false), (DocumentTabLook::Semibold, true)] {
+        let mut fixture = mount(look, large, &[TAB]);
+        let before = read(&fixture);
+        fixture.root_value(TabTitleWidth::Regular).settle();
+        let after = read(&fixture);
+        assert!(before.iter().all(|w| w.0.is_finite()), "{look:?} large={large}: the titles are painted whole: {before:?}");
+        assert!(near(before[0], after[0]) && near(before[1], after[1]), "{look:?} large={large} keeps its widths: {before:?} vs {after:?}");
+    }
 }
 
 /// Production shows the held tab in the strip and no filename badge by the pointer: while a document tab is dragged, its

@@ -4,7 +4,7 @@ use super::BodyHooks;
 use super::scroll::scroll_of;
 use super::view::ContainerView;
 use crate::contract::cx::BodyCx;
-use crate::contract::{ContainerProps, FooterPlace, Gap, HeaderParts, LeastWidth, Mount, Pad, PadEdges, SectionRhythm, Sizing};
+use crate::contract::{BandFill, ContainerProps, FooterPlace, Gap, HeaderParts, LeastWidth, Mount, Pad, PadEdges, SectionRhythm, Sizing};
 use crate::layout::{ColumnGroup, Columns, Reached};
 use crate::primitives::{RectSide, Rule};
 use crate::runtime::access::{self};
@@ -147,20 +147,42 @@ pub(super) fn footer_rule_under(props: &ContainerProps) -> bool {
 /// where its padding edges leave the top unpadded. None for a header with no rule or with a fill band, which starts at
 /// the top edge.
 pub(super) fn header_room_of(props: &ContainerProps, pad: f32) -> HeaderPlace {
-    let Some(header) = props.header.filter(|header| header.rule && !header.inline && header.fill.is_none()) else {
+    let Some(header) = props.header.filter(|_| keeps_header_room(props)) else {
         return HeaderPlace::default();
     };
     let kept = pad * header.room.share();
-    HeaderPlace { under: kept, rise: pad - kept }
+    HeaderPlace { under: kept, rise: pad - kept, give: kept - pad * header.room.least_share() }
+}
+
+/// Whether `props`' header keeps a `HeaderRoom` share of the padding round its row: a stacked header with a rule and
+/// no fill band.
+pub(super) fn keeps_header_room(props: &ContainerProps) -> bool {
+    props.header.is_some_and(|header| header.rule && !header.inline && header.fill.is_none())
 }
 
 /// Where a ruled stacked header stands against the container's padding (`header_room_of`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct HeaderPlace {
-    /// The room the header takes under its row, before the rule.
+    /// The room the header takes under its row, before the rule. The header keeps as much above its row.
     pub(super) under: f32,
     /// How far the header rises into the padding above it.
     pub(super) rise: f32,
+    /// The part of `under`, and of the room above the row, beyond the header's least share
+    /// (`HeaderRoom::least_share`): what it gives up where the container's room is too short (`HeaderPlace::short`).
+    /// The header's measured size leaves it out, and the regions add it above and under the row.
+    pub(super) give: f32,
+}
+
+impl HeaderPlace {
+    /// The place at the header's least share: `give` taken off the room under the row and added to the rise.
+    pub(super) fn short(self) -> HeaderPlace {
+        HeaderPlace { under: self.under - self.give, rise: self.rise + self.give, give: 0.0 }
+    }
+
+    /// The room under the row the header's measured size counts: `under` less `give`.
+    pub(super) fn kept(self) -> f32 {
+        self.under - self.give
+    }
 }
 
 /// The space `props`' stacked header leaves before the body: its `HeaderRegion::gap`, none without one.
@@ -228,10 +250,15 @@ pub(super) struct Regions {
 }
 
 impl Regions {
-    /// The regions with the header's band, which may spread over the padding, below `top`: the bottom of the band a
-    /// layer keeps clear for its top grip.
-    pub(super) fn below(mut self, top: f32) -> Regions {
-        self.header.min.y = self.header.min.y.max(top);
+    /// The regions with the header's band, which may spread over the padding, below the `band` a layer keeps clear
+    /// for its top grip under the container's top `edge`. A clear band (`BandFill::Clear`) lies at the edge itself,
+    /// under the grip, as a title bar's close square stands in the window's corner.
+    pub(super) fn below(mut self, props: &ContainerProps, edge: f32, band: f32) -> Regions {
+        if props.header.is_some_and(|header| header.fill == Some(BandFill::Clear)) {
+            self.header = self.header.translate(Vec2::new(0.0, edge - self.header.min.y));
+        } else {
+            self.header.min.y = self.header.min.y.max(edge + band);
+        }
         self
     }
 }
@@ -358,7 +385,7 @@ impl<'b> BodyHooks<'b> {
     ) -> Option<CloseReason> {
         let ctx = ui.ctx().clone();
         let (id, rtl) = (frame.id, frame.rtl);
-        let (line, _) = self.header_line(header, inset, parts, rtl);
+        let (line, _, end) = self.header_line(header, inset, parts, rtl);
         let mut header_rect = line;
         let header = line;
         let mut controls = Vec2::ZERO;
@@ -397,22 +424,25 @@ impl<'b> BodyHooks<'b> {
         }
         took.y = took.y.max(controls.y);
         // A ruled header takes the room under its children and its controls as its own, so its rule ends below both.
+        // The room it may give up (`HeaderPlace::give`) is the regions' to add.
         if took.y > 0.0 {
-            took.y += self.header_room.under;
+            took.y += self.header_room.kept();
         }
+        // The end parts count at the width the line gave them: an end edge that narrowed (`HeaderParts::end_narrows`)
+        // counts narrowed, so a header that fits its line measures no wider than it.
         let slot = |width: f32| if width > 0.0 { width + self.region_gap } else { 0.0 };
-        took.x += 2.0 * inset + slot(parts.start) + slot(parts.end);
+        took.x += 2.0 * inset + slot(parts.start) + slot(end);
         self.header_size = Some(took);
         bcx.close_requested()
     }
 
     /// The header's line inside its inset, less the slots of the container's own header parts at its two edges: the
-    /// rect the header's children get, and the slots. An end edge that narrows (`HeaderParts::end_narrows`) gives up
-    /// room, down to its least, until the children keep their room. The room a ruled header keeps under its row
-    /// (`HeaderPlace::under`) is left out: the children, the trailing controls and the slots lie in the band above it,
-    /// so a control centered on the line stays level with the title and a child that fills its region does not take
-    /// that room as its own.
-    pub(super) fn header_line(&self, header: Rect, inset: f32, parts: HeaderParts, rtl: bool) -> (Rect, PartSlots) {
+    /// rect the header's children get, the slots, and the width the end parts take. An end edge that narrows
+    /// (`HeaderParts::end_narrows`) gives up room, down to its least, until the children keep their room. The room a
+    /// ruled header keeps under its row (`HeaderPlace::under`) is left out: the children, the trailing controls and the
+    /// slots lie in the band above it, so a control centered on the line stays level with the title and a child that
+    /// fills its region does not take that room as its own.
+    pub(super) fn header_line(&self, header: Rect, inset: f32, parts: HeaderParts, rtl: bool) -> (Rect, PartSlots, f32) {
         let mut line = header.shrink2(Vec2::new(inset, 0.0));
         if line.height().is_finite() {
             line.max.y = (line.max.y - self.header_room.under).max(line.min.y);
@@ -433,7 +463,7 @@ impl<'b> BodyHooks<'b> {
             slots.end = Some(slot);
             flow = rest.take_end(self.region_gap).1;
         }
-        (flow.rect(), slots)
+        (flow.rect(), slots, end)
     }
 
     /// The end region: its content runs in reading order, so its roving order is its order on the line; the region
@@ -469,9 +499,17 @@ impl<'b> BodyHooks<'b> {
 
     /// The space a stacked header `header_h` high adds under it: the room before its rule and the rule's band, then
     /// `HeaderRegion::gap` while the body shows, scaled by its presence, less what the header rose into the padding
-    /// above it (`HeaderPlace::rise`), which the body rises by too.
+    /// above it (`HeaderPlace::rise`), which the body rises by too, and with the room under the row its measured size
+    /// leaves out (`HeaderPlace::give`).
     pub(super) fn header_space(&self, header_h: f32) -> f32 {
-        self.rules.under_lead + self.rules.under + if header_h > 0.0 { self.header_gap * self.presence.t - self.header_room.rise } else { 0.0 }
+        let room = &self.header_room;
+        self.rules.under_lead + self.rules.under + if header_h > 0.0 { self.header_gap * self.presence.t - room.rise + room.give } else { 0.0 }
+    }
+
+    /// How far a header `header_h` high rises into the padding above it (`HeaderPlace::rise`), and the room under its
+    /// row that its measured size leaves out (`HeaderPlace::give`): none for an inline header or one that took no height.
+    fn header_band_room(&self, header_h: f32, inline: bool) -> (f32, f32) {
+        if header_h > 0.0 && !inline { (self.header_room.rise, self.header_room.give) } else { (0.0, 0.0) }
     }
 
     /// The regions inside `inner` (the rect minus padding and the padding tier), placed from `sizes`, in a real run when
@@ -502,7 +540,7 @@ impl<'b> BodyHooks<'b> {
             let body_room = (room.y - stacked_h - across_h).max(0.0);
             // A body that fills records the band it was given, which may predate the footer's measure: the line is
             // never taller than the room less header and footer, so the footer stays inside the room.
-            let body_h = (self.measured_body.map_or(0.0, |size| size.y) * self.presence.t).min(body_room);
+            let body_h = (self.body_height() * self.presence.t).min(body_room);
             let line_h = if inline { body_h.max(header_h) } else { body_h };
             // A full-height end region stands beside the footer too, so only the part of it under the line counts.
             let end_line = if full { (end_h - across_h).max(0.0) } else { end_h };
@@ -510,8 +548,10 @@ impl<'b> BodyHooks<'b> {
             // A scrolling body offered no bound (a content-sized container in a body that scrolls) shows all of its
             // content: in the real run its view is the line this pass measured, never an unbounded band. Its measuring
             // run keeps the unbounded band, in which the content takes its whole extent.
-            let unbounded_view = real && !body_room.is_finite() && scroll_of(props).is_some();
-            let bottom = if unbounded_view { line_bottom } else { top + body_room };
+            // A shortened header may release more room than the content needs. Its real scroll view ends at the
+            // resulting body line too, including the horizontal bar, so it cannot overlap an across footer.
+            let measured_view = real && scroll_of(props).is_some() && (!body_room.is_finite() || self.header_view_capped);
+            let bottom = if measured_view { line_bottom } else { top + body_room };
             (bottom, line_bottom)
         } else {
             // A fill-width body is offered the room the parent gives this pass, never the height its content took last
@@ -546,10 +586,10 @@ impl<'b> BodyHooks<'b> {
         let (left, right) = if rtl { (inner.max.x - width, inner.max.x) } else { (inner.min.x, inner.min.x + width) };
         let band = |top: f32, bottom: f32| Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom.max(top)));
         // A ruled header rises into the padding above it by what its room leaves of it (`header_space` takes the body up
-        // with it).
-        let rise = if header_h > 0.0 && !inline { self.header_room.rise } else { 0.0 };
+        // with it), and its band holds the room under its row that its measured size leaves out.
+        let (rise, give) = self.header_band_room(header_h, inline);
         let header_top = inner.min.y + self.rules.above_band() - rise;
-        let header = band(header_top, if props.header.is_some() { header_top + header_h.max(0.0) } else { header_top });
+        let header = band(header_top, if props.header.is_some() { header_top + header_h.max(0.0) + give } else { header_top });
         let mut body = band(top, bottom);
         let header = if inline {
             // The header keeps the width it measured, none when it measured nothing; before its first measure it

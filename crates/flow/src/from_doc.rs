@@ -53,10 +53,10 @@ fn is_code_style(doc: &Document, id: &str) -> bool {
 
 /// Character formatting from a run's character style chain plus direct formatting (the
 /// paragraph style is left out: it is expressed by the paragraph kind).
-fn effective(doc: &Document, cp: &CharProps) -> CharProps {
+fn effective(styles: &craft_wordmodel::styles::StyleSheet, cp: &CharProps) -> CharProps {
     let mut out = CharProps::default();
     if let Some(cs) = cp.style.as_deref() {
-        for s in doc.styles.chain(cs) {
+        for s in styles.chain(cs) {
             if s.kind == StyleKind::Character {
                 out.overlay(&s.chr);
             }
@@ -68,8 +68,15 @@ fn effective(doc: &Document, cp: &CharProps) -> CharProps {
     out
 }
 
-fn fmt_of(doc: &Document, cp: &CharProps, in_code: bool) -> Fmt {
-    let e = effective(doc, cp);
+/// Whether a run with `props` is hidden: its own statement, or its character style chain's (the
+/// paragraph style is left out, as when the run's own effective formatting is resolved). A run
+/// hidden by its style is hidden text just as one hidden directly is.
+pub fn is_hidden(styles: &craft_wordmodel::styles::StyleSheet, props: &CharProps) -> bool {
+    effective(styles, props).hidden == Some(true)
+}
+
+fn fmt_of(styles: &craft_wordmodel::styles::StyleSheet, cp: &CharProps, in_code: bool, highlights: bool) -> Fmt {
+    let e = effective(styles, cp);
     let code = !in_code && e.font.as_deref().is_some_and(is_mono);
     Fmt {
         bold: e.bold.unwrap_or(false),
@@ -86,7 +93,10 @@ fn fmt_of(doc: &Document, cp: &CharProps, in_code: bool) -> Fmt {
         },
         size: e.size,
         font: if code || in_code { None } else { e.shown_font().map(Arc::from) },
-        background: e.highlight.and_then(|h| h.rgb()).or(e.shading),
+        background: if highlights { e.shading } else { e.highlight.and_then(|h| h.rgb()).or(e.shading) },
+        // A highlight reaches the text formats as `background` above, since none of them has one
+        // of its own; the formats that do ask for it with [`FlowOpts::highlights`].
+        highlight: if highlights { e.highlight } else { None },
         ins: None,
         del: None,
         fmt_change: None,
@@ -98,7 +108,7 @@ fn fmt_of(doc: &Document, cp: &CharProps, in_code: bool) -> Fmt {
 /// its custom character style by name (only its direct formatting then its own) and a
 /// monospaced font by its name.
 fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code: bool, opts: FlowOpts) -> Fmt {
-    let mut f = fmt_of(doc, props, in_code);
+    let mut f = fmt_of(&doc.styles, props, in_code, opts.highlights);
     if !opts.chars {
         return f;
     }
@@ -107,12 +117,12 @@ fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code:
     let props_now = match custom {
         Some(_) => {
             direct = CharProps { style: None, ..props.clone() };
-            f = fmt_of(doc, &direct, in_code);
+            f = fmt_of(&doc.styles, &direct, in_code, opts.highlights);
             &direct
         }
         None => props,
     };
-    let e = effective(doc, props_now);
+    let e = effective(&doc.styles, props_now);
     f.extra = extra_of(&e);
     // Kerning on or off where it differs from the document's default.
     let kerns = |k: Option<f32>| k.is_some_and(|k| k.is_finite() && k > 0.0);
@@ -121,7 +131,31 @@ fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code:
         f.extra.get_or_insert_with(Default::default).kern = Some(if kern { 1.0 } else { 0.0 });
     }
     if let Some(id) = custom {
-        f.extra.get_or_insert_with(Default::default).style = Some(id.to_string());
+        let x = f.extra.get_or_insert_with(Default::default);
+        x.style = Some(id.to_string());
+        // A direct automatic colour is no colour in the flow, so it is noted: it stands over the
+        // style's colour, which a format with no character stylesheet folds in.
+        if e.color == Some(TextColor::Auto) {
+            x.color = Some(TextColor::Auto);
+        }
+        // The same for the other things the run can switch off that `Fmt` cannot say: direct
+        // baseline, no highlight and no double strike stand over the style's.
+        if e.vert_align == Some(VertAlign::Baseline) {
+            x.vert_align = Some(VertAlign::Baseline);
+        }
+        if e.highlight == Some(craft_wordmodel::props::Highlight::None) {
+            x.highlight = Some(craft_wordmodel::props::Highlight::None);
+        }
+        if e.double_strike == Some(false) {
+            x.double_strike = Some(false);
+        }
+        // Hidden is not one of `Fmt`'s fields: it lives in the run's extra, so the style's
+        // hidden is resolved here, the run's own statement standing over it. A format with no
+        // character stylesheet then writes the run as hidden, and its objects stay out too.
+        let hidden = effective(&doc.styles, props).hidden;
+        if hidden != x.hidden {
+            x.hidden = hidden;
+        }
     }
     // A size stated without a complex-script size leaves the complex size to what is above it
     // (a style's, or this size where none says one): said where it isn't this size, since a
@@ -138,6 +172,62 @@ fn run_fmt(doc: &Document, para_style: Option<&str>, props: &CharProps, in_code:
         f.font = e.shown_font().map(Arc::from);
     }
     f
+}
+
+/// A run's formatting with the character style the flow leaves in [`Fmt::extra`] folded back
+/// into it: what a format with no character stylesheet writes, as the run's own formatting. The
+/// style is the base and the run's direct formatting stands over it, turning a property off where
+/// it says so. `None` when the run carries no character style of the document. The rest of the
+/// run's extra formatting, hidden included (which [`Fmt`] has no field for), is left as the
+/// run's formatting resolved it.
+pub fn with_char_style(styles: &craft_wordmodel::styles::StyleSheet, f: &Fmt) -> Option<Fmt> {
+    let id = f.extra.as_ref()?.style.as_deref()?;
+    let base = fmt_of(styles, &CharProps { style: Some(id.to_string()), ..Default::default() }, false, false);
+    let extra = f.extra.as_deref();
+    let off = |v: Option<bool>| v == Some(false);
+    let flag = |on: bool, off: bool, from_style: bool| {
+        if on {
+            true
+        } else if off {
+            false
+        } else {
+            from_style
+        }
+    };
+    let underline = extra.and_then(|x| x.underline);
+    let mut out = f.clone();
+    out.bold = flag(f.bold, off(extra.and_then(|x| x.bold)), base.bold);
+    out.italic = flag(f.italic, off(extra.and_then(|x| x.italic)), base.italic);
+    // A direct "no double strike" takes away a strike the style has only as a double strike.
+    let styled = effective(styles, &CharProps { style: Some(id.to_string()), ..Default::default() });
+    let double_off = off(extra.and_then(|x| x.double_strike)) && styled.strike != Some(true);
+    out.strike = flag(f.strike, off(extra.and_then(|x| x.strike)) || double_off, base.strike);
+    out.underline = if underline == Some(Underline::None) { false } else { f.underline || base.underline };
+    // A direct superscript, subscript or baseline stands over the style's.
+    if !f.sup && !f.sub && extra.and_then(|x| x.vert_align) != Some(VertAlign::Baseline) {
+        (out.sup, out.sub) = (base.sup, base.sub);
+    }
+    // The style's monospaced font is code, unless the run has a font of its own.
+    out.code |= base.code && out.font.is_none();
+    if out.link.is_none() {
+        out.link = base.link;
+    }
+    // A direct automatic colour stands over the style's colour too.
+    if out.color.is_none() && extra.is_none_or(|x| x.color != Some(TextColor::Auto)) {
+        out.color = base.color;
+    }
+    if out.size.is_none() {
+        out.size = base.size;
+    }
+    if out.font.is_none() {
+        out.font = base.font;
+    }
+    if out.background.is_none() {
+        // No highlight of its own takes away the style's highlight, not its shading.
+        let no_highlight = extra.is_some_and(|x| x.highlight == Some(craft_wordmodel::props::Highlight::None));
+        out.background = if no_highlight { styled.shading } else { base.background };
+    }
+    Some(out)
 }
 
 /// The formatting in `e` (effective character properties) that only [`Fmt::extra`] holds;
@@ -204,6 +294,18 @@ pub fn tabs_from_indent(doc: &Document) -> bool {
     doc.settings.odf.is_some_and(|o| o.tabs_from_indent)
 }
 
+/// [`Para::extra`] of a paragraph for `opts`: all of [`para_extra`] with [`FlowOpts::paras`]; a
+/// tracked flow (RTF's writer) holds the one thing of it that it needs, widow control off.
+fn flow_para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps, opts: FlowOpts) -> Option<Box<craft_wordmodel::props::ParaProps>> {
+    if opts.paras {
+        para_extra(doc, p)
+    } else if opts.tracked && !doc.styles.resolve_para(p).widow_control {
+        Some(Box::new(craft_wordmodel::props::ParaProps { widow_control: Some(false), ..Default::default() }))
+    } else {
+        None
+    }
+}
+
 /// The paragraph formatting only [`Para::extra`] holds that `p` sets itself; `None` when none.
 fn para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps) -> Option<Box<craft_wordmodel::props::ParaProps>> {
     let tabs = p.tabs.clone().filter(|t| !t.is_empty()).map(|mut tabs| {
@@ -220,9 +322,11 @@ fn para_extra(doc: &Document, p: &craft_wordmodel::props::ParaProps) -> Option<B
     // Its own, else its custom style's: the kind doesn't say (it stops at Heading 6, and is the
     // heading style's where the style is based on one).
     let outline_level = p.outline_level.or_else(|| style.as_ref().and_then(|_| doc.styles.resolve_para(p).outline_level));
+    let shading = doc.styles.resolve_para(p);
     let x = craft_wordmodel::props::ParaProps {
         tabs,
-        shading: doc.styles.resolve_para(p).shading,
+        shading: shading.shading,
+        shading_auto: shading.shading_auto,
         style,
         contextual_spacing: p.contextual_spacing,
         bidi: p.bidi.filter(|b| *b),
@@ -283,7 +387,13 @@ fn props_kind(doc: &Document, props: &ParaProps, blank: bool) -> (Kind, Option<L
         Some(ListInfo {
             ordered: !matches!(lv.format, NumFormat::Bullet | NumFormat::None),
             level: n.level.min(8),
-            start: lv.start,
+            // The num's own start override for this level wins over the level definition's, as in
+            // the model's counters (Word's "Set numbering value").
+            start: doc
+                .numbering
+                .num(n.num)
+                .and_then(|x| x.start_overrides.iter().find(|(l, _)| (*l).min(8) == n.level.min(8)))
+                .map_or(lv.start, |(_, s)| *s),
             list: n.num,
             num: n.num,
             label: Some(super::types::Label::of_level(lv.format, &lv.text).placed(lv.indent, lv.hanging, lv.align)),
@@ -303,6 +413,27 @@ fn media_ext(key: &str, data: &[u8]) -> String {
     }
 }
 
+/// Whether the note's story holds its mark as a NoteRef object (ODF): the object is the mark
+/// there, so the story's leading text is the note's own body, not a literal mark to strip.
+fn story_holds_a_note_ref(blocks: Option<&Blocks>) -> bool {
+    blocks
+        .is_some_and(|blocks| blocks.iter().any(|b| b.as_para().is_some_and(|p| p.objects.iter().any(|o| matches!(o, InlineObject::NoteRef { .. })))))
+}
+
+/// Whether the note's story starts with its custom mark `custom` as a run of its own in the
+/// note-reference character style (how Word writes it), not just text that begins with the same
+/// characters. Word in other languages names the style's id in that language, so the style's
+/// name counts as well as its id.
+fn story_starts_with_mark_run(doc: &Document, blocks: Option<&Blocks>, custom: &str) -> bool {
+    let Some(p) = blocks.and_then(|b| b.first()).and_then(|b| b.as_para()) else { return false };
+    let Some(run) = p.runs.first() else { return false };
+    let reference_style = run.props.style.as_deref().is_some_and(|id| {
+        matches!(id, "FootnoteReference" | "EndnoteReference")
+            || doc.styles.get(id).is_some_and(|s| ["footnote reference", "endnote reference"].iter().any(|n| s.name.eq_ignore_ascii_case(n)))
+    });
+    reference_style && p.text.get(..run.len) == Some(custom)
+}
+
 /// The flow inlines for a note reference, comment mark or field `o` of `doc`, when `opts` asks
 /// for them; `None` for other objects. `f` is the formatting of the run `o` is in.
 fn rich_inlines(doc: &Document, o: &InlineObject, f: &Fmt, opts: FlowOpts, links: &mut DrawingLinks) -> Option<Vec<Inline>> {
@@ -320,6 +451,21 @@ fn rich_inlines(doc: &Document, o: &InlineObject, f: &Fmt, opts: FlowOpts, links
                     && t.starts_with(' ')
                 {
                     t.remove(0);
+                }
+                // A custom mark is written as literal text at the start of a note's own story (a
+                // DOCX read has no NoteRef object there), so strip that mark here or the writer
+                // would write it again in the body beside the citation label. A story that holds
+                // its mark in a NoteRef object (ODF) keeps its leading text — the object is the
+                // mark there, and the text is the note's own body — and auto-numbered notes have
+                // an empty mark, so neither is touched. Strip only a first run that is exactly
+                // the mark in the note-reference style: a body that starts with the same
+                // characters, even one that is only those characters, stays.
+                if !custom.is_empty()
+                    && !story_holds_a_note_ref(story)
+                    && story_starts_with_mark_run(doc, story, custom)
+                    && matches!(first.inlines.first(), Some(Inline::Text(t, _)) if t.as_str() == custom.as_str())
+                {
+                    first.inlines.remove(0);
                 }
             }
             let endnote = *kind == craft_wordmodel::para::NoteKind::Endnote;
@@ -504,10 +650,28 @@ fn flow_list(doc: &Document, kind: Kind, list: Option<ListInfo>, p: &Paragraph, 
     }
     if !opts.lists {
         (li.list, li.label) = (0, None);
-    } else if matches!(kind, Kind::Heading(_)) && li.level < 6 && (p.props.numbering.is_none() || numbered_by_outline(doc, p, &li)) {
+    } else if !opts.numbered_headings
+        && matches!(kind, Kind::Heading(_))
+        && li.level < 6
+        && (p.props.numbering.is_none() || numbered_by_outline(doc, p, &li))
+    {
         return None;
     }
+    li.list = list_identity(doc, li.list);
     Some(li)
+}
+
+/// The identity of `num`'s list, the same at every level so its nested items stay in it: the
+/// model counts per abstract list, so nums of one abstract list with no start override are one
+/// continuing sequence and share the first such num's id; a num with a start override is a list
+/// of its own.
+fn list_identity(doc: &Document, num: u32) -> u32 {
+    let restarts = |n: &craft_wordmodel::numbering::Num| !n.start_overrides.is_empty();
+    let Some(n) = doc.numbering.num(num) else { return num };
+    if restarts(n) {
+        return num;
+    }
+    doc.numbering.nums.iter().find(|m| m.abstract_id == n.abstract_id && !restarts(m)).map_or(num, |m| m.id)
 }
 
 /// The spacing and indents a paragraph sets itself (its style's are not included).
@@ -570,9 +734,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
         group: None,
         item: p.props.list_item.filter(|_| list.is_none()).map(|l| l.min(8)),
     };
-    if opts.paras {
-        out.extra = para_extra(doc, &p.props);
-    }
+    out.extra = flow_para_extra(doc, &p.props, opts);
     let in_code = kind == Kind::Code;
     let mut k = 0usize;
     let mut control = OpenControl::default();
@@ -586,7 +748,22 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
         let mut f = run_fmt(doc, p.props.style.as_deref(), props, in_code, opts);
         if tracked {
             (f.ins, f.del) = rev_marks(doc, props);
-            f.fmt_change = props.fmt_change.as_deref().map(|c| Box::new(FmtChange { mark: rev_mark(doc, c.rev), old: fmt_of(doc, &c.old, in_code) }));
+            f.fmt_change = props.fmt_change.as_deref().map(|c| {
+                let mut old = fmt_of(&doc.styles, &c.old, in_code, opts.highlights);
+                if opts.chars {
+                    // Like the run itself: a monospaced font stays a font of its name, not the code flag.
+                    if old.code {
+                        old.code = false;
+                        old.font = effective(&doc.styles, &c.old).shown_font().map(Arc::from);
+                    }
+                    // Hidden is carried in extra for the run itself; the old formatting needs it
+                    // too, or a hidden run changed while hidden reports its old state as visible.
+                    if effective(&doc.styles, &c.old).hidden == Some(true) {
+                        old.extra.get_or_insert_with(Default::default).hidden = Some(true);
+                    }
+                }
+                Box::new(FmtChange { mark: rev_mark(doc, c.rev), old })
+            });
         }
         let mut buf = String::new();
         for c in text.chars() {
@@ -735,7 +912,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
                 (li.list, li.label) = (0, None);
             }
             // Direction resolved like the current paragraph's: the old properties' own `w:bidi`, else
-            // the style's.
+            // the style's. Widow control is carried the same way, so a rejected change restores it.
             let rtl = doc.styles.resolve_para(&c.old).bidi;
             let old = Para {
                 kind,
@@ -745,6 +922,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts, links: &mut Draw
                 page_break: c.old.page_break_before.unwrap_or(false),
                 spacing: direct_spacing(&c.old),
                 borders: c.old.borders,
+                extra: flow_para_extra(doc, &c.old, opts),
                 ..Default::default()
             };
             Box::new(FmtChange { mark: rev_mark(doc, c.rev), old })
@@ -1172,13 +1350,15 @@ fn styled_cell(t: &Table, style: Option<&craft_wordmodel::styles::TableStyleProp
 
 /// `blocks` with what a table style's character and paragraph formatting changes (see
 /// [`craft_wordmodel::styles::StyleSheet::table_para_patch`]) stated on each paragraph and run.
-fn with_cell_text(doc: &Document, blocks: &Blocks, chr: &CharProps, align: Option<craft_wordmodel::Align>, para: &ParaProps) -> Blocks {
-    if chr.is_empty() && align.is_none() && para.is_empty() {
+fn with_cell_text(doc: &Document, blocks: &Blocks, styled: &StyledCell, margins: bool) -> Blocks {
+    let StyledCell { chr, align, para, .. } = styled;
+    if chr.is_empty() && align.is_none() && para.is_empty() && !margins {
         return blocks.clone();
     }
     blocks
         .iter()
-        .map(|b| match &**b {
+        .enumerate()
+        .map(|(index, b)| match &**b {
             Block::Para(p) => {
                 let mut p = p.clone();
                 let pstyle = p.props.style.clone();
@@ -1201,6 +1381,14 @@ fn with_cell_text(doc: &Document, blocks: &Blocks, chr: &CharProps, align: Optio
                     props.list_item = p.props.list_item;
                     p.props = props;
                 }
+                if margins {
+                    let resolved = doc.styles.resolve_para(&p.props);
+                    // Word suppresses automatic spacing at the first and last blocks of each cell.
+                    p.props.space_before = Some(if resolved.before_auto && index == 0 { 0.0 } else { resolved.space_before });
+                    p.props.space_after = Some(if resolved.after_auto && index + 1 == blocks.len() { 0.0 } else { resolved.space_after });
+                    // The style's or the document default's line spacing, as the margins are.
+                    p.props.line_spacing = Some(resolved.line_spacing);
+                }
                 Arc::new(Block::Para(p))
             }
             _ => b.clone(),
@@ -1212,7 +1400,7 @@ fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: FlowOpts, links:
     let mut rows = Vec::new();
     // Formats that keep cell formatting get the table style's and the table's borders cell by cell.
     let style = t.props.style.as_deref().and_then(|id| doc.styles.table_style(id));
-    let bake = tracked.paras;
+    let bake = tracked.paras || tracked.cell_paragraph_margins;
     let ncols =
         t.rows.iter().map(|r| r.first_grid() + r.cells.iter().map(|c| c.span()).sum::<usize>() + r.grid_after()).max().unwrap_or(0).max(t.grid.len());
     for (ri, r) in t.rows.iter().enumerate() {
@@ -1238,7 +1426,7 @@ fn flow_table(doc: &Document, t: &Table, depth: usize, tracked: FlowOpts, links:
                 }
             }
             let blocks = match &styled {
-                Some(st) => flow_blocks(doc, &with_cell_text(doc, &c.blocks, &st.chr, st.align, &st.para), depth + 1, tracked, links),
+                Some(st) => flow_blocks(doc, &with_cell_text(doc, &c.blocks, st, tracked.cell_paragraph_margins), depth + 1, tracked, links),
                 None => flow_blocks(doc, &c.blocks, depth + 1, tracked, links),
             };
             cells.push(Cell {
@@ -1412,6 +1600,82 @@ mod stacking_tests {
         assert_eq!(kept.z, u32::MAX);
         assert_eq!(kept.rot, f.rot);
         assert!(super::kept_float(&Float::default()).is_none());
+    }
+
+    /// Only a first run that is exactly the custom mark, in the note-reference style, is
+    /// stripped. A story that lost its mark run keeps a body that starts with the mark's
+    /// characters, even when its first run is exactly those characters.
+    #[test]
+    fn only_a_mark_run_is_stripped_from_a_custom_mark_note() {
+        use super::{FBlock, FlowOpts, Inline, from_doc_with};
+        use craft_wordmodel::para::{InlineObject, NoteKind};
+        use craft_wordmodel::props::CharProps;
+        use craft_wordmodel::{Block, Part, PartKind};
+        let mark = || CharProps { style: Some("FootnoteReference".into()), ..Default::default() };
+        let first_text = |runs: Vec<(&str, CharProps)>| {
+            let mut d = craft_wordmodel::Document::new();
+            // As a Portuguese Word file has it: the id translated, the name not.
+            std::sync::Arc::make_mut(&mut d.styles).styles.push(craft_wordmodel::styles::Style {
+                id: "Refdenotaderodap".into(),
+                name: "Footnote Reference".into(),
+                kind: craft_wordmodel::styles::StyleKind::Character,
+                chr: CharProps { vert_align: Some(craft_wordmodel::props::VertAlign::Superscript), ..Default::default() },
+                ..Default::default()
+            });
+            let mut story = craft_wordmodel::Paragraph::new();
+            for (text, props) in runs {
+                story.push_text(text, &props);
+            }
+            d.parts.insert(1, Part { kind: PartKind::Footnote, blocks: vec![std::sync::Arc::new(Block::Para(story))], ..Default::default() });
+            let mut body = craft_wordmodel::Paragraph::new();
+            body.push_object(InlineObject::NoteRef { kind: NoteKind::Footnote, id: 1, custom: "a".into() }, &Default::default());
+            d.body = vec![std::sync::Arc::new(Block::Para(body))];
+            let flow = from_doc_with(&d, FlowOpts { notes: true, ..Default::default() });
+            let FBlock::Para(p) = &flow.blocks[0] else { panic!("{:?}", flow.blocks) };
+            let Some(Inline::Note { blocks, .. }) = p.inlines.first() else { panic!("{:?}", p.inlines) };
+            let Some(FBlock::Para(first)) = blocks.first() else { panic!("{blocks:?}") };
+            first.inlines.iter().filter_map(|i| if let Inline::Text(t, _) = i { Some(t.as_str()) } else { None }).collect::<String>()
+        };
+        // The mark run, as Word writes it: its own run in the note-reference style.
+        assert_eq!(first_text(vec![("a", mark()), ("and so", CharProps::default())]), "and so");
+        let translated = CharProps { style: Some("Refdenotaderodap".into()), ..Default::default() };
+        assert_eq!(first_text(vec![("a", translated), ("and so", CharProps::default())]), "and so");
+        // The mark run is gone: the body's leading characters are the note's own.
+        assert_eq!(first_text(vec![("and so", CharProps::default())]), "and so");
+        // Even a first body run that is exactly the mark stays: it lacks the reference style.
+        assert_eq!(first_text(vec![("a", CharProps::default()), ("nd so", CharProps { italic: Some(true), ..Default::default() })]), "and so");
+        // A mark run the flow leaves out (here a tracked deletion) is not stripped either: the
+        // body's own leading characters stay.
+        assert_eq!(
+            first_text(vec![
+                ("a", CharProps { style: Some("FootnoteReference".into()), del: Some(1), ..Default::default() }),
+                ("and so", CharProps::default())
+            ]),
+            "and so"
+        );
+    }
+
+    /// An ODF-style note holds its mark in a NoteRef object inside its own story: the story's
+    /// leading text is the note's body and keeps a literal `#` even when the mark is one.
+    #[test]
+    fn a_story_with_a_note_ref_object_keeps_its_leading_text() {
+        use super::{FBlock, FlowOpts, Inline, from_doc_with};
+        use craft_wordmodel::para::{InlineObject, NoteKind};
+        use craft_wordmodel::{Block, Part, PartKind};
+        let mut d = craft_wordmodel::Document::new();
+        let mut story = craft_wordmodel::Paragraph::new();
+        story.push_object(InlineObject::NoteRef { kind: NoteKind::Footnote, id: 1, custom: "#".into() }, &Default::default());
+        story.push_text("#123", &Default::default());
+        d.parts.insert(1, Part { kind: PartKind::Footnote, blocks: vec![std::sync::Arc::new(Block::Para(story))], ..Default::default() });
+        let mut body = craft_wordmodel::Paragraph::new();
+        body.push_object(InlineObject::NoteRef { kind: NoteKind::Footnote, id: 1, custom: "#".into() }, &Default::default());
+        d.body = vec![std::sync::Arc::new(Block::Para(body))];
+        let flow = from_doc_with(&d, FlowOpts { notes: true, ..Default::default() });
+        let FBlock::Para(p) = &flow.blocks[0] else { panic!("{:?}", flow.blocks) };
+        let Some(Inline::Note { blocks: note_blocks, custom, .. }) = p.inlines.first() else { panic!("{:?}", p.inlines) };
+        assert_eq!(custom, "#");
+        let Some(FBlock::Para(first)) = note_blocks.first() else { panic!("{note_blocks:?}") };
+        assert!(matches!(first.inlines.first(), Some(Inline::Text(t, _)) if t == "#123"), "the note body keeps its leading #: {:?}", first.inlines);
     }
 }
 

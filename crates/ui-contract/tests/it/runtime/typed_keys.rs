@@ -6,7 +6,10 @@
 use craft_behavior::{EditCommand, Input};
 use craft_host::target::Os;
 use craft_keymap::{Chord, Key as ChordKey, Mods, Overrides};
-use craft_ui::runtime::commands::{AppCatalog, Binding, ChromeCommand, CommandDef, CommandInput, CommandSet as _, EditCommands, Scope, TypingRule};
+use craft_ui::contract::Tracked;
+use craft_ui::runtime::commands::{
+    AppCatalog, Binding, ChromeCommand, CommandDef, CommandInput, CommandSet as _, CommandState, CommandStates, EditCommands, Scope, TypingRule,
+};
 use craft_ui::runtime::focus::{FocusTarget, KeyUse, request};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::runtime::windows::{KeyEquivalent, WindowHost};
@@ -123,6 +126,29 @@ fn a_menu_key_equivalents_auto_repeat_runs_no_shortcut() {
     assert!(from_menu(KeyEquivalent::Tap(chord)), "the next Cmd+S runs again");
 }
 
+/// Menu equivalents and injected keys must carry the same physical Control key on each platform.
+#[trial]
+fn synthetic_control_shortcuts_work_on_mac_and_windows() {
+    let field = RefCell::new(Field::default());
+    let chord = Chord::new(Mods::CTRL, ChordKey::S);
+    for os in [Os::Mac, Os::Windows] {
+        for menu in [true, false] {
+            let mut frames = frames_for(chord);
+            craft_ui::testing::windows::set_os(&frames.ctx, os);
+            let mut show = window(&field);
+            settle(&mut frames, &mut show, false);
+            let host = WindowHost::of(&frames.ctx);
+            if menu {
+                host.key_equivalent(ViewportId::ROOT, KeyEquivalent::Tap(chord));
+            } else {
+                host.inject_key(ViewportId::ROOT, chord.key, chord.mods, false);
+            }
+            frames.idle(4, &mut show);
+            assert_eq!(take_output(&frames.ctx).chrome_toggles.len(), 1, "{os:?}, menu equivalent: {menu}");
+        }
+    }
+}
+
 /// In a focused field, a bound Alt chord that an input method types through (its commit follows the press) is typing:
 /// the field takes the commit and the command does not run. With its key's text the press runs the command. Guards
 /// against a key stage that ran the command and let the input method's text through as well.
@@ -152,6 +178,64 @@ fn a_cut_with_shift_held_is_the_apps_chord() {
     assert!(field.borrow().edits.is_empty(), "the field cut nothing: {:?}", field.borrow().edits);
     assert!(!ran(&mut frames, &mut show, &field, vec![Event::ModifiersChanged(Modifiers::COMMAND), Event::Cut]), "Cmd+X runs no command");
     assert_eq!(field.borrow().edits, [EditCommand::Cut], "a plain Cut is the field's");
+}
+
+/// A Paste or a Cut with only Shift held came from Shift+Insert or Shift+Delete and runs what those chords are bound
+/// to; it is never a Cmd+Shift chord, and neither is a Copy with only Shift held (they fall back to the plain clipboard
+/// chord when the Shift key is free). Guards against a key stage that added Cmd to every clipboard event, so a
+/// Shift+Insert paste ran Cmd+Shift+V (an app's paste as instance) and a Shift+Insert or Shift+Delete binding never ran.
+#[trial]
+fn a_clipboard_event_with_only_shift_held_is_its_shift_chord() {
+    let field = RefCell::new(Field::default());
+    let mut show = window(&field);
+    let shift = |event: Event| vec![Event::ModifiersChanged(Modifiers::SHIFT), event];
+    let cmd_shift = |key: ChordKey| Chord::new(Mods { shift: true, ..Mods::CMD }, key);
+    let cases = [
+        (Chord::new(Mods::SHIFT, ChordKey::Insert), Event::Paste("p".into()), true),
+        (Chord::new(Mods::SHIFT, ChordKey::Delete), Event::Cut, true),
+        (cmd_shift(ChordKey::V), Event::Paste("p".into()), false),
+        (cmd_shift(ChordKey::X), Event::Cut, false),
+        (cmd_shift(ChordKey::C), Event::Copy, false),
+    ];
+    for (chord, event, runs) in cases {
+        let named = format!("{chord} for {event:?}");
+        let mut frames = frames_for(chord);
+        settle(&mut frames, &mut show, false);
+        assert_eq!(ran(&mut frames, &mut show, &field, shift(event)), runs, "{named} with only Shift held");
+    }
+}
+
+/// A Paste or a Cut with only Shift held whose Shift chord is bound to a command that is disabled now is that chord
+/// and nothing else: it runs nothing, and it is not the plain clipboard chord either; with the Shift chord unbound it
+/// is the plain chord (Cmd+V, Cmd+X). Guards against a key stage that fell back to Cmd+V or Cmd+X whenever the Shift
+/// chord could not run, so a disabled Shift+Insert binding still pasted.
+#[trial]
+fn a_shift_clipboard_event_whose_shift_chord_is_bound_but_disabled_runs_nothing_else() {
+    const HELD: &str = "typedTrial.heldShiftChord";
+    let field = RefCell::new(Field::default());
+    let mut show = window(&field);
+    let shift = |event: Event| vec![Event::ModifiersChanged(Modifiers::SHIFT), event];
+    let cases = [(ChordKey::Insert, ChordKey::V, Event::Paste("p".into())), (ChordKey::Delete, ChordKey::X, Event::Cut)];
+    for (shift_key, plain_key, event) in cases {
+        let named = format!("{event:?} with only Shift held");
+        // The plain clipboard chord runs the window's command; the Shift chord is bound to a disabled app command.
+        let mut overrides = Overrides::default();
+        overrides.insert(ChromeCommand::TogglePanels.id(), vec![Chord::new(Mods::CMD, plain_key).to_string()]);
+        let binding = Binding::parse(&Chord::new(Mods::SHIFT, shift_key).to_string()).expect("the trial's chord parses");
+        let catalog = AppCatalog::new(vec![CommandDef::new(HELD, "Held Shift chord", Scope::app()).with_default(binding)], 1)
+            .expect("the trial's catalog is valid");
+        let mut states = CommandStates::new();
+        states.set(HELD, CommandState::new().enabled(false));
+        let mut frames = Frames::new();
+        frames.commands(CommandInput::new().catalog(catalog).states(&Tracked::new(states)).overrides(Arc::new(overrides.clone())));
+        settle(&mut frames, &mut show, false);
+        assert!(!ran(&mut frames, &mut show, &field, shift(event.clone())), "{named}: a disabled Shift chord binding keeps it from the plain chord");
+        // The same window with the Shift chord unbound: the event is the plain clipboard chord.
+        let mut frames = Frames::new();
+        frames.commands(CommandInput::new().overrides(Arc::new(overrides)));
+        settle(&mut frames, &mut show, false);
+        assert!(ran(&mut frames, &mut show, &field, shift(event)), "{named}: with the Shift chord unbound it is the plain chord");
+    }
 }
 
 /// With Shift alone held, a Cut is Shift+Delete and a Paste is Shift+Insert, the Windows clipboard keys the platform

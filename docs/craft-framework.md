@@ -1046,6 +1046,7 @@ A theme with its own shape replaces the radii or adds an offset to control, surf
 | `size.hit.grab` | The least press side of a small marker or grip, centred on it: a ruler's indent marker, tab stop, column marker and row grip (WCAG 2.5.8's 24 px) |
 | `size.hit.edge` | The band inside the edge of a canvas's view in which a tool that autoscrolls on hover scrolls the view (a Polygonal Lasso's rubber band), at most a quarter of the view's shorter side |
 | `size.thumb.card` | The picture side of a tile card at zoom 1 (tile grids, preset browsers, the start screen) |
+| `size.thumb.band` | The height of a preview band across a panel's width (a brush preview strip) |
 | `size.thumb.sample.sm`, `size.thumb.sample.md`, `size.thumb.sample.lg` | The sample beside each thumbnail size choice in a panel's options dialog (Layers, Channels, Paths): larger than the panel's thumbnails, so the choices read apart (`PictureSize::Sample`) |
 | `size.thumb.fit.sm`, `size.thumb.fit.md`, `size.thumb.fit.lg` | The square box a fitted thumbnail's picture fits within at its own shape: the picture's longer side is the box's, and the frame hugs the picture, not the box (a 2:1 picture at 30 points is 30 x 15 in a 30 x 15 frame; `ListRow::thumb_fit`, a Layers panel's layer pictures) |
 | `space.gap.*`, `space.pad.*` | Gaps between and padding inside components. `space.pad.dialog` pads a dialog frame (`Pad::Dialog`) and follows an app's `space.pad.regular` unless the app sets it |

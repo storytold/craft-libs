@@ -576,14 +576,15 @@ impl LiquifyWorkspace {
                     let backdrop = source.backdrop().filter(|_| work.edit.settings.show_backdrop);
                     let layering = BackdropLayering::of(backdrop.is_some(), work.edit.settings.backdrop_mode, work.edit.settings.backdrop_opacity);
                     let picture = source.picture();
-                    let selection = backdrop_id(work.edit.settings.backdrop);
+                    let source_key = (revision, backdrop_id(work.edit.settings.backdrop));
                     let sources = if let Some(backdrop) = backdrop.filter(|_| !layering.is_plain()) {
-                        Some(work.backdrop_reads.sources(picture, backdrop, layering, (revision, selection), ctx.cumulative_frame_nr()))
+                        Some(work.backdrop_reads.sources(picture, backdrop, layering, source_key, ctx.cumulative_frame_nr()))
                     } else {
                         work.backdrop_reads = canvas::BackdropReads::default();
                         None
                     };
-                    let layered = sources.as_ref().map(|[picture, backdrop]| LayeredImage::new(picture, backdrop, layering));
+                    let layered =
+                        sources.as_ref().map(|[picture, backdrop]| LayeredImage::new(picture, backdrop, layering).with_source_key(source_key));
                     let image: &dyn RasterSource = match &layered {
                         Some(layered) => layered,
                         None => picture,

@@ -12,7 +12,7 @@ use craft_behavior::kurbo::{BezPath, Point, Rect as DocRect, Vec2 as DocVec};
 use craft_behavior::{CancelReason, CanvasView, Cursor, CursorBadge, EditEvent, GestureId, Mixed, PaintedCursor, PointerButton};
 use craft_keymap::{Key, Mods};
 use craft_theme::Rgba;
-use craft_ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolAnchor, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
+use craft_ui::canvas::{CanvasTool, NUDGE, NUDGE_FAR, ToolAccess, ToolAction, ToolAnchor, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft_ui::canvas_controls::path_runs;
 use craft_ui::primitives::{Dashes, Draw, PaintShape, StrokeWidth, ToolIcon};
 use craft_ui::style::{HandleLook, StyleColor, StyleCx};
@@ -210,12 +210,13 @@ struct Run {
 ///   closes at once; a press on another anchor grabs and drags it; the second click of a double click on an anchor
 ///   toggles it between smooth and corner. Every change reflows the handles ([`EditSubpath::reflow_kept`] with
 ///   [`kept`](Self::kept)). ⇧ and ⌥ do nothing; the keys and the gesture are the Pen's, and a press on an open path's
-///   end point resumes it. Hover: with two or more anchors a dashed
-///   preview of the curve the next click makes, with one a dashed line; always drawn, whatever the rubber band
-///   setting.
+///   end point resumes it. Hover: with Path Options' Rubber Band on (off by default), with two or more anchors a
+///   dashed preview of the curve the next click makes, with one a dashed line; none with it off, and none while the
+///   pointer is over an anchor a press only grabs.
 /// - [`PenMode::Corners`] adds corner anchors without pulling handles. A [`PenShape::Closed`] draft closes on Enter,
 ///   Escape or interruption once it has enough anchors; shorter drafts are discarded on Escape or interruption.
-/// - [`sensing`](Self::sensing) false: drawn, keys kept, no press taken (the host's Direct Selection acts).
+/// - [`sensing`](Self::sensing) false: keys kept, no press taken and not drawn (but while a press is held, which ⌘ pressed mid-drag does not end, the Pen goes on drawing its pull): the host's path overlay, which it passes
+///   the draft to, draws and edits it ([`PathMode`](super::PathMode)), so a drag there shows the edited path alone.
 ///   [`auto_add_delete`](Self::auto_add_delete) (Pen mode): a press on a segment of the draft inserts an anchor, on
 ///   an anchor that is not the first or the last deletes it, each an `Update`; off while ⇧, ⌥ or ⌘ is held. The hover
 ///   shows what a press would do.
@@ -383,8 +384,10 @@ impl PenTool {
         self
     }
 
-    /// Whether the tool takes presses; true by default. False draws the draft and keeps its keys (Enter, Escape,
-    /// Backspace, Delete, the host's Undo) while another tool takes the pointer ([`PathMode::draft_senses`](super::PathMode::draft_senses)).
+    /// Whether the tool takes presses; true by default. False keeps the draft's keys (Enter, Escape, Backspace,
+    /// Delete, the host's Undo) while another tool takes the pointer ([`PathMode::draft_senses`](super::PathMode::draft_senses)),
+    /// and leaves drawing the draft to the path overlay the host passes it to, which edits it: a copy drawn here too
+    /// stayed where it was while a drag in the overlay moved the other.
     pub fn sensing(&mut self, sensing: bool) -> &mut Self {
         self.sensing = sensing;
         self
@@ -396,8 +399,8 @@ impl PenTool {
         self
     }
 
-    /// The user's Path Options: the draft line's colour and whether the Pen's rubber band shows (off by default, as
-    /// Photoshop).
+    /// The user's Path Options: the draft line's colour and whether the rubber band shows, the Pen's band and the
+    /// Curvature mode's preview alike (off by default, as Photoshop).
     pub fn path_options(&mut self, options: PathOptionsSettings) -> &mut Self {
         self.options = options;
         self
@@ -432,6 +435,29 @@ impl PenTool {
     /// Whether Backspace, Delete and the host's Undo remove the draft's last anchor now.
     fn takes_back(&self) -> bool {
         !self.foreign && !self.shown.knots.is_empty() && self.drag.is_none()
+    }
+
+    /// The ordinary Pen can nudge a newly drawn anchor after the pointer is released.
+    fn nudges_last(&self) -> bool {
+        self.sensing && self.mode == PenMode::Pen && self.takes_back() && self.shown.knots.len() > self.kept && !self.shown.closed
+    }
+
+    fn nudge_last(&mut self, direction: Vec2, shift: bool, cx: &ToolContext<'_>) -> bool {
+        let Some(space) = cx.space() else { return false };
+        let doc = space.view.unmap_vec(direction);
+        let length = doc.hypot();
+        if !length.is_finite() || length == 0.0 {
+            return false;
+        }
+        let step = if shift { NUDGE_FAR } else { NUDGE };
+        let by = doc / length * step;
+        let mut draft = self.shown.clone();
+        let Some(knot) = draft.knots.last_mut() else { return false };
+        knot.anchor += by;
+        knot.in_ctrl += by;
+        knot.out_ctrl += by;
+        self.change(draft);
+        true
     }
 
     /// The events since the last call, in order.
@@ -742,7 +768,7 @@ impl PenTool {
 
     // ---- reading the draft ----
 
-    fn rubber_band(&self) -> bool {
+    pub(super) fn rubber_band(&self) -> bool {
         self.options.rubber_band
     }
 
@@ -929,7 +955,7 @@ impl CanvasTool for PenTool {
         }
     }
 
-    fn key(&mut self, key: &ToolKey, _: &mut ToolContext<'_>) -> bool {
+    fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
         if self.shown.knots.is_empty() || self.drag.is_some() {
             return false;
         }
@@ -950,12 +976,16 @@ impl CanvasTool for PenTool {
                 self.remove_last_anchor(CancelReason::UndoDuringGesture);
                 true
             }
+            ToolKey::Nudge { direction, mods, .. } if self.nudges_last() && !mods.alt && !mods.cmd && !mods.ctrl => {
+                self.nudge_last(*direction, mods.shift, cx)
+            }
             _ => false,
         }
     }
 
     fn claims(&self) -> ToolClaims {
-        if self.takes_back() { ToolClaims::NONE.deletes() } else { ToolClaims::NONE }
+        let claims = if self.takes_back() { ToolClaims::NONE.deletes() } else { ToolClaims::NONE };
+        if self.nudges_last() { claims.nudges() } else { claims }
     }
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
@@ -964,7 +994,7 @@ impl CanvasTool for PenTool {
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         let (Some(space), Some(style)) = (cx.space(), cx.style()) else { return };
-        if self.shown.knots.is_empty() {
+        if self.shown.knots.is_empty() || (!self.sensing && self.drag.is_none()) {
             return;
         }
         let look = PenStyle::of(style, &self.options);
@@ -1001,7 +1031,8 @@ impl CanvasTool for PenTool {
         let words = cx.words::<PenWords>();
         let (units, rulers) = (cx.units(), space.rulers());
         let mut bounds = DocRect::from_points(self.shown.knots[0].anchor, self.shown.knots[0].anchor);
-        let mut access = ToolAccess::new(words.group.as_str()).description(words.description.as_str());
+        let description = if self.nudges_last() { &words.nudge_description } else { &words.description };
+        let mut access = ToolAccess::new(words.group.as_str()).description(description.as_str());
         for (i, knot) in self.shown.knots.iter().enumerate() {
             bounds = bounds.union_pt(knot.anchor);
             let at = knot.anchor;

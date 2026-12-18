@@ -52,10 +52,11 @@ pub use crate::codecs::avif::{HDR_REFERENCE_WHITE_NITS, HdrTransfer, encode_avif
 #[cfg(feature = "exr")]
 pub use crate::codecs::exr_cryptomatte::{cryptomatte_id, cryptomatte_key, cryptomatte_preview_color};
 pub use crate::codecs::gif_frames::{AnimationFrame, MAX_GIF_FRAMES};
-pub use crate::codecs::jpeg::validate_jpeg_rgba8;
+pub use crate::codecs::jpeg::{jpeg_photoshop_resources, validate_jpeg_rgba8};
 pub use crate::codecs::png::{
     PngDecodeRows, PngExtras, PngHeader, PngPalette, PngRowSink, PngRows, SharedBytes, encode_indexed as encode_png_indexed,
-    encode_pq as encode_png_pq, encode_rgba8 as encode_png_rgba8, palette as png_palette, stereo as png_stereo,
+    encode_indexed_with_icc as encode_png_indexed_with_icc, encode_pq as encode_png_pq, encode_rgba8 as encode_png_rgba8, palette as png_palette,
+    stereo as png_stereo,
 };
 pub use crate::codecs::tiff::{
     PhotoshopTags as TiffPhotoshopTags, TiffBands, encode_plain_rgba16 as encode_tiff_plain_rgba16, photoshop_tags as tiff_photoshop_tags,
@@ -164,6 +165,17 @@ pub fn decode_as(format: Format, bytes: &[u8]) -> Result<Image, CodecError> {
     decode_as_with(format, bytes, &DecodeOptions::default())
 }
 
+/// Whether this is a browser build with the `web-lean` feature, which reads and writes only the
+/// common web formats (PNG, JPEG, WebP, GIF and BMP) to keep the page small: [`caps`] reports the
+/// others unreadable and unwritable, and decoding or encoding one is
+/// [`CodecError::Unsupported`]. Always `false` on other targets.
+pub const WEB_LEAN: bool = cfg!(all(target_arch = "wasm32", feature = "web-lean"));
+
+/// The refusal for a format [`WEB_LEAN`] leaves out.
+fn left_out(format: Format) -> CodecError {
+    CodecError::unsupported(format, "not available in the browser version; open it in the desktop app")
+}
+
 /// Decode as a specific format.
 pub fn decode_as_with(format: Format, bytes: &[u8], opts: &DecodeOptions) -> Result<Image, CodecError> {
     // HEIF without the `heif` feature: its decoder stub says what is missing from this build.
@@ -174,8 +186,15 @@ pub fn decode_as_with(format: Format, bytes: &[u8], opts: &DecodeOptions) -> Res
     let img = match format {
         Format::Png => png::decode(bytes, l),
         Format::Jpeg => jpeg::decode(bytes, l),
-        Format::Tiff => tiff::decode(bytes, l),
         Format::WebP => gated!("webp", format, webp::decode(bytes, l)),
+        Format::Bmp => via_image::decode(format, bytes, l).map(|mut img| {
+            img.meta.dpi = bmp::resolution(bytes);
+            img
+        }),
+        Format::Gif => via_image::decode(format, bytes, l),
+        // Every later arm is left out of a `web-lean` browser build.
+        _ if WEB_LEAN => Err(left_out(format)),
+        Format::Tiff => tiff::decode(bytes, l),
         Format::Pnm => gated!("pnm", format, pnm::decode(bytes, l)),
         Format::Pcx => pcx::decode(bytes, l),
         Format::Xpm => gated!("xpm", format, xpm::decode(bytes, l)),
@@ -205,11 +224,7 @@ pub fn decode_as_with(format: Format, bytes: &[u8], opts: &DecodeOptions) -> Res
         Format::Avif => codecs::avif_decode::decode(bytes, l, opts.keep_orientation),
         #[cfg(not(all(feature = "avif-decode", not(target_arch = "wasm32"))))]
         Format::Avif => via_image::decode(format, bytes, l),
-        Format::Bmp => via_image::decode(format, bytes, l).map(|mut img| {
-            img.meta.dpi = bmp::resolution(bytes);
-            img
-        }),
-        Format::Gif | Format::Tga | Format::Ico | Format::Qoi | Format::Hdr => via_image::decode(format, bytes, l),
+        Format::Tga | Format::Ico | Format::Qoi | Format::Hdr => via_image::decode(format, bytes, l),
     }?;
     finish_format(format, bytes, img, opts)
 }
@@ -622,8 +637,17 @@ pub fn encode(image: &Image, format: Format, opts: &EncodeOptions) -> Result<Vec
     match format {
         Format::Png => png::encode(image, plan, opts),
         Format::Jpeg => jpeg::encode(image, plan, opts),
-        Format::Tiff => tiff::encode(image, plan, opts),
         Format::WebP => gated!("webp", format, webp::encode(image, plan, opts)),
+        // The `image` crate leaves a BMP's resolution fields 0; Photoshop fills them in. They are
+        // part of the header, not metadata, so they are written whatever `embed_metadata` says.
+        Format::Bmp => via_image::encode(format, image, plan, opts).map(|mut bytes| {
+            bmp::set_resolution(&mut bytes, image.meta.dpi);
+            bytes
+        }),
+        Format::Gif => via_image::encode(format, image, plan, opts),
+        // Every later arm is left out of a `web-lean` browser build.
+        _ if WEB_LEAN => Err(left_out(format)),
+        Format::Tiff => tiff::encode(image, plan, opts),
         Format::Pnm => gated!("pnm", format, pnm::encode(image, plan, opts)),
         Format::Pcx => Err(CodecError::unsupported(format, "PCX is import-only; save as PNG instead")),
         Format::Xpm => Err(CodecError::unsupported(format, "XPM is import-only; save as PNG instead")),
@@ -640,13 +664,7 @@ pub fn encode(image: &Image, format: Format, opts: &EncodeOptions) -> Result<Vec
         Format::Heif => Err(CodecError::unsupported(format, "encoding is not available in this build")),
         Format::Jp2 => Err(CodecError::unsupported(format, "JPEG 2000 is import-only; save as PNG or TIFF instead")),
         Format::Jxl => gated!("jxl-encode", format, jxl::encode(image, plan)),
-        // The `image` crate leaves a BMP's resolution fields 0; Photoshop fills them in. They are
-        // part of the header, not metadata, so they are written whatever `embed_metadata` says.
-        Format::Bmp => via_image::encode(format, image, plan, opts).map(|mut bytes| {
-            bmp::set_resolution(&mut bytes, image.meta.dpi);
-            bytes
-        }),
-        Format::Gif | Format::Tga | Format::Ico | Format::Qoi | Format::Hdr | Format::Avif => via_image::encode(format, image, plan, opts),
+        Format::Tga | Format::Ico | Format::Qoi | Format::Hdr | Format::Avif => via_image::encode(format, image, plan, opts),
     }
 }
 
