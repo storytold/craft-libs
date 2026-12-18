@@ -261,6 +261,15 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> List<'a, K> {
         self
     }
 
+    /// Puts the scroll bar over the rows' end edge instead of taking a column of its own beside
+    /// them (`CollectionProps::bar_over_rows`): the list keeps the width it reports and its rows
+    /// keep their width, whether or not a bar shows.
+    #[must_use]
+    pub fn bar_over_rows(mut self, on: bool) -> Self {
+        self.items = self.items.bar_over_rows(on);
+        self
+    }
+
     /// A row drag carries `map` of it, for the drop targets of type `P`; a row the map gives `None` for does not drag
     /// unless a reorder rule is set. The drag stays one session with one ghost.
     #[must_use]

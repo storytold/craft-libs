@@ -1126,6 +1126,7 @@ pub(super) fn popup<'a>(picker: &mut FontPicker<'a>, ui: &mut OverlayUi<'_>, cx:
                     let selection =
                         current.filter(|_| query.trim().is_empty()).map_or_else(Selection::default, |at| Selection::single(slots[at].key()));
                     let rows = List::<SlotKey>::options(name.clone())
+                        .bar_over_rows(true)
                         .id(families)
                         .tree(true)
                         .tree_leaves(leaves)

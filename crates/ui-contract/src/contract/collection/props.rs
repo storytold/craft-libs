@@ -374,6 +374,11 @@ pub struct CollectionProps {
     ///
     /// [`ScrollBarKind::Docked`]: crate::style::ScrollBarKind::Docked
     pub docked_bar: bool,
+    /// The scroll bar goes over the rows' end edge instead of taking a column of its own beside
+    /// them: the collection keeps the width it reports and its rows keep their width, whether or
+    /// not a bar shows. A menu whose size must not change when a filter empties its list asks for
+    /// this.
+    pub bar_over_rows: bool,
     /// The docked scroll bar always shows, and dragging an end of its thumb zooms the rows: the collection reports
     /// [`CollectionEvent::BarZoom`](super::CollectionEvent::BarZoom), and the app makes its rows taller or shorter by it.
     pub bar_zooms: bool,
@@ -499,6 +504,7 @@ impl CollectionProps {
             content_align: ContentAlign::Start,
             lead_room: false,
             docked_bar: true,
+            bar_over_rows: false,
             bar_zooms: false,
             reset_scroll_on_open: false,
         }
@@ -529,6 +535,14 @@ impl CollectionProps {
     #[must_use]
     pub const fn docked_bar(mut self, on: bool) -> Self {
         self.docked_bar = on;
+        self
+    }
+
+    /// Whether the scroll bar goes over the rows' end edge instead of taking a column of its own
+    /// beside them (`bar_over_rows`).
+    #[must_use]
+    pub const fn bar_over_rows(mut self, on: bool) -> Self {
+        self.bar_over_rows = on;
         self
     }
 

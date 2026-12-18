@@ -104,6 +104,7 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         self.capped = comp.items().max_rows.is_some();
         self.scrolls = scrolls_rows(comp.items(), env);
         self.bar_zooms = comp.items().docked_bar && comp.items().bar_zooms;
+        self.bar_over_rows = comp.items().bar_over_rows;
         self.own_wheel = crate::contract::Component::sense(comp).intersects(Sense::WHEELS);
         // A collection in the body of a view (a canvas's node graph) leaves the wheel to the view, which pans or zooms
         // what the collection shows.
@@ -307,13 +308,18 @@ impl<C: Collection> ShapeHooks<C> for ItemsHooks<'_, '_, C> {
         let view = self.below_header(pcx.content_rect);
         let look = bar_look(pcx.tokens, pcx.env, comp.items().docked_bar);
         // The vertical bar takes a lane of its own beside the rows; with no lane there is no bar.
+        self.offset = self.in_range(self.offset, view.height());
+        let span = ScrollSpan::new(
+            self.min_offset(view.height())..self.max_offset(view.height()) + f64::from(view.height()),
+            self.offset..self.offset + f64::from(view.height()),
+        );
         if self.lane > 0.0 {
+            // The bar takes a column of its own beside the rows.
             let track = bar_track(view, self.lane, rtl);
-            self.offset = self.in_range(self.offset, view.height());
-            let span = ScrollSpan::new(
-                self.min_offset(view.height())..self.max_offset(view.height()) + f64::from(view.height()),
-                self.offset..self.offset + f64::from(view.height()),
-            );
+            pcx.scroll_with(SCROLL, track, Axis::Y, zoomable(span, self.bar_zooms), look.min_thumb);
+        } else if self.bar_over_rows && (self.bar_zooms || self.max_offset(view.height()) > self.min_offset(view.height())) {
+            // The bar goes over the rows' end edge, as it does in a body: the collection keeps its width.
+            let track = bar_track(view, look.thickness, rtl);
             pcx.scroll_with(SCROLL, track, Axis::Y, zoomable(span, self.bar_zooms), look.min_thumb);
         }
         if self.horizontal_bar > 0.0 {
@@ -1891,7 +1897,15 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // stay, or there is no way to zoom back in.
         // A bar whose ends zoom the rows always shows: a zoom bar that is zoomed out to fit must
         // stay, or there is no way to zoom back in.
-        self.lane = if lane > 0.0 && (estimate(&layout) || self.bar_zooms) { lane.min(room.x) } else { 0.0 };
+        // A collection whose bar goes over its rows' end edge takes no column of its own: it keeps
+        // the width it reports and its rows keep their width, whether or not a bar shows.
+        self.lane = if self.bar_over_rows {
+            0.0
+        } else if lane > 0.0 && (estimate(&layout) || self.bar_zooms) {
+            lane.min(room.x)
+        } else {
+            0.0
+        };
         let width = rows_width_for(self.lane);
         if width != plain {
             layout = comp.item_layout_in_room(Some(layout), &*self.source, Vec2::new(width, room.y), item, scx);
