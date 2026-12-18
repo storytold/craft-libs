@@ -15,7 +15,7 @@ use crate::contract::Bind;
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldOk, StackDialog, dialog_id, serde_fields, set_serde_field};
 use crate::patterns::form_dialogs::LinkedSize;
 use crate::patterns::form_dialogs::host_requests::HostRequests;
-use crate::runtime::env::Label;
+use crate::runtime::env::{Env, Label};
 use crate::runtime::memory::SaveKey;
 use crate::runtime::requests::{ColorRequest, PathRequest};
 use craft_behavior::PixelSize;
@@ -24,6 +24,12 @@ use egui::Ui;
 use egui::load::SizedTexture;
 use serde_json::Value;
 use std::path::PathBuf;
+
+craft_ui::words! {
+    struct HeldSaveWords {
+        optimize_open: "saveForWeb.saveWhileOptimizeOpen" = "Close Optimize before choosing a save destination.";
+    }
+}
 
 /// A [`SaveForWebDialog`] the [`DialogHost`](crate::dialog::DialogHost) owns. It keeps the settings and what the app
 /// answers (the pictures), drops stale answers, keeps the colour and path requests until the app takes them, and
@@ -53,6 +59,7 @@ pub struct HostedSaveForWeb {
     variant_pending: bool,
     confirm_after_variant: Option<FinishAction>,
     accepted_after_variant: Option<(Option<u64>, SaveForWebResult)>,
+    refused_after_variant: Option<Label>,
     /// Whether the dialog is open: bound to the dialog's `opened` prop.
     open: bool,
     /// The document's slices.
@@ -230,6 +237,7 @@ impl HostedSaveForWeb {
             variant_pending: false,
             confirm_after_variant: None,
             accepted_after_variant: None,
+            refused_after_variant: None,
             open: true,
             slices: Vec::new(),
             slice_warning: None,
@@ -312,7 +320,7 @@ impl HostedSaveForWeb {
         }
     }
 
-    /// Save… was pressed in the pass since the last call: the file dialog to open, keyed [`SAVE_PATH_KEY`](super::SAVE_PATH_KEY).
+    /// The file dialog requested by Save…, keyed [`SAVE_PATH_KEY`](super::SAVE_PATH_KEY), after any pending variant resolves.
     /// Returned once; answer with [`answer_path`](Self::answer_path).
     pub fn pick_path(&mut self) -> Option<PathRequest> {
         self.requests.take_path()
@@ -328,6 +336,7 @@ impl HostedSaveForWeb {
     /// The host cancelled its picker or file dialog: the requests not taken yet are dropped and Save… works again.
     pub fn cancel_requests(&mut self) {
         self.accepted_after_variant = None;
+        self.refused_after_variant = None;
         self.confirm_after_variant = None;
         self.saving = false;
         self.requests.cancel();
@@ -377,6 +386,7 @@ impl StackDialog for HostedSaveForWeb {
     /// answered the save request with a path, as the dialog's own Save… does: without a path it asks for the file
     /// dialog as Save… does and answers none. A pending variant holds the confirmation until the choice resolves.
     fn confirm(&mut self, _: &egui::Context) -> Option<Self::Result> {
+        self.refused_after_variant = None;
         if let Some((_, result)) = self.accepted_after_variant.take() {
             return Some(result);
         }
@@ -399,10 +409,12 @@ impl StackDialog for HostedSaveForWeb {
         self.requests.answer_color(key, color);
     }
 
-    /// Waiting while the file dialog Save… asked for is open.
+    /// Waiting on a pending variant or file dialog, or Accepted while a deferred result awaits collection.
     fn held_state(&self) -> Option<HeldOk> {
         if self.accepted_after_variant.is_some() {
             Some(HeldOk::Accepted)
+        } else if let Some(reason) = &self.refused_after_variant {
+            Some(HeldOk::Refused(reason.clone()))
         } else {
             (self.saving || self.confirm_after_variant.is_some()).then_some(HeldOk::Waiting)
         }
@@ -629,7 +641,11 @@ impl StackDialog for HostedSaveForWeb {
             let accepted = match (action, shown.result.take()) {
                 (FinishAction::Done, Some(result)) if result.path.is_none() => Some(result),
                 (FinishAction::Save, Some(result)) if result.path.is_some() => Some(result),
-                (FinishAction::Save, _) if self.optimize_state.is_some() && self.path.is_none() => None,
+                (FinishAction::Save, _) if self.optimize_state.is_some() && self.path.is_none() => {
+                    self.refused_after_variant = Some(Env::of(ui).words::<HeldSaveWords>().optimize_open.clone());
+                    crate::runtime::frame::refuse(ui.ctx());
+                    None
+                }
                 _ => self.finish(action),
             };
             if let Some(result) = accepted {

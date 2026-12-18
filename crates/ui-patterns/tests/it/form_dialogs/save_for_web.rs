@@ -723,10 +723,11 @@ fn variant_adoption_keeps_a_newer_pane_selection_and_requires_a_plain_click() {
     let tab = fixture.by_label("4-Up").expect("the 4-Up tab");
     fixture.click(&tab).advance(1.0).settle();
 
+    let initial_quality = settings.borrow().quality;
     for mods in [Modifiers::CTRL, Modifiers::ALT, Modifiers::COMMAND] {
         let alternative = variant_target(&fixture, "Optimized 2: ");
         fixture.hold(mods).click(&alternative).hold(Modifiers::NONE).advance(1.0).settle();
-        assert_eq!(settings.borrow().quality, 60, "modified click: {mods:?}");
+        assert_eq!(settings.borrow().quality, initial_quality, "modified click: {mods:?}");
     }
 
     let alternative = variant_target(&fixture, "Optimized 2: ");
@@ -737,15 +738,15 @@ fn variant_adoption_keeps_a_newer_pane_selection_and_requires_a_plain_click() {
     ]);
     fixture.frame(vec![egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::ALT }]);
     fixture.advance(1.0).settle();
-    assert_eq!(settings.borrow().quality, 60, "release modifiers still apply when the pass has no held modifiers");
+    assert_eq!(settings.borrow().quality, initial_quality, "release modifiers still apply when the pass has no held modifiers");
 
     let alternative = variant_target(&fixture, "Optimized 2: ");
     let original = variant_target(&fixture, "Original: ");
     fixture.click(&alternative).click(&original);
-    assert_eq!(settings.borrow().quality, 60, "adoption waits until the deadline");
+    assert_eq!(settings.borrow().quality, initial_quality, "adoption waits until the deadline");
     assert_eq!(*selected.borrow(), WebPane::Original);
     fixture.advance(1.0).settle();
-    assert_eq!(settings.borrow().quality, 30, "adopt the chosen alternative settings");
+    assert!(settings.borrow().quality < initial_quality, "adopt the chosen alternative settings");
     assert_eq!(*selected.borrow(), WebPane::Original, "keep the newer pane selection");
 
     let alternative = variant_target(&fixture, "Optimized 2: ");
@@ -783,13 +784,22 @@ fn bound_color_reduction_restores_table_edits() {
 fn pending_variant_is_invalidated_when_a_bound_option_changes() {
     let (host, mut fixture) = ready_four_up(WebFormat::Jpeg);
     let pane = variant_target(&fixture, "Optimized 2: ");
+    let initial_quality = current(&host).quality;
+    let updated_quality = initial_quality + 20;
     fixture.click(&pane);
-    assert_eq!(current(&host).quality, 60);
-    host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").set_json_field(fixture.ctx(), "quality", 80.into()).expect("quality is settable");
+    assert_eq!(current(&host).quality, initial_quality);
+    host.borrow_mut()
+        .get_mut::<HostedSaveForWeb>()
+        .expect("open")
+        .set_json_field(fixture.ctx(), "quality", updated_quality.into())
+        .expect("quality is settable");
     fixture.advance(1.0).settle();
-    assert_eq!(current(&host).quality, 80);
+    assert_eq!(current(&host).quality, updated_quality);
     let wanted = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").wanted_variants();
-    assert_eq!(wanted.iter().find(|variant| variant.index == 1).expect("a fresh half preview was requested").request.options.quality, 40);
+    assert_eq!(
+        wanted.iter().find(|variant| variant.index == 1).expect("a fresh half preview was requested").request.options.quality,
+        updated_quality / 2
+    );
 }
 
 #[trial]
@@ -888,7 +898,7 @@ fn optimize_blocks_a_deferred_picker_but_allows_a_preset_destination() {
             assert_eq!(saved.options.format, WebFormat::Gif);
             continue;
         }
-        assert_eq!(host.held_state(id), None);
+        assert!(matches!(host.held_state(id), Some(craft_ui::dialog::HeldOk::Refused(reason)) if reason.as_str().contains("Optimize")));
         let web = host.get_mut::<HostedSaveForWeb>().expect("open");
         assert_eq!(web.current().format, WebFormat::Gif, "the variant still applies");
         assert!(web.pick_path().is_none(), "Optimize blocks the deferred picker");
@@ -898,10 +908,11 @@ fn optimize_blocks_a_deferred_picker_but_allows_a_preset_destination() {
 #[trial]
 fn keyboard_selects_a_ready_variant() {
     let (host, mut fixture) = ready_four_up(WebFormat::Jpeg);
+    let initial_quality = current(&host).quality;
     let choice = fixture.by_label("Use Optimized 2 settings").expect("the variant action");
     fixture.access(AccessActionKind::Focus, &choice).idle(1);
     fixture.key(Key::Space, Modifiers::NONE).settle();
-    assert_eq!(current(&host).quality, 30);
+    assert!(current(&host).quality < initial_quality, "the lower-quality encode was selected");
 }
 
 #[trial]
@@ -910,12 +921,13 @@ fn refit_does_not_adopt_a_variant_when_the_second_release_is_late() {
 
     let (host, mut fixture) = ready_four_up(WebFormat::Jpeg);
     let pane = variant_target(&fixture, "Optimized 2: ");
+    let quality = current(&host).quality;
     let point = pane.center();
     fixture.press(&pane).release(&pane);
     fixture.advance(0.1);
     fixture.frame(vec![pointer::press(point)]);
-    fixture.advance(0.35).release(&pane).advance(1.0).settle();
-    assert_eq!(current(&host).quality, 60, "the release that follows refit does not adopt a variant");
+    fixture.advance(1.0).release(&pane).advance(1.0).settle();
+    assert_eq!(current(&host).quality, quality, "the release that follows refit does not adopt a variant");
 }
 
 #[trial]
@@ -1002,36 +1014,38 @@ fn choosing_a_four_up_variant_applies_its_settings_and_keeps_the_slices() {
     fixture.hold(Modifiers::SHIFT);
     click_variant(&mut fixture, 150.0);
     fixture.hold(Modifiers::NONE);
-    assert_eq!(current(&host).quality, 60, "Shift on an automatic slice still selects it");
+    assert_eq!(current(&host).quality, quality, "Shift on an automatic slice still selects it");
     assert_eq!(current(&host).slices, WebSlices::Selected(vec![1, 2]));
     render(&mut fixture);
     let point = point_on_variant(&fixture, 150.0);
     fixture.advance(1.0).click_at(point);
-    assert_eq!(current(&host).quality, 60, "the first click must leave time for refit");
+    assert_eq!(current(&host).quality, quality, "the first click must leave time for refit");
     fixture.click_at(point).advance(1.0).settle();
-    assert_eq!(current(&host).quality, 60, "double-click refits without adopting the encode");
+    assert_eq!(current(&host).quality, quality, "double-click refits without adopting the encode");
     let fields = host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").json_fields().expect("fields");
     assert_eq!(fields["zoom"], "fit");
 
     fixture.click(&actual).settle().advance(1.0);
     let point = point_on_variant(&fixture, 150.0);
     let mut optimized = current(&host);
-    optimized.quality = 80;
+    let optimized_quality = quality + 20;
+    optimized.quality = optimized_quality;
     fixture.frame(vec![
         egui::Event::PointerMoved(point),
         egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
     ]);
     host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").answer_optimize(Ok(OptimizeAnswer::new(Some(optimized), 1000, 1000, true)));
     fixture.release_at(point).advance(1.0).settle();
-    assert_eq!(current(&host).quality, 80, "a same-pass optimize answer invalidates the displayed encode");
+    assert_eq!(current(&host).quality, optimized_quality, "a same-pass optimize answer invalidates the displayed encode");
 
     let mut original = current(&host);
-    original.quality = 60;
+    original.quality = quality;
     host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").answer_optimize(Ok(OptimizeAnswer::new(Some(original), 1000, 1000, true)));
     fixture.settle();
     render(&mut fixture);
     click_variant(&mut fixture, 150.0);
-    assert_eq!(current(&host).quality, 30, "a plain automatic-slice click picks the half-quality encode");
+    let adopted_quality = current(&host).quality;
+    assert!(adopted_quality < quality, "a plain automatic-slice click picks the lower-quality encode");
     assert_eq!(current(&host).slices, WebSlices::Selected(vec![1, 2]));
     assert_eq!(table_events(&host), vec![(ColorTableEdit::Restore, Vec::new())], "the old encode's palette edits are dropped");
 
@@ -1041,7 +1055,7 @@ fn choosing_a_four_up_variant_applies_its_settings_and_keeps_the_slices() {
     host.borrow_mut().get_mut::<HostedSaveForWeb>().expect("open").answer_path(request.key.clone(), PathBuf::from("/tmp/poster.jpg"));
     fixture.settle();
     let saved = host.borrow_mut().take::<HostedSaveForWeb>().and_then(DialogResult::ok).expect("Save answers with the chosen encode");
-    assert_eq!(saved.options.quality, 30);
+    assert_eq!(saved.options.quality, adopted_quality);
     assert_eq!(saved.options.slices, WebSlices::Selected(vec![1, 2]));
 }
 

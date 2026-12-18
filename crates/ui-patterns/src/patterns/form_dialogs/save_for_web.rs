@@ -483,7 +483,7 @@ pub struct SaveForWebOutput {
     pub size: PixelSize,
     /// The frame the panes show; the app encodes this frame.
     pub frame: u32,
-    /// The pane last clicked.
+    /// The active preview pane. Adopting an alternative makes Optimized current unless a newer pane click selected another.
     pub selected: WebPane,
     pub(super) variant_pending: bool,
     /// This pass's colour table edits.
@@ -551,19 +551,18 @@ impl WebPictures {
 /// - Keys: Tab walks the controls, Enter is Save… unless a field owns it, Escape cancels. Holding Alt turns Cancel
 ///   into Reset, which restores the settings and the size from when the dialog opened. Ctrl+Z steps the dialog's own
 ///   settings. While the Optimize rows are open Save… cannot be accepted, so Enter is the rows' OK.
-/// - Panes: a drag pans every pane, Ctrl with the wheel zooms about the pointer, a double click fits, a click selects
-///   the pane. The zoom row steps through the preview's zoom levels, has Fit and 100%, the Download speed of the
-///   captions and, when the host offers it, Preview in Browser. A click on a slice of the document selects it, and
-///   Shift adds it to or removes it from the selection.
+/// - Panes: a drag pans every pane, Ctrl with the wheel zooms about the pointer, and a double click fits. A plain click
+///   on a ready 4-Up alternative adopts its settings unless it hits an explicit slice. Other slice clicks select the
+///   slice, and Shift adds or removes it. The zoom row has Fit, 100%, Download speed and optional Preview in Browser.
 /// - Color Table: an indexed format whose shown pane carries a palette lists it in a multi-select table with the
 ///   host's [`TableMarks`]; the icon buttons, the table menu and the Delete key file [`ColorTableEvent`]s on the
 ///   selected colours, and opening an entry files a colour request keyed [`PALETTE_COLOR_KEY`], whose answer becomes a
-///   `Shift` event. A change of format, colour count, palette method or preset files a `Restore` event. A host answer
+///   `Shift` event. A change of format, colour count, palette method or preset, or adoption of a variant, files a `Restore` event. A host answer
 ///   applies in the pass that takes it; a second pass of the same frame sees none.
 /// - Encoding is the app's: [`SaveForWebOutput::wanted_variants`] lists the panes to encode; the app answers with
 ///   [`WebVariant`]s in `pictures`, and the dialog drops none: the owner of the pictures drops stale ones
 ///   ([`HostedSaveForWeb::set_variant`]).
-/// - Save… files a path request in [`SaveForWebOutput::requests`] (keyed [`SAVE_PATH_KEY`]); the dialog stays open
+/// - Save… and Done wait for a pending variant selection. Save… then files a path request in [`SaveForWebOutput::requests`] (keyed [`SAVE_PATH_KEY`]); the dialog stays open
 ///   while the host's file dialog is up (`saving` disables Save…). The host's path answer, given through `answers`,
 ///   closes the dialog as `CloseReason::Activated` and makes `result` the answer. Done makes `result` the settings with
 ///   no path.
@@ -966,7 +965,12 @@ impl<'a> SaveForWebDialog<'a> {
                 if live.pending_variant.is_some() {
                     return None;
                 }
-                deferred.take().filter(|action| !matches!(action, FinishAction::Save) || (!saving && !live.optimize.open))
+                deferred.take().filter(|action| {
+                    if matches!(action, FinishAction::Save) && live.optimize.open {
+                        crate::runtime::frame::refuse(ui.ctx());
+                    }
+                    !matches!(action, FinishAction::Save) || (!saving && !live.optimize.open)
+                })
             })
         };
         if matches!(action, Some(FinishAction::Save)) {

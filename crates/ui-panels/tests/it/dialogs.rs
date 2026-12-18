@@ -1099,6 +1099,24 @@ fn each_open_of_a_dialog_has_its_own_serial() {
 }
 
 #[trial]
+fn a_queued_close_does_not_cancel_a_replacement_opening() {
+    let mut frames = Frames::new();
+    let mut host = DialogHost::new();
+    let id = host.open(Probe::<1>::new("picker"));
+    host.close_by_id(id);
+    assert_eq!(host.open(Probe::<1>::new("picker")), id);
+    let replacement = host.open_serial(id).unwrap();
+
+    run(&mut host, &mut frames);
+    assert_eq!(host.open_serial(id), Some(replacement));
+
+    host.close_by_id(id);
+    run(&mut host, &mut frames);
+    assert_eq!(host.open_serial(id), None);
+    assert_eq!(host.take_by_open_serial::<Probe<1>>(replacement), Some(DialogResult::Cancel));
+}
+
+#[trial]
 fn results_belong_to_the_opening_that_reported_them() {
     let frames = Frames::new();
     let mut host = DialogHost::new();

@@ -93,7 +93,7 @@ pub(super) struct VariantChoice {
 }
 
 /// The view tabs, the play and zoom rows and the panes; a click on a slice goes to `slice` and a press of Preview in
-/// Browser sets `browser`. A plain click on a 4-Up alternative returns its variant index.
+/// Browser sets `browser`. A plain click on a ready 4-Up alternative or its Use settings button returns its variant index.
 pub(super) fn show(ui: &mut Ui, panes: &Panes<'_>, live: &mut Live, slice: &mut Option<SliceClick>, browser: &mut bool) -> Option<VariantChoice> {
     let words = panes.words;
     let tabs = [
