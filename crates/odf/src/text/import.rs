@@ -286,6 +286,7 @@ fn add_custom_styles(doc: &mut Document, named: &[super::styles::NamedStyle], od
             keep_next: look.keep_next.then_some(true),
             borders: look.borders,
             shading: look.shading,
+            shading_auto: look.shading_auto,
             // LibreOffice measures tabs from the indent (`TabsRelativeToIndent`); Word from the
             // margin.
             tabs: look.tabs.clone().map(|mut tabs| {
@@ -339,8 +340,8 @@ fn turned_off(mut chr: craft_wordmodel::props::CharProps, off: [bool; 4]) -> cra
 }
 
 /// Give the document's style for paragraph kind `kind` the look the file gives its own: its text
-/// formatting, spacing, alignment and keep with next replace WordCraft's (a heading the file
-/// leaves black isn't blue). Its outline level and other settings stay.
+/// formatting, spacing, alignment, keep with next and background replace WordCraft's (a heading
+/// the file leaves black isn't blue). Its outline level and other settings stay.
 fn apply_look(doc: &mut Document, kind: model::Kind, look: &super::styles::ParaLook) {
     let id = match kind {
         model::Kind::Heading(n) => format!("Heading{}", n.clamp(1, 6)),
@@ -357,6 +358,8 @@ fn apply_look(doc: &mut Document, kind: model::Kind, look: &super::styles::ParaL
     (p.indent_left, p.indent_right, p.indent_first) = (sp.left, sp.right, sp.first);
     p.align = look.align;
     p.keep_next = look.keep_next.then_some(true);
+    p.shading = look.shading;
+    p.shading_auto = look.shading_auto;
     if look.contextual.is_some() {
         p.contextual_spacing = look.contextual;
     }
@@ -786,6 +789,8 @@ struct Parsed {
     size: Option<f32>,
     /// The document's default text colour.
     color: Option<craft_wordmodel::props::Rgb>,
+    /// Default/Standard paragraph background, retaining an explicit transparent value.
+    shading: Option<Option<craft_wordmodel::props::Rgb>>,
     /// The custom paragraph styles the paragraphs use, parents included, parents first.
     named: Vec<super::styles::NamedStyle>,
     /// Their ODF names, alongside.
@@ -1020,6 +1025,7 @@ fn parse_tracked(bytes: &[u8], paper: (f32, f32)) -> Result<Parsed, String> {
         font: styles.doc_font(),
         size: styles.doc_size(),
         color: styles.doc_color(),
+        shading: styles.doc_shading(),
         spacing: styles.doc_spacing(),
         looks: styles.kind_looks(),
         named,
@@ -1067,6 +1073,7 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
         font,
         size,
         color,
+        shading,
         spacing,
         looks,
         named,
@@ -1151,6 +1158,10 @@ pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> 
     d.widow_control = Some(widows.unwrap_or(true));
     if number_lines.is_some() {
         d.suppress_line_numbers = number_lines.map(|n| !n);
+    }
+    if let Some(bg) = shading {
+        d.shading = bg;
+        d.shading_auto = bg.is_none();
     }
     for (kind, look) in &looks {
         apply_look(&mut doc, *kind, look);

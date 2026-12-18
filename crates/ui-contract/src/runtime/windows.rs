@@ -54,9 +54,9 @@ pub(crate) use shell::base_shell;
 pub use shell::os_of;
 #[doc(hidden)]
 pub use shell::shell_of;
-use shell::{refresh, window_info};
 #[cfg(feature = "testing")]
-pub(crate) use shell::{set_chrome, set_os};
+pub(crate) use shell::{has_machine_shell, set_chrome, set_machine_shell, set_os};
+use shell::{refresh, window_info};
 use spec::{AppState, chrome_of};
 pub use spec::{WindowLevel, WindowSpec};
 pub(crate) use viewport::{PopupOpen, ViewportOpen, close_popup, place_popup, show_popup, show_viewport, take_close_request, unplaced};
@@ -87,6 +87,9 @@ pub(crate) struct Shared {
     #[cfg(feature = "testing")]
     sent: Vec<(ViewportId, WindowAction)>,
     shell: Option<ShellInfo>,
+    /// The shell is the machine's own, as the testing fixtures install it, and no trial set an OS on it since.
+    #[cfg(feature = "testing")]
+    machine_shell: bool,
     /// The app id from `InstallSpec::app_id`, which every OS window carries; empty when the app set none.
     app_id: String,
     system: Option<Arc<dyn WindowSystem>>,
@@ -219,6 +222,8 @@ pub(crate) struct Record {
     buttons_down: Vec<egui::PointerButton>,
     /// The buttons whose releases the input hook added to the pass's events because the platform sent none.
     synthesized_releases: Vec<egui::PointerButton>,
+    /// This pass replayed a synthetic caption cancellation that owns numeric contact cleanup.
+    caption_numeric_cleanup: bool,
     /// The held keys the system reported down during their hold, each with the quiet frames in a row since in which it
     /// reported the key up ([`lost_key_releases`]).
     keys_seen_down: Vec<(egui::Key, u8)>,
@@ -605,9 +610,11 @@ fn size_changed(before: egui::Vec2, now: egui::Vec2) -> bool {
 /// touch contact, which egui makes from a touch or a pen on a touch screen or a pen tablet, is not released while the
 /// contact is down: the system's mouse button state does not include it. Reads only the raw input, the system's
 /// pointer, button and modifier state, the injected holds and the viewport's record. Returns whether it added an event.
-pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
+pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> (bool, bool) {
     let viewport = input.viewport_id;
-    replay_caption_events(ctx, viewport, input);
+    let caption = replay_caption_events(ctx, viewport, input);
+    // Overwrite on every input pass, including an empty replay, and only for its viewport.
+    PerViewport::<Record>::with(ctx, viewport, |record| record.caption_numeric_cleanup = caption.numeric_cleanup);
     let located = locate_wheel(ctx, input);
     let base = base_shell(ctx);
     let undecorated = base.caps.contains(Caps::OS_RESIZES_UNDECORATED) && window_info(ctx, viewport, &base).chrome == WindowChrome::Integrated;
@@ -732,12 +739,17 @@ pub(crate) fn input_hook(ctx: &Context, input: &mut RawInput) -> bool {
             repaint::request_of(ctx, ViewportId::ROOT);
         }
     }
-    released || located
+    (released || located, caption.pointed)
 }
 
 /// The buttons whose releases the input hook added to the running viewport's events in this pass.
 pub(crate) fn synthesized_releases(ctx: &Context) -> Vec<egui::PointerButton> {
     PerViewport::<Record>::with(ctx, pass::current_viewport(ctx), |record| record.synthesized_releases.clone())
+}
+
+/// Whether this pass's caption replay owns synthetic numeric contact cleanup.
+pub(crate) fn caption_numeric_cleanup(ctx: &Context) -> bool {
+    PerViewport::<Record>::with(ctx, pass::current_viewport(ctx), |record| record.caption_numeric_cleanup)
 }
 
 /// #1518: after the user switches back to a window, the platform sends no pointer move until the mouse moves, so a

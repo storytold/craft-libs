@@ -373,7 +373,7 @@ impl<'a, C: Component> ErasedPass<'a> for TypedPass<'_, 'a, C> {
     }
 
     fn text(&mut self, ui: &mut Ui, step: &mut crate::contract::text::TextStep, keys: focus::KeyUse, rtl: bool, ink: egui::Color32, underline: f32) {
-        crate::contract::text::run(self.cx, ui, step, keys, rtl, (ink, underline));
+        crate::contract::text::run(self.cx, ui, step, keys, rtl, (ink, underline), self.comp.scrub());
     }
 
     fn editor(&mut self, ui: &mut Ui, step: &mut crate::contract::text::TextStep, keys: focus::KeyUse) {
@@ -726,13 +726,15 @@ pub(crate) fn measure_container<C: Container, R>(
     ui: &Ui,
     proposal: Proposal,
     body: &mut dyn FnMut(&mut Ui, &mut BodyCx<'_>) -> R,
+    id: Option<Id>,
+    under: Option<&crate::contract::cx::Under>,
 ) -> Vec2 {
     let mut call = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
         body(ui, cx);
     };
     comp.adapt(&crate::runtime::env::Env::of(ui));
     let mut hooks = crate::contract::body::BodyHooks::of(comp, &mut call);
-    measure_shape(comp, ui, None, proposal, None, &mut *hooks, super::MeasureFor::Component)
+    measure_shape(comp, ui, id, proposal, under, &mut *hooks, super::MeasureFor::Component)
 }
 
 /// A measuring run's extent: the shape's `measured_extent` under a `Cx` that senses nothing and writes only to the
@@ -755,9 +757,9 @@ pub(crate) fn measured_extent<C: Component>(
 
 /// A face run is steps 1, 2, 4 (read only), 12 and 13 of the face component, inside the composite's step 13, under
 /// the composite's `env` at the composite's resolved size (`PaintUi::face_with`). It registers no id, senses nothing, opens no memory stage and fires nothing. Returns the
-/// face's first text baseline, the full text of its first run the paint cut, and, for a reported face
-/// (`FaceSource::reported`), the record step 16 fills the part's sub-node from, with the facts the face's `access`
-/// declared.
+/// face's first text baseline, the full text of its first run the paint cut (a face with no node to read it leaves it to
+/// the host's node: `PaintUi::face_with`), and, for a reported face (`FaceSource::reported`), the record step 16 fills
+/// the part's sub-node from, with the facts the face's `access` declared.
 pub(crate) fn paint_face<C: Show>(
     ui: &mut Ui,
     env: &Env,
@@ -799,7 +801,7 @@ pub(crate) fn paint_face<C: Show>(
     // A face shows its own inputs as `steps::state` reads them for a component: a checked check box takes the on
     // look, a selected face the selected one.
     let flags = part_state.flags | source.flags | steps::value_flags(&face, &cx);
-    let on = f32::from(u8::from(flags.intersects(crate::style::Flags::ON)));
+    let on = f32::from(u8::from(flags.intersects(crate::style::Flags::ON) || source.on_look));
     let state = StateSet::new(part_state.state, flags, crate::style::StateMix::new(part_state.t.hover, part_state.t.press, on));
     cx.core.state = state;
     cx.core.stated = true;
@@ -822,6 +824,7 @@ pub(crate) fn paint_face<C: Show>(
             text: None,
             muted: None,
             flags: crate::style::Flags::empty(),
+            on_look: false,
             enabled: step1.enabled && source.enabled,
             read_only: resolved.read_only,
             size: step1.size,

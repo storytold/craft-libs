@@ -14,7 +14,7 @@ use craft_ui::text::{NumberField, TextField};
 use egui::Ui;
 
 use crate::shortcuts::recorder::ChordRecorder;
-use crate::shortcuts::rows::{AreaId, Filter};
+use crate::shortcuts::rows::{self, AreaId, Filter};
 use crate::shortcuts::state::{DialogState, Env, Target};
 use crate::shortcuts::view::{recording_text, tab_strip};
 
@@ -119,6 +119,11 @@ fn filter_select(ui: &mut Ui, env: &Env<'_>, state: &mut DialogState) {
     }
 }
 
+/// The search field's placeholder for the shown entry, when it has one.
+pub(super) fn search_hint(env: &Env<'_>, state: &DialogState) -> Option<String> {
+    rows::app_area(env.options, &state.area).and_then(|area| area.search_hint).map(|hint| env.text.segment(hint).into_owned())
+}
+
 /// Search, and Search by key: while it is on, the chord pressed becomes the query.
 fn search(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
     let words = env.text.words();
@@ -127,7 +132,10 @@ fn search(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
     let key = env.part_key("search");
     let mut edited = false;
     Field::new(label.clone()).id_salt("shortcuts.search").sizing(Sizing::Content).show(ui, |ui, _| {
-        let field = TextField::search(label.clone(), Bind::bound(&mut query)).id_salt("search");
+        let mut field = TextField::search(label.clone(), Bind::bound(&mut query)).id_salt("search");
+        if let Some(hint) = search_hint(env, state) {
+            field = field.placeholder(hint);
+        }
         let out = match key.clone() {
             Some(key) => field.automation_key(key).show(ui),
             None => field.show(ui),

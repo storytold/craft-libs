@@ -249,7 +249,7 @@ fn font_picker_filter_chips(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     show_with(ui, data, demo("Hack", FontPickerSettings::default(), filters), &catalog(), &extras)
 }
 
-/// The `Toolbar` filter row with the host's scripts: the Script select before Clear All.
+/// The `Toolbar` filter row with the host's scripts: the Script select before Clear.
 #[story(FontPicker<'static>, covers = [Open], drive = Drive::Custom(open_list))]
 fn font_picker_toolbar_scripts(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let scripts = [FontScript::Latin, FontScript::Devanagari, FontScript::Gujarati, FontScript::Tamil];
