@@ -189,7 +189,17 @@ impl RateCtl {
         }
     }
 
+    // At interval K, a 4:1 split gives the IDR 4K/(K+3) frame budgets.
+    // The advance cap 1 + (K-1)/10 falls below that share for 1 < K < 27.
+    // Keep the original feedback controller throughout those short groups.
+    fn short_gop(&self) -> bool {
+        (1..26).contains(&self.inter_count)
+    }
+
     fn scheduled(&self, idr: bool) -> f64 {
+        if self.short_gop() {
+            return self.target;
+        }
         if !idr {
             return self.target - self.repayment;
         }
@@ -207,9 +217,14 @@ impl RateCtl {
 
     fn qp(&self, idr: bool) -> i32 {
         let t = idr as usize ^ 1; // 0 = I, 1 = P
-        // Correct residual debt in ordinary frame units, once per picture.
-        let correction = (self.buffer / 12.0).clamp(-self.target, 0.7 * self.target);
-        let want = (self.scheduled(idr) - correction).max(0.3 * self.target);
+        let want = if self.short_gop() {
+            let inter = (self.target - self.buffer / 12.0).clamp(0.3 * self.target, 2.0 * self.target);
+            if idr { 4.0 * inter } else { inter }
+        } else {
+            // Correct residual debt in ordinary frame units, once per picture.
+            let correction = (self.buffer / 12.0).clamp(-self.target, 0.7 * self.target);
+            (self.scheduled(idr) - correction).max(0.3 * self.target)
+        };
         let x = match (self.x[t], self.x[0]) {
             (Some(x), _) => x,
             (None, Some(xi)) => xi / 5.0,
@@ -550,8 +565,31 @@ mod rate_tests {
     }
 
     #[test]
+    fn short_gops_keep_the_four_to_one_target_and_charge_actual_bits() {
+        for keyint in 2..=26 {
+            let mut cfg = EncoderConfig::new(640, 360, 60, 1);
+            cfg.keyint = keyint;
+            let mut rc = RateCtl::new(800, &cfg);
+            let target = rc.target;
+            let qp = rc.qp(true);
+            // The old controller targets four times the P budget. Give it
+            // the matching intra cost and a steady, balanced group.
+            let p = target * f64::from(keyint) / f64::from(keyint + 3);
+            for _ in 0..3 {
+                rc.update(true, qp, 4.0 * p);
+                assert!((rc.buffer - (4.0 * p - target)).abs() < 1e-6);
+                for _ in 1..keyint {
+                    rc.update(false, qp, p);
+                }
+                assert!(rc.buffer.abs() < 1e-6);
+                assert!(rc.qp(true) <= qp, "interval {keyint} raised the keyframe QP");
+            }
+        }
+    }
+
+    #[test]
     fn idr_advance_is_bounded_and_repaid_without_erasing_debt() {
-        for keyint in [2, 5, 59, 60, 120, 250] {
+        for keyint in [2, 5, 26, 27, 28, 59, 60, 120, 250] {
             let mut cfg = EncoderConfig::new(640, 360, 60_000, 1001);
             cfg.keyint = keyint;
             let mut rc = RateCtl::new(800, &cfg);
@@ -562,13 +600,21 @@ mod rate_tests {
             }
             let debt = rc.buffer;
             let idr = rc.scheduled(true);
-            assert!(idr > target && idr <= 12.0 * target);
+            if keyint < 27 {
+                assert_eq!(idr, target);
+            } else {
+                assert!(idr > target && idr <= 12.0 * target);
+            }
             // A clip cut immediately after the second IDR still stays within
             // ten percent of the nominal budget, before prediction error.
             assert!(idr - target <= 0.1 * f64::from(keyint + 1) * target);
             rc.update(true, rc.qp(true), idr + target);
             let inter = rc.scheduled(false);
-            assert!(inter >= 0.9 * target - 1e-6 && inter < target);
+            if keyint < 27 {
+                assert_eq!(inter, target);
+            } else {
+                assert!(inter >= 0.9 * target - 1e-6 && inter < target);
+            }
             for _ in 1..keyint {
                 rc.update(false, rc.qp(false), inter);
             }
