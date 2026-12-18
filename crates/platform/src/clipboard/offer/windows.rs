@@ -58,8 +58,12 @@ fn open() -> Result<Option<Clipboard>, ClipboardError> {
     if in_session() {
         return Ok(None);
     }
-    Clipboard::new_attempts(10).map(Some).map_err(|_| ClipboardError::Busy)
+    Clipboard::new_attempts(OPEN_ATTEMPTS).map(Some).map_err(|_| ClipboardError::Busy)
 }
+
+/// How many more times a read tries to open the clipboard while another app holds it; clipboard-win sleeps 5 ms
+/// between tries.
+const OPEN_ATTEMPTS: usize = 10;
 
 /// Whether a [`ClipboardSession`] holds the clipboard open on this thread.
 pub(in crate::clipboard) fn in_session() -> bool {
@@ -87,10 +91,16 @@ impl ClipboardSession {
     /// Opens the clipboard on this thread, trying as often as a single read does. `Busy` when another app holds it
     /// open, or when this thread already holds a session.
     pub fn open() -> Result<Self, ClipboardError> {
+        Self::open_attempts(OPEN_ATTEMPTS)
+    }
+
+    /// As [`open`](Self::open), retrying at most `attempts` more times (5 ms apart) while another app holds the
+    /// clipboard; 0 tries once. A caller with its own time budget retries between its own deadline checks.
+    pub fn open_attempts(attempts: usize) -> Result<Self, ClipboardError> {
         if in_session() {
             return Err(ClipboardError::Busy);
         }
-        let open = Clipboard::new_attempts(10).map_err(|_| ClipboardError::Busy)?;
+        let open = Clipboard::new_attempts(attempts).map_err(|_| ClipboardError::Busy)?;
         SESSION.set(true);
         Ok(Self { _open: open, _thread: PhantomData })
     }
