@@ -27,6 +27,8 @@ pub(super) struct Snapshot {
     pub grid_size: f64,
     pub source: Option<[f64; 2]>,
     pub ring: Option<Vec<Point>>,
+    pub scale_paste: Option<(Homography, craft_behavior::kurbo::Rect)>,
+    pub paste_width: f64,
 }
 
 impl Snapshot {
@@ -52,6 +54,8 @@ impl Snapshot {
             grid_size: settings.grid_size,
             source: session.source,
             ring,
+            scale_paste: editor.scale_paste.then(|| work.paste_placement()).flatten(),
+            paste_width: session.paste.width,
         }
     }
 
@@ -143,6 +147,13 @@ pub(super) fn paint(
 
     if snap.tool == VanishingTool::Stamp {
         paint_stamp(draw, &screen, snap, style);
+    }
+
+    if let Some((frame, placed)) = snap.scale_paste {
+        let corner = frame.apply(Point::new(placed.x1, placed.y1));
+        let square = PaintShape::Rect(Rect::from_center_size(screen([corner.x, corner.y]), Vec2::splat(style.handle.side)), CornerRadius::ZERO);
+        draw.fill(&square, style.valid);
+        draw.stroke(&square, StrokeWidth::Thick, style.ink);
     }
 }
 

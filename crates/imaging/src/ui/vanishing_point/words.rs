@@ -36,3 +36,10 @@ craft_ui::words! {
         new_plane_y: "vanishingPoint.newPlaneY" = "Y";
     }
 }
+
+craft_ui::words! {
+    /// Vanishing Point's Scale Paste handle accessibility name.
+    pub(crate) struct ScalePasteWords {
+        scale_paste: "vanishingPoint.scalePaste" = "Scale Paste";
+    }
+}
