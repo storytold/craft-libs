@@ -4,6 +4,26 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: paths cut where they cross, open paths kept open
+
+- New `try_split_at_crossings(shapes, precision)` cuts every edge of the shapes where paths cross or meet, for a tool
+  that trims lines at their crossings. `PathfinderOp::Outline` closes an open path, as the filled operations do, so it
+  cuts the path nowhere it crosses another (its way there and its way back cancel); here an open path is cut at its
+  crossings and keeps no closing edge. The cuts come from the planar map of all the paths; a junction the map makes
+  where an open path's way out and way back part a hair (along a curve that runs level) does not cut. Coincident
+  pieces are one, with the front-most shape's key. Input it refuses is `NonFinite` or `TooComplex` (past
+  `SHAPE_BUILDER_MAX_SEGMENTS`, `SHAPE_BUILDER_MAX_MAP_EDGES` or the `Limits`). `PathfinderOp::Outline` is unchanged.
+
+### craft-pathops: limits of work for every sweep
+
+- New `Limits` holds how much one operation may sweep: `sweep_work` units of work (`MAX_SWEEP_WORK` by default),
+  `sweep_output` units of output (`MAX_SWEEP_OUTPUT`) and `elements` path elements (`MAX_ELEMENTS`). Every boolean,
+  Pathfinder operation, region map and normalization reads the calling thread's limits (`limits`); `with_limits` sets
+  them for a closure and puts the earlier ones back after it, also when it panics. Past a limit a `try_` function
+  returns `PathOpsError::TooComplex`, and the others answer as they do for other input they refuse. A star of 2,001
+  points whose edges cross about two million times is refused in about a third of the time and a quarter of the
+  memory it took to sweep.
+
 ### craft-audio: check a WAV file from its header alone
 
 - `wav_range::probe_header(source)` reads a RIFF/WAVE header without loading sample data: the file header, chunk headers

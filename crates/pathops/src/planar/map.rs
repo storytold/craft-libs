@@ -3,6 +3,7 @@ use super::graph::{
 };
 use super::index::{Crossings, RectIndex, SHEAR, UNSHEAR, mid};
 use super::*;
+use crate::PathOpsError;
 
 /// What is left of input `shape` when the faces that hold `merged` merge on their own, with the
 /// inputs that cover them marked in `cover` ([`Map::merge`]).
@@ -32,6 +33,27 @@ pub(crate) struct Map {
     /// The inputs' anchors (sorted by x) and how close results snap back onto them.
     pub(super) anchors: Vec<Point>,
     pub(super) snap: f64,
+}
+
+impl Map {
+    /// The points where three or more edges of the map meet, in the frame of the input, sorted by x
+    /// and then y.
+    pub(crate) fn junctions(&self) -> Vec<Point> {
+        let mut out: Vec<Point> = self
+            .around
+            .iter()
+            .filter(|list| list.len() >= 3)
+            .filter_map(|list| {
+                let &h = list.first()?;
+                let e = self.edges.get(h / 2)?;
+                // Every edge at a vertex starts or ends exactly on it.
+                let end = if h.is_multiple_of(2) { e.segs.first().map(|s| s.c.p0) } else { e.segs.last().map(|s| s.c.p3) };
+                end.map(|p| UNSHEAR * p)
+            })
+            .collect();
+        out.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+        out
+    }
 }
 
 /// With `cover`, also finds which inputs cover each sliver, which only [`Map::merge`] reads;
@@ -202,10 +224,17 @@ fn map_capped(shapes: &[Shape], cover: bool, precision: f64, max_edges: usize, c
 }
 
 fn sweep_graph(inputs: &[(BezPath, usize)], eps: f64, precision: f64, max_edges: usize, capped: &mut bool) -> Option<(Vec<Point>, Vec<Edge>)> {
-    // The sweep can panic on rare near-degenerate input; that must never take the app down.
-    let sweep =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Topology::<Crossings>::from_paths(inputs.iter().map(|(p, i)| (p, *i)), eps)));
-    let top = sweep.ok()?.ok()?;
+    // A sweep past the limits is a map too large to build, as one of too many pieces is; one that
+    // panics on rare near-degenerate input, or fails, gives no map.
+    let paths: Vec<(&BezPath, usize)> = inputs.iter().map(|(p, i)| (p, *i)).collect();
+    let top = match crate::boolean::sweep::<Crossings>(&paths, eps) {
+        Ok(top) => top,
+        Err(PathOpsError::TooComplex) => {
+            *capped = true;
+            return None;
+        }
+        Err(_) => return None,
+    };
     // What is built from here on takes time and memory in proportion to the pieces the sweep cut
     // the paths into, and paths that cross many times are cut into far more pieces than they have
     // segments.

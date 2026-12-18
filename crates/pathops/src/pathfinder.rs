@@ -129,6 +129,32 @@ pub fn try_pathfinder_with(op: PathfinderOp, shapes: &[Shape], precision: f64) -
     Ok(pathfinder_with(op, shapes, precision))
 }
 
+/// Every edge of `shapes` cut where paths cross or meet: the junctions of the planar map of all the
+/// paths, where three or more edges meet. An open path is an edge there and keeps no closing edge,
+/// unlike in [`PathfinderOp::Outline`], which closes it as the filled operations do and cuts only
+/// where the filled areas' edges meet, so that an open path's crossings are lost (its way there and
+/// its way back cancel). Each piece keeps its shape's key; coincident pieces are one, the front-most
+/// shape's. [`PathOpsError::NonFinite`](crate::PathOpsError::NonFinite) for a coordinate that is not
+/// finite; [`PathOpsError::TooComplex`](crate::PathOpsError::TooComplex) past
+/// [`SHAPE_BUILDER_MAX_SEGMENTS`](crate::SHAPE_BUILDER_MAX_SEGMENTS) segments,
+/// [`SHAPE_BUILDER_MAX_MAP_EDGES`](crate::SHAPE_BUILDER_MAX_MAP_EDGES) pieces or the
+/// [`Limits`](crate::Limits). Shapes that draw nothing give no pieces.
+pub fn try_split_at_crossings(shapes: &[Shape], precision: f64) -> Result<Vec<Shape>, crate::PathOpsError> {
+    let precision = if precision.is_finite() && precision > 0.0 { precision } else { DEFAULT_PRECISION };
+    let finite = shapes
+        .iter()
+        .flat_map(|s| &s.path.subpaths)
+        .flat_map(|sp| &sp.anchors)
+        .all(|a| [a.p, a.h_in, a.h_out].iter().all(|q| q.x.is_finite() && q.y.is_finite()));
+    if !finite {
+        return Err(crate::PathOpsError::NonFinite);
+    }
+    Ok(match crate::planar::map_junctions(shapes, precision)? {
+        Some(junctions) => outline_edges_at(junctions, shapes, precision, true),
+        None => Vec::new(),
+    })
+}
+
 /// Divide with open paths as cutting edges, through the Shape Builder's bounded planar map (and,
 /// with `fallback`, its filled-area fallback), and whether that map was skipped for its size.
 fn divide_with_open_paths(shapes: &[Shape], precision: f64, fallback: bool) -> (Vec<Shape>, bool) {
@@ -1059,98 +1085,177 @@ fn along_closely(a: &[PathSeg], b: &[PathSeg], tol: f64) -> bool {
 /// default precision gives 0.000001 pt as before. Scaling the art and the precision together scales
 /// `reach` by the same amount.
 fn outline_edges(arr: &Arrangement, shapes: &[Shape], precision: f64) -> Vec<Shape> {
-    // Sorted by x (then y), so a segment needs only the junctions inside its control box.
-    let junctions = arr.junctions();
+    outline_edges_at(arr.junctions(), shapes, precision, false)
+}
+
+/// A subpath as [`outline_edges_at`] cuts it: with its shape's key, and for each of its segments the
+/// junctions that lie on it, each as (parameter on the segment, index in the junctions).
+struct Walk {
+    sp: craft_geom::SubPath,
+    key: u64,
+    hits: Vec<Vec<(f64, usize)>>,
+}
+
+/// The junctions within `reach` of the segment `c`, each as (parameter, index in `junctions`).
+/// `junctions` are sorted by x, then y, so only those inside the segment's control box are tried.
+fn junctions_on(c: kurbo::CubicBez, junctions: &[Point], reach: f64) -> Vec<(f64, usize)> {
+    // The ordinary line test also accepts very short handles. They must still
+    // participate in the cubic check, as they did before.
+    let exact_line = c.p0 == c.p1 && c.p2 == c.p3 && c.p0.is_finite() && c.p3.is_finite();
+    // A point within `reach` of the curve is within `reach` of its control box (the
+    // curve stays inside its control points' hull), so the other junctions can't match.
+    let bounds =
+        if exact_line { kurbo::Rect::from_points(c.p0, c.p3) } else { kurbo::Shape::bounding_box(&c).union(kurbo::Rect::from_points(c.p1, c.p2)) };
+    let b = bounds.inflate(reach, reach);
+    let lo = junctions.partition_point(|j| j.x < b.x0);
+    junctions
+        .get(lo..)
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+        .take_while(|(_, j)| j.x <= b.x1)
+        .filter(|(_, j)| j.y >= b.y0 && j.y <= b.y1)
+        .filter_map(|(k, &j)| {
+            // At a straight edge's own endpoint, its parameter is already known.
+            // Interior junctions keep the same cubic parameter and resulting coordinates.
+            if exact_line {
+                if j == c.p0 {
+                    return Some((0.0, lo + k));
+                }
+                if j == c.p3 {
+                    return Some((1.0, lo + k));
+                }
+            }
+            let nr = c.nearest(j, 1e-9);
+            (nr.distance_sq.sqrt() <= reach).then_some((nr.t, lo + k))
+        })
+        .collect()
+}
+
+/// The length of the control polygon of `c`: no shorter than the curve, and as cheap as a line.
+fn polygon_len(c: &kurbo::CubicBez) -> f64 {
+    c.p0.distance(c.p1) + c.p1.distance(c.p2) + c.p2.distance(c.p3)
+}
+
+/// The junctions of `walks` where paths meet: those on two subpaths, and those on one at two places
+/// further apart along it than a speck (it crosses itself, or ends on itself). The others lie on one
+/// subpath at one place and cut it nowhere: the planar map made them of a path's way out and its way
+/// back, which part a hair where the path runs level.
+fn real_junctions(walks: &[Walk], reach: f64) -> HashSet<usize> {
+    // Where along which walk each junction lies, as the control polygons before it measure.
+    let mut places: HashMap<usize, Vec<(usize, f64)>> = HashMap::new();
+    let mut totals: Vec<f64> = Vec::with_capacity(walks.len());
+    for (w, walk) in walks.iter().enumerate() {
+        let mut start = 0.0;
+        for (i, hits) in walk.hits.iter().enumerate() {
+            let c = walk.sp.segment(i);
+            for &(t, j) in hits {
+                places.entry(j).or_default().push((w, start + polygon_len(&c.subsegment(0.0..t))));
+            }
+            start += polygon_len(&c);
+        }
+        totals.push(start);
+    }
+    places.into_iter().filter(|(_, at)| walks_meet(at, walks, &totals, 2.0 * reach)).map(|(j, _)| j).collect()
+}
+
+/// Whether a junction on the walks `at` (each with how far along it) is where paths meet: on two
+/// walks, or at two places of one more than `apart` from one another, which a closed walk measures
+/// round its end as well as along.
+fn walks_meet(at: &[(usize, f64)], walks: &[Walk], totals: &[f64], apart: f64) -> bool {
+    let Some(&(first, _)) = at.first() else { return false };
+    if at.iter().any(|&(w, _)| w != first) {
+        return true;
+    }
+    let mut spots: Vec<f64> = at.iter().map(|&(_, x)| x).collect();
+    spots.sort_by(f64::total_cmp);
+    let gaps = spots.windows(2).filter(|p| matches!(p, [a, b] if b - a > apart)).count();
+    if !walks.get(first).is_some_and(|w| w.sp.closed) {
+        return gaps > 0;
+    }
+    let total = totals.get(first).copied().unwrap_or(0.0);
+    let round = total - (spots.last().copied().unwrap_or(0.0) - spots.first().copied().unwrap_or(0.0));
+    gaps + usize::from(round > apart) >= 2
+}
+
+/// [`outline_edges`] at `junctions` (sorted by x, then y, so a segment needs only the junctions inside
+/// its control box). With `keep_open`, an open subpath stays open: it ends where it ends, with no
+/// closing edge; and it is cut only at junctions where paths meet (see [`real_junctions`]), since the
+/// planar map of open paths, which it traces out and back, has junctions where those two ways part a
+/// hair.
+fn outline_edges_at(junctions: Vec<Point>, shapes: &[Shape], precision: f64, keep_open: bool) -> Vec<Shape> {
     let scale = shapes.iter().filter_map(|s| s.path.control_bounds()).map(|r| r.width().max(r.height())).fold(1.0, f64::max);
     let tol = scale * 1e-7;
     let reach = tol.max(1e-6 * (precision / DEFAULT_PRECISION).clamp(0.1, 1000.0));
-    // (chain, key, source index)
-    let mut chains: Vec<(Vec<Seg>, u64)> = Vec::new();
+    // Each subpath as it is cut, with its shape's key and the junctions on each of its segments.
+    let mut walks: Vec<Walk> = Vec::new();
     for s in shapes {
         for sp in &s.path.subpaths {
             if sp.anchors.len() < 2 {
                 continue;
             }
             let mut sp = sp.clone();
-            sp.closed = true;
-            // Split each segment at junctions; record which piece starts are breaks.
-            let mut pieces: Vec<(Seg, bool)> = Vec::new();
-            for i in 0..sp.segment_count() {
-                let c = sp.segment(i);
-                let line = sp.segment_is_line(i);
-                // The ordinary line test also accepts very short handles. They must still
-                // participate in the cubic check, as they did before.
-                let exact_line = c.p0 == c.p1 && c.p2 == c.p3 && c.p0.is_finite() && c.p3.is_finite();
-                // A point within `reach` of the curve is within `reach` of its control box (the
-                // curve stays inside its control points' hull), so the other junctions can't match.
-                let bounds = if exact_line {
-                    kurbo::Rect::from_points(c.p0, c.p3)
-                } else {
-                    kurbo::Shape::bounding_box(&c).union(kurbo::Rect::from_points(c.p1, c.p2))
-                };
-                let b = bounds.inflate(reach, reach);
-                let lo = junctions.partition_point(|j| j.x < b.x0);
-                let mut ts: Vec<f64> = junctions
-                    .get(lo..)
-                    .unwrap_or_default()
-                    .iter()
-                    .take_while(|j| j.x <= b.x1)
-                    .filter(|j| j.y >= b.y0 && j.y <= b.y1)
-                    .filter_map(|&j| {
-                        // At a straight edge's own endpoint, its parameter is already known.
-                        // Interior junctions keep the same cubic parameter and resulting coordinates.
-                        if exact_line {
-                            if j == c.p0 {
-                                return Some(0.0);
-                            }
-                            if j == c.p3 {
-                                return Some(1.0);
-                            }
-                        }
-                        let nr = c.nearest(j, 1e-9);
-                        (nr.distance_sq.sqrt() <= reach).then_some(nr.t)
-                    })
-                    .collect();
-                ts.sort_by(f64::total_cmp);
-                // Junctions are compared where they are, not by parameter: a shape's own anchor and
-                // a crossing computed a hair from it are one junction, and one within `reach` of an
-                // end of the segment is that end. Else a sliver piece is left between them (#3870).
-                let at = |t: f64| kurbo::ParamCurve::eval(&c, t);
-                let start_is_junction = ts.first().is_some_and(|&t| at(t).distance(c.p0) <= reach);
-                let mut cuts: Vec<f64> = vec![0.0];
-                for t in ts {
-                    let p = at(t);
-                    let last = at(cuts.last().copied().unwrap_or(0.0));
-                    if p.distance(last) > reach && p.distance(c.p3) > reach {
-                        cuts.push(t);
-                    }
-                }
-                cuts.push(1.0);
-                for (k, w) in cuts.windows(2).enumerate() {
-                    let sub = c.subsegment(w[0]..w[1]);
-                    let seg = if line { Seg::line(sub.p0, sub.p3) } else { Seg { c: sub, line: false } };
-                    pieces.push((seg, if k == 0 { start_is_junction } else { true }));
+            if !keep_open {
+                sp.closed = true;
+            }
+            let hits = (0..sp.segment_count()).map(|i| junctions_on(sp.segment(i), &junctions, reach)).collect();
+            walks.push(Walk { sp, key: s.key, hits });
+        }
+    }
+    let real = keep_open.then(|| real_junctions(&walks, reach));
+    let mut chains: Vec<(Vec<Seg>, u64)> = Vec::new();
+    for Walk { sp, key, hits } in &walks {
+        // Split each segment at junctions; record which piece starts are breaks.
+        let mut pieces: Vec<(Seg, bool)> = Vec::new();
+        for (i, hits) in hits.iter().enumerate() {
+            let c = sp.segment(i);
+            let line = sp.segment_is_line(i);
+            let mut ts: Vec<f64> = hits.iter().filter(|(_, j)| real.as_ref().is_none_or(|r| r.contains(j))).map(|&(t, _)| t).collect();
+            ts.sort_by(f64::total_cmp);
+            // Junctions are compared where they are, not by parameter: a shape's own anchor and
+            // a crossing computed a hair from it are one junction, and one within `reach` of an
+            // end of the segment is that end. Else a sliver piece is left between them (#3870).
+            let at = |t: f64| kurbo::ParamCurve::eval(&c, t);
+            let start_is_junction = ts.first().is_some_and(|&t| at(t).distance(c.p0) <= reach);
+            let mut cuts: Vec<f64> = vec![0.0];
+            for t in ts {
+                let p = at(t);
+                let last = at(cuts.last().copied().unwrap_or(0.0));
+                if p.distance(last) > reach && p.distance(c.p3) > reach {
+                    cuts.push(t);
                 }
             }
-            // Chain pieces between breaks.
-            let first_break = pieces.iter().position(|(_, b)| *b);
-            match first_break {
-                None => {
-                    let segs: Vec<Seg> = pieces.into_iter().map(|(s, _)| s).collect();
-                    chains.push((segs, s.key));
+            cuts.push(1.0);
+            for (k, w) in cuts.windows(2).enumerate() {
+                let sub = c.subsegment(w[0]..w[1]);
+                let seg = if line { Seg::line(sub.p0, sub.p3) } else { Seg { c: sub, line: false } };
+                pieces.push((seg, if k == 0 { start_is_junction } else { true }));
+            }
+        }
+        // An open subpath's first piece starts a chain wherever it starts.
+        if !sp.closed
+            && let Some(first) = pieces.first_mut()
+        {
+            first.1 = true;
+        }
+        // Chain pieces between breaks.
+        let first_break = pieces.iter().position(|(_, b)| *b);
+        match first_break {
+            None => {
+                let segs: Vec<Seg> = pieces.into_iter().map(|(s, _)| s).collect();
+                chains.push((segs, *key));
+            }
+            Some(k) => {
+                pieces.rotate_left(k);
+                let mut cur: Vec<Seg> = Vec::new();
+                for (seg, brk) in pieces {
+                    if brk && !cur.is_empty() {
+                        chains.push((std::mem::take(&mut cur), *key));
+                    }
+                    cur.push(seg);
                 }
-                Some(k) => {
-                    pieces.rotate_left(k);
-                    let mut cur: Vec<Seg> = Vec::new();
-                    for (seg, brk) in pieces {
-                        if brk && !cur.is_empty() {
-                            chains.push((std::mem::take(&mut cur), s.key));
-                        }
-                        cur.push(seg);
-                    }
-                    if !cur.is_empty() {
-                        chains.push((cur, s.key));
-                    }
+                if !cur.is_empty() {
+                    chains.push((cur, *key));
                 }
             }
         }
