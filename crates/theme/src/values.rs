@@ -319,7 +319,7 @@ pub(super) fn source(token: ColorToken, mode: Mode) -> ColorSource {
         // Half strength over whatever it stands on, as FilmCraft's ganged view outline.
         T::LineFocusWeak => Faded(T::LineFocus, 0x80),
         // No ring unless the theme draws one; a clear ring draws nothing.
-        T::LinePrimaryEdge => Fixed(Rgba::TRANSPARENT),
+        T::LineDefaultEdge => Fixed(Rgba::TRANSPARENT),
         T::AccentIndicator => Accent(9),
         T::AccentIndicatorHover => Accent(SOLID_HOVER),
         T::AccentIndicatorPressed => AccentMix { from: pressed_from, to: pressed_to, t: pressed_t },

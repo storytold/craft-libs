@@ -407,6 +407,19 @@ pub(super) fn surface(cx: &StyleCx<'_>, parts: &VariantParts) -> SurfaceLook {
     }
 }
 
+/// The surface of the default button (`Button::enter_default`): the theme's ring (`line.default_edge`) as its
+/// border, inside its bounds with the kind's bevel inside the ring, the disabled ink while disabled. A clear ring (every
+/// theme but Classic) leaves the surface as it is: a border in a clear colour would still leave anti-aliased traces.
+pub(super) fn default_ring(cx: &StyleCx<'_>, look: SurfaceLook) -> SurfaceLook {
+    let ring = cx.tokens.color.line.default_edge;
+    if ring.a() == 0 {
+        return look;
+    }
+    let (ring, disabled) = (cx.color(ring), cx.color(cx.tokens.color.text.disabled));
+    let edge = Stateful::new(ring).off(States::new(ring, ring, ring, disabled));
+    look.border(edge, cx.tokens.stroke.thin).border_replaces_edge()
+}
+
 /// The surface of a button that shows the on look while on: the variant's surface, with the on plate and edge in
 /// place of its fill and edge while on, and a raised surface drawn pressed in while on.
 pub(super) fn on_surface(cx: &StyleCx<'_>, off: &VariantParts, on: &VariantParts) -> SurfaceLook {

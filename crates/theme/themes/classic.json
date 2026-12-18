@@ -42,7 +42,7 @@
     "line.border": "#808080",
     "line.control_edge": "{line.border}",
     "line.divider": "{line.border}",
-    "line.primary_edge": "{text.normal}",
+    "line.default_edge": "{text.normal}",
     "state.hover": "#e2ded6",
     "state.pressed": "#bebab2",
     "state.selected": "{accent.indicator}",

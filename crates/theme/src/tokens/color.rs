@@ -148,8 +148,7 @@ pub struct LineColors {
     /// The boundary of a control that must be seen to be used: fields and wells, colour swatches, slider grooves and
     /// docked scroll bar thumbs. Check boxes, radio buttons and switches outline in `text.faint`.
     pub control_edge: Rgba,
-    /// The edge of a standard button (an outline or soft button), the counterpart of `line.primary_edge`; follows
-    /// `text.muted` unless pinned.
+    /// The edge of a standard button (an outline or soft button); follows `text.muted` unless pinned.
     pub button_edge: Rgba,
     /// The outline of a `surface.knob` face; clear where the face stands out on its own (dark
     /// mode).
@@ -167,9 +166,10 @@ pub struct LineColors {
     /// A quiet outline in the focus colour that marks a state rather than keyboard focus (a view ganged to another):
     /// `line.focus` at half strength unless pinned.
     pub focus_weak: Rgba,
-    /// The ring around a primary button, inside its bounds and around its bevel under a bevel theme: clear (no ring)
-    /// unless pinned, as Windows draws its default push button framed.
-    pub primary_edge: Rgba,
+    /// The ring around the default button, the one Enter activates when the focused part leaves Enter untaken (a
+    /// dialog's OK): inside its bounds and around its bevel under a bevel theme. Clear (no ring) unless pinned, as
+    /// Windows frames its default push button.
+    pub default_edge: Rgba,
 }
 
 /// The accent family: two fills, each with its own ink.
@@ -410,7 +410,7 @@ impl ColorTokens {
                 grip: c,
                 focus: c,
                 focus_weak: c,
-                primary_edge: c,
+                default_edge: c,
             },
             accent: AccentColors {
                 indicator: c,
@@ -579,8 +579,8 @@ color_tokens! {
     LineFocus = "line.focus" => line.focus;
     /// `line.focus_weak`
     LineFocusWeak = "line.focus_weak" => line.focus_weak;
-    /// `line.primary_edge`
-    LinePrimaryEdge = "line.primary_edge" => line.primary_edge;
+    /// `line.default_edge`
+    LineDefaultEdge = "line.default_edge" => line.default_edge;
     /// `accent.indicator`
     AccentIndicator = "accent.indicator" => accent.indicator;
     /// `accent.indicator_hover`

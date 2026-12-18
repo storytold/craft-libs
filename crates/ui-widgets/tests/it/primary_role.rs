@@ -1,5 +1,5 @@
-//! The primary role: a theme that sets `surface.primary` recolours primary buttons only, and a theme that frames its
-//! primary buttons (Classic) draws their bevel inside the ring.
+//! The primary role: a theme that sets `surface.primary` recolours primary buttons only. A theme that rings the default
+//! button (Classic) draws its bevel inside the ring.
 
 use craft_behavior::IconId;
 use craft_theme::variant::{Emphasis, Tone};
@@ -89,9 +89,9 @@ fn a_theme_that_sets_the_primary_fill_recolours_primary_buttons_only() {
 }
 
 #[trial]
-fn classic_frames_its_primary_button_around_the_bevel() {
+fn classic_frames_its_default_button_around_the_bevel() {
     let mut fixture = Fixture::new(|ui| {
-        let _ = Button::new("OK").variant(Variant::PRIMARY).show(ui);
+        let _ = Button::new("OK").variant(Variant::PRIMARY).enter_default().show(ui);
     });
     fixture.theme_id(ThemeId::parse("craft.classic").expect("a theme id")).theme(Mode::Light, Contrast::Standard).pixels_per_point(1.0);
     fixture.settle();

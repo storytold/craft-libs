@@ -1,4 +1,4 @@
-//! The primary role (`surface.primary`, `text.on_primary`, `line.primary_edge`): it is the accent fill pair in
+//! The primary role (`surface.primary`, `text.on_primary`): it is the accent fill pair in
 //! every theme that does not set it, and a theme that sets it changes primary buttons only.
 
 use craft_theme::contrast::contrast_ratio;
@@ -6,13 +6,12 @@ use craft_theme::palettes::{Brightness, Scheme, definition};
 use craft_theme::variant::{Emphasis, Tone};
 use craft_theme::{Appearance, ColorToken, Contrast, Mode, Rgba, Size, TextSize, ThemeDef, Variant, Variants, builtins, resolve};
 
-const PRIMARY_ROLE: [ColorToken; 6] = [
+const PRIMARY_ROLE: [ColorToken; 5] = [
     ColorToken::SurfacePrimary,
     ColorToken::SurfacePrimaryHover,
     ColorToken::SurfacePrimaryPressed,
     ColorToken::SurfacePrimaryDisabled,
     ColorToken::TextOnPrimary,
-    ColorToken::LinePrimaryEdge,
 ];
 
 fn appearance(mode: Mode, contrast: Contrast) -> Appearance {
@@ -62,7 +61,7 @@ fn primary_is_the_solid_accent_where_the_theme_sets_no_primary_role() {
                         [c.accent.fill, c.accent.fill_hover, c.accent.fill_pressed, c.text.on_accent_fill],
                         "{who}: the primary tokens are the fill pair"
                     );
-                    assert_eq!(c.line.primary_edge.a(), 0, "{who}: no ring");
+                    assert_eq!(c.line.default_edge.a(), 0, "{who}: no default ring");
                 }
             }
         }
@@ -100,15 +99,14 @@ fn a_theme_that_sets_the_primary_fill_changes_primary_buttons_only() {
     }
 }
 
-/// A theme that sets a ring gives the primary look an edge in the ring's colour, the disabled ink while disabled.
+/// Classic's ring belongs to the default button, not to the primary look: the primary look has no edge, and the ring
+/// is the theme's black.
 #[test]
-fn a_primary_ring_is_the_primary_looks_edge() {
+fn classics_ring_is_not_the_primary_looks_edge() {
     let classic = builtins().iter().find(|t| t.id.to_string() == "craft.classic").expect("Classic is a built-in");
     let tokens = resolve(classic, appearance(Mode::Light, Contrast::Standard), None).tokens;
-    let edge = Variant::PRIMARY.resolve(&tokens).edge.expect("Classic frames its primary button");
-    assert_eq!([edge.rest, edge.hover, edge.pressed], [tokens.color.text.normal; 3]);
-    assert_eq!(edge.disabled, tokens.color.text.disabled);
-    assert_eq!(Variant::look(Emphasis::Solid, Tone::Accent).resolve(&tokens).edge, None, "solid accents have none");
+    assert_eq!(Variant::PRIMARY.resolve(&tokens).edge, None, "the primary look has no ring");
+    assert_eq!(tokens.color.line.default_edge, tokens.color.text.normal, "Classic's default ring is its text black");
 }
 
 /// A user's accent recolours Classic's accent roles (selection, badges) and leaves its primary buttons as the theme set
@@ -126,7 +124,7 @@ fn a_users_accent_leaves_classics_primary_buttons_grey() {
         ColorToken::SurfacePrimaryPressed,
         ColorToken::SurfacePrimaryDisabled,
         ColorToken::TextOnPrimary,
-        ColorToken::LinePrimaryEdge,
+        ColorToken::LineDefaultEdge,
     ] {
         assert_eq!(after.color(token), before.color(token), "{} keeps Classic's value under a user's accent", token.path());
     }

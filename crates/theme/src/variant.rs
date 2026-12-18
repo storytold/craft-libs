@@ -14,7 +14,7 @@ pub enum Emphasis {
     /// A solid tone fill.
     Solid,
     /// The action a dialog or page leads with: in the accent tone, the primary fill and text (`surface.primary`,
-    /// `text.on_primary`) and the theme's ring around it (`line.primary_edge`); in another tone, as `Solid`.
+    /// `text.on_primary`); in another tone, as `Solid`.
     Primary,
     /// A tinted fill with a tone edge and text.
     Soft,
@@ -257,16 +257,11 @@ impl VariantLook {
         // A neutral button without fill shows its secondary glyphs muted; a toned one keeps its tone.
         let muted = if tone == Tone::Neutral { text(c.text.muted) } else { text(fg) };
         match emphasis {
-            Emphasis::Primary if tone == Tone::Accent => {
-                let ring = c.line.primary_edge;
-                let look = solid_look(
-                    c,
-                    States::new(c.surface.primary, c.surface.primary_hover, c.surface.primary_pressed, c.surface.primary_disabled),
-                    c.text.on_primary,
-                );
-                // A clear ring draws nothing: a border in a clear colour would still leave anti-aliased traces.
-                if ring.a() > 0 { look.edge(States::new(ring, ring, ring, c.text.disabled)) } else { look }
-            }
+            Emphasis::Primary if tone == Tone::Accent => solid_look(
+                c,
+                States::new(c.surface.primary, c.surface.primary_hover, c.surface.primary_pressed, c.surface.primary_disabled),
+                c.text.on_primary,
+            ),
             Emphasis::Solid | Emphasis::Primary => {
                 solid_look(c, States::new(solid, solid_hover, solid_pressed, disabled_solid(solid, c.state.disabled_fill)), on_solid)
             }

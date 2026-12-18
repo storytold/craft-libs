@@ -61,7 +61,8 @@ pub struct FooterBar {
     #[style_key]
     spaced: bool,
     /// Whether an Enter that the focused part left untaken, pressed with the focus inside the open layer, activates the
-    /// default button (the first enabled `Accept` one) like a click on it.
+    /// default button (the first enabled `Accept` one) like a click on it. The default button is marked
+    /// (`Button::enter_default`), so a theme that rings it (`line.default_edge`) shows which button Enter presses.
     #[prop(name = "enter_activates")]
     enter: bool,
     /// The members stand in a column, each as wide as the widest.
@@ -1090,6 +1091,9 @@ impl FooterBar {
                         }
                         if focus_at == Some(at) {
                             widget = widget.default_stop();
+                        }
+                        if enter && default_at == Some(at) {
+                            widget = widget.enter_default();
                         }
                         if let Some(base) = base {
                             widget = widget.id(member_id(base, at));
