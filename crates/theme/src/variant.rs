@@ -305,7 +305,7 @@ fn solid_look(c: &crate::tokens::ColorTokens, fill: States<Rgba>, on: Rgba) -> V
 /// fill alone would match the panel and leave only the label. It dims until it differs from `solid` by
 /// `DISABLED_SOLID_SEPARATION`, so a dark theme's disabled button is not taken for an enabled one; where
 /// `disabled_fill` is itself close to `solid`, it dims towards black, then white, instead.
-pub(crate) fn disabled_solid(solid: Rgba, disabled_fill: Rgba) -> Rgba {
+pub fn disabled_solid(solid: Rgba, disabled_fill: Rgba) -> Rgba {
     let dim = |to: Rgba| {
         let mut at = DISABLED_SOLID_DIM;
         let mut fill = crate::derive::mix(solid, to, at);

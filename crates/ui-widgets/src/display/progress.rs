@@ -4,7 +4,7 @@ use crate::contract::{Access, Animate as _, Common, Component, Cx, MeasureCx, Nu
 use crate::primitives::PaintShape;
 use crate::style::{ComponentStyle, Flags, StyleColor, StyleCx, SurfaceKind, SurfaceLook, TrackLook};
 use craft_behavior::{Flow, Metrics, Sense};
-use craft_theme::variant::{Emphasis, Tone};
+use craft_theme::variant::{Emphasis, Tone, disabled_solid};
 use craft_theme::{Rgba, Stateful, Variant, ensure_contrast, non_text_contrast_min};
 use egui::{CornerRadius, Rect, Response, Vec2};
 
@@ -117,17 +117,17 @@ pub fn bar_well(cx: &StyleCx<'_>, radius: CornerRadius) -> SurfaceLook {
         .border_replaces_edge()
 }
 
-/// The variant fill when it conveys a reading against [`bar_track`].
-/// Other roles use the same solid as a background for text and icons.
-/// Keep their palette and the variant's disabled treatment intact.
+/// The fill of a bar against [`bar_track`]: the variant's solid fill, or for the accent tone the accent indicator, since
+/// no text sits on it. Each enabled state is pushed to the non-text minimum on the well; disabled, the fill is dimmed as
+/// a disabled solid fill dims, so the bar keeps its reading.
 pub fn bar_fill(cx: &StyleCx<'_>) -> Stateful<StyleColor> {
     let well = cx.tokens.color.surface.sunken;
     let minimum = non_text_contrast_min(cx.contrast());
     let mut fill = cx.variant_look().fill;
     if matches!(cx.variant, Variant::Look { tone: Tone::Accent, .. }) {
-        // No text sits on the fill, so the accent tone reads the indicator, not the text-safe fill.
-        let indicator = cx.accent_indicator().off;
-        (fill.off.rest, fill.off.hover, fill.off.pressed) = (indicator.rest, indicator.hover, indicator.pressed);
+        let colors = &cx.tokens.color;
+        fill.off = cx.accent_indicator().off;
+        fill.off.disabled = cx.color(disabled_solid(colors.accent.indicator, colors.state.disabled_fill));
     }
     let states = &mut fill.off;
     for ink in [&mut states.rest, &mut states.hover, &mut states.pressed] {
