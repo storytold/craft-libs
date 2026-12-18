@@ -569,16 +569,12 @@ impl Srgb8Encoder {
 #[inline]
 pub fn linear_to_srgb_u8(v: f32) -> u8 {
     static ENCODER: OnceLock<Srgb8Encoder> = OnceLock::new();
-    if v.is_nan() || v <= 0.0 {
-        return 0;
-    }
     let encoder = ENCODER.get_or_init(Srgb8Encoder::new);
-    let x = v.min(1.0);
-    let key = x.to_bits() >> 15;
-    if key < encoder.first_bucket {
-        return 0;
-    }
-    let lo = encoder.buckets[(key - encoder.first_bucket) as usize];
+    let x = if v > 0.0 { v.min(1.0) } else { 0.0 };
+    // The first bucket starts below the black-to-one transition, so it also
+    // represents all smaller keys with the same threshold comparison.
+    let index = (x.to_bits() >> 15).saturating_sub(encoder.first_bucket) as usize;
+    let lo = encoder.buckets[index];
     lo + u8::from(x >= encoder.threshold[usize::from(lo) + 1])
 }
 
@@ -662,6 +658,7 @@ mod tests {
     #[test]
     fn srgb8_transitions_match_scalar_rounding() {
         let encoder = Srgb8Encoder::new();
+        assert_eq!(encoder.buckets.first(), Some(&0));
         for (code, &t) in encoder.threshold.iter().enumerate().take(256).skip(1) {
             for x in [t.next_down(), t, t.next_up()] {
                 assert_eq!(usize::from(quantize_srgb8(x)), if x < t { code - 1 } else { code });
