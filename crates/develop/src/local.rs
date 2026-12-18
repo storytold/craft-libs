@@ -373,12 +373,101 @@ pub fn median_hv(p: &Plane, r: usize) -> Plane {
     if r == 0 || p.data.is_empty() {
         return p.clone();
     }
+    // The full-size and reduced detail guides use these small fixed windows.
+    match r {
+        1 => return median_lanes::<3>(&p.data, p.width, p.height),
+        3 => return median_lanes::<7>(&p.data, p.width, p.height),
+        9 => return median_lanes::<19>(&p.data, p.width, p.height),
+        _ => {}
+    }
     let rows = |src: &Plane| {
         let mut out = Plane::new(src.width, src.height);
         for_rows(&mut out.data, src.width, |y, row| median_row(src.row(y), row, r));
         out
     };
     transpose(&rows(&transpose(&rows(p))))
+}
+
+// Slide four independent lines. Each output rank uses only neighbours from
+// the previous window. Equal total-order keys may exchange places freely.
+fn median_four<const N: usize>(len: usize, first: usize, count: usize, load: impl Fn(usize) -> [i32; 4], mut store: impl FnMut(usize, [f32; 4])) {
+    let r = N / 2;
+    let mut ranks = std::array::from_fn::<_, N, _>(|i| load((first + i).saturating_sub(r).min(len - 1)));
+    for lane in 0..4 {
+        let mut sorted = ranks.map(|v| v[lane]);
+        sorted.sort_unstable();
+        for (rank, key) in ranks.iter_mut().zip(sorted) {
+            rank[lane] = key;
+        }
+    }
+    store(0, ranks[r].map(|k| f32::from_bits(total_key_inv(k))));
+    for dy in 1..count {
+        let pos = first + dy;
+        let old = load(pos.saturating_sub(r + 1));
+        let new = load((pos + r).min(len - 1));
+        let snapshot = ranks;
+        let updated = |i: usize| {
+            let curr = snapshot[i];
+            let prev = i.checked_sub(1).map_or([i32::MIN; 4], |j| snapshot[j]);
+            let next = snapshot.get(i + 1).copied().unwrap_or([i32::MAX; 4]);
+            std::array::from_fn(|k| {
+                let lo = if curr[k] <= old[k] { prev[k] } else { curr[k] };
+                let hi = if curr[k] >= old[k] { next[k] } else { curr[k] };
+                new[k].max(lo).min(hi)
+            })
+        };
+        // Name the hot ranks explicitly so LLVM keeps each vector along the
+        // four lines. A dynamic rank loop also vectorizes across ranks and
+        // shuffles them back together on each slide.
+        macro_rules! update_ranks {
+            ($($i:literal),*) => { $(if $i < N { ranks[$i] = updated($i); })* };
+        }
+        update_ranks!(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18);
+        for (i, slot) in ranks.iter_mut().enumerate().skip(19) {
+            *slot = updated(i);
+        }
+        store(dy, ranks[r].map(|k| f32::from_bits(total_key_inv(k))));
+    }
+}
+
+fn median_lanes<const N: usize>(data: &[f32], w: usize, h: usize) -> Plane {
+    let mut rows = Plane::new(w, h);
+    for_rows(&mut rows.data, w.saturating_mul(4), |group, dst| {
+        let count = dst.len() / w;
+        let src = &data[group * 4 * w..][..dst.len()];
+        median_four::<N>(
+            w,
+            0,
+            w,
+            |x| std::array::from_fn(|k| total_key(src[k.min(count - 1) * w + x])),
+            |x, values| {
+                for (row, value) in dst.chunks_exact_mut(w).zip(values) {
+                    row[x] = value;
+                }
+            },
+        );
+    });
+    let mut result = Plane::new(w, h);
+    const BAND: usize = 96;
+    for_rows(&mut result.data, w.saturating_mul(BAND), |band, dst| {
+        let top = band * BAND;
+        for x in (0..w).step_by(4) {
+            let cols = (w - x).min(4);
+            median_four::<N>(
+                h,
+                top,
+                dst.len() / w,
+                |y| {
+                    let row = &rows.row(y)[x..x + cols];
+                    std::array::from_fn(|k| total_key(row[k.min(cols - 1)]))
+                },
+                |y, values| {
+                    dst[y * w + x..y * w + x + cols].copy_from_slice(&values[..cols]);
+                },
+            );
+        }
+    });
+    result
 }
 
 /// Running median of `src` over `2r+1` taps (clamped edges) into `out`: a sorted window that
@@ -947,6 +1036,31 @@ pub fn airlight_of(mut v: Vec<f32>) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn four_lane_medians_match_sorted_neighbourhoods() {
+        for (w, h, r) in [(1, 7, 1), (17, 3, 3), (33, 101, 9), (19, 9, 24), (2, 111, 9)] {
+            let image = Plane::from_fn(w, h, |x, y| {
+                [0.0, -0.0, 3.0, -2.0, f32::from_bits(0x7fc0_0001), f32::from_bits(0xffc0_0001), f32::from_bits(u32::MAX)]
+                    [(x * 3 + y * 7 + x * y) % 7]
+            });
+            let pass = |p: &Plane, vertical: bool| {
+                Plane::from_fn(w, h, |x, y| {
+                    let mut taps: Vec<_> =
+                        (0..=2 * r)
+                            .map(|k| {
+                                if vertical { p.row((y + k).saturating_sub(r).min(h - 1))[x] } else { p.row(y)[(x + k).saturating_sub(r).min(w - 1)] }
+                            })
+                            .collect();
+                    taps.sort_by(f32::total_cmp);
+                    taps[r]
+                })
+            };
+            let expected = pass(&pass(&image, false), true);
+            let actual = median_hv(&image, r);
+            assert!(expected.data.iter().zip(&actual.data).all(|(a, b)| a.to_bits() == b.to_bits()));
+        }
+    }
+
     /// Edits saved under V1 to V5 keep main's colour noise reduction (blurred chromaticity); V6 gets
     /// the joint method of `nrc_joint`.
     #[test]
