@@ -407,8 +407,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let menu_at = secondary_click.filter(|pos| rect.contains(*pos) && cx.core.response.hovered()).filter(|pos| {
             let targets = crate::runtime::pointer::pass_pointer(&ctx).press_targets;
             let taker = crate::runtime::pointer::press_winners(&ctx, *pos, targets, PointerButton::Secondary).click;
+            // The row's own shapes are the row's, under its item id: only a component inside it is "in a row".
+            let row = layout.hit(local(*pos), offset).map(|at| super::members::item_id(&ctx, cx.core.id, &self.source.key(at)));
             !taker.is_some_and(|(hit, _)| {
-                (hit.part.is_some() || hit.owner != cx.core.id)
+                (hit.part.is_some() || (hit.owner != cx.core.id && Some(hit.owner) != row))
                     && hit.sense.contains(Sense::CONTEXT_CLICK)
                     && !hit.sense.contains(Sense::PICKS_ITEM)
                     && !(hit.owner == cx.core.id && hit.part.is_some_and(|part| part.key == SECTION))
