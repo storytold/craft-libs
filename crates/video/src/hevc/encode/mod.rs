@@ -575,14 +575,25 @@ mod rate_tests {
             // The old controller targets four times the P budget. Give it
             // the matching intra cost and a steady, balanced group.
             let p = target * f64::from(keyint) / f64::from(keyint + 3);
-            for _ in 0..3 {
+            // Encoding at a fixed QP keeps each complexity estimate constant.
+            // Compare both predictions with the old feedback rule as debt falls.
+            let legacy_qp = |cost: f64, want: f64, previous: i32| {
+                let predicted = (4.0 + 6.0 * (cost * qstep(qp) / want).log2()).round() as i32;
+                predicted.clamp(previous - 6, previous + 6).clamp(1, 51)
+            };
+            for group in 0..3 {
                 rc.update(true, qp, 4.0 * p);
-                assert!((rc.buffer - (4.0 * p - target)).abs() < 1e-6);
-                for _ in 1..keyint {
+                for i in 1..keyint {
+                    let debt = 4.0 * p - target + f64::from(i - 1) * (p - target);
+                    assert!((rc.buffer - debt).abs() < 1e-6);
+                    let inter = (target - debt / 12.0).clamp(0.3 * target, 2.0 * target);
+                    // The first P uses a fifth of the intra cost and its own startup QP.
+                    let (cost, previous) = if group == 0 && i == 1 { (4.0 * p / 5.0, rc.init_qp) } else { (p, qp) };
+                    assert_eq!(rc.qp(false), legacy_qp(cost, inter, previous), "P picture {i}, interval {keyint}");
                     rc.update(false, qp, p);
                 }
                 assert!(rc.buffer.abs() < 1e-6);
-                assert!(rc.qp(true) <= qp, "interval {keyint} raised the keyframe QP");
+                assert_eq!(rc.qp(true), legacy_qp(4.0 * p, 4.0 * target, qp), "IDR, interval {keyint}");
             }
         }
     }
