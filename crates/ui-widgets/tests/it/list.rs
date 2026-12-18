@@ -4250,7 +4250,13 @@ fn a_revealed_trailing_toggle_stays_shown_while_on() {
     let on = fixture.by_label(AUTO[0]).expect("the toggle that is on shows on a row neither hovered nor selected");
     assert_eq!(fixture.tree().role_of(on.node), Some(Role::SWITCH), "the part reads as a toggle");
     assert_eq!(fixture.tree().toggled_of(on.node), Some(Mixed::Same(true)), "the part carries its state");
-    assert!(fixture.by_label(AUTO[1]).is_none() && fixture.by_label(AUTO[2]).is_none(), "an off revealed toggle stays hidden");
+    // A hidden revealed part keeps its node (L-200), so "hidden" is what the frame draws there.
+    let shapes = fixture.frame_shapes();
+    assert!(drawn_at(&shapes, on.center()) > 0, "the toggle that is on draws its face");
+    for name in [AUTO[1], AUTO[2]] {
+        let off = fixture.by_label(name).expect("an off revealed toggle keeps its node (L-200)");
+        assert_eq!(drawn_at(&shapes, off.center()), 0, "an off revealed toggle stays hidden");
+    }
     let pressed = |seen: &Events, row: usize| {
         seen.borrow()
             .iter()
