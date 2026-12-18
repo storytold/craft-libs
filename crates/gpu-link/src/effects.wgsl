@@ -84,6 +84,19 @@ fn straight(px: vec4<f32>) -> vec3<f32> {
     return unpremul_rgb(px.xyz, px.w);
 }
 
+// Scale the significands before restoring the exponent. Dividing F32_MAX
+// by the scale would itself overflow for scales below one, or round up.
+fn finite_product(rgb: vec3<f32>, scale: f32) -> vec3<f32> {
+    if (abs(scale) < LEVELS_DIRECT_OPERAND && all(abs(rgb) < vec3<f32>(LEVELS_DIRECT_OPERAND))) {
+        return rgb * scale;
+    }
+    let a = frexp(rgb);
+    let b = frexp(scale);
+    let m = a.fract * b.fract;
+    let e = a.exp + vec3<i32>(b.exp);
+    return vec3<f32>(levels_scaled(m.x, e.x).value, levels_scaled(m.y, e.y).value, levels_scaled(m.z, e.z).value);
+}
+
 fn point_brightness_contrast(pixel: vec4<f32>, mode: u32, settings: vec4<f32>) -> vec4<f32> {
     var px = pixel;
     let a = pixel.w;
@@ -93,7 +106,8 @@ fn point_brightness_contrast(pixel: vec4<f32>, mode: u32, settings: vec4<f32>) -
         let k = settings.y;
         let ct = settings.z;
         if (mode == 1u) {
-            px = vec4<f32>(max((c + br - 0.5) * k + 0.5, vec3<f32>(0.0)) * a, a);
+            let adjusted = max(finite_product(c + br - 0.5, k) + 0.5, vec3<f32>(0.0));
+            px = vec4<f32>(finite_product(adjusted, a), a);
         } else if (mode == 2u) {
             // Modern Brightness & Contrast tone curves.
             var o = c;
