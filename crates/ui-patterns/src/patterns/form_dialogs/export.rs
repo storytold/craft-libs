@@ -76,6 +76,8 @@ craft_ui::words! {
         /// `{n}` is the row's number.
         remove_size: template "export.removeSize" = "Remove size {n}";
         folder_needed: "export.folderNeeded" = "Exporting several sizes at once needs a folder, which this build can't write to; export one size at a time";
+        /// What the folder note says when the several files are several ticked assets.
+        folder_needed_assets: "export.folderNeededAssets" = "Exporting several assets at once needs a folder, which this build can't write to; tick one asset at a time";
         preset: "export.preset" = "Preset";
         new_preset_name: "export.newPresetName" = "Export Preset";
         /// `{size}`: the estimated file size, shown while the exact one is computed.
@@ -565,8 +567,12 @@ pub struct ExportAsRowEstimate {
     pub id: String,
     /// The settings the dialog asked the app to measure, as it asked for no more of them.
     pub asked: ExportOptions,
-    /// The app's answer for `asked`; `None` while it has given none.
+    /// The app's answer for `asked`; `None` while it has given none, and when it answered that it cannot measure the
+    /// row ([`answered`](Self::answered)).
     pub estimate: Option<SizeEstimate>,
+    /// Whether the app has answered for `asked`, with an estimate or with none. A row waits ("…") only while this is
+    /// false; an answer of none shows the row's no-estimate mark.
+    pub answered: bool,
 }
 
 /// The asset list as the dialog keeps it while it is open: one row per asset, which row the settings edit, and the
@@ -675,6 +681,12 @@ impl<T: Clone + PartialEq> Revisions<T> {
             self.taken = self.revision;
             PreviewRequest::new(self.revision, settings.clone())
         })
+    }
+
+    /// Forgets the settings the newest revision stands for, so the next [`request`](Revisions::request) numbers them
+    /// anew even when they are equal: what the settings are applied to changed, not the settings.
+    fn renew(&mut self) {
+        self.requested = None;
     }
 
     /// Whether an answer for `revision` is not older than the newest one reported.

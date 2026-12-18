@@ -326,20 +326,19 @@ impl<'a> ExportAsDialog<'a> {
         if let Some(open) = open {
             dialog = dialog.opened(open);
         }
-        if let Some(opening) = opening {
+        // With an asset list the settings belong to the rows, so what Reset restores belongs to a row too: the
+        // settings the selected row opened with, fitted to that row's own asset, whether or not the caller gave
+        // opening settings. The caller's opening settings stand for a dialog over one file and for a list with no
+        // rows in it.
+        let row_opening = listed.as_ref().and_then(|cell| {
+            let held = cell.borrow();
+            held.rows.get(held.selected.min(held.rows.len().saturating_sub(1))).map(|row| (row.asset.options.clone(), row.asset.source))
+        });
+        if let Some((options, asset)) = row_opening {
+            dialog = dialog.opening(options.fitted(&formats, &methods, asset));
+        } else if let Some(opening) = opening {
             let last = remember.as_ref().and_then(|key| crate::runtime::memory::saved_value::<Option<ExportOptions>>(ui.ctx(), key));
-            // With an asset list the settings belong to the rows, so what Reset restores belongs to a row too: the
-            // settings the selected row opened with, fitted to that row's own asset. The caller's opening settings
-            // stand for a dialog over one file and for a list with no rows in it.
-            let row_opening = listed.as_ref().and_then(|cell| {
-                let held = cell.borrow();
-                held.rows.get(held.selected.min(held.rows.len().saturating_sub(1))).map(|row| (row.asset.options.clone(), row.asset.source))
-            });
-            let opening = match row_opening {
-                Some((options, asset)) => options.fitted(&formats, &methods, asset),
-                None => opened_options(opening, last, &formats, &methods, source),
-            };
-            dialog = dialog.opening(opening);
+            dialog = dialog.opening(opened_options(opening, last, &formats, &methods, source));
         }
         let shown = dialog.show(ui, |ui, form, values| {
             let first = form.first();
@@ -371,17 +370,21 @@ impl<'a> ExportAsDialog<'a> {
                     && !cell.borrow().rows.is_empty()
                 {
                     Stack::new().show(ui, |ui, _| pass.row_list(ui, cell));
-                    // The list ran first, so the settings, the preview and the answer follow the row it selected. The
-                    // value is read anew every pass, including a measuring one: a pass that edits nothing still writes
-                    // its value back into the row, and loading only on a change would write one row's settings into
-                    // another.
+                    // The list ran first, so the settings, the preview and the answer follow the row it selected.
                     let at = pass.row_of(cell);
                     pass.source.set(cell.borrow().rows[at].asset.source);
-                    // The row's settings are the value the form edits. They are read again when the row changes rather
-                    // than in every pass: settings a host or a Reset put into the value stay, and the pass that follows
-                    // writes them into the row.
+                    // The row's settings are the value the form edits. They are read when the row changes rather than
+                    // in every pass: settings a host or a Reset put into the value stay, and the pass that follows
+                    // writes them into the row. A pass that edits nothing still writes its value back into the row,
+                    // so the value must hold the selected row's settings before it does.
                     if first || held.value_row != at {
                         *values = cell.borrow().rows[at].options.clone();
+                    }
+                    if !first && held.value_row != at {
+                        // Another asset is selected: the picture and estimate shown belong to the one before, and the
+                        // app is asked for this one's even when its settings equal the other's.
+                        held.shown = None;
+                        held.revisions.renew();
                     }
                     held.value_row = at;
                     editing = Some(at);
@@ -399,12 +402,22 @@ impl<'a> ExportAsDialog<'a> {
                 }
                 Stack::new().show(ui, |ui, _| pass.preview(ui, values, &mut held, empty));
             });
-            let several = listed.as_ref().is_some_and(|cell| cell.borrow().ticked().count() > 1);
-            let exportable = folder_export || (!several && values.scale_all.len() <= 1);
-            if !exportable {
-                Text::new(words.folder_needed.clone()).role(TypeRole::Caption).tone(Tone::Bad).show(ui);
+            let exportable = {
+                let held_rows = listed.as_ref().map(|cell| cell.borrow());
+                let written = written_options(values, held_rows.as_deref());
+                let exportable = exports(&written, folder_export);
+                if !exportable && !written.is_empty() {
+                    // Nothing ticked is refused without a note: each unticked row says it is not exported.
+                    let note = if written.len() > 1 { &words.folder_needed_assets } else { &words.folder_needed };
+                    Text::new(note.clone()).role(TypeRole::Caption).tone(Tone::Bad).show(ui);
+                }
+                exportable
+            };
+            // An asset with no pixels has nothing to preview.
+            let empty = editing.is_some_and(|at| listed.as_ref().is_some_and(|cell| cell.borrow().rows[at].asset.empty));
+            if !empty {
+                *wanted.borrow_mut() = held.revisions.request(values);
             }
-            *wanted.borrow_mut() = held.revisions.request(values);
             *form.memory::<Held>() = held;
             *latest.borrow_mut() = Some(values.clone());
             exportable
@@ -412,11 +425,12 @@ impl<'a> ExportAsDialog<'a> {
 
         let FormOutput { response, closed, picked, accepted, mut requests, .. } = shown;
         let latest = latest.into_inner();
-        let several_files = folder_export && (files > 1 || listed.as_ref().is_some_and(|cell| cell.borrow().ticked().count() > 1));
         if reset.pick(picked) == Some(ResetPick::Accept)
             && let Some(options) = &latest
         {
-            requests.request_path(save_request(&formats, options, &file_name, several_files, &words));
+            let held_rows = listed.as_ref().map(|cell| cell.borrow());
+            let written = written_options(options, held_rows.as_deref());
+            requests.request_path(save_request(&formats, &written, options, &file_name, files, folder_export, &words));
         }
         let listed_rows = listed.as_ref().map(|cell| cell.borrow());
         let result = accepted.zip(answered.into_inner()).map(|(options, path)| answer_of(options, source, path, remember, listed_rows.as_deref()));
@@ -442,12 +456,38 @@ impl<'a> ExportAsDialog<'a> {
     }
 }
 
-/// The save dialog Export asks for: the document's name with the format's extension and filter; a folder for more than
-/// one Scale All row, or when `several_files` (a layer export of more than one layer, where the app writes a folder).
-fn save_request(formats: &[ExportFormat], options: &ExportOptions, file_name: &str, several_files: bool, words: &ExportWords) -> PathRequest {
-    if options.scale_all.len() > 1 || several_files {
+/// The settings of the files Export writes: the ticked rows' of an asset list, in the list's order, and `options` for a
+/// dialog over one file or over a list of no rows.
+fn written_options<'o>(options: &'o ExportOptions, listed: Option<&'o ExportAsRows>) -> Vec<&'o ExportOptions> {
+    match listed.filter(|rows| !rows.rows.is_empty()) {
+        Some(rows) => rows.ticked().map(|row| &row.options).collect(),
+        None => vec![options],
+    }
+}
+
+/// Whether Export may go on for the `written` settings: something is ticked, and where the app cannot write a folder,
+/// one file is written with one size.
+fn exports(written: &[&ExportOptions], folder_export: bool) -> bool {
+    !written.is_empty() && (folder_export || (written.len() == 1 && written[0].scale_all.len() <= 1))
+}
+
+/// The save dialog Export asks for: the name with the extension and filter of the format the written files have; a
+/// folder when any written row has more than one Scale All row, or when the export writes several files (`files`, a
+/// layer export of more than one layer, or more than one ticked row), where the app can write a folder. The first
+/// written row's settings give the format of a single file; `options` stand where none is written.
+fn save_request(
+    formats: &[ExportFormat],
+    written: &[&ExportOptions],
+    options: &ExportOptions,
+    file_name: &str,
+    files: usize,
+    folder_export: bool,
+    words: &ExportWords,
+) -> PathRequest {
+    if written.iter().any(|written| written.scale_all.len() > 1) || (folder_export && (files > 1 || written.len() > 1)) {
         return PathRequest::new(SAVE_KEY, PathKind::Folder);
     }
+    let options = written.first().copied().unwrap_or(options);
     let format = formats.iter().find(|format| format.id == options.format);
     let extension = format.map_or("png", |format| format.extension);
     let name = format!("{}.{extension}", export_file_name(file_name, words.untitled.as_str()));
@@ -646,13 +686,15 @@ impl HostedExportAs {
     }
 
     /// The app's estimate for row `id`, measured for `options`: the row shows it while it still holds those settings,
-    /// and waits ("…") while it holds settings the app has been asked for and has not answered. An answer for settings
-    /// the row no longer holds does nothing.
+    /// and waits ("…") while it holds settings the app has been asked for and has not answered. An answer of `None`
+    /// says the app cannot measure the row: it shows the no-estimate mark. An answer for settings the row no longer
+    /// holds does nothing.
     pub fn set_row_estimate(&mut self, id: &str, options: &ExportOptions, estimate: Option<SizeEstimate>) {
         if let Some(rows) = self.rows.as_mut()
             && let Some(asked) = rows.estimates.iter_mut().find(|asked| asked.id == id && &asked.asked == options)
         {
             asked.estimate = estimate;
+            asked.answered = true;
         }
     }
 
@@ -690,7 +732,9 @@ impl HostedExportAs {
         &self.options
     }
 
-    /// The preview to make, when the settings changed since the last call. Returned once.
+    /// The preview to make, when the settings changed since the last call. Returned once. With an asset list a request
+    /// is also made when another row is selected, even with equal settings: the preview is of the selected row's
+    /// asset ([`rows`](Self::rows)), and an asset with no pixels is asked for none.
     pub fn wanted_preview(&mut self) -> Option<PreviewRequest<ExportOptions>> {
         self.wanted.take()
     }
@@ -729,15 +773,15 @@ impl StackDialog for HostedExportAs {
     /// Answers what the save answer answers. Without a path it asks for the save dialog as Export does and answers
     /// none until the app answers the path.
     fn confirm(&mut self, ctx: &egui::Context) -> Option<Self::Result> {
-        let ticked = self.rows.as_ref().map_or(0, |rows| rows.ticked().count());
-        if !self.folder_export && (self.options.scale_all.len() > 1 || ticked > 1) {
+        let written = written_options(&self.options, self.rows.as_ref());
+        if !exports(&written, self.folder_export) {
             return None;
         }
         let Some(path) = self.path.clone() else {
             if !self.saving {
                 let words = Env::of_root(ctx).words::<ExportWords>();
-                let several_files = self.folder_export && (self.files > 1 || ticked > 1);
-                self.requests.request_path(save_request(&self.formats, &self.options, &self.file_name, several_files, &words));
+                let request = save_request(&self.formats, &written, &self.options, &self.file_name, self.files, self.folder_export, &words);
+                self.requests.request_path(request);
                 self.saving = true;
             }
             return None;
@@ -751,7 +795,8 @@ impl StackDialog for HostedExportAs {
     }
 
     /// The options by their serde keys, and the path (`path`, null until one was answered or set). With an asset list
-    /// the selected row's id is `row` (null without one).
+    /// the selected row's id is `row` and the ids of the ticked rows, in the list's order, are `ticked` (both null
+    /// without a list).
     fn json_fields(&self) -> Option<serde_json::Value> {
         let mut fields = serde_fields(&self.options)?;
         if let serde_json::Value::Object(map) = &mut fields {
@@ -763,13 +808,18 @@ impl StackDialog for HostedExportAs {
                 .and_then(|rows| rows.rows.get(rows.selected))
                 .map_or(serde_json::Value::Null, |row| serde_json::Value::String(row.asset.id.clone()));
             map.insert("row".to_owned(), row);
+            let ticked = self.rows.as_ref().map_or(serde_json::Value::Null, |rows| {
+                serde_json::Value::Array(rows.ticked().map(|row| serde_json::Value::String(row.asset.id.clone())).collect())
+            });
+            map.insert("ticked".to_owned(), ticked);
         }
         Some(fields)
     }
 
     /// Sets an option as the serde round trip takes it, or the path to a string. A `resample` method the list does not
     /// offer is refused. With an asset list the option fields edit the selected row, and `row` selects the row with
-    /// that id; an id the list has no row for is refused.
+    /// that id; an id the list has no row for is refused. `ticked` takes the array of ids of the rows to tick, and
+    /// unticks the others; an id the list has no row for refuses the whole value.
     fn set_json_field(&mut self, _: &egui::Context, field: &str, value: serde_json::Value) -> Result<(), String> {
         if field == "path" {
             let path = value.as_str().filter(|path| !path.is_empty()).ok_or_else(|| FieldRefusal::Rejects(&value).message(field))?;
@@ -784,6 +834,18 @@ impl StackDialog for HostedExportAs {
             rows.selected = at;
             if let Some(row) = rows.rows.get(at) {
                 self.options = row.options.clone();
+            }
+            return Ok(());
+        }
+        if field == "ticked" {
+            let refusal = || FieldRefusal::Rejects(&value).message(field);
+            let ids: Vec<&str> = value.as_array().and_then(|ids| ids.iter().map(serde_json::Value::as_str).collect()).ok_or_else(refusal)?;
+            let Some(rows) = self.rows.as_mut() else { return Err(refusal()) };
+            if ids.iter().any(|id| !rows.rows.iter().any(|row| row.asset.id == *id)) {
+                return Err(refusal());
+            }
+            for row in &mut rows.rows {
+                row.ticked = ids.contains(&row.asset.id.as_str());
             }
             return Ok(());
         }
@@ -933,6 +995,8 @@ impl Pass<'_> {
         let estimate = match asked.and_then(|asked| asked.estimate) {
             Some(SizeEstimate::Proxy(bytes)) => words.estimate.fill(&[("size", self.units.file_size(bytes).as_str())]),
             Some(SizeEstimate::Exact(bytes)) => self.units.file_size(bytes),
+            // The app answered that it cannot measure the row: the mark the preview line shows for no estimate.
+            None if asked.is_some_and(|asked| asked.answered) => words.no_estimate.as_str().to_owned(),
             // Asked for and not answered yet: the mark the footer note shows while it waits. An empty asset is asked
             // for nothing, and its row shows no estimate at all.
             None => words.estimating.as_str().to_owned(),
@@ -1049,7 +1113,7 @@ impl Pass<'_> {
             .map(|row| (row.asset.id.clone(), row.options.clone()))
             .collect();
         for (id, options) in missing {
-            let asked = ExportAsRowEstimate { id, asked: options, estimate: None };
+            let asked = ExportAsRowEstimate { id, asked: options, estimate: None, answered: false };
             self.asked.borrow_mut().push(asked.clone());
             held.estimates.push(asked);
         }
@@ -1335,6 +1399,10 @@ impl Pass<'_> {
         };
         let pane = PreviewPane::state(words.preview.clone(), state, &held.view).click_centres(true).aspect(1.0).show(ui);
         held.view = pane.view.unwrap_or(pane.shown);
+        if empty {
+            // An asset with no pixels has no format, size or estimate to name.
+            return;
+        }
         let name = self.formats.iter().find(|format| format.id == options.format).map_or("", |format| format.name).to_uppercase();
         let estimate = match held.shown.as_ref().and_then(|shown| shown.estimate) {
             Some(SizeEstimate::Proxy(bytes)) => words.estimate.fill(&[("size", self.units.file_size(bytes).as_str())]),

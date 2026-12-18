@@ -454,3 +454,61 @@ fn a_long_asset_list_scrolls_its_own_rows_and_reaches_the_last_one() {
     let names = rows(&fixture);
     assert!(names.iter().any(|name| name == "Layer 12"), "and the arrow keys reach it without the pointer: {names:?}");
 }
+
+/// Selecting another row asks the app for that row's preview even when its settings equal the previous row's, and
+/// drops the picture of the row before.
+#[trial]
+fn selecting_another_row_asks_for_its_preview_even_with_equal_settings() {
+    let list = vec![ExportAsAsset::new("a", "A", PixelSize::new(400, 300)), ExportAsAsset::new("b", "B", PixelSize::new(40, 30))];
+    let (host, mut fixture) = over(list, Vec2::new(1500.0, 1000.0));
+    let first = host.borrow_mut().get_mut::<HostedExportAs>().and_then(HostedExportAs::wanted_preview).expect("the first row is asked for");
+    fixture.idle(6);
+    assert!(host.borrow_mut().get_mut::<HostedExportAs>().and_then(HostedExportAs::wanted_preview).is_none(), "asked for once");
+    let second = row_targets(&fixture)[1];
+    fixture.click(&second).idle(4);
+    let again = host.borrow_mut().get_mut::<HostedExportAs>().and_then(HostedExportAs::wanted_preview);
+    assert!(again.is_some_and(|request| request.revision > first.revision), "the other row's preview is asked for anew");
+}
+
+/// An asset with no pixels is asked for no preview, and a row whose estimate the app cannot measure stops waiting.
+#[trial]
+fn an_empty_asset_asks_no_preview_and_an_unmeasurable_row_stops_waiting() {
+    let (host, mut fixture) = dialog(true);
+    let mut asked = host.borrow_mut().get_mut::<HostedExportAs>().map(HostedExportAs::wanted_estimates).unwrap_or_default();
+    let _ = host.borrow_mut().get_mut::<HostedExportAs>().and_then(HostedExportAs::wanted_preview);
+    let fill = row_targets(&fixture)[2];
+    fixture.click(&fill).idle(4);
+    assert!(host.borrow_mut().get_mut::<HostedExportAs>().and_then(HostedExportAs::wanted_preview).is_none(), "no preview for no pixels");
+    let first = asked.remove(0);
+    if let Some(dialog) = host.borrow_mut().get_mut::<HostedExportAs>() {
+        dialog.set_row_estimate(&first.id, &first.asked, None);
+    }
+    fixture.idle(6);
+    let cells = cells_of(&fixture, 0);
+    assert!(!cells.iter().any(|cell| cell == "…"), "an answer of none ends the wait: {cells:?}");
+}
+
+/// Export follows the ticked rows: with none ticked it asks for nothing, and with one ticked that is not the selected
+/// row the file it asks for is that row's format. Automation reads and sets the ticked rows by id.
+#[trial]
+fn export_follows_the_ticked_rows_and_automation_ticks_by_id() {
+    let (host, mut fixture) = dialog(true);
+    let shown = StackDialog::json_fields(host.borrow().get::<HostedExportAs>().expect("the dialog is open")).expect("the form's fields");
+    let ticked: Vec<&str> =
+        shown.get("ticked").and_then(|ticked| ticked.as_array()).map(|ids| ids.iter().filter_map(|id| id.as_str()).collect()).unwrap_or_default();
+    assert_eq!(ticked, ["big", "small"], "the ticked rows are a field of the form");
+    let ctx = fixture.ctx().clone();
+    let set = |value: Vec<&str>| host.borrow_mut().get_mut::<HostedExportAs>().map(|dialog| dialog.set_json_field(&ctx, "ticked", value.into()));
+    assert!(set(vec!["nope"]).is_some_and(|set| set.is_err()), "an id the list has no row for is refused");
+    assert_eq!(set(Vec::new()), Some(Ok(())));
+    fixture.idle(6);
+    assert!(held(&host).iter().all(|row| !row.2), "no row is ticked");
+    let button = fixture.by_label("Export…").expect("the Export button");
+    fixture.click(&button).idle(4);
+    assert!(host.borrow_mut().get_mut::<HostedExportAs>().and_then(HostedExportAs::pick_path).is_none(), "nothing ticked, nothing to write");
+    assert_eq!(set(vec!["small"]), Some(Ok(())));
+    fixture.idle(6);
+    fixture.click(&button).idle(4);
+    let request = host.borrow_mut().get_mut::<HostedExportAs>().and_then(HostedExportAs::pick_path).expect("Export asks for a path");
+    assert!(request.file_name.is_some_and(|name| name.ends_with(".png")), "the file is the ticked row's format, not the selected row's");
+}
