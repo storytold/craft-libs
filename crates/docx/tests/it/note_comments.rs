@@ -95,3 +95,80 @@ fn comment_ranges_inside_notes_are_kept() {
         assert_eq!(p.plain_text(), text);
     }
 }
+
+#[test]
+fn unanchored_comment_replies_get_parent_body_anchors() {
+    use craft_wordmodel::{Block, CharProps, Comment, Paragraph, PartKind};
+    let para_block = |p| std::sync::Arc::new(Block::Para(p));
+
+    let mut d = Document::new();
+    let c0 = d.add_part(PartKind::Comment, vec![para_block(Paragraph::with_text("Parent", CharProps::default()))]);
+    let c1 = d.add_part(PartKind::Comment, vec![para_block(Paragraph::with_text("Reply", CharProps::default()))]);
+    let c2 = d.add_part(PartKind::Comment, vec![para_block(Paragraph::with_text("Nested reply", CharProps::default()))]);
+    d.comments.insert(0, Comment { author: "Ann".into(), part: c0, ..Default::default() });
+    d.comments.insert(1, Comment { author: "Ben".into(), parent: Some(0), part: c1, ..Default::default() });
+    d.comments.insert(2, Comment { author: "Cat".into(), parent: Some(1), part: c2, ..Default::default() });
+
+    let mut p = Paragraph::with_text("Hello world.", CharProps::default());
+    let start = p.text.find("world").unwrap();
+    let end = start + "world".len();
+    p.insert_object(end, InlineObject::CommentEnd { id: 0 }, &CharProps::default()).unwrap();
+    p.insert_object(start, InlineObject::CommentStart { id: 0 }, &CharProps::default()).unwrap();
+    d.body = vec![para_block(p)];
+
+    let bytes = craft_docx::write(&d).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    let mut doc_xml = String::new();
+    std::io::Read::read_to_string(&mut archive.by_name("word/document.xml").unwrap(), &mut doc_xml).unwrap();
+
+    for id in [0, 1, 2] {
+        assert_eq!(doc_xml.matches(&format!(r#"<w:commentRangeStart w:id="{id}"/>"#)).count(), 1, "start {id} in {doc_xml}");
+        assert_eq!(doc_xml.matches(&format!(r#"<w:commentRangeEnd w:id="{id}"/>"#)).count(), 1, "end {id} in {doc_xml}");
+        assert_eq!(doc_xml.matches(&format!(r#"<w:commentReference w:id="{id}"/>"#)).count(), 1, "ref {id} in {doc_xml}");
+    }
+
+    let r = craft_docx::read(&bytes).unwrap();
+    let objs = &r.body[0].as_para().unwrap().objects;
+    assert_eq!(
+        objs,
+        &[
+            InlineObject::CommentStart { id: 0 },
+            InlineObject::CommentStart { id: 1 },
+            InlineObject::CommentStart { id: 2 },
+            InlineObject::CommentEnd { id: 0 },
+            InlineObject::CommentEnd { id: 1 },
+            InlineObject::CommentEnd { id: 2 },
+        ]
+    );
+
+    // Saving the already-anchored document again must not duplicate reply anchors.
+    let bytes2 = craft_docx::write(&r).unwrap();
+    let mut archive2 = zip::ZipArchive::new(std::io::Cursor::new(&bytes2)).unwrap();
+    let mut doc_xml2 = String::new();
+    std::io::Read::read_to_string(&mut archive2.by_name("word/document.xml").unwrap(), &mut doc_xml2).unwrap();
+    for id in [0, 1, 2] {
+        assert_eq!(doc_xml2.matches(&format!(r#"<w:commentRangeStart w:id="{id}"/>"#)).count(), 1);
+        assert_eq!(doc_xml2.matches(&format!(r#"<w:commentRangeEnd w:id="{id}"/>"#)).count(), 1);
+        assert_eq!(doc_xml2.matches(&format!(r#"<w:commentReference w:id="{id}"/>"#)).count(), 1);
+    }
+}
+
+#[test]
+fn unanchored_comment_replies_in_footnotes_get_anchors() {
+    use craft_wordmodel::{Block, CharProps, Comment, Paragraph, PartKind};
+    let para_block = |p| std::sync::Arc::new(Block::Para(p));
+
+    let mut d = read_doc();
+    let reply_part = d.add_part(PartKind::Comment, vec![para_block(Paragraph::with_text("Footnote reply", CharProps::default()))]);
+    d.comments.insert(9, Comment { author: "Cat".into(), parent: Some(7), part: reply_part, ..Default::default() });
+
+    let bytes = craft_docx::write(&d).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    let mut fn_xml = String::new();
+    std::io::Read::read_to_string(&mut archive.by_name("word/footnotes.xml").unwrap(), &mut fn_xml).unwrap();
+    for id in [7, 9] {
+        assert_eq!(fn_xml.matches(&format!(r#"<w:commentRangeStart w:id="{id}"/>"#)).count(), 1, "start {id} in {fn_xml}");
+        assert_eq!(fn_xml.matches(&format!(r#"<w:commentRangeEnd w:id="{id}"/>"#)).count(), 1, "end {id} in {fn_xml}");
+        assert_eq!(fn_xml.matches(&format!(r#"<w:commentReference w:id="{id}"/>"#)).count(), 1, "ref {id} in {fn_xml}");
+    }
+}
