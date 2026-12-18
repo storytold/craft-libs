@@ -93,9 +93,11 @@ impl LightKind {
         }
     }
 
-    /// This kind moved by `m`: its position mapped, its direction turned and renormalised.
+    /// This kind moved by `m`: its position mapped, its direction turned (a spot's by its ray's image
+    /// under a projective move) and renormalised.
     fn transformed(self, m: &Matrix) -> LightKind {
-        // Only the 3x3 block turns a direction: the difference of two mapped points loses it
+        // For a directional light, and a spot light under an affine move, only the 3x3 block
+        // turns a direction: the difference of two mapped points loses it
         // to rounding under a far move. A negative homogeneous scale reverses it.
         let sign = if m.at(3, 3) < 0.0 { -1.0 } else { 1.0 };
         let turn = |d: [f64; 3]| {
