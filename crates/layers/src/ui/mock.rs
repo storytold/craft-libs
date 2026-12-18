@@ -70,6 +70,8 @@ pub struct FakeLayers {
     /// The layers besides smart objects that take dropped Smart Filter rows, as in an app that converts a layer to a
     /// smart object as the filters land on it.
     pub takes_filters: Vec<u32>,
+    /// The footer greys New Layer, as in an app whose document mode takes no new layers.
+    pub new_layer_blocked: bool,
 }
 
 impl FakeLayers {
@@ -586,6 +588,7 @@ impl LayerTree for FakeLayers {
     fn footer(&self) -> LayersFooterState {
         let active = self.selection.active.is_some();
         LayersFooterState {
+            new_layer_enabled: !self.new_layer_blocked,
             link_enabled: self.selection.layers.len() > 1,
             mask_label: active.then(|| String::from("Add Layer Mask")),
             delete_enabled: active,
