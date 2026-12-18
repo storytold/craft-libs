@@ -4,6 +4,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-openpgp: encrypting to Public keys (`seal`), moved from WebCraft
+
+- New module `seal`, moved from WebCraft's `crates/seal` with its behaviour, limits and tests
+  (storytold/craft-libs#9774): `Recipients::parse` and `parse_binary` read 1 to `MAX_KEYS` Public
+  keys, `Recipient::standing` says whether and until when a key can be encrypted to,
+  `Recipients::seal` encrypts a text to every key that can, `layout` pads named values to one of
+  `STEPS`, and `is_sealed_message` and `Recipients::sealed_to_these` judge an armoured message by
+  its packets. `rand` 0.8, already in the tree through rPGP, moves from a development dependency to
+  a dependency.
+
 ### craft-audio: check a WAV file from its header alone
 
 - `wav_range::probe_header(source)` reads a RIFF/WAVE header without loading sample data: the file header, chunk headers

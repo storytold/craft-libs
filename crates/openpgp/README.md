@@ -17,6 +17,14 @@ and whether the owner has verified a key.
 - **`secret::read`, `secret::holds_secret`**: what a transferable secret key file is (its
   fingerprint, addresses, public half, whether every secret part has a passphrase, whether it can
   sign), without keeping or using the secret.
+- **`seal`**: a text encrypted to 1 to 8 Public keys, as one armoured message any of them opens
+  (SEIPD version 1, AES-256, not compressed, not signed). `Recipients` reads the key file and
+  judges, at a time the caller gives, which part of each key can be encrypted to now (expiry,
+  revocation, a subkey's binding, RSA of 2048 bits or more, never ElGamal); a key that can't be
+  read in full is refused, never left out quietly. `layout` pads named values to fixed size steps,
+  so the length shows only which step a text is in, and keeps what a terminal shows to the fields
+  that were sent. `is_sealed_message` and `Recipients::sealed_to_these` judge an armoured message
+  by its packets. Nothing here decrypts. Random numbers come from the operating system.
 
 The packets and the cryptography are [rPGP](https://github.com/rpgp/rpgp)'s (`pgp`, MIT OR
 Apache-2.0). The armour, the Cleartext Signature Framework and the little MIME needed to find the
@@ -28,4 +36,5 @@ packets, user IDs, subkeys, MIME parts, nesting and the number of signature chec
 capped, work is linear in the input, and a panic inside rPGP is caught and reported as an
 unreadable signature.
 
-Moved from MailCraft's `mailcraft-openpgp`.
+Moved from MailCraft's `mailcraft-openpgp`; `seal` moved from WebCraft's `crates/seal`, by way of
+Sneakernet.

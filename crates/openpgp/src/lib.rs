@@ -13,6 +13,9 @@
 //! - [`keys_in_message`] reads the keys a message carries: attached `application/pgp-keys`
 //!   parts and the `Autocrypt:` header (Autocrypt Level 1), for the caller to keep by
 //!   address. Nothing is fetched or sent.
+//! - [`seal`] encrypts a text to Public keys, for a server that keeps only public halves: it reads
+//!   the key file, judges which part of each key can be encrypted to at the time given, and
+//!   writes one armoured message any of them opens. Nothing here decrypts.
 //!
 //! The cryptography is rPGP's (`pgp`, MIT OR Apache-2.0); the MIME around it, the armour and the
 //! Cleartext Signature Framework are read here, from RFC 2045/2046, RFC 3156 and RFC 9580, so
@@ -26,6 +29,7 @@ mod autocrypt;
 mod check;
 mod keys;
 mod mime;
+pub mod seal;
 pub mod secret;
 
 #[cfg(test)]
