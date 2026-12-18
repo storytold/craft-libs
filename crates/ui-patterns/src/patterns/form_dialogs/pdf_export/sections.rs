@@ -4,7 +4,7 @@ use super::words::PdfExportWords;
 use super::{PdfExportMode, PdfSection, PresetDraft};
 use crate::buttons::Button;
 use crate::choice::{Checkbox, Radio, RadioGroup};
-use crate::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, clicked};
+use crate::contract::{Bind, Entry, Politeness, Props as _, Show as _, ShowContainer as _, clicked};
 use crate::display::{Shade, Text};
 use crate::form::{Field, FieldGroup};
 use crate::layout_components::{Row, Stack};
@@ -335,6 +335,8 @@ impl Sections<'_> {
         let plain = self.work.standard == Standard::None;
         let compatibility = self.work.compatibility;
         let plaintext_rule = enabled(self.work, "security.plaintextMetadata");
+        // craft-pdf decides when the encryption is weak; the Summary lists the same warning.
+        let weak = self.work.warnings(&()).into_iter().find(|warning| warning.id == "weakKey").map(|warning| words.warning_text(&warning));
         let security = &mut self.work.security;
         let switches = &mut *self.switches;
         let mut open = false;
@@ -364,6 +366,10 @@ impl Sections<'_> {
             let name = Encryption::for_compatibility(compatibility).label();
             note_text(ui, words.encryption_note.fill(&[("name", name)]));
         });
+        // Beside the passwords, not only in the Summary: it appears as a password is typed, away from the focus.
+        if let Some(weak) = weak {
+            Notice::new(Tone::Warn, Label::from(weak)).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
+        }
     }
 
     fn summary(&mut self, ui: &mut Ui) {
