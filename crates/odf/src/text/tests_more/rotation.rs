@@ -75,6 +75,41 @@ fn a_turned_picture_opens_and_saves_turned() {
     assert_eq!(placed(&import(&export(&d).unwrap()).unwrap()), placed(&d));
 }
 
+/// A picture is mirrored by its frame's graphic style (`style:mirror`), in line, floating or
+/// turned; a style saying `none` undoes its parent's.
+#[test]
+fn a_mirrored_picture_opens_and_saves_mirrored() {
+    let png = [b"\x89PNG\r\n\x1a\n".as_slice(), &[7u8; 64]].concat();
+    let frame = |style: &str, at: &str| {
+        format!(
+            r#"<draw:frame draw:style-name="{style}" {at} svg:width="2in" svg:height="1in"><draw:image xlink:href="Pictures/a.png"/></draw:frame>"#
+        )
+    };
+    let style = |name: &str, parent: &str, mirror: &str| {
+        format!(r#"<style:style style:name="{name}" style:family="graphic"{parent}><style:graphic-properties{mirror}/></style:style>"#)
+    };
+    let content = format!(
+        r#"<office:document-content {NS_T} {NS_D}><office:automatic-styles>{}{}{}{}{}</office:automatic-styles><office:body><office:text><text:p>{}{}{}{}{}{}</text:p></office:text></office:body></office:document-content>"#,
+        style("h", "", r#" style:mirror="horizontal""#),
+        style("v", "", r#" style:mirror="vertical""#),
+        style("both", "", r#" style:mirror="horizontal vertical""#),
+        style("undone", r#" style:parent-style-name="h""#, r#" style:mirror="none""#),
+        style("odd", "", r#" style:mirror="horizontal-on-odd""#),
+        frame("h", r#"text:anchor-type="as-char""#),
+        frame("v", r#"text:anchor-type="paragraph" svg:x="1in" svg:y="1in""#),
+        frame("both", r#"text:anchor-type="paragraph" draw:transform="rotate (1.5707963267949) translate (1in 3in)""#),
+        frame("undone", r#"text:anchor-type="as-char""#),
+        frame("odd", r#"text:anchor-type="as-char""#),
+        frame("h", r#"text:anchor-type="as-char""#),
+    );
+    let d = import(&zip_of(&[("content.xml", content.as_bytes()), ("Pictures/a.png", &png)])).unwrap();
+    let flips = |d: &Document| placed(d).into_iter().map(|(_, _, flips, _)| flips).collect::<Vec<_>>();
+    assert_eq!(flips(&d), [(true, false), (false, true), (true, true), (false, false), (false, false), (true, false)]);
+    // Written from the model, not as read.
+    let saved = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
+    assert_eq!(placed(&saved), placed(&d));
+}
+
 #[test]
 fn hostile_transforms_do_not_panic() {
     for t in [
