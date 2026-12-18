@@ -453,6 +453,9 @@ impl ClipboardBackend for SystemClipboard {
                     HTML => {
                         let html = match offer::read_wayland_html(&mut self.offer, limit) {
                             Some(html) => html?,
+                            // arboard's Windows reader fails, rather than finding nothing, when the clipboard
+                            // holds no HTML; that failure would end a read that falls back to text.
+                            None if cfg!(windows) && !offer::holds(&mut self.offer, HTML, &mut offered) => None,
                             None => present(self.open()?.get().html(), true)?,
                         };
                         html.map(|html| Flavor::new(HTML, html.into_bytes()))
