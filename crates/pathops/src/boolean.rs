@@ -158,6 +158,28 @@ pub(crate) fn eps_for<'a>(paths: impl IntoIterator<Item = &'a BezPath>) -> Resul
     Ok(eps)
 }
 
+/// The sweep of `paths` at tolerance `eps`, held to the thread's [`crate::limits`]: paths of more
+/// elements than [`crate::Limits::elements`], or a sweep past its work or output limit, are
+/// [`PathOpsError::TooComplex`]. The sweep can panic on rare near-degenerate input; that must never
+/// take the app down, so it is [`PathOpsError::Degenerate`]. Any other error of the sweep (an input
+/// it cannot take) is [`PathOpsError::OpenPath`].
+pub(crate) fn sweep<W: WindingNumber>(paths: &[(&BezPath, W::Tag)], eps: f64) -> Result<Topology<W>, PathOpsError> {
+    let limits = crate::limits();
+    let elements = paths.iter().fold(0usize, |n, (p, _)| n.saturating_add(p.elements().len()));
+    if elements > limits.elements {
+        return Err(PathOpsError::TooComplex);
+    }
+    let swept = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Topology::<W>::from_paths_with_limits(paths.iter().copied(), eps, limits.sweep_work, limits.sweep_output)
+    }));
+    match swept {
+        Err(_) => Err(PathOpsError::Degenerate),
+        Ok(Err(linesweeper::Error::WorkLimitExceeded)) => Err(PathOpsError::TooComplex),
+        Ok(Err(_)) => Err(PathOpsError::OpenPath),
+        Ok(Ok(top)) => Ok(top),
+    }
+}
+
 /// The widest sweep tolerance [`eps_for`] accepts: one document unit, reached by coordinates of about 7e13. (The engine
 /// refuses coordinates far below that, so this only guards the library's own callers; it does not follow the `precision`
 /// a caller asks for.)
@@ -395,12 +417,9 @@ impl Arrangement {
         if !crate::budget::sweep_fits_within(paths.iter().map(|p| &p.0), cap) {
             return Err(PathOpsError::TooComplex);
         }
-        // The sweep can panic on rare near-degenerate input; that must never take the app down,
-        // so it becomes an error (callers fall back to leaving the art unchanged).
-        let sweep = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            Topology::<Multi>::from_paths(paths.iter().enumerate().map(|(i, (p, _))| (p, i)), eps)
-        }));
-        let top = sweep.map_err(|_| PathOpsError::Degenerate)?.map_err(|_| PathOpsError::OpenPath)?;
+        // A sweep that panics or passes the limits is an error (callers fall back to leaving the art unchanged).
+        let inputs: Vec<(&BezPath, usize)> = paths.iter().enumerate().map(|(i, (p, _))| (p, i)).collect();
+        let top = sweep::<Multi>(&inputs, eps)?;
         let tidy = Tidy::keeping(DEFAULT_PRECISION, paths.iter().map(|p| &p.0));
         Ok(Self { top, rules: paths.iter().map(|p| p.1).collect(), tidy })
     }
@@ -839,10 +858,9 @@ pub(crate) fn normalize_bez(bp: &BezPath, rule: FillRule) -> Result<Contours, Pa
     if !crate::budget::sweep_fits([&bp]) {
         return Err(PathOpsError::TooComplex);
     }
-    // As in `Sweep::new`, a panic in the sweep on near-degenerate input becomes an error.
-    let swept =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Topology::<i32>::from_path(&bp, eps).map(|top| top.contours(|w| inside(rule, *w)))));
-    swept.map_err(|_| PathOpsError::Degenerate)?.map_err(|_| PathOpsError::OpenPath)
+    // As in `Arrangement::new`, a panic in the sweep on near-degenerate input becomes an error.
+    let top = sweep::<i32>(&[(&bp, ())], eps)?;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| top.contours(|w| inside(rule, *w)))).map_err(|_| PathOpsError::Degenerate)
 }
 
 /// Boolean operation between two filled paths. Returns an empty path on invalid (non-finite) input.
@@ -964,7 +982,7 @@ fn resolved(input: &BezPath, rule: FillRule) -> Option<BezPath> {
     if !crate::budget::sweep_fits([&bp]) {
         return None;
     }
-    let top = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Topology::<i32>::from_path(&bp, eps))).ok()?.ok()?;
+    let top = sweep::<i32>(&[(&bp, ())], eps).ok()?;
     if !windings_add_up(&top, |w| *w, &bp)? {
         return None;
     }
