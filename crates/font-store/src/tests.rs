@@ -1386,8 +1386,6 @@ mod store {
         let cancel = Cancel::new();
         let got = store.download_files(&index, family, &files, &cancel, &mut |_| cancel.cancel());
         assert!(matches!(got, Err(Error::Cancelled)), "{got:?}");
-        let index = index_of(&v).unwrap();
-        let family = index.family("Test Sans").unwrap();
 
         // Each file's own declared archive size holds, also when another file downloaded the archive.
         let mut sized = v.clone();
