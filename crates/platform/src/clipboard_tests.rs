@@ -193,6 +193,27 @@ fn the_observed_text_tells_no_text_from_a_failed_read() {
     assert_eq!(observed_text(Err(ClipboardError::TimedOut), || false), None);
 }
 
+// A paste's SVG that comes empty or whose transfer fails gives way to the types after it; when none of them reads,
+// the failure is the read's error rather than an empty clipboard. A flavor over the limit still ends the read.
+#[test]
+fn an_empty_or_failed_encoded_read_gives_way_to_the_next_type() {
+    let failed = || Err(ClipboardError::Other("the transfer failed".into()));
+    for svg in [Ok(Some(Flavor::new(SVG, Vec::new()))), failed()] {
+        let paste = |png: Option<Flavor>| {
+            let svg = svg.clone();
+            first_read(&[SVG, PNG], 8, move |mime| if mime == SVG { svg.clone() } else { Ok(png.clone()) })
+        };
+        let png = Flavor::new(PNG, b"png".to_vec());
+        assert_eq!(paste(Some(png.clone())).unwrap().map(|f| f.mime), Some(png.mime.clone()));
+        assert!(paste(None).is_err(), "{svg:?}: the failure, not nothing");
+        assert!(matches!(paste(Some(Flavor::new(PNG, vec![0; 9]))), Err(ClipboardError::TooLarge { limit: 8 })));
+    }
+    let over = first_read(&[SVG, PNG], 8, |mime| {
+        if mime == SVG { Err(ClipboardError::TooLarge { limit: 8 }) } else { Ok(Some(Flavor::new(PNG, b"png".to_vec()))) }
+    });
+    assert!(matches!(over, Err(ClipboardError::TooLarge { .. })), "over the limit ends the read");
+}
+
 fn read_later_counted(clipboard: &mut CountedClipboard, mimes: &[&str]) -> Option<TryLaterRead> {
     let fresh = clipboard.clone();
     read_later_deferring_bitmaps(clipboard, mimes, u64::MAX, |clipboard, mime| Ok(clipboard.has(&[mime])), move || fresh).unwrap()

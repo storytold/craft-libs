@@ -90,6 +90,36 @@ pub(crate) fn read_later_deferring_bitmaps<B: ClipboardBackend + 'static>(
     }
 }
 
+/// The first of `mimes` that `read` reads, at most `limit` bytes of it (more is [`ClipboardError::TooLarge`]).
+///
+/// A type whose bytes are transferred whole (RTF, SVG, PDF, PNG, EMF, EPS or an app type) gives way to the next type
+/// when its read fails or, for a file format, comes empty, as an X11 transfer that fails does (it reads as nothing).
+/// The first such failure is the read's error when no later type reads. An error over a limit ends the read.
+#[cfg(any(test, all(feature = "clipboard-system", not(target_arch = "wasm32"))))]
+pub(crate) fn first_read(
+    mimes: &[&str],
+    limit: u64,
+    mut read: impl FnMut(&str) -> Result<Option<Flavor>, ClipboardError>,
+) -> Result<Option<Flavor>, ClipboardError> {
+    let mut failed = None;
+    for &mime in mimes {
+        let file_format = matches!(mime, SVG | PDF | PNG | EMF | EPS);
+        match read(mime) {
+            Ok(Some(flavor)) if flavor.data.len() as u64 > limit => return Err(ClipboardError::TooLarge { limit }),
+            Ok(Some(flavor)) if file_format && flavor.data.is_empty() => {
+                failed.get_or_insert_with(|| ClipboardError::Other(format!("the clipboard's {mime} is empty")));
+            }
+            Ok(Some(flavor)) => return Ok(Some(flavor)),
+            Ok(None) => {}
+            Err(error) if (file_format || mime == RTF || is_app_type(mime)) && !matches!(error, ClipboardError::TooLarge { .. }) => {
+                failed.get_or_insert(error);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    failed.map_or(Ok(None), Err)
+}
+
 /// [`ClipboardBackend::try_read_later_with_text`] made from a deferred read: `None` when there is no `read`; else a
 /// closure that runs `read` and, only when it gives a flavor, then runs `observe`, so the text is read after the
 /// flavor's bytes arrived.
@@ -593,62 +623,51 @@ impl ClipboardBackend for SystemClipboard {
     fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
         self.offer.begin_read();
         let mut offered = None;
-        let result = (|| {
-            for &mime in mimes {
-                let found = match mime {
-                    TEXT => {
-                        let text = match offer::read_wayland_text(&mut self.offer, limit) {
-                            Some(text) => text?,
-                            None => {
-                                self.open()?;
-                                // On Windows read with its size checked first; elsewhere through arboard.
-                                match offer::read_text(&mut self.offer, limit) {
-                                    Some(text) => text?,
-                                    None => self.read_arboard(TEXT_WAIT, true, |clipboard| clipboard.get().text())?,
-                                }
+        let result = first_read(mimes, limit, |mime| {
+            Ok(match mime {
+                TEXT => {
+                    let text = match offer::read_wayland_text(&mut self.offer, limit) {
+                        Some(text) => text?,
+                        None => {
+                            self.open()?;
+                            // On Windows read with its size checked first; elsewhere through arboard.
+                            match offer::read_text(&mut self.offer, limit) {
+                                Some(text) => text?,
+                                None => self.read_arboard(TEXT_WAIT, true, |clipboard| clipboard.get().text())?,
                             }
-                        };
-                        text.map(|text| Flavor::text(&text))
-                    }
-                    HTML => {
-                        let html = match offer::read_wayland_html(&mut self.offer, limit) {
-                            Some(html) => html?,
-                            None => self.read_arboard(TEXT_WAIT, true, |clipboard| clipboard.get().html())?,
-                        };
-                        html.map(|html| Flavor::new(HTML, html.into_bytes()))
-                    }
-                    RTF => offer::read_rtf(&mut self.offer, limit, &mut offered)?.map(|text| Flavor::new(RTF, text.into_bytes())),
-                    // The bytes as the clipboard holds them; a read converts nothing to PNG. The PNG held may be one a
-                    // write gave, or one this crate made from its pixels when it was written (on Windows, Wayland and
-                    // X11; none on macOS).
-                    SVG => offer::read_encoded(&mut self.offer, SVG, limit, &mut offered)?.map(|data| Flavor::new(SVG, data)),
-                    PDF => offer::read_encoded(&mut self.offer, PDF, limit, &mut offered)?.map(|data| Flavor::new(PDF, data)),
-                    PNG => offer::read_encoded(&mut self.offer, PNG, limit, &mut offered)?.map(|data| Flavor::new(PNG, data)),
-                    EMF => offer::read_encoded(&mut self.offer, EMF, limit, &mut offered)?.map(|data| Flavor::new(EMF, data)),
-                    EPS => offer::read_encoded(&mut self.offer, EPS, limit, &mut offered)?.map(|data| Flavor::new(EPS, data)),
-                    BITMAP | RGBA8 => self.read_image(limit)?.map(|image| Flavor::rgba8(&image)),
-                    URI_LIST => {
-                        let files = self.copied_files(ClipboardLimits::DEFAULT.files)?.filter(|files| !files.is_empty());
-                        if files.as_ref().is_some_and(|files| files.len() > ClipboardLimits::DEFAULT.files) {
-                            return Err(ClipboardError::TooManyFiles { limit: ClipboardLimits::DEFAULT.files });
                         }
-                        files.map(|files| Flavor::new(URI_LIST, uri_list(&files, cfg!(windows)).into_bytes()))
-                    }
-                    // An app's own type, as given, under the name the platform gives it.
-                    app if is_app_type(app) => {
-                        offer::read_app(&mut self.offer, app, limit, &mut offered)?.map(|data| Flavor::new(app.to_owned(), data))
-                    }
-                    _ => None,
-                };
-                if let Some(flavor) = found {
-                    if flavor.data.len() as u64 > limit {
-                        return Err(ClipboardError::TooLarge { limit });
-                    }
-                    return Ok(Some(flavor));
+                    };
+                    text.map(|text| Flavor::text(&text))
                 }
-            }
-            Ok(None)
-        })();
+                HTML => {
+                    let html = match offer::read_wayland_html(&mut self.offer, limit) {
+                        Some(html) => html?,
+                        None => self.read_arboard(TEXT_WAIT, true, |clipboard| clipboard.get().html())?,
+                    };
+                    html.map(|html| Flavor::new(HTML, html.into_bytes()))
+                }
+                RTF => offer::read_rtf(&mut self.offer, limit, &mut offered)?.map(|text| Flavor::new(RTF, text.into_bytes())),
+                // The bytes as the clipboard holds them; a read converts nothing to PNG. The PNG held may be one a
+                // write gave, or one this crate made from its pixels when it was written (on Windows, Wayland and
+                // X11; none on macOS).
+                SVG => offer::read_encoded(&mut self.offer, SVG, limit, &mut offered)?.map(|data| Flavor::new(SVG, data)),
+                PDF => offer::read_encoded(&mut self.offer, PDF, limit, &mut offered)?.map(|data| Flavor::new(PDF, data)),
+                PNG => offer::read_encoded(&mut self.offer, PNG, limit, &mut offered)?.map(|data| Flavor::new(PNG, data)),
+                EMF => offer::read_encoded(&mut self.offer, EMF, limit, &mut offered)?.map(|data| Flavor::new(EMF, data)),
+                EPS => offer::read_encoded(&mut self.offer, EPS, limit, &mut offered)?.map(|data| Flavor::new(EPS, data)),
+                BITMAP | RGBA8 => self.read_image(limit)?.map(|image| Flavor::rgba8(&image)),
+                URI_LIST => {
+                    let files = self.copied_files(ClipboardLimits::DEFAULT.files)?.filter(|files| !files.is_empty());
+                    if files.as_ref().is_some_and(|files| files.len() > ClipboardLimits::DEFAULT.files) {
+                        return Err(ClipboardError::TooManyFiles { limit: ClipboardLimits::DEFAULT.files });
+                    }
+                    files.map(|files| Flavor::new(URI_LIST, uri_list(&files, cfg!(windows)).into_bytes()))
+                }
+                // An app's own type, as given, under the name the platform gives it.
+                app if is_app_type(app) => offer::read_app(&mut self.offer, app, limit, &mut offered)?.map(|data| Flavor::new(app.to_owned(), data)),
+                _ => None,
+            })
+        });
         self.offer.end_read();
         result
     }
