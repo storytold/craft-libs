@@ -141,7 +141,7 @@ fn export(host: &Rc<RefCell<DialogHost>>, fixture: &mut Fixture) -> ExportAsResu
 fn held(host: &Rc<RefCell<DialogHost>>) -> Vec<(String, String, bool)> {
     host.borrow()
         .get::<HostedExportAs>()
-        .and_then(HostedExportAs::rows)
+        .and_then(HostedExportAs::asset_rows)
         .map(|rows| rows.rows.iter().map(|row| (row.asset.id.clone(), row.options.format.clone(), row.ticked)).collect())
         .unwrap_or_default()
 }
@@ -158,7 +158,11 @@ fn the_list_draws_one_row_per_asset_with_its_own_format_and_size() {
     let small = cells_of(&fixture, 1);
     assert!(small.iter().any(|cell| cell == "PNG"), "the second row names its own format: {small:?}");
     assert!(small.iter().any(|cell| cell.contains("40") && cell.contains("30")), "the second row shows its own sides: {small:?}");
-    assert_eq!(host.borrow().get::<HostedExportAs>().and_then(HostedExportAs::rows).map(|rows| rows.selected), Some(0), "the first row is selected");
+    assert_eq!(
+        host.borrow().get::<HostedExportAs>().and_then(HostedExportAs::asset_rows).map(|rows| rows.selected),
+        Some(0),
+        "the first row is selected"
+    );
 }
 
 /// The asset with no pixels has no thumbnail, format, size or estimate in its row, and carries the mark that says the
@@ -180,7 +184,7 @@ fn an_asset_with_no_pixels_says_so_in_its_row_and_in_the_preview() {
         list[2]
     };
     fixture.click(&list).idle(4);
-    assert_eq!(host.borrow().get::<HostedExportAs>().and_then(HostedExportAs::rows).map(|rows| rows.selected), Some(2), "the row is selected");
+    assert_eq!(host.borrow().get::<HostedExportAs>().and_then(HostedExportAs::asset_rows).map(|rows| rows.selected), Some(2), "the row is selected");
     assert!(fixture.texts().iter().any(|run| run.text == "Image is empty."), "the preview's place says the image is empty");
 }
 
@@ -219,7 +223,7 @@ fn the_arrow_keys_move_the_row_and_space_flips_the_tick() {
     };
     fixture.click(&first).idle(3);
     fixture.key(Key::ArrowDown, Modifiers::NONE).idle(3);
-    assert_eq!(host.borrow().get::<HostedExportAs>().and_then(HostedExportAs::rows).map(|rows| rows.selected), Some(1), "Down moves the row");
+    assert_eq!(host.borrow().get::<HostedExportAs>().and_then(HostedExportAs::asset_rows).map(|rows| rows.selected), Some(1), "Down moves the row");
     assert_eq!(
         held(&host),
         vec![("big".to_owned(), "jpg".to_owned(), true), ("small".to_owned(), "png".to_owned(), true), ("fill".to_owned(), "webp".to_owned(), false)]
@@ -228,7 +232,7 @@ fn the_arrow_keys_move_the_row_and_space_flips_the_tick() {
     assert!(!held(&host)[1].2, "Space flips the selected row's tick box");
     assert!(held(&host)[0].2, "and no other row's");
     fixture.key(Key::ArrowDown, Modifiers::NONE).idle(3);
-    assert_eq!(host.borrow().get::<HostedExportAs>().and_then(HostedExportAs::rows).map(|rows| rows.selected), Some(2), "Down moves on");
+    assert_eq!(host.borrow().get::<HostedExportAs>().and_then(HostedExportAs::asset_rows).map(|rows| rows.selected), Some(2), "Down moves on");
     fixture.key(Key::Space, Modifiers::NONE).idle(3);
     assert!(held(&host)[2].2, "an asset with no pixels can be ticked too");
     let names: Vec<String> = ticks(&fixture).iter().map(|tick| fixture.tree().name_of(tick.node).unwrap_or_default().to_owned()).collect();
@@ -332,7 +336,7 @@ fn an_empty_asset_list_draws_no_rows_and_exports_one_file() {
     host.borrow_mut().open(HostedExportAs::new("Poster", document(), ExportOptions::default()).rows(Vec::<ExportAsAsset>::new()));
     fixture.idle(10);
     assert!(fixture.by_role(Role::LIST_ITEM).is_empty(), "no rows to pick from");
-    assert_eq!(host.borrow().get::<HostedExportAs>().and_then(HostedExportAs::rows).map(|rows| rows.rows.len()), Some(0), "the list is empty");
+    assert_eq!(host.borrow().get::<HostedExportAs>().and_then(HostedExportAs::asset_rows).map(|rows| rows.rows.len()), Some(0), "the list is empty");
     let result = export(&host, &mut fixture);
     assert!(result.rows.is_empty(), "and the answer carries none");
     assert_eq!(result.size, PixelSize::new(1200, 800), "the document's own size");
@@ -400,7 +404,9 @@ fn the_size_rows_show_the_selected_rows_asset() {
 }
 
 /// The list measures its columns from the text its rows hold, not from the text they held when the dialog opened: an
-/// estimate several characters wide takes the width it needs, where the waiting mark is one character.
+/// estimate several characters wide takes the width it needs, where the waiting mark is one character. Main's
+/// b880da86258 gave the dialog body a filled row, so the list stands in a well of its own and the rows span it: the
+/// row's rect no longer grows; the estimate column inside it does, and the name column gives the room back.
 #[trial]
 fn the_estimate_column_widens_for_the_answer() {
     const SLACK: f32 = 1.0;
@@ -408,6 +414,13 @@ fn the_estimate_column_widens_for_the_answer() {
     let cells = cells_of(&fixture, 0);
     assert!(cells.iter().any(|cell| cell == "…"), "the first row waits for its estimate: {cells:?}");
     let before = row_targets(&fixture).remove(0);
+    // The estimate column's rect before the answer: the rightmost cell of the row.
+    let estimate_before = fixture
+        .by_role(Role::CELL)
+        .into_iter()
+        .filter(|cell| before.rect.contains(cell.rect.center()))
+        .map(|cell| cell.rect)
+        .reduce(|widest, cell| if cell.max.x > widest.max.x { cell } else { widest });
     let asked = host.borrow_mut().get_mut::<HostedExportAs>().map(HostedExportAs::wanted_estimates).unwrap_or_default();
     let first = asked.into_iter().find(|asked| asked.id == "big").expect("the first row is asked for its estimate");
     if let Some(dialog) = host.borrow_mut().get_mut::<HostedExportAs>() {
@@ -415,7 +428,19 @@ fn the_estimate_column_widens_for_the_answer() {
     }
     fixture.idle(6);
     let row = row_targets(&fixture).remove(0);
-    assert!(row.rect.width() > before.rect.width(), "the row grew by the width the answer needs: {before:?} then {row:?}");
+    let estimate_after = fixture
+        .by_role(Role::CELL)
+        .into_iter()
+        .filter(|cell| row.rect.contains(cell.rect.center()))
+        .map(|cell| cell.rect)
+        .reduce(|widest, cell| if cell.max.x > widest.max.x { cell } else { widest })
+        .expect("the row's cells");
+    assert!(
+        estimate_after.width() > estimate_before.map_or(0.0, |rect| rect.width()),
+        "the estimate column grew by the width the answer needs: {:?} then {:?}",
+        estimate_before.map(|rect| rect.width()),
+        estimate_after.width()
+    );
     let answer = fixture
         .texts()
         .iter()
@@ -423,7 +448,7 @@ fn the_estimate_column_widens_for_the_answer() {
         .max_by(|a, b| a.rect.center().x.total_cmp(&b.rect.center().x))
         .expect("a row drawn in the list");
     assert!(!answer.text.starts_with('…'), "the row shows the size the app answered: {answer:?}");
-    assert!(answer.rect.max.x <= row.rect.max.x + SLACK, "and inside the column it was measured for: {answer:?} in {row:?}");
+    assert!(answer.rect.max.x <= estimate_after.max.x + SLACK, "and inside the column it was measured for: {answer:?} in {estimate_after:?}");
 }
 
 /// A long asset list does not lay all of its rows out inside the dialog's scrolling body: it bounds itself and scrolls
@@ -511,4 +536,42 @@ fn export_follows_the_ticked_rows_and_automation_ticks_by_id() {
     fixture.click(&button).idle(4);
     let request = host.borrow_mut().get_mut::<HostedExportAs>().and_then(HostedExportAs::pick_path).expect("Export asks for a path");
     assert!(request.file_name.is_some_and(|name| name.ends_with(".png")), "the file is the ticked row's format, not the selected row's");
+}
+
+/// A preview request an earlier row filed and the app has not taken is dropped when the list moves to an asset with
+/// no pixels: the dialog asks nothing for such a row, and the next `wanted_preview` cannot hand out the request an
+/// earlier selection filed.
+#[trial]
+fn an_empty_row_takes_no_preview_request_earlier_rows_left() {
+    let (host, mut fixture) = dialog(true);
+    let fill = row_targets(&fixture)[2];
+    fixture.click(&fill).idle(4);
+    assert!(
+        host.borrow_mut().get_mut::<HostedExportAs>().and_then(HostedExportAs::wanted_preview).is_none(),
+        "the empty row takes no preview, and none of the earlier row's is handed out"
+    );
+}
+
+/// While the save request Export filed is pending, automation cannot move the rows or the ticks: the request was
+/// filed for the rows as they stood, and the answer reaches them. The path stays writable, for the host's answer.
+#[trial]
+fn automation_cannot_move_the_rows_while_the_save_request_is_pending() {
+    let (host, mut fixture) = dialog(true);
+    let button = fixture.by_label("Export…").expect("the Export button");
+    fixture.click(&button).idle(4);
+    assert!(host.borrow().get::<HostedExportAs>().is_some(), "the dialog stays open for the save answer");
+    let ctx = fixture.ctx().clone();
+    let set =
+        |field: &str, value: serde_json::Value| host.borrow_mut().get_mut::<HostedExportAs>().map(|dialog| dialog.set_json_field(&ctx, field, value));
+    assert!(set("row", serde_json::json!("small")).is_some_and(|set| set.is_err()), "the row cannot move while the save request is pending");
+    assert!(set("ticked", serde_json::json!(["small"])).is_some_and(|set| set.is_err()), "the ticks stay as the request was filed for");
+    assert_eq!(set("path", serde_json::json!("/tmp/poster")), Some(Ok(())), "the path stays writable, for the host's answer");
+    // The host answers the request it filed: the dialog finishes with the rows the request was filed for.
+    let request = host.borrow_mut().get_mut::<HostedExportAs>().and_then(HostedExportAs::pick_path).expect("the save request is filed");
+    if let Some(dialog) = host.borrow_mut().get_mut::<HostedExportAs>() {
+        dialog.answer_path(request.key.clone(), PathBuf::from("/tmp/poster"));
+    }
+    fixture.idle(6);
+    let result = host.borrow_mut().take::<HostedExportAs>().and_then(DialogResult::ok).expect("the answered path finishes the dialog");
+    assert_eq!(result.rows.len(), 2, "the answer carries the rows the request was filed for");
 }
