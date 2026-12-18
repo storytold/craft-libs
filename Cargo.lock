@@ -2904,6 +2904,7 @@ dependencies = [
  "craft-atomic",
  "craft-font-catalog",
  "craft-font-os-windows",
+ "craft-zip",
  "flate2",
  "log",
  "ruzstd",
