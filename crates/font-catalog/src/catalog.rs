@@ -565,6 +565,7 @@ pub struct Catalog {
     scanned: Mutex<Arc<[Face]>>,
     stamp: Mutex<Stamp>,
     generation: AtomicU64,
+    scans: AtomicU64,
     /// Locked while [`Catalog::publish`] moves the generation on, so it and the history agree.
     history: Mutex<History>,
     added: Mutex<Added>,
@@ -833,6 +834,7 @@ impl Catalog {
             scanned: Mutex::new(Arc::from([])),
             stamp: Mutex::new(Stamp::default()),
             generation: AtomicU64::new(0),
+            scans: AtomicU64::new(0),
             history: Mutex::new(History::default()),
             added: Mutex::new(Added::default()),
             pending: AtomicBool::new(false),
@@ -1132,6 +1134,12 @@ impl Catalog {
             self.publish_pending();
         }
         self.generation.load(Ordering::Acquire)
+    }
+
+    /// Number of completed scans, including scans that found no index changes. A caller
+    /// caching a failed file read can retry after a rescan even if the revision is unchanged.
+    pub fn completed_scans(&self) -> u64 {
+        self.scans.load(Ordering::Acquire)
     }
 
     /// What changed since `generation` (a value of [`Catalog::generation`]): the families added,
@@ -1679,6 +1687,7 @@ impl Catalog {
             self.publish(Index::build(&added.faces, &scanned));
         }
         self.pending.store(false, Ordering::Release);
+        self.scans.fetch_add(1, Ordering::Release);
     }
 }
 

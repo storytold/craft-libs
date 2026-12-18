@@ -210,10 +210,18 @@ fn a_queued_preview_checks_the_bytes_it_loads() -> Option<()> {
         present(replacement.ok(), "the replacement face")?;
         registry.land();
     }
-    let _ = std::fs::remove_file(&path);
-    let _ = std::fs::remove_dir(&dir);
     assert_eq!(at_limit.document_face_bytes(&queued.key).map(|b| b.bytes.len() as u64), Some(UNCUT_FILE_MAX));
     assert!(matches!(ask(&over)?.shown, FaceState::Unavailable));
     assert!(over.document_face_bytes(&queued.key).is_none());
+    // Restore the original and rescan, retaining the exact same indexed face and revision.
+    present(std::fs::copy(SARABUN, &path).ok(), "the restored face")?;
+    catalog.rescan();
+    let retry = present(ask(&over), "a retry after the rescan")?;
+    assert!(matches!(retry.shown, FaceState::Loading));
+    over.land();
+    assert!(matches!(ask(&over)?.shown, FaceState::Ready(_)));
+    assert!(over.document_face_bytes(&retry.key).is_some());
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_dir(&dir);
     Some(())
 }

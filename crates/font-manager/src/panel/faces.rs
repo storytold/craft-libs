@@ -214,6 +214,9 @@ fn found<'t>(
     let whole = key(owner, face);
     match Drawn::of(face, text, whole_file_max) {
         Drawn::Whole => {
+            // The registry remembers failed loads by key. A rescan must be able to retry a
+            // restored file even when it has the same size and modification time as before.
+            let whole = if face.path.is_some() { format!("{whole} catalog:{}:{}", catalog.id(), catalog.completed_scans()) } else { whole };
             let shown = at.document_face(&whole, || {
                 // A face with no file of its own is drawn whole at any size ([`Drawn::of`]).
                 let max = if face.path.is_some() { whole_max(whole_file_max) } else { u64::MAX };

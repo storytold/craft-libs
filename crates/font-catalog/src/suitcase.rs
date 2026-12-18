@@ -66,12 +66,19 @@ pub(crate) fn read_fonts(path: &Path) -> Vec<Vec<u8>> {
 
 /// Limit the entire resource fork, whose size the catalog reports for each face.
 pub(crate) fn read_fonts_within(path: &Path, max: u64) -> Result<Vec<Vec<u8>>, crate::FontFileError> {
-    let Some(fork) = read_fork(path, max.saturating_add(1).min(MAX_FORK)) else { return Ok(vec![]) };
+    let (max, limit) = fork_limits(max);
+    let Some(fork) = read_fork(path, limit) else { return Ok(vec![]) };
     let size = fork.len() as u64;
     if size > max {
         return Err(crate::FontFileError::TooLarge { size, max });
     }
     Ok(sfnt_resources(&fork).into_iter().map(<[u8]>::to_vec).collect())
+}
+
+// Clamp before reserving the sentinel, even at the catalog's own cap.
+fn fork_limits(requested: u64) -> (u64, u64) {
+    let max = requested.min(MAX_FORK);
+    (max, max + 1)
 }
 
 /// Whether the file at `path` is a suitcase font: nothing in its data fork and something in its
@@ -112,6 +119,13 @@ fn read_fork(_: &Path, _: u64) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fork_read_keeps_the_sentinel_at_the_catalog_cap() {
+        assert_eq!(fork_limits(48 << 20), (48 << 20, (48 << 20) + 1));
+        assert_eq!(fork_limits(MAX_FORK), (MAX_FORK, MAX_FORK + 1));
+        assert_eq!(fork_limits(u64::MAX), (MAX_FORK, MAX_FORK + 1));
+    }
 
     /// A resource fork holding `fonts` as `sfnt` resources and one other resource (a `vers`), as
     /// a font utility writes them.
