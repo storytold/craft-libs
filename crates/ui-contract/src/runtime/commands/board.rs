@@ -18,7 +18,7 @@ use crate::runtime::{focus, frame, keys, lazy, measure, overlay, replay, sampler
 use craft_behavior::{CommandFlags, EditCommand, KeyOwner, OwnerClass, pick_instance};
 use craft_keymap::{
     Active, Chord, CommandDef, CommandKind, CommandRef, Dispatch, Hit, KeyInput, Keymap, Layout, Matcher, ModalRule, Overrides, Platform, Press,
-    PressKind, Problem, ScopeKind, Scopes, Trigger, TypingRule,
+    Problem, ScopeKind, Scopes, Trigger, TypingRule,
 };
 use egui::{Context, Id, ViewportId};
 use std::collections::{HashMap, HashSet};
@@ -1129,11 +1129,7 @@ fn build_keymap(
         .filter(|def| def.dispatch != Dispatch::App)
         .filter_map(|def| WindowShortcut::of(&def.command).map(|key| (key, &def.command)))
         .flat_map(|(key, command)| {
-            keymap
-                .bindings(command)
-                .into_iter()
-                .filter(|binding| binding.trigger.press == PressKind::Single)
-                .map(move |binding| (key, binding.trigger.chord))
+            keymap.bindings(command).into_iter().filter_map(|binding| binding.trigger.single_chord()).map(move |chord| (key, chord))
         })
         .collect();
     let edit_chords = keymap
@@ -1149,11 +1145,9 @@ fn build_keymap(
             keymap
                 .bindings(command)
                 .into_iter()
-                .filter(|binding| {
-                    binding.trigger.press == PressKind::Single
-                        && craft_keymap::text_editing_chords(platform).contains(&binding.trigger.chord.effective(platform))
-                })
-                .map(move |binding| (edit, binding.trigger.chord))
+                .filter_map(|binding| binding.trigger.single_chord())
+                .filter(|chord| craft_keymap::text_editing_chords(platform).contains(&chord.effective(platform)))
+                .map(move |chord| (edit, chord))
         })
         .collect();
     let mut shown_text = HashMap::new();
@@ -1309,7 +1303,7 @@ fn decline(ctx: &Context, hit: Hit, app: bool, resolved: &ResolvedCommand, time:
         phase: FirePhase::Press,
         cycle: hit.cycle.len() > 1,
         alt_variant: hit.alt_variant,
-        mods: hit.trigger.chord.mods,
+        mods: hit.trigger.mods(),
         time,
         place: None,
         pasted,
@@ -1370,9 +1364,35 @@ pub(crate) fn holder(ctx: &Context, chord: &Chord) -> Option<CommandRef> {
 /// the current external modal flag. A binding in a scope that is not around the focus (a typing scope with no editor
 /// shown) runs nothing. Notes no reader.
 pub(crate) fn runs_now(ctx: &Context, viewport: ViewportId, chord: &Chord) -> bool {
+    binds_where(ctx, viewport, chord, true)
+}
+
+/// Whether a text component that has the keys keeps a press of `chord` from the app's commands, as the dispatcher
+/// decides it for a shortcut while typing: the component does not leave command keys to the app
+/// (`KeyUse::command_keys`, `command_keys`) or `chord` is none, and the app's typing rule on the keymap's platform
+/// (`AppCatalog::typing_rule`) does not let `chord` fire. `false` before the board has a keymap, which binds nothing.
+pub(crate) fn typing_keeps(ctx: &Context, chord: &Chord, command_keys: bool) -> bool {
+    with(ctx, |board| {
+        board.keymap.as_ref().is_some_and(|cache| {
+            let platform = cache.keymap.platform();
+            !(command_keys && TypingRule::CommandKeysOnly.fires(chord, platform)) && !cache.keymap.typing_rule().fires(chord, platform)
+        })
+    })
+}
+
+/// Whether the window's keymap binds `chord` in `viewport` to a command in a scope around the focus of the viewport's
+/// last pass, matched as [`runs_now`] matches it, whether or not that command is enabled. Notes no reader.
+pub(crate) fn binds_now(ctx: &Context, viewport: ViewportId, chord: &Chord) -> bool {
+    binds_where(ctx, viewport, chord, false)
+}
+
+/// Whether `chord` in `viewport` matches a binding of a command whose scope the focus reaches, in a scope around the
+/// focus ([`key_scopes_at_focus`]); with `enabled`, only of a command enabled there.
+fn binds_where(ctx: &Context, viewport: ViewportId, chord: &Chord, enabled: bool) -> bool {
     let Some((keys, from)) = key_scopes_at_focus(ctx, viewport) else { return false };
-    let enabled = |command: &CommandRef| with(ctx, |board| keys.reaches(board, command)) && resolve_from(ctx, command, Some(&from)).0.enabled;
-    keys.matching(false, |active, outer| !matches!(keys.keymap.lookup_where(chord, false, active, outer, &enabled), craft_keymap::Lookup::None))
+    let accept =
+        |command: &CommandRef| with(ctx, |board| keys.reaches(board, command)) && (!enabled || resolve_from(ctx, command, Some(&from)).0.enabled);
+    keys.matching(false, |active, outer| !matches!(keys.keymap.lookup_where(chord, false, active, outer, &accept), craft_keymap::Lookup::None))
 }
 
 /// Whether `scope` applies to the focus that `active` and `outer` describe: the application scope, the focused panel, a panel
@@ -1400,8 +1420,7 @@ pub(crate) fn app_runs_now(ctx: &Context, viewport: ViewportId, chord: &Chord) -
     keys.matching(false, |active, outer| {
         keymap.catalog().iter().filter(|def| def.dispatch == Dispatch::App).any(|def| {
             keymap.bindings(&def.command).iter().any(|binding| {
-                binding.trigger.press == PressKind::Single
-                    && binding.trigger.chord.effective(platform) == want
+                binding.trigger.single_chord().is_some_and(|chord| chord.effective(platform) == want)
                     && scope_applies(keymap.scopes(), binding.scope.as_ref().unwrap_or(&def.scope), active, outer)
             }) && resolve_from(ctx, &def.command, Some(&from)).0.enabled
         })
@@ -2016,8 +2035,11 @@ fn queue(ctx: &Context, fired: Fired) {
     // command goes to the focused component that lists it; otherwise it goes to the instance that declared it or, with
     // none, stays an app command.
     if fired.phase != FirePhase::Release && matches!(fired.source, FireSource::Menu | FireSource::Palette) {
-        let chords: Vec<Chord> =
-            bindings(ctx, &fired.command).into_iter().filter(|binding| !binding.trigger.is_double()).map(|binding| binding.trigger.chord).collect();
+        let chords: Vec<Chord> = bindings(ctx, &fired.command)
+            .into_iter()
+            .filter(|binding| !binding.trigger.is_double())
+            .filter_map(|binding| binding.trigger.chord())
+            .collect();
         if keys::fire_claimed(ctx, &chords) {
             return;
         }
@@ -2518,7 +2540,7 @@ pub(crate) fn begin(ctx: &Context) {
         phase: FirePhase::Press,
         cycle: hit.cycle.len() > 1,
         alt_variant: hit.alt_variant,
-        mods: hit.trigger.chord.mods,
+        mods: hit.trigger.mods(),
         time,
         place,
         pasted: None,

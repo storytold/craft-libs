@@ -64,6 +64,9 @@ pub struct InstallSpec {
     /// `links` feature, and has `open::run` open its URLs with `craft_platform::open::open_external`. The browser
     /// build leaves them to the integration and the browser either way.
     pub links: Option<LinkOpener>,
+    /// Set by the testing fixtures' spec: the shell is the machine's own, which no trial chose.
+    #[cfg(feature = "testing")]
+    pub(crate) machine_shell: bool,
 }
 
 /// The modifiers the mouse wheel zooms and scrolls sideways with.
@@ -109,6 +112,8 @@ impl InstallSpec {
             drops_by_reference: false,
             windowless_root: false,
             links: None,
+            #[cfg(feature = "testing")]
+            machine_shell: false,
         }
     }
 
@@ -270,7 +275,11 @@ pub fn install(ctx: &Context, spec: InstallSpec) -> Result<(), InstallError> {
     if spec.windowless_root {
         crate::runtime::egui::root::declare(ctx);
     }
+    #[cfg(feature = "testing")]
+    let machine_shell = spec.machine_shell && spec.shell_info == ShellInfo::default();
     windows::install(ctx, with_browser_caps(spec.shell_info), spec.window_system, spec.placement, spec.frame, spec.app_id);
+    #[cfg(feature = "testing")]
+    windows::set_machine_shell(ctx, machine_shell);
     frame::set_frame_layers(ctx, spec.frame_layers);
     frame::seed_hooked_passes(ctx);
     plugin::register(ctx);

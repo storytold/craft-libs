@@ -2,7 +2,7 @@
 
 The suite's font store: the font indexes of every source, exact lookup of a missing font, verified installs into the one folder every app's font catalog reads ([`craft-font-catalog`](../font-catalog/README.md)'s `font_store_dir`), and, per family at the user's request, copies in the OS user font folder so that every other program can use it.
 
-The indexes are [storytold/craft-font-index](https://github.com/storytold/craft-font-index) (format 1.x), designed by @kntrttm for photocraft#1135 and #2453. Every font file and licence in an index has a size and a sha256, and only families under a licence that allows redistribution (OFL, Apache 2.0, Ubuntu Font Licence) are listed.
+The indexes are [storytold/craft-font-index](https://github.com/storytold/craft-font-index) (format 1.x), designed by @kntrttm for photocraft#1135 and #2453. Every font file and licence in an index has a size and a sha256, and only families under a licence that allows redistribution are listed: OFL, Apache 2.0 and the Ubuntu Font Licence, and from format 1.3 also MIT, CC0, CC-BY, Bitstream Vera and DejaVu (`LICENSES`). A built-in source may list others its curators accepted; their value is kept as written. A user's or a host's index only lists `LICENSES`; a family under another is left out with a warning.
 
 ## Sources
 
@@ -42,12 +42,12 @@ An index may list a single file, so a host that hands over one face at a time ne
 | Optional preview service | Off unless set: craft-libs has no default address. `CRAFT_FONT_PREVIEW_URL`, else the `preview_service` field of `settings.json` (`FontStore::set_preview_service`, user only, `Error::NotAllowed` for an agent), else the host's default (`FontStore::with_default_preview_service`), which is never saved, so clearing the setting brings it back and other apps sharing the store don't see it. `FontStore::preview_service()` returns the one in effect and `preview_service_source()` says whether it is `Env`, `Saved`, `Default` or `None`; the variable's name is `PREVIEW_SERVICE_ENV`. A `settings.json` that exists but can't be read or parsed means no saved service and no host default. Installs and `legal_text` try the service's mirror only for curated families (the built-in sources, `Family::is_curated`), so the hashes of files from sources the user added are never sent to it. https only; http is accepted only for the addresses `127.0.0.1` and `::1`, never for a host name, which a resolver can point off the machine. A trailing slash is dropped. Example: `CRAFT_FONT_PREVIEW_URL=https://fonts.example.com`. |
 | Previews setting | `previews` in `settings.json`, on by default: `FontStore::previews_enabled()`, `set_previews_enabled(bool)` (user only, `Error::NotAllowed` for an agent). The app fetches previews from a set service only while it is on; installs ignore it. |
 | Preview client | `preview`: subset keys and URLs (`PreviewKey`, `Codepoints`, `SampleHash`), the disk cache (`DiskCache`, least recently used out past 50 MB) and the pool that fetches and decodes WOFF2 subsets on threads of its own (`Previews`). The pool reads the service, the previews setting, the client and the cache folder through `PreviewStore`, which the font manager's `Installer` builds on. It requests nothing without a service or with previews off; cached subsets still load. |
-| Web font decoding | `decode_woff` and `decode_woff2` convert web font bytes to OpenType data. Both functions are available on native and wasm32 targets. |
+| Web font decoding | `decode_woff` and `decode_woff2` convert web font bytes to OpenType data; `decode_woff2_bounded` takes the size limit from the caller. All three functions are available on native and wasm32 targets. |
 | Craft apps only setting | `craft_apps_only` in `settings.json`, off by default: `FontStore::craft_apps_only()`, `set_craft_apps_only(bool)` (user only, `Error::NotAllowed` for an agent). It is the default for families with no choice of their own (`available_to_all` below): while it is off, craft-font-manager copies each family it installs into the OS user font folder. The setting only records the choice; installed families keep theirs. |
 | Mirror first | With a service set, an install requests `<service>/v1/files/<sha256>` for each font file and `<service>/v1/licences/<sha256>` for a licence (when the index gives its sha256) before the index's URLs. The size and sha256 checks are the same, and a response that fails them moves on to the next URL. |
 | One HTTP client | `Client`: ureq with rustls and the webpki roots, HTTPS only (plain http only to `127.0.0.1` or `::1`, following no redirects, for a preview service run locally), no cookies, `User-Agent: craft-font-store/<version>`. Timeouts: 15 s to connect, 30 s to the response headers, 10 minutes per file. |
 
-A file's URLs come from its source's URL templates, best first. Both built-in sources use `https://cdn.jsdelivr.net/gh/{repo}@{ref}/{path}`, then `https://raw.githubusercontent.com/{repo}/{ref}/{path}`. The store tries the next URL after any failure: a network error, an HTTP error (jsDelivr answers 403 for files over 20 MB, such as the Noto Serif CJK fonts), or bytes that don't verify.
+A file's URLs come from URL templates, best first: the file's own `file_urls`, else its family's, else its source's (entry and family templates are format 1.3). A template names `{path}`, `{repo}` and `{ref}`, or `{sha256}` (format 1.3), filled with the file's sha256, so a source can list a mirror by hash first (`https://fonts.artcraft.build/v1/files/{sha256}`). Google Fonts and Noto use `https://cdn.jsdelivr.net/gh/{repo}@{ref}/{path}`, then `https://raw.githubusercontent.com/{repo}/{ref}/{path}`. The store tries the next URL after any failure: a network error, an HTTP error (jsDelivr answers 403 for files over 20 MB, such as the Noto Serif CJK fonts), or bytes that don't verify.
 
 ## The index
 
@@ -62,13 +62,14 @@ A file's URLs come from its source's URL templates, best first. Both built-in so
 | `Index::from_bytes(bytes)`, `Index::from_user_bytes(bytes, url)`, `Index::from_host_bytes(bytes, id)` | One index file, JSON or gzipped JSON. |
 | `Index::merge(indexes)` | One index of several. |
 
-Reading checks every entry: the version (a major version other than 1 is refused; unknown fields are ignored), https URL templates, safe relative paths (no empty, `.` or `..` segment, no `\`), safe and unique file names, `owner/name` repositories and refs, sha256s, sizes, weights and widths. A format 1.0 index is Google Fonts, with URLs from its `base_url` and `fallback_base_url`.
+Reading checks every entry: the version (a major version other than 1 is refused; unknown fields are ignored), https URL templates that name `{path}` or `{sha256}` and no placeholder in the host, https archive URLs with a relative member, safe relative paths (no empty, `.` or `..` segment, no `\`), safe and unique file names, `owner/name` repositories and refs, sha256s, sizes, weights and widths. A format 1.0 index is Google Fonts, with URLs from its `base_url` and `fallback_base_url`.
 
 | Call | What it gives |
 |---|---|
 | `index.sources()`, `index.source_of(family)` | Each source's name, homepage, curated flag, commit, and families or files left out with why (a licence, or in a host's index a font collection). |
 | `family.source`, `family.is_curated()` | The family's source ID, and whether that source is curated. |
-| `index.file_urls(family, file)`, `index.license_urls(family)` | The URLs to try, best first. |
+| `index.file_urls(family, file)`, `index.license_urls(family)`, `index.notice_urls(family)`, `index.text_file_urls(family, file)` | The URLs to try, best first. |
+| `family.license_spdx`, `family.extra_files`, `file.archive` | Format 1.3: the licence as an SPDX expression, other text files that come with the fonts (`kind` `fontlog`, `authors`), located like the licence, and the archive a file is in (`url`, `sha256`, optional `size`, `member`). A file in an archive has only the URLs of templates without `{path}`; in a host's index it needs at least one, since a host's consumers fetch by URL only. `FontStore::download_files` gets files without installing them, from their archive too. |
 | `family.tags`, `family.copyright`, `family.reserved_names`, `family.notice_file`, `family.upstream` | Format 1.2: design traits, the copyright notice, the Reserved Font Names (a client that modifies a font renames it when there are any), an Apache family's `NOTICE` file and where the family is developed. Absent in a 1.1 index: empty or `None`. |
 | `file.instances`, `file.list_instance` | Format 1.2: a variable font's named instances, and the position of the one a font list shows (`None`: the default instance). |
 | `index.samples()`, `index.sample(script)` | Format 1.2: the default preview text of each script. When sources have one for the same script, the first source's wins. |
@@ -100,11 +101,11 @@ store.install_face(&index, face, &cancel, &mut |p| println!("{} of {} bytes", p.
 
 `install_family` installs every file of a family; `install_face` one file and the licence. Each file is:
 
-1. downloaded (at most its index size), with progress and cancellation;
+1. downloaded (at most its index size), with progress and cancellation. A file in an archive (format 1.3) that no URL gives comes from the archive: it is downloaded once per install (at most its `size`, else 512 MiB), checked against its sha256 (and every file's declared `size` for it), and the member unpacked through `craft-zip`, refused when the archive has two entries of one name or entries sharing their bytes, or when the member is a folder, a link, outside the archive or over the file's size. The archives an install keeps stay within 512 MiB together: one that would pass it drops the others, which are downloaded again if a later file needs them;
 2. checked: its size, its sha256, then that every face in it parses and has outlines (`verify_font`);
 3. saved under `.staging/` as `<name>.part`, which no font scan picks up.
 
-The licence file (`OFL.txt`, `LICENSE`) is checked against its size and sha256 and goes beside the fonts. For a format 1.0 index, which has no sha256 for it, only its size is checked (1 MiB at most).
+The licence file (`OFL.txt`, `LICENSE`) is checked against its size and sha256, from its archive when it has one, and goes beside the fonts. For a format 1.0 index, which has no sha256 for it, only its size is checked (1 MiB at most).
 
 When every file has passed, the store takes `.lock`, moves the files into the family's folder and writes `manifest.json` (written atomically through `craft-atomic`). If a move or the manifest fails, the files moved so far are taken back out and replaced files are restored. A failed or cancelled install leaves nothing behind. Files already installed with the same sha256 aren't downloaded again.
 

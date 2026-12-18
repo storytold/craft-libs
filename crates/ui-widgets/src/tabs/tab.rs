@@ -40,6 +40,18 @@ pub enum TabRole {
     Contextual,
 }
 
+/// What a tab shows of its title and icon.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TabShows {
+    /// The title, after the icon where the tab has one.
+    #[default]
+    Title,
+    /// The icon alone, in a square as tall as the tab, as an icon button: the title stays the tab's accessible name and
+    /// is its tooltip. Meant for tabs that each have an icon: a tab with none shows its title, without the side padding.
+    Icon,
+}
+
 /// What a tab's own parts report, besides what the collection reads from the pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -283,6 +295,10 @@ pub struct Tab<'a> {
     #[style_key]
     #[prop]
     panel_look: PanelTabLook,
+    /// Whether the tab shows its title or its icon alone.
+    #[style_key]
+    #[prop]
+    shows: TabShows,
     /// The room after the label, in a strip of text tabs.
     #[style_key]
     #[prop]
@@ -341,6 +357,7 @@ impl<'a> Tab<'a> {
             text_role: None,
             large: false,
             panel_look: PanelTabLook::Plain,
+            shows: TabShows::Title,
             spacing: super::TabSpacing::Standard,
             width: super::TabWidth::Natural,
             detail: None,
@@ -367,6 +384,11 @@ impl<'a> Tab<'a> {
     /// Whether the tab shows a close button.
     fn shows_close(&self) -> bool {
         self.can_close() && self.kind.shows_close()
+    }
+
+    /// Whether the tab shows its icon alone ([`TabShows::Icon`] on a tab that has an icon).
+    fn icon_only(&self) -> bool {
+        self.shows == TabShows::Icon && self.icon.is_some()
     }
 
     fn detail_text(&self) -> Option<&str> {
@@ -423,6 +445,14 @@ impl<'a> Tab<'a> {
             flow = if at_start { rest.take_start(sizes.gap).1 } else { rest.take_end(sizes.gap).1 };
         }
         flow = flow.take_end(sizes.tail).1;
+        if self.icon_only() {
+            // The icon stands in the middle of the square; the title is wholly cut, so the text part over the band
+            // shows it as the tooltip.
+            let band = flow.rect();
+            let icon = Rect::from_center_size(band.center(), Vec2::splat(sizes.icon));
+            let label = Rect::from_center_size(band.center(), Vec2::ZERO);
+            return Placed { close, icon: Some(icon), label, detail: None, mark: None, marker: None, band, cut: true };
+        }
         let mut icon = None;
         if self.icon.is_some() {
             let (slot, rest) = flow.take_start(sizes.icon);
@@ -613,7 +643,12 @@ impl Component for Tab<'_> {
         let marker = MarkerStyle::of(cx);
         TabStyle {
             surface,
-            metrics: Metrics::new().padding(Insets::new(pad_x, pad_x, 0.0, 0.0)).min_size(Vec2::new(0.0, height)).gap(sizes.gap),
+            // An icon-only tab is a square as tall as the tab with no side padding, as an icon button.
+            metrics: if key.shows == TabShows::Icon {
+                Metrics::new().min_size(Vec2::splat(height)).gap(sizes.gap)
+            } else {
+                Metrics::new().padding(Insets::new(pad_x, pad_x, 0.0, 0.0)).min_size(Vec2::new(0.0, height)).gap(sizes.gap)
+            },
             label: TextLook::new(role, label_ink.clone()),
             idle_role,
             // On a filled tab's chosen fill the detail takes that fill's ink.
@@ -648,6 +683,10 @@ impl Component for Tab<'_> {
         }
         if self.shows_close() {
             parts += sizes.gap + sizes.close_box;
+        }
+        // An icon-only tab never shrinks: it is its square (the style's least size) whatever the proposal.
+        if self.icon_only() {
+            return Vec2::new(parts - sizes.gap, sizes.label_line);
         }
         // The first letters of the title: the least a shrunk tab shows, and the ellipsis after them where the panel
         // tab's look keeps room for one.
@@ -784,8 +823,8 @@ impl Component for Tab<'_> {
         }
         let role = if selected { style.label.role } else { style.idle_role };
         let label = label_text(style, &*shown).role(role).color(cx.resolve(&style.label.color));
-        // A label given no room shows nothing: an elided run still paints its ellipsis, which a narrow tab clips to a
-        // stray dot.
+        // A label given no room shows nothing, an icon-only tab's included: an elided run still paints its ellipsis,
+        // which a narrow tab clips to a stray dot.
         if placed.label.width() > 0.0 {
             draw.text(placed.label, &if style.clips { label.wrap(Wrap::Clip) } else { label.elide() });
         }

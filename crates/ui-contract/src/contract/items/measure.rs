@@ -65,7 +65,8 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     }
 
     /// Builds the rows once to measure the largest and records it under `sub(id, "largest")` for `extent`, when this
-    /// pass's width comes from the rows, the collection `measures_items`, or a column takes its widest cell's width.
+    /// pass's width comes from the rows, the collection `measures_items` or has `unwrapped_rows` (its rows take the
+    /// widest row's width), or a column takes its widest cell's width.
     /// A collection that does not take its width from its items (`Collection::width_from_items`) builds them here only
     /// for `measures_items` or a content column.
     pub(super) fn record_largest(&mut self, comp: &C, at: &Measuring<'_, '_>, id: Id) {
@@ -87,7 +88,9 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         }
         // A collection its body gives no width takes its width from its rows (`width_from_content`).
         let from_rows = (!at.place.gives_width() || self.content_sized(comp)) && comp.width_from_items();
-        if self.source.is_empty() || (room.x.is_finite() && !from_rows && !comp.measures_items() && !self.header.has_content_columns()) {
+        if self.source.is_empty()
+            || (room.x.is_finite() && !from_rows && !comp.measures_items() && !comp.items().unwrapped_rows && !self.header.has_content_columns())
+        {
             return;
         }
         self.header.measure(at.scx, comp.column_lead(at.scx));
@@ -293,7 +296,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         // widths moved it to.
         let mut done: Vec<(usize, u8)> = Vec::new();
         loop {
-            let content = layout.content_size().y as f32;
+            let content = Self::content_extent(comp, &ctx, id, layout).y;
             let mut high = max_rows.map_or(content, |rows| content.min(super::hooks::rows_height(&*layout, self.source.len(), rows, row)));
             if self.scrolls && room.y.is_finite() {
                 high = high.min((room.y - self.header.height).max(0.0));
@@ -386,6 +389,20 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         }
     }
 
+    /// The height the body below the rows took when last shown; 0 without one.
+    pub(super) fn tail_height(comp: &C, ctx: &egui::Context, id: Id) -> f32 {
+        if !comp.has_tail_body() {
+            return 0.0;
+        }
+        rows::measured_heights(ctx, id, |height| height(tail_id(id))).unwrap_or(0.0)
+    }
+
+    /// What the rows of `layout` and the body below them take.
+    pub(super) fn content_extent(comp: &C, ctx: &egui::Context, id: Id, layout: &C::ItemLayout) -> Vec2 {
+        let size = layout.content_size();
+        Vec2::new(size.x as f32, size.y as f32 + Self::tail_height(comp, ctx, id))
+    }
+
     /// The place of the row `at` in the collection's set, among `columns` columns, with its level in a tree.
     pub(super) fn row_position(&self, at: usize, columns: usize, tree: bool) -> SetPosition {
         let len = self.source.len();
@@ -417,7 +434,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             lead: known.lead.as_ref() == Some(&key),
             renaming: known.renaming.as_ref() == Some(&key),
             striped,
-            current: known.current.as_ref() == Some(&key),
+            current: known.current.contains(&key),
             open: self.source.has_children(at) && self.source.open(at),
             sub_row: self.source.sub_row(at),
             continued: at + 1 < len && self.source.sub_row(at + 1).is_some(),
@@ -434,7 +451,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     /// The facts `known_row` reads: the selection, lead and renaming row as step 4 read them (`at_read`), or as the
     /// pass leaves them.
     pub(super) fn known(&self, comp: &C, at_read: bool) -> Known<C::Key> {
-        let current = comp.items().current.as_deref().and_then(|key| key.downcast_ref::<C::Key>()).cloned();
+        let current = comp.items().current.as_deref().and_then(|keys| keys.downcast_ref::<Vec<C::Key>>()).cloned().unwrap_or_default();
         if at_read {
             Known {
                 placed: self.selection_at_read.placed(&*self.source),
@@ -469,6 +486,11 @@ fn rows_env_of(
     })
 }
 
+/// Where the height of the body below the rows of the collection `id` is recorded.
+pub(super) fn tail_id(id: Id) -> Id {
+    sub(id, "tail_body")
+}
+
 /// Where the measure of the largest row of the collection `id` records the length of its rows side by side.
 fn run_id(id: Id) -> Id {
     sub(id, "run")
@@ -479,7 +501,7 @@ pub(super) struct Known<K> {
     pub(super) placed: craft_behavior::PlacedSelection,
     pub(super) lead: Option<K>,
     pub(super) renaming: Option<K>,
-    pub(super) current: Option<K>,
+    pub(super) current: Vec<K>,
 }
 
 /// A row to build and measure (`measure_row`): its position, rect and column cells, its state and flags, and whether
