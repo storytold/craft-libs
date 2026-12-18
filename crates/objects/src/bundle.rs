@@ -130,7 +130,7 @@ pub struct Decoded {
 /// fallback, each other frame is left out, and the story is dropped. An
 /// inline table's unknown values and requirements count as its story's too; when its story keeps
 /// its text and the table is replaced by its fallback or left out, the table goes, with its cells'
-/// stories, and so does the paragraph that held it ([`Feature::InlineTable`](crate::model::Feature::InlineTable)). A
+/// stories, and so does the paragraph that held it ([`Feature::InlineTable`]). A
 /// fallback of a form this crate does not know counts as none. Each replaced or defaulted feature
 /// goes in [`Decoded::report`].
 ///

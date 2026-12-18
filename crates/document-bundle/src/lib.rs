@@ -221,7 +221,7 @@ pub fn write(
 
 /// Like [`fn@write`], streaming the archive into `out`. A writer that fails (for example to cancel
 /// a long save) stops the write at the next member or buffer and the error is returned. Two
-/// embedded assets with one id ([`asset_key`], as [`read`] keys them) are [`Error::Write`] before
+/// embedded assets with one id (the text before its first `.`, as [`read`] keys them) are [`Error::Write`] before
 /// anything is written, as [`read`] refuses such a bundle.
 #[allow(clippy::too_many_arguments)]
 pub fn write_to<W: Write + Seek>(
