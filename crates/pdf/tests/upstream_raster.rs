@@ -1,7 +1,8 @@
 //! Portable regressions adapted from PdfCraft 7437bde378f43856eada40af25b983812e615e8a and
-//! a2ec27b4775f53c40cad3456936d9406611e3a8d (MIT OR Apache-2.0), and the viewport-cull tests,
-//! from `decoded_with` to the end of the file, adapted from pdfcer (MIT, same
-//! author as this change).
+//! a2ec27b4775f53c40cad3456936d9406611e3a8d (MIT OR Apache-2.0). Of the viewport-cull tests at the
+//! end, `an_image_outside_the_clip_is_not_decoded` and
+//! `a_form_in_a_pattern_cell_or_a_type3_glyph_is_drawn` are adapted from pdfcer (MIT, same
+//! author as this change); the ink-sink one is written for craft-libs.
 #![cfg(feature = "raster")]
 use craft_pdf::{
     open_slice,
