@@ -866,7 +866,9 @@ impl<T: Copy> PressMachine<T> {
                         continue;
                     }
                     if let Some(open) = &mut self.open {
-                        open.reach(at, input.click_dist);
+                        // Only a target that clicks judges a jump release by click distance; a drag-only target keeps slop.
+                        let limit = if open.sense.contains(Sense::CLICK) { input.click_dist } else { input.slop };
+                        open.reach(at, limit);
                     }
                     if let Some(open) = &mut self.open
                         && open.owes_phase()
@@ -1398,6 +1400,12 @@ mod tests {
             run(Sense::CLICK | Sense::DRAG, &[&[press(0.0, 1.0)], &[moved(slip), up(slip)], &[]]),
             "D S R",
             "a move past slop starts the drag even within the click distance"
+        );
+        // A drag-only target cannot click, so a jump release past the slop still starts its drag.
+        assert_eq!(
+            run(Sense::DRAG, &[&[press(0.0, 1.0)], &[up(slip)], &[]]),
+            "D S R",
+            "a drag-only target keeps the slop threshold for a jump release"
         );
     }
 }

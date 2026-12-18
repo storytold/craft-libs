@@ -928,6 +928,34 @@ fn a_click_distance_below_the_slop_leaves_a_jump_release_within_the_slop_a_click
     assert_eq!(drags(&phases), 0, "no drag starts: {phases:?}");
 }
 
+/// Changing egui's click distance without any pointer event still runs a memoized view that reads `pointer::frame`.
+#[trial]
+fn changing_click_distance_without_pointer_events_runs_a_pointer_frame_reader() {
+    #[derive(MemoProps)]
+    struct ClickDist {}
+    fn show_dist(_: &mut ClickDist, ui: &mut Ui) {
+        let dist = craft_ui::runtime::pointer::frame(ui.ctx()).click_dist;
+        ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique("seen_click_dist"), dist));
+        ui.label(format!("{dist}"));
+    }
+
+    let ran = |frames: &Frames| last_frame_memo_runs(&frames.ctx).iter().any(|(name, _, run)| name.ends_with("ClickDist") && *run == MemoRun::Ran);
+    let seen = |frames: &Frames| frames.ctx.data(|data| data.get_temp::<f32>(egui::Id::unique("seen_click_dist")));
+    let mut show = |ui: &mut Ui| {
+        MemoView::new("click_dist", ClickDist {}, show_dist).show(ui);
+    };
+    let mut frames = Frames::new();
+    frames.ctx.options_mut(|options| options.input_options.max_click_dist = 6.0);
+    frames.idle(30, &mut show);
+    assert_eq!(seen(&frames), Some(6.0));
+    frames.frame(vec![], &mut show);
+    assert!(!ran(&frames), "an idle frame replays the view: {:?}", last_frame_memo_runs(&frames.ctx));
+    frames.ctx.options_mut(|options| options.input_options.max_click_dist = 10.0);
+    frames.frame(vec![], &mut show);
+    assert!(ran(&frames), "changing click_dist runs the view: {:?}", last_frame_memo_runs(&frames.ctx));
+    assert_eq!(seen(&frames), Some(10.0), "the view sees the updated click distance");
+}
+
 /// A press beside a part and its release inside the part, with no move between, clicks where the press was: the
 /// background under the press takes it, and the part the release landed in takes nothing. It started the
 /// background's drag instead, and the click was lost.
