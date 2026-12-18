@@ -207,6 +207,23 @@ fn locks(w: &mut Writer, tag: &str, s: &Shape, aspect: Option<bool>) {
     w.tag(tag).list(a).empty();
 }
 
+/// The `noChangeAspect` of a shape that has no default: written only when set explicitly.
+fn explicit_aspect(s: &Shape) -> Option<bool> {
+    match s.aspect_lock {
+        Some(AspectLock::Explicit(value)) => Some(value),
+        _ => None,
+    }
+}
+
+/// The `noChangeAspect` of a picture or media shape: locked unless the shape says otherwise.
+fn picture_aspect(s: &Shape) -> Option<bool> {
+    match s.aspect_lock {
+        None => Some(true),
+        Some(AspectLock::Omitted) => None,
+        Some(AspectLock::Explicit(value)) => Some(value),
+    }
+}
+
 fn style(w: &mut Writer, st: &ShapeStyle) {
     style_tag(w, st, "p:style");
 }
@@ -298,12 +315,7 @@ pub fn shape(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, 
             w.open("p:nvPicPr", &[]);
             cnvpr(w, x, o, id, s);
             w.open("p:cNvPicPr", &[]);
-            let aspect = match s.aspect_lock {
-                None => Some(true),
-                Some(AspectLock::Omitted) => None,
-                Some(AspectLock::Explicit(value)) => Some(value),
-            };
-            locks(w, "a:picLocks", s, aspect);
+            locks(w, "a:picLocks", s, picture_aspect(s));
             w.close();
             nv_pr(w, x, o, s);
             w.close();
@@ -329,7 +341,7 @@ pub fn shape(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, 
             w.open("p:nvGrpSpPr", &[]);
             cnvpr(w, x, o, id, s);
             w.open("p:cNvGrpSpPr", &[]);
-            locks(w, "a:grpSpLocks", s, None);
+            locks(w, "a:grpSpLocks", s, explicit_aspect(s));
             w.close();
             nv_pr(w, x, o, s);
             w.close();
@@ -366,11 +378,12 @@ pub fn shape(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, 
             cnvpr(w, x, o, id, s);
             let st = start.and_then(|(sid, site)| cx.ids.get(sid).map(|i| (i, site)));
             let en = end.and_then(|(sid, site)| cx.ids.get(sid).map(|i| (i, site)));
-            if st.is_none() && en.is_none() && !s.locked {
+            let aspect = explicit_aspect(s);
+            if st.is_none() && en.is_none() && !s.locked && aspect.is_none() {
                 w.empty("p:cNvCxnSpPr", &[]);
             } else {
                 w.open("p:cNvCxnSpPr", &[]);
-                locks(w, "a:cxnSpLocks", s, None);
+                locks(w, "a:cxnSpLocks", s, aspect);
                 if let Some((i, site)) = st {
                     w.tag("a:stCxn").attr("id", i).attr("idx", site).empty();
                 }
@@ -660,10 +673,7 @@ fn sp(w: &mut Writer, x: &mut Exp, o: &mut Out, id: u32, s: &Shape, math: bool) 
     if s.text_box {
         cnv = cnv.a("txBox", "1");
     }
-    let aspect = match s.aspect_lock {
-        Some(AspectLock::Explicit(value)) => Some(value),
-        _ => None,
-    };
+    let aspect = explicit_aspect(s);
     if aspect.is_some() || s.ph.is_some() || s.locked {
         w.tag("p:cNvSpPr").list(cnv).open();
         locks(w, "a:spLocks", s, aspect);
@@ -824,7 +834,9 @@ fn media(w: &mut Writer, x: &mut Exp, o: &mut Out, id: u32, s: &Shape, m: &crate
     }
     cnvpr(w, x, o, id, &s2);
     w.open("p:cNvPicPr", &[]);
-    w.tag("a:picLocks").attr("noChangeAspect", "1").empty();
+    if let Some(aspect) = picture_aspect(s) {
+        w.tag("a:picLocks").attr("noChangeAspect", u8::from(aspect)).empty();
+    }
     w.close();
     w.open("p:nvPr", &[]);
     if let Some(ph) = &s.ph {
@@ -939,7 +951,9 @@ fn shape_with_id(w: &mut Writer, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Sha
         w.open("p:nvPicPr", &[]);
         cnvpr(w, x, o, id, s);
         w.open("p:cNvPicPr", &[]);
-        w.tag("a:picLocks").attr("noChangeAspect", "1").empty();
+        if let Some(aspect) = picture_aspect(s) {
+            w.tag("a:picLocks").attr("noChangeAspect", u8::from(aspect)).empty();
+        }
         w.close();
         w.empty("p:nvPr", &[]);
         w.close();

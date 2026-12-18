@@ -139,6 +139,12 @@ fn aspect_lock(locks: Option<&El>) -> Option<AspectLock> {
     locks.and_then(|l| l.attr_local("noChangeAspect")).and_then(value::to_bool).map(AspectLock::Explicit)
 }
 
+/// A picture's (or media clip's) own setting: omitted when its `picLocks` has no valid value.
+fn picture_aspect_lock(pic: &El) -> AspectLock {
+    let locks = pic.path(&[Local("nvPicPr"), Local("cNvPicPr"), Local("picLocks")]);
+    aspect_lock(locks).unwrap_or(AspectLock::Omitted)
+}
+
 /// Common non-visual properties (`p:nvSpPr`, `p:nvPicPr`…).
 fn base(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, nv: Option<&El>) -> Shape {
     let c = nv.and_then(|n| n.child(Local("cNvPr")));
@@ -162,7 +168,11 @@ fn base(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, nv: Option<&El>) -> Shape {
                     s.aspect_lock = aspect_lock(locks);
                 }
                 "cNvPicPr" | "cNvGrpSpPr" | "cNvCxnSpPr" | "cNvGraphicFramePr" => {
-                    s.locked = e.elements().find(|l| l.local().ends_with("Locks")).is_some_and(is_locked);
+                    let locks = e.elements().find(|l| l.local().ends_with("Locks"));
+                    s.locked = locks.is_some_and(is_locked);
+                    if matches!(e.local(), "cNvGrpSpPr" | "cNvCxnSpPr") {
+                        s.aspect_lock = aspect_lock(locks);
+                    }
                 }
                 "nvPr" => {
                     if let Some(ph) = e.child(Local("ph")) {
@@ -387,14 +397,14 @@ fn pic(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Shape {
                         .collect();
                 }
             }
+            s.aspect_lock = Some(picture_aspect_lock(e));
             s.kind = ShapeKind::Media(clip);
             return s;
         }
     }
     match pf {
         Some(fill) => {
-            let locks = e.path(&[Local("nvPicPr"), Local("cNvPicPr"), Local("picLocks")]);
-            s.aspect_lock = Some(aspect_lock(locks).unwrap_or(AspectLock::Omitted));
+            s.aspect_lock = Some(picture_aspect_lock(e));
             s.kind = ShapeKind::Picture { fill };
         }
         None => log::warn!("pptx: picture {} in {} has no readable image", s.name, part.name),
