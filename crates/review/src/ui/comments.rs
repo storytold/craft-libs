@@ -20,7 +20,7 @@ pub(crate) mod stories;
 use std::collections::BTreeMap;
 
 use craft_behavior::{IconId, Selection, Value};
-use craft_i18n::{DateLength, DateStyle, DateTime, TimePrecision, TimeZone};
+use craft_i18n::{DateStyle, DateTime, TimeZone};
 use craft_ui::contract::{
     Bind, CollectionEvent, Entry, NoValue, Outcome, Pattern, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
 };
@@ -279,14 +279,12 @@ pub(crate) fn age_text(env: &EnvView<'_>, then: i64, now: i64) -> String {
     }
 }
 
-/// The date and time to the second, whatever the age, as the [`CommentsForm::Replies`] cards write it; nothing for
-/// `then` 0.
+/// The local date and time to the minute, whatever the age, as the cards write it; nothing for `then` 0.
 pub(crate) fn date_time_text(env: &EnvView<'_>, then: i64) -> String {
     if then == 0 {
         return String::new();
     }
-    let style = DateStyle { date: Some(DateLength::Medium), time: Some(TimePrecision::Seconds) };
-    env.dates().format(DateTime::from_unix(then, TimeZone::Local), style)
+    env.dates().format(DateTime::from_unix(then, TimeZone::Local), DateStyle::DATE_TIME)
 }
 
 /// The host's own menu rows for a thread's message at an index.
