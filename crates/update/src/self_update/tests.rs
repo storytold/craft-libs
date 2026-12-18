@@ -1522,3 +1522,76 @@ fn the_offer_counts_a_program_with_a_signature_entry_as_signed() {
     assert!(!is_signed(&unsigned));
     assert!(!is_signed(&dir.path().join("missing.exe")));
 }
+
+/// An app's `process::set_child_env` filter strips its one-run variables from every `Command`
+/// built with `process::command` (including the update and restart helpers) and from the Windows
+/// helper's restart of the updated app, leaves unrelated variables alone, and ignores later calls.
+#[trial]
+fn child_env_hook_strips_one_run_vars_from_commands_and_helpers() {
+    use std::ffi::OsStr;
+
+    const ONE_RUN: &str = "CRAFT_UPDATE_TEST_ONE_RUN";
+    const SECOND: &str = "CRAFT_UPDATE_TEST_SECOND";
+    const UNRELATED: &str = "CRAFT_UPDATE_TEST_KEEP";
+
+    fn strip_one_run(cmd: &mut std::process::Command) {
+        cmd.env_remove(ONE_RUN);
+    }
+    fn strip_second(cmd: &mut std::process::Command) {
+        cmd.env_remove(SECOND);
+    }
+
+    let assert_hook_applied = |cmd: &std::process::Command| {
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(envs.contains(&(OsStr::new(ONE_RUN), None)), "expected {ONE_RUN} to be removed: {envs:?}");
+        assert!(!envs.iter().any(|(k, _)| *k == OsStr::new(SECOND)), "a second set_child_env call should be ignored: {envs:?}");
+        assert!(!envs.iter().any(|(k, _)| *k == OsStr::new(UNRELATED)), "unrelated variable should not be touched: {envs:?}");
+    };
+
+    let before = process::command("program");
+    assert!(!before.get_envs().any(|(k, _)| k == OsStr::new(ONE_RUN)), "unset hook should not remove variables");
+
+    craft_update::process::set_child_env(strip_one_run);
+    craft_update::process::set_child_env(strip_second);
+
+    let mut cmd = process::command("program");
+    assert_hook_applied(&cmd);
+    cmd.env(UNRELATED, "keep");
+    let cmd_envs: Vec<_> = cmd.get_envs().collect();
+    assert!(cmd_envs.contains(&(OsStr::new(ONE_RUN), None)));
+    assert!(cmd_envs.contains(&(OsStr::new(UNRELATED), Some(OsStr::new("keep")))));
+
+    let mut direct = std::process::Command::new("program");
+    direct.env(ONE_RUN, "drop").env(UNRELATED, "keep");
+    process::apply_child_env(&mut direct);
+    let direct_envs: Vec<_> = direct.get_envs().collect();
+    assert!(direct_envs.contains(&(OsStr::new(ONE_RUN), None)));
+    assert!(direct_envs.contains(&(OsStr::new(UNRELATED), Some(OsStr::new("keep")))));
+    assert!(!direct_envs.iter().any(|(k, _)| *k == OsStr::new(SECOND)));
+
+    #[cfg(windows)]
+    {
+        let helper_cmd = windows_helper_command(
+            &crate::suite::LAUNCHER,
+            Path::new("helper.exe"),
+            4242,
+            Path::new("launcher.exe"),
+            &Finish::Msi(PathBuf::from("update.msi")),
+        );
+        assert_hook_applied(&helper_cmd);
+        let restart_cmd = restart_command(Path::new("launcher.exe"));
+        assert_hook_applied(&restart_cmd);
+    }
+
+    #[cfg(unix)]
+    {
+        let restart_cmd = helper_command(&crate::suite::LAUNCHER, 4242, &[OsStr::new("/usr/bin/app")]);
+        assert_hook_applied(&restart_cmd);
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let flatpak_cmd = flatpak_restart_command(&crate::suite::LAUNCHER, "exec \"$@\"", "123");
+        assert_hook_applied(&flatpak_cmd);
+    }
+}

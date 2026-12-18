@@ -120,6 +120,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
 
+### craft-update: an app's one-run environment variables stay out of child processes
+
+- `process::set_child_env` registers a process-wide filter that `craft-update` applies to every `Command` built through
+  `process::command` (including the Windows update helper, the Unix and Flatpak restart helpers, and the file manager)
+  and when the Windows update helper starts the updated app, so an app can strip its own one-run environment variables
+  (storytold/craft-libs#9100). An app sets it once at startup; later calls are ignored, and apps that never call it see
+  no change.
+  On Flatpak the filter applies to the `flatpak-spawn` restart helper only: the relaunched app gets its environment
+  from `flatpak run`, so a variable set by a persistent Flatpak override still reaches it.
+
 ### craft-shx: the box AutoCAD lays a shape out by (breaking)
 
 - `Glyph::extent` is the box AutoCAD measures an SHX shape by when it wraps and justifies MTEXT, `None` for a shape that
