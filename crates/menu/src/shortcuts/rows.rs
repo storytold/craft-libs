@@ -144,7 +144,7 @@ pub(crate) struct FixedLine {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Line {
     Header { name: String, collapsed: bool },
-    Row(Row),
+    Row(Box<Row>),
     Fixed(FixedLine),
 }
 
@@ -591,7 +591,7 @@ fn build(keymap: &Keymap, options: &Options, text: &Say, view: &View) -> Built {
             built.lines.push(Line::Header { name, collapsed });
         }
         if !collapsed {
-            built.lines.extend(rows.into_iter().map(Line::Row));
+            built.lines.extend(rows.into_iter().map(|row| Line::Row(Box::new(row))));
         }
     }
     built
