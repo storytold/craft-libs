@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::hash::Hash;
 use std::sync::Arc;
 
-use craft_behavior::{DisplayOrder, ItemSource, Metrics, PressPhase, Selection, Sense, SizeHint, TileLayout, TileNav};
+use craft_behavior::{DisplayOrder, ItemSource, Metrics, PressPhase, PressState, Selection, Sense, SizeHint, TileLayout, TileNav};
 use craft_theme::{Flags, Rgba};
 use craft_ui::contract::{
     Access, Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DropKind,
@@ -35,6 +35,13 @@ pub struct PadGridStyle {
     focus: FocusLook,
 }
 
+/// The pointer press shared by a MIDI pad bank and a keyboard for one pass. Create a fresh value for the bank and
+/// pass it on to [`PianoKeys::with_pads`](super::piano_keys::PianoKeys::with_pads) with that bank's response.
+#[derive(Default)]
+pub struct PadSlide {
+    pub(super) press: PressState,
+}
+
 /// Equal pads in `columns`, a collection of the pads of an `ItemSource` shown with `ShowCollection::show_items`: one
 /// Tab stop, selection, context menu and drops through the collection contract. A pad strikes on the press that began on
 /// it and releases when the pointer lets go, however long the hold; Enter or Space strikes the lead pad until the key
@@ -63,6 +70,7 @@ pub struct PadGrid<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// The selection the caller owns.
     #[prop]
     selection: Option<Bind<'a, Selection<K>>>,
+    slide: Option<&'a mut PadSlide>,
     drops: Vec<DropKind<'a, K>>,
     /// The lead's display position as this pass began, read in `update` before the item step moves it; the grid is
     /// built anew each pass, so nothing carries to the next.
@@ -79,6 +87,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> PadGrid<'a, K> {
             in_columns: COLUMNS,
             order: PadOrder::TopDown,
             selection: None,
+            slide: None,
             drops: Vec::new(),
             lead_before: None,
         }
@@ -94,6 +103,16 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> PadGrid<'a, K> {
     /// The pads per row, at least one.
     fn column_count(&self) -> usize {
         self.in_columns.max(1)
+    }
+}
+
+impl<'a> PadGrid<'a, u8> {
+    /// Join a keyboard in the same pass. Pointer strikes and releases across both surfaces come through
+    /// [`PianoKeys::with_pads`](super::piano_keys::PianoKeys::with_pads). Keyboard and assistive activations
+    /// still come through the pad bank.
+    pub fn slide_with_keys(mut self, slide: &'a mut PadSlide) -> Self {
+        self.slide = Some(slide);
+        self
     }
 }
 
@@ -284,7 +303,12 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for PadGrid<'_, K> 
     /// the pad left and strikes the pad reached.
     fn finish(self, mut cx: Cx<'_, Self>) -> Self::Output {
         let mut response = cx.collection_response();
-        let press = *cx.press();
+        let press = if let Some(slide) = self.slide {
+            slide.press = *cx.press();
+            PressState::IDLE
+        } else {
+            *cx.press()
+        };
         let delta = match press.phase {
             PressPhase::Drag { delta, .. } => delta,
             _ => Vec2::ZERO,

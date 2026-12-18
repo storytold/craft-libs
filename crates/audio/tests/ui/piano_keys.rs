@@ -3,9 +3,10 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use craft_audio::ui::pads::{Pad, PadGrid, PadSlide};
 use craft_audio::ui::piano_keys::{KeyEdge, PianoKeys, PianoKeysAxis};
-use craft_behavior::PartKey;
-use craft_ui::contract::Show as _;
+use craft_behavior::{PartKey, keyed};
+use craft_ui::contract::{CollectionEvent, Show as _, ShowCollection as _};
 use craft_ui::testing::{Fixture, pointer, trial};
 use egui::{Id, Pos2, Rect, pos2, vec2};
 
@@ -127,4 +128,42 @@ fn a_drag_across_keys_changes_the_key_and_the_let_go_releases_once() {
         keys.fixture.idle(2);
         assert_eq!(keys.take(), [(false, D)], "{axis:?}: the let-go releases once");
     }
+}
+
+/// A press captured by the keyboard can end on a pad. Rerunning the frame that enters the pad must not play it twice.
+#[trial]
+fn a_key_can_slide_onto_a_pad_and_release_it_once() {
+    let pad = Rc::new(Cell::new(Pos2::ZERO));
+    let key = Rc::new(Cell::new(Id::NULL));
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let (position, owner, reported) = (pad.clone(), key.clone(), reports.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut slide = PadSlide::default();
+        let notes = [D];
+        let pads = PadGrid::new("Pads").slide_with_keys(&mut slide).show_items(ui, &keyed(&notes, |note| *note), &mut |_, _| Pad::new("D"));
+        assert!(!pads.events.iter().any(|event| matches!(event, CollectionEvent::Item(..))));
+        position.set(pads.shown[0].rect.center());
+        let keys = PianoKeys::new("Keys", C..=71).axis(PianoKeysAxis::Horizontal).with_pads(slide, &pads).show(ui);
+        owner.set(keys.response.id);
+        for edge in keys.edges {
+            match edge {
+                KeyEdge::Strike { key, .. } => {
+                    reported.borrow_mut().push((true, key));
+                    if key == D {
+                        ui.ctx().request_discard("run the pass entering the pad again");
+                    }
+                }
+                KeyEdge::Release { key } => reported.borrow_mut().push((false, key)),
+                _ => {}
+            }
+        }
+    });
+    fixture.room(vec2(360.0, 320.0)).settle();
+    let from = fixture.part(key.get(), PartKey::new("key").at(u64::from(C_SHARP))).unwrap().rect.center();
+    fixture.frame(vec![pointer::moved(from)]);
+    fixture.frame(vec![pointer::press(from)]);
+    fixture.frame(vec![pointer::moved(pad.get())]);
+    assert!(fixture.passes() > 1);
+    fixture.release_at(pad.get());
+    assert_eq!(*reports.borrow(), [(true, C_SHARP), (false, C_SHARP), (true, D), (false, D)]);
 }

@@ -1,7 +1,9 @@
 //! Stories of `PianoKeys`: a vertical gutter alone, with pad names and with a chord held, and a horizontal keyboard.
 
 use super::{PianoKeys, PianoKeysAxis};
-use craft_ui::contract::Show as _;
+use crate::ui::pads::{Pad, PadGrid, PadSlide};
+use craft_behavior::keyed;
+use craft_ui::contract::{Show as _, ShowCollection as _};
 use craft_ui::testing::{Drive, StoryData, StoryOutput, story};
 use egui::Ui;
 
@@ -33,4 +35,15 @@ fn piano_keys_chord_held(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
 #[story(PianoKeys<'static>, covers = [], drive = Drive::Never, title = "Horizontal, two octaves, black key held")]
 fn piano_keys_horizontal(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
     PianoKeys::new("Keyboard", 48..=71).axis(PianoKeysAxis::Horizontal).held(&[49]).show(ui).into()
+}
+
+/// A bank and a keyboard sharing one pointer press in either direction.
+#[story(PianoKeys<'static>, covers = [], drive = Drive::Never, title = "Slide from pads to keys")]
+fn piano_keys_with_pads(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
+    let mut slide = PadSlide::default();
+    let notes = [60u8, 62, 64, 65];
+    let pads = PadGrid::new("Pads")
+        .slide_with_keys(&mut slide)
+        .show_items(ui, &keyed(&notes, |note| *note), &mut |note, _| Pad::new(super::note_name(*note)));
+    PianoKeys::new("Keyboard", 60..=71).axis(PianoKeysAxis::Horizontal).with_pads(slide, &pads).show(ui).into()
 }

@@ -6,7 +6,8 @@ use craft_behavior::nav::NavShape;
 use craft_behavior::{HitLevel, HitPriority, Metrics, PartKey, PressPhase, PressState, Roving, Sense};
 use craft_theme::Flags;
 use craft_ui::contract::{
-    Access, Common, Component, Cx, Focus as _, Input, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props, Role,
+    Access, CollectionResponse, Common, Component, Cx, Focus as _, Input, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props,
+    Role,
 };
 use craft_ui::primitives::{HAlign, PaintShape, StrokeWidth, TextRun, Wrap};
 use craft_ui::runtime::commands::FireSource;
@@ -16,6 +17,7 @@ use craft_ui::style::{ComponentStyle, DataColor, FocusLook, StyleColor, StyleCx,
 use egui::{CornerRadius, Rect, Response, Vec2, pos2, vec2};
 
 use super::pads::momentary::{Momentary, MomentaryEvent};
+use super::pads::{PadEvent, PadSlide};
 
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
@@ -89,6 +91,7 @@ pub struct PianoKeys<'a> {
     #[common]
     common: Common,
     keys: RangeInclusive<u8>,
+    pads: Option<(PadSlide, &'a CollectionResponse<u8, PadEvent>)>,
     names: Option<&'a dyn Fn(u8) -> Option<String>>,
     /// The rows a roll gives the gutter; none when the gutter is alone.
     rows: PitchRows,
@@ -108,6 +111,7 @@ impl<'a> PianoKeys<'a> {
         PianoKeys {
             common: Common::new(),
             keys,
+            pads: None,
             names: None,
             rows: PitchRows::default(),
             edges: Vec::new(),
@@ -121,6 +125,13 @@ impl<'a> PianoKeys<'a> {
     /// Names the keys: `names` gives a key's name, or `None` for its note name (pad names).
     pub fn names(mut self, names: &'a dyn Fn(u8) -> Option<String>) -> Self {
         self.names = Some(names);
+        self
+    }
+
+    /// Play these keys and a [pad bank](super::pads::PadGrid::slide_with_keys) as a single surface. A held press
+    /// can start on either, slide between them and release when it leaves both. Pads use the same strike axis as keys.
+    pub fn with_pads(mut self, slide: PadSlide, pads: &'a CollectionResponse<u8, PadEvent>) -> Self {
+        self.pads = Some((slide, pads));
         self
     }
 
@@ -353,6 +364,7 @@ impl Component for PianoKeys<'_> {
             .range()
             .filter_map(|key| cx.part_if_declared(KEY.at(u64::from(key))).map(|result| result.press))
             .find(|press| press.phase.is_press())
+            .or_else(|| self.pads.as_ref().map(|(slide, _)| slide.press))
             .unwrap_or(PressState::IDLE);
         // The pass's own movement: a pass that runs again within a frame reads no new Down, move or Release, so it
         // strikes and releases nothing twice.
@@ -373,7 +385,13 @@ impl Component for PianoKeys<'_> {
             laid.iter().find(|key| matches!(cx.part_activated(KEY.at(u64::from(key.key))), Some(FireSource::Access))).map(|key| (key.key, key.rect));
         let activated = clicked.is_some() || cx.activation().is_some_and(|activation| activation.by_key);
         let lead = clicked.or(lead);
-        let events = Momentary::new().slides(true).read(&cx.ctx, &press, delta, |pos| key_at(&laid, pos), lead, activated);
+        let hit = |pos| {
+            key_at(&laid, pos).or_else(|| {
+                let (_, pads) = self.pads.as_ref()?;
+                pads.shown.iter().find(|pad| pad.rect.contains(pos)).map(|pad| (pad.key, pad.rect))
+            })
+        };
+        let events = Momentary::new().slides(true).read(&cx.ctx, &press, delta, hit, lead, activated);
         // Every event of the pass is reported, so a tap that strikes and releases inside one pass still sounds.
         for event in events {
             self.edges.push(match event {
@@ -381,7 +399,7 @@ impl Component for PianoKeys<'_> {
                     key,
                     at: match self.axis {
                         PianoKeysAxis::Vertical => at.x,
-                        PianoKeysAxis::Horizontal => at.y,
+                        PianoKeysAxis::Horizontal => 1.0 - at.y,
                     },
                 },
                 MomentaryEvent::Release(key) => KeyEdge::Release { key },
