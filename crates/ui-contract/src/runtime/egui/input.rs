@@ -940,14 +940,14 @@ pub(crate) fn wheel_before_press(ctx: &Context) -> bool {
     })
 }
 
-/// Whether the pass's first primary release arrived before its first wheel, zoom or rotation event; `false` when the
-/// pass has no such release or no such event.
+/// Whether the pass releases the primary button before any of its wheel, zoom or rotation events; `false` when the
+/// pass has no such release or one of those events came first.
 pub(crate) fn release_before_wheel(ctx: &Context) -> bool {
     ctx.input(|input| {
         let all = input.raw.events.as_slice();
         let release = all.iter().position(|event| matches!(event, Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. }));
-        let wheel = all.iter().position(|event| matches!(event, Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_)));
-        release.zip(wheel).is_some_and(|(release, wheel)| release < wheel)
+        release
+            .is_some_and(|release| !all[..release].iter().any(|event| matches!(event, Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_))))
     })
 }
 
