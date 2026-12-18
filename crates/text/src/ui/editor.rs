@@ -889,7 +889,7 @@ impl Component for TextEditor<'_> {
             }),
             caret: cx.color(overlay.caret),
             halo: cx.color(overlay.halo),
-            underline: cx.color(cx.tokens.color.accent.solid),
+            underline: cx.color(cx.tokens.color.accent.indicator),
         }
     }
 

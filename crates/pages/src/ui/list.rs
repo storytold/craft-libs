@@ -187,8 +187,8 @@ impl Outcome for PageListOutput {
 ///   double click on the number fits the row (`Fit`).
 /// - Pointer, keys, rename and drag are the table's: click activates and picks; Shift-click extends,
 ///   Cmd/Ctrl-click toggles; one Tab stop, up and down move the active row, F2 renames, Enter activates, Delete and
-///   Backspace delete, Cmd/Ctrl+] and [ move the picked rows, the Menu key and Shift+F10 open the menu. Cmd/Ctrl+A
-///   picks every row, unless [`select_all`](Self::select_all) leaves it to the app's Select All.
+///   Backspace delete, Cmd/Ctrl+] and [ move the picked rows, the Menu key and Shift+F10 open the menu. Select All
+///   picks every row and keeps the active row; [`select_all`](Self::select_all) leaves it to the app.
 /// - Footer: Rearrange, Delete, New, Move Down and Move Up as icon actions; New takes this list's dragged rows (a
 ///   row dropped on New duplicates the grabbed row).
 #[derive(craft_ui::contract::Pattern)]
@@ -209,14 +209,6 @@ impl<'a> PageList<'a> {
         PageList { label: label.into(), rows, picked, active, rename: None, document: None, select_all: true }
     }
 
-    /// Whether Cmd/Ctrl+A with the rows focused picks every row (on by default). Off, it stays with the app's Select
-    /// All, which decides what it selects: the art, or every artboard with the Artboard tool.
-    #[must_use]
-    pub fn select_all(mut self, on: bool) -> Self {
-        self.select_all = on;
-        self
-    }
-
     /// The document the list shows, so the list's own state (rename, scroll, lead) is per document: a rename left
     /// open in one document does not open on the row with the same number in another. Without it every document
     /// shares one.
@@ -226,6 +218,14 @@ impl<'a> PageList<'a> {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         key.hash(&mut hasher);
         self.document = Some(hasher.finish());
+        self
+    }
+
+    /// Whether Select All with the list focused selects every row (on by default). Off, it stays with the app's
+    /// commands: an app whose Select All selects the art unless the artboard tool is in use.
+    #[must_use]
+    pub fn select_all(mut self, on: bool) -> Self {
+        self.select_all = on;
         self
     }
 
