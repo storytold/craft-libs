@@ -569,14 +569,64 @@ mod tests {
         assert_eq!(find_thumbnail(&mismatched_bytes), None);
 
         let nested = format!("{}null{}", "[".repeat(130), "]".repeat(130));
-        let deep_bytes =
-            format!(r#"{{"format":"{FORMAT_ID}","schema_version":{SCHEMA_VERSION},"thumbnail":{nested},"project":{{"items":{{}},"root":{{}}}}}}"#)
-                .into_bytes();
-        assert_eq!(detect_bytes(&deep_bytes).unwrap(), SCHEMA_VERSION);
-        let (env, version): (EnvelopeIn<Value>, _) = decode(&deep_bytes).unwrap();
+        let nested_obj = format!("{}null{}", r#"{"a":"#.repeat(130), "}".repeat(130));
+        let thumb_b64 = thumb_2x2.to_value()["data"].as_str().unwrap().to_owned();
+        for bad_thumb in [
+            nested.clone(),
+            format!(r#"{{"format":"jpeg","width":{nested},"height":2,"data":"{thumb_b64}"}}"#),
+            format!(r#"{{"format":"jpeg","width":{nested_obj},"height":2,"data":"{thumb_b64}"}}"#),
+            format!(r#"{{"format":"jpeg","width":2,"height":2,"data":{nested}}}"#),
+            format!(r#"{{"format":{nested},"width":2,"height":2,"data":"{thumb_b64}"}}"#),
+            format!(r#"{{"format":"jpeg","format":"jpeg","width":2,"height":2,"data":"{thumb_b64}"}}"#),
+        ] {
+            let deep_bytes = format!(
+                r#"{{"format":"{FORMAT_ID}","schema_version":{SCHEMA_VERSION},"thumbnail":{bad_thumb},"project":{{"items":{{}},"root":{{}}}}}}"#
+            )
+            .into_bytes();
+            assert_eq!(detect_bytes(&deep_bytes).unwrap(), SCHEMA_VERSION);
+            let (env, version): (EnvelopeIn<Value>, _) = decode(&deep_bytes).unwrap();
+            assert_eq!(version, SCHEMA_VERSION);
+            assert_eq!(env.thumbnail, None);
+            assert_eq!(env.project, project);
+            assert_eq!(scan_thumbnail(&deep_bytes), None);
+        }
+
+        // Unknown keys (even deeply nested) beside valid thumbnail fields are ignored cleanly.
+        let with_deep_extra = format!(
+            r#"{{"format":"{FORMAT_ID}","schema_version":{SCHEMA_VERSION},"thumbnail":{{"format":"jpeg","width":2,"height":2,"extra":{nested},"data":"{thumb_b64}"}},"project":{{"items":{{}},"root":{{}}}}}}"#
+        )
+        .into_bytes();
+        let (env, version): (EnvelopeIn<Value>, _) = decode(&with_deep_extra).unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(env.thumbnail, None);
+        assert_eq!(env.thumbnail, Some(thumb_2x2));
         assert_eq!(env.project, project);
-        assert_eq!(scan_thumbnail(&deep_bytes), None);
+    }
+
+    #[test]
+    fn raw_value_sentinel_object_survives_decode_unchanged() {
+        let sentinel = json!({"$serde_json::private::RawValue": "null"});
+        let project = json!({
+            "items": {"1": {"id": 1, "meta": sentinel.clone()}},
+            "root": {"id": 0, "children": [{"Item": 1}]},
+            "sentinel": sentinel.clone(),
+        });
+        let bytes = encode(&project, None::<&Value>, "FilmCraft test".into(), false);
+        let (env, version): (EnvelopeIn<Value>, _) = decode(&bytes).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(env.project, project);
+        assert!(env.project["sentinel"].is_object());
+        assert_eq!(env.project["sentinel"], sentinel);
+        assert_eq!(env.project["items"]["1"]["meta"], sentinel);
+
+        // Older schema path (parsed through serde_json::Value + migrations) also preserves it.
+        let legacy = json!({
+            "format": FORMAT_ID,
+            "schema_version": SCHEMA_VERSION - 1,
+            "project": project,
+        });
+        let (env, version): (EnvelopeIn<Value>, _) = decode(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert_eq!(version, SCHEMA_VERSION - 1);
+        assert_eq!(env.project["sentinel"], sentinel);
+        assert_eq!(env.project["items"]["1"]["meta"], sentinel);
     }
 }

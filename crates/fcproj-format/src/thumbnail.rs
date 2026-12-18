@@ -12,7 +12,7 @@
 //! `project`, so [`read_thumbnail`] finds it by reading only the start of the file.
 
 use base64::Engine as _;
-use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use std::io::Read as _;
 
@@ -54,6 +54,14 @@ impl ThumbnailFormat {
         match self {
             Self::Jpeg => "jpeg",
             Self::Png => "png",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "jpeg" => Some(Self::Jpeg),
+            "png" => Some(Self::Png),
+            _ => None,
         }
     }
 
@@ -198,8 +206,263 @@ pub(crate) fn deserialize_optional<'de, D>(deserializer: D) -> Result<Option<Thu
 where
     D: serde::Deserializer<'de>,
 {
-    let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
-    Ok(serde_json::from_str::<ThumbnailJson>(raw.get()).ok().and_then(Thumbnail::from_json))
+    deserializer.deserialize_any(ThumbnailVisitor)
+}
+
+fn drain_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {
+    while seq.next_element::<IgnoredAny>()?.is_some() {}
+    Ok(())
+}
+
+fn drain_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<(), A::Error> {
+    while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+    Ok(())
+}
+
+trait AcceptValue: Sized {
+    fn from_i64(_: i64) -> Option<Self> {
+        None
+    }
+    fn from_u64(_: u64) -> Option<Self> {
+        None
+    }
+    fn from_str(_: &str) -> Option<Self> {
+        None
+    }
+    fn from_string(v: String) -> Option<Self> {
+        Self::from_str(&v)
+    }
+}
+
+impl AcceptValue for ThumbnailFormat {
+    fn from_str(v: &str) -> Option<Self> {
+        Self::from_name(v)
+    }
+}
+
+impl AcceptValue for u32 {
+    fn from_i64(v: i64) -> Option<Self> {
+        Self::try_from(v).ok()
+    }
+    fn from_u64(v: u64) -> Option<Self> {
+        Self::try_from(v).ok()
+    }
+}
+
+struct DataString(String);
+
+impl AcceptValue for DataString {
+    fn from_str(v: &str) -> Option<Self> {
+        (v.len() <= MAX_DATA_CHARS).then(|| Self(v.to_owned()))
+    }
+    fn from_string(v: String) -> Option<Self> {
+        (v.len() <= MAX_DATA_CHARS).then_some(Self(v))
+    }
+}
+
+struct OptSeed<T>(std::marker::PhantomData<T>);
+
+impl<T> OptSeed<T> {
+    const fn new() -> Self {
+        Self(std::marker::PhantomData)
+    }
+}
+
+impl<'de, T: AcceptValue> DeserializeSeed<'de> for OptSeed<T> {
+    type Value = Option<T>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de, T: AcceptValue> Visitor<'de> for OptSeed<T> {
+    type Value = Option<T>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a thumbnail field value")
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+        Ok(T::from_i64(v))
+    }
+    fn visit_i128<E>(self, _: i128) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+        Ok(T::from_u64(v))
+    }
+    fn visit_u128<E>(self, _: u128) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+        Ok(T::from_str(v))
+    }
+    fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+        Ok(T::from_string(v))
+    }
+    fn visit_bytes<E>(self, _: &[u8]) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_none<E>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_some<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        IgnoredAny::deserialize(deserializer)?;
+        Ok(None)
+    }
+    fn visit_newtype_struct<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        IgnoredAny::deserialize(deserializer)?;
+        Ok(None)
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+        drain_seq(seq)?;
+        Ok(None)
+    }
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        drain_map(map)?;
+        Ok(None)
+    }
+}
+
+enum ThumbField {
+    Format,
+    Width,
+    Height,
+    Data,
+    Unknown,
+}
+
+impl<'de> Deserialize<'de> for ThumbField {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct FieldVisitor;
+        impl Visitor<'_> for FieldVisitor {
+            type Value = ThumbField;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a thumbnail field name")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(match v {
+                    "format" => ThumbField::Format,
+                    "width" => ThumbField::Width,
+                    "height" => ThumbField::Height,
+                    "data" => ThumbField::Data,
+                    _ => ThumbField::Unknown,
+                })
+            }
+            fn visit_bytes<E>(self, v: &[u8]) -> Result<Self::Value, E> {
+                Ok(match v {
+                    b"format" => ThumbField::Format,
+                    b"width" => ThumbField::Width,
+                    b"height" => ThumbField::Height,
+                    b"data" => ThumbField::Data,
+                    _ => ThumbField::Unknown,
+                })
+            }
+        }
+        deserializer.deserialize_identifier(FieldVisitor)
+    }
+}
+
+fn read_unique<'de, A: MapAccess<'de>, T: AcceptValue>(map: &mut A, slot: &mut Option<T>, invalid: &mut bool) -> Result<(), A::Error> {
+    if slot.is_some() {
+        map.next_value::<IgnoredAny>()?;
+        *invalid = true;
+    } else if let Some(value) = map.next_value_seed(OptSeed::<T>::new())? {
+        *slot = Some(value);
+    } else {
+        *invalid = true;
+    }
+    Ok(())
+}
+
+struct ThumbnailVisitor;
+
+impl<'de> Visitor<'de> for ThumbnailVisitor {
+    type Value = Option<Thumbnail>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("an optional thumbnail object")
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_i128<E>(self, _: i128) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_u128<E>(self, _: u128) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_bytes<E>(self, _: &[u8]) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_none<E>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+    fn visit_some<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+    fn visit_newtype_struct<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        IgnoredAny::deserialize(deserializer)?;
+        Ok(None)
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+        drain_seq(seq)?;
+        Ok(None)
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut format = None;
+        let mut width = None;
+        let mut height = None;
+        let mut data = None;
+        let mut invalid = false;
+
+        while let Some(key) = map.next_key::<ThumbField>()? {
+            match key {
+                ThumbField::Format => read_unique(&mut map, &mut format, &mut invalid)?,
+                ThumbField::Width => read_unique(&mut map, &mut width, &mut invalid)?,
+                ThumbField::Height => read_unique(&mut map, &mut height, &mut invalid)?,
+                ThumbField::Data => read_unique(&mut map, &mut data, &mut invalid)?,
+                ThumbField::Unknown => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+            if invalid {
+                drain_map(map)?;
+                return Ok(None);
+            }
+        }
+
+        let (Some(format), Some(width), Some(height), Some(DataString(data))) = (format, width, height, data) else {
+            return Ok(None);
+        };
+        Ok(Thumbnail::from_json(ThumbnailJson { format, width, height, data }))
+    }
 }
 
 /// `width × height` scaled to fit `side` on its longest side (never enlarged, at least 1 × 1).

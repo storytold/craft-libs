@@ -97,3 +97,16 @@ fn project_records_preserve_envelope_thumbnail_across_split_and_reassembly() {
     assert_eq!(env.project, doc["project"]);
     assert_eq!(env.view, Some(doc["view"].clone()));
 }
+
+#[test]
+fn project_records_preserve_raw_value_sentinel_object() {
+    let sentinel = json!({"$serde_json::private::RawValue": "null"});
+    let mut doc = project();
+    doc["project"]["new_project_field"] = sentinel.clone();
+    doc["project"]["items"]["9"]["extra"] = sentinel.clone();
+
+    let records = split(&doc);
+    assert_eq!(records.envelope["project"]["new_project_field"], sentinel);
+    assert_eq!(records.items[&9]["extra"], sentinel);
+    assert_eq!(records.into_document().unwrap(), doc);
+}
