@@ -49,6 +49,7 @@ pub enum LightKind {
     /// Light from every direction equally.
     Ambient,
     /// A lamp radiating from `position`.
+    #[non_exhaustive]
     Point {
         /// Where it is.
         position: [f64; 3],
@@ -56,12 +57,14 @@ pub enum LightKind {
         attenuation: [f64; 3],
     },
     /// Parallel light, like the sun.
+    #[non_exhaustive]
     Directional {
         /// The way the light travels, unit length. PRC does not say which sense the stored
         /// vector has; it is read as the way the light travels.
         direction: [f64; 3],
     },
     /// A lamp at `position` shining along `direction` in a cone.
+    #[non_exhaustive]
     Spot {
         /// Where it is.
         position: [f64; 3],
