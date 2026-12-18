@@ -1,6 +1,7 @@
-//! Solid accent fills (`accent.fill`) and primary buttons (`surface.primary`) must show hover and press in every
-//! built-in theme, in both modes, without the text on them dropping below the text minimum (wordcraft#7317 C7-14). A
-//! state a theme sets is its own choice: Classic shows a press with its bevel.
+//! Solid accent fills (`accent.fill`: badges, the lead row of a command menu) and primary buttons (`surface.primary`)
+//! must show hover and press in every built-in theme, in both modes and in every app section, without the text on them
+//! dropping below the text minimum (wordcraft#7317 C7-14). A state a theme sets is its own choice: Classic shows a press
+//! with its bevel.
 
 use craft_theme::contrast::contrast_ratio;
 use craft_theme::{Appearance, ColorToken, Contrast, Mode, Size, TextSize, Variants, builtins, resolve};
@@ -26,18 +27,21 @@ fn accent_fill_and_primary_hover_and_pressed_are_visible_and_keep_text_contrast(
         for mode in modes {
             let appearance =
                 Appearance { mode, contrast: Contrast::Standard, size: Size::Comfortable, text_size: TextSize::Small, reduced_motion: false };
-            let c = resolve(theme, appearance, None).tokens.color;
-            let pins = theme.pins.get(mode);
-            let pinned = |t: ColorToken| pins.colors.contains_key(&t) || pins.refs.contains_key(&t);
-            let l = |x: craft_theme::color::Rgba| x.to_oklch().l;
-            for (rest, hover, pressed, text) in triples {
-                let who = format!("{} {mode:?} {}", theme.name, rest.path());
-                let (rest, hover, pressed, text) = (c.get(rest), (hover, c.get(hover)), (pressed, c.get(pressed)), c.get(text));
-                assert!(pinned(hover.0) || (l(hover.1) - l(rest)).abs() >= HOVER_MIN, "{who}: hover barely differs from rest");
-                assert!(pinned(pressed.0) || (l(pressed.1) - l(rest)).abs() >= PRESSED_MIN, "{who}: pressed barely differs from rest");
-                for (state, fill) in [("rest", rest), ("hover", hover.1), ("pressed", pressed.1)] {
-                    let ratio = contrast_ratio(text, fill);
-                    assert!(ratio >= 4.5, "{who}: the text on {state} is {ratio:.2}");
+            for app in std::iter::once(None).chain(theme.apps.keys().map(Some)) {
+                let c = resolve(theme, appearance, app).tokens.color;
+                let layers = std::iter::once(theme.pins.get(mode)).chain(app.map(|app| theme.apps[app].pins.get(mode)));
+                let set: Vec<ColorToken> = layers.flat_map(|pins| pins.colors.keys().chain(pins.refs.keys()).copied()).collect();
+                let pinned = |t: ColorToken| set.contains(&t);
+                let l = |x: craft_theme::color::Rgba| x.to_oklch().l;
+                for (rest, hover, pressed, text) in triples {
+                    let who = format!("{} {mode:?} {app:?} {}", theme.name, rest.path());
+                    let (rest, hover, pressed, text) = (c.get(rest), (hover, c.get(hover)), (pressed, c.get(pressed)), c.get(text));
+                    assert!(pinned(hover.0) || (l(hover.1) - l(rest)).abs() >= HOVER_MIN, "{who}: hover barely differs from rest");
+                    assert!(pinned(pressed.0) || (l(pressed.1) - l(rest)).abs() >= PRESSED_MIN, "{who}: pressed barely differs from rest");
+                    for (state, fill) in [("rest", rest), ("hover", hover.1), ("pressed", pressed.1)] {
+                        let ratio = contrast_ratio(text, fill);
+                        assert!(ratio >= 4.5, "{who}: the text on {state} is {ratio:.2}");
+                    }
                 }
             }
         }
