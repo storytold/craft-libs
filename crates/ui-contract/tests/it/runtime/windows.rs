@@ -7643,6 +7643,12 @@ fn native_geometry_survives_root_passes_and_reports_only_update_changed_axes() {
 /// What a click in a palette holding the keyboard does: one frame with the main window focused before, the press and
 /// the release in the palette's window, then a few frames. Returns how often the main window was asked for the focus.
 fn focus_requests_after_click_in_palette(content: impl Fn(&mut egui::Ui)) -> usize {
+    let at = Pos2::new(20.0, 20.0);
+    focus_requests_after_release_in_palette(at, content)
+}
+
+/// As [`focus_requests_after_click_in_palette`], with the release at `up`: away from the press, the click is a drag.
+fn focus_requests_after_release_in_palette(up: Pos2, content: impl Fn(&mut egui::Ui)) -> usize {
     let windows = on_x11();
     let palette = Rect::from_min_size(Pos2::new(600.0, 100.0), Vec2::new(150.0, 300.0));
     let frame = |main: bool, child: Vec<Event>| {
@@ -7657,7 +7663,7 @@ fn focus_requests_after_click_in_palette(content: impl Fn(&mut egui::Ui)) -> usi
     }
     let at = Pos2::new(20.0, 20.0);
     frame(false, vec![moved(at), press(at)]);
-    let mut outs = vec![frame(false, vec![release(at)])];
+    let mut outs = vec![frame(false, vec![moved(up), release(up)])];
     outs.extend((0..3).map(|_| frame(false, vec![])));
     outs.iter().map(|out| focus_requests(out, ViewportId::ROOT)).sum()
 }
@@ -7696,4 +7702,13 @@ fn a_click_that_opens_a_menu_in_a_palette_keeps_the_keyboard() {
     });
     assert!(open.get(), "the click opened the menu");
     assert_eq!(requests, 0, "the menu keeps the keyboard");
+}
+
+/// A drag that ends in a palette, such as on a slider, is no click: the keyboard stays where it is.
+#[trial]
+fn a_drag_in_a_palette_keeps_the_keyboard() {
+    let requests = focus_requests_after_release_in_palette(Pos2::new(120.0, 20.0), |ui| {
+        let _ = ui.button("Pencil");
+    });
+    assert_eq!(requests, 0, "a drag is no click");
 }
