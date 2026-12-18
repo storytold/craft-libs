@@ -320,9 +320,19 @@ fn abandoned_previews_are_bounded() -> Option<()> {
     assert!(matches!(ask(last)?.shown, FaceState::Unavailable), "the same scan does not retry");
     let second = present(abandoned.get(1), "the second")?;
     assert!(!marked(second) && matches!(ask(second)?.shown, FaceState::Unavailable), "a dropped marker does not retry under its scan");
+    check_restored_preview(&registry, &catalog, &gone, first, last)?;
+    assert!(!marked(first), "a ready preview keeps no marker");
+    let again = present(ask(&face), "the preview after a rescan")?;
+    assert!(again.key == ready.key && matches!(again.shown, FaceState::Ready(_)), "the ready key is kept");
+    assert!(markers() <= WHOLE_LOADS_MAX);
+    Some(())
+}
+
+fn check_restored_preview(registry: &Loads, catalog: &Arc<Catalog>, gone: &Path, first: &crate::FaceInfo, last: &crate::FaceInfo) -> Option<()> {
+    let ask = |face: &crate::FaceInfo| found(registry, catalog, Owner::Installed, face, "Hamburg", UNCUT_FILE_MAX, Ask::Draw);
     // A dropped marker's file is restored: the first visit after one rescan retries it under the same key.
     let restored = present(first.path.clone(), "the first face's path")?;
-    present(std::fs::create_dir_all(&gone).ok(), "the restored folder")?;
+    present(std::fs::create_dir_all(gone).ok(), "the restored folder")?;
     present(std::fs::copy(SARABUN, &restored).ok(), "the restored face")?;
     catalog.rescan();
     assert!(matches!(ask(last)?.shown, FaceState::Loading), "a later scan retries under the same key");
@@ -331,11 +341,7 @@ fn abandoned_previews_are_bounded() -> Option<()> {
     registry.land();
     let shown = present(ask(first), "the restored preview, landed")?;
     assert!(shown.key == retried.key && matches!(shown.shown, FaceState::Ready(_)), "and shows under the same key");
-    assert!(!marked(first), "a ready preview keeps no marker");
     let _ = std::fs::remove_file(&restored);
-    let _ = std::fs::remove_dir(&gone);
-    let again = present(ask(&face), "the preview after a rescan")?;
-    assert!(again.key == ready.key && matches!(again.shown, FaceState::Ready(_)), "the ready key is kept");
-    assert!(markers() <= WHOLE_LOADS_MAX);
+    let _ = std::fs::remove_dir(gone);
     Some(())
 }
