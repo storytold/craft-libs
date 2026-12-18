@@ -11,6 +11,7 @@
 pub mod addons;
 mod boolean;
 mod budget;
+mod crossings;
 mod edit;
 mod fit;
 mod limits;
@@ -32,7 +33,7 @@ pub use edit::{
     smooth_options, smooth_part, split_into_grid, start_nearest, start_nearest_with_anchors,
 };
 pub use fit::{fit_cubics, fit_cubics_through};
-pub use limits::{Limits, MAX_ELEMENTS, MAX_SWEEP_OUTPUT, MAX_SWEEP_WORK, limits, with_limits};
+pub use limits::{Limits, MAX_CROSSINGS, MAX_ELEMENTS, MAX_SWEEP_OUTPUT, MAX_SWEEP_WORK, limits, with_limits};
 pub use offset::{Cap, Join, MAX_OFFSET_SEGMENT_PAIRS, offset_path, outline_stroke, stroke_region, try_offset_path};
 pub use pathfinder::{
     FaceMerger, PathfinderOp, Region, Shape, merge_regions, pathfinder, pathfinder_with, region_at, regions, regions_with, regions_within,

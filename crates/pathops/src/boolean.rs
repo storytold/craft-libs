@@ -169,6 +169,10 @@ pub(crate) fn sweep<W: WindingNumber>(paths: &[(&BezPath, W::Tag)], eps: f64) ->
     if elements > limits.elements {
         return Err(PathOpsError::TooComplex);
     }
+    // Lines that cross too often are refused before the sweep, which would find every crossing again.
+    if limits.crossings < u64::MAX && !crate::crossings::line_crossings_within(paths.iter().map(|(p, _)| *p), limits.crossings) {
+        return Err(PathOpsError::TooComplex);
+    }
     let swept = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         Topology::<W>::from_paths_with_limits(paths.iter().copied(), eps, limits.sweep_work, limits.sweep_output)
     }));

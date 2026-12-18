@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-pathops: lines that cross too often are refused before the sweep
+
+- New `Limits::crossings` (default `MAX_CROSSINGS`, 1,048,576; set with `Limits::with_crossings`): before each sweep
+  the times its straight segments cross one another are counted over the pairs whose bounds overlap, and past the
+  limit the operation is `TooComplex` at once. Lines that only touch, end on one another or lie along one line do not
+  count, nor does a pair with a curve in it; the work limit bounds those. A star of 2,001 points whose edges cross
+  about two million times is refused this way, before the sweep; the work limit took 5 to 8 seconds and about a
+  gigabyte to refuse it.
+
 ### craft-pathops: limits of work for every sweep
 
 - New `Limits` holds how much one operation may sweep: `sweep_work` units of work (`MAX_SWEEP_WORK` by default),

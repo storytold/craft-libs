@@ -56,6 +56,48 @@ fn a_union_past_the_sweep_work_limit_is_refused_and_within_it_is_made() {
     assert_eq!(again.subpaths.len(), made.subpaths.len());
 }
 
+/// `n` bars across and `n` down that reach past one another, so that each bar's two long edges cross
+/// the other's two: `4 n²` crossings, and no lines that only touch.
+fn crossing_bars(n: u32) -> Vec<PathData> {
+    let length = f64::from(n) * 3.0;
+    (0..n)
+        .flat_map(|i| {
+            let at = f64::from(i) * 3.0;
+            [rect(-1.0, at, length, at + 1.0), rect(at, -1.0, at + 1.0, length)]
+        })
+        .collect()
+}
+
+/// Lines that cross more often than [`Limits::crossings`] are refused; as often as it, they are made
+/// as with no limits.
+#[test]
+fn lines_that_cross_more_often_than_the_limit_are_refused() {
+    let bars = crossing_bars(10);
+    let inputs: Vec<(&PathData, FillRule)> = bars.iter().map(|p| (p, EO)).collect();
+    let at = |crossings: u64| with_limits(Limits::UNBOUNDED.with_crossings(crossings), || try_unite_all_with(&inputs, DEFAULT_PRECISION));
+    assert_eq!(at(399), Err(PathOpsError::TooComplex));
+    let made = at(400);
+    assert!(made.is_ok());
+    assert_eq!(made, at(u64::MAX));
+    let shapes: Vec<Shape> = bars.iter().enumerate().map(|(i, p)| Shape::new(p.clone(), EO, i as u64)).collect();
+    // `pathfinder_with` answers no pieces for input it refuses.
+    let divide = |limits: Limits| with_limits(limits, || pathfinder_with(PathfinderOp::Divide, &shapes, DEFAULT_PRECISION));
+    assert!(divide(Limits::default().with_crossings(399)).is_empty());
+    assert_eq!(divide(Limits::default().with_crossings(400)), divide(Limits::UNBOUNDED));
+}
+
+/// Lines that only touch, end on one another or lie along one line, and curves that cross, are not
+/// counted: with no crossings allowed they are still made, as with no limits.
+#[test]
+fn touching_lines_and_crossing_curves_are_not_counted() {
+    let circle = |cx: f64| PathData::from_bezpath(&kurbo::Shape::to_path(&kurbo::Circle::new((cx, 0.0), 1.0), 0.01));
+    let paths = [rect(0.0, 0.0, 1.0, 1.0), rect(1.0, 0.0, 2.0, 1.0), rect(2.0, 1.0, 3.0, 2.0), rect(0.5, 1.0, 0.8, 1.5), circle(10.0), circle(11.0)];
+    let inputs: Vec<(&PathData, FillRule)> = paths.iter().map(|p| (p, EO)).collect();
+    let none = with_limits(Limits::default().with_crossings(0), || try_unite_all_with(&inputs, DEFAULT_PRECISION));
+    assert!(none.is_ok());
+    assert_eq!(none, with_limits(Limits::UNBOUNDED, || try_unite_all_with(&inputs, DEFAULT_PRECISION)));
+}
+
 #[test]
 fn a_union_past_the_sweep_output_limit_is_refused() {
     let bars = grid(30);

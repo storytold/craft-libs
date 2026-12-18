@@ -118,8 +118,11 @@ when the inputs together are refused.
   segments cross: a compact path that crosses itself many times can stay under it. The sweep itself is held to the
   thread's [`Limits`](src/limits.rs) (read with `limits`, set for a closure with `with_limits`): past
   `sweep_work` units of work (`MAX_SWEEP_WORK` by default, several seconds of a release build), `sweep_output` units of
-  output (`MAX_SWEEP_OUTPUT`) or `elements` path elements (`MAX_ELEMENTS`) the operation is `TooComplex` too. A star
-  of 2,001 points whose edges cross about two million times is then refused instead of sweeping for half a minute.
+  output (`MAX_SWEEP_OUTPUT`) or `elements` path elements (`MAX_ELEMENTS`) the operation is `TooComplex` too. Before
+  the sweep, the times the straight segments cross one another are counted over the pairs whose bounds overlap, and
+  past `crossings` (`MAX_CROSSINGS`) the operation is refused at once; a pair with a curve in it is left to the work
+  limit. A star of 2,001 points whose edges cross about two million times is then refused in tens of milliseconds
+  instead of sweeping for half a minute.
 
 Results are refitted within the precision (`DEFAULT_PRECISION`, unless `try_boolean`, `unite_all_with`,
 `try_unite_all_with` or `pathfinder_with` is given one) and contours thinner than it on average are dropped as slivers
