@@ -21,8 +21,8 @@ use craft_behavior::IconId;
 
 use crate::choice::{Checkbox, Radio, RadioGroup};
 use crate::contract::{
-    Bind, CollectionEvent, ColumnSpec, Entry, NoValue, Outcome, Props as _, Remember as _, SaveKey, Scroll, SelectMode, Show as _, ShowCollection as _,
-    ShowContainer as _, Sizing, SpaceAction, ToggleColumn,
+    Bind, CollectionEvent, ColumnSpec, Entry, NoValue, Outcome, Props as _, Remember as _, SaveKey, Scroll, SelectMode, Show as _,
+    ShowCollection as _, ShowContainer as _, Sizing, SpaceAction, ToggleColumn,
 };
 
 use crate::display::{Shade, Text};
@@ -602,7 +602,8 @@ impl<'a> ExportAsDialog<'a> {
             }
             // An asset with no pixels has nothing to preview. The layout can measure the row again. Publish the
             // revision from the live form pass.
-            if !empty && !crate::runtime::measure::active(ui.ctx())
+            if !empty
+                && !crate::runtime::measure::active(ui.ctx())
                 && let Some(request) = held.revisions.request(values)
             {
                 *wanted.borrow_mut() = Some(request);

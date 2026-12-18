@@ -35,7 +35,7 @@ fn assets() -> Vec<ExportAsAsset> {
 
 /// A hosted Export As over the three assets, and the fixture that runs the dialog host.
 fn open(host: &Rc<RefCell<DialogHost>>, fixture: &mut Fixture) {
-    host.borrow_mut().open(HostedExportAs::new("Poster", document(), ExportOptions::default()).assets(assets()));
+    host.borrow_mut().open(HostedExportAs::new("Poster", document(), ExportOptions::default()).rows(assets()));
     fixture.idle(10);
 }
 
@@ -90,7 +90,7 @@ fn over(list: Vec<ExportAsAsset>, room: Vec2) -> (Rc<RefCell<DialogHost>>, Fixtu
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
     fixture.room(room);
-    host.borrow_mut().open(HostedExportAs::new("Poster", document(), ExportOptions::default()).assets(list));
+    host.borrow_mut().open(HostedExportAs::new("Poster", document(), ExportOptions::default()).rows(list));
     fixture.idle(10);
     (host, fixture)
 }
@@ -329,7 +329,7 @@ fn an_empty_asset_list_draws_no_rows_and_exports_one_file() {
     let shown = Rc::clone(&host);
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
     fixture.room(Vec2::new(1500.0, 1000.0));
-    host.borrow_mut().open(HostedExportAs::new("Poster", document(), ExportOptions::default()).assets(Vec::<ExportAsAsset>::new()));
+    host.borrow_mut().open(HostedExportAs::new("Poster", document(), ExportOptions::default()).rows(Vec::<ExportAsAsset>::new()));
     fixture.idle(10);
     assert!(fixture.by_role(Role::LIST_ITEM).is_empty(), "no rows to pick from");
     assert_eq!(host.borrow().get::<HostedExportAs>().and_then(HostedExportAs::rows).map(|rows| rows.rows.len()), Some(0), "the list is empty");

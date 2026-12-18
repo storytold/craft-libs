@@ -101,9 +101,9 @@ pub(crate) mod export;
 pub use export::{
     DdsCompression, DdsOptions, ExportAsAsset, ExportAsDialog, ExportAsOutput, ExportAsResult, ExportAsRow, ExportAsRowEstimate, ExportAsRowResult,
     ExportAsRows, ExportAsset, ExportAssetOutput, ExportFormat, ExportFormatDefaults, ExportMetadata, ExportOptions, ExportOptionsKind, ExportOutput,
-    ExportPreview, ExportProfile, ExportSize, ExportWords, FormatOptions, FormatOptionsDialog, FormatOptionsOutput, FormatOptionsWords, HostedExportAs,
-    HostedFormatOptions, JpegFormat, JpegOptions, JpegPreset, OutputPathOutput, OutputPathRow, OutputPathWords, ScaleRow, ScaleSize, SizeEstimate,
-    TargaOptions, TiffCompression, TiffOptions, jpeg_quality_percent,
+    ExportPreview, ExportProfile, ExportSize, ExportWords, FormatOptions, FormatOptionsDialog, FormatOptionsOutput, FormatOptionsWords,
+    HostedExportAs, HostedFormatOptions, JpegFormat, JpegOptions, JpegPreset, OutputPathOutput, OutputPathRow, OutputPathWords, ScaleRow, ScaleSize,
+    SizeEstimate, TargaOptions, TiffCompression, TiffOptions, jpeg_quality_percent,
 };
 
 // Save PDF.
