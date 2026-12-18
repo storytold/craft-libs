@@ -17,24 +17,33 @@ fn put32(v: u32, o: Order) -> [u8; 4] {
     }
 }
 
-/// A heap block: values, record table, trailing offset-table pointer.
+/// A heap block: values, record table, trailing offset-table pointer. A record of storage class
+/// [`IN_ENTRY`] keeps its value (at most 8 bytes, zero-padded) in its entry's length and offset
+/// fields, as CIFF §4.3.1.1 describes.
 fn heap(records: &[(u16, Vec<u8>)], o: Order) -> Vec<u8> {
     let mut b = Vec::new();
     let mut entries = Vec::new();
     for (tc, v) in records {
-        let off = b.len();
-        b.extend_from_slice(v);
-        if b.len() % 2 == 1 {
-            b.push(0);
+        let mut fields = [0u8; 8];
+        if tc & 0xc000 == IN_ENTRY {
+            assert!(v.len() <= 8, "an in-entry value fits the entry");
+            fields[..v.len()].copy_from_slice(v);
+        } else {
+            let off = b.len();
+            b.extend_from_slice(v);
+            if b.len() % 2 == 1 {
+                b.push(0);
+            }
+            fields[..4].copy_from_slice(&put32(v.len() as u32, o));
+            fields[4..].copy_from_slice(&put32(off as u32, o));
         }
-        entries.push((*tc, v.len() as u32, off as u32));
+        entries.push((*tc, fields));
     }
     let tbl = b.len() as u32;
     b.extend_from_slice(&put16(entries.len() as u16, o));
-    for (tc, l, off) in entries {
+    for (tc, fields) in entries {
         b.extend_from_slice(&put16(tc, o));
-        b.extend_from_slice(&put32(l, o));
-        b.extend_from_slice(&put32(off, o));
+        b.extend_from_slice(&fields);
     }
     b.extend_from_slice(&put32(tbl, o));
     b
@@ -321,4 +330,67 @@ fn a_short_powershot_payload_closing_with_the_trailer_has_no_plane() {
     // The same frame without the trailer was already read as 10-bit.
     let f = file_with_payload(w, h, "Canon PowerShot G1", &payload(None, &entropy), &[], o);
     assert_eq!(header(&f, &Limits::default()).expect("header").bits, 10);
+}
+
+/// A record of 16-bit words, `words[i]` at word `i`.
+fn words16(words: &[u16], o: Order) -> Vec<u8> {
+    words.iter().flat_map(|&v| put16(v, o)).collect()
+}
+
+/// The lens records as the corpus bodies write them: FocalLength in its record entry (typeCode
+/// 0x5029, which the walk once skipped as an in-record value), CameraSettings with FocalUnits at
+/// word 25 and ShotInfo with FNumber at word 21.
+fn lens_records(focal: u16, units: u16, f_number: i16, o: Order) -> Vec<(u16, Vec<u8>)> {
+    let mut settings = vec![0u16; 46];
+    settings[25] = units;
+    let mut shot = vec![0u16; 27];
+    shot[21] = f_number as u16;
+    vec![(IN_ENTRY | FOCAL_LENGTH, words16(&[2, focal, 252, 189], o)), (CAMERA_SETTINGS, words16(&settings, o)), (SHOT_INFO, words16(&shot, o))]
+}
+
+fn lens_of(extra: &[(u16, Vec<u8>)], o: Order) -> (Option<f64>, Option<f64>) {
+    let f = file_with_payload(16, 8, "Canon PowerShot G1", &payload(None, &[]), extra, o);
+    let h = header(&f, &Limits::default()).expect("header");
+    (h.focal_length, h.f_number)
+}
+
+#[test]
+fn focal_length_and_f_number_come_from_their_records() {
+    for o in [Order::Le, Order::Be] {
+        // the focal length is counted in FocalUnits per millimetre (32 on the PowerShots, 1 on EOS)
+        let (pshot, n) = lens_of(&lens_records(467, 32, 79, o), o);
+        let (eos, _) = lens_of(&lens_records(467, 1, 79, o), o);
+        let (pshot, eos) = (pshot.expect("focal length"), eos.expect("focal length"));
+        assert!((eos / pshot - 32.0).abs() < 1e-9 && (eos - 467.0).abs() < 1e-9, "{pshot} {eos}");
+        // f-number: 1/32 APEX steps, so 64 steps (two stops) double it and zero is f/1
+        let n = n.expect("f-number");
+        let (_, two_stops) = lens_of(&lens_records(467, 32, 79 + 64, o), o);
+        assert!((two_stops.expect("f-number") / n - 2.0).abs() < 1e-9);
+        assert!((lens_of(&lens_records(467, 32, 0, o), o).1.expect("f/1") - 1.0).abs() < 1e-9);
+        // a copy stored in the heap counts too
+        let mut in_heap = lens_records(467, 1, 79, o);
+        in_heap[0].0 = FOCAL_LENGTH;
+        assert_eq!(lens_of(&in_heap, o).0, Some(eos));
+
+        // a lens that reports nothing (the CC0 D60 sample): zero focal length, FNumber -32768
+        assert_eq!(lens_of(&lens_records(0, 1, i16::MIN, o), o), (None, None));
+        // no FocalUnits, no unit; no records at all, nothing
+        assert_eq!(lens_of(&lens_records(467, 0, 79, o), o).0, None);
+        assert_eq!(lens_of(&lens_records(467, 32, 79, o)[..1], o), (None, None));
+        assert_eq!(lens_of(&[], o), (None, None));
+        // a damaged focal length past any lens, an f-number past f/256
+        assert_eq!(lens_of(&lens_records(u16::MAX, 1, 79, o), o).0, None);
+        assert_eq!(lens_of(&lens_records(467, 32, 600, o), o).1, None);
+    }
+}
+
+/// An in-entry record keeps its own key: listed ahead of an in-heap record with the same tag, it
+/// does not take that record's place (first occurrence wins within a key).
+#[test]
+fn an_in_entry_record_does_not_stand_in_for_an_in_heap_one() {
+    let o = Order::Le;
+    let props = heap(&[(IN_ENTRY | SENSOR_INFO, vec![0; 8]), (SENSOR_INFO, sensor_info(16, 8, None, o)), (DECODER_TABLE, decoder_table(0, o))], o);
+    let f = ciff(&[(RAW_DATA, payload(None, &[])), (0x300a, props)], o);
+    let h = header(&f, &Limits::default()).expect("SensorInfo is the in-heap record");
+    assert_eq!((h.width, h.height), (16, 8));
 }
