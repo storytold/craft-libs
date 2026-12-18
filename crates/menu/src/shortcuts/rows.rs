@@ -225,14 +225,40 @@ struct Key {
     platform: Platform,
     /// The keymap's holds: the switch changes the bindings without changing the overrides.
     holds: bool,
-    /// Each area's presentation, by id: its icons switch and its display order (the order function's address, which
-    /// tells one order function from another).
-    presentation: Vec<(&'static str, bool, Option<usize>)>,
+    /// The dialog's layout: the Commands list of `Layout::CommandLists` drops the tree's headers.
+    layout: Layout,
+    /// Each area's presentation, by id: everything that shapes its lines besides its rows (the functions by address,
+    /// which tells one function from another).
+    presentation: Vec<AreaLook>,
+}
+
+/// What an area contributes to how its lines are built, for [`Key::presentation`].
+#[derive(Clone, Debug, PartialEq)]
+struct AreaLook {
+    id: &'static str,
+    show_icons: bool,
+    order: Option<usize>,
+    tree: bool,
+    tree_order: &'static [&'static str],
+    tree_rank: Option<usize>,
+    key_rows: bool,
 }
 
 /// The areas' presentation settings, for [`Key::presentation`].
-fn presentation(options: &Options) -> Vec<(&'static str, bool, Option<usize>)> {
-    options.areas.iter().map(|a| (a.id, a.show_icons, a.order.map(|f| f as usize))).collect()
+fn presentation(options: &Options) -> Vec<AreaLook> {
+    options
+        .areas
+        .iter()
+        .map(|a| AreaLook {
+            id: a.id,
+            show_icons: a.show_icons,
+            order: a.order.map(|f| f as usize),
+            tree: a.tree,
+            tree_order: a.tree_order,
+            tree_rank: a.tree_rank.map(|f| f as usize),
+            key_rows: a.key_rows,
+        })
+        .collect()
 }
 
 /// The built lines, rebuilt only when the view, the keymap's overrides or its holds, or an area's presentation change.
@@ -255,6 +281,7 @@ impl RowCache {
                 && k.platform == keymap.platform()
                 && k.overrides == *keymap.overrides()
                 && k.holds == keymap.holds()
+                && k.layout == options.layout
                 && k.presentation == presentation(options)
         });
         if !fresh {
@@ -270,6 +297,7 @@ impl RowCache {
                 overrides: keymap.overrides().clone(),
                 platform: keymap.platform(),
                 holds: keymap.holds(),
+                layout: options.layout,
                 presentation: presentation(options),
             });
         }

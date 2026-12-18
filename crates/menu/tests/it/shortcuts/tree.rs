@@ -183,3 +183,50 @@ fn the_command_lists_layout_stays_flat() {
     let saves = rig.fixture.tree().update().nodes.iter().filter(|(_, node)| node.label() == Some("Save")).count();
     assert_eq!(saves, 1, "Save is listed once");
 }
+
+/// Switching an open dialog from the closed tree to the two-list layout lists every command again: the lines are not
+/// the tree's cached headers.
+#[trial]
+fn switching_to_the_command_lists_rebuilds_the_lines() {
+    let mut rig = tree_rig();
+    assert!(!rig.has("Bring to Front"), "the closed tree hides a command under a submenu");
+    rig.shared.borrow_mut().options.layout = Layout::CommandLists;
+    rig.pass();
+    assert!(rig.has("Bring to Front"), "the flat list shows it");
+}
+
+/// Selecting a command with a reveal request opens the menus over it, so its row shows in the closed tree.
+#[trial]
+fn selecting_a_command_opens_the_menus_over_it() {
+    let mut rig = tree_rig();
+    assert!(!rows(&rig).iter().any(|row| row.starts_with("Bring to Front")), "closed on opening");
+    rig.shared.borrow_mut().state.select(&CommandRef::from("object.front"));
+    rig.pass();
+    rig.fixture.settle();
+    assert!(rows(&rig).iter().any(|row| row.starts_with("Bring to Front")), "the selected command's row shows: {:?}", rows(&rig));
+}
+
+/// When the selected shortcut's own row goes away, the selection falls back to the command's first row and Delete
+/// removes that row's shortcut, not another.
+#[trial]
+fn delete_follows_the_row_the_selection_fell_back_to() {
+    let mut rig = tree_rig();
+    {
+        let mut shared = rig.shared.borrow_mut();
+        for key in ["F2", "F3"] {
+            shared.km.assign(&CommandRef::from("file.save"), Binding::parse(key).expect("a chord"), Policy::Keep).expect("assigns");
+        }
+    }
+    rig.pass();
+    rig.fixture.click(&rig.named("File", Role::HEADING));
+    rig.fixture.settle();
+    let third = rig.named("Save: F3", Role::BUTTON).rect;
+    let row = rig.fixture.by_role(Role::ROW).into_iter().find(|row| row.rect.contains(third.center())).expect("the third shortcut's row");
+    rig.fixture.click_at(egui::pos2(row.rect.left() + 20.0, row.rect.center().y));
+    rig.fixture.settle();
+    // As an Undo of the addition would.
+    rig.shared.borrow_mut().km.remove(&CommandRef::from("file.save"), &Binding::parse("F3").expect("a chord"));
+    rig.pass();
+    rig.press(Modifiers::NONE, Key::Delete);
+    assert_eq!(rig.bindings("file.save"), vec!["F2".to_owned()], "Delete removed the first row's shortcut, the one selected");
+}

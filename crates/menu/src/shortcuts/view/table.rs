@@ -797,8 +797,16 @@ impl CommandRow<'_> {
 /// records into the selected row, Delete removes its current chip, and a group header opens and closes.
 pub(super) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state: &mut DialogState) {
     let words = env.text.words();
+    state.open_for_reveal(env);
     let built = state.lines(env).clone();
     let position = state.selected.as_ref().and_then(|command| built.position_at(command, state.chip));
+    // When the chip's own line is gone (its shortcut was undone), the row falls back to the command's first line:
+    // the chip follows it, so Enter and Delete act on the shortcut the selection shows.
+    if let Some(Line::Row(row)) = position.and_then(|at| built.lines.get(at))
+        && let Some(chip) = row.shown
+    {
+        state.chip = chip;
+    }
     let editable = env.options.editable;
     let shown = recording_text(env, state);
     let start = state.recording.as_ref().is_some_and(|recording| !recording.started);

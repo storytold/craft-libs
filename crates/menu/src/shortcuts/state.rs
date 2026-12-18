@@ -567,6 +567,24 @@ impl DialogState {
         self.rows.get(env.keymap, env.options, env.text, &view)
     }
 
+    /// A reveal request (see [`select`](Self::select)) opens the menus over the selected command, so its row shows in a
+    /// tree whichever way it was selected.
+    pub(crate) fn open_for_reveal(&mut self, env: &Env) {
+        if self.reveal
+            && let Some(command) = self.selected.clone()
+        {
+            self.open_menus_over(env, &command);
+        }
+    }
+
+    /// Opens the menus of a tree over a command's row.
+    fn open_menus_over(&mut self, env: &Env, command: &CommandRef) {
+        let path = env.keymap.bindable(command).and_then(|b| b.paths.first()).cloned().unwrap_or_default();
+        for depth in 1..path.len() {
+            self.tree_open.insert(rows::tree_key(&path[..depth]));
+        }
+    }
+
     // ---- Selection and view ----
 
     pub(crate) fn select_row(&mut self, command: &CommandRef) {
@@ -620,10 +638,7 @@ impl DialogState {
         self.filter = Filter::All;
         self.collapsed.clear();
         // In a tree, the menus over the command open so its row shows.
-        let path = env.keymap.bindable(command).and_then(|b| b.paths.first()).cloned().unwrap_or_default();
-        for depth in 1..path.len() {
-            self.tree_open.insert(rows::tree_key(&path[..depth]));
-        }
+        self.open_menus_over(env, command);
         self.reveal = true;
     }
 
