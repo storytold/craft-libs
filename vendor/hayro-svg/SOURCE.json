@@ -10,7 +10,8 @@
   "local_patches": [
     "In `src/glyph.rs`, a glyph drawn in `GlyphDrawMode::Clip` (the patched interpreter's mode for clipping text, `7 Tr`) paints nothing, like `Invisible`; the interpreter applies the clip itself. Without it the glyph code reaches a branch it treats as impossible. The test `svg::tests::svg_export_of_clipping_text_paints_no_glyphs` in craft-pdf covers it.",
     "In `src/paint.rs`, `write_paint` registers a tiling cell's resources with the transform `write_tiling_pattern_defs` draws the cell with (a translation by the cell's BBox origin), not `IDENTITY`. A shading's key includes its box, so a cell whose BBox does not start at 0,0 named a shading definition that was never written. The test `svg::tests::svg_export_defines_every_paint_a_tiling_cell_uses` in craft-pdf covers it.",
-    "New `src/region.rs` and `convert_region` in `src/lib.rs`: one rectangle of a page. The root's view box is the rectangle, its size in `pt`, everything sits under a clip to it, an opaque background is a `<rect>`, and top-level paths, outline glyphs and images whose device box misses the rectangle are skipped; draws inside patterns, masks and Type 3 glyphs are never skipped. `convert` is unchanged. The craft-pdf tests `svg::tests::svg_region_*` cover it."
+    "New `src/region.rs` and `convert_region` in `src/lib.rs`: one rectangle of a page. The root's view box is the rectangle, its size in `pt`, everything sits under a clip to it, an opaque background is a `<rect>`, and top-level paths, outline glyphs and images whose device box misses the rectangle are skipped; draws inside patterns, masks and Type 3 glyphs are never skipped. `convert` is unchanged. The craft-pdf tests `svg::tests::svg_region_*` cover it.",
+    "In `src/glyph.rs`, a glyph's shading paint is placed and sized by the outline with the glyph transform applied. In `src/lib.rs` the root's CSS background alpha is divided by 255, and in `src/region.rs` a stroked outline glyph is culled by its stroke at page scale. In `src/mask.rs` an image mask's cache key includes its width and height. In `src/paint.rs` a tiling cell's `<pattern>` width and height are its `XStep` and `YStep`. The craft-pdf tests `svg::tests::svg_export_sizes_a_glyphs_paint_by_the_glyph_as_displayed`, `svg_export_writes_a_background_alpha_as_a_fraction`, `svg_region_keeps_a_stroked_glyph_whose_stroke_reaches_it`, `svg_export_keeps_masks_of_other_dimensions_apart` and `svg_export_repeats_a_tiling_cell_by_its_steps` cover them."
   ],
   "files": [
     {
@@ -71,7 +72,7 @@
       "path": "src/glyph.rs",
       "source_sha256": "864cf289cb9bce2193e2f6063827deab3f20d3d8bab83740d2d1481195beae7f",
       "source_git_blob": null,
-      "sha256": "62e597fdea0af6669bc4735091365338d2e6012029ca8d3eaa22a7c79190cf96"
+      "sha256": "6acb4db1d4c574fb6e06ae29e37f69e201707bf2694acf11f2a903be9135e6b0"
     },
     {
       "path": "src/image.rs",
@@ -83,19 +84,19 @@
       "path": "src/lib.rs",
       "source_sha256": "bd41fdf5f023994cb41a57f8e363de3fd7d96ec4341b089daee2cb5a5f763759",
       "source_git_blob": null,
-      "sha256": "31f510a54a09f86a9ef86655e771aec0ce0fb17b6c13b128b00c87bbb6ce4f41"
+      "sha256": "86fb3d9051db11ba49e7e4adf0dc44bd38b87b5c0ac1491f4d7a05264e1cc965"
     },
     {
       "path": "src/mask.rs",
       "source_sha256": "da22d0768de6098d8525761c17b23bbb6ed5319318aae3ff6522fcd651d1a566",
       "source_git_blob": null,
-      "sha256": "da22d0768de6098d8525761c17b23bbb6ed5319318aae3ff6522fcd651d1a566"
+      "sha256": "af117335652a9f35c39ba47ebd4acad409f8e8031cf6a596b72a8cf2da0dfa6f"
     },
     {
       "path": "src/paint.rs",
       "source_sha256": "4de3f0657da2bebe504a3e921fe595467f4a13e0e1b8e8762216912d94d0ed0b",
       "source_git_blob": null,
-      "sha256": "d63c9ad2a67baa8ebfabdc5455b04e591e1ce9b9e7b2166c3dee6050fe127178"
+      "sha256": "ff765a420adf279d39fb537729388a8a9d02e963225442c27b4f04be38ca2767"
     },
     {
       "path": "src/path.rs",
@@ -107,7 +108,7 @@
       "path": "src/region.rs",
       "source_sha256": null,
       "source_git_blob": null,
-      "sha256": "7b00c537483cd6ecebe97bcfbfbe250059c54bf1029996f2fdbec2e956b40e1e"
+      "sha256": "df1b41799f22d34eb35618a60385755c54fae00ddc48ded6ec17b8cf990ad9ee"
     }
   ]
 }

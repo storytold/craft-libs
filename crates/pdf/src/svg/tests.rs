@@ -323,6 +323,9 @@ fn svg_size_covers_a_cancelling_caller_and_the_coordinates_it_counts() {
         ..Default::default()
     };
     assert_eq!(size::estimate(page, w, h, &cancelled, u64::MAX), 0, "a caller who has cancelled gets no counting pass");
+    // The writing pass then stops at once, so a cancelled call is never refused as too big.
+    let options = Options { max_bytes: 1, ..Default::default() };
+    assert!(page_to_svg(page, &cancelled, &options).is_ok());
     // Coordinates written in full, 100 cubic segments of 22-digit numbers: at least as big as the SVG.
     let curves: String = (0..100).map(|i| format!("{i}23456789012345678901 1123456789012345678901 2123456789012345678901 3123456789012345678901 4123456789012345678901 5123456789012345678901 c ")).collect();
     let doc = svg_page("/MediaBox [0 0 200 100]", &format!("0 0 m {curves}S"));

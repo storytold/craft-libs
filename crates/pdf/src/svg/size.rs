@@ -48,8 +48,8 @@ fn path_bytes(path: &kurbo::BezPath) -> u64 {
             kurbo::PathEl::CurveTo(a, b, c) => &[*a, *b, *c],
             kurbo::PathEl::ClosePath => &[],
         };
-        let coords: u64 = pts.iter().map(|p| f32_len(p.x) + f32_len(p.y)).sum();
-        total = total.saturating_add(1 + coords + 2 * pts.len() as u64);
+        let coords = pts.iter().fold(0u64, |n, p| n.saturating_add(f32_len(p.x)).saturating_add(f32_len(p.y)));
+        total = total.saturating_add(1).saturating_add(coords).saturating_add(2 * pts.len() as u64);
     }
     total
 }
@@ -57,8 +57,8 @@ fn path_bytes(path: &kurbo::BezPath) -> u64 {
 /// The extra bytes the stroke properties `s` write on a stroked draw: the width, miter limit,
 /// dash offset, and every dash entry as hayro-svg writes them, and the attribute names.
 fn stroke_bytes(s: &StrokeProps) -> u64 {
-    let dashes: u64 = s.dash_array.iter().map(|d| f32_len(f64::from(*d)) + 1).sum();
-    128 + dashes + f32_len(f64::from(s.line_width)) + f32_len(f64::from(s.miter_limit)) + f32_len(f64::from(s.dash_offset))
+    let dashes = s.dash_array.iter().fold(0u64, |n, d| n.saturating_add(f32_len(f64::from(*d))).saturating_add(1));
+    [s.line_width, s.miter_limit, s.dash_offset].iter().fold(128u64.saturating_add(dashes), |n, v| n.saturating_add(f32_len(f64::from(*v))))
 }
 
 /// The pixels of the alpha image (`/SMask`, or an explicit `/Mask`) of the image stream `s`,
