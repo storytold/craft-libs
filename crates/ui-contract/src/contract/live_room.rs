@@ -98,9 +98,13 @@ impl LiveRoom {
         let ctx = ui.ctx().clone();
         let key = self.key(&ctx);
         let asked = self.size(&ctx);
+        let first = memory::peek_copy::<f32>(&ctx, key.with("first"));
         let reach = crate::layout::room_in_flow(ui, key, crate::contract::Sizing::Content);
-        // In flow as a one-line member: on a row's line, as the content's own members would stand there.
-        let rect = crate::layout::place_in_flow(ui, asked);
+        // In flow as the content's first line, where it has one: on a row's line, as the content's own members would
+        // stand there.
+        let flow = Env::of(ui);
+        let in_flow = crate::layout::InFlow { fill: false, first: Some(first.unwrap_or(asked.y / 2.0)), line: first.is_some() };
+        let rect = crate::layout::place_in_cell(ui, &flow, asked, in_flow);
         if ui.is_sizing_pass() || !crate::runtime::measure::effect(&ctx, "LiveRoom::reserve") {
             return rect;
         }
@@ -143,10 +147,12 @@ impl LiveRoom {
     /// run again in place of running it), in an enabled `Ui` of the same window: a disabled `ui` disables the content
     /// too. A view takes a new size of the content in the frame's discard pass, so a context limited to one pass a frame
     /// keeps the room at its last size. The content's stops take their place in Tab order, but the focus a scope
-    /// gives a stop when it opens goes to the scope's other stops. Returns `None`,
+    /// gives a stop when it opens goes to the scope's other stops. When the content takes a new size, a measuring run
+    /// of it (an invisible sizing pass) finds where its first line lies, so the room stands on a row's line as the
+    /// content would: `content` runs twice in that pass. Returns `None`,
     /// without running `content`, when no view left the room in this pass: the view did not show, or the room did not
     /// fit where it stands.
-    pub fn show<R>(self, ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    pub fn show<R>(self, ui: &mut Ui, mut content: impl FnMut(&mut Ui) -> R) -> Option<R> {
         let ctx = ui.ctx().clone();
         // A measuring run of the code around the call shows nothing: the content runs once, in the real run.
         if ui.is_sizing_pass() || crate::runtime::measure::active(&ctx) {
@@ -165,7 +171,8 @@ impl LiveRoom {
         });
         // A row's member stands on the middle of the room, which stands on the row's line.
         let layout = if place.layout.is_horizontal() { place.layout.with_cross_align(Align::Center).with_cross_justify(false) } else { place.layout };
-        let mut builder = UiBuilder::new().scope_id(key).layer_id(place.layer).max_rect(room(&ctx, &place)).layout(layout).style(style);
+        let room = room(&ctx, &place);
+        let mut builder = UiBuilder::new().scope_id(key).layer_id(place.layer).max_rect(room).layout(layout).style(Arc::clone(&style));
         builder = access::with_parent(builder, place.parent);
         if !place.enabled {
             builder = builder.disabled();
@@ -173,16 +180,37 @@ impl LiveRoom {
         if !place.visible {
             builder = builder.invisible();
         }
-        let (out, took) = crate::runtime::focus::fill_slot(&ctx, key, || {
+        let known = memory::peek_copy::<f32>(&ctx, key.with("first"));
+        let (out, took, first) = crate::runtime::focus::fill_slot(&ctx, key, || {
             let mut child = ui.new_child(builder);
             child.set_clip_rect(place.clip.rect());
             child.set_opacity(place.opacity);
-            let out = Env::run_in(&mut child, env, content);
-            (out, child.min_rect().size())
+            let out = Env::run_in(&mut child, env.clone(), &mut content);
+            let took = child.min_rect().size();
+            if place.asked == took && known.is_some() {
+                return (out, took, known);
+            }
+            // Where the content's first line lies below the content's top, from a measuring run of it in an invisible
+            // sizing pass in the same room, made in a child of the content's `Ui` so the caller's ids stay as they are:
+            // the room stands on a row's line by it.
+            let target = key.with("first_line");
+            crate::layout::open_first_lines(&ctx, &[target]);
+            let top = crate::runtime::measure::run(&ctx, || {
+                let probe = UiBuilder::new().scope_id(key.with("measure")).layer_id(place.layer).max_rect(room).layout(layout).style(style);
+                let mut probe = child.new_child(probe.sizing_pass().invisible());
+                let env = env.derive_local(|scoped| scoped.first_line = Some(target));
+                Env::run_in(&mut probe, env, |ui| drop(content(ui)));
+                probe.min_rect().top()
+            });
+            let first = crate::layout::close_first_line(&ctx, target).flatten().map_or(took.y / 2.0, |at| at - top);
+            (out, took, Some(first))
         });
         // Until the view takes the content's size for the room, each pass that shows the room asks for it again: a
         // discard pass the frame could not run leaves the edit to the next frame's run of the content.
-        if place.asked != took {
+        if place.asked != took || known != first {
+            if let Some(first) = first {
+                memory::put(&ctx, key.with("first"), first);
+            }
             memory::put(&ctx, key.with("size"), took);
             crate::runtime::lazy::note_edit(&ctx, BindKey::Kept(key));
             sizing::request_discard(&ctx, Rerun::Layout);
