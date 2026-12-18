@@ -110,6 +110,34 @@ fn a_mirrored_picture_opens_and_saves_mirrored() {
     assert_eq!(placed(&saved), placed(&d));
 }
 
+/// A picture that isn't mirrored stays so when its paragraph is edited, though the file's own
+/// `Graphics` style, which is kept and its written style derives from, mirrors.
+#[test]
+fn an_edited_pictures_unmirrored_state_outlives_a_mirroring_graphics_style() {
+    let png = [b"\x89PNG\r\n\x1a\n".as_slice(), &[7u8; 64]].concat();
+    let frame = |at: &str| {
+        format!(
+            r#"<draw:frame draw:style-name="undone" {at} svg:width="2in" svg:height="1in"><draw:image xlink:href="Pictures/a.png"/></draw:frame>"#
+        )
+    };
+    let content = format!(
+        r#"<office:document-content {NS_T} {NS_D}><office:automatic-styles><style:style style:name="undone" style:family="graphic" style:parent-style-name="Graphics"><style:graphic-properties style:mirror="none"/></style:style></office:automatic-styles><office:body><office:text><text:p>text{}{}</text:p></office:text></office:body></office:document-content>"#,
+        frame(r#"text:anchor-type="as-char""#),
+        frame(r#"text:anchor-type="paragraph" svg:x="1in" svg:y="1in""#),
+    );
+    let styles = format!(
+        r#"<office:document-styles {NS_T} {NS_D}><office:styles><style:style style:name="Graphics" style:family="graphic"><style:graphic-properties style:mirror="horizontal"/></style:style></office:styles></office:document-styles>"#
+    );
+    let mut d = import(&zip_of(&[("content.xml", content.as_bytes()), ("styles.xml", styles.as_bytes()), ("Pictures/a.png", &png)])).unwrap();
+    let flips = |d: &Document| placed(d).into_iter().map(|(_, _, flips, _)| flips).collect::<Vec<_>>();
+    assert_eq!(flips(&d), [(false, false); 2]);
+    d.insert_text(&craft_wordmodel::Pos::body(0, 0), "Edited ", &Default::default()).unwrap();
+    let saved = export(&d).unwrap();
+    assert!(crate::text::tests::styles_of(&saved).contains(r#"style:mirror="horizontal""#), "the file's style is kept");
+    assert!(!content_of(&saved).contains(r#"draw:style-name="undone""#), "written from the model");
+    assert_eq!(flips(&import(&saved).unwrap()), [(false, false); 2]);
+}
+
 #[test]
 fn hostile_transforms_do_not_panic() {
     for t in [

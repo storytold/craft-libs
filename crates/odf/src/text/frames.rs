@@ -104,14 +104,14 @@ fn mirror(v: &str) -> (bool, bool) {
     (says("horizontal"), says("vertical"))
 }
 
-/// The `style:mirror` of a picture flipped left to right (`h`) or top to bottom (`v`); empty for
-/// one that isn't.
+/// The `style:mirror` of a picture flipped left to right (`h`) or top to bottom (`v`); `none`
+/// for one that isn't, undoing its parent style's.
 pub(super) fn mirror_attr(h: bool, v: bool) -> &'static str {
     match (h, v) {
         (true, true) => " style:mirror=\"vertical horizontal\"",
         (true, false) => " style:mirror=\"horizontal\"",
         (false, true) => " style:mirror=\"vertical\"",
-        (false, false) => "",
+        (false, false) => " style:mirror=\"none\"",
     }
 }
 

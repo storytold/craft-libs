@@ -326,8 +326,13 @@ impl Writer {
     fn image_frame(&mut self, img: &model::Img, place: Place<'_>, inner: &str, out: &mut String) {
         let n = self.pictures.len();
         let clip = clip_attr(img);
-        // An object's frame isn't a picture to mirror (nor is one read as mirrored).
-        let mirror = place.float().filter(|_| img.object.is_none()).map_or("", |f| crate::text::frames::mirror_attr(f.flip_h, f.flip_v));
+        // An object's frame isn't a picture to mirror (nor is one read as mirrored). A picture that
+        // isn't mirrored says so: the file's own Graphics style, kept, may mirror.
+        let mirror = match place.float() {
+            _ if img.object.is_some() => "",
+            Some(f) => crate::text::frames::mirror_attr(f.flip_h, f.flip_v),
+            None => crate::text::frames::mirror_attr(false, false),
+        };
         // Always placed by a style: in line, standing on the baseline (LibreOffice puts a frame
         // with no placement at the line's top).
         let (anchor, props, xy) = placement(place, img.w, img.h);
