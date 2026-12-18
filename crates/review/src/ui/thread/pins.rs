@@ -182,7 +182,7 @@ impl Component for PinBubble {
             fill: cx.color(color.surface.raised),
             fill_hot: cx.color(color.accent.soft),
             edge: cx.color(color.line.border),
-            dot: cx.color(color.accent.fill),
+            dot: cx.color(color.accent.indicator),
             cluster: cx.color(color.accent.fill),
             on_fill: cx.color(color.text.on_accent_fill),
             resolved: cx.color(color.surface.sunken),

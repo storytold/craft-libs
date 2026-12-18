@@ -173,8 +173,8 @@ pub struct LineColors {
 /// The accent family: two fills, each with its own ink.
 ///
 /// - `accent.indicator` is the accent as the theme authors it, for marks and graphics that carry no text: check boxes,
-///   radio buttons, switch tracks, tab underlines, drop marks, handles, rings and scrub marks. Its marks are
-///   `text.on_accent_indicator`.
+///   radio buttons, switch tracks, slider and progress fills, dial needles, tab underlines, drop marks, handles, rings and
+///   scrub marks. Its marks are `text.on_accent_indicator`.
 /// - `accent.fill` is every accent fill that carries text: badges, avatars, on states, segmented solid, the lead row of a
 ///   command menu, the chosen option of a list, menu or filled tab, key tips, the app-icon placeholder and checked
 ///   slicer tiles. Its text is `text.on_accent_fill`.

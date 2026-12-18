@@ -124,6 +124,11 @@ pub fn bar_fill(cx: &StyleCx<'_>) -> Stateful<StyleColor> {
     let well = cx.tokens.color.surface.sunken;
     let minimum = non_text_contrast_min(cx.contrast());
     let mut fill = cx.variant_look().fill;
+    if matches!(cx.variant, Variant::Look { tone: Tone::Accent, .. }) {
+        // No text sits on the fill, so the accent tone reads the indicator, not the text-safe fill.
+        let indicator = cx.accent_indicator().off;
+        (fill.off.rest, fill.off.hover, fill.off.pressed) = (indicator.rest, indicator.hover, indicator.pressed);
+    }
     let states = &mut fill.off;
     for ink in [&mut states.rest, &mut states.hover, &mut states.pressed] {
         *ink = cx.color(ensure_contrast(Rgba::from(ink.egui()), well, minimum));

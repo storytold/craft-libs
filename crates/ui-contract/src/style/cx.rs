@@ -391,8 +391,21 @@ impl<'a> StyleCx<'a> {
         Stateful::new(muted).off(States::new(muted, normal, normal, off))
     }
 
-    /// The fill of an accent control that is on or filled: the accent fill at rest, with its hover and pressed
-    /// shades, and the disabled fill when disabled.
+    /// The colour of an accent graphic that carries no text (a dial needle, a progress fill): the accent indicator at
+    /// rest, with its hover and pressed shades, and the disabled fill when disabled.
+    pub fn accent_indicator(&self) -> Stateful<StyleColor> {
+        let (accent, state) = (&self.tokens.color.accent, &self.tokens.color.state);
+        let rest = self.color(accent.indicator);
+        Stateful::new(rest).off(States::new(
+            rest,
+            self.color(accent.indicator_hover),
+            self.color(accent.indicator_pressed),
+            self.color(state.disabled_fill),
+        ))
+    }
+
+    /// The fill of an accent control that carries text or a glyph and is on or filled: the accent fill at rest, with
+    /// its hover and pressed shades, and the disabled fill when disabled.
     pub fn accent_fill(&self) -> Stateful<StyleColor> {
         let (accent, state) = (&self.tokens.color.accent, &self.tokens.color.state);
         let rest = self.color(accent.fill);
