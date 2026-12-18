@@ -938,8 +938,8 @@ mod tests {
     #[test]
     fn diffusion_preserves_order_at_wide_steps_and_edges() {
         for (w, h) in [(1, 1), (5, 3), (9, 8), (23, 17), (31, 133)] {
-            let src = PairImage::from_fn(w, h, |x, y| [(x * y + 1) as f32 / 13.0, y as f32 - x as f32]);
-            let links = PairImage::from_fn(w, h, |x, y| [(x + 2) as f32 / 31.0, (y + 1) as f32 / 29.0]);
+            let src = PairImage::from_fn(w, h, |x, y| if (x + y) % 11 == 0 { [-0.0, 0.0] } else { [(x * y + 1) as f32 / 13.0, y as f32 - x as f32] });
+            let links = PairImage::from_fn(w, h, |x, y| if (x + y) % 13 == 0 { [0.0, 0.0] } else { [(x + 2) as f32 / 31.0, (y + 1) as f32 / 29.0] });
             for d in [1, 2, 4, 8, 16, 32] {
                 let mut horizontal = src.clone();
                 let mut reference = src.clone();
@@ -949,7 +949,10 @@ mod tests {
                 diffuse_h(&reference, &mut horizontal, &links, d, 0.17);
                 diffuse_v(&horizontal, &mut reference, &links, d, 0.17);
                 diffuse_twice(&src, &mut fused, &links, d, 0.17);
-                assert_eq!(reference, fused);
+                assert_eq!((fused.width, fused.height), (reference.width, reference.height));
+                for (i, (a, b)) in fused.data.iter().zip(&reference.data).enumerate() {
+                    assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits), "{w}x{h} d={d} idx={i}: {a:?} vs {b:?}");
+                }
                 for vertical in [false, true] {
                     let mut dst = src.clone();
                     if vertical {
