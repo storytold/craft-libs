@@ -353,12 +353,12 @@ pub(crate) fn snap_time_where(
     if let Some((_, target)) = best {
         return (target, Some(target));
     }
-    match targets.cells() {
-        Some(grid) => {
-            let cell = grid.cell_at(t);
-            let nearer = if t - cell.start <= cell.end() - t { cell.start } else { cell.end() };
-            (nearer, None)
-        }
-        None => (t, None),
-    }
+    (snap_nearest_cell(targets, t), None)
+}
+
+/// The closer edge of the grid cell containing `t`, or `t` when the grid is absent or suspended.
+pub(crate) fn snap_nearest_cell(targets: &SnapTargets, t: Tick) -> Tick {
+    let Some(grid) = targets.cells() else { return t };
+    let cell = grid.cell_at(t);
+    if t - cell.start <= cell.end() - t { cell.start } else { cell.end() }
 }

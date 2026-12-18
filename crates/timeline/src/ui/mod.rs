@@ -81,8 +81,8 @@ pub use render_queue::{
     RenderQueueWords, RenderStatus, format_eta,
 };
 pub use ruler::{
-    InOutDrag, RangeGrab, RenderBarState, RenderSpan, RulerHead, RulerLook, RulerSpan, SplitMarks, TimeTick, TimelineRuler, TimelineRulerResponse,
-    ruler_ladder, ruler_ticks,
+    InOutDrag, RangeGrab, RenderBarState, RenderSpan, RulerHead, RulerLook, RulerSpan, SplitMarks, SweepSnap, TimeTick, TimelineRuler,
+    TimelineRulerResponse, ruler_ladder, ruler_ticks,
 };
 pub use script::{
     LinedScript, LinedScriptOutput, LinedScriptStyle, ScriptEditor, ScriptEvent, ScriptField, ScriptGeometry, ScriptHit, ScriptMargins,

@@ -1,7 +1,8 @@
 //! Stories of the ruler: frame, second and minute zoom with the marker strip above, a work area and cache bars, a
 //! playhead that differs across a selection, one the check refuses, and a monitor's ruler with and without In and Out.
 
-use super::{InOutDrag, RangeGrab, RenderBarState, RenderSpan, RulerLook, RulerSpan, SplitMarks, TimelineRuler, TimelineRulerResponse};
+use super::{InOutDrag, RangeGrab, RenderBarState, RenderSpan, RulerLook, RulerSpan, SplitMarks, SweepSnap, TimelineRuler, TimelineRulerResponse};
+use crate::clips::SnapTargets;
 use crate::markers::{Marker, MarkerColor, MarkerId};
 use crate::rates::FrameRate;
 use crate::time::{Tick, TimeRange, TimeView};
@@ -9,6 +10,7 @@ use crate::timecode::TimeFormat;
 use crate::ui::DragEvent;
 use crate::ui::markers::{MarkerEdit, MarkerNames, MarkerPlacement, MarkerStrip, RulerWithMarkers};
 use crate::ui::view::TimelineView;
+use crate::ui::view::stories::FixedMeter;
 use craft_behavior::Mixed;
 use craft_keymap::Mods;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _, Validity};
@@ -265,14 +267,20 @@ struct Swept {
 /// time selection); a plain drag scrubs.
 const SWEEPS: [(Mods, RulerSpan); 2] = [(Mods::CMD, RulerSpan::WorkArea), (Mods::SHIFT, RulerSpan::InOut)];
 
-/// Cmd/Ctrl+drag sweeps the work area and Shift+drag the In/Out span, from the press to the pointer; a click with
-/// either clears its span, as a host clears a loop or a selection.
+/// Cmd/Ctrl+drag sweeps the work area and Shift+drag the In/Out span to the nearest beat. A click with
+/// either clears its span. A plain drag scrubs to the start of each beat.
 #[story(TimelineRuler<'static>, covers = [], group = "Ruler", title = "Sweeps")]
 fn sweeps(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let state = data.value("sweeps", Swept { view: TimeView::new(Tick::ZERO, SECOND_ZOOM), playhead: secs(5.0), ..Swept::default() });
     let Swept { view, playhead, work_area, in_out } = state;
     in_view(ui, view, |ui| {
-        let ruler = TimelineRuler::new("Time ruler", Bind::bound(&mut *playhead)).in_out(*in_out).sweeps(&SWEEPS);
+        let mut targets = SnapTargets::new();
+        targets.grid(std::sync::Arc::new(FixedMeter::story()));
+        let ruler = TimelineRuler::new("Time ruler", Bind::bound(&mut *playhead))
+            .in_out(*in_out)
+            .sweeps(&SWEEPS)
+            .snap(&targets)
+            .sweep_snap(SweepSnap::Nearest);
         let ruler = match *work_area {
             Some(area) => ruler.work_area(area),
             None => ruler,

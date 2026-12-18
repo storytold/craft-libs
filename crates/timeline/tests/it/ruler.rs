@@ -10,7 +10,8 @@ use craft_theme::{Contrast, Mode, TypeRole};
 use craft_timeline::interchange::MarkerKind;
 use craft_timeline::ui::{
     DragEvent, InOutDrag, MarkerDialog, MarkerDialogAction, MarkerDraft, MarkerEdit, MarkerFields, MarkerPlacement, MarkerStrip, MarkerWords,
-    RangeGrab, RulerLook, RulerSpan, RulerWithMarkers, SplitMarks, TimeAxis, TimelineLook, TimelineRuler, TimelineView, ruler_ladder, ruler_ticks,
+    RangeGrab, RulerLook, RulerSpan, RulerWithMarkers, SplitMarks, SweepSnap, TimeAxis, TimelineLook, TimelineRuler, TimelineView, ruler_ladder,
+    ruler_ticks,
 };
 use craft_timeline::{FrameRate, Marker, MarkerId, SnapTargets, Tick, TimeFormat, TimeRange, TimeView};
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
@@ -238,6 +239,8 @@ struct Setup {
     zoom: Option<f64>,
     /// The spans a press with these mods sweeps.
     sweeps: &'static [(Mods, RulerSpan)],
+    /// A beat grid, with the given snapping policy for sweeps.
+    sweep_grid: Option<SweepSnap>,
 }
 
 /// What the ruler reported, in the order of the passes.
@@ -278,6 +281,9 @@ fn ruler_with(setup: Setup) -> Ruler {
             // the playhead is one of the app's targets, as the panel lists it
             targets.push(*playhead);
             targets.extend(setup.snap);
+            if setup.sweep_grid.is_some() {
+                targets.grid(std::sync::Arc::new(super::grid::Meter::new(secs(1.0), 4)));
+            }
             let mut scrub_targets = SnapTargets::new();
             scrub_targets.extend(setup.scrub_snap);
             let ruler = TimelineRuler::new("Time ruler", Bind::bound(&mut *playhead))
@@ -293,7 +299,11 @@ fn ruler_with(setup: Setup) -> Ruler {
                 Some(movable) => ruler.in_out_body_movable(movable),
                 None => ruler,
             };
-            let ruler = if setup.snap.is_some() { ruler.snap(&targets) } else { ruler };
+            let ruler = match setup.sweep_grid {
+                Some(grid) => ruler.snap(&targets).sweep_snap(grid),
+                None if setup.snap.is_some() => ruler.snap(&targets),
+                None => ruler,
+            };
             let ruler = if setup.scrub_snap.is_some() { ruler.scrub_snap(&scrub_targets, true) } else { ruler };
             let ruler = match setup.work_area {
                 Some(area) => ruler.work_area(area),
@@ -423,6 +433,30 @@ fn a_scrub_snaps_to_a_target_in_reach_and_moves_freely_away_from_it() {
     ruler.fixture.drag_hold_at(from, vec2(-40.0, 0.0));
     ruler.fixture.release_at(from + vec2(-40.0, 0.0));
     assert!(ruler.playhead() < secs(14.0) && ruler.playhead() > cut, "a scrub far from every target follows the pointer: {:?}", ruler.playhead());
+}
+
+/// A sweep can round both ends to the nearest beat while a point target still wins in reach.
+#[trial]
+fn grid_sweeps_can_choose_nearest_edges_while_scrubs_keep_the_cell_start() {
+    let cut = secs(8.25);
+    let sweeps: &'static [(Mods, RulerSpan)] = &[(Mods::ALT, RulerSpan::InOut)];
+    let mut ruler = ruler_with(Setup { snap: Some(cut), sweeps, sweep_grid: Some(SweepSnap::Nearest), ..Setup::default() });
+    let y = ruler.rect().height() / 2.0;
+    let from = ruler.at(secs(2.75), y);
+    let to = ruler.at(secs(6.75), y);
+    ruler.fixture.hold(Modifiers::ALT);
+    ruler.fixture.drag_at(from, to - from);
+    let range = ruler.in_out_commits().pop().expect("the sweep committed").range;
+    assert_eq!(range, TimeRange::from_bounds(secs(3.0), secs(7.0)));
+
+    ruler.forget();
+    ruler.fixture.drag_at(from, ruler.at(cut, y) + vec2(2.0, 0.0) - from);
+    let range = ruler.in_out_commits().pop().expect("the second sweep committed").range;
+    assert_eq!(range.end(), cut, "the nearby cut wins over the grid");
+
+    ruler.fixture.hold(Modifiers::NONE);
+    ruler.fixture.click_at(to);
+    assert_eq!(ruler.playhead(), secs(6.0), "a plain scrub takes the start of the same cell");
 }
 
 /// A press with exactly a sweep's mods sweeps its span from the press to the pointer, snapped as a scrub, and leaves

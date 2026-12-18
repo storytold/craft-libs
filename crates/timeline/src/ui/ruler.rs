@@ -21,7 +21,7 @@ use std::ops::Deref;
 use super::markers::{MarkerPlacement, strip_height};
 use super::view::{DivisionLook, TimeAxis, TimelineLook, division_look, time_axis, time_divisions};
 use super::{DragEvent, marked_edges, marked_range};
-use crate::clips::{SnapTargets, snap_floor};
+use crate::clips::{SnapTargets, snap_floor, snap_nearest_cell};
 use crate::grid::{Division, TimeDivisions};
 use crate::time::{Tick, TimeRange, TimeView};
 use crate::timecode::{TimeFormat, format_time};
@@ -529,12 +529,15 @@ pub struct TimelineRuler<'a> {
     #[prop]
     look: RulerLook,
     /// The spans a press sweeps instead of scrubbing: a press with exactly a listed `Mods` (`Mods::NONE` makes a plain
-    /// drag sweep) sweeps its span from the press to the pointer, snapped as a scrub, in every look. A `WorkArea` sweep
+    /// drag sweep) sweeps its span from the press to the pointer, snapped as a scrub by default. A `WorkArea` sweep
     /// reports through [`TimelineRulerResponse::work_area`], an `InOut` one through
     /// [`TimelineRulerResponse::in_out`] with [`RangeGrab::Sweep`]; a press with the mods and no drag reports
     /// [`TimelineRulerResponse::sweep_click`]. A read-only or disabled ruler sweeps nothing and scrubs.
     #[prop]
     sweeps: &'a [(Mods, RulerSpan)],
+    /// How a sweep snaps to the grid when no point target is in reach. Also applies to a click with the sweep's keys.
+    #[prop]
+    sweep_snap: SweepSnap,
     sweep_click: Option<(RulerSpan, Tick)>,
     work: Option<DragEvent<TimeRange>>,
     in_out_drag: Option<DragEvent<InOutDrag>>,
@@ -581,6 +584,7 @@ impl<'a> TimelineRuler<'a> {
             range_body_key: None,
             look: RulerLook::Timeline,
             sweeps: &[],
+            sweep_snap: SweepSnap::default(),
             sweep_click: None,
             work: None,
             in_out_drag: None,
@@ -697,20 +701,25 @@ impl<'a> TimelineRuler<'a> {
         Some((held.grab, event))
     }
 
-    /// `t` snapped as a scrub snaps: to the nearest of `targets` within `tolerance`, else to the start of its grid cell
-    /// when the app's targets quantise, else to the nearest frame; with the target it hit, for the snap line.
-    fn settled(&self, targets: Option<&[Tick]>, t: Tick, tolerance: Tick, axis: &TimeAxis) -> (Tick, Option<Tick>) {
+    /// Prefer a point target in reach, then a grid edge, then a frame. Only a point target draws a snap line.
+    fn settled(&self, targets: Option<&[Tick]>, t: Tick, tolerance: Tick, axis: &TimeAxis, grid: SweepSnap) -> (Tick, Option<Tick>) {
         if let Some(hit) = targets.and_then(|targets| nearest(targets, t, tolerance)) {
             return (hit, Some(hit));
         }
         match self.snap.filter(|snap| snap.quantises()) {
-            Some(snap) => (snap_floor(snap, t).max(Tick::ZERO), None),
+            Some(snap) => {
+                let edge = match grid {
+                    SweepSnap::CellStart => snap_floor(snap, t),
+                    SweepSnap::Nearest => snap_nearest_cell(snap, t),
+                };
+                (edge.max(Tick::ZERO), None)
+            }
             None => (axis.format.rate.snap_nearest(t), None),
         }
     }
 
     /// The sweep of this pass's press on the scrub strip: a primary press with exactly a [`sweeps`](Self::sweeps)
-    /// entry's mods holds that span from its `Down`; its drag reports the swept range, snapped as a scrub, and a release
+    /// entry's mods holds that span from its `Down`; its drag reports the swept range, and a release
     /// within slop reports [`TimelineRulerResponse::sweep_click`] at the press's snapped time. Returns whether the press
     /// is a sweep, so the strip does not scrub with it. A pass applies only its own phase: the hold is the press's
     /// slot, set at `Down` and cleared at the release or cancel, so a second pass of a frame reads the same hold and
@@ -740,7 +749,7 @@ impl<'a> TimelineRuler<'a> {
         };
         let targets = self.targets(false, playhead, moving, axis);
         let tolerance = snap_reach(cx.style, axis);
-        let settle = |t: Tick| self.settled(targets.as_deref(), t, tolerance, axis).0;
+        let settle = |t: Tick| self.settled(targets.as_deref(), t, tolerance, axis, self.sweep_snap).0;
         let anchor = TimeRange::new(held.from, Tick::ZERO);
         let swept = |x: f32| {
             let moved = Tick::from_seconds_f64(f64::from(x - held.press_x) / axis.view.points_per_second);
@@ -783,7 +792,7 @@ impl<'a> TimelineRuler<'a> {
             if let Some(x) = at {
                 let t = time_at(axis, x, left);
                 let targets = self.targets(press.mods.shift, playhead, Moving::Playhead, axis);
-                let (to, hit) = self.settled(targets.as_deref(), t, tolerance, axis);
+                let (to, hit) = self.settled(targets.as_deref(), t, tolerance, axis, SweepSnap::CellStart);
                 self.snapped = hit;
                 cx.propose(to);
             }
@@ -1640,6 +1649,17 @@ pub enum RangeGrab {
     End,
     /// A range swept out with a [`TimelineRuler::sweeps`] modifier, from where the press began.
     Sweep,
+}
+
+/// Which grid edge a [ruler sweep](TimelineRuler::sweeps) takes at each end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SweepSnap {
+    /// The start of the cell under the pointer, as when scrubbing.
+    #[default]
+    CellStart,
+    /// The closer edge of the cell, as when selecting a range of beats.
+    Nearest,
 }
 
 /// The range a ruler sweep with a modifier sets.
