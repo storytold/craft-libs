@@ -235,4 +235,16 @@ mod tests {
         assert!(Arc::ptr_eq(&installed, &system), "the supplied system is installed unchanged");
         assert_eq!(installed.monitors().len(), 1, "with the monitors the app supplied");
     }
+
+    /// A root window means the platform's listing: the app's own monitors are replaced by what the root lists, and a
+    /// window that is gone reports none. A dangling `Weak` stands in for that window here, so no winit window is needed.
+    #[test]
+    fn a_root_window_lists_the_platforms_monitors_over_the_apps() {
+        let inner = Arc::new(FakeSystem::new());
+        inner.set_monitors(vec![Monitor::new(MonitorKey::new("app", [1920, 1080]), [0, 0], [1920, 1080], 1.0)]);
+        let system: Arc<dyn WindowSystem> = inner.clone();
+        let installed = root_listing(Arc::clone(&system), Some(std::sync::Weak::new()));
+        assert!(!Arc::ptr_eq(&installed, &system), "the root's listing is installed over the app's system");
+        assert!(installed.monitors().is_empty(), "a window that is gone lists nothing, not the app's monitor");
+    }
 }
