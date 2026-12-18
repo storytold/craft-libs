@@ -4,6 +4,7 @@ use super::{
     TextWarp, Wrap, WrapText, cap_alt, children_of_choice, int, measure, on_off_attr, own_fill, preset_kind, rt, shape_paint, u32_of,
 };
 use craft_wordmodel::para::{RelSize, SizeFrom};
+use std::borrow::Cow;
 
 impl Reader<'_> {
     // ---- drawings ----
@@ -199,7 +200,9 @@ impl Reader<'_> {
 
     /// An Office 2016 chart (`cx:chart`: waterfall, sunburst, box & whisker…) drawn from its
     /// fallback picture, keeping both branches so saving writes the chart back rather than only
-    /// the picture. `None` (read the fallback alone) when it can't be kept whole.
+    /// the picture. A file may leave the fallback out (`mc:Fallback` is optional in ECMA-376
+    /// Part 3, Markup Compatibility); the chart is then kept with its choice alone. `None` (read
+    /// the fallback alone) when it can't be kept whole.
     fn read_chartex_alternate(&mut self, sc: &mut StoryCtx, ac: &El, rels: &Rels) -> Option<InlineObject> {
         let choice = chartex_choice(ac)?;
         // A requirement in a namespace we can't name couldn't be written back.
@@ -207,10 +210,12 @@ impl Reader<'_> {
         if requires.split_whitespace().next().is_none() || requires.split_whitespace().any(|p| p == "?") {
             return None;
         }
-        let fallback = ac.child("mc:Fallback")?;
-        let kept = El { name: "mc:AlternateContent".into(), attrs: Vec::new(), kids: vec![Node::El(choice.clone()), Node::El(fallback.clone())] };
+        let fallback = ac.child("mc:Fallback").map(|f| run_content_fallback(f).map_or(Cow::Borrowed(f), Cow::Owned));
+        let kids = std::iter::once(choice.clone()).chain(fallback.as_deref().cloned()).map(Node::El).collect();
+        let kept = El { name: "mc:AlternateContent".into(), attrs: Vec::new(), kids };
         let source = self.keep_embedded(&kept, rels, &[])?;
-        let picture = fallback.child("w:drawing").and_then(|d| self.read_drawing(sc, d, rels));
+        let fallback = fallback.as_deref();
+        let picture = fallback.and_then(|f| f.child("w:drawing")).and_then(|d| self.read_drawing(sc, d, rels));
         let Some(InlineObject::Image { media, w, h, alt, float, .. }) = picture else {
             return self.chartex_placeholder(choice, fallback, rels, source);
         };
@@ -220,13 +225,12 @@ impl Reader<'_> {
     }
 
     /// An Office 2016 chart whose fallback holds no picture (only text, say "Chart not
-    /// available"): a placeholder of the chart's own size (the `wp:extent` of its `mc:Choice`),
-    /// so the page breaks where they do with the chart drawn. The fallback is written back as it
-    /// was. `None` when the fallback has a picture or another drawing (read as before), or
-    /// holds runs or paragraphs, which a writer can't put inside the run that holds the object.
-    fn chartex_placeholder(&mut self, choice: &El, fallback: &El, rels: &Rels, source: Arc<Embedded>) -> Option<InlineObject> {
-        const RUN_CONTENT: [&str; 6] = ["w:t", "w:tab", "w:br", "w:cr", "w:noBreakHyphen", "w:softHyphen"];
-        if fallback.find("a:graphic").is_some() || !fallback.els().all(|e| RUN_CONTENT.contains(&e.name.as_str())) {
+    /// available", or nothing at all): a placeholder of the chart's own size (the `wp:extent` of
+    /// its `mc:Choice`), so the page breaks where they do with the chart drawn. The fallback is
+    /// written back as it was. `None` when the fallback has a picture or another drawing (read as
+    /// before), or holds paragraphs, which a writer can't put inside the run that holds the object.
+    fn chartex_placeholder(&mut self, choice: &El, fallback: Option<&El>, rels: &Rels, source: Arc<Embedded>) -> Option<InlineObject> {
+        if fallback.is_some_and(|f| f.find("a:graphic").is_some() || !f.els().all(|e| RUN_CONTENT.contains(&e.name.as_str()))) {
             return None;
         }
         let Frame { c, w, h, alt, mut float, .. } = drawing_frame(choice.child("w:drawing")?, self.file_orders)?;
@@ -738,6 +742,29 @@ fn drawing_frame(d: &El, file_orders: craft_wordmodel::para::FileOrders) -> Opti
         }
     }
     Some(Frame { c, anchored, w, h, alt, float })
+}
+
+/// What a text-only fallback may hold: the content of a run (ECMA-376 §17.3.3).
+const RUN_CONTENT: [&str; 6] = ["w:t", "w:tab", "w:br", "w:cr", "w:noBreakHyphen", "w:softHyphen"];
+
+/// A chart's fallback of runs that hold only text, as that text alone: the chart is written in a
+/// run of its own, where another run can't go. The runs' formatting is not kept. `None` when the
+/// fallback holds no run, or anything other than text.
+fn run_content_fallback(fallback: &El) -> Option<El> {
+    let (mut kids, mut runs) = (Vec::new(), false);
+    for k in fallback.els() {
+        let content: Vec<&El> = if k.name == "w:r" {
+            runs = true;
+            k.els().filter(|c| c.name != "w:rPr").collect()
+        } else {
+            vec![k]
+        };
+        if !content.iter().all(|c| RUN_CONTENT.contains(&c.name.as_str())) {
+            return None;
+        }
+        kids.extend(content.into_iter().map(|c| Node::El(c.clone())));
+    }
+    runs.then(|| El { name: fallback.name.clone(), attrs: fallback.attrs.clone(), kids })
 }
 
 /// The `mc:Choice` holding an Office 2016 chart (`cx:chart`) in an `mc:AlternateContent`.
