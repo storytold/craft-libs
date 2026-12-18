@@ -53,6 +53,11 @@ pub(crate) struct Spec<'a> {
     pub app_id: &'a str,
     /// The X11 window type (`_NET_WM_WINDOW_TYPE`) the window carries; other platforms ignore it.
     pub x11_type: X11WindowType,
+    /// The viewport whose window owns this one on Windows: the window stays above it, minimizes with it and has no
+    /// taskbar or Alt-Tab entry of its own. Other platforms ignore it.
+    pub owner: Option<ViewportId>,
+    /// Whether the OS refuses input to the owner while the window is open, as under a modal dialog (Windows only).
+    pub modal: bool,
 }
 
 /// Opens (or keeps) the OS viewport `id` and runs `body` once for each pass the viewport gets in this call; `None`
@@ -67,6 +72,9 @@ pub(crate) fn show_immediate<T>(ctx: &Context, id: ViewportId, spec: &Spec<'_>, 
         .with_window_level(spec.level);
     if let Some((maximized, fullscreen)) = spec.window_state {
         builder = builder.with_maximized(maximized).with_fullscreen(fullscreen);
+    }
+    if let Some(owner) = spec.owner {
+        builder = builder.with_owner(owner).with_modal(spec.modal);
     }
     if spec.x11_type != X11WindowType::Normal {
         builder = builder.with_window_type(spec.x11_type);

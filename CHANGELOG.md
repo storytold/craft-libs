@@ -4,6 +4,13 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a dialog's OS window is owned by the window it was opened from
+
+- A dialog shown in its own OS window names the viewport it was opened from as its owner (egui
+  `ViewportBuilder::with_owner`), and an app-modal one asks for `with_modal`. On Windows the dialog stays
+  above that window, minimizes with it and has no taskbar or Alt-Tab entry of its own, and an app-modal
+  dialog disables the window while it is shown. Other platforms are unchanged.
+
 ### craft-draw: a placement menu for Free Transform, and a menu that opens upward
 
 - New `TransformSession::placement_menu` and `has_placement_menu`, off by default, so existing sessions keep the mode
