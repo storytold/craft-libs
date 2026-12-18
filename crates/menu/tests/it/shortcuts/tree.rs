@@ -230,3 +230,21 @@ fn delete_follows_the_row_the_selection_fell_back_to() {
     rig.press(Modifiers::NONE, Key::Delete);
     assert_eq!(rig.bindings("file.save"), vec!["F2".to_owned()], "Delete removed the first row's shortcut, the one selected");
 }
+
+/// A menu collapsed while a search is typed opens again when a command inside it is selected.
+#[trial]
+fn selecting_a_command_reopens_a_menu_collapsed_during_a_search() {
+    let mut rig = tree_rig();
+    let field = rig.find("Search:");
+    rig.fixture.click(&field);
+    rig.fixture.type_text("bring");
+    rig.fixture.idle(2);
+    assert!(rows(&rig).iter().any(|row| row.starts_with("Bring to Front")), "the hit shows: {:?}", rows(&rig));
+    rig.fixture.click(&rig.named("Object", Role::HEADING));
+    rig.fixture.settle();
+    assert!(!rows(&rig).iter().any(|row| row.starts_with("Bring to Front")), "the user collapsed Object");
+    rig.shared.borrow_mut().state.select(&CommandRef::from("object.front"));
+    rig.pass();
+    rig.fixture.settle();
+    assert!(rows(&rig).iter().any(|row| row.starts_with("Bring to Front")), "the selected row shows again: {:?}", rows(&rig));
+}

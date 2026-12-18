@@ -581,7 +581,10 @@ impl DialogState {
     fn open_menus_over(&mut self, env: &Env, command: &CommandRef) {
         let path = env.keymap.bindable(command).and_then(|b| b.paths.first()).cloned().unwrap_or_default();
         for depth in 1..path.len() {
-            self.tree_open.insert(rows::tree_key(&path[..depth]));
+            // While a search is typed, `collapsed` decides a menu's state, else `tree_open`: open it in both.
+            let key = rows::tree_key(&path[..depth]);
+            self.collapsed.remove(&key);
+            self.tree_open.insert(key);
         }
     }
 
