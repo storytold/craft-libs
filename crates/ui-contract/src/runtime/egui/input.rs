@@ -940,6 +940,17 @@ pub(crate) fn wheel_before_press(ctx: &Context) -> bool {
     })
 }
 
+/// Whether the pass's first primary release arrived before its first wheel, zoom or rotation event; `false` when the
+/// pass has no such release or no such event.
+pub(crate) fn release_before_wheel(ctx: &Context) -> bool {
+    ctx.input(|input| {
+        let all = input.raw.events.as_slice();
+        let release = all.iter().position(|event| matches!(event, Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. }));
+        let wheel = all.iter().position(|event| matches!(event, Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_)));
+        release.zip(wheel).is_some_and(|(release, wheel)| release < wheel)
+    })
+}
+
 /// The modifiers held at any point of the pass: those held at its end and those each key, button, wheel and
 /// modifier event of the pass carries, so a key pressed and released within the pass counts, and an Alt key's press.
 /// `span` narrows the events that count.
