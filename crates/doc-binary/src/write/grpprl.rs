@@ -474,7 +474,9 @@ pub(crate) fn papx(p: &ParaProps, ctx: &dyn ParaCtx) -> Grpprl {
             // [MS-DOC] sprmPJc: 9 is thaiDistribute; Word has no value for Khmer Justify.
             Align::ThaiDistribute | Align::KhmerJustify => 9,
         };
-        g.u8(P_JC80, jc);
+        // sprmPJc80 takes 0 to 5 only: 9 falls back to 3, both edges at a low compression ratio, which
+        // is what sprmPJc 9 means outside Thai text. sprmPJc comes after it and wins.
+        g.u8(P_JC80, if jc == 9 { 3 } else { jc });
         g.u8(P_JC, jc);
     }
     for (v, op80, op) in
@@ -759,5 +761,41 @@ pub(crate) fn nfc(f: NumFormat) -> u8 {
     match f {
         NumFormat::None => 0xFF,
         f => NumFormat::ALL.iter().position(|x| *x == f).filter(|&i| i <= 0x27).map_or(0, |i| i as u8),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoLists;
+    impl ParaCtx for NoLists {
+        fn lfo(&self, _: u32) -> u16 {
+            0
+        }
+    }
+
+    /// The operand of the first `op` in `g` (op, then a one-byte operand, as `papx` writes the jc sprms).
+    fn jc_of(g: &Grpprl, op: u16) -> Option<u8> {
+        let want = op.to_le_bytes();
+        g.0.windows(3).find(|w| w[..2] == want).map(|w| w[2])
+    }
+
+    /// [MS-DOC] sprmPJc80 takes 0 to 5 only, so Thai Distributed and Khmer Justify write 3 there
+    /// (both edges, low compression: what sprmPJc 9 means outside Thai) and 9 in sprmPJc, which
+    /// comes after it and wins.
+    #[test]
+    fn thai_distributed_writes_a_valid_jc80_and_nine_in_jc() {
+        for align in [Align::ThaiDistribute, Align::KhmerJustify] {
+            let g = papx(&ParaProps { align: Some(align), ..Default::default() }, &NoLists);
+            assert_eq!(jc_of(&g, P_JC80), Some(3), "{align:?}");
+            assert_eq!(jc_of(&g, P_JC), Some(9), "{align:?}");
+            let at = |op: u16| g.0.windows(2).position(|w| w == op.to_le_bytes());
+            assert!(at(P_JC80) < at(P_JC), "sprmPJc comes last: {align:?}");
+        }
+        for (align, jc) in [(Align::Left, 0), (Align::Center, 1), (Align::Right, 2), (Align::Justify, 3), (Align::Distribute, 4)] {
+            let g = papx(&ParaProps { align: Some(align), ..Default::default() }, &NoLists);
+            assert_eq!((jc_of(&g, P_JC80), jc_of(&g, P_JC)), (Some(jc), Some(jc)), "{align:?}");
+        }
     }
 }
