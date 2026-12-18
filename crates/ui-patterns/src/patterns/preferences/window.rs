@@ -153,6 +153,10 @@ pub struct PreferencesWindow<'a> {
     /// Draws the window as a dialog layer even where OS windows exist.
     #[prop(flag)]
     embedded: bool,
+    /// If monitor observations are unavailable, opens a first-run window over its owner instead of trusting an
+    /// unverifiable saved position. The default retains the saved position.
+    #[prop(flag)]
+    owner_fallback_without_monitors: bool,
     /// Keeps the window's place and size across runs under `key`.
     #[prop]
     remember: Option<SaveKey>,
@@ -300,6 +304,7 @@ impl<'a> PreferencesWindow<'a> {
             state,
             title: None,
             embedded: false,
+            owner_fallback_without_monitors: false,
             remember: None,
             mode: PreferencesMode::Staged,
             layout: PreferencesLayout::Paged,
@@ -319,6 +324,7 @@ impl<'a> PreferencesWindow<'a> {
             state,
             title,
             embedded,
+            owner_fallback_without_monitors,
             remember,
             mode,
             layout,
@@ -394,7 +400,7 @@ impl<'a> PreferencesWindow<'a> {
         let mut dialog = Dialog::new(title.clone())
             .collection_body()
             .resizable(true)
-            .overlay(|overlay| overlay.size(size).min_size(least))
+            .overlay(|overlay| overlay.size(size).min_size(least).owner_fallback_without_monitors(owner_fallback_without_monitors && !embedded))
             .close_on_enter(can_ok)
             .escape_keeps_typing(escape_keeps_typing)
             .on_pick(|button, cx| match button.part() {

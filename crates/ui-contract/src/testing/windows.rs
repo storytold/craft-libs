@@ -75,6 +75,49 @@ fn a_dialog_opens_on_its_owners_monitor() {
 
 #[cfg(feature = "suite")]
 #[crate::testing::trial]
+fn a_first_open_dialog_can_opt_into_owner_fallback_without_losing_saved_size() {
+    use craft_behavior::monitor::{Monitor, MonitorKey};
+    use craft_behavior::placement::{Defaults, Placement};
+    use egui::{Rect, pos2, vec2};
+
+    let mut saved = Placement::new([640.0, 480.0], 1.0);
+    saved.position_px = Some([24_000, -1_200]);
+    saved.maximized = true;
+    let defaults = Defaults::new([640.0, 480.0], [200.0, 120.0]);
+
+    let default = crate::runtime::windows::place_first_open_geometry(&saved, &[], &defaults, false);
+    assert_eq!(default.position_px, saved.position_px, "no monitor observation alone does not invalidate a saved position");
+    assert_eq!(default.normal.size, saved.normal.size);
+    assert!(default.maximized);
+
+    let opted_in = crate::runtime::windows::place_first_open_geometry(&saved, &[], &defaults, true);
+    assert_eq!(opted_in.position_px, None, "an opted-in dialog leaves placement to the owner fallback");
+    assert_eq!(opted_in.normal.size, saved.normal.size);
+    assert!(opted_in.maximized);
+
+    let mut visible_saved = saved.clone();
+    visible_saved.position_px = Some([500, 400]);
+    let monitor = Monitor::new(MonitorKey::new("display", [1920, 1080]), [0, 0], [1920, 1080], 1.0);
+    let visible = crate::runtime::windows::place_first_open_geometry(&visible_saved, &[monitor], &defaults, true);
+    assert_eq!(visible.position_px, visible_saved.position_px, "a known visible placement remains intact");
+
+    let owner = Rect::from_min_size(pos2(100.0, 80.0), vec2(900.0, 700.0));
+    let centered = crate::runtime::windows::dialog_position(
+        Some(owner),
+        None,
+        Some(vec2(640.0, 480.0)),
+        opted_in.position_px.map(|p| pos2(p[0] as f32, p[1] as f32)),
+    );
+    assert_eq!(centered, Some(pos2(230.0, 190.0)), "known owner facts provide a first-open fallback without monitor facts");
+    assert_eq!(
+        crate::runtime::windows::dialog_position(None, None, Some(vec2(640.0, 480.0)), None),
+        None,
+        "without owner facts, leave placement to the OS"
+    );
+}
+
+#[cfg(feature = "suite")]
+#[crate::testing::trial]
 fn a_saved_dialog_that_reopens_past_its_display_edge_moves_back_onto_it() {
     use egui::{Rect, pos2, vec2};
 

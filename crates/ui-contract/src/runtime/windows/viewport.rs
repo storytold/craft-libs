@@ -41,6 +41,9 @@ pub(crate) struct ViewportOpen<'a> {
     pub fits_opener: bool,
     /// Whether the window holds an app-modal layer, which lowers the palettes: the window appears once they are.
     pub app_modal: bool,
+    /// Whether a first-open saved position is discarded when monitor observations are unavailable, leaving dialog
+    /// placement to its owner-relative fallback.
+    pub owner_fallback_without_monitors: bool,
 }
 
 /// Opens the OS viewport of a mount and runs `body` once for each pass it gets: with the saved placement, the OS
@@ -511,6 +514,7 @@ pub(crate) fn show_popup(ctx: &Context, open: &PopupOpen<'_>, body: impl FnMut(&
         moved_by_app: false,
         fits_opener: false,
         app_modal: false,
+        owner_fallback_without_monitors: false,
     };
     show_viewport(ctx, &mount, body);
 }
@@ -606,7 +610,7 @@ fn saved_geometry(ctx: &Context, open: &ViewportOpen<'_>, opened: bool) -> Optio
         let mut saved = saved;
         saved.normal.size = size.into();
         let defaults = Defaults::new(saved.normal.size, min).with_no_position(!positions);
-        place(Some(&saved), &monitors(ctx), None, &defaults)
+        place_first_open_geometry(&saved, &monitors(ctx), &defaults, open.owner_fallback_without_monitors)
     };
     let pos = placement.position().filter(|_| positions).map(|pos| Pos2::from(pos) / zoom);
     Some((Vec2::from(placement.normal.size) / zoom, pos, placement.maximized, placement.scale))
@@ -683,6 +687,19 @@ fn fitted_to_a_monitor(size: Vec2, min: Option<Vec2>, facts: &viewports::Facts, 
     let room = areas.max_by(|a, b| (a.x * a.y).total_cmp(&(b.x * b.y)))?;
     let min = min.unwrap_or(Vec2::splat(1.0));
     Some(size.min(room).max(min.min(room)).max(Vec2::splat(1.0)))
+}
+
+/// Fits saved geometry before a viewport opens. A caller may discard an unverifiable position when no monitors were
+/// observed, leaving placement to the dialog's owner-relative fallback (or the OS when owner facts are unavailable).
+/// Keep its saved size and state. Existing open viewports bypass this helper and retain their live geometry.
+pub(crate) fn place_first_open_geometry(
+    saved: &Placement,
+    monitors: &[Monitor],
+    defaults: &Defaults,
+    owner_fallback_without_monitors: bool,
+) -> Placement {
+    let defaults = defaults.clone().with_no_position(defaults.no_position || (owner_fallback_without_monitors && monitors.is_empty()));
+    place(Some(saved), monitors, None, &defaults)
 }
 
 /// Whether the OS asked the viewport of container `id` to close in this root frame; once.
