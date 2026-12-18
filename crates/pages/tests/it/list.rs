@@ -1,6 +1,7 @@
-//! `PageList`: with a document, a rename left open and the scroll position do not carry over to another document.
+//! `PageList`: with a document, a rename left open and the scroll position do not carry over to another document;
+//! Select All keeps the clicked row and can be left to the app.
 
-use craft_behavior::Selection;
+use craft_behavior::{Selection, SelectionChange};
 use craft_pages::ui::{PageList, PageListEvent, PageListRow};
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Vec2};
@@ -103,4 +104,36 @@ fn the_scroll_position_does_not_carry_over_to_another_document() {
     rig.document.set(1);
     rig.fixture.idle(3);
     assert!(shown(&rig, "Page 1"), "the second document's list shows its first row");
+}
+
+/// Select All with the list focused picks every row and keeps the clicked row as the lead (the last key of `Set`), so
+/// the app keeps it active; with `select_all` off the list leaves Select All to the app and reports no change.
+#[trial]
+fn select_all_keeps_the_clicked_row_and_can_be_left_to_the_app() {
+    for takes in [true, false] {
+        let seen: Seen = Rc::default();
+        let sink = Rc::clone(&seen);
+        let rows: Vec<PageListRow> = ["Cover", "Spread", "Back"].into_iter().map(PageListRow::new).collect();
+        let picked = RefCell::new(Selection::single(0_usize));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut picked = picked.borrow_mut();
+            let out = PageList::new("Artboards", &rows, &mut picked, 0).select_all(takes).show(ui);
+            sink.borrow_mut().extend(out.events);
+        });
+        fixture.room(PANEL);
+        fixture.settle();
+        let spread = fixture.by_label("Spread").expect("the second row shows");
+        fixture.click(&spread);
+        fixture.idle(2);
+        seen.borrow_mut().clear();
+        fixture.key(Key::A, Modifiers::COMMAND);
+        fixture.idle(2);
+        let changes: Vec<_> =
+            seen.borrow().iter().filter_map(|event| if let PageListEvent::Selection(change) = event { Some(change.clone()) } else { None }).collect();
+        if takes {
+            assert_eq!(changes, [SelectionChange::Set(vec![0, 2, 1])], "every row, the clicked one last as the lead");
+        } else {
+            assert!(changes.is_empty(), "the list leaves Select All to the app: {changes:?}");
+        }
+    }
 }

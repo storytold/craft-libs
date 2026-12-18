@@ -146,6 +146,13 @@ macro_rules! layout_component {
                 self
             }
 
+            /// Shows the children through `transform` on a layer of their own: a picture of an interface shown
+            /// zoomed. They lay out in the container's rect and are scaled about its top start.
+            pub fn transform(mut self, transform: craft_behavior::CanvasTransform) -> Self {
+                self.props = self.props.transform(transform);
+                self
+            }
+
             /// Indents the children `levels` steps of `space.pad.regular` from the start edge: a row of a tree drawn
             /// as plain rows.
             pub fn indent(mut self, levels: u8) -> Self {

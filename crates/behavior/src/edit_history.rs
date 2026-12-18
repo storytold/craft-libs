@@ -155,6 +155,11 @@ impl<T: Value> EditHistory<T> {
         !self.undo.is_empty()
     }
 
+    /// The value an undo would restore: the value before the latest step.
+    pub fn undo_value(&self) -> Option<&T> {
+        self.undo.last().map(|entry| &entry.value)
+    }
+
     /// A redo would change something.
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()

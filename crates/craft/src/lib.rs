@@ -285,6 +285,8 @@ pub use craft_naming as naming;
 pub use craft_nest as nest;
 #[cfg(feature = "nightly")]
 pub use craft_nightly as nightly;
+#[cfg(feature = "objects")]
+pub use craft_objects as objects;
 #[cfg(feature = "odf")]
 pub use craft_odf as odf;
 #[cfg(feature = "ods")]
@@ -428,6 +430,8 @@ pub use craft_texture as texture;
 #[cfg(feature = "tga")]
 pub use craft_tga as tga;
 pub use craft_theme as theme;
+#[cfg(feature = "theme-automation")]
+pub use craft_theme_automation as theme_automation;
 #[cfg(feature = "theme-editor")]
 pub use craft_theme_editor as theme_editor;
 #[cfg(feature = "theme-store")]

@@ -5698,7 +5698,7 @@ fn files_over_a_root_menu_above_a_palette_paint_its_drop_mark() {
     let bed = MenuUnderPalette::open();
     bed.windows.root_env(RootEnv::default().motion(craft_behavior::MotionMode::Off));
     let window = bed.window();
-    let color = craft_ui::style::rgba_color(craft_ui::runtime::env::Env::of_root(&bed.windows.ctx).tokens.color.accent.solid);
+    let color = craft_ui::style::rgba_color(craft_ui::runtime::env::Env::of_root(&bed.windows.ctx).tokens.color.accent.indicator);
     let marks = |out: &Out, viewport: ViewportId| {
         out.shapes
             .iter()
