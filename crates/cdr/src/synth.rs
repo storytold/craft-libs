@@ -482,18 +482,21 @@ pub fn mcfg(v: V, w: f64, h: f64) -> Node {
     chunk(b"mcfg", b)
 }
 
-/// A style of a [`stlt_body`]: its id, its parent's id, and its fill and outline table entries.
+/// A style of a [`stlt_body`]: its id, its parent's id, its fill and outline table entries, and
+/// an optional indent entry's id and left indent in points (R84).
 #[derive(Clone, Copy, Debug)]
 pub struct Style {
     pub id: u32,
     pub parent: u32,
     pub fill: u32,
     pub outline: u32,
+    pub indent: Option<(u32, f64)>,
 }
 
 /// The body of a `LIST stlt` of `v` (R45): the style count, the fill table (`(entry, fild id)`) and
 /// the outline table (`(entry, outl id)`), the text style tables (each with one record when
-/// `text`), then `styles` as styles of kind 1, and when `text` a style of kind 2 and one of kind 3.
+/// `text`), then `styles` as styles of kind 1 (kind 3 when they name an indent), and when `text`
+/// a style of kind 2 and one of kind 3.
 pub fn stlt_body(v: V, fills: &[(u32, u32)], outlines: &[(u32, u32)], styles: &[Style], text: bool) -> Vec<u8> {
     let version = v.0;
     let u32s = |vals: &[u32]| -> Vec<u8> { vals.iter().flat_map(|x| x.to_le_bytes()).collect() };
@@ -537,15 +540,28 @@ pub fn stlt_body(v: V, fills: &[(u32, u32)], outlines: &[(u32, u32)], styles: &[
             b.extend([0x5a; 16]);
         }
     }
-    // Indents, hyphenation, drop caps, and from version 8.01 one more table.
-    for size in [28, if version >= 1300 { 36 } else { 32 }, 28] {
+    // Indents (R84): preserve the existing record when `text`, then add the supplied entries.
+    let indents: Vec<_> = styles.iter().filter_map(|s| s.indent).collect();
+    b.extend(n.saturating_add(indents.len() as u32).to_le_bytes());
+    if text {
+        b.extend([0x5a; 28]);
+    }
+    for (id, left) in indents {
+        b.extend(u32s(&[id, 0, 0, 0]));
+        b.extend([v.coord(0.0), v.coord(0.0), v.coord(left)].concat());
+    }
+    // Hyphenation, drop caps, and from version 8.01 one more table.
+    for size in [if version >= 1300 { 36 } else { 32 }, 28] {
         b.extend(fixed(size));
     }
     if version >= 801 {
         b.extend(fixed(12));
     }
-    let text_styles = [(2, Style { id: 0x7f02, parent: 0, fill: 0, outline: 0 }), (3, Style { id: 0x7f03, parent: 0x7f02, fill: 0, outline: 0 })];
-    let all = styles.iter().map(|s| (1u32, *s)).chain(text_styles.into_iter().filter(|_| text));
+    let text_styles = [
+        (2, Style { id: 0x7f02, parent: 0, fill: 0, outline: 0, indent: None }),
+        (3, Style { id: 0x7f03, parent: 0x7f02, fill: 0, outline: 0, indent: None }),
+    ];
+    let all = styles.iter().map(|s| (if s.indent.is_some() { 3u32 } else { 1 }, *s)).chain(text_styles.into_iter().filter(|_| text));
     for (kind, s) in all {
         b.extend(u32s(&[kind, s.id, s.parent, 1, 1]));
         if version >= 1200 {
@@ -560,7 +576,7 @@ pub fn stlt_body(v: V, fills: &[(u32, u32)], outlines: &[(u32, u32)], styles: &[
             b.extend(vec![0; if version >= 801 { 20 } else { 16 }]);
         }
         if kind > 2 {
-            b.extend([0; 20]);
+            b.extend(u32s(&[0, 0, s.indent.map_or(0, |(id, _)| id), 0, 0]));
         }
     }
     b
@@ -569,6 +585,271 @@ pub fn stlt_body(v: V, fills: &[(u32, u32)], outlines: &[(u32, u32)], styles: &[
 /// A `LIST stlt` of [`stlt_body`].
 pub fn stlt(v: V, fills: &[(u32, u32)], outlines: &[(u32, u32)], styles: &[Style], text: bool) -> Node {
     Node::Chunk(*b"LIST", [b"stlt".to_vec(), stlt_body(v, fills, outlines, styles, text)].concat())
+}
+
+/// A font entry of a [`stlt_text`] (R84), for the Latin script: its table id, `font` record id,
+/// character set, size in points and style flags. The East Asian and other scripts name record
+/// `font + 100`, character set 0 and heavy italic flags, and from version 10, where the table
+/// holds a size for each script, 1 point.
+#[derive(Clone, Copy, Debug)]
+pub struct FontRow {
+    pub id: u32,
+    pub font: u16,
+    pub charset: u16,
+    pub size: f64,
+    pub style: u32,
+}
+
+/// A text style of a [`stlt_text`] (R45, R84): its id, its parent's, and its fill, font and
+/// alignment table entries.
+#[derive(Clone, Copy, Debug)]
+pub struct TextStyle {
+    pub id: u32,
+    pub parent: u32,
+    pub fill: u32,
+    pub font: u32,
+    pub align: u32,
+}
+
+/// A `LIST stlt` of `v` (7 to 15) whose styles are `styles`, all of kind 2: the fill table
+/// (`(entry, fild id)`), the font table, the alignment table (`(entry, alignment)`) and empty other
+/// tables.
+pub fn stlt_text(v: V, fills: &[(u32, u32)], fonts: &[FontRow], aligns: &[(u32, u32)], styles: &[TextStyle]) -> Node {
+    let version = v.0;
+    let u32s = |vals: &[u32]| -> Vec<u8> { vals.iter().flat_map(|x| x.to_le_bytes()).collect() };
+    // A table without styles is its style count alone.
+    if styles.is_empty() {
+        return Node::Chunk(*b"LIST", [b"stlt".to_vec(), u32s(&[0])].concat());
+    }
+    let mut b = u32s(&[styles.len() as u32, fills.len() as u32]);
+    for (entry, record) in fills {
+        let mut e = u32s(&[*entry, 0, *record]);
+        e.resize(if version >= 1300 { 60 } else { 12 }, 0);
+        b.extend(e);
+    }
+    b.extend(u32s(&[0, fonts.len() as u32]));
+    for f in fonts {
+        let mut e = u32s(&[f.id, 0, 0xffff, 1]);
+        if version >= 1000 {
+            e.extend(u32s(&[0, 0]));
+        }
+        for (font, charset) in [(f.font, f.charset), (f.font + 100, 0), (f.font + 100, 0)] {
+            e.extend(font.to_le_bytes());
+            e.extend(charset.to_le_bytes());
+        }
+        e.extend(v.coord(f.size));
+        if version >= 1000 {
+            e.extend([v.coord(1.0), v.coord(1.0)].concat());
+        }
+        e.extend(u32s(&[f.style, 0x2_0000, 0x2_0000]));
+        b.extend(e);
+    }
+    b.extend(u32s(&[aligns.len() as u32]));
+    for (entry, align) in aligns {
+        b.extend(u32s(&[*entry, 0, *align]));
+    }
+    // Spacings, two tables of fixed records, bullets, indents, hyphenation and drop caps, and from
+    // version 8.01 one more table: none.
+    b.extend(u32s(&[0; 7]));
+    if version >= 801 {
+        b.extend(u32s(&[0]));
+    }
+    for s in styles {
+        b.extend(u32s(&[2, s.id, s.parent, 0, 0, 0, s.fill, 0, s.font, s.align]));
+        b.extend(vec![0; if version >= 801 { 12 } else { 8 }]);
+    }
+    Node::Chunk(*b"LIST", [b"stlt".to_vec(), b].concat())
+}
+
+/// A `font` record of `v` (R85): `id`, `charset`, regular style flags, 10 bytes, then `name` with
+/// a NUL, in UTF-16LE from version 12 and before it one byte a character in the code page of
+/// `charset`. A character that code page lacks is written as `?`.
+pub fn font_record(v: V, id: u16, charset: u16, name: &str) -> Node {
+    let mut b = id.to_le_bytes().to_vec();
+    b.extend(charset.to_le_bytes());
+    b.extend(0x40u32.to_le_bytes());
+    b.extend([0; 10]);
+    if v.0 >= 1200 {
+        b.extend(name.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+    } else {
+        let byte = |c: char| (1..=u8::MAX).find(|&x| crate::text::byte_char(charset, x) == c).unwrap_or(b'?');
+        b.extend(name.chars().map(byte).chain([0]));
+    }
+    chunk(b"font", b)
+}
+
+/// What a character style of a [`TxPara`] sets (R82).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CharStyle {
+    /// A `font` record id and character set.
+    pub font: Option<(u16, u16)>,
+    pub style: Option<u32>,
+    /// Points.
+    pub size: Option<f64>,
+    /// The shifts across and up.
+    pub shift: Option<(i32, i32)>,
+    /// A `fild` record id.
+    pub fill: Option<u32>,
+    /// An `outl` record id.
+    pub outline: Option<u32>,
+}
+
+/// A character of a [`TxPara`]: a byte, or a UTF-16 unit (from version 12).
+#[derive(Clone, Copy, Debug)]
+pub enum TxChar {
+    Byte(u8),
+    Wide(u16),
+}
+
+/// A paragraph of a [`TxText`]: its style id, its character styles, and each character with the
+/// number of its character style.
+#[derive(Clone, Debug)]
+pub struct TxPara {
+    pub style: u32,
+    pub styles: Vec<CharStyle>,
+    pub chars: Vec<(u8, TxChar)>,
+}
+
+/// The text of a [`txsm`] chunk: its frame's id, artistic text (the frame flag set) or paragraph
+/// text, whether its paragraphs are set along a path, whether a version 8 paragraph frame holds
+/// 34 bytes after its fields (as version 8.01 lays it out) rather than 32, and its paragraphs.
+#[derive(Clone, Debug)]
+pub struct TxText {
+    pub frame: u32,
+    pub artistic: bool,
+    pub on_path: bool,
+    pub frame_34: bool,
+    pub paras: Vec<TxPara>,
+}
+
+impl TxPara {
+    /// A paragraph of style `style` with no character styles of its own, holding `text` as bytes.
+    pub fn plain(style: u32, text: &str) -> TxPara {
+        TxPara { style, styles: vec![CharStyle::default()], chars: text.bytes().map(|b| (0, TxChar::Byte(b))).collect() }
+    }
+}
+
+/// The body of a `txsm` chunk of `v` (7 to 15) holding `t` (R81, R82, R83).
+pub fn txsm(v: V, t: &TxText) -> Vec<u8> {
+    let version = v.0;
+    let u32s = |vals: &[u32]| -> Vec<u8> { vals.iter().flat_map(|x| x.to_le_bytes()).collect() };
+    let mut b = u32s(&[if t.artistic { u32::MAX } else { 0 }]);
+    b.extend([0; 32]);
+    if version >= 1500 {
+        b.push(0);
+    }
+    if version < 800 {
+        b.extend(u32s(&[0]));
+    }
+    b.extend(u32s(&[1, t.frame]));
+    b.extend([0; 48]);
+    if version >= 800 {
+        b.extend(u32s(&[0]));
+        if version >= 1500 {
+            b.extend([0; 8]);
+        }
+    }
+    if !t.artistic {
+        b.extend(vec![
+            0;
+            match version {
+                1500.. => 40,
+                1400.. => 36,
+                801.. => 34,
+                800 if t.frame_34 => 34,
+                800 => 32,
+                _ => 36,
+            }
+        ]);
+    } else if version >= 1500 {
+        b.extend([0; 4]);
+    }
+    b.extend(u32s(&[t.paras.len() as u32]));
+    for p in &t.paras {
+        b.extend(u32s(&[p.style]));
+        b.push(0);
+        if version >= 1300 && t.artistic {
+            b.push(0);
+        }
+        b.extend(u32s(&[p.styles.len() as u32]));
+        for (n, s) in p.styles.iter().enumerate() {
+            let count = p.chars.iter().filter(|c| usize::from(c.0) == n).count();
+            b.extend((count as u16).to_le_bytes());
+            let shifted = s.shift.is_some();
+            let flags = [s.font.is_some(), s.style.is_some(), s.size.is_some(), false, shifted, shifted, s.fill.is_some(), s.outline.is_some()]
+                .iter()
+                .enumerate()
+                .fold(0u8, |f, (bit, on)| f | (u8::from(*on) << bit));
+            b.push(flags);
+            if version >= 800 {
+                b.push(0);
+            }
+            if let Some((font, charset)) = s.font {
+                b.extend(font.to_le_bytes());
+                b.extend(charset.to_le_bytes());
+            }
+            if let Some(style) = s.style {
+                b.extend(style.to_le_bytes());
+            }
+            if let Some(size) = s.size {
+                b.extend(v.coord(size));
+            }
+            if let Some((x, y)) = s.shift {
+                b.extend(x.to_le_bytes());
+                b.extend(y.to_le_bytes());
+            }
+            if let Some(fill) = s.fill {
+                b.extend(fill.to_le_bytes());
+                if version >= 1300 {
+                    b.extend([0; 48]);
+                }
+            }
+            if let Some(outline) = s.outline {
+                b.extend(outline.to_le_bytes());
+            }
+        }
+        b.extend(u32s(&[p.chars.len() as u32]));
+        let mut text = Vec::new();
+        for (style, c) in &p.chars {
+            let wide = matches!(c, TxChar::Wide(_));
+            b.extend(u16::from(wide).to_le_bytes());
+            b.extend([style << 1, 0]);
+            if version >= 1200 {
+                b.extend([0; 4]);
+            }
+            match c {
+                TxChar::Byte(x) => text.push(*x),
+                TxChar::Wide(u) => text.extend(u.to_le_bytes()),
+            }
+        }
+        if version >= 1200 {
+            b.extend(u32s(&[text.len() as u32]));
+        }
+        b.extend(text);
+        b.push(u8::from(t.on_path));
+        if t.on_path {
+            b.extend(vec![0; 24 * p.chars.len()]);
+        }
+    }
+    b
+}
+
+/// A text object list of `v` (R6, R22, R81): an object of `kind` (4 artistic, 6 paragraph) with
+/// `args` and `matrix`, and its `txsm` chunk holding `t`.
+pub fn text_object(v: V, kind: u32, args: &[(u32, Vec<u8>)], matrix: Option<[f64; 6]>, t: &TxText) -> Node {
+    match object(v, kind, args, matrix) {
+        Node::List(form, mut kids) => {
+            kids.push(chunk(b"txsm", txsm(v, t)));
+            Node::List(form, kids)
+        }
+        other => other,
+    }
+}
+
+/// The coordinates argument (30) of a paragraph text's frame of `w` × `h` points (R81): 4 bytes,
+/// then the width and height.
+pub fn frame_arg(v: V, w: f64, h: f64) -> (u32, Vec<u8>) {
+    (30, [vec![0; 4], v.coord(w), v.coord(h)].concat())
 }
 
 /// A `LIST clpt` of clipped groups (R46): each a `LIST grp ` with its `spnd` id, then its objects.
@@ -756,7 +1037,7 @@ pub fn feature_sample(version: u16, compress: bool) -> Vec<u8> {
                     chunk(b"outl", named),
                 ],
             ),
-            stlt(v, &[(0x100, 1)], &[(0x200, 2)], &[Style { id: 0x10, parent: 0, fill: 0x100, outline: 0x200 }], true),
+            stlt(v, &[(0x100, 1)], &[(0x200, 2)], &[Style { id: 0x10, parent: 0, fill: 0x100, outline: 0x200, indent: None }], true),
             clpt(vec![(7, clipped)]),
         ],
     );

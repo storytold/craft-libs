@@ -44,7 +44,23 @@ fn one_layer(objects: Vec<Object>) -> Drawing {
         master: Vec::new(),
         guides: Vec::new(),
         warnings: Vec::new(),
+        left_out: Default::default(),
     }
+}
+
+/// Text is refused, inside a group too.
+#[test]
+fn text_is_refused() {
+    let text = craft_cdr::model::Text {
+        frame: Some((100.0, 50.0)),
+        matrix: Matrix::IDENTITY,
+        paragraphs: Vec::new(),
+        opacity: 1.0,
+        blend: Blend::Normal,
+        flags: Flags::default(),
+    };
+    let grouped = Object::Group { objects: vec![rect(1000, 1000, None), Object::Text(Box::new(text))], flags: Flags::default() };
+    assert_eq!(write(&one_layer(vec![grouped]), Limits::default()), Err(Error::Unwritable("text")));
 }
 
 /// A drawing with every kind of thing the writer writes.
@@ -119,6 +135,7 @@ fn everything() -> Drawing {
         master: vec![desktop],
         guides: vec![Guideline { at: pt(254_000, 0), angle: 90.0, hidden: false }],
         warnings: Vec::new(),
+        left_out: Default::default(),
     }
 }
 
@@ -188,6 +205,8 @@ fn rounded(mut d: Drawing) -> Drawing {
         match o {
             Object::Shape(s) => rs(s),
             Object::Image(_) => {}
+            // The writer refuses text.
+            Object::Text(_) => {}
             Object::Group { objects, .. } => stack.extend(objects.iter_mut()),
             Object::Clip { container, objects } => {
                 rs(container);
@@ -215,6 +234,7 @@ fn as_read(d: Drawing) -> Drawing {
         let shape = match o {
             Object::Shape(s) => s,
             Object::Image(_) => continue,
+            Object::Text(_) => continue,
             Object::Group { objects, .. } => {
                 stack.extend(objects.iter_mut());
                 continue;

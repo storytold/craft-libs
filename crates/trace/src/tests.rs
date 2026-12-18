@@ -1000,6 +1000,7 @@ fn all_presets_trace_a_colour_image() {
     }
 }
 
+// time-bound: allow(a release-mode benchmark of the trace's wall-clock time, run by hand with --ignored)
 #[test]
 #[ignore = "timing; run with --release --ignored"]
 fn timing_1000x1000_bw_under_300ms() {

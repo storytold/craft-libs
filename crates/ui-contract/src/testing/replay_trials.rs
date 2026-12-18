@@ -226,7 +226,7 @@ fn a_replayed_member_stacks_above_the_members_before_it() {
     let arena = ArenaId::new(fixture::named_id("arena"));
     let [before, cover, child] = [fixture::named_id("before"), fixture::named_id("cover"), fixture::named_id("child")];
     let rect = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::splat(40.0));
-    let spec = |id, rect| MemberSpec { id, rect, sense: Sense::HOVER | Sense::CLICK, parts: &[], enabled: true };
+    let spec = |id, rect| MemberSpec { id, rect, sense: Sense::HOVER | Sense::CLICK, parts: &[], enabled: true, canvas_control: false };
     let mut recorded = None;
     frames.frame(Vec::new(), |ui| {
         let ctx = ui.ctx().clone();
@@ -302,4 +302,46 @@ fn recorded_icon_texture_survives_cache_eviction_until_the_record_drops() {
         drop(record);
         assert!(ctx.tex_manager().read().meta(id).is_none());
     });
+}
+
+/// A recorded packed icon keeps its shared atlas page alive and un-restarted across same-frame page pressure and
+/// `TextureCache::clear`, until its paint record drops.
+#[trial]
+fn recorded_packed_icon_survives_page_restart_and_cache_clear_until_record_drops() {
+    use crate::primitives::TextureCache;
+    use egui::{Color32, ColorImage};
+
+    let mut frames = Frames::new();
+    let mut record = None;
+    let mut packed = None;
+    frames.frame(Vec::new(), |ui| {
+        let ctx = ui.ctx();
+        replay::open(ctx);
+        let tex = TextureCache::packed_if(ctx, "recorded-packed", || Some(ColorImage::filled([256, 256], Color32::from_gray(64)))).expect("packed");
+        packed = Some(tex);
+        record = Some(replay::close(ctx, fixture::layer_of(ui)));
+        // Fill the remaining atlas pages (256px fills one 512px page once PAGE_GAP=2 is added).
+        for idx in 1..4 {
+            let _ = TextureCache::packed_if(ctx, ("fill", idx), || Some(ColorImage::filled([256, 256], Color32::from_gray(128))));
+        }
+    });
+    let tex = packed.expect("packed texture");
+    let record = record.expect("record");
+
+    // Advance so the leased page's `seen < frame`, then allocate a new icon before any replay runs.
+    // The leased page must not be restarted in-place, and `TextureCache::clear` must keep its texture alive.
+    frames.idle(1, |_| {});
+    frames.frame(Vec::new(), |ui| {
+        let ctx = ui.ctx();
+        let overflow =
+            TextureCache::packed_if(ctx, "live-early", || Some(ColorImage::filled([256, 256], Color32::from_gray(192)))).expect("overflow");
+        assert_ne!(overflow.id, tex.id, "live upload must not overwrite the leased atlas page");
+        assert!(ctx.tex_manager().read().meta(tex.id).is_some(), "recorded packed page texture remains alive");
+
+        TextureCache::clear(ctx);
+        assert!(ctx.tex_manager().read().meta(tex.id).is_some(), "recorded packed page survives TextureCache::clear");
+    });
+
+    drop(record);
+    assert!(frames.ctx.tex_manager().read().meta(tex.id).is_none(), "dropping the record frees the packed page texture");
 }
