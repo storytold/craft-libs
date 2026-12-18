@@ -57,6 +57,10 @@ const UNICODE_WITHOUT_EURO: &[(u16, u16)] = &[
 /// Macintosh Roman (1, 0) mappings: the old raw symbolic path reads these directly.
 const MAC_ROMAN: &[(u8, u8)] = &[(0x80, ADIERESIS as u8), (0x8E, EACUTE as u8), (0x92, IACUTE as u8), (0xE9, EGRAVE as u8)];
 
+/// Macintosh Roman (1, 0) mappings that also map 0xDB (Mac OS Roman Euro) to the Euro glyph.
+const MAC_ROMAN_WITH_EURO: &[(u8, u8)] =
+    &[(0x80, ADIERESIS as u8), (0x8E, EACUTE as u8), (0x92, IACUTE as u8), (0xE9, EGRAVE as u8), (0xDB, EURO as u8)];
+
 /// The glyph ids drawn, in order.
 #[derive(Default)]
 struct Glyphs(Vec<u32>);
@@ -367,13 +371,16 @@ fn case5_symbolic_without_unicode_cmap_keeps_raw_cmap_path() {
 }
 
 /// Ca 6: Flags 4 + `/WinAnsiEncoding` + Unicode (3, 1) with one glyph (Euro) missing from the
-/// Unicode subtable: named lookup fails, and the code cleanly falls back to the old raw cmap
-/// path (MacRoman 0x80 = Adieresis) instead of drawing `.notdef`.
+/// Unicode subtable, while Macintosh (1, 0) maps both 0x80 (raw -> Adieresis) and 0xDB
+/// (MacRoman Euro -> Euro). The named lookup is limited to the Unicode cmap, so it fails and
+/// the code falls back to the old raw cmap path (0x80 -> Adieresis), not `.map_name`'s
+/// Macintosh fallback (0xDB -> Euro) and not `.notdef`.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn case6_symbolic_missing_unicode_glyph_falls_back_to_raw_cmap() {
-    let face = synthetic_font(None, Some(UNICODE_WITHOUT_EURO), Some(MAC_ROMAN));
+    let face = synthetic_font(None, Some(UNICODE_WITHOUT_EURO), Some(MAC_ROMAN_WITH_EURO));
     let actual = glyphs(&face, 4, "/WinAnsiEncoding", 0x80);
     assert_eq!(actual, glyph_ids(&[ADIERESIS]), "a missing Unicode glyph falls back to the raw (1, 0) path");
+    assert_ne!(actual, glyph_ids(&[EURO]), "0x80 must not resolve through the Macintosh 0xDB Euro entry");
     assert_ne!(actual, glyph_ids(&[NOTDEF]), "the fallback must not draw .notdef instead");
 }

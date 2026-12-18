@@ -554,7 +554,8 @@ impl EmbeddedKind {
             // PdfCraft patch (#10341).
             // What: a symbolic TrueType font with a named WinAnsi/MacRoman encoding, no
             // `/Differences`, no (3, 0) Symbol subtable and a Unicode cmap tries the encoding's
-            // glyph name through the Unicode cmap before the raw symbolic cmap path.
+            // glyph name as Unicode in the Unicode cmap only before the raw symbolic cmap path
+            // (no Macintosh cmap or post-table fallback).
             // Why: administrative forms mark ArialMT as Symbolic while still declaring
             // `/WinAnsiEncoding`; raw MacRoman reads turned 0x80/0x92/0xE9 into Adieresis/iacute/
             // Egrave instead of Euro/quoteright/eacute. Fonts with `/Differences` (#2980) and
@@ -562,9 +563,12 @@ impl EmbeddedKind {
             if self.symbolic_latin_encoding
                 && let Some(lookup) = self.code_to_name(code)
                 && lookup != ".notdef"
+                && let Some(unicode) = glyph_names::get(lookup)
+                    .and_then(|name| name.chars().next())
+                    .or_else(|| unicode_from_name(lookup))
             {
                 glyph = self
-                    .map_name(lookup)
+                    .map_unicode_in_cmap(unicode)
                     .filter(|glyph| *glyph != GlyphId::NOTDEF);
             }
 
