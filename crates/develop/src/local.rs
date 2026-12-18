@@ -1003,6 +1003,82 @@ mod tests {
         );
     }
 
+    #[test]
+    fn borrowed_views_match_independent_references_and_validate_shape() {
+        assert!(PlaneRef::new(4, 3, &[0.0; 11]).is_none());
+        assert!(PlaneRef::new(usize::MAX, 2, &[]).is_none());
+        let data: Vec<f32> = (0..17 * 13).map(|i| ((i * 19 + 7) % 41) as f32 / 13.0 - 1.2).collect();
+        let crop = PlaneRef::new(17, 13, &data).expect("packed 17x13 slice");
+
+        // Independent clamped 1D box blur helper (3 passes matching box_radii(2.1)).
+        let box_blur = |src: &[f32], w: usize, h: usize, sigma: f32| -> Vec<f32> {
+            let mut cur = src.to_vec();
+            for r in crate::raster::blur::box_radii(sigma) {
+                if r == 0 {
+                    continue;
+                }
+                let mut horiz = vec![0.0f32; w * h];
+                let inv = 1.0 / (2 * r + 1) as f32;
+                for y in 0..h {
+                    for x in 0..w {
+                        let sum: f32 = (-(r as isize)..=r as isize).map(|dx| cur[y * w + (x as isize + dx).clamp(0, w as isize - 1) as usize]).sum();
+                        horiz[y * w + x] = sum * inv;
+                    }
+                }
+                for y in 0..h {
+                    for x in 0..w {
+                        let sum: f32 =
+                            (-(r as isize)..=r as isize).map(|dy| horiz[(y as isize + dy).clamp(0, h as isize - 1) as usize * w + x]).sum();
+                        cur[y * w + x] = sum * inv;
+                    }
+                }
+            }
+            cur
+        };
+
+        let blurred = crate::raster::blur::gaussian_view(crop, 2.1);
+        let ref_blur = box_blur(&data, 17, 13, 2.1);
+        for (a, b) in blurred.data.iter().zip(&ref_blur) {
+            assert!((a - b).abs() < 1e-5, "gaussian_view mismatch: {a} vs {b}");
+        }
+
+        // Independent guided filter reference: a = (E[I^2] - E[I]^2) / (var + eps), b = E[I] - a*E[I].
+        let eps = 0.01f32;
+        let sq: Vec<f32> = data.iter().map(|&v| v * v).collect();
+        let mean_i = box_blur(&data, 17, 13, 2.1);
+        let mean_ii = box_blur(&sq, 17, 13, 2.1);
+        let a_ref: Vec<f32> = mean_i
+            .iter()
+            .zip(&mean_ii)
+            .map(|(&m, &m2)| {
+                let var = (m2 - m * m).max(0.0);
+                var / (var + eps)
+            })
+            .collect();
+        let b_ref: Vec<f32> = mean_i.iter().zip(&a_ref).map(|(&m, &a)| m - a * m).collect();
+        let ma = box_blur(&a_ref, 17, 13, 2.1);
+        let mb = box_blur(&b_ref, 17, 13, 2.1);
+        let got_guided = guided_view(crop, 2.1, eps);
+        for (i, &g) in got_guided.data.iter().enumerate() {
+            let want = ma[i] * data[i] + mb[i];
+            assert!((g - want).abs() < 1e-5, "guided_view mismatch at {i}: {g} vs {want}");
+        }
+
+        // Independent airlight reference: sorted 99.5th percentile of strided samples, floored at 0.05.
+        let mut samples: Vec<f32> = data.iter().step_by(AIRLIGHT_STEP).copied().collect();
+        samples.sort_by(f32::total_cmp);
+        let k = ((samples.len() as f32 * 0.995) as usize).min(samples.len() - 1);
+        assert_eq!(airlight_view(crop).to_bits(), samples[k].max(0.05).to_bits());
+
+        // Constant-field invariance for resize_view and tone_base_view.
+        let flat = vec![0.42f32; 17 * 13];
+        let flat_view = PlaneRef::new(17, 13, &flat).expect("packed flat");
+        let resized = crate::raster::resample::resize_view(flat_view, 9, 7, crate::raster::resample::Filter::Bilinear);
+        assert!(resized.data.iter().all(|&v| (v - 0.42).abs() < 1e-6));
+        let base = tone_base_view(flat_view, 7.5, 2, true);
+        assert!(base.data.iter().all(|&v| (v - 0.42).abs() < 1e-5));
+    }
+
     /// Edits saved under V1 to V5 keep main's colour noise reduction (blurred chromaticity); V6 gets
     /// the joint method of `nrc_joint`.
     #[test]
