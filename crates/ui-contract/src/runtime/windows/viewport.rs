@@ -218,6 +218,9 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
             });
         }
         body(ui);
+        if spec.kind == WindowKind::Tool {
+            give_keys_back_after_click(&ctx, viewport);
+        }
         if chrome == WindowChrome::Integrated && os == Os::Windows {
             route_hit_test(&ctx, viewport);
             keep_borderless(&ctx, viewport);
@@ -412,6 +415,31 @@ pub(crate) fn take_pending_focus_return(ctx: &Context, viewport: ViewportId, fac
     });
     if let Some((_, from, _)) = pending.filter(|(_, _, due)| now <= *due) {
         return_focus(ctx, viewport, from, facts);
+    }
+}
+
+/// A tool window gives the keyboard back after a click in it, as palettes do: the keys stay with the window the user
+/// works in, so its shortcuts and keys such as Return and Space reach it. The click is judged in the pass after it, once
+/// what it opened shows: a click that left the keyboard in a text field, or that opened a menu or other popup, keeps it.
+fn give_keys_back_after_click(ctx: &Context, viewport: ViewportId) {
+    let focused = viewports::current(ctx).focus_reported;
+    let clicked = focused && ctx.input(|input| input.pointer.any_released());
+    let judge = PerViewport::<Record>::with(ctx, viewport, |record| std::mem::replace(&mut record.keys_back_after_click, clicked));
+    if clicked {
+        ctx.request_repaint_of(viewport);
+    }
+    if !judge || clicked || !focused {
+        return;
+    }
+    let typing = ctx.memory(|memory| memory.focused()).is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some());
+    let opening = shared(ctx, |shared| !shared.focus_opening.is_empty());
+    if typing || opening || crate::runtime::overlay::popup_or_modal_open(ctx) {
+        return;
+    }
+    let to = shared(ctx, |shared| shared.stacking.iter().rev().copied().find(|shown| *shown != viewport));
+    let Some(to) = to else { return };
+    if let Some(facts) = PerViewport::<Record>::with(ctx, to, |record| record.facts) {
+        return_focus(ctx, to, viewport, &facts);
     }
 }
 

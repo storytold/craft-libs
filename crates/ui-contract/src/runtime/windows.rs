@@ -216,6 +216,9 @@ pub(crate) struct Record {
     /// until which the focus goes back to it if the shown window takes it ([`FOCUS_HANDOFF_WAIT`]). Showing a window
     /// that was open before activates it on Windows and macOS.
     focus_back: Option<(ViewportId, f64)>,
+    /// A click in this tool window ended in the last pass: the next pass gives the keyboard back to the window that had
+    /// it, unless the click left the keyboard in a text field or opened a popup.
+    keys_back_after_click: bool,
     /// The root frame in which the window's own pass last read its facts.
     facts_frame: Option<u64>,
     /// The buttons that are down as the viewport's events left the input hook.
