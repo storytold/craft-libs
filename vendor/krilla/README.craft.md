@@ -29,6 +29,7 @@ itself omits those texts. Its examples and four CC0 ICC profiles are retained wi
 | `patches/17-color-precision.patch` | Color precision | `graphics/{color,shading_function}.rs` |
 | `patches/18-subset-os2.patch` | Embedding permissions in TrueType subsets | `text/cid.rs` |
 | `patches/19-image-row-prediction.patch` | Sampled-image row prediction | `graphics/image.rs`, `stream.rs` |
+| `patches/20-svg-glyph-check.patch` | SVG glyph check | `text/glyph/svg.rs` |
 
 Each patch applies with `patch -p1` from this directory, in numeric order, to the pristine
 crate. `SOURCE.json` records, for every retained file, the upstream hash (`upstream_sha256`)
@@ -482,3 +483,13 @@ metadata for the original synthetic gradient, all sampled layouts/depths and mas
 raw fallback. JPEG DCT data and inversion remain unchanged by source review. The original #561 investigation is by OPUZZLES; no unpublished
 patch or historical measurement is used as new validation. Execution results are recorded by the
 consumer test run rather than inferred from this ledger.
+
+## 20: SVG glyph check
+
+A glyph counts as an SVG glyph only when the font's `SVG ` table has a document for it.
+Upstream's check asked only whether the font has the table, so every glyph of such a font
+went into a Type 3 font instead of the embedded font.
+
+This is upstream [krilla#474](https://github.com/LaurenzV/krilla/pull/474); drop the patch
+when a Krilla release includes it. craft-pdf's `svg` test embeds a font whose `SVG ` table
+covers one glyph and checks that only that glyph goes into a Type 3 font.
