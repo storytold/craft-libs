@@ -34,9 +34,12 @@ fn publish(client_json: &[u8], path: &str, meta: &VideoMetadata, control: &mut d
 - `http`: the `Transport` trait every uploader sends through.
   - Responses come back whatever their status, and redirects are not followed, so YouTube's
     `308 Resume Incomplete` reaches the uploader.
-  - Feature `net` adds `UreqTransport`, the HTTPS client. It is pure Rust (ureq, rustls +
-    RustCrypto) with the operating system's certificate verifier. The app passes its
-    `User-Agent`.
+  - Feature `net` adds `UreqTransport`, the HTTPS client: ureq and rustls with the ring crypto
+    provider, as in `craft-update`, and the operating system's certificate verifier. The app
+    passes its `User-Agent`; characters a header can't carry (anything but visible ASCII and
+    spaces) are left out.
+  - A transport of the app's own builds its answers with `Response::new` and its errors with
+    `TransportError::new`.
   - The feature is off by default and in wasm builds.
 - `youtube`: [YouTube Data API v3](https://developers.google.com/youtube/v3/docs/videos/insert)
   `videos.insert` over the
@@ -55,8 +58,10 @@ fn publish(client_json: &[u8], path: &str, meta: &VideoMetadata, control: &mut d
       (`Content-Range: bytes */<total>`) and goes on from there. A dropped connection, a server
       error or an app restart therefore costs at most one chunk. The `UploadSession` is serde so the
       caller can keep it.
-    - 5xx, 429, rate limits and lost connections are retried with exponential backoff (1 s … 64 s)
+    - Status 500, 502, 503, 504 and 429, the reasons `rateLimitExceeded`, `userRateLimitExceeded`
+      and `backendError`, and lost connections are retried with exponential backoff (1 s … 64 s)
       or the server's `Retry-After` (at most 10 minutes). It gives up after 8 failures in a row.
+      Other 5xx answers are not retried: the step fails at once.
   - Account and quota errors map to `PublishError` variants with messages a user can act on:
     - `Unauthorized`: refresh the token
     - `NoChannel`
@@ -122,7 +127,8 @@ the session address, which authorizes the upload.
 - `tests/it/fake_server.rs` runs the real `UreqTransport` against a local fake upload server. The
   server cuts the connection in the middle of a chunk, answers `503 Retry-After: 1`, and a new
   uploader resumes from a saved session. Progress rises while one large chunk goes out, and a
-  cancel stops that chunk before the server has it.
+  cancel stops that chunk before the server has it. A `User-Agent` with line breaks and other
+  characters no header can carry is sent without them.
 
 No test touches the network. The crate's dev-dependency on itself with `net` lets
 `cargo test --workspace` and clippy build the transport.

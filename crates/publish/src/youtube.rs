@@ -38,6 +38,7 @@ const MESSAGE_MAX_CHARS: usize = 300;
 /// Who can watch the video. Uploads default to private.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum Privacy {
     #[default]
     Private,
@@ -45,9 +46,11 @@ pub enum Privacy {
     Public,
 }
 
-/// What the upload form asks for.
+/// What the upload form asks for. Built with [`VideoMetadata::new`] (or `Default`), then its
+/// fields set.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[non_exhaustive]
 pub struct VideoMetadata {
     pub title: String,
     pub description: String,
@@ -60,6 +63,11 @@ pub struct VideoMetadata {
 }
 
 impl VideoMetadata {
+    /// A private video called `title`, with nothing else set.
+    pub fn new(title: impl Into<String>) -> Self {
+        Self { title: title.into(), ..Self::default() }
+    }
+
     /// The limits YouTube applies to `videos.insert`, checked before anything is sent: a title of
     /// 1–100 characters, a description of at most 5000 bytes, neither with `<` or `>`, and tags of
     /// at most 500 characters together (a tag with spaces counts its quotes; commas between tags
@@ -132,9 +140,11 @@ fn has_angle_bracket(s: &str) -> bool {
 }
 
 /// An open upload session. Keep it (it is serde) to resume after a restart; the server keeps it
-/// for about a week. Its address authorizes the upload, so `Debug` leaves it out.
+/// for about a week. Its address authorizes the upload, so `Debug` leaves it out. A field added
+/// later gets a serde default, so a session saved before it still loads.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct UploadSession {
     pub uri: String,
     pub total: u64,
@@ -149,6 +159,7 @@ impl std::fmt::Debug for UploadSession {
 
 /// The video YouTube created.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct UploadedVideo {
     pub id: String,
 }

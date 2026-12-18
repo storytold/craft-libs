@@ -26,6 +26,8 @@ struct Server {
     /// Answer this chunk (1-based) with `503 Retry-After: 1`.
     busy_chunk: Option<usize>,
     authorized: bool,
+    /// The `User-Agent` of the last request.
+    user_agent: Option<String>,
 }
 
 struct Fake {
@@ -74,6 +76,7 @@ fn handle(stream: TcpStream, server: &mut Server, session: &str) -> std::io::Res
     }
     let header = |name: &str| headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
     server.authorized = header("authorization").as_deref() == Some("Bearer ya29.fake");
+    server.user_agent = header("user-agent");
     let len: usize = header("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
     let mut out = stream;
     if method == "POST" {
@@ -156,7 +159,7 @@ fn video_file() -> Vec<u8> {
 }
 
 fn meta() -> VideoMetadata {
-    VideoMetadata { title: "Fake upload".into(), ..Default::default() }
+    VideoMetadata::new("Fake upload")
 }
 
 #[test]
@@ -257,6 +260,20 @@ fn cancel_stops_a_chunk_on_its_way() {
         assert!(s.received.is_empty(), "the server never got the whole chunk");
         assert!(s.chunks <= 1, "{:?}", s.log);
     });
+}
+
+/// A `User-Agent` with characters no header can carry is sent without them instead of making the
+/// HTTP client panic.
+#[test]
+fn an_app_name_no_header_can_carry_is_cleaned() {
+    let fake = Fake::start(Server::default());
+    let transport = UreqTransport::new("Test\r\nX-Injected: 1\u{7f}App/1.0 (é)");
+    let up = Uploader::new(&transport, TOKEN).with_upload_url(&fake.url);
+    let session = up.start(&meta(), 10, "video/mp4", &mut Recorder::default()).unwrap();
+    assert!(session.uri.starts_with("http://127.0.0.1"));
+    let sent = fake.with(|s| s.user_agent.clone()).unwrap();
+    assert!(sent.starts_with("Test") && sent.contains("App/1.0"), "{sent}");
+    assert!(sent.chars().all(|c| c.is_ascii_graphic() || c == ' '), "{sent:?}");
 }
 
 #[test]

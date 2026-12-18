@@ -4,12 +4,14 @@
 pub const MAX_RESPONSE_BYTES: u64 = 1 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Method {
     Post,
     Put,
 }
 
 /// One request. Not `Debug`: its headers carry the access token.
+#[non_exhaustive]
 pub struct Request<'a> {
     pub method: Method,
     pub url: &'a str,
@@ -26,8 +28,9 @@ impl Request<'_> {
 
 /// Not `Debug` by derive: a token endpoint's body holds the access and refresh tokens, and an
 /// upload's `Location` header is the upload session, so Debug shows header names and the body's
-/// length only.
+/// length only. A [`Transport`] outside this crate builds one with [`Response::new`].
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct Response {
     pub status: u16,
     pub headers: Vec<(String, String)>,
@@ -45,6 +48,11 @@ impl std::fmt::Debug for Response {
 }
 
 impl Response {
+    /// A response with status `status`, header pairs `headers` (name, value) and body `body`.
+    pub fn new(status: u16, headers: Vec<(String, String)>, body: Vec<u8>) -> Self {
+        Self { status, headers, body }
+    }
+
     /// The value of header `name` (case-insensitive).
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
@@ -53,9 +61,18 @@ impl Response {
 
 /// The request never got an HTTP answer (no connection, a dropped connection, a timeout).
 /// Uploaders treat it like a server error: wait, ask how much arrived, and go on.
+/// A [`Transport`] outside this crate builds one with [`TransportError::new`].
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
+#[non_exhaustive]
 pub struct TransportError(pub String);
+
+impl TransportError {
+    /// The error `message` says what happened; it must not quote credentials.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+}
 
 /// Sends one request and returns the server's answer, whatever its status: redirects are not
 /// followed (YouTube's `308 Resume Incomplete` is an answer, not a redirect) and 4xx/5xx are
@@ -144,27 +161,23 @@ mod net {
     use std::io::Read;
     use std::time::Duration;
 
-    /// HTTPS over ureq with pure-Rust TLS (rustls + RustCrypto) and the operating system's
-    /// certificate verifier.
+    /// HTTPS over ureq with rustls and the ring crypto provider (the process's default provider,
+    /// when the app installed one), and the operating system's certificate verifier.
     pub struct UreqTransport {
         agent: ureq::Agent,
     }
 
     impl UreqTransport {
-        /// `user_agent` names the app, as `Name/1.2.3`.
+        /// `user_agent` names the app, as `Name/1.2.3`. Only visible ASCII characters and spaces go
+        /// into the header; anything else (control characters, line breaks, non-ASCII) is left out.
         pub fn new(user_agent: &str) -> Self {
-            let provider = std::sync::Arc::new(rustls_rustcrypto::provider());
             let agent = ureq::Agent::config_builder()
-                .tls_config(
-                    ureq::tls::TlsConfig::builder()
-                        .provider(ureq::tls::TlsProvider::Rustls)
-                        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                        .unversioned_rustls_crypto_provider(provider)
-                        .build(),
-                )
+                .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
                 .http_status_as_error(false)
                 .max_redirects(0)
-                .user_agent(user_agent)
+                // ureq panics on a header value it can't send, and writes this one as it is to a
+                // proxy's CONNECT request.
+                .user_agent(header_text(user_agent))
                 .timeout_connect(Some(Duration::from_secs(30)))
                 // A chunk is at most 64 MiB; a stalled connection must not block forever.
                 .timeout_send_body(Some(Duration::from_secs(15 * 60)))
@@ -174,6 +187,12 @@ mod net {
                 .into();
             Self { agent }
         }
+    }
+
+    /// `text` as a header value any HTTP stack takes: visible ASCII and spaces, trimmed.
+    fn header_text(text: &str) -> String {
+        let kept: String = text.chars().filter(|c| c.is_ascii_graphic() || *c == ' ').collect();
+        kept.trim().to_string()
     }
 
     impl Transport for UreqTransport {

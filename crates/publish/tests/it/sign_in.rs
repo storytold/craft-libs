@@ -84,13 +84,13 @@ fn token_server(challenge: Arc<Mutex<String>>) -> String {
     url
 }
 
+/// A Desktop app client from Google's file, then pointed at the fake token server.
 fn client(token_uri: &str) -> ClientConfig {
-    ClientConfig {
-        client_id: "123-abc.apps.googleusercontent.com".into(),
-        client_secret: "fake-secret".into(),
-        auth_uri: "https://accounts.google.com/o/oauth2/auth".into(),
-        token_uri: token_uri.into(),
-    }
+    let file = br#"{"installed": {"client_id": "123-abc.apps.googleusercontent.com", "client_secret": "fake-secret",
+        "auth_uri": "https://accounts.google.com/o/oauth2/auth", "token_uri": "https://oauth2.googleapis.com/token"}}"#;
+    let mut client = ClientConfig::from_google_json(file).unwrap();
+    client.token_uri = token_uri.into();
+    client
 }
 
 /// What a browser does: GET a path on the redirect address and return the page.

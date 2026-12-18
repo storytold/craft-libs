@@ -12,9 +12,9 @@ workspace = true
 
 [features]
 default = []
-# The HTTPS transport (pure-Rust TLS: rustls + RustCrypto, OS certificate verification). Off by
-# default (and in wasm builds).
-net = ["dep:ureq", "dep:rustls", "dep:rustls-rustcrypto"]
+# The HTTPS transport (rustls with the ring crypto provider, as craft-update, and the operating
+# system's certificate verifier). Off by default (and in wasm builds).
+net = ["dep:ureq"]
 
 [dependencies]
 serde = { workspace = true }
@@ -22,9 +22,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 base64 = "0.23"
 sha2 = "0.10"
-ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"], optional = true }
-rustls = { version = "0.23", default-features = false, optional = true }
-rustls-rustcrypto = { version = "0.0.2-alpha", optional = true }
+ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"], optional = true }
 
 # Signing in (PKCE verifiers and sign-in state from the operating system's random source, and a
 # loopback listener) needs a desktop build.

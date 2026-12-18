@@ -2,7 +2,7 @@
 //!
 //! - [`http`]: the small [`Transport`](http::Transport) every uploader talks through, so the
 //!   protocol logic is tested without a network; (feature `net`) `http::UreqTransport`, the HTTPS
-//!   client (pure-Rust TLS, the operating system's certificate verifier).
+//!   client (rustls with ring, the operating system's certificate verifier).
 //! - [`youtube`]: YouTube Data API v3 uploads (`videos.insert`): the metadata checks YouTube applies,
 //!   the resumable session, and a chunked upload that resumes after a dropped connection, retries
 //!   server errors with exponential backoff and maps API errors to [`PublishError`].
@@ -64,6 +64,7 @@ pub enum PublishError {
     #[error("the upload stopped making progress")]
     Stalled,
     #[error("the server answered {status}{}: {message}", reason.as_deref().map(|r| format!(" ({r})")).unwrap_or_default())]
+    #[non_exhaustive]
     Api { status: u16, reason: Option<String>, message: String },
     /// The server's answer broke the protocol (a malformed header or body).
     #[error("unexpected server reply: {0}")]
@@ -82,11 +83,19 @@ pub trait Control {
 }
 
 /// A [`Control`] for a worker thread: progress goes to `on_progress`, waits sleep in short steps,
-/// and both stop as soon as `cancel` is set.
+/// and both stop as soon as `cancel` is set. Built with [`ThreadControl::new`].
 #[cfg(not(target_family = "wasm"))]
+#[non_exhaustive]
 pub struct ThreadControl<'a, F: FnMut(u64, u64)> {
     pub cancel: &'a std::sync::atomic::AtomicBool,
     pub on_progress: F,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl<'a, F: FnMut(u64, u64)> ThreadControl<'a, F> {
+    pub fn new(cancel: &'a std::sync::atomic::AtomicBool, on_progress: F) -> Self {
+        Self { cancel, on_progress }
+    }
 }
 
 #[cfg(not(target_family = "wasm"))]

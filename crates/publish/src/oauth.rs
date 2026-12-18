@@ -29,6 +29,7 @@ const DEFAULT_EXPIRY: Duration = Duration::from_secs(3600);
 /// A Desktop app OAuth client: the file Google's console downloads (`{"installed": {…}}`).
 /// Google treats a desktop client's secret as public, but it still stays out of `Debug` output.
 #[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ClientConfig {
     pub client_id: String,
     pub client_secret: String,
@@ -220,6 +221,7 @@ pub fn refresh(transport: &dyn Transport, client: &ClientConfig, refresh_token: 
 
 /// What the token endpoint gave. `Debug` leaves the tokens out.
 #[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Tokens {
     pub access_token: String,
     /// Sent on sign-in; a refresh usually sends none (keep the old one).
