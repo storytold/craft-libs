@@ -10,8 +10,9 @@ use craft_theme_editor::drafts::{Drafts, INTERVAL};
 use craft_theme_editor::{SessionEdit, SessionKey, Sessions, ThemeSession};
 use craft_ui::testing::trial;
 use std::collections::BTreeMap;
-use std::path::Path;
-use std::sync::Arc;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 #[trial]
@@ -536,6 +537,201 @@ fn a_window_restoring_late_keeps_the_newer_draft_another_window_moved() {
     let again = open().restore(&NoPickFiles::default());
     assert_eq!(again.iter().map(ThemeSession::key).collect::<Vec<_>>(), vec![key], "one record of the file");
     assert!(***again[0].draft() == newer, "the newer draft is kept");
+}
+
+/// Settings files in memory that run another window's change of the item once, right after the next read of it: in
+/// the gap between a window's read of the item and its write.
+struct Interleaved {
+    memory: Arc<craft_settings::testing::MemoryFiles>,
+    next: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl Interleaved {
+    fn after_next_read(&self, other: impl FnOnce() + Send + 'static) {
+        *self.next.lock().unwrap() = Some(Box::new(other));
+    }
+}
+
+impl SettingsFiles for Interleaved {
+    fn read_bytes(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        let bytes = self.memory.read_bytes(path);
+        let other = self.next.lock().unwrap().take();
+        if let Some(other) = other {
+            other();
+        }
+        bytes
+    }
+
+    fn write(&self, path: &Path, text: &str) -> io::Result<()> {
+        self.memory.write(path, text)
+    }
+
+    fn move_aside(&self, path: &Path) -> io::Result<PathBuf> {
+        self.memory.move_aside(path)
+    }
+
+    fn write_backup(&self, path: &Path, text: &str) -> io::Result<()> {
+        self.memory.write_backup(path, text)
+    }
+
+    fn check_writable(&self, dir: &Path) -> io::Result<()> {
+        self.memory.check_writable(dir)
+    }
+}
+
+/// The settings item in memory in `DIR` with the record of the theme file at `path` under the bare theme id, the files
+/// over it that let a trial run another window's change in a window's read-then-write, and the file's session key.
+fn raced_legacy_record(path: &Path) -> (Arc<craft_settings::testing::MemoryFiles>, Arc<Interleaved>, SessionKey) {
+    let memory = Arc::new(craft_settings::testing::MemoryFiles::new());
+    let (file, _) = legacy_file_record(Path::new(DIR), Arc::clone(&memory) as Arc<dyn SettingsFiles>, path, 90);
+    let files = Arc::new(Interleaved { memory: Arc::clone(&memory), next: Mutex::default() });
+    (memory, files, file)
+}
+
+/// Where the raced trials keep the settings item, in memory.
+const DIR: &str = "drafts";
+
+/// The drafts in the settings item in memory.
+fn in_memory(memory: &Arc<craft_settings::testing::MemoryFiles>) -> Drafts {
+    Drafts::in_settings(DIR, Arc::clone(memory) as Arc<dyn SettingsFiles>).unwrap()
+}
+
+/// Another window restores the theme file's draft, drops it and writes the library theme's draft under the bare id.
+fn drop_the_file_and_write_the_library_draft(
+    memory: &Arc<craft_settings::testing::MemoryFiles>,
+    file: &SessionKey,
+) -> impl FnOnce() + Send + 'static {
+    let (memory, file) = (Arc::clone(memory), file.clone());
+    move || {
+        let mut early = in_memory(&memory);
+        let mut sessions = Sessions::default();
+        for session in early.restore(&NoPickFiles::default()) {
+            sessions.open(session);
+        }
+        early.discard(file.clone());
+        sessions.remove(file);
+        sessions.open(library_session()).edit(panel(70)).unwrap();
+        early.flush(&sessions);
+        assert_eq!(early.take_note(), None, "the other window's library draft is written");
+    }
+}
+
+/// The sessions the next run restores from the settings item in memory, by key.
+fn restored_keys(memory: &Arc<craft_settings::testing::MemoryFiles>) -> Vec<SessionKey> {
+    let mut keys: Vec<SessionKey> = in_memory(memory).restore(&NoPickFiles::default()).iter().map(ThemeSession::key).collect();
+    keys.sort();
+    keys
+}
+
+/// A window moving a theme file's record from the bare theme id, while another window drops that draft and writes the
+/// library theme's draft under the id between the first window's read of the item and its write, keeps the library
+/// theme's record and does not restore the dropped draft.
+#[trial]
+fn a_raced_restore_keeps_the_library_draft_another_window_wrote() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let path = elsewhere.path().join("copy.json");
+    let (memory, files, file) = raced_legacy_record(&path);
+    let library = library_session().key();
+    let mut late = Drafts::in_settings(DIR, Arc::clone(&files) as Arc<dyn SettingsFiles>).unwrap();
+    files.after_next_read(drop_the_file_and_write_the_library_draft(&memory, &file));
+    assert!(late.restore(&NoPickFiles::default()).is_empty(), "the late window does not restore the dropped draft");
+    drop(late);
+    assert_eq!(restored_keys(&memory), vec![library], "only the library theme's record is there");
+}
+
+/// A window moving a theme file's record from the bare theme id, while another window moves it, edits the draft and
+/// writes the newer draft between the first window's read of the item and its write, keeps the newer draft and does
+/// not restore its older copy.
+#[trial]
+fn a_raced_restore_keeps_the_newer_draft_another_window_wrote() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let path = elsewhere.path().join("copy.json");
+    let (memory, files, file) = raced_legacy_record(&path);
+    let mut late = Drafts::in_settings(DIR, Arc::clone(&files) as Arc<dyn SettingsFiles>).unwrap();
+    let (sent, newer) = std::sync::mpsc::channel();
+    files.after_next_read({
+        let (memory, file) = (Arc::clone(&memory), file.clone());
+        move || {
+            let mut early = in_memory(&memory);
+            let mut sessions = Sessions::default();
+            for session in early.restore(&NoPickFiles::default()) {
+                sessions.open(session);
+            }
+            let session = sessions.get_mut(file).expect("the other window restores the file's draft");
+            session.edit(panel(110)).unwrap();
+            sent.send((***session.draft()).clone()).unwrap();
+            early.flush(&sessions);
+            assert_eq!(early.take_note(), None, "the newer draft is written");
+        }
+    });
+    assert!(late.restore(&NoPickFiles::default()).is_empty(), "the late window leaves the file's draft to the other");
+    drop(late);
+    let newer = newer.recv().expect("the other window ran");
+    let again = in_memory(&memory).restore(&NoPickFiles::default());
+    assert_eq!(again.iter().map(ThemeSession::key).collect::<Vec<_>>(), vec![file], "one record of the file");
+    assert!(***again[0].draft() == newer, "the newer draft is kept");
+}
+
+/// A window moving a theme file's record from the bare theme id, while another window restores and discards that
+/// draft between the first window's read of the item and its write, does not restore the discarded draft or write it
+/// back.
+#[trial]
+fn a_raced_restore_does_not_bring_back_a_draft_another_window_discarded() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let path = elsewhere.path().join("copy.json");
+    let (memory, files, file) = raced_legacy_record(&path);
+    let mut late = Drafts::in_settings(DIR, Arc::clone(&files) as Arc<dyn SettingsFiles>).unwrap();
+    files.after_next_read({
+        let memory = Arc::clone(&memory);
+        move || {
+            let mut early = in_memory(&memory);
+            assert_eq!(early.restore(&NoPickFiles::default()).len(), 1, "the other window restores the file's draft");
+            early.discard(file);
+        }
+    });
+    assert!(late.restore(&NoPickFiles::default()).is_empty(), "the late window does not restore the discarded draft");
+    drop(late);
+    assert!(restored_keys(&memory).is_empty(), "no record of the file is left");
+}
+
+/// A window moving a theme file's record from the bare theme id, when the settings item is damaged between the
+/// window's read of it and its write, still restores the draft and writes its record under the file's key.
+#[trial]
+fn a_restore_writes_the_moved_record_when_the_item_is_damaged_meanwhile() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let path = elsewhere.path().join("copy.json");
+    let (memory, files, file) = raced_legacy_record(&path);
+    let id = library_session().id().as_str().to_owned();
+    let mut late = Drafts::in_settings(DIR, Arc::clone(&files) as Arc<dyn SettingsFiles>).unwrap();
+    files.after_next_read({
+        let memory = Arc::clone(&memory);
+        move || memory.put_bytes(Path::new(DIR).join(craft_settings::store::CONFIG_FILE), b"records = [[".to_vec())
+    });
+    let restored = late.restore(&NoPickFiles::default());
+    assert_eq!(restored.iter().map(ThemeSession::key).collect::<Vec<_>>(), vec![file.clone()], "the draft is restored");
+    drop(late);
+    let keys: Vec<String> = settings_item(Path::new(DIR), Arc::clone(&memory) as Arc<dyn SettingsFiles>).get().records.keys().cloned().collect();
+    assert_eq!(keys, vec![format!("{id}:{}", path.to_string_lossy())], "the record is under the file's key");
+}
+
+/// A theme file's write that would remove the file's older record under the bare theme id, while another window drops
+/// that draft and writes the library theme's draft under the id between the first window's read of the item and its
+/// write, keeps the library theme's record beside the file's newer one.
+#[trial]
+fn a_raced_file_write_keeps_the_library_draft_another_window_wrote() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let path = elsewhere.path().join("copy.json");
+    let (memory, files, file) = raced_legacy_record(&path);
+    let library = library_session().key();
+    let mut late = Drafts::in_settings(DIR, Arc::clone(&files) as Arc<dyn SettingsFiles>).unwrap();
+    let mut sessions = Sessions::default();
+    sessions.open(file_session(&path)).edit(panel(110)).unwrap();
+    files.after_next_read(drop_the_file_and_write_the_library_draft(&memory, &file));
+    assert_eq!(write_on_the_timer(&mut late, &sessions), 1, "the late window writes the file's draft");
+    drop(late);
+    let mut expected = vec![library, file];
+    expected.sort();
+    assert_eq!(restored_keys(&memory), expected, "the library theme's record is still there");
 }
 
 /// A theme file's write leaves the library theme's record under the bare id of the same theme.

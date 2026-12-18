@@ -224,12 +224,16 @@ impl Drafts {
         for left in self.store.leftovers(files) {
             let Some(bytes) = left.bytes.as_deref() else { continue };
             let Some(session) = serde_json::from_slice::<Record>(bytes).ok().and_then(|record| record.restore()) else {
-                self.store.remove(&left);
-                self.note = Some("A theme draft could not be restored and was removed".to_owned());
+                let note = if self.store.remove(&left) {
+                    "A theme draft could not be restored and was removed"
+                } else {
+                    "A theme draft could not be restored"
+                };
+                self.note = Some(note.to_owned());
                 continue;
             };
             if restored.iter().any(|kept| kept.key() == session.key()) {
-                self.store.remove(&left);
+                let _ = self.store.remove(&left);
                 continue;
             }
             let doc = self.doc(session.key());
