@@ -4,6 +4,17 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a live room in a memoized view
+
+- `contract::LiveRoom` lets a memoized view leave a room in its flow for content that changes in nearly every pass,
+  such as a status bar's frame-time readout. The view calls `LiveRoom::reserve(ui)` where the content would stand, and
+  the code around the view calls `LiveRoom::show(ui, content)` after it. The view then replays while only the content
+  changes, and the content runs on its own in every pass.
+- The content shows at the room's place in the env the view had there. Its AccessKit nodes go under the node of the
+  `Ui` that reserved the room, and its focus stops go where the room stands among the view's stops.
+- The room takes the size the content took in its last run. When a run of the content takes another size, the frame
+  gets a discard pass and the view runs in it at the new size.
+
 ### craft-audio: check a WAV file from its header alone
 
 - `wav_range::probe_header(source)` reads a RIFF/WAVE header without loading sample data: the file header, chunk headers

@@ -7,7 +7,7 @@ use craft_theme::Size;
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, CommandSet, Entry, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, Trigger};
+use craft_ui::contract::{Bind, BodyCx, CommandSet, Entry, Gap, LiveRoom, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, Trigger};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
@@ -1182,6 +1182,120 @@ fn a_memoized_options_bar_centres_its_button_in_the_slot() {
         assert!(button.max.y <= slot.max.y + 0.01 && button.min.y >= slot.min.y - 0.01, "{ppp}: the button {button:?} lies inside the slot {slot:?}");
         assert!((button.center().y - slot.center().y).abs() <= 1.0, "{ppp}: the button {button:?} sits on the slot's middle {slot:?}");
     }
+}
+
+/// The status bar of the live-room trial: a message, and a trailing group with the frame-time readout in a live room
+/// (`live`) or shown in the bar (`None`).
+fn timed_status_bar(ui: &mut Ui, live: Option<LiveRoom>, time: &str) {
+    let readout = |ui: &mut Ui, time: &str| {
+        Text::new(time.to_owned()).sample("UI 8888.8 ms").show(ui);
+        Text::new("60 fps").sample("8888 fps").show(ui);
+    };
+    let trailing = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+        Row::new().gap(Gap::Item).fit_rank(3).show(ui, |ui, _| {
+            match live {
+                Some(room) => {
+                    let _ = room.reserve(ui);
+                }
+                None => {
+                    let _ = Row::new().gap(Gap::Item).show(ui, |ui, _| readout(ui, time));
+                }
+            }
+            // A member after the room: screen readers read the readout before it.
+            Text::new("Grid").show(ui);
+        });
+    };
+    let _ = Bar::new("Status", BarKind::Status).trailing(trailing).show(ui, |ui, _| {
+        Text::new("Ready").show(ui);
+    });
+}
+
+/// What screen readers see of `tree`, in reading order: each node's depth, role and name.
+fn seen_outline(tree: &craft_ui::testing::access::AccessTree) -> Vec<String> {
+    fn walk(tree: &craft_ui::testing::access::AccessTree, key: craft_ui::testing::access::NodeKey, depth: usize, out: &mut Vec<String>) {
+        for child in tree.seen_children_of(key) {
+            out.push(format!("{depth} {:?} {:?}", tree.role_of(child), tree.name_of(child)));
+            walk(tree, child, depth + 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(root) = tree.root_key() {
+        walk(tree, root, 0, &mut out);
+    }
+    out
+}
+
+/// A status bar whose frame-time readout stands in a live room replays while only the readout changes: over 30 passes
+/// that change only the time, the status slot runs in none, and the readout shows each new time. The readout stands
+/// where the bar shows it, with the same text rects, and screen readers see the same nodes in the same order.
+#[trial]
+fn a_live_room_runs_alone_while_its_status_bar_replays() {
+    let make = |live: bool| {
+        let runs = Rc::new(Cell::new(0usize));
+        let time = Rc::new(RefCell::new(String::from("UI 4.2 ms")));
+        let (seen_runs, seen_time) = (Rc::clone(&runs), Rc::clone(&time));
+        let room = LiveRoom::new("status-timings");
+        let mut fixture = Fixture::new(move |ui| {
+            let (slot_runs, slot_time) = (Rc::clone(&seen_runs), Rc::clone(&seen_time));
+            AppShell::new(WindowKey::main())
+                .status(
+                    true,
+                    // The live variant's version holds still; the other bar runs every pass, as one with the time in it.
+                    move |_| live.then_some(0),
+                    move |ui, _, _: &mut ()| {
+                        if !in_audit_run(ui.ctx()) {
+                            slot_runs.set(slot_runs.get() + 1);
+                        }
+                        timed_status_bar(ui, live.then_some(room), &slot_time.borrow());
+                    },
+                )
+                .body(|_, _, _| {})
+                .show(ui, &mut ());
+            if live {
+                let time = seen_time.borrow().clone();
+                room.show(ui, |ui| {
+                    Row::new().gap(Gap::Item).show(ui, |ui, _| {
+                        Text::new(time.clone()).sample("UI 8888.8 ms").show(ui);
+                        Text::new("60 fps").sample("8888 fps").show(ui);
+                    });
+                });
+            }
+        });
+        fixture.room(Vec2::new(700.0, 400.0)).settle();
+        (fixture, runs, time)
+    };
+    let texts = |fixture: &Fixture| -> Vec<(String, Rect)> {
+        let mut texts: Vec<_> = fixture.texts().iter().map(|text| (text.text.clone(), text.rect)).collect();
+        texts.sort_by(|a, b| a.0.cmp(&b.0));
+        texts
+    };
+    let (mut shown, shown_runs, _) = make(false);
+    let (mut live, live_runs, live_time) = make(true);
+    shown.frame(vec![]);
+    live.frame(vec![]);
+    let (inline_texts, live_texts) = (texts(&shown), texts(&live));
+    assert_eq!(inline_texts.len(), live_texts.len(), "the same texts show: {inline_texts:?} and {live_texts:?}");
+    for ((text, at), (live_text, live_at)) in inline_texts.iter().zip(&live_texts) {
+        assert_eq!(text, live_text);
+        assert!(
+            (at.min - live_at.min).length() < 0.01 && (at.max - live_at.max).length() < 0.01,
+            "{text} stands at {at:?}, in the room at {live_at:?}"
+        );
+    }
+    assert_eq!(seen_outline(shown.tree()), seen_outline(live.tree()), "screen readers see the same nodes");
+    shown_runs.set(0);
+    live_runs.set(0);
+    for pass in 0..30 {
+        let time = format!("UI {}.{} ms", 4 + pass % 3, pass % 10);
+        *live_time.borrow_mut() = time.clone();
+        live.frame(vec![]);
+        assert!(live.texts().iter().any(|text| text.text == time), "pass {pass}: the room shows {time}");
+    }
+    assert_eq!(live_runs.get(), 0, "the status slot replays while only the readout changes");
+    for _ in 0..3 {
+        shown.frame(vec![]);
+    }
+    assert!(shown_runs.get() >= 3, "a status slot with no version runs every pass");
 }
 
 /// One frame with `events` of a window shell with a status bar that holds a button and a counter, and a body. Returns
