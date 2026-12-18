@@ -494,7 +494,7 @@ fn snapped_rule(a: Pos2, b: Pos2, width: f32) -> Rect {
 /// Rounding absolute endpoints separately can put the extra pixel on just one side. The stem
 /// includes both cap centres, and the baseline tick keeps its offset below the hotspot.
 fn beam_rule(at: Pos2, a: Vec2, b: Vec2, width: f32) -> Rect {
-    let hotspot = at.floor() + Vec2::splat(0.5);
+    let hotspot = at.floor() + RASTER_ORIGIN.to_vec2();
     let width = odd_pixels(width);
     if a.x == b.x {
         Rect::from_center_size(hotspot, Vec2::new(width, 2.0 * b.y.abs().round() + 1.0))
