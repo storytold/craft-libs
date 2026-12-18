@@ -59,7 +59,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
       - id: select
-        uses: storytold/craft-common-actions/actions/select-platforms@0bef64f155fcea81edbd9542381777358bfbdcf4
+        uses: storytold/craft-common-actions/actions/select-platforms@ab33d09eb84e3925c847087eb9a1cfb592f94da3
         with:
           os: '["ubuntu-latest","windows-latest","macos-latest"]'
           select-os: '["windows-latest","macos-latest"]'
