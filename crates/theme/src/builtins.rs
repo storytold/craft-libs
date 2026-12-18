@@ -1,4 +1,4 @@
-//! The built-in themes: seventeen `craft-design-theme` files in `crates/theme/themes/`, embedded in
+//! The built-in themes: eighteen `craft-design-theme` files in `crates/theme/themes/`, embedded in
 //! the binary and parsed once.
 
 use std::sync::LazyLock;
@@ -8,7 +8,7 @@ use super::format;
 use crate::SUITE_DEFAULT;
 
 /// Each built-in's file name (without `.json`) and its text.
-pub(super) const SOURCES: [(&str, &str); 17] = [
+pub(super) const SOURCES: [(&str, &str); 18] = [
     ("artcraft", include_str!("../themes/artcraft.json")),
     ("pro", include_str!("../themes/pro.json")),
     ("pro-light-gray", include_str!("../themes/pro-light-gray.json")),
@@ -28,6 +28,7 @@ pub(super) const SOURCES: [(&str, &str); 17] = [
     ("nord", include_str!("../themes/nord.json")),
     ("one-dark", include_str!("../themes/one-dark.json")),
     ("gruvbox", include_str!("../themes/gruvbox.json")),
+    ("charcoal", include_str!("../themes/charcoal.json")),
 ];
 
 static BUILTINS: LazyLock<Vec<ThemeDef>> = LazyLock::new(load);

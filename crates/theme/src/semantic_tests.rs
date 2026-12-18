@@ -186,6 +186,38 @@ fn samples_resolve_and_derived_tokens_meet_every_minimum() {
     }
 }
 
+/// An on checkbox with the accent look changes only its fill when pressed, so Charcoal's two accent
+/// fills must differ enough to be seen, in high contrast too.
+#[test]
+fn charcoals_pressed_accent_stands_out_from_the_resting_one() {
+    let def = crate::builtins().iter().find(|d| d.id.as_str() == "craft.charcoal").expect("Charcoal is built in");
+    for app in std::iter::once(None).chain(def.apps.keys().map(Some)) {
+        for a in appearances() {
+            let r = resolve(def, a, app);
+            let ratio = contrast_ratio(r.tokens.color(T::AccentPressed), r.tokens.color(T::AccentSolid));
+            assert!(ratio >= 1.15, "{:?} {a:?}: accent.pressed on accent.solid is {ratio:.2}", app.map(|a| a.as_str()));
+        }
+    }
+}
+
+/// Charcoal's accent fill is a deep blue that white button text reads on, too dark to be text itself on its greys:
+/// accent text (links, accent labels) takes the lighter `accent.text` and reads on the panel and on the row stripe,
+/// which the contrast pass does not measure.
+#[test]
+fn charcoals_accent_text_reads_on_its_panel_greys() {
+    let def = crate::builtins().iter().find(|d| d.id.as_str() == "craft.charcoal").expect("Charcoal is built in");
+    for app in std::iter::once(None).chain(def.apps.keys().map(Some)) {
+        for a in appearances() {
+            let t = resolve(def, a, app).tokens;
+            let min = crate::contrast::text_contrast_min(a.contrast);
+            for bg in [T::SurfacePanel, T::StateStripe] {
+                let ratio = contrast_ratio(t.color(T::AccentText), presented(&t, bg));
+                assert!(ratio >= min, "{:?} {a:?}: accent.text on {} is {ratio:.2}, needs {min}", app.map(|a| a.as_str()), bg.path());
+            }
+        }
+    }
+}
+
 #[test]
 fn builtin_app_sections_meet_every_minimum() {
     use crate::values::ControlDerivation;
