@@ -203,16 +203,20 @@ struct WholeLoads {
 impl WholeLoads {
     /// `whole`, not ready, is asked for under `scan`, and is `unavailable` or still loading. Whether a failed load may
     /// be retried: a scan completed since the marker's. A loading key keeps the scan it was submitted under, since a
-    /// scan can finish before its failure is seen.
-    fn asked(&mut self, whole: &str, scan: (u64, u64), unavailable: bool) -> bool {
+    /// scan can finish before its failure is seen. Only making a fresh job resets that scan while loading.
+    fn asked(&mut self, whole: &str, scan: (u64, u64), unavailable: bool, submitted: bool) -> bool {
         self.clock += 1;
         let used = self.clock;
         if let Some((asked, at)) = self.asked.get_mut(whole) {
             *at = used;
+            if submitted {
+                *asked = scan;
+                return false;
+            }
             return unavailable && std::mem::replace(asked, scan) != scan;
         }
         // No marker: if one was dropped, it held at most the newest dropped scan.
-        let retry = unavailable && self.dropped.is_some_and(|dropped| dropped.0 == scan.0 && dropped.1 < scan.1);
+        let retry = unavailable && !submitted && self.dropped.is_some_and(|dropped| dropped.0 == scan.0 && dropped.1 < scan.1);
         self.asked.insert(whole.to_owned(), (scan, used));
         if self.asked.len() > WHOLE_LOADS_MAX
             && let Some(oldest) = self.asked.iter().min_by_key(|(_, (_, at))| *at).map(|(whole, _)| whole.clone())
@@ -274,27 +278,32 @@ fn found<'t>(
     match Drawn::of(face, text, whole_file_max) {
         Drawn::Whole => {
             let ask = |key: &str| {
-                at.document_face(key, || {
+                let mut submitted = false;
+                let shown = at.document_face(key, || {
+                    // The registry calls the factory only for a new job. Loading alone could
+                    // also mean a previous request survived, even if the catalog rescanned.
+                    submitted = true;
                     // A face with no file of its own is drawn whole at any size ([`Drawn::of`]).
                     let max = if face.path.is_some() { whole_max(whole_file_max) } else { u64::MAX };
                     let (catalog, info) = (Arc::clone(catalog), face.clone());
                     move || load(&catalog, &info, max)
-                })
+                });
+                (shown, submitted)
             };
             // A scan can finish between submitting a load and observing its failure.
             let scan = face.path.as_ref().map(|_| (catalog.id(), catalog.completed_scans()));
-            let mut shown = ask(&whole);
+            let (mut shown, submitted) = ask(&whole);
             if let Some(scan) = scan {
                 let retry = at.faces_state(|loads: &mut WholeLoads| {
                     if matches!(shown, Shown::Ready(_)) {
                         loads.ready(&whole);
                         return false;
                     }
-                    loads.asked(&whole, scan, matches!(shown, Shown::Unavailable))
+                    loads.asked(&whole, scan, matches!(shown, Shown::Unavailable), submitted)
                 });
                 if retry {
                     at.retry_failed_document_face(&whole);
-                    shown = ask(&whole);
+                    shown = ask(&whole).0;
                 }
             }
             Some(Found { key: whole, shown, text: Cow::Borrowed(text), cut: false })

@@ -54,6 +54,7 @@ impl FacesCx for Loads {
     {
         if let Some(catalog) = self.fail_then_rescan.borrow_mut().take() {
             // The worker failed and a scan finished before this pass returned Loading.
+            drop(job());
             self.faces.borrow_mut().insert(key.to_owned(), None);
             catalog.rescan();
             return FaceState::Loading;
@@ -205,9 +206,8 @@ fn a_queued_whole_preview_checks_the_replacement_at_the_limit_and_one_byte_over(
 }
 
 fn a_queued_preview_checks_the_bytes_it_loads() -> Option<()> {
-    let dir = std::env::temp_dir().join(format!("font-manager-grown-{}", std::process::id()));
-    present(std::fs::create_dir(&dir).ok(), "a private folder for the test face")?;
-    let path = dir.join("Sarabun-Regular.ttf");
+    let dir = present(tempfile::tempdir().ok(), "a private folder for the test face")?;
+    let path = dir.path().join("Sarabun-Regular.ttf");
     present(std::fs::copy(SARABUN, &path).ok(), "the test face")?;
     let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
     let faces = present(catalog.add_file(&path, Source::Bundled, &Limits::default()).ok(), "the copied face")?;
@@ -236,8 +236,6 @@ fn a_queued_preview_checks_the_bytes_it_loads() -> Option<()> {
     over.land();
     assert!(matches!(ask(&over)?.shown, FaceState::Ready(_)));
     assert!(over.document_face_bytes(&retry.key).is_some());
-    let _ = std::fs::remove_file(&path);
-    let _ = std::fs::remove_dir(&dir);
     Some(())
 }
 
@@ -247,9 +245,8 @@ fn a_ready_whole_preview_keeps_its_key_across_unchanged_scans() {
 }
 
 fn a_ready_preview_survives_a_rescan() -> Option<()> {
-    let dir = std::env::temp_dir().join(format!("font-manager-rescanned-{}", std::process::id()));
-    present(std::fs::create_dir(&dir).ok(), "a private folder for the test face")?;
-    let path = dir.join("Sarabun-Regular.ttf");
+    let dir = present(tempfile::tempdir().ok(), "a private folder for the test face")?;
+    let path = dir.path().join("Sarabun-Regular.ttf");
     present(std::fs::copy(SARABUN, &path).ok(), "the test face")?;
     let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
     let faces = present(catalog.add_file(&path, Source::Bundled, &Limits::default()).ok(), "the copied face")?;
@@ -266,8 +263,6 @@ fn a_ready_preview_survives_a_rescan() -> Option<()> {
         assert!(matches!(again.shown, FaceState::Ready(_)), "and the sample stays drawn");
     }
     assert!(registry.pending.borrow().is_empty(), "with no load asked for again");
-    let _ = std::fs::remove_file(&path);
-    let _ = std::fs::remove_dir(&dir);
     Some(())
 }
 
@@ -297,7 +292,8 @@ fn abandoned_previews_are_bounded() -> Option<()> {
     let markers = || registry.faces_state(|loads: &mut WholeLoads| loads.asked.len());
     let marked = |face: &crate::FaceInfo| registry.faces_state(|loads: &mut WholeLoads| loads.asked.contains_key(&key(Owner::Installed, face)));
     // Distinct faces of files that are gone are asked for once while loading, then never again.
-    let gone = std::env::temp_dir().join(format!("font-manager-abandoned-{}", std::process::id()));
+    let dir = present(tempfile::tempdir().ok(), "a private folder for abandoned previews")?;
+    let gone = dir.path().join("gone");
     let abandoned: Vec<_> = (0..WHOLE_LOADS_MAX + 44)
         .map(|n| {
             let mut missing = face.clone();
@@ -341,7 +337,25 @@ fn check_restored_preview(registry: &Loads, catalog: &Arc<Catalog>, gone: &Path,
     registry.land();
     let shown = present(ask(first), "the restored preview, landed")?;
     assert!(shown.key == retried.key && matches!(shown.shown, FaceState::Ready(_)), "and shows under the same key");
-    let _ = std::fs::remove_file(&restored);
-    let _ = std::fs::remove_dir(gone);
     Some(())
+}
+
+#[trial]
+fn a_new_job_after_cancellation_waits_for_its_own_rescan() {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let faces = catalog.add_file(Path::new(SARABUN), Source::Bundled, &Limits::default()).unwrap_or_default();
+    let Some(mut face) = present(faces.first().cloned(), "a face") else { return };
+    let Some(dir) = present(tempfile::tempdir().ok(), "a private folder") else { return };
+    face.path = Some(dir.path().join("missing.ttf"));
+    let registry = Loads::deferred();
+    let ask = || found(&registry, &catalog, Owner::Installed, &face, "Hamburg", UNCUT_FILE_MAX, Ask::Draw).map(|f| f.shown);
+    assert!(matches!(ask(), Some(FaceState::Loading)));
+    registry.pending.borrow_mut().clear();
+    catalog.rescan();
+    assert!(matches!(ask(), Some(FaceState::Loading)));
+    registry.land();
+    assert!(matches!(ask(), Some(FaceState::Unavailable)), "the old scan cannot retry the new job");
+    assert!(registry.pending.borrow().is_empty());
+    catalog.rescan();
+    assert!(matches!(ask(), Some(FaceState::Loading)));
 }
