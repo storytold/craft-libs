@@ -46,6 +46,7 @@ rejects a short tile at the same boundary.
 | Canvas area | 1 GiB at 16 bytes per pixel (`MAX_PIXEL_BYTES`) |
 | Decoded pixels | the caller's budget, charged 4 bytes a sample before allocation |
 | Layers | 8192 (`MAX_LAYERS`); channels 1024 (`MAX_CHANNELS`) |
+| Compressed input read for one zlib tile | 64 KiB plus twice the decoded tile size; a longer valid stream, such as one with heavy padding, is refused |
 | Layer effects on one layer | 1024 |
 | Properties in one list | 4096; a payload 64 MiB (`MAX_PAYLOAD`) |
 | A string | 1 MiB (`MAX_STRING`) |
