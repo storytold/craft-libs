@@ -60,6 +60,7 @@ craft_ui::words! {
     pub struct ParamDialogWords {
         reset: "paramDialog.reset" = "Reset";
         presets: "paramDialog.presets" = "Preset";
+        invalid_number_default: template "paramDialog.invalidNumberDefault" = "Invalid numeric entry. A number between {low} and {high} is required. Default value restored.";
     }
 }
 
@@ -1009,6 +1010,9 @@ impl<'a> ParamDialog<'a> {
                     .map(|param| (param.key.clone(), footer_toggle(param, values.bool(&param.key).unwrap_or(false), param.enabled(values))))
                     .collect(),
             };
+            if rows.as_ref().is_some_and(|rows| rows.restore_number_attempt && rows.out_of_range.is_none()) {
+                cx.restore_number_on_confirm();
+            }
             // OK and Enter wait while a row's text does not parse, and in the pass a typed value past a row's range was
             // clamped: the Enter or click that left the field shows the range alert over the open dialog, as the
             // reference does, rather than also answering OK with the clamped value (and losing the alert with the dialog).
@@ -1147,6 +1151,7 @@ pub(crate) fn apply_answers(params: &[Param], values: &mut DialogFields, answers
 struct Footing {
     changed: bool,
     ok: Option<bool>,
+    restore_number_attempt: bool,
 }
 
 /// The current labels and enablement of the generated footer buttons, from this dialog's body.
@@ -1347,7 +1352,13 @@ impl ResetFooter {
                 let footing = *cx.memory::<Footing>();
                 settle.settle(buttons, footing.changed);
                 if let (Some(ok), Some(accept)) = (footing.ok, buttons.first_mut()) {
-                    accept.set_enabled(ok);
+                    // An enabled, non-closing OK can take focus from an unreadable number field.
+                    // The field's rejection restores its default, and the form still refuses to file.
+                    if footing.restore_number_attempt && !ok {
+                        *accept = accept.clone().enabled(true).stays_open(true);
+                    } else {
+                        accept.set_enabled(ok);
+                    }
                 }
                 for (button, original) in buttons.iter_mut().skip(2).zip(&settle.extra) {
                     if accepts_button(original) {
@@ -1387,7 +1398,11 @@ impl ResetFooter {
     /// What the footer of an [installed](ResetFooter::install) dialog reads in the same pass: whether the values
     /// differ from the opening ones (Reset is enabled then) and whether OK can be pressed.
     pub fn report(cx: &mut BodyCx<'_>, changed: bool, ok: bool) {
-        *cx.memory::<Footing>() = Footing { changed, ok: Some(ok) };
+        Self::report_number_attempt(cx, changed, ok, false);
+    }
+
+    pub(super) fn report_number_attempt(cx: &mut BodyCx<'_>, changed: bool, ok: bool, restore_number_attempt: bool) {
+        *cx.memory::<Footing>() = Footing { changed, ok: Some(ok), restore_number_attempt };
         Dialog::report_changed(cx, changed);
     }
 
@@ -1671,7 +1686,7 @@ pub struct HostedParamDialog {
     requests: HostRequests,
     /// The last range alert a row raised, with its title and the env the dialog showed in (which words it), until the
     /// host takes it.
-    range_alert: Option<(Label, RangeAlert, Env)>,
+    range_alert: Option<(Label, RangeAlert, Env, bool)>,
     /// The values the dialog opened with, passed to the form as the values Reset restores.
     opening: DialogFields,
     /// Whether the dialog has the Preview check box ([`ParamDialog::previews`] of `build`).
@@ -2216,8 +2231,19 @@ impl HostedParamDialog {
     /// The range alert of a value typed past a row's range and clamped, worded and titled
     /// ([`ParamDialog::alert_title`]), once: the host opens it.
     pub fn take_range_alert(&mut self) -> Option<Alert<'static>> {
-        let (title, alert, env) = self.range_alert.take()?;
-        Some(Alert::range(title, &alert, &env))
+        let (title, alert, env, restored) = self.range_alert.take()?;
+        Some(if restored {
+            let words = env.words::<ParamDialogWords>();
+            let units = env.units();
+            let end = |n| match alert.unit_kind {
+                Some(kind) => units.text(kind, n, alert.decimals.clone()),
+                None => units.number(n, alert.decimals.clone()),
+            };
+            let (low, high) = (end(*alert.range.start()), end(*alert.range.end()));
+            Alert::new(title, words.invalid_number_default.fill(&[("low", low.as_str()), ("high", high.as_str())]))
+        } else {
+            Alert::range(title, &alert, &env)
+        })
     }
 
     /// Answers the listing request `key` with the `files` of its folder.
@@ -2478,7 +2504,7 @@ impl StackDialog for HostedParamDialog {
         if let Some(mut rows) = shown.rows {
             self.requests.absorb(&mut rows);
             if let Some(alert) = rows.out_of_range {
-                self.range_alert = Some((alert_title, alert, Env::of(ui)));
+                self.range_alert = Some((alert_title, alert, Env::of(ui), rows.restored_number));
             }
         }
         if let Some(point) = shown.preview_click {
