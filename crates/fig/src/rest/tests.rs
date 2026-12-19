@@ -41,6 +41,7 @@ enum LeadingTrim NONE CAP_HEIGHT
 struct GUID uint sessionID, uint localID
 struct Color float r, float g, float b, float a
 struct Vector float x, float y
+struct VectorSize float value
 struct Matrix float m00, float m01, float m02, float m10, float m11, float m12
 struct ColorStop Color color, float position
 message Image byte[] hash, string name, uint dataBlob
@@ -78,7 +79,7 @@ message Event InteractionType interactionType
 message Action GUID transitionNodeID, TransitionType transitionType, float transitionDuration, EasingType easingType, ConnectionType connectionType, NavigationType navigationType, VariableTarget targetVariable, VariableData targetVariableData, VariableSetID targetVariableSetID, GUID targetVariableModeID, ConditionalActions[] conditionalActions
 message Interaction Event event, Action[] actions
 message StartingPoint string name, string position
-message NodeChange GUID guid, ParentIndex parentIndex, NodeType type, string name, bool visible, float opacity, Vector size, Matrix transform, Paint[] fillPaints, Paint[] strokePaints, float strokeWeight, float cornerRadius, bool resizeToFit, bool internalOnly, float fontSize, FontName fontName, TextData textData, uint styleID, Path[] fillGeometry, Path[] strokeGeometry, StyleType styleType, StyleId styleIdForFill, SymbolData symbolData, PropDef[] componentPropDefs, PropAssignment[] componentPropAssignments, VariableDataMap parameterConsumptionMap, SetMode[] variableSetModes, VariableID variableSetID, ResolvedType variableResolvedType, Values variableDataValues, ModeMap variableModeBySetMap, Interaction[] prototypeInteractions, StartingPoint prototypeStartingPoint, GUIDPath guidPath, StackMode stackMode, float stackSpacing, float stackHorizontalPadding, float stackVerticalPadding, uint count, float starInnerScale, VectorData vectorData, StrokeCap strokeCap, StrokeJoin strokeJoin, VectorMirror handleMirroring, ShapeWithTextType shapeWithTextType, ConnectorEndpoint connectorStart, ConnectorEndpoint connectorEnd, StrokeCap connectorStartCap, StrokeCap connectorEndCap, ConnectorLineStyle connectorLineStyle, ConstraintType horizontalConstraint, ConstraintType verticalConstraint, NodeChange[] derivedSymbolData, string key, string version, LeadingTrim leadingTrim, float[] dashPattern, ConnectorControlPoint[] connectorControlPoints, NodePhase phase, GUID overriddenSymbolID
+message NodeChange GUID guid, ParentIndex parentIndex, NodeType type, string name, bool visible, float opacity, Vector size, Matrix transform, Paint[] fillPaints, Paint[] strokePaints, float strokeWeight, float cornerRadius, float cornerSmoothing, bool resizeToFit, bool internalOnly, float fontSize, FontName fontName, TextData textData, uint styleID, Path[] fillGeometry, Path[] strokeGeometry, StyleType styleType, StyleId styleIdForFill, SymbolData symbolData, PropDef[] componentPropDefs, PropAssignment[] componentPropAssignments, VariableDataMap parameterConsumptionMap, SetMode[] variableSetModes, VariableID variableSetID, ResolvedType variableResolvedType, Values variableDataValues, ModeMap variableModeBySetMap, Interaction[] prototypeInteractions, StartingPoint prototypeStartingPoint, GUIDPath guidPath, StackMode stackMode, float stackSpacing, float stackHorizontalPadding, float stackVerticalPadding, uint count, float starInnerScale, VectorData vectorData, StrokeCap strokeCap, VectorSize strokeCapSize, StrokeJoin strokeJoin, VectorMirror handleMirroring, ShapeWithTextType shapeWithTextType, ConnectorEndpoint connectorStart, ConnectorEndpoint connectorEnd, StrokeCap connectorStartCap, StrokeCap connectorEndCap, ConnectorLineStyle connectorLineStyle, ConstraintType horizontalConstraint, ConstraintType verticalConstraint, NodeChange[] derivedSymbolData, string key, string version, LeadingTrim leadingTrim, float[] dashPattern, ConnectorControlPoint[] connectorControlPoints, NodePhase phase, GUID overriddenSymbolID
 message Blob byte[] bytes
 message Message NodeChange[] nodeChanges, Blob[] blobs
 ";
@@ -501,6 +502,86 @@ fn vector_networks_are_handed_over_beside_the_json() {
     assert_eq!((net.vertices[1].x, net.vertices[2].y), (20.0, 10.0));
     assert_eq!(net.regions[0].loops, [vec![0, 1, 2]]);
     assert!(net.is_consistent());
+}
+
+#[test]
+fn vector_segment_styles_only_warn_when_they_differ_from_the_layer() {
+    let blob = crate::network::encode(&crate::network::Network {
+        vertices: vec![
+            crate::network::Vertex { style: 0, x: 0.0, y: 0.0 },
+            crate::network::Vertex { style: 0, x: 1.0, y: 0.0 },
+            crate::network::Vertex { style: 0, x: 0.5, y: 1.0 },
+        ],
+        segments: (0..3).map(|i| crate::network::Segment { style: 7, a: i, ta: (0.0, 0.0), b: (i + 1) % 3, tb: (0.0, 0.0) }).collect(),
+        regions: vec![crate::network::Region { style: 0, non_zero: true, loops: vec![vec![0, 1, 2]] }],
+    });
+    // The row of a styled segment.
+    let styled = |join: &'static str, radius: f64, smoothing: f64, cap_size: Kv<'static>| {
+        o(vec![
+            ("styleID", u(7)),
+            ("cornerRadius", f(radius)),
+            ("strokeCap", e("NONE")),
+            ("strokeCapSize", o(vec![("value", cap_size)])),
+            ("strokeJoin", e(join)),
+            ("handleMirroring", e("NONE")),
+            ("cornerSmoothing", f(smoothing)),
+        ])
+    };
+    // The defaults, except the join asked for.
+    let row = |join: &'static str| styled(join, 0.0, 0.0, f(0.0));
+    let mapped_with = |row: Kv<'static>| {
+        let vd = o(vec![("vectorNetworkBlob", u(0)), ("normalizedSize", xy(1.0, 1.0)), ("styleOverrideTable", arr(vec![row]))]);
+        let nodes = vec![
+            node(0, None, "DOCUMENT", "D", vec![]),
+            node(1, Some((0, "!")), "CANVAS", "P", vec![]),
+            node(2, Some((1, "!")), "VECTOR", "V", vec![("size", xy(20.0, 10.0)), ("vectorData", vd)]),
+        ];
+        mapped(&o(vec![("nodeChanges", arr(nodes)), ("blobs", arr(vec![o(vec![("bytes", Kv::Bytes(blob.clone()))])]))]))
+    };
+    // The layer draws the defaults itself: a row holding only them loses nothing.
+    let defaults = mapped_with(row("MITER"));
+    assert!(!defaults.warnings.iter().any(|w| w.contains("vector segments")), "{:?}", defaults.warnings);
+    // A row setting something else (here a ROUND join on a MITER layer) still warns.
+    let round = mapped_with(row("ROUND"));
+    assert!(round.warnings.iter().any(|w| w.contains("style settings of some vector segments aren't supported")), "{:?}", round.warnings);
+    // A value of the wrong type is not a default, even one that reads as zero.
+    let wrong_type = mapped_with(styled("MITER", 0.0, 0.0, Kv::Bool(false)));
+    assert!(wrong_type.warnings.iter().any(|w| w.contains("vector segments")), "{:?}", wrong_type.warnings);
+    // In a scaled instance the row's radius scales like the layer's, and smoothing (a ratio) like neither.
+    let rounded = styled("MITER", 3.0, 0.5, f(0.0));
+    let vd = o(vec![("vectorNetworkBlob", u(0)), ("normalizedSize", xy(1.0, 1.0)), ("styleOverrideTable", arr(vec![rounded]))]);
+    let nodes = vec![
+        node(0, None, "DOCUMENT", "D", vec![]),
+        node(1, Some((0, "!")), "CANVAS", "P", vec![]),
+        node(2, Some((1, "!")), "SYMBOL", "Main", vec![("size", xy(20.0, 10.0))]),
+        node(
+            3,
+            Some((2, "!")),
+            "VECTOR",
+            "V",
+            vec![("size", xy(20.0, 10.0)), ("cornerRadius", f(3.0)), ("cornerSmoothing", f(0.5)), ("vectorData", vd)],
+        ),
+        node(
+            4,
+            Some((1, "\"")),
+            "INSTANCE",
+            "Scaled",
+            vec![
+                ("size", xy(22.0, 11.0)),
+                (
+                    "symbolData",
+                    o(vec![
+                        ("symbolID", g(2)),
+                        ("uniformScaleFactor", f(1.1)),
+                        // The instance stores the radius it already scaled, rounded to `f32`.
+                        ("symbolOverrides", arr(vec![o(vec![("guidPath", o(vec![("guids", arr(vec![g(3)]))])), ("cornerRadius", f(3.3))])])),
+                    ]),
+                ),
+            ],
+        ),
+    ];
+    let scaled = mapped(&o(vec![("nodeChanges", arr(nodes)), ("blobs", arr(vec![o(vec![("bytes", Kv::Bytes(blob.clone()))])]))]));
+    assert!(!scaled.warnings.iter().any(|w| w.contains("vector segments")), "{:?}", scaled.warnings);
 }
 
 /// Records the connector ends it is asked to route, and routes them straight.
