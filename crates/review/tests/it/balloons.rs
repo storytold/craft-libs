@@ -143,8 +143,8 @@ fn cards_that_run_past_a_page_push_the_next_pages_cards_down() {
     assert!(cards.iter().all(|(id, rect)| rect.top() + 0.5 >= anchor(*id)), "each card is at or below its anchor: {cards:?}");
 }
 
-/// Two pages side by side share one column: the right page's card, anchored near the top, keeps its place above the
-/// left page's cards that sit near the foot, and no card lies over another.
+/// Two pages side by side with too little room between them for a card: the right page's card, anchored near the top,
+/// keeps its place above the left page's cards that sit near the foot, and no card lies over another.
 #[trial]
 fn a_card_beside_a_spread_keeps_its_anchor_when_the_other_pages_cards_are_lower() {
     let anchors = [(1, 0, 150.0), (2, 0, 160.0), (3, 1, 5.0)];
@@ -170,6 +170,100 @@ fn a_card_beside_a_spread_keeps_its_anchor_when_the_other_pages_cards_are_lower(
     cards.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
     for pair in cards.windows(2) {
         assert!(pair[1].1.top() >= pair[0].1.bottom(), "no card lies over another: {cards:?}");
+    }
+}
+
+/// The column cards, 120 wide, of one thread anchored on each of `pages`, laid out in `direction`, in the pages' order.
+fn column_cards(pages: &[PlacedPage], direction: Direction) -> Vec<Rect> {
+    let threads: Vec<(CommentThread, usize)> = (1..).zip(pages).map(|(id, page)| (thread(id, "A comment"), page.page)).collect();
+    let ids: Vec<ThreadId> = threads.iter().map(|(thread, _)| thread.id).collect();
+    let cards = Rc::new(RefCell::new(Vec::new()));
+    let shown_cards = cards.clone();
+    let shown_pages = pages.to_vec();
+    let mut fixture = Fixture::new(move |ui| {
+        let items: Vec<BalloonItem<'_>> = threads.iter().map(|(thread, page)| BalloonItem::thread(thread, *page, Pos2::new(30.0, 50.0))).collect();
+        let mut state = CommentsPanelState::default();
+        let out =
+            CommentBalloons::new("Comments", &shown_pages, &items, &mut state).place(BalloonPlace::Column).width(120.0).now(Some(3_600)).show(ui);
+        *shown_cards.borrow_mut() = out.cards;
+    });
+    fixture.room(room()).direction(direction).settle();
+    let cards = cards.borrow();
+    ids.iter().map(|id| cards.iter().find(|(card, _)| card == id).map(|(_, rect)| *rect).expect("the page's card")).collect()
+}
+
+/// Pages set side by side with room for a card between them: each page's card sits in its own column, between that page
+/// and the next one in the reading direction, not past the last page of the row.
+#[trial]
+fn a_column_card_sits_beside_its_own_page_in_a_side_by_side_row() {
+    let page = |page: usize, left: f32| PlacedPage::new(page, Rect::from_min_size(pos2(left, 20.0), vec2(200.0, 400.0)), 1.0, (0.0, 400.0));
+    let ltr = [page(0, 20.0), page(1, 370.0)];
+    let cards = column_cards(&ltr, Direction::Ltr);
+    assert!(cards[0].left() >= ltr[0].rect.right(), "the first page's card is right of the first page: {cards:?} {ltr:?}");
+    assert!(cards[0].right() <= ltr[1].rect.left(), "the first page's card is left of the second page: {cards:?} {ltr:?}");
+    assert!(cards[1].left() >= ltr[1].rect.right(), "the second page's card is right of the second page: {cards:?} {ltr:?}");
+
+    let rtl = [page(0, 680.0), page(1, 330.0)];
+    let cards = column_cards(&rtl, Direction::Rtl);
+    assert!(cards[0].right() <= rtl[0].rect.left(), "the first page's card is left of the first page: {cards:?} {rtl:?}");
+    assert!(cards[0].left() >= rtl[1].rect.right(), "the first page's card is right of the second page: {cards:?} {rtl:?}");
+    assert!(cards[1].right() <= rtl[1].rect.left(), "the second page's card is left of the second page: {cards:?} {rtl:?}");
+}
+
+/// Pages of different widths stacked down one column: a narrow page's card sits past the wide page below it, in the
+/// stack's one column, so it never lies over the wide page.
+#[trial]
+fn a_column_card_beside_a_stack_clears_the_widest_page() {
+    let pages = [
+        PlacedPage::new(0, Rect::from_min_size(pos2(320.0, 20.0), vec2(200.0, 100.0)), 1.0, (0.0, 100.0)),
+        PlacedPage::new(1, Rect::from_min_size(pos2(220.0, 130.0), vec2(400.0, 200.0)), 1.0, (0.0, 200.0)),
+    ];
+    let wide = pages[1].rect;
+    for (direction, clear) in [(Direction::Ltr, true), (Direction::Rtl, false)] {
+        let cards = column_cards(&pages, direction);
+        for card in &cards {
+            let past = if clear { card.left() >= wide.right() } else { card.right() <= wide.left() };
+            assert!(past, "{direction:?}: every card clears the wide page: {cards:?} {wide:?}");
+        }
+    }
+}
+
+/// Whether `card` lies over some of `page`.
+fn covers(card: Rect, page: Rect) -> bool {
+    card.left() < page.right() && page.left() < card.right() && card.top() < page.bottom() && page.top() < card.bottom()
+}
+
+/// Pages set side by side with a gutter too narrow for a card: the first page's card does not lie over the second page,
+/// in either reading direction.
+#[trial]
+fn a_column_card_beside_a_narrow_gutter_does_not_cover_the_next_page() {
+    let page = |page: usize, left: f32| PlacedPage::new(page, Rect::from_min_size(pos2(left, 20.0), vec2(200.0, 200.0)), 1.0, (0.0, 200.0));
+    for (direction, pages) in [(Direction::Ltr, [page(0, 20.0), page(1, 230.0)]), (Direction::Rtl, [page(0, 680.0), page(1, 470.0)])] {
+        let cards = column_cards(&pages, direction);
+        for card in &cards {
+            for page in &pages {
+                assert!(!covers(*card, page.rect), "{direction:?}: no card covers a page: {cards:?} {pages:?}");
+            }
+        }
+    }
+}
+
+/// Two pages side by side above a page that straddles both: the first page's card, past the straddling page, would lie
+/// over the second page of the row, so it covers no page at all.
+#[trial]
+fn a_column_card_beside_a_straddling_stack_covers_no_page() {
+    let page = |page: usize, left: f32, top: f32, width: f32| {
+        PlacedPage::new(page, Rect::from_min_size(pos2(left, top), vec2(width, 100.0)), 1.0, (0.0, 100.0))
+    };
+    let ltr = [page(0, 100.0, 20.0, 100.0), page(1, 200.0, 20.0, 210.0), page(2, 155.0, 130.0, 200.0)];
+    let rtl = [page(0, 700.0, 20.0, 100.0), page(1, 490.0, 20.0, 210.0), page(2, 545.0, 130.0, 200.0)];
+    for (direction, pages) in [(Direction::Ltr, ltr), (Direction::Rtl, rtl)] {
+        let cards = column_cards(&pages, direction);
+        for card in &cards {
+            for page in &pages {
+                assert!(!covers(*card, page.rect), "{direction:?}: no card covers a page: {cards:?} {pages:?}");
+            }
+        }
     }
 }
 
