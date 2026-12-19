@@ -8,7 +8,7 @@ use skrifa::raw::tables::cmap::{CmapSubtable, DefaultUvs, NonDefaultUvs, Sequent
 use skrifa::raw::tables::glyf::{CompositeGlyphFlags, Glyph};
 use skrifa::raw::types::{BigEndian, Version16Dot16};
 use skrifa::raw::{FontData, FontRead, TableProvider, tables::compute_checksum};
-use skrifa::{FontRef, GlyphId, Tag};
+use skrifa::{FontRef, GlyphId, MetadataProvider, Tag, string::StringId};
 
 use crate::{MAX_FILE_BYTES, Woff2DecodeError, WoffDecodeError, decode_woff, decode_woff2};
 
@@ -26,6 +26,8 @@ const HHEA: Tag = Tag::new(b"hhea");
 const NAME: Tag = Tag::new(b"name");
 const MAXP: Tag = Tag::new(b"maxp");
 const SFNT_CHECKSUM: u32 = 0xb1b0_afba;
+const MAX_INSPECTION_NAME: usize = 256;
+const MAX_INSPECTION_MAPPINGS: usize = 1 << 17;
 
 /// Container identified by the binary signature.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +65,41 @@ pub struct FontPreflight {
     pub tables: usize,
     /// The glyph count declared by the maximum profile table.
     pub glyphs: u16,
+}
+
+/// A nominal Unicode mapping and its default horizontal advance in font units.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FontMapping {
+    pub character: char,
+    pub glyph: u16,
+    pub advance: u16,
+}
+
+/// Details of a structurally checked standalone font, without installing it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FontInspection {
+    pub preflight: FontPreflight,
+    /// English or first available typographic family name, falling back to the legacy family.
+    pub family: Option<String>,
+    /// English or first available typographic subfamily, falling back to the legacy subfamily.
+    pub style: Option<String>,
+    pub postscript_name: Option<String>,
+    /// A name was too long to compare reliably and was omitted.
+    pub names_partial: bool,
+    pub units_per_em: u16,
+    /// The text reader's nominal Unicode mappings, at most 131,072. Unmapped glyphs and variation
+    /// sequences are outside this list. Symbol-only fonts have no Unicode mappings here.
+    pub mappings: Vec<FontMapping>,
+    /// There was no supported Unicode map, an invalid scalar, or the mapping limit was reached.
+    /// Absence from a partial mapping list is inconclusive.
+    pub coverage_partial: bool,
+    /// Feature tags reported by the shared OpenType feature reader, sorted and deduplicated.
+    pub layout_features: Vec<[u8; 4]>,
+    /// The layout feature list could not be completely read. Presence of a feature does not
+    /// guarantee that every lookup in it behaves correctly on every platform.
+    pub layout_features_partial: bool,
 }
 
 /// Why a font did not pass structural preflight.
@@ -107,6 +144,76 @@ pub enum FontPreflightError {
 /// Checks one standalone font. Web fonts are decoded with their bounded format readers before
 /// the SFNT structure is checked. The result does not guarantee platform compatibility.
 pub fn preflight_font(bytes: &[u8]) -> Result<FontPreflight, FontPreflightError> {
+    let (format, sfnt) = decode_font(bytes)?;
+    check_sfnt(&sfnt, format)
+}
+
+/// Reopens an authored font and reports its names, nominal Unicode coverage, default advances and
+/// layout feature tags. Web fonts are decoded only once. Structural errors use the same result
+/// as [`preflight_font`]; inspection limits leave explicit partial flags rather than claiming a
+/// complete result.
+pub fn inspect_font(bytes: &[u8]) -> Result<FontInspection, FontPreflightError> {
+    use FontPreflightError::{Directory, TableData};
+
+    let (format, sfnt) = decode_font(bytes)?;
+    let preflight = check_sfnt(&sfnt, format)?;
+    let font = FontRef::new(&sfnt).map_err(|_| Directory)?;
+    let mut names_partial = false;
+    let mut name = |id| inspection_name(&font, id, &mut names_partial);
+    let family = name(16).or_else(|| name(1));
+    let style = name(17).or_else(|| name(2));
+    let postscript_name = name(6);
+    let units_per_em = font.head().map_err(|_| TableData(HEAD))?.units_per_em();
+    let hmtx = font.hmtx().map_err(|_| TableData(HMTX))?;
+    let metrics = hmtx.h_metrics();
+    let charmap = font.charmap();
+    let mut coverage_partial = !charmap.has_map() || charmap.is_symbol();
+    let mut mappings = Vec::new();
+    if !charmap.is_symbol() {
+        for (index, (code, glyph)) in charmap.mappings().enumerate() {
+            if index == MAX_INSPECTION_MAPPINGS {
+                coverage_partial = true;
+                break;
+            }
+            let Some(character) = char::from_u32(code) else {
+                coverage_partial = true;
+                continue;
+            };
+            let glyph = u16::try_from(glyph.to_u32()).map_err(|_| TableData(CMAP))?;
+            if glyph >= preflight.glyphs {
+                return Err(TableData(CMAP));
+            }
+            let advance = metrics.get(usize::from(glyph)).or_else(|| metrics.last()).ok_or(TableData(HMTX))?.advance();
+            mappings.push(FontMapping { character, glyph, advance });
+        }
+    }
+    let layout = craft_font_info::read(&sfnt, 0).map_err(|_| Directory)?;
+    Ok(FontInspection {
+        preflight,
+        family,
+        style,
+        postscript_name,
+        names_partial,
+        units_per_em,
+        mappings,
+        coverage_partial,
+        layout_features: layout.features.into_iter().map(|feature| feature.tag).collect(),
+        layout_features_partial: layout.features_partial,
+    })
+}
+
+fn inspection_name(font: &FontRef<'_>, id: u16, partial: &mut bool) -> Option<String> {
+    let name = font.localized_strings(StringId::new(id)).english_or_first()?;
+    let mut chars = name.chars();
+    let text: String = chars.by_ref().take(MAX_INSPECTION_NAME).collect();
+    if chars.next().is_some() {
+        *partial = true;
+        return None;
+    }
+    (!text.trim().is_empty()).then_some(text)
+}
+
+fn decode_font(bytes: &[u8]) -> Result<(FontBinaryFormat, Cow<'_, [u8]>), FontPreflightError> {
     use FontPreflightError::{Collection, TooLarge, UnsupportedFormat};
 
     if bytes.len() as u64 > MAX_FILE_BYTES {
@@ -121,7 +228,7 @@ pub fn preflight_font(bytes: &[u8]) -> Result<FontPreflight, FontPreflightError>
         COLLECTION => return Err(Collection),
         _ => return Err(UnsupportedFormat),
     };
-    check_sfnt(&sfnt, format)
+    Ok((format, sfnt))
 }
 
 fn check_sfnt(bytes: &[u8], format: FontBinaryFormat) -> Result<FontPreflight, FontPreflightError> {
@@ -594,9 +701,11 @@ mod tests {
         let mut builder = FontBuilder::new();
         for record in font.table_directory().table_records() {
             let table = record.tag();
-            let data = if table == tag { replacement } else { font.table_data(table).ok_or("missing table data")?.as_bytes() };
-            builder.add_raw(table, data.to_vec());
+            if table != tag {
+                builder.add_raw(table, font.table_data(table).ok_or("missing table data")?.as_bytes().to_vec());
+            }
         }
+        builder.add_raw(tag, replacement.to_vec());
         Ok(builder.build())
     }
 
@@ -616,6 +725,100 @@ mod tests {
         for locations in [&[][..], &[0, 0, 0, 1, 0, 0, 0, 0], &[0, 0, 0, 0, 0, 0, 0, 1]] {
             assert_eq!(preflight_font(&standalone(Some(locations))?), Err(FontPreflightError::TableData(LOCA)));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn inspection_reports_names_unicode_mapping_and_advances() -> Result<(), String> {
+        let bytes = standalone(Some(LOCATIONS))?;
+        let report = inspect_font(&bytes).map_err(|error| error.to_string())?;
+        assert_eq!(report.preflight, preflight_font(&bytes).map_err(|error| error.to_string())?);
+        assert_eq!(report.family.as_deref(), Some("Preflight Example"));
+        assert_eq!(report.style, None);
+        assert_eq!(report.postscript_name, None);
+        assert!(!report.names_partial);
+        assert_eq!(report.units_per_em, 1000);
+        assert_eq!(report.mappings, vec![FontMapping { character: 'A', glyph: 1, advance: 600 }]);
+        assert!(!report.coverage_partial);
+        assert!(report.layout_features.is_empty());
+        assert!(!report.layout_features_partial);
+        assert_eq!(inspect_font(&standalone(None)?), Err(FontPreflightError::MissingTable(LOCA)));
+        Ok(())
+    }
+
+    #[test]
+    fn inspection_uses_typographic_names_and_inherited_advances() -> Result<(), String> {
+        let mut bytes = standalone(Some(LOCATIONS))?;
+        let names = Name::new(vec![
+            NameRecord::new(3, 1, 0x409, NameId::new(1), "Legacy Family".to_owned().into()),
+            NameRecord::new(3, 1, 0x409, NameId::new(2), "Regular".to_owned().into()),
+            NameRecord::new(3, 1, 0x409, NameId::new(6), "X".repeat(MAX_INSPECTION_NAME + 1).into()),
+            NameRecord::new(3, 1, 0x409, NameId::new(16), "Design Family".to_owned().into()),
+            NameRecord::new(3, 1, 0x409, NameId::new(17), "Semibold".to_owned().into()),
+        ]);
+        let name = write_fonts::dump_table(&names).map_err(|error| error.to_string())?;
+        bytes = with_table(&bytes, NAME, &name)?;
+        let hhea = write_fonts::dump_table(&Hhea { number_of_h_metrics: 1, ..Hhea::default() }).map_err(|error| error.to_string())?;
+        bytes = with_table(&bytes, HHEA, &hhea)?;
+        let hmtx = write_fonts::dump_table(&Hmtx::new(vec![LongMetric::new(725, 0)], vec![0, 0])).map_err(|error| error.to_string())?;
+        bytes = with_table(&bytes, HMTX, &hmtx)?;
+        let report = inspect_font(&bytes).map_err(|error| error.to_string())?;
+        assert_eq!(report.family.as_deref(), Some("Design Family"));
+        assert_eq!(report.style.as_deref(), Some("Semibold"));
+        assert_eq!(report.postscript_name, None);
+        assert!(report.names_partial, "the long name must not be truncated and compared as if complete");
+        assert_eq!(report.mappings, vec![FontMapping { character: 'A', glyph: 1, advance: 725 }]);
+        Ok(())
+    }
+
+    #[test]
+    fn inspection_reports_layout_tags_and_unreadable_layout() -> Result<(), String> {
+        let bytes = standalone(Some(LOCATIONS))?;
+        let gpos = Tag::new(b"GPOS");
+        // Version 1.0, empty script and lookup lists, and one feature record for kern.
+        let mut layout = vec![0, 1, 0, 0, 0, 10, 0, 12, 0, 24, 0, 0, 0, 1];
+        layout.extend_from_slice(b"kern");
+        layout.extend_from_slice(&[0, 8, 0, 0, 0, 0, 0, 0]);
+        let good = inspect_font(&with_table(&bytes, gpos, &layout)?).map_err(|error| error.to_string())?;
+        assert_eq!(good.layout_features, vec![*b"kern"]);
+        assert!(!good.layout_features_partial);
+        let damaged = inspect_font(&with_table(&bytes, gpos, &[0])?).map_err(|error| error.to_string())?;
+        assert!(damaged.layout_features.is_empty());
+        assert!(damaged.layout_features_partial, "unreadable layout cannot claim complete feature coverage");
+        Ok(())
+    }
+
+    #[test]
+    fn inspection_marks_an_unsupported_nominal_map_as_partial() -> Result<(), String> {
+        let bytes = standalone(Some(LOCATIONS))?;
+        let mut format0 = vec![0; 262];
+        format0[2..4].copy_from_slice(&262_u16.to_be_bytes());
+        format0[6 + usize::from(b'A')] = 1;
+        let bytes = with_table(&bytes, CMAP, &cmap_with_subtable(&format0, 12))?;
+        let report = inspect_font(&bytes).map_err(|error| error.to_string())?;
+        assert!(report.mappings.is_empty());
+        assert!(report.coverage_partial, "the text reader only supplies nominal format 4 and 12 maps");
+        Ok(())
+    }
+
+    #[test]
+    fn inspection_marks_a_mapping_list_beyond_its_budget_as_partial() -> Result<(), String> {
+        let bytes = standalone(Some(LOCATIONS))?;
+        let count = MAX_INSPECTION_MAPPINGS as u32 + 1;
+        let mut format12 = vec![0, 12, 0, 0];
+        format12.extend_from_slice(&(16 + count * 12).to_be_bytes());
+        format12.extend_from_slice(&0_u32.to_be_bytes());
+        format12.extend_from_slice(&count.to_be_bytes());
+        for code in 0x10000..0x10000 + count {
+            format12.extend([code, code, 1].into_iter().flat_map(u32::to_be_bytes));
+        }
+        let mut cmap = cmap_with_subtable(&format12, 12);
+        cmap[6..8].copy_from_slice(&10_u16.to_be_bytes());
+        let bytes = with_table(&bytes, CMAP, &cmap)?;
+        let report = inspect_font(&bytes).map_err(|error| error.to_string())?;
+        assert_eq!(report.mappings.len(), MAX_INSPECTION_MAPPINGS);
+        assert_eq!(report.mappings[0], FontMapping { character: '\u{10000}', glyph: 1, advance: 600 });
+        assert!(report.coverage_partial);
         Ok(())
     }
 
