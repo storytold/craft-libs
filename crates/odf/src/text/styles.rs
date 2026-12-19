@@ -1769,6 +1769,10 @@ impl Styles {
         if s.parent.is_none() && fmt.size.is_none() && self.doc_size() != self.default_size {
             fmt.size = self.default_size;
         }
+        // And its colour: the default style's, or black when that sets none, not Standard's.
+        if s.parent.is_none() && fmt.color.is_none() && self.doc_color() != self.default_color {
+            fmt.color = Some(self.default_color.unwrap_or(Rgb(0, 0, 0)));
+        }
         // And its language, likewise.
         if s.parent.is_none()
             && let Some(lang) = self.default_lang.as_ref().filter(|l| self.document_lang().as_ref() != Some(*l))
