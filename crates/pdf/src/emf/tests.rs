@@ -137,6 +137,21 @@ fn a_dashed_stroke_under_a_skew_is_handed_back_and_a_solid_one_is_filled() {
 }
 
 #[test]
+fn a_fractional_miter_limit_is_filled_as_an_outline_and_a_dashed_one_is_handed_back() {
+    let corner = |style: &str| format!("0 g 10 w {style} 20 20 m 100 20 l 60 80 l S");
+    let stroked = |content: &str| {
+        let items = picture(&pdf(content, "<< >>")).items;
+        items.iter().any(|i| matches!(i, craft_metafile::Item::Path { stroke: Some(_), .. }))
+    };
+    // A pen keeps a whole-number limit; 2.4 would be rounded to 2 and bevel this corner.
+    assert!(!stroked(&corner("0 j 2.4 M")));
+    assert!(stroked(&corner("0 j 2 M")));
+    assert!(stroked(&corner("1 j 2.4 M")));
+    assert!(matches!(drawn(&corner("0 j 2.4 M [3 2] 0 d")), Err(Error::NeedsRaster(_))));
+    assert!(drawn(&corner("0 j 2 M [3 2] 0 d")).is_ok());
+}
+
+#[test]
 fn an_image_is_drawn_and_one_that_cannot_be_decoded_is_handed_back() {
     let good = "q 50 0 0 50 10 10 cm BI /W 2 /H 1 /CS /G /BPC 8 /F /AHx ID ff00> EI Q";
     let items = picture(&pdf(good, "<< >>")).items;
@@ -275,6 +290,26 @@ fn a_mask_to_be_interpolated_is_handed_back_whatever_its_size() {
         let smooth = page("/Interpolate true");
         assert!(matches!(smooth, Err(Error::NeedsRaster(_))), "{width} samples: {smooth:?}");
         assert!(page("").is_ok(), "{width} samples");
+    }
+}
+
+#[test]
+fn an_image_to_be_interpolated_is_handed_back() {
+    let (resources, content) = ("<< /XObject << /I 5 0 R >> >>", "q 50 0 0 50 10 10 cm /I Do Q");
+    let stencil = |entries: &str| {
+        format!(
+            "<< /Type /XObject /Subtype /Image /ImageMask true /Width 8 /Height 1 /BitsPerComponent 1 {entries} /Filter /ASCIIHexDecode /Length 3 >>
+stream
+55>
+endstream"
+        )
+    };
+    let image = |entries: &str| grey_image(2, "00ff>", entries);
+    for image in [&image as &dyn Fn(&str) -> String, &stencil] {
+        let page = |entries: &str| drawn_with(content, resources, &[image(entries)], Limits::default());
+        let smooth = page("/Interpolate true");
+        assert!(matches!(smooth, Err(Error::NeedsRaster(_))), "{smooth:?}");
+        assert!(page("").is_ok());
     }
 }
 

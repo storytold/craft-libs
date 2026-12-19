@@ -253,6 +253,15 @@ impl Emitter {
                 if width > MAX_POINTS {
                     return self.refuse("a stroke wider than a pen can be");
                 }
+                // A pen holds a whole-number miter limit; a fractional one would be rounded and could
+                // bevel a corner the page keeps. That stroke is filled as its outline instead, which
+                // a dash pattern would cut without bound.
+                if width > 0.0 && !miter_limit_fits_pen(props) {
+                    if props.dash_array.is_empty() {
+                        return self.fill_outline(path, transform, props, rgb);
+                    }
+                    return self.refuse("a dashed stroke with a miter limit a pen cannot hold");
+                }
                 self.push(Op::Stroke { path: transform * path.clone(), pen: pen(rgb, props, width, dash) });
             }
             // A pen is round in the picture's space; under a squashed or skewed transform the
@@ -262,11 +271,13 @@ impl Emitter {
             // A zero-width line is the thinnest line the printer draws, whatever the transform;
             // its outline would have no area.
             None if props.line_width == 0.0 => self.push(Op::Stroke { path: transform * path.clone(), pen: pen(rgb, props, 0.0, None) }),
-            None => {
-                let outline = kurbo::stroke(path.iter(), &stroke_style(props), &kurbo::StrokeOpts::default(), 0.01);
-                self.push(Op::Fill { path: transform * outline, even_odd: false, rgb });
-            }
+            None => self.fill_outline(path, transform, props, rgb),
         }
+    }
+
+    fn fill_outline(&mut self, path: &BezPath, transform: Affine, props: &StrokeProps, rgb: [u8; 3]) {
+        let outline = kurbo::stroke(path.iter(), &stroke_style(props), &kurbo::StrokeOpts::default(), 0.01);
+        self.push(Op::Fill { path: transform * outline, even_odd: false, rgb });
     }
 
     fn image(&mut self, image: Image<'_, '_>, transform: Affine) {
@@ -275,6 +286,7 @@ impl Emitter {
         let fits = |width: u32, height: u32| u64::from(width) * u64::from(height) <= left;
         let mut over = false;
         let mut mask_off_grid = false;
+        let mut interpolated = false;
         let mut decoded: Option<(Bitmap, (f32, f32))> = None;
         match image {
             Image::Raster(raster) => raster.with_rgba(
@@ -282,6 +294,8 @@ impl Emitter {
                     let (width, height, factors) = (data.width(), data.height(), data.scale_factors());
                     if !fits(width, height) {
                         over = true;
+                    } else if data.interpolate() {
+                        interpolated = true;
                     } else if alpha.as_ref().is_some_and(|a| !mask_fits_grid(a, width, height)) {
                         mask_off_grid = true;
                     } else {
@@ -300,6 +314,8 @@ impl Emitter {
                         });
                         if !fits(luma.width, luma.height) {
                             over = true;
+                        } else if luma.interpolate {
+                            interpolated = true;
                         } else if let Some(Ok([r, g, b, 255])) = paint_rgb {
                             decoded = stencil_rgba(&luma, [r, g, b])
                                 .map(|rgba| (Bitmap { width: luma.width, height: luma.height, rgba }, luma.scale_factors));
@@ -319,6 +335,9 @@ impl Emitter {
         if over {
             self.exceeded = true;
             return;
+        }
+        if interpolated {
+            return self.refuse("an image to be interpolated");
         }
         if mask_off_grid {
             return self.refuse("a mask whose samples do not line up with its image's pixels");
@@ -397,6 +416,12 @@ fn uniform_scale(t: Affine) -> Option<f64> {
 fn pen_is_finite(props: &StrokeProps) -> bool {
     let ok = |v: f32| v.is_finite() && v >= 0.0;
     ok(props.line_width) && ok(props.miter_limit) && props.dash_offset.is_finite() && props.dash_array.iter().all(|v| ok(*v))
+}
+
+/// Whether a pen draws this stroke's join as the page does: only a miter join depends on the limit,
+/// and a pen holds it as a whole number from 1 to 1000.
+fn miter_limit_fits_pen(props: &StrokeProps) -> bool {
+    props.line_join != kurbo::Join::Miter || (props.miter_limit.fract() == 0.0 && (1.0..=1000.0).contains(&props.miter_limit))
 }
 
 fn pen(rgb: [u8; 3], props: &StrokeProps, width: f64, dash: Option<Dash>) -> Pen {
