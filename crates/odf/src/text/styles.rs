@@ -899,38 +899,37 @@ fn level_font(list: &mut Option<(String, Vec<ListLevel>)>, at: Option<usize>, a:
 }
 
 /// The first family of a font family list (`fo:font-family`, `svg:font-family`: XSL 1.1 §7.9.2),
-/// and the rest of the list after its comma, read as LibreOffice reads it (and writes it): the
-/// list ends at a comma outside quotes, and a family in a pair of quotes is the text between
-/// them. A quote has no escape (LibreOffice 26.8 keeps `'O\'Brien'` as `O\'Brien` and
-/// `'\41 BC'` as `\41 BC`): a backslash is a character of the name, and so is a quote that does
-/// not close the family before a comma (`'O'Brien Sans'`, as LibreOffice writes it, and
-/// `"O'Brien, Sans"`). [`super::writer::quoted_family`] writes a name so. A quote left open
-/// reads as unquoted.
+/// and the rest of the list after its comma, read as LibreOffice 26.8 reads it, so a file shows
+/// the font there and here alike: the list ends at the first comma outside quotes, where either
+/// quote opens and only the same quote closes, wherever it stands (no comma outside quotes: the
+/// whole list is one family); the family, without the space around it, is the text between its
+/// quotes when it starts and ends with the same quote, else itself, quotes and all. A quote has
+/// no escape (LibreOffice keeps `'O\'Brien'` as `O\'Brien` and `'\41 BC'` as `\41 BC`): a
+/// backslash is a character of the name. So `'O'Brien Sans'`, as LibreOffice writes it, is
+/// `O'Brien Sans`, `'A'B"C,D'` is `A'B"C,D` (the double quote holds the comma), and in
+/// `'O'Neil Sans', 'Other, Font'` the second family's comma ends the first. A name with no form
+/// that reads back whole: [`super::writer::quoted_family`].
 pub(super) fn first_family(list: &str) -> (String, &str) {
     let mut open = None;
-    let mut comma = None;
-    for (i, c) in list.char_indices() {
+    let comma = list.char_indices().find(|&(_, c)| {
         match (c, open) {
             ('\'' | '"', None) => open = Some(c),
             (c, Some(q)) if c == q => open = None,
-            (',', None) => {
-                comma = Some(i);
-                break;
-            }
+            (',', None) => return true,
             _ => {}
         }
-    }
+        false
+    });
     let (first, rest) = match comma {
-        Some(i) => (list.get(..i).unwrap_or(""), list.get(i + 1..).unwrap_or("")),
-        None if open.is_some() => list.split_once(',').unwrap_or((list, "")),
+        Some((i, _)) => (list.get(..i).unwrap_or(""), list.get(i + 1..).unwrap_or("")),
         None => (list, ""),
     };
     let first = first.trim();
     let name = match first.chars().next() {
         Some(q @ ('\'' | '"')) if first.len() > 1 && first.ends_with(q) => first.get(1..first.len() - 1).unwrap_or(""),
-        _ => first.trim_matches(['\'', '"']),
+        _ => first,
     };
-    (name.trim().to_string(), rest)
+    (name.to_string(), rest)
 }
 
 fn default_font(a: &Attrs, faces: &HashMap<String, String>) -> Option<String> {

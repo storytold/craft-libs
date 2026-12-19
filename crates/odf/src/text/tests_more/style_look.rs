@@ -122,10 +122,11 @@ fn a_font_name_with_a_comma_or_a_quote_survives_a_save() {
     }
 }
 
-/// A font family list's first family, as LibreOffice reads it: a quoted one is one name, commas
-/// and all; a quote has no escape, so a backslash is part of the name; and a quote left open
-/// reads as unquoted. LibreOffice 26.8 read each of these so (`soffice --convert-to fodt`), and
-/// writes an apostrophe inside apostrophes unescaped (`'O'Brien Sans'`).
+/// A font family list's first family, as LibreOffice reads it: the list ends at a comma outside
+/// quotes, where any quote opens and the same quote closes; a family in a pair of the same quotes
+/// is the text between them. A quote has no escape, so a backslash is part of the name, and so is
+/// a quote that is not that pair. LibreOffice 26.8 read each of these so (`soffice --convert-to
+/// fodt`: the font face it writes is named with the first family it read).
 #[test]
 fn a_font_family_list_gives_its_first_family() {
     for (list, family, rest) in [
@@ -139,7 +140,18 @@ fn a_font_family_list_gives_its_first_family() {
         (r"'Back\slash Sans'", r"Back\slash Sans", ""),
         (r"'Back\\slash Sans'", r"Back\\slash Sans", ""),
         (r"'\41 BC'", r"\41 BC", ""),
-        ("'Open, sans", "Open", " sans"),
+        // A quote left open: the list has no comma outside quotes, so it is one family, quote and
+        // all.
+        ("'Open, sans", "'Open, sans", ""),
+        (r#"'A'B"C,D'"#, r#"A'B"C,D"#, ""),
+        (r#"'A'", B'"#, r#"A'", B"#, ""),
+        (r#"A', B", C"#, r#"A', B", C"#, ""),
+        ("O'Neil Sans, serif", "O'Neil Sans, serif", ""),
+        // The apostrophe in O'Neil closes the first quote, so the comma in the second family ends
+        // the first one.
+        ("'O'Neil Sans', 'Other, Font'", "'O'Neil Sans', 'Other", " Font'"),
+        (r#""A'", B""#, "A'", r#" B""#),
+        ("'O'Brien, Sans'", "'O'Brien", " Sans'"),
     ] {
         assert_eq!(crate::text::styles::first_family(list), (family.to_string(), rest), "{list}");
     }
@@ -158,12 +170,55 @@ fn a_font_family_is_written_as_libreoffice_reads_it() {
         ("O'Brien, Sans", "&quot;O&apos;Brien, Sans&quot;"),
         (r#"Say "Hi" Sans"#, "'Say &quot;Hi&quot; Sans'"),
         (r"Back\slash Sans", r"'Back\slash Sans'"),
+        // Double quotes would end at the second one, before the comma; apostrophes hold it whole.
+        (r#"A'B"C,D"#, "'A&apos;B&quot;C,D'"),
+        (r#"A'", B"#, "'A&apos;&quot;, B'"),
+        // No quotes hold it whole; unquoted, the apostrophe opens a quote that holds both commas.
+        (r#"A', B", C"#, "A&apos;, B&quot;, C"),
     ] {
         let quoted = crate::text::writer::quoted_family(name);
         assert_eq!(quoted, written, "{name}");
         let attr = quoted.replace("&apos;", "'").replace("&quot;", "\"");
         assert_eq!(crate::text::styles::first_family(&attr), (name.to_string(), ""), "{name}");
     }
+}
+
+/// Every font name reads back as itself unless it has a comma, an apostrophe and a double quote
+/// all three: without a double quote it goes in double quotes, without an apostrophe in
+/// apostrophes, without a comma in either. Here every name of up to six of `A`, space, comma and
+/// both quotes is written and read back.
+#[test]
+fn a_font_name_without_a_comma_an_apostrophe_and_a_quote_all_reads_back() {
+    let chars = ['A', ' ', ',', '\'', '"'];
+    let (mut names, mut longest) = (Vec::new(), vec![String::new()]);
+    for _ in 0..6 {
+        longest = longest.iter().flat_map(|n| chars.iter().map(move |c| format!("{n}{c}"))).collect();
+        names.extend(longest.iter().cloned());
+    }
+    let mut lost = 0;
+    for name in names.iter().filter(|n| n.trim() == n.as_str()) {
+        let attr = crate::text::writer::quoted_family(name).replace("&apos;", "'").replace("&quot;", "\"");
+        if crate::text::styles::first_family(&attr) != (name.clone(), "") {
+            assert!(name.contains(',') && name.contains('\'') && name.contains('"'), "{name:?} written {attr}");
+            lost += 1;
+        }
+    }
+    // Some names with all three have no form LibreOffice reads back (below).
+    assert!(lost > 0);
+}
+
+/// A name with a comma, an apostrophe and a double quote may have no form LibreOffice reads back
+/// as it: ODF's font family list has no escape LibreOffice reads, and here each of `'…'`, `"…"`
+/// and the bare name has a comma outside quotes (LibreOffice 26.8 read all three as `A, B`, `A`
+/// and `A, B', C`). It is written in apostrophes, as LibreOffice writes it, and reads back cut
+/// short at that comma, as LibreOffice reads it.
+#[test]
+fn a_font_name_no_quotes_hold_is_written_as_libreoffice_writes_it() {
+    let name = r#"A, B', C", D"#;
+    let quoted = crate::text::writer::quoted_family(name);
+    assert_eq!(quoted, "'A, B&apos;, C&quot;, D'");
+    let attr = quoted.replace("&apos;", "'").replace("&quot;", "\"");
+    assert_eq!(crate::text::styles::first_family(&attr), ("A, B".to_string(), r#" C", D'"#));
 }
 
 /// A font face named with a comma (`svg:font-family="'ACME, Symbols'"`) keeps its whole name

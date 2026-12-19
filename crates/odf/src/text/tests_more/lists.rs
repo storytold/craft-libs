@@ -551,6 +551,9 @@ fn a_bullet_font_keeps_its_whole_name() {
         // a character of the name (a quoted family has no escapes).
         ("'O'Neil Dings'", "O'Neil Dings"),
         (r"'Back\slash Dings'", r"Back\slash Dings"),
+        // A double quote opened after the apostrophe's pair holds the comma, as LibreOffice reads
+        // it; written again in apostrophes, it reads back so.
+        ("'A'B&quot;C,D'", r#"A'B"C,D"#),
         ("Wingdings, Symbol", "Wingdings"),
         ("'Wing Dings', serif", "Wing Dings"),
     ] {

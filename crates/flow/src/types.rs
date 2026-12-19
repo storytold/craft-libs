@@ -643,7 +643,11 @@ pub struct Label {
     pub hanging: Option<i16>,
     pub align: Option<super::Align>,
     /// The font of a bulleted level's bullet, when the source states one (a symbol font's
-    /// bullet, such as Wingdings' U+F0E0 arrow, is that glyph only in its font).
+    /// bullet, such as Wingdings' U+F0E0 arrow, is that glyph only in its font). Saved to ODT,
+    /// a name with a comma, an apostrophe and a double quote may come back as another name: an
+    /// ODF font family list has no escape LibreOffice reads, so some such names (`A, B', C", D`)
+    /// have no form it reads back whole, and craft-odf writes them as LibreOffice does, cut short
+    /// at a comma when read. Any other name comes back as it is.
     pub font: Option<FontName>,
 }
 
@@ -670,7 +674,8 @@ impl Label {
         self
     }
 
-    /// Puts this label's bullet in `font` ([`FontName::new`]: none when it doesn't fit).
+    /// Puts this label's bullet in `font` ([`FontName::new`]: none when it doesn't fit). A name
+    /// with a comma, an apostrophe and a double quote may not survive an ODT save: [`Label::font`].
     pub fn set_font(&mut self, font: Option<&str>) {
         self.font = font.and_then(FontName::new);
     }
