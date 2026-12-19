@@ -4103,6 +4103,7 @@ dependencies = [
  "async-channel",
  "async-io",
  "async-process",
+ "blake3",
  "clipboard-win",
  "craft-appkit",
  "craft-atomic",

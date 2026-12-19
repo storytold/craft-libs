@@ -44,6 +44,7 @@ watch-events = ["dep:notify"]
 trash = ["dep:trash"]
 
 [dependencies]
+blake3 = { version = "1.8", default-features = false, features = ["pure"] }
 craft-theme = { workspace = true, optional = true }
 log = "0.4"
 craft-atomic = { workspace = true }
