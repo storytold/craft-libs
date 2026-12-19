@@ -1098,7 +1098,11 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
     fn paint_readout(ui: &PaintUi<'_>, cx: &Cx<'_, Self>, text: &str) {
         let draw = ui.draw();
         let rect = cx.content_rect;
-        draw.fill(&PaintShape::Rect(rect, cx.style.surface.radius), cx.resolve(&cx.style.well));
+        // Framed fields already supply their own well. A second fill across the full content
+        // height would cover the horizontal edges, including the focus indication.
+        if cx.style.surface.kind != Some(crate::style::SurfaceKind::Well) {
+            draw.fill(&PaintShape::Rect(rect, cx.style.surface.radius), cx.resolve(&cx.style.well));
+        }
         let run =
             TextRun::spans(vec![Span::new(text.to_owned()).tabular()]).role(READOUT).align(HAlign::Center).color(cx.resolve(&cx.style.readout_ink));
         draw.text_on_line(rect, &run, READOUT);

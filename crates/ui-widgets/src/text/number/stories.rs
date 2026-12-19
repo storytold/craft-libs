@@ -504,6 +504,22 @@ fn number_field_readout(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// A rack readout shares the bar's quiet field surface while retaining focus and drag feedback.
+#[story(NumberField<'static>, covers = [], drive = Drive::Custom(scrub_readout), title = "Quiet readout")]
+fn number_field_quiet_readout(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    NumberField::new("Buffer", data.bind("buffer", Some(256.0)))
+        .range(32.0..=4096.0)
+        .step(32.0)
+        .scrub_step(16.0)
+        .fixed_decimals(0)
+        .look(crate::text::FieldLook::Quiet)
+        .face(NumberFace::Readout)
+        .scrub_axis(craft_behavior::Axis::Y)
+        .show(ui)
+        .edit
+        .into()
+}
+
 /// Fields whose shown text is the host's own (`format`): a gain written with its sign and decibels, and the same
 /// format in a split-fraction well. Editing shows the plain number.
 #[story(NumberField<'static>, covers = [], drive = Drive::Never, title = "Formatted")]

@@ -593,12 +593,7 @@ impl<C: Codec + Clone + 'static> Component for TextField<'_, C> {
             style = style.held_at(width);
         }
         style.metrics = style.metrics.min_size(Vec2::new(0.0, style.metrics.min_size.y));
-        match key.look {
-            FieldLook::Quiet => style.surface = cx.quiet_field(),
-            FieldLook::Inline => style = style.look(cx, FieldLook::Inline),
-            _ => {}
-        }
-        style
+        style.look(cx, key.look)
     }
 
     fn sense(&self) -> Sense {
