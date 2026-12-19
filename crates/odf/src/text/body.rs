@@ -1685,8 +1685,19 @@ impl Body<'_> {
         // ODF's `table:align` is the page's side (§20.300); the model's is the table's own (left
         // is where a right-to-left table starts, at the right).
         let align = align.map(|al| al.visual(rtl));
-        let extra =
-            model::TableExtra { align, width: None, width_pct, heights: Vec::new(), keep_rows: Vec::new(), fixed: true, space, header_rows: 0, rtl };
+        let extra = model::TableExtra {
+            align,
+            indent: None,
+            cell_margins: None,
+            width: None,
+            width_pct,
+            heights: Vec::new(),
+            keep_rows: Vec::new(),
+            fixed: true,
+            space,
+            header_rows: 0,
+            rtl,
+        };
         let background = get(a, "table:style-name").and_then(|s| self.styles.table_background(s));
         self.tables.push(TableB {
             rows: Vec::new(),

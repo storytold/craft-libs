@@ -282,17 +282,17 @@ const NO_GRID_GAP: i64 = 20;
 /// - A cell that ends at or before the previous one (a zero-width cell, or a cell with no
 ///   `\cellx` of its own) still gets a grid column of its own; cells pushed past the table's
 ///   right edge move back.
-pub(super) fn column_grid(rows: &mut [Vec<Cell>], rights: &[Vec<i32>]) -> Vec<f32> {
+pub(super) fn column_grid(rows: &mut [Vec<Cell>], rights: &[Vec<i32>], origin: i32) -> Vec<f32> {
     if rights.len() != rows.len() {
         return Vec::new();
     }
-    let mut edges: Vec<i32> = rights.iter().flatten().copied().filter(|&x| x > 0).collect();
+    let mut edges: Vec<i32> = rights.iter().flatten().copied().filter(|&x| x > origin).collect();
     edges.sort_unstable();
     edges.dedup();
     if edges.is_empty() {
         return Vec::new();
     }
-    let grid = coarse_edges(&edges);
+    let grid = coarse_edges(&edges, origin);
     // Each cell's right edge as a grid edge number (1 = the first grid column's right edge).
     let mut ends: Vec<Vec<usize>> = Vec::with_capacity(rows.len());
     for (row, x) in rows.iter().zip(rights) {
@@ -302,7 +302,7 @@ pub(super) fn column_grid(rows: &mut [Vec<Cell>], rights: &[Vec<i32>]) -> Vec<f3
         let mut at: Vec<usize> = Vec::with_capacity(row.len());
         let mut prev = 0;
         for i in 0..row.len() {
-            let end = x.get(i).map_or(0, |&r| nearest_edge(&grid, r)).max(prev + 1);
+            let end = x.get(i).map_or(0, |&r| nearest_edge(&grid, r, origin)).max(prev + 1);
             at.push(end);
             prev = end;
         }
@@ -321,7 +321,8 @@ pub(super) fn column_grid(rows: &mut [Vec<Cell>], rights: &[Vec<i32>]) -> Vec<f3
             left = end;
         }
     }
-    let mut prev = 0i64;
+    // The first column starts at \trleft. Both endpoints can span the entire i32 range.
+    let mut prev = i64::from(origin);
     grid.iter()
         .map(|&e| {
             let w = (i64::from(e) - prev) as f32 / 20.0;
@@ -331,17 +332,17 @@ pub(super) fn column_grid(rows: &mut [Vec<Cell>], rights: &[Vec<i32>]) -> Vec<f3
         .collect()
 }
 
-/// The grid edges kept from the sorted, distinct, positive `edges`. The narrowest column merges
+/// The grid edges kept from the sorted, distinct `edges`. The narrowest column merges
 /// into the next, one at a time, so an edge moves only when it has to: while there are over
 /// [`MAX_GRID_COLS`] columns, or columns of [`NO_GRID_GAP`] or less. The table's right edge is
 /// always kept.
-fn coarse_edges(edges: &[i32]) -> Vec<i32> {
+fn coarse_edges(edges: &[i32], origin: i32) -> Vec<i32> {
     let n = edges.len();
     // Each edge's neighbours among the edges still kept.
     let mut left: Vec<Option<usize>> = (0..n).map(|i| i.checked_sub(1)).collect();
     let mut right: Vec<Option<usize>> = (1..=n).map(|i| (i < n).then_some(i)).collect();
     let mut kept = vec![true; n];
-    let at = |i: Option<usize>| i.and_then(|i| edges.get(i)).map_or(0, |&e| i64::from(e));
+    let at = |i: Option<usize>| i.and_then(|i| edges.get(i)).map_or(i64::from(origin), |&e| i64::from(e));
     let width = |i: usize, left: &[Option<usize>]| at(Some(i)) - at(left.get(i).copied().flatten());
     let mut narrowest: BinaryHeap<Reverse<(i64, usize)>> = (0..n).map(|i| Reverse((width(i, &left), i))).collect();
     let mut count = n;
@@ -381,12 +382,12 @@ fn coarse_edges(edges: &[i32]) -> Vec<i32> {
 }
 
 /// The number of the grid edge nearest `x` (1-based; 0 is the table's left edge).
-fn nearest_edge(grid: &[i32], x: i32) -> usize {
-    if x <= 0 {
+fn nearest_edge(grid: &[i32], x: i32, origin: i32) -> usize {
+    if x <= origin {
         return 0;
     }
     let p = grid.partition_point(|&e| e < x);
-    let below = if p == 0 { 0 } else { grid.get(p - 1).copied().unwrap_or(0) };
+    let below = if p == 0 { origin } else { grid.get(p - 1).copied().unwrap_or(origin) };
     match grid.get(p) {
         Some(&above) if i64::from(above) - i64::from(x) <= i64::from(x) - i64::from(below) => p + 1,
         Some(_) => p,
@@ -399,6 +400,8 @@ pub fn import(bytes: &[u8]) -> Result<Document, String> {
     model::begin_import();
     let Parsed { flow, last_section, default_font, headers_footers, notes, comments, .. } = parse_full(bytes, true)?;
     let mut doc = model::to_doc_in(&flow, last_section);
+    // RTF opens in compatibility mode 11, where the table indent locates the first cell's text.
+    doc.settings.compat_mode = Some(11);
     // Each section's own headers and footers; those it leaves out stay linked to the previous.
     let mut sets = Vec::with_capacity(headers_footers.len());
     for parts in &headers_footers {
