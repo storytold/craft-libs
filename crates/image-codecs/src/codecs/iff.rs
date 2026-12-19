@@ -6,6 +6,10 @@
 //! 24-bitplane "deep" ILBMs (8 planes each of red, green and blue, least significant bit first,
 //! no palette) with masking 0/1, both stored (0) and ByteRun1/PackBits (1) compressed. Anything
 //! else is a clear `Unsupported`/`Malformed` error, never a panic.
+//! Six-plane Extra Half-Brite (CAMG 0x80) uses the first 32 CMAP entries; indices 32–63
+//! halve their 8-bit components, rounding down. HAM remains unsupported.
+//! See the ILBM specification (1986, CAMG updated 1988), Appendix F "How Amiga HALFBRITE
+//! mode works": <https://wiki.amigaos.net/wiki/ILBM_IFF_Interleaved_Bitmap>.
 //!
 //! Write: a 24-bitplane ILBM, ByteRun1 compressed one plane row at a time, with a mask plane
 //! (masking 1) when the image has alpha. The mask plane is one bit per pixel: alpha of 128 or
@@ -52,34 +56,59 @@ struct Header {
     chunky: bool,
 }
 
-/// One four-byte chunk's id and byte range.
-struct Chunk<'a> {
-    id: [u8; 4],
-    data: &'a [u8],
+/// The properties in effect at the image's BODY chunk.
+struct Chunks<'a> {
+    bmhd: &'a [u8],
+    cmap: Option<&'a [u8]>,
+    camg: Option<&'a [u8]>,
+    scanline_palette: bool,
+    body: &'a [u8],
 }
 
-/// Walk the `FORM`'s chunks from offset 12 to `end` (the form length), stopping at the first
-/// malformed length so a hostile file can't run past the buffer.
-fn chunks(b: &[u8]) -> impl Iterator<Item = Chunk<'_>> {
-    let end = be32(b, 4).map_or(b.len(), |n| (n as usize).saturating_add(8).min(b.len()));
-    let mut pos = 12usize;
-    std::iter::from_fn(move || {
-        if pos + 8 > end {
-            return None;
+/// Validate every child against FORM's declared end, including unknown chunks and padding.
+/// ILBM Standard Properties / Appendix A: the last property before BODY wins; properties
+/// after BODY are superfluous. Bytes following the FORM cannot supply its chunks or data.
+fn chunks(b: &[u8]) -> Result<Chunks<'_>, CodecError> {
+    let len = be32(b, 4).ok_or_else(|| bad("short FORM header"))? as usize;
+    if len < 4 {
+        return Err(bad("FORM is too short for its type"));
+    }
+    let end = len.checked_add(8).ok_or_else(|| bad("FORM length overflow"))?;
+    let mut rest = b.get(12..end).ok_or_else(|| bad("truncated FORM"))?;
+    let (mut bmhd, mut cmap, mut camg, mut body) = (None, None, None, None);
+    let mut scanline_palette = false;
+    while !rest.is_empty() {
+        let id = rest.get(..4).ok_or_else(|| bad("truncated chunk header"))?;
+        let len = be32(rest, 4).ok_or_else(|| bad("truncated chunk header"))? as usize;
+        let data_end = 8usize.checked_add(len).ok_or_else(|| bad("chunk length overflow"))?;
+        let padded_end = data_end.checked_add(len & 1).ok_or_else(|| bad("chunk padding overflow"))?;
+        let data = rest.get(8..data_end).ok_or_else(|| bad("chunk extends beyond FORM"))?;
+        let next = rest.get(padded_end..).ok_or_else(|| bad("chunk padding extends beyond FORM"))?;
+        if id == b"BODY" {
+            if body.replace(data).is_some() {
+                return Err(bad("multiple BODY chunks"));
+            }
+        } else if body.is_none() {
+            match id {
+                b"BMHD" => bmhd = Some(data),
+                b"CMAP" => cmap = Some(data),
+                b"CAMG" => camg = Some(data),
+                b"PCHG" | b"CTBL" | b"SHAM" | b"DYCP" => scanline_palette = true,
+                _ => {}
+            }
         }
-        let id = b.get(pos..pos + 4)?.try_into().ok()?;
-        let len = be32(b, pos + 4)? as usize;
-        let start = pos + 8;
-        let data = b.get(start..start.checked_add(len)?)?;
-        // Chunks are padded to an even length.
-        pos = start.checked_add(len)?.checked_add(len & 1)?;
-        Some(Chunk { id, data })
+        rest = next;
+    }
+    Ok(Chunks {
+        bmhd: bmhd.ok_or_else(|| bad("no BMHD chunk before BODY"))?,
+        cmap,
+        camg,
+        scanline_palette,
+        body: body.ok_or_else(|| bad("no BODY chunk"))?,
     })
 }
 
-fn parse_header(b: &[u8], chunky: bool) -> Result<Header, CodecError> {
-    let bmhd = chunks(b).find(|c| &c.id == b"BMHD").ok_or_else(|| bad("no BMHD chunk"))?;
-    let d = bmhd.data;
+fn parse_header(d: &[u8], chunky: bool) -> Result<Header, CodecError> {
     if d.len() < 20 {
         return Err(bad("BMHD chunk is too short"));
     }
@@ -144,29 +173,50 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     if !looks_like_iff(b) {
         return Err(bad("not an IFF/ILBM file (no FORM ... ILBM)"));
     }
-    let h = parse_header(b, b.get(8..12) == Some(b"PBM "))?;
-    if let Some(camg) = chunks(b).find(|c| &c.id == b"CAMG") {
-        let mode = be32(camg.data, 0).ok_or_else(|| bad("short CAMG chunk"))?;
-        if mode & (0x80 | 0x800) != 0 {
-            return Err(unsupported("EHB and HAM viewport modes"));
+    let chunks = chunks(b)?;
+    let h = parse_header(chunks.bmhd, b.get(8..12) == Some(b"PBM "))?;
+    let mut ehb = false;
+    if let Some(camg) = chunks.camg {
+        let mode = be32(camg, 0).ok_or_else(|| bad("short CAMG chunk"))?;
+        // HAM takes precedence, including a contradictory HAM + EHB declaration.
+        if mode & 0x800 != 0 {
+            return Err(unsupported("HAM viewport mode"));
         }
+        ehb = mode & 0x80 != 0;
+        if ehb && (h.chunky || h.planes != 6) {
+            return Err(unsupported("EHB requires a six-bitplane ILBM"));
+        }
+        // EHB is a single-playfield mode; DUALPF gives the planes a different meaning.
+        if ehb && mode & 0x400 != 0 {
+            return Err(unsupported("EHB with dual-playfield mode"));
+        }
+    }
+    // These extensions change palette registers between scanlines. Using only CMAP
+    // would silently give the wrong colors (ILBM specification, ILBM.PCHG/CTBL.DYCP).
+    if ehb && chunks.scanline_palette {
+        return Err(unsupported("EHB with per-scanline palette changes"));
     }
     let layout = if h.masking == 0 { ChannelLayout::Rgb } else { ChannelLayout::Rgba };
     limits.check(h.width, h.height, layout, SampleType::U8)?;
 
     // Palette: three bytes per colour; missing entries read as black.
-    let cmap = chunks(b).find(|c| &c.id == b"CMAP").map(|c| c.data).filter(|p| !p.is_empty());
-    let colors = 1usize << h.planes;
+    let cmap = chunks.cmap.filter(|p| !p.is_empty());
+    let colors = if ehb { 32 } else { 1usize << h.planes };
     let palette = |idx: usize| -> [u8; 3] {
-        if let Some(p) = cmap {
-            p.get(idx * 3..idx * 3 + 3).map(|c| [c[0], c[1], c[2]]).unwrap_or([0; 3])
+        let base = if ehb { idx & 31 } else { idx };
+        let color = if let Some(p) = cmap {
+            p.get(base * 3..base * 3 + 3).map(|c| [c[0], c[1], c[2]]).unwrap_or([0; 3])
         } else {
-            let v = ((idx as u32 * 255) / (colors as u32 - 1).max(1)) as u8;
+            let v = ((base as u32 * 255) / (colors as u32 - 1).max(1)) as u8;
             [v, v, v]
-        }
+        };
+        // Preserve CMAP's 8-bit precision; do not quantize it to a particular chipset.
+        // Derive EHB after the usual missing-entry defaults (ILBM CMAP specification).
+        // An optional second bank in CMAP cannot override the EHB-derived colours.
+        if ehb && idx & 32 != 0 { color.map(|v| v >> 1) } else { color }
     };
 
-    let body = chunks(b).find(|c| &c.id == b"BODY").map(|c| c.data).ok_or_else(|| bad("no BODY chunk"))?;
+    let body = chunks.body;
     let (w, hh) = (h.width as usize, h.height as usize);
     // Each plane row is stored as a whole number of 16-bit words.
     let plane_row = if h.chunky { w.div_ceil(2) * 2 } else { w.div_ceil(16) * 2 };
@@ -428,12 +478,15 @@ mod tests {
     }
 
     #[test]
-    fn rejects_ham_and_ehb_instead_of_returning_wrong_colours() {
+    fn rejects_ham_and_ehb_with_the_wrong_plane_count() {
         for mode in [0x80u32, 0x800] {
             let mut b = ilbm(1, 1, 1, &[], 0, &[0, 0]);
+            // Properties take effect only before BODY; keep this mode-rejection fixture valid.
+            let body = b.split_off(b.len() - 10);
             b.extend_from_slice(b"CAMG");
             b.extend_from_slice(&4u32.to_be_bytes());
             b.extend_from_slice(&mode.to_be_bytes());
+            b.extend_from_slice(&body);
             let len = (b.len() - 8) as u32;
             b[4..8].copy_from_slice(&len.to_be_bytes());
             assert!(matches!(decode(&b, &Limits::default()), Err(CodecError::Unsupported { .. })));
@@ -478,9 +531,10 @@ mod tests {
         let bytes = encode(&img, plan(ChannelLayout::Rgb)).unwrap();
         assert!(looks_like_iff(&bytes));
         assert_eq!(be32(&bytes, 4).unwrap() as usize, bytes.len() - 8, "FORM length");
-        let h = parse_header(&bytes, false).unwrap();
+        let chunks = chunks(&bytes).unwrap();
+        let h = parse_header(chunks.bmhd, false).unwrap();
         assert_eq!((h.width, h.height, h.planes, h.masking, h.compression), (37, 3, 24, 0, 1));
-        assert!(chunks(&bytes).all(|c| &c.id != b"CMAP"), "a deep ILBM has no palette");
+        assert!(chunks.cmap.is_none(), "a deep ILBM has no palette");
         let back = decode(&bytes, &Limits::default()).unwrap();
         assert_eq!(back.layout(), ChannelLayout::Rgb);
         assert_eq!(back.data(), &data[..]);
@@ -491,7 +545,7 @@ mod tests {
         let data = [10, 20, 30, 0, 40, 50, 60, 127, 70, 80, 90, 128, 1, 2, 3, 255];
         let img = Image::from_u8(4, 1, ChannelLayout::Rgba, data.to_vec()).unwrap();
         let bytes = encode(&img, plan(ChannelLayout::Rgba)).unwrap();
-        assert_eq!(parse_header(&bytes, false).unwrap().masking, 1);
+        assert_eq!(parse_header(chunks(&bytes).unwrap().bmhd, false).unwrap().masking, 1);
         let back = decode(&bytes, &Limits::default()).unwrap();
         assert_eq!(back.layout(), ChannelLayout::Rgba);
         assert_eq!(back.data(), &[10, 20, 30, 0, 40, 50, 60, 0, 70, 80, 90, 255, 1, 2, 3, 255]);
