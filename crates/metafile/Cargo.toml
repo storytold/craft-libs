@@ -21,3 +21,11 @@ thiserror = { workspace = true }
 encoding_rs = { workspace = true }
 # JPEG and PNG bitmaps (BI_JPEG, BI_PNG) and the image files EMF+ carries.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "tiff", "bmp"] }
+
+[dev-dependencies]
+# Embed a bitmap in the drawing example without external file references.
+base64 = "0.23"
+
+[[example]]
+name = "pict_to_svg"
+test = true

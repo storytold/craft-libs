@@ -3746,6 +3746,7 @@ dependencies = [
 name = "craft-metafile"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "encoding_rs",
  "image",
  "kurbo",
