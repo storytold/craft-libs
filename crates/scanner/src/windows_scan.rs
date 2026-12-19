@@ -59,7 +59,7 @@ fn await_start(
     cancel: impl FnOnce(),
     pause: Duration,
 ) -> Result<(), ScanError> {
-    while pending(status()).map_err(|e| ScanError::from(e.to_string()))? == AsyncStatus::Started {
+    while pending(status()).map_err(|e| describe(&e))? == AsyncStatus::Started {
         if let Some(reason) = stop() {
             cancel();
             return Err(reason);
@@ -364,8 +364,8 @@ impl OpenDevice {
         if cancelled() {
             return Err(ScanError::cancelled());
         }
-        runtime().map_err(|e| e.to_string())?;
-        let op = ImageScanner::FromIdAsync(&HSTRING::from(id)).map_err(|e| e.to_string())?;
+        runtime().map_err(|e| describe(&e))?;
+        let op = ImageScanner::FromIdAsync(&HSTRING::from(id)).map_err(|e| describe(&e))?;
         let requested = Instant::now();
         let deadline = requested + Duration::from_secs(10);
         await_start(
@@ -376,7 +376,8 @@ impl OpenDevice {
             },
             Duration::from_millis(40),
         )?;
-        let device = op.GetResults().map_err(|e| e.to_string())?;
+        // A device still finishing a cancelled job refuses with WIA's busy code: say so, so the caller can retry.
+        let device = op.GetResults().map_err(|e| describe(&e))?;
         Ok(Self { device })
     }
 

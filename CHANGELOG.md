@@ -832,6 +832,8 @@ Breaking (migrate as shown):
 - Make the Windows Runtime ready through `windows-core`'s safe factory call, so the crate builds for 32-bit
   Windows again. A thread outside any apartment joins the process's multithreaded apartment; a caller's own
   apartment is kept.
+- Report WIA's reason when Windows refuses to open a scanner. A device still finishing a cancelled job
+  now fails as `Busy`, which a caller can retry, instead of `Other`.
 
 ## v0.1.0 — 2026-10-12
 
