@@ -3268,3 +3268,26 @@ fn row_geometry_keeps_negative_edges_and_wide_differences() {
     let wide = import(br"{\rtf1\ansi\trowd\trleft-2147483647\cellx2147483647 \pard\intbl a\cell\row}").unwrap();
     assert!(matches!(wide.body.first().map(|b| &**b), Some(craft_wordmodel::Block::Table(t)) if t.grid[0].is_finite()));
 }
+
+#[test]
+fn row_geometry_preserves_a_narrow_first_cell_and_the_outer_edges() {
+    let (widths, spans) = grid_of(br"{\rtf1\ansi\trowd\trleft500\cellx510\cellx2000\cellx6500 \pard\intbl a\cell b\cell c\cell\row}");
+    assert_eq!(spans[0], [1, 1, 1]);
+    assert!(widths[0] < widths[1]);
+    assert!((widths[0] + widths[1] - 75.0).abs() < 0.01);
+    assert_eq!(widths[2], 225.0);
+}
+
+#[test]
+fn row_geometry_counts_only_consecutive_header_rows() {
+    let f = parse(
+        br"{\rtf1\ansi
+\trowd\trhdr\cellx2400 \pard\intbl Top\cell\row
+\trowd\trhdr\cellx2400 \pard\intbl Heading\cell\row
+\trowd\cellx2400 \pard\intbl Body\cell\row
+\trowd\trhdr\cellx2400 \pard\intbl Later\cell\row}",
+    )
+    .unwrap();
+    let FBlock::Table(t) = &f.blocks[0] else { panic!("expected a table") };
+    assert_eq!(t.extra.as_ref().unwrap().header_rows, 2);
+}

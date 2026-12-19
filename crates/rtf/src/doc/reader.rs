@@ -663,6 +663,7 @@ impl Reader {
             let widths = column_grid(&mut rows, &rights, geom.left);
             let margins = geom.margins();
             let extra = Some(Box::new(model::TableExtra {
+                header_rows: rows.iter().take_while(|row| !row.is_empty() && row.iter().all(|cell| cell.header)).count(),
                 indent: Some(geom.left as f32 / 20.0 + margins[1]),
                 cell_margins: Some(margins),
                 rtl: std::mem::take(&mut self.table_rtl),

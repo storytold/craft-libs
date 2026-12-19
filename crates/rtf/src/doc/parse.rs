@@ -265,7 +265,7 @@ fn finalize(mut r: Reader) -> Parsed {
 
 /// Most grid columns a table gets (the document model's own cap).
 const MAX_GRID_COLS: usize = 63;
-/// Grid columns of this width or less, in twips (1 pt), always merge: the document model refuses
+/// Grid columns of this width or less, in twips (1 pt), merge where possible: the document model refuses
 /// them, and would then give the table equal columns.
 const NO_GRID_GAP: i64 = 20;
 
@@ -292,7 +292,11 @@ pub(super) fn column_grid(rows: &mut [Vec<Cell>], rights: &[Vec<i32>], origin: i
     if edges.is_empty() {
         return Vec::new();
     }
-    let grid = coarse_edges(&edges, origin);
+    let needed = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if needed > MAX_GRID_COLS {
+        return Vec::new();
+    }
+    let grid = coarse_edges(&edges, origin, needed);
     // Each cell's right edge as a grid edge number (1 = the first grid column's right edge).
     let mut ends: Vec<Vec<usize>> = Vec::with_capacity(rows.len());
     for (row, x) in rows.iter().zip(rights) {
@@ -336,7 +340,7 @@ pub(super) fn column_grid(rows: &mut [Vec<Cell>], rights: &[Vec<i32>], origin: i
 /// into the next, one at a time, so an edge moves only when it has to: while there are over
 /// [`MAX_GRID_COLS`] columns, or columns of [`NO_GRID_GAP`] or less. The table's right edge is
 /// always kept.
-fn coarse_edges(edges: &[i32], origin: i32) -> Vec<i32> {
+fn coarse_edges(edges: &[i32], origin: i32, needed: usize) -> Vec<i32> {
     let n = edges.len();
     // Each edge's neighbours among the edges still kept.
     let mut left: Vec<Option<usize>> = (0..n).map(|i| i.checked_sub(1)).collect();
@@ -346,7 +350,7 @@ fn coarse_edges(edges: &[i32], origin: i32) -> Vec<i32> {
     let width = |i: usize, left: &[Option<usize>]| at(Some(i)) - at(left.get(i).copied().flatten());
     let mut narrowest: BinaryHeap<Reverse<(i64, usize)>> = (0..n).map(|i| Reverse((width(i, &left), i))).collect();
     let mut count = n;
-    while count > 1 {
+    while count > needed.max(1) {
         let Some(Reverse((w, i))) = narrowest.pop() else {
             break;
         };
@@ -378,7 +382,25 @@ fn coarse_edges(edges: &[i32], origin: i32) -> Vec<i32> {
         }
         count -= 1;
     }
-    edges.iter().zip(&kept).filter(|&(_, &k)| k).map(|(&e, _)| e).collect()
+    // Keep a column for every cell of the widest row. When an indispensable column is too
+    // narrow, move the inner edge just enough to fit, leaving room for the remaining cells.
+    let Some(&last) = edges.last() else { return Vec::new() };
+    let gap = NO_GRID_GAP + 1;
+    let mut prev = i64::from(origin);
+    let mut limit = i64::from(last) - gap * count.saturating_sub(1) as i64;
+    if prev + gap > limit {
+        return Vec::new();
+    }
+    edges
+        .iter()
+        .zip(&kept)
+        .filter(|&(_, &k)| k)
+        .map(|(&e, _)| {
+            prev = i64::from(e).clamp(prev + gap, limit);
+            limit += gap;
+            prev as i32
+        })
+        .collect()
 }
 
 /// The number of the grid edge nearest `x` (1-based; 0 is the table's left edge).
