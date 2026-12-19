@@ -32,3 +32,15 @@ fn utf8_dictionaries_keep_single_byte_flags() {
     assert!(decode(b"SET UTF-8\nSFX a Y 1\nSFX a 0 \xe9 .\n", b"").is_err(), "an affix must be UTF-8");
     assert!(decode(b"SET UTF-8\n", b"1\nh\xe1z/a\n").is_err(), "a stem must be UTF-8");
 }
+
+/// Every name's LibreOffice folders are searched, once each: a Moldovan `ro_MD` lives in
+/// `dict-ro-MD`, not only the first name's `dict-ro-RO`.
+#[test]
+fn libreoffice_folders_cover_every_name() {
+    assert_eq!(search::lo_ext_dirs("pl_PL"), ["dict-pl", "dict-pl-PL"]);
+    assert_eq!(
+        search::lo_ext_dirs_all(&["ro_RO", "ro-RO", "ro_MD", "ro"]).as_deref(),
+        Some(["dict-ro", "dict-ro-RO", "dict-ro-MD"].map(String::from).as_slice())
+    );
+    assert_eq!(search::lo_ext_dirs_all(&[]), None);
+}
