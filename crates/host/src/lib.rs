@@ -311,6 +311,7 @@ mod tests {
 
     use super::*;
 
+    #[cfg(feature = "ui")]
     const APP: AppInfo = AppInfo { id: "test", name: "Test", version: "1.0" };
 
     #[test]
