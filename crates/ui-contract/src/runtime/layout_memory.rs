@@ -433,12 +433,18 @@ impl Entries {
         self.asks += 1;
     }
 
-    /// A real run found the content changed: drops the kept transcript of `body` (else of the innermost body the real
-    /// run is inside), and asks for the discard pass. Each body further out, up to the first boundary, keeps its
-    /// transcript with the changed body inside it as a hole (`Kept::holes`) when the transcript holds that body, and
-    /// drops it otherwise.
+    /// A real run found the content changed: drops the kept transcripts it changed (`drop_kept`), and asks for the
+    /// discard pass.
     fn changed(&mut self, frame: u64, body: Option<Id>) {
         log::debug!(target: sizing::RERUN_LOG, "the content of {body:?} changed from its kept transcript");
+        self.drop_kept(frame, body);
+        self.ask_discard();
+    }
+
+    /// Drops the kept transcript of `body` (else of the innermost body the real run is inside). Each body further out,
+    /// up to the first boundary, keeps its transcript with that body inside it as a hole (`Kept::holes`) when the
+    /// transcript holds it, and drops it otherwise.
+    fn drop_kept(&mut self, frame: u64, body: Option<Id>) {
         self.last_moved = Some(frame);
         let invalidate = |kept: &mut IdMap<Kept>, body: Id| {
             if let Some(kept) = kept.get_mut(&body) {
@@ -486,7 +492,6 @@ impl Entries {
                 break;
             }
         }
-        self.ask_discard();
     }
 
     /// `body` and every body the real run is inside, up to the first boundary: the kept transcripts a handed-forward
@@ -1669,8 +1674,15 @@ fn check_least(ctx: &Context, moment: &Moment, id: Id, made: &[Call], ask: &mut 
 
 fn check(ctx: &Context, moment: &Moment, id: Id, made: &[Call], mut ask: impl FnMut(Proposal, Option<f32>) -> Vec2) {
     let transcript = with(ctx, moment, |memory| {
-        let scope = memory.checking()?;
+        let scope = memory.scopes.last_mut()?;
         if !scope.visited.insert(id) {
+            return None;
+        }
+        // The measuring run of this pass did not show the component: it was added since that run, or only a real run
+        // shows it (it waits for a canvas's space). A discard pass would not show the second kind either, so none is
+        // asked for: the body measures again in the next frame, which counts the first kind.
+        if scope.fresh.as_ref().is_some_and(|fresh| !fresh.leaves.contains_key(&id)) {
+            memory.drop_kept(moment.frame, None);
             return None;
         }
         scope.served.clone()
