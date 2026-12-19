@@ -824,15 +824,19 @@ struct Interleaved {
 }
 
 impl Interleaved {
-    /// Runs `other` after the next read: a write reads the item, then saves it.
+    /// Runs `other` after the next read: the one a change decides from.
     fn after_next_read(&self, other: impl FnOnce() + Send + 'static) {
-        *self.next.lock().unwrap() = Some((0, Box::new(other)));
+        self.after_read(0, other);
     }
 
-    /// Runs `other` after the second read from now: a restore reads the item to list its records and again to move one,
-    /// then saves it.
+    /// Runs `other` after the second read from now: the one the store makes as it saves a change.
     fn after_second_read(&self, other: impl FnOnce() + Send + 'static) {
-        *self.next.lock().unwrap() = Some((1, Box::new(other)));
+        self.after_read(1, other);
+    }
+
+    /// Runs `other` after the read that `before` others come before.
+    fn after_read(&self, before: usize, other: impl FnOnce() + Send + 'static) {
+        *self.next.lock().unwrap() = Some((before, Box::new(other)));
     }
 
     /// Makes the read after the next `succeed` ones fail.
@@ -1131,14 +1135,7 @@ fn a_library_write_after_a_failed_move_does_not_bring_back_a_dropped_file_draft(
 fn a_window_restoring_late_leaves_a_draft_another_window_changed_under_its_key() {
     let elsewhere = tempfile::tempdir().unwrap();
     let (memory, _, file) = raced_legacy_record(&elsewhere.path().join("copy.json"));
-    // A library theme whose record comes after the file's, so the move of the file's record is made first.
-    let theme = crate::fixtures::THEME.replace("trial-theme", "zinc-theme");
-    let parsed = craft_theme::format::parse(theme.as_bytes()).unwrap();
-    let mut sessions = Sessions::default();
-    let other = sessions.open(ThemeSession::library(parsed, library_session().stamp().unwrap()));
-    other.edit(panel(70)).unwrap();
-    let other = other.key();
-    in_memory(&memory).flush(&sessions);
+    let (mut sessions, other) = write_the_zinc_draft(&memory);
     let mut late = in_memory(&memory);
     sessions.get_mut(other.clone()).unwrap().edit(panel(110)).unwrap();
     let mut early = in_memory(&memory);
@@ -1152,21 +1149,215 @@ fn a_window_restoring_late_leaves_a_draft_another_window_changed_under_its_key()
     assert_eq!(late.restore(&NoPickFiles::default()).len(), 2, "unchanged records are restored under their own keys");
 }
 
-/// When the read that checks the item just before the move of a restored record is written fails, no window has
-/// changed the record, so the draft is restored and its record stays where it was.
+/// How many reads of the item a change that is written makes: the one it decides from, the store's as it saves, and the
+/// checks just before the backup and the write.
+const READS: usize = 4;
+
+/// When any one read of the move of a restored record fails, no window has changed the record, so the draft is restored
+/// and the next attempt moves the record.
 #[trial]
-fn a_restore_keeps_the_draft_when_the_check_before_its_move_cannot_read_the_item() {
+fn a_restore_keeps_the_draft_when_a_read_of_its_move_fails() {
+    for succeed in 0..READS {
+        let elsewhere = tempfile::tempdir().unwrap();
+        let path = elsewhere.path().join("copy.json");
+        let (memory, files, file) = raced_legacy_record(&path);
+        let mut late = Drafts::in_settings(DIR, Arc::clone(&files) as Arc<dyn SettingsFiles>).unwrap();
+        files.fail_read_after(succeed);
+        let restored: Vec<SessionKey> = late.restore(&NoPickFiles::default()).iter().map(ThemeSession::key).collect();
+        assert_eq!(*files.reads_before_failure.lock().unwrap(), None, "read {succeed} failed");
+        assert_eq!(restored, vec![file], "the draft is restored, read {succeed}");
+        let own = file_key(library_session().id().as_str(), &path);
+        assert_eq!(records_in(&memory).into_keys().collect::<Vec<_>>(), vec![own], "the record moved, read {succeed}");
+    }
+}
+
+/// Writes the draft of a library theme other than the fixture's, `zinc-theme`, to the item in memory, as another window
+/// would. Its record comes after those of the fixture theme.
+fn write_the_zinc_draft(memory: &Arc<craft_settings::testing::MemoryFiles>) -> (Sessions, SessionKey) {
+    let theme = crate::fixtures::THEME.replace("trial-theme", "zinc-theme");
+    let parsed = craft_theme::format::parse(theme.as_bytes()).unwrap();
+    let mut sessions = Sessions::default();
+    let session = sessions.open(ThemeSession::library(parsed, library_session().stamp().unwrap()));
+    session.edit(panel(70)).unwrap();
+    let key = session.key();
+    in_memory(memory).flush(&sessions);
+    (sessions, key)
+}
+
+/// An unrelated draft that another window wrote after this one opened the item, and discards between any two reads of
+/// this window's move of a record, does not come back with the move.
+#[trial]
+fn a_raced_restore_does_not_bring_back_an_unrelated_draft_another_window_discarded() {
+    // The last read is the check the write follows, with nothing between them.
+    for before in 0..READS - 1 {
+        let elsewhere = tempfile::tempdir().unwrap();
+        let path = elsewhere.path().join("copy.json");
+        let (memory, files, file) = raced_legacy_record(&path);
+        let mut late = Drafts::in_settings(DIR, Arc::clone(&files) as Arc<dyn SettingsFiles>).unwrap();
+        let config = Path::new(DIR).join(craft_settings::store::CONFIG_FILE);
+        let opened = memory.text(&config).expect("the item");
+        // The other window is of an earlier version, so its write leaves the file's record under the bare id.
+        let aside = Arc::new(craft_settings::testing::MemoryFiles::new());
+        let _ = write_the_zinc_draft(&aside);
+        let zinc = records_in(&aside).remove("zinc-theme").expect("the other theme's draft");
+        let mut item = settings_item(Path::new(DIR), Arc::clone(&memory) as Arc<dyn SettingsFiles>);
+        item.update(|stored| {
+            stored.records.insert("zinc-theme".to_owned(), zinc);
+        });
+        item.flush().unwrap();
+        files.after_read(before, {
+            let memory = Arc::clone(&memory);
+            // The item is back to the text this window opened.
+            move || memory.put_bytes(config, opened)
+        });
+        let restored: Vec<SessionKey> = late.restore(&NoPickFiles::default()).iter().map(ThemeSession::key).collect();
+        assert_eq!(restored, vec![file], "the file's draft is restored, read {before}");
+        let own = file_key(library_session().id().as_str(), &path);
+        assert_eq!(records_in(&memory).into_keys().collect::<Vec<_>>(), vec![own], "the discarded draft stays away, read {before}");
+    }
+}
+
+/// An unrelated draft that another window writes after the first read of this window's move and discards after the
+/// second, so that the item is back to the text of the first, does not come back with the move.
+#[trial]
+fn a_raced_restore_does_not_keep_a_draft_another_window_wrote_and_discarded_meanwhile() {
     let elsewhere = tempfile::tempdir().unwrap();
-    let (memory, files, file) = raced_legacy_record(&elsewhere.path().join("copy.json"));
-    let before = records_in(&memory);
+    let path = elsewhere.path().join("copy.json");
+    let (memory, files, file) = raced_legacy_record(&path);
     let mut late = Drafts::in_settings(DIR, Arc::clone(&files) as Arc<dyn SettingsFiles>).unwrap();
-    // The restore reads the item to list its records and again to move one, the store reads it as it saves, and then
-    // the check reads it.
-    files.fail_read_after(3);
+    let config = Path::new(DIR).join(craft_settings::store::CONFIG_FILE);
+    let opened = memory.text(&config).expect("the item");
+    files.after_next_read({
+        let (memory, files) = (Arc::clone(&memory), Arc::clone(&files));
+        move || {
+            let _ = write_the_zinc_draft(&memory);
+            files.after_next_read(move || memory.put_bytes(config, opened));
+        }
+    });
     let restored: Vec<SessionKey> = late.restore(&NoPickFiles::default()).iter().map(ThemeSession::key).collect();
-    assert_eq!(*files.reads_before_failure.lock().unwrap(), None, "the read failed");
-    assert_eq!(restored, vec![file], "the draft is restored");
-    assert!(records_in(&memory) == before, "the record stays where it was");
+    assert_eq!(restored, vec![file], "the file's draft is restored");
+    let own = file_key(library_session().id().as_str(), &path);
+    assert_eq!(records_in(&memory).into_keys().collect::<Vec<_>>(), vec![own], "the discarded draft stays away");
+}
+
+/// A discard leaves the record another window wrote since, also when that window's edits ended at the same draft.
+#[trial]
+fn a_discard_keeps_an_equal_draft_another_window_wrote_since() {
+    let memory = Arc::new(craft_settings::testing::MemoryFiles::new());
+    let (_, zinc) = write_the_zinc_draft(&memory);
+    let mut late = in_memory(&memory);
+    assert_eq!(late.restore(&NoPickFiles::default()).len(), 1, "the draft is restored");
+    let mut item = settings_item(Path::new(DIR), Arc::clone(&memory) as Arc<dyn SettingsFiles>);
+    item.update(|stored| stored.records.get_mut("zinc-theme").expect("the draft").revision += 2);
+    item.flush().unwrap();
+    late.discard(zinc);
+    assert!(records_in(&memory).contains_key("zinc-theme"), "the other window's record is still there");
+}
+
+/// When another window removes the newer of a theme file's two records after this window opened the item, the older one
+/// under the bare theme id is restored.
+#[trial]
+fn a_restore_takes_the_bare_record_when_the_newer_one_was_removed_since_the_open() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let path = elsewhere.path().join("copy.json");
+    let (memory, _, file) = raced_legacy_record(&path);
+    let own = file_key(library_session().id().as_str(), &path);
+    let older = records_in(&memory);
+    let newer = {
+        let aside = Arc::new(craft_settings::testing::MemoryFiles::new());
+        let mut sessions = Sessions::default();
+        sessions.open(file_session(&path)).edit(panel(110)).unwrap();
+        in_memory(&aside).flush(&sessions);
+        records_in(&aside).remove(&own).expect("the newer draft")
+    };
+    let mut item = settings_item(Path::new(DIR), Arc::clone(&memory) as Arc<dyn SettingsFiles>);
+    item.update(|stored| {
+        stored.records.insert(own.clone(), newer);
+    });
+    item.flush().unwrap();
+    let mut late = in_memory(&memory);
+    item.update(|stored| stored.records = older.clone());
+    item.flush().unwrap();
+    let restored: Vec<SessionKey> = late.restore(&NoPickFiles::default()).iter().map(ThemeSession::key).collect();
+    assert_eq!(restored, vec![file], "the older draft is restored");
+    assert!(records_in(&memory).get(&own) == older.values().next(), "its record is under the file's key");
+}
+
+/// A draft another window discarded is not restored because of a damaged record whose key starts with that draft's key.
+#[trial]
+fn a_discarded_draft_is_not_restored_for_a_damaged_record_of_a_similar_key() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let path = elsewhere.path().join("copy.json");
+    let memory = Arc::new(craft_settings::testing::MemoryFiles::new());
+    let mut sessions = Sessions::default();
+    sessions.open(file_session(&path)).edit(panel(70)).unwrap();
+    in_memory(&memory).flush(&sessions);
+    let mut late = in_memory(&memory);
+    let neighbor = format!("{}.extra.json", file_key(library_session().id().as_str(), &path));
+    let text = format!("schema_version = 1\n[records.{}]\nrevision = \"none\"\n", serde_json::to_string(&neighbor).unwrap());
+    memory.put_bytes(Path::new(DIR).join(craft_settings::store::CONFIG_FILE), text);
+    assert!(late.restore(&NoPickFiles::default()).is_empty(), "the discarded draft stays discarded");
+}
+
+/// A damaged item that was moved aside for a change that then failed does not cost the drafts this window knows: its
+/// next change writes them back.
+#[trial]
+fn a_failed_write_over_a_damaged_item_keeps_the_other_drafts() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let files = Arc::new(FailingFiles::default());
+    let mut drafts = Drafts::in_settings(dir.path(), Arc::clone(&files) as Arc<dyn SettingsFiles>).unwrap();
+    let mut sessions = Sessions::default();
+    let library = sessions.open(library_session());
+    library.edit(panel(70)).unwrap();
+    let library = library.key();
+    let file = sessions.open(file_session(&elsewhere.path().join("copy.json")));
+    file.edit(panel(90)).unwrap();
+    let file = file.key();
+    drafts.flush(&sessions);
+    assert_eq!(drafts.take_note(), None, "both drafts are written");
+    let config = dir.path().join(craft_settings::store::CONFIG_FILE);
+    std::fs::write(&config, "records = [[").unwrap();
+    files.failing.store(true, Ordering::SeqCst);
+    drafts.discard(file);
+    files.failing.store(false, Ordering::SeqCst);
+    assert!(!config.exists(), "the damaged item was moved aside and nothing was written");
+    drafts.flush(&Sessions::default());
+    let restored = Drafts::in_settings(dir.path(), Arc::new(DiskFiles)).unwrap().restore(&NoPickFiles::default());
+    assert_eq!(restored.iter().map(ThemeSession::key).collect::<Vec<_>>(), vec![library], "only the discarded draft is gone");
+}
+
+/// A library theme's write moves a theme file's record that an earlier version of the app wrote under the bare theme id
+/// after this window opened the item, though no document of this run holds it.
+#[trial]
+fn a_library_write_moves_a_file_record_written_under_the_bare_id_since_the_open() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let memory = Arc::new(craft_settings::testing::MemoryFiles::new());
+    let mut drafts = in_memory(&memory);
+    let (file, _) = legacy_file_record(Path::new(DIR), Arc::clone(&memory) as Arc<dyn SettingsFiles>, &elsewhere.path().join("copy.json"), 90);
+    let mut sessions = Sessions::default();
+    sessions.open(library_session()).edit(panel(70)).unwrap();
+    assert_eq!(write_on_the_timer(&mut drafts, &sessions), 1, "the library theme's draft is written");
+    let mut expected = vec![library_session().key(), file];
+    expected.sort();
+    assert_eq!(restored_keys(&memory), expected, "the file's draft is kept beside it");
+}
+
+/// A theme file's record under its own key that does not restore does not hide the older one under the bare theme id.
+#[trial]
+fn a_file_record_under_the_bare_id_is_restored_beside_a_damaged_one_under_the_file_s_key() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let path = elsewhere.path().join("copy.json");
+    let (memory, _, file) = raced_legacy_record(&path);
+    let own = file_key(library_session().id().as_str(), &path);
+    let mut item = settings_item(Path::new(DIR), Arc::clone(&memory) as Arc<dyn SettingsFiles>);
+    item.update(|stored| {
+        stored.records.insert(own.clone(), SettingsRecord { revision: 1, record: "{}".to_owned() });
+    });
+    item.flush().unwrap();
+    let restored: Vec<SessionKey> = in_memory(&memory).restore(&NoPickFiles::default()).iter().map(ThemeSession::key).collect();
+    assert_eq!(restored, vec![file], "the older record is restored");
+    assert_eq!(records_in(&memory).into_keys().collect::<Vec<_>>(), vec![own], "it is under the file's key");
 }
 
 /// An item that is damaged before the restore reads it again says nothing about the records, so the draft is restored.
@@ -1204,19 +1395,13 @@ fn a_restore_keeps_the_draft_when_the_item_s_records_do_not_decode() {
 fn a_restore_checks_the_records_beside_one_that_does_not_decode() {
     let elsewhere = tempfile::tempdir().unwrap();
     let (memory, _, file) = raced_legacy_record(&elsewhere.path().join("copy.json"));
-    let theme = crate::fixtures::THEME.replace("trial-theme", "zinc-theme");
-    let parsed = craft_theme::format::parse(theme.as_bytes()).unwrap();
-    let mut sessions = Sessions::default();
-    let other = sessions.open(ThemeSession::library(parsed, library_session().stamp().unwrap()));
-    other.edit(panel(70)).unwrap();
-    let other = other.key();
-    in_memory(&memory).flush(&sessions);
+    let (_, other) = write_the_zinc_draft(&memory);
     let mut late = in_memory(&memory);
     drop_the_file_and_write_the_library_draft(&memory, &file)();
     let config = Path::new(DIR).join(craft_settings::store::CONFIG_FILE);
     let text = memory.text(&config).expect("the item");
     let (before, record) = text.split_once("[records.zinc-theme]").expect("the other theme's record is a table");
-    let record = record.replacen("revision = ", "revision = \"none\" # ", 1);
+    let record = record.replacen("record = ", "record = 5 # ", 1);
     memory.put_bytes(config, format!("{before}[records.zinc-theme]{record}"));
     let restored: Vec<SessionKey> = late.restore(&NoPickFiles::default()).iter().map(ThemeSession::key).collect();
     assert_eq!(restored, vec![other], "the dropped draft of the file is not restored, and the other theme's is");

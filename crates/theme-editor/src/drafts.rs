@@ -8,7 +8,7 @@
 //! by document id: each document gets one for the run, and a restored record's key is adopted, so the next write
 //! replaces it. The settings item keys a library theme's record by the theme's id and a theme file's record by
 //! `<id>:<path>`, so two documents of one theme keep separate records. A theme file's record kept under the bare id
-//! moves to `<id>:<path>` as it is restored.
+//! moves to `<id>:<path>` with the next change of the item.
 
 use crate::session::RestoredCompanion;
 use crate::{Companion, CompanionFile, CompanionSource, SessionKey, Sessions, ThemeSession, ThemeSource};
@@ -272,7 +272,7 @@ impl Drafts {
                 continue;
             }
             let doc = self.doc(session.key());
-            if !self.store.adopt(doc, &left, &record_key(&session)) {
+            if !self.store.adopt(doc, &left) {
                 continue;
             }
             self.timer.mark_autosaved(doc, session.revision());
