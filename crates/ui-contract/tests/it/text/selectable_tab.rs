@@ -566,3 +566,75 @@ fn a_request_lands_on_a_stop_the_component_shows_now_not_one_it_removed() {
     fixture.settle();
     assert_eq!(stop(&fixture), Some((id.get(), Some(TEXT.into()))), "focus lands on the text the component still shows");
 }
+
+/// A container whose Tab-stop text is painted in `paint_over`, above a body that shows its children.
+#[derive(craft_ui::contract::Component)]
+#[component(container)]
+struct Noted {
+    #[common]
+    common: Common,
+    #[container]
+    props: ContainerProps,
+}
+
+impl Component for Noted {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: NotedStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::HOVER
+    }
+
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        cx.selectable_text(TEXT, &TextRun::new(QUOTE)).tab_stop();
+    }
+
+    fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let text = Rect::from_min_size(cx.content_rect.min, Vec2::new(cx.content_rect.width(), 20.0));
+        ui.selectable_text(TEXT, text, &TextRun::new(QUOTE));
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+impl craft_ui::contract::Container for Noted {}
+
+/// A child that takes the focus while its container's body runs, from the container's Tab-stop text painted in
+/// `paint_over`, leaves no ring round the text: the ring marks where the focus is when the text is painted.
+#[trial]
+fn a_child_taking_the_focus_in_the_body_leaves_no_ring_on_the_text_painted_over_it() {
+    let ask = Rc::new(Cell::new(false));
+    let (ids, child) = (Rc::new(Cell::new(Id::NULL)), Rc::new(Cell::new(Id::NULL)));
+    let (asks, seen, seen_child) = (ask.clone(), ids.clone(), child.clone());
+    let probe = Rc::new(RefCell::new(Seen::default()));
+    let mut fixture = Fixture::new(move |ui| {
+        egui::Frame::NONE.inner_margin(8.0).show(ui, |ui| {
+            let out = Noted { common: Common::new(), props: ContainerProps::new().sizing(Sizing::FillWidth) }.label("Notes").show(ui, |ui, _| {
+                ui.add_space(24.0);
+                let id = Probe::new(&probe).label("After").id_salt("after").show(ui).id;
+                seen_child.set(id);
+                if asks.take() {
+                    craft_ui::runtime::focus::request(ui.ctx(), craft_ui::runtime::focus::FocusTarget::Id(id));
+                }
+            });
+            seen.set(out.output.id);
+        });
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    assert_eq!(stop(&fixture), Some((ids.get(), Some(TEXT.into()))), "Tab reaches the text");
+    let text = fixture.texts().iter().find(|painted| painted.text == QUOTE).expect("the text is painted").rect;
+    assert!(!rings_round(&fixture.frame_clipped_shapes(), text).is_empty(), "the focused text rings");
+    ask.set(true);
+    let shapes = fixture.frame_clipped_shapes();
+    assert_eq!(stop(&fixture), Some((child.get(), None)), "the child took the focus");
+    let text = fixture.texts().iter().find(|painted| painted.text == QUOTE).expect("the text is painted").rect;
+    assert!(rings_round(&shapes, text).is_empty(), "no ring marks the text focus left");
+}

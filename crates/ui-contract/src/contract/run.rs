@@ -1557,6 +1557,10 @@ fn paint_over_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostSte
     sensing::close_host(ui, h.id, h.member, decls, super::body::holds_pane_grip(decls));
     ui.set_clip_rect(h.inside);
     let e = &mut *p.p;
+    // Read again after the content: a child that took the focus while it ran holds it now, and the text it left rings
+    // no more.
+    let tab_selection = super::text::focused_tab_stop(e.core_ref());
+    e.core().tab_selection = tab_selection;
     let fade = steps::fade(ui, env, e.core());
     e.paint_over(ui, env);
     steps::unfade(ui, e.core(), fade);
