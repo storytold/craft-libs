@@ -133,6 +133,7 @@ craft-font-features = { path = "crates/font-features" }
 craft-font-info = { path = "crates/font-info" }
 craft-font-manager = { path = "crates/font-manager" }
 craft-font-os-windows = { path = "crates/font-os-windows" }
+craft-font-source = { path = "crates/font-source" }
 craft-font-store = { path = "crates/font-store" }
 craft-gainmap = { path = "crates/gainmap" }
 craft-flow = { path = "crates/flow" }

@@ -324,6 +324,43 @@ fn replayed_rows_keep_their_baseline_for_a_new_row() {
     assert!((label - value).abs() <= 0.5, "the new row's label lines up with its value: label {label}, value {value}");
 }
 
+/// A labeled row that appears with a control whose text sits half a pixel lower than the other controls of its size
+/// keeps its label where its first frame shows it: the label does not move half a pixel when the row runs again, so a
+/// view that replays its first run shows what a run shows.
+#[trial]
+fn a_new_labeled_row_half_a_pixel_off_keeps_its_label_in_place() {
+    use craft_ui::contract::Gap;
+    use craft_ui::layout_components::Stack;
+    let rows = std::rc::Rc::new(std::cell::Cell::new(2));
+    let shown = rows.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        FieldGroup::new("Parameters").show(ui, |ui, _| {
+            for at in 0..shown.get() {
+                Field::new(format!("Row {at}")).id_salt(("row", at)).show(ui, |ui, _| {
+                    Stack::new().gap(Gap::None).show(ui, |ui, _| {
+                        ui.allocate_space(egui::vec2(1.0, if at == 3 { 0.5 } else { 0.0 }));
+                        NumberField::new("Value", Bind::given(Some((at + 1) as f64))).id_salt(("value", at)).show(ui);
+                    });
+                });
+            }
+        });
+    });
+    fixture.settle();
+    // The form's content changed in the last frame, so this frame measures the form again and only the new row is new.
+    rows.set(3);
+    fixture.frame(Vec::new());
+    rows.set(4);
+    let passes = fixture.frame(Vec::new()).passes();
+    assert_eq!(passes, 1, "the frame that shows the new row runs one pass");
+    let (label, value) = (baseline_of(&fixture, "Row 3"), value_baseline(&fixture, 4.0));
+    assert_eq!((label - value).abs(), 0.5, "the new row's label takes the line of the other rows: label {label}, value {value}");
+    for _ in 0..3 {
+        fixture.frame(Vec::new());
+        assert_eq!(value_baseline(&fixture, 4.0), value, "the control stays in place");
+        assert_eq!(baseline_of(&fixture, "Row 3"), label, "the label stays where the row's first frame shows it");
+    }
+}
+
 /// A labeled row that appears with a control whose text sits elsewhere than the other controls of its size (a number
 /// beside a tall dial) still lines up its label with that text: the frame runs its discard pass and the label moves.
 #[trial]
