@@ -415,3 +415,15 @@ fn a_cell_given_a_tooltip_is_hinted_with_it() {
     let described = tree.description_of(brush).map(str::to_owned);
     assert!(described.as_deref().is_some_and(|text| text.contains(HINT)), "its hint is the given text: {described:?}");
 }
+
+#[trial]
+fn a_named_search_shows_and_announces_what_the_tiles_represent() {
+    let mut fixture = Fixture::new(|ui| {
+        IconPicker::new("Tool", Bind::given(None), &groups()).search_label("Find a tool").show(ui);
+    });
+    fixture.settle();
+    let field = fixture.by_label("Find a tool").expect("the field names the items being searched");
+    assert!(fixture.texts().iter().any(|text| text.text == "Find a tool"));
+    fixture.click(&field).type_text("bru").settle();
+    assert!(shows(&fixture, "Brush") && !shows(&fixture, "Eraser"));
+}

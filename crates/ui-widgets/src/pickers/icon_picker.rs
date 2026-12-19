@@ -150,6 +150,9 @@ pub struct IconPicker<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// Whether the picker draws a search field.
     #[prop]
     search: IconPickerSearch,
+    /// The search field's name and placeholder when the tiles represent something other than icons.
+    #[prop(into)]
+    search_label: Option<Label>,
     /// The grid takes its full content height and owns no scroll: for a picker shown in a body that scrolls.
     #[prop]
     natural_height: bool,
@@ -235,8 +238,19 @@ impl<K> DisplayOrder<usize> for Cells<'_, K> {
 
 impl<K> ItemSource<usize> for Cells<'_, K> {}
 
-type PickerBodyOptions<'a> =
-    (IconPickerGroups, Option<&'a Label>, IconPickerSearch, bool, Option<u16>, bool, usize, PictureEdge, Option<&'a Arc<str>>, Option<&'a Tooltip>);
+type PickerBodyOptions<'a> = (
+    IconPickerGroups,
+    Option<&'a Label>,
+    IconPickerSearch,
+    Option<&'a Label>,
+    bool,
+    Option<u16>,
+    bool,
+    usize,
+    PictureEdge,
+    Option<&'a Arc<str>>,
+    Option<&'a Tooltip>,
+);
 
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
     /// A picker named `label` over `value`, choosing among the cells of `groups`.
@@ -248,6 +262,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
             group_display: IconPickerGroups::default(),
             empty: None,
             search: IconPickerSearch::default(),
+            search_label: None,
             natural_height: false,
             max_rows: None,
             large_previews: false,
@@ -268,6 +283,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
             group_display,
             empty,
             search,
+            search_label,
             natural_height,
             max_rows,
             large_previews,
@@ -289,6 +305,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
                     group_display,
                     empty.as_ref(),
                     search,
+                    search_label.as_ref(),
                     natural_height,
                     max_rows,
                     large_previews,
@@ -311,14 +328,15 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
         value: &mut Bind<'a, Option<K>>,
         query: &mut Bind<'a, String>,
         groups: &[IconPickerGroup<K>],
-        (group_display, empty, search, natural_height, max_rows, large_previews, columns, picture_edge, key, tooltip): PickerBodyOptions<'_>,
+        (group_display, empty, search, search_label, natural_height, max_rows, large_previews, columns, picture_edge, key, tooltip): PickerBodyOptions<'_>,
     ) -> IconPickerOutput<K> {
         let env = Env::of(ui);
         let words = env.words::<PickerWords>();
         let grid_id = ui.scope_id().with("icons");
         let (query, search_changed) = match search {
             IconPickerSearch::Field | IconPickerSearch::KeepsQuery => {
-                let field = TextField::search(words.icon_search.clone(), query.reborrowed()).placeholder(words.icon_search.clone()).drives(grid_id);
+                let name = search_label.cloned().unwrap_or_else(|| words.icon_search.clone());
+                let field = TextField::search(name.clone(), query.reborrowed()).placeholder(name).drives(grid_id);
                 let field = if search == IconPickerSearch::KeepsQuery { field.keeps_on_escape() } else { field };
                 let field = field.show(ui);
                 let query = match &field.shown {
