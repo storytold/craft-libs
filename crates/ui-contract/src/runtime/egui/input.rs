@@ -957,6 +957,8 @@ pub(crate) enum WheelSide {
     BeforeRelease,
     /// The events after the release; none when the pass has none.
     AfterRelease,
+    /// The events of the pass from this position on: those after a device's end that leads a side (`leading_end`).
+    From(usize),
 }
 
 impl WheelSide {
@@ -970,6 +972,7 @@ impl WheelSide {
             WheelSide::Whole => 0..events.len(),
             WheelSide::BeforeRelease => 0..release(),
             WheelSide::AfterRelease => release()..events.len(),
+            WheelSide::From(at) => at.min(events.len())..events.len(),
         }
     }
 }
@@ -1021,6 +1024,49 @@ pub(crate) fn wheel_around_release(ctx: &Context) -> Option<(bool, bool)> {
         let turns = |events: &[Event]| events.iter().any(|event| matches!(event, Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_)));
         (!after.is_empty()).then(|| (turns(&all[..after.start]), turns(&all[after])))
     })
+}
+
+/// The device's end or cancel that the events on `side` of the pass start with, when it moves nothing and more wheel,
+/// zoom or rotation events follow it there, with the side those events are on. `side` runs to the end of the pass.
+pub(crate) fn leading_end(ctx: &Context, side: WheelSide) -> Option<(WheelRead, WheelSide)> {
+    let os = crate::runtime::windows::os_of(ctx);
+    ctx.input(|input| {
+        let all = input.raw.events.as_slice();
+        let range = side.range(all);
+        let mut turns = all
+            .iter()
+            .enumerate()
+            .skip(range.start)
+            .filter(|(_, event)| matches!(event, Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_)));
+        let (at, Event::MouseWheel { delta, modifiers, phase, source, .. }) = turns.next()? else { return None };
+        let phase = match phase {
+            TouchPhase::End if *delta == Vec2::ZERO => WheelPhase::End,
+            TouchPhase::Cancel if *delta == Vec2::ZERO => WheelPhase::Cancel,
+            _ => return None,
+        };
+        turns.next()?;
+        let read = WheelRead {
+            scroll: Vec2::ZERO,
+            line_speed: 1.0,
+            unit: WheelUnit::Point,
+            phase,
+            mods: Mods::from_egui(modifiers, os),
+            source: wheel_source(*source),
+            held: Vec2::ZERO,
+            held_zoom: 1.0,
+        };
+        Some((read, WheelSide::From(at + 1)))
+    })
+}
+
+/// The device a wheel event came from.
+const fn wheel_source(source: MouseWheelSource) -> WheelSource {
+    match source {
+        MouseWheelSource::Unknown => WheelSource::Unknown,
+        MouseWheelSource::Wheel => WheelSource::Wheel,
+        MouseWheelSource::Trackpad => WheelSource::Trackpad,
+        MouseWheelSource::Momentum => WheelSource::Momentum,
+    }
 }
 
 /// The zoom factor and the rotation of the events on `side` of the pass, as [`pointer_read`] reads the whole pass's.
@@ -1212,12 +1258,7 @@ pub(crate) fn wheel_read_on(ctx: &Context, side: WheelSide, line: f32, page: f32
                     scroll += *delta * points;
                 }
                 let held = egui::Modifiers { alt: modifiers.alt || alt_key, ..*modifiers };
-                let source = match source {
-                    MouseWheelSource::Unknown => WheelSource::Unknown,
-                    MouseWheelSource::Wheel => WheelSource::Wheel,
-                    MouseWheelSource::Trackpad => WheelSource::Trackpad,
-                    MouseWheelSource::Momentum => WheelSource::Momentum,
-                };
+                let source = wheel_source(*source);
                 let source = match read {
                     Some(before) if before.source.fingers() && !source.fingers() => before.source,
                     _ => source,

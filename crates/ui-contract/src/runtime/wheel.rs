@@ -18,7 +18,7 @@ use craft_behavior::{
 };
 use craft_keymap::Mods;
 use egui::{Context, Id, IdMap, Pos2, Rect, Vec2};
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The process-unique identity of a wheel share that can be claimed.
@@ -73,8 +73,8 @@ pub(crate) struct State {
     /// Whether a held press took the running gesture's last motion, so the press's release can end the gesture
     /// (`let_go`).
     by_press: bool,
-    /// The end a value control hears in the next pass, its share of the last one being motion.
-    late_end: Option<(Id, Wheel)>,
+    /// The ends value controls hear in the next pass, their shares of the last one being motion: at most one each.
+    late_ends: SmallVec<[LateEnd; 1]>,
     /// The wheel ease each owner holds.
     eases: egui::IdMap<WheelEase>,
     /// The part notch each value control's wheel turn left (`carry`), with the gesture it belongs to.
@@ -110,7 +110,7 @@ impl Default for State {
             cancellations: IdMap::default(),
             device_ended: None,
             by_press: false,
-            late_end: None,
+            late_ends: SmallVec::new(),
             eases: IdMap::default(),
             carries: IdMap::default(),
             serial: 0,
@@ -131,6 +131,17 @@ struct Ended {
     claim: Claim,
 }
 
+/// The end of a value control's gesture that waits for the next pass, because the control's share of this one moves it.
+#[derive(Clone, Copy)]
+struct LateEnd {
+    owner: Id,
+    share: Wheel,
+    /// The claims made before this pass.
+    claim: Claim,
+    /// The share of this pass whose claim the end carries too.
+    token: Option<ClaimToken>,
+}
+
 /// What the owner of a gesture claimed of it: whether it claimed a share, the claimed shares' scroll and zoom lines,
 /// and the motion it said it spent.
 #[derive(Clone, Copy, Default)]
@@ -142,6 +153,11 @@ struct Claim {
 }
 
 impl Claim {
+    /// The claims `share` carries.
+    const fn of(share: &Wheel) -> Self {
+        Claim { claimed: share.claimed, gathered: share.claimed_gathered, zoom_gathered: share.claimed_zoom_gathered, spent: share.claimed_spent }
+    }
+
     /// Gives `share` the claims made before it.
     fn give(self, share: &mut Wheel) {
         share.claimed = self.claimed;
@@ -177,9 +193,7 @@ pub(crate) fn mark_moved(ctx: &Context, id: Id) {
 /// The token for the share `id` can claim in the running pass, including after it reads the share.
 pub fn claim_token(ctx: &Context, id: Id) -> Option<ClaimToken> {
     let running = crate::runtime::frame::running(ctx)?;
-    PerViewport::<State>::with(ctx, running.viewport, |state| {
-        [state.last_share, state.left_share].into_iter().flatten().find(|(owner, ..)| *owner == id).map(|share| share.1)
-    })
+    PerViewport::<State>::with(ctx, running.viewport, |state| state.token_of(id))
 }
 
 /// Claims for `id` this pass's share of the wheel gesture it owns, and records `spent`, the part of the claimed motion
@@ -195,7 +209,14 @@ pub fn claim(ctx: &Context, id: Id, token: ClaimToken, spent: Vec2) -> bool {
     }
     let Some(running) = crate::runtime::frame::running(ctx) else { return false };
     PerViewport::<State>::with(ctx, running.viewport, |state| {
-        // A share of a gesture that ended later in the pass: no share follows that could carry the claim.
+        // An end that waits for the next pass carries the claim of the share before it.
+        let share = [state.last_share, state.left_share].into_iter().flatten().find(|(owner, shared, ..)| *owner == id && *shared == token);
+        if let Some((_, _, scroll, zoom_lines)) = share
+            && let Some(late) = state.late_ends.iter_mut().find(|late| late.token == Some(token))
+        {
+            late.claim.with(scroll, zoom_lines, spent).give(&mut late.share);
+        }
+        // Of a gesture that ended later in the pass, no other share follows that could carry the claim.
         if state.left_share.is_some_and(|(owner, left, ..)| owner == id && left == token) {
             state.cancellations.insert(id, ());
             state.eases.remove(&id);
@@ -353,6 +374,21 @@ impl State {
         self.pending = None;
     }
 
+    /// Notes `mods` as held during the running gesture. A key tapped between the gesture's wheel events counts as held for
+    /// the rest of it, and one tapped between a swipe's device end and its momentum run for the run that resumes it.
+    fn note_held(&mut self, mods: Mods, now: f64) {
+        if self.gesture.runs(now) {
+            self.held = either(self.held, mods);
+        } else if let Some(swipe) = self.device_ended.as_mut().filter(|swipe| now - swipe.at < GESTURE_GAP) {
+            swipe.held = either(swipe.held, mods);
+        }
+    }
+
+    /// The token of this pass's share of a gesture `id` owns or owned.
+    fn token_of(&self, id: Id) -> Option<ClaimToken> {
+        [self.last_share, self.left_share].into_iter().flatten().find(|(owner, ..)| *owner == id).map(|share| share.1)
+    }
+
     /// Adds this pass's claim, if any, to the running gesture's claims.
     fn settle_claim(&mut self) {
         if let Some((scroll, zoom_lines, spent)) = self.pending.take() {
@@ -461,11 +497,12 @@ impl State {
     /// Ends the running gesture of a press that no longer holds the wheel when its owner does not take `turn` by
     /// position: the motion after a release begins a gesture of its own where the pointer is. The owner's eases run on,
     /// and a device's end without motion still reaches the owner, whose glide starts from it. A value control keeps its
-    /// gesture here: the split ends it once the pointer is off the control.
-    fn let_go(&mut self, turn: &Turn, over: &Over, hidden: &egui::IdSet) {
+    /// gesture while the pointer is over it, and hears its end here once the pointer is off it; `first` is as in `route`.
+    fn let_go(&mut self, turn: &Turn, over: &Over, hidden: &egui::IdSet, first: usize) {
         let released = self.by_press && self.gesture.runs(over.now);
         let Some(owner) = self.gesture.owner.filter(|owner| released && turn.captured != Some(*owner)) else { return };
-        if self.last.iter().any(|taker| taker.owner == owner && taker.value) {
+        let value = self.last.iter().find(|taker| taker.owner == owner && taker.value).map(|taker| taker.rect);
+        if value.is_some_and(|rect| rect.contains(over.at)) {
             return;
         }
         let (mut takers, share, focus) = self.offer(turn, over, hidden, Latched::default());
@@ -476,7 +513,14 @@ impl State {
         let mut fresh = WheelGesture::default();
         split(&takers, over.at, share, focus, self.armed, &mut fresh, over.now);
         if fresh.owner != Some(owner) {
+            // The end carries the metadata of the gesture it ends.
+            let mut end = Wheel::new(Vec2::ZERO, turn.read.mods, WheelUnit::Point, WheelPhase::End);
+            (end.held, end.modal) = (self.held, self.modal);
+            self.claim.give(&mut end);
             self.close_gesture(false, f64::INFINITY);
+            if value.is_some() {
+                self.give(owner, end, first);
+            }
         }
     }
 
@@ -491,11 +535,11 @@ impl State {
             return;
         }
         if moves {
-            self.let_go(turn, over, hidden);
+            self.let_go(turn, over, hidden, first);
         }
         let running = self.gesture.runs(now);
         let running_owner = self.gesture.owner.filter(|_| running);
-        let released = self.by_press && running_owner.is_some() && turn.captured != running_owner;
+        let held_mods = if running { turn.passed } else { turn.held };
         let swipe = self.open_gesture(source, now);
         let continuing = running_owner.or(swipe);
         // A focused field can delegate vertical motion to the scroll target inside it.
@@ -513,18 +557,10 @@ impl State {
             self.recipients.clear();
         }
         // A running gesture the split hands to another owner starts its claims again: the new owner claimed none.
-        let handed = previous_owner.is_some() && self.gesture.owner != previous_owner;
-        if handed {
+        if previous_owner.is_some() && self.gesture.owner != previous_owner {
             self.clear_claim(Claim::default());
         }
-        // A value control keeps the gesture of its press until the split: what follows the release elsewhere begins anew.
-        let anew = handed && released;
-        if anew {
-            self.serial = self.serial.wrapping_add(1);
-            (self.gathered, self.zoom_gathered, self.moved, self.held) = (Vec2::ZERO, Vec2::ZERO, false, Mods::NONE);
-            self.modal = now - self.modal_last < GESTURE_GAP;
-        }
-        self.held = either(self.held, either(mods, if running && !anew { turn.passed } else { turn.held }));
+        self.held = either(self.held, either(mods, held_mods));
         self.device_ended = None;
         // The device's lines and pages become points of each taker: the notch is the scroll owner's to choose.
         for (split_owner, mut share) in shares {
@@ -551,10 +587,7 @@ impl State {
                 (share.held, share.modal) = (held, modal);
                 claimed.give(&mut share);
             }
-            self.give(owner, share, first, left);
-        }
-        if anew {
-            self.recipients.retain(|(owner, _)| Some(*owner) != previous_owner);
+            self.give(owner, share, first);
         }
         if turn.device_end {
             let (gathered, zoom_gathered, moved, held, modal, claim) =
@@ -564,9 +597,9 @@ impl State {
     }
 
     /// Hands `owner` its `share` of a turn. With a share of an earlier turn of the pass (one of those from `first` on) the
-    /// two are one, except the end a value control hears after a step, the device's or the one it hears as it loses its
-    /// gesture (`left`): the control reads no motion in an `End` share, so that end waits for the next pass.
-    fn give(&mut self, owner: Id, share: Wheel, first: usize, left: bool) {
+    /// two are one. A value control reads no motion in an `End` share, so an end that comes with motion waits for the next
+    /// pass, unless the control's next gesture begins in this one.
+    fn give(&mut self, owner: Id, mut share: Wheel, first: usize) {
         // An `End` or `Cancel` share without motion uses its recipient's stand-in for modal marks.
         let recipient = self
             .stand_in
@@ -574,14 +607,35 @@ impl State {
             .map_or(owner, |(_, inside)| inside);
         let (owns, notch) = (self.gesture.owner == Some(owner), self.notch(owner));
         let value = self.last.iter().any(|taker| taker.owner == owner && taker.value);
-        let ends = value && still(&share) && matches!(share.phase, WheelPhase::End | WheelPhase::Cancel);
-        match self.shares[first..].iter_mut().find(|(id, _)| *id == owner) {
-            Some((_, earlier)) if left || (ends && !still(earlier)) => {
-                self.late_end = Some((owner, share));
+        let earlier = self.shares[first..].iter().position(|(id, _)| *id == owner).map(|at| first + at);
+        let moved = earlier.is_some_and(|at| !still(&self.shares[at].1));
+        let ended_before = self.late_ends.iter().position(|late| late.owner == owner).map(|at| self.late_ends.remove(at)).is_some();
+        if value && matches!(share.phase, WheelPhase::End | WheelPhase::Cancel) && (moved || !still(&share)) {
+            let late = LateEnd { owner, share: motionless(&share), claim: Claim::of(&share), token: self.token_of(owner) };
+            self.late_ends.push(late);
+            if still(&share) {
                 return;
             }
-            Some((_, earlier)) => *earlier = join(*earlier, share, owns, notch, value),
-            None => self.shares.push((owner, share)),
+            share.phase = WheelPhase::Move;
+        }
+        if ended_before && share.phase == WheelPhase::Move {
+            share.phase = WheelPhase::Start;
+        }
+        if let Some(at) = earlier {
+            let first = self.shares[at].1;
+            let mut joined = join(first, share, owns, notch, value);
+            // The gesture gathers, and a claim of the share counts, the motion as the owner reads it.
+            let read = joined.scroll - (share.scroll + first.scroll);
+            if owns && read != Vec2::ZERO {
+                self.gathered += read;
+                joined.gathered += read;
+                if let Some((_, _, scroll, _)) = self.last_share.as_mut().filter(|(shared, ..)| *shared == owner) {
+                    *scroll += read;
+                }
+            }
+            self.shares[at].1 = joined;
+        } else {
+            self.shares.push((owner, share));
         }
         self.recipients.push((owner, recipient));
     }
@@ -597,7 +651,7 @@ impl State {
     /// The seconds until the pass the service needs next: a value control's gesture end at the gap, or the next
     /// frame while an ease owes motion or an end waits.
     fn wake(&self, now: f64) -> Option<f64> {
-        if self.late_end.is_some() {
+        if !self.late_ends.is_empty() {
             return Some(0.0);
         }
         let value_owner = self.gesture.owner.is_some_and(|owner| self.last.iter().any(|taker| taker.owner == owner && taker.value));
@@ -717,10 +771,19 @@ fn still(share: &Wheel) -> bool {
         && share.touch_pan == Vec2::ZERO
 }
 
+/// The end in `share` without its motion, with the gesture's metadata.
+fn motionless(share: &Wheel) -> Wheel {
+    let mut end = Wheel::new(Vec2::ZERO, share.mods, share.unit, share.phase).source(share.source);
+    (end.at, end.gathered, end.zoom_gathered) = (share.at, share.gathered, share.zoom_gathered);
+    (end.moved, end.held, end.modal) = (share.moved, share.held, share.modal);
+    Claim::of(share).give(&mut end);
+    end
+}
+
 /// The pass's turns. A held press takes what came before its release, wherever the pointer is; what came after goes by
 /// position, as in the passes after. A drag-and-drop session wheels what it is carried over, not the component its press
-/// began on.
-fn turns(ctx: &Context, frame: &PointerFrame) -> SmallVec<[Turn; 2]> {
+/// began on. A swipe's end that comes ahead of other motion is a turn of its own, so it still ends the swipe.
+fn turns(ctx: &Context, frame: &PointerFrame) -> SmallVec<[Turn; 3]> {
     let turn = |side, captured, touch: Option<MultiTouch>| {
         let wheel_in = input::wheel_read_on(ctx, side, 1.0, 1.0);
         // A pinch or a rotation carries no modifiers: those held as its side ends are its own.
@@ -759,15 +822,35 @@ fn turns(ctx: &Context, frame: &PointerFrame) -> SmallVec<[Turn; 2]> {
         let held = input::pass_held_mods(ctx, HeldSpan::FromWheel(side));
         Turn { side, captured, read, share, device_end, held, passed: input::pass_held_mods(ctx, HeldSpan::Pass(side)) }
     };
-    let whole = |captured| turn(WheelSide::Whole, captured, frame.multi_touch);
     let captured = pointer::primary_press_owner(ctx).filter(|_| !crate::runtime::drag::running(ctx));
-    match captured.and_then(|_| input::wheel_around_release(ctx)) {
-        // The fingers' motion is the whole pass's: the press, held as they moved, keeps it.
-        Some((true, true)) => smallvec![turn(WheelSide::BeforeRelease, captured, frame.multi_touch), turn(WheelSide::AfterRelease, None, None)],
-        Some((false, true)) => smallvec![turn(WheelSide::AfterRelease, None, frame.multi_touch)],
-        Some((false, false)) => smallvec![whole(None)],
-        _ => smallvec![whole(captured)],
+    let released = captured.and_then(|_| input::wheel_around_release(ctx));
+    let mut turns: SmallVec<[Turn; 3]> = SmallVec::new();
+    if matches!(released, Some((true, _))) {
+        turns.push(turn(WheelSide::BeforeRelease, captured, frame.multi_touch));
     }
+    let (side, touch) = match released {
+        Some((true, false)) => return turns,
+        // The fingers' motion is the whole pass's: the press, held as they moved, keeps it.
+        Some((true, true)) => (WheelSide::AfterRelease, None),
+        Some((false, true)) => (WheelSide::AfterRelease, frame.multi_touch),
+        Some((false, false)) => (WheelSide::Whole, frame.multi_touch),
+        None if captured.is_some() => {
+            turns.push(turn(WheelSide::Whole, captured, frame.multi_touch));
+            return turns;
+        }
+        None => (WheelSide::Whole, frame.multi_touch),
+    };
+    let side = match input::leading_end(ctx, side) {
+        Some((read, rest)) => {
+            let share = Wheel::new(read.scroll, read.mods, read.unit, read.phase).source(read.source);
+            let passed = input::pass_held_mods(ctx, HeldSpan::Pass(side));
+            turns.push(Turn { side, captured: None, read, share, device_end: true, held: passed, passed });
+            rest
+        }
+        None => side,
+    };
+    turns.push(turn(side, None, touch));
+    turns
 }
 
 /// The shares `first` and `next` of one owner's two turns in a pass as one: their motion together, with the metadata of
@@ -792,8 +875,10 @@ fn join(first: Wheel, next: Wheel, owns: bool, notch: Vec2, value: bool) -> Whee
         share.scroll = share.lines * notch;
     }
     share.scroll_fine |= first.scroll_fine;
-    share.zoom *= first.zoom;
-    share.pinch_zoom |= first.pinch_zoom;
+    let zoom = share.zoom * first.zoom;
+    let valid = zoom.is_finite() && zoom > 0.0;
+    share.zoom = if valid { zoom } else { 1.0 };
+    share.pinch_zoom = valid && (share.pinch_zoom || first.pinch_zoom);
     share.zoom_lines += first.zoom_lines;
     share.zoom_points += first.zoom_points;
     share.zoom_fine |= first.zoom_fine;
@@ -871,6 +956,11 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
     let divided = turns.first().is_some_and(|turn| turn.side != WheelSide::Whole);
     let running_side = if divided { WheelSide::BeforeRelease } else { WheelSide::Whole };
     let pass_mods = input::pass_held_mods(ctx, HeldSpan::Pass(running_side));
+    // With no turn after the release, what is held after it counts for the gesture that goes on.
+    let mods_after = turns
+        .last()
+        .filter(|turn| turn.side == WheelSide::BeforeRelease)
+        .map_or(Mods::NONE, |_| input::pass_held_mods(ctx, HeldSpan::Pass(WheelSide::AfterRelease)));
     let held_by_modal = blocked || modal_family.is_some();
     let over = hover.filter(|_| !blocked).map(|at| Over { at, now, focused, field_by_pointer, by_position, app_field, modal_family, under });
     let wake = PerViewport::<State>::with(ctx, viewport, |state| {
@@ -912,13 +1002,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
         let claim_before = state.claim;
         let ended = state.close_gesture(pressed_on.is_some(), now);
         let ended = ended.filter(|owner| state.last.iter().any(|taker| taker.owner == *owner && taker.value));
-        // A key tapped between the running gesture's wheel events counts as held for the rest of it, and one tapped
-        // between a swipe's device end and its momentum run counts for the run that resumes it.
-        if state.gesture.runs(now) {
-            state.held = either(state.held, pass_mods);
-        } else if let Some(swipe) = state.device_ended.as_mut().filter(|swipe| now - swipe.at < GESTURE_GAP) {
-            swipe.held = either(swipe.held, pass_mods);
-        }
+        state.note_held(pass_mods, now);
         // A wheel a modal holds marks the running gesture, and the one that follows within the gap.
         if (wheel_in.is_some() || pinched) && held_by_modal {
             state.modal_last = now;
@@ -932,15 +1016,19 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
             claim_before.give(&mut end);
             state.shares.push((owner, end));
         }
-        // An end the last pass had no room for: its owner had a share of that pass already.
-        let late = state.late_end.take().filter(|(owner, _)| ended != Some(*owner) && state.last.iter().any(|taker| taker.owner == *owner));
-        state.shares.extend(late);
+        // The ends the last pass had no room for: their owners had shares of that pass already.
+        for late in std::mem::take(&mut state.late_ends) {
+            if ended != Some(late.owner) && state.last.iter().any(|taker| taker.owner == late.owner) {
+                state.shares.push((late.owner, late.share));
+            }
+        }
         let mut ends = state.shares.len();
         if let Some(over) = &over {
             for turn in &turns {
                 state.route(turn, over, &hidden, ends);
             }
         }
+        state.note_held(mods_after, now);
         // One share per owner per pass: when the new input lands on the owner whose gesture this pass ended, the
         // two are one `Start` share, and the owner ends its last run as the new one begins.
         for at in (0..ends).rev() {
@@ -1017,7 +1105,7 @@ pub(crate) fn reset_scroll_owner(ctx: &Context, id: Id) {
             state.clear_claim(Claim::default());
         }
         state.left_share = state.left_share.filter(|(owner, ..)| *owner != id);
-        state.late_end = state.late_end.filter(|(owner, _)| *owner != id);
+        state.late_ends.retain(|late| late.owner != id);
     });
 }
 

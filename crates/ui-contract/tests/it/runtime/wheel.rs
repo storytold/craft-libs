@@ -138,6 +138,8 @@ struct HeldPress {
     marks: Rc<Cell<bool>>,
     /// Whether the component resets its scroll in the next pass, before it reads its share.
     resets: Rc<Cell<bool>>,
+    /// Whether the panel is a value control too.
+    value_panel: Rc<Cell<bool>>,
 }
 
 impl HeldPress {
@@ -158,10 +160,12 @@ impl HeldPress {
         let (claiming, marking) = (Rc::clone(&claims), Rc::clone(&marks));
         let resets = Rc::new(Cell::new(false));
         let resetting = Rc::clone(&resets);
+        let value_panel = Rc::new(Cell::new(false));
+        let panel_steps = Rc::clone(&value_panel);
         let mut fixture = Fixture::new(move |ui| {
             show(ui, std::slice::from_ref(&probe));
             register(ui.ctx(), WheelTaker::new(held_id, held_rect).vertical(true).zoom(true).value(value));
-            register(ui.ctx(), WheelTaker::new(panel_id, panel_rect).vertical(true).zoom(true));
+            register(ui.ctx(), WheelTaker::new(panel_id, panel_rect).vertical(true).zoom(true).value(panel_steps.get()));
             if resetting.take() {
                 let token = || craft_ui::runtime::wheel::claim_token(ui.ctx(), held_id);
                 assert!(token().is_some(), "CONTROL: the component has a share to claim");
@@ -181,7 +185,7 @@ impl HeldPress {
         });
         fixture.os(Os::Windows);
         fixture.settle();
-        HeldPress { fixture, held, panel, claims, marks, resets }
+        HeldPress { fixture, held, panel, claims, marks, resets, value_panel }
     }
 
     /// Presses the component in a gesture of its own and drags the pointer to `at`.
@@ -442,6 +446,164 @@ fn a_value_control_steps_before_the_devices_end_that_follows_its_release() {
     press.turn(vec![swipe(-30.0, TouchPhase::Move, MouseWheelSource::Trackpad)]);
     let (held, _) = press.turn(vec![pointer::release(HeldPress::ON), end]);
     assert_eq!(held.iter().map(|share| share.phase).collect::<Vec<_>>(), [WheelPhase::End], "an end with no step before it comes at once");
+}
+
+/// The wheel after a value control's release goes to another value control under the pointer, as a new gesture does.
+#[trial]
+fn the_wheel_after_a_value_controls_release_reaches_another_value_control() {
+    for one_pass in [false, true] {
+        let mut press = HeldPress::new(true);
+        press.value_panel.set(true);
+        press.press_and_move(HeldPress::BESIDE);
+        let first = vec![pointer::wheel(-30.0)];
+        let after = vec![pointer::release(HeldPress::BESIDE), pointer::wheel(-10.0)];
+        let frames = if one_pass { vec![[first, after].concat()] } else { vec![first, after] };
+        let mut panel = Vec::new();
+        let mut held = Vec::new();
+        for events in frames.into_iter().chain([Vec::new()]) {
+            let (on, beside) = press.turn(events);
+            held.extend(on);
+            panel.extend(beside);
+        }
+        assert_eq!(scrolls(&panel), [-10.0], "one pass {one_pass}: the control under the pointer steps");
+        assert_eq!(scrolls(&held), [-30.0, 0.0], "one pass {one_pass}: the released one hears its end: {held:?}");
+        assert_eq!(held[1].phase, WheelPhase::End, "one pass {one_pass}: {held:?}");
+    }
+}
+
+/// The motion of a device's end still steps a value control: the end itself comes in the next pass, with the claim made
+/// of the motion before it.
+#[trial]
+fn a_value_control_reads_the_motion_of_a_devices_end_before_the_end() {
+    for before in [true, false] {
+        let mut press = HeldPress::new(true);
+        press.press_and_move(HeldPress::ON);
+        press.claims.set(true);
+        let mut events = vec![pointer::release(HeldPress::ON), swipe(-5.0, TouchPhase::End, MouseWheelSource::Unknown)];
+        if before {
+            events.insert(0, swipe(-30.0, TouchPhase::Move, MouseWheelSource::Unknown));
+        }
+        let (held, _) = press.turn(events);
+        press.claims.set(false);
+        let motion = if before { -35.0 } else { -5.0 };
+        assert_eq!(scrolls(&held), [motion], "a step before the release {before}: all of the motion");
+        assert_ne!(held[0].phase, WheelPhase::End, "a step before the release {before}: a step is no end: {held:?}");
+        let (held, _) = press.turn(Vec::new());
+        assert_eq!((scrolls(&held), held[0].phase), (vec![0.0], WheelPhase::End), "a step before the release {before}: then the end");
+        assert!(held[0].claimed && held[0].claimed_gathered.y == motion, "the end carries the claim: {held:?}");
+    }
+}
+
+/// The end a value control hears in the pass after its last step carries the claim of that step.
+#[trial]
+fn the_end_after_a_handed_on_wheel_carries_the_claim_of_the_last_step() {
+    let mut press = HeldPress::new(true);
+    press.press_and_move(HeldPress::BESIDE);
+    press.claims.set(true);
+    press.turn(vec![pointer::wheel(-5.0)]);
+    let (held, _) = press.turn(vec![pointer::wheel(-30.0), pointer::release(HeldPress::BESIDE), pointer::wheel(-10.0)]);
+    press.claims.set(false);
+    assert_eq!(scrolls(&held), [-30.0], "CONTROL: the step comes first");
+    let (held, panel) = press.turn(vec![pointer::wheel(-1.0)]);
+    assert_eq!((held[0].phase, held[0].claimed_gathered.y), (WheelPhase::End, -35.0), "the end carries both claims: {held:?}");
+    assert!(!panel[0].claimed, "the panel's gesture carries none: {panel:?}");
+}
+
+/// The end of the swipe reaches the component that held the press also when another wheel turn follows it in the pass.
+#[trial]
+fn the_end_of_a_swipe_after_the_release_is_kept_before_another_turn() {
+    for same_pass in [true, false] {
+        let mut press = HeldPress::new(false);
+        press.press_and_move(HeldPress::BESIDE);
+        press.turn(vec![swipe(-10.0, TouchPhase::Start, MouseWheelSource::Trackpad)]);
+        let mut events = vec![swipe(0.0, TouchPhase::End, MouseWheelSource::Trackpad), pointer::wheel(-7.0)];
+        let release = pointer::release(HeldPress::BESIDE);
+        if same_pass {
+            events.insert(0, release);
+        } else {
+            press.turn(vec![release]);
+        }
+        let (held, panel) = press.turn(events);
+        assert_eq!(held.iter().map(|share| share.phase).collect::<Vec<_>>(), [WheelPhase::End], "release in the pass {same_pass}: the swipe ends");
+        assert_eq!(scrolls(&panel), [-7.0], "release in the pass {same_pass}: the next turn is the panel's");
+    }
+}
+
+/// The turn that follows a swipe's end in one pass reads nothing of that end: a mouse wheel steps a value control that
+/// takes no trackpad motion, and a pinch goes on instead of ending.
+#[trial]
+fn a_turn_after_the_end_of_a_swipe_in_one_pass_reads_nothing_of_it() {
+    let end = || swipe(0.0, TouchPhase::End, MouseWheelSource::Trackpad);
+    let after = |value_panel: bool, next: Event| {
+        let mut press = HeldPress::new(false);
+        press.value_panel.set(value_panel);
+        press.press_and_move(HeldPress::BESIDE);
+        press.turn(vec![swipe(-10.0, TouchPhase::Start, MouseWheelSource::Trackpad)]);
+        let (held, panel) = press.turn(vec![pointer::release(HeldPress::BESIDE), end(), next]);
+        assert_eq!(held.iter().map(|share| share.phase).collect::<Vec<_>>(), [WheelPhase::End], "CONTROL: the swipe ends: {held:?}");
+        panel
+    };
+    let panel = after(true, swipe(-7.0, TouchPhase::Move, MouseWheelSource::Wheel));
+    assert_eq!(scrolls(&panel), [-7.0], "the mouse wheel steps the control");
+    let panel = after(false, Event::Zoom(1.5));
+    assert_eq!(panel.iter().map(|share| share.zoom).collect::<Vec<_>>(), [1.5], "the pinch reaches the panel");
+    assert_ne!(panel[0].phase, WheelPhase::End, "the pinch does not end with the swipe: {panel:?}");
+}
+
+/// Two value controls that each read the motion of a device's end in one pass both hear their end in the next.
+#[trial]
+fn device_ends_with_motion_on_both_sides_of_a_release_reach_both_value_controls() {
+    let mut press = HeldPress::new(true);
+    press.value_panel.set(true);
+    press.press_and_move(HeldPress::BESIDE);
+    let end = |dy: f32| swipe(dy, TouchPhase::End, MouseWheelSource::Unknown);
+    let (held, panel) = press.turn(vec![end(-30.0), pointer::release(HeldPress::BESIDE), end(-5.0)]);
+    assert_eq!((scrolls(&held), scrolls(&panel)), (vec![-30.0], vec![-5.0]), "CONTROL: each control steps");
+    let (held, panel) = press.turn(Vec::new());
+    for (name, shares) in [("released", held), ("under the pointer", panel)] {
+        assert_eq!(shares.iter().map(|share| (share.scroll.y, share.phase)).collect::<Vec<_>>(), [(0.0, WheelPhase::End)], "the control {name}");
+    }
+}
+
+/// A pinch with nothing after the release reads the modifiers held at the release, and a key tapped after it still
+/// counts for the gesture that goes on.
+#[trial]
+fn a_lone_pinch_before_the_release_reads_no_modifier_pressed_after_it() {
+    let mut press = HeldPress::new(false);
+    press.press_and_move(HeldPress::ON);
+    let shift = [Event::ModifiersChanged(Modifiers::SHIFT), Event::ModifiersChanged(Modifiers::NONE)];
+    let (held, _) = press.turn(vec![Event::Zoom(1.5), pointer::release(HeldPress::ON), shift[0].clone()]);
+    assert_eq!((held[0].mods.shift, held[0].held.shift), (false, false), "Shift came after the pinch: {held:?}");
+    let (held, _) = press.turn(vec![shift[1].clone(), Event::Zoom(1.5)]);
+    assert!(held[0].held.shift, "Shift was held during the gesture that goes on: {held:?}");
+}
+
+/// Lines beside points gather, and are claimed, as the motion the value control reads, at any wheel speed.
+#[trial]
+fn a_value_control_gathers_and_claims_the_notches_it_reads_around_a_release() {
+    let mut press = HeldPress::new(true);
+    press.press_and_move(HeldPress::ON);
+    let (one, _) = press.turn(vec![pointer::wheel_lines(-1.0)]);
+    let notch = one[0].scroll.y;
+    press.fixture.root(RootEnv::default().wheel_speed(WheelSpeed::new(3.0, 1.0)));
+    press.press_and_move(HeldPress::ON);
+    press.claims.set(true);
+    let (held, _) = press.turn(vec![pointer::wheel_lines(-1.0), pointer::release(HeldPress::ON), pointer::wheel(notch)]);
+    press.claims.set(false);
+    assert_eq!((held[0].scroll.y, held[0].gathered.y), (notch * 2.0, notch * 2.0), "it gathers what it reads: {held:?}");
+    let (held, _) = press.turn(vec![pointer::wheel(notch)]);
+    assert_eq!((held[0].gathered.y, held[0].claimed_gathered.y), (notch * 3.0, notch * 2.0), "and claims as much: {held:?}");
+}
+
+/// Two pinch factors whose product is no number zoom by nothing, as they do in a pass without a release.
+#[trial]
+fn pinch_steps_around_a_release_that_overflow_zoom_by_nothing() {
+    let mut press = HeldPress::new(false);
+    for factor in [1e30, 1e-30] {
+        press.press_and_move(HeldPress::ON);
+        let (held, _) = press.turn(vec![Event::Zoom(factor), pointer::release(HeldPress::ON), Event::Zoom(factor)]);
+        assert_eq!((held[0].zoom, held[0].pinch_zoom), (1.0, false), "factor {factor}: {held:?}");
+    }
 }
 
 /// A pinch or a rotation carries no modifiers of its own: before the release it reads those held at the release, and
