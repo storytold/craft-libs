@@ -1559,3 +1559,93 @@ fn mixed_button_arrivals_keep_primary_focus_and_later_held_modifiers_separate() 
         "a later event-free prediction uses held modifiers instead of the retained Alt snapshot"
     );
 }
+
+/// A modifier-qualified caption overlapping a resize grip suppresses the grip only when its required
+/// modifiers match; an unmodified press must still reach the underlying resize grip.
+#[trial]
+fn modifier_qualified_caption_leaves_overlapping_resize_grip_to_unmodified_presses() {
+    use craft_ui::contract::{Common, Component, Cx, MeasureCx, PartsCx, Pointer as _, Props as _, Role, Show as _};
+    use craft_ui::runtime::windows::{ResizeEdge, WindowHit};
+    use craft_ui_test_kit::contract::PlainStyle;
+    use craft_window::Button as Caption;
+    use egui::{Response, pos2, vec2};
+
+    const CLOSE: PartKey = PartKey::new("close");
+    const EDGE: PartKey = PartKey::new("edge");
+    const BAR: Vec2 = Vec2::new(400.0, 32.0);
+    const OUT_ID: &str = "alt_caption_hit_result";
+
+    fn close_of(bar: Rect) -> Rect {
+        Rect::from_min_size(pos2(bar.max.x - 32.0, bar.min.y), vec2(32.0, bar.height()))
+    }
+
+    fn top_of(bar: Rect) -> Rect {
+        Rect::from_min_size(bar.min, vec2(bar.width(), 4.0))
+    }
+
+    #[derive(craft_ui::contract::Component)]
+    struct AltCaptionBar {
+        #[common]
+        common: Common,
+    }
+
+    impl Component for AltCaptionBar {
+        const ROLE: Role = Role::GROUP;
+        type Style = PlainStyle;
+        type Output = Response;
+
+        fn style(_: &craft_ui::style::StyleCx<'_>, _: AltCaptionBarStyleKey) -> PlainStyle {
+            PlainStyle::default()
+        }
+
+        fn measure(&mut self, _: &MeasureCx<'_, Self>) -> Vec2 {
+            BAR
+        }
+
+        fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+            cx.part(EDGE, top_of(rect)).sense(Sense::DRAG).exclusive(WindowHit::Resize(ResizeEdge::Top)).pointer_only("the Size command");
+            cx.part(CLOSE, close_of(rect))
+                .sense(Sense::CLICK)
+                .primary_modifiers(craft_keymap::Mods::ALT)
+                .exclusive(WindowHit::Caption(Caption::Close))
+                .pointer_only("the Alt-Close command");
+        }
+
+        fn finish(self, cx: Cx<'_, Self>) -> Response {
+            let hit = (cx.part(CLOSE).pressed(), cx.part(EDGE).pressed());
+            cx.response.ctx.data_mut(|d| d.insert_temp(egui::Id::unique(OUT_ID), hit));
+            cx.response.clone()
+        }
+    }
+
+    let mut frames = Frames::new();
+    let mut run = |events: Vec<egui::Event>| -> (Rect, bool, bool) {
+        let mut rect = Rect::NOTHING;
+        frames.frame(events, |ui| {
+            rect = AltCaptionBar { common: Common::new() }.id_salt("alt-caption-bar").show(ui).rect;
+        });
+        let (close_pressed, edge_pressed) = frames.ctx.data(|d| d.get_temp::<(bool, bool)>(egui::Id::unique(OUT_ID))).unwrap_or((false, false));
+        (rect, close_pressed, edge_pressed)
+    };
+    let mut bar = Rect::NOTHING;
+    for _ in 0..3 {
+        bar = run(vec![]).0;
+    }
+    let overlap = top_of(bar).intersect(close_of(bar));
+    assert!(overlap.is_positive(), "the test must exercise a real overlap: {bar:?}");
+    let at = overlap.center();
+    let button = |pressed, modifiers| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers };
+
+    // Without Alt, the qualified caption is ineligible so the resize grip keeps the press.
+    run(vec![egui::Event::PointerMoved(at)]);
+    let (_, close_pressed, edge_pressed) = run(vec![button(true, egui::Modifiers::NONE)]);
+    assert!(!close_pressed && edge_pressed, "unmodified press must reach the resize grip: close={close_pressed}, edge={edge_pressed}");
+    run(vec![button(false, egui::Modifiers::NONE)]);
+    run(vec![]);
+
+    // With Alt, the qualified caption is eligible and suppresses the overlapping resize grip.
+    run(vec![egui::Event::ModifiersChanged(egui::Modifiers::ALT), egui::Event::PointerMoved(at)]);
+    let (_, close_pressed, edge_pressed) = run(vec![button(true, egui::Modifiers::ALT)]);
+    assert!(close_pressed && !edge_pressed, "Alt press must reach the qualified caption: close={close_pressed}, edge={edge_pressed}");
+    run(vec![button(false, egui::Modifiers::ALT), egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+}

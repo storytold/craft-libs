@@ -40,7 +40,7 @@ mod viewport;
 pub use band::{OnMoveBand, band_keeps_arrow, band_stands, follow_band};
 pub(crate) use band::{answered_by_platform, band_stands_in};
 pub use hit::{CaptionRegions, HitSink, ResizeEdge, WindowHit};
-pub(crate) use hit::{hit_sink_installed, note_exclusive};
+pub(crate) use hit::{exclusive_at, hit_sink_installed, note_exclusive};
 use hit::{publish_regions, replay_caption_events};
 pub use host::{KeyEquivalent, WindowFacts, WindowHost};
 pub(crate) use host::{clear_source_pointer, end_tracked_move, note_moved_pointer, note_source_pointer, system_pointer, system_primary_held};
