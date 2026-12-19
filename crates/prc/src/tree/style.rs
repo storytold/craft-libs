@@ -174,7 +174,7 @@ impl Ctx<'_, '_> {
     /// `FileStructureGlobals` (303) [WD 7.3.5]: colours, materials, styles and the reference
     /// coordinate systems. Pictures, textures and line patterns are read past; fonts and fill
     /// patterns are [`PrcError::Unsupported`].
-    // prc-rs: the globals' field order.
+    // The globals' field order [WD 7.3.5, 7.3.5.2].
     pub(crate) fn globals(&mut self) -> Result<Globals, PrcError> {
         let mut g = Globals::default();
         self.expect_type(FILE_STRUCTURE_GLOBALS)?;
@@ -237,7 +237,7 @@ impl Ctx<'_, '_> {
 
     /// One `materials` entry, type-tagged: `Material` (702) or `TextureApplication` (711)
     /// [WD 7.5.4, 7.5.6].
-    // prc-rs: a material entry is type-tagged, then a ref base, then its fields.
+    // A material entry is type-tagged, then a ref base, then its fields [WD 7.5.4, 7.5.6].
     fn material(&mut self) -> Result<Material, PrcError> {
         let t = self.r.unsigned_integer()?;
         self.content_prc_ref_base()?;
@@ -268,7 +268,9 @@ impl Ctx<'_, '_> {
     }
 
     /// `Style` (701) [WD 7.5.3].
-    // prc-rs: the transparency and the three rendering parameters each follow a presence bit.
+    // prc-rs: a ref base, then the transparency and three rendering parameters each after a
+    // presence bit, at every version. The WD's table [WD 7.5.3] lists no ref base, one
+    // version-gated parameter and two unused flags.
     fn style(&mut self) -> Result<Style, PrcError> {
         self.expect_type(STYLE)?;
         self.content_prc_ref_base()?;

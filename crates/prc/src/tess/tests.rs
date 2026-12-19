@@ -152,6 +152,22 @@ fn version_gates_the_loop_and_recalculation_flags() {
     }
 }
 
+/// Both records carry every gated field at the measured 8137 and 25065 (see `ORIGIN_FROM`)
+/// and at 7094, the lowest version that viewer shows.
+#[test]
+fn layouts_from_7094_carry_the_origin_loop_and_recalculation_fields() {
+    for v in [7094, 8137, 25065] {
+        let mut b = W::default();
+        compressed(&mut b, v, false, false);
+        tess_3d(&mut b, v, &Mesh { indices: &[0, 0, 0, 3, 0, 6], faces: &[(0x2, 0, &[1])], ..Mesh::default() });
+        wire(&mut b, false);
+        let t = decode(&section(3, &b), &Schema::default(), v).unwrap();
+        assert!(matches!(t[0], Tessellation::Compressed { .. }), "version {v}: {t:?}");
+        assert_eq!(mesh(&t[1]).triangles, [[0, 1, 2]], "version {v}");
+        assert!(matches!(t[2], Tessellation::Wire(_)), "version {v}");
+    }
+}
+
 #[test]
 fn one_normal_blocks_and_textures() {
     // 0x20: n,p,p,p. 0x40 with NORMAL_Single: n then p per vertex.

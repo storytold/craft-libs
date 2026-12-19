@@ -93,7 +93,8 @@ impl<'a, 's> Ctx<'a, 's> {
             4 => {
                 self.r.string()?;
             }
-            // prc-rs: a 64-bit integer is its high part, then its low part.
+            // prc-rs: a 64-bit integer, its high part then its low part. The WD defines kinds
+            // 0-4 only [WD 7.4.3.3]; this one is read so such an attribute does not stop the file.
             5 => {
                 self.r.integer()?;
                 self.r.unsigned_integer()?;

@@ -105,7 +105,8 @@ fn huffman_leaves(b: &mut Lsb<'_>, nbits: u32, signed: bool) -> Result<HashMap<(
     if leaves == 0 {
         return Ok(HashMap::new());
     }
-    // prc-rs: the code-length width is read from the payload, not fixed at 8 bits.
+    // prc-rs: the code-length width is read from the payload, not fixed at 8 bits as the
+    // WD's pseudocode writes it [WD 12.2].
     let len_width = b.bits(8)?;
     if len_width == 0 || len_width > MAX_CODE_BITS {
         return Err(malformed("Huffman code-length width"));
@@ -137,7 +138,8 @@ fn huffman_leaves(b: &mut Lsb<'_>, nbits: u32, signed: bool) -> Result<HashMap<(
 
 /// One element: code bits, most significant first, until a leaf matches.
 fn huffman_symbol(b: &mut Lsb<'_>, codes: &HashMap<(u32, u32), i32>) -> Result<i32, PrcError> {
-    // prc-rs: the stored code's first bit read is its most significant (the root bit).
+    // prc-rs: the stored code's first bit read is its root bit. The WD 12.2 writer stores
+    // the code bits but leaves which end is the root open.
     let (mut code, mut len) = (0u32, 0u32);
     while len < MAX_CODE_BITS {
         code = (code << 1) | b.bit()?;
@@ -215,7 +217,8 @@ pub(crate) fn compressed_indice_array(r: &mut BitReader<'_>, compressed: Option<
     let mut out = Vec::with_capacity(diffs.len());
     let (mut width, mut prev) = (0i64, 0i64);
     for d in diffs {
-        // prc-rs: widths are running sums of the stored differences, values running deltas.
+        // prc-rs: widths are running sums of the stored differences, values running deltas
+        // [WD 11.9]. The WD's writer differences each width against the previous stored value.
         width = width.checked_add(i64::from(d)).ok_or_else(|| malformed("indice width"))?;
         let w = u32::try_from(width).map_err(|_| malformed("indice width"))?;
         let v = prev.checked_add(r.integer_vbn(w)?).ok_or_else(|| malformed("indice delta"))?;
