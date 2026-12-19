@@ -201,9 +201,13 @@ pub(crate) fn number_to_text(n: f64) -> String {
 
 fn number(n: f64) -> String {
     let text = number_to_text(n);
-    // 15 significant digits can round past f64::MAX, which no longer parses.
-    if text.parse::<f64>().is_ok_and(f64::is_finite) {
+    // 15 significant digits can round past f64::MAX, which no longer parses, or be another double than the
+    // one the file stores: the exact digits then, so the constant keeps its value.
+    if text.parse::<f64>().is_ok_and(|r| r == n) {
         return text;
+    }
+    if (1e-5..1e15).contains(&n.abs()) {
+        return format!("{n}");
     }
     let exact = format!("{n:E}");
     match exact.split_once('E') {
