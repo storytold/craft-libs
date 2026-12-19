@@ -15,6 +15,7 @@ use block2::RcBlock;
 use objc2_app_kit::{NSMenuDidBeginTrackingNotification, NSMenuDidEndTrackingNotification};
 use objc2_foundation::{NSNotification, NSNotificationCenter};
 
+pub mod defaults;
 pub mod display;
 pub mod save_panel;
 pub mod tablet;
