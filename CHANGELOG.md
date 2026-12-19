@@ -284,6 +284,20 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `CharacterControls::language_mixed_label` sets the word the Language select shows, and reads as its value, while
   the selected text mixes languages; the other selects keep theirs.
 
+### craft-platform: a text paste on macOS and Linux no longer waits for the clipboard's owner on the calling thread
+
+- `SystemClipboard`'s `read_later`, `try_read_later` and `try_read_later_with_text` leave text and HTML to their
+  closure on macOS, Linux and the BSDs, as they do the other types. Before, the call itself read them, and an X11
+  owner that did not answer held it for 2 seconds. On X11 the call now only asks the owner for its formats, which
+  takes at most 250 ms, plus the connection.
+- The closure reads what the clipboard holds when it runs. It gives `Ok(None)` when the text is gone by then, or when
+  an X11 owner that gave no list of its formats turns out to hold none. A clipboard nobody owns still gives no closure.
+- On X11, and on Wayland with a data-control protocol, a deferred text or HTML read keeps the 2-second limit of a read
+  now, and one that passes it is `ClipboardError::TimedOut`, as is every deferred text or HTML read after it until the
+  owner answers or the read ends. Two reads that are both inside the limit do not fail each other. Through
+  `wl_data_device` a deferred read has the 30 seconds of the other deferred types, and reads as nothing when the
+  source stops sending.
+
 ### craft-platform: app-owned clipboard types and a copy with the app's snapshot
 
 - `clipboard::ClipFormat` names a format an app or the suite owns, with its MIME type, a macOS pasteboard type and a
