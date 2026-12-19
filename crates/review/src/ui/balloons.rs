@@ -88,7 +88,8 @@ impl BalloonItem<'_> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BalloonPlace {
-    /// In a column beside the pages, beside each card's own page when pages are set side by side.
+    /// In a column beside the pages, beside each card's own page when pages are set side by side and the card would
+    /// cover no other page there; past all the pages otherwise.
     #[default]
     Column,
     /// Floating over the pages.
@@ -100,7 +101,9 @@ pub enum BalloonPlace {
 /// and the balloons share one draft model and one event mapping.
 ///
 /// - With [`BalloonPlace::Column`], a card sits in a column beside its own page, past the widest page stacked with
-///   it; pages set side by side each have their own column, after the page in the reading direction.
+///   it; pages set side by side each have their own column, after the page in the reading direction. When a card in
+///   that column would lie across another page (a gutter too narrow for a card, or a page below that straddles the
+///   row), it goes past all the pages instead, so a column card never covers a page.
 /// - Cards are sorted by page, then by anchor height, then by anchor x, and stacked down each page: a
 ///   card's top is its anchor's, or the bottom of the card before it plus a gap when that is lower.
 ///   A card that would lie over a card of an earlier page in the same column goes below it, so cards that run past
@@ -201,14 +204,23 @@ impl<'a> CommentBalloons<'a> {
 
         // A page's column is beside the pages stacked with it, the ones that share some of its width: past the widest
         // of a stack, and beside each page's own stack when pages are set side by side, so a card never sits beyond a
-        // page that is not its own.
-        let column = |page: &PlacedPage| {
-            let stack = pages.iter().filter(|other| other.rect.left() < page.rect.right() && page.rect.left() < other.rect.right());
+        // page that is not its own. When a card there would lie across a page outside the stack (a gutter too narrow
+        // for a card, or a stacked page that straddles a row), the card goes past all the pages instead, so a column
+        // card never covers a page.
+        let shares = |a: &PlacedPage, b: &PlacedPage| a.rect.left() < b.rect.right() && b.rect.left() < a.rect.right();
+        // The x of a card past `page` and the pages stacked with it, or past every page with `all`.
+        let past = |page: &PlacedPage, all: bool| {
+            let beside = pages.iter().filter(|other| all || shares(page, other));
             if rtl {
-                stack.map(|other| other.rect.left()).fold(page.rect.left(), f32::min) - gap - width
+                beside.map(|other| other.rect.left()).fold(page.rect.left(), f32::min) - gap - width
             } else {
-                stack.map(|other| other.rect.right()).fold(page.rect.right(), f32::max) + gap
+                beside.map(|other| other.rect.right()).fold(page.rect.right(), f32::max) + gap
             }
+        };
+        let column = |page: &PlacedPage| {
+            let x = past(page, false);
+            let covers = pages.iter().any(|other| !shares(page, other) && other.rect.left() < x + width && x < other.rect.right());
+            if covers { past(page, true) } else { x }
         };
         // A card always lies whole inside the room: without room beside the pages it floats over their edge, so
         // its text is never cut off by the room's clip.

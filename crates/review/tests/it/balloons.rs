@@ -228,6 +228,45 @@ fn a_column_card_beside_a_stack_clears_the_widest_page() {
     }
 }
 
+/// Whether `card` lies over some of `page`.
+fn covers(card: Rect, page: Rect) -> bool {
+    card.left() < page.right() && page.left() < card.right() && card.top() < page.bottom() && page.top() < card.bottom()
+}
+
+/// Pages set side by side with a gutter too narrow for a card: the first page's card does not lie over the second page,
+/// in either reading direction.
+#[trial]
+fn a_column_card_beside_a_narrow_gutter_does_not_cover_the_next_page() {
+    let page = |page: usize, left: f32| PlacedPage::new(page, Rect::from_min_size(pos2(left, 20.0), vec2(200.0, 200.0)), 1.0, (0.0, 200.0));
+    for (direction, pages) in [(Direction::Ltr, [page(0, 20.0), page(1, 230.0)]), (Direction::Rtl, [page(0, 680.0), page(1, 470.0)])] {
+        let cards = column_cards(&pages, direction);
+        for card in &cards {
+            for page in &pages {
+                assert!(!covers(*card, page.rect), "{direction:?}: no card covers a page: {cards:?} {pages:?}");
+            }
+        }
+    }
+}
+
+/// Two pages side by side above a page that straddles both: the first page's card, past the straddling page, would lie
+/// over the second page of the row, so it covers no page at all.
+#[trial]
+fn a_column_card_beside_a_straddling_stack_covers_no_page() {
+    let page = |page: usize, left: f32, top: f32, width: f32| {
+        PlacedPage::new(page, Rect::from_min_size(pos2(left, top), vec2(width, 100.0)), 1.0, (0.0, 100.0))
+    };
+    let ltr = [page(0, 100.0, 20.0, 100.0), page(1, 200.0, 20.0, 210.0), page(2, 155.0, 130.0, 200.0)];
+    let rtl = [page(0, 700.0, 20.0, 100.0), page(1, 490.0, 20.0, 210.0), page(2, 545.0, 130.0, 200.0)];
+    for (direction, pages) in [(Direction::Ltr, ltr), (Direction::Rtl, rtl)] {
+        let cards = column_cards(&pages, direction);
+        for card in &cards {
+            for page in &pages {
+                assert!(!covers(*card, page.rect), "{direction:?}: no card covers a page: {cards:?} {pages:?}");
+            }
+        }
+    }
+}
+
 /// Floating cards sit beside the page when the room allows and over its edge when it does not.
 #[trial]
 fn a_floating_card_sits_beside_the_page_when_there_is_room_and_over_its_edge_when_not() {
