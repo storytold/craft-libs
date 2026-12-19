@@ -104,7 +104,7 @@ use crate::contract::ghost::ReadoutCorner;
 use crate::contract::{Component, Meta as _, Tooltip, tooltip};
 use crate::primitives::{ContentPainterCx, Draw, DrawEnv, PaintRecord};
 use crate::runtime::access::{self, Name, Role, SubDecl, SubNode};
-use crate::runtime::commands::{self, FirePhase, FireSource};
+use crate::runtime::commands::{self, CommandSet, FirePhase, FireSource};
 use crate::runtime::edit::next_gesture_id;
 use crate::runtime::env::{AppValues, Env, EnvValue, EnvView, Label};
 use crate::runtime::memory::{global, with_session};
@@ -604,10 +604,11 @@ fn held_momentary(ctx: &Context, canvas: Id, around: &commands::CommandChain, ho
     })
 }
 
-/// What the key that started the current hold runs with `mods`, with the modifiers that made it so: `None` for the
-/// command its press fired, else the modifiers and the momentary command, if any. The key is read in the keymap its press
-/// matched in, so a keymap change during the hold leaves the hold's tools as they were, and without the `canvasHand`
-/// keys that the hold itself makes active, so its answer stays the same while the modifiers do.
+/// What the key that started the current hold (`start`) runs with `mods`, with the modifiers that made it so: `None` for
+/// the command its press fired, else the modifiers and the momentary command, if any. `last` is the answer before. The
+/// key is read in the keymap its press matched in, so a keymap change during the hold leaves the hold's tools as they
+/// were, and without the `canvasHand` keys that the hold itself makes active, so its answer stays the same while the
+/// modifiers do.
 ///
 /// A double press, and the modifiers of the starting key event, keep the command the press fired. Other modifiers run
 /// the chord's momentary command. When the chord runs none, a modifier added to a chord that ran one changes nothing; once
@@ -617,11 +618,11 @@ fn rebound_momentary(
     ctx: &Context,
     canvas: Id,
     around: &commands::CommandChain,
-    momentary: &Momentary,
+    start: &commands::HeldDown,
+    last: Option<(Mods, Option<MomentaryCommands>)>,
     mods: Mods,
 ) -> Option<(Mods, Option<MomentaryCommands>)> {
-    let start = momentary.held_start()?;
-    let held_mods = momentary.held_mods();
+    let held_mods = start.mods;
     if start.double || mods == held_mods {
         return None;
     }
@@ -636,7 +637,7 @@ fn rebound_momentary(
     };
     // The press's own modifiers, all down again, are nearer to `mods` than a chord with only some of them.
     let nearer = |at: Mods| within(at, mods) && !(within(at, held_mods) && within(held_mods, mods));
-    if let Some(last) = momentary.rebound().filter(|(at, _)| *at != mods && nearer(*at)) {
+    if let Some(last) = last.filter(|(at, _)| *at != mods && nearer(*at)) {
         return Some(last);
     }
     if within(held_mods, mods) { None } else { Some((mods, bound(Mods::NONE))) }
@@ -686,17 +687,35 @@ fn follow_held_keys(
     in_gesture: bool,
 ) -> Option<Option<MomentaryCommands>> {
     for (command, event) in fired_momentary(ctx, canvas, around) {
-        momentary.fired_by(command, event.phase, (event.source == FireSource::Key).then_some(event.mods));
+        momentary.fired_by(command, event.phase, event.source == FireSource::Key);
     }
     release_when_up(ctx, canvas, around, down, momentary);
-    let rebound = rebound_momentary(ctx, canvas, around, momentary, mods);
+    commands::follow_held::<MomentaryCommands>(ctx, canvas, around, Some(held_runs));
+    let rebound = momentary.held_start().and_then(|start| rebound_momentary(ctx, canvas, around, start, momentary.rebound(), mods));
     momentary.set_rebound(rebound);
-    let runs = rebound.map(|(_, command)| command);
     // A drag keeps its tool, so it keeps the keys of that tool's command too.
     if let Some(start) = momentary.held_start().filter(|_| !in_gesture) {
-        commands::note_held_runs(ctx, canvas, around, start.key, runs.flatten());
+        commands::note_held_runs(ctx, canvas, around, start.key, rebound);
     }
-    held_momentary(ctx, canvas, around, holds, mods).map(Some).or(runs)
+    held_momentary(ctx, canvas, around, holds, mods).map(Some).or(rebound.map(|(_, command)| command))
+}
+
+/// [`rebound_momentary`] by command id, for the keys the command board matches before the canvas's next pass
+/// ([`commands::FollowHeld`]). While a drag runs, the held key keeps what it ran when the drag began.
+fn held_runs(
+    ctx: &Context,
+    canvas: Id,
+    around: &commands::CommandChain,
+    start: Option<&commands::HeldDown>,
+    last: commands::HeldRuns,
+    mods: Mods,
+) -> commands::HeldRuns {
+    if with_session(ctx, state_id(canvas), |slot: &mut HostState| slot.gesture.is_some()) {
+        return last;
+    }
+    let command = |id| MomentaryCommands::ALL.into_iter().find(|command| command.id() == id);
+    let last = last.map(|(at, id)| (at, id.and_then(command)));
+    rebound_momentary(ctx, canvas, around, start?, last, mods).map(|(at, command)| (at, command.map(CommandSet::id)))
 }
 
 /// Space for canvas controls, sampled from the same real and injected held keys as `ToolContext::held`.
@@ -843,6 +862,7 @@ impl<'m> ToolHost<'m> {
             }
             None => {
                 fired_momentary(&ctx, pass.id, env.view().command_chain()).for_each(drop);
+                commands::follow_held::<MomentaryCommands>(&ctx, pass.id, env.view().command_chain(), None);
                 None
             }
         };
