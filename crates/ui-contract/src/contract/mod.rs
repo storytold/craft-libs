@@ -119,7 +119,7 @@ pub use memo_view::{MemoView, Outbox};
 pub use overlay::{Overlay, OverlayUi, Overlays, Popup, PopupHandle, SizeLimits, Trigger};
 pub use pages::Pages;
 pub use paint_ui::{ColumnLead, PaintUi};
-pub use props::{Common, Live, Props, Resolved, Tooltip, TooltipAt, TooltipSpec, TooltipWhen};
+pub use props::{Common, Live, Props, Resolved, TipExit, Tooltip, TooltipAt, TooltipSpec, TooltipWhen};
 
 impl Common {
     /// The fill axis requested by the caller's sizing.

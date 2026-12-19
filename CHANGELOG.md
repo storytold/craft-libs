@@ -4,6 +4,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: tooltip places, and tooltips that leave at once
+
+- `TooltipAt::AboveEnd` puts a tooltip above its control, end edge on end edge, so one at the end of a panel grows back
+  over the panel. It stands off the control's icon, up to 2 points inside a taller press area. Without the room above
+  it stands before the control. `TooltipAt::Before` puts it before the control, centred on its line. The default stays
+  below the control.
+- `TipExit` sets how tooltips leave. The default `Fade` keeps today's fade; `AtOnce`, which an app sets at its root,
+  removes a tooltip in the pass that stops wanting it.
+
 ### craft-pathops: a point inside a thin curved wall
 
 - `interior_point` finds a point in a curved wall much thinner than the shape is large, such as a ring 2,000 across with

@@ -18,7 +18,7 @@
 
 use super::cx::{Decls, PartExtras};
 use super::overlay::{self, Anchor, Layer, Overlay, Place};
-use super::{Common, Component, Cx, Props as _, Show, TipFn, Tooltip, TooltipAt, TooltipSpec, TooltipWhen};
+use super::{Common, Component, Cx, Props as _, Show, TipExit, TipFn, Tooltip, TooltipAt, TooltipSpec, TooltipWhen};
 use crate::primitives::sensing::PartDecl;
 use crate::primitives::{TextRun, Wrap};
 use crate::runtime::access::scope::LabelPatch;
@@ -33,7 +33,7 @@ use crate::runtime::{drag, frame, pointer};
 use crate::style::{ComponentStyle, Flags, StyleColor, StyleCx, SurfaceKind, SurfaceLook};
 use craft_behavior::PartRef;
 use craft_behavior::overlay::{Align, Side};
-use craft_behavior::{Metrics, OwnerClass};
+use craft_behavior::{Metrics, MotionMode, OwnerClass};
 use craft_theme::Stateful;
 use egui::{Rect, Ui, Vec2};
 
@@ -43,6 +43,11 @@ pub const DELAY: f64 = 0.6;
 pub const GRACE: f64 = 0.3;
 /// A menu needs this much room on one side, in points, for a tooltip to appear beside it.
 const MIN_BESIDE: f32 = 120.0;
+/// Points between a control and a tooltip above or before it.
+const TIP_GAP: f32 = 4.0;
+/// The box a glyph button's icon fills, and the most air around it that a tooltip above or before the button ignores.
+const ICON_BOX: f32 = 20.0;
+const MAX_ICON_AIR: f32 = 2.0;
 
 #[derive(Clone, Copy, Default)]
 struct TipState {
@@ -445,7 +450,11 @@ fn show_tip(call: TipCall<'_>) {
     }
     state.shown = show;
     let tip_id = sub(id, "tip");
-    let presence = motion::layer_presence(ctx, tip_id, owner, env.motion, show, overlay_motion());
+    let mut policy = env.motion;
+    if !show && env.get::<TipExit>() == TipExit::AtOnce {
+        policy.mode = MotionMode::Off;
+    }
+    let presence = motion::layer_presence(ctx, tip_id, owner, policy, show, overlay_motion());
     if state.shown || state.since.is_some() || state.dismissed || presence.visible {
         store::put(ctx, state_id, state);
     }
@@ -471,7 +480,12 @@ fn show_tip(call: TipCall<'_>) {
         };
         Place::anchored(Anchor::Rect(anchor), side, Align::Start)
     } else {
-        Place::anchored(Anchor::Rect(rect), Side::Below, Align::Start)
+        let at = spec.map_or(TooltipAt::Control, |spec| spec.at);
+        if matches!(at, TooltipAt::AboveEnd | TooltipAt::Before) {
+            // These stand off the icon, not off the air a press area has around it
+            anchor = screen.shrink(((screen.height() - ICON_BOX) / 2.0).clamp(0.0, MAX_ICON_AIR));
+        }
+        control_place(ctx, env, tip_id, at, rect, anchor)
     };
     let tooltip = Overlay::tooltip().place(place);
     let layer = Layer { id: tip_id, owner, overlay: &tooltip, anchor, env, exiting: !show, fade: presence.t, size: None, region: None };
@@ -492,6 +506,32 @@ fn show_tip(call: TipCall<'_>) {
             }
         }
     });
+}
+
+/// Where a tooltip of `at` hangs from its control at `rect`, which is `screen` on the screen. The card's height is the
+/// one the layer `tip` had in the frame before, and 0 until it has shown once.
+fn control_place(ctx: &egui::Context, env: &Env, tip: egui::Id, at: TooltipAt, rect: Rect, screen: Rect) -> Place {
+    let beside = |side, align, by: Vec2| Place::anchored(Anchor::Rect(rect), side, align).offset(by);
+    let before = if env.layer_direction().is_rtl() { TIP_GAP } else { -TIP_GAP };
+    // The overlay flips a layer only to the opposite side, so the way from above to before is decided here.
+    let fits_above = || {
+        let height = crate::runtime::overlay::entry(ctx, tip).map_or(0.0, |entry| entry.rect.height());
+        screen.top() - overlay::layer_room(ctx).top() >= height + TIP_GAP
+    };
+    match at {
+        TooltipAt::AboveEnd if fits_above() => {
+            let bottom = pixel_up(screen.top() - TIP_GAP, ctx.pixels_per_point());
+            beside(Side::Above, Align::End, Vec2::new(0.0, bottom - screen.top()))
+        }
+        TooltipAt::AboveEnd | TooltipAt::Before => beside(Side::Start, Align::Center, Vec2::new(before, 0.0)),
+        TooltipAt::Control | TooltipAt::Pointer => Place::anchored(Anchor::Rect(rect), Side::Below, Align::Start),
+    }
+}
+
+/// `y` on its nearest pixel, and on the upper one from halfway, so a tooltip above a control never comes closer to it
+/// than its gap by the rounding of a half pixel.
+fn pixel_up(y: f32, pixels_per_point: f32) -> f32 {
+    (y * pixels_per_point - 0.5).ceil() / pixels_per_point
 }
 
 fn overlay_motion() -> motion::MotionSpec {

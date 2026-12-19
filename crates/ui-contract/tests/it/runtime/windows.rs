@@ -16,6 +16,7 @@ use craft_keymap::{Key, Mods};
 use craft_ui::contract::overlay::Dismiss;
 use craft_ui::contract::{
     Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Mount, Overlay, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing,
+    TipExit, TooltipSpec, TooltipWhen,
 };
 use craft_ui::runtime::InstallSpec;
 use craft_ui::runtime::env::{RootEnv, Scale};
@@ -1260,6 +1261,39 @@ fn a_popup_window_opened_with_its_palette_stays_open() {
     let outs: Vec<Out> = (0..4).map(|_| frame()).collect();
     let palette = builder_titled(&outs[0], "tool").0;
     assert!(popup_window(&outs[3], palette).is_some(), "the layer opened with its palette still shows in its popup window");
+}
+
+/// A tooltip in a palette shows in a popup window of its own, which closes in the frame the pointer left the control
+/// when tooltips leave at once (`TipExit::AtOnce`).
+#[trial]
+fn a_tooltips_own_window_closes_in_the_frame_of_the_leave() {
+    let windows = on_x11();
+    windows.root_info(focus(false));
+    windows.child_info(focus(true));
+    let seen = RefCell::new(Seen::default());
+    let at = Cell::new(Rect::NOTHING);
+    let frame = |events: Vec<Event>| {
+        windows.frame(vec![], events, |ui| {
+            let set_exit = |overrides: &mut craft_ui::runtime::env::Overrides| {
+                overrides.values.set(TipExit::AtOnce);
+            };
+            craft_ui::runtime::env::with_env(ui, set_exit, |ui| {
+                Palette::new("tool", Some(WindowSpec::tool())).show(ui, |ui, _| {
+                    at.set(Probe::new(&seen).tooltip(TooltipSpec::new("Hint").when(TooltipWhen::Now)).show(ui).rect);
+                });
+            });
+        })
+    };
+    let palette = builder_titled(&frame(vec![]), "tool").0;
+    frame(vec![]);
+    frame(vec![moved(at.get().center())]);
+    for _ in 0..4 {
+        frame(vec![]);
+    }
+    assert!(popup_window(&frame(vec![]), palette).is_some(), "the tooltip shows in its own window");
+
+    let left = frame(vec![moved(at.get().max + Vec2::splat(20.0))]);
+    assert!(popup_window(&left, palette).is_none(), "and that window is gone once the pointer left");
 }
 
 /// A document window at the palette level (a floating document kept above the main window) is as large as a document
