@@ -48,6 +48,10 @@ struct El {
     page_break_after: bool,
     /// Li: a paragraph of this item was already emitted.
     used: bool,
+    /// Computed `caption-side`, inherited even from outside the table.
+    caption_bottom: bool,
+    /// This element buffers a bottom caption until its own table closes.
+    caption_deferred: bool,
 }
 
 struct TableB {
@@ -60,6 +64,8 @@ struct TableB {
     col_widths: Vec<Option<f32>>,
     /// Pending `<colgroup>`: `(span, width, has_child_cols)`.
     pending_colgroup: Option<(usize, Option<f32>, bool)>,
+    /// Blocks of a `caption-side: bottom` caption, appended after the table.
+    bottom_caption: Vec<FBlock>,
 }
 
 impl TableB {
@@ -235,6 +241,27 @@ pub(super) fn block_kind(n: &str) -> Option<ElKind> {
         "head" => ElKind::Head,
         _ => return None,
     })
+}
+
+/// `caption-side` is inherited, with `top` as its initial value. A legacy caption
+/// alignment is a presentational hint, so an explicit CSS declaration takes precedence.
+fn caption_bottom(parent: bool, align: Option<&str>, css: &str) -> bool {
+    let mut bottom = match align.map(str::trim) {
+        Some(v) if v.eq_ignore_ascii_case("bottom") => true,
+        Some(v) if v.eq_ignore_ascii_case("top") => false,
+        _ => parent,
+    };
+    for (key, value) in decls(css) {
+        if key == "caption-side" {
+            bottom = match value.to_ascii_lowercase().as_str() {
+                "bottom" => true,
+                "top" | "initial" => false,
+                "inherit" | "unset" => parent,
+                _ => bottom,
+            };
+        }
+    }
+    bottom
 }
 
 /// Closes an open `p` (HTML's "close a p element" on block starts).
@@ -698,8 +725,13 @@ impl<'r> Builder<'r> {
             } else {
                 self.para_cont = false;
             }
-            let pb_before = self.stack.iter_mut().rev().take_while(|e| e.kind != ElKind::Cell).any(|e| std::mem::take(&mut e.page_break));
-            p.page_break = pb_before || std::mem::take(&mut self.pending_page_break);
+            // A caption held back until after its table leaves the breaks before the table
+            // to the table's first cell paragraph (see `open`).
+            let deferred = self.stack.iter().rev().take_while(|e| e.kind != ElKind::Cell).any(|e| e.caption_deferred);
+            if !deferred {
+                let pb_before = self.stack.iter_mut().rev().take_while(|e| e.kind != ElKind::Cell).any(|e| std::mem::take(&mut e.page_break));
+                p.page_break = pb_before || std::mem::take(&mut self.pending_page_break);
+            }
             let block_shading = self
                 .stack
                 .iter()
@@ -923,6 +955,12 @@ impl<'r> Builder<'r> {
         if e.kind != ElKind::Inline {
             self.flush();
         }
+        if e.caption_deferred && self.containers.len() > 1 {
+            let caption = self.containers.pop().unwrap_or_default();
+            if let Some(t) = self.tables.last_mut() {
+                t.bottom_caption.extend(caption);
+            }
+        }
         match e.kind {
             ElKind::Cell => {
                 self.flush();
@@ -945,6 +983,7 @@ impl<'r> Builder<'r> {
                 if let Some(mut t) = self.tables.pop() {
                     t.commit_pending_colgroup();
                     t.finish_row_group();
+                    let bottom_caption = std::mem::take(&mut t.bottom_caption);
                     let borderless = !t.bordered;
                     // Keep at most MAX_ROWS rows (the model drops the rest anyway): bounds the
                     // O(rows × rowspan) work of `insert_covered` on a table of millions of `<tr>`.
@@ -983,6 +1022,7 @@ impl<'r> Builder<'r> {
                         }
                         self.container().push(FBlock::Table(ft));
                     }
+                    self.container().extend(bottom_caption);
                 }
             }
             ElKind::Head => {}
@@ -1335,6 +1375,7 @@ impl<'r> Builder<'r> {
                 bordered: declares_border(attrs, &css, true),
                 col_widths: Vec::new(),
                 pending_colgroup: None,
+                bottom_caption: Vec::new(),
             }),
             ElKind::Tr => {
                 if let Some(t) = self.tables.last_mut() {
@@ -1415,6 +1456,18 @@ impl<'r> Builder<'r> {
             }
             _ => {}
         }
+        let parent = self.stack.last();
+        let hint = if name == "caption" { attr(attrs, "align") } else { None };
+        let caption_bottom = caption_bottom(parent.is_some_and(|e| e.caption_bottom), hint, &css);
+        let caption_deferred = name == "caption" && caption_bottom && parent.is_some_and(|e| e.kind == ElKind::Table);
+        if caption_deferred {
+            // The caption moves behind its table, so a break before the table (its own or a
+            // block's around it) waits for the table's first cell paragraph instead.
+            let before =
+                self.stack.iter_mut().rev().take_while(|e| e.kind != ElKind::Cell).fold(false, |any, e| std::mem::take(&mut e.page_break) | any);
+            self.pending_page_break |= before;
+            self.containers.push(Vec::new());
+        }
         // The page's own margins (`body`, `html`) aren't its paragraphs'.
         let spacing =
             if (kind != ElKind::Inline || self.page) && !matches!(name, "body" | "html") { block_spacing(&css) } else { Spacing::default() };
@@ -1431,6 +1484,8 @@ impl<'r> Builder<'r> {
             page_break,
             page_break_after,
             used: false,
+            caption_bottom,
+            caption_deferred,
         });
     }
 
