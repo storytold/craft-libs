@@ -611,6 +611,8 @@ pub(crate) fn undivided_regions(shapes: &[Shape], precision: f64, max_edges: usi
 
 /// Does an edge of `arr` have the same shapes filling both its sides, as where a non-zero filled
 /// path crosses itself? Its faces, split only where the coverage changes, run across such an edge.
+/// An edge two subpaths run along in opposite directions, so that the winding is the same on both
+/// its sides, doesn't count: the planar map drops it too.
 fn own_edges_inside(arr: &Arrangement) -> bool {
     arr.top.segment_indices().any(|s| {
         let h = s.first_half();
@@ -628,7 +630,8 @@ pub fn regions_within(shapes: &[Shape], limit: usize) -> Option<Vec<Region>> {
     }
 }
 
-/// The face under `point`, if any (Shape Builder hover/click).
+/// The face of [`regions`] under `point`, if any. [`shape_builder`](crate::shape_builder)'s regions
+/// can be smaller, where an outline runs through a face.
 pub fn region_at(shapes: &[Shape], point: Point) -> Option<Region> {
     regions(shapes).into_iter().find(|r| r.contains(point))
 }
@@ -700,8 +703,13 @@ impl FaceMerger {
     fn merge_with(&self, faces: &[&Region], rest: Option<(usize, &[&Region])>) -> PathData {
         let merged = if self.divided {
             // `faces` are the map's when they come from `shape_builder`, and the arrangement's when
-            // they come from `regions`: only the one they come from gives back the area they cover.
-            self.planar(faces, rest).or_else(|| self.exact(faces, rest).filter(|p| covers(p, faces)))
+            // they come from `regions`: the one they come from gives back the area they cover.
+            let off = |p: &PathData| (crate::area(p, FillRule::NonZero) - area_of(faces)).abs();
+            let exact = self.exact(faces, rest).filter(|p| covers(p, faces));
+            match (self.planar(faces, rest), exact) {
+                (Some(map), Some(arr)) => Some(if off(&arr) < off(&map) { arr } else { map }),
+                (map, arr) => map.or(arr),
+            }
         } else {
             self.exact(faces, rest).or_else(|| self.planar(faces, rest))
         };
@@ -800,9 +808,14 @@ struct Rest<'a> {
     corners: HashSet<(u64, u64)>,
 }
 
+/// The area `faces`, which don't overlap, cover.
+fn area_of(faces: &[&Region]) -> f64 {
+    faces.iter().map(|r| crate::area(&r.path, FillRule::NonZero)).sum()
+}
+
 /// Is the area of `merged` that of `faces`, as closely as refitting their outlines lets it be?
 fn covers(merged: &PathData, faces: &[&Region]) -> bool {
-    let want: f64 = faces.iter().map(|r| crate::area(&r.path, FillRule::NonZero)).sum();
+    let want = area_of(faces);
     let outlines: f64 = faces.iter().map(|r| r.path.to_bezpath().perimeter(1e-6)).sum();
     (crate::area(merged, FillRule::NonZero) - want).abs() <= 1e-9 * want.max(1.0) + crate::DEFAULT_PRECISION * outlines
 }
@@ -1734,6 +1747,143 @@ mod tests {
                 assert!((united - sides[0] - sides[1]).abs() < 1.0, "turned {turn}: {united} united, {areas:?}");
             }
         }
+    }
+
+    /// Each edge of a path that crosses itself is cut out alone, the loop of one curve included,
+    /// though the path passes the edge's ends twice.
+    #[test]
+    fn cut_out_takes_one_edge_of_a_path_that_crosses_itself() {
+        let length = |p: &PathData| p.to_bezpath().perimeter(1e-6);
+        for path in [crossing_star(FillRule::NonZero).path, petals(0.0), petals(7.0)] {
+            let edges = crate::shape_builder(&[Shape::new(path.clone(), FillRule::NonZero, 0)], true).edges;
+            assert!(edges.len() >= 10, "five points or six petals and the edges between them: {}", edges.len());
+            let total = length(&path);
+            assert!((edges.iter().map(|e| length(&e.path)).sum::<f64>() - total).abs() < 0.01, "the edges are the whole outline");
+            for e in &edges {
+                let piece = &e.path.subpaths[0];
+                let rest = crate::cut_out(&path, piece, true, 0.03).unwrap();
+                let (left, cut) = (length(&rest), length(&e.path));
+                assert!((left + cut - total).abs() < 0.01, "{left} left and {cut} cut of {total}");
+                assert!(rest.subpaths.iter().all(|s| !s.closed));
+                let middle = piece.segment(0).eval(0.5);
+                let off = rest.nearest(middle).map_or(f64::INFINITY, |(.., d)| d);
+                assert!(off > 0.5, "the edge at {middle:?} is gone: {off}");
+            }
+        }
+    }
+
+    /// A line that runs back over where it started is cut to its last side, though the points a
+    /// quarter of the way along that side and at its middle are touched by the sides before it.
+    #[test]
+    fn cut_out_takes_a_side_that_runs_through_points_the_line_passed_before() {
+        let to = |pts: &[(f64, f64)]| SubPath::polyline(&pts.iter().copied().map(Point::from).collect::<Vec<_>>(), false);
+        // The straight side's quarter point is at 25 of 160, where the line starts.
+        for (start, piece) in [(25.0, [(0.0, 0.0), (160.0, 0.0)]), (80.0, [(160.0, 0.0), (0.0, 0.0)])] {
+            let before = [(start, 0.0), (start, 10.0), (0.0, 10.0), (0.0, 0.0)];
+            let path = PathData::single(to(&[&before[..], &[(160.0, 0.0)]].concat()));
+            let rest = crate::cut_out(&path, &to(&piece), false, 0.03).expect("a side of the line");
+            let left: Vec<Point> = rest.subpaths.iter().flat_map(|s| s.anchors.iter().map(|a| a.p)).collect();
+            assert_eq!(left, before.map(Point::from));
+        }
+    }
+
+    #[test]
+    fn cut_out_distinguishes_equal_length_routes() {
+        let to = |pts: &[(f64, f64)]| SubPath::polyline(&pts.iter().copied().map(Point::from).collect::<Vec<_>>(), false);
+        for shared in [20.0, 100.0] {
+            let a = (0.0, 0.0);
+            let b = (shared, 0.0);
+            let top = (shared + 30.0, 40.0);
+            let bottom = (shared + 30.0, -40.0);
+            let c = (shared + 60.0, 0.0);
+            let d = (shared + 80.0, 0.0);
+            let path = PathData::single(to(&[a, b, top, c, d, a, b, bottom, c, d]));
+            for (cut, keep) in [(bottom, top), (top, bottom)] {
+                let piece = to(&[a, b, cut, c, d]);
+                let rest = crate::cut_out(&path, &piece, false, 0.03).expect("the matching route");
+                let distance = |p| rest.nearest(Point::from(p)).map_or(f64::INFINITY, |(.., d)| d);
+                assert!(distance(keep) < 0.03, "the other route remains");
+                assert!(distance(cut) > 0.5, "the matching route is gone");
+            }
+        }
+    }
+
+    #[test]
+    fn cut_out_distinguishes_long_routes_that_differ_in_one_curve() {
+        let points: Vec<Point> = (0..=64).map(|i| Point::new(i as f64 * 10.0, 0.0)).collect();
+        let route = |height| {
+            let mut sp = SubPath::polyline(&points, false);
+            sp.anchors[23].h_out = Point::new(233.0, height);
+            sp.anchors[24].h_in = Point::new(237.0, height);
+            sp
+        };
+        let (top, bottom) = (route(5.0), route(-5.0));
+        let path = PathData::single(SubPath::of(top.anchors.iter().chain(bottom.anchors.iter()).copied().collect(), false));
+        for (cut, keep) in [(&top, &bottom), (&bottom, &top)] {
+            let rest = crate::cut_out(&path, cut, false, 0.03).expect("the matching route");
+            let distance = |sp: &SubPath| rest.nearest(sp.segment(23).eval(0.5)).map_or(f64::INFINITY, |(.., d)| d);
+            assert!(distance(keep) < 0.03, "the other route remains");
+            assert!(distance(cut) > 0.5, "the matching route is gone");
+        }
+    }
+
+    #[test]
+    fn cut_out_takes_the_whole_closed_outline_in_either_direction() {
+        let corners = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)].map(Point::from);
+        let path = PathData::single(SubPath::polyline(&corners, true));
+        let [a, b, c, d] = corners;
+        for points in [[b, c, d, a], [b, a, d, c]] {
+            let piece = SubPath::polyline(&points, true);
+            let rest = crate::cut_out(&path, &piece, false, 0.001).unwrap();
+            assert!(rest.subpaths.is_empty());
+        }
+    }
+
+    /// An outline that starts part of the way along a curve takes the whole subpath, leaving no
+    /// speck where its two ends meet.
+    #[test]
+    fn cut_out_takes_a_whole_outline_that_starts_inside_a_curve() {
+        use kurbo::ParamCurve;
+        let path = shapes::ellipse(Rect::new(0.0, 0.0, 130.0, 70.0));
+        let ring = &path.subpaths[0];
+        for at in [0.137, 0.31, 0.5, 0.77] {
+            let mut bp = BezPath::new();
+            bp.move_to(ring.segment(0).eval(at));
+            let runs = [(0, at..1.0), (1, 0.0..1.0), (2, 0.0..1.0), (3, 0.0..1.0), (0, 0.0..at)];
+            for c in runs.map(|(k, r)| ring.segment(k).subsegment(r)) {
+                bp.curve_to(c.p1, c.p2, c.p3);
+            }
+            let piece = PathData::from_bezpath(&bp);
+            let rest = crate::cut_out(&path, &piece.subpaths[0], false, 0.001).expect("the outline of the ellipse");
+            assert!(rest.subpaths.is_empty(), "from {at}: {rest:?}");
+        }
+    }
+
+    #[test]
+    fn cut_out_rejects_a_straight_piece_across_a_long_detour() {
+        let to = |pts: &[(f64, f64)]| SubPath::polyline(&pts.iter().copied().map(Point::from).collect::<Vec<_>>(), false);
+        // Every point of the piece is on the path, but the path takes a detour at its middle.
+        let path = PathData::single(to(&[(0.0, 0.0), (50.0, 0.0), (60.0, 100.0), (40.0, 100.0), (50.0, 0.0), (100.0, 0.0)]));
+        let piece = to(&[(0.0, 0.0), (100.0, 0.0)]);
+        assert_eq!(crate::cut_out(&path, &piece, false, 0.03), None);
+    }
+
+    /// The area of a small subpath inside a large one is within what refitting the large outline may
+    /// change, and a merge of the whole face still keeps it.
+    #[test]
+    fn a_small_subpath_inside_a_large_one_stays_in_the_merge_of_the_whole_face() {
+        let square = |at: f64, side: f64| shapes::rectangle(Rect::new(at, at, at + side, at + side));
+        let path = PathData::new([square(0.0, 1000.0), square(100.0, 1.0)].into_iter().flat_map(|p| p.subpaths).collect());
+        let shapes = [Shape::new(path, FillRule::NonZero, 0)];
+        let merger = FaceMerger::new(&shapes);
+        let merged = |r: &Region| crate::area(&merger.merge(&[r]), FillRule::NonZero);
+        let whole = regions(&shapes);
+        assert_eq!(whole.len(), 1);
+        assert!((merged(&whole[0]) - 1e6).abs() < 1e-3, "{}", merged(&whole[0]));
+        let mut parts: Vec<f64> = crate::shape_builder(&shapes, false).regions.iter().map(merged).collect();
+        parts.sort_by(f64::total_cmp);
+        assert_eq!(parts.len(), 2, "{parts:?}");
+        assert!((parts[0] - 1.0).abs() < 1e-3 && (parts[1] - (1e6 - 1.0)).abs() < 1e-3, "{parts:?}");
     }
 
     /// With the even-odd rule the pentagon is a pocket that nothing fills, and no edge runs inside

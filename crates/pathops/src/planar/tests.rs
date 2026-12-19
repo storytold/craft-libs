@@ -1461,6 +1461,39 @@ fn cut_out_splits_open_paths_and_keeps_closing_edges_invisible() {
     assert!((cut.length() - 160.0).abs() < 1e-6, "{}", cut.length());
 }
 
+/// Cutting a long run out of an outline with many segments looks along the outline a fixed number of
+/// times, however many segments the run has.
+#[test]
+fn cut_out_work_grows_with_the_outline_not_its_square() {
+    let zigzag = |n: usize| (0..n).map(|i| (i as f64, (i % 2) as f64 * 5.0)).collect::<Vec<_>>();
+    let work = |n: usize| {
+        let path = PathData::single(poly(&zigzag(n), false));
+        let piece = poly(&zigzag(n)[1..n - 1], false);
+        let started = work_done();
+        assert_eq!(cut_out(&path, &piece, false, 1e-3).expect("on the zigzag").subpaths.len(), 2);
+        work_done() - started
+    };
+    let (small, large) = (work(401), work(1601));
+    assert!(large <= small * 5, "{small} then {large} for four times the segments");
+}
+
+#[test]
+fn cut_out_work_is_bounded_when_the_outline_retraces_itself() {
+    let work = |n: usize| {
+        // The ends match, but every run between them includes the retraced line.
+        let mut points = vec![(-10.0, 0.0)];
+        points.extend((0..=n).map(|i| ((i % 2) as f64 * 100.0, 0.0)));
+        points.push((110.0, 0.0));
+        let path = PathData::single(poly(&points, false));
+        let piece = poly(&[(-10.0, 0.0), (110.0, 0.0)], false);
+        let started = work_done();
+        assert_eq!(cut_out(&path, &piece, false, 1e-3), None);
+        work_done() - started
+    };
+    let (small, large) = (work(401), work(1601));
+    assert!(large <= small * 5, "{small} then {large} for four times the segments");
+}
+
 #[test]
 fn run_around_stops_at_the_stops_either_side() {
     // A lone square's edge is its whole outline; with its corners as stops, a point by any side
