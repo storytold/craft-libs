@@ -246,11 +246,12 @@ fn show_tree(ui: &mut Ui, body: &Body<'_>, state: &mut ActionsPanelState, sessio
     if !moves.is_empty() {
         state.follow(list, |rows| {
             for (source, to) in &moves {
-                if let (ActionSelection::Action(from), ActionPlace::Action { index, .. }) = (source, to) {
-                    if *from < rows.len() && *index < rows.len() {
-                        let row = rows.remove(*from);
-                        rows.insert(*index, row);
-                    }
+                if let (ActionSelection::Action(from), ActionPlace::Action { index, .. }) = (source, to)
+                    && *from < rows.len()
+                    && *index < rows.len()
+                {
+                    let row = rows.remove(*from);
+                    rows.insert(*index, row);
                 }
             }
         });
