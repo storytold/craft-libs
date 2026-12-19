@@ -123,6 +123,8 @@ struct Sequence {
     detail: Option<&'static str>,
     /// Whether snapping is on.
     snap: bool,
+    /// Whether a clip drag's updates follow the pointer between frames.
+    smooth: bool,
     /// Whether the playhead snaps too.
     snap_playhead: bool,
 }
@@ -240,11 +242,13 @@ fn show(sequence: &RefCell<Sequence>, ui: &mut Ui) {
     }
     let (tool, no_modifier_trims, drops, faces) = (sequence.tool, sequence.no_modifier_trims, sequence.drops, sequence.faces.clone());
     let (switch_parts, places) = (sequence.switch_parts.clone(), sequence.places.clone());
-    let (lead, span_drops, snap, snap_playhead) = (sequence.lead, sequence.span_drops, sequence.snap, sequence.snap_playhead);
+    let (lead, span_drops, snap, smooth, snap_playhead) =
+        (sequence.lead, sequence.span_drops, sequence.snap, sequence.smooth, sequence.snap_playhead);
     // Keyed as a host keys it, so each track row carries its track key.
     let mut timeline = Timeline::new("Timeline", &mut *sequence)
         .automation_key("timeline")
         .snap(snap)
+        .smooth_drags(smooth)
         .snap_playhead(snap_playhead)
         .tool(tool)
         .no_modifier_trims(no_modifier_trims)
@@ -356,6 +360,7 @@ fn panel_with(tracks: Vec<(TrackId, TrackKind, String)>, master: Option<f32>) ->
         cull: false,
         detail: None,
         snap: false,
+        smooth: false,
         snap_playhead: true,
     }));
     let shown = sequence.clone();
@@ -877,6 +882,8 @@ fn a_scrub_stops_at_a_clips_end_by_its_setting_or_with_shift() {
 const EDGE_INSET: f32 = 2.0;
 /// A drag's travel, past the drag threshold and inside an 80 pt clip.
 const DRAG_TRAVEL: f32 = 10.0;
+/// A travel past the drag threshold and within the reach of a snap target.
+const SNAPPED_TRAVEL: f32 = 7.0;
 /// A trim's travel, past the drag threshold.
 const TRIM_TRAVEL: f32 = 16.0;
 /// A move's travel.
@@ -1822,6 +1829,209 @@ fn a_trim_whose_clip_leaves_the_view_still_ends_at_its_release() {
     assert_eq!(panel.commits(), 1, "the release commits the trim");
 }
 
+/// The times the updates of the running clip drag moved by.
+fn deltas(panel: &Panel) -> Vec<Tick> {
+    let events = panel.clip_events();
+    let updates = events.iter().filter(|event| matches!(event, EditEvent::Update { .. })).filter_map(EditEvent::value);
+    updates
+        .filter_map(|edit| match edit {
+            ClipEdit::Move { delta, .. } | ClipEdit::Trim { delta, .. } => Some(*delta),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Inside the trim handle but outside the central roll target when two clips meet.
+const TRIM_INSET: f32 = 5.0;
+
+/// Zoomed in so a frame is this many points wide.
+const FRAME_POINTS: f32 = 20.0;
+
+/// The most times a zoom's glide is waited for.
+const GLIDE_SETTLES: usize = 40;
+
+/// The panel over V1's clips from 2 s to 6 s and on to 10 s, zoomed in on the cut between them.
+fn zoomed_on_a_cut() -> Panel {
+    zoomed_on_a_cut_at(FRAME_POINTS)
+}
+
+/// [`zoomed_on_a_cut`] with a frame `points` wide.
+fn zoomed_on_a_cut_at(points: f32) -> Panel {
+    let mut panel = panel();
+    panel.set(|sequence| {
+        sequence.clips = vec![(ClipId(1), V1, span(2.0, 6.0)), (ClipId(3), V1, span(6.0, 10.0))];
+        sequence.view = TimeView::new(secs(5.5), 30.0 * f64::from(points));
+    });
+    // The zoom glides to its place.
+    let arrived = |panel: &Panel| panel.sequence.borrow().axis.is_some_and(|axis| axis.view == panel.sequence.borrow().view);
+    for _ in 0..GLIDE_SETTLES {
+        if arrived(&panel) {
+            break;
+        }
+        panel.fixture.settle();
+    }
+    assert!(arrived(&panel), "premise: the zoom is at rest");
+    panel
+}
+
+/// With smooth drags a move and a trim follow the pointer between frames and land on one; without them they step frame
+/// by frame.
+#[trial]
+fn a_smooth_drag_follows_the_pointer_and_lands_on_a_frame() {
+    for smooth in [false, true] {
+        // A move's distance is whole frames; a trim's edge, dragged from its own time, ends on a frame.
+        for (seconds, inset, base) in [(6.5, 0.0, Tick::ZERO), (6.0, TRIM_INSET, secs(6.0))] {
+            let mut panel = zoomed_on_a_cut();
+            panel.set(|sequence| sequence.smooth = smooth);
+            let from = panel.at(V1, seconds) + Vec2::new(inset, 0.0);
+            let by = Vec2::new(FRAME_POINTS * 1.3, 0.0);
+            panel.fixture.drag_hold_at(from, by);
+            let shown = deltas(&panel).last().copied().expect("the drag runs");
+            assert!(shown > Tick::ZERO, "premise: the drag from {seconds} s moved");
+            assert_eq!(RATE.snap_nearest(base + shown) != base + shown, smooth, "smooth {smooth}: the drag from {seconds} s shows {shown:?}");
+            panel.fixture.release_at(from + by);
+            let landed = panel.clip_events().iter().find_map(|event| match event {
+                EditEvent::Commit { after: ClipEdit::Move { delta, .. } | ClipEdit::Trim { delta, .. }, .. } => Some(*delta),
+                _ => None,
+            });
+            assert_eq!(
+                landed,
+                Some(RATE.snap_nearest(base + shown) - base),
+                "smooth {smooth}: the drag from {seconds} s lands on the frame beside where it showed"
+            );
+        }
+    }
+}
+
+/// A smooth drag lands on the target it shows, also where the frame beside the pointer is out of the target's reach.
+#[trial]
+fn a_smooth_drag_lands_on_the_target_it_shows() {
+    // A frame is wider than the snap reach, and the pointer ends past the middle of it.
+    let (points, past) = (12.0, 0.6);
+    for (tool, seconds, inset, use_playhead) in [
+        (TimelineTool::Selection, 7.0, 0.0, false),
+        (TimelineTool::Selection, 6.0, TRIM_INSET, false),
+        (TimelineTool::Rolling, 6.0, EDGE_INSET, false),
+        (TimelineTool::Selection, 7.0, 0.0, true),
+    ] {
+        let target = RATE.snap_nearest(secs(6.2));
+        let mut panel = zoomed_on_a_cut_at(points);
+        panel.set(|sequence| {
+            (sequence.snap, sequence.smooth, sequence.tool) = (true, true, tool);
+            if use_playhead {
+                // Disabling snaps when scrubbing must still let a clip land on the stationary playhead.
+                sequence.snap_playhead = false;
+                sequence.playhead = target;
+            } else {
+                sequence.clips.push((ClipId(9), V2, TimeRange::from_bounds(target, secs(9.0))));
+            }
+        });
+        let from = panel.at(V1, seconds) + Vec2::new(inset, 0.0);
+        let by = Vec2::new(panel.at(V1, target.seconds()).x - panel.at(V1, 6.0).x + past * points, 0.0);
+        let delta = |edit: &ClipEdit| match edit {
+            ClipEdit::Move { delta, .. } | ClipEdit::Trim { delta, .. } | ClipEdit::Roll { delta, .. } => Some(*delta),
+            _ => None,
+        };
+        // What the drag shows while the button is still held: its last update before any release.
+        panel.fixture.drag_hold_at(from, by);
+        let events = panel.clip_events();
+        let held = events.iter().rev().find(|event| matches!(event, EditEvent::Update { .. }));
+        let shown = held.and_then(|event| event.value().and_then(delta));
+        assert_eq!(panel.commits(), 0, "premise: the {tool:?} drag from {seconds} s is still held");
+        assert_eq!(shown, Some(target - secs(6.0)), "the held {tool:?} drag from {seconds} s shows the target");
+        // Where the release lands, apart from anything it proposes as it ends.
+        panel.fixture.release_at(from + by);
+        let left = panel.clip_events().iter().find_map(|event| match event {
+            EditEvent::Commit { after, .. } => delta(after),
+            _ => None,
+        });
+        assert_eq!(left, Some(target - secs(6.0)), "the {tool:?} drag from {seconds} s lands on the target it showed");
+    }
+}
+
+/// A smooth drag passes a snap target between frames by, for one on a frame near it: it never lands between frames.
+#[trial]
+fn a_smooth_drag_lands_on_a_frame_past_a_target_between_frames() {
+    let points = 12.0;
+    for (tool, seconds, inset) in
+        [(TimelineTool::Selection, 7.0, 0.0), (TimelineTool::Selection, 6.0, TRIM_INSET), (TimelineTool::Rolling, 6.0, EDGE_INSET)]
+    {
+        let target = RATE.snap_nearest(secs(6.2));
+        // Half a frame past the target, and nearer to where the pointer ends.
+        let between = target + Tick((RATE.snap_nearest(target + secs(0.04)) - target).0 / 2);
+        let mut panel = zoomed_on_a_cut_at(points);
+        panel.set(|sequence| {
+            (sequence.snap, sequence.smooth, sequence.tool) = (true, true, tool);
+            sequence.clips.push((ClipId(9), V2, TimeRange::from_bounds(target, secs(9.0))));
+            sequence.clips.push((ClipId(10), A1, TimeRange::from_bounds(between, secs(9.0))));
+        });
+        let from = panel.at(V1, seconds) + Vec2::new(inset, 0.0);
+        let by = Vec2::new(panel.at(V1, between.seconds()).x - panel.at(V1, 6.0).x, 0.0);
+        panel.fixture.drag_hold_at(from, by);
+        panel.fixture.release_at(from + by);
+        let left = panel.clip_events().into_iter().find_map(|event| match event {
+            EditEvent::Commit { after: ClipEdit::Move { delta, .. } | ClipEdit::Trim { delta, .. } | ClipEdit::Roll { delta, .. }, .. } => {
+                Some(delta)
+            }
+            _ => None,
+        });
+        assert_eq!(left, Some(target - secs(6.0)), "the {tool:?} drag from {seconds} s lands on the target on a frame");
+    }
+}
+
+/// With snapping on, an edge leaves the cut it is dragged from at once: the neighbour's edge there does not hold it.
+#[trial]
+fn a_dragged_edge_leaves_its_cut_at_once() {
+    let mut panel = zoomed_on_a_cut();
+    panel.set(|sequence| (sequence.snap, sequence.smooth) = (true, true));
+    let edge = panel.at(V1, 6.0) + Vec2::new(TRIM_INSET, 0.0);
+    panel.fixture.drag_hold_at(edge, Vec2::new(SNAPPED_TRAVEL, 0.0));
+    panel.fixture.frame(vec![moved(edge + Vec2::new(SNAPPED_TRAVEL + 0.5, 0.0))]);
+    panel.fixture.frame(Vec::new());
+    let shown = deltas(&panel).last().copied();
+    assert!(shown.is_some_and(|delta| delta > Tick::ZERO), "the edge follows the pointer: {shown:?}");
+}
+
+/// A host can omit a ripple follower once its preview is outside the visible interval.
+#[trial]
+fn a_ripple_drag_keeps_the_original_target_of_a_culled_follower() {
+    let points = 12.0;
+    let target = RATE.snap_nearest(secs(6.2));
+    let mut panel = zoomed_on_a_cut_at(points);
+    panel.set(|sequence| {
+        (sequence.snap, sequence.smooth, sequence.tool) = (true, true, TimelineTool::Ripple);
+        sequence.clips = vec![(ClipId(1), V1, span(2.0, 6.0)), (ClipId(3), V1, TimeRange::from_bounds(target, secs(9.0)))];
+    });
+    let edge = panel.at(V1, 6.0) - Vec2::new(EDGE_INSET, 0.0);
+    panel.fixture.drag_hold_at(edge, Vec2::new(points * 2.0, 0.0));
+    panel.set(|sequence| sequence.clips.truncate(1));
+    let by = Vec2::new(panel.at(V1, target.seconds()).x - panel.at(V1, 6.0).x + 0.6 * points, 0.0);
+    panel.fixture.frame(vec![moved(edge + by)]);
+    panel.fixture.frame(Vec::new());
+    assert_eq!(deltas(&panel).last().copied(), Some(target - secs(6.0)));
+    panel.fixture.release_at(edge + by);
+}
+
+/// The clips a drag's preview moves are no snap targets for it: their edges would hold the drag where it last was.
+#[trial]
+fn a_drag_does_not_snap_to_where_its_own_preview_put_a_clip() {
+    let mut panel = zoomed_on_a_cut();
+    panel.set(|sequence| (sequence.snap, sequence.smooth, sequence.tool) = (true, true, TimelineTool::Ripple));
+    let edge = panel.at(V1, 6.0) - Vec2::new(EDGE_INSET, 0.0);
+    let by = Vec2::new(FRAME_POINTS * 2.0, 0.0);
+    panel.fixture.drag_hold_at(edge, by);
+    let first = deltas(&panel).last().copied().expect("the trim runs");
+    // The host previews the ripple: the clip after the cut goes on from where the trimmed one ends now.
+    panel.set(|sequence| {
+        let end = secs(6.0) + first;
+        sequence.clips = vec![(ClipId(1), V1, TimeRange::from_bounds(secs(2.0), end)), (ClipId(3), V1, TimeRange::new(end, secs(4.0)))];
+    });
+    panel.fixture.frame(vec![moved(edge + by + Vec2::new(SNAPPED_TRAVEL / 2.0, 0.0))]);
+    panel.fixture.frame(Vec::new());
+    let next = deltas(&panel).last().copied().expect("the trim runs");
+    assert!(next > first, "the trim goes on with the pointer: {first:?} then {next:?}");
+}
+
 /// An edit the model does not allow (a linked partner on a locked track) reports no update and shows not-allowed.
 #[trial]
 fn a_refused_edit_reports_no_update_and_shows_not_allowed() {
@@ -2713,4 +2923,32 @@ fn a_shift_click_still_adds_to_the_selection() {
     panel.fixture.click_at(on);
     panel.fixture.hold(Modifiers::NONE);
     assert_eq!(panel.selection(), vec![ClipId(1), ClipId(3)]);
+}
+
+/// A media boundary can fall between frames. The preview can reach it, but the
+/// committed edit must stay on the last legal frame inside the media.
+#[trial]
+fn a_smooth_trim_or_roll_lands_inside_fractional_media_bounds() {
+    for (tool, inset, direction) in [
+        (TimelineTool::Selection, -TRIM_INSET, 1.0),
+        (TimelineTool::Selection, TRIM_INSET, -1.0),
+        (TimelineTool::Rolling, EDGE_INSET, 1.0),
+        (TimelineTool::Rolling, EDGE_INSET, -1.0),
+    ] {
+        let mut panel = zoomed_on_a_cut();
+        panel.set(|sequence| {
+            (sequence.snap, sequence.smooth, sequence.tool) = (false, true, tool);
+            sequence.media = vec![(ClipId(1), span(0.0, 6.06)), (ClipId(3), span(5.94, 12.0))];
+        });
+        let from = panel.at(V1, 6.0) + Vec2::new(inset, 0.0);
+        let by = Vec2::new(direction * FRAME_POINTS * 3.0, 0.0);
+        panel.fixture.drag_hold_at(from, by);
+        panel.fixture.release_at(from + by);
+        let edge = panel.clip_events().into_iter().find_map(|event| match event {
+            EditEvent::Commit { after: ClipEdit::Trim { delta, .. } | ClipEdit::Roll { delta, .. }, .. } => Some(secs(6.0) + delta),
+            _ => None,
+        });
+        let expected = if direction > 0.0 { RATE.snap(secs(6.06)) } else { RATE.tick_of(RATE.frame_at(secs(5.94)) + 1) };
+        assert_eq!(edge, Some(expected), "{tool:?} towards {direction}");
+    }
 }
