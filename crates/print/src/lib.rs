@@ -22,6 +22,9 @@ mod grayscale;
 mod image_tiles;
 /// Plan the two passes of manual two-sided printing and handle spooler replies.
 pub mod manual_duplex;
+/// Submit an already composed PDF to the Linux desktop Print portal.
+#[cfg(all(target_os = "linux", feature = "portal"))]
+pub mod portal;
 /// Print as image: the pixel grid a printed region is drawn on.
 pub mod raster;
 pub mod spool;
