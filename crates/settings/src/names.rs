@@ -9,7 +9,7 @@ pub const MAX_NAME_CHARS: usize = 100;
 pub enum NameFault {
     /// The name is empty after trimming.
     Empty,
-    /// The name is longer than [`MAX_NAME_CHARS`].
+    /// The name is longer than [`MAX_NAME_CHARS`](crate::presets::MAX_NAME_CHARS).
     TooLong,
     /// A control character, a path separator or a character Windows reserves.
     ReservedCharacter,
