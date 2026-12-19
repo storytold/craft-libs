@@ -119,8 +119,6 @@ pub struct Momentary {
     held_from_key: bool,
     /// The press that started the current hold, once the board has named it.
     held_start: Option<HeldDown>,
-    /// The modifiers when the key that started the hold was noted.
-    held_mods: Mods,
     /// The modifiers that last changed what the held key runs, with the momentary command it runs since.
     rebound: Option<(Mods, Option<MomentaryCommands>)>,
     /// The tool the last pass without a gesture chose: the one a drag keeps.
@@ -141,7 +139,6 @@ impl Momentary {
             held: None,
             held_from_key: false,
             held_start: None,
-            held_mods: Mods::NONE,
             rebound: None,
             latched: None,
             hand: HandTool::new(options).lent(),
@@ -187,7 +184,6 @@ impl Momentary {
         self.held_from_key = false;
         if phase != FirePhase::Repeat || self.held != Some(command) {
             self.held_start = None;
-            self.held_mods = Mods::NONE;
             self.rebound = None;
         }
         match phase {
@@ -196,15 +192,11 @@ impl Momentary {
         }
     }
 
-    /// [`fired`](Self::fired), noting whether a key fired it, with that key event's modifiers (`key_mods`): only a key's
-    /// hold ends once its key is no longer down.
-    pub(crate) fn fired_by(&mut self, command: MomentaryCommands, phase: FirePhase, key_mods: Option<Mods>) {
-        let keeps_hold = phase == FirePhase::Repeat && self.key_held() == Some(command);
+    /// [`fired`](Self::fired), noting whether a key fired it (`from_key`): only a key's hold ends once its key is no
+    /// longer down.
+    pub(crate) fn fired_by(&mut self, command: MomentaryCommands, phase: FirePhase, from_key: bool) {
         self.fired(command, phase);
-        self.held_from_key = key_mods.is_some() && self.held.is_some();
-        if !keeps_hold && let Some(mods) = key_mods.filter(|_| self.held_from_key) {
-            self.held_mods = mods;
-        }
+        self.held_from_key = from_key && self.held.is_some();
     }
 
     /// Returns the held command if a key started it.
@@ -222,11 +214,6 @@ impl Momentary {
     /// The press that started the current key hold, if the board named it.
     pub(crate) fn held_start(&self) -> Option<&HeldDown> {
         self.held_start.as_ref().filter(|_| self.key_held().is_some())
-    }
-
-    /// The modifiers of the noted key hold.
-    pub(crate) fn held_mods(&self) -> Mods {
-        self.held_mods
     }
 
     /// The modifiers that last changed what the held key runs, with the momentary command it runs since. `None` while
