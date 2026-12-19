@@ -684,7 +684,7 @@ impl Board {
         let keymap = self.keymap.as_ref().map(|cache| Arc::clone(&cache.keymap))?;
         let scopes = self.scopes_around(chain);
         let typing = scopes.iter().copied().filter(|scope| self.registry.is_typing_scope(scope)).collect();
-        Some(KeyScopes { keymap, scopes, held: self.held_scopes(), typing })
+        Some(KeyScopes { keymap, scopes, held: self.held_scopes(None), typing })
     }
 
     /// Where keys go when no stop takes them: an open key layer, or the window and its page.
@@ -698,9 +698,10 @@ impl Board {
     }
 
     /// The scopes whose keys work now: those of the momentary commands whose key is held, and of the command each key
-    /// runs since the modifiers changed.
-    fn held_scopes(&self) -> Vec<&'static str> {
-        let ids = self.held.iter().flat_map(|held| [Some(held.command.id.as_str()), held.runs]);
+    /// runs since the modifiers changed. The scopes that the key `but` holds are left out.
+    fn held_scopes(&self, but: Option<craft_keymap::Key>) -> Vec<&'static str> {
+        let others = self.held.iter().filter(|held| Some(held.down.key) != but);
+        let ids = others.flat_map(|held| [Some(held.command.id.as_str()), held.runs]);
         ids.flatten().filter_map(|id| self.registry.held_scope(id)).collect()
     }
 
@@ -2377,9 +2378,11 @@ pub(crate) fn holds_momentary(ctx: &Context, shortcut: &keys::Shortcut, earlier:
 /// key stage matches a press with `at` in focus (the viewport's layout, the keymap's scopes, panel fallthrough), on its
 /// own since a held key completes no double press, and not while the focused component keeps the keys for typing;
 /// the command goes where `take_around` takes it from. A binding of a command disabled there, the gate included, is
-/// passed over. `keymap` is the keymap to match in, `None` for the window's own.
+/// passed over. `start` is the press that holds the key down: the key is matched in that press's keymap, without the
+/// scopes the key itself holds, since they were not active before it went down. `None` matches in the window's keymap with
+/// every held scope.
 #[doc(hidden)]
-pub fn bound_around<S: CommandSet>(ctx: &Context, at: Id, around: &CommandChain, chord: &Chord, keymap: Option<&Arc<Keymap>>) -> Option<S> {
+pub fn bound_around<S: CommandSet>(ctx: &Context, at: Id, around: &CommandChain, chord: &Chord, start: Option<&HeldDown>) -> Option<S> {
     let layout = keys::layout_of(ctx);
     let typing = focus::typing(ctx, pass::current_viewport(ctx));
     let mut keys = with(ctx, |board| {
@@ -2387,10 +2390,14 @@ pub fn bound_around<S: CommandSet>(ctx: &Context, at: Id, around: &CommandChain,
         if !chain.contains(&at) {
             chain.push(at);
         }
-        board.key_scopes(&chain)
+        let mut keys = board.key_scopes(&chain)?;
+        if let Some(start) = start {
+            keys.held = board.held_scopes(Some(start.key));
+        }
+        Some(keys)
     })?;
-    if let Some(keymap) = keymap {
-        keys.keymap = Arc::clone(keymap);
+    if let Some(start) = start {
+        keys.keymap = Arc::clone(&start.keymap);
     }
     let accept = |command: &CommandRef| {
         let reached = with(ctx, |board| {

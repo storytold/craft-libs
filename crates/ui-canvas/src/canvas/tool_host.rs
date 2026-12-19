@@ -606,7 +606,8 @@ fn held_momentary(ctx: &Context, canvas: Id, around: &commands::CommandChain, ho
 
 /// What the key that started the current hold runs with `mods`, with the modifiers that made it so: `None` for the
 /// command its press fired, else the modifiers and the momentary command, if any. The key is read in the keymap its press
-/// matched in, so a keymap change during the hold leaves the hold's tools as they were.
+/// matched in, so a keymap change during the hold leaves the hold's tools as they were, and without the `canvasHand`
+/// keys that the hold itself makes active, so its answer stays the same while the modifiers do.
 ///
 /// A double press, and the modifiers of the starting key event, keep the command the press fired. Other modifiers run
 /// the chord's momentary command. When the chord runs none, a modifier added to a chord that ran one changes nothing; once
@@ -624,7 +625,7 @@ fn rebound_momentary(
     if start.double || mods == held_mods {
         return None;
     }
-    let bound = |mods| commands::bound_around::<MomentaryCommands>(ctx, canvas, around, &Chord::new(mods, start.bound), Some(&start.keymap));
+    let bound = |mods| commands::bound_around::<MomentaryCommands>(ctx, canvas, around, &Chord::new(mods, start.bound), Some(start));
     if let Some(command) = bound(mods) {
         return Some((mods, Some(command)));
     }

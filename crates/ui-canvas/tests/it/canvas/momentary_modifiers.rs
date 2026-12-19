@@ -810,6 +810,39 @@ fn the_hands_own_keys_work_when_letting_go_of_ctrl_makes_the_hold_the_hand() {
     assert!(tap_f(&mut rig).is_empty(), "F does not run with Space up");
 }
 
+/// A `canvasHand` command on the keys that hold the tools does not change the tool: with one on Space, the Hand that Ctrl
+/// up leaves stays the Hand in every later pass, and with one on Rotate View's Shift+Space, Shift added to a held Space
+/// is Rotate View.
+#[trial]
+fn a_canvas_hand_command_on_the_held_chord_keeps_the_tool_in_every_pass() {
+    let cases = [
+        ("Space", held(Mods::CMD), Modifiers::NONE, MomentaryTool::Hand),
+        ("Shift+Space", Modifiers::NONE, Modifiers::SHIFT, MomentaryTool::RotateView),
+    ];
+    for (binding, pressed, then, tool) in cases {
+        let mut rig = list_above_a_canvas();
+        let parse = |binding: &str| vec![Binding::parse(binding).expect("the trial's chord parses")];
+        let catalog = AppCatalog::new(Vec::new(), 1)
+            .expect("the catalog is valid")
+            .replace_defaults(MomentaryCommands::RotateView.id(), parse("Shift+Space"))
+            .replace_defaults(HandKeys::Screen.id(), parse(binding));
+        rig.fixture.commands(CommandInput::new().catalog(catalog)).settle();
+        let at = rig.fixture.by_role(craft_ui::runtime::access::Role::CANVAS)[0].rect.center();
+        rig.fixture.frame(vec![pointer::moved(at)]).settle();
+        rig.fixture.hold(pressed).frame(vec![key_press(Key::Space, pressed)]).settle();
+        rig.fixture.hold(then);
+        let shown: Vec<_> = (0..6)
+            .map(|_| {
+                rig.fixture.frame(Vec::new());
+                rig.tool.get()
+            })
+            .collect();
+        assert_eq!(shown, [Some(tool); 6], "{binding} bound: the tool of each pass after the modifiers change");
+        rig.fixture.hold(Modifiers::NONE).frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+        assert_eq!(rig.tool.get(), None, "{binding} bound: letting go of Space ends the tool");
+    }
+}
+
 /// With repeats on and a list row focused, Ctrl added to a Space that holds the Hand: the key's repeats run neither the
 /// app's command on Ctrl+Space nor the list's toggle, and the hold stays the Hand's.
 #[trial]
