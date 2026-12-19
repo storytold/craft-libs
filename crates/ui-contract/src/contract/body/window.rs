@@ -370,9 +370,11 @@ impl Pinned {
             held[at] = true;
             held
         };
+        // A centred layer holds both edges across its side, or only the start one when it resizes from there.
         let aligned = |start: usize, end: usize| match align {
             Align::Start => edge(start),
             Align::End => edge(end),
+            _ if overlay.resize_from_start => edge(start),
             _ => [true; 2],
         };
         match side {

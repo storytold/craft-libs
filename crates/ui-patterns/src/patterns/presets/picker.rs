@@ -347,7 +347,8 @@ pub struct PresetPicker<'a, K: Value + Eq + Hash + MemoProps + 'static> {
     #[prop]
     reset_part: Option<bool>,
     /// The size a resizable popover opens with while no size is saved, and the popover hangs centred under its field
-    /// instead of from the field's start edge.
+    /// instead of from the field's start edge. Its end edge resizes it too: the start edge stays put while the user
+    /// resizes, and the next opening centres it again at the new size.
     #[prop(quantity = "points")]
     centered_size: Option<Vec2>,
     /// How the closed field takes its width, over the form's (a field that fills its cell where the form fills its
@@ -647,9 +648,10 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                 (Some(edit), _) => popover.opened_by(&edit.response).overlay(|overlay| {
                     let overlay = overlay.fit(crate::contract::Overlay::dropdown().fit);
                     let overlay = match (centered_size, overlay.place.clone()) {
-                        (Some(size), Place::Anchored { anchor, .. }) => {
-                            overlay.place(Place::anchored(anchor, Side::Below, Align::Center)).opening_size(size)
-                        }
+                        (Some(size), Place::Anchored { anchor, .. }) => overlay
+                            .place(Place::anchored(anchor, Side::Below, Align::Center))
+                            .opening_size(size)
+                            .resize_from_start(resizable.is_some()),
                         _ => overlay,
                     };
                     match floor {
