@@ -13,7 +13,7 @@
 //! | `0x201b` FocusMode | int8u: 0 Manual, 2 AF-S, 3 AF-C, 4 AF-A, 6 DMF, 7 AF-D | manual = no point |
 //! | `0x201c` AFAreaModeSetting | int8u: 0 Wide, 1 Center, 3 Flexible Spot, 11 Zone, 12 Expanded Flexible Spot, 13 Custom AF Area | shown |
 //! | `0x2021` AFTracking | int8u: 0 Off, 1 Face tracking, 2 Lock On AF | shown |
-//! | `0x9402` (enciphered block) byte 0x16, 0x17 | FocusMode (low 7 bits) and the AF area mode actually used: 0 Multi, 1 Center, 2 Spot, 3 Flexible Spot, 11 Zone, 12 Expanded Flexible Spot, 13 Custom AF Area, 14 Tracking, 15 Face Tracking, 20 Animal Eye Tracking, 21 Human Eye Tracking, 255 Manual | shown; read only when its focus mode agrees with `0x201b` |
+//! | `0x9402` (enciphered block) byte 0x16, 0x17 | FocusMode (low 7 bits) and the AF area mode actually used: 0 Multi, 1 Center, 2 Spot, 3 Flexible Spot, 11 Zone, 12 Expanded Flexible Spot, 13 Custom AF Area, 14 Tracking, 15 Face Tracking, 20 Animal Eye Tracking, 21 Human Eye Tracking, 22 Object Tracking, 255 Manual | shown; read only when its focus mode agrees with `0x201b` |
 //!
 //! The `0x94xx` blocks are enciphered byte by byte (the documentation calls it "a simple substitution
 //! cipher"). On the sample files each plain byte `p < 249` is stored as `p³ mod 249` and bytes 249–255
@@ -333,6 +333,7 @@ fn area_used_name(v: u8) -> Option<&'static str> {
         15 => "Face Tracking",
         20 => "Animal Eye Tracking",
         21 => "Human Eye Tracking",
+        22 => "Object Tracking",
         _ => return None,
     })
 }
