@@ -584,6 +584,10 @@ fn fractional_zoom_percent_agrees_with_the_codec_below_two_decimals() {
         let number = codec.format(&Some(0.0004));
         assert!(number == "0.0004" || number == "0,0004", "{number}");
         assert!(shown.contains(&number), "{shown}");
+        let boundary = 0.00095;
+        let number = codec.format(&Some(boundary));
+        assert!(number == "0.0009" || number == "0,0009", "{number}");
+        assert!(units.zoom_percent(boundary).contains(&number), "{}", units.zoom_percent(boundary));
         let whole = with_env(
             ui,
             |o| {

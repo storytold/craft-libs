@@ -453,6 +453,25 @@ fn a_positive_tiny_zoom_is_visible_in_the_fractional_zoom_field() {
     assert!(!text.elided && text.clip.contains_rect(text.rect), "{text:?}");
 }
 
+#[trial]
+fn the_zoom_range_message_formats_the_exact_percent_endpoint() {
+    use craft_behavior::Codec;
+    let (mut fixture, kept) = focused(false, false);
+    fixture.frame(vec![Event::Paste("80..2".to_owned())]);
+    fixture.key(Key::Enter, Modifiers::NONE);
+    fixture.settle();
+    let mut invalid = kept.invalid.borrow().clone().expect("the cut entry reports its range");
+    invalid.low = 0.00095;
+    let mut message = Fixture::new(move |ui| {
+        let env = Env::of(ui);
+        let number = env.units().zoom_codec().format(&Some(invalid.low));
+        assert!(number == "0.0009" || number == "0,0009", "{number}");
+        let shown = invalid.message(&env);
+        assert!(shown.contains(&number), "{shown}");
+    });
+    message.settle();
+}
+
 /// A zoom field follows the env's zoom precision as the print preview's row does: whole under `Whole`, with its
 /// fraction under the default.
 #[trial]

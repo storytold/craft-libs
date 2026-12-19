@@ -297,8 +297,8 @@ impl InvalidZoom {
     /// 0.25% and 12,800.00% is required. Closest value inserted.", or "A number between ..." when [`InvalidZoom::number`]).
     pub fn message(&self, env: &Env) -> String {
         let format = env.format();
-        let low = format.percent(self.low / 100.0, zoom_display_decimals(self.low, MESSAGE_DECIMALS));
-        let high = format.percent(self.high / 100.0, zoom_display_decimals(self.high, MESSAGE_DECIMALS));
+        let low = format.percent_value(self.low, zoom_display_decimals(self.low, MESSAGE_DECIMALS));
+        let high = format.percent_value(self.high, zoom_display_decimals(self.high, MESSAGE_DECIMALS));
         let words = env.words::<TextWords>();
         let template = if self.number { &words.range_number } else { &words.range_integer };
         template.fill(&[("low", low.as_str()), ("high", high.as_str())])

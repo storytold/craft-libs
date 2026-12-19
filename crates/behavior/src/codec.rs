@@ -317,8 +317,10 @@ pub fn zoom_display_decimals(value: f64, decimals: usize) -> usize {
     if decimals == 0 || !value.is_finite() || value <= 0.0 {
         return decimals;
     }
-    let zero_limit = 0.5 * 10f64.powi(-i32::try_from(decimals).unwrap_or(i32::MAX));
-    if value < zero_limit { decimals.max((-value.log10()).ceil() as usize) } else { decimals }
+    let unit = 10f64.powi(-i32::try_from(decimals).unwrap_or(i32::MAX));
+    // Near the half-unit boundary, binary multiplication and fixed decimal formatting can round differently.
+    let shows_zero = value < unit && format!("{value:.decimals$}").bytes().all(|byte| matches!(byte, b'0' | b'.'));
+    if shows_zero { decimals.max((-value.log10()).ceil() as usize) } else { decimals }
 }
 
 /// The decimal places a step needs to be written exactly: 2 for 0.25, 3 for 0.001, 0 for a whole step. A step with
@@ -925,6 +927,9 @@ mod tests {
         assert_eq!(zoom.format(&Some(0.0004)), "0.0004");
         assert_eq!(zoom.parse(&zoom.format(&Some(0.0004)), &None), Ok(Some(0.0004)));
         assert_eq!(zoom.format(&Some(0.005)), "0.01");
+        let precise = NumberCodec::new(Reader::new(), 6).zoom_typing();
+        let half = 0.5 * 10f64.powi(-6);
+        assert_eq!(precise.format(&Some(half)), "0.0000005");
         assert_eq!(zoom.format(&Some(66.6667)), "66.67");
         assert_eq!(zoom.format(&Some(0.0)), "0");
         assert_eq!(NumberCodec::new(Reader::new(), 0).zoom_typing().format(&Some(0.004)), "0");

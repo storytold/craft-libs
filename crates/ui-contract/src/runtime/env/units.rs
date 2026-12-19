@@ -717,7 +717,10 @@ impl Units {
     /// A zoom of `n` percent: `100%`, `12.5%`, `66.67%`. Normally the fewest digits that show it to two decimals, so the
     /// ladder's thirds read as Photoshop shows them. Tiny positive fractional zooms use extra places. Under [`ZoomPrecision::Whole`] a whole percent.
     pub fn zoom_percent(&self, n: f64) -> String {
-        self.text(UnitKind::Percent, n, 0..=zoom_display_decimals(n, self.zoom_decimals()))
+        let places = zoom_display_decimals(n, self.zoom_decimals());
+        let rounded = format!("{n:.places$}");
+        let digits = rounded.split_once('.').map_or(0, |(_, fraction)| fraction.trim_end_matches('0').len());
+        self.text(UnitKind::Percent, n, digits..=digits)
     }
 
     /// `n` degrees: `12°`.
