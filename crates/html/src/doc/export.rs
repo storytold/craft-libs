@@ -454,33 +454,7 @@ fn table_html(t: &FTable, out: &mut String, depth: usize, spaced: bool) {
     // rest in a `tbody`, so importing it again repeats the same rows whatever the cells' tags.
     // Without, its rows go bare and the header cells decide, as they did.
     let head = t.header_rows.map(|n| n.min(nrows));
-    // A browser ends a rowspan at its row group, so a head cell spanning into
-    // the body would leave the body rows a column short. It stops at the thead instead, and the
-    // first body row's covered cell under it carries the rest of the span, so every body cell
-    // keeps its column and the merge stays as far as row groups allow.
-    if let Some(n) = head.filter(|&n| n > 0 && n < nrows) {
-        for r in 0..n {
-            for ci in 0..t.rows.get(r).map_or(0, |row| row.len()) {
-                let Some(slot) = rowspans.get_mut(r).and_then(|row| row.get_mut(ci)) else { continue };
-                let rows_in_head = u32::try_from(n - r).unwrap_or(u32::MAX);
-                if *slot <= rows_in_head {
-                    continue;
-                }
-                let below = *slot - rows_in_head;
-                *slot = rows_in_head;
-                let g = grid_col(r, ci);
-                if let Some(down_ci) = cell_at_grid(n, g)
-                    && let Some(covered) = is_covered.get_mut(n).and_then(|row| row.get_mut(down_ci))
-                    && *covered
-                {
-                    *covered = false;
-                    if let Some(rest) = rowspans.get_mut(n).and_then(|row| row.get_mut(down_ci)) {
-                        *rest = below;
-                    }
-                }
-            }
-        }
-    }
+    let restored = stop_head_spans_at_thead(head, &grid_cols, &mut is_covered, &mut rowspans);
     for (ri, row) in t.rows.iter().enumerate() {
         out.push_str(row_group_start(head, ri));
         out.push_str("<tr>");
@@ -528,7 +502,9 @@ fn table_html(t: &FTable, out: &mut String, depth: usize, spaced: bool) {
                 css.push(a.to_string());
             }
             out.push_str(&format!("<{tag}{attrs} style=\"{}\">", css.join(";")));
+            let hidden = head == Some(ri) && restored.get(ci).copied().unwrap_or(false);
             match single {
+                _ if hidden => {}
                 Some(p) => out.push_str(&inlines_html(&p.inlines)),
                 None => {
                     out.push('\n');
@@ -541,6 +517,45 @@ fn table_html(t: &FTable, out: &mut String, depth: usize, spaced: bool) {
     }
     out.push_str(row_group_end(head, nrows));
     out.push_str("</table>\n");
+}
+
+/// Ends each rowspan of a table's first `head` rows at the thead, and returns, for the first body
+/// row, which of its covered cells now start the rest of a span and so are written empty.
+fn stop_head_spans_at_thead(head: Option<usize>, grid_cols: &[Vec<usize>], is_covered: &mut [Vec<bool>], rowspans: &mut [Vec<u32>]) -> Vec<bool> {
+    // A browser ends a rowspan at its row group, so a head cell spanning into
+    // the body would leave the body rows a column short. It stops at the thead instead, and the
+    // first body row's covered cell under it carries the rest of the span, so every body cell
+    // keeps its column and the merge stays as far as row groups allow. That cell is written
+    // empty: whatever it holds was hidden by the merge.
+    let nrows = grid_cols.len();
+    let mut restored = vec![false; head.and_then(|n| grid_cols.get(n)).map_or(0, Vec::len)];
+    if let Some(n) = head.filter(|&n| n > 0 && n < nrows) {
+        for r in 0..n {
+            for ci in 0..grid_cols.get(r).map_or(0, Vec::len) {
+                let Some(slot) = rowspans.get_mut(r).and_then(|row| row.get_mut(ci)) else { continue };
+                let rows_in_head = u32::try_from(n - r).unwrap_or(u32::MAX);
+                if *slot <= rows_in_head {
+                    continue;
+                }
+                let below = *slot - rows_in_head;
+                *slot = rows_in_head;
+                let g = grid_cols.get(r).and_then(|row| row.get(ci)).copied().unwrap_or(0);
+                if let Some(down_ci) = grid_cols.get(n).and_then(|row| row.binary_search(&g).ok())
+                    && let Some(covered) = is_covered.get_mut(n).and_then(|row| row.get_mut(down_ci))
+                    && *covered
+                {
+                    *covered = false;
+                    if let Some(mark) = restored.get_mut(down_ci) {
+                        *mark = true;
+                    }
+                    if let Some(rest) = rowspans.get_mut(n).and_then(|row| row.get_mut(down_ci)) {
+                        *rest = below;
+                    }
+                }
+            }
+        }
+    }
+    restored
 }
 
 /// What opens before row `ri` of a table whose first `head` rows (of all of them) repeat.

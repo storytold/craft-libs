@@ -2857,4 +2857,13 @@ fn a_head_cell_spanning_into_the_body_leaves_the_body_columns_in_place() {
     let body = out.get(start..end).unwrap_or_default();
     let body_cells: Vec<_> = columns(html).into_iter().filter(|(text, _)| ["x", "y", "p", "q"].contains(&text.as_str())).collect();
     assert_eq!(columns(&format!("<table>{body}</tbody></table>")), body_cells, "{out}");
+
+    // A Word continuation cell keeps its own text, hidden by the merge; the body cell that now
+    // carries the rest of the span must not show it.
+    let word = "<table><thead><tr><td style='mso-yfti-vmerge:restart'>Side</td><td>Head</td></tr></thead>\
+        <tbody><tr><td style='mso-yfti-vmerge:continue'>Hidden</td><td>x</td></tr>\
+        <tr><td style='mso-yfti-vmerge:continue'>Hidden</td><td>y</td></tr></tbody></table>";
+    let out = export_flow(&parse(word), "en");
+    assert!(out.contains("<tbody>"), "{out}");
+    assert!(!out.contains("Hidden"), "{out}");
 }
