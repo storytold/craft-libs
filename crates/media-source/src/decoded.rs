@@ -564,6 +564,19 @@ mod tests {
     }
 
     #[test]
+    fn a_dnx_frame_with_colour_volume_0_takes_the_matrix_of_its_size() {
+        use craft_video::dnx;
+        // Colour volume 0 is also what DNx headers without the field carry, so it states no matrix.
+        let matrix = |lines| {
+            let p = dnx::Frame::new(16, lines, dnx::ChromaFormat::Yuv422, 10, false);
+            assert_eq!(p.color_volume, dnx::ColorVolume::Bt709);
+            compositor_frame(DecodedFrame::try_from(p).unwrap(), Tick::ZERO).unwrap().color.matrix
+        };
+        assert_eq!(matrix(1080), Matrix::Bt709);
+        assert_eq!(matrix(576), Matrix::Bt601);
+    }
+
+    #[test]
     fn constant_luminance_and_dci_p3_pictures_take_their_nearest_matrix_and_primaries() {
         // Small enough that the defaults would be BT.601's, so neither value can come from them.
         let plane = |s: u16| Plane::packed(2, 2, 10, Samples::U16(vec![s; 4])).unwrap();
