@@ -14,7 +14,8 @@ use std::sync::Arc;
 use craft_wordmodel::numbering::{AbstractNum, Level, ListKind, Num, levels_for};
 use craft_wordmodel::para::{InlineObject, OBJ, PAGE_BREAK, RubyAlign, Run, ruby_raise};
 use craft_wordmodel::props::{
-    Border, BorderStyle, Borders, CellProps, CharProps, NumRef, ParaProps, PropChange, RowProps, TextColor, Underline, VAlign, VMerge, VertAlign,
+    Border, BorderStyle, Borders, CellProps, CharProps, Highlight, NumRef, ParaProps, PropChange, RowProps, TextColor, Underline, VAlign, VMerge,
+    VertAlign,
 };
 use craft_wordmodel::section::NumFormat;
 use craft_wordmodel::styles::{Style, StyleKind};
@@ -31,8 +32,8 @@ pub use types::continues_list;
 
 pub use color::parse_color;
 pub use from_doc::{
-    ListCounter, flow_paras, from_doc, from_doc_tracked, from_doc_with, is_custom_char_style, is_custom_style, is_mono, para_kind, part_flow,
-    tabs_from_indent,
+    ListCounter, flow_paras, from_doc, from_doc_tracked, from_doc_with, is_custom_char_style, is_custom_style, is_hidden, is_mono, para_kind,
+    part_flow, tabs_from_indent, with_char_style,
 };
 pub use labels::ListLabels;
 pub use media::{base64_decode, base64_encode, data_uri, image_px, make_img, mime_of, percent_decode, sized_img, sniff_image};
@@ -161,6 +162,33 @@ mod tests {
         assert_eq!(parse_color("navy"), Some(Rgb(0, 0, 128)));
         assert_eq!(parse_color("#zz"), None);
         assert_eq!(parse_color("rgb(1)"), None);
+    }
+
+    /// Word restarts a list with a num that overrides the start of level 0 only; its nested items
+    /// belong to that same list, not to the one the restart left.
+    #[test]
+    fn a_restarted_lists_nested_items_stay_in_it() {
+        use craft_wordmodel::numbering::{ListKind, Num};
+        use craft_wordmodel::props::NumRef;
+        let mut doc = craft_wordmodel::Document::new();
+        let numbering = std::sync::Arc::make_mut(&mut doc.numbering);
+        let first = numbering.add_list(ListKind::Numbered);
+        let abstract_id = numbering.num(first).unwrap().abstract_id;
+        let restarted = first + 1;
+        numbering.nums.push(Num { id: restarted, abstract_id, start_overrides: vec![(0, 1)], ..Default::default() });
+        doc.body = [(first, 0), (restarted, 0), (restarted, 1), (restarted, 0)]
+            .into_iter()
+            .map(|(num, level)| {
+                let mut p = craft_wordmodel::Paragraph::with_text("item", Default::default());
+                p.props.numbering = Some(NumRef { num, level });
+                craft_wordmodel::para_block(p)
+            })
+            .collect();
+        let flow = from_doc_with(&doc, FlowOpts { lists: true, ..Default::default() });
+        let ids: Vec<u32> = flow.blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { p.list.map(|l| l.list) } else { None }).collect();
+        assert_eq!(ids.len(), 4);
+        assert_ne!(ids[0], ids[1]);
+        assert!(ids[1..].iter().all(|id| *id == ids[1]), "{ids:?}");
     }
 
     #[test]

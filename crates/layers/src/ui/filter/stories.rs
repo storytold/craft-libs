@@ -118,3 +118,21 @@ fn layer_filter_objects_fill(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         |ui| show(ui, filter, filter_at),
     )
 }
+
+/// The bar with its on/off switch over `filter`: the switch's state is the story's own value.
+fn show_switched(ui: &mut Ui, data: &mut StoryData, filter: LayerFilter, on: bool) -> StoryOutput {
+    let ((filter, filter_at), (on, on_at)) = data.pair_at(("filter", filter), ("switch", on));
+    StoryOutput::from(LayerFilterBar::new(filter_at.bind(filter)).switch(on_at.bind(on)).show(ui))
+}
+
+/// Filtering on with a criterion: the knob is up and red.
+#[story(LayerFilterBar<'static>, covers = [], drive = Drive::Never, group = "Switch", title = "Switch on, filtering by a criterion")]
+fn switch_on(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    show_switched(ui, data, LayerFilter { kinds: vec![FilterKind::Pixel], ..LayerFilter::default() }, true)
+}
+
+/// Filtering off with a criterion kept: the knob is down, the toggles are drawn unpressed and disabled.
+#[story(LayerFilterBar<'static>, covers = [], drive = Drive::Never, group = "Switch", title = "Switch off, criterion kept")]
+fn switch_off(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    show_switched(ui, data, LayerFilter { kinds: vec![FilterKind::Pixel], ..LayerFilter::default() }, false)
+}

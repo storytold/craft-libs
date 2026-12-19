@@ -11,7 +11,7 @@ pub(crate) mod trials;
 use crate::canvas::canvas_space;
 use crate::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Props as _, Role};
 use crate::primitives::textures::{Revision, TextureStore, TextureStoreOptions, UNTINTED};
-use crate::primitives::{ContentPainterCx, Dashes, PaintShape, dashed, outline_with};
+use crate::primitives::{ContentPainterCx, Dashes, DataWidth, PaintShape, dashed, outline_with};
 use crate::runtime::env::Label;
 use crate::runtime::memory::Remember as _;
 use crate::style::{ComponentStyle, DataColor, StyleColor, StyleCx};
@@ -172,14 +172,42 @@ const MAX_SEGMENT_POINTS: f64 = 1000.0;
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum HoverShape {
-    /// A layer's or group's bounds: the line sits just outside the rectangle, so it never covers the layer's edge
-    /// pixels.
+    /// A layer's or group's bounds: by default the line sits just outside the rectangle, so it never covers the
+    /// layer's edge pixels; [`HoverRectLine::EdgePixels`] puts it on them instead.
     Rect(Rect),
     /// An object's outline: the line along the path.
     Path(BezPath),
+    /// An outline the host keeps while the pointer remains over the same object. Reusing the allocation with a
+    /// data colour lets the control keep the stroked mesh while the view and style also hold.
+    SharedPath(Arc<BezPath>),
     /// An object's coverage: a tint of the outline colour at the fill alpha times the coverage, with a one-texel edge
     /// at the edge alpha.
     Mask(HoverMask),
+}
+
+/// Where a [`HoverOutline`] draws the line of a [`HoverShape::Rect`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum HoverRectLine {
+    /// The framework's hover line (halo and line, or a line in the host colour at the hover width), just outside the
+    /// rectangle: grown by half its width, so it never covers the shape's edge pixels.
+    #[default]
+    Outside,
+    /// One device pixel wide, with no halo, on the rectangle's own outermost pixel rows and columns: the rectangle
+    /// shrunk by half a device pixel, so the ink stops on the shape's edge. At 100% zoom a layer 200 by 150 at
+    /// (400, 300) is drawn on its pixel columns 400 and 599 and rows 300 and 449.
+    EdgePixels,
+}
+
+/// The document rect a [`HoverRectLine::EdgePixels`] line is stroked along, and its width in screen points (one
+/// device pixel at `pixels_per_point`): `bounds` shrunk by half that width on every side.
+fn edge_pixel_line(view: &CanvasView, bounds: Rect, pixels_per_point: f32) -> (Rect, f32) {
+    let width = 1.0 / pixels_per_point.max(f32::MIN_POSITIVE);
+    let (half_y, half_x) = (view.doc_len(width / 2.0), f64::from(width / 2.0) / view.zoom_x());
+    let bounds = bounds.abs();
+    // A rectangle thinner than one device pixel keeps its centre line rather than turning inside out.
+    let (half_x, half_y) = (half_x.min(bounds.width() / 2.0), half_y.min(bounds.height() / 2.0));
+    (Rect::new(bounds.x0 + half_x, bounds.y0 + half_y, bounds.x1 - half_x, bounds.y1 - half_y), width)
 }
 
 /// How a [`SelectionOutline`] strokes its shapes.
@@ -263,7 +291,7 @@ fn outline_style(cx: &StyleCx<'_>, tone: Option<Tone>) -> OutlineStyle {
 /// The runs of `path` on the screen under `view`, curves flattened: the vertices and whether the run closes. Runs
 /// of one point are dropped. The outline widgets and a tool that paints its own path share this flattening.
 pub fn path_runs(view: &CanvasView, path: &BezPath) -> Vec<(Vec<Pos2>, bool)> {
-    let screen = view.affine() * path.clone();
+    let affine = view.affine();
     let mut out = Vec::new();
     let mut points = Vec::new();
     let end = |out: &mut Vec<_>, points: &mut Vec<Pos2>, closed: bool| {
@@ -273,7 +301,7 @@ pub fn path_runs(view: &CanvasView, path: &BezPath) -> Vec<(Vec<Pos2>, bool)> {
         }
     };
     let (mut start, mut current) = (kurbo::Point::ZERO, kurbo::Point::ZERO);
-    for element in screen.elements().iter().copied() {
+    for element in path.elements().iter().map(|&element| affine * element) {
         match element {
             PathEl::MoveTo(p) => {
                 end(&mut out, &mut points, false);
@@ -295,6 +323,10 @@ pub fn path_runs(view: &CanvasView, path: &BezPath) -> Vec<(Vec<Pos2>, bool)> {
                     if to.is_finite() {
                         points.push(pos2(to.x as f32, to.y as f32));
                     }
+                    continue;
+                }
+                if matches!(segment, PathEl::LineTo(_)) {
+                    points.push(pos2(to.x as f32, to.y as f32));
                     continue;
                 }
                 let extent = hull.iter().fold(Rect::from_points(hull[0], hull[0]), |r, p| r.union_pt(*p));
@@ -357,13 +389,13 @@ fn exceeds_miter_limit(points: &[Pos2]) -> bool {
     previous.dot(first) < min_cos
 }
 
-/// The start point and every point of one drawing segment.
-fn segment_hull(from: kurbo::Point, segment: PathEl) -> Vec<kurbo::Point> {
+/// The start and control points of a drawing segment, repeating its end to fill the array.
+fn segment_hull(from: kurbo::Point, segment: PathEl) -> [kurbo::Point; 4] {
     match segment {
-        PathEl::LineTo(p) => vec![from, p],
-        PathEl::QuadTo(a, p) => vec![from, a, p],
-        PathEl::CurveTo(a, b, p) => vec![from, a, b, p],
-        PathEl::MoveTo(_) | PathEl::ClosePath => vec![from],
+        PathEl::LineTo(p) => [from, p, p, p],
+        PathEl::QuadTo(a, p) => [from, a, p, p],
+        PathEl::CurveTo(a, b, p) => [from, a, b, p],
+        PathEl::MoveTo(_) | PathEl::ClosePath => [from; 4],
     }
 }
 
@@ -430,6 +462,10 @@ pub struct HoverOutline {
     /// The line and tint colour (a layer's colour); the overlay line colour by default.
     #[prop]
     color: Option<DataColor>,
+    /// Where the line of a `Rect` shape lies: outside the rectangle by default, or one device pixel wide on its edge
+    /// pixels. The `Path` and `Mask` shapes do not read it.
+    #[prop]
+    rect_line: HoverRectLine,
     /// The share of the tint's alpha a mask's coverage is multiplied by (0..=1, clamped); the
     /// framework's own fill alpha (0.42) by default.
     #[prop(quantity = "opacity share")]
@@ -440,10 +476,32 @@ pub struct HoverOutline {
     edge_width: Option<f32>,
 }
 
+#[derive(Clone)]
+struct HoverPathMeshKey {
+    path: Arc<BezPath>,
+    view: CanvasView,
+    color: DataColor,
+    width: f32,
+}
+
+impl PartialEq for HoverPathMeshKey {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.path, &other.path) && self.view == other.view && self.color == other.color && self.width == other.width
+    }
+}
+
 impl HoverOutline {
     /// The outline of `shape`, named `label`.
     pub fn new(label: impl Into<Label>, shape: Option<HoverShape>) -> Self {
-        HoverOutline { common: Common::new(), shape, color: None, tint_opacity: None, edge_width: None }.label(label)
+        HoverOutline { common: Common::new(), shape, color: None, rect_line: HoverRectLine::Outside, tint_opacity: None, edge_width: None }
+            .label(label)
+    }
+
+    fn paint_path(&self, painter: &ContentPainterCx<'_>, style: &OutlineStyle, view: &CanvasView, path: &BezPath) {
+        for (points, closed) in path_runs(view, path) {
+            let (points, closed) = line_run(points, closed);
+            stroke_run(painter, style, points, closed, self.color, style.medium);
+        }
     }
 }
 
@@ -470,21 +528,37 @@ impl Component for HoverOutline {
         let view = space.view;
         let painter = ui.content_painter(cx);
         let style = &cx.style;
-        match shape {
-            HoverShape::Rect(rect) => {
+        match (shape, self.color, cx.resolved.enabled) {
+            (HoverShape::Rect(rect), _, _) if self.rect_line == HoverRectLine::EdgePixels => {
+                let (line, width) = edge_pixel_line(&view, *rect, cx.ctx.pixels_per_point());
+                let color = self.color.map_or(style.line.egui(), |color| color.0);
+                painter.painter.add(Shape::closed_line(view.quad(line).to_vec(), Stroke::new(width, color)));
+            }
+            (HoverShape::Rect(rect), _, _) => {
                 // The line sits outside the rectangle: grown by half its width.
                 let (half_y, half_x) = (view.doc_len(style.medium / 2.0), f64::from(style.medium / 2.0) / view.zoom_x());
                 let rect = rect.abs();
                 let grown = Rect::new(rect.x0 - half_x, rect.y0 - half_y, rect.x1 + half_x, rect.y1 + half_y);
                 stroke_run(&painter, style, view.quad(grown).to_vec(), true, self.color, style.medium);
             }
-            HoverShape::Path(path) => {
-                for (points, closed) in path_runs(&view, path) {
-                    let (points, closed) = line_run(points, closed);
-                    stroke_run(&painter, style, points, closed, self.color, style.medium);
-                }
+            (HoverShape::SharedPath(path), Some(color), true) => {
+                let key = HoverPathMeshKey { path: Arc::clone(path), view, color, width: style.medium };
+                painter.with_draw(|draw| {
+                    draw.kept_mesh(cx.id, &key, |mesh| {
+                        for (points, closed) in path_runs(&view, path) {
+                            if !points.iter().all(|point| point.is_finite()) {
+                                continue;
+                            }
+                            let (points, closed) = line_run(points, closed);
+                            let shape = if closed { PaintShape::Polygon(points) } else { PaintShape::Path(points) };
+                            mesh.stroke(&shape, DataWidth::points(style.medium), color);
+                        }
+                    });
+                });
             }
-            HoverShape::Mask(mask) => {
+            (HoverShape::Path(path), _, _) => self.paint_path(&painter, style, &view, path),
+            (HoverShape::SharedPath(path), _, _) => self.paint_path(&painter, style, &view, path),
+            (HoverShape::Mask(mask), _, _) => {
                 let look = MaskLook::of(mask, self.tint_opacity, self.edge_width);
                 paint_mask(&painter, cx.id, &view, mask, self.color.map_or(style.line.egui(), |color| color.0), &look);
             }
@@ -520,7 +594,8 @@ pub struct SelectionOutline<'a> {
     key: Option<&'a BezPath>,
     /// The revision of the paths and the key: while it holds, the view, the colour and the look, the stroked shapes
     /// are kept in control memory and reused, and a pan by whole device pixels moves them instead of flattening the
-    /// paths again. The host changes it whenever a path changes. Without it the shapes are built every pass.
+    /// paths again (a dashed outline, while the view stays inside the area it was dashed for). The host changes it
+    /// whenever a path changes. Without it the shapes are built every pass.
     #[prop]
     revision: Option<u64>,
 }
@@ -544,6 +619,8 @@ struct OutlineKey {
 struct OutlineShapes {
     key: Option<OutlineKey>,
     centre: Point,
+    /// The screen area the dashes were cut to, moved along with the shapes; `None` before the first build.
+    clip: Option<egui::Rect>,
     shapes: Arc<Vec<Shape>>,
 }
 
@@ -590,8 +667,8 @@ impl SelectionOutline<'_> {
         self.color.or(style.tone.map(|color| DataColor::new(color.egui())))
     }
 
-    /// The shapes of the paths, then of the key path, under `view`.
-    fn build(&self, view: &CanvasView, style: &OutlineStyle) -> Vec<Shape> {
+    /// The shapes of the paths, then of the key path, under `view`; dashes are cut to `clip`.
+    fn build(&self, view: &CanvasView, style: &OutlineStyle, clip: egui::Rect) -> Vec<Shape> {
         let mut shapes = Vec::new();
         for path in self.paths {
             for (mut points, closed) in path_runs(view, path) {
@@ -611,7 +688,7 @@ impl SelectionOutline<'_> {
                             points.extend(points.first().copied());
                         }
                         let color = self.line_color(style).map_or(style.line.egui(), |color| color.0);
-                        shapes.extend(dashed(&points, Dashes::new(style.dash, style.gap), style.medium, color));
+                        shapes.extend(dashed(&points, Dashes::new(style.dash, style.gap), style.medium, color, clip));
                     }
                 }
             }
@@ -670,16 +747,21 @@ impl Component for SelectionOutline<'_> {
             if shift == Vec2::ZERO {
                 return;
             }
-            if whole(shift.x) && whole(shift.y) {
-                let mut moved = (*kept.shapes).clone();
-                moved.iter_mut().for_each(|shape| shape.translate(shift));
-                kept.shapes = Arc::new(moved);
+            // Dashes exist only inside the area they were cut to (`kit::dashed`): once a pan brings path from outside
+            // it into view, the dashed look rebuilds.
+            let clip = kept.clip.map(|clip| clip.translate(shift));
+            let covered = !matches!(self.look, SelectionOutlineLook::Dashed) || clip.is_some_and(|clip| clip.contains_rect(space.view.rect));
+            if whole(shift.x) && whole(shift.y) && covered {
+                Arc::make_mut(&mut kept.shapes).iter_mut().for_each(|shape| shape.translate(shift));
                 kept.centre = centre;
+                kept.clip = clip;
                 return;
             }
         }
-        let shapes = Arc::new(self.build(&space.view, &key.style));
-        *cx.memory::<OutlineShapes>() = OutlineShapes { key: Some(key), centre, shapes };
+        // A view's size of margin on each side, so a pan moves the kept dashes for that far before a rebuild.
+        let clip = space.view.rect.expand2(space.view.rect.size());
+        let shapes = Arc::new(self.build(&space.view, &key.style, clip));
+        *cx.memory::<OutlineShapes>() = OutlineShapes { key: Some(key), centre, clip: Some(clip), shapes };
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -688,7 +770,7 @@ impl Component for SelectionOutline<'_> {
         if self.revision.is_some() {
             painter.painter.extend(cx.recall::<OutlineShapes>().shapes.iter().cloned());
         } else {
-            painter.painter.extend(self.build(&space.view, cx.style));
+            painter.painter.extend(self.build(&space.view, cx.style, space.view.rect));
         }
     }
 
