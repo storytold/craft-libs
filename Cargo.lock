@@ -1884,6 +1884,7 @@ dependencies = [
  "craft-gcode",
  "craft-geom",
  "craft-gif",
+ "craft-gis",
  "craft-gpu",
  "craft-gpu-device",
  "craft-gpu-null",
@@ -3095,6 +3096,14 @@ version = "0.1.0"
 dependencies = [
  "gif",
  "image",
+]
+
+[[package]]
+name = "craft-gis"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
