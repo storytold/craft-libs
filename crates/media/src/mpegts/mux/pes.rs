@@ -80,7 +80,7 @@ fn check_adts(data: &[u8]) -> Result<(), Error> {
 }
 
 /// A 33-bit timestamp with its 4-bit prefix and marker bits (§2.4.3.7).
-fn timestamp(prefix: u8, v: i64) -> [u8; 5] {
+pub(crate) fn timestamp(prefix: u8, v: i64) -> [u8; 5] {
     let v = v.rem_euclid(WRAP_90K);
     [prefix << 4 | ((v >> 29) & 0x0E) as u8 | 1, (v >> 22) as u8, ((v >> 14) & 0xFE) as u8 | 1, (v >> 7) as u8, ((v << 1) & 0xFE) as u8 | 1]
 }
