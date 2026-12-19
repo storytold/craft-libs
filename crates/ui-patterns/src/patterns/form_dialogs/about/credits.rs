@@ -15,12 +15,15 @@ pub struct AboutLink {
     pub url: String,
     /// An icon to show beside the link text.
     pub icon: Option<craft_behavior::IconId>,
+    /// The row's term in [`AboutLayout::Sidebar`](super::AboutLayout::Sidebar), such as "Website": the label of its
+    /// row, with the link as the row's value. Without one the link stands alone in the value column.
+    pub term: Option<Label>,
 }
 
 impl AboutLink {
     /// A link showing `label` to `url`.
     pub fn new(label: impl Into<Label>, url: impl Into<String>) -> Self {
-        AboutLink { label: label.into(), url: url.into(), icon: None }
+        AboutLink { label: label.into(), url: url.into(), icon: None, term: None }
     }
 
     /// Shows this link with an icon beside its label.
@@ -28,6 +31,63 @@ impl AboutLink {
     pub fn icon(mut self, icon: craft_behavior::IconId) -> Self {
         self.icon = Some(icon);
         self
+    }
+
+    /// Gives this link a term: in [`AboutLayout::Sidebar`](super::AboutLayout::Sidebar) its row reads `term` then the
+    /// link.
+    #[must_use]
+    pub fn term(mut self, term: impl Into<Label>) -> Self {
+        self.term = Some(term.into());
+        self
+    }
+}
+
+/// A large link row on the About tab of [`AboutLayout::Sidebar`](super::AboutLayout::Sidebar): an icon tile, a title,
+/// a description and the short address, as one control that reports its URL. The other layouts do not show it.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct AboutFeatured {
+    /// The bold title, such as "Wiki".
+    pub title: Label,
+    /// The muted line under the title, such as "Guides and reference".
+    pub description: Label,
+    /// The short address at the end of the row, such as `craft.wiki`.
+    pub address: Label,
+    /// The target URL, reported in the output for the app to open.
+    pub url: String,
+    /// The icon in the row's tile.
+    pub icon: Option<craft_behavior::IconId>,
+}
+
+impl AboutFeatured {
+    /// A row titled `title` with `description` and the short `address`, to `url`.
+    pub fn new(title: impl Into<Label>, description: impl Into<Label>, address: impl Into<Label>, url: impl Into<String>) -> Self {
+        AboutFeatured { title: title.into(), description: description.into(), address: address.into(), url: url.into(), icon: None }
+    }
+
+    /// The icon in the row's tile.
+    #[must_use]
+    pub fn icon(mut self, icon: craft_behavior::IconId) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+}
+
+/// A plain label and value on the About tab of [`AboutLayout::Sidebar`](super::AboutLayout::Sidebar), such as License
+/// and its name.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct AboutFact {
+    /// The row's label.
+    pub label: Label,
+    /// The row's text.
+    pub value: Label,
+}
+
+impl AboutFact {
+    /// A row of `label` and `value`.
+    pub fn new(label: impl Into<Label>, value: impl Into<Label>) -> Self {
+        AboutFact { label: label.into(), value: value.into() }
     }
 }
 
@@ -90,6 +150,10 @@ pub struct AboutInfo {
     pub built_with: Label,
     /// The application's mark, at the start of the About tab's header row.
     pub icon: Option<Arc<egui::ColorImage>>,
+    /// The large link rows of [`AboutLayout::Sidebar`](super::AboutLayout::Sidebar), before the other links.
+    pub featured: Vec<AboutFeatured>,
+    /// The plain label and value rows of [`AboutLayout::Sidebar`](super::AboutLayout::Sidebar), after the links.
+    pub facts: Vec<AboutFact>,
 }
 
 impl AboutInfo {
@@ -105,6 +169,8 @@ impl AboutInfo {
             links: Vec::new(),
             built_with: Label::Empty,
             icon: None,
+            featured: Vec::new(),
+            facts: Vec::new(),
         }
     }
 
@@ -147,6 +213,20 @@ impl AboutInfo {
     #[must_use]
     pub fn icon(mut self, image: Arc<egui::ColorImage>) -> Self {
         self.icon = Some(image);
+        self
+    }
+
+    /// The large link rows of the sidebar layout.
+    #[must_use]
+    pub fn featured(mut self, rows: impl IntoIterator<Item = AboutFeatured>) -> Self {
+        self.featured = rows.into_iter().collect();
+        self
+    }
+
+    /// The plain label and value rows of the sidebar layout, such as License and Copyright.
+    #[must_use]
+    pub fn facts(mut self, facts: impl IntoIterator<Item = AboutFact>) -> Self {
+        self.facts = facts.into_iter().collect();
         self
     }
 }

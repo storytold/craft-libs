@@ -1,9 +1,9 @@
-//! Stories of `AboutDialog`: the About tab (centred, listed and column), the Contributors tab with a PR-only
+//! Stories of `AboutDialog`: the About tab (centred, listed, column and sidebar), the Contributors tab with a PR-only
 //! contributor, the Licenses tab, and an app tab.
 
 use super::{
-    AboutAppTab, AboutColumn, AboutDialog, AboutImage, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutTab, Contributor, Credits, HostedAbout,
-    ModelCredit,
+    AboutAppTab, AboutColumn, AboutDialog, AboutFact, AboutFeatured, AboutImage, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutTab,
+    Contributor, Credits, HostedAbout, ModelCredit,
 };
 use crate::contract::Show as _;
 use crate::dialog::stories::hosted;
@@ -86,6 +86,34 @@ fn about_dialog_column_start(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let mark = *data.value("mark", true);
     hosted(ui, data, (community, mark), || {
         HostedAbout::new(info(community, mark), CREDITS.clone()).layout(AboutLayout::Column).column(AboutColumn::Start)
+    })
+}
+
+/// The About tab in the sidebar layout: the tabs as a list beside the content, the version with a small Copy button, two
+/// large link rows, then label and value rows, and Close.
+#[story(AboutDialog<'static>, covers = [], drive = Drive::Never)]
+fn about_dialog_sidebar(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let tab = *data.choice("tab", AboutTab::About, &TABS);
+    let mark = *data.value("mark", true);
+    hosted(ui, data, (tab, mark), || {
+        let mut info = AboutInfo::new("PhotoCraft", "An open-source, native image editor written in Rust.", "0.42.1 (a1b2c3d, 2026-10-30)")
+            .featured([
+                AboutFeatured::new("Wiki", "Guides and reference", "wiki.example", "https://wiki.example").icon(craft_behavior::IconId::new("file")),
+                AboutFeatured::new("Chat", "Talk with the community", "chat.example/join", "https://chat.example/join")
+                    .icon(craft_behavior::IconId::new("globe")),
+            ])
+            .links([
+                AboutLink::new("example.org/photocraft", "https://example.org/photocraft").term("Website"),
+                AboutLink::new("example.org/source", "https://example.org/source").term("Source code"),
+            ])
+            .facts([AboutFact::new("License", "MIT OR Apache-2.0"), AboutFact::new("Copyright", "© 2026 The PhotoCraft contributors")]);
+        if mark {
+            info = info.mark(AboutImage::svg("PhotoCraft", MARK));
+        }
+        let languages = AboutAppTab::new("languageData", "Languages", |ui: &mut Ui| {
+            Text::new("English (built in)").show(ui);
+        });
+        HostedAbout::new(info, CREDITS.clone()).layout(AboutLayout::Sidebar).app_tab(languages).tab(tab)
     })
 }
 
