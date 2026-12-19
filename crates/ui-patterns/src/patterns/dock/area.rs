@@ -2476,17 +2476,21 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         if let Some((panel, document)) = document {
             self.report.events.push(DockEvent::DocumentPicked { panel: panel.clone(), document });
         }
-        for (panel, document) in output.closed_documents.into_iter().filter_map(|(key, document)| Some((scene.panel(key)?, document))) {
-            if scene.permissions(panel).closable {
-                self.report.events.push(DockEvent::DocumentClosed { panel: panel.clone(), document });
-            }
-        }
-        for (panel, document, index) in
-            output.moved_documents.into_iter().filter_map(|(key, document, index)| Some((scene.panel(key)?, document, index)))
+        for (panel, document) in output
+            .closed_documents
+            .into_iter()
+            .filter_map(|(key, document)| Some((scene.panel(key)?, document)))
+            .filter(|(panel, _)| scene.permissions(panel).closable)
         {
-            if scene.permissions(panel).movable {
-                self.report.events.push(DockEvent::DocumentMoved { panel: panel.clone(), document, index });
-            }
+            self.report.events.push(DockEvent::DocumentClosed { panel: panel.clone(), document });
+        }
+        for (panel, document, index) in output
+            .moved_documents
+            .into_iter()
+            .filter_map(|(key, document, index)| Some((scene.panel(key)?, document, index)))
+            .filter(|(panel, _, _)| scene.permissions(panel).movable)
+        {
+            self.report.events.push(DockEvent::DocumentMoved { panel: panel.clone(), document, index });
         }
         if pressed.get() {
             self.report.pressed = Some(shown.clone());
