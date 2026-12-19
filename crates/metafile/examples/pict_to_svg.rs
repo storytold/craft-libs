@@ -183,7 +183,8 @@ mod tests {
 
     #[test]
     fn failed_write_allows_retry_without_overwriting_an_existing_drawing() -> io::Result<()> {
-        let output = std::env::temp_dir().join(format!("pict-to-svg-{}.svg", std::process::id()));
+        let folder = tempfile::tempdir()?;
+        let output = folder.path().join("drawing.svg");
         let failure = write_new(&output, |mut file| {
             file.write_all(b"<svg")?;
             Err(io::ErrorKind::StorageFull.into())
@@ -193,7 +194,7 @@ mod tests {
         let retry = write_new(&output, |mut file| file.write_all(b"other"));
         assert_eq!(retry.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(&output)?, b"<svg/>");
-        std::fs::remove_file(output)
+        folder.close()
     }
 
     // An 8 x 2 monochrome bitmap with a small rectangle painted over it.

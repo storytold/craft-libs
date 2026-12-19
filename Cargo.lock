@@ -3750,6 +3750,7 @@ dependencies = [
  "encoding_rs",
  "image",
  "kurbo",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
