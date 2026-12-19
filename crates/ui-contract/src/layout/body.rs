@@ -3031,7 +3031,10 @@ fn run_start_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, top: bool, mut body: imp
         let installed = Env::install_for(ui, row.clone());
         let inner = run_shrinking(ui, &row, id, &mut body);
         Env::restore(&ctx, installed);
-        if !top {
+        if top {
+            // A `TopRow` records no line of its own, only that it was measured, so its real runs stop asking for one.
+            found(&ctx, sizing, sub(id, "row_deps"), Vec2::ZERO, Vec2::ZERO);
+        } else {
             record_line(ui, sizing, id, shared, env.first_line);
         }
         row_height = ui.min_rect().height();
