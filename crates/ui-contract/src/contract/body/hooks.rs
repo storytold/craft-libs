@@ -11,7 +11,7 @@ use super::regions::{
 use super::reorder::REORDER_BAND;
 use super::scroll::{
     ChildStarts, Glide, Jumps, STRIP_BACK, STRIP_FORWARD, ScrollState, aim_glide, follow_anchor, jump_frame, overflow_inset, past_end_room,
-    scroll_of, scroll_strip_height, strips_of, view_within,
+    placed_offset, scroll_of, scroll_strip_height, strips_of, view_within,
 };
 use super::size::MeasureKey;
 use super::view::{BodyParts, ContainerMeasure, ContainerPass, ContainerView, MeasureOf, PassOf};
@@ -40,7 +40,6 @@ use crate::style::{StyleCx, SurfaceKind, band_color, scroll_bar_thickness, surfa
 use craft_behavior::layout_memory::measure_tolerance;
 use craft_behavior::{CancelRule, CursorIcon, EditEvent, KeyRole, Mixed, ReorderKeys, Roving, ScrollPos, ScrollSpan, WheelRoom, WheelTaker};
 use craft_theme::variant::Tone;
-use egui::emath::GuiRounding as _;
 use egui::layers::ShapeIdx;
 use egui::{Context, CornerRadius, Id, Pos2, Rect, Shape, Ui, UiBuilder, Vec2};
 use std::any::Any;
@@ -2265,11 +2264,7 @@ impl BodyHooks<'_> {
             Pos2::new(if rtl { shows.max.x } else { shows.max.x - inset.x }, bottom),
         );
         let (width, height) = (if scroll.horizontal_on() { big } else { seen.width() }, if scroll.vertical_on() { big } else { seen.height() });
-        // The content moves by whole physical pixels on steps of egui's UI rounding, the grids widget rects and paint
-        // are rounded to: a settled run moved with the content then replays where a run would be
-        // (`lazy::keeps_placement`).
-        let ppp = ctx.pixels_per_point();
-        let (x, y) = ((off.x as f32).round_to_pixels(ppp).round_ui(), (off.y as f32).round_to_pixels(ppp).round_ui());
+        let Vec2 { x, y } = placed_offset(off, ctx.pixels_per_point());
         let x = if scroll.horizontal_on() { x } else { 0.0 };
         let min_x = if rtl { seen.max.x - width + x } else { seen.min.x - x };
         let max = Rect::from_min_size(Pos2::new(min_x, seen.min.y - y), Vec2::new(width, height));
@@ -2325,7 +2320,7 @@ impl BodyHooks<'_> {
         // the last real run's.
         let last_start = match &placed {
             Some(placed) => {
-                let starts = ChildStarts::of(placed, shown, seen.size());
+                let starts = ChildStarts::of(placed, placed_offset(shown, ctx.pixels_per_point()), seen.size());
                 let last = starts.last();
                 self.child_starts = Some(starts);
                 last

@@ -8,6 +8,10 @@ license.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+# The facade tests read the manifest of every crate under `crates/`.
+[package.metadata.craft]
+reads-every-member = true
+
 [lints]
 workspace = true
 
@@ -259,6 +263,7 @@ craft-insv = { workspace = true, optional = true }
 craft-objects = { workspace = true, optional = true }
 craft-font-info = { workspace = true, optional = true }
 craft-publish = { workspace = true, optional = true }
+craft-machine = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -698,6 +703,13 @@ layers = ["dep:craft-layers"]
 
 lottie = ["dep:craft-lottie"]
 
+machine = ["dep:craft-machine"]
+machine-bluetooth = ["machine", "craft-machine/bluetooth"]
+machine-serial = ["machine", "craft-machine/serial"]
+machine-usb = ["machine", "craft-machine/usb"]
+machine-web-bluetooth = ["machine", "craft-machine/web-bluetooth"]
+machine-webusb = ["machine", "craft-machine/webusb"]
+
 macho = ["dep:craft-macho"]
 macho-serde = ["macho", "craft-macho/serde"]
 
@@ -1015,6 +1027,7 @@ theme-automation-mcp = ["theme-automation", "craft-theme-automation/mcp"]
 
 theme-editor = ["dep:craft-theme-editor"]
 theme-editor-drafts = ["theme-editor", "craft-theme-editor/drafts"]
+theme-editor-testing = ["theme-editor", "craft-theme-editor/testing"]
 
 theme-store = ["dep:craft-theme-store"]
 
