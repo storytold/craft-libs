@@ -557,6 +557,58 @@ enum Lookup {
     Missing,
 }
 
+#[cfg(feature = "suite")]
+pub(crate) mod viewport_tests {
+    use super::{Board, Instance, Vantage};
+    use crate::runtime::commands::CommandScope;
+    use crate::runtime::egui::memory;
+    use crate::testing::{Frames, trial};
+    use egui::ViewportId;
+
+    #[trial]
+    fn a_scoped_command_prefers_the_viewport_that_received_it() {
+        let mut frames = Frames::new();
+        let left = ViewportId::from_hash_of("left document");
+        let right = ViewportId::from_hash_of("right document");
+        let left_canvas = memory::unique("left canvas");
+        let right_canvas = memory::unique("right canvas");
+        let right_panel = memory::unique("right panel");
+        let left_tools = memory::unique("left tools");
+        let right_tools = memory::unique("right tools");
+        let canvas = CommandScope::new("test.canvas");
+        let panel = CommandScope::new("test.panel");
+        let tools = CommandScope::new("test.tools");
+        let mut board = Board::default();
+        for (id, scope, viewport) in [
+            (left_canvas, canvas, left),
+            (right_canvas, canvas, right),
+            (right_panel, panel, right),
+            (left_tools, tools, left),
+            (right_tools, tools, right),
+        ] {
+            board.instances.upsert(Instance { id, scope, viewport, stamp: 0, layer: None });
+        }
+        let from = Vantage { focused: vec![(left, vec![left_canvas]), (right, vec![right_panel, right_canvas])], ..Default::default() };
+
+        for (viewport, expected, own_tools) in [(left, left_canvas, left_tools), (right, right_canvas, right_tools)] {
+            // The same window with its focus moved off every instance.
+            board.views.entry(viewport).or_default().last_focused = vec![expected];
+            let mut off = from.clone();
+            off.focused.iter_mut().filter(|(at, _)| *at == viewport).for_each(|(_, chain)| chain.clear());
+            let mut in_panel = from.clone();
+            in_panel.focused.iter_mut().filter(|(at, _)| *at == viewport).for_each(|(_, chain)| *chain = vec![own_tools]);
+            frames.frame_in_viewport(viewport, Vec::new(), |ui| {
+                assert_eq!(board.pick(ui.ctx(), canvas.name(), &off), Some(expected), "the last-focused canvas beats another window's chain");
+                assert_eq!(board.pick(ui.ctx(), canvas.name(), &from), Some(expected));
+                assert_eq!(board.pick(ui.ctx(), panel.name(), &from), Some(right_panel), "a scope in another viewport remains reachable");
+                // Focus in a scoped panel: its chain has replaced the last-focused one.
+                board.views.entry(viewport).or_default().last_focused = vec![own_tools];
+                assert_eq!(board.pick(ui.ctx(), canvas.name(), &in_panel), Some(expected), "this window's canvas beats another window's chain");
+            });
+        }
+    }
+}
+
 impl Board {
     /// Notes that the state under `key` changed: the readers of it resolve again.
     fn bump_state(&mut self, key: StateKey) {
@@ -731,10 +783,19 @@ impl Board {
 
     /// The instance a source with no component of its own delivers `scope`'s commands to.
     fn pick(&self, ctx: &Context, scope: &str, from: &Vantage) -> Option<Id> {
-        // The held-open canvas ranks below every instance around the focus.
-        let focused: Vec<Id> = self.held_open.into_iter().chain(from.focused.iter().flat_map(|(_, chain)| chain.iter().copied())).collect();
-        let last = self.views.get(&pass::current_viewport(ctx)).map_or(&[][..], |view| view.last_focused.as_slice());
-        pick_instance(&self.live_instances(ctx, scope), &focused, last)
+        let viewport = pass::current_viewport(ctx);
+        // Other windows retain their focus chains. Use those only if the originating
+        // window has no instance of this scope and no held-open canvas matches.
+        let local = from.focused.iter().find(|(at, _)| *at == viewport).map_or(&[][..], |(_, chain)| chain.as_slice());
+        let others = from.focused.iter().filter(|(at, _)| *at != viewport).flat_map(|(_, chain)| chain.iter());
+        let last = self.views.get(&viewport).map_or(&[][..], |view| view.last_focused.as_slice());
+        let live = self.live_instances(ctx, scope);
+        // A focused scoped panel replaces the last-focused chain, so this window's instances rank by themselves too,
+        // the first registered highest.
+        let own = live.iter().rev().filter(|id| self.instances.get(**id).is_some_and(|i| i.viewport == viewport));
+        // Lowest rank first: `pick_instance` searches from the end.
+        let ranked: Vec<Id> = others.chain(own).chain(last).chain(self.held_open.iter()).chain(local).copied().collect();
+        pick_instance(&live, &ranked, &[])
     }
 
     /// The non-app scopes around the focus, innermost first. An instance of a child scope also brings the scopes it
