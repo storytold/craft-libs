@@ -99,6 +99,13 @@ pub struct PointerSample {
     pub tilt: [f32; 2],
     /// Barrel rotation, in radians.
     pub rotation: f32,
+    /// Whether this reading includes a valid rotation axis: `Some(true)` includes a measured
+    /// zero, `Some(false)` means no reading, and `None` means the producer cannot establish it.
+    /// Numeric zero alone says nothing about a device's capabilities.
+    /// A runtime may interpolate the numeric rotation between producer readings while taking
+    /// availability from its target reading; availability does not certify each intermediate
+    /// angle as a direct measurement.
+    pub rotation_available: Option<bool>,
     /// The eraser end of a pen.
     pub eraser: bool,
     /// An airbrush pen's finger wheel, 0 to 1; `None` when the pen has none.
@@ -106,9 +113,26 @@ pub struct PointerSample {
 }
 
 impl PointerSample {
-    /// A sample with no tilt or rotation.
+    /// A sample with neutral tilt and rotation and unknown rotation availability. Legacy callers
+    /// may fill the numeric field afterwards; producers with an axis reading use `with_rotation`.
     pub const fn new(pressure: f32) -> Self {
-        PointerSample { pressure, tilt: [0.0, 0.0], rotation: 0.0, eraser: false, wheel: None }
+        PointerSample { pressure, tilt: [0.0, 0.0], rotation: 0.0, rotation_available: None, eraser: false, wheel: None }
+    }
+
+    /// Record a known rotation reading, including zero, or that this producer supplied none.
+    #[must_use]
+    pub const fn with_rotation(mut self, rotation: Option<f32>) -> Self {
+        match rotation {
+            Some(rotation) => {
+                self.rotation = rotation;
+                self.rotation_available = Some(true);
+            }
+            None => {
+                self.rotation = 0.0;
+                self.rotation_available = Some(false);
+            }
+        }
+        self
     }
 
     /// The sample with every field in range: pressure within 0 to 1, tilt and rotation finite radians, a stray value
@@ -121,9 +145,9 @@ impl PointerSample {
         let pressure = if self.pressure.is_nan() { 1.0 } else { self.pressure.clamp(0.0, 1.0) };
         let quarter = std::f32::consts::FRAC_PI_2;
         let tilt = self.tilt.map(|tilt| if tilt.is_finite() { tilt.clamp(-quarter, quarter) } else { 0.0 });
-        let rotation = if self.rotation.is_finite() { self.rotation } else { 0.0 };
+        let (rotation, rotation_available) = if self.rotation.is_finite() { (self.rotation, self.rotation_available) } else { (0.0, Some(false)) };
         let wheel = self.wheel.filter(|wheel| wheel.is_finite()).map(|wheel| wheel.clamp(0.0, 1.0));
-        PointerSample { pressure, tilt, rotation, eraser: self.eraser, wheel }
+        PointerSample { pressure, tilt, rotation, rotation_available, eraser: self.eraser, wheel }
     }
 }
 
@@ -139,12 +163,20 @@ pub struct MultiTouch {
     pub rotation: f32,
     /// The centre of the fingers.
     pub center: Pos2,
+    /// The number of fingers on the screen.
+    pub fingers: u8,
 }
 
 impl MultiTouch {
     /// A gesture around `center`.
     pub const fn new(translation: Vec2, zoom: f32, rotation: f32, center: Pos2) -> Self {
-        MultiTouch { translation, zoom, rotation, center }
+        MultiTouch { translation, zoom, rotation, center, fingers: 2 }
+    }
+
+    /// The same gesture with `n` fingers.
+    pub const fn fingers(mut self, n: u8) -> Self {
+        self.fingers = n;
+        self
     }
 }
 
@@ -302,7 +334,7 @@ impl PressPhase {
 pub struct PressState {
     /// The phase.
     pub phase: PressPhase,
-    /// The modifiers held.
+    /// The modifiers held; in a `Down` or `Release` phase, the ones the button's own event carried.
     pub mods: Mods,
     /// Pressure and tilt of the current contact.
     pub sample: Option<PointerSample>,
@@ -628,18 +660,36 @@ pub struct PressMachine<T> {
     aside: Option<(T, PressStart)>,
     /// A press [`remove`](Self::remove) ended, with whether it had dragged: the next pass reports its `Cancel`.
     removed: Option<(T, PressStart, bool)>,
+    /// A press [`let_go`](Self::let_go) ended, with where and whether its drag had been reported: the next pass
+    /// reports its `Release`.
+    let_go: Option<(T, PressStart, Pos2, bool)>,
 }
 
 impl<T> Default for PressMachine<T> {
     fn default() -> Self {
-        PressMachine { open: None, aside: None, removed: None }
+        PressMachine { open: None, aside: None, removed: None, let_go: None }
     }
 }
 
 impl<T: Copy> PressMachine<T> {
     /// A machine with no press.
     pub const fn new() -> Self {
-        PressMachine { open: None, aside: None, removed: None }
+        PressMachine { open: None, aside: None, removed: None, let_go: None }
+    }
+
+    /// Ends the open press for its target with its button still down, as a release at `at` that is no click: the press
+    /// goes on as another target's ([`take_over`](Self::take_over)), and the target it leaves ends what it began as on
+    /// the button's release. The next [`step`](Self::step) reports that `Release` once and nothing else; a press taken
+    /// over before it reports its own first phase in the step after, so every target reads one phase per pass. A press
+    /// whose target has heard nothing of it yet, or a silent one, ends unreported.
+    pub fn let_go(&mut self, at: Pos2) {
+        if let Some(open) = self.open.take()
+            && open.reported
+            && !open.silent
+        {
+            self.let_go = Some((open.target, open.start, at, open.drag_reported));
+        }
+        self.aside = None;
     }
 
     /// Ends the open press because its owner was not shown for a pass: it holds the pointer no more, and the next
@@ -680,7 +730,8 @@ impl<T: Copy> PressMachine<T> {
     }
 
     /// Takes over a press whose button is down and went down elsewhere, as a drag of `target` from `start`: the next
-    /// pass reports `DragStart`, and later ones the press's own `Drag`, `Release` or `Cancel` from their input, each
+    /// pass reports `DragStart` (the pass after it when a [`let_go`](Self::let_go) release is still to be reported), and
+    /// later ones the press's own `Drag`, `Release` or `Cancel` from their input, each
     /// with a start that says it was handed over ([`PressStart::handed`]). A press this machine holds already stays as
     /// it is.
     // PLAN: the sheet's Files table has no row for this file; the handover of a held press (decision q346) needs the
@@ -719,6 +770,7 @@ impl<T: Copy> PressMachine<T> {
         let mut released: Option<(T, PressStart, Pos2, bool, bool, bool)> = None;
         let mut cancelled: Option<(T, PressStart, PressCancel, bool, bool)> = None;
         let mut aside: Option<PressAside<T>> = None;
+        let left = self.let_go.take();
         // A press passed in the last pass that no shape took is abandoned; that pass reported its `Down`.
         if let Some(open) = &mut self.open
             && open.passing.is_some()
@@ -851,6 +903,12 @@ impl<T: Copy> PressMachine<T> {
             self.aside = None;
         }
         let quiet = PressStep { aside, ..PressStep::default() };
+        // The target a press was handed away from hears its release before anything else. A cancel in this pass ends
+        // the press that took over before it reported anything, so its new target is owed nothing.
+        if let Some((target, start, at, dragged)) = left {
+            let phase = PressPhase::Release { start, pos: at, click: false };
+            return PressStep { target: Some(target), phase: Some(phase), dragging: dragged, ..quiet };
+        }
         if let Some((target, start, reason, silent, dragged)) = cancelled {
             if silent {
                 return quiet;
@@ -1311,5 +1369,29 @@ mod tests {
         assert!(!end.dragging, "a click-only part never drags");
         assert_eq!(end.activated, None, "the abandoned click activates nothing");
         assert!(machine.target().is_none(), "the release ends the press");
+    }
+}
+
+#[cfg(test)]
+mod rotation_availability_tests {
+    use super::PointerSample;
+    #[test]
+    fn confirmed_zero_absent_and_unknown_are_distinct_without_changing_other_axes() {
+        let mut unknown = PointerSample::new(0.4);
+        unknown.eraser = true;
+        unknown.wheel = Some(0.3);
+        unknown.tilt = [0.2, -0.1];
+        assert_eq!(unknown.sanitized().rotation_available, None);
+        let zero = unknown.with_rotation(Some(0.0)).sanitized();
+        let absent = unknown.with_rotation(None).sanitized();
+        assert_eq!((zero.rotation, zero.rotation_available), (0.0, Some(true)));
+        assert_eq!((absent.rotation, absent.rotation_available), (0.0, Some(false)));
+        for sample in [zero, absent] {
+            assert_eq!((sample.pressure, sample.tilt, sample.eraser, sample.wheel), (unknown.pressure, unknown.tilt, true, unknown.wheel));
+        }
+        assert_eq!(unknown.with_rotation(Some(f32::NAN)).sanitized().rotation_available, Some(false));
+        let mut legacy = unknown;
+        legacy.rotation = 1.0;
+        assert_eq!(legacy.sanitized().rotation_available, None, "a numeric value alone does not claim capability");
     }
 }

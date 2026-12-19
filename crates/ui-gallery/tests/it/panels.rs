@@ -7,7 +7,7 @@ use craft_ui::runtime::access::Role;
 use craft_ui::shell::app::ShellApp;
 use craft_ui::testing::{Fixture, MemoRun, input, last_frame_memo_runs, pointer, trial};
 use craft_ui_gallery::chrome::{Gallery, Persisted};
-use craft_ui_gallery::viewer::{Catalog, GallerySettings, PanelId, default_components, save_layout};
+use craft_ui_gallery::viewer::{Catalog, GallerySettings, PanelId, default_layout, save_layout};
 use egui::{Event, Vec2};
 use std::collections::BTreeSet;
 
@@ -21,15 +21,12 @@ const PANELS: [(&str, &str); 6] = [
     ("::ComponentTabProps<", "Component tab"),
 ];
 
-/// The components workspace with the tree, the Overview, and the stories, properties and inspector each in a group of
+/// The layout with the tree, the Overview, and the stories, properties and inspector each in a group of
 /// its own, so all their bodies show at once.
 fn side_by_side() -> Dock<PanelId> {
     let tree = Column::new(vec![Group::new(vec![PanelId::Components], 0)]).with_width(220.0);
-    let side = Column::new(vec![
-        Group::new(vec![PanelId::Stories], 0),
-        Group::new(vec![PanelId::Properties], 0),
-        Group::new(vec![PanelId::Inspect, PanelId::Tokens], 0),
-    ]);
+    let side =
+        Column::new(vec![Group::new(vec![PanelId::Stories], 0), Group::new(vec![PanelId::Properties], 0), Group::new(vec![PanelId::Inspect], 0)]);
     let half = SplitSize::Ratio(0.5);
     let centre = Node::split(Axis::X, half, Node::tabs(vec![PanelId::Overview], 0), Node::dock(DockEdge::End, vec![side]));
     Dock::new(Layout::new(Some(Node::split(Axis::X, half, Node::dock(DockEdge::Start, vec![tree]), centre)), Vec::new()))
@@ -137,7 +134,7 @@ fn a_selection_change_runs_only_the_panels_that_read_it() {
 /// frame of the edit: the Overview's other cards replay, and no other panel body runs.
 #[trial]
 fn a_story_value_edit_runs_properties_and_its_card() {
-    let mut fixture = fixture("Checkbox", "Checkbox", &default_components());
+    let mut fixture = fixture("Checkbox", "Checkbox", &default_layout());
     // The rightmost checkbox is an editor in Properties, at the end edge.
     let editor =
         fixture.by_role(Role::CHECK_BOX).into_iter().max_by(|a, b| a.center().x.total_cmp(&b.center().x)).expect("a checkbox in Properties").center();

@@ -2,7 +2,40 @@
 
 use craft_ui::contract::announce;
 use craft_ui::contract::{Politeness, Role as UiRole};
+use craft_ui::runtime::access::announce_focus_entry;
+use craft_ui::runtime::env::Label;
 use craft_ui::testing::{Frames, trial};
+use egui::{Context, FullOutput, Id, Plugin, RepaintCause, Ui};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+struct DiscardFirstPass(Arc<AtomicBool>);
+
+impl Plugin for DiscardFirstPass {
+    fn debug_name(&self) -> &'static str {
+        "discard the first announcement pass"
+    }
+
+    fn on_end_pass(&mut self, ui: &mut Ui) {
+        if !self.0.swap(true, Ordering::Relaxed) {
+            ui.ctx().request_discard("the first status does not apply");
+        }
+    }
+}
+
+struct DiscardFirstOutput(Arc<AtomicBool>);
+
+impl Plugin for DiscardFirstOutput {
+    fn debug_name(&self) -> &'static str {
+        "discard the first announcement output"
+    }
+
+    fn output_hook(&mut self, _: &Context, output: &mut FullOutput) {
+        if !self.0.swap(true, Ordering::Relaxed) {
+            output.platform_output.request_discard_reasons.push(RepaintCause::new_reason(self.debug_name()));
+        }
+    }
+}
 
 // The same text announced in two frames in a row reads as a change both times, and a discarded pass that
 // announces again adds nothing.
@@ -53,4 +86,37 @@ fn the_status_node_keeps_an_announcement_for_the_frames_after_it() {
     frames.advance(0.3);
     frames.frame(vec![], |_| {});
     assert_eq!(status_text(&mut frames), None, "past the hold the status node is empty");
+}
+
+#[trial]
+fn a_later_plugin_cannot_publish_focus_from_a_discarded_pass() {
+    a_discard_keeps_only_the_presented_focus(false);
+}
+
+#[trial]
+fn an_output_hook_cannot_publish_focus_from_a_discarded_pass() {
+    a_discard_keeps_only_the_presented_focus(true);
+}
+
+fn a_discard_keeps_only_the_presented_focus(late_output: bool) {
+    let mut frames = Frames::new();
+    let discarded = Arc::new(AtomicBool::new(false));
+    if late_output {
+        frames.ctx.add_plugin(DiscardFirstOutput(Arc::clone(&discarded)));
+    } else {
+        frames.ctx.add_plugin(DiscardFirstPass(Arc::clone(&discarded)));
+    }
+    let group = Id::unique("announcement focus group");
+    let item = Id::unique("focused item");
+    let show = |ui: &mut Ui| {
+        let text = if discarded.load(Ordering::Relaxed) { "Accepted description" } else { "Discarded description" };
+        announce_focus_entry(ui.ctx(), group, item, Some(Label::Static(text)));
+    };
+    frames.frame(vec![], show);
+    frames.idle(1, show);
+
+    assert_eq!(craft_ui::runtime::frame::take_output(&frames.ctx).announcements, ["Accepted description"]);
+    let tree = frames.tree();
+    let status = tree.with_role(UiRole::STATUS);
+    assert_eq!(tree.name_of(status[0]), Some("Accepted description"));
 }

@@ -16,6 +16,7 @@
     "size": {
       "bar": {
         "column": 20.0,
+        "dialog_title": 30.0,
         "options": 36.0,
         "options_narrow": 28.0,
         "status": 24.0,
@@ -118,6 +119,7 @@
         "width": 240.0
       },
       "pointer_tip": {
+        "corner": 16.0,
         "x": 20.0,
         "y": 22.0
       },
@@ -144,6 +146,7 @@
         "text": 9.0
       },
       "thumb": {
+        "band": 72.0,
         "card": 128.0,
         "fit": {
           "lg": 78.0,

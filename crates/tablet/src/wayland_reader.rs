@@ -9,14 +9,17 @@ use craft_wayland::{Capability, TabletEvent, ToolType};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
 use crate::Error;
-use crate::wayland::pointer::{self, Action, ToolEvent};
+use crate::wayland::pointer::{self, Action, ReadingAction, ToolEvent};
 use crate::wayland::{PenEvent, Tool, ToolAxis, ToolKind};
 
 /// The most actions [`spawn_pointer`] queues before the oldest moves make way (see [`pointer::trim`]).
 const MOST_QUEUED: usize = 4096;
 
+/// How far below [`MOST_QUEUED`] a trim cuts the queue.
+const TRIM_MARGIN: usize = MOST_QUEUED / 8;
+
 /// The actions queued for the app, each with the protocol id of its tool.
-pub(crate) type Queue = Arc<Mutex<Vec<(u32, Action)>>>;
+pub(crate) type Queue = Arc<Mutex<Vec<(u32, ReadingAction)>>>;
 
 pub(crate) fn spawn_pointer<W>(
     thread_name: &str,
@@ -31,14 +34,18 @@ where
     let mut tools: HashMap<u32, pointer::Tool> = HashMap::new();
     let pushed = Arc::clone(&queue);
     let on_event = move |event: TabletEvent| {
-        let actions = handle_pointer(&mut tools, event);
+        let actions = handle_pointer_readings(&mut tools, event);
         if actions.is_empty() {
             return;
         }
         {
             let mut queued = pushed.lock().unwrap_or_else(PoisonError::into_inner);
             queued.extend(actions);
-            pointer::trim_by(&mut queued, MOST_QUEUED, |&(tool, action)| (tool, matches!(action, Action::Move { .. })));
+            // Past the cap, trim to a margin below it, so an app that does not drain pays for a trim once per
+            // margin of events, not once per event.
+            if queued.len() > MOST_QUEUED {
+                pointer::trim_by(&mut queued, MOST_QUEUED - TRIM_MARGIN, |&(tool, action)| (tool, matches!(action.action, Action::Move { .. })));
+            }
         }
         // A panic in `wake` would stop the reader (craft-wayland ends it on a callback panic); the queue keeps going.
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&wake));
@@ -51,7 +58,12 @@ where
 }
 
 /// Applies one event to its tool; the actions a frame ends with, each with the tool's id.
+#[cfg(test)]
 fn handle_pointer(tools: &mut HashMap<u32, pointer::Tool>, event: TabletEvent) -> Vec<(u32, Action)> {
+    handle_pointer_readings(tools, event).into_iter().map(|(id, reading)| (id, reading.action)).collect()
+}
+
+fn handle_pointer_readings(tools: &mut HashMap<u32, pointer::Tool>, event: TabletEvent) -> Vec<(u32, ReadingAction)> {
     let (tool, mapped) = match event {
         TabletEvent::Type { tool, kind } => (tool, ToolEvent::Eraser(kind == ToolType::Eraser)),
         TabletEvent::Capability { tool, capability: Capability::Pressure } => (tool, ToolEvent::HasPressure),
@@ -70,12 +82,12 @@ fn handle_pointer(tools: &mut HashMap<u32, pointer::Tool>, event: TabletEvent) -
         TabletEvent::Removed { tool } => {
             // The tool sends nothing more: it ends with a last frame of its own.
             let Some(mut removed) = tools.remove(&tool) else { return Vec::new() };
-            let mut actions = removed.handle(ToolEvent::Removed);
-            actions.extend(removed.handle(ToolEvent::Frame));
+            let mut actions = removed.handle_readings(ToolEvent::Removed);
+            actions.extend(removed.handle_readings(ToolEvent::Frame));
             return actions.into_iter().map(|action| (tool, action)).collect();
         }
     };
-    tools.entry(tool).or_default().handle(mapped).into_iter().map(|action| (tool, action)).collect()
+    tools.entry(tool).or_default().handle_readings(mapped).into_iter().map(|action| (tool, action)).collect()
 }
 
 pub(crate) fn spawn<W>(
