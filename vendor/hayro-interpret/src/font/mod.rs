@@ -609,6 +609,11 @@ pub struct FallbackFontQuery {
     pub is_small_cap: bool,
     /// The character collection (registry/ordering) if this is a CID font.
     pub character_collection: Option<CharacterCollection>,
+    /// PdfCraft patch: the standard font the font's name stands for (`ArialMT` is Helvetica),
+    /// when it has one. A TrueType CID font of no Adobe character collection is asked for with
+    /// this query even then, as its CIDs are glyph ids in the very font it names, so a resolver
+    /// may answer with that font; [`Self::pick_standard_font`] gives this one otherwise.
+    pub standard_font: Option<StandardFont>,
 }
 
 impl FallbackFontQuery {
@@ -665,8 +670,12 @@ impl FallbackFontQuery {
         data
     }
 
-    /// Do a best-effort fallback to the 14 standard fonts based on the query.
+    /// Do a best-effort fallback to the 14 standard fonts based on the query: the standard font
+    /// its name stands for when it has one ([`Self::standard_font`]), otherwise by its style.
     pub fn pick_standard_font(&self) -> StandardFont {
+        if let Some(standard) = self.standard_font {
+            return standard;
+        }
         if self.is_fixed_pitch {
             match (self.is_bold, self.is_italic) {
                 (true, true) => StandardFont::CourierBoldOblique,
@@ -706,6 +715,7 @@ impl Default for FallbackFontQuery {
             is_bold: false,
             is_small_cap: false,
             character_collection: None,
+            standard_font: None,
         }
     }
 }
