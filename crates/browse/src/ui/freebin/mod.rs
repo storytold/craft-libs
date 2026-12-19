@@ -15,8 +15,8 @@ use std::rc::Rc;
 use craft_behavior::{GesturePhase, ItemSource, Metrics, PressPhase, Selection};
 use craft_ui::contract::{
     Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DragPayload, DropAt,
-    DropKind, DropMark, DropPlace, DropTarget, EditResponse, ListDrag, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role, RowState,
-    SelectMode, Show as _, Sizing,
+    DropKind, DropMark, DropPlace, DropTarget, EditResponse, ListDrag, NoValue, OsFiles, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Role,
+    RowState, SelectMode, Show as _, Sizing,
 };
 use craft_ui::primitives::textures::TextureKey;
 use craft_ui::primitives::{GridInk, GridLines};
@@ -221,7 +221,11 @@ impl<'a, K: TextureKey> FreeBin<'a, K> {
     pub fn drop_into(mut self, takes: impl Fn(&K) -> bool + 'a) -> Self {
         let takes: Takes<'a, K> = Rc::new(takes);
         let onto = Rc::clone(&takes);
-        self.drops = vec![DropKind::new(DropPlace::Onto, move |_: &ListDrag<K>, at: &DropAt<K>| matches!(at, DropAt::Onto(card) if onto(card)))];
+        let files_onto = Rc::clone(&takes);
+        self.drops = vec![
+            DropKind::new(DropPlace::Onto, move |_: &ListDrag<K>, at: &DropAt<K>| matches!(at, DropAt::Onto(card) if onto(card))),
+            DropKind::new(DropPlace::Onto, move |_: &OsFiles, at: &DropAt<K>| matches!(at, DropAt::Onto(card) if files_onto(card))),
+        ];
         self.drop_into = Some(takes);
         self
     }

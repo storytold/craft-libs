@@ -8,8 +8,8 @@ use craft_behavior::{ColumnKey, ColumnWidth, DisplayOrder, EditEvent, GesturePha
 use craft_i18n::Collator;
 use craft_theme::variant::Tone;
 use craft_ui::contract::{
-    CollectionEvent, ColumnSort, ColumnSpec, DropAt, DropKind, DropPlace, ListDrag, OpenChange, Props as _, Rename, ReorderMove, ReorderRule,
-    SelectMode, ShowCollection as _, request_rename,
+    CollectionEvent, ColumnSort, ColumnSpec, DropAt, DropKind, DropPlace, ListDrag, OpenChange, OsFiles, Props as _, Rename, ReorderMove,
+    ReorderRule, SelectMode, ShowCollection as _, request_rename,
 };
 use craft_ui::display::Badge;
 use craft_ui::list::{ListRow, ThumbAspect, ThumbSize};
@@ -140,6 +140,12 @@ where
         DropAt::Gap { key, .. } => key.is_none(),
         _ => false,
     };
+    // Files from the OS drop into a bin, or into the bin shown when the view is empty.
+    let files_into_bin = |_: &OsFiles, at: &DropAt<K>| match at {
+        DropAt::Onto(bin) => model.is_bin(bin),
+        DropAt::Gap { key, .. } => key.is_none(),
+        _ => false,
+    };
     let stamp = stamp_of(state.shown.as_ref(), &state.search, sort.as_ref());
     let empty = if searching { words.no_matches.clone() } else { words.empty.clone() };
     let table = Table::<K>::new(words.list_view.clone(), specs)
@@ -157,7 +163,9 @@ where
         .reorder(ReorderRule::new().into_groups())
         .accepts(accepts)
         .takes_drop(DropKind::new(DropPlace::Onto, into_bin))
-        .takes_drop(DropKind::new(DropPlace::Between, into_bin));
+        .takes_drop(DropKind::new(DropPlace::Between, into_bin))
+        .takes_drop(DropKind::new(DropPlace::Onto, files_into_bin))
+        .takes_drop(DropKind::new(DropPlace::Between, files_into_bin));
     let table = if let Some(payload) = payload { table.carry(payload.clone()) } else { table };
     let table = table.header_commands(header_commands.to_vec());
     let table = if list_thumb_zoom { table.thumb_zoom(state.settings.zoom as f32) } else { table };
@@ -255,6 +263,8 @@ where
                 let into = at.key().cloned().or_else(|| state.shown.clone());
                 if let Some(items) = payload.get::<ListDrag<K>>().and_then(|drag| drop_items(model, into.as_ref(), &drag.keys)) {
                     events.push(BinEvent::Drop { items, into });
+                } else if let Some(files) = payload.get::<OsFiles>() {
+                    events.push(BinEvent::FilesDrop { files: (*files).clone(), into: files_into(model, &at, state.shown.as_ref()) });
                 }
             }
             CollectionEvent::Rename(edit) => {
@@ -327,6 +337,11 @@ pub(super) fn stack_event<K: Clone + PartialEq>(order: &[K], selected: &[K], for
 /// The `items` a drop into the bin `into` (`None`: the root) moves: those the model holds elsewhere. `None` when
 /// there are none or `into` is, or lies inside, one of `items`: no empty undo step and no bin inside itself. The
 /// background of the shown bin passes the shown bin as `into`.
+/// The bin a file drop lands in: the bin under the pointer, else the shown bin.
+pub(super) fn files_into<K: Clone + PartialEq, M: BinModel<K> + ?Sized>(model: &M, at: &DropAt<K>, shown: Option<&K>) -> Option<K> {
+    at.key().cloned().filter(|key| model.is_bin(key)).or_else(|| shown.cloned())
+}
+
 pub(super) fn drop_items<K: Clone + PartialEq, M: BinModel<K> + ?Sized>(model: &M, into: Option<&K>, items: &[K]) -> Option<Vec<K>> {
     if into.is_some_and(|bin| inside_any(model, bin, items)) {
         return None;

@@ -1,12 +1,12 @@
 //! The Freeform view: the cards at the host's positions, shown by `FreeBin`.
 
-use craft_ui::contract::{CollectionEvent, ListDrag, Props as _, SelectMode, ShowCollection as _, request_rename};
+use craft_ui::contract::{CollectionEvent, ListDrag, OsFiles, Props as _, SelectMode, ShowCollection as _, request_rename};
 use craft_ui::primitives::textures::TextureKey;
 use craft_ui::tile_grid::{CaptionPlace, TilePartEvent};
 use egui::Ui;
 
 use super::icon::{ASPECT, Cards, TileFacts, entries_of, stamp_of, tile_of};
-use super::list::{drop_items, open_event, open_how_of, rename_event};
+use super::list::{drop_items, files_into, open_event, open_how_of, rename_event};
 use super::{BinEvent, BinModel, ViewIn, ViewOut};
 use crate::ui::freebin::{FreeBin, FreeformCard};
 
@@ -132,6 +132,8 @@ where
                 let into = at.key().cloned().or_else(|| state.shown.clone());
                 if let Some(items) = payload.get::<ListDrag<K>>().and_then(|drag| drop_items(model, into.as_ref(), &drag.keys)) {
                     events.push(BinEvent::Drop { items, into });
+                } else if let Some(files) = payload.get::<OsFiles>() {
+                    events.push(BinEvent::FilesDrop { files: (*files).clone(), into: files_into(model, &at, state.shown.as_ref()) });
                 }
             }
             CollectionEvent::Rename(edit) => {
