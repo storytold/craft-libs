@@ -168,9 +168,14 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
 
     /// The face segment `entry` wears in the row's `look`: icon only when the entry has an icon, its word in the entry's
     /// hue, and the modified dot of a [marked](Entry::marked) entry.
-    fn face(entry: &Entry<T>, look: SegmentedLook) -> Segment {
-        Segment { hue: entry.hue_of(), marked: entry.is_marked(), ..Segment::new(entry.label().clone(), entry.icon_spec().cloned(), look) }
-            .enabled(entry.is_enabled())
+    fn face(&self, entry: &Entry<T>, sizing: Option<Sizing>) -> Segment {
+        Segment {
+            hue: entry.hue_of(),
+            marked: entry.is_marked(),
+            shared: Self::fills(sizing),
+            ..Segment::new(entry.label().clone(), entry.icon_spec().cloned(), self.look)
+        }
+        .enabled(entry.is_enabled())
     }
 
     /// The gap between neighbouring segments on a line: a strip whose segments are all icon-only packs its squares at
@@ -189,7 +194,7 @@ impl<'a, T: Value + 'static> Segmented<'a, T> {
 
     /// Each segment's width, in the order of [`Segmented::segments`]: its face's own measure.
     fn widths(&self, cx: &MeasureCx<'_, Self>) -> Vec<f32> {
-        self.segments().map(|(_, entry)| cx.face(Self::face(entry, self.look)).x).collect()
+        self.segments().map(|(_, entry)| cx.face(self.face(entry, cx.resolved.sizing())).x).collect()
     }
 
     /// Whether the host sized the strip to fill its width: one line, the segments sharing it equally.
@@ -445,7 +450,7 @@ impl<T: Value + 'static> Component for Segmented<'_, T> {
             return;
         }
         for (at, entry) in self.segments() {
-            ui.face(Self::part(at), Self::face(entry, self.look));
+            ui.face(Self::part(at), self.face(entry, cx.resolved.sizing()));
         }
     }
 
@@ -490,6 +495,9 @@ struct Segment {
     /// How the row dresses its segments.
     #[style_key]
     look: SegmentedLook,
+    /// Equal shares of a fixed width can be as narrow as a single control is tall.
+    #[style_key]
+    shared: bool,
     /// The hue the word reads in while the segment is not picked.
     hue: Option<Hue>,
     /// The segment's entry is marked as modified: a dot in the segment's ink follows its face.
@@ -502,7 +510,7 @@ impl Segment {
     }
 
     fn new(label: Label, icon: Option<IconSpec<'static>>, look: SegmentedLook) -> Self {
-        Segment { common: Common::new(), icon_only: icon.is_some(), icon, look, hue: None, marked: false }.label(label)
+        Segment { common: Common::new(), icon_only: icon.is_some(), icon, look, shared: false, hue: None, marked: false }.label(label)
     }
 
     /// The room a marked segment keeps after its face for the dot: the gap and the dot's side; none unmarked.
@@ -561,7 +569,12 @@ impl Component for Segment {
         ));
         let (muted, off) = (c(colors.text.muted), c(colors.text.disabled));
         let ink = Stateful::new(muted).off(States::new(muted, muted, muted, off)).on(States::new(on_ink, on_ink, on_ink, off));
-        let control = cx.segment_control();
+        let mut control = cx.segment_control();
+        // A shared cell already has its width. Keep a tight inset so short labels still fit
+        // when the cell is square. Wider cells keep their centred label and the same hit area.
+        if key.shared {
+            control.pad_x = control.pad_x.min(cx.tokens.space.gap.tight);
+        }
         let mut style = SegmentStyle {
             // The selected segment rises: a bevelled theme draws the raised bevel, a flat one the edge alone.
             surface: SurfaceLook::new(fill)

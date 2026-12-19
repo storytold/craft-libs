@@ -500,6 +500,18 @@ fn button_as_page_action(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     .into()
 }
 
+/// The two states of a labelled toggle with a filled resting face.
+#[story(ToggleButton<'static>, covers = [], drive = Drive::Never)]
+fn toggle_button_filled(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(super::TextToggleLook::new(super::ActiveLook::Solid).filled());
+        },
+        |ui| toggle_button_on(ui, data),
+    )
+}
+
 /// One toggle off and one on with an icon, as the gallery card shows them.
 #[story(ToggleButton<'static>, covers = [], drive = Drive::Never)]
 fn toggle_button_on(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

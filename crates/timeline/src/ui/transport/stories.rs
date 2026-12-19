@@ -38,7 +38,7 @@ fn transport_bar_sequencer(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let shown = craft_ui::runtime::env::with_env(
         ui,
         |overrides| {
-            overrides.values.set(TransportLook::Sequencer);
+            overrides.values.set(TransportLook::Sequencer).set(craft_ui::buttons::SwitchTones::Status);
         },
         |ui| {
             Stack::new().show(ui, |ui, _| {

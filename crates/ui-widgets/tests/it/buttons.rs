@@ -741,6 +741,36 @@ fn a_switchs_meaning_lights_its_own_tone_only_under_the_status_look() {
     assert_eq!(on_fill(Some(SwitchMeaning::Mute), false), on_fill(None, false), "without the status look a meaning changes nothing");
 }
 
+/// The record dot stays in its recording tone at rest. Arming a solid switch moves that
+/// tone to a distinct plate instead of telling the two states apart by colour alone.
+#[trial]
+fn a_solid_record_switch_moves_its_status_tone_from_the_dot_to_the_tile() {
+    use craft_theme::{Contrast, Mode, Rgba};
+    use craft_ui::buttons::ActiveLook;
+    use craft_ui::testing::style::tokens;
+
+    for mode in [Mode::Dark, Mode::Light] {
+        let mut fixture = Fixture::new(|ui| {
+            let _ = ToggleButton::new("Record", Bind::given(true))
+                .icon(IconId::new("circle_filled"))
+                .icon_only()
+                .meaning(SwitchMeaning::Record)
+                .active_look(ActiveLook::Solid)
+                .show(ui);
+        });
+        fixture.root_value(SwitchTones::Status);
+        fixture.theme(mode, Contrast::Standard).settle();
+        let style = fixture.styles_of(std::any::type_name::<ToggleButton<'static>>()).into_iter().next().expect("the toggle style");
+        let glyph = &style.looks.icons.first().expect("the record dot").color;
+        let plate = &style.looks.surface.as_ref().expect("the record button").fill;
+        let armed = plate.on.as_ref().expect("the active tile").rest;
+        assert_eq!(Rgba(armed.egui().to_array()), tokens(mode, Contrast::Standard).color.status.bad.solid);
+        assert_eq!(glyph.off.rest, armed);
+        assert_ne!(plate.off.rest, armed);
+        assert_ne!(glyph.on.as_ref().expect("the armed glyph").rest, armed);
+    }
+}
+
 /// Under the status look a labelled switch that says what it switches is a small filled tile at rest: a fill with no
 /// edge, and narrower than the same toggle without its meaning, so a strip's M, S and R sit in a tight row.
 #[trial]
@@ -2001,6 +2031,32 @@ fn a_flat_labelled_toggle_paints_no_face_while_off_and_its_plate_while_on() {
     assert!(paint(solid, false) > 0, "a secondary labelled toggle paints its face while off");
     assert_eq!(paint(solid.flat(), false), 0, "a flat one paints its label alone while off");
     assert!(paint(solid.flat(), true) > 0, "a flat one paints its on plate while on");
+}
+
+/// A filled off tile stays visible without boxing each label. Selection must still read separately.
+#[trial]
+fn a_filled_text_toggle_uses_its_face_for_separation_and_preserves_the_on_colour() {
+    let toggle = std::any::type_name::<ToggleButton<'static>>();
+    let paint = |look| {
+        let (surface, _) = seen(toggle, "Snap", move |ui| {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(look);
+                },
+                |ui| {
+                    let _ = ToggleButton::new("Snap", Bind::given(false)).show(ui);
+                },
+            );
+        });
+        surface.expect("a toggle face")
+    };
+    let look = TextToggleLook::new(craft_ui::buttons::ActiveLook::Solid);
+    let (outline, filled) = (paint(look), paint(look.filled()));
+    assert_ne!(outline.fill.off.rest, filled.fill.off.rest);
+    assert_eq!(outline.fill.on, filled.fill.on);
+    assert_ne!(filled.fill.off.rest, filled.fill.on.expect("selected face").rest);
+    assert!(filled.border.as_ref().is_none_or(|edge| edge.off.rest.egui().a() == 0));
 }
 
 /// The colour the first vertex of the text run `label` is painted in.

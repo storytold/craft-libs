@@ -197,7 +197,7 @@ impl TransportButton {
     /// Play keeps its glyph and is lit instead.
     pub fn icon_in(&self, look: TransportLook, playing: bool) -> IconId {
         if look == TransportLook::Sequencer && *self == Self::PlayStop {
-            return IconId::new("play");
+            return IconId::new("play_filled");
         }
         if look == TransportLook::Standard {
             return match self {
@@ -394,10 +394,10 @@ struct TransportItems {
     switch: SwitchWords,
 }
 
-/// An icon button's face in `look`: at the transport glyph size in the media look.
+/// The media and sequencer looks share the transport glyph size.
 fn icon_face(icon: IconId, label: impl Into<Label>, look: TransportLook) -> IconButton<'static> {
     let face = IconButton::new(icon).label(label);
-    if look == TransportLook::Media { face.glyphs(GlyphRole::Transport) } else { face }
+    if look == TransportLook::Standard { face } else { face.glyphs(GlyphRole::Transport) }
 }
 
 /// The face of a toggle entry: its icon alone, named by its label; Record says what it switches, so an app that lights
@@ -410,16 +410,15 @@ fn toggle_face(entry: &TransportEntry, on: bool, look: TransportLook) -> ToggleB
             _ => face,
         };
     }
+    let face = face.glyphs(GlyphRole::Transport);
     if look == TransportLook::Sequencer {
         return match entry.button {
-            TransportButton::Record => face.meaning(SwitchMeaning::Record),
-            // Play keeps its glyph while playing and lights it.
-            TransportButton::PlayStop => face.active_look(ActiveLook::Ink),
+            TransportButton::Record => face.meaning(SwitchMeaning::Record).active_look(ActiveLook::Solid),
+            // Play keeps its triangle while the lit tile shows that playback is running.
+            TransportButton::PlayStop => face.active_look(ActiveLook::Solid),
             _ => face,
         };
     }
-    // The media glyphs stand at the transport size, larger than a command strip's.
-    let face = face.glyphs(GlyphRole::Transport);
     match entry.button {
         TransportButton::Record => face.meaning(SwitchMeaning::Record),
         // Pressed while playing, Play-Stop already shows Pause: its glyph is not lit as well.
@@ -553,7 +552,7 @@ impl Component for TransportItems {
             tight: cx.tokens.space.gap.tight,
             well: cx.color(color.surface.sunken),
             well_corner: UiTokens::corner(cx.tokens.shape.radius.control),
-            divider: cx.color(color.line.divider),
+            divider: cx.color(color.line.control_edge),
             thin: cx.tokens.stroke.thin,
             divider_inset: cx.tokens.space.gap.inline,
             lit: {

@@ -122,7 +122,8 @@ pub enum ActiveLook {
     /// The accent's solid fill with no edge, and the glyph in the text colour that reads on it: a solid accent
     /// button's look: FilmCraft's current tool, a filled accent square with a white glyph. A labelled
     /// [`ToggleButton`] that asks for it is a tile, as tight as a small control with its label centred: a track's
-    /// name on its targeting switch.
+    /// name on its targeting switch. An icon-only switch with a status tone uses that tone for
+    /// its glyph at rest and its tile while on.
     Solid,
     /// No plate or edge: the glyph alone, in the accent's text colour while on. A row's own small toggle whose glyph
     /// is the control (a keyframe stopwatch). A segment that is on keeps the pressed fill, so it still reads as chosen.
@@ -145,20 +146,31 @@ pub struct TextToggleLook {
     /// The labelled toggles' own on look; none takes the scope's [`ActiveLook`].
     pub look: Option<ActiveLook>,
     /// The labelled toggles are flat while off, their label alone with no plate or edge until the pointer is over them,
-    /// as a ribbon's are (FilmCraft's); they are secondary buttons otherwise.
+    /// as a ribbon's are. The default face uses the secondary button outline.
     pub flat: bool,
+    /// Use a filled neutral face at rest in standard contrast.
+    filled: bool,
 }
 
 impl TextToggleLook {
     /// Labelled toggles that show on as `look`.
     pub const fn new(look: ActiveLook) -> Self {
-        TextToggleLook { look: Some(look), flat: false }
+        TextToggleLook { look: Some(look), flat: false, filled: false }
     }
 
     /// The same look, flat while off.
     #[must_use]
     pub const fn flat(mut self) -> Self {
         self.flat = true;
+        self.filled = false;
+        self
+    }
+
+    /// Separate adjacent labels by a neutral fill in place of a resting outline.
+    #[must_use]
+    pub const fn filled(mut self) -> Self {
+        self.flat = false;
+        self.filled = true;
         self
     }
 }
