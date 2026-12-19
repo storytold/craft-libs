@@ -453,8 +453,15 @@ fn table_html(t: &FTable, out: &mut String, depth: usize, spaced: bool) {
     // A table that read its repeating rows from row groups writes them in a `thead` and the
     // rest in a `tbody`, so importing it again repeats the same rows whatever the cells' tags.
     // Without, its rows go bare and the header cells decide, as they did.
-    let head = t.header_rows.map(|n| n.min(nrows));
-    let restored = stop_head_spans_at_thead(head, &grid_cols, &mut is_covered, &mut rowspans);
+    // A table whose head spans can't stop at the thead (the body has no covered cell under one
+    // to carry the rest) goes bare, as tables without row groups do, so its body keeps its columns.
+    let (head, restored) = match t.header_rows.map(|n| n.min(nrows)) {
+        Some(n) => match stop_head_spans_at_thead(n, &grid_cols, &mut is_covered, &mut rowspans) {
+            Some(restored) => (Some(n), restored),
+            None => (None, Vec::new()),
+        },
+        None => (None, Vec::new()),
+    };
     for (ri, row) in t.rows.iter().enumerate() {
         out.push_str(row_group_start(head, ri));
         out.push_str("<tr>");
@@ -520,42 +527,50 @@ fn table_html(t: &FTable, out: &mut String, depth: usize, spaced: bool) {
 }
 
 /// Ends each rowspan of a table's first `head` rows at the thead, and returns, for the first body
-/// row, which of its covered cells now start the rest of a span and so are written empty.
-fn stop_head_spans_at_thead(head: Option<usize>, grid_cols: &[Vec<usize>], is_covered: &mut [Vec<bool>], rowspans: &mut [Vec<u32>]) -> Vec<bool> {
+/// row, which of its covered cells now start the rest of a span and so are written empty. Returns
+/// `None`, changing nothing, when a span has no covered cell under it in that row to carry the rest.
+fn stop_head_spans_at_thead(head: usize, grid_cols: &[Vec<usize>], is_covered: &mut [Vec<bool>], rowspans: &mut [Vec<u32>]) -> Option<Vec<bool>> {
     // A browser ends a rowspan at its row group, so a head cell spanning into
     // the body would leave the body rows a column short. It stops at the thead instead, and the
     // first body row's covered cell under it carries the rest of the span, so every body cell
     // keeps its column and the merge stays as far as row groups allow. That cell is written
     // empty: whatever it holds was hidden by the merge.
+    let n = head;
     let nrows = grid_cols.len();
-    let mut restored = vec![false; head.and_then(|n| grid_cols.get(n)).map_or(0, Vec::len)];
-    if let Some(n) = head.filter(|&n| n > 0 && n < nrows) {
-        for r in 0..n {
-            for ci in 0..grid_cols.get(r).map_or(0, Vec::len) {
-                let Some(slot) = rowspans.get_mut(r).and_then(|row| row.get_mut(ci)) else { continue };
-                let rows_in_head = u32::try_from(n - r).unwrap_or(u32::MAX);
-                if *slot <= rows_in_head {
-                    continue;
-                }
-                let below = *slot - rows_in_head;
-                *slot = rows_in_head;
-                let g = grid_cols.get(r).and_then(|row| row.get(ci)).copied().unwrap_or(0);
-                if let Some(down_ci) = grid_cols.get(n).and_then(|row| row.binary_search(&g).ok())
-                    && let Some(covered) = is_covered.get_mut(n).and_then(|row| row.get_mut(down_ci))
-                    && *covered
-                {
-                    *covered = false;
-                    if let Some(mark) = restored.get_mut(down_ci) {
-                        *mark = true;
-                    }
-                    if let Some(rest) = rowspans.get_mut(n).and_then(|row| row.get_mut(down_ci)) {
-                        *rest = below;
-                    }
-                }
+    let mut restored = vec![false; grid_cols.get(n).map_or(0, Vec::len)];
+    if n == 0 || n >= nrows {
+        return Some(restored);
+    }
+    let covered = |r: usize, ci: usize| is_covered.get(r).and_then(|row| row.get(ci)).copied().unwrap_or(false);
+    let mut carried = Vec::new();
+    for r in 0..n {
+        for ci in 0..grid_cols.get(r).map_or(0, Vec::len) {
+            let Some(&span) = rowspans.get(r).and_then(|row| row.get(ci)) else { continue };
+            let rows_in_head = u32::try_from(n - r).unwrap_or(u32::MAX);
+            // A covered cell is not written, so its span does not matter.
+            if span <= rows_in_head || covered(r, ci) {
+                continue;
             }
+            let g = grid_cols.get(r).and_then(|row| row.get(ci)).copied().unwrap_or(0);
+            let down_ci = grid_cols.get(n).and_then(|row| row.binary_search(&g).ok()).filter(|&down_ci| covered(n, down_ci))?;
+            carried.push((r, ci, down_ci, rows_in_head, span - rows_in_head));
         }
     }
-    restored
+    for (r, ci, down_ci, rows_in_head, below) in carried {
+        if let Some(slot) = rowspans.get_mut(r).and_then(|row| row.get_mut(ci)) {
+            *slot = rows_in_head;
+        }
+        if let Some(slot) = is_covered.get_mut(n).and_then(|row| row.get_mut(down_ci)) {
+            *slot = false;
+        }
+        if let Some(mark) = restored.get_mut(down_ci) {
+            *mark = true;
+        }
+        if let Some(rest) = rowspans.get_mut(n).and_then(|row| row.get_mut(down_ci)) {
+            *rest = below;
+        }
+    }
+    Some(restored)
 }
 
 /// What opens before row `ri` of a table whose first `head` rows (of all of them) repeat.

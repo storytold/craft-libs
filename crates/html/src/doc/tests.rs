@@ -2867,3 +2867,22 @@ fn a_head_cell_spanning_into_the_body_leaves_the_body_columns_in_place() {
     assert!(out.contains("<tbody>"), "{out}");
     assert!(!out.contains("Hidden"), "{out}");
 }
+
+/// A head cell spanning into a body row that has no covered cell under it (a row already full,
+/// so import added none) can't stop at the thead without moving the body cells, so the table
+/// is written without row groups and the span comes back whole.
+#[test]
+fn a_head_span_with_no_cell_under_it_keeps_the_table_bare() {
+    let side_rowspan = |html: &str| -> u32 {
+        let flow = parse(html);
+        let Some(FBlock::Table(t)) = flow.blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("{html}: no table") };
+        t.rows.first().and_then(|row| row.first()).map_or(0, |c| c.rowspan)
+    };
+    let full_row = "<td>x</td>".repeat(64);
+    let html =
+        format!("<table><thead><tr><th rowspan=2>Side</th><th>Head</th></tr></thead><tbody><tr>{full_row}</tr><tr><td>y</td></tr></tbody></table>");
+    let out = export_flow(&parse(&html), "en");
+    assert!(side_rowspan(&html) > 1, "{html}");
+    assert_eq!(side_rowspan(&out), side_rowspan(&html), "{out}");
+    assert!(!out.contains("<thead") && !out.contains("<tbody"), "{out}");
+}
