@@ -888,8 +888,15 @@ fn prc_file(tess: &[u8]) -> Vec<u8> {
 
 /// As [`prc_file`] with the globals section `globals`.
 fn prc_file_with(globals: &[u8], tess: &[u8]) -> Vec<u8> {
+    prc_file_of(globals, tess, 1)
+}
+
+/// As [`prc_file_with`], with `structures` file structures that all describe the one body.
+fn prc_file_of(globals: &[u8], tess: &[u8], structures: usize) -> Vec<u8> {
     use std::io::Write as _;
-    const HEADER_LEN: usize = 107;
+    // The magic, eleven words, each structure's six-word description and six offsets, then
+    // the model file's offsets and the uncompressed file count.
+    let header_len = 3 + 11 * 4 + structures * 12 * 4 + 3 * 4;
     let zlib = |data: &[u8]| {
         let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
         e.write_all(data).unwrap();
@@ -899,18 +906,20 @@ fn prc_file_with(globals: &[u8], tess: &[u8]) -> Vec<u8> {
     let sections: [&[u8]; 5] = [globals, b"", tess, b"", b""];
     let mut body = b"PRC".to_vec();
     u32s(&mut body, &[8137, 8137, 5, 6, 7, 8, 0, 0, 0, 0, 0]);
-    let mut offs = vec![HEADER_LEN];
+    let mut offs = vec![header_len];
     for s in sections {
-        offs.push(HEADER_LEN + body.len());
+        offs.push(header_len + body.len());
         body.extend(zlib(s));
     }
-    let mf_start = HEADER_LEN + body.len();
+    let mf_start = header_len + body.len();
     body.extend(zlib(b""));
-    let mf_end = HEADER_LEN + body.len();
+    let mf_end = header_len + body.len();
     let mut out = b"PRC".to_vec();
-    u32s(&mut out, &[8137, 8137, 1, 2, 3, 4, 0, 0, 0, 0, 1]);
-    u32s(&mut out, &[5, 6, 7, 8, 0, 6]);
-    u32s(&mut out, &offs.iter().map(|&o| u32::try_from(o).unwrap()).collect::<Vec<_>>());
+    u32s(&mut out, &[8137, 8137, 1, 2, 3, 4, 0, 0, 0, 0, u32::try_from(structures).unwrap()]);
+    for _ in 0..structures {
+        u32s(&mut out, &[5, 6, 7, 8, 0, 6]);
+        u32s(&mut out, &offs.iter().map(|&o| u32::try_from(o).unwrap()).collect::<Vec<_>>());
+    }
     u32s(&mut out, &[u32::try_from(mf_start).unwrap(), u32::try_from(mf_end).unwrap(), 0]);
     out.extend(body);
     out
@@ -1026,9 +1035,32 @@ fn the_globals_schema_and_the_tessellations_share_one_allowance() {
     let tess = textured_square();
     let f = crate::PrcFile::parse(&prc_file_with(&globals.bytes(), &tess.bytes())).unwrap();
     let need = spent(&tess) + 4;
-    let within = |elements| f.file_structures[0].tessellations_within(crate::bits::Budget { elements, ..crate::bits::Budget::FULL });
+    let within = |elements| f.file_structures[0].tessellations_within(&mut crate::Budget { elements, ..crate::Budget::FULL });
     assert!(within(need).is_ok());
     assert!(matches!(within(need - 1), Err(PrcError::TooManyElements { .. })));
+}
+
+#[test]
+fn file_structures_given_one_budget_stop_at_it_together() {
+    // A wire of 3000 zero points per structure, several structures of one stream.
+    const STRUCTURES: usize = 8;
+    let mut b = W::default();
+    coordinates(&mut b, 175, &[0.0; 9000]);
+    b.uint(0).bit(false);
+    let tess = section(1, &b);
+    let mut globals = W::default();
+    globals.uint(0);
+    let f = crate::PrcFile::parse(&prc_file_of(&globals.bytes(), &tess.bytes(), STRUCTURES)).unwrap();
+    // The empty schema spends nothing.
+    let need = spent(&tess);
+    // Each structure fits its own allowance of `need`; one allowance just short of all of
+    // them together stops the last.
+    assert!(f.file_structures.iter().all(|fs| fs.tessellations_within(&mut crate::Budget { elements: need, ..crate::Budget::FULL }).is_ok()));
+    let mut shared = crate::Budget { elements: need * STRUCTURES - 1, ..crate::Budget::FULL };
+    let results: Vec<_> = f.file_structures.iter().map(|fs| fs.tessellations_within(&mut shared)).collect();
+    assert!(results.iter().take(STRUCTURES - 1).all(Result::is_ok));
+    assert!(matches!(results.last(), Some(Err(PrcError::TooManyElements { .. }))), "{:?}", results.last().map(|r| r.as_ref().err()));
+    assert!(shared.elements < need);
 }
 
 /// A wire of [`SQUARE`]'s four points without indices, with four kept RGB colours or none.
