@@ -1929,6 +1929,37 @@ fn note_story_number_refers_to_its_own_note() {
 }
 
 #[test]
+fn note_story_keeps_one_number_however_many_marks() {
+    // A hostile note story of thousands of 0x02: each became a reference object (some hundred
+    // bytes, against one character of budget). Only the first, the note's number, is kept.
+    let n = 5000usize;
+    let story: &'static str = Box::leak(format!("{} body\r", "\u{2}".repeat(n)).into_boxed_str());
+    let story_len = story.chars().count() as u32;
+    let text = "See\u{2}\r";
+    let ccp = text.chars().count() as u32;
+    let spec = StructSpec {
+        text,
+        note_stories: vec![story],
+        extra_pairs: vec![(2, plc(&[3, ccp], &1u16.to_le_bytes())), (3, plc(&[0, story_len], &[]))],
+        ..structured_spec(text, ccp)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let (id, part) = doc.parts.iter().find(|(_, p)| p.kind == craft_wordmodel::PartKind::Footnote).expect("footnote part");
+    let refs: Vec<_> = part
+        .blocks
+        .iter()
+        .filter_map(|b| b.as_para())
+        .flat_map(|p| p.objects.iter())
+        .filter_map(|o| match o {
+            craft_wordmodel::para::InlineObject::NoteRef { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(refs.len(), 1, "reference objects in the note");
+    assert_eq!(refs.first(), Some(id), "the note's number refers to the note");
+}
+
+#[test]
 fn fields_and_hyperlinks() {
     // A HYPERLINK field (result kept as linked text) and a PAGE field (inline object).
     let text = "Go \u{13}HYPERLINK http://x\u{14}site\u{15} n\u{13}PAGE\u{14}3\u{15}.\r";

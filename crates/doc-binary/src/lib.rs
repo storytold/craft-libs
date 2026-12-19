@@ -608,7 +608,8 @@ struct WalkCtx<'a> {
     sheet: &'a StyleSheet,
     /// (reference CP in the main document, kind, part id) for notes.
     notes: &'a [(u32, NoteKind, u32)],
-    /// The note whose story this walk reads (kind, part id): a 0x02 there is its own reference mark.
+    /// The note whose story this walk reads (kind, part id): the first 0x02 there is its own
+    /// reference mark, and later ones are dropped.
     own_note: Option<(NoteKind, u32)>,
     /// Bookmark boundaries (CPs in the whole document, every story), sorted for a sequential walk.
     marks: &'a [(u32, notes::Mark)],
@@ -853,6 +854,8 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
     // the end character, then emitted as one object (hyperlinks keep their result text).
     let mut field: Option<FieldBuild> = None;
     let mut fmt = FmtState::default();
+    // The note's own reference mark, until a 0x02 in its story has taken it.
+    let mut own_mark = ctx.own_note;
     while cp < cp_end {
         marks.emit_through(cp, &mut pb);
         let (c, units) = match ctx.pieces.char_at(ctx.word, cp) {
@@ -992,10 +995,12 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
             }
             '\u{2}' => {
                 // Footnote or endnote reference; custom symbols share the same character. In a
-                // note's own story it is the note's reference mark, which shows its number.
+                // note's own story the first is the note's reference mark, which shows its
+                // number; further ones are dropped, as a story of nothing but 0x02 would
+                // otherwise make an object (about a hundred bytes) of each byte.
                 let at = ctx.notes.partition_point(|(c, _, _)| *c < cp);
                 let found = ctx.notes.get(at).filter(|(c, _, _)| *c == cp).map(|(_, kind, id)| (*kind, *id));
-                if let Some((kind, id)) = found.or(ctx.own_note) {
+                if let Some((kind, id)) = found.or_else(|| own_mark.take()) {
                     pb.push('\u{FFFC}', anchor_props(ctx, cp));
                     pb.objects.push(InlineObject::NoteRef { kind, id, custom: String::new() });
                 }
