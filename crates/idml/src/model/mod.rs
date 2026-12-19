@@ -54,8 +54,8 @@ pub use spread::{
 pub use story::{
     Ace, AnchoredObjectSetting, AnchoredObjectValues, CONTAINERS, Cell, CellOptions, Container, ContainerKind, ContentPart, CrossReferenceSource,
     IndexCrossReferenceValues, IndexDocument, IndexReference, IndexTopicPath, IndexValues, PageReference, Range, SavedCrossReference,
-    SavedCrossReferencePart, Story, StoryAnchor, StoryPreference, Table, TableChild, TableColumn, TableLayout, TableRow, TextNode, TrackedChangeKind,
-    stories, text_variable_instance_el, tracked_change_el,
+    SavedCrossReferencePart, Story, StoryAnchor, StoryDirection, StoryOrientation, StoryPreference, StoryPreferenceValues, Table, TableChild,
+    TableColumn, TableLayout, TableRow, TextNode, TrackedChangeKind, stories, text_variable_instance_el, tracked_change_el,
 };
 
 use crate::value::{matrix, nums};
