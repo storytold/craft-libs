@@ -84,6 +84,10 @@ const MODAL_FOCUS_WAIT: f64 = 0.2;
 /// only once it ran the request, a frame or more later.
 const FOCUS_HANDOFF_WAIT: f64 = 0.5;
 
+/// How often, in seconds, a pass asks the system again whether the app is active while a palette window is shown and
+/// either stands above the app's windows or was lowered while a window still reports focus ([`follow_activity`]).
+const ACTIVE_POLL_SECONDS: f64 = 2.0;
+
 /// Install-time inputs and the cross-window records of one context.
 #[derive(Default)]
 pub(crate) struct Shared {
@@ -113,6 +117,8 @@ pub(crate) struct Shared {
     /// The mouse buttons and the command modifier as the system told them in `set_input`; `None` where it does not.
     system_buttons: Option<HeldButtons>,
     system_command: Option<bool>,
+    /// Whether the app is active as the system told it in `set_input`; `None` where it does not.
+    system_active: Option<bool>,
     /// The interface zoom in `set_input`, which the root's input measured its window at: a zoom change the pass applies
     /// comes after that measurement.
     input_zoom: Option<f32>,
@@ -512,6 +518,7 @@ pub(crate) fn set_input(ctx: &Context) {
     let pointer = system.as_ref().and_then(|system| system.desktop_pointer_sample());
     let buttons = system.as_ref().and_then(|system| system.buttons_held());
     let command = system.as_ref().and_then(|system| system.command_held());
+    let active = system.as_ref().and_then(|system| system.app_active());
     let mut discard = false;
     for (viewport, facts) in viewports::reported(ctx) {
         refresh(ctx, viewport, facts);
@@ -522,6 +529,7 @@ pub(crate) fn set_input(ctx: &Context) {
         shared.system_pointer_pixels = pointer.and_then(|sample| sample.pixels.map(Pos2::from));
         shared.system_buttons = buttons;
         shared.system_command = command;
+        shared.system_active = active;
         shared.input_zoom = Some(zoom);
     });
     if discard && let Some(system) = &system {
@@ -1485,7 +1493,8 @@ fn flush_store(_ctx: &Context) {}
 /// has run, so each window's focus is the one its own pass reported after its input batch. The app's windows are the
 /// root's and those the mounts showed in this frame, a window opened in it included. The app is away when every one
 /// of them reports that it has no focus: the batch that took focus from one window gave it to no other. A window
-/// with no facts yet is unknown, and the app is not away while one is.
+/// with no facts yet is unknown, and the app is not away while one is. The app is also away whenever the system
+/// reports it inactive ([`WindowSystem::app_active`]), whatever its windows reported.
 ///
 /// Each time a palette comes to stand lowered under an app-modal layer (the modal opens, the palette opens or shows
 /// again under it, the app gets the focus back), the modal's window is raised above it.
@@ -1553,10 +1562,28 @@ fn follow_activity(ctx: &Context) {
         let returning = shared.focus_returning.iter().map(|(_, _, due)| *due);
         shared.focus_handoff.into_iter().chain(opening).chain(returning).chain(lifting).filter(|due| now < *due).reduce(f64::max)
     });
+    // The system tells whether the app is active where it can: an app it reports inactive is away whatever its windows
+    // last reported, so a focus loss the app never received (one dropped while the computer slept) does not keep the
+    // palettes above other apps. While a shown palette stands above the app's windows, or while the system and the
+    // windows disagree, the system is asked again every ACTIVE_POLL_SECONDS, since such a lost change starts no pass of
+    // its own.
+    let active = shared(ctx, |shared| shared.system_active);
+    let inactive = active == Some(false);
     if let Some(due) = handoff.filter(|_| unfocused) {
         repaint::request_after(ctx, ViewportId::ROOT, due - now);
     }
-    let away = unfocused && handoff.is_none();
+    let away = inactive || (unfocused && handoff.is_none());
+    let palettes: Vec<egui::WindowLevel> = windows.iter().filter_map(|viewport| viewport::shown_palette_level(ctx, *viewport)).collect();
+    let poll = match active {
+        Some(true) => !away && palettes.contains(&egui::WindowLevel::AlwaysOnTop),
+        // A window still reports focus while the system reports the app inactive: the focus change that would start the
+        // pass after the app is activated again may never arrive either.
+        Some(false) => !unfocused && !palettes.is_empty(),
+        None => false,
+    };
+    if poll {
+        repaint::request_after(ctx, ViewportId::ROOT, ACTIVE_POLL_SECONDS);
+    }
     let frame = pass::root_frame_nr(ctx);
     let (repaint, raise) = shared(ctx, |shared| {
         shared.stacking.retain(|viewport| windows.contains(viewport) && !focused.contains(viewport));
