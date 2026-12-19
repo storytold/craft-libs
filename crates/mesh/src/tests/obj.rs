@@ -695,3 +695,18 @@ fn files_of_more_material_lines_than_faces_read_in_one_pass() {
         assert!(plan(&format!("{head}{faces}{}", line.repeat(64)), 8, &Limits::default(), &skipped).is_some(), "{line}");
     }
 }
+
+/// A system that refuses to start threads (a process or pid limit, seccomp) must not make a read
+/// panic: without a pool the stretches are counted and read one after another, with the same
+/// result as on a pool.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_read_without_threads_gives_the_same_scene() {
+    use crate::obj::{each_on, pool_from};
+    let refused = rayon::ThreadPoolBuilder::new().num_threads(2).spawn_handler(|_| Err(std::io::Error::other("no threads")));
+    assert!(pool_from(refused.build()).is_none());
+    let working = pool_from(rayon::ThreadPoolBuilder::new().num_threads(2).build());
+    let stretches: Vec<&str> = (0..40).map(|_| "v 0 0 0\n").collect();
+    let number = |i: usize, s: &str| (i, s.len());
+    assert_eq!(each_on(None, &stretches, number), each_on(working.as_ref(), &stretches, number));
+}
