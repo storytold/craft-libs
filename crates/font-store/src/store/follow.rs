@@ -11,7 +11,7 @@
 
 use std::time::SystemTime;
 
-use super::{Cancel, Error, FetchError, FontStore, INDEX_CACHE, Index, ProblemKind, SourceProblem, read_limited};
+use super::{Cancel, Error, FetchError, FontStore, INDEX_CACHE, Index, ProblemKind, SourceProblem, io, read_limited};
 use crate::signed::{
     Accepted, KEY_LIST, MAX_ENVELOPE_BYTES, MAX_KEY_LIST_BYTES, MAX_RECORD_BYTES, PIN_RECORD, SIGNATURE_SUFFIX, SignedError, SignedRecord, Trust,
 };
@@ -61,19 +61,15 @@ impl Report {
     }
 
     fn signed(&mut self, origin: &Origin, e: &SignedError) {
-        let kind = match e {
-            SignedError::Rollback { .. } | SignedError::KeyListRollback { .. } => ProblemKind::Rollback,
-            SignedError::NewerReader(_) => ProblemKind::NeedsNewerApp,
-            _ => ProblemKind::NotVerified,
-        };
-        self.add(kind, format!("{}: {e}", origin.name));
+        self.add(problem_kind(e), format!("{}: {e}", origin.name));
     }
 
     /// The problems to show: network failures as one, and, when a record was accepted after
-    /// all, only those that say a file didn't verify.
+    /// all, only those that say a file didn't verify, that a newer font list needs an app
+    /// update, or that a list couldn't be saved.
     fn finish(mut self, accepted: bool) -> Vec<SourceProblem> {
         if accepted {
-            self.problems.retain(|p| p.kind == ProblemKind::NotVerified);
+            self.problems.retain(|p| matches!(p.kind, ProblemKind::NotVerified | ProblemKind::NeedsNewerApp | ProblemKind::Incomplete));
             return self.problems;
         }
         if !self.unreachable.is_empty() {
@@ -81,6 +77,15 @@ impl Report {
             self.add(ProblemKind::Unreachable, format!("couldn't check for a newer font list: {reasons}"));
         }
         self.problems
+    }
+}
+
+/// How a refused signed file is shown.
+fn problem_kind(e: &SignedError) -> ProblemKind {
+    match e {
+        SignedError::Rollback { .. } | SignedError::KeyListRollback { .. } => ProblemKind::Rollback,
+        SignedError::NewerReader(_) => ProblemKind::NeedsNewerApp,
+        _ => ProblemKind::NotVerified,
     }
 }
 
@@ -137,7 +142,13 @@ impl FontStore {
             }
         }
         if accepted {
-            self.write_file(&format!("{INDEX_CACHE}/{CHECKED}"), now.to_string().as_bytes())?;
+            // Not fatal: without the stamp the next check simply runs again.
+            let stamp = std::fs::create_dir_all(self.dir.join(INDEX_CACHE))
+                .map_err(io("creating the index folder"))
+                .and_then(|()| self.write_file(&format!("{INDEX_CACHE}/{CHECKED}"), now.to_string().as_bytes()));
+            if let Err(e) = stamp {
+                log::warn!("can't save the time of the font list check: {e}");
+            }
         }
         let (builtin, issued, mut problems) = self.current_builtin(trust);
         problems.extend(report.finish(accepted));
@@ -176,7 +187,7 @@ impl FontStore {
         let (signed, errors) = self.signed_index(trust);
         let problem = |kind, error: String| SourceProblem { source: PIN_RECORD.into(), name: RECORD_NAME.into(), error, kind };
         let mut problems: Vec<SourceProblem> =
-            errors.iter().map(|e| problem(ProblemKind::NotVerified, format!("the saved font list was dropped: {e}"))).collect();
+            errors.iter().map(|e| problem(problem_kind(e), format!("the saved font list was dropped: {e}"))).collect();
         if let Some(record) = signed.record() {
             if let Some(index) = self.cached_builtin(&record.value.sources_sha256) {
                 return (index, Some(record.value.issued), problems);
@@ -218,7 +229,7 @@ impl FontStore {
             match get(format!("{}/{file}", origin.base), max) {
                 Ok(bytes) => pair.push(bytes),
                 Err(FetchError::Cancelled) => return Err(Error::Cancelled),
-                Err(e) if e.to_string().contains("404") => return Ok(Got::Missing),
+                Err(FetchError::Failed(m)) if m == "HTTP 404" => return Ok(Got::Missing),
                 Err(e) => return Ok(Got::Failed(format!("{}: {e}", origin.name))),
             }
         }
@@ -243,10 +254,8 @@ impl FontStore {
         for attempt in 0..2 {
             let (bytes, signature) = match self.get_pair(origin, PIN_RECORD, MAX_RECORD_BYTES, cancel)? {
                 Got::Pair(bytes, signature) => (bytes, signature),
-                Got::Missing => {
-                    report.unreachable.push(format!("{} has no signed font list", origin.name));
-                    return Ok(Outcome::Next);
-                }
+                // Nothing is published here (yet): the origin answered, so it isn't a failure.
+                Got::Missing => return Ok(Outcome::Next),
                 Got::Failed(reason) => {
                     report.unreachable.push(reason);
                     return Ok(Outcome::Next);
@@ -264,19 +273,34 @@ impl FontStore {
                 }
                 Ok(Accepted::Newer) => {
                     let Some(record) = signed.record() else { return Ok(Outcome::Next) };
-                    return match self.ensure_files(&record.value, cancel, report)? {
-                        Outcome::Done => Ok(match self.save_record(trust, &bytes, &signature, now) {
-                            // Another app saved a newer record meanwhile.
-                            Ok(_) | Err(Error::Signed(SignedError::Rollback { .. })) => Outcome::Done,
-                            Err(e) => {
-                                report.add(ProblemKind::Incomplete, format!("the new font list couldn't be saved: {e}"));
-                                Outcome::Stop
-                            }
-                        }),
-                        other => Ok(other),
+                    let outcome = self.ensure_files(&record.value, cancel, report)?;
+                    if !matches!(outcome, Outcome::Done) {
+                        return Ok(outcome);
+                    }
+                    let outcome = match self.save_record(trust, &bytes, &signature, now) {
+                        Ok(Accepted::Newer) => return Ok(Outcome::Done),
+                        Ok(_) => Outcome::Done,
+                        // Another app saved a newer record meanwhile.
+                        Err(Error::Signed(SignedError::Rollback { .. })) => Outcome::Done,
+                        Err(e) => {
+                            report.add(ProblemKind::Incomplete, format!("the new font list couldn't be saved: {e}"));
+                            Outcome::Stop
+                        }
+                    };
+                    // The files just written belong to this record, not to the one saved now:
+                    // make sure the saved record has its own.
+                    let (current, _) = self.signed_index(trust);
+                    return match current.record() {
+                        Some(saved) => match self.ensure_files(&saved.value, cancel, report)? {
+                            Outcome::Done => Ok(outcome),
+                            other => Ok(other),
+                        },
+                        None => Ok(outcome),
                     };
                 }
                 Err(e) if attempt == 0 && matches!(e, SignedError::NotSigned | SignedError::Envelope(_)) => {}
+                // A preview service that is behind is skipped quietly.
+                Err(SignedError::Rollback { .. }) if origin.service => return Ok(Outcome::Next),
                 Err(e) => {
                     report.signed(origin, &e);
                     return Ok(Outcome::Next);

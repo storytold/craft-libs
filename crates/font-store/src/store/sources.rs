@@ -252,11 +252,18 @@ impl FontStore {
         let fetched = self.fetch_builtin_set(pin.repo, pin.commit, pin.sha256, cancel)?;
         let mut parts = Vec::new();
         let mut problems = Vec::new();
+        std::fs::create_dir_all(self.dir.join(INDEX_CACHE)).map_err(io("creating the index folder"))?;
+        // Each index is saved on its own: one that can't be written is that index's problem.
+        let mut files = fetched.files.into_iter();
         for (index, problem) in fetched.parts {
-            parts.extend(index);
             problems.extend(problem);
+            let (Some(index), Some(file)) = (index, files.next()) else { continue };
+            match self.write_file(&format!("{INDEX_CACHE}/{}", file.cache_name), &file.bytes) {
+                Ok(()) => parts.push(index),
+                Err(e) => problems.push(SourceProblem { source: file.source, name: file.name, error: e.to_string(), kind: ProblemKind::Source }),
+            }
         }
-        self.write_builtin_set(&fetched.sources, &fetched.files)?;
+        self.write_file(&format!("{INDEX_CACHE}/{SOURCES_CACHE}"), &fetched.sources)?;
         for user in self.user_sources() {
             match self.fetch_user(&user, cancel) {
                 Ok(index) => parts.push(index),
@@ -281,7 +288,12 @@ impl FontStore {
         for entry in &sources.indexes {
             match self.fetch_builtin(repo, commit, entry, cancel) {
                 Ok((index, bytes)) => {
-                    set.files.push((builtin_cache_name(entry), bytes));
+                    set.files.push(BuiltinFile {
+                        cache_name: builtin_cache_name(entry),
+                        bytes,
+                        source: entry.source.clone(),
+                        name: entry.name.clone(),
+                    });
                     set.parts.push((Some(index), None));
                 }
                 Err(Error::Cancelled) => return Err(Error::Cancelled),
@@ -295,10 +307,10 @@ impl FontStore {
     }
 
     /// Saves a fetched set for [`FontStore::cached_indexes`]: the indexes, then `sources.json`.
-    pub(crate) fn write_builtin_set(&self, sources: &[u8], files: &[(String, Vec<u8>)]) -> Result<(), Error> {
+    pub(crate) fn write_builtin_set(&self, sources: &[u8], files: &[BuiltinFile]) -> Result<(), Error> {
         std::fs::create_dir_all(self.dir.join(INDEX_CACHE)).map_err(io("creating the index folder"))?;
-        for (name, bytes) in files {
-            self.write_file(&format!("{INDEX_CACHE}/{name}"), bytes)?;
+        for file in files {
+            self.write_file(&format!("{INDEX_CACHE}/{}", file.cache_name), &file.bytes)?;
         }
         self.write_file(&format!("{INDEX_CACHE}/{SOURCES_CACHE}"), sources)
     }
@@ -341,10 +353,20 @@ impl FontStore {
 pub(crate) struct BuiltinSet {
     /// `sources.json`.
     pub sources: Vec<u8>,
-    /// Each downloaded index file, by its name in the cache.
-    pub files: Vec<(String, Vec<u8>)>,
+    /// Each downloaded index file, in the order of the `Some` entries of `parts`.
+    pub files: Vec<BuiltinFile>,
     /// For each listed index, in order: the index, or why it couldn't be had.
     pub parts: Vec<(Option<Index>, Option<SourceProblem>)>,
+}
+
+/// A downloaded built-in index file.
+pub(crate) struct BuiltinFile {
+    /// Its name in the cache.
+    pub cache_name: String,
+    pub bytes: Vec<u8>,
+    /// The index's source and name, for a problem.
+    pub source: String,
+    pub name: String,
 }
 
 fn builtin_cache_name(entry: &SourceEntry) -> String {

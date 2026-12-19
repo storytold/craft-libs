@@ -52,6 +52,7 @@ const ROOT_KEY_PEM: &str = include_str!("../assets/font-index-root-slh-dsa-sha2-
 
 /// Why a signed file was refused.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum SignedError {
     /// The file or its signature is larger than its limit.
     #[error("the {what} is larger than {max} bytes")]
@@ -105,6 +106,7 @@ pub enum SignedError {
 
 /// A signature algorithm this build verifies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Algorithm {
     /// SLH-DSA-SHA2-128s (FIPS 205).
     SlhDsaSha2_128s,
@@ -244,6 +246,7 @@ fn signed_by_any(signers: &[&Signer], message: &[u8], signature: &[u8]) -> Resul
 
 /// A verified pin record.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SignedRecord {
     /// The index repository (`owner/name`).
     pub repo: String,
@@ -425,6 +428,7 @@ impl Trust {
 /// A verified file with the exact bytes it was verified from, so it can be saved and checked
 /// again.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Verified<T> {
     /// What was read from it.
     pub value: T,
@@ -436,6 +440,7 @@ pub struct Verified<T> {
 
 /// Whether a signed file replaced the accepted one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Accepted {
     /// It is newer, and is the accepted one now.
     Newer,
@@ -531,8 +536,9 @@ impl SignedIndex {
 
     /// Makes `bytes` the accepted record when a trusted signer signed it, it is for the trusted
     /// repository in a format this build reads, it is above [`SignedIndex::floor`] and at most
-    /// [`MAX_AHEAD`] ahead of `now` (Unix seconds). A record as old as the floor (the bundled
-    /// record, fetched again) changes nothing.
+    /// [`MAX_AHEAD`] ahead of `now` (Unix seconds). A record as old as the one in use (the
+    /// bundled record, fetched again) changes nothing; one exactly at a key list's `pin_floor`
+    /// is accepted.
     pub fn accept_record(&mut self, trust: &Trust, bytes: &[u8], signature: &[u8], now: u64) -> Result<Accepted, SignedError> {
         let value = trust.verify_record(bytes, signature, self.keys.as_ref().map(|k| &k.value), now)?;
         // The accepted record again has an `issued` at the floor, or below a floor raised since.
@@ -540,7 +546,10 @@ impl SignedIndex {
         if value.issued < floor {
             return Err(SignedError::Rollback { issued: value.issued, floor });
         }
-        if value.issued == floor {
+        // Only the accepted or the bundled record's own `issued` is the record in use: a record
+        // at the key list's `pin_floor` is the lowest one the list allows, so it is adopted.
+        let in_use = trust.floor.max(self.record.as_ref().map_or(0, |r| r.value.issued));
+        if value.issued == in_use {
             return Ok(Accepted::Unchanged);
         }
         self.record = Some(Verified { value, bytes: bytes.to_vec(), signature: signature.to_vec() });

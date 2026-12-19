@@ -32,6 +32,12 @@ impl FontStore {
     /// The key list and record saved in `indexes/`, verified again with `trust`, with the
     /// reason for each saved file that was dropped. Nothing is written.
     pub fn signed_index(&self, trust: &Trust) -> (SignedIndex, Vec<SignedError>) {
+        let (index, problems, _) = self.load_signed(trust);
+        (index, problems)
+    }
+
+    /// [`FontStore::signed_index`], and why the saved record in particular was dropped.
+    fn load_signed(&self, trust: &Trust) -> (SignedIndex, Vec<SignedError>, Option<SignedError>) {
         let mut problems = Vec::new();
         let mut take = |pair: ReadPair| match pair? {
             Ok(pair) => Some(pair),
@@ -41,24 +47,36 @@ impl FontStore {
             }
         };
         let keys = take(self.read_signed(KEY_LIST, MAX_KEY_LIST_BYTES));
-        let record = take(self.read_signed(PIN_RECORD, MAX_RECORD_BYTES));
+        let record = self.read_signed(PIN_RECORD, MAX_RECORD_BYTES);
+        let mut record_error = match &record {
+            Some(Err(e)) => Some(e.clone()),
+            _ => None,
+        };
+        let record = take(record);
+        let had_record = record.is_some();
         let (index, dropped) = SignedIndex::load(trust, keys, record);
+        // The record's reason, if it was dropped, comes after the key list's.
+        if had_record && index.record().is_none() {
+            record_error = dropped.last().cloned();
+        }
         problems.extend(dropped);
-        (index, problems)
+        (index, problems, record_error)
     }
 
     /// Saves `bytes` and its signature envelope `signature` as the key list when the root signed
     /// it and it is newer than the saved one (see [`SignedIndex::accept_key_list`]). A saved
     /// record the key list in force no longer trusts is removed, also when this list was saved
-    /// before.
+    /// before. A record that was dropped for another reason (a newer format, an unreadable file)
+    /// stays: the key list didn't retire it.
     pub fn save_key_list(&self, trust: &Trust, bytes: &[u8], signature: &[u8]) -> Result<Accepted, Error> {
         let _lock = self.lock()?;
-        let (mut index, _) = self.signed_index(trust);
-        let (accepted, _) = index.accept_key_list(trust, bytes, signature)?;
+        let (mut index, _, record_error) = self.load_signed(trust);
+        let (accepted, dropped) = index.accept_key_list(trust, bytes, signature)?;
         if accepted == Accepted::Newer {
             self.write_signed(KEY_LIST, bytes, signature)?;
         }
-        if index.record().is_none() {
+        let retired = dropped.or(record_error).is_some_and(|e| matches!(e, SignedError::NotSigned | SignedError::Rollback { .. }));
+        if retired {
             self.remove_signed(PIN_RECORD)?;
         }
         Ok(accepted)

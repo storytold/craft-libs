@@ -1,5 +1,3 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
 //! Following the signed records, against a local server and the fixtures `make-fixtures.sh`
 //! signed: list `a` (issued 1000) and list `b` (issued 2000).
 
@@ -246,7 +244,12 @@ fn offline_falls_back_to_the_cache() {
     let server = Server::start();
     let (dir, store) = server.store("offline");
     let trust = trust();
+    // Nothing published yet (404) is no failure.
+    let index = store.refresh_indexes(&trust, &Cancel::new()).unwrap();
+    assert!(index.problems().is_empty(), "{:?}", index.problems());
+
     // Nothing to fall back to yet.
+    server.serve(&format!("gh/{REPO}/releases/latest/download/index-pin.json"), Reply::Status(503));
     let index = store.refresh_indexes(&trust, &Cancel::new()).unwrap();
     assert_ne!(list_name(&index), "Test list a", "nothing saved yet");
     assert_eq!(kinds(&index), [ProblemKind::Unreachable]);
