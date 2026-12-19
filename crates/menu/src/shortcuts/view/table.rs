@@ -81,9 +81,13 @@ pub(crate) enum RowAct {
 }
 
 /// The lines as the table's source, keyed by position.
-struct Lines<'a>(&'a [Line]);
+struct Lines<'a>(&'a [Line], u64);
 
 impl DisplayOrder<usize> for Lines<'_> {
+    fn revision(&self) -> Option<u64> {
+        Some(self.1)
+    }
+
     fn len(&self) -> usize {
         self.0.len()
     }
@@ -339,6 +343,22 @@ pub(crate) struct RowEnv<'r> {
     /// `<dialog key>.cell`, which each command's shortcut cell is keyed under by its command's key; `None` without a
     /// dialog key.
     cells_key: Option<std::sync::Arc<str>>,
+}
+
+impl RowEnv<'_> {
+    /// Refit the columns when a binding or the recorder changes. The query stamp stays put so
+    /// the keyboard lead survives starting and ending a recording on the current row.
+    fn measure_revision(&self, rows: u64) -> u64 {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (rows, self.editable, self.cap, self.holds, self.clicks).hash(&mut hasher);
+        if let Some((target, shown)) = &self.recording {
+            std::mem::discriminant(*target).hash(&mut hasher);
+            target.command().map(|command| command.key_text()).hash(&mut hasher);
+            shown.hash(&mut hasher);
+        }
+        hasher.finish()
+    }
 }
 
 /// One row of the table: a command with its chips, or a read-only fixed row.
@@ -799,7 +819,7 @@ pub(in crate::shortcuts) fn show(ui: &mut Ui, now: f64, env: &mut Env<'_>, state
     }
     let mut selection = Selection::new(position.into_iter().collect(), position, position);
     let reveal = if state.reveal { position } else { None };
-    let source = Lines(&built.lines);
+    let source = Lines(&built.lines, row_env.measure_revision(built.revision));
     let stamp = stamp_of(&state.area, &state.query, &format!("{:?}", state.filter));
     // An app's own category with no commands of its own says so; a query or filter that left nothing says that instead.
     let empty = if built.category_empty { words.no_commands_in_this_category_yet.clone() } else { words.no_matching_commands.clone() };

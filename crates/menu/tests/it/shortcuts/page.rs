@@ -97,6 +97,31 @@ impl PageRig {
     }
 }
 
+/// One short chord used to set the column width even after its longer prompt replaced it.
+#[trial]
+fn a_filtered_shortcut_cell_gives_the_recorder_the_same_room_as_the_full_list() {
+    let width = |filtered: bool| {
+        let mut rig = PageRig::new(fixture::keymap(Platform::Windows));
+        rig.shared.borrow_mut().options.bindings_per_command = 1;
+        rig.fixture.settle();
+        if filtered {
+            rig.click("Search:");
+            rig.fixture.type_text("Loop");
+            rig.fixture.settle();
+        }
+        rig.click("Loop: L");
+        let recorder = rig.fixture.by_label("Loop: press keys").expect("the open recorder");
+        assert_eq!(rig.fixture.tree().focused_key(), recorder.node);
+        let width = recorder.rect.width();
+        rig.press(Key::M);
+        assert!(matches!(rig.edits().as_slice(), [edit] if matches!(&edit.to, BindingEdit::Set { old: Some(_), .. })));
+        width
+    };
+    let full = width(false);
+    let filtered = width(true);
+    assert!((full - filtered).abs() < 1.0, "the prompt took {full} points before filtering and {filtered} after");
+}
+
 #[trial]
 fn a_recorded_chord_is_reported_once_and_runs_no_command() {
     let save = CommandRef::from("file.save");

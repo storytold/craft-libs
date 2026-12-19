@@ -12,7 +12,7 @@ use crate::runtime::access::PopupKind;
 use crate::runtime::commands::{CommandRef, FireSource, ResolvedCommand};
 use crate::runtime::env::{EnvView, Label};
 use crate::runtime::frame;
-use crate::style::{ComponentStyle, Flags, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole};
+use crate::style::{ComponentStyle, Flags, FocusLook, IconLook, StyleCx, SurfaceLook, TextLook, TypeRole};
 use craft_behavior::{ColumnKey, Flow, IconId, Insets, Metrics, NavMove, PartKey, Proposal, Sense};
 use craft_keymap::mnemonic;
 use craft_theme::{Contrast, MenuTint, Rgba, States};
@@ -192,6 +192,9 @@ enum Mark {
 pub struct MenuItemStyle {
     #[style(surface)]
     surface: SurfaceLook,
+    // The command highlight can be as quiet as a pointer hover. Keep key focus distinct.
+    #[style(focus)]
+    focus: FocusLook,
     #[style(metrics)]
     metrics: Metrics,
     /// The label and the marks.
@@ -797,6 +800,7 @@ impl Component for MenuItem<'_> {
         let control = cx.control();
         MenuItemStyle {
             surface,
+            focus: cx.focus_look(),
             metrics: row_metrics(cx, key.compact),
             text: TextLook::new(TypeRole::Body, ink(normal)),
             icon: IconLook::new(control.icon, ink(normal)),

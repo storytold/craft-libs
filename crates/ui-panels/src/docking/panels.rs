@@ -237,6 +237,7 @@ impl HeaderPlace {
     }
 
     /// Places the host's items after the tabs, never in more than `share` of the header's line.
+    /// In a titled header, long titles elide to leave this share for the items, down to their readable least.
     pub const fn end_capped(share: f32) -> Self {
         Self::End { share, when: HeaderShare::Always }
     }

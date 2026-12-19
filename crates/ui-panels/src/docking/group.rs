@@ -1191,26 +1191,61 @@ impl<P: Clone + Hash + Send + Sync + PartialEq + Debug + 'static> Container for 
                     // The title cells keep the header's first line, centred on it, when the items take more lines.
                     let mut band = ui.available_rect_before_wrap();
                     band.max.y = band.min.y + line;
-                    // The band's ui inherits the header layout's gap.
+                    let members = self.panels.as_slice();
+                    let others = || members.iter().filter(|other| other.key != panel.key).enumerate();
+                    let tab = |member: &PanelTitle, at: usize| {
+                        let stop = if at == 0 { TitleStop::Shown { take_focus: self.take_focus } } else { TitleStop::Behind };
+                        title_tab(member, stop, SetPosition::new(at).of(members.len()), &heading_keys, &heading_words)
+                    };
+                    // A capped end region reserves its share of a crowded header for tools. Cut the title cells
+                    // inside the remaining band, keeping their full tab names and hints, and leave short titles alone.
+                    let mut crowded = false;
+                    if let HeaderPlace::End { share, when: HeaderShare::Always } = self.place
+                        && extra.is_some()
+                    {
+                        let limit = band.width() * (1.0 - share.clamp(0.0, 1.0));
+                        let width = |proposal| {
+                            let shown = tab(panel, 0).elide().measure_in(ui, proposal).x;
+                            let document = heading_document().map_or(0.0, |mut text| gap + text.measure_in(ui, proposal).x);
+                            let count = heading_count().map_or(0.0, |mut text| gap + text.measure_in(ui, Proposal::Ideal).x);
+                            shown
+                                + document
+                                + count
+                                + others().map(|(at, other)| gap + tab(other, at + 1).elide().measure_in(ui, proposal).x).sum::<f32>()
+                        };
+                        if width(Proposal::Ideal) > limit {
+                            band = craft_behavior::Flow::new(band, rtl).take_start(limit.max(width(Proposal::Min))).0;
+                            crowded = true;
+                        }
+                    }
                     ui.scope_builder(egui::UiBuilder::new().max_rect(band).layout(layout), |ui| {
-                        let (keys, words) = (self.tab_keys(), cx.words::<DockWords>());
-                        let count = self.panels.as_slice().len();
-                        let stop = TitleStop::Shown { take_focus: self.take_focus };
-                        if crate::contract::clicked(&title_tab(panel, stop, SetPosition::new(0).of(count), &keys, &words).show(ui)) {
-                            sent.push(TabEvent::Picked(panel.key));
-                        }
-                        if let Some(document) = panel.documents.iter().find(|document| document.shown) {
-                            Text::new(document.label.clone()).role(TypeRole::Title).shade(Shade::Faint).show(ui);
-                        }
-                        if let Some(count) = panel.count {
-                            let count = env.format().integer(u64::try_from(count).unwrap_or(u64::MAX));
-                            Text::new(count).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
-                        }
-                        for (at, other) in self.panels.as_slice().iter().filter(|other| other.key != panel.key).enumerate() {
-                            let tab = title_tab(other, TitleStop::Behind, SetPosition::new(at + 1).of(count), &keys, &words);
-                            if crate::contract::clicked(&tab.show(ui)) {
-                                sent.push(TabEvent::Picked(other.key));
+                        let show = |ui: &mut Ui, member, at| {
+                            let title = tab(member, at);
+                            let title = if crowded { title.elide() } else { title };
+                            crate::contract::clicked(&title.show(ui))
+                        };
+                        let mut titles = |ui: &mut Ui| {
+                            if show(ui, panel, 0) {
+                                sent.push(TabEvent::Picked(panel.key));
                             }
+                            if let Some(document) = document {
+                                let text = Text::new(document.label.clone()).role(TypeRole::Title).shade(Shade::Faint);
+                                let text = if crowded { text.elide(Elide::End) } else { text };
+                                text.show(ui);
+                            }
+                            if let Some(count) = heading_count() {
+                                count.show(ui);
+                            }
+                            for (at, other) in others() {
+                                if show(ui, other, at + 1) {
+                                    sent.push(TabEvent::Picked(other.key));
+                                }
+                            }
+                        };
+                        if crowded {
+                            Row::new().gap(Gap::Item).fill_width().show(ui, |ui, _| titles(ui));
+                        } else {
+                            titles(ui);
                         }
                     });
                 }
@@ -1623,6 +1658,9 @@ enum TitleStop {
 struct TitleTabStyle {
     #[style(metrics)]
     metrics: Metrics,
+    /// The shown tab is the keyboard stop when cycling between panels.
+    #[style(focus)]
+    focus: FocusLook,
     shown: StyleColor,
     other: StyleColor,
 }
@@ -1666,7 +1704,7 @@ impl Component for TitleTab {
 
     fn style(cx: &StyleCx<'_>, _: TitleTabStyleKey) -> TitleTabStyle {
         let text = &cx.tokens.color.text;
-        TitleTabStyle { metrics: Metrics::new(), shown: cx.color(text.normal), other: cx.color(text.muted) }
+        TitleTabStyle { metrics: Metrics::new(), focus: cx.focus_look(), shown: cx.color(text.normal), other: cx.color(text.muted) }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
