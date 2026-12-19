@@ -52,7 +52,8 @@ pub(crate) fn is_correct(script: &Script, d: &AffixDict, word: &str, opts: &crat
 /// grammar check reports the parts ([`Rules::in_parts`]) and the word should not be marked twice.
 /// It is tried as typed first, so a word added to the user dictionary (or ignored) typed in parts
 /// still matches. Each part of a hyphenated word may match either way on its own, unless the
-/// dictionary forbids the whole word, as typed or fixed.
+/// dictionary forbids the whole word, as typed or fixed; a part with punctuation trimming would
+/// remove (`घर-'शहर`) is looked up as typed, as [`is_correct`] looks up the parts.
 pub(crate) fn is_correct_in_parts(
     script: &Script,
     sequences: crate::vowel_letters::Sequences,
@@ -67,7 +68,15 @@ pub(crate) fn is_correct_in_parts(
     }
     let w = trimmed(script, word);
     let whole_forbidden = forbidden(d, w) || fixed.as_deref().is_some_and(|f| forbidden(d, trimmed(script, f)));
-    w.contains('-') && !whole_forbidden && w.split('-').all(|part| is_correct_in_parts(script, sequences, d, part, opts))
+    w.contains('-')
+        && !whole_forbidden
+        && w.split('-').all(|part| {
+            if trimmed(script, part) == part {
+                is_correct_in_parts(script, sequences, d, part, opts)
+            } else {
+                part.chars().count() <= 1 || !part.chars().any(script.in_words) || known(script, d, part, true)
+            }
+        })
 }
 
 /// `word` without the punctuation around it that [`is_correct`] does not spell (quotes, and
