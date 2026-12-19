@@ -28,6 +28,7 @@ pub mod exif_color;
 pub mod exr_stream;
 mod fidelity;
 mod format;
+pub mod glowicons;
 mod image;
 mod inspection;
 pub mod jp2_probe;

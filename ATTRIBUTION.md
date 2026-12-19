@@ -1,5 +1,11 @@
 # Attribution
 
+## Indexed ColorIcon test data
+
+The inline data in `crates/image-codecs/src/glowicons/tests.rs` consists of original
+synthetic DiskObject and IFF records made for the reader tests by the
+contributors. MIT OR Apache-2.0. No external artwork.
+
 ## Vendored bzip2 decoder
 
 `vendor/bzip2-rs` contains the production Rust modules and licence texts of
