@@ -8,6 +8,10 @@ use super::{
 /// Open elements kept at most (deeper start tags are ignored).
 const MAX_STACK: usize = 256;
 
+/// The start indent a `dd` gives its definition when its CSS states no left margin, points: HTML's
+/// 40 CSS pixels, as Word imports it.
+const DD_INDENT: f32 = 36.0;
+
 // ---------------------------------------------------------------------------------------------
 // Builder
 
@@ -626,6 +630,10 @@ impl<'r> Builder<'r> {
             let mut li_at: Option<usize> = None;
             let mut lists = 0usize;
             let mut spaced = false;
+            // The start indent of the open `dd`s (they nest), and whether the paragraph's own
+            // block is one of them.
+            let mut dd_start: Option<f32> = None;
+            let mut own_dd = false;
             // A page's first span stating margins (see below).
             let span = self
                 .stack
@@ -664,12 +672,17 @@ impl<'r> Builder<'r> {
                     }
                     _ => {}
                 }
+                if e.name == "dd" && e.kind == ElKind::Block {
+                    // A margin the `dd` states replaces the default indent, not the one around it.
+                    dd_start = Some(dd_start.unwrap_or(0.0) + e.spacing.left.unwrap_or(DD_INDENT));
+                }
                 if p.align.is_none() && e.align.is_some() && e.kind != ElKind::Inline {
                     p.align = e.align;
                 }
                 // Margins belong to the paragraph's own block, not to those around it.
                 if !spaced && e.kind != ElKind::Inline {
                     p.spacing = e.spacing;
+                    own_dd = e.name == "dd";
                     if self.page {
                         // Word opens a page's paragraphs with single lines; a margin a span
                         // states replaces the one its paragraph states, and one the paragraph
@@ -684,6 +697,14 @@ impl<'r> Builder<'r> {
                     }
                     spaced = true;
                 }
+            }
+            // A definition starts in from its term; the indent is the start side's, so it
+            // follows the paragraph's direction. A list paragraph (an open list and item, as
+            // below) keeps its own level indents; text straight in a list without an item is not
+            // one, so it takes the definition's indent.
+            if let Some(dd) = dd_start.filter(|_| list_level.is_none() || li_at.is_none()) {
+                let own = if own_dd { 0.0 } else { p.spacing.left.unwrap_or(0.0) };
+                p.spacing.left = Some((own + dd).clamp(-1584.0, 1584.0));
             }
             // Page text without a block of its own (straight in a cell) is single-spaced too.
             if self.page && !spaced {
