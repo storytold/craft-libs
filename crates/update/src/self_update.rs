@@ -26,7 +26,7 @@ use crate::PackageKind;
 use crate::app::App;
 use crate::platform::{Platform, pick_asset};
 use crate::protocol::JobPhase;
-use crate::release::Release;
+use crate::release::{Asset, Release};
 use crate::version::{self, Version};
 #[cfg(target_os = "macos")]
 use crate::{InstallSource, Installed};
@@ -188,6 +188,99 @@ pub fn prepare_update(
     prepare_update_with_options(app, install, release, platform, http, paths, stop, phase, last, running_version, UpdateOptions::default())
 }
 
+/// Tries an update without installing it: makes the checks [`prepare_update`] makes up to the end
+/// of the download, downloads the release's file and verifies it. The installed app, the update
+/// records and a download kept for a real update are left alone, and the file this downloads is
+/// deleted before it returns.
+///
+/// `Ok` means a real update would get as far as installing the file. Nothing after that is tried:
+/// not unpacking it, a permission prompt, or whether the app's folder can be written to. `paths`
+/// must be the app's own folders, as for a real update: Windows refuses others.
+#[allow(clippy::too_many_arguments)]
+pub fn dry_run_update(
+    app: &App,
+    install: &Install,
+    release: &Release,
+    platform: Platform,
+    http: &Http,
+    paths: &Paths,
+    stop: &Stop,
+    phase: &mut dyn FnMut(JobPhase),
+    running_version: Option<&str>,
+) -> Result<(), String> {
+    let asset = checked_asset(app, install, release, platform, paths, running_version)?;
+    if !can_replace(install) {
+        return Err(cannot_update_itself(app));
+    }
+    // Its own folder, so a download a real update keeps or resumes is neither used nor removed.
+    let folder = || -> std::io::Result<tempfile::TempDir> {
+        std::fs::create_dir_all(&paths.cache)?;
+        tempfile::Builder::new().prefix("update-dry-run-").tempdir_in(&paths.cache)
+    };
+    let folder = folder().map_err(|e| format!("couldn't create a folder in {} ({e})", paths.cache.display()))?;
+    let scratch = Paths::under(folder.path());
+    let mut job = Job { http, paths: &scratch, stop, phase, install_locations: &Default::default(), replace: false };
+    let file = install::download(release, &asset, &mut job)?;
+    #[cfg(windows)]
+    windows_check_download(app, install, &file)?;
+    #[cfg(not(windows))]
+    let _ = file;
+    folder.close().map_err(|e| format!("couldn't remove the downloaded file ({e})"))
+}
+
+/// The file of `release` that updates `install`, after every check that comes before the download.
+fn checked_asset(
+    app: &App,
+    install: &Install,
+    release: &Release,
+    platform: Platform,
+    paths: &Paths,
+    running_version: Option<&str>,
+) -> Result<Asset, String> {
+    let cur_v = running_version.and_then(|v| current_version(app, v));
+    if let (Some(rel_v), Some(cur_v)) = (release.version.as_ref(), cur_v.as_ref())
+        && !version::offers_update(rel_v, cur_v)
+    {
+        // Compare the effective version: an explicit pretend version also exercises installation.
+        // Without that opt-in, a build from source requires a strictly higher release.
+        return Err(format!("{} {} is not newer than currently running version {}", app.name, release.version_label(), cur_v));
+    }
+    let (asset, _) = pick_asset(release, &[app.id], platform, &[install.kind()])
+        .ok_or_else(|| format!("{} {} has no {} for {}", app.name, release.version_label(), install.kind().label(), platform.label()))?;
+    crate::install::bind_artifact_version(app, release, asset)?;
+    crate::install::check_download_link(app, release, asset)?;
+    // Nothing is downloaded for a copy that can't install it.
+    #[cfg(windows)]
+    windows_precheck(app, install, paths)?;
+    #[cfg(not(windows))]
+    let _ = paths;
+    Ok(asset.clone())
+}
+
+/// Whether this system can replace a copy installed this way.
+fn can_replace(install: &Install) -> bool {
+    match install {
+        #[cfg(target_os = "macos")]
+        Install::MacApp(_) => true,
+        #[cfg(target_os = "linux")]
+        Install::AppImage(_) | Install::Package(..) => true,
+        #[cfg(target_os = "linux")]
+        Install::Flatpak => flatpak_level().is_some(),
+        #[cfg(windows)]
+        Install::Msi(_) => true,
+        #[cfg(windows)]
+        Install::Portable(exe) | Install::Standalone(exe) => exe.parent().is_some(),
+        #[cfg(unix)]
+        Install::Standalone(_) => true,
+        #[allow(unreachable_patterns)]
+        _ => false,
+    }
+}
+
+fn cannot_update_itself(app: &App) -> String {
+    format!("this copy of {} can't update itself; download the new version instead", app.name)
+}
+
 /// Like [`prepare_update`], with an explicit choice of Windows Installer progress UI.
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_update_with_options(
@@ -206,22 +299,7 @@ pub fn prepare_update_with_options(
     // The option only changes Windows MSI helpers.
     #[cfg(not(windows))]
     let _ = options;
-    let cur_v = running_version.and_then(|v| current_version(app, v));
-    if let (Some(rel_v), Some(cur_v)) = (release.version.as_ref(), cur_v.as_ref())
-        && !version::offers_update(rel_v, cur_v)
-    {
-        // Compare the effective version: an explicit pretend version also exercises installation.
-        // Without that opt-in, a build from source requires a strictly higher release.
-        return Err(format!("{} {} is not newer than currently running version {}", app.name, release.version_label(), cur_v));
-    }
-    let (asset, _) = pick_asset(release, &[app.id], platform, &[install.kind()])
-        .ok_or_else(|| format!("{} {} has no {} for {}", app.name, release.version_label(), install.kind().label(), platform.label()))?;
-    let asset = asset.clone();
-    crate::install::bind_artifact_version(app, release, &asset)?;
-    crate::install::check_download_link(app, release, &asset)?;
-    // Nothing is downloaded for a copy that can't install it.
-    #[cfg(windows)]
-    windows_precheck(app, install, paths)?;
+    let asset = checked_asset(app, install, release, platform, paths, running_version)?;
     let mut job = Job { http, paths, stop, phase, install_locations: &Default::default(), replace: false };
     #[cfg(not(windows))]
     let recorded = keep_download(paths, &asset);
@@ -278,7 +356,7 @@ pub fn prepare_update_with_options(
                     Some(FlatpakLevel::User) => false,
                     // Re-read rather than trusting a stale guess: `--user` on a system copy
                     // would install a second one beside it.
-                    None => return Err(format!("this copy of {} can't update itself; download the new version instead", app.name)),
+                    None => return Err(cannot_update_itself(app)),
                 };
                 let result = install::linux::update_flatpak_bundle(&file, &app.bundle_id(), system, stop, phase);
                 after_install(paths, &file, recorded, &result);
@@ -307,7 +385,7 @@ pub fn prepare_update_with_options(
             #[allow(unreachable_patterns)]
             _ => {
                 let _ = (pid, &file);
-                Err(format!("this copy of {} can't update itself; download the new version instead", app.name))
+                Err(cannot_update_itself(app))
             }
         }
     })();
