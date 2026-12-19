@@ -364,6 +364,12 @@ struct Kept<S>(S);
 pub(crate) struct DocumentFaces;
 
 impl DocumentFaces {
+    /// Permit a retry of a failed load. A pending job or a ready face keeps its registration.
+    pub(crate) fn retry_failed(ctx: &Context, key: &str) {
+        let name = Kind::Alone.family_name(key);
+        memory::with::<Registry, _>(ctx, |registry| registry.failed.remove(&name));
+    }
+
     /// The face registered under `key` as a family of its own. The load `job()` makes reads it from a font catalog:
     /// `job` is called only for a key the registry does not know, and its load runs as a job, once per key while the
     /// face is kept; the face is ready from the pass after the job ends. A load that returns `None`, bytes egui cannot
@@ -375,7 +381,12 @@ impl DocumentFaces {
     {
         let name = Kind::Alone.family_name(key);
         match Self::known(ctx, &name) {
-            Known::Failed => FaceState::Unavailable,
+            Known::Failed => {
+                // A catalog rescan can make this key retryable without changing the view's
+                // props. Recheck on the next pass, without scheduling a repaint or a load.
+                frame::note_unsettled(ctx);
+                FaceState::Unavailable
+            }
             Known::Ready => Self::ready(ctx, &name),
             Known::Loading => {
                 // The asking view runs again in the next pass (its replay would hold the loading state) and keeps the

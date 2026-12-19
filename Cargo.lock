@@ -2972,6 +2972,7 @@ dependencies = [
  "serde",
  "serde_json",
  "skrifa 0.47.0",
+ "tempfile",
  "write-fonts 0.54.1",
 ]
 
