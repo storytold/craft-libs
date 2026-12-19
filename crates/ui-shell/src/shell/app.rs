@@ -397,7 +397,13 @@ pub fn restore_position_with_defaults(window: &winit::window::Window, placement:
     }
     let listed = embed::window_monitors(window);
     let monitors = craft_window::system::ListingWindows::new(move || listed.clone()).monitors();
-    let placement = craft_behavior::placement::place(Some(placement), &monitors, None, defaults);
+    // On macOS the listed monitors share one scale and their positions are in pixels at it; a position saved on a
+    // display of another scale is taken to that scale first, or the two pixel spaces are compared directly.
+    let saved = match monitors.first() {
+        Some(monitor) if matches!(craft_host::target::Os::current(), craft_host::target::Os::Mac) => placement.at_scale(monitor.scale),
+        _ => placement.clone(),
+    };
+    let placement = craft_behavior::placement::place(Some(&saved), &monitors, None, defaults);
     match placement.outer_position(craft_host::target::Os::current()) {
         Some(OuterPosition::Points([x, y])) => window.set_outer_position(LogicalPosition::new(x, y)),
         Some(OuterPosition::Pixels([x, y])) => window.set_outer_position(PhysicalPosition::new(x, y)),
