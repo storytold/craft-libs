@@ -1,5 +1,14 @@
 # Attribution
 
+## Sliced HAM controls
+
+`sliced_image` in `crates/image-codecs/src/codecs/iff.rs` generates
+original two-row HAM6 tests from hand-written bitplanes and palette words.
+The PhotoCraft historical image recovery project made them with OpenAI Codex
+assistance under MIT OR Apache-2.0. The layout follows the
+[SHAM chunk description](https://fileformats.org/image/retro/lbm/ilbm/chunks/#sham)
+and the [ILBM HAM specification](https://wiki.amigaos.net/wiki/ILBM_IFF_Interleaved_Bitmap).
+
 ## Vendored bzip2 decoder
 
 `vendor/bzip2-rs` contains the production Rust modules and licence texts of
