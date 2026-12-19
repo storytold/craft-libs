@@ -159,6 +159,7 @@ impl Submission {
                 return true;
             }
             State::Cancelled => return true,
+            // A job being sent keeps every copy: shutdown cancels this way too.
             State::Finished | State::Sending(_) => return false,
             State::Running(input) => {
                 if input.write_all(b"cancel\n").and_then(|_| input.flush()).is_err() {
@@ -172,6 +173,16 @@ impl Submission {
             .wait_timeout_while(state, Duration::from_secs(1), |s| matches!(s, State::Running(_)))
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         matches!(*state, State::Cancelled)
+    }
+
+    /// A user's cancel of a job being sent: the helper completes the copy under way and sends no
+    /// further one (collated copies a driver takes one job each). Asked only after [`Self::cancel`]
+    /// answered `false`, never at shutdown. A broken pipe means the helper has finished.
+    pub(crate) fn stop_sending(&self) {
+        let mut state = self.state();
+        if let State::Running(input) | State::Sending(input) = &mut *state {
+            let _ = input.write_all(b"stop\n").and_then(|_| input.flush());
+        }
     }
 
     /// Submit through this executable's private helper mode and await its final receipt.
@@ -410,7 +421,9 @@ pub(crate) fn remove_inputs(directory: &Path) -> Result<(), String> {
 
 /// The child side: load and erase the private inputs before driver work, while an independent
 /// listener can cancel. `cancel_request` cancels the token and answers whether it was still
-/// cancellable; `submit` is the driver.
+/// cancellable; `submit` is the driver. A `stop` from the parent (a user's cancel) also stops a
+/// job being sent before its next copy ([`crate::Cancel::cancel`]); a `cancel` (which shutdown
+/// sends too) goes through `cancel_request`.
 pub(crate) fn helper(
     directory: &Path,
     cancel_request: impl Fn(&crate::Cancel) -> bool + Send + 'static,
@@ -428,8 +441,9 @@ pub(crate) fn helper(
         .spawn(move || {
             loop {
                 match line(&mut input) {
-                    Ok(Some(command)) if command == "cancel" => {
-                        if cancel_request(&listener) {
+                    Ok(Some(command)) if command == "cancel" || command == "stop" => {
+                        let cancelled = if command == "stop" { listener.cancel() } else { cancel_request(&listener) };
+                        if cancelled {
                             let _ = emit(&Event::Cancelled);
                             std::process::exit(0);
                         }
@@ -441,8 +455,9 @@ pub(crate) fn helper(
                 }
             }
             // If the parent disappears, never leave a waiting driver process behind. Sending
-            // jobs finish normally so the OS gets their pages even if the UI has gone away.
-            if cancel_request(&listener) {
+            // jobs finish normally, every copy of them, so the OS gets their pages even if the UI
+            // has gone away: only a job with nothing sent is cancelled here.
+            if listener.cancel_unsent() {
                 std::process::exit(0);
             }
         })
@@ -458,6 +473,13 @@ pub(crate) fn helper(
     emit(&Event::Done(result)).map_err(Failure::unknown)
 }
 
+/// The production helper's answer to the parent's `cancel`: only a job with nothing sent is
+/// cancelled. Shutdown sends `cancel` too, so a job being sent keeps every copy; a user's
+/// cancel follows it with `stop` ([`Submission::stop_sending`]).
+pub(crate) fn cancel_request(token: &crate::Cancel) -> bool {
+    token.cancel_unsent()
+}
+
 /// Runs the print helper when the process was started with `--craft-print-helper`: the app's
 /// `main` calls it first and exits with the code when it answers `Some`. The helper's reply lines
 /// start `CRAFT_PRINT:`. It reads only its first argument, so it runs before logging or GUI
@@ -470,7 +492,7 @@ pub fn helper_main() -> Option<i32> {
     }
     let result = args.next().ok_or_else(|| Failure::not_submitted("print helper directory missing")).and_then(|dir| {
         let progress = args.next().as_deref() == Some(std::ffi::OsStr::new("--sheet-progress"));
-        helper(Path::new(&dir), crate::Cancel::cancel, |pdf, job, cancel, observe| {
+        helper(Path::new(&dir), cancel_request, |pdf, job, cancel, observe| {
             let mut report: fn(usize, usize) = if progress { report_sheets } else { |_, _| {} };
             crate::windows::submit_observing(pdf, job, None, &mut report, cancel, observe)
         })
