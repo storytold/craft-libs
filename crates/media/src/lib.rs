@@ -20,6 +20,9 @@
 //!   the time order muxers take.
 //! - `timing` (no feature): back-to-back audio packet start positions from coarse container
 //!   timestamps.
+//! - `output_name` (no feature; collision checks native): export file name templates
+//!   (`{project}`, `{seq}`, `{res}`, `{fps}`, `{codec}`, `{date}`, `{time}`, `{counter}`) rendered
+//!   into one sanitized file name that cannot escape its directory.
 //! - [`Container`] and [`CodecId`] (no feature): the identifiers the codec crates report a file's
 //!   container and codec with.
 //! - `FileReader` (native): a pooled file `ByteSource` so many clips can be open without holding a
@@ -49,6 +52,7 @@ pub mod mpegts;
 pub mod mxf;
 #[cfg(feature = "ogg")]
 pub mod ogg;
+pub mod output_name;
 pub mod source;
 pub mod timing;
 #[cfg(feature = "vmd")]
