@@ -5,7 +5,7 @@
 use std::error::Error;
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{Read, Write as _};
+use std::io::{self, Read, Write as _};
 use std::path::Path;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -146,6 +146,14 @@ fn svg(p: &Picture) -> Result<String> {
     Ok(out)
 }
 
+fn write_new(output: &Path, write: impl FnOnce(File) -> io::Result<()>) -> io::Result<()> {
+    let file = File::create_new(output)?;
+    // The writer closes our new file before cleanup. Keep the original write error.
+    write(file).inspect_err(|_| {
+        let _ = std::fs::remove_file(output);
+    })
+}
+
 fn convert(input: &Path, output: &Path) -> Result<()> {
     let mut bytes = Vec::new();
     File::open(input)?.take(INPUT_LIMIT + 1).read_to_end(&mut bytes)?;
@@ -154,7 +162,7 @@ fn convert(input: &Path, output: &Path) -> Result<()> {
     }
     let picture = parse_pict(&bytes)?;
     let document = svg(&picture)?;
-    File::create_new(output)?.write_all(document.as_bytes())?;
+    write_new(output, |mut file| file.write_all(document.as_bytes()))?;
     if picture.items.iter().any(|item| matches!(item, Item::Bitmap { .. })) {
         eprintln!("Bitmap layers use QuickDraw display colors. Original indices and any extra component such as alpha may be lost.");
     }
@@ -172,6 +180,21 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
     use craft_metafile::LineStyle;
+
+    #[test]
+    fn failed_write_allows_retry_without_overwriting_an_existing_drawing() -> io::Result<()> {
+        let output = std::env::temp_dir().join(format!("pict-to-svg-{}.svg", std::process::id()));
+        let failure = write_new(&output, |mut file| {
+            file.write_all(b"<svg")?;
+            Err(io::ErrorKind::StorageFull.into())
+        });
+        assert_eq!(failure.unwrap_err().kind(), io::ErrorKind::StorageFull);
+        write_new(&output, |mut file| file.write_all(b"<svg/>"))?;
+        let retry = write_new(&output, |mut file| file.write_all(b"other"));
+        assert_eq!(retry.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&output)?, b"<svg/>");
+        std::fs::remove_file(output)
+    }
 
     // An 8 x 2 monochrome bitmap with a small rectangle painted over it.
     fn marked_bitmap(v2: bool) -> Vec<u8> {
