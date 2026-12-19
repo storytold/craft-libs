@@ -549,7 +549,7 @@ impl BodyHooks<'_> {
                         let shown = MemoryStage::peek::<Vec<Label>>(&ctx, sub(id, "footer labels"));
                         if shown == labels { labels } else { labels.into_iter().chain(shown).collect() }
                     },
-                    key: self.measure_key(at.env, at.width, &ctx, id),
+                    key: self.measure_key(at.env, at.width.filter(|width| !width.is_nan()), &ctx, id),
                     room: self.room,
                     screen: ctx.content_rect().size(),
                     frame,
@@ -1454,6 +1454,12 @@ impl BodyHooks<'_> {
             // Not the cursor: in a right-to-left layout it extends to -inf along the line.
             ShowAt::Flow => at.ui.available_rect_before_wrap(),
         };
+        // A nested preset browser can receive an undefined width during a
+        // resize measurement. Use its parent allocation for this sweep.
+        if self.room.x.is_nan() {
+            let width = available.width();
+            self.room.x = if width.is_finite() { width.max(0.0) } else { crate::contract::MAX_EXTENT };
+        }
         let origin = available.min;
         // The measuring rect starts at the room's start edge, where the real run places the container: in a
         // right-to-left layout that is the right edge, and the rect ends there. Along an axis with no room limit it
@@ -2761,7 +2767,17 @@ impl BodyHooks<'_> {
         let tolerance = measure_tolerance(crate::runtime::egui::scale::pixels_per_point(&ctx));
         // A record a run of this pass left serves as before; a kept one serves only while the inputs it was measured
         // under hold.
-        let key = self.measure_key(at.env, at.width, &ctx, id);
+        // Normalize the room before comparing cached measurements or creating
+        // the sizing UI. An unbounded parent still needs a finite fallback.
+        if self.room.x.is_nan() {
+            let width = match at.at {
+                ShowAt::Rect(rect) => rect.width(),
+                ShowAt::Flow => at.ui.available_rect_before_wrap().width(),
+            };
+            self.room.x = if width.is_finite() { width.max(0.0) } else { crate::contract::MAX_EXTENT };
+        }
+        self.view_room = self.view_room.filter(|width| !width.is_nan());
+        let key = self.measure_key(at.env, at.width.filter(|width| !width.is_nan()), &ctx, id);
         // In its column's second sweep a held container measures across the column: its first-sweep record is
         // content-sized.
         let reused = ((self.reuse || at.ui.is_sizing_pass()) && !(self.across && at.ui.is_sizing_pass()))
