@@ -29,6 +29,9 @@ enum Emph {
     Em,
     Strong,
     Strike,
+    Sup,
+    Sub,
+    Mark,
 }
 
 enum Node {
@@ -333,7 +336,7 @@ fn tokenize(s: &str, base: &Fmt, depth: usize, refs: &Refs) -> Vec<Node> {
                 i = end;
                 text_start = i;
             }
-            b'*' | b'_' | b'~' => {
+            b'*' | b'_' | b'~' | b'^' | b'=' => {
                 flush!();
                 let ch = c as char;
                 let n = b.get(i..).map(|r| r.iter().take_while(|x| **x == c).count()).unwrap_or(1);
@@ -343,7 +346,9 @@ fn tokenize(s: &str, base: &Fmt, depth: usize, refs: &Refs) -> Vec<Node> {
                 let rf = !before.is_whitespace() && (!is_punct(before) || after.is_whitespace() || is_punct(after));
                 let (open, close) = match ch {
                     '_' => (lf && (!rf || is_punct(before)), rf && (!lf || is_punct(after))),
-                    '~' if n != 2 => (false, false),
+                    '~' if n > 2 => (false, false),
+                    '^' if n != 1 => (false, false),
+                    '=' if n != 2 => (false, false),
                     _ => (lf, rf),
                 };
                 if open || close {
@@ -501,7 +506,9 @@ fn emph_index(ch: char) -> usize {
     match ch {
         '*' => 0,
         '_' => 1,
-        _ => 2,
+        '~' => 2,
+        '^' => 3,
+        _ => 4,
     }
 }
 
@@ -509,17 +516,28 @@ fn literal_format<'a>(nodes: impl Iterator<Item = &'a Node>) -> Fmt {
     nodes
         .inspect(|_| work(1))
         .find_map(|node| match node {
-            Node::Text(_, f) => Some(Fmt { bold: false, italic: false, strike: false, ..f.clone() }),
+            Node::Text(_, f) => Some(Fmt { bold: false, italic: false, strike: false, sup: false, sub: false, background: None, ..f.clone() }),
             _ => None,
         })
         .unwrap_or_default()
+}
+
+fn delim_kind(ch: char, oleft: usize, cleft: usize) -> (usize, Emph) {
+    match ch {
+        '^' => (1, Emph::Sup),
+        '=' => (2, Emph::Mark),
+        '~' if cleft == 1 => (1, Emph::Sub),
+        '~' => (2, Emph::Strike),
+        _ if oleft >= 2 && cleft >= 2 => (2, Emph::Strong),
+        _ => (1, Emph::Em),
+    }
 }
 
 /// The CommonMark "process emphasis" pass over the delimiter runs, then flattening into spans.
 fn emit(mut nodes: Vec<Node>) -> Vec<Inline> {
     // Delimiter stack of node indexes; bottoms per (char, closer length % 3, closer can open).
     let mut stack: Vec<usize> = Vec::new();
-    let mut bottom = [[[None::<usize>; 2]; 3]; 3];
+    let mut bottom = [[[None::<usize>; 2]; 3]; 5];
     for c in 0..nodes.len() {
         let (ch, corig, copen, cclose) = match nodes.get(c) {
             Some(Node::Delim { ch, orig, open, close, .. }) => (*ch, *orig, *open, *close),
@@ -545,7 +563,10 @@ fn emit(mut nodes: Vec<Node>) -> Vec<Inline> {
                         if *och != ch || !*oopen || *oleft == 0 {
                             continue;
                         }
-                        if ch == '~' && (*oleft < 2 || cleft < 2) {
+                        if ch == '~' && ((*oleft == 1 && cleft != 1) || (*oleft >= 2 && cleft < 2)) {
+                            continue;
+                        }
+                        if ch == '=' && (*oleft < 2 || cleft < 2) {
                             continue;
                         }
                         let odd = (*oclose || copen) && (oorig + corig) % 3 == 0 && !(oorig % 3 == 0 && corig % 3 == 0);
@@ -562,13 +583,7 @@ fn emit(mut nodes: Vec<Node>) -> Vec<Inline> {
                     }
                     break;
                 };
-                let (used, kind) = if ch == '~' {
-                    (2, Emph::Strike)
-                } else if oleft >= 2 && cleft >= 2 {
-                    (2, Emph::Strong)
-                } else {
-                    (1, Emph::Em)
-                };
+                let (used, kind) = delim_kind(ch, oleft, cleft);
                 if let Some(Node::Delim { left, opens, .. }) = nodes.get_mut(o) {
                     *left -= used;
                     opens.push(kind);
@@ -594,8 +609,8 @@ fn emit(mut nodes: Vec<Node>) -> Vec<Inline> {
     }
     // Flatten.
     let mut out: Vec<Inline> = Vec::new();
-    let (mut em, mut strong, mut strike) = (0usize, 0usize, 0usize);
-    let push = |out: &mut Vec<Inline>, t: &str, f: &Fmt, em: usize, strong: usize, strike: usize| {
+    let (mut em, mut strong, mut strike, mut sup, mut sub, mut mark) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    let push = |out: &mut Vec<Inline>, t: &str, f: &Fmt, em: usize, strong: usize, strike: usize, sup: usize, sub: usize, mark: usize| {
         if t.is_empty() {
             return;
         }
@@ -603,6 +618,11 @@ fn emit(mut nodes: Vec<Node>) -> Vec<Inline> {
         f.italic |= em > 0;
         f.bold |= strong > 0;
         f.strike |= strike > 0;
+        f.sup |= sup > 0;
+        f.sub |= sub > 0;
+        if mark > 0 && f.background.is_none() {
+            f.background = Some(craft_wordmodel::Rgb(255, 255, 0));
+        }
         if let Some(Inline::Text(pt, pf)) = out.last_mut()
             && *pf == f
         {
@@ -618,10 +638,10 @@ fn emit(mut nodes: Vec<Node>) -> Vec<Inline> {
     for n in &nodes {
         match n {
             Node::Text(t, f) => {
-                push(&mut out, t, f, em, strong, strike);
+                push(&mut out, t, f, em, strong, strike, sup, sub, mark);
                 last_text = Some(n);
             }
-            Node::Inl(Inline::Text(t, f)) => push(&mut out, t, f, em, strong, strike),
+            Node::Inl(Inline::Text(t, f)) => push(&mut out, t, f, em, strong, strike, sup, sub, mark),
             Node::Inl(other) => out.push(other.clone()),
             Node::Delim { ch, left, opens, closes, .. } => {
                 for e in closes {
@@ -629,18 +649,24 @@ fn emit(mut nodes: Vec<Node>) -> Vec<Inline> {
                         Emph::Em => em = em.saturating_sub(1),
                         Emph::Strong => strong = strong.saturating_sub(1),
                         Emph::Strike => strike = strike.saturating_sub(1),
+                        Emph::Sup => sup = sup.saturating_sub(1),
+                        Emph::Sub => sub = sub.saturating_sub(1),
+                        Emph::Mark => mark = mark.saturating_sub(1),
                     }
                 }
                 if *left > 0 {
                     let lit: String = std::iter::repeat_n(*ch, *left).collect();
                     let f = literal_format(last_text.into_iter());
-                    push(&mut out, &lit, &f, em, strong, strike);
+                    push(&mut out, &lit, &f, em, strong, strike, sup, sub, mark);
                 }
                 for e in opens {
                     match e {
                         Emph::Em => em += 1,
                         Emph::Strong => strong += 1,
                         Emph::Strike => strike += 1,
+                        Emph::Sup => sup += 1,
+                        Emph::Sub => sub += 1,
+                        Emph::Mark => mark += 1,
                     }
                 }
             }
