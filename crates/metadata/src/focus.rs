@@ -165,17 +165,22 @@ const DEFAULT_SIDE: f64 = 0.03;
 /// The focus point a file's maker note records, or `None` (see the module notes for when).
 /// `data` is the TIFF stream the maker note's offsets refer to (a whole raw, or an Exif block).
 pub fn read(data: &[u8], tiff: &Tiff, make: Option<&str>, model: Option<&str>, orientation: Option<Orientation>) -> Option<FocusPoint> {
-    let make = make?;
-    if !make.to_ascii_uppercase().starts_with("SONY") || !SONY_MODELS.contains(&model?.trim()) {
+    if !SONY_MODELS.contains(&model?.trim()) {
+        return None;
+    }
+    let mn = sony_maker_note(data, tiff, make?)?;
+    sony(&mn.ifd, mn.order, orientation.unwrap_or_default())
+}
+
+/// The maker note of a file whose Exif Make is Sony's, parsed: header-less in ARWs, after the `SONY DSC`
+/// header in JPEGs and HEIFs. `None` for another maker or a note of another layout.
+pub(crate) fn sony_maker_note(data: &[u8], tiff: &Tiff, make: &str) -> Option<makernote::MakerNote> {
+    if !make.to_ascii_uppercase().starts_with("SONY") {
         return None;
     }
     let e = tiff.exif()?.get(t::MAKER_NOTE)?;
     let mn = makernote::parse_makernote(data, e.offset, e.count() as u64, tiff.order, make)?;
-    // ARWs from these bodies carry a header-less IFD; their JPEGs the `SONY DSC` header
-    if !matches!(mn.kind, makernote::MakerNoteKind::Sony | makernote::MakerNoteKind::Plain) {
-        return None;
-    }
-    sony(&mn.ifd, mn.order, orientation.unwrap_or_default())
+    matches!(mn.kind, makernote::MakerNoteKind::Sony | makernote::MakerNoteKind::Plain).then_some(mn)
 }
 
 fn byte(ifd: &Ifd, tag: u16) -> Option<u8> {
