@@ -97,6 +97,10 @@ pub struct Sheet {
     pub rows: BTreeMap<u32, Row>,
     /// The default row height in twips, when the sheet sets one.
     pub default_row_height: Option<u16>,
+    /// The default column width in 1/256 of a character, as [`Column::width`] counts: the sheet's StandardWidth, else its
+    /// DefColWidth (whole characters) with the cell padding Excel adds. `None` when the sheet states none: neither record,
+    /// or a DefColWidth of Excel's own 8 characters.
+    pub default_col_width: Option<u16>,
     /// `None` when the sheet has no usable Window2 record.
     pub view: Option<View>,
     pub calc: Calc,
