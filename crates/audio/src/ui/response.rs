@@ -771,7 +771,7 @@ impl<'a> PlotHandle<'a> {
 
     /// Scrubs the width to the pointer's `y`: begins its gesture from its value now on the first call of a drag, then
     /// scales it by the travel since, writing each change through its binding.
-    fn scrub_width(&mut self, cx: &mut Cx<'_, Self>, y: f32) {
+    fn scrub_width(&mut self, cx: &mut Cx<'_, Self>, from: f32, y: f32) {
         let label: Arc<str> = Arc::from(cx.resolved.label.to_owned());
         let octave = self.width_travel.map_or(self.map.area.height() * WIDTH_OCTAVE_SHARE, f32::from);
         let Some((bind, _)) = self.width.as_mut() else { return };
@@ -784,7 +784,7 @@ impl<'a> PlotHandle<'a> {
                 let begin = craft_behavior::EditEvent::begin(id, Mixed::Same(start), label, None);
                 bind.write(cx, &begin);
                 self.width_events.push(begin);
-                WidthDrag { id, start, from: y, now: start }
+                WidthDrag { id, start, from, now: start }
             }
         };
         let scaled = if octave > 0.0 { drag.start * 2f64.powf(f64::from((drag.from - y) / octave)) } else { drag.start };
@@ -910,7 +910,10 @@ impl Component for PlotHandle<'_> {
         // A press that never passes slop begins no gesture, so a click changes nothing.
         if press.phase.start().is_some_and(|start| start.button == PointerButton::Primary) {
             match press.phase {
-                PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } if scrubbing => self.scrub_width(cx, pos.y),
+                // A drag starts after crossing the motion threshold. Keep that first movement
+                // when scrubbing from the press, but start here if Shift joins a running drag.
+                PressPhase::DragStart { start, pos, .. } if scrubbing => self.scrub_width(cx, start.origin.y, pos.y),
+                PressPhase::Drag { pos, .. } if scrubbing => self.scrub_width(cx, pos.y, pos.y),
                 PressPhase::DragStart { pos, .. } => {
                     cx.begin();
                     cx.propose(self.dragged(now, pos));

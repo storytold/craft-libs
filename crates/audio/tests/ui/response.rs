@@ -340,6 +340,7 @@ fn fixed_width_travel_is_independent_of_plot_height() {
     use craft_audio::ui::response::PlotKind;
     use craft_ui::runtime::env::RootEnv;
     use std::sync::Arc;
+    let distance = 60.0;
     let scrub = |kind: PlotKind, travel: u16| {
         let width = Rc::new(Cell::new(1.0_f64));
         let wide = width.clone();
@@ -356,12 +357,15 @@ fn fixed_width_travel_is_independent_of_plot_height() {
         fixture.root(root).room(vec2(640.0, 600.0)).settle();
         let at = fixture.by_label("Peak").expect("the node").center();
         fixture.hold(Modifiers::SHIFT);
-        fixture.drag_hold_at(at, vec2(0.0, -60.0));
-        fixture.release_at(at + vec2(0.0, -60.0)).settle();
+        fixture.drag_hold_at(at, vec2(0.0, -distance));
+        fixture.release_at(at + vec2(0.0, -distance)).settle();
         width.get()
     };
-    let short = scrub(PlotKind::Standard, 40);
-    let tall = scrub(PlotKind::Editor, 40);
+    let travel = 40;
+    let short = scrub(PlotKind::Standard, travel);
+    let tall = scrub(PlotKind::Editor, travel);
+    let octaves = f64::from(distance) / f64::from(travel);
+    assert!((short.log2() - octaves).abs() < 0.0001, "include the distance travelled before the first drag report");
     assert!((short - tall).abs() < 0.0001, "same drag in both plots: {short}, {tall}");
     assert!(short > scrub(PlotKind::Standard, 80), "a longer travel is less sensitive");
 }
