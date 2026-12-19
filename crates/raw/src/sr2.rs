@@ -123,6 +123,11 @@ fn apply_keystream_with(block: &mut [u8], seed: [u32; 127]) {
     }
 }
 
+/// SRF stores two nested directories and the mosaic under separate 32-bit keys.
+pub(crate) fn xor_srf(block: &mut [u8], key: u32) {
+    apply_keystream_with(block, seed_from_key(key));
+}
+
 /// A decrypted `SR2SubIFD`.
 pub(crate) struct SubIfd {
     /// File offset of the block: the directory's value offsets are file offsets.
