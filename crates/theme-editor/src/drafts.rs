@@ -227,6 +227,10 @@ impl Drafts {
 
     /// Reads how the write jobs and the removals went: the timer makes a removal that failed again at its next interval.
     fn collect(&mut self) {
+        // The failures are taken before the writes are read and noted after: a write reports before the removal left to
+        // it runs, so the write before each failure taken is read here, and none clears a failure read earlier.
+        let failed: Vec<(u64, String)> = self.lanes.iter().filter_map(|(&doc, lane)| Some((doc, lane.failed().take()?))).collect();
+        self.store.collecting();
         while let Ok(written) = self.written.try_recv() {
             if written.result.is_ok() {
                 // The written record replaced the one a failed removal left.
@@ -236,8 +240,7 @@ impl Drafts {
                 self.note = Some(note);
             }
         }
-        for (&doc, lane) in &self.lanes {
-            let Some(error) = lane.failed().take() else { continue };
+        for (doc, error) in failed {
             self.note = Some(format!("A theme draft could not be removed: {error}"));
             self.unremoved.insert(doc);
             self.timer.discarded(doc, Err(error));

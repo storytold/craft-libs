@@ -55,13 +55,15 @@ struct State {
     held: usize,
     /// Whether the next removal fails.
     fail_discard: bool,
+    /// What runs while the drafts next read how the writes and the removals went.
+    during_collect: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Probe {
     /// An empty store, and the events it reports.
     pub fn new() -> (Arc<Probe>, Receiver<ProbeEvent>) {
         let (sender, events) = channel();
-        let state = State { records: BTreeMap::new(), hold: None, held: 0, fail_discard: false };
+        let state = State { records: BTreeMap::new(), hold: None, held: 0, fail_discard: false, during_collect: None };
         (Arc::new(Probe { state: Mutex::new(state), events: Mutex::new(Some(sender)) }), events)
     }
 
@@ -76,6 +78,11 @@ impl Probe {
     /// Makes the next removal fail: the record stays, and no [`ProbeEvent::Discarded`] is reported.
     pub fn fail_next_discard(&self) {
         self.state().fail_discard = true;
+    }
+
+    /// Runs `step` the next time the drafts read how the writes and the removals went, between the two reads.
+    pub fn during_next_collect(&self, step: impl FnOnce() + Send + 'static) {
+        self.state().during_collect = Some(Box::new(step));
     }
 
     /// Stops reporting: the receiver of the events gets the events reported so far, then the end of the channel.
@@ -131,6 +138,14 @@ impl Probe {
 
     pub(super) fn deferred(&self, doc: u64) {
         self.report(ProbeEvent::Deferred { doc });
+    }
+
+    pub(super) fn collecting(&self) {
+        // Taken in its own statement, so the state is free while the step runs.
+        let step = self.state().during_collect.take();
+        if let Some(step) = step {
+            step();
+        }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {

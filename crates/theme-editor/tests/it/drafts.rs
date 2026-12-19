@@ -399,6 +399,62 @@ fn a_failed_removal_is_made_again_after_an_edit_is_undone() {
     assert_eq!(probe.records(), Vec::new(), "the record is gone");
 }
 
+/// A write that ends, and whose removal for a discard fails, while the drafts read how the writes and the removals went
+/// does not hide the failure: the removal is made again after an edit that was undone before it was written.
+#[trial]
+fn a_removal_that_fails_while_the_drafts_read_the_results_is_made_again() {
+    let (probe, events) = Probe::new();
+    let mut drafts = Drafts::probed(Arc::clone(&probe));
+    let mut sessions = Sessions::default();
+    let session = sessions.open(library_session());
+    let pin = || Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Dark, token: ColorToken::SurfacePanel, color: Rgba::rgb(70, 70, 70) };
+    session.edit(SessionEdit::set(pin(), "Panel color")).unwrap();
+    let key = session.key();
+    let undo = |sessions: &mut Sessions| {
+        let session = sessions.get_mut(key.clone()).unwrap();
+        assert!(session.step(craft_behavior::edit_history::Step::Undo) && !session.is_dirty(), "the draft is back to its base");
+    };
+    let release = probe.hold_next_write();
+    let jobs = ManualJobs::new();
+    let start = Instant::now();
+    drafts.tick(start, &sessions, &jobs);
+    drafts.tick(start + INTERVAL, &sessions, &jobs);
+    assert_eq!(jobs.waiting(), 1, "the dirty draft's write is queued");
+    undo(&mut sessions);
+    probe.fail_next_discard();
+    let (first, deferred) = std::thread::scope(|scope| {
+        let (ended, job_ended) = std::sync::mpsc::channel::<()>();
+        let (writer_probe, writer_jobs) = (&probe, &jobs);
+        scope.spawn(move || {
+            writer_jobs.run_all();
+            // The events and the job's end are reported as the channels close, so no receive waits for a step that
+            // cannot come.
+            writer_probe.close();
+            drop(ended);
+        });
+        let first = events.recv().ok();
+        drafts.discard(key.clone());
+        let deferred = events.recv().ok();
+        let let_go = release.clone();
+        probe.during_next_collect(move || {
+            let _ = let_go.send(());
+            let _ = job_ended.recv();
+        });
+        drafts.tick(start + INTERVAL, &sessions, &ManualJobs::new());
+        let _ = release.send(());
+        (first, deferred)
+    });
+    assert!(matches!(first, Some(ProbeEvent::Writing { .. })), "the job's write started: {first:?}");
+    assert!(matches!(deferred, Some(ProbeEvent::Deferred { .. })), "the discard leaves the removal to the running write: {deferred:?}");
+    assert_eq!(probe.records().len(), 1, "the removal failed");
+    sessions.get_mut(key.clone()).unwrap().edit(SessionEdit::set(pin(), "Panel color")).unwrap();
+    drafts.tick(start + INTERVAL, &sessions, &jobs);
+    undo(&mut sessions);
+    drafts.tick(start + INTERVAL, &sessions, &jobs);
+    drafts.tick(start + INTERVAL * 2, &sessions, &jobs);
+    assert_eq!(probe.records(), Vec::new(), "the record is gone");
+}
+
 /// A flush whose write fails while a write job of the draft is queued leaves the draft to the timer: the replaced job
 /// writes nothing, and the next interval writes the draft.
 #[trial]

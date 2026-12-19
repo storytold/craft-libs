@@ -84,6 +84,14 @@ impl Backend {
         let _ = doc;
     }
 
+    /// Notes that [`super::Drafts`] is between reading the removals that failed and reading the writes that finished.
+    pub(super) fn collecting(&self) {
+        #[cfg(feature = "testing")]
+        if let Backend::Probe(probe) = self {
+            probe.collecting();
+        }
+    }
+
     /// The records earlier runs left, read through `files` where they are files.
     pub(super) fn leftovers(&self, files: &dyn Files) -> Vec<Leftover> {
         match self {
