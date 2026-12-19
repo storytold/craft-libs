@@ -3,6 +3,7 @@
 
 use crate::primitives::IconSpec;
 use crate::runtime::env::Label;
+use crate::style::Hue;
 use craft_theme::Srgba;
 
 /// The label of a separator, which has none.
@@ -20,7 +21,7 @@ enum Row<T> {
     // Boxed: an item's labels make it far larger than a heading or a separator.
     Item(Box<Item<T>>),
     Heading(Label),
-    Separator,
+    Separator { emphasized: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, crate::contract::MemoProps)]
@@ -34,11 +35,31 @@ struct Item<T> {
     description: Option<Label>,
     checked: bool,
     stepped: bool,
+    menu_only: bool,
+    marked: bool,
+    hue: Option<Hue>,
     key: Option<std::sync::Arc<str>>,
     full_key: Option<std::sync::Arc<str>>,
 }
 
 impl<T> Entry<T> {
+    /// The entry's word reads in `hue` in every chooser. A heading or separator has none.
+    #[must_use]
+    pub fn hue(mut self, hue: impl Into<Hue>) -> Self {
+        if let Row::Item(item) = &mut self.row {
+            item.hue = Some(hue.into());
+        }
+        self
+    }
+
+    /// The hue the entry's word reads in, for the widgets that show the entry. A heading or separator has none.
+    pub fn hue_of(&self) -> Option<Hue> {
+        match &self.row {
+            Row::Item(item) => item.hue,
+            Row::Heading(_) | Row::Separator { .. } => None,
+        }
+    }
+
     /// An entry reporting `value` when picked, shown as `label`: enabled and unchecked, without an icon.
     pub fn new(value: T, label: impl Into<Label>) -> Self {
         Entry {
@@ -52,6 +73,9 @@ impl<T> Entry<T> {
                 description: None,
                 checked: false,
                 stepped: true,
+                menu_only: false,
+                marked: false,
+                hue: None,
                 key: None,
                 full_key: None,
             })),
@@ -60,7 +84,12 @@ impl<T> Entry<T> {
 
     /// A rule between groups of entries. It is not a row: it takes no pick and no lead.
     pub fn separator() -> Self {
-        Entry { row: Row::Separator }
+        Entry { row: Row::Separator { emphasized: false } }
+    }
+
+    /// A separator that a menu draws with the theme's non-text contrast minimum.
+    pub fn emphasized_separator() -> Self {
+        Entry { row: Row::Separator { emphasized: true } }
     }
 
     /// A caption over the entries after it, up to the next heading or separator, that names their group for assistive
@@ -152,6 +181,27 @@ impl<T> Entry<T> {
         self
     }
 
+    /// Whether the entry shows only in a menu of the entries: a strip that lays its entries out side by side (a
+    /// `Segmented` row) leaves it out and gives it no room, and a strip that folds lists it in its folded menu only (a
+    /// type that is not offered yet, after the types a narrow shelf folds away). A heading or separator has none.
+    #[must_use]
+    pub fn menu_only(mut self, on: bool) -> Self {
+        if let Row::Item(item) = &mut self.row {
+            item.menu_only = on;
+        }
+        self
+    }
+
+    /// Marks the entry as modified (default off): a chooser that shows the mark puts a small dot in the entry's ink after
+    /// its label and adds ", modified" to its accessible name. A heading or separator takes none.
+    #[must_use]
+    pub fn marked(mut self, on: bool) -> Self {
+        if let Row::Item(item) = &mut self.row {
+            item.marked = on;
+        }
+        self
+    }
+
     /// Whether the entry shows as the current choice.
     #[must_use]
     pub fn checked(mut self, on: bool) -> Self {
@@ -161,11 +211,53 @@ impl<T> Entry<T> {
         self
     }
 
+    /// The same entry reporting `f(value)`: its label, icon, states, reason and description carry over, and a heading
+    /// or separator stays one.
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Entry<U> {
+        let row = match self.row {
+            Row::Item(item) => {
+                let Item { value, label, closed, icon, enabled, reason, description, checked, stepped, menu_only, marked, hue, key, full_key } =
+                    *item;
+                Row::Item(Box::new(Item {
+                    value: f(value),
+                    label,
+                    closed,
+                    icon,
+                    enabled,
+                    reason,
+                    description,
+                    checked,
+                    stepped,
+                    menu_only,
+                    marked,
+                    hue,
+                    key,
+                    full_key,
+                }))
+            }
+            Row::Heading(label) => Row::Heading(label),
+            Row::Separator { emphasized } => Row::Separator { emphasized },
+        };
+        Entry { row }
+    }
+
+    /// The same entry shown as `label`; everything else carries over. A heading takes it as its caption; a separator
+    /// has none.
+    #[must_use]
+    pub fn relabel(mut self, label: impl Into<Label>) -> Self {
+        match &mut self.row {
+            Row::Item(item) => item.label = label.into(),
+            Row::Heading(caption) => *caption = label.into(),
+            Row::Separator { .. } => {}
+        }
+        self
+    }
+
     /// The value a pick reports; `None` for a heading or a separator.
     pub fn value(&self) -> Option<&T> {
         match &self.row {
             Row::Item(item) => Some(&item.value),
-            Row::Heading(_) | Row::Separator => None,
+            Row::Heading(_) | Row::Separator { .. } => None,
         }
     }
 
@@ -174,7 +266,7 @@ impl<T> Entry<T> {
         match &self.row {
             Row::Item(item) => &item.label,
             Row::Heading(label) => label,
-            Row::Separator => &NO_LABEL,
+            Row::Separator { .. } => &NO_LABEL,
         }
     }
 
@@ -190,7 +282,7 @@ impl<T> Entry<T> {
     pub fn icon_spec(&self) -> Option<&IconSpec<'static>> {
         match &self.row {
             Row::Item(item) => item.icon.as_ref(),
-            Row::Heading(_) | Row::Separator => None,
+            Row::Heading(_) | Row::Separator { .. } => None,
         }
     }
 
@@ -198,7 +290,7 @@ impl<T> Entry<T> {
     pub fn key_text(&self) -> Option<&str> {
         match &self.row {
             Row::Item(item) => item.key.as_deref(),
-            Row::Heading(_) | Row::Separator => None,
+            Row::Heading(_) | Row::Separator { .. } => None,
         }
     }
 
@@ -206,7 +298,7 @@ impl<T> Entry<T> {
     pub fn full_key_text(&self) -> Option<&str> {
         match &self.row {
             Row::Item(item) => item.full_key.as_deref(),
-            Row::Heading(_) | Row::Separator => None,
+            Row::Heading(_) | Row::Separator { .. } => None,
         }
     }
 
@@ -234,7 +326,7 @@ impl<T> Entry<T> {
     pub fn description_text(&self) -> Option<&Label> {
         match &self.row {
             Row::Item(item) => item.description.as_ref(),
-            Row::Heading(_) | Row::Separator => None,
+            Row::Heading(_) | Row::Separator { .. } => None,
         }
     }
 
@@ -246,6 +338,16 @@ impl<T> Entry<T> {
         }
     }
 
+    /// Whether the entry shows only in a menu of the entries ([`Entry::menu_only`]).
+    pub fn is_menu_only(&self) -> bool {
+        matches!(&self.row, Row::Item(item) if item.menu_only)
+    }
+
+    /// Whether the entry is marked as modified ([`Entry::marked`]).
+    pub fn is_marked(&self) -> bool {
+        matches!(&self.row, Row::Item(item) if item.marked)
+    }
+
     /// Whether the entry shows as the current choice.
     pub fn is_checked(&self) -> bool {
         matches!(&self.row, Row::Item(item) if item.checked)
@@ -253,7 +355,12 @@ impl<T> Entry<T> {
 
     /// Whether the entry is a separator.
     pub fn is_separator(&self) -> bool {
-        matches!(self.row, Row::Separator)
+        matches!(self.row, Row::Separator { .. })
+    }
+
+    /// Whether this separator requests stronger contrast when shown in a menu.
+    pub fn is_emphasized_separator(&self) -> bool {
+        matches!(self.row, Row::Separator { emphasized: true })
     }
 
     /// Whether the entry is a heading.

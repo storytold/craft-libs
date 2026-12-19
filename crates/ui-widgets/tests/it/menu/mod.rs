@@ -2,6 +2,8 @@
 
 pub(crate) mod bar;
 
+pub(crate) mod above_palettes;
+
 pub(crate) mod anchor_gap;
 
 pub(crate) mod closed;
@@ -15,6 +17,8 @@ pub(crate) mod context_capture_text_native;
 pub(crate) mod companion;
 
 pub(crate) mod ends;
+
+pub(crate) mod field_row;
 
 pub(crate) mod icon_row;
 

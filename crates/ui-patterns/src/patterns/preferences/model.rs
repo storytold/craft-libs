@@ -2,11 +2,12 @@
 
 use std::ops::RangeInclusive;
 
+use craft_behavior::IconId;
 use craft_theme::{Rgba, Srgba};
 use egui::{Response, Ui};
 
 use crate::contract::{Entry, NoValue, Outcome};
-use crate::runtime::env::{LengthUnits, UnitKind};
+use crate::runtime::env::{Label, LengthUnits, UnitKind};
 use crate::runtime::requests::ColorRequest;
 
 /// A setting's value as it crosses the boundary between the window and the host.
@@ -45,6 +46,8 @@ pub struct PageSpec<'a> {
     pub custom: bool,
     /// Whether the page offers Reset Section.
     pub resettable: bool,
+    /// The icon the page list row draws before the title.
+    pub icon: Option<IconId>,
     /// How the page lays out its groups.
     pub arrangement: PageArrangement,
 }
@@ -64,6 +67,13 @@ pub enum PageArrangement {
 }
 
 impl<'a> PageSpec<'a> {
+    /// Sets the icon the page list row draws before the title.
+    #[must_use]
+    pub fn icon(mut self, icon: IconId) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
     /// Whether the page offers Reset Section (default true).
     #[must_use]
     pub fn resettable(mut self, resettable: bool) -> Self {
@@ -88,6 +98,7 @@ impl<'a> PageSpec<'a> {
             keywords: "",
             custom: false,
             resettable: true,
+            icon: None,
             arrangement: PageArrangement::Stacked,
         }
     }
@@ -95,7 +106,17 @@ impl<'a> PageSpec<'a> {
     /// A page the host draws ([`PreferencesModel::custom_page`]). Its [`group`](PageSpec::group)s follow the host's
     /// part, drawn and searched as a plain page's groups are.
     pub fn custom(id: &'a str, title: &'a str) -> Self {
-        Self { id, title, groups: Vec::new(), footnote: None, keywords: "", custom: true, resettable: true, arrangement: PageArrangement::Stacked }
+        Self {
+            id,
+            title,
+            groups: Vec::new(),
+            footnote: None,
+            keywords: "",
+            custom: true,
+            resettable: true,
+            icon: None,
+            arrangement: PageArrangement::Stacked,
+        }
     }
 
     /// Adds `group` under a custom page's own part, where the search sees its rows.
@@ -156,8 +177,18 @@ pub struct RowSpec<'a> {
     pub keywords: &'a str,
     /// Help under the control: "Applies at next launch." A line break starts a new paragraph. The search matches it.
     pub help: Option<&'a str>,
-    /// Hover text for the row's field, shown after the host's tooltip delay and not at all while the host has
-    /// tooltips off. It paints no line under the row; the control's accessible description carries it.
+    /// What the setting does, in a sentence or two. A window with [`descriptions`](super::PreferencesWindow::descriptions)
+    /// shows the description of the row with a visible focus ring or the row under the pointer, in that order.
+    /// When the pointer leaves the rows, the window keeps showing that description while the row is still on the page
+    /// and no other row has a visible focus ring. The description wraps and scrolls beyond three caption lines or
+    /// one third of the page's available height, whichever is less. The live region announces
+    /// the description when focus enters the row. By default, the description shows under the control after the help.
+    /// The search matches it.
+    pub description: Option<&'a str>,
+    /// Hover text for the row's control, shown after the host's tooltip delay, while the row is greyed too, and not at
+    /// all while the host has tooltips off: a note the row shows only on demand, where `help` stays under the control.
+    /// It paints no line under a row the window draws; the control's accessible description carries it. A row the host
+    /// draws ([`RowKind::Custom`], [`RowKind::CustomRows`]) writes it as its line. The search matches it.
     pub tooltip: Option<&'a str>,
     /// False for hidden rows and rows hidden by another value.
     pub visible: bool,
@@ -172,14 +203,31 @@ pub struct RowSpec<'a> {
     pub pills: Option<bool>,
     /// A [`RowKind::Text`] row: the translated text shown while the field is empty. Ignored by other kinds.
     pub placeholder: Option<&'a str>,
+    /// The row stands in its group's second column: a group with such rows shows two columns of equal width side by side
+    /// (one under the other where the room is too narrow), its other rows in order down the first, these down the second.
+    pub second_column: bool,
     /// The control and the value it shows.
     pub kind: RowKind<'a>,
 }
 
 impl<'a> RowSpec<'a> {
-    /// A visible, enabled row with no keywords or help.
+    /// A visible, enabled row with no keywords, help or tooltip.
     pub fn new(key: &'a str, label: &'a str, kind: RowKind<'a>) -> Self {
-        Self { key, label, keywords: "", help: None, tooltip: None, visible: true, enabled: true, step: None, pills: None, placeholder: None, kind }
+        Self {
+            key,
+            label,
+            keywords: "",
+            help: None,
+            description: None,
+            tooltip: None,
+            visible: true,
+            enabled: true,
+            step: None,
+            pills: None,
+            placeholder: None,
+            second_column: false,
+            kind,
+        }
     }
 
     /// Sets extra search text for the row.
@@ -196,8 +244,16 @@ impl<'a> RowSpec<'a> {
         self
     }
 
-    /// Sets the hover text of the row's field; it shows after the host's tooltip delay, and not while the host has
-    /// tooltips off.
+    /// Sets what the setting does: the line under the page of a window with
+    /// [`descriptions`](super::PreferencesWindow::descriptions), else a line under the control.
+    #[must_use]
+    pub fn description(mut self, description: &'a str) -> Self {
+        self.description = Some(description);
+        self
+    }
+
+    /// Sets the hover text of the row's control; it shows after the host's tooltip delay, while the row is greyed too,
+    /// and not while the host has tooltips off.
     #[must_use]
     pub fn tooltip(mut self, tooltip: &'a str) -> Self {
         self.tooltip = Some(tooltip);
@@ -236,6 +292,13 @@ impl<'a> RowSpec<'a> {
     #[must_use]
     pub fn step(mut self, step: f64) -> Self {
         self.step = Some(step);
+        self
+    }
+
+    /// Puts the row in its group's second column, or back in the first.
+    #[must_use]
+    pub fn second_column(mut self, second: bool) -> Self {
+        self.second_column = second;
         self
     }
 }
@@ -481,9 +544,12 @@ pub trait PreferencesModel {
 pub trait PreferencesDraft: PreferencesModel {
     /// Whether the draft differs from the saved settings: enables Apply.
     fn differs(&self) -> bool;
-    /// Whether OK may close the window.
-    fn can_ok(&self) -> bool {
-        true
+    /// `Some(reason)` disables OK (and Enter) and Apply, and shows `reason` as OK's disabled reason and as an inline
+    /// notice in the footer while no failed Apply's message shows there. The live modes
+    /// ([`PreferencesMode`](super::PreferencesMode)) do not apply a blocked draft either; they apply it once nothing
+    /// blocks it.
+    fn ok_blocked(&self) -> Option<Label> {
+        None
     }
     /// Commits the draft. `Err` keeps it and the window open and shows the message.
     fn apply(&mut self) -> Result<(), String>;

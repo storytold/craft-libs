@@ -1,5 +1,6 @@
 //! Authenticated JSON-lines request framing and dispatch for local control services.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
+pub use craft_jsonrpc::control::{error_reply, ok_reply};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
@@ -11,6 +12,16 @@ use subtle::ConstantTimeEq;
 pub fn valid_token(token: &str) -> bool {
     token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit())
 }
+
+/// `a == b` for two session tokens, taking the same time wherever they differ. Tokens of
+/// different lengths never match.
+pub fn tokens_match(a: &str, b: &str) -> bool {
+    bool::from(a.as_bytes().ct_eq(b.as_bytes()))
+}
+
+/// How long a new connection has to send its first request with the token. A client connects when
+/// it has a request to send; one that sends nothing in this time loses the connection.
+pub const TOKEN_WAIT: Duration = Duration::from_secs(5);
 
 /// A new session token that [`valid_token`] accepts: 32 bytes from the operating system's random
 /// source, as lowercase hexadecimal. `None` when the system cannot supply random bytes.
@@ -67,7 +78,7 @@ fn parse_line(bytes: &[u8], token: &str) -> Line {
     };
     // Authenticate every request before constructing or enqueueing a ControlRequest. A valid
     // earlier request must not authorize a later one with a missing or incorrect credential.
-    let authenticated = obj.get("token").and_then(Value::as_str).is_some_and(|supplied| bool::from(supplied.as_bytes().ct_eq(token.as_bytes())));
+    let authenticated = obj.get("token").and_then(Value::as_str).is_some_and(|supplied| tokens_match(supplied, token));
     if !authenticated {
         return Line::Reject("control authentication failed; closing the connection".into());
     }
@@ -244,7 +255,7 @@ fn serve<R: Read, W: Write>(
                     if let Some(o) = r.as_object_mut() {
                         o.insert("id".into(), id);
                     }
-                    if write_line(&mut out, &r).is_err() {
+                    if send(&mut out, &r).is_err() {
                         return;
                     }
                     continue;
@@ -254,7 +265,7 @@ fn serve<R: Read, W: Write>(
         if !admitted && expired(reader.get_ref()) {
             return;
         }
-        let _ = write_line(&mut out, &json!({"ok": false, "error": reject}));
+        let _ = send(&mut out, &error_reply(&reject));
         return;
     }
 }
@@ -263,7 +274,7 @@ fn serve<R: Read, W: Write>(
 /// value writes each string, number and separator separately, which is one system call apiece on
 /// an unbuffered socket. The buffer holds at most `REPLY_BUFFER` bytes, so a large reply is not
 /// copied whole before it is sent.
-fn write_line(out: &mut impl Write, reply: &Value) -> std::io::Result<()> {
+pub fn send(out: &mut impl Write, reply: &Value) -> std::io::Result<()> {
     const REPLY_BUFFER: usize = 64 * 1024;
     let mut buffered = BufWriter::with_capacity(REPLY_BUFFER, out);
     serde_json::to_writer(&mut buffered, reply).map_err(std::io::Error::other)?;
@@ -369,10 +380,60 @@ mod tests {
         assert_eq!(reply_result(&json!({"ok": false, "error": "busy"})).unwrap_err(), "busy");
     }
     #[test]
+    fn reply_builders_match_what_clients_read() {
+        assert_eq!(ok_reply(json!([1, 2])), json!({"ok": true, "result": [1, 2]}));
+        assert_eq!(error_reply("busy"), json!({"ok": false, "error": "busy"}));
+        assert_eq!(reply_result(&ok_reply(json!({"a": 1}))).unwrap(), json!({"a": 1}));
+        assert_eq!(reply_result(&error_reply("busy")).unwrap_err(), "busy");
+        // A rejection is the same error reply, without an id.
+        let mut out = Vec::new();
+        serve_lines(&b"[]\n"[..], &mut out, "secret", 1024, |_, _| panic!("must not dispatch"));
+        let reply: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(reply, error_reply("not a control request (expected a JSON object); closing the connection"));
+    }
+    #[test]
+    fn replies_are_control_protocol_replies() {
+        use craft_jsonrpc::control::process_line;
+
+        let call =
+            |method: &str, params: &Value| -> Result<Value, &'static str> { if method == "echo" { Ok(params.clone()) } else { Err("unknown") } };
+        let reply = |line: &str| serde_json::from_str::<Value>(&process_line(line, 100, call).unwrap()).unwrap();
+        let ok = reply(r#"{"id":"a","method":"echo","params":{"x":1}}"#);
+        let mut expected = ok_reply(json!({"x": 1}));
+        expected.as_object_mut().unwrap().insert("id".into(), "a".into());
+        assert_eq!(ok, expected);
+        assert_eq!(reply_result(&ok).unwrap(), json!({"x": 1}));
+        let failed = reply(r#"{"id":2,"method":"nope"}"#);
+        let mut expected = error_reply("unknown");
+        expected.as_object_mut().unwrap().insert("id".into(), 2.into());
+        assert_eq!(failed, expected);
+        assert_eq!(reply_result(&failed).unwrap_err(), "unknown");
+    }
+    #[test]
     fn validates_session_token_shape() {
         assert!(valid_token(&"aB09".repeat(16)));
         assert!(!valid_token(&"a".repeat(63)));
         assert!(!valid_token(&"g".repeat(64)));
+    }
+    #[test]
+    fn tokens_match_only_the_same_token() {
+        assert!(tokens_match("abc123", "abc123"));
+        assert!(tokens_match("", ""));
+        assert!(!tokens_match("abc123", "abc124"));
+        assert!(!tokens_match("abc123", "abc12"));
+        assert!(!tokens_match("abc12", "abc123"));
+        assert!(!tokens_match("", "a"));
+    }
+    #[test]
+    fn send_writes_one_compact_line() {
+        let mut out = Vec::new();
+        send(&mut out, &json!({"ok": true, "result": {"a": [1, 2]}})).unwrap();
+        send(&mut out, &json!({"ok": false, "error": "busy"})).unwrap();
+        let text = std::str::from_utf8(&out).unwrap();
+        assert!(text.ends_with('\n'));
+        assert!(!text.contains(' '));
+        let lines: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines, [json!({"ok": true, "result": {"a": [1, 2]}}), json!({"ok": false, "error": "busy"})]);
     }
     #[test]
     #[cfg(not(target_arch = "wasm32"))]

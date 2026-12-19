@@ -15,7 +15,7 @@ use std::sync::{Condvar, Mutex};
 use craft_font_catalog::Catalog;
 pub use craft_font_store::PreviewStore;
 #[cfg(not(target_arch = "wasm32"))]
-use craft_font_store::{Cancel, Client, Face, FontStore, Network, PINNED_INDEX, verify_font};
+use craft_font_store::{Cancel, Client, Face, FontFile, FontStore, Network, PINNED_INDEX};
 pub use craft_font_store::{Conflict, LegalText, PREVIEW_SERVICE_ENV, PreviewServiceSource, UserSource};
 
 use crate::index::{Family, Index};
@@ -355,31 +355,10 @@ impl Installer for SuiteStore {
             return Err(err(craft_font_store::Error::NetworkOff));
         }
         let total = family.size();
-        let cancel = Cancel::new();
-        let mut before = 0u64;
-        let mut out = Vec::new();
-        for file in &family.files {
-            let mut reasons = Vec::new();
-            for url in index.file_urls(family, file) {
-                let mut on_bytes = |n: u64| progress(Progress { done: before.saturating_add(n), total });
-                match self.store.client().get(&url, file.size, &cancel, &mut on_bytes) {
-                    Ok(bytes) => match verify_font(file, &bytes) {
-                        Ok(()) => {
-                            out.push(Downloaded { path: file.path.clone(), bytes });
-                            reasons.clear();
-                            break;
-                        }
-                        Err(e) => reasons.push(format!("{url}: {e}")),
-                    },
-                    Err(e) => reasons.push(format!("{url}: {e}")),
-                }
-            }
-            if !reasons.is_empty() {
-                return Err(StoreError(format!("downloading {} failed: {}", file.file_name(), reasons.join("; "))));
-            }
-            before = before.saturating_add(file.size);
-        }
-        Ok(out)
+        let files: Vec<&FontFile> = family.files.iter().collect();
+        let mut report = |done: u64| progress(Progress { done, total });
+        let bytes = self.store.download_files(index, family, &files, &Cancel::new(), &mut report).map_err(err)?;
+        Ok(family.files.iter().zip(bytes).map(|(file, bytes)| Downloaded { path: file.path.clone(), bytes }).collect())
     }
 
     fn indexes(&self) -> Result<Index, StoreError> {

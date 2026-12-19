@@ -13,7 +13,7 @@ use craft_ui::contract::{
 };
 use craft_ui::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, HoldsOk, StackDialog, dialog_id};
 use craft_ui::display::{Shade, Text};
-use craft_ui::form::Field;
+use craft_ui::form::{Field, FieldGroup};
 use craft_ui::layout::{RowAlign, SectionGroup};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::list::ListRow;
@@ -169,6 +169,8 @@ impl SheetPage {
 pub struct PrintSheet {
     /// The paper's size.
     pub paper: egui::Vec2,
+    /// The paper behind the image or pages, in the document preview's colors.
+    paper_color: Option<Color32>,
     /// The printable area of the paper, when the printer says.
     pub printable: Option<egui::Rect>,
     /// The marks to draw, around the image box or the pages.
@@ -211,6 +213,7 @@ impl PrintSheet {
     fn of(paper: Vec2, content: SheetContent, readout: Label) -> Self {
         PrintSheet {
             paper,
+            paper_color: None,
             printable: None,
             marks: PrintMarks::default(),
             readout,
@@ -242,6 +245,13 @@ impl PrintSheet {
     #[must_use]
     pub fn cuts(mut self, cuts: Vec<[Pos2; 2]>) -> Self {
         self.cuts = cuts;
+        self
+    }
+
+    /// Sets the physical paper color, behind the image or pages. The default is white in every theme.
+    #[must_use]
+    pub fn paper_color(mut self, color: Color32) -> Self {
+        self.paper_color = Some(color);
         self
     }
 
@@ -643,9 +653,9 @@ impl Component for PrintPreview<'_> {
         {
             let painter = ui.content_painter(cx);
             painter.surface(cx.rect, SurfaceKind::Well, Corners::None);
-            // Paper is white in every theme: the pages' own pictures are white pages, and the gaps between them are paper.
+            // Physical paper keeps its color in every theme, including behind and between the page pictures.
             // design: allow[raw-colour/const](the colour of printed paper, not of the interface)
-            painter.data_shapes([Shape::rect_filled(paper, 0.0, Color32::WHITE)]);
+            painter.data_shapes([Shape::rect_filled(paper, 0.0, sheet.paper_color.unwrap_or(Color32::WHITE))]);
         }
         // The box the marks stand around: the image box, or the pages' extent.
         let marked = match &sheet.content {
@@ -1373,20 +1383,24 @@ impl<'a> PrintDialog<'a> {
                             let mut preview =
                                 |ui: &mut Ui| preview_room(ui, &words, sheet, message.as_ref(), &mut index_bind, &mut moved, &mut stepped);
                             Stack::new().show(ui, |ui, _| {
-                                if let Some(presets) = &presets {
-                                    preset_row(ui, &words, presets, check_name.as_deref(), picker, &mut preset_events);
-                                }
-                                let panel = PrintPanel::new(settings.reborrowed(), printers)
-                                    .layout(PrintPanelLayout::PrinterOnly)
-                                    .driver(driver)
-                                    .discovering(discovering)
-                                    .busy(busy)
-                                    .show(ui);
-                                refresh |= panel.refresh;
-                                setup |= panel.settings_clicked;
-                                if !header.is_empty() {
-                                    param_rows(ui, form.requests(), &words.title, header, values);
-                                }
+                                FieldGroup::new(words.title.clone()).show(ui, |ui, _| {
+                                    if let Some(presets) = &presets {
+                                        preset_row(ui, &words, presets, check_name.as_deref(), picker, &mut preset_events);
+                                    }
+                                    let panel = PrintPanel::new(settings.reborrowed(), printers)
+                                        .layout(PrintPanelLayout::PrinterOnly)
+                                        .driver(driver)
+                                        .discovering(discovering)
+                                        .busy(busy)
+                                        .joined(true)
+                                        .show(ui);
+                                    refresh |= panel.refresh;
+                                    setup |= panel.settings_clicked;
+                                    if !header.is_empty() {
+                                        let rows = ParamRows::new(words.title.clone(), header, Bind::bound(&mut *values)).joined(true);
+                                        form.requests().absorb(&mut rows.show(ui));
+                                    }
+                                });
                                 let current = read(&mut section_bind).filter(|title| titles.contains(title)).or_else(|| titles.first().cloned());
                                 let Some(current) = current else {
                                     preview(ui);
@@ -2000,6 +2014,10 @@ impl StackDialog for HostedPrint {
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
         }
+    }
+
+    fn confirms_accepted(&self) -> bool {
+        true
     }
 
     fn held_state(&self) -> Option<HeldOk> {
