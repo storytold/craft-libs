@@ -24,8 +24,6 @@ url = "2.5.8"
 socket2 = { version = "0.6.5", features = ["all"] }
 
 [target.'cfg(windows)'.dependencies]
-# Scope the Windows scanner API to its calling apartment. Later releases exceed our Rust minimum.
-michiu_window = "=0.2.3"
 windows = { version = "0.62.2", features = [
     "Devices_Enumeration",
     "Devices_Scanners",

@@ -8,7 +8,6 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use michiu_window::{MichiuComContext, MichiuError};
 use windows::Devices::Enumeration::DeviceInformation;
 use windows::Devices::Scanners::{
     IImageScannerSourceConfiguration, ImageScanner, ImageScannerAutoCroppingMode, ImageScannerColorMode, ImageScannerFormat, ImageScannerResolution,
@@ -26,18 +25,12 @@ use crate::{Capabilities, Colour, Deskew, ErrorKind, ScanError, ScanEvent, Setti
 /// How long an operation may stay unstarted before it counts as refused.
 const START_WAIT: Duration = Duration::from_secs(10);
 
-/// Join the caller's apartment for this operation. Only a mode conflict warrants trying STA.
-/// Each successful constructor owns one matching cleanup on this thread. Never clone a guard.
-fn apartment() -> windows::core::Result<MichiuComContext> {
-    use windows::Win32::Foundation::{E_FAIL, RPC_E_CHANGED_MODE};
-    let failure = |error| match error {
-        MichiuError::ComInitializationFailed { source, .. } => source,
-        _ => windows::core::Error::from(E_FAIL),
-    };
-    match MichiuComContext::new_ro_multi().map_err(failure) {
-        Err(error) if error.code() == RPC_E_CHANGED_MODE => MichiuComContext::new_ro_single().map_err(failure),
-        result => result,
-    }
+/// Make the Windows Runtime ready on this thread, or say why Windows would not. A thread already in an apartment,
+/// the caller's own included, stays in it. A thread in none joins the process's multithreaded apartment, which
+/// `windows-core` keeps for the rest of the process when an activation factory is asked for from such a thread. This
+/// asks for the scanner's factory outright, since a factory an earlier call cached is handed back without asking Windows.
+fn runtime() -> windows::core::Result<()> {
+    windows::core::factory::<ImageScanner, windows::core::IInspectable>().map(drop)
 }
 
 /// An operation's status `since` it was requested. Windows can return an operation before starting it; until it
@@ -105,7 +98,7 @@ pub fn installed() -> windows::core::Result<Vec<(String, String)>> {
 }
 
 pub fn installed_until(cancelled: impl Fn() -> bool) -> windows::core::Result<Vec<(String, String)>> {
-    let _apartment = apartment()?;
+    runtime()?;
     let query = DeviceInformation::FindAllAsyncAqsFilter(&ImageScanner::GetDeviceSelector()?)?;
     let requested = Instant::now();
     let deadline = requested + Duration::from_secs(10);
@@ -306,10 +299,8 @@ pub struct WindowsScanner {
 }
 
 /// Only the scanner id crosses threads between inspection, preparation and acquisition.
-/// The device is released before the apartment in which we opened it.
 struct OpenDevice {
     device: ImageScanner,
-    _apartment: MichiuComContext,
 }
 
 #[non_exhaustive]
@@ -373,7 +364,7 @@ impl OpenDevice {
         if cancelled() {
             return Err(ScanError::cancelled());
         }
-        let runtime = apartment().map_err(|e| e.to_string())?;
+        runtime().map_err(|e| e.to_string())?;
         let op = ImageScanner::FromIdAsync(&HSTRING::from(id)).map_err(|e| e.to_string())?;
         let requested = Instant::now();
         let deadline = requested + Duration::from_secs(10);
@@ -386,7 +377,7 @@ impl OpenDevice {
             Duration::from_millis(40),
         )?;
         let device = op.GetResults().map_err(|e| e.to_string())?;
-        Ok(Self { device, _apartment: runtime })
+        Ok(Self { device })
     }
 
     fn config(&self, source: Source) -> windows::core::Result<IImageScannerSourceConfiguration> {
@@ -1343,8 +1334,8 @@ static UNWATCHED: std::sync::Mutex<Vec<Unwatched>> = std::sync::Mutex::new(Vec::
 
 /// Watch `pending`'s job on a thread `builder` makes, releasing it once `status` reports the job ended. If the system
 /// will not start the thread, the job is kept for [`look_in_on_unwatched`] instead, and the error says why.
-/// A watch thread's work. The thread reads the job's status, so `init` initializes the Windows Runtime first, for as
-/// long as it watches. If it cannot, the job is not polled from this thread at all: it joins the unwatched jobs, for a
+/// A watch thread's work. The thread reads the job's status, so `init` makes the Windows Runtime ready first. If it
+/// cannot, the job is not polled from this thread at all: it joins the unwatched jobs, for a
 /// later scan to look in on from its own thread.
 fn watch_with_runtime<G>(
     init: impl FnOnce() -> windows::core::Result<G>,
@@ -1370,7 +1361,7 @@ fn watch_on(
 ) -> std::io::Result<()> {
     let deadline = Instant::now() + WATCH_LIMIT;
     let (watched, read) = (pending.clone(), status.clone());
-    match builder.spawn(move || watch_with_runtime(apartment, watched, read, deadline, interval)) {
+    match builder.spawn(move || watch_with_runtime(runtime, watched, read, deadline, interval)) {
         Ok(_) => Ok(()),
         Err(e) => {
             remember_unwatched(pending, status);
@@ -1432,9 +1423,7 @@ pub(crate) fn look_in_on_unwatched(key: &str) {
         let Some(index) = jobs.iter().position(|job| job.keys.iter().any(|k| k == key)) else { return };
         jobs.swap_remove(index)
     };
-    if let Ok(_apartment) = apartment()
-        && job_ended((job.status)())
-    {
+    if runtime().is_ok() && job_ended((job.status)()) {
         job.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).release();
     } else {
         UNWATCHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(job);
@@ -1781,41 +1770,6 @@ mod tests {
 
     use super::*;
 
-    // On a controlled worker, an implicit MTA still permits an STA initialization.
-    fn rejects_sta() -> bool {
-        MichiuComContext::new_ro_single()
-            .is_err_and(|e| e.sys_error_info().is_some_and(|info| info.hresult == windows::Win32::Foundation::RPC_E_CHANGED_MODE))
-    }
-
-    #[test]
-    fn a_thread_joins_the_runtime_only_while_its_guard_lives() {
-        std::thread::spawn(|| {
-            let outer = apartment().unwrap();
-            assert!(rejects_sta());
-            drop(apartment().unwrap());
-            assert!(rejects_sta(), "nested cleanup ended the caller's apartment");
-            drop(outer);
-            drop(MichiuComContext::new_ro_single().unwrap());
-        })
-        .join()
-        .unwrap();
-    }
-
-    #[test]
-    fn a_driver_query_respects_a_callers_single_threaded_apartment() {
-        std::thread::spawn(|| {
-            let caller = MichiuComContext::new_ro_single().unwrap();
-            drop(apartment().unwrap());
-            assert!(
-                MichiuComContext::new_ro_multi()
-                    .is_err_and(|e| { e.sys_error_info().is_some_and(|info| info.hresult == windows::Win32::Foundation::RPC_E_CHANGED_MODE) })
-            );
-            drop(caller);
-            drop(MichiuComContext::new_ro_multi().unwrap());
-        })
-        .join()
-        .unwrap();
-    }
     #[test]
     fn only_a_cancel_can_be_cleared_by_a_final_list_of_the_files_already_delivered() {
         let (cancel, undoable) = stop_reason(false, false, true);
@@ -2213,22 +2167,8 @@ mod tests {
     }
 
     #[test]
-    fn the_watch_reads_the_job_status_on_a_thread_that_initialized_the_windows_runtime() {
-        let key = format!("windows-test-{}", line!());
-        let pending = Arc::new(std::sync::Mutex::new(Outstanding { folder: None, lease: Some((guard::lease(&key).unwrap(), None)) }));
-        let (seen, reads) = std::sync::mpsc::channel();
-        let status: JobStatus = Arc::new(move || {
-            let _ = seen.send(rejects_sta());
-            Ok(AsyncStatus::Completed)
-        });
-        watch_on(std::thread::Builder::new(), pending, status, Duration::ZERO).unwrap();
-        let initialized = reads.recv_timeout(Duration::from_secs(10)).expect("the watch read the status");
-        assert!(initialized, "the watcher called the Windows Runtime without initializing it");
-    }
-
-    #[test]
     fn the_scan_folder_lookup_does_not_start_after_a_cancel_and_finds_the_folder_otherwise() {
-        let _apartment = apartment().unwrap();
+        runtime().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let refused = storage_folder(dir.path(), &|| true).expect_err("a cancelled scan looked up its folder");
         assert_eq!(refused.kind(), ErrorKind::Cancelled);

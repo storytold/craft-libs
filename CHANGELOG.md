@@ -829,6 +829,9 @@ Breaking (migrate as shown):
 - Keep IPv4 discovery active alongside IPv6, validate service hosts and retry missed questions on
   the correct links. Bound route checks by the transfer deadline and retain independent diagnostics.
   A missing completed Linux feeder page blocks automatic glass fallback.
+- Make the Windows Runtime ready through `windows-core`'s safe factory call, so the crate builds for 32-bit
+  Windows again. A thread outside any apartment joins the process's multithreaded apartment; a caller's own
+  apartment is kept.
 
 ## v0.1.0 — 2026-10-12
 

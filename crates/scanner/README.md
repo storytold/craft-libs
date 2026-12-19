@@ -29,7 +29,8 @@ only after the group is ready. Neither program ships with this crate.
 - `windows_scan` and `linux_scan`: the same capabilities, settings and progress events for installed drivers.
   Windows uses the system scanner API. A driver available only through TWAIN is outside this crate.
   A Windows scanner stores the device ID. Inspection, preparation and acquisition each open it on the
-  calling thread and release it before leaving that thread's apartment. Only acquisition submits a job.
+  calling thread. A thread outside any apartment joins the process's multithreaded apartment; a
+  caller's own apartment is kept. This works on 32-bit and 64-bit Windows. Only acquisition submits a job.
   `WindowsJob::acquire` creates a unique folder under the process temporary directory.
   `WindowsJob::acquire_in` lets an app choose an existing parent directory, for example one
   with an independently enforced storage quota. Keep it available until the driver stops.
