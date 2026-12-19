@@ -38,6 +38,13 @@ const SPECTRUM_STEPS: usize = 18;
 /// The clear colour: an empty well shows only the checkerboard behind it.
 const CLEAR: Srgba = Srgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
 
+craft_ui::words! {
+    struct SwatchKindWords {
+        global: "choice.swatchGlobal" = "Global";
+        spot: "choice.swatchSpot" = "Spot";
+    }
+}
+
 /// How square colour wells meet their background. Round and hexagonal swatches retain their own shape.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
 #[env(style)]
@@ -351,9 +358,9 @@ impl<E> crate::contract::ItemOutput<E> for SwatchOutput {
 /// option. `toggled` makes it a toggle chip, a toggle button: the filled well with the accent ring when on, the
 /// colour as a ring when off. The accent ring is `selected`, a checked radio or an on chip. `marks` draws the cell
 /// marks (`CellMarks`): a thin edge in the text colour just inside the outline for a cell that stands out from its row,
-/// such as the harmony colour among its variations, and the locked, web-safe, transparent, source and inverted marks;
-/// an inverted well's description says so. `stroke` shows the colour as a ring and `face` replaces the fill with a
-/// host painter; both are drawn on a square or round well. `shape` makes the well round, or a hexagon, a cell of a
+/// such as the harmony colour among its variations, and the locked, web-safe, transparent, source, global, spot and
+/// inverted marks. Global, spot and inverted wells have accessible descriptions. `stroke` shows the colour as a ring
+/// and `face` replaces the fill with a host painter; both are drawn on a square or round well. `shape` makes the well round, or a hexagon, a cell of a
 /// honeycomb. `caption` writes a short text at the top of the well and `bar` draws a channel's colour along its
 /// bottom: an export's channel wells. A lone square well widens to hold a caption wider than it, as at the large text
 /// size.
@@ -528,9 +535,25 @@ pub struct CellMarks {
     pub source: Option<Srgba>,
     /// A corner triangle at the top end corner in the contrasting ink.
     pub inverted: bool,
+    /// A contrasting triangle at the bottom end corner for a global colour.
+    pub global: bool,
+    /// A global corner with a contrasting dot inside for a spot colour.
+    pub spot: bool,
 }
 
 impl CellMarks {
+    /// Sets the global colour mark.
+    #[must_use]
+    pub fn global(self, on: bool) -> Self {
+        Self { global: on, ..self }
+    }
+
+    /// Sets the spot colour mark, including its corner triangle.
+    #[must_use]
+    pub fn spot(self, on: bool) -> Self {
+        Self { spot: on, ..self }
+    }
+
     /// Sets the inverted mark.
     #[must_use]
     pub fn inverted(self, on: bool) -> Self {
@@ -802,6 +825,20 @@ impl<T: Value + 'static> Component for Swatch<T> {
         } else if self.cell || self.icon.is_some() {
             access.role(Role::LIST_BOX_OPTION);
         }
+        if self.marks.global || self.marks.spot || self.marks.inverted {
+            let kinds = cx.words::<SwatchKindWords>();
+            let words = cx.words::<ChoiceWords>();
+            let mut described = Vec::new();
+            if self.marks.spot {
+                described.push(kinds.spot.as_str());
+            } else if self.marks.global {
+                described.push(kinds.global.as_str());
+            }
+            if self.marks.inverted {
+                described.push(words.inverted.as_str());
+            }
+            access.description(described.join(", "));
+        }
         if self.icon.is_some() {
             return;
         }
@@ -825,9 +862,6 @@ impl<T: Value + 'static> Component for Swatch<T> {
                 access.value(cx.words::<ChoiceWords>().swatch_none.as_str());
             }
             SwatchFill::Spectrum | SwatchFill::Image(_) | SwatchFill::Neutral => {}
-        }
-        if self.marks.inverted {
-            access.description(cx.words::<ChoiceWords>().inverted.as_str());
         }
     }
 
@@ -960,6 +994,23 @@ impl Face<'_> {
             let (x, step) = if rtl { (well.min.x, side) } else { (well.max.x, -side) };
             let triangle = vec![pos2(x, well.max.y), pos2(x + step, well.max.y), pos2(x, well.max.y - side)];
             draw.data_fill(&PaintShape::Polygon(triangle), DataColor::new(Color32::from(color)));
+        }
+        if marks.global || marks.spot {
+            // Keep the mark inside the outline and scale it to small cells as well as palette wells.
+            let inner = well.shrink(draw.width(StrokeWidth::Thin));
+            let side = side.min(inner.width().min(inner.height()) * 0.3);
+            if side > 0.0 {
+                let (x, step) = if rtl { (inner.min.x, side) } else { (inner.max.x, -side) };
+                let y = inner.max.y;
+                let triangle = vec![pos2(x, y), pos2(x + step, y), pos2(x, y - side)];
+                let ink = style.contrast_ink(&self.shown_colors());
+                draw.data_fill(&PaintShape::Polygon(triangle), ink);
+                if marks.spot {
+                    let center = pos2(x + step * 0.3, y - side * 0.3);
+                    let dot = if ink.0 == Color32::BLACK { Color32::WHITE } else { Color32::BLACK };
+                    draw.data_fill(&PaintShape::Circle(center, side * 0.2), DataColor::new(dot));
+                }
+            }
         }
         if marks.inverted {
             // The end-top corner: the one the locked square (start-top) and the source triangle (end-bottom) leave free.
