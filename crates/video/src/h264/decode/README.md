@@ -67,7 +67,7 @@ for (pts, access_unit) in access_units {
     }
 }
 for pic in dec.flush() { /* ... */ }
-if let Some(err) = dec.take_error() { /* error reported by a decoding thread */ }
+if let Some(err) = dec.take_error() { /* error reported by a decoding thread, or pictures decode / flush left out */ }
 
 // any supported format (4:2:0 / 4:2:2, 8 to 10 bits)
 for pic in dec.decode_pictures(access_unit, pts)? {
