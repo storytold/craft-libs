@@ -120,9 +120,33 @@ struct Held {
     down: HeldDown,
     command: CommandRef,
     target: Option<Id>,
-    /// The id of the command the key runs since the modifiers changed ([`note_held_runs`]), `None` for `command`.
-    runs: Option<&'static str>,
+    /// What the key runs since the modifiers changed ([`note_held_runs`]), `None` for `command`.
+    runs: HeldRuns,
+    /// Whether the hold still follows the modifiers ([`follow_held`]): a later press of another command of its set takes
+    /// over from this one, as its tool does.
+    followed: bool,
 }
+
+/// Who says what a held key of an instance runs as the modifiers change ([`follow_held`]).
+#[derive(Clone)]
+struct Follower {
+    at: Id,
+    around: CommandChain,
+    /// Whether a command is one of the set it follows.
+    holds: fn(&CommandRef) -> bool,
+    follow: FollowHeld,
+}
+
+/// What a held key runs since the modifiers changed: the modifiers that changed it and the id of the command it runs,
+/// if any. `None` while it runs the command its press fired.
+#[doc(hidden)]
+pub type HeldRuns = Option<(craft_keymap::Mods, Option<&'static str>)>;
+
+/// What the key of the press runs with the given modifiers, for a reader of the held commands at an instance
+/// ([`follow_held`]). It takes the reader, the chain around it, the press, the last answer and the modifiers. The press is
+/// `None` once a later press of another command of the set took over from it.
+#[doc(hidden)]
+pub type FollowHeld = fn(&Context, Id, &CommandChain, Option<&HeldDown>, HeldRuns, craft_keymap::Mods) -> HeldRuns;
 
 /// The press that started a held command ([`held_down`]).
 #[doc(hidden)]
@@ -132,6 +156,8 @@ pub struct HeldDown {
     pub key: craft_keymap::Key,
     /// The key of the binding the press matched: on some layouts not `key`, which is the physical key.
     pub bound: craft_keymap::Key,
+    /// The modifiers of the binding the press matched.
+    pub mods: craft_keymap::Mods,
     /// Whether the press completed a double press.
     pub double: bool,
     /// The keymap the press matched in.
@@ -213,6 +239,8 @@ pub(crate) struct Board {
     views: HashMap<ViewportId, View>,
     matcher: Matcher,
     held: Vec<Held>,
+    /// The follower of the held keys of each instance that has one.
+    followers: HashMap<Id, Follower>,
     /// The key whose tap or hold is still to be decided.
     hold_wait: Option<HoldWait>,
     /// The app's hold delay in seconds, from this frame's input.
@@ -701,7 +729,7 @@ impl Board {
     /// runs since the modifiers changed. The scopes that the key `but` holds are left out.
     fn held_scopes(&self, but: Option<craft_keymap::Key>) -> Vec<&'static str> {
         let others = self.held.iter().filter(|held| Some(held.down.key) != but);
-        let ids = others.flat_map(|held| [Some(held.command.id.as_str()), held.runs]);
+        let ids = others.flat_map(|held| [Some(held.command.id.as_str()), held.runs.and_then(|(_, id)| id)]);
         ids.flatten().filter_map(|id| self.registry.held_scope(id)).collect()
     }
 
@@ -943,6 +971,7 @@ fn params_key(command: &CommandRef) -> Option<String> {
 /// The window's key matching: the keymap and the scopes a key matches in, innermost first. The key stage, the
 /// routing question whether a scoped command takes a key (`binds_scoped`) and a key automation holds at a canvas
 /// (`bound_around`) all match through it.
+#[derive(Clone)]
 struct KeyScopes {
     keymap: Arc<Keymap>,
     scopes: Vec<&'static str>,
@@ -2326,16 +2355,70 @@ pub fn held_down<S: CommandSet + PartialEq>(ctx: &Context, at: Id, around: &Comm
 }
 
 /// Notes the command of set `S` that the held `key` runs at the instance `take_around` takes from for `at` inside
-/// `around`, after the modifiers changed during its hold; `None` for the command its press fired. The scope that command
-/// holds then has its keys too. The key's release still ends the command its press fired.
+/// `around`, after the modifiers changed during its hold, with those modifiers; `None` for the command its press fired.
+/// The scope that command holds then has its keys too. The key's release still ends the command its press fired. Every
+/// other key that holds a command of `S` there runs that command only; with no `key`, all of them do.
 #[doc(hidden)]
-pub fn note_held_runs<S: CommandSet>(ctx: &Context, at: Id, around: &CommandChain, key: craft_keymap::Key, runs: Option<S>) {
+pub fn note_held_runs<S: CommandSet>(
+    ctx: &Context,
+    at: Id,
+    around: &CommandChain,
+    key: Option<craft_keymap::Key>,
+    runs: Option<(craft_keymap::Mods, Option<S>)>,
+) {
     with(ctx, |board| {
         let instance = board.instance_around(at, around, S::SCOPE.name());
-        if let Some(held) = board.held.iter_mut().find(|held| held.down.key == key && held.target == instance) {
-            held.runs = runs.map(S::id);
+        for held in board.held.iter_mut().filter(|held| held.target == instance && S::from_ref(&held.command).is_some()) {
+            held.followed = Some(held.down.key) == key;
+            held.runs = runs.filter(|_| held.followed).map(|(mods, command)| (mods, command.map(S::id)));
         }
     });
+}
+
+/// Has `follow` say what a key that holds a command of set `S` runs as the modifiers change, at the instance
+/// `take_around` takes from for `at` inside `around`. The key stage runs before the reader's pass, so it asks for each key
+/// pressed in between, with that key's own modifiers, and matches the key in the scope of the answer. `None` once the
+/// instance runs the set no longer.
+#[doc(hidden)]
+pub fn follow_held<S: CommandSet>(ctx: &Context, at: Id, around: &CommandChain, follow: Option<FollowHeld>) {
+    with(ctx, |board| {
+        let Some(instance) = board.instance_around(at, around, S::SCOPE.name()) else { return };
+        match follow {
+            Some(follow) => {
+                let holds = |command: &CommandRef| S::from_ref(command).is_some();
+                board.followers.insert(instance, Follower { at, around: around.clone(), holds, follow });
+            }
+            None => {
+                if let Some(follower) = board.followers.remove(&instance) {
+                    for held in board.held.iter_mut().filter(|held| held.target == Some(instance) && (follower.holds)(&held.command)) {
+                        held.runs = None;
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// [`Board::held_scopes`] for a key pressed in `viewport` with `mods`: each held key first takes the command it runs with
+/// them ([`follow_held`]).
+fn held_scopes_at(ctx: &Context, viewport: ViewportId, mods: craft_keymap::Mods) -> Vec<&'static str> {
+    let followed: Vec<_> = with(ctx, |board| {
+        let follow = |held: &Held| {
+            let target = held.target.filter(|id| board.instances.get(*id).is_some_and(|instance| instance.viewport == viewport))?;
+            let follower = board.followers.get(&target).filter(|follower| (follower.holds)(&held.command))?;
+            Some((held.down.clone(), held.followed, held.runs, follower.clone()))
+        };
+        board.held.iter().filter_map(follow).collect()
+    });
+    for (down, followed, last, Follower { at, around, follow, .. }) in followed {
+        let (key, runs) = (down.key, follow(ctx, at, &around, followed.then_some(&down), last, mods));
+        with(ctx, |board| {
+            if let Some(held) = board.held.iter_mut().find(|held| held.down.key == key) {
+                held.runs = runs;
+            }
+        });
+    }
+    with(ctx, |board| board.held_scopes(None))
 }
 
 /// Whether `key` holds down a momentary or tool command: its press fired one and its release has not come yet.
@@ -2660,10 +2743,16 @@ pub(crate) fn begin(ctx: &Context) {
                 let down = HeldDown {
                     key,
                     bound: hit.trigger.chord().map_or(key, |chord| chord.key),
+                    mods: hit.trigger.mods(),
                     double: hit.trigger.press() == Some(PressKind::Double),
                     keymap: Arc::clone(keymap),
                 };
-                board.held.push(Held { down, command: hit.command.clone(), target, runs: None });
+                if let Some(follower) = target.and_then(|id| board.followers.get(&id)).filter(|follower| (follower.holds)(&hit.command)) {
+                    for held in board.held.iter_mut().filter(|held| held.target == target && (follower.holds)(&held.command)) {
+                        held.followed = false;
+                    }
+                }
+                board.held.push(Held { down, command: hit.command.clone(), target, runs: None, followed: true });
             }
             board.registry.edit_of(&hit.command.id) == Some(EditCommand::Paste)
         });
@@ -2690,8 +2779,13 @@ pub(crate) fn begin(ctx: &Context) {
         let (_, instance) = with(ctx, |board| board.target_of(ctx, command, &board.here));
         resolve_in(ctx, command, instance, Reach::Focus, None, Reads::default()).0.enabled
     };
+    // The keymap and scopes `shortcut` matches in: the held scopes are those of its own place among the pass's events, so
+    // a hold that an earlier one started, ended or changed with its modifiers counts.
+    let keys_at = |shortcut: &keys::Shortcut| KeyScopes { held: held_scopes_at(ctx, viewport, shortcut.input.mods), ..keys.clone() };
     // The hold binding of `shortcut`'s key, reached as a press's is: elsewhere it is unbound and the key taps.
-    let hold_of = |shortcut: &keys::Shortcut, typing: bool| keys.hold(&shortcuts.layout, &shortcut.input, typing).filter(|hit| reached(&hit.command));
+    let hold_of = |keys: &KeyScopes, shortcut: &keys::Shortcut, typing: bool| {
+        keys.hold(&shortcuts.layout, &shortcut.input, typing).filter(|hit| reached(&hit.command))
+    };
     // Whether a text component has the keys for `shortcut`'s press; one that lets command keys through leaves their
     // presses to the app's commands.
     let typing_at = |shortcut: &keys::Shortcut| {
@@ -2730,7 +2824,8 @@ pub(crate) fn begin(ctx: &Context) {
                 // wait. A momentary or tool command keeps the key its press held. A waiting key or a key with an enabled
                 // hold binding does not repeat.
                 let typing = typing_at(shortcut);
-                let hold = hold_of(shortcut, typing).is_some_and(|hold| enabled(&hold.command));
+                let keys = keys_at(shortcut);
+                let hold = hold_of(&keys, shortcut, typing).is_some_and(|hold| enabled(&hold.command));
                 if wait.as_ref().is_some_and(|wait| Some(wait.key) == key) || hold {
                     continue;
                 }
@@ -2760,8 +2855,9 @@ pub(crate) fn begin(ctx: &Context) {
                 // Another key's press settles the wait first: keys act in the order they went down.
                 fired.extend(settle(wait.take(), time, Some(shortcut.place)));
                 let typing = typing_at(shortcut);
+                let keys = keys_at(shortcut);
                 // A hold binding the keyboard's place does not reach is unbound there (`hold_of`).
-                let hold = key.filter(|_| !typing && !modal_at_start).and_then(|key| hold_of(shortcut, typing).map(|hold| (key, hold)));
+                let hold = key.filter(|_| !typing && !modal_at_start).and_then(|key| hold_of(&keys, shortcut, typing).map(|hold| (key, hold)));
                 // A hold binding whose command is disabled where the press lands is passed over as a disabled press
                 // binding is: nothing waits on the key, and the press runs the key's enabled tap, or is left over where
                 // the key's other bindings are disabled too. The hold's command is then the one the app hears of below.
@@ -2886,6 +2982,7 @@ pub(crate) fn end(ctx: &Context) {
         let ids = |id: Id| instances.contains(id);
         board.queue.retain(|fired| fired.target.is_some_and(ids));
         board.held.retain(|held| held.target.is_none_or(ids));
+        board.followers.retain(|id, _| ids(*id));
         if board.hold_wait.as_ref().is_some_and(|wait| !live.contains(&wait.viewport)) {
             board.hold_wait = None;
         }

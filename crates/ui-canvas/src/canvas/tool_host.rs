@@ -104,7 +104,7 @@ use crate::contract::ghost::ReadoutCorner;
 use crate::contract::{Component, Meta as _, Tooltip, tooltip};
 use crate::primitives::{ContentPainterCx, Draw, DrawEnv, PaintRecord};
 use crate::runtime::access::{self, Name, Role, SubDecl, SubNode};
-use crate::runtime::commands::{self, FirePhase, FireSource};
+use crate::runtime::commands::{self, CommandSet, FirePhase, FireSource};
 use crate::runtime::edit::next_gesture_id;
 use crate::runtime::env::{AppValues, Env, EnvValue, EnvView, Label};
 use crate::runtime::memory::{global, with_session};
@@ -443,6 +443,8 @@ struct HostState {
     /// The canvas of the last pass, for [`ToolHost::cancel`] outside a pass.
     rect: Option<Rect>,
     space: Option<CanvasSpace>,
+    /// The command instances around the canvas in the last pass: a dialog's canvas takes its momentary commands there.
+    around: commands::CommandChain,
     /// The view on screen at the end of the last pass (including a non-eased view the tool itself set): a different
     /// view in this pass updates a held drag under a still pointer.
     drawn_view: Option<CanvasView>,
@@ -604,10 +606,11 @@ fn held_momentary(ctx: &Context, canvas: Id, around: &commands::CommandChain, ho
     })
 }
 
-/// What the key that started the current hold runs with `mods`, with the modifiers that made it so: `None` for the
-/// command its press fired, else the modifiers and the momentary command, if any. The key is read in the keymap its press
-/// matched in, so a keymap change during the hold leaves the hold's tools as they were, and without the `canvasHand`
-/// keys that the hold itself makes active, so its answer stays the same while the modifiers do.
+/// What the key that started the current hold (`start`) runs with `mods`, with the modifiers that made it so: `None` for
+/// the command its press fired, else the modifiers and the momentary command, if any. `last` is the answer before. The
+/// key is read in the keymap its press matched in, so a keymap change during the hold leaves the hold's tools as they
+/// were, and without the `canvasHand` keys that the hold itself makes active, so its answer stays the same while the
+/// modifiers do.
 ///
 /// A double press, and the modifiers of the starting key event, keep the command the press fired. Other modifiers run
 /// the chord's momentary command. When the chord runs none, a modifier added to a chord that ran one changes nothing; once
@@ -617,11 +620,11 @@ fn rebound_momentary(
     ctx: &Context,
     canvas: Id,
     around: &commands::CommandChain,
-    momentary: &Momentary,
+    start: &commands::HeldDown,
+    last: Option<(Mods, Option<MomentaryCommands>)>,
     mods: Mods,
 ) -> Option<(Mods, Option<MomentaryCommands>)> {
-    let start = momentary.held_start()?;
-    let held_mods = momentary.held_mods();
+    let held_mods = start.mods;
     if start.double || mods == held_mods {
         return None;
     }
@@ -636,7 +639,7 @@ fn rebound_momentary(
     };
     // The press's own modifiers, all down again, are nearer to `mods` than a chord with only some of them.
     let nearer = |at: Mods| within(at, mods) && !(within(at, held_mods) && within(held_mods, mods));
-    if let Some(last) = momentary.rebound().filter(|(at, _)| *at != mods && nearer(*at)) {
+    if let Some(last) = last.filter(|(at, _)| *at != mods && nearer(*at)) {
         return Some(last);
     }
     if within(held_mods, mods) { None } else { Some((mods, bound(Mods::NONE))) }
@@ -686,17 +689,41 @@ fn follow_held_keys(
     in_gesture: bool,
 ) -> Option<Option<MomentaryCommands>> {
     for (command, event) in fired_momentary(ctx, canvas, around) {
-        momentary.fired_by(command, event.phase, (event.source == FireSource::Key).then_some(event.mods));
+        momentary.fired_by(command, event.phase, event.source == FireSource::Key);
     }
     release_when_up(ctx, canvas, around, down, momentary);
-    let rebound = rebound_momentary(ctx, canvas, around, momentary, mods);
+    commands::follow_held::<MomentaryCommands>(ctx, canvas, around, Some(held_runs));
+    let rebound = momentary.held_start().and_then(|start| rebound_momentary(ctx, canvas, around, start, momentary.rebound(), mods));
     momentary.set_rebound(rebound);
-    let runs = rebound.map(|(_, command)| command);
-    // A drag keeps its tool, so it keeps the keys of that tool's command too.
-    if let Some(start) = momentary.held_start().filter(|_| !in_gesture) {
-        commands::note_held_runs(ctx, canvas, around, start.key, runs.flatten());
+    // A drag keeps its tool, so it keeps the keys of that tool's command too, until it ends.
+    if !in_gesture {
+        note_held_key(ctx, canvas, around, momentary);
     }
-    held_momentary(ctx, canvas, around, holds, mods).map(Some).or(runs)
+    held_momentary(ctx, canvas, around, holds, mods).map(Some).or(rebound.map(|(_, command)| command))
+}
+
+/// Tells the board which held key follows the modifiers, the one that started the current hold, and what it runs. A
+/// command the app fired itself takes over from every held key, so none follows them then.
+fn note_held_key(ctx: &Context, canvas: Id, around: &commands::CommandChain, momentary: &Momentary) {
+    commands::note_held_runs(ctx, canvas, around, momentary.held_start().map(|start| start.key), momentary.rebound());
+}
+
+/// [`rebound_momentary`] by command id, for the keys the command board matches before the canvas's next pass
+/// ([`commands::FollowHeld`]). While a drag runs, the held key keeps what it ran when the drag began.
+fn held_runs(
+    ctx: &Context,
+    canvas: Id,
+    around: &commands::CommandChain,
+    start: Option<&commands::HeldDown>,
+    last: commands::HeldRuns,
+    mods: Mods,
+) -> commands::HeldRuns {
+    if with_session(ctx, state_id(canvas), |slot: &mut HostState| slot.gesture.is_some()) {
+        return last;
+    }
+    let command = |id| MomentaryCommands::ALL.into_iter().find(|command| command.id() == id);
+    let last = last.map(|(at, id)| (at, id.and_then(command)));
+    rebound_momentary(ctx, canvas, around, start?, last, mods).map(|(at, command)| (at, command.map(CommandSet::id)))
 }
 
 /// Space for canvas controls, sampled from the same real and injected held keys as `ToolContext::held`.
@@ -835,14 +862,15 @@ impl<'m> ToolHost<'m> {
         if pass.momentary_keys == super::MomentaryKeys::PassedOn {
             publish_momentary(&ctx, pass.id, env.view().command_chain(), momentary.is_some());
         }
+        let in_gesture = state.gesture.is_some();
         let momentary_tool = match momentary.as_deref_mut() {
             Some(momentary) => {
-                let in_gesture = state.gesture.is_some();
                 let keys = follow_held_keys(&ctx, pass.id, env.view().command_chain(), momentary, (&holds, &down), input.mods, in_gesture);
                 momentary.tool_holding(keys, navigates, input.mods, in_gesture)
             }
             None => {
                 fired_momentary(&ctx, pass.id, env.view().command_chain()).for_each(drop);
+                commands::follow_held::<MomentaryCommands>(&ctx, pass.id, env.view().command_chain(), None);
                 None
             }
         };
@@ -933,6 +961,13 @@ impl<'m> ToolHost<'m> {
         } = run;
         response.rotation = requests.rotation.filter(|_| !response.cancelled);
         keep_gesture_box(&mut state, &mut requests, answered, gesture_lines);
+        // The drag ended in this pass: the keys of the next frame are matched before the next pass.
+        if in_gesture
+            && state.gesture.is_none()
+            && let Some(momentary) = momentary.as_deref()
+        {
+            note_held_key(&ctx, pass.id, env.view().command_chain(), momentary);
+        }
         let before = space.map(|space| space.target());
         if let Some(past) = response.past_edge {
             let step = frame_step(input.time - state.time.unwrap_or(input.time));
@@ -1049,6 +1084,7 @@ impl<'m> ToolHost<'m> {
         }
         state.rect = Some(rect);
         state.space = space;
+        state.around = env.view().command_chain().clone();
         state.drawn_view = drawn_view;
         state.viewport = viewport;
         state.last_pass = frame::running(&ctx).map(|pass| (pass.viewport, pass.pass_nr));
@@ -1095,7 +1131,7 @@ impl<'m> ToolHost<'m> {
         let ToolHost { mut momentary, command_stand_in, alt_stand_in, .. } = self;
         // The press is still held: its later moves and release are not the next gesture's.
         let (taken, detached) = with_session(ctx, state_id(canvas), |slot: &mut HostState| {
-            let taken = slot.gesture.take().map(|active| (active, slot.rect, slot.space));
+            let taken = slot.gesture.take().map(|active| (active, slot.rect, slot.space, slot.around.clone()));
             slot.spent |= taken.is_some();
             // A cancelled press of the momentary Hand is no click: its release opens no menu.
             if taken.is_some() {
@@ -1105,12 +1141,12 @@ impl<'m> ToolHost<'m> {
         });
         // The session a `Removed` cancel left running ends with the host's cancel too, also when a press of another
         // button began a gesture meanwhile; a gesture that runs a session itself ends it below.
-        let taken_started = taken.as_ref().is_some_and(|(active, _, _)| active.started);
+        let taken_started = taken.as_ref().is_some_and(|(active, ..)| active.started);
         // Only the canvas's own session ends, and no press: the press that began it ended with the `Removed` cancel.
         if !taken_started && let Some(started) = detached {
             drag::end_detached(ctx, canvas, started);
         }
-        let Some((active, rect, space)) = taken else { return ToolHostResponse::default() };
+        let Some((active, rect, space, around)) = taken else { return ToolHostResponse::default() };
         // A press that latched a stand-in ran without the momentary set, so the stand-in comes first.
         let stand_in = match active.stand_in {
             Some(StandInKey::Command) => command_stand_in,
@@ -1118,6 +1154,10 @@ impl<'m> ToolHost<'m> {
             None => None,
         };
         let latched = momentary.as_deref_mut().and_then(|momentary| momentary.tool(Mods::NONE, true));
+        // As at the end of a pass that ends a drag.
+        if let Some(momentary) = momentary.as_deref() {
+            note_held_key(ctx, canvas, &around, momentary);
+        }
         let tool: &mut dyn CanvasTool = match stand_in {
             Some(stand_in) => stand_in,
             None => run_as(momentary, latched, selected),
