@@ -653,3 +653,5 @@ Ported from approved PdfCraft head `8b1d5f96a8f293e7280169b2d57fbbc8d93c7e41` (M
 ## Packed grayscale images
 
 The interpreter expands complete, unmasked one-bit DeviceGray rows directly to grayscale samples for the default or inverted Decode array. It avoids the intermediate component and RGB buffers. Images with masks, transfer functions, other Decode arrays or incomplete samples keep their existing decoding path. A synthetic PDF regression in `crates/pdf/tests/interpretation.rs` exercises the actual interpreter and checks row padding, inversion and the existing masked and truncated cases.
+
+If the grayscale buffer cannot be reserved, the interpreter reports an image decoding failure and permits a later request to retry. Vendor unit tests exercise the warning and the successful retry followed by a cache hit using a deterministic reservation failure.
