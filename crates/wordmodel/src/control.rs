@@ -230,10 +230,40 @@ pub struct RadioState {
     pub default_selected: bool,
 }
 
+/// Custom XML data binding (`w:dataBinding`, ECMA-376 §17.5.2.6).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DataBinding {
+    /// XPath 1.0 expression (`w:xpath`) targeting the bound XML node.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub xpath: String,
+    /// Target store GUID (`w:storeItemID`) matching `ds:datastoreItem/@ds:itemID`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub store_item_id: String,
+    /// Namespace prefix bindings (`w:prefixMappings`), e.g. `xmlns:ns0='urn:...'`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub prefix_mappings: String,
+}
+
+/// A digest of what a data-bound control showed when its file was opened, so a later save can
+/// tell an edit from a value that was never refreshed. Not saved, and never makes two controls
+/// differ.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OpenedDigest(pub Option<u64>);
+
+impl PartialEq for OpenedDigest {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 /// A content control's properties (`w:sdtPr`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ContentControl {
+    /// The content when the file was opened (set by the reader for data-bound controls).
+    #[serde(skip)]
+    pub opened: OpenedDigest,
     /// `w:id` (unique in the document).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<i64>,
@@ -256,6 +286,9 @@ pub struct ContentControl {
     pub placeholder_text: String,
     /// Around whole paragraphs rather than inside one.
     pub block: bool,
+    /// Custom XML data binding (`w:dataBinding`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_binding: Option<DataBinding>,
     /// The run properties of `w:sdtPr` (`w:rPr`), kept verbatim (XML).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub rpr_xml: String,
