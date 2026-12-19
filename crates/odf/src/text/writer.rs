@@ -199,6 +199,52 @@ pub(super) fn pt(v: f32) -> String {
     format!("{}pt", if s == "-0" { "0" } else { s })
 }
 
+/// `style:tab-stops` (ODF 1.3 §17.7–17.8) replaces the whole list. Write the named style's
+/// effective stops, applying any direct edits in the flow's coordinates before omitting clears.
+pub(super) fn style_tabs(
+    styles: &craft_wordmodel::styles::StyleSheet,
+    id: &str,
+    relative: bool,
+    left: Option<f32>,
+    direct: &[craft_wordmodel::props::TabStop],
+    own: bool,
+) -> String {
+    use craft_wordmodel::props::{ParaProps, TAB_POS_EPS, TabAlign};
+    let style = styles.resolve_para(&ParaProps { style: Some(id.into()), ..Default::default() });
+    let mut stops = style.tabs;
+    // Writing the style itself (`own`), its own stops are the edits, as the direct ones are for
+    // a paragraph; the rest is inherited.
+    let mut own: Vec<f32> =
+        if own { styles.get(id).and_then(|s| s.para.tabs.as_ref()).map_or_else(Vec::new, |t| t.iter().map(|t| t.pos).collect()) } else { Vec::new() };
+    if relative {
+        let indent = left.unwrap_or(style.indent_left);
+        for pos in stops.iter_mut().map(|t| &mut t.pos).chain(own.iter_mut()) {
+            *pos = (*pos - indent).clamp(-1584.0, 1584.0);
+        }
+    }
+    if !direct.is_empty() {
+        stops.retain(|t| !direct.iter().any(|a| (a.pos - t.pos).abs() < TAB_POS_EPS));
+        stops.extend_from_slice(direct);
+        stops.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+    }
+    // The reader keeps at most `MAX_TABS` stops of a list, the first ones: the stops past that
+    // would be lost on reopening. Leave out inherited stops from the far end instead, so the
+    // edited ones survive; the omitted ones read back as cleared and the file stays stable.
+    let written = |t: &craft_wordmodel::props::TabStop| t.pos.is_finite() && !matches!(t.align, TabAlign::Bar | TabAlign::Clear);
+    let edited =
+        |t: &craft_wordmodel::props::TabStop| direct.iter().map(|a| a.pos).chain(own.iter().copied()).any(|pos| (pos - t.pos).abs() < TAB_POS_EPS);
+    let mut over = stops.iter().filter(|t| written(t)).count().saturating_sub(super::styles::MAX_TABS);
+    let mut i = stops.len();
+    while over > 0 && i > 0 {
+        i -= 1;
+        if written(&stops[i]) && !edited(&stops[i]) {
+            stops.remove(i);
+            over -= 1;
+        }
+    }
+    tab_stops(&stops)
+}
+
 /// A section that starts a page: the master page it uses and where page numbering restarts.
 type SecStart = (String, Option<u32>);
 
@@ -218,6 +264,8 @@ pub(super) struct Writer {
     in_index: bool,
     /// The named dashes, gradients and arrowheads its graphic styles use.
     pub(super) draw_defs: super::strokes::DrawDefs,
+    /// The styles behind the flow's direct tab stops and whether those stops are indent-relative.
+    pub(super) tab_styles: Option<(std::sync::Arc<craft_wordmodel::styles::StyleSheet>, bool)>,
     /// The custom paragraph styles paragraphs were written in (document style ids).
     pub(super) named: std::collections::BTreeSet<String>,
     /// The custom character styles text was written in.
@@ -417,7 +465,10 @@ impl Writer {
         // Child elements of the paragraph properties: tab stops (§17.8), a drop cap (§17.9).
         let mut children = String::new();
         if let Some(tabs) = p.extra.as_ref().and_then(|x| x.tabs.as_ref()) {
-            children.push_str(&tab_stops(tabs));
+            children = match (named, &self.tab_styles) {
+                (Some(id), Some((styles, relative))) => style_tabs(styles, id, *relative, p.spacing.left, tabs, false),
+                _ => tab_stops(tabs),
+            };
         }
         if let Some((lines, distance)) = p.extra.as_ref().and_then(|x| x.drop_cap.filter(|l| *l > 1).map(|l| (l.min(10), x.drop_cap_distance))) {
             let d = distance.filter(|d| d.is_finite()).map_or(0.0, |d| d.clamp(0.0, 1584.0));

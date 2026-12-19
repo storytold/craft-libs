@@ -341,7 +341,7 @@ struct StyleInfo {
 }
 
 /// Most tab stops a paragraph style keeps (Word's limit).
-const MAX_TABS: usize = 64;
+pub(super) const MAX_TABS: usize = 64;
 
 /// A `style:tab-stop` (ODF 1.3 §17.8), its position from where the style measures; `None` when
 /// it has no usable position.

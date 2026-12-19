@@ -94,6 +94,88 @@ fn tab_stops_round_trip() {
 }
 
 #[test]
+fn clearing_an_inherited_tab_keeps_the_other_stops_and_the_style() {
+    use craft_wordmodel::styles::{Style, StyleKind};
+
+    // A synthetic style chain and per-position edits, as in a document read from DOCX.
+    let decimal = TabStop { pos: 45.0, align: TabAlign::Decimal, leader: TabLeader::None };
+    let right = TabStop { pos: 90.0, align: TabAlign::Right, leader: TabLeader::Dot };
+    let clear = TabStop { align: TabAlign::Clear, ..decimal };
+    let mut d = Document::new();
+    for (id, parent, stop) in [("Rate", "Normal", decimal), ("Detail", "Rate", right), ("Net", "Detail", clear)] {
+        std::sync::Arc::make_mut(&mut d.styles).upsert(Style {
+            id: id.into(),
+            name: id.into(),
+            kind: StyleKind::Paragraph,
+            based_on: Some(parent.into()),
+            para: ParaProps { tabs: Some(vec![stop]), ..Default::default() },
+            ..Default::default()
+        });
+    }
+    let cases = [("Rate", true, vec![]), ("Detail", true, vec![right]), ("Detail", false, vec![decimal, right]), ("Net", false, vec![right])];
+    d.body = cases
+        .iter()
+        .map(|(style, remove, _)| {
+            let mut p = Paragraph::with_text("A\t1.2", Default::default());
+            p.props.style = Some((*style).into());
+            p.props.tabs = remove.then(|| vec![clear]);
+            para_block(p)
+        })
+        .collect();
+    for _ in 0..2 {
+        d = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
+        for (i, (style, remove, expected)) in cases.iter().enumerate() {
+            let props = &d.body[i].as_para().unwrap().props;
+            assert_eq!(props.style.as_deref(), Some(*style));
+            assert_eq!(props.tabs.is_some(), *remove, "a style-only paragraph must still inherit");
+            assert_eq!(d.styles.resolve_para(props).tabs, *expected, "paragraph {i}");
+        }
+        assert_eq!(d.styles.get("Detail").unwrap().based_on.as_deref(), Some("Rate"));
+        assert_eq!(d.styles.get("Net").unwrap().based_on.as_deref(), Some("Detail"));
+    }
+}
+
+#[test]
+fn a_stop_added_to_a_full_inherited_list_survives_reopening() {
+    use craft_wordmodel::styles::{Style, StyleKind};
+
+    let stop = |pos: f32| TabStop { pos, align: TabAlign::Left, leader: TabLeader::None };
+    let mut d = Document::new();
+    let upsert = |d: &mut Document, id: &str, parent: &str, tabs: Vec<TabStop>| {
+        std::sync::Arc::make_mut(&mut d.styles).upsert(Style {
+            id: id.into(),
+            name: id.into(),
+            kind: StyleKind::Paragraph,
+            based_on: Some(parent.into()),
+            para: ParaProps { tabs: Some(tabs), ..Default::default() },
+            ..Default::default()
+        });
+    };
+    upsert(&mut d, "Full", "Normal", (1..=64).map(|i| stop(i as f32 * 10.0)).collect());
+    upsert(&mut d, "More", "Full", vec![stop(650.0)]);
+    d.body = ["Full", "More"]
+        .iter()
+        .map(|style| {
+            let mut p = Paragraph::with_text("A\tB", Default::default());
+            p.props.style = Some((*style).into());
+            p.props.tabs = Some(vec![stop(650.0)]);
+            para_block(p)
+        })
+        .collect();
+    for _ in 0..2 {
+        d = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
+        for (i, style) in ["Full", "More"].iter().enumerate() {
+            let resolved = d.styles.resolve_para(&d.body[i].as_para().unwrap().props).tabs;
+            assert!(resolved.len() <= 64, "{style}: {}", resolved.len());
+            assert!(resolved.iter().any(|t| (t.pos - 650.0).abs() < 0.5), "{style} lost the added stop");
+            assert!(resolved.iter().any(|t| (t.pos - 10.0).abs() < 0.5), "{style} lost its first inherited stop");
+        }
+        let more = d.styles.resolve_para(&ParaProps { style: Some("More".into()), ..Default::default() }).tabs;
+        assert!(more.iter().any(|t| (t.pos - 650.0).abs() < 0.5), "the child style lost its added stop");
+    }
+}
+
+#[test]
 fn hostile_tab_stops_are_bounded() {
     let many: String = (0..5000).map(|i| format!(r#"<style:tab-stop style:position="{i}pt"/>"#)).collect();
     let xml = format!(
@@ -126,10 +208,13 @@ fn tabs_are_measured_from_the_indent_a_style_gives() {
     // A paragraph whose own (automatic) style holds the tab stop and whose named style holds
     // the indent, as LibreOffice writes table of contents entries: the stop is from the indent.
     let styles = format!(
-        r#"<office:document-styles {NS_T}><office:styles><style:style style:name="Indented" style:family="paragraph"><style:paragraph-properties fo:margin-left="0.5in"><style:tab-stops><style:tab-stop style:position="2in"/></style:tab-stops></style:paragraph-properties></style:style></office:styles></office:document-styles>"#
+        r#"<office:document-styles {NS_T}><office:styles>
+        <style:style style:name="Indented" style:family="paragraph"><style:paragraph-properties fo:margin-left="0.5in"><style:tab-stops><style:tab-stop style:position="2in"/></style:tab-stops></style:paragraph-properties></style:style>
+        <style:style style:name="Child" style:family="paragraph" style:parent-style-name="Indented"><style:paragraph-properties><style:tab-stops><style:tab-stop style:position="3in"/></style:tab-stops></style:paragraph-properties></style:style>
+        </office:styles></office:document-styles>"#
     );
     let content = format!(
-        r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="P1" style:family="paragraph" style:parent-style-name="Indented"><style:paragraph-properties><style:tab-stops><style:tab-stop style:position="3in"/></style:tab-stops></style:paragraph-properties></style:style></office:automatic-styles><office:body><office:text><text:p text:style-name="P1">a<text:tab/>b</text:p><text:p text:style-name="Indented">c<text:tab/>d</text:p></office:text></office:body></office:document-content>"#
+        r#"<office:document-content {NS_T}><office:automatic-styles><style:style style:name="P1" style:family="paragraph" style:parent-style-name="Indented"><style:paragraph-properties><style:tab-stops><style:tab-stop style:position="3in"/></style:tab-stops></style:paragraph-properties></style:style></office:automatic-styles><office:body><office:text><text:p text:style-name="P1">a<text:tab/>b</text:p><text:p text:style-name="Indented">c<text:tab/>d</text:p><text:p text:style-name="Child">e<text:tab/>f</text:p></office:text></office:body></office:document-content>"#
     );
     // Measured from the indent, as the document says.
     let settings = settings_xml(true);
@@ -139,10 +224,18 @@ fn tabs_are_measured_from_the_indent_a_style_gives() {
         ("settings.xml", settings.as_bytes()),
     ]))
     .unwrap();
-    let own = d.body[0].as_para().unwrap().props.tabs.clone().unwrap_or_default();
+    let props = &d.body[0].as_para().unwrap().props;
+    // The automatic list replaces the named one, at the positions measured from the margin.
+    let own = d.styles.resolve_para(props).tabs;
     assert_eq!(own.iter().map(|t| t.pos).collect::<Vec<_>>(), [252.0], "3in from a 0.5in indent");
+    assert_eq!(tabs(&d).iter().map(|t| (t.pos, t.align)).collect::<Vec<_>>(), [(252.0, TabAlign::Left), (180.0, TabAlign::Clear)]);
     let style = d.styles.get("Indented").unwrap().para.tabs.clone().unwrap_or_default();
     assert_eq!(style.iter().map(|t| t.pos).collect::<Vec<_>>(), [180.0], "2in from the style's own 0.5in indent");
+    // The same replacement in a named child uses the same inherited indent, in both directions.
+    let back = import(&crate::text::tests::export_model(&d).unwrap()).unwrap();
+    for doc in [&d, &back] {
+        assert_eq!(doc.styles.resolve_para(&doc.body[2].as_para().unwrap().props).tabs, own);
+    }
 }
 
 #[test]
