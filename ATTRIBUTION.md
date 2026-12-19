@@ -1,5 +1,33 @@
 # Attribution
 
+## Original HAM8 command and color fixtures
+
+`crates/image-codecs/tests/fixtures/iff-ham8/` contains original synthetic ILBM
+command/color grids, raw expected RGB/RGBA pixels, and their Python generator,
+by the PhotoCraft HAM8 contribution (OpenAI Codex-assisted), licensed
+MIT OR Apache-2.0. `generate.py` records all inputs and hand-tabulated expected
+colors; `manifest.json` records output hashes. Published ILBM and Commodore AA
+specifications are cited in the fixture README. No external artwork or decoder
+implementation source was used.
+
+| Verification record | Origin and method | Licence and scope |
+| --- | --- | --- |
+| `crates/image-codecs/tests/fixtures/iff-ham8/VERIFICATION.md` | PhotoCraft HAM8 contribution, Codex-assisted; original fixtures and display ROM, observed with external FS-UAE on 2026-12-11 | MIT OR Apache-2.0; retained original generated-fixture RGB measurements, not rerun for the 2026-12-12 documentation correction; no emulator or historical artwork included |
+
+## Original HAM6 command and color fixtures
+
+`crates/image-codecs/tests/fixtures/iff-ham6/` contains original synthetic ILBM
+command/color grids, raw expected RGB/RGBA pixels, and their Python generator, by
+the PhotoCraft HAM6 contribution (OpenAI Codex-assisted), licensed MIT OR Apache-2.0.
+The files are generated from the explicit original inputs and hand-tabulated colors
+in `generate.py`, using the public EA ILBM specification (January 1986, October
+1988 updates). No external artwork or source code was copied. The directory README
+and manifest record the source, recipe, complete inputs, dimensions and SHA-256 hashes.
+
+| Verification record | Origin and method | Licence and scope |
+| --- | --- | --- |
+| `crates/image-codecs/tests/fixtures/iff-ham6/VERIFICATION.md` | PhotoCraft HAM6 contribution, Codex-assisted; 2026-12-12 regeneration and external FFmpeg binary comparison of the original `generate.py` inputs | MIT OR Apache-2.0; original generated inputs and measured RGB results only, with alpha disagreement recorded; withdrawn archive results are not acceptance evidence |
+
 ## Original Extra Half-Brite swatches
 
 `crates/image-codecs/tests/fixtures/iff-ehb/` contains original ILBM color swatches,
