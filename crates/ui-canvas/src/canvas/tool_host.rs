@@ -818,6 +818,7 @@ impl<'m> ToolHost<'m> {
             snap: pass.snap.as_ref(),
             state: &mut state,
             response: ToolHostResponse::default(),
+            drag_past_edge: None,
             requests: ToolRequests::default(),
             cancelled: false,
             ending: None,
@@ -851,6 +852,10 @@ impl<'m> ToolHost<'m> {
             run.hover_outside(pass.id, &pass.press, &input);
             run.keys(&ctx, pass.id, env.direction.is_rtl());
             run.menu_key();
+        }
+        // Pass-clock drag scrolling follows a held gesture. Release can still scroll on its own pointer event.
+        if run.state.gesture.is_some() {
+            run.response.past_edge = run.drag_past_edge.or(run.response.past_edge);
         }
         let Run {
             mut response, mut requests, momentary: momentary_tool, lent, hovered, answered, gesture_lines, tool_moved_view, drag_saw_view, ..
@@ -1349,6 +1354,8 @@ struct Run<'a, 't> {
     snap: Option<&'a Snap>,
     state: &'a mut HostState,
     response: ToolHostResponse,
+    /// The last drag sample's automatic pass-clock request, superseded by a later explicit or hover request.
+    drag_past_edge: Option<Vec2>,
     requests: ToolRequests,
     /// A gesture was cancelled in this pass: its Escape is not a key for the tool.
     cancelled: bool,
@@ -1534,6 +1541,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
     fn scroll_past(&mut self, pos: Pos2) {
         if let Some(past) = self.edge_depth(pos) {
             self.response.past_edge = Some(past);
+            self.drag_past_edge = None;
         }
     }
 
@@ -1757,9 +1765,7 @@ impl<'a, 't: 'a> Run<'a, 't> {
         self.call(Some(pointer), |tool, cx| tool.drag(&pointer, cx));
         self.close_gesture_lines();
         self.report(GesturePhase::Update);
-        if event_area.is_none() && self.pick_as(who).autoscrolls() {
-            self.scroll_past(pointer.pos);
-        }
+        self.drag_past_edge = if event_area.is_none() && self.pick_as(who).autoscrolls() { self.edge_depth(pointer.pos) } else { None };
     }
 
     /// The drag of this pass past the click distance: one call per pointer move of the pass for a tool that takes
