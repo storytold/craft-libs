@@ -10,6 +10,7 @@ The indexes are [storytold/craft-font-index](https://github.com/storytold/craft-
 |---|---|---|---|
 | Google Fonts | `google/fonts` | yes | [google/fonts](https://github.com/google/fonts) at the commit the index records |
 | Noto | `notofonts` | yes | [notofonts](https://github.com/notofonts) repositories at the commits and release tags the index records (the full CJK fonts from noto-cjk, and script families, widths and UI variants Google Fonts lacks) |
+| Craft Fonts | `artcraft-fonts` | yes | the font files' own repositories and release archives, as listed by [craft-font-mirror](https://github.com/storytold/craft-font-mirror) at the commit the index records; its URL templates try the Craft Fonts file service (`fonts.artcraft.build`, by sha256) first, then jsDelivr, then raw GitHub |
 | An index the user adds | `user:<host>/<id>` | never | wherever its URL templates point (https only) |
 | An index the build's host gives | `host:<id>` | never | wherever its URL templates point (https only) |
 
