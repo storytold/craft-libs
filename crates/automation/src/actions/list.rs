@@ -518,8 +518,7 @@ impl ActionList {
 
     /// Duplicates the set `set` under a unique name and returns that name; `shift` is as for
     /// [`duplicate_action`](Self::duplicate_action). The new set goes right after `set` in the order;
-    /// the copies of its actions, under their own names, go after its last action, and a set with
-    /// none gives an empty set.
+    /// the copies of its actions go after its last action, and a set with none gives an empty set.
     pub fn duplicate_set(&mut self, set: &str, mut shift: impl FnMut(&mut ActionStep, usize, usize)) -> Result<String, ActionListError> {
         let mut order: Vec<String> = self.sets().into_iter().map(str::to_owned).collect();
         let position = order.iter().position(|each| each == set).ok_or_else(|| ActionListError::NoSuchSet(set.to_owned()))?;
@@ -529,9 +528,12 @@ impl ActionList {
         let members: Vec<usize> = (0..self.actions.len()).filter(|&i| self.actions[i].set.as_deref() == Some(set)).collect();
         if let Some(&last) = members.last() {
             let at = last + 1;
+            // Each copy's name is claimed before the next, so the copies never repeat one.
+            let mut names = Names::of(&self.actions);
             for (offset, &source) in members.iter().enumerate() {
                 let mut copy = self.actions[source].clone();
                 copy.set = Some(name.clone());
+                copy.name = names.claim(&format!("{} copy", copy.name));
                 self.actions.insert(at + offset, copy);
             }
             self.shift_calls(at, members.len(), &mut shift);

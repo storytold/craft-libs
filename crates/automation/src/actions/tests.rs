@@ -111,7 +111,7 @@ fn action_names_in_a_file_are_kept_where_they_repeat() {
 }
 
 // An action may take a name another action has, in another set or its own (#26172): New Action,
-// a whole action pushed, Rename and Duplicate Set all keep the name. Set names stay unique.
+// a whole action pushed and Rename keep the name. Set names stay unique.
 #[trial]
 fn action_names_may_repeat_in_any_set() {
     let mut list = ActionList::new();
@@ -124,10 +124,6 @@ fn action_names_may_repeat_in_any_set() {
     let rows: Vec<(&str, Option<&str>)> = list.actions().iter().map(|action| (action.name.as_str(), action.set.as_deref())).collect();
     assert_eq!(rows, [("Twin", Some("C")), ("Twin", Some("D")), ("Twin", Some("D")), ("Twin", Some("C")), ("Twin", Some("C"))]);
 
-    let copy = list.duplicate_set("D", |_, _, _| {}).unwrap();
-    let copies: Vec<&str> =
-        list.actions().iter().filter(|action| action.set.as_deref() == Some(copy.as_str())).map(|action| action.name.as_str()).collect();
-    assert_eq!(copies, ["Twin", "Twin"], "a set's copy keeps its actions' names");
     assert_eq!(list.new_set("C"), Err(ActionListError::NameTaken("C".into())));
 }
 
