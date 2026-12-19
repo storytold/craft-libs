@@ -1044,6 +1044,42 @@ fn nonincreasing_tile_offsets_are_rejected() {
     assert!(read_all(&file.out).is_err());
 }
 
+// Original XCF v0 fixture from the public specification sections "Header",
+// "PROP_COMPRESSION", "The hierarchy structure", "Levels" and "Uncompressed tile data".
+#[test]
+fn a_raw_tile_can_precede_its_table_without_reading_table_bytes() {
+    let rgb = [23, 99, 191, 253, 31, 71];
+    for stored in [rgb.as_slice(), &rgb[..3]] {
+        let mut bytes = b"gimp xcf file\0".to_vec();
+        for field in [2_u32, 1, 0, 17, 1] {
+            bytes.extend(field.to_be_bytes());
+        }
+        bytes.push(0);
+        for _ in 0..4 {
+            bytes.extend(0_u32.to_be_bytes());
+        }
+
+        let hierarchy = bytes.len();
+        let level = u32::try_from(hierarchy + 20 + stored.len()).unwrap();
+        for field in [2_u32, 1, 3, level, 0] {
+            bytes.extend(field.to_be_bytes());
+        }
+        let tile = u32::try_from(bytes.len()).unwrap();
+        bytes.extend(stored);
+        for field in [2_u32, 1, tile, 0] {
+            bytes.extend(field.to_be_bytes());
+        }
+
+        let xcf = Xcf::parse(&bytes).unwrap();
+        let decoded = xcf.hierarchy(hierarchy, 3, false, &mut 24, GO);
+        if stored.len() == rgb.len() {
+            assert_eq!(decoded.unwrap().data, rgb.map(|sample| f32::from(sample) / 255.0));
+        } else {
+            assert!(decoded.is_err(), "level metadata cannot supply missing samples");
+        }
+    }
+}
+
 #[test]
 fn cancellation_precedes_drawable_traversal_and_budget_charge() {
     let mut img = TestImage::rgb8(1, 1);
