@@ -140,6 +140,13 @@ fn unpack_byte_run1(src: &[u8], out: &mut [u8]) -> Result<usize, CodecError> {
     Ok(i)
 }
 
+/// ACBM has one stored raster. Read its bounds without allocating planes or
+/// applying the decoder's limits before the caller can check its own budget.
+pub(crate) fn acbm_dimensions(b: &[u8]) -> Result<(u32, u32), CodecError> {
+    let h = parse_header(b, false)?;
+    Ok((h.width, h.height))
+}
+
 /// Carolyn Scheppner, [ACBM](https://wiki.amigaos.net/wiki/ACBM_IFF_Amiga_Continuous_Bitmap)
 /// (1986). Reuse the ILBM header, palette and bit reader. ABIT stores whole planes.
 fn acbm_planes<'a>(b: &'a [u8], h: &Header) -> Result<&'a [u8], CodecError> {
@@ -444,6 +451,20 @@ mod tests {
         let second = contiguous_image(&[0x80, 0, 0, 0, 0xc0, 0, 0, 0]);
         let image = decode(&second, &Limits::default()).unwrap();
         assert_eq!(image.data(), [0, 0, 255, 255, 255, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn acbm_allocation_probe_reads_only_the_header_and_preserves_oversized_extents() {
+        let mut b = contiguous_image(&[0; 8]);
+        assert_eq!(crate::probe_allocation_size(&b).unwrap(), crate::decode(&b).unwrap().dimensions());
+        b.truncate(40); // End of BMHD, before CMAP and ABIT.
+        b[20..22].copy_from_slice(&60_000u16.to_be_bytes());
+        b[22..24].copy_from_slice(&50_000u16.to_be_bytes());
+        assert_eq!(crate::probe_allocation_size(&b).unwrap(), (60_000, 50_000));
+        assert!(crate::decode(&b).is_err());
+        b[20..22].fill(0);
+        assert!(crate::probe_allocation_size(&b).is_err());
+        assert!(crate::probe_allocation_size(&b[..39]).is_err());
     }
 
     #[test]
