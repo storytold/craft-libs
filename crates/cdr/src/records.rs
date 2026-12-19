@@ -267,35 +267,138 @@ pub(crate) fn untinted(rgb: [f32; 3], tint: f32) -> [f32; 3] {
     rgb.map(|v| (1.0 - (1.0 - v) / tint).clamp(0.0, 1.0))
 }
 
-/// A fill record: its id, and its color (`None`: no fill). Fills of other kinds read as none with
-/// a warning (R11).
-pub(crate) fn fill(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<(u32, Option<Color>)> {
+/// What a fill record holds.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Fill {
+    None,
+    Uniform(Color),
+    Fountain(Fountain),
+}
+
+/// A linear or radial fountain fill as the record stores it (R86, R87).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Fountain {
+    pub(crate) radial: bool,
+    /// Degrees counterclockwise.
+    pub(crate) angle: f64,
+    /// The fill's center from the center of the object's box, as shares of the box's width and
+    /// height, y up.
+    pub(crate) center: (f64, f64),
+    /// The fill's width and height as shares of the box's, along its own axes.
+    pub(crate) scale: (f64, f64),
+    /// The stops in the record's order, each an offset from 0 to 1 and a color.
+    pub(crate) stops: Vec<(f64, Color)>,
+}
+
+/// The most stops of a fountain fill read.
+const MAX_STOPS: usize = 256;
+/// The tag of the record after a fountain fill's own that holds its placement (R88).
+const TAG_1700: u32 = 1700;
+/// The least bytes of a fountain fill's body: its fixed fields up to the stop count (R86).
+const FOUNTAIN_HEAD: usize = 42;
+
+/// A fill record: its id and what it holds. Fills of kinds not read give none with a warning
+/// (R11).
+pub(crate) fn fill(b: &[u8], p: &Profile, warn: &mut Vec<Warning>) -> Option<(u32, Fill)> {
     let mut r = Rd::new(b);
     let id = r.u32()?;
     let body = if p.tagged { tagged_body(&mut r)? } else { r.bytes(r.left())? };
     let mut r = Rd::new(body);
     let kind = r.u16()?;
-    let color = match kind {
-        0 => None,
+    let fill = match kind {
+        0 => Fill::None,
         1 if p.tagged => {
             if r.u32()? != TAG_1300 {
                 push(warn, Warning::Damaged);
-                return Some((id, None));
+                return Some((id, Fill::None));
             }
             // A uniform fill whose color can't be read is damage, not a fill of none.
             let len = r.u32()? as usize;
-            Some(property_color(r.bytes(len.min(r.left()))?, p, warn)?)
+            Fill::Uniform(property_color(r.bytes(len.min(r.left()))?, p, warn)?)
         }
         1 => {
             r.skip(2)?;
-            Some(color(&mut r, p, warn)?)
+            Fill::Uniform(color(&mut r, p, warn)?)
         }
+        2 if p.fountain => match fountain(&mut r, p, warn)? {
+            Some(f) => Fill::Fountain(f),
+            None => {
+                push(warn, Warning::UnsupportedFills);
+                Fill::None
+            }
+        },
         _ => {
             push(warn, Warning::UnsupportedFills);
-            None
+            Fill::None
         }
     };
-    Some((id, color))
+    Some((id, fill))
+}
+
+/// The fountain fill after the type of a fill record's body (R86, R87, R88): `None` for damage,
+/// `Some(None)` for a fill of a kind or with colors not read.
+fn fountain(r: &mut Rd, p: &Profile, warn: &mut Vec<Warning>) -> Option<Option<Fountain>> {
+    if r.u32()? != TAG_1300 {
+        push(warn, Warning::Damaged);
+        return None;
+    }
+    let len = r.u32()? as usize;
+    let g = r.bytes(len.min(r.left()))?;
+    if g.len() < FOUNTAIN_HEAD {
+        return None;
+    }
+    let radial = match g[0] {
+        1 => false,
+        2 => true,
+        _ => return Some(None),
+    };
+    let (angle, cx, cy) = (Rd::at(g, 20).i32()?, Rd::at(g, 24).i32()?, Rd::at(g, 28).i32()?);
+    // The color mode (R86): 0 blends the colors directly; the others sweep the hue.
+    if Rd::at(g, 34).u32()? & 0xff != 0 {
+        return Some(None);
+    }
+    let count = usize::from(Rd::at(g, 40).u16()?);
+    if !(2..=MAX_STOPS).contains(&count) {
+        return Some(None);
+    }
+    let mut s = Rd::at(g, FOUNTAIN_HEAD);
+    let mut stops = Vec::with_capacity(count);
+    for _ in 0..count {
+        // A stop is a property list as a uniform fill's, then its offset in percent (R86).
+        let start = s.pos();
+        loop {
+            let kind = s.u8()?;
+            let len = s.u32()? as usize;
+            s.skip(len)?;
+            if kind == 0 {
+                break;
+            }
+        }
+        let list = g.get(start..s.pos())?;
+        let color = property_color(list, p, warn)?;
+        let offset = f64::from(s.u16()?.min(100)) / 100.0;
+        stops.push((offset, color));
+    }
+    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // The record after it (R88): the fill's placement as f64: the center's offsets, which the
+    // stored percents round, and a 2 by 2 matrix in rows of three, whose columns' lengths are the
+    // scales.
+    let mut center = (f64::from(cx) / 100.0, f64::from(cy) / 100.0);
+    let mut scale = (1.0, 1.0);
+    if r.left() >= 8 && r.u32()? == TAG_1700 {
+        let len = r.u32()? as usize;
+        if let Some(body) = r.bytes(len.min(r.left())) {
+            let mut t = Rd::new(body);
+            if let (Some(x), Some(y), Some(a), Some(c), Some(_), Some(b), Some(d)) = (t.f64(), t.f64(), t.f64(), t.f64(), t.f64(), t.f64(), t.f64()) {
+                center = (x, y);
+                let (sx, sy) = (a.hypot(b), c.hypot(d));
+                if sx > 0.0 && sy > 0.0 {
+                    scale = (sx, sy);
+                }
+            }
+        }
+    }
+    Some(Some(Fountain { radial, angle: f64::from(angle) / 1_000_000.0, center, scale, stops }))
 }
 
 /// The body of the record tagged 1300 that follows tagged records of later layouts (R11).

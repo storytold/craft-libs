@@ -1,7 +1,7 @@
 //! Reading synthetic drawings of every version the reader takes, plain and compressed, and
 //! hostile files.
 
-use craft_cdr::model::{Align, Blend, Cap, Color, Flags, Geometry, Join, LayerKind, LeftOut, Matrix, Object, Segment, Text};
+use craft_cdr::model::{Align, Blend, Cap, Color, Flags, Geometry, GradientKind, Join, LayerKind, LeftOut, Matrix, Object, Segment, Text};
 use craft_cdr::synth::{self, V, chunk, list};
 use craft_cdr::{Error, Limits, Warning, preview, read};
 use proptest::prelude::*;
@@ -2412,6 +2412,180 @@ fn unreadable_transforms_and_fill_colors_are_damage() {
     }
 }
 
+/// A drawing of version `v` with one rectangle of 100 by 50 points that fill record 9 fills.
+fn fountain_drawing(v: V, fill: Vec<u8>) -> Vec<u8> {
+    let rect = synth::object(v, 1, &[(30, v.rect(100.0, 50.0, 0.0)), (20, 9u32.to_le_bytes().to_vec())], None);
+    styled_drawing(v, vec![list(b"filt", vec![chunk(b"fild", fill)])], vec![rect])
+}
+
+fn red() -> [u8; 12] {
+    synth::color(5, [0, 0, 255, 0])
+}
+
+fn blue() -> [u8; 12] {
+    synth::color(5, [255, 0, 0, 0])
+}
+
+/// The one shape of a read of `fountain_drawing`.
+fn fountain_shape(v: V, fill: Vec<u8>) -> (craft_cdr::model::Shape, Vec<Warning>) {
+    let d = read(&fountain_drawing(v, fill), Limits::default()).unwrap();
+    let s = shapes(&d.pages[0].layers[0].objects)[0].clone();
+    (s, d.warnings)
+}
+
+fn rgb(c: &Color) -> [f32; 3] {
+    match c {
+        Color::Rgb(v) => *v,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A linear fountain fill reads as a gradient along the shape's width from its first stop to its
+/// last, whose first stop is also the shape's fill; turning it turns the line; a fill given a
+/// scale is as many times as long.
+#[test]
+fn linear_fountain_fills_read_as_gradients_across_the_shape() {
+    for version in [1500, 1700, 2400] {
+        let v = V(version);
+        let (s, warnings) = fountain_shape(v, v.fountain(9, &synth::Fountain::linear(red(), blue())));
+        assert_eq!(warnings, Vec::<Warning>::new(), "{version}");
+        let g = s.gradient.as_ref().unwrap_or_else(|| panic!("{version}"));
+        let GradientKind::Linear { start, end } = g.kind else { panic!("{version}: {:?}", g.kind) };
+        let Geometry::Rect { w, h, .. } = s.geometry else { panic!() };
+        assert!(start.x < end.x && (start.y - end.y).abs() < 1e-6, "{version}: {start:?} {end:?}");
+        assert!(((end.x - start.x) - w.abs()).abs() < 1e-6 * w.abs(), "{version}: spans the width");
+        let mid = ((start.x + end.x) / 2.0, (start.y + end.y) / 2.0);
+        assert!((mid.0 - w / 2.0).abs() < 1e-6 && (mid.1 - h / 2.0).abs() < 1e-6, "{version}: centered on the box");
+        let (first, last) = (g.stops.first().unwrap(), g.stops.last().unwrap());
+        assert_eq!((first.offset, last.offset), (0.0, 1.0), "{version}");
+        assert_eq!((rgb(&first.color), rgb(&last.color)), ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]), "{version}");
+        assert_eq!(s.fill.as_ref().map(rgb), Some(rgb(&first.color)), "{version}");
+
+        // Turned a quarter, the line runs up the shape; scaled, it is longer, around the same center.
+        let turned = synth::Fountain { angle: 90.0, scale: Some((2.0, 1.0)), ..synth::Fountain::linear(red(), blue()) };
+        let (s, _) = fountain_shape(v, v.fountain(9, &turned));
+        let GradientKind::Linear { start: up_start, end: up_end } = s.gradient.unwrap().kind else { panic!() };
+        assert!((up_start.x - up_end.x).abs() < 1e-6 && up_start.y < up_end.y, "{version}");
+        let length = (up_end.y - up_start.y).hypot(up_end.x - up_start.x);
+        assert!((length - 2.0 * (end.x - start.x)).abs() < 1e-6 * length, "{version}: {length}");
+        assert!(((up_start.y + up_end.y) / 2.0 - mid.1).abs() < 1e-6, "{version}");
+    }
+}
+
+/// A radial fountain fill reads as an ellipse in the shape's box with its first stop at the
+/// center, which is the second color of the record; its center moves with the stored offsets,
+/// right and up as they grow, and with the percents alone when the placement record is missing.
+#[test]
+fn radial_fountain_fills_read_as_ellipses_with_the_second_color_at_the_center() {
+    let v = V(2400);
+    let (s, warnings) = fountain_shape(v, v.fountain(9, &synth::Fountain::radial(red(), blue())));
+    assert_eq!(warnings, Vec::<Warning>::new());
+    let g = s.gradient.as_ref().unwrap();
+    let GradientKind::Radial { center, rx, ry, rotation } = g.kind else { panic!("{:?}", g.kind) };
+    let Geometry::Rect { w, h, .. } = s.geometry else { panic!() };
+    assert!((center.x - w / 2.0).abs() < 1e-6 && (center.y - h / 2.0).abs() < 1e-6);
+    assert!((rx - w.abs() / 2.0).abs() < 1e-6 && (ry - h.abs() / 2.0).abs() < 1e-6 && rotation == 0.0);
+    assert_eq!(rgb(&g.stops[0].color), [0.0, 0.0, 1.0]);
+    assert_eq!(rgb(&g.stops.last().unwrap().color), [1.0, 0.0, 0.0]);
+    assert_eq!(s.fill.as_ref().map(rgb), Some([0.0, 0.0, 1.0]));
+    for placed in [true, false] {
+        let moved = synth::Fountain { center: (20, -10), scale: placed.then_some((1.0, 1.0)), ..synth::Fountain::radial(red(), blue()) };
+        let (s, _) = fountain_shape(v, v.fountain(9, &moved));
+        let GradientKind::Radial { center: c, rx: x, ry: y, .. } = s.gradient.unwrap().kind else { panic!() };
+        assert!(c.x > center.x && c.y < center.y, "{placed}: {c:?}");
+        assert!((x - rx).abs() < 1e-6 && (y - ry).abs() < 1e-6, "{placed}");
+    }
+}
+
+/// Stops keep their offsets, out of order or past the ends, and the gradient always runs from 0
+/// to 1; a stored stop count that the record cannot hold is damage.
+#[test]
+fn fountain_stops_are_ordered_and_span_the_gradient() {
+    let v = V(1700);
+    let green = synth::color(5, [0, 255, 0, 0]);
+    let f = synth::Fountain { stops: vec![(100, blue()), (20, red()), (60, green)], ..synth::Fountain::linear(red(), blue()) };
+    let (s, warnings) = fountain_shape(v, v.fountain(9, &f));
+    assert_eq!(warnings, Vec::<Warning>::new());
+    let g = s.gradient.unwrap();
+    let offsets: Vec<f64> = g.stops.iter().map(|s| s.offset).collect();
+    assert_eq!(offsets, [0.0, 0.2, 0.6, 1.0]);
+    assert_eq!(rgb(&g.stops[0].color), rgb(&g.stops[1].color), "the first color holds out to the start");
+    let lying = synth::Fountain { count: Some(50), ..synth::Fountain::linear(red(), blue()) };
+    let fill = v.fountain(9, &lying);
+    let (s, warnings) = fountain_shape(v, fill);
+    assert!(s.gradient.is_none() && s.fill.is_none());
+    assert!(warnings.contains(&Warning::Damaged), "{warnings:?}");
+}
+
+/// Fountain fills that are not linear or radial, that sweep the hue, that have fewer than two
+/// colors, and those of versions before 15, are not read, and the warning names them.
+#[test]
+fn other_fountain_fills_are_not_read() {
+    let v = V(2400);
+    let base = synth::Fountain::linear(red(), blue());
+    let cases = [
+        ("conical", v, synth::Fountain { kind: 3, ..base.clone() }),
+        ("square", v, synth::Fountain { kind: 4, ..base.clone() }),
+        ("hue sweep", v, synth::Fountain { mode: 1, ..base.clone() }),
+        ("one color", v, synth::Fountain { stops: vec![(0, red())], ..base.clone() }),
+        ("no colors", v, synth::Fountain { stops: Vec::new(), ..base.clone() }),
+        ("version 14", V(1400), base.clone()),
+    ];
+    for (what, v, f) in cases {
+        let (s, warnings) = fountain_shape(v, v.fountain(9, &f));
+        assert_eq!(warnings, vec![Warning::UnsupportedFills], "{what}");
+        assert!(s.gradient.is_none() && s.fill.is_none(), "{what}");
+    }
+    // From version 15 the same record is read.
+    let (s, warnings) = fountain_shape(V(1500), V(1500).fountain(9, &base));
+    assert!(s.gradient.is_some() && warnings.is_empty());
+}
+
+/// An object whose fill is a gradient, but that cannot show one (text), is named as not read.
+#[test]
+fn a_fountain_fill_on_text_is_named_and_not_drawn() {
+    use craft_cdr::synth::{TxPara, TxText};
+    let v = V(1500);
+    let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara::plain(0x30, "x")] };
+    let args = [(20, 9u32.to_le_bytes().to_vec()), (200, 0x30u32.to_le_bytes().to_vec()), (30, [v.coord(0.0), v.coord(0.0)].concat())];
+    let filt = list(b"filt", vec![chunk(b"fild", v.fountain(9, &synth::Fountain::linear(red(), blue())))]);
+    let d = read(&text_drawing_with(1500, vec![filt], vec![synth::text_object(v, 4, &args, None, &t)]), Limits::default()).unwrap();
+    assert_eq!(d.warnings, vec![Warning::UnsupportedFills]);
+    let Some(Object::Text(text)) = d.pages[0].layers[0].objects.first() else { panic!("{:?}", d.pages[0].layers[0].objects) };
+    assert!(text.paragraphs[0].runs.iter().all(|r| r.fill.is_none()));
+}
+
+/// Gradients of every shape that names one are placed on that shape's own box.
+#[test]
+fn shapes_sharing_a_fountain_fill_each_get_their_own_gradient() {
+    let v = V(2400);
+    let obj = |w: f64| synth::object(v, 1, &[(30, v.rect(w, 10.0, 0.0)), (20, 9u32.to_le_bytes().to_vec())], None);
+    let fill = v.fountain(9, &synth::Fountain::linear(red(), blue()));
+    let file = styled_drawing(v, vec![list(b"filt", vec![chunk(b"fild", fill)])], vec![obj(40.0), obj(80.0)]);
+    let d = read(&file, Limits::default()).unwrap();
+    let lengths: Vec<f64> = shapes(&d.pages[0].layers[0].objects)
+        .iter()
+        .map(|s| match s.gradient.as_ref().unwrap().kind {
+            GradientKind::Linear { start, end } => end.x - start.x,
+            _ => panic!(),
+        })
+        .collect();
+    assert!((lengths[1] / lengths[0] - 2.0).abs() < 1e-9, "{lengths:?}");
+}
+
+/// A fountain fill is not a color that a writer can keep: writing a shape read with one gives the
+/// color of its first stop, as a uniform fill.
+#[test]
+fn writing_a_shape_with_a_gradient_keeps_its_first_color() {
+    let v = V(2400);
+    let d = read(&fountain_drawing(v, v.fountain(9, &synth::Fountain::linear(red(), blue()))), Limits::default()).unwrap();
+    let out = craft_cdr::write(&d, Limits::default()).unwrap();
+    let back = read(&out, Limits::default()).unwrap();
+    let s = shapes(&back.pages[0].layers[0].objects)[0];
+    assert!(s.gradient.is_none());
+    assert_eq!(s.fill.as_ref().map(rgb), Some([1.0, 0.0, 0.0]));
+}
+
 /// The inflate limit may be as large as `usize` holds.
 #[test]
 fn the_largest_inflate_limit_reads_compressed_lists() {
@@ -2452,6 +2626,20 @@ proptest! {
         b.extend(bytes);
         prop_assert!(craft_cdr::is_cdr(&b));
         let _ = read(&b, Limits::default());
+    }
+
+    #[test]
+    fn never_panics_on_mutated_fountain_fills(version in prop::sample::select(vec![1300u16, 1500, 1700, 2400]), edits in prop::collection::vec((any::<usize>(), any::<u8>()), 1..24), cut in any::<usize>()) {
+        let v = V(version);
+        let f = synth::Fountain { stops: vec![(0, red()), (40, blue()), (100, red())], center: (5, -5), ..synth::Fountain::radial(red(), blue()) };
+        let mut fill = v.fountain(9, &f);
+        let n = fill.len();
+        for (at, byte) in edits {
+            fill[at % n] = byte;
+        }
+        let _ = read(&fountain_drawing(v, fill.clone()), Limits::default());
+        fill.truncate(cut % (n + 1));
+        let _ = read(&fountain_drawing(v, fill), Limits::default());
     }
 
     #[test]

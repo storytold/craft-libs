@@ -1,7 +1,8 @@
 //! Reader for `.cdr` drawings of versions 1 to 27 (`.cdr`, and `.cdt` templates): the `WL` files
 //! of versions 1 and 2, the RIFF chunk tree of versions 3 on with its compressed lists, the ZIP
 //! packages of versions 14 on with their data streams, then pages, layers, guidelines, groups,
-//! curves, rectangles, ellipses, arcs and polygons with uniform fills and outlines, bitmaps
+//! curves, rectangles, ellipses, arcs and polygons with uniform fills, linear and radial
+//! fountain fills (version 15 on) and outlines, bitmaps
 //! from version 6 with their transparency masks, and the artistic and paragraph text of versions
 //! 7 to 15. It also reads
 //! `.cmx` exchange files with 32-bit coordinates ([`read_cmx`]): their pages, layers, groups and
@@ -24,6 +25,7 @@ mod build;
 mod bytes;
 mod cmx;
 mod cmx_write;
+mod fountain;
 mod geometry;
 mod inline;
 mod layout;

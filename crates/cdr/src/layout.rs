@@ -46,6 +46,8 @@ pub(crate) struct Profile {
     /// Bytes between a `bmp ` chunk's image id and its header (R78); `None` before version 6,
     /// whose bitmaps are not read (R79).
     pub(crate) bmp_head: Option<usize>,
+    /// A fountain fill record is read (R86).
+    pub(crate) fountain: bool,
 }
 
 /// The layouts of a color.
@@ -108,6 +110,7 @@ const fn profile(from: u16) -> Profile {
         old_master_flags: from < 1400,
         paths: from >= 1000,
         utf16_names: from >= 1200,
+        fountain: from >= 1500,
         bmp_head: if from >= 700 {
             Some(4)
         } else if !short {

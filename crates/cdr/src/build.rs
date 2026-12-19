@@ -7,15 +7,16 @@ use std::sync::Arc;
 
 use crate::bitmap::{self, Fault};
 use crate::bytes::Rd;
+use crate::fountain;
 use crate::geometry;
 use crate::inline;
 use crate::layout::{self, Profile};
 use crate::limits::Budget;
 use crate::model::{
-    Align, Blend, Color, Drawing, Flags, Geometry, Guideline, Image, Layer, LayerKind, LeftOut, Matrix, Mono, Object, Outline, Page, Paragraph,
-    Pixels, Pt, Raster, Run, Shape, Text,
+    Align, Blend, Color, Drawing, Flags, Geometry, Gradient, Guideline, Image, Layer, LayerKind, LeftOut, Matrix, Mono, Object, Outline, Page,
+    Paragraph, Pixels, Pt, Raster, Run, Shape, Text,
 };
-use crate::records::{self, Loda};
+use crate::records::{self, Fill, Loda};
 use crate::riff::{Chunk, Index, push};
 use crate::styles::{FontEntry, Styles};
 use crate::text;
@@ -64,7 +65,7 @@ struct Ctx<'a, 'b> {
     /// Fill and outline records by id, decoded on first use.
     fill_chunks: HashMap<u32, &'b [u8]>,
     outline_chunks: HashMap<u32, &'b [u8]>,
-    fills: HashMap<u32, Option<Color>>,
+    fills: HashMap<u32, Fill>,
     outlines: HashMap<u32, Option<Rc<Outline>>>,
     /// The `bmp ` chunks in file order, the first whose id is not yet in `bitmap_chunks`, and
     /// those already looked at by image id (R78). The chunks are looked at in file order only as
@@ -815,8 +816,8 @@ impl<'a, 'b> Ctx<'a, 'b> {
             }
             return text;
         };
-        let (fill, outline) = self.paint(&loda);
-        let shape = Box::new(Shape { geometry, matrix, fill, outline, nonzero, opacity, blend, flags });
+        let (fill, gradient, outline) = self.shape_paint(&loda, &geometry);
+        let shape = Box::new(Shape { geometry, matrix, fill, gradient, outline, nonzero, opacity, blend, flags });
         // A container clips the group its argument 8005 names (R46). An argument too short to name
         // one is damage, and the container has lost what it clips as one whose group is missing
         // has.
@@ -830,6 +831,26 @@ impl<'a, 'b> Ctx<'a, 'b> {
                 }
             },
         })
+    }
+
+    /// A shape's fill, fountain fill and outline. A shape with a fountain fill has the color of its
+    /// first stop as its fill (R87).
+    fn shape_paint(&mut self, loda: &Loda, geometry: &Geometry) -> (Option<Color>, Option<Gradient>, Option<Outline>) {
+        let (fill_id, outline_id) = self.paint_ids(loda);
+        let record = fill_id.map(|id| self.fill_record(id));
+        let outline = outline_id.and_then(|id| self.outline(id));
+        match record {
+            Some(Fill::Uniform(c)) => (Some(c), None, outline),
+            Some(Fill::Fountain(f)) => {
+                let gradient = fountain::place(&f, geometry);
+                let first = match &gradient {
+                    Some(g) => g.stops.first().map(|s| s.color.clone()),
+                    None => f.stops.first().map(|s| s.1.clone()),
+                };
+                (first, gradient, outline)
+            }
+            _ => (None, None, outline),
+        }
     }
 
     /// An object's fill and outline.
@@ -1510,7 +1531,21 @@ impl<'a, 'b> Ctx<'a, 'b> {
         g
     }
 
+    /// The uniform color of fill record `id`. A fountain fill is not drawn where only a color
+    /// fits (text, bitmaps), and is named as not read.
     fn fill(&mut self, id: u32) -> Option<Color> {
+        match self.fill_record(id) {
+            Fill::Uniform(c) => Some(c),
+            Fill::Fountain(_) => {
+                push(self.warn, Warning::UnsupportedFills);
+                None
+            }
+            Fill::None => None,
+        }
+    }
+
+    /// Fill record `id`, read the first time it is asked for.
+    fn fill_record(&mut self, id: u32) -> Fill {
         if let Some(f) = self.fills.get(&id) {
             return f.clone();
         }
@@ -1524,8 +1559,9 @@ impl<'a, 'b> Ctx<'a, 'b> {
             if read.is_none() {
                 push(self.warn, Warning::Damaged);
             }
-            read.and_then(|(_, c)| c)
+            read.map(|(_, f)| f)
         });
+        let read = read.unwrap_or(Fill::None);
         self.fills.insert(id, read.clone());
         read
     }

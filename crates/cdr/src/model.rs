@@ -143,11 +143,45 @@ pub enum Blend {
     Luminosity,
 }
 
+/// One color of a [`Gradient`] and where it lies.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GradientStop {
+    /// 0 to 1 along the gradient, as [`GradientKind`] says.
+    pub offset: f64,
+    pub color: Color,
+}
+
+/// How a [`Gradient`] runs, in the space of the shape's geometry (before [`Shape::matrix`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum GradientKind {
+    /// Offset 0 lies at `start` and offset 1 at `end`, on a line across the shape; the colors
+    /// continue unchanged beyond each end.
+    Linear { start: Pt, end: Pt },
+    /// Offset 0 lies at `center` and offset 1 on the ellipse around it with the semi-axes `rx`,
+    /// along the direction `rotation` degrees counterclockwise from the x axis, and `ry` across
+    /// it; the colors continue unchanged beyond the ellipse.
+    Radial { center: Pt, rx: f64, ry: f64, rotation: f64 },
+}
+
+/// A fountain fill (R86, R87, R88): colors that blend into each other across a shape.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gradient {
+    pub kind: GradientKind,
+    /// At least two, by increasing offset, the first at 0 and the last at 1.
+    pub stops: Vec<GradientStop>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shape {
     pub geometry: Geometry,
     pub matrix: Matrix,
+    /// The solid fill. For a shape with a [`Shape::gradient`] it is the color of the gradient's
+    /// first stop, for a reader that draws no gradients.
     pub fill: Option<Color>,
+    /// A fountain fill, drawn in place of [`Shape::fill`] by a reader that draws gradients. Only
+    /// the readers of `.cdr` files give one.
+    pub gradient: Option<Gradient>,
     pub outline: Option<Outline>,
     /// The fill covers every area its subpaths wind around (nonzero); otherwise subpaths that
     /// overlap leave holes (even-odd).
@@ -161,7 +195,7 @@ pub struct Shape {
 impl Shape {
     /// An opaque, shown shape filled even-odd.
     pub fn new(geometry: Geometry, matrix: Matrix, fill: Option<Color>, outline: Option<Outline>) -> Shape {
-        Shape { geometry, matrix, fill, outline, nonzero: false, opacity: 1.0, blend: Blend::Normal, flags: Flags::default() }
+        Shape { geometry, matrix, fill, gradient: None, outline, nonzero: false, opacity: 1.0, blend: Blend::Normal, flags: Flags::default() }
     }
 }
 
@@ -349,7 +383,9 @@ pub enum Warning {
     /// shifted characters and the text formatting not read belong to objects that are read, and
     /// it does not count them.
     UnsupportedObjects,
-    /// Fountain, pattern, texture and PostScript fills.
+    /// Pattern, texture and PostScript fills, and fountain fills that are not linear or radial,
+    /// that sweep the hue, or that are of a version before 15; and fountain fills on text and
+    /// bitmaps, which are not drawn.
     UnsupportedFills,
     /// Colors in models not read; shown black.
     UnknownColors,
