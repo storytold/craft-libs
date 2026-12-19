@@ -236,6 +236,11 @@ struct EsState {
     dup: DupGuard,
     /// The packet that started the PES packet being assembled set random_access_indicator.
     random_access: bool,
+    /// Bytes of the PES packet being assembled received so far (header bytes included).
+    pes_got: usize,
+    /// `6 + PES_packet_length` once a bounded PES header was read; `None` while
+    /// unbounded or no header yet.
+    pes_want: Option<usize>,
 }
 
 impl EsState {
@@ -246,9 +251,15 @@ impl EsState {
         // belong to the PES packet being assembled
         if pk.pusi && !pk.payload.is_empty() {
             self.random_access = pk.random_access;
+            self.pes_got = 0;
+            self.pes_want = None;
         }
+        self.pes_got = self.pes_got.saturating_add(pk.payload.len());
         let (hdr, bytes) = self.asm.packet(pk.pusi, pk.payload);
         if let Some(h) = hdr {
+            if h.packet_len > 0 {
+                self.pes_want = Some(6 + h.packet_len);
+            }
             self.stream.pes_packets += 1;
             let pts = h.pts.map(|t| unwrap.unwrap(t));
             let dts = h.dts.map(|t| unwrap.unwrap(t));
@@ -261,6 +272,14 @@ impl EsState {
         // packet's payload as it is, so the header bytes in front of the data are skipped there
         let header = if pk.pusi { 0 } else { pk.payload.len() - bytes.len() };
         self.split.feed_after(pos, header as u32, bytes);
+    }
+
+    /// The PES packet being assembled is known to be incomplete at the end of the
+    /// file: its bounded length was not reached. An unbounded PES packet cannot be
+    /// told from a complete one at the end of the file, so its last unit is closed
+    /// as before.
+    fn pes_incomplete(&self) -> bool {
+        self.pes_want.is_some_and(|want| self.pes_got < want)
     }
 }
 
@@ -538,7 +557,16 @@ fn add_pmt_streams(sec: &[u8], packet_size: usize, later: bool, es: &mut HashMap
         };
         es.insert(
             pid,
-            EsState { stream, split: Splitter::new(&codec), asm: PesAsm::default(), cc: None, dup: DupGuard::default(), random_access: false },
+            EsState {
+                stream,
+                split: Splitter::new(&codec),
+                asm: PesAsm::default(),
+                cc: None,
+                dup: DupGuard::default(),
+                random_access: false,
+                pes_got: 0,
+                pes_want: None,
+            },
         );
         order.push(pid);
     }
@@ -653,6 +681,21 @@ fn feed_pmt<'a>(pk: &Packet<'a>, pmt: &mut PmtState, packet_size: usize, es: &mu
         if add_pmt_streams(&sec, packet_size, later, es, order) {
             pmt.pmt_changed = true;
         }
+    }
+}
+
+/// Close a stream at the end of the scan: a stream whose last PES packet is known to be
+/// incomplete (bounded length not reached) drops its trailing unit instead of closing it short.
+fn finish_es(e: &mut EsState) {
+    if e.pes_incomplete() {
+        e.split.finish_truncated();
+    } else {
+        e.split.finish();
+    }
+    e.stream.units = std::mem::take(&mut e.split.units);
+    e.stream.skipped_bytes = e.split.skipped;
+    if let Some(o) = e.stream.opus.as_mut() {
+        o.trims = std::mem::take(&mut e.split.trims);
     }
 }
 
@@ -797,12 +840,7 @@ pub(crate) fn scan<S: ByteSource + ?Sized>(src: &S, packet_size: usize, sync_off
     let mut streams = Vec::new();
     for pid in order {
         let Some(mut e) = es.remove(&pid) else { continue };
-        e.split.finish();
-        e.stream.units = std::mem::take(&mut e.split.units);
-        e.stream.skipped_bytes = e.split.skipped;
-        if let Some(o) = e.stream.opus.as_mut() {
-            o.trims = std::mem::take(&mut e.split.trims);
-        }
+        finish_es(&mut e);
         if e.split.truncated {
             warnings.push(format!("PID {pid}: more than {} access units, the rest are not indexed", super::es::MAX_UNITS));
         }

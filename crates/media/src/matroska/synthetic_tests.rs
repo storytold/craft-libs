@@ -11,6 +11,7 @@ use std::cell::{Cell, RefCell};
 
 mod dolby_vision_mapping;
 mod hostile;
+mod truncation;
 
 fn block(track: u8, rel: i16, flags: u8, data: &[u8]) -> Vec<u8> {
     let mut b = vec![0x80 | track];

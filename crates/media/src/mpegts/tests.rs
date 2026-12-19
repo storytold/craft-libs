@@ -451,6 +451,164 @@ fn truncation_and_mutation_never_panic() {
     }
 }
 
+/// A bounded-PES audio+video TS cut at every byte: below five packets the sniffer cannot
+/// confirm the sync grid (a clean `Err`); from the fifth packet's sync byte on the file opens
+/// and yields exactly the units completed before the cut — a unit cut inside its PES packet is
+/// dropped, never returned short — byte-identical to the full file's, counts never going
+/// backwards as the cut moves forward. The incomplete final 188-byte packet is dropped the
+/// same way.
+#[test]
+fn truncated_ts_recovers_every_complete_unit() {
+    let mut mux = TsMux::new(false);
+    mux.psi(&[(0x02, 0x1011), (0x03, 0x1100)]);
+    let frames = [(1u8, 0u16, false), (2, 3, false), (3, 1, true), (3, 2, false), (2, 4, false), (3, 5, false)];
+    for (k, &(t, tref, fields)) in frames.iter().enumerate() {
+        let fr = mpeg2_frame(t, tref, fields, 300 + 97 * k);
+        let pts = 90_000 + tref as i64 * 3600;
+        let dts = (t != 3).then_some(90_000 - 3600 + k as i64 * 3600);
+        mux.pes(0x1011, &pes(0xE0, Some(pts), dts, &fr, true));
+        let a: Vec<u8> = [mp2_frame(2 * k as u8), mp2_frame(2 * k as u8 + 1)].concat();
+        mux.pes(0x1100, &pes(0xC0, Some(90_000 + 4320 * k as i64), None, &a, true));
+    }
+    let data = mux.out;
+    let full = open(&data).unwrap();
+    let full_units: Vec<Vec<Vec<u8>>> =
+        full.streams.iter().enumerate().map(|(si, st)| (0..st.units.len()).map(|ui| full.read_unit(&data, si, ui).unwrap()).collect()).collect();
+    assert_eq!(full_units.iter().map(|u| u.len()).collect::<Vec<_>>(), [6, 12]);
+    // the fifth packet's sync byte is the first byte no sniffer-confirmed file can lack
+    let sniff_floor = 4 * 188 + 1;
+    let mut prev = vec![0usize; full.streams.len()];
+    for cut in 0..=data.len() {
+        let slice = &data[..cut];
+        let Ok(f) = open(slice) else {
+            assert!(cut < sniff_floor, "cut {cut} past five packets fails to open");
+            continue;
+        };
+        assert!(cut >= sniff_floor, "cut {cut} inside the first five packets opens");
+        assert_eq!(f.streams.len(), full.streams.len(), "cut {cut}");
+        for (si, st) in f.streams.iter().enumerate() {
+            assert!(st.units.len() >= prev[si], "stream {si} units went backwards at cut {cut}");
+            prev[si] = st.units.len();
+            for (ui, want) in full_units[si].iter().take(st.units.len()).enumerate() {
+                assert_eq!(&f.read_unit(slice, si, ui).unwrap(), want, "cut {cut} stream {si} unit {ui}");
+            }
+        }
+    }
+}
+
+/// The same sweep over 192-byte BDAV packets (sync byte at offset 4).
+#[test]
+fn truncated_m2ts_recovers_every_complete_unit() {
+    let mut mux = TsMux::new(true);
+    mux.psi(&[(0x03, 0x1100)]);
+    for k in 0..5u8 {
+        let a: Vec<u8> = [mp2_frame(2 * k), mp2_frame(2 * k + 1)].concat();
+        mux.pes(0x1100, &pes(0xC0, Some(90_000 + 4320 * k as i64), None, &a, true));
+    }
+    let data = mux.out;
+    let full = open(&data).unwrap();
+    let expect: Vec<Vec<u8>> = (0..10u8).map(mp2_frame).collect();
+    assert_eq!(full.streams[0].units.len(), expect.len());
+    let sniff_floor = 4 * 192 + 4 + 1;
+    let mut prev = 0usize;
+    for cut in 0..=data.len() {
+        let slice = &data[..cut];
+        let Ok(f) = open(slice) else {
+            assert!(cut < sniff_floor, "cut {cut} past five packets fails to open");
+            continue;
+        };
+        assert_eq!(f.streams.len(), 1, "cut {cut}");
+        let units = &f.streams[0].units;
+        assert!(units.len() >= prev, "units went backwards at cut {cut}");
+        prev = units.len();
+        for (ui, want) in expect.iter().take(units.len()).enumerate() {
+            assert_eq!(&f.read_unit(slice, 0, ui).unwrap(), want, "cut {cut} unit {ui}");
+        }
+    }
+}
+
+/// A bounded final PES packet cut after its header but before any ES bytes (a header-only
+/// PUSI packet, its declared length far beyond what arrived) must not take the preceding
+/// PES packet's complete frame with it: the truncated tail contributed nothing to the open
+/// unit, so that unit is closed whole instead of dropped.
+#[test]
+fn header_only_final_pes_preserves_the_preceding_frame() {
+    // A PES header whose declared packet length (214 bytes in all) never arrives.
+    fn header_only(stream_id: u8, pts: Option<i64>) -> Vec<u8> {
+        let mut h = pes(stream_id, pts, None, &[], true);
+        h[4] = 0; // packet_len = 208, so the declared PES packet is 214 bytes in all
+        h[5] = 208;
+        h
+    }
+    // MPEG-2 video: the complete frame lives in the preceding, whole PES packet.
+    let frame = mpeg2_frame(1, 0, false, 300);
+    let mut mux = TsMux::new(false);
+    mux.psi(&[(0x02, 0x1011)]);
+    mux.pes(0x1011, &pes(0xE0, Some(90_000), None, &frame, true));
+    mux.pes(0x1011, &header_only(0xE0, Some(93_600)));
+    let data = mux.out;
+    let f = open(&data).unwrap();
+    assert_eq!(f.streams[0].units.len(), 1, "header-only final PES dropped the preceding frame");
+    assert_eq!(f.read_unit(&data, 0, 0).unwrap(), frame);
+
+    // H.264 with a timestamp-free header-only final PES: no new unit was started, so the
+    // preceding access unit is still the open one and survives whole too.
+    let au = h264_idr(200);
+    let mut mux = TsMux::new(false);
+    mux.psi(&[(0x1B, 0x1011)]);
+    mux.pes(0x1011, &pes(0xE0, Some(90_000), None, &au, true));
+    mux.pes(0x1011, &header_only(0xE0, None));
+    let data = mux.out;
+    let f = open(&data).unwrap();
+    assert_eq!(f.streams[0].units.len(), 1, "timestamp-free header-only final PES dropped the preceding access unit");
+    assert_eq!(f.read_unit(&data, 0, 0).unwrap(), au);
+}
+
+/// One flipped sync byte mid-stream: the demuxer warns, resynchronizes at the next packet
+/// grid point and yields every later PES packet's units byte-identical; nothing readable —
+/// before or after the damage — carries wrong bytes, and the units of PES packets wholly
+/// before and wholly after the damaged one are all present.
+#[test]
+fn ts_lost_sync_byte_resynchronises() {
+    // audio_ts(8): PAT+PMT, then PES packets of 7 transport packets each (2 MP2 frames each)
+    let data = audio_ts(8);
+    let full = open(&data).unwrap();
+    let full_units: Vec<(Option<i64>, Vec<u8>)> =
+        full.streams[0].units.iter().enumerate().map(|(ui, u)| (u.pts, full.read_unit(&data, 0, ui).unwrap())).collect();
+    assert_eq!(full_units.len(), 16);
+    let packets = data.len() / 188;
+    // (flipped packet, PES packet it belongs to): a continuation of PES 3, the first packet
+    // of PES 4, and the very last packet of the file
+    for (flip, damaged_pes) in [(25usize, 3usize), (30, 4), (packets - 1, 7)] {
+        let mut m = data.clone();
+        m[flip * 188] = 0x00;
+        let f = open(&m).unwrap();
+        assert!(f.warnings.iter().any(|w| w.contains("lost packet sync")), "flip {flip}: {:?}", f.warnings);
+        assert_eq!(f.streams.len(), 1, "flip {flip}");
+        let mut readable: Vec<Vec<u8>> = Vec::new();
+        let mut at = 0usize;
+        for (ui, u) in f.streams[0].units.iter().enumerate() {
+            if let Ok(bytes) = f.read_unit(&m, 0, ui) {
+                // readable units are full units, in order, with their timestamps
+                while at < full_units.len() && full_units[at].1 != bytes {
+                    at += 1;
+                }
+                assert!(at < full_units.len(), "flip {flip} unit {ui} holds bytes no full unit holds");
+                assert_eq!(u.pts, full_units[at].0, "flip {flip} unit {ui}");
+                at += 1;
+                readable.push(bytes);
+            }
+        }
+        // every unit of the PES packets before and after the damaged one survived readable
+        for (i, (_, bytes)) in full_units.iter().enumerate() {
+            let pes = i / 2;
+            if pes != damaged_pes {
+                assert!(readable.contains(bytes), "flip {flip}: unit {i} (PES {pes}) lost");
+            }
+        }
+    }
+}
+
 /// Opens `data` and reads every unit; errors are fine, panics are not.
 fn open_and_read_all(data: &[u8]) {
     let data = data.to_vec();
@@ -972,7 +1130,12 @@ fn duplicate_packet_is_dropped_but_a_different_payload_with_the_same_counter_is_
     assert!(!f.warnings.iter().any(|w| w.contains("duplicate")), "{:?}", f.warnings);
     let a = f.find(Kind::Audio, |_| true).unwrap();
     let total = |f: &File| f.streams[a].units.iter().map(|u| u.size as u64).sum::<u64>();
-    assert!(total(&f) > total(&base), "the differing packet's payload is kept");
+    // the differing payload reaches the splitter: it is skipped as damage between frames
+    // (a duplicate dropped before feeding would leave the skip count untouched), and the
+    // frame it interrupts still closes at its declared length instead of overshooting
+    // into the inserted bytes
+    assert!(f.streams[a].skipped_bytes > base.streams[a].skipped_bytes, "the differing packet's payload is kept");
+    assert_eq!(total(&f), total(&base));
 }
 
 /// A PMT section with the given program, version, applicability, PCR PID and streams (valid CRC).
