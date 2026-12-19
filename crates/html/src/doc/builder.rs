@@ -870,9 +870,11 @@ impl<'r> Builder<'r> {
     /// text, as a browser shows it, with its spaces as written and each newline a line break as
     /// `<br>` makes one, so a form's saved text survives import (wordcraft#7804).
     pub(super) fn textarea(&mut self, t: &str) {
-        if self.in_head() {
+        if self.in_head() || t.is_empty() {
             return;
         }
+        // Before any line break goes in, so spaces after a leading one are kept too.
+        self.note_edge(true);
         for (i, line) in t.split('\n').enumerate() {
             if i > 0 {
                 self.start_special("br", &[]);
@@ -882,6 +884,8 @@ impl<'r> Builder<'r> {
                 let f = self.fmt();
                 self.start_para().push_text(line, &f);
             }
+            // Inside a pre the text counts as the pre's own, so a newline after it is kept.
+            self.mark_pre_used();
         }
     }
 

@@ -62,6 +62,8 @@ pub(super) fn parse_in(s: &str, images: ImageLoader, page: bool) -> Flow {
                     // newline right after the start tag dropped.
                     let from = lx.pos();
                     let to = lx.skip_past_end_tag(&name);
+                    // `</textarea` with no `>` before the end of the input closes nothing: it is text.
+                    let to = if s.get(to..).is_some_and(|rest| !rest.contains('>')) { s.len() } else { to };
                     let text = crate::unescape(s.get(from..to).unwrap_or(""));
                     b.textarea(text.strip_prefix('\n').unwrap_or(&text));
                     continue;

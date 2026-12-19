@@ -220,6 +220,27 @@ fn textarea_text_is_kept_as_text() {
     assert_eq!(text("<p>[<textarea>\n\nA</textarea>]</p>"), text("<p>[<br>A]</p>"));
 }
 
+#[test]
+fn textarea_keeps_indent_after_a_leading_line_break() {
+    let text = import("<textarea>\n\n  A</textarea>").plain_text(Default::default());
+    assert!(text.ends_with("  A"), "{text:?}");
+}
+
+#[test]
+fn textarea_line_break_in_pre_counts_as_pre_text() {
+    // The textarea's newline ends a line as `<br>` does, so the pre's newline after it makes a
+    // blank line rather than being taken for the one right after `<pre>`.
+    let text = |html: &str| import(html).plain_text(Default::default());
+    assert_eq!(text("<pre><textarea>A\n</textarea>\nB</pre>"), text("<pre>A<br>\nB</pre>"));
+}
+
+#[test]
+fn textarea_incomplete_end_tag_stays_text() {
+    // `</textarea` with no `>` before the end of the input does not close it.
+    let text = import("<p><textarea>A</textarea").plain_text(Default::default());
+    assert_eq!(text, "A</textarea");
+}
+
 /// The paragraphs of every cell of the first table, row by row.
 fn cell_paras(f: &Flow) -> Vec<Vec<Vec<Para>>> {
     let Some(FBlock::Table(t)) = f.blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("no table") };
