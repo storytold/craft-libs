@@ -187,6 +187,9 @@ fn filled_in(fixture: &mut Fixture, cell: Rect, color: Color32) -> bool {
 fn the_hosts_eye_fill_marks_shown_layers_only() {
     let mut tree = FakeLayers::default();
     tree.add(None, LayerInfo::new("Shown", LayerKind::Pixel), false);
+    let mut solo = LayerInfo::new("Solo", LayerKind::Pixel);
+    solo.soloed = true;
+    tree.add(None, solo, false);
     let mut hidden = LayerInfo::new("Hidden", LayerKind::Pixel);
     hidden.visible = false;
     tree.add(None, hidden, false);
@@ -199,6 +202,8 @@ fn the_hosts_eye_fill_marks_shown_layers_only() {
     let shown = fixture.by_label("Visibility Shown").unwrap_or_else(|| panic!("no eye box for Shown")).rect;
     let hidden = fixture.by_label("Visibility Hidden").unwrap_or_else(|| panic!("no eye box for Hidden")).rect;
 
+    let solo = fixture.by_label("Visibility Solo").expect("a solo eye").rect;
+    assert!(!filled_in(&mut fixture, solo.expand(1.0), MARK), "the host fill would replace the solo eye's warning ink");
     assert!(filled_in(&mut fixture, shown.expand(1.0), MARK), "the shown layer's eye sits on the host's fill");
     assert!(!filled_in(&mut fixture, hidden.expand(1.0), MARK), "the hidden layer's eye has no fill");
     assert_empty_outline(&mut fixture, hidden);

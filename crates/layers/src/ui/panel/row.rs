@@ -400,6 +400,7 @@ fn with_toggles<'r, T: LayerTree>(cx: &PanelContext<'_, T>, info: &LayerInfo, ro
         eye = eye.fill(DataColor::new(paint_color(color.fill())));
     } else if !bar
         && info.visible
+        && !info.soloed
         && let Some(color) = cx.eye_fill
     {
         eye = eye.fill(color);

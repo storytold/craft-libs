@@ -563,7 +563,8 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
     }
 
     /// Fills the eye cell of each visible layer with `color` (TextureCraft's accent chip behind a shown layer's eye), so a
-    /// shown and a hidden layer differ by more than the glyph. A layer's label colour fills its eye instead, and a
+    /// shown and a hidden layer differ by more than the glyph. Soloed eyes keep their warning ink without the host fill.
+    /// A layer's label colour fills its eye instead, and a
     /// [`LayerRowLook::ColorBar`] row's eye has no fill. Without it the eyes have no fill.
     pub fn eye_fill(mut self, color: craft_ui::style::DataColor) -> Self {
         self.eye_fill = Some(color);
