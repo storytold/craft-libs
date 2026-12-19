@@ -13,10 +13,23 @@ use std::sync::Arc;
 /// Runs `body` with the item facts of the item at `at` of a set installed and the id that position gives the item, so
 /// measuring and showing an item see one id and one environment.
 fn with_item_facts<R>(ui: &mut Ui, at: crate::runtime::access::SetPosition, body: impl FnOnce(&mut Ui, egui::Id) -> R) -> R {
-    use crate::runtime::env::{Env, ItemFacts};
     // The id comes from the position so two items of one set never share one, and an item keeps its id while its
     // position holds.
     let id = ui.scope_id().with(("shown item", at.index));
+    with_item_facts_as(ui, id, at, body)
+}
+
+/// Runs `body` as [`with_item_facts`] does, under the id that `key` gives the item instead of its position.
+fn with_keyed_item_facts<R>(ui: &mut Ui, key: u64, at: crate::runtime::access::SetPosition, body: impl FnOnce(&mut Ui, egui::Id) -> R) -> R {
+    // The id comes from the key, so an item keeps its id while the set re-sorts, and an item that takes its place
+    // gets none of what its id holds.
+    let id = ui.scope_id().with(("keyed item", key));
+    with_item_facts_as(ui, id, at, body)
+}
+
+/// Runs `body` with the item facts of the item `id` at `at` of a set installed.
+fn with_item_facts_as<R>(ui: &mut Ui, id: egui::Id, at: crate::runtime::access::SetPosition, body: impl FnOnce(&mut Ui, egui::Id) -> R) -> R {
+    use crate::runtime::env::{Env, ItemFacts};
     let facts = ItemFacts {
         item: id,
         flags: crate::style::Flags::empty(),
@@ -50,6 +63,34 @@ where
     C: super::Component + super::Props + super::Show,
 {
     with_item_facts(ui, at, |ui, id| super::Props::id(item, id).show_at(ui, rect))
+}
+
+/// Measures `item` as the item `key` at `at` of a set, under the id and the item facts [`show_keyed_item`] shows it
+/// with.
+pub fn measure_keyed_item<C, K>(
+    ui: &mut Ui,
+    item: &mut C,
+    key: &K,
+    at: crate::runtime::access::SetPosition,
+    proposal: craft_behavior::Proposal,
+) -> Vec2
+where
+    C: super::Component + super::Props + super::Show,
+    K: std::hash::Hash + ?Sized,
+{
+    with_keyed_item_facts(ui, key_hash(key), at, |ui, id| super::run::measure_under(item, ui, Some(id), proposal, None))
+}
+
+/// Shows `item` in `rect` as the item at `at` of a set, as [`show_item`] does, under an id that `key` gives it rather
+/// than its position: what the id holds, such as the focus, a text selection and the item's memory, stays with the
+/// item while the set re-sorts, and an item that takes its position gets none of it. Two items of one set need two
+/// keys.
+pub fn show_keyed_item<C, K>(ui: &mut Ui, rect: Rect, item: C, key: &K, at: crate::runtime::access::SetPosition) -> C::Output
+where
+    C: super::Component + super::Props + super::Show,
+    K: std::hash::Hash + ?Sized,
+{
+    with_keyed_item_facts(ui, key_hash(key), at, |ui, id| super::Props::id(item, id).show_at(ui, rect))
 }
 
 /// Shows `item` in the flow of `ui` as the item at `at` of a set, taking the room the flow gives it.
@@ -417,7 +458,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     }
 }
 
-fn key_hash<K: std::hash::Hash>(key: &K) -> u64 {
+fn key_hash<K: std::hash::Hash + ?Sized>(key: &K) -> u64 {
     use std::hash::Hasher;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     key.hash(&mut hasher);

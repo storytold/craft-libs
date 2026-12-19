@@ -4,6 +4,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: items keyed by the caller
+
+- `show_keyed_item` and `measure_keyed_item` show and measure an item of a set, as `show_item` and `measure_item` do,
+  under an id from a key the caller gives rather than from the item's position: its focus, text selection and memory
+  stay with it while the set re-sorts. The comment balloons of craft-review key their cards by thread.
+
 ### craft-objects: the Craft-to-Craft clipboard payload, version 1.0
 
 - A crate for the `application/x-craft-objects-v1` payload: groups (with clip, isolate and knockout), paths with

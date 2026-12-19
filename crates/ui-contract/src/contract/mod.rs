@@ -99,7 +99,7 @@ pub use items::{lead_position, lead_slack};
 pub use items::{ColumnCommands, SweepApply, SweepStep, cancel_rename, commit_rename, item_part_open, rename_pending, request_rename, section_part};
 #[doc(hidden)]
 pub use items::{RowToggle, put_toggle_names};
-pub use items::{measure_item, show_item, show_item_in_flow};
+pub use items::{measure_item, measure_keyed_item, show_item, show_item_in_flow, show_keyed_item};
 #[doc(hidden)]
 pub use label::colon_of;
 pub use label::{
