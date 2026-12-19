@@ -81,6 +81,8 @@ pub struct FontMapping {
 #[non_exhaustive]
 pub struct FontInspection {
     pub preflight: FontPreflight,
+    /// The decoded standalone format: TrueType or OpenType CFF, including inside WOFF/WOFF2.
+    pub sfnt_format: FontBinaryFormat,
     /// English or first available typographic family name, falling back to the legacy family.
     pub family: Option<String>,
     /// English or first available typographic subfamily, falling back to the legacy subfamily.
@@ -157,6 +159,7 @@ pub fn inspect_font(bytes: &[u8]) -> Result<FontInspection, FontPreflightError> 
 
     let (format, sfnt) = decode_font(bytes)?;
     let preflight = check_sfnt(&sfnt, format)?;
+    let sfnt_format = if sfnt.starts_with(&TRUE_TYPE) { FontBinaryFormat::TrueType } else { FontBinaryFormat::OpenTypeCff };
     let font = FontRef::new(&sfnt).map_err(|_| Directory)?;
     let mut names_partial = false;
     let mut name = |id| inspection_name(&font, id, &mut names_partial);
@@ -190,6 +193,7 @@ pub fn inspect_font(bytes: &[u8]) -> Result<FontInspection, FontPreflightError> 
     let layout = craft_font_info::read(&sfnt, 0).map_err(|_| Directory)?;
     Ok(FontInspection {
         preflight,
+        sfnt_format,
         family,
         style,
         postscript_name,
@@ -733,6 +737,7 @@ mod tests {
         let bytes = standalone(Some(LOCATIONS))?;
         let report = inspect_font(&bytes).map_err(|error| error.to_string())?;
         assert_eq!(report.preflight, preflight_font(&bytes).map_err(|error| error.to_string())?);
+        assert_eq!(report.sfnt_format, FontBinaryFormat::TrueType);
         assert_eq!(report.family.as_deref(), Some("Preflight Example"));
         assert_eq!(report.style, None);
         assert_eq!(report.postscript_name, None);
