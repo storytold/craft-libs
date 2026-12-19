@@ -404,6 +404,24 @@ pub struct ClipFace {
 }
 
 impl ClipFace {
+    /// Music handles share the automation keys' ink on the tinted waveform. Leave the full
+    /// hit target in place but keep the waveform visible around the smaller marks.
+    fn paint_handles<C: ContentPainter>(&self, ui: &PaintUi<'_>, cx: &Cx<'_, C>, clip: &ClipInfo<'_>, look: &ClipLook, music: bool) {
+        let Some(rects) = self.handles else { return };
+        let tinted = music.then(|| ui.with_style(Variant::SECONDARY, |style| look.lines.on_tint(style, clip.enabled.then_some(self.fill))));
+        let keys = tinted.as_ref().unwrap_or(&look.lines).key_color();
+        let draw = ui.draw();
+        for (handle, rect) in Handle::ALL.into_iter().zip(rects) {
+            let color = cx.resolve_part(handle.key().at(clip.id.0), keys);
+            let mark = if music { Rect::from_center_size(rect.center(), rect.size() * 0.5) } else { rect };
+            let shape = PaintShape::Rect(mark, CornerRadius::ZERO);
+            draw.fill(&shape, color);
+            if music {
+                draw.stroke(&shape, StrokeWidth::Hairline, look.separator);
+            }
+        }
+    }
+
     /// In a music lane only the title carries the full label colour. Paint an opaque canvas
     /// beneath the tinted preview so neither the grid nor earlier clips show through it.
     fn paint_background(&self, draw: &Draw<'_>, body: Rect, look: &ClipLook, music: bool, show_name: bool) {
@@ -2296,12 +2314,8 @@ impl<'a> ClipLane<'a> {
                     let icon = DisclosureGlyph::dropdown_of(cx.env.get::<DropdownArrow>()).color(ink);
                     ui.draw_part(part).icon(arrow, &icon);
                 }
-                // The handle squares, in the value lines' key look; the host's painter drew the ramps through them.
-                if let Some(rects) = face.handles.filter(|_| !*ghost && self.handles_live()) {
-                    for (handle, rect) in Handle::ALL.into_iter().zip(rects) {
-                        let color = cx.resolve_part(handle.key().at(clip.id.0), look.lines.key_color());
-                        draw.fill(&PaintShape::Rect(rect, CornerRadius::ZERO), color);
-                    }
+                if !*ghost && self.handles_live() {
+                    face.paint_handles(ui, cx, clip, look, music);
                 }
                 if music {
                     draw.stroke(&PaintShape::Rect(*body, CornerRadius::ZERO), StrokeWidth::Hairline, look.separator);
