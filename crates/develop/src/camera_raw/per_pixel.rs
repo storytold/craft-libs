@@ -233,13 +233,14 @@ pub fn white_black_points(px: &[[f32; 4]], w: usize, h: usize, p: &CameraRaw, in
 }
 
 /// Develop's stages for settings without Calibration, on a `w × h` image; `points` are the image's
-/// [`white_black_points`]. `None` when `p` needs Calibration (these stages don't run it), Shadows
+/// [`white_black_points`]. `None` when `p` needs Calibration or Point Color (these stages don't run them), Shadows
 /// or Highlights on a frame wider than the filter's working copy (the
 /// develop then filters a reduced copy) or only 2 pixels on its short side, or Whites or Blacks
 /// without a spatial stage and without `points`. The points themselves leave Calibration out, so a
 /// caller may cache them across Calibration changes.
 pub fn per_pixel(p: &CameraRaw, inputs: &DevelopInputs, w: usize, h: usize, float: bool, points: Option<(f32, f32)>) -> Option<PerPixel> {
-    if !calibration_neutral(p) {
+    // Point Color has no GPU stage: the CPU develops it.
+    if !calibration_neutral(p) || !p.point_colors.iter().all(craft_develop_model::PointColor::is_neutral) {
         return None;
     }
     // The develop leaves frames under 2 pixels on a side alone.
