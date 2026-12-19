@@ -330,20 +330,41 @@ fn background(w: &mut Writer, x: &mut Exp, o: &mut Out, bg: &Background) {
 
 type Tags = [(String, String)];
 
-fn csld(w: &mut Writer, x: &mut Exp, o: &mut Out, name: &str, bg: Option<&Background>, list: &[Shape], tags: &Tags) -> shapes::IdMap {
-    w.tag("p:cSld").attr_opt("name", (!name.is_empty()).then_some(name)).open();
-    if let Some(bg) = bg {
+/// Slide, layout or master extension lists split by the element that owns them.
+#[derive(Default)]
+struct PartExts {
+    /// `<p:sld>` / `<p:sldLayout>` / `<p:sldMaster>` `<p:extLst>` children.
+    root: Vec<String>,
+    /// `<p:cSld><p:extLst>` children (such as `p14:creationId`).
+    csld: Vec<String>,
+    /// `<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr><a:extLst>` children (such as `a16:creationId`).
+    tree: Vec<String>,
+}
+
+/// Contents of a `<p:cSld>` element to write.
+struct Csld<'a> {
+    name: &'a str,
+    bg: Option<&'a Background>,
+    shapes: &'a [Shape],
+    tags: &'a Tags,
+    exts: &'a PartExts,
+}
+
+fn csld(w: &mut Writer, x: &mut Exp, o: &mut Out, c: Csld<'_>) -> shapes::IdMap {
+    w.tag("p:cSld").attr_opt("name", (!c.name.is_empty()).then_some(c.name)).open();
+    if let Some(bg) = c.bg {
         background(w, x, o, bg);
     }
     w.open("p:spTree", &[]);
-    shapes::tree_header(w);
-    let mut ids = shapes::IdMap::build(list);
+    shapes::tree_header(w, &c.exts.tree);
+    let mut ids = shapes::IdMap::build(c.shapes);
     {
         let mut cx = shapes::Ctx { ids: &mut ids, written: Default::default() };
-        shapes::shapes(w, x, o, &mut cx, list, 0);
+        shapes::shapes(w, x, o, &mut cx, c.shapes, 0);
     }
     w.close();
-    cust_data(w, x, o, tags);
+    cust_data(w, x, o, c.tags);
+    ext_list_items(w, &c.exts.csld);
     w.close();
     ids
 }
@@ -392,30 +413,58 @@ fn clr_map_attrs(map: &[(String, String)]) -> A {
     a
 }
 
-fn ext_list(w: &mut Writer, raw: Option<&str>) {
-    let Some(raw) = raw.filter(|r| !r.trim().is_empty()) else { return };
-    // Only keep well-formed extension elements.
-    let Ok(d) = crate::package::parse(format!("<x>{raw}</x>").as_bytes()) else { return };
-    let exts: Vec<String> = d.root.elements().filter(|e| e.is(Local("ext")) && e.attr_local("uri").is_some()).map(|e| e.to_xml()).collect();
+fn ext_list_items(w: &mut Writer, exts: &[String]) {
     if exts.is_empty() {
         return;
     }
     w.open("p:extLst", &[]);
     for e in exts {
-        w.raw(&e);
+        w.raw(e);
     }
     w.close();
 }
 
-/// Strip an `<p:extLst>` wrapper (masters/layouts keep the whole element).
-fn ext_children(raw: Option<&str>) -> Option<String> {
-    let raw = raw?;
-    let d = crate::package::parse(raw.as_bytes()).ok()?;
-    if d.root.is(Local("extLst")) {
-        let ns = d.ns_decls();
-        return Some(d.root.elements().map(|e| xmlx::keep_xml(e, &ns)).collect());
+/// Collect well-formed `<ext uri="...">` elements without relationship references from `parent`,
+/// unwrapping a nested `<extLst>` if present and preserving any namespace declarations carried by
+/// `ns`.
+fn collect_exts(parent: &craft_xml::El, ns: &[(String, String)], out: &mut Vec<String>) {
+    for c in parent.elements() {
+        if c.is(Local("ext")) && c.attr_local("uri").is_some() && !xmlx::has_rel_refs(c) {
+            out.push(if ns.is_empty() { c.to_xml() } else { xmlx::keep_xml(c, ns) });
+        } else if c.is(Local("extLst")) {
+            let mut merged = ns.to_vec();
+            merged.extend(xmlx::ns_decls(c));
+            for inner in c.elements() {
+                if inner.is(Local("ext")) && inner.attr_local("uri").is_some() && !xmlx::has_rel_refs(inner) {
+                    out.push(if merged.is_empty() { inner.to_xml() } else { xmlx::keep_xml(inner, &merged) });
+                }
+            }
+        }
     }
-    Some(raw.to_string())
+}
+
+/// Split a slide, layout or master's `raw_ext` into part-root, `p:cSld` and root-group `cNvPr`
+/// extension elements. Plain `<p:ext>` elements and legacy `<p:extLst>` wrappers go to `root`;
+/// non-XML markers are ignored.
+fn parse_part_exts(raw: Option<&str>) -> PartExts {
+    let mut out = PartExts::default();
+    let Some(raw) = raw.filter(|r| !r.trim().is_empty()) else { return out };
+    let Ok(d) = crate::package::parse(format!("<x>{raw}</x>").as_bytes()) else { return out };
+    for e in d.root.elements() {
+        if e.is(Local("ext")) && e.attr_local("uri").is_some() && !xmlx::has_rel_refs(e) {
+            out.root.push(e.to_xml());
+        } else if e.is(Local("extLst")) {
+            let ns = xmlx::ns_decls(e);
+            collect_exts(e, &ns, &mut out.root);
+        } else if e.is(Local("cSld")) {
+            let ns = xmlx::ns_decls(e);
+            collect_exts(e, &ns, &mut out.csld);
+        } else if e.is(Local("nvGrpSpPr")) {
+            let ns = xmlx::ns_decls(e);
+            collect_exts(e, &ns, &mut out.tree);
+        }
+    }
+    out
 }
 
 fn notes_master_shapes(size: crate::Size) -> Vec<Shape> {
@@ -454,6 +503,7 @@ struct NotesMasterWrite {
     color_map: Vec<(String, String)>,
     style: ListStyle,
     theme: Option<Theme>,
+    raw_ext: Option<String>,
 }
 
 fn notes_master_write(p: &Presentation) -> Option<NotesMasterWrite> {
@@ -471,6 +521,7 @@ fn notes_master_write(p: &Presentation) -> Option<NotesMasterWrite> {
             color_map: m.color_map.clone(),
             style: if m.body_style.is_empty() { notes_style() } else { m.body_style.clone() },
             theme: Some(m.theme.clone()),
+            raw_ext: m.raw_ext.clone(),
         },
         // A master without placeholders of its own gets PowerPoint's defaults, keeping its
         // background and colour map.
@@ -480,6 +531,7 @@ fn notes_master_write(p: &Presentation) -> Option<NotesMasterWrite> {
             color_map: nm.map(|m| m.color_map.clone()).unwrap_or_default(),
             style: notes_style(),
             theme: None,
+            raw_ext: nm.and_then(|m| m.raw_ext.clone()),
         },
     })
 }
@@ -648,11 +700,13 @@ pub fn export(p: &Presentation, defaults: &dyn Defaults, main_ct: &str, comment_
         let txml = craft_drawingml::theme::theme_xml(&mut Snk(&mut x, &mut to), &theme);
         x.pkg.xml_part(&tname, CT_THEME, txml);
         x.pkg.rels(&tname, &to.rels);
+        let nm_exts = parse_part_exts(nm.raw_ext.as_deref());
         let mut w = Writer::document();
         root_open(&mut w, "p:notesMaster", A::new());
-        csld(&mut w, &mut x, &mut no, "", nm.background.as_ref(), &nm.shapes, &[]);
+        csld(&mut w, &mut x, &mut no, Csld { name: "", bg: nm.background.as_ref(), shapes: &nm.shapes, tags: &[], exts: &nm_exts });
         clr_map(&mut w, &nm.color_map);
         dml::list_style(&mut w, &mut Snk(&mut x, &mut no), "p:notesStyle", &nm.style);
+        ext_list_items(&mut w, &nm_exts.root);
         w.close();
         x.pkg.xml_part(notes_master, CT_NOTES_MASTER, w.into_bytes());
         x.pkg.rels(notes_master, &no.rels);
@@ -672,10 +726,12 @@ pub fn export(p: &Presentation, defaults: &dyn Defaults, main_ct: &str, comment_
         let txml = craft_drawingml::theme::theme_xml(&mut Snk(&mut x, &mut to), &hm.theme);
         x.pkg.xml_part(&tname, CT_THEME, txml);
         x.pkg.rels(&tname, &to.rels);
+        let hm_exts = parse_part_exts(hm.raw_ext.as_deref());
         let mut w = Writer::document();
         root_open(&mut w, "p:handoutMaster", A::new());
-        csld(&mut w, &mut x, &mut ho, &hm.name, hm.background.as_ref(), &hm.shapes, &[]);
+        csld(&mut w, &mut x, &mut ho, Csld { name: &hm.name, bg: hm.background.as_ref(), shapes: &hm.shapes, tags: &[], exts: &hm_exts });
         clr_map(&mut w, &hm.color_map);
+        ext_list_items(&mut w, &hm_exts.root);
         w.close();
         x.pkg.xml_part(handout_path, CT_HANDOUT_MASTER, w.into_bytes());
         x.pkg.rels(handout_path, &ho.rels);
@@ -808,23 +864,25 @@ pub fn export(p: &Presentation, defaults: &dyn Defaults, main_ct: &str, comment_
 }
 
 fn layout_xml(x: &mut Exp, o: &mut Out, l: &Layout) -> Vec<u8> {
+    let exts = parse_part_exts(l.raw_ext.as_deref());
     let mut w = Writer::document();
     root_open(
         &mut w,
         "p:sldLayout",
         A::new().o("showMasterSp", (!l.show_master_shapes).then_some("0")).a("type", l.kind.xml()).t("preserve", l.preserve),
     );
-    csld(&mut w, x, o, &l.name, l.background.as_ref(), &l.shapes, &[]);
+    csld(&mut w, x, o, Csld { name: &l.name, bg: l.background.as_ref(), shapes: &l.shapes, tags: &[], exts: &exts });
     clr_map_ovr(&mut w, l.color_map.as_deref());
-    ext_list(&mut w, ext_children(l.raw_ext.as_deref()).as_deref());
+    ext_list_items(&mut w, &exts.root);
     w.close();
     w.into_bytes()
 }
 
 fn master_xml(x: &mut Exp, o: &mut Out, m: &Master, layouts: &[(u64, String)]) -> Vec<u8> {
+    let exts = parse_part_exts(m.raw_ext.as_deref());
     let mut w = Writer::document();
     root_open(&mut w, "p:sldMaster", A::new().t("preserve", m.preserve));
-    csld(&mut w, x, o, &m.name, m.background.as_ref(), &m.shapes, &[]);
+    csld(&mut w, x, o, Csld { name: &m.name, bg: m.background.as_ref(), shapes: &m.shapes, tags: &[], exts: &exts });
     clr_map(&mut w, &m.color_map);
     w.open("p:sldLayoutIdLst", &[]);
     for (id, rid) in layouts {
@@ -842,15 +900,16 @@ fn master_xml(x: &mut Exp, o: &mut Out, m: &Master, layouts: &[(u64, String)]) -
     }
     dml::list_style(&mut w, &mut Snk(x, o), "p:otherStyle", &pick(&m.other_style, dother));
     w.close();
-    ext_list(&mut w, ext_children(m.raw_ext.as_deref()).as_deref());
+    ext_list_items(&mut w, &exts.root);
     w.close();
     w.into_bytes()
 }
 
 fn slide_xml(x: &mut Exp, o: &mut Out, s: &Slide, comment_rel: Option<&str>) -> Vec<u8> {
+    let exts = parse_part_exts(s.raw_ext.as_deref());
     let mut w = Writer::document();
     root_open(&mut w, "p:sld", A::new().o("showMasterSp", (!s.show_master_shapes).then_some("0")).o("show", s.hidden.then_some("0")));
-    let ids = csld(&mut w, x, o, &s.name, s.background.as_ref(), &s.shapes, &s.tags);
+    let ids = csld(&mut w, x, o, Csld { name: &s.name, bg: s.background.as_ref(), shapes: &s.shapes, tags: &s.tags, exts: &exts });
     clr_map_ovr(&mut w, s.color_map.as_deref());
     if let Some(t) = &s.transition {
         timing::transition(&mut w, x, o, t);
@@ -858,12 +917,13 @@ fn slide_xml(x: &mut Exp, o: &mut Out, s: &Slide, comment_rel: Option<&str>) -> 
     if !s.animations.is_empty() {
         timing::timing(&mut w, x, &s.animations, &s.shapes, &ids);
     }
-    slide_ext_list(&mut w, s.raw_ext.as_deref(), comment_rel);
+    slide_ext_list(&mut w, &exts.root, comment_rel);
     w.close();
     w.into_bytes()
 }
 
 fn notes_xml(x: &mut Exp, o: &mut Out, notes: &TextBody) -> Vec<u8> {
+    let empty = PartExts::default();
     let mut w = Writer::document();
     root_open(&mut w, "p:notes", A::new());
     let img = Shape {
@@ -881,7 +941,7 @@ fn notes_xml(x: &mut Exp, o: &mut Out, notes: &TextBody) -> Vec<u8> {
         text: Some(tb),
         ..Default::default()
     };
-    csld(&mut w, x, o, "", None, &[img, body], &[]);
+    csld(&mut w, x, o, Csld { name: "", bg: None, shapes: &[img, body], tags: &[], exts: &empty });
     w.open("p:clrMapOvr", &[]);
     w.empty("a:masterClrMapping", &[]);
     w.close();
@@ -1019,12 +1079,8 @@ fn author_guid(name: &str) -> String {
 
 /// The slide's extension list, plus the modern-comments anchor when the slide has a threaded
 /// comment part: the rel reference is how PowerPoint finds it.
-fn slide_ext_list(w: &mut Writer, raw: Option<&str>, comment_rel: Option<&str>) {
-    let mut exts: Vec<String> = raw
-        .filter(|r| !r.trim().is_empty())
-        .and_then(|raw| crate::package::parse(format!("<x>{raw}</x>").as_bytes()).ok())
-        .map(|d| d.root.elements().filter(|e| e.is(Local("ext")) && e.attr_local("uri").is_some()).map(|e| e.to_xml()).collect())
-        .unwrap_or_default();
+fn slide_ext_list(w: &mut Writer, root_exts: &[String], comment_rel: Option<&str>) {
+    let mut exts: Vec<String> = root_exts.to_vec();
     if let Some(rid) = comment_rel {
         let mut e = Writer::new();
         e.tag("p:ext").attr("uri", COMMENTS_EXT_URI).open();
@@ -1032,14 +1088,7 @@ fn slide_ext_list(w: &mut Writer, raw: Option<&str>, comment_rel: Option<&str>) 
         e.close();
         exts.push(e.finish());
     }
-    if exts.is_empty() {
-        return;
-    }
-    w.open("p:extLst", &[]);
-    for e in exts {
-        w.raw(&e);
-    }
-    w.close();
+    ext_list_items(w, &exts);
 }
 
 /// Sections with every slide in exactly one section, in slide order.
@@ -1251,7 +1300,7 @@ fn presentation_xml(x: &mut Exp, o: &mut Out, masters: &[(u64, String)], notes: 
         if let Some(r) = raw {
             inner.raw(r);
         }
-        ext_list(&mut w, Some(inner.as_str()));
+        ext_list_items(&mut w, &parse_part_exts(Some(inner.as_str())).root);
     }
     w.close();
     w.into_bytes()

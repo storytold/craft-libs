@@ -515,3 +515,335 @@ fn a_link_to_a_bare_fragment_stays_an_internal_fragment_and_a_web_link_stays_ext
     assert!(links.contains(&("#_ftn1", false)), "{links:?}");
     assert!(links.contains(&("https://example.com/", true)), "{links:?}");
 }
+
+const NS_A16: &str = "http://schemas.microsoft.com/office/drawing/2014/main";
+const NS_P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
+const URI_A16_CREATION_ID: &str = "{FF2B5EF4-FFF2-40B4-BE49-F238E27FC236}";
+const URI_P14_CREATION_ID: &str = "{BB962C8B-B14F-4D97-AF65-F5344CB8AC3E}";
+
+fn a16_ext(guid: &str) -> String {
+    format!(r#"<a:extLst><a:ext uri="{URI_A16_CREATION_ID}"><a16:creationId xmlns:a16="{NS_A16}" id="{guid}"/></a:ext></a:extLst>"#)
+}
+
+fn p14_ext(val: &str) -> String {
+    format!(r#"<p:extLst><p:ext uri="{URI_P14_CREATION_ID}"><p14:creationId xmlns:p14="{NS_P14}" val="{val}"/></p:ext></p:extLst>"#)
+}
+
+/// Every `creationId` value on `el` or its descendants in `ns`, read through strict XML parsing.
+fn creation_ids(xml: &str, ns: &str, attr: &str) -> Vec<String> {
+    fn rec(e: &craft_xml::El, scope: &mut Vec<(String, String)>, ns: &str, attr: &str, out: &mut Vec<String>) {
+        let n = scope.len();
+        for (k, v) in &e.attrs {
+            if let Some(p) = k.strip_prefix("xmlns:") {
+                scope.push((p.to_string(), v.clone()));
+            } else if k == "xmlns" {
+                scope.push((String::new(), v.clone()));
+            }
+        }
+        if e.local() == "creationId" {
+            let prefix = e.name.split_once(':').map_or("", |(p, _)| p);
+            let uri = scope.iter().rev().find(|(p, _)| p == prefix).map(|(_, u)| u.as_str()).unwrap_or("");
+            if uri == ns
+                && let Some(v) = e.attr_local(attr)
+            {
+                out.push(v.to_string());
+            }
+        }
+        for c in e.elements() {
+            rec(c, scope, ns, attr, out);
+        }
+        scope.truncate(n);
+    }
+    let root = craft_xml::Options::default().strict().parse(xml.as_bytes()).unwrap();
+    let mut out = vec![];
+    rec(&root, &mut vec![], ns, attr, &mut out);
+    out
+}
+
+/// PowerPoint-authored slide, layout and master creation ids (`p14:creationId` on `p:cSld/p:extLst`
+/// and `a16:creationId` on `p:spTree`'s root group and every shape kind's `p:cNvPr/a:extLst`)
+/// survive repeated import/export round trips without unbound prefixes or duplication.
+#[test]
+fn slide_creation_ids_survive_repeated_saves() {
+    let mut p = deck();
+    let png = p.add_media("dot.png", "image/png", b"\x89PNG not really".to_vec()).unwrap();
+    let box_id = add(
+        &mut p,
+        Shape { name: "Box".into(), xfrm: Some(Xfrm::new(10.0, 20.0, 120.0, 60.0)), text: Some(TextBody::from_text("Hi")), ..Default::default() },
+    );
+    let pic_id = add(
+        &mut p,
+        Shape {
+            name: "Picture".into(),
+            xfrm: Some(Xfrm::new(150.0, 20.0, 50.0, 50.0)),
+            kind: ShapeKind::Picture { fill: craft_pptx::style::PictureFill { media: png, ..Default::default() } },
+            ..Default::default()
+        },
+    );
+    add(&mut p, Shape { name: "Line".into(), kind: ShapeKind::Connector { start: Some((box_id, 1)), end: Some((pic_id, 3)) }, ..Default::default() });
+    let mut tbl = Table::new(1, 2, 160.0, 30.0);
+    tbl.rows[0].cells[0] = Cell::new("A1");
+    add(&mut p, Shape { name: "Table".into(), xfrm: Some(Xfrm::new(10.0, 100.0, 160.0, 30.0)), kind: ShapeKind::Table(tbl), ..Default::default() });
+    let child_id = ShapeId(p.alloc_id().unwrap());
+    let child = Shape { id: child_id, name: "Inner".into(), xfrm: Some(Xfrm::new(200.0, 100.0, 40.0, 40.0)), ..Default::default() };
+    add(
+        &mut p,
+        Shape {
+            name: "Group".into(),
+            xfrm: Some(Xfrm::new(200.0, 100.0, 80.0, 80.0)),
+            kind: ShapeKind::Group { children: vec![child], child: Xfrm::new(200.0, 100.0, 80.0, 80.0) },
+            ..Default::default()
+        },
+    );
+
+    let baseline = craft_pptx::export(&p, &Plain).unwrap();
+    let baseline_slide = part(&baseline, "ppt/slides/slide1.xml");
+    assert!(creation_ids(&baseline_slide, NS_A16, "id").is_empty(), "new deck invents no a16:creationId");
+    assert!(creation_ids(&baseline_slide, NS_P14, "val").is_empty(), "new deck invents no p14:creationId");
+
+    let guids = [
+        ("name=\"\"", "{00000001-1111-2222-3333-444444444444}"),
+        ("name=\"Box\"", "{00000002-1111-2222-3333-444444444444}"),
+        ("name=\"Picture\"", "{00000003-1111-2222-3333-444444444444}"),
+        ("name=\"Line\"", "{00000004-1111-2222-3333-444444444444}"),
+        ("name=\"Table\"", "{00000005-1111-2222-3333-444444444444}"),
+        ("name=\"Group\"", "{00000006-1111-2222-3333-444444444444}"),
+        ("name=\"Inner\"", "{00000007-1111-2222-3333-444444444444}"),
+    ];
+    let authored = common::rewrite(
+        &baseline,
+        |name, data| {
+            let mut xml = String::from_utf8(data.to_vec()).unwrap_or_default();
+            match name {
+                "ppt/slides/slide1.xml" => {
+                    for (needle, guid) in guids {
+                        let empty = format!("{needle}/>");
+                        assert!(xml.contains(&empty), "missing {empty} in {xml}");
+                        xml = xml.replacen(&empty, &format!("{needle}>{}</p:cNvPr>", a16_ext(guid)), 1);
+                    }
+                    xml = xml.replacen("</p:cSld>", &format!("{}</p:cSld>", p14_ext("3918526992")), 1);
+                    Some(xml.into_bytes())
+                }
+                "ppt/slideLayouts/slideLayout1.xml" => {
+                    xml = xml.replacen(
+                        r#"id="1" name=""/>"#,
+                        &format!(r#"id="1" name="">{}</p:cNvPr>"#, a16_ext("{AAAAAAAA-0000-0000-0000-000000000001}")),
+                        1,
+                    );
+                    xml = xml.replacen("</p:cSld>", &format!("{}</p:cSld>", p14_ext("100000001")), 1);
+                    Some(xml.into_bytes())
+                }
+                "ppt/slideMasters/slideMaster1.xml" => {
+                    xml = xml.replacen(
+                        r#"id="1" name=""/>"#,
+                        &format!(r#"id="1" name="">{}</p:cNvPr>"#, a16_ext("{BBBBBBBB-0000-0000-0000-000000000002}")),
+                        1,
+                    );
+                    xml = xml.replacen("</p:cSld>", &format!("{}</p:cSld>", p14_ext("200000002")), 1);
+                    Some(xml.into_bytes())
+                }
+                _ => Some(data.to_vec()),
+            }
+        },
+        &[],
+    );
+
+    let first = craft_pptx::export(&craft_pptx::import(&authored, &Plain).unwrap(), &Plain).unwrap();
+    let second = craft_pptx::export(&craft_pptx::import(&first, &Plain).unwrap(), &Plain).unwrap();
+
+    for (round, pkg) in [("first", &first), ("second", &second)] {
+        for part_name in ["ppt/slides/slide1.xml", "ppt/slideLayouts/slideLayout1.xml", "ppt/slideMasters/slideMaster1.xml"] {
+            let xml = part(pkg, part_name);
+            common::assert_prefixes_bound(part_name, xml.as_bytes());
+        }
+        let slide = part(pkg, "ppt/slides/slide1.xml");
+        let want_guids: Vec<String> = guids.iter().map(|(_, g)| (*g).to_string()).collect();
+        assert_eq!(creation_ids(&slide, NS_A16, "id"), want_guids, "{round} slide a16:creationId: {slide}");
+        assert_eq!(creation_ids(&slide, NS_P14, "val"), vec!["3918526992"], "{round} slide p14:creationId: {slide}");
+        // Verify p14:creationId stays inside p:cSld (before </p:cSld>), not hoisted out.
+        let csld_end = slide.find("</p:cSld>").unwrap();
+        let p14_pos = slide.find("3918526992").unwrap();
+        assert!(p14_pos < csld_end, "{round} p14:creationId left p:cSld: {slide}");
+
+        let layout = part(pkg, "ppt/slideLayouts/slideLayout1.xml");
+        assert_eq!(creation_ids(&layout, NS_A16, "id"), vec!["{AAAAAAAA-0000-0000-0000-000000000001}"], "{round} layout: {layout}");
+        assert_eq!(creation_ids(&layout, NS_P14, "val"), vec!["100000001"], "{round} layout: {layout}");
+
+        let master = part(pkg, "ppt/slideMasters/slideMaster1.xml");
+        assert_eq!(creation_ids(&master, NS_A16, "id"), vec!["{BBBBBBBB-0000-0000-0000-000000000002}"], "{round} master: {master}");
+        assert_eq!(creation_ids(&master, NS_P14, "val"), vec!["200000002"], "{round} master: {master}");
+    }
+}
+
+/// A decorative shape carrying `a16:creationId` keeps both extensions in one `a:extLst`; turning
+/// `decorative` off removes only the decorative flag and leaves `a16:creationId` intact.
+#[test]
+fn decorative_shape_keeps_creation_id_without_duplicating_ext_list() {
+    let mut p = deck();
+    add(&mut p, Shape { name: "Deco".into(), xfrm: Some(Xfrm::new(10.0, 10.0, 80.0, 40.0)), decorative: true, ..Default::default() });
+    let bytes = craft_pptx::export(&p, &Plain).unwrap();
+    let guid = "{DEADBEEF-1234-5678-9ABC-DEF012345678}";
+    let with_id = common::rewrite(
+        &bytes,
+        |name, data| {
+            if name != "ppt/slides/slide1.xml" {
+                return Some(data.to_vec());
+            }
+            let xml = String::from_utf8(data.to_vec()).unwrap();
+            let inject = format!(r#"<a:extLst><a:ext uri="{URI_A16_CREATION_ID}"><a16:creationId xmlns:a16="{NS_A16}" id="{guid}"/></a:ext>"#);
+            assert!(xml.contains("<a:extLst>"), "{xml}");
+            Some(xml.replacen("<a:extLst>", &inject, 1).into_bytes())
+        },
+        &[],
+    );
+
+    let mut q = craft_pptx::import(&with_id, &Plain).unwrap();
+    let sh = q.slides[0].shapes.iter().find(|s| s.name == "Deco").unwrap();
+    assert!(sh.decorative);
+    let saved = craft_pptx::export(&q, &Plain).unwrap();
+    let xml = part(&saved, "ppt/slides/slide1.xml");
+    common::assert_prefixes_bound("slide1.xml", xml.as_bytes());
+    assert_eq!(creation_ids(&xml, NS_A16, "id"), vec![guid], "{xml}");
+    assert_eq!(xml.matches("<a:extLst>").count(), 1, "one a:extLst on the shape: {xml}");
+    assert_eq!(xml.matches("adec:decorative").count(), 1, "one decorative flag: {xml}");
+
+    // Turning decorative off drops adec:decorative while keeping a16:creationId.
+    Arc::make_mut(&mut q.slides[0]).shapes.iter_mut().find(|s| s.name == "Deco").unwrap().decorative = false;
+    let toggled = craft_pptx::export(&q, &Plain).unwrap();
+    let xml_off = part(&toggled, "ppt/slides/slide1.xml");
+    common::assert_prefixes_bound("slide1.xml", xml_off.as_bytes());
+    assert_eq!(creation_ids(&xml_off, NS_A16, "id"), vec![guid], "{xml_off}");
+    assert!(!xml_off.contains("adec:decorative"), "decorative flag removed: {xml_off}");
+}
+
+/// A slide with modern comments keeps sibling non-rel extensions in `p:sld/p:extLst` and its
+/// `p:cSld` creation id, while still stripping foreign extensions with relationship references.
+#[test]
+fn slide_with_comments_keeps_sibling_extensions_and_strips_foreign_rel_exts() {
+    let mut p = deck();
+    Arc::make_mut(&mut p.slides[0]).comments.push(craft_pptx::Comment {
+        author: "Alice".into(),
+        initials: "A".into(),
+        text: "Check".into(),
+        date: "2026-01-01T00:00:00Z".into(),
+        ..Default::default()
+    });
+    let bytes = craft_pptx::export(&p, &Plain).unwrap();
+    let mutated = common::rewrite(
+        &bytes,
+        |name, data| {
+            if name != "ppt/slides/slide1.xml" {
+                return Some(data.to_vec());
+            }
+            let xml = String::from_utf8(data.to_vec()).unwrap();
+            let extra = concat!(
+                r#"<p:ext uri="{11111111-1111-1111-1111-111111111111}"><t:keep xmlns:t="urn:keep" ok="1"/></p:ext>"#,
+                r#"<p:ext uri="{22222222-2222-2222-2222-222222222222}"><t:drop xmlns:t="urn:drop" r:id="rId99"/></p:ext>"#,
+            );
+            let xml = xml.replacen("</p:extLst></p:sld>", &format!("{extra}</p:extLst></p:sld>"), 1);
+            let xml = xml.replacen("</p:cSld>", &format!("{}</p:cSld>", p14_ext("424242")), 1);
+            Some(xml.into_bytes())
+        },
+        &[],
+    );
+
+    let q = craft_pptx::import(&mutated, &Plain).unwrap();
+    assert_eq!(q.slides[0].comments.len(), 1);
+    let saved = craft_pptx::export(&q, &Plain).unwrap();
+    let xml = part(&saved, "ppt/slides/slide1.xml");
+    common::assert_prefixes_bound("slide1.xml", xml.as_bytes());
+    assert!(xml.contains("p188:commentRel"), "comment anchor kept: {xml}");
+    assert!(xml.contains("{11111111-1111-1111-1111-111111111111}"), "sibling non-rel ext kept: {xml}");
+    assert!(!xml.contains("{22222222-2222-2222-2222-222222222222}"), "rel-bearing foreign ext stripped: {xml}");
+    assert_eq!(creation_ids(&xml, NS_P14, "val"), vec!["424242"], "cSld creationId kept: {xml}");
+}
+
+/// Root-declared `xmlns:a16`/`xmlns:p14` and default PresentationML namespaces keep their bindings
+/// on round trip, and non-XML `Slide::raw_ext` markers stay harmless.
+#[test]
+fn root_declared_and_default_namespace_creation_ids_stay_bound() {
+    let mut p = deck();
+    add(&mut p, Shape { name: "Note".into(), xfrm: Some(Xfrm::new(10.0, 10.0, 80.0, 40.0)), ..Default::default() });
+    let bytes = craft_pptx::export(&p, &Plain).unwrap();
+    let guid = "{CAFEBABE-0000-1111-2222-333344445555}";
+    let doc = common::rewrite(
+        &bytes,
+        |name, data| {
+            if name != "ppt/slides/slide1.xml" {
+                return Some(data.to_vec());
+            }
+            let xml = String::from_utf8(data.to_vec()).unwrap();
+            let xml = xml.replacen("<p:sld ", &format!(r#"<p:sld xmlns="{NS_P}" xmlns:a16="{NS_A16}" xmlns:p14="{NS_P14}" "#), 1);
+            let xml = xml.replacen(
+                r#"name="Note"/>"#,
+                &format!(r#"name="Note"><a:extLst><a:ext uri="{URI_A16_CREATION_ID}"><a16:creationId id="{guid}"/></a:ext></a:extLst></p:cNvPr>"#),
+                1,
+            );
+            let xml = xml.replacen(
+                "</p:cSld>",
+                &format!(r#"<extLst><ext uri="{URI_P14_CREATION_ID}"><p14:creationId val="777888"/></ext></extLst></p:cSld>"#),
+                1,
+            );
+            Some(xml.into_bytes())
+        },
+        &[],
+    );
+
+    let saved = craft_pptx::export(&craft_pptx::import(&doc, &Plain).unwrap(), &Plain).unwrap();
+    let xml = part(&saved, "ppt/slides/slide1.xml");
+    common::assert_prefixes_bound("slide1.xml", xml.as_bytes());
+    assert_eq!(creation_ids(&xml, NS_A16, "id"), vec![guid], "{xml}");
+    assert_eq!(creation_ids(&xml, NS_P14, "val"), vec!["777888"], "{xml}");
+    assert_eq!(extension_namespaces(&xml), [NS_P], "{xml}");
+
+    // Non-XML markers in Slide::raw_ext remain harmless.
+    let mut marker_deck = deck();
+    Arc::make_mut(&mut marker_deck.slides[0]).raw_ext = Some("deckcraft-album:gray=1".into());
+    let marker_bytes = craft_pptx::export(&marker_deck, &Plain).unwrap();
+    let marker_xml = part(&marker_bytes, "ppt/slides/slide1.xml");
+    common::assert_prefixes_bound("slide1.xml", marker_xml.as_bytes());
+    assert!(!marker_xml.contains("extLst"), "{marker_xml}");
+}
+
+/// Inner default namespaces on `p:cSld/p:extLst` and clashing inner prefixes on sibling shape
+/// extension lists keep each element's exact effective ancestor namespace binding.
+#[test]
+fn inner_default_namespace_and_clashing_prefixes_keep_effective_scope() {
+    let mut p = deck();
+    add(&mut p, Shape { name: "First".into(), xfrm: Some(Xfrm::new(10.0, 10.0, 60.0, 40.0)), ..Default::default() });
+    add(&mut p, Shape { name: "Second".into(), xfrm: Some(Xfrm::new(90.0, 10.0, 60.0, 40.0)), ..Default::default() });
+    let bytes = craft_pptx::export(&p, &Plain).unwrap();
+    let doc = common::rewrite(
+        &bytes,
+        |name, data| {
+            if name != "ppt/slides/slide1.xml" {
+                return Some(data.to_vec());
+            }
+            let xml = String::from_utf8(data.to_vec()).unwrap();
+            let xml = xml.replacen(
+                r#"name="First"/>"#,
+                r#"name="First"><a:extLst xmlns:x="urn:one"><a:ext uri="{11111111-AAAA-BBBB-CCCC-000000000001}"><x:tag v="1"/></a:ext></a:extLst></p:cNvPr>"#,
+                1,
+            );
+            let xml = xml.replacen(
+                r#"name="Second"/>"#,
+                r#"name="Second"><a:extLst xmlns:x="urn:two"><a:ext uri="{22222222-AAAA-BBBB-CCCC-000000000002}"><x:tag v="2"/></a:ext></a:extLst></p:cNvPr>"#,
+                1,
+            );
+            let xml = xml.replacen(
+                "</p:cSld>",
+                &format!(r#"<p:extLst xmlns="{NS_P}"><ext uri="{URI_P14_CREATION_ID}"><p14:creationId xmlns:p14="{NS_P14}" val="999111"/></ext></p:extLst></p:cSld>"#),
+                1,
+            );
+            Some(xml.into_bytes())
+        },
+        &[],
+    );
+
+    let saved = craft_pptx::export(&craft_pptx::import(&doc, &Plain).unwrap(), &Plain).unwrap();
+    let xml = part(&saved, "ppt/slides/slide1.xml");
+    common::assert_prefixes_bound("slide1.xml", xml.as_bytes());
+    assert_eq!(creation_ids(&xml, NS_P14, "val"), vec!["999111"], "{xml}");
+    assert_eq!(extension_namespaces(&xml), [NS_P], "inner default xmlns on p:extLst stays in NS_P: {xml}");
+    assert_eq!(namespaces_of(&xml, "tag"), ["urn:one", "urn:two"], "clashing inner prefixes keep their own scope: {xml}");
+}

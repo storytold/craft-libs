@@ -131,6 +131,27 @@ pub fn geometry(w: &mut Writer, g: &Geom) {
     }
 }
 
+/// Kept `<a:ext>` elements from a shape's `raw_ext` (excluding `adec:decorative`, which
+/// [`Shape::decorative`] owns, and anything carrying relationship references).
+fn cnvpr_exts(raw: Option<&str>) -> Vec<String> {
+    let Some(raw) = raw.filter(|r| !r.trim().is_empty()) else { return vec![] };
+    let Ok(d) = crate::package::parse(format!("<x>{raw}</x>").as_bytes()) else { return vec![] };
+    let keep =
+        |e: &craft_xml::El| e.is(Local("ext")) && e.attr_local("uri").is_some_and(|u| u != crate::DECORATIVE_EXT_URI) && !xmlx::has_rel_refs(e);
+    let mut out = vec![];
+    for e in d.root.elements() {
+        if keep(e) {
+            out.push(e.to_xml());
+        } else if e.is(Local("extLst")) {
+            let ns = xmlx::ns_decls(e);
+            for inner in e.elements().filter(|c| keep(c)) {
+                out.push(if ns.is_empty() { inner.to_xml() } else { xmlx::keep_xml(inner, &ns) });
+            }
+        }
+    }
+    out
+}
+
 fn cnvpr(w: &mut Writer, x: &mut Exp, o: &mut Out, id: u32, s: &Shape) {
     let a = A::new()
         .a("id", id)
@@ -138,7 +159,8 @@ fn cnvpr(w: &mut Writer, x: &mut Exp, o: &mut Out, id: u32, s: &Shape) {
         .o("descr", (!s.descr.is_empty()).then_some(s.descr.as_str()))
         .t("hidden", s.hidden)
         .o("title", (!s.title.is_empty()).then_some(s.title.as_str()));
-    if s.click.is_none() && s.hover.is_none() && !s.decorative {
+    let exts = cnvpr_exts(s.raw_ext.as_deref());
+    if s.click.is_none() && s.hover.is_none() && !s.decorative && exts.is_empty() {
         w.tag("p:cNvPr").list(a).empty();
         return;
     }
@@ -149,11 +171,16 @@ fn cnvpr(w: &mut Writer, x: &mut Exp, o: &mut Out, id: u32, s: &Shape) {
     if let Some(h) = &s.hover {
         dml::hyperlink(w, &mut Snk(x, o), "a:hlinkHover", h);
     }
-    if s.decorative {
+    if !exts.is_empty() || s.decorative {
         w.open("a:extLst", &[]);
-        w.tag("a:ext").attr("uri", "{C183D7F6-B498-43B3-948B-1728B52AA6E4}").open();
-        w.tag("adec:decorative").attr("xmlns:adec", "http://schemas.microsoft.com/office/drawing/2017/decorative").attr("val", "1").empty();
-        w.close();
+        for e in exts {
+            w.raw(&e);
+        }
+        if s.decorative {
+            w.tag("a:ext").attr("uri", crate::DECORATIVE_EXT_URI).open();
+            w.tag("adec:decorative").attr("xmlns:adec", "http://schemas.microsoft.com/office/drawing/2017/decorative").attr("val", "1").empty();
+            w.close();
+        }
         w.close();
     }
     w.close();
@@ -1010,10 +1037,20 @@ fn set_cnvpr_id(el: &mut craft_xml::El, id: u32) {
     rec(el, id, 0);
 }
 
-/// The fixed group header every shape tree starts with.
-pub fn tree_header(w: &mut Writer) {
+/// The fixed group header every shape tree starts with, preserving any kept `cNvPr` extensions.
+pub fn tree_header(w: &mut Writer, exts: &[String]) {
     w.open("p:nvGrpSpPr", &[]);
-    w.tag("p:cNvPr").attr("id", 1).attr("name", "").empty();
+    if exts.is_empty() {
+        w.tag("p:cNvPr").attr("id", 1).attr("name", "").empty();
+    } else {
+        w.tag("p:cNvPr").attr("id", 1).attr("name", "").open();
+        w.open("a:extLst", &[]);
+        for e in exts {
+            w.raw(e);
+        }
+        w.close();
+        w.close();
+    }
     w.empty("p:cNvGrpSpPr", &[]);
     w.empty("p:nvPr", &[]);
     w.close();

@@ -55,28 +55,31 @@ impl IdCtx {
 }
 
 /// Read the children of an `spTree` / `grpSp`.
-pub fn sp_tree(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, tree: &El, depth: usize) -> Vec<Shape> {
+pub fn sp_tree(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, tree: &El, ancestors: &[&El], depth: usize) -> Vec<Shape> {
     let mut out = vec![];
     if depth > MAX_TREE_DEPTH {
         log::warn!("pptx: group nesting too deep in {}", part.name);
         return out;
     }
+    // Keep the nearest container first. The part supplies the root declarations.
+    let mut scope = vec![tree];
+    scope.extend_from_slice(ancestors);
     for e in tree.elements() {
         if ctx.count >= MAX_SHAPES {
             log::warn!("pptx: too many shapes in {}", part.name);
             break;
         }
         let s = match e.local() {
-            "sp" => Some(sp(imp, part, ctx, e)),
-            "pic" => Some(pic(imp, part, ctx, e)),
-            "grpSp" => Some(grp(imp, part, ctx, e, depth)),
-            "cxnSp" => Some(cxn(imp, part, ctx, e)),
-            "graphicFrame" => Some(frame(imp, part, ctx, e, depth)),
-            "contentPart" => content_part(imp, part, ctx, e).or_else(|| {
+            "sp" => Some(sp(imp, part, ctx, e, &scope)),
+            "pic" => Some(pic(imp, part, ctx, e, &scope)),
+            "grpSp" => Some(grp(imp, part, ctx, e, &scope, depth)),
+            "cxnSp" => Some(cxn(imp, part, ctx, e, &scope)),
+            "graphicFrame" => Some(frame(imp, part, ctx, e, &scope, depth)),
+            "contentPart" => content_part(imp, part, ctx, e, &scope).or_else(|| {
                 log::warn!("pptx: content part in {} not imported", part.name);
                 None
             }),
-            "AlternateContent" => read_model_alternate(imp, part, ctx, e),
+            "AlternateContent" => read_model_alternate(imp, part, ctx, e, &scope),
             _ => None,
         };
         if let Some(s) = s {
@@ -92,7 +95,7 @@ pub fn sp_tree(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, tree: &El, depth: us
 
 /// ActiveX controls (`p:controls`): each control's picture (`p:pic`), the image PowerPoint shows
 /// for it, as a picture above the slide's shapes. Controls without one are left out.
-pub fn controls(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, controls: &El) -> Vec<Shape> {
+pub fn controls(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, csld: &El, controls: &El) -> Vec<Shape> {
     let mut out = vec![];
     for c in controls.children(Local("control")) {
         if ctx.count >= MAX_SHAPES {
@@ -100,7 +103,7 @@ pub fn controls(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, controls: &El) -> V
         }
         if let Some(p) = c.child(Local("pic")) {
             ctx.count += 1;
-            out.push(pic(imp, part, ctx, p));
+            out.push(pic(imp, part, ctx, p, &[c, controls, csld]));
         }
     }
     out
@@ -136,10 +139,10 @@ fn is_locked(l: &El) -> bool {
 }
 
 /// Common non-visual properties (`p:nvSpPr`, `p:nvPicPr`…).
-fn base(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, nv: Option<&El>) -> Shape {
+fn base(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, shape_el: &El, ancestors: &[&El], nv: Option<&El>) -> Shape {
     let c = nv.and_then(|n| n.child(Local("cNvPr")));
     let mut s = Shape { id: ctx.assign(imp, c.and_then(|c| c.attr_local("id").and_then(value::to_u32_lossy))), ..Default::default() };
-    if let Some(c) = c {
+    if let (Some(c), Some(nv)) = (c, nv) {
         s.name = c.attr_local("name").unwrap_or("").to_string();
         s.descr = c.attr_local("descr").unwrap_or("").to_string();
         s.title = c.attr_local("title").unwrap_or("").to_string();
@@ -147,6 +150,14 @@ fn base(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, nv: Option<&El>) -> Shape {
         s.click = c.child(Local("hlinkClick")).and_then(|h| dml::hyperlink(&mut Src(imp, part), h));
         s.hover = c.child(Local("hlinkHover")).and_then(|h| dml::hyperlink(&mut Src(imp, part), h));
         s.decorative = c.find(Local("decorative")).and_then(|d| d.attr_local("val").and_then(value::to_bool)).unwrap_or(false);
+        if let Some(ext) = c.child(Local("extLst")) {
+            let mut scope = vec![ext, c, nv, shape_el];
+            scope.extend_from_slice(ancestors);
+            let kept = super::kept_exts(part, &scope, ext, Some(crate::DECORATIVE_EXT_URI));
+            if !kept.is_empty() {
+                s.raw_ext = Some(kept);
+            }
+        }
     }
     if let Some(nv) = nv {
         for e in nv.elements() {
@@ -270,8 +281,8 @@ fn style(st: &El) -> ShapeStyle {
     }
 }
 
-fn sp(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Shape {
-    let mut s = base(imp, part, ctx, e.child(Local("nvSpPr")));
+fn sp(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, ancestors: &[&El]) -> Shape {
+    let mut s = base(imp, part, ctx, e, ancestors, e.child(Local("nvSpPr")));
     if let Some(pr) = e.child(Local("spPr")) {
         sp_pr(imp, part, &mut s, pr);
     }
@@ -288,21 +299,21 @@ fn ms(v: Option<&str>) -> u32 {
     v.and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite()).map(|v| v.clamp(0.0, u32::MAX as f64) as u32).unwrap_or(0)
 }
 
-fn find_content_part(el: &El) -> Option<&El> {
-    fn rec(el: &El, depth: usize) -> Option<&El> {
-        if depth > 16 {
-            return None;
-        }
-        if el.is(Local("contentPart")) {
-            return Some(el);
-        }
-        el.elements().find_map(|c| rec(c, depth + 1))
+/// Collect the wrappers of the selected content part, innermost first, on the way back up.
+fn find_content_part<'a>(el: &'a El, scope: &mut Vec<&'a El>, depth: usize) -> Option<&'a El> {
+    if depth > 16 {
+        return None;
     }
-    rec(el, 0)
+    if el.is(Local("contentPart")) {
+        return Some(el);
+    }
+    let content = el.elements().find_map(|c| find_content_part(c, scope, depth + 1))?;
+    scope.push(el);
+    Some(content)
 }
 
 /// `p:contentPart` whose relationship is a 3-D model. Other content parts (ink) are left out.
-fn content_part(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Option<Shape> {
+fn content_part(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, ancestors: &[&El]) -> Option<Shape> {
     let id = e.attr_local("r:id").filter(|s| !s.is_empty())?;
     let rel = part.rels.by_id(id)?;
     if !super::is_model3d(rel) {
@@ -313,7 +324,7 @@ fn content_part(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Option<S
         log::warn!("pptx: 3-D model part missing in {}", part.name);
         None
     })?;
-    let mut s = base(imp, part, ctx, e.child(Local("nvContentPartPr")));
+    let mut s = base(imp, part, ctx, e, ancestors, e.child(Local("nvContentPartPr")));
     if let Some(x) = e.child(Local("xfrm")) {
         s.xfrm = Some(dml::xfrm(x).0);
     }
@@ -323,10 +334,12 @@ fn content_part(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Option<S
 
 /// A 3-D model wrapped in `mc:AlternateContent`: the model choice, plus the fallback picture.
 /// If the model part is missing, the fallback picture is the shape.
-fn read_model_alternate(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Option<Shape> {
-    if let Some(content) = e.children(Local("Choice")).find_map(find_content_part)
-        && let Some(mut s) = content_part(imp, part, ctx, content)
-    {
+fn read_model_alternate(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, ancestors: &[&El]) -> Option<Shape> {
+    let mut scope = Vec::new();
+    let content = e.children(Local("Choice")).find_map(|ch| find_content_part(ch, &mut scope, 0));
+    scope.push(e);
+    scope.extend_from_slice(ancestors);
+    if let Some(mut s) = content.and_then(|c| content_part(imp, part, ctx, c, &scope)) {
         let poster = e.child(Local("Fallback")).and_then(|fb| {
             let pics = fb.find_all(Local("blip"));
             pics.into_iter().find_map(|b| dml::media_ref(&mut Src(imp, part), b))
@@ -336,11 +349,15 @@ fn read_model_alternate(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> 
         }
         return Some(s);
     }
-    e.child(Local("Fallback")).and_then(|fb| fb.elements().find(|c| c.is(Local("pic"))).map(|p| pic(imp, part, ctx, p)))
+    let fb = e.child(Local("Fallback"))?;
+    let p = fb.child(Local("pic"))?;
+    let mut scope = vec![fb, e];
+    scope.extend_from_slice(ancestors);
+    Some(pic(imp, part, ctx, p, &scope))
 }
 
-fn pic(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Shape {
-    let mut s = base(imp, part, ctx, e.child(Local("nvPicPr")));
+fn pic(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, ancestors: &[&El]) -> Shape {
+    let mut s = base(imp, part, ctx, e, ancestors, e.child(Local("nvPicPr")));
     if let Some(pr) = e.child(Local("spPr")) {
         sp_pr(imp, part, &mut s, pr);
     }
@@ -392,8 +409,8 @@ fn pic(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Shape {
     s
 }
 
-fn grp(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, depth: usize) -> Shape {
-    let mut s = base(imp, part, ctx, e.child(Local("nvGrpSpPr")));
+fn grp(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, ancestors: &[&El], depth: usize) -> Shape {
+    let mut s = base(imp, part, ctx, e, ancestors, e.child(Local("nvGrpSpPr")));
     let mut child = None;
     if let Some(pr) = e.child(Local("grpSpPr")) {
         if let Some(x) = pr.child(Local("xfrm")) {
@@ -412,15 +429,15 @@ fn grp(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, depth: usize) -> Sha
             }
         }
     }
-    let children = sp_tree(imp, part, ctx, e, depth + 1);
+    let children = sp_tree(imp, part, ctx, e, ancestors, depth + 1);
     let child = child.or_else(|| s.xfrm.map(|x| Xfrm::new(x.x, x.y, x.w, x.h))).unwrap_or_default();
     s.kind = ShapeKind::Group { children, child };
     s
 }
 
-fn cxn(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Shape {
+fn cxn(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, ancestors: &[&El]) -> Shape {
     let nv = e.child(Local("nvCxnSpPr"));
-    let mut s = base(imp, part, ctx, nv);
+    let mut s = base(imp, part, ctx, e, ancestors, nv);
     if let Some(pr) = e.child(Local("spPr")) {
         sp_pr(imp, part, &mut s, pr);
     }
@@ -435,8 +452,8 @@ fn cxn(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Shape {
     s
 }
 
-fn frame(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, depth: usize) -> Shape {
-    let mut s = base(imp, part, ctx, e.child(Local("nvGraphicFramePr")));
+fn frame(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, ancestors: &[&El], depth: usize) -> Shape {
+    let mut s = base(imp, part, ctx, e, ancestors, e.child(Local("nvGraphicFramePr")));
     if let Some(x) = e.child(Local("xfrm")) {
         s.xfrm = Some(dml::xfrm(x).0);
     }
@@ -589,7 +606,7 @@ fn smartart(imp: &mut Imp, part: &Part, gd: &El, frame: &Shape, depth: usize) ->
     let dpart = Part::new(imp.pkg, &drawing_rel, &d);
     let tree = d.root.child(Local("spTree"))?;
     let mut sub = IdCtx { fresh: true, ..Default::default() };
-    let children = sp_tree(imp, &dpart, &mut sub, tree, depth + 1);
+    let children = sp_tree(imp, &dpart, &mut sub, tree, &[], depth + 1);
     if children.is_empty() {
         return None;
     }
