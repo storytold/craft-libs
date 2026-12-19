@@ -291,6 +291,19 @@ pub(super) fn view_within(scroll: Scroll, extent: Vec2, at: Rect, height: f32) -
         .map_or(at, |(back, forward)| Rect::from_min_max(Pos2::new(at.min.x, back.max.y), Pos2::new(at.max.x, forward.min.y)))
 }
 
+/// Whether content `height` tall overflows the view the body `id` last showed by less than that view's height, where a
+/// vertical bar takes room across the view: the measuring run then starts at the full width (`BodyHooks::measure_run`).
+/// It only orders the sweeps: a height or a view that has changed since costs a sweep, not another layout.
+pub(super) fn overflows_by_less_than_a_view(ctx: &Context, id: Id, scroll: Scroll, height: f32) -> bool {
+    use crate::runtime::memory::{MemoryStage, sub};
+    if !scroll.vertical_on() || scroll.horizontal_on() || scroll.has_overlay() || scroll.has_strips() {
+        return false;
+    }
+    let shown = MemoryStage::peek::<super::BodyView>(ctx, sub(id, "view")).view.map_or(0.0, |view| rect_of(view).height());
+    let over = height - shown;
+    over > 0.5 && over < shown
+}
+
 /// The scroll region of a container: its own, or for a layer the vertical one that takes the overflow of any fit
 /// (none when the body is one collection, which owns the scroll, or the overlay turns its body scroll off). A
 /// container whose body is one collection has no scroll of its own, whatever its constructor set.
