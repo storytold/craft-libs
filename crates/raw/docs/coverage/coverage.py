@@ -28,9 +28,6 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-# Samsung SRW bodies with compressed raw data (crates/raw/src/vendor/srw.rs refuses 32770 / 32772 / 32773).
-SRW_COMPRESSED = re.compile(r"(^|\W)(NX1|NX30|NX300|NX300M|NX500|NX2000|NX3000|NX3300|NX mini|EK-GN\d+|EK-KN\d+)(\W|$)")
-
 # CIFF-container CRW bodies (crates/raw/src/vendor/crw.rs): every CRW EOS and the CIFF PowerShots
 # (the G and S series and the Pro 1).
 CRW_DECODED = re.compile(r"^EOS |^PowerShot (G[1-6]$|Pro ?1$|S[34567]0$|S45$)")
@@ -81,9 +78,7 @@ def classify(maker, camera, ext_field):
         if e == "ORF":
             return "unverified", "ORF", "ORF decoder (lossless compressed, uncompressed, packed 12-bit / 12.8 bpp)"
         if e == "SRW":
-            if SRW_COMPRESSED.search(camera):
-                return "preview", "SRW", "compressed SRW is not decoded"
-            return "unverified", "SRW", "uncompressed / packed SRW"
+            return "unverified", "SRW", "word, packed, V1, Huffman or V3 SRW"
     e = es[0] if es else ""
     if e == "MEF":
         return "unverified", "MEF", "MEF decoder (uncompressed 12-bit)"

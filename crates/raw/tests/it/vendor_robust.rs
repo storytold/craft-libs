@@ -14,7 +14,15 @@ fn cfa_tiff(make: &str, compression: u16, bits: u16, order: ByteOrder) -> Vec<u8
     // Sony's ARW2 (32767) packs a sample per byte
     let len = if compression == 32767 { px } else { px * 2 };
     let strip: Vec<u8> = (0..len).map(|i| (i * 37 % 251) as u8).collect();
+    cfa_strip(make, compression, bits, order, strip, None)
+}
+
+fn cfa_strip(make: &str, compression: u16, bits: u16, order: ByteOrder, strip: Vec<u8>, directory: Option<u32>) -> Vec<u8> {
     let mut raw = IfdBuilder::new();
+    if let Some(start) = directory {
+        raw.set(0xa010, Value::Long(vec![start]));
+        raw.set(0xa011, Value::Long(vec![4 * H]));
+    }
     raw.set(t::NEW_SUBFILE_TYPE, Value::Long(vec![0]));
     raw.set(t::IMAGE_WIDTH, Value::Long(vec![W]));
     raw.set(t::IMAGE_LENGTH, Value::Long(vec![H]));
@@ -29,6 +37,93 @@ fn cfa_tiff(make: &str, compression: u16, bits: u16, order: ByteOrder) -> Vec<u8
     ifd0.set(t::MODEL, Value::Ascii("TEST".into()));
     ifd0.add_sub_ifd(raw);
     TiffWriter::new(order, false).write(&[ifd0]).unwrap()
+}
+
+// Constant 32x8 mosaics. Two blocks per row, with zero residuals.
+fn compressed_srw(compression: u16) -> Vec<u8> {
+    let build = |data, start| cfa_strip("SAMSUNG", compression, 12, ByteOrder::Little, data, start);
+    match compression {
+        32770 => {
+            let mut strip = vec![0, 0x6c, b'1', b'V', 0x46, 8, 0, 32, 0, 0, 64, 0, 128, 0, 2, 0];
+            strip.extend([0, 0, 0x80, 0x7f, 0, 0, 0, 0].repeat(H as usize));
+            v1_file(strip, (0..H).map(|y| 16 + 8 * y))
+        }
+        32772 => build([0xd3, 0x4d, 0x34].repeat((W * H / 4) as usize), None),
+        32773 => {
+            let mut strip = vec![0x45, 0x6b, b'3', b'V', 8, 0, 32, 0, 0, 0, 0, 0, 128, 0, 2, 1];
+            let mut row = [0; 16];
+            row[3] = 0x3c;
+            strip.extend(row.repeat(H as usize));
+            build(strip, None)
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[cfg(feature = "srw")]
+#[test]
+fn compressed_srw_seeds_decode_and_obey_limits() {
+    let mut limits = craft_raw::Limits::default();
+    limits.max_samples = (W * H - 1) as usize;
+    for code in [32770, 32772, 32773] {
+        let file = compressed_srw(code);
+        let raw = craft_raw::decode(&file).unwrap();
+        assert_eq!(raw.cfa, craft_raw::probe_info(&file).unwrap().cfa);
+        if code == 32772 {
+            assert_eq!(raw.cfa.unwrap().name(), "RGGB");
+        }
+        assert!(matches!(craft_raw::decode_with(&file, &limits), Err(craft_raw::RawError::Limit(_))));
+    }
+}
+
+fn v1_file(strip: Vec<u8>, offsets: impl Iterator<Item = u32>) -> Vec<u8> {
+    let build = |start| cfa_strip("SAMSUNG", 32770, 12, ByteOrder::Little, strip.clone(), Some(start));
+    let mut file = build(build(0).len() as u32);
+    file.extend(offsets.flat_map(u32::to_le_bytes));
+    file
+}
+
+#[cfg(feature = "srw")]
+#[test]
+fn srw_v1_damaged_signature_is_not_a_packed_image() {
+    // Six 48-byte rows and two 40-byte rows plus header give exactly
+    // the packed size. Set all four widths then keep them for block two.
+    let mut strip = vec![0, 0x6c, b'1', b'V', 0x46, 8, 0, 32, 0, 0, 64, 0, 128, 0, 2, 0];
+    let mut offsets = Vec::new();
+    for y in 0..H {
+        let (width, len) = if y < 6 { (10u32, 48) } else { (8, 40) };
+        offsets.push(strip.len() as u32);
+        let mut row = vec![0; len];
+        row[..4].copy_from_slice(&(0x7f800000 | ((width * 0x1111) << 7)).to_le_bytes());
+        strip.extend(row);
+    }
+    assert_eq!(strip.len(), (W * H * 3 / 2) as usize);
+    let good = v1_file(strip.clone(), offsets.iter().copied());
+    assert_eq!(craft_raw::decode(&good).unwrap().data, craft_raw::RawData::U16(vec![128; (W * H) as usize]));
+    strip[3] = b'X';
+    let file = v1_file(strip, offsets.into_iter());
+    assert!(craft_raw::decode(&file).is_err());
+    assert!(craft_raw::probe_info(&file).is_err());
+}
+
+#[cfg(feature = "srw")]
+#[test]
+fn srw_huffman_rejects_impossible_strip_length() {
+    let mut strip = [0xd3, 0x4d, 0x34].repeat((W * H / 4) as usize);
+    strip.resize((W * H * 22 / 8 + 1) as usize, 0);
+    let file = cfa_strip("SAMSUNG", 32772, 12, ByteOrder::Little, strip, None);
+    assert!(craft_raw::probe_info(&file).is_err());
+    assert!(craft_raw::decode(&file).is_err());
+}
+
+#[cfg(feature = "srw")]
+#[test]
+fn srw_v1_probe_rejects_empty_rows() {
+    let mut file = compressed_srw(32770);
+    let second = file.len() - 4 * H as usize + 4;
+    file[second..second + 4].copy_from_slice(&16u32.to_le_bytes());
+    assert!(craft_raw::probe_info(&file).is_err());
+    assert!(craft_raw::decode(&file).is_err());
 }
 
 /// A Pentax PEF: the raw image in IFD0, wide enough for the dark-border trim.
@@ -287,6 +382,9 @@ fn samples() -> Vec<Vec<u8>> {
         pef(1),
         pef(65535),
         cfa_tiff("SAMSUNG", 1, 12, ByteOrder::Little),
+        compressed_srw(32770),
+        compressed_srw(32772),
+        compressed_srw(32773),
         cfa_tiff("SAMSUNG", 32769, 14, ByteOrder::Big),
         cfa_tiff("ACME", 1, 16, ByteOrder::Little),
     ]

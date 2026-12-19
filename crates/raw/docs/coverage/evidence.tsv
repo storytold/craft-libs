@@ -426,6 +426,12 @@ Pentax	K-r	verified	corpus: crates/raw/tests/it/body_corpus.rs (pinned sensor ha
 Pentax	KF	verified	corpus: crates/raw/tests/it/body_corpus.rs (pinned sensor hash, camera-JPEG check)
 Pentax	K-3 II († see note)	verified	corpus: crates/raw/tests/it/body_corpus.rs (pinned sensor hash, camera-JPEG check)
 Pentax	K-7	verified	corpus: crates/raw/tests/it/body_corpus.rs (pinned sensor hash, camera-JPEG check)
+Samsung	EK-GN120	verified	corpus: crates/raw/tests/it/srw_corpus.rs (pinned sensor hash, camera-JPEG check)
+Samsung	NX300	verified	corpus: crates/raw/tests/it/srw_corpus.rs (pinned sensor hash, camera-JPEG check)
+Samsung	NX500	verified	corpus: crates/raw/tests/it/srw_corpus.rs (pinned sensor hash, camera-JPEG check)
+Samsung	NX2000	verified	corpus: crates/raw/tests/it/srw_corpus.rs (pinned sensor hash, camera-JPEG check)
+Samsung	NX3000	verified	corpus: crates/raw/tests/it/srw_corpus.rs (pinned sensor hash, camera-JPEG check)
+Samsung	NX3300	verified	corpus: crates/raw/tests/it/srw_corpus.rs (pinned sensor hash, camera-JPEG check)
 Samsung	TL500 (EX1)	verified	corpus: crates/raw/tests/it/corpus.rs (xtask RAW_SAMPLES)
 Sony	A100 (DSLR-A100)	preview	issue #702 fixed (#774): opens from its embedded JPEG; its raw (no CFA image IFD) is not decoded
 Sony	A200 (DSLR-A200)	preview	issue #535: preview-only on the raw.pixls.us sample
