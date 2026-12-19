@@ -1709,9 +1709,10 @@ impl Param {
 
     /// The most digits shown after the decimal mark on a [`ParamKind::OptionalNumber`] or [`ParamKind::Range`] row
     /// (`0` for an integer); other kinds are unchanged. A Range row stores its value rounded to these digits, and `0`
-    /// stores a [`FieldValue::Int`]. A row with an [`arrow_step`](Self::arrow_step) keeps exact endpoints, including
-    /// fractional endpoints when `places` is zero. A whole-only length popup with different stored and shown units
-    /// retains the precision needed to represent a whole value in the shown unit.
+    /// stores a [`FieldValue::Int`], or a [`FieldValue::Number`] where an `i64` cannot hold the value. A row with an
+    /// [`arrow_step`](Self::arrow_step) keeps exact endpoints, including fractional endpoints when `places` is zero. A
+    /// whole-only length popup with different stored and shown units retains the precision needed to represent a whole
+    /// value in the shown unit.
     #[must_use]
     pub fn decimals(mut self, places: u32) -> Self {
         match &mut self.kind {
@@ -1774,7 +1775,8 @@ impl Param {
     ///
     /// Both bounds must be finite and contain the full slider track; otherwise the row is unchanged. Other kinds
     /// are unchanged. Values beyond the track remain editable in the number field, while the slider's thumb rests
-    /// at its nearer end until the slider is edited.
+    /// at its nearer end until the slider is edited. A row without a step of its own keeps the step its track implies:
+    /// a hundredth on a track 10 wide or less, else 1.
     #[must_use]
     pub fn numeric_range(mut self, range: RangeInclusive<f64>) -> Self {
         if let ParamKind::Range { min, max, .. } = &self.kind
@@ -2105,23 +2107,18 @@ impl Param {
         };
         let bounds =
             self.options.as_deref().and_then(|option| option.numeric_range.as_ref()).map(|range| (*range.start(), *range.end())).or(track_bounds);
-        // Widening the editor must not round a fractional physical-track endpoint on a slider edit.
-        let is_endpoint = |value: f64| {
-            bounds.is_some_and(|(low, high)| value == low || value == high) || track_bounds.is_some_and(|(low, high)| value == low || value == high)
-        };
         let bound = |value: f64| bounds.map_or(value, |(low, high)| value.clamp(low, high));
         let value = bound(value);
-        let at_endpoint = is_endpoint(value);
+        // Widening the editor must not round a fractional physical-track endpoint on a slider edit.
+        let at_endpoint = [bounds, track_bounds].into_iter().flatten().any(|(low, high)| value == low || value == high);
         let value = places.filter(|_| !at_endpoint).map_or(value, |places| {
             let scale = 10f64.powi(places as i32);
             bound((value * scale).round() / scale)
         });
-        if places == Some(0) {
-            let whole = value as i64;
-            let at_endpoint = is_endpoint(value);
-            if !at_endpoint || whole as f64 == value {
-                return FieldValue::Int(whole);
-            }
+        // The cast saturates, so a whole value no `i64` holds stays a number. `-(i64::MIN as f64)` is the first one past them.
+        let held = i64::MIN as f64..-(i64::MIN as f64);
+        if places == Some(0) && value.fract() == 0.0 && held.contains(&value) {
+            return FieldValue::Int(value as i64);
         }
         FieldValue::Number(value)
     }

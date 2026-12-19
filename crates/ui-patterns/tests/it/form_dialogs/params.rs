@@ -3296,6 +3296,77 @@ fn an_extended_range_keeps_fractional_physical_slider_endpoints() {
     }
 }
 
+/// A whole row stores an `Int` only where an `i64` holds the value: typing past that keeps the number, as automation does.
+#[trial]
+fn a_whole_extended_range_keeps_numbers_past_the_integer_storage() {
+    for popup in [false, true] {
+        for (limit, typed, stored) in [
+            (1e21, "100000000000000000000", FieldValue::Number(1e20)),
+            (1e21, "-100000000000000000000", FieldValue::Number(-1e20)),
+            (9_223_372_036_854_775_808.0, "9223372036854775808", FieldValue::Number(9_223_372_036_854_775_808.0)),
+            (9_223_372_036_854_775_808.0, "-9223372036854775808", FieldValue::Int(i64::MIN)),
+            (1e21, "1000000", FieldValue::Int(1_000_000)),
+        ] {
+            let row = Param::new("count", "Count", ParamKind::range(0.0, 10.0, 0.0, SliderScale::Linear))
+                .arrow_step(1.0)
+                .decimals(0)
+                .numeric_range(-limit..=limit);
+            let row = if popup { row.popup_slider() } else { row };
+            let values = Rc::new(RefCell::new(DialogFields::new()));
+            let mut fixture = rows(vec![row], &values);
+            let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor");
+            fixture.click(&field).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(values.borrow().get("count"), Some(&stored), "typed {typed}, limit={limit}, popup={popup}");
+        }
+    }
+}
+
+/// Wider numeric bounds leave a short track's own hundredth step: typing, arrow keys and the slider keep fractions.
+#[trial]
+fn an_extended_range_keeps_its_tracks_default_step() {
+    for popup in [false, true] {
+        let row = Param::new("offset", "Offset", ParamKind::range(-1.0, 1.0, 0.0, SliderScale::Linear)).numeric_range(-100.0..=100.0);
+        let row = if popup { row.popup_slider() } else { row };
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = rows(vec![row], &values);
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("0.25").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("offset"), Some(0.25), "typing keeps hundredths, popup={popup}");
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor after typing");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("offset"), Some(0.26), "an arrow key moves by a hundredth, popup={popup}");
+        if popup {
+            let arrow = fixture.by_label("Slider").expect("the popup arrow");
+            fixture.click(&arrow).settle();
+        }
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider");
+        fixture.click_at(slider.rect.left_center() + Vec2::new(slider.rect.width() * 0.75, 0.0)).settle();
+        let landed = values.borrow().number("offset").expect("the track click lands");
+        assert!(landed > 0.3 && landed < 0.7, "the slider lands between whole numbers, popup={popup}: {landed}");
+    }
+}
+
+/// A track that runs high to low is as long as one that runs low to high, so a long one steps by whole numbers.
+#[trial]
+fn an_extended_range_over_a_long_descending_track_steps_by_one() {
+    for popup in [false, true] {
+        let row = Param::new("offset", "Offset", ParamKind::range(50.0, -50.0, 0.0, SliderScale::Linear)).numeric_range(-100.0..=100.0);
+        let row = if popup { row.popup_slider() } else { row };
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        let mut fixture = rows(vec![row], &values);
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor");
+        fixture.click(&field).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("60").key(Key::Enter, Modifiers::NONE).settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor after typing");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("offset"), Some(61.0), "popup={popup}");
+    }
+}
+
 #[trial]
 fn an_extended_range_does_not_round_a_clamped_number_past_its_numeric_bound() {
     for popup in [false, true] {
