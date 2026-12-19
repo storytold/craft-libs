@@ -20,3 +20,5 @@ mod ttml_speakers;
 mod ttml_style_namespaces;
 mod ttml_timed_span_styles;
 mod ttml_xml_views;
+#[cfg(feature = "vobsub")]
+mod vobsub;

@@ -78,7 +78,7 @@ See the [release notes](CHANGELOG.md) for included functionality and known limit
 - [`craft-captions`](crates/captions/README.md): caption and subtitle files behind one neutral
   model (cues with exact tick times): SubRip, WebVTT, Scenarist SCC, MacCaption MCC, EBU STL and
   TTML / IMSC1 / DFXP readers and writers, and CEA-608 / CEA-708 byte-pair coding. Carved from
-  FilmCraft.
+  FilmCraft. Optional: DVD subtitles (VobSub) decoded to bitmap cues.
 - [`craft-asr`](crates/asr/README.md): speech recognition behind one streaming protocol
   (`start` / `feed` / `finish` / `poll`, partial and final segments), bounded microphone audio
   resampled to 16 kHz mono, the Whisper model manifest with size and SHA-256 verification, and a
