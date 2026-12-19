@@ -86,11 +86,11 @@ fn label_bounds(shapes: &[Shape]) -> Rect {
 #[trial]
 fn the_arrowheads_of_an_equal_gap_stay_inside_the_gap() {
     // The objects start `step` apart and are 50 long, so the first gap runs from 100 to `50 + step`.
-    for (along, step) in [(Axis::Y, 100.0), (Axis::X, 100.0), (Axis::Y, 53.0), (Axis::X, 53.0)] {
-        let (start, end) = (100.0, 50.0 + step);
+    for (along, step) in [(Axis::Y, 100.0_f32), (Axis::X, 100.0), (Axis::Y, 53.0), (Axis::X, 53.0)] {
+        let (start, end) = (100.0_f32, 50.0 + step);
         for pixels_per_point in [1.0_f32, 2.0] {
             let half = 0.5 / pixels_per_point;
-            let legs: Vec<[egui::Pos2; 2]> = shapes(Gaps(Some(along), step), pixels_per_point)
+            let legs: Vec<[egui::Pos2; 2]> = shapes(Gaps(Some(along), f64::from(step)), pixels_per_point)
                 .iter()
                 .filter_map(|shape| match shape {
                     Shape::LineSegment { points, stroke } if stroke.color == FILL => Some(*points),
