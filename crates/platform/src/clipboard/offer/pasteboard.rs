@@ -66,6 +66,11 @@ pub(super) fn mime(name: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether one of the pasteboard types `names` is read as the MIME type `wanted`, however long the list is.
+pub(super) fn any_read_as(mut names: impl Iterator<Item = String>, wanted: &str) -> bool {
+    names.any(|name| mime(&name) == Some(wanted))
+}
+
 /// What a pasteboard type is set to.
 #[derive(Debug, PartialEq)]
 pub(super) enum Item<'a> {

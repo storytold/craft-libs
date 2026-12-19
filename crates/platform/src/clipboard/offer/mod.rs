@@ -610,13 +610,14 @@ pub(super) fn holds(offer: &mut Offer, mime: &str, offered: &mut Option<Offered>
 }
 
 /// Whether a read of `mime`, [`TEXT`] or [`HTML`], may give it: the offer [`holds`] it, or can hold it without listing
-/// it ([`unix::may_hold_unlisted`], and on macOS a list as long as [`formats`] makes it).
+/// it ([`unix::may_hold_unlisted`]). On macOS a type past the ones [`formats`] lists is still found
+/// ([`macos::holds_any`]).
 pub(super) fn may_hold(offer: &mut Offer, mime: &str, offered: &mut Option<Offered>) -> bool {
     let held = holds(offer, mime, offered);
     #[cfg(all(unix, not(target_os = "macos")))]
     return held || offered.as_ref().is_some_and(|offered| unix::may_hold_unlisted(offered, mime));
     #[cfg(target_os = "macos")]
-    return held || offered.as_ref().is_some_and(|offered| offered.len() >= platform::MAX_TYPES);
+    return held || macos::holds_any(&mut offer.state, mime);
     #[cfg(windows)]
     held
 }

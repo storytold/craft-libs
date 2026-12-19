@@ -14,11 +14,11 @@ use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting};
 use objc2_foundation::{NSArray, NSData, NSString, NSURL};
 
 use super::Plan;
-use super::pasteboard::{Item, RTF_TYPE, mime, plan_items, read_types};
+use super::pasteboard::{Item, RTF_TYPE, any_read_as, mime, plan_items, read_types};
 use crate::clipboard::types::{ClipboardError, RTF};
 
 /// Most types looked at.
-pub(super) const MAX_TYPES: usize = 128;
+const MAX_TYPES: usize = 128;
 
 /// The pasteboard's change count recorded after this process's last write, by any `SystemClipboard` of the process.
 static CHANGE: Mutex<Option<isize>> = Mutex::new(None);
@@ -132,6 +132,11 @@ pub(super) fn holds_encoded(_state: &mut State, mime: &str) -> Option<bool> {
     }
     let Some(types) = NSPasteboard::generalPasteboard().types() else { return Some(false) };
     Some(types.iter().any(|offered| names.contains(&offered.to_string().as_str())))
+}
+
+/// Whether the pasteboard holds a type read as `mime`, looked for among all of its types, as [`holds_encoded`] does.
+pub(super) fn holds_any(_state: &mut State, mime: &str) -> bool {
+    NSPasteboard::generalPasteboard().types().is_some_and(|types| any_read_as(types.iter().map(|name| name.to_string()), mime))
 }
 
 pub(super) fn owns(_state: &mut State, _owner: &[u8]) -> Option<bool> {
