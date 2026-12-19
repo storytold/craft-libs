@@ -575,3 +575,16 @@ fn automation_cannot_move_the_rows_while_the_save_request_is_pending() {
     let result = host.borrow_mut().take::<HostedExportAs>().and_then(DialogResult::ok).expect("the answered path finishes the dialog");
     assert_eq!(result.rows.len(), 2, "the answer carries the rows the request was filed for");
 }
+
+/// While the save request is pending the row list is disabled: a press on a row's tick box moves nothing, so the
+/// answer reaches the rows the request was filed for.
+#[trial]
+fn the_row_list_takes_no_tick_while_the_save_request_is_pending() {
+    let (host, mut fixture) = dialog(true);
+    let before = held(&host);
+    let button = fixture.by_label("Export…").expect("the Export button");
+    fixture.click(&button).idle(4);
+    let boxes = ticks(&fixture);
+    fixture.click(&boxes[1]).idle(4);
+    assert_eq!(held(&host), before, "a tick pressed while the save dialog is open changes no row");
+}

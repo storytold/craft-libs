@@ -505,8 +505,11 @@ impl<'a> ExportAsDialog<'a> {
                     }
                 }
             }
-            // The ticked asset ids, `None` without a list.
-            let selection = || asset_list.as_ref().filter(|_| listed).map(|list| ticked_ids(&list.borrow()));
+            // The ticked row ids of the row list or the ticked asset ids of the asset list, `None` without a list.
+            let selection = || match rows_cell.as_ref().filter(|_| row_listed) {
+                Some(cell) => Some(ticked_row_ids(&cell.borrow())),
+                None => asset_list.as_ref().filter(|_| listed).map(|list| ticked_ids(&list.borrow())),
+            };
             let filed = filed_outside.clone().or_else(|| form.memory::<Held>().filed.clone());
             for answer in form.take_answers() {
                 if let HostAnswer::Path { key, path } = answer
@@ -532,7 +535,10 @@ impl<'a> ExportAsDialog<'a> {
                 if let Some(cell) = rows_cell.as_ref().filter(|_| row_listed)
                     && !cell.borrow().rows.is_empty()
                 {
-                    Stack::new().show(ui, |ui, _| pass.row_list(ui, cell));
+                    // While the save dialog is open the rows and ticks stay as the request was filed for.
+                    Stack::new().show(ui, |ui, _| {
+                        ui.add_enabled_ui(!saving, |ui| pass.row_list(ui, cell));
+                    });
                     // The list ran first, so the settings, the preview and the answer follow the row it selected.
                     let at = pass.row_of(cell);
                     pass.source.set(cell.borrow().rows[at].asset.source);
@@ -703,6 +709,11 @@ fn save_request(
 /// The ids of the ticked ones of `assets`, in the list's order.
 fn ticked_ids(assets: &[ExportAsset]) -> Vec<String> {
     assets.iter().filter(|asset| asset.export).map(|asset| asset.id.clone()).collect()
+}
+
+/// The ids of the ticked rows of `rows`, in the list's order.
+fn ticked_row_ids(rows: &ExportAsRows) -> Vec<String> {
+    rows.ticked().map(|row| row.asset.id.clone()).collect()
 }
 
 /// What Export answers with: the confirmed options, the chosen path, the output size, the rows of a row-list export,
@@ -1070,7 +1081,10 @@ impl StackDialog for HostedExportAs {
                     ));
                 }
                 self.saving = true;
-                self.filed = Some((!self.assets.is_empty()).then(|| ticked_ids(&self.assets)));
+                self.filed = Some(match self.rows.as_ref().filter(|rows| !rows.rows.is_empty()) {
+                    Some(rows) => Some(ticked_row_ids(rows)),
+                    None => (!self.assets.is_empty()).then(|| ticked_ids(&self.assets)),
+                });
             }
             return None;
         };
