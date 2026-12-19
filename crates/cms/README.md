@@ -105,6 +105,8 @@ existing files still match byte for byte.
 | `rec2020` | Rec. 2020 primaries, Rec. 709 OETF |
 | `gray-gamma-2.2`, `sgray` | gray gamma 2.2; gray with the sRGB curve |
 | `dot-gain-20-compat` | gray, gamma 1.732, fitted to Photoshop's Dot Gain 20 % (default gray working space) |
+| `gray-gamma-1.8` | gray gamma 1.8 |
+| `dot-gain-10-approx`, `dot-gain-15-approx`, `dot-gain-25-approx`, `dot-gain-30-approx` | gray, synthetic one-parameter approximations of 10, 15, 25 and 30 % dot gain: gamma = ln(0.5 - gain/100) / ln(0.5), so 1.322, 1.515, 2.000 and 2.322. Not fitted to any measured curve |
 | `lab-d50` | Lab identity (v4 encoding) |
 | `coated-cmyk` | **PhotoCraft Coated CMYK (synthetic, 300% TAC, medium GCR)**: default CMYK |
 | `coated-fogra39` | Coated FOGRA39 (fitted, craft-cms): fitted to Fogra's FOGRA39 data, 330% TAC, medium GCR |
