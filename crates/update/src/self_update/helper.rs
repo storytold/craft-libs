@@ -328,10 +328,10 @@ pub fn take_failure(paths: &Paths) -> Option<String> {
     error
 }
 
-/// Whether `exe` is named like this app's own executable (case-insensitive, any of its ids).
+/// Whether `exe` is named like this app's own executable (case-insensitive, any of its program names).
 #[cfg(windows)]
 pub(super) fn is_own_executable(app: &App, exe: &Path) -> bool {
-    exe.file_stem().and_then(|stem| stem.to_str()).is_some_and(|stem| app.stems().any(|id| id.eq_ignore_ascii_case(stem)))
+    exe.file_stem().and_then(|stem| stem.to_str()).is_some_and(|stem| app.is_program_name(stem))
 }
 
 /// Refuses an executable that isn't this app's own, as the helper would.

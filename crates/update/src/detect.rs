@@ -105,12 +105,12 @@ fn is_installer_entry(app: &App, display_name: &str, publisher: &str) -> bool {
 
 /// Where a Windows install of `app` may keep its exe, in the order to try: the entry's
 /// `InstallLocation`, then `<App>` under each Program Files root for each name the app has had,
-/// and in each folder `<stem>.exe` for each stem, current first. Doesn't touch the disk.
+/// and in each folder `<program>.exe` for each program name, current first. Doesn't touch the disk.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn exe_candidates(app: &App, location: Option<&Path>, program_files: &[PathBuf]) -> Vec<PathBuf> {
     let in_program_files = program_files.iter().flat_map(|root| app.names().map(move |n| root.join(n)));
     let dirs = location.map(Path::to_path_buf).into_iter().chain(in_program_files);
-    dirs.flat_map(|d| app.stems().map(move |s| d.join(format!("{s}.exe")))).collect()
+    dirs.flat_map(|d| app.programs().map(move |s| d.join(format!("{s}.exe")))).collect()
 }
 
 /// Version from `<app> --version` output. Binaries print the machine id (`photocraft 0.7.0`),
@@ -118,7 +118,7 @@ fn exe_candidates(app: &App, location: Option<&Path>, program_files: &[PathBuf])
 #[cfg_attr(not(any(target_os = "linux", target_os = "freebsd")), allow(dead_code))]
 fn parse_cli_version(line: &str, app: &App) -> Option<version::Version> {
     let line = line.trim();
-    for prefix in app.stems().chain(std::iter::once(app.name)) {
+    for prefix in app.programs().chain(std::iter::once(app.name)) {
         if let Some(rest) = strip_cli_prefix(line, prefix)
             && let Some(tok) = rest.split_whitespace().next()
             && let Some(v) = version::parse(tok)

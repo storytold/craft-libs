@@ -6,7 +6,7 @@ use std::time::Duration;
 use super::{App, InstallSource, Installed, parse_cli_version, version};
 
 pub fn detect(app: &App) -> Option<Installed> {
-    let bin = Path::new("/usr/local/bin").join(app.id);
+    let bin = Path::new("/usr/local/bin").join(app.program());
     if !bin.exists() {
         return None;
     }
