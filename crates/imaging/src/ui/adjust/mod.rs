@@ -51,3 +51,15 @@ pub use panel::{AdjustmentsPanel, AdjustmentsPanelOutput};
 pub use session::AdjustSession;
 pub use sliders::{AdjustField, AdjustSliders, AdjustTrack};
 pub use tone::{TonePick, TonePickTool, TonePicker, TonePickerRow, TonePickerRowOutput};
+
+/// Which preset command the host should handle for Black & White.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BlackWhitePresetAction {
+    /// Ask where to save the current settings.
+    Save,
+    /// Ask which preset file to load.
+    Load,
+    /// Remove the current user preset.
+    Delete,
+}
