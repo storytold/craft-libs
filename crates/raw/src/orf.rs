@@ -44,9 +44,9 @@
 //! - The values `[k1, k2, k3, k0]` are directly the DNG radial form: an output pixel at radius `u` (distance from the
 //!   centre of the active area over its half diagonal) takes the sensor point at `u·(k0 + k1u² + k2u⁴ + k3u⁶)`.
 //!   `k0` is 1 at the wide end and drops below 1 towards the long end (0.973 at 42 mm), where the camera zooms in.
-//! - All-zero `k1`–`k3` with `k0 = 1`, values that are not finite, a `k0` outside 0.75–1.25, a source radius that
-//!   does not rise over the frame, or a corner that maps outside 0.75–1.25 of the half diagonal leave the photo
-//!   uncorrected.
+//! - A tag that is not four FLOATs, all-zero `k1`–`k3` with `k0 = 1`, values that are not finite, a `k0` outside
+//!   0.75–1.25, a source radius that does not rise over the whole frame (checked exactly, from its slope), or a
+//!   corner that maps outside 0.75–1.25 of the half diagonal leave the photo uncorrected.
 //!
 //! [Chosen among coefficient orders, directions and normalisations (half diagonal, half width, half height) by
 //! fitting radial curves between our uncorrected render and the embedded preview JPEG of four contributor-owned
@@ -422,24 +422,30 @@ pub(crate) fn decode(bytes: &[u8], mode: Mode, limits: &Limits) -> Result<RawIma
 /// `WarpRectilinear` for `OpcodeList3`, relative to the active area. `None` when the file has none, when it is the
 /// identity, or when the values are implausible (the photo is then shown uncorrected rather than wrongly warped).
 fn distortion(ip: &Ifd) -> Option<Opcode> {
-    let &[k1, k2, k3, k0] = ip.f64s(DISTORTION)?.as_slice() else { return None };
+    // only the four FLOATs the camera writes: any other type or count is not this correction
+    let Some(Value::Float(k)) = ip.value(DISTORTION) else { return None };
+    let &[k1, k2, k3, k0] = k.as_slice() else { return None };
+    let [k1, k2, k3, k0] = [k1, k2, k3, k0].map(f64::from);
     if ![k0, k1, k2, k3].iter().all(|k| k.is_finite()) || !(0.75..=1.25).contains(&k0) || [k0, k1, k2, k3] == [1.0, 0.0, 0.0, 0.0] {
         return None;
     }
-    // the sensor radius an output radius u takes its pixel from: it must rise over the whole frame
-    let source = |u: f64| {
-        let u2 = u * u;
-        u * (k0 + u2 * (k1 + u2 * (k2 + u2 * k3)))
+    // the sensor radius an output radius u takes its pixel from is u·(k0 + k1u² + k2u⁴ + k3u⁶); it must rise over the
+    // whole frame, so its slope k0 + 3k1t + 5k2t² + 7k3t³ (t = u²) must stay positive on [0, 1]: at both ends and at
+    // the slope's turning points in between, where 3k1 + 10k2t + 21k3t² = 0
+    let slope = |t: f64| k0 + t * (3.0 * k1 + t * (5.0 * k2 + t * 7.0 * k3));
+    let (a, b, c) = (21.0 * k3, 10.0 * k2, 3.0 * k1);
+    let turns = if a == 0.0 {
+        vec![-c / b]
+    } else {
+        let d = b * b - 4.0 * a * c;
+        if d < 0.0 { vec![] } else { vec![(-b + d.sqrt()) / (2.0 * a), (-b - d.sqrt()) / (2.0 * a)] }
     };
-    let mut prev = 0.0;
-    for i in 1..=256 {
-        let s = source(f64::from(i) / 256.0);
-        if s <= prev {
-            return None;
-        }
-        prev = s;
+    let inside = turns.into_iter().filter(|t| (0.0..=1.0).contains(t));
+    if !inside.chain([0.0, 1.0]).all(|t| slope(t) > 0.0) {
+        return None;
     }
-    (0.75..=1.25).contains(&prev).then(|| Opcode::WarpRectilinear { planes: vec![[k0, k1, k2, k3, 0.0, 0.0]], center: [0.5, 0.5] })
+    let corner = k0 + k1 + k2 + k3;
+    (0.75..=1.25).contains(&corner).then(|| Opcode::WarpRectilinear { planes: vec![[k0, k1, k2, k3, 0.0, 0.0]], center: [0.5, 0.5] })
 }
 
 /// The large preview JPEG referenced by CameraSettings `PreviewImageStart/Length` (relative to the note base).
@@ -736,16 +742,19 @@ mod tests {
     /// The `OpcodeList3` of a 16 × 4 ORF whose ImageProcessing (the note's only long value) holds the FLOATs `k`
     /// under the distortion tag; the values follow that sub-directory, at an offset from the TIFF header.
     fn distortion_warps(k: &[f32]) -> Vec<Opcode> {
+        distortion_warps_as(11, k.len() as u32, k.iter().flat_map(|v| v.to_le_bytes()).collect())
+    }
+
+    /// Like [`distortion_warps`], with the tag stored as TIFF type `typ`, `count` values, `values` its bytes.
+    fn distortion_warps_as(typ: u16, count: u32, values: Vec<u8>) -> Vec<Opcode> {
         let (w, h) = (16u32, 4u32);
         let words: Vec<u8> = (0..w * h).flat_map(|i| (((200 + i * 37) % 4096) as u16).to_le_bytes()).collect();
         let note = |at: usize| {
             let values_at = at + 8 + 2 + 12 + 4 + 2 + 12 + 4;
             let mut ifd = 1u16.to_le_bytes().to_vec();
-            ifd.extend(
-                [&DISTORTION.to_le_bytes()[..], &11u16.to_le_bytes(), &(k.len() as u32).to_le_bytes(), &(values_at as u32).to_le_bytes()].concat(),
-            );
+            ifd.extend([&DISTORTION.to_le_bytes()[..], &typ.to_le_bytes(), &count.to_le_bytes(), &(values_at as u32).to_le_bytes()].concat());
             ifd.extend_from_slice(&0u32.to_le_bytes());
-            ifd.extend(k.iter().flat_map(|v| v.to_le_bytes()));
+            ifd.extend_from_slice(&values);
             olymp_note(at, &[(IMAGE_PROCESSING, 7, ifd)])
         };
         let file = |at| orf_with_note(w, h, 16, words.clone(), Some(RGGB), Some(note(at)));
@@ -776,6 +785,10 @@ mod tests {
         assert!(planes[0][0] < 1.0 && planes[0][1] > 0.0, "{planes:?}");
         assert!(distortion_warps(&[-0.08, 0.02, -0.006, 0.5]).is_empty(), "a zoom far beyond the camera's");
         assert!(distortion_warps(&[f32::NAN, 0.0, 0.0, 1.0]).is_empty(), "not finite");
+        // turns back only just before the corner (u ≈ 0.998), where sampled radii can miss it
+        assert!(distortion_warps(&[-0.418, 0.0, 0.0, 1.25]).is_empty(), "folds over between samples");
+        let doubles = k.iter().flat_map(|&v| f64::from(v).to_le_bytes()).collect();
+        assert!(distortion_warps_as(12, 4, doubles).is_empty(), "not the camera's FLOATs");
     }
 
     /// The red and blue levels are relative to WB_GLevel (`0x011f`), 256 when it is absent or zero (as in
