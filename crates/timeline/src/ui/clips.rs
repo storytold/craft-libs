@@ -1534,6 +1534,7 @@ impl<'a> ClipLane<'a> {
                 node.full_key(format!("{key}.{}.{}", self.clip_word, clip.id.0));
             }
             node.name = Name::Text(clip.name.to_owned());
+            node.selected = Some(self.selection.contains(&clip.id));
             let mut value = String::with_capacity(25);
             append_time(&mut value, clip.range.start, &axis.format);
             value.push(' ');

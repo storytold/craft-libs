@@ -2714,4 +2714,12 @@ fn a_shift_click_still_adds_to_the_selection() {
     panel.fixture.click_at(on);
     panel.fixture.hold(Modifiers::NONE);
     assert_eq!(panel.selection(), vec![ClipId(1), ClipId(3)]);
+
+    // Both selected clip buttons report pressed, including the one without focus.
+    panel.fixture.settle();
+    let tree = panel.fixture.tree();
+    for id in [ClipId(1), ClipId(2), ClipId(3)] {
+        let clip = keyed_target(&panel.fixture, &format!("timeline.clip.{}", id.0));
+        assert_eq!(tree.toggled_of(clip.node), Some(craft_behavior::Mixed::Same(panel.selection().contains(&id))), "{id:?}");
+    }
 }
