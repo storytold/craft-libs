@@ -57,7 +57,7 @@ fn dropped_id(id: Id) -> Id {
 /// gives no offset and that is movable, or resizes from its start edge (`Overlay::resize_from_start`), so a resize by
 /// its end edge does not centre it again under the pointer. A caller that offsets the place keeps the move itself, so
 /// the layer follows its anchor at the caller's offset.
-fn keeps_drop(overlay: &crate::contract::Overlay) -> bool {
+pub(super) fn keeps_drop(overlay: &crate::contract::Overlay) -> bool {
     (overlay.movable || overlay.resize_from_start) && matches!(overlay.place, Place::Anchored { offset: None, .. })
 }
 

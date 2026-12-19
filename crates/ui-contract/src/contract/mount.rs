@@ -262,6 +262,15 @@ impl Host for LayerHost {
                 placement.size = Some(overlay.size_limits.min.into());
             }
         }
+        // A layer that resizes from its start edge stands where the user left it for the rest of the opening, which no
+        // longer fits it to the room its anchor leaves: it shows within the screen, so its end grips stay in reach, and
+        // keeps its saved size.
+        if self.overlay.resize_from_start
+            && let (Some(pos), Some(size)) = (placement.pos, placement.size)
+        {
+            let room = (screen.max - Pos2::from(pos)).max(overlay.size_limits.min);
+            placement.size = Some(Vec2::from(size).min(room).into());
+        }
         if let Some(pos) = placement.pos {
             overlay.place = Place::Float(FloatPlace::at(Pos2::from(pos)));
         }

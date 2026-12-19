@@ -514,6 +514,7 @@ fn a_centred_layer_that_resizes_from_its_start_widens_by_its_end_edge_and_centre
             shown.set(out.output.rect);
         };
         let mut frames = Frames::new();
+        frames.window(Vec2::new(900.0, 700.0));
         frames.idle(4, &mut show);
         let start = shown.get();
         assert!(start.is_positive(), "from_start={from_start}: the layer shows: {start:?}");
@@ -528,6 +529,15 @@ fn a_centred_layer_that_resizes_from_its_start_widens_by_its_end_edge_and_centre
         }
         assert!(dragged.width() > start.width() + 40.0, "the right edge widens it: {start:?} -> {dragged:?}");
         assert!((dragged.left() - start.left()).abs() < SLACK, "the left edge stays while it widens: {start:?} -> {dragged:?}");
+        // Dragged past the window's bottom, it shows clamped there; a drag back up shrinks it from what it shows.
+        pointer::drag(&mut frames, dragged.center_bottom() - Vec2::new(0.0, 1.0), Vec2::new(0.0, 4000.0), &mut show);
+        frames.idle(3, &mut show);
+        let past = shown.get();
+        pointer::drag(&mut frames, past.center_bottom() - Vec2::new(0.0, 1.0), Vec2::new(0.0, -100.0), &mut show);
+        frames.idle(3, &mut show);
+        let shrunk = shown.get();
+        assert!(shrunk.height() < past.height() - 50.0, "a drag up from the window's bottom shrinks it: {past:?} -> {shrunk:?}");
+        let dragged = shrunk;
 
         open.set(false);
         frames.idle(3, &mut show);

@@ -1,7 +1,7 @@
 //! Move and resize of a layer or OS window: the move band, the grips, the keyboard mode, limits and OS window facts.
 
 use super::BodyHooks;
-use super::placement::{Placement, PlacementSlot, overlay_of};
+use super::placement::{Placement, PlacementSlot, keeps_drop, overlay_of};
 use super::regions::Regions;
 use super::view::BodyParts;
 use crate::contract::cx::CxCore;
@@ -446,6 +446,12 @@ impl BodyHooks<'_> {
         let current = slot.read();
         let fit_saved_size =
             overlay.fit_saved_layer_size_to_room && overlay.fit == OverlayFit::Resizable && matches!(&overlay.place, Place::Float(_));
+        // A layer that keeps where the user left it in this opening resizes from the rect it shows, which the room may
+        // have clamped below its saved size.
+        let size_from_displayed = fit_saved_size || (overlay.fit == OverlayFit::Resizable && keeps_drop(overlay));
+        let mode_rect = |kind, placement: &Placement| {
+            if fit_saved_size || (kind == WindowModeKind::Size && size_from_displayed) { rect } else { placement.rect_over(rect) }
+        };
         let step = |rect: Rect, phase: GesturePhase| PlacementChange { rect, phase, pointer: None, kind: PlacementKind::Keyboard, continued: false };
         let started = commands::take_for_instance(&ctx, Some(window), false, WindowCommand::from_ref).map(|(command, _)| command);
         let mut mode = self.mode.clone();
@@ -454,21 +460,21 @@ impl BodyHooks<'_> {
                 WindowCommand::Move => WindowModeKind::Move,
                 _ => WindowModeKind::Size,
             };
-            if mode.kind.is_some() {
-                self.reports.push(step(if fit_saved_size { rect } else { current.rect_over(rect) }, GesturePhase::Commit));
+            if let Some(previous) = mode.kind {
+                self.reports.push(step(mode_rect(previous, &current), GesturePhase::Commit));
             }
             if mode.kind == Some(kind) {
                 mode = WindowMode::default();
             } else {
-                let began = if fit_saved_size { rect } else { current.rect_over(rect) };
+                let began = mode_rect(kind, &current);
                 mode = WindowMode { kind: Some(kind), restore: current.clone(), began: Some(began), ..WindowMode::default() };
                 self.reports.push(step(began, GesturePhase::Begin));
             }
         }
         // A primary press ends the mode and keeps the placement reached, like Enter.
         let pressed = || pointer::with_frame(&ctx, |frame, _| frame.is_some_and(|frame| frame.press.is_some()));
-        if mode.kind.is_some() && (!commands::focus_within(&ctx, id) || pressed()) {
-            self.reports.push(step(if fit_saved_size { rect } else { current.rect_over(rect) }, GesturePhase::Commit));
+        if let Some(kind) = mode.kind.filter(|_| !commands::focus_within(&ctx, id) || pressed()) {
+            self.reports.push(step(mode_rect(kind, &current), GesturePhase::Commit));
             mode = WindowMode::default();
         }
         if let Some(kind) = mode.kind {
@@ -482,7 +488,7 @@ impl BodyHooks<'_> {
             // A room change can clamp an already materialized keyboard resize on a later pass. Keep
             // using the displayed rectangle as the next step's baseline whenever the saved position or size is
             // still being fitted; otherwise arrows would keep changing hidden saved geometry.
-            let mut fitted_baseline = fit_saved_size && placement.rect_over(rect) != rect;
+            let mut fitted_baseline = size_from_displayed && placement.rect_over(rect) != rect;
             let mut fitted_move = (fit_saved_size && kind == WindowModeKind::Move).then_some(rect);
             let mut shown_step = rect;
             let mut changed = false;
@@ -494,7 +500,7 @@ impl BodyHooks<'_> {
                         let delta = Vec2::new(f32::from(direction[0]), f32::from(direction[1])) * unit * scale;
                         let before = match kind {
                             WindowModeKind::Move => fitted_move.unwrap_or_else(|| placement.rect_over(rect)),
-                            WindowModeKind::Size if fit_saved_size && fitted_baseline => rect,
+                            WindowModeKind::Size if fitted_baseline => rect,
                             _ => placement.rect_over(rect),
                         };
                         let next = match kind {
@@ -529,7 +535,14 @@ impl BodyHooks<'_> {
                         changed = true;
                         self.reports.push(step(mode.began.unwrap_or(rect), GesturePhase::Cancel));
                     } else {
-                        self.reports.push(step(if fit_saved_size { shown_step } else { placement.rect_over(rect) }, GesturePhase::Commit));
+                        self.reports.push(step(
+                            if fit_saved_size || (kind == WindowModeKind::Size && size_from_displayed) {
+                                shown_step
+                            } else {
+                                placement.rect_over(rect)
+                            },
+                            GesturePhase::Commit,
+                        ));
                     }
                     mode = WindowMode::default();
                 }
@@ -573,8 +586,11 @@ impl BodyHooks<'_> {
         };
         let mut slot = PlacementSlot::new(&mut *core.memory, id, self.save.as_ref(), overlay);
         let current = slot.read();
-        // An opted-in fitting float starts from the host's displayed size; a move still leaves the remembered size unchanged below.
-        let shown = if overlay.fit_saved_layer_size_to_room && overlay.fit == OverlayFit::Resizable && matches!(&overlay.place, Place::Float(_)) {
+        // An opted-in fitting float, and a grip drag on a layer that keeps where it was left in this opening, start from
+        // the host's displayed size; a move still leaves the remembered size unchanged below.
+        let shown = if (overlay.fit_saved_layer_size_to_room && overlay.fit == OverlayFit::Resizable && matches!(&overlay.place, Place::Float(_)))
+            || (grip.is_some() && keeps_drop(overlay))
+        {
             rect
         } else {
             Rect::from_min_size(rect.min, current.rect_over(rect).size())
