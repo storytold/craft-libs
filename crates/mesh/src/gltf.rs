@@ -41,8 +41,8 @@
 //! A triangle that names a vertex that is not there, or one whose position is not finite, is
 //! left out and counted in a warning.
 //!
-//! Written ([`write_glb`]): nodes, meshes (positions, normals, tangents, every UV set, colours, joints
-//! and weights), skins, morph targets (POSITION, NORMAL and TANGENT offsets, the mesh's and each node's
+//! Written ([`write_glb`]): nodes, meshes (positions, normals, every UV set, colours, joints
+//! and weights), skins, morph targets (POSITION and NORMAL offsets, the mesh's and each node's
 //! weights, names in `extras.targetNames`), materials and images. A target that moves fewer
 //! than three quarters of the vertices is written as a sparse accessor. The kept `extensions`
 //! and `extras` of the file, nodes, meshes and materials are written as kept, except the
@@ -54,7 +54,8 @@
 //! the same things. Indices into textures, meshes and images do too, unless the reader left out
 //! a texture without an image (named in a warning) or the writer leaves out a mesh without
 //! triangles or an image without bytes or a URI: the later ones then move up. Indices into
-//! accessors, buffer views and buffers are not rewritten. Animations, cameras and lights are not written.
+//! accessors, buffer views and buffers are not rewritten. Authored tangents and their morph target
+//! offsets are also written. Cameras and lights are not written.
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
