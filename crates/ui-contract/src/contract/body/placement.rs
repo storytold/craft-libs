@@ -154,8 +154,11 @@ fn placement_of(ctx: &Context, id: Id, save: Option<&SaveKey>) -> Placement {
 /// floating resizable layer with a default size (`Overlay::size`) that size, within the screen less the tokens'
 /// `space.inset.screen` on each side, centred or at the overlay's float position and kept as `Overlay::drag_bounds`
 /// says. A saved size and position win over the default, and are kept as the rule says too, so a layer the user moved
-/// or resized past an edge keeps what the rule keeps of it inside. A size with no position places an anchored layer
-/// from its anchor at that size; an anchored layer the user moved or resized in this opening stays where it was left.
+/// or resized past an edge keeps what the rule keeps of it inside. A floating layer that fits its saved size to the
+/// room (`Overlay::fit_saved_layer_size_to_room`) shows that size held between its size limits and the room, so a
+/// minimum raised after the size was saved widens it; the saved size stays as the user left it. A size with no
+/// position places an anchored layer from its anchor at that size; an anchored layer the user moved or resized in this
+/// opening stays where it was left.
 ///
 /// While a drag of the layer's move band runs, `moving` is the rect it puts the layer at in this pass
 /// (`WindowMode::running_move`): the layer shows there, within its bounds, at the size the placement gives. Once the
@@ -201,7 +204,9 @@ fn resting_placement(
             let fit_saved = overlay.fit_saved_layer_size_to_room && overlay.fit == OverlayFit::Resizable;
             let size = if fit_saved {
                 let room = float.room_in(region, (region.size() - Vec2::splat(2.0 * tokens.space.inset.screen)).max(Vec2::ZERO));
-                saved_size.min(overlay.size_limits.max.unwrap_or(Vec2::INFINITY)).min(room)
+                // A minimum raised since the size was saved (a wider section) raises it too, as far as the room allows.
+                let least = overlay.size_limits.min.min(room);
+                saved_size.max(least).min(overlay.size_limits.max.unwrap_or(Vec2::INFINITY)).min(room)
             } else {
                 saved_size
             };

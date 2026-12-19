@@ -237,7 +237,8 @@ pub struct Overlay {
     pub body_size: Option<Vec2>,
     /// The least an `OverlayFit::Resizable` layer and the most a movable or resizable layer may be resized to.
     pub size_limits: SizeLimits,
-    /// Whether a remembered resizable layer shrinks to the current room for this pass, without replacing its saved size.
+    /// Whether a remembered resizable layer is held to its current size limits and room for this pass (shrunk to the
+    /// room, raised to a minimum that grew), without replacing its saved size.
     pub(crate) fit_saved_layer_size_to_room: bool,
     /// The rect the caller places the layer at, in the layer's parent space. The container reports the user's moves
     /// and resizes as `PlacementChange`s and keeps no placement of its own.

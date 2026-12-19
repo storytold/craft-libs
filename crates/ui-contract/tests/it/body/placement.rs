@@ -697,6 +697,48 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
     );
 }
 
+/// A fitted saved float whose minimum grows past the size the user left it at (a wider section) shows at the new
+/// minimum, held to the room, and the remembered size comes back once the minimum drops again.
+#[trial]
+fn a_fitted_saved_float_rests_at_a_minimum_raised_past_its_saved_size() {
+    let (shown, log, seen, min) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()), Cell::new(Vec2::ZERO));
+    let mut show = |ui: &mut Ui| {
+        let overlay =
+            Overlay::floating().movable(true).resizable(true).fit(OverlayFit::Resizable).fit_saved_layer_size_to_room(true).min_size(min.get());
+        let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content);
+        let out = Pane { common: Common::new(), props, log: &log }.id_salt("raised-min").show(ui, |ui, _| {
+            Probe::new(&seen).size(BODY).show(ui);
+        });
+        shown.set(out.output.rect);
+    };
+    let mut frames = Frames::new();
+    frames.window(Vec2::new(1200.0, 900.0));
+    frames.idle(4, &mut show);
+    let opened = shown.get();
+    pointer::drag(&mut frames, opened.right_bottom() - Vec2::splat(1.0), Vec2::new(200.0, 0.0), &mut show);
+    frames.idle(3, &mut show);
+    let remembered = shown.get();
+    assert!(remembered.width() > opened.width() + 100.0, "the user gives the layer a size of its own: {opened:?} -> {remembered:?}");
+
+    let wider = remembered.width() + 150.0;
+    min.set(Vec2::new(wider, 0.0));
+    frames.idle(3, &mut show);
+    let raised = shown.get();
+    assert!(raised.width() >= wider - SLACK, "the layer rests at the raised minimum width {wider}: {remembered:?} -> {raised:?}");
+    assert!((raised.height() - remembered.height()).abs() < SLACK, "a raised minimum width keeps the saved height: {raised:?}");
+
+    min.set(Vec2::ZERO);
+    frames.idle(3, &mut show);
+    assert!(near(shown.get(), remembered), "the remembered size comes back once the minimum drops: {:?} vs {remembered:?}", shown.get());
+
+    let window = frames.ctx.content_rect();
+    min.set(Vec2::new(window.width() * 2.0, 0.0));
+    frames.idle(3, &mut show);
+    let held = shown.get();
+    assert!(held.width() > remembered.width() + SLACK, "a minimum wider than the room still raises the layer: {held:?}");
+    assert!(window.contains_rect(held.shrink(SLACK)), "a minimum wider than the room is held to it: {held:?} in {window:?}");
+}
+
 /// The rect the layers of the bounds trial are kept inside, and an anchor at its bottom end corner.
 const BOUNDS: Rect = Rect { min: Pos2::new(100.0, 100.0), max: Pos2::new(400.0, 360.0) };
 const EDGE: Rect = Rect { min: Pos2::new(370.0, 320.0), max: Pos2::new(400.0, 340.0) };
