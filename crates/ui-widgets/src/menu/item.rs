@@ -858,8 +858,9 @@ impl Component for MenuItem<'_> {
         self.withheld = first_key;
         let asked = enabled && (typed || (cx.activation().is_some() && !first_key));
         if self.submenu {
-            // A disabled submenu row opens nothing, yet the pointer resting on it still closes another row's submenu.
-            if !enabled && takes_over && level.clear_submenu() {
+            // A disabled row closes its own submenu even if the pointer has left its head. Resting on it also
+            // closes a sibling's submenu.
+            if !enabled && (takes_over || level.submenu_open(cx.id)) && level.clear_submenu() {
                 frame::request_repaint(&ctx);
             }
             // The pointer opens the submenu once per stay: one Escape closed under a resting pointer stays closed until
