@@ -42,6 +42,8 @@ web-time = { version = "1.1", optional = true }
 craft-theme-editor = { path = ".", features = ["drafts", "testing"] }
 # The trial harness, as in craft-theme-store.
 craft-ui = { workspace = true, features = ["suite"] }
+# `MemoryFiles`, whose writes can be made to fail, for the settings-store trials.
+craft-settings = { workspace = true, features = ["testing"] }
 serde_json = { workspace = true }
 tempfile = "3"
 
