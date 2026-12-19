@@ -905,7 +905,8 @@ impl Sink for Paint<'_, '_> {
         let run = TextRun::new(text).role(spec.role).wrap(spec.wrap).color(self.color(spec.tone));
         let size = self.ui.draw().layout(&run, at.width()).size();
         let rect = self.place(Rect::from_min_size(at.min, vec2(at.width(), size.y)));
-        // A cut text shows cut while the part declares it whole, so a selection and Copy reach all of it.
+        // A cut text shows cut while the part declares it whole. Select All + Copy copies only the
+        // shown lines for now: the text widget trims its selection to the cut layout.
         self.ui.selectable_text(BODY.at(index as u64), rect, &run);
         size
     }
@@ -1039,7 +1040,8 @@ impl Component for CommentRow<'_> {
                 .sense(Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS)
                 .focusable();
         }
-        // Each text is declared whole: a cut one shows cut, and a selection and Copy reach all of it.
+        // Each text is declared whole and a cut one shows cut. Select All + Copy on a cut text copies
+        // only its shown lines for now, because the text widget trims its selection to the cut layout.
         for (index, _, text) in bodies {
             cx.selectable_text(BODY.at(index as u64), &TextRun::new(&text).role(TypeRole::Body).wrap(Wrap::Wrap));
         }
