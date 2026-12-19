@@ -3126,6 +3126,7 @@ The component traits, context types, `PaintUi`, `Looks`, the pipeline and its st
   - `pub fn density(mut self, density: Size) -> Self`. Resolves at the density preset `density`.
   - `pub fn message_box(mut self, on: bool) -> Self`. Resolves the set a message box reads in (`UiTokens::message_box`): FilmCraft's message prompts' text, title and answers (`typography.message_body`, `typography.message_title`, `size.dialog.message_button`).
 - `craft_ui::contract::TipExit`: `pub enum TipExit { Fade, AtOnce }`. How a tooltip leaves once nothing wants it.
+- `craft_ui::contract::TipLook`: `pub enum TipLook { Control, Card }`. How a tooltip's card looks.
 - `craft_ui::contract::ToggleColumn`: `pub struct ToggleColumn { pub sweepable: bool, pub exclusive: bool, pub key: Option<Chord>, pub automation_part: Option<&'static str> }`. A toggle column: its cells flip by click, and a drag across them sweeps one value over all of them.
   - `pub const fn sweepable() -> Self`. A sweepable toggle column (eye, lock, mute).
   - `pub const fn exclusive() -> Self`. An exclusive toggle column: one cell is on at a time, and a drag does not sweep.

@@ -12,6 +12,8 @@ All crates share the workspace version. See [the versioning policy](docs/version
   below the control.
 - `TipExit` sets how tooltips leave. The default `Fade` keeps today's fade; `AtOnce`, which an app sets at its root,
   removes a tooltip in the pass that stops wanting it.
+- `TipLook` sets how tooltip cards look. The default `Control` keeps today's card; `Card`, which an app sets at its root,
+  has larger text, more air, rounder corners, a thin edge and a soft shadow, and stands a few points off its control.
 
 ### craft-pathops: a point inside a thin curved wall
 

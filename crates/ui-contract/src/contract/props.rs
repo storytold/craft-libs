@@ -405,6 +405,19 @@ pub enum TipExit {
     AtOnce,
 }
 
+/// How a tooltip's card looks. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum TipLook {
+    /// A control's padding, corners and text size, and a popup's shadow.
+    #[default]
+    Control,
+    /// A small card, a few points off its control: larger text, more air, rounder corners, a thin edge and a soft
+    /// shadow of its own.
+    Card,
+}
+
 /// When a tooltip appears.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
