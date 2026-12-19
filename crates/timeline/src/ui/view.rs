@@ -507,6 +507,10 @@ pub struct TimelineView<'a> {
     /// What a plain wheel scrolls.
     #[prop]
     wheel_scroll: WheelScroll,
+    /// Allow zooming closer than [`TimeView::MAX_ZOOM`] in points per second. A sample editor
+    /// can give each sample several points even at high rates. Smaller limits keep the default.
+    #[prop]
+    zoom_limit: u32,
     /// Under [`strip`](Self::strip): keeps the horizontal bar, whose thumb ends zoom.
     #[prop(flag)]
     bar: bool,
@@ -801,6 +805,7 @@ impl<'a> TimelineView<'a> {
             overlay: None,
             chrome: Chrome::Full,
             wheel_scroll: WheelScroll::Tracks,
+            zoom_limit: 0,
             bar: false,
             fitted: None,
             fit_asked: false,
@@ -1031,14 +1036,18 @@ impl<'a> TimelineView<'a> {
             None => 0.0..(self.end.max(Tick::ZERO) + VIEW_EXTENT_PAST_END).seconds().max(visible.end),
         };
         let width = f64::from(width);
-        ScrollSpan::new(content, visible).resize_ends(width / TimeView::MAX_ZOOM..=width / TimeView::least_zoom(self.end, width as f32))
+        ScrollSpan::new(content, visible).resize_ends(width / self.max_zoom()..=width / TimeView::least_zoom(self.end, width as f32))
+    }
+
+    fn max_zoom(&self) -> f64 {
+        f64::from(self.zoom_limit).max(TimeView::MAX_ZOOM)
     }
 
     /// `view` zoomed by `factor` about `anchor`, which stays under the same x while the zoom eases.
     fn zoom(&mut self, view: &mut TimeView, factor: f64, anchor: Tick, width: f32) {
         let x = ((anchor - view.start).seconds() * view.points_per_second) as f32;
         let x = if (0.0..=width).contains(&x) { x } else { width / 2.0 };
-        view.zoom_about_within(factor, anchor, width, self.end);
+        view.zoom_clamped(factor, anchor, width, TimeView::least_zoom(self.end, width), self.max_zoom());
         self.anim.anchor = Some((anchor, x));
     }
 
@@ -1333,7 +1342,7 @@ impl Component for TimelineView<'_> {
                 let zoomed = ((shown.end - shown.start) - seconds).abs() > f64::EPSILON;
                 if zoomed {
                     let floor = TimeView::least_zoom(self.end, width);
-                    next.points_per_second = (f64::from(width) / seconds).clamp(floor, TimeView::MAX_ZOOM);
+                    next.points_per_second = (f64::from(width) / seconds).clamp(floor, self.max_zoom());
                 }
                 next.start = Tick::from_seconds_f64(range.start.max(0.0));
                 self.anim.anchor = None;
