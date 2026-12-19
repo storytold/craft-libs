@@ -87,7 +87,8 @@ pub(crate) fn capture_kept(imp: &mut super::Imp, chart_part: &str) -> crate::cha
             kept.rels.push(ChartRel { id: r.id, rel_type: r.ty, target: r.target_raw, part: String::new(), external: true });
             continue;
         }
-        if copy_part(imp.pkg, &r.target, &mut kept.parts, &mut seen, &mut imp.kept_sidecar_bytes, 0) {
+        let theme_override = r.kind() == "themeOverride" && copy_theme_override(imp.pkg, &r.target, &mut kept.parts, &mut imp.kept_sidecar_bytes);
+        if theme_override || copy_part(imp.pkg, &r.target, &mut kept.parts, &mut seen, &mut imp.kept_sidecar_bytes, 0) {
             kept.rels.push(ChartRel { id: r.id, rel_type: r.ty, target: r.target_raw, part: r.target, external: false });
         }
     }
@@ -109,6 +110,24 @@ pub(crate) fn capture_kept(imp: &mut super::Imp, chart_part: &str) -> crate::cha
 
 fn safe_rel(id: &str, ty: &str, target: &str) -> bool {
     [id, ty, target].iter().all(|s| !s.is_empty() && s.len() <= 4096 && !s.chars().any(|c| c.is_control() || matches!(c, '<' | '>' | '"' | '\'')))
+}
+
+/// Keep a direct chart theme override as a leaf. Do not follow extra relationships out of it.
+fn copy_theme_override(pkg: &crate::package::Package, part: &str, out: &mut Vec<crate::chart::ChartPart>, retained_bytes: &mut usize) -> bool {
+    let Some(name) = pkg.original_name(part) else { return false };
+    let Some(content_type) = pkg.content_type(part).filter(|ty| crate::write::chart::theme_override_part(name, ty)) else { return false };
+    let key = craft_opc::normalize(name);
+    if out.iter().any(|p| craft_opc::normalize(&p.name) == key) {
+        return true;
+    }
+    let Some(bytes) = pkg.get(part) else { return false };
+    if out.len() >= MAX_KEPT_PARTS || retained_bytes.saturating_add(bytes.len()) > MAX_KEPT_TOTAL_BYTES {
+        log::warn!("pptx: chart theme override {part} exceeds the sidecar budget");
+        return false;
+    }
+    *retained_bytes += bytes.len();
+    out.push(crate::chart::ChartPart { name: name.trim_start_matches('/').to_string(), content_type, bytes: bytes.to_vec(), native_entry: None });
+    true
 }
 
 /// `true` when `part` is stored (now or from an earlier relationship).
