@@ -202,6 +202,18 @@ impl ByteSource for FileReader {
         self.len
     }
 
+    /// The file's length, modification time… as the file system reports them now; `None` when
+    /// it cannot, or when the file is now shorter than when it was opened (reads fail then too).
+    /// Outside Unix, where the metadata names no file (on Windows, stable Rust has no file index),
+    /// also the absolute path the file was opened by, so that two files with the same length and
+    /// times still give different values.
+    fn content_version(&self) -> Option<Vec<u8>> {
+        let version = crate::source::file_version(&self.file().ok()?.metadata().ok()?)?;
+        #[cfg(not(unix))]
+        let version = [version, self.path.as_os_str().as_encoded_bytes().to_vec()].concat();
+        Some(version)
+    }
+
     /// Positional reads: threads decoding different parts of the file do not share a cursor.
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         if offset.checked_add(buf.len() as u64).is_none_or(|e| e > self.len) {
@@ -234,6 +246,35 @@ mod tests {
         assert!(FileReader::open(&dir).is_err(), "a directory is not a media file");
         assert_eq!(FileReader::open(&dir.join("missing")).unwrap_err().kind(), io::ErrorKind::NotFound);
         drop(r);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Two files with the same length and times give different content versions: on Unix through
+    /// their inode numbers, elsewhere through the paths their readers were opened by. On Windows a
+    /// `std::fs::File` gives only the length and times, the same for both.
+    #[test]
+    fn files_with_the_same_length_and_times_give_different_versions() {
+        let dir = craft_media_testkit::private_dir("file-version");
+        let paths = [dir.join("a.bin"), dir.join("b.bin")];
+        let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        for (path, byte) in paths.iter().zip(*b"ab") {
+            std::fs::write(path, [byte; 64]).unwrap();
+            let times = std::fs::FileTimes::new().set_accessed(when).set_modified(when);
+            #[cfg(windows)]
+            let times = std::os::windows::fs::FileTimesExt::set_created(times, when);
+            std::fs::OpenOptions::new().write(true).open(path).unwrap().set_times(times).unwrap();
+        }
+        let readers = paths.each_ref().map(|path| FileReader::open(path).unwrap());
+        let versions = readers.each_ref().map(|r| r.content_version().unwrap());
+        assert_ne!(versions[0], versions[1]);
+        let again = FileReader::open(&paths[0]).unwrap().content_version();
+        assert_eq!(again.as_ref(), Some(&versions[0]), "another reader of the same file gives the same value");
+        #[cfg(windows)]
+        {
+            let files = paths.each_ref().map(|path| std::fs::File::open(path).unwrap());
+            assert_eq!(files[0].content_version(), files[1].content_version(), "the times were set alike");
+        }
+        drop(readers);
         std::fs::remove_dir_all(&dir).ok();
     }
 

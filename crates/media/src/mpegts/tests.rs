@@ -1283,3 +1283,529 @@ fn transport_stream_resyncs_after_garbage() {
         }
     }
 }
+
+/// An in-memory [`IndexStore`] that counts what it is asked, and serves only the thread that made
+/// it: other tests open files while it is registered, and they neither find nor save anything in
+/// it.
+struct CountingStore {
+    thread: std::thread::ThreadId,
+    kept: std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>,
+    loads: std::sync::atomic::AtomicUsize,
+    saves: std::sync::atomic::AtomicUsize,
+}
+
+impl CountingStore {
+    fn new() -> Self {
+        CountingStore { thread: std::thread::current().id(), kept: Default::default(), loads: Default::default(), saves: Default::default() }
+    }
+
+    fn counts(&self) -> (usize, usize) {
+        (self.loads.load(std::sync::atomic::Ordering::SeqCst), self.saves.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// Changes the one index it keeps.
+    fn change(&self, f: impl FnOnce(&mut Vec<u8>)) {
+        let mut kept = self.kept.lock().unwrap();
+        assert_eq!(kept.len(), 1);
+        f(kept.values_mut().next().unwrap());
+    }
+}
+
+impl IndexStore for CountingStore {
+    fn load(&self, key: &str) -> Option<Vec<u8>> {
+        if std::thread::current().id() != self.thread {
+            return None;
+        }
+        self.loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.kept.lock().unwrap().get(key).cloned()
+    }
+    fn save(&self, key: &str, index: &[u8]) {
+        if std::thread::current().id() != self.thread {
+            return;
+        }
+        self.saves.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.kept.lock().unwrap().insert(key.to_owned(), index.to_vec());
+    }
+}
+
+/// Held by each test that registers a store: one store serves the whole process.
+static STORE_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Bytes in memory with a content version, as a file on disk has one, so the store is used for
+/// them (a plain buffer has none, and is scanned at every open).
+struct Versioned<'a>(&'a [u8]);
+
+impl ByteSource for Versioned<'_> {
+    fn len(&self) -> u64 {
+        self.0.len() as u64
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.0.read_at(offset, buf)
+    }
+    fn content_version(&self) -> Option<Vec<u8>> {
+        Some(vec![1])
+    }
+}
+
+/// A store registered for as long as this lives: dropping it (at the end of a scope, or when an
+/// assertion fails) registers again the store that was registered before.
+struct Registered(Option<std::sync::Arc<dyn IndexStore>>);
+
+impl Registered {
+    fn new(store: std::sync::Arc<dyn IndexStore>) -> Self {
+        let before = index_store::index_store();
+        set_index_store(Some(store));
+        Registered(before)
+    }
+}
+
+impl Drop for Registered {
+    fn drop(&mut self) {
+        set_index_store(self.0.take());
+    }
+}
+
+/// A file's index is saved to the registered store after a scan and taken from it at the next
+/// open, which gives the same `File` as a scan, its warnings too. A saved index whose units do not
+/// start at their stream's packets in the file, or that was damaged in the store, is not used: the
+/// file is scanned again and saved again. For a transport stream (192-byte packets, garbage that
+/// loses sync once), a program stream, and a transport stream of Opus (with a trim), AV1 and
+/// MPEG-4 Part 2. A buffer without a content version does not use the store.
+#[test]
+fn an_index_store_keeps_the_scan() {
+    let _serial = STORE_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut mux = TsMux::new(true);
+    mux.psi(&[(0x02, 0x1011), (0x03, 0x1100)]);
+    for k in 0..40u16 {
+        if k == 20 {
+            mux.out.extend([0x11, 0x47, 0x22]);
+        }
+        let f = mpeg2_frame(if k % 10 == 0 { 1 } else { 2 }, k % 10, k % 3 == 1, 300 + 37 * k as usize);
+        mux.pes(0x1011, &pes(0xE0, Some(90_000 + 3600 * k as i64), None, &f, false));
+        mux.pes(0x1100, &pes(0xC0, Some(90_000 + 2160 * k as i64), None, &mp2_frame(k as u8), true));
+    }
+    let ts = mux.out;
+    let ps = work_tests::big_program_stream(false, 40).0;
+    for (data, loses_sync) in [(ts, true), (ps, false), (opus_av1_mpeg4::seed(), false)] {
+        let reference = open(&data).unwrap();
+        let expected = format!("{reference:?}");
+        assert!(reference.streams.iter().all(|s| !s.units.is_empty()), "{expected}");
+        if loses_sync {
+            assert!(reference.warnings.iter().any(|w| w.contains("lost packet sync")), "{:?}", reference.warnings);
+        }
+        let store = std::sync::Arc::new(CountingStore::new());
+        let registered = Registered::new(store.clone());
+        let versioned = Versioned(&data);
+        // Scanned and saved; then taken from the store: the same file.
+        assert_eq!(format!("{:?}", open(&versioned).unwrap()), expected);
+        assert_eq!(store.counts(), (1, 1));
+        assert_eq!(format!("{:?}", open(&versioned).unwrap()), expected);
+        assert_eq!(store.counts(), (2, 1));
+        // A buffer without a content version is scanned, and the store is not asked.
+        assert_eq!(format!("{:?}", open(&data).unwrap()), expected);
+        assert_eq!(store.counts(), (2, 1));
+        // A unit moved off its packet (an index saved whole, its checksum matching): scanned again,
+        // and saved again.
+        store.change(|saved| {
+            let mut file = index_store::decode(saved, data.len() as u64).unwrap();
+            file.streams[0].units[0].pos += 1;
+            *saved = index_store::encode(&file, data.len() as u64).unwrap();
+        });
+        assert_eq!(format!("{:?}", open(&versioned).unwrap()), expected);
+        assert_eq!(store.counts(), (3, 2));
+        assert_eq!(format!("{:?}", open(&versioned).unwrap()), expected);
+        assert_eq!(store.counts(), (4, 2));
+        // An index damaged in the store (its checksum does not match): scanned again, and saved again.
+        store.change(|saved| {
+            let middle = saved.len() / 2;
+            saved[middle] ^= 0x10;
+        });
+        assert_eq!(format!("{:?}", open(&versioned).unwrap()), expected);
+        assert_eq!(store.counts(), (5, 3));
+        assert_eq!(format!("{:?}", open(&versioned).unwrap()), expected);
+        assert_eq!(store.counts(), (6, 3));
+        drop(registered);
+    }
+}
+
+/// The index of `data` is saved, then changed in the store by `change` and saved whole (its checksum
+/// matches): the next open does not use it, but scans the file again and saves that index.
+fn scanned_again_after(data: &[u8], change: impl FnOnce(&mut File)) {
+    let _serial = STORE_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let scanned = open(data).unwrap();
+    let store = std::sync::Arc::new(CountingStore::new());
+    let registered = Registered::new(store.clone());
+    let versioned = Versioned(data);
+    assert_eq!(format!("{:?}", open(&versioned).unwrap()), format!("{scanned:?}"));
+    store.change(|saved| {
+        let mut file = scanned.clone();
+        change(&mut file);
+        assert_ne!(format!("{file:?}"), format!("{scanned:?}"));
+        *saved = index_store::encode(&file, data.len() as u64).unwrap();
+    });
+    assert_eq!(format!("{:?}", open(&versioned).unwrap()), format!("{scanned:?}"));
+    assert_eq!(store.counts(), (2, 2));
+    assert_eq!(format!("{:?}", open(&versioned).unwrap()), format!("{scanned:?}"));
+    assert_eq!(store.counts(), (3, 2));
+    drop(registered);
+}
+
+/// An offset a packet can hold, but past what the unit's own packet holds after its PES header: a
+/// read of the unit would give bytes of the packets after it.
+#[test]
+fn a_saved_unit_past_its_transport_stream_packet_is_not_used() {
+    scanned_again_after(&hostile::ts_seed(false), |f| f.streams[0].units[0].offset = 183);
+}
+
+#[test]
+fn a_saved_unit_past_its_program_stream_packet_is_not_used() {
+    scanned_again_after(&hostile::ps_seed(), |f| f.streams[0].units[0].offset = 60_000);
+}
+
+/// Both are private stream 1: a read of the LPCM unit would skip the AC-3 packet and give the bytes
+/// of a later LPCM packet.
+#[test]
+fn a_saved_lpcm_unit_at_an_ac3_packet_is_not_used() {
+    scanned_again_after(&hostile::ps_seed(), |f| {
+        let first = |codec: Codec| f.streams.iter().position(|s| s.codec == codec).unwrap();
+        let (ac3, lpcm) = (first(Codec::Ac3), first(Codec::LpcmDvd));
+        f.streams[lpcm].units[0].pos = f.streams[ac3].units[0].pos;
+    });
+}
+
+#[test]
+fn a_saved_program_stream_without_streams_is_not_used() {
+    scanned_again_after(&hostile::ps_seed(), |f| f.streams.clear());
+}
+
+/// Its packets and stream ids are those of the file; only the format differs.
+#[test]
+fn a_saved_mpeg1_index_of_an_mpeg2_program_stream_is_not_used() {
+    scanned_again_after(&hostile::ps_seed(), |f| f.format = Format::Ps { mpeg1: true });
+}
+
+/// 100 MPEG-2 frames of about 2 KiB, a PES packet each; frame `edited`'s PTS is `shift` ticks later
+/// than the others' 3600-tick steps.
+fn spread_packets(edited: u16, shift: i64, bounded: bool) -> impl Iterator<Item = Vec<u8>> {
+    (0..100u16).map(move |k| {
+        let f = mpeg2_frame(if k % 10 == 0 { 1 } else { 2 }, k % 10, false, 2000);
+        let pts = 90_000 + 3600 * i64::from(k) + if k == edited { shift } else { 0 };
+        pes(0xE0, Some(pts), None, &f, bounded)
+    })
+}
+
+/// A transport stream of [`spread_packets`].
+fn spread_frames(edited: u16, shift: i64) -> Vec<u8> {
+    let mut mux = TsMux::new(false);
+    mux.psi(&[(0x02, 0x1011)]);
+    for packet in spread_packets(edited, shift, false) {
+        mux.pes(0x1011, &packet);
+    }
+    mux.out
+}
+
+/// A program stream of [`spread_packets`], a pack each.
+fn spread_program_frames(edited: u16, shift: i64) -> Vec<u8> {
+    let mut out = Vec::new();
+    for packet in spread_packets(edited, shift, true) {
+        out.extend(ps_pack());
+        out.extend(packet);
+    }
+    out.extend([0, 0, 1, 0xB9]);
+    out
+}
+
+/// A file on disk whose index was saved, then edited in the middle: one frame's PTS changed, its
+/// length and its first and last 64 KiB as they were, its modification time not. An open then
+/// gives what a scan of the edited file gives, not the saved index, through a `std::fs::File`
+/// opened each time and through a [`crate::FileReader`] kept open over the edit. Both take the
+/// index from the store before the edit, and that of the edited file after it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_file_edited_in_the_middle_is_not_taken_from_the_store() {
+    use std::time::{Duration, SystemTime};
+    let _serial = STORE_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let before = spread_frames(50, 0);
+    let after = spread_frames(50, 1800);
+    assert_eq!(before.len(), after.len());
+    let window = 64 * 1024;
+    let changed: Vec<usize> = (0..before.len()).filter(|&i| before[i] != after[i]).collect();
+    assert!(!changed.is_empty() && changed.iter().all(|&i| i >= window && i < before.len() - window), "{changed:?}");
+    let scan_before = format!("{:?}", open(&before).unwrap());
+    let scan_after = format!("{:?}", open(&after).unwrap());
+    assert_ne!(scan_before, scan_after);
+    let dir = craft_media_testkit::private_dir("mpegts-index-store-edit");
+    let path = dir.join("edited.ts");
+    let write = |bytes: &[u8], modified: u64| {
+        std::fs::write(&path, bytes).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(modified)).unwrap();
+    };
+    let open_file = || format!("{:?}", open(&std::fs::File::open(&path).unwrap()).unwrap());
+    let edited = |open_file: &dyn Fn() -> String| {
+        let store = std::sync::Arc::new(CountingStore::new());
+        let registered = Registered::new(store.clone());
+        // Scanned and saved, then taken from the store.
+        assert_eq!(open_file(), scan_before);
+        assert_eq!(store.counts(), (1, 1));
+        assert_eq!(open_file(), scan_before);
+        assert_eq!(store.counts(), (2, 1));
+        // Edited in the middle: what a scan of the edited file gives, saved and then taken from
+        // the store too.
+        write(&after, 1_700_000_000);
+        assert_eq!(open_file(), scan_after);
+        assert_eq!(store.counts(), (3, 2));
+        assert_eq!(open_file(), scan_after);
+        assert_eq!(store.counts(), (4, 2));
+        drop(registered);
+    };
+    write(&before, 1_600_000_000);
+    edited(&open_file);
+    write(&before, 1_600_000_000);
+    let reader = crate::FileReader::open(&path).unwrap();
+    edited(&|| format!("{:?}", open(&reader).unwrap()));
+    drop(reader);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A file written while it is read: `before` with content version 1 until a read reaches between
+/// its first and last 64 KiB, then `after` with content version 2.
+struct EditedWhileRead<'a> {
+    before: &'a [u8],
+    after: &'a [u8],
+    edited: std::sync::atomic::AtomicBool,
+}
+
+impl ByteSource for EditedWhileRead<'_> {
+    fn len(&self) -> u64 {
+        self.before.len() as u64
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        let window = 64 * 1024;
+        if offset + buf.len() as u64 > window && offset < self.len() - window {
+            self.edited.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        let bytes = if self.edited.load(std::sync::atomic::Ordering::SeqCst) { self.after } else { self.before };
+        bytes.read_at(offset, buf)
+    }
+    fn content_version(&self) -> Option<Vec<u8>> {
+        Some(vec![if self.edited.load(std::sync::atomic::Ordering::SeqCst) { 2 } else { 1 }])
+    }
+}
+
+/// A file edited in the middle during the scan of an open (its content version changing with it)
+/// gives what the scan read, and that is not saved under the key of the file before the edit: when
+/// the file is back as it was, with the content version it had (a copy that keeps its times), an
+/// open gives what a scan of it gives, not the index of the edited bytes.
+#[test]
+fn a_file_edited_during_the_scan_is_not_saved() {
+    let _serial = STORE_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let before = spread_frames(50, 0);
+    let after = spread_frames(50, 1800);
+    assert_eq!(before.len(), after.len());
+    let scan_before = format!("{:?}", open(&before).unwrap());
+    let scan_after = format!("{:?}", open(&after).unwrap());
+    assert_ne!(scan_before, scan_after);
+    let store = std::sync::Arc::new(CountingStore::new());
+    let registered = Registered::new(store.clone());
+    let edited = EditedWhileRead { before: &before, after: &after, edited: Default::default() };
+    assert_eq!(format!("{:?}", open(&edited).unwrap()), scan_after);
+    assert!(edited.edited.load(std::sync::atomic::Ordering::SeqCst));
+    // Back as it was: scanned and saved, then taken from the store.
+    assert_eq!(format!("{:?}", open(&Versioned(&before)).unwrap()), scan_before);
+    assert_eq!(format!("{:?}", open(&Versioned(&before)).unwrap()), scan_before);
+    assert_eq!(store.counts(), (3, 1));
+    drop(registered);
+}
+
+/// A file that is `before` with content version 1 until `edited` is set, then `after` with content
+/// version `after_version`.
+struct EditedBetweenReads<'a> {
+    before: &'a [u8],
+    after: &'a [u8],
+    after_version: Option<Vec<u8>>,
+    edited: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl EditedBetweenReads<'_> {
+    fn is_edited(&self) -> bool {
+        self.edited.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn bytes(&self) -> &[u8] {
+        if self.is_edited() { self.after } else { self.before }
+    }
+}
+
+impl ByteSource for EditedBetweenReads<'_> {
+    fn len(&self) -> u64 {
+        self.bytes().len() as u64
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        self.bytes().read_at(offset, buf)
+    }
+    fn content_version(&self) -> Option<Vec<u8>> {
+        if self.is_edited() { self.after_version.clone() } else { Some(vec![1]) }
+    }
+}
+
+/// A [`CountingStore`] during whose load the file is edited: once `edits` is set, the next index it
+/// finds is given back only after `edited` is set.
+struct EditingStore {
+    store: CountingStore,
+    edits: std::sync::atomic::AtomicBool,
+    edited: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl IndexStore for EditingStore {
+    fn load(&self, key: &str) -> Option<Vec<u8>> {
+        let found = self.store.load(key)?;
+        if self.edits.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.edited.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        Some(found)
+    }
+    fn save(&self, key: &str, index: &[u8]) {
+        self.store.save(key, index);
+    }
+}
+
+/// The file `before` becomes `after`, its content version changing with it, while the store loads
+/// its index: the open gives what a scan of `after` gives. That is saved under the key of `after`,
+/// or not at all when the source can no longer tell its version; the index of `before` stays.
+fn edited_during_the_load(before: &[u8], after: &[u8]) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let _serial = STORE_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let scan_before = format!("{:?}", open(before).unwrap());
+    let scan_after = format!("{:?}", open(after).unwrap());
+    assert_ne!(scan_before, scan_after);
+    for after_version in [Some(vec![2]), None] {
+        let versioned = after_version.is_some();
+        let edited = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let source = EditedBetweenReads { before, after, after_version, edited: edited.clone() };
+        let store = std::sync::Arc::new(EditingStore { store: CountingStore::new(), edits: Default::default(), edited: edited.clone() });
+        let registered = Registered::new(store.clone());
+        // Scanned and saved, then taken from the store.
+        assert_eq!(format!("{:?}", open(&source).unwrap()), scan_before);
+        assert_eq!(format!("{:?}", open(&source).unwrap()), scan_before);
+        assert_eq!(store.store.counts(), (2, 1));
+        // Edited during the load.
+        store.edits.store(true, SeqCst);
+        assert_eq!(format!("{:?}", open(&source).unwrap()), scan_after);
+        assert!(edited.load(SeqCst));
+        assert_eq!(store.store.counts(), (3, if versioned { 2 } else { 1 }));
+        // The next open of either takes its own index from the store.
+        assert_eq!(format!("{:?}", open(&source).unwrap()), scan_after);
+        edited.store(false, SeqCst);
+        assert_eq!(format!("{:?}", open(&source).unwrap()), scan_before);
+        assert_eq!(store.store.counts(), if versioned { (5, 2) } else { (4, 1) });
+        drop(registered);
+    }
+}
+
+/// One frame's PTS edited in the middle of a transport stream while the store loads its index.
+#[test]
+fn a_transport_stream_edited_during_the_load_is_scanned() {
+    let (before, after) = (spread_frames(50, 0), spread_frames(50, 1800));
+    assert_eq!(before.len(), after.len());
+    edited_during_the_load(&before, &after);
+}
+
+/// One frame's PTS edited in the middle of a program stream while the store loads its index.
+#[test]
+fn a_program_stream_edited_during_the_load_is_scanned() {
+    let (before, after) = (spread_program_frames(50, 0), spread_program_frames(50, 1800));
+    assert_eq!(before.len(), after.len());
+    edited_during_the_load(&before, &after);
+}
+
+/// A transport stream replaced by a program stream while the store loads its index is scanned as a
+/// program stream: its format is read again, with the rest.
+#[test]
+fn a_file_replaced_during_the_load_is_scanned_in_its_new_format() {
+    edited_during_the_load(&spread_frames(50, 0), &spread_program_frames(50, 0));
+}
+
+/// A file replaced twice: `files[0]` until `edited` is set, then `files[1]` until its last bytes are
+/// read, then `files[2]`, each with a content version of its own.
+struct ReplacedTwice<'a> {
+    files: [&'a [u8]; 3],
+    edited: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    replaced: std::sync::atomic::AtomicBool,
+}
+
+impl ReplacedTwice<'_> {
+    fn at(&self) -> usize {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.replaced.load(SeqCst) { 2 } else { usize::from(self.edited.load(SeqCst)) }
+    }
+}
+
+impl ByteSource for ReplacedTwice<'_> {
+    fn len(&self) -> u64 {
+        self.files[self.at()].len() as u64
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        let at = self.at();
+        self.files[at].read_at(offset, buf)?;
+        if at == 1 && offset + buf.len() as u64 == self.len() {
+            self.replaced.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        Ok(())
+    }
+    fn content_version(&self) -> Option<Vec<u8>> {
+        Some(vec![self.at() as u8 + 1])
+    }
+}
+
+/// A transport stream edited while the store loads its index, and replaced by a program stream
+/// while the open reads the edited one's key, is scanned as a program stream and saved as one.
+#[test]
+fn a_file_replaced_again_while_its_key_is_read_is_scanned_in_its_new_format() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let _serial = STORE_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (before, between, after) = (spread_frames(50, 0), spread_frames(50, 1800), spread_program_frames(50, 0));
+    let scan_before = format!("{:?}", open(&before).unwrap());
+    let scan_after = format!("{:?}", open(&after).unwrap());
+    let edited = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let source = ReplacedTwice { files: [&before, &between, &after], edited: edited.clone(), replaced: Default::default() };
+    let store = std::sync::Arc::new(EditingStore { store: CountingStore::new(), edits: Default::default(), edited });
+    let registered = Registered::new(store.clone());
+    assert_eq!(format!("{:?}", open(&source).unwrap()), scan_before);
+    store.edits.store(true, SeqCst);
+    assert_eq!(format!("{:?}", open(&source).unwrap()), scan_after);
+    assert!(source.replaced.load(SeqCst));
+    assert_eq!(store.store.counts(), (2, 2));
+    // Saved under the key of the program stream, so the next open takes it from the store.
+    assert_eq!(format!("{:?}", open(&source).unwrap()), scan_after);
+    assert_eq!(store.store.counts(), (3, 2));
+    drop(registered);
+}
+
+/// A file written all the time, its content version another one at every look, is read again only a
+/// few times: then it is scanned, and its index is not saved.
+#[test]
+fn a_file_written_all_the_time_is_scanned_and_not_saved() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    struct Restless<'a>(&'a [u8], AtomicUsize);
+    impl ByteSource for Restless<'_> {
+        fn len(&self) -> u64 {
+            self.0.len() as u64
+        }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+            self.0.read_at(offset, buf)
+        }
+        fn content_version(&self) -> Option<Vec<u8>> {
+            Some(self.1.fetch_add(1, SeqCst).to_le_bytes().to_vec())
+        }
+    }
+    let _serial = STORE_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let data = spread_frames(50, 0);
+    let expected = format!("{:?}", open(&data).unwrap());
+    let store = std::sync::Arc::new(CountingStore::new());
+    let registered = Registered::new(store.clone());
+    let source = Restless(&data, AtomicUsize::new(0));
+    assert_eq!(format!("{:?}", open(&source).unwrap()), expected);
+    assert_eq!(store.counts(), (1, 0));
+    assert!(source.1.load(SeqCst) <= 10, "{} looks at the version", source.1.load(SeqCst));
+    drop(registered);
+}
