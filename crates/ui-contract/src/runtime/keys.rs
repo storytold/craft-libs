@@ -225,6 +225,9 @@ enum Taken {
     Canvas,
     /// A collection under the pointer took the key.
     Hover,
+    /// A text opener's list took an Enter that a move earlier in the pass gave it, which the opener claims for the list
+    /// from the next pass on: the press leaves the opener's egui text widget, as the claim would take it.
+    List,
 }
 
 /// The key events the owner leaves to the app this pass, with the facts the matching needs.

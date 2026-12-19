@@ -649,6 +649,8 @@ impl Strip<'_> {
     /// request after key input, or a Tab or pane key after key input or a text-editing request. AccessKit requests to
     /// another node after a text edit wait unless they only scroll. Key input waits for a request that may move focus
     /// or a text field replacement that must commit before the next draft. Editors apply replacements in input order.
+    /// Enter after a Tab that a text field took waits too: the Tab may complete the field's text from its open list, which
+    /// the field shows only after the pass, and the Enter submits that text.
     fn ends_pass(&self, ctx: &Context, viewport: ViewportId, batch: &Batch, event: &KeyEvent) -> bool {
         let typed = !batch.texts.is_empty()
             || !batch.presses.is_empty()
@@ -665,9 +667,16 @@ impl Strip<'_> {
                     || Self::access_may_move_focus(ctx, viewport, request)
             })
         };
+        let completes = || {
+            let tab = Chord::plain(Key::Tab);
+            (batch.claimed.contains(&tab) || batch.presses.iter().any(|press| press.key == tab.key && press.mods == tab.mods))
+                && focus::record(ctx, viewport).keys.is_some_and(|keys| keys.owner == OwnerClass::Text)
+        };
         match event {
             KeyEvent::Press { key, input, .. } => {
-                ((typed || edited || selected) && matches!(self.use_of(*key, input), PressUse::Tab | PressUse::Pane(_))) || waits_for_access()
+                ((typed || edited || selected) && matches!(self.use_of(*key, input), PressUse::Tab | PressUse::Pane(_)))
+                    || (*key == Key::Enter && completes())
+                    || waits_for_access()
             }
             KeyEvent::Text(_) | KeyEvent::Clip { .. } => waits_for_access(),
             KeyEvent::Access(request) => {
