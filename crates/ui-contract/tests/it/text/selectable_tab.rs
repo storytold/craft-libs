@@ -148,6 +148,28 @@ fn tab_passes_over_a_selection_part_by_default() {
     assert_eq!(stop(&fixture), Some((ids[2].get(), None)), "Tab passes over the text");
 }
 
+/// A drag across a selection part, a Tab stop or not, gives it the focus and selects: Copy copies part of its text, as
+/// a press on a press-only part does. Pressed, a Tab stop holds the focus, so Tab moves on from it to the control after
+/// it. (A press shows no ring, as on any control: the ring marks keyboard focus.)
+#[trial]
+fn a_press_on_a_selection_part_focuses_it_and_selects_whether_or_not_it_is_a_tab_stop() {
+    for tab_stop in [false, true] {
+        let (mut fixture, ids) = between(tab_stop);
+        let text = fixture.texts().iter().find(|painted| painted.text == QUOTE).expect("the text is painted").rect;
+        fixture.drag_at(text.left_center() + Vec2::new(1.0, 0.0), Vec2::new(text.width() / 2.0, 0.0));
+        assert_eq!(stop(&fixture), Some((ids[1].get(), Some(TEXT.into()))), "tab stop: {tab_stop}: the press focuses the text");
+        assert!(fixture.focused().is_some(), "tab stop: {tab_stop}: egui's focus moved");
+        fixture.frame(vec![Event::Copy]);
+        let copied = fixture.copied();
+        assert_eq!(copied.len(), 1, "tab stop: {tab_stop}: Copy copies once");
+        assert!(!copied[0].is_empty() && copied[0].len() < QUOTE.len() && QUOTE.starts_with(copied[0].as_str()), "tab stop: {tab_stop}: the drag selected the start of the text, got {copied:?}");
+        if tab_stop {
+            fixture.key(Key::Tab, Modifiers::NONE);
+            assert_eq!(stop(&fixture), Some((ids[2].get(), None)), "Tab moves on from the pressed text");
+        }
+    }
+}
+
 /// The ring of a Tab stop that fills its component's rect paints outside the component's content clip, as a
 /// component's own ring does: all of it lies inside the clip it paints under, so none of it is cut away.
 #[trial]
