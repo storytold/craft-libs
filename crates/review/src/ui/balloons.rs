@@ -89,7 +89,8 @@ impl BalloonItem<'_> {
 #[non_exhaustive]
 pub enum BalloonPlace {
     /// In a column beside the pages, beside each card's own page when pages are set side by side and the card would
-    /// cover no other page there; past all the pages otherwise.
+    /// cover no other page there; past all the pages otherwise. A view too narrow for that column pulls the card in
+    /// over the pages, so it stays whole inside the view.
     #[default]
     Column,
     /// Floating over the pages.
@@ -103,7 +104,8 @@ pub enum BalloonPlace {
 /// - With [`BalloonPlace::Column`], a card sits in a column beside its own page, past the widest page stacked with
 ///   it; pages set side by side each have their own column, after the page in the reading direction. When a card in
 ///   that column would lie across another page (a gutter too narrow for a card, or a page below that straddles the
-///   row), it goes past all the pages instead, so a column card never covers a page.
+///   row), it goes past all the pages instead, so the column is chosen to cover no page. Only when the view has too
+///   little room for that column is the card pulled in over the pages, so it stays whole inside the view.
 /// - Cards are sorted by page, then by anchor height, then by anchor x, and stacked down each page: a
 ///   card's top is its anchor's, or the bottom of the card before it plus a gap when that is lower.
 ///   A card that would lie over a card of an earlier page in the same column goes below it, so cards that run past
@@ -205,8 +207,8 @@ impl<'a> CommentBalloons<'a> {
         // A page's column is beside the pages stacked with it, the ones that share some of its width: past the widest
         // of a stack, and beside each page's own stack when pages are set side by side, so a card never sits beyond a
         // page that is not its own. When a card there would lie across a page outside the stack (a gutter too narrow
-        // for a card, or a stacked page that straddles a row), the card goes past all the pages instead, so a column
-        // card never covers a page.
+        // for a card, or a stacked page that straddles a row), the card goes past all the pages instead, so the column
+        // covers no page; `x_of` below may still pull the card over the pages when the room is too narrow for it.
         let shares = |a: &PlacedPage, b: &PlacedPage| a.rect.left() < b.rect.right() && b.rect.left() < a.rect.right();
         // The x of a card past `page` and the pages stacked with it, or past every page with `all`.
         let past = |page: &PlacedPage, all: bool| {
