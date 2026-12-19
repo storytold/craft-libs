@@ -98,7 +98,7 @@ impl ProjectFile {
             .ok()
             .and_then(|data| DocumentHeader::parse(&data).ok())
             .is_some_and(|h| h.layout == DocumentLayout::Compact);
-        let numbering = if compact { LeafNumbering::Index } else { LeafNumbering::Bit };
+        let numbering = if compact { LeafNumbering::compact(&self.layout) } else { LeafNumbering::Bit };
         CacheEntryRef::all_in(&self.layout, numbering)
     }
 

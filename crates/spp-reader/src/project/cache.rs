@@ -1,7 +1,7 @@
 //! Entries of `/texture-cache`: the flattened layer-stack result per texture set and channel.
 //! Paths are `/texture-cache/<set>/<n>` (2019) or `/texture-cache/<set>/<tile>/<n>` (2020 on), where `<n>` is
 //! a single channel bit ([`crate::model::ProjectChannel::from_bit`] names them). In projects saved in the document's
-//! compact layout `<n>` is the channel's index in the mask instead, so the same name means another channel.
+//! compact layout `<n>` can be the channel's index in the mask instead, so the same name means another channel.
 
 use super::layout::Layout;
 use super::paths;
@@ -14,6 +14,18 @@ pub enum LeafNumbering {
     Bit,
     /// The channel's index in the mask.
     Index,
+}
+
+impl LeafNumbering {
+    pub(super) fn compact(layout: &Layout) -> Self {
+        // Indices run through user channel 71. A higher single bit identifies bit numbering
+        // for the whole cache, including ambiguous names such as 1 and 2.
+        if layout.datasets_under(paths::TEXTURE_CACHE).any(|d| d.name().parse::<u64>().is_ok_and(|n| n > 71 && n.is_power_of_two())) {
+            Self::Bit
+        } else {
+            Self::Index
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +73,18 @@ mod tests {
         assert_eq!(CacheEntryRef::from_path("/texture-cache/7/2", 4, LeafNumbering::Bit).map(|e| e.tile), Some(None));
         assert!(CacheEntryRef::from_path("/texture-cache/7/38/list", 4, LeafNumbering::Bit).is_none());
         assert!(CacheEntryRef::from_path("/texture-cache/header", 4, LeafNumbering::Bit).is_none());
+    }
+
+    #[test]
+    fn compact_leaf_numbering_applies_to_the_whole_cache() {
+        use crate::container::hdf5::{Entry, EntryKind};
+        let bits = |leaves: &[u64]| {
+            let layout =
+                Layout::new(leaves.iter().map(|n| Entry { path: format!("/texture-cache/7/38/{n}"), kind: EntryKind::Dataset { len: 4 } }).collect());
+            CacheEntryRef::all_in(&layout, LeafNumbering::compact(&layout)).into_iter().map(|e| e.channel_bit).collect::<Vec<_>>()
+        };
+        assert_eq!(bits(&[1, 2, 128, 8192, 4194304]), [1, 2, 128, 8192, 4194304]);
+        assert_eq!(bits(&[0, 1, 7, 64]), [1, 2, 128, 1 << 14]);
     }
 
     #[test]

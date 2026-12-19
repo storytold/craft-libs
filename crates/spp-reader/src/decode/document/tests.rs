@@ -173,6 +173,18 @@ fn compact_values_arrive_with_their_field_names() {
 }
 
 #[test]
+fn compact_channel_bit_keeps_the_following_format_aligned() {
+    let mut w = CompactWriter::new(81, 2);
+    w.object("DataDocument", &[("channel", 0x14)]);
+    w.object("DataChannel", &[("type", 0x15), ("format", 0x09)]);
+    w.raw(&4194304u64.to_le_bytes()).u32(6).close().close();
+    let mut events = Events::default();
+    walk(&w.bytes, &mut events).unwrap();
+    let text = events.0.join(" | ");
+    assert!(text.contains("type | Some(ChannelType(4194304)) | format | Some(Enum(6))"), "{text}");
+}
+
+#[test]
 fn compact_reference_to_an_earlier_table_is_followed() {
     let fields: &[(&str, u32)] = &[("uid", 0x0c)];
     let mut w = CompactWriter::new(92, 2);

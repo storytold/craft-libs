@@ -79,8 +79,8 @@ impl Scalar {
         })
     }
 
-    /// One channel's bit in a channel mask. Files up to the tagged layout store the bit itself (tag 0x15); the compact
-    /// layout stores its index in the mask as an enum, see [`Scalar::channel_mask`] for where user channels go.
+    /// One channel's bit in a channel mask. Tag 0x15 stores the bit itself in both layouts. The compact
+    /// layout can also store its index in the mask as an enum, see [`Scalar::channel_mask`] for where user channels go.
     pub fn channel_bit(&self) -> Option<u64> {
         match self {
             Scalar::Enum(index) => Some(bit_of_wide(u128::from(1u8).checked_shl(u32::try_from(*index).ok()?)?)).filter(|b| *b != 0),
