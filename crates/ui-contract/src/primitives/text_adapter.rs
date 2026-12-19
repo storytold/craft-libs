@@ -905,12 +905,14 @@ fn select_dragged(ctx: &Context, widget: Id, state: &mut TextState, input: &Adap
     if !shown.focused || state.preedit.is_some() {
         return;
     }
-    let char_at = |at: Pos2| shown.galley.cursor_from_pos(at.clamp(input.rect.min, input.rect.max) - shown.galley_pos).index.0;
+    let char_at = |at: Pos2| shown.galley.cursor_from_pos(at - shown.galley_pos).index.0;
     if to.is_none() && state.drag_anchor.is_some() {
         return;
     }
-    let anchor = *state.drag_anchor.get_or_insert_with(|| char_at(from));
-    let caret = to.map_or(anchor, char_at);
+    let rect = input.rect;
+    let anchor = *state.drag_anchor.get_or_insert_with(|| char_at(from.clamp(rect.min, rect.max)));
+    // Past the field's left or right edge the drag reaches the characters that do not show.
+    let caret = to.map_or(anchor, |to| char_at(Pos2::new(to.x, to.y.clamp(rect.top(), rect.bottom()))));
     if selection(ctx, widget) != Some((caret, anchor)) {
         select(ctx, widget, anchor, caret);
         // The widget painted before the pointer's character was known.

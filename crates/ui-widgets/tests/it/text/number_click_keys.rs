@@ -207,6 +207,30 @@ fn a_selecting_drag_in_a_clipped_number_selects_the_characters_it_passed() {
     }
 }
 
+/// A selecting drag past the field's right edge reaches the digits that do not show.
+#[trial]
+fn a_selecting_drag_past_the_edge_selects_the_hidden_digits() {
+    for policy in [ScrubDrags::LabelOnly, ScrubDrags::Off] {
+        let value = Rc::new(Cell::new(Some(123456789012345.0)));
+        let held = Rc::clone(&value);
+        let mut fixture = Fixture::new(move |ui| {
+            let mut now = held.get();
+            NumberField::new("Amount", Bind::bound(&mut now)).show(ui);
+            held.set(now);
+        });
+        fixture.root_value(policy).settle();
+        let field = fixture.by_label("Amount").expect("the field").rect;
+        let run = fixture.texts().iter().find(|run| run.text == "123456789012345").expect("the painted number").rect;
+        assert!(run.right() > field.right(), "{policy:?}: the number is wider than its field");
+        let from = run.left_center() + Vec2::new(run.width() / 15.0 * 2.0, 0.0);
+        let to = run.right_center() + Vec2::new(10.0, field.height() * 2.0);
+        fixture.frame(vec![moved(from), press(from)]).idle(1);
+        fixture.frame(vec![moved(to)]).frame(vec![release(to)]).settle();
+        fixture.type_text("0").key(Key::Enter, Modifiers::NONE).settle();
+        assert_eq!(value.get(), Some(120.0), "{policy:?}: typing replaces the digits from the press to the end");
+    }
+}
+
 /// A selecting drag follows the pointer back over its start and keeps its range on the release, which enters no click:
 /// a `select_on_focus` field keeps the dragged characters too.
 #[trial]
