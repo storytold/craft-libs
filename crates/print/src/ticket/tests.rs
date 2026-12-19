@@ -873,6 +873,27 @@ fn the_driver_dialog_opens_on_the_given_paper() {
     }
 }
 
+/// CodeRabbit on #9077: Windows can merge a paper and put another in its place while reporting
+/// success (`S_PT_CONFLICT_RESOLVED`). The seed counts as on the paper only when the merged
+/// ticket holds its size, either way round, and its orientation; a driver default that scales
+/// doesn't matter for the dialog.
+#[trial]
+fn a_seed_the_driver_moved_to_another_paper_is_not_on_the_paper_asked_for() {
+    let photo = crate::DialogPaper::new(PHOTO.0, PHOTO.1, false);
+    assert!(!seed_is_on(&validated_partial(Some(210_000), Some(297_000)), photo), "Windows put A4 in place of 10 x 15 cm");
+    let on_photo = validated_partial(Some(100_000), Some(150_000));
+    assert!(seed_is_on(&on_photo, photo));
+    assert!(seed_is_on(&on_photo, crate::DialogPaper::new(PHOTO.1, PHOTO.0, false)), "either way round");
+    assert!(!seed_is_on(&on_photo, crate::DialogPaper::new(PHOTO.0, PHOTO.1, true)), "the orientation was not kept");
+    // The custom size through the parameters it sets, as the seed merges it.
+    assert!(seed_is_on(&dialog_paper_xml(photo, true).unwrap(), photo));
+    assert!(!seed_is_on(&dialog_paper_xml(photo, false).unwrap(), photo), "no paper at all");
+    let scaled = on_photo.replace("psk:None", "psk:FitApplicationContentToPageImageableArea");
+    assert!(seed_is_on(&scaled, photo), "scaling is the job's to check, not the dialog's");
+    assert!(!seed_is_on("not a ticket", photo));
+    assert!(!seed_is_on(&on_photo, crate::DialogPaper::new(f64::NAN, 400.0, false)));
+}
+
 /// The paper to open on is merged last, over the job's options and its earlier settings, and
 /// neither of those names a paper or an orientation the driver could keep over it.
 #[trial]

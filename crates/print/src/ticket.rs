@@ -528,10 +528,37 @@ fn integer(document: &roxmltree::Document<'_>, node: roxmltree::Node<'_, '_>, ta
 /// refused whatever the request names (INV-5). The fallback is logged (INV-7).
 pub(crate) fn verify_ticket(xml: &str, paper: Option<(u32, u32)>, landscape: bool) -> Result<(u32, u32), Error> {
     let document = crate::xml::parse(xml).map_err(spool_error)?;
-    let feature = |name: &str| document.root_element().children().find(|n| n.has_tag_name((NS_PSF, "Feature")) && named(*n, name));
+    let size = verify_paper(&document, paper, landscape)?;
+    if let Some(scaling) = feature(&document, "PageScaling") {
+        // Microsoft's IPP class driver names its "None" in a namespace of its own.
+        if !scaling.children().any(|n| n.has_tag_name((NS_PSF, "Option")) && n.attribute("name").and_then(|v| v.rsplit(':').next()) == Some("None")) {
+            return Err(spool_error("the printer's driver would scale the sheets; nothing was sent"));
+        }
+    }
+    Ok(size)
+}
+
+/// Whether the driver's dialog seed `xml` is on `paper`: its size, either way round, and its
+/// orientation, checked as [`verify_ticket`] checks a job's. Windows may put another paper in
+/// place of the one merged and still report success (`S_PT_CONFLICT_RESOLVED`), so the seed
+/// tries its next way to the paper instead of opening the dialog on that one.
+#[cfg(any(windows, test))]
+pub(crate) fn seed_is_on(xml: &str, paper: crate::DialogPaper) -> bool {
+    let (Some(width), Some(height)) = (micrometres(paper.width), micrometres(paper.height)) else { return false };
+    crate::xml::parse(xml).is_ok_and(|document| verify_paper(&document, Some((width, height)), paper.landscape).is_ok())
+}
+
+/// The top-level Print Schema feature of this keyword name.
+fn feature<'a>(document: &'a roxmltree::Document<'a>, name: &str) -> Option<roxmltree::Node<'a, 'a>> {
+    document.root_element().children().find(|n| n.has_tag_name((NS_PSF, "Feature")) && named(*n, name))
+}
+
+/// The paper and orientation part of [`verify_ticket`].
+fn verify_paper(document: &roxmltree::Document<'_>, paper: Option<(u32, u32)>, landscape: bool) -> Result<(u32, u32), Error> {
+    let feature = |name: &str| feature(document, name);
     let media = feature("PageMediaSize").ok_or_else(|| spool_error("the printer's driver did not confirm the paper size; nothing was sent"))?;
-    let width = integer(&document, media, "ScoredProperty", "MediaSizeWidth").filter(|w| *w > 0);
-    let height = integer(&document, media, "ScoredProperty", "MediaSizeHeight").filter(|h| *h > 0);
+    let width = integer(document, media, "ScoredProperty", "MediaSizeWidth").filter(|w| *w > 0);
+    let height = integer(document, media, "ScoredProperty", "MediaSizeHeight").filter(|h| *h > 0);
     let without_a_size = spool_error("the printer's driver gave a paper without a size (a roll?); nothing was sent");
     let size = match (width, height, paper) {
         (Some(w), Some(h), _) => (w, h),
@@ -556,12 +583,6 @@ pub(crate) fn verify_ticket(xml: &str, paper: Option<(u32, u32)>, landscape: boo
     let orientation = feature("PageOrientation").and_then(|f| f.children().find(|n| n.has_tag_name((NS_PSF, "Option"))));
     if !orientation.is_some_and(|n| named(n, if landscape { "Landscape" } else { "Portrait" })) {
         return Err(spool_error("the printer's driver changed the orientation; nothing was sent"));
-    }
-    if let Some(scaling) = feature("PageScaling") {
-        // Microsoft's IPP class driver names its "None" in a namespace of its own.
-        if !scaling.children().any(|n| n.has_tag_name((NS_PSF, "Option")) && n.attribute("name").and_then(|v| v.rsplit(':').next()) == Some("None")) {
-            return Err(spool_error("the printer's driver would scale the sheets; nothing was sent"));
-        }
     }
     Ok(size)
 }

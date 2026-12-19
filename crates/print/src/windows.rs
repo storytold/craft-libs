@@ -398,6 +398,7 @@ fn chosen_settings(device: &PrinterDevice, job: &Job) -> Result<Option<PrintTick
 /// A driver that refuses the paper opens on the settings without it.
 pub(crate) fn settings_seed(job: &Job, printer: &str, paper: Option<crate::DialogPaper>) -> Result<crate::Seed, Error> {
     let device = select_device(PrinterDevice::all().map_err(spool_error)?, Some(printer), None)?;
+    let requested = paper;
     let paper = paper.map(|paper| dialog_paper(&device, paper)).transpose()?.unwrap_or_default();
     // Earlier settings the driver no longer reads (after a driver update, or restored from an
     // app's own copy) are left out, so the dialog still opens and can replace them.
@@ -416,7 +417,8 @@ pub(crate) fn settings_seed(job: &Job, printer: &str, paper: Option<crate::Dialo
     };
     let options = ticket::dialog_xml(job, grey)?;
     let unreadable = |e: &dyn std::fmt::Display| spool_error(format!("the printer driver's settings could not be read: {e}"));
-    let seed = |chosen: Option<PrintTicket>, paper: Vec<PrintTicket>| -> Result<rgb::DevMode, Error> {
+    // The DEVMODE to open the dialog on, and whether the merged ticket is on `requested`.
+    let seed = |chosen: Option<PrintTicket>, paper: Vec<PrintTicket>| -> Result<(rgb::DevMode, bool), Error> {
         let _provider = print_ticket_provider();
         let seed = {
             let mut builder = PrintTicketBuilder::new(&device).map_err(|e| unreadable(&e))?;
@@ -425,17 +427,20 @@ pub(crate) fn settings_seed(job: &Job, printer: &str, paper: Option<crate::Dialo
             }
             builder.build().map_err(|e| unreadable(&e))?
         };
+        let on_paper = requested.is_some_and(|requested| std::str::from_utf8(seed.get_xml()).is_ok_and(|xml| ticket::seed_is_on(xml, requested)));
         let bytes = seed.to_dev_mode(&device).map_err(|e| unreadable(&e))?;
         let whole = crate::whole_dev_mode(bytes).ok_or_else(|| unreadable(&"the driver's settings are shorter than they say"))?;
         let dev_mode = rgb::DevMode::from_bytes(whole).map_err(|e| unreadable(&e))?;
-        Ok(match job.output_color() {
+        let dev_mode = match job.output_color() {
             Some(color) => dev_mode::with_color(&dev_mode, color),
             None => dev_mode,
-        })
+        };
+        Ok((dev_mode, on_paper))
     };
     // Earlier settings the driver reads but then refuses to merge or convert back are left out
     // the same way, then each way to the paper the driver refuses, so the dialog still opens;
-    // an error with the job's own options alone is returned.
+    // an error with the job's own options alone is returned. A way to the paper the driver
+    // accepts but replaces with another paper counts as refused.
     let attempts = paper
         .iter()
         .map(Some)
@@ -445,7 +450,10 @@ pub(crate) fn settings_seed(job: &Job, printer: &str, paper: Option<crate::Dialo
     let mut failed = None;
     for (earlier, on) in attempts {
         match seed(chosen.clone().filter(|_| earlier), on.cloned().unwrap_or_default()) {
-            Ok(dev_mode) => {
+            Ok((_, false)) if on.is_some() => {
+                failed = Some(unreadable(&"the driver put another paper in place of the one to open on"));
+            }
+            Ok((dev_mode, _)) => {
                 if on.is_none() && !paper.is_empty() {
                     log::warn!("the printer's driver refused the paper to open its settings on; they open on its own paper");
                 }
