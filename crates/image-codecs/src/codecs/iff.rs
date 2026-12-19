@@ -158,7 +158,14 @@ pub(crate) fn decode_with_hame(b: &[u8], limits: &Limits, recover_hame: bool) ->
         }
     }
     let layout = if h.masking == 0 { ChannelLayout::Rgb } else { ChannelLayout::Rgba };
-    limits.check(h.width, h.height, layout, SampleType::U8)?;
+    // Reject oversized bitmaps before unpacking the planes. Only a confirmed
+    // trigger can justify checking a smaller output after reading the palettes.
+    let bitmap_limit = limits.check(h.width, h.height, layout, SampleType::U8);
+    if let Err(err) = &bitmap_limit
+        && !(recover_hame && hame::recovery_may_fit(b, &h, limits))
+    {
+        return Err(err.clone());
+    }
 
     // Palette: three bytes per colour; missing entries read as black.
     let cmap = chunks(b).find(|c| &c.id == b"CMAP").map(|c| c.data).filter(|p| !p.is_empty());
@@ -191,6 +198,7 @@ pub(crate) fn decode_with_hame(b: &[u8], limits: &Limits, recover_hame: bool) ->
     if recover_hame && let Some(screen) = hame::Screen::recognize(b, &h, cmap, &stored) {
         return screen.decode(b, &h, &stored, limits);
     }
+    bitmap_limit?;
 
     let mut out = Vec::new();
     out.try_reserve_exact(w.saturating_mul(hh).saturating_mul(layout.channels()))

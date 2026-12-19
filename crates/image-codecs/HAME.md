@@ -28,6 +28,12 @@ incomplete HAM-E picture. The explicit bitmap call returns all 402 screen
 pixels in their palette colors. It uses the same decoding limits and
 does not recover raw indices or change the file.
 
+Custom limits apply to the picture being returned. The packed planes
+also have to fit the allocation budget. For example, a 402 × 2 screen
+with one control line uses 416 bytes of plane data. Its 201 × 1 recovered
+picture fits a 603-byte RGB budget. Reading the full bitmap explicitly
+needs 2,412 bytes for its RGB pixels.
+
 ## Layout and interpretation
 
 - [Black Belt's technical announcement](https://groups.google.com/g/comp.sys.amiga/c/y0hUJpHRESo/m/Y2tawtsXaLwJ)

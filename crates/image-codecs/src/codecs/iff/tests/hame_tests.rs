@@ -181,6 +181,34 @@ fn truncated_and_oversized_carriers_fail_before_reconstruction() {
     let mut outside = b.clone();
     outside[4..8].copy_from_slice(&(body as u32 + 2).to_be_bytes());
     assert!(crate::decode(&outside).is_err());
-    let limits = Limits { max_alloc: 201 * 3, ..Limits::default() };
+    let limits = Limits { max_alloc: 201 * 3 - 1, ..Limits::default() };
     assert!(matches!(decode(&b, &limits), Err(CodecError::LimitExceeded(_))));
+}
+
+#[test]
+fn hame_checks_the_stored_planes_and_the_recovered_pixels_separately() {
+    for compressed in [false, true] {
+        let b = screen(&[control(0x14, 0), vec![1]], false, compressed);
+        let limits = Limits::new(201, 1, 201, 603);
+        let opts = crate::DecodeOptions { limits, ..Default::default() };
+        assert_eq!(crate::decode_with(&b, &opts).unwrap().dimensions(), (201, 1));
+        let bytes_only = Limits { max_alloc: 603, ..Limits::default() };
+        assert_eq!(decode(&b, &bytes_only).unwrap().dimensions(), (201, 1));
+        assert!(matches!(crate::decode_iff_bitmap(&b, &opts), Err(CodecError::LimitExceeded(_))));
+        for small in [Limits { max_width: 200, ..limits }, Limits { max_pixels: 200, ..limits }, Limits { max_alloc: 602, ..limits }] {
+            assert!(matches!(decode(&b, &small), Err(CodecError::LimitExceeded(_))));
+        }
+        let ordinary = screen(&[vec![1], vec![1]], false, compressed);
+        assert!(matches!(decode(&ordinary, &limits), Err(CodecError::LimitExceeded(_))));
+        let taller = screen(&[control(0x14, 0), vec![1], vec![1]], false, compressed);
+        let one_line = Limits { max_height: 1, ..Limits::default() };
+        assert!(matches!(decode(&taller, &one_line), Err(CodecError::LimitExceeded(_))));
+
+        // Four palette rows plus one picture row need 5 * 4 * 52 stored bytes.
+        let mut rows = vec![control(0x14, 0); 4];
+        rows.push(vec![1]);
+        let b = screen(&rows, false, compressed);
+        assert!(matches!(decode(&b, &Limits { max_alloc: 1039, ..limits }), Err(CodecError::LimitExceeded(_))));
+        assert_eq!(decode(&b, &Limits { max_alloc: 1040, ..limits }).unwrap().dimensions(), (201, 1));
+    }
 }

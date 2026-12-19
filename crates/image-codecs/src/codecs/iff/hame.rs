@@ -34,6 +34,12 @@ fn candidate(h: &Header) -> bool {
     !h.chunky && h.planes == 4 && h.masking == 0 && h.width >= 400 && h.width.is_multiple_of(2)
 }
 
+// At most four palette lines per field and two fields. Check the smallest
+// possible image before probing the first row. decode checks the exact size.
+pub(super) fn recovery_may_fit(bytes: &[u8], h: &Header, limits: &Limits) -> bool {
+    candidate(h) && limits.check(h.width / 2, h.height.saturating_sub(8).max(1), ChannelLayout::Rgb, SampleType::U8).is_ok() && is_iff_hame(bytes)
+}
+
 // The normal HIRES and HIRESLACE keys from graphics/modeid.h, with the
 // default, NTSC or PAL monitor. SUPER and dual playfield also set bit 15.
 fn supported_viewport(mode: u32) -> bool {
