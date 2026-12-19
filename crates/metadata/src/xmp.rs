@@ -1072,7 +1072,8 @@ pub fn parse_xmp_with(s: &str, extra: &[XmpNamespace]) -> Result<XmpData, XmpErr
 
 /// The typed [`Metadata`] the flattened `props` and structured `values` of a packet state.
 fn project(props: &BTreeMap<String, Vec<String>>, values: &BTreeMap<String, XmpValue>) -> Metadata {
-    let first = |k: &str| props.get(k).and_then(|v| v.first()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    // The first non-blank value: a blank repeat of a property doesn't hide a later one.
+    let first = |k: &str| props.get(k).and_then(|v| v.iter().map(|s| s.trim()).find(|s| !s.is_empty())).map(str::to_string);
     let num = |k: &str| first(k).and_then(|s| parse_number(&s));
     let mut m = Metadata {
         make: first("tiff:Make"),
