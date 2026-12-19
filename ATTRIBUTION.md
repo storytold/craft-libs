@@ -1,5 +1,11 @@
 # Attribution
 
+## Macintosh PICT drawing example
+
+The tests in `crates/metafile/examples/pict_to_svg.rs` construct an
+original clipped curve and a two-pixel bitmap from coordinates and RGBA
+values. Craft contributors, MIT OR Apache-2.0. No external files.
+
 ## Vendored bzip2 decoder
 
 `vendor/bzip2-rs` contains the production Rust modules and licence texts of
