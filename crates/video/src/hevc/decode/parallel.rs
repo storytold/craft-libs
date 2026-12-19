@@ -19,7 +19,7 @@
 //! completes even if no helper ever starts.
 
 use crate::hevc::decode::cabac::Contexts;
-use crate::hevc::decode::decoder::Shared;
+use crate::hevc::decode::decoder::{Outcome, Shared};
 use crate::hevc::decode::error::Error;
 use crate::hevc::decode::filter::StageDeblock;
 use crate::hevc::decode::parallel_scratch::{Reservation, ScratchBudget};
@@ -282,9 +282,12 @@ pub struct Job<S> {
     pending: Mutex<Vec<(usize, Option<PicState<S>>)>>,
     /// Windows to re-use.
     free: Mutex<Vec<PicState<S>>>,
-    error: Mutex<Option<Error>>,
+    /// The error the picture reports so far, and where it happened ([`keep_first`]).
+    error: Mutex<Option<(At, Error)>>,
     panicked: AtomicBool,
     shared: Arc<Shared>,
+    /// Where the picture's error goes when it is finished.
+    outcome: Outcome,
     // Drop only after all the windows and edges owned by this job.
     scratch: Mutex<Reservation>,
 }
@@ -293,14 +296,14 @@ impl<S: Sample> Job<S> {
     /// Decode the picture of `pic` (slices registered with [`crate::hevc::decode::slicedec::prepare_slices`])
     /// in the units of `plan`, on this thread and up to `helpers` threads of the current rayon
     /// pool. Returns once this thread finds no unit left to decode (the picture may still be
-    /// finishing on another thread).
+    /// finishing on another thread); the thread that finishes it reports to `outcome`.
     pub(super) fn run(
         mut pic: PicState<S>,
         slices: Vec<SliceJob>,
         metas: Vec<Option<SliceMeta>>,
         plan: Plan,
         helpers: usize,
-        shared: Arc<Shared>,
+        (shared, outcome): (Arc<Shared>, Outcome),
         (sizes, scratch): (WindowSizes, Reservation),
     ) {
         let rows = pic.hctb;
@@ -339,6 +342,7 @@ impl<S: Sample> Job<S> {
             error: Mutex::new(None),
             panicked: AtomicBool::new(false),
             shared,
+            outcome,
             scratch: Mutex::new(scratch),
         });
         // Tiles are independent: start the helpers now. A WPP row starts one once its second CTB
@@ -363,25 +367,25 @@ impl<S: Sample> Job<S> {
         let result = catch_unwind(AssertUnwindSafe(|| {
             for (job, &meta) in self.slices.iter().zip(&self.metas) {
                 let Some(&ts) = self.layout.rs_to_ts.get(job.sh.segment_address as usize) else {
-                    self.fail(Error::Invalid("slice segment address out of range".into()));
+                    self.fail(hooks.row.get(), false, Error::Invalid("slice segment address out of range".into()));
                     continue;
                 };
                 // the window only moves forward: a segment in an earlier row cannot be decoded
                 if ts as usize / (self.layout.width_ctbs as usize).max(1) < hooks.row.get() {
-                    self.fail(Error::Invalid("slice segment address before the rows already decoded".into()));
+                    self.fail(hooks.row.get(), false, Error::Invalid("slice segment address before the rows already decoded".into()));
                     continue;
                 }
                 let start = Start::At { pos: job.sh.data_offset, ts };
                 let mode = Mode::Unit { end_ts: npic, hooks: Some(&hooks) };
                 if let Err(e) = SliceDecoder::decode_unit(&mut win, job, meta, start, mode) {
-                    self.fail(e);
+                    self.fail(hooks.row.get(), false, e);
                 }
             }
         }));
         let row = hooks.row.get();
         if result.is_err() {
             self.panicked.store(true, Ordering::Relaxed);
-            self.fail(Error::Invalid("internal error while decoding a picture".into()));
+            self.fail(row, false, Error::Invalid("internal error while decoding a picture".into()));
             // the rows not handed over yet count as done (unfiltered: the picture is grey)
             for r in row..self.plan.units.len() {
                 self.finish_unit(r, None);
@@ -415,7 +419,7 @@ impl<S: Sample> Job<S> {
             let ok = catch_unwind(AssertUnwindSafe(|| crate::hevc::decode::filter::deblock_unit(&mut win, r, r + 1)));
             if ok.is_err() {
                 job.panicked.store(true, Ordering::Relaxed);
-                job.fail(Error::Invalid("internal error while filtering a picture".into()));
+                job.fail(r, true, Error::Invalid("internal error while filtering a picture".into()));
             }
             job.finish_unit(r, Some(win));
         });
@@ -473,13 +477,13 @@ impl<S: Sample> Job<S> {
                 Ok(Run::Parked) => continue,
                 Ok(Run::Done(c)) => {
                     if let Some(e) = c.err {
-                        self.fail(e);
+                        self.fail(u, false, e);
                     }
                     Some(c.win)
                 }
                 Err(_) => {
                     self.panicked.store(true, Ordering::Relaxed);
-                    self.fail(Error::Invalid("internal error while decoding a picture".into()));
+                    self.fail(u, false, Error::Invalid("internal error while decoding a picture".into()));
                     None
                 }
             };
@@ -586,8 +590,9 @@ impl<S: Sample> Job<S> {
         w
     }
 
-    fn fail(&self, e: Error) {
-        lock(&self.error).get_or_insert(e);
+    /// Unit `unit` failed with `e`, in decoding it or (`filtering`) in filtering it.
+    fn fail(&self, unit: usize, filtering: bool, e: Error) {
+        keep_first(&mut lock(&self.error), (unit, filtering), e);
     }
 
     /// Copy decoded windows into the stage and run the filters, unless another thread is doing
@@ -618,7 +623,7 @@ impl<S: Sample> Job<S> {
                 }));
                 if ok.is_err() {
                     self.panicked.store(true, Ordering::Relaxed);
-                    self.fail(Error::Invalid("internal error while filtering a picture".into()));
+                    self.fail(u, true, Error::Invalid("internal error while filtering a picture".into()));
                 }
             }
             if let Some(w) = win {
@@ -634,7 +639,7 @@ impl<S: Sample> Job<S> {
         let ok = catch_unwind(AssertUnwindSafe(|| crate::hevc::decode::filter::finish(&mut stage.pic)));
         if ok.is_err() {
             self.panicked.store(true, Ordering::Relaxed);
-            self.fail(Error::Invalid("internal error while filtering a picture".into()));
+            self.fail(self.plan.units.len(), true, Error::Invalid("internal error while filtering a picture".into()));
         }
         if self.panicked.load(Ordering::Relaxed) {
             // make sure readers never block on this frame
@@ -646,8 +651,21 @@ impl<S: Sample> Job<S> {
                 scratch.put_bufs(w.take_bufs());
             }
         }
-        let err = lock(&self.error).take();
-        self.shared.report(Some(&stage.pic), err, true);
+        let err = lock(&self.error).take().map(|(_, e)| e);
+        self.shared.report(Some(&stage.pic), err, true, &self.outcome);
+    }
+}
+
+/// Where an error of a picture decoded in units happened: the unit (a CTB row or a tile), and
+/// whether in filtering it rather than in decoding it.
+type At = (usize, bool);
+
+/// Keep `e`, found at `at`, unless an error found before it in [`At`] order is kept: of several
+/// errors the picture reports that of its first unit, decoding before filtering, so which one
+/// does not depend on which thread fails first.
+fn keep_first(kept: &mut Option<(At, Error)>, at: At, e: Error) {
+    if kept.as_ref().is_none_or(|(k, _)| at < *k) {
+        *kept = Some((at, e));
     }
 }
 
@@ -964,6 +982,23 @@ mod plan_tests {
         // three rows signalled for a four-row picture, or none at all
         assert_eq!(assign(&[(0, vec![0, 10, 20])]), None);
         assert_eq!(assign(&[(0, vec![0])]), None);
+    }
+
+    #[test]
+    fn a_picture_reports_the_error_of_its_first_unit_whichever_thread_fails_first() {
+        let errors = [((2, false), "unit 2"), ((0, true), "filtering unit 0"), ((1, false), "unit 1"), ((0, false), "unit 0")];
+        // every order the threads can fail in
+        for order in (0..4 * 4 * 4 * 4).map(|n| [n % 4, n / 4 % 4, n / 16 % 4, n / 64]) {
+            if (0..4).any(|i| !order.contains(&i)) {
+                continue;
+            }
+            let mut kept = None;
+            for i in order {
+                let (at, m) = errors[i];
+                keep_first(&mut kept, at, Error::Invalid(m.into()));
+            }
+            assert!(matches!(&kept, Some((_, Error::Invalid(m))) if m == "unit 0"), "{order:?}");
+        }
     }
 
     #[test]
