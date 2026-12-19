@@ -866,6 +866,25 @@ impl<'r> Builder<'r> {
         self.start_para().push_text(&s, &f);
     }
 
+    /// A `<textarea>`'s initial text (`t`, decoded, its leading newline already dropped): kept as
+    /// text, as a browser shows it, with its spaces as written and each newline a line break as
+    /// `<br>` makes one, so a form's saved text survives import (wordcraft#7804).
+    pub(super) fn textarea(&mut self, t: &str) {
+        if self.in_head() {
+            return;
+        }
+        for (i, line) in t.split('\n').enumerate() {
+            if i > 0 {
+                self.start_special("br", &[]);
+            }
+            if !line.is_empty() {
+                self.note_edge(true);
+                let f = self.fmt();
+                self.start_para().push_text(line, &f);
+            }
+        }
+    }
+
     /// Record whether text about to be added keeps its white space (see `pre_lead`).
     fn note_edge(&mut self, preserved: bool) {
         if self.para.as_ref().is_none_or(|p| p.inlines.is_empty()) {

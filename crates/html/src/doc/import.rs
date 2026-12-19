@@ -57,7 +57,16 @@ pub(super) fn parse_in(s: &str, images: ImageLoader, page: bool) -> Flow {
                     }
                     continue;
                 }
-                if matches!(name.as_str(), "script" | "style" | "noscript" | "template" | "textarea") && !self_close {
+                if name == "textarea" && !self_close {
+                    // Escapable raw text: no tags inside, character references decoded, and one
+                    // newline right after the start tag dropped.
+                    let from = lx.pos();
+                    let to = lx.skip_past_end_tag(&name);
+                    let text = crate::unescape(s.get(from..to).unwrap_or(""));
+                    b.textarea(text.strip_prefix('\n').unwrap_or(&text));
+                    continue;
+                }
+                if matches!(name.as_str(), "script" | "style" | "noscript" | "template") && !self_close {
                     let from = lx.pos();
                     let to = lx.skip_past_end_tag(&name);
                     if name == "style" {
