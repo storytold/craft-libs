@@ -169,6 +169,32 @@ pub(crate) fn sanitize(bytes: &[u8], cap: usize) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Extracts the first plain `Exif` (with its 4-byte TIFF header offset applied) and `xml ` (XMP)
+/// boxes from a JPEG XL container whose `brob` boxes have already been sanitized.
+pub(crate) fn extract_exif_xmp(bytes: &[u8]) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+    if !bytes.starts_with(SIGNATURE) {
+        return (None, None);
+    }
+    let mut exif = None;
+    let mut xmp = None;
+    for span in Boxes::new(bytes) {
+        let kind = span.kind(bytes);
+        if exif.is_none() && kind == b"Exif" {
+            let payload = span.payload(bytes);
+            if let Some((head, body)) = payload.split_first_chunk::<4>() {
+                let offset = u32::from_be_bytes(*head) as usize;
+                exif = body.get(offset..).map(ToOwned::to_owned);
+            }
+        } else if xmp.is_none() && kind == b"xml " {
+            xmp = Some(span.payload(bytes).to_vec());
+        }
+        if exif.is_some() && xmp.is_some() {
+            break;
+        }
+    }
+    (exif, xmp)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

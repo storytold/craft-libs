@@ -118,8 +118,8 @@ fn associated_alpha_is_unpremultiplied_before_color_conversion() {
 
 #[test]
 fn decoder_enforces_input_and_pixel_limits() {
-    let samples = [10_u8, 20, 30];
-    let image = ImageRef { width: 1, height: 1, layout: Layout::Rgb, samples: Samples::U8(&samples) };
+    let samples = [10_u8, 20, 30, 40, 50, 60, 70, 80, 90];
+    let image = ImageRef { width: 1, height: 3, layout: Layout::Rgb, samples: Samples::U8(&samples) };
     let encoded = encode(&image, EncodeOptions { lossless: true, ..EncodeOptions::default() }, &Metadata::default());
     assert!(encoded.is_ok(), "valid image should encode: {encoded:?}");
     let Ok(encoded) = encoded else { return };
@@ -127,7 +127,9 @@ fn decoder_enforces_input_and_pixel_limits() {
     let input_limit = DecodeLimits { max_input_bytes: encoded.len() - 1, ..DecodeLimits::default() };
     assert!(matches!(decode(&encoded, input_limit), Err(craft_jxl::Error::LimitExceeded(_))));
     let pixel_limit = DecodeLimits { max_pixels: 0, ..DecodeLimits::default() };
-    assert!(matches!(decode(&encoded, pixel_limit), Err(craft_jxl::Error::PixelLimitExceeded { width: 1, height: 1, max_pixels: 0 })));
+    assert!(matches!(decode(&encoded, pixel_limit), Err(craft_jxl::Error::PixelLimitExceeded { width: 1, height: 3, max_pixels: 0 })));
+    let alloc_limit = DecodeLimits { max_tracked_bytes: Some(0), ..DecodeLimits::default() };
+    assert!(matches!(decode(&encoded, alloc_limit), Err(craft_jxl::Error::LimitExceeded(_))));
 }
 
 #[test]
@@ -450,4 +452,86 @@ fn a_brotli_bomb_costs_the_metadata_not_the_decode() {
 fn a_small_brotli_xmp_box_still_comes_through() {
     let decoded = decode(&container_with_brob(b"xml ", &BROTLI_XMP), DecodeLimits::default()).unwrap();
     assert_eq!(decoded.metadata.xmp.as_deref(), Some(&b"<x:xmpmeta/>"[..]));
+}
+
+#[test]
+#[ignore = "needs real .jxl file: set LC_DECODE_TEST_DIR"]
+fn parity_against_jxl_oxide_srgb8() {
+    let dir = std::env::var("LC_DECODE_TEST_DIR").expect("set LC_DECODE_TEST_DIR");
+    let to_srgb8 = |v: f32| -> u8 {
+        let c = v.clamp(0.0, 1.0);
+        let s = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+        (s * 255.0).round() as u8
+    };
+    let mut entries: Vec<_> = std::fs::read_dir(&dir)
+        .expect("read dir")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("jxl")))
+        .collect();
+    entries.sort();
+    assert!(!entries.is_empty(), "no .jxl files found in {dir}");
+    for path in entries {
+        let bytes = std::fs::read(&path).expect("read jxl");
+        let got = decode_with_color(&bytes, DecodeLimits::default(), OutputColor::LinearRec2020).expect("craft_jxl decode");
+        let color_channels = match got.layout {
+            Layout::Rgb | Layout::Rgba => 3,
+            Layout::Gray | Layout::GrayAlpha => 1,
+        };
+
+        let mut oxide = jxl_oxide::JxlImage::builder().read(bytes.as_slice()).expect("oxide read");
+        if got.pixels_linear_rec2020 {
+            oxide.request_color_encoding(jxl_oxide::color::EnumColourEncoding {
+                colour_space: if color_channels == 1 { jxl_oxide::color::ColourSpace::Grey } else { jxl_oxide::color::ColourSpace::Rgb },
+                white_point: jxl_oxide::color::WhitePoint::D65,
+                primaries: if got.xyb_encoded { jxl_oxide::color::Primaries::Srgb } else { jxl_oxide::color::Primaries::Bt2100 },
+                tf: jxl_oxide::color::TransferFunction::Linear,
+                rendering_intent: jxl_oxide::color::RenderingIntent::Relative,
+            });
+        }
+        let frame = oxide.render_frame(0).expect("oxide render");
+        let buf = frame.image_all_channels();
+        assert_eq!((got.width as usize, got.height as usize), (buf.width(), buf.height()));
+        let oxide_ch = buf.channels();
+        let got_ch = got.layout.channels();
+        assert!(oxide_ch >= color_channels);
+        assert_eq!(got.pixels.len(), buf.width() * buf.height() * got_ch);
+        let mut max_diff = 0u8;
+        let mut sum_diff = 0u64;
+        let mut count = 0u64;
+        for (gp, op) in got.pixels.chunks_exact(got_ch).zip(buf.buf().chunks_exact(oxide_ch)) {
+            let mut o_px = [op[0], if color_channels == 3 { op[1] } else { op[0] }, if color_channels == 3 { op[2] } else { op[0] }];
+            if got.pixels_linear_rec2020 && got.xyb_encoded && color_channels == 3 {
+                let [r, g, b] = o_px;
+                o_px = [
+                    0.627_403_9 * r + 0.329_283_04 * g + 0.043_313_067 * b,
+                    0.069_097_29 * r + 0.919_540_4 * g + 0.011_362_316 * b,
+                    0.016_391_44 * r + 0.088_013_31 * g + 0.895_595_25 * b,
+                ];
+            }
+            for c in 0..color_channels {
+                let a = if got.pixels_linear_rec2020 { to_srgb8(gp[c]) } else { (gp[c].clamp(0.0, 1.0) * 255.0).round() as u8 };
+                let b = if got.pixels_linear_rec2020 { to_srgb8(o_px[c]) } else { (o_px[c].clamp(0.0, 1.0) * 255.0).round() as u8 };
+                let d = a.abs_diff(b);
+                if d > max_diff {
+                    max_diff = d;
+                }
+                sum_diff += u64::from(d);
+                count += 1;
+            }
+        }
+        let mean_diff = sum_diff as f64 / count as f64;
+        println!(
+            "PARITY {}: {}x{} xyb={} has_icc={} ori={} exif={} xmp={} max_srgb8_diff={max_diff} mean_srgb8_diff={mean_diff:.4}",
+            path.file_name().unwrap().to_string_lossy(),
+            got.width,
+            got.height,
+            got.xyb_encoded,
+            got.metadata.icc.is_some(),
+            got.source_orientation,
+            got.metadata.exif.is_some(),
+            got.metadata.xmp.is_some(),
+        );
+        assert!(mean_diff < 1.0, "mean sRGB8 diff too large: {mean_diff}");
+    }
 }

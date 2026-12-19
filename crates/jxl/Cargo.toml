@@ -12,18 +12,20 @@ workspace = true
 
 [features]
 default = ["decode", "encode"]
-decode = ["dep:jxl-oxide", "dep:brotli-decompressor"]
+decode = ["dep:jxl", "dep:brotli-decompressor", "dep:bytemuck"]
 encode = ["dep:jixel", "dep:craft-color"]
 
 [dependencies]
+bytemuck = { workspace = true, optional = true }
 craft-color = { workspace = true, optional = true }
-jxl-oxide = { workspace = true, optional = true }
-# Bounds the Brotli-compressed metadata boxes before jxl-oxide inflates them (see brob.rs).
+jxl = { workspace = true, optional = true }
+# Bounds the Brotli-compressed metadata boxes before parsing them (see brob.rs).
 brotli-decompressor = { version = "5", optional = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 craft-cms = { workspace = true }
+jxl-oxide = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 jixel = { workspace = true, optional = true }

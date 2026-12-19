@@ -3,9 +3,8 @@
 #![warn(missing_docs)]
 //! JPEG XL image decoding and encoding.
 //!
-//! Decoding incrementally feeds the input, checks image dimensions before loading remaining
-//! frames, and applies a tracked-allocation budget. The allocation tracker covers allocations
-//! made through `jxl-oxide`; it cannot account for every allocation inside a decoder dependency.
+//! Decoding uses the pure-Rust `jxl` (`libjxl/jxl-rs`) decoder on the calling thread, checks image
+//! dimensions before allocating frame pixel buffers, and bounds Brotli-compressed metadata boxes.
 //! The first image frame is returned, with orientation already applied to its pixels.
 
 #[cfg(feature = "decode")]
@@ -31,11 +30,10 @@ pub enum Layout {
 /// Color encoding requested for rendered pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OutputColor {
-    /// Use `jxl-oxide`'s default rendering target and report its rendered profile.
+    /// Use the decoder's default rendering target and report its rendered profile.
     #[default]
     DecoderDefault,
-    /// For files with enum color encoding, render linear Rec. 2020. XYB files render to linear
-    /// sRGB first and are converted to Rec. 2020 to avoid a `jxl-oxide` wide-gamut XYB issue.
+    /// For files with enum color encoding, render linear Rec. 2020.
     /// Files with an embedded ICC profile remain rendered in that profile's space; the source
     /// ICC is returned in [`Metadata::icc`] because this crate does not bundle an ICC CMS.
     LinearRec2020,
@@ -166,8 +164,9 @@ pub struct Decoded {
 pub struct DecodeLimits {
     /// Largest accepted pixel count. Defaults to 1 gigapixel.
     pub max_pixels: u64,
-    /// Maximum allocation budget passed to `jxl-oxide`'s tracked allocator. `None` scales the
-    /// budget from `max_pixels` and preserves fixed decoder overhead for small images.
+    /// Optional allocation budget hint retained for API compatibility. `jxl` does not expose a
+    /// custom allocator hook, so bounds are enforced via `max_pixels`, `sample_limit`, and
+    /// `try_reserve_exact`.
     pub max_tracked_bytes: Option<u64>,
     /// Largest compressed input size. Defaults to `usize::MAX`.
     pub max_input_bytes: usize,
