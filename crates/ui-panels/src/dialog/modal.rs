@@ -260,6 +260,17 @@ impl<'a> Dialog<'a> {
         })
     }
 
+    /// Whether the press that closes a menu opened elsewhere also reaches the dialog when it lands on it, so one click
+    /// on its button does both. Off by default: the press then only closes the menu. For a modeless dialog that offers
+    /// itself while the user works in the window's menus; a menu opened from inside the dialog takes its press as ever.
+    #[must_use]
+    pub fn takes_press_under_menu(self, on: bool) -> Self {
+        self.overlay(|mut overlay| {
+            overlay.dismiss = overlay.dismiss.press_under_menu(on);
+            overlay
+        })
+    }
+
     /// How much of the dialog stays inside the window when the user moves it by its title band: the whole dialog
     /// ([`DragBounds::Inside`], the default), or only a strip of its title ([`DragBounds::TitleVisible`]), so a dialog
     /// that previews its change in the document behind it moves mostly aside and is taken back by its title.

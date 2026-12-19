@@ -3203,7 +3203,7 @@ The ghost layer's content (8.4, 8.5): the running drag's preview beside the poin
 Chapter 15: the `Overlay` data, its presets, popup handles, `OverlayUi` and the overlay host.
 
 - `craft_ui::contract::overlay::Anchor`: `pub enum Anchor { Rect(Rect), Response, Point(Pos2), Pointer, Corner(Rect, Align2), Parent, Panel }`. Where an overlay hangs from.
-- `craft_ui::contract::overlay::Dismiss`: `pub struct Dismiss { pub outside: Outside, pub enter: bool, pub focus_left: bool, pub opener_escape: OpenerEscape, pub unfocused_escape: UnfocusedEscape, pub on_activate: bool, pub anchor_gone: bool, pub commands: bool, pub modal: bool, pub timeout: Option<f32> }`. When a layer closes by itself.
+- `craft_ui::contract::overlay::Dismiss`: `pub struct Dismiss { pub outside: Outside, pub enter: bool, pub focus_left: bool, pub opener_escape: OpenerEscape, pub unfocused_escape: UnfocusedEscape, pub on_activate: bool, pub anchor_gone: bool, pub opener_out_of_view: bool, pub commands: bool, pub modal: bool, pub timeout: Option<f32>, pub press_under_menu: bool }`. When a layer closes by itself.
   - `pub const fn new() -> Self`. An outside press or a command closes; nothing else does.
   - `pub const fn outside(mut self, outside: Outside) -> Self`. Sets what an outside press does.
   - `pub const fn enter(mut self, on: bool) -> Self`. Closes on an untaken Enter.
@@ -3213,6 +3213,7 @@ Chapter 15: the `Overlay` data, its presets, popup handles, `OverlayUi` and the 
   - `pub const fn on_activate(mut self, on: bool) -> Self`. Closes when a component inside is activated, except an opener toggling its popup.
   - `pub const fn commands(mut self, on: bool) -> Self`. Closes when a key, a native menu pick or the palette runs a command from outside it; off for a layer its host opens and closes, as a dock panel's flyout.
   - `pub const fn modal(mut self, on: bool) -> Self`. Closes when a modal layer opens above it; off, it stays open under the modal ([`Dismiss::modal`]).
+  - `pub const fn press_under_menu(mut self, on: bool) -> Self`. Lets the primary press that closes a menu opened elsewhere also reach the layer when it lands on it ([`Dismiss::press_under_menu`]).
   - `pub const fn timeout(mut self, seconds: Option<f32>) -> Self`. Closes after `seconds`.
 - `craft_ui::contract::overlay::DragBounds`: `pub enum DragBounds { Inside, TitleVisible }`. How much of a floating layer stays inside the window: the whole layer (`Inside`, the default) or a strip of its title.
 - `craft_ui::contract::overlay::FloatPlace`: `pub struct FloatPlace { pub pos: Option<Pos2>, pub corner: Align2, pub top: Option<f32> }`. Where a floating layer sits.

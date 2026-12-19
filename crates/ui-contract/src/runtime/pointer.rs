@@ -1189,7 +1189,7 @@ pub(crate) fn end_pass(ctx: &Context) {
 /// The topmost layer under `at` in `viewport`, as egui's `layer_id_at` answers it in that viewport's pass: from egui's
 /// memory where it reads `viewport`'s areas (the window whose pass runs, else the main window), else from the layers
 /// the viewport's last finished pass left ([`end_pass`]).
-fn layer_at_in(ctx: &Context, viewport: ViewportId, at: Pos2) -> Option<Layer> {
+pub(crate) fn layer_at_in(ctx: &Context, viewport: ViewportId, at: Pos2) -> Option<Layer> {
     if viewport == ctx.viewport_id() {
         return areas::layer_at(ctx, at);
     }
