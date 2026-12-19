@@ -1828,7 +1828,7 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
         let (closing, rest): (Vec<_>, Vec<_>) = host.into_iter().partition(|row| rank(row) < 2);
         group.extend(closing);
         group.sort_by_key(rank);
-        if !rest.is_empty() {
+        if !group.is_empty() && !rest.is_empty() {
             group.push(PanelRow::Separator);
         }
         group.extend(rest);
@@ -1836,7 +1836,7 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
         return (rows, hosted);
     }
     rows.extend(host);
-    if hosted {
+    if hosted && !group.is_empty() {
         rows.push(PanelRow::Separator);
     }
     rows.extend(group);
@@ -1849,7 +1849,10 @@ fn panel_menu_rows<P: Clone + Eq + Hash>(
 /// and those two.
 fn dock_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &dyn DockPanels<P>, words: &MenuWords, panel: &P) -> Vec<PanelRow> {
     let config = scene.config;
-    let shows = |command: DockCommands| panels.show_dock_menu_command(panel, command);
+    let close_only = panels.dock_menu_close_only(panel);
+    let shows = |command: DockCommands| {
+        (!close_only || matches!(command, DockCommands::ClosePanel | DockCommands::CloseGroup)) && panels.show_dock_menu_command(panel, command)
+    };
     // Each dock row is keyed `<menu key>.<part>` under the group's panel-menu key.
     let command = |command: DockCommands| PanelRow::keyed(dock_row_part(command), PanelRow::Command(CommandRef::from(command)));
     let floating = matches!(scene.layout.place(panel), Some(PanelPlace::Floating { .. }));
@@ -1920,14 +1923,16 @@ fn panel_tab_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &mut 
             rows.push(command(DockCommands::CloseGroup));
         }
     }
-    if config.group_order_items {
-        rows.push(command(DockCommands::ToggleMinimized));
+    if !panels.dock_menu_close_only(panel) {
+        if config.group_order_items {
+            rows.push(command(DockCommands::ToggleMinimized));
+        }
+        if !rows.is_empty() {
+            rows.push(PanelRow::Separator);
+        }
+        rows.push(command(DockCommands::CollapseToIcons));
+        rows.push(auto_collapse_row(words, scene.auto_collapse));
     }
-    if !rows.is_empty() {
-        rows.push(PanelRow::Separator);
-    }
-    rows.push(command(DockCommands::CollapseToIcons));
-    rows.push(auto_collapse_row(words, scene.auto_collapse));
     rows.extend(panels.tab_rows(panel));
     rows
 }
@@ -2239,7 +2244,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 .zones(scene.config.zone_rule())
                 .movable(scene.permissions(shown).movable)
                 .tab_menu(tab.clone())
-                .panel_menu_shown(*hosted || scene.config.panel_menu_always)
+                .panel_menu_shown(*menu && (*hosted || scene.config.panel_menu_always))
                 .panel_menu_icon(scene.config.panel_menu_icon.clone())
                 .panel_menu_glyphs(scene.config.panel_menu_glyphs)
                 .tab_look(scene.config.tab_look)

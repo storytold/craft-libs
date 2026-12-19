@@ -196,6 +196,53 @@ fn a_dock_first_panel_menu_lists_the_hosts_closing_row_first() {
     assert!(close < undock && undock < host, "the host's closing row, the dock's rows, then the host's others: {close} {undock} {host}");
 }
 
+struct PanelMenuWithCloseOnly;
+
+impl DockPanels<usize> for PanelMenuWithCloseOnly {
+    fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn panel_rows(&mut self, _: &usize) -> Vec<PanelRow> {
+        vec![PanelRow::Submenu("Panel commands".into(), Vec::new())]
+    }
+
+    fn dock_menu_close_only(&self, panel: &usize) -> bool {
+        *panel == 0
+    }
+}
+
+#[trial]
+fn a_single_panel_can_keep_only_the_dock_closing_rows() {
+    use craft_ui::docking::DockMenuOrder;
+    let menu_rows = |active, config: DockConfig| {
+        let root = Node::tabs(vec![0usize, 1], active);
+        let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+        let specs = Tracked::new(Specs);
+        let mut fixture = Fixture::new(move |ui| {
+            DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut PanelMenuWithCloseOnly, config.clone()).show(ui);
+        });
+        fixture.room(Vec2::new(800.0, 600.0)).settle();
+        let opener = fixture.by_label("Panel Menu").expect("the panel menu button");
+        fixture.click(&opener).idle(2);
+        let mut rows: Vec<_> =
+            [Role::MENU_ITEM, Role::MENU_ITEM_CHECK_BOX, Role::MENU_ITEM_RADIO].into_iter().flat_map(|role| fixture.by_role(role)).collect();
+        rows.sort_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
+        let menu_top = fixture.by_role(Role::MENU).first().expect("the open panel menu").rect.top();
+        let first_row_offset = rows.first().expect("the first menu row").rect.top() - menu_top;
+        (rows.into_iter().filter_map(|row| fixture.tree().name_of(row.node).map(str::to_owned)).collect::<Vec<_>>(), first_row_offset)
+    };
+    let config = DockConfig::default().close_others_item(true).maximize_item(true).group_order_items(true);
+    assert_eq!(menu_rows(0, config.clone()).0, ["Panel commands", "Close", "Close Tab Group"]);
+    let (other, _) = menu_rows(1, config.clone());
+    assert!(other.iter().any(|row| row == "Float"), "the other panel keeps its dock rows");
+
+    let config = config.close_menu_items(false);
+    let (host_first, host_first_offset) = menu_rows(0, config.clone());
+    let (dock_first, dock_first_offset) = menu_rows(0, config.menu_order(DockMenuOrder::DockFirst));
+    assert_eq!(host_first, ["Panel commands"]);
+    assert_eq!(dock_first, host_first);
+    assert_eq!(dock_first_offset, host_first_offset, "an empty dock section adds no divider above the host row");
+}
+
 /// A host whose panel 0 keeps only the dock's closing rows after its own row, a submenu named Host Rows; its other
 /// panels keep every dock row.
 struct ClosingRowsOnly;
@@ -767,4 +814,48 @@ fn a_hidden_row_leaves_the_panel_menu_until_show_all_menu_items_runs() {
     fixture.click(&button).idle(2);
     assert!(menu_row(&fixture, "Secret Row").is_none(), "the next opening hides the row again");
     assert!(menu_row(&fixture, "Show All Menu Items").is_some(), "and ends with Show All Menu Items again");
+}
+
+/// Panel zero has no host rows and keeps only the dock's closing commands.
+struct EmptyClosingMenu;
+
+impl DockPanels<usize> for EmptyClosingMenu {
+    fn body(&mut self, _: &usize, _: &mut Ui, _: &mut BodyCx<'_>) {}
+
+    fn dock_menu_close_only(&self, panel: &usize) -> bool {
+        *panel == 0
+    }
+}
+
+#[trial]
+fn an_empty_closing_menu_has_no_button_or_context_popup() {
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.5), Node::tabs(vec![0usize, 1], 0), Node::tabs(vec![2, 3], 0));
+    let mut workspace = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+    let specs = Tracked::new(Specs);
+    let config = DockConfig::default().close_menu_items(false).panel_menu_always(true).tab_context_menu(true);
+    let mut fixture = Fixture::new(move |ui| {
+        DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut EmptyClosingMenu, config.clone()).show(ui);
+    });
+    fixture.room(Vec2::new(1200.0, 600.0)).settle();
+    let buttons: Vec<_> =
+        fixture.by_role(Role::BUTTON).into_iter().filter(|button| fixture.tree().name_of(button.node) == Some("Panel Menu")).collect();
+    assert_eq!(buttons.len(), 1, "only the adjacent group has a menu");
+    let tab = fixture.by_label("Panel 0").expect("the empty-menu tab");
+    let at = tab.center();
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::secondary(at, true)]);
+    fixture.frame(vec![pointer::secondary(at, false)]);
+    fixture.idle(3);
+    assert!(fixture.by_role(Role::MENU).is_empty(), "right click opens no empty menu");
+    for _ in 0..12 {
+        if fixture.tree().name_of(fixture.tree().focused_key()) == Some("Panel 0") {
+            break;
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).idle(1);
+    }
+    assert_eq!(fixture.tree().name_of(fixture.tree().focused_key()), Some("Panel 0"));
+    fixture.key(Key::F10, Modifiers::SHIFT).idle(3);
+    assert!(fixture.by_role(Role::MENU).is_empty(), "keyboard opens no empty menu");
+    fixture.click(&buttons[0]).idle(3);
+    assert!(fixture.by_label("Float").is_some(), "the adjacent group keeps its normal menu");
 }
