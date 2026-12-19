@@ -452,6 +452,7 @@ impl Host for ViewportHost {
             // A full-window container's opening size is the opener's: a maximized opener's would run off the screen.
             fits_opener: full_window,
             app_modal: self.overlay.rank.is_modal(),
+            beside_modal: self.overlay.beside_modal && !self.overlay.rank.is_modal(),
         };
         let dismissed = &mut self.dismissed;
         windows::show_viewport(&ctx, &open, |ui| {

@@ -240,6 +240,8 @@ pub struct Overlay {
     /// Whether a remembered resizable layer is held to its current size limits and room for this pass (shrunk to the
     /// room, raised to a minimum that grew), without replacing its saved size.
     pub(crate) fit_saved_layer_size_to_room: bool,
+    /// An OS window of it stands beside its opener's modal ([`Overlay::beside_modal`]).
+    pub(crate) beside_modal: bool,
     /// The rect the caller places the layer at, in the layer's parent space. The container reports the user's moves
     /// and resizes as `PlacementChange`s and keeps no placement of its own.
     pub placed: Option<Rect>,
@@ -340,6 +342,7 @@ impl Overlay {
             body_size: None,
             size_limits: SizeLimits::default(),
             fit_saved_layer_size_to_room: false,
+            beside_modal: false,
             placed: None,
             placed_at: None,
             bounds: None,
@@ -629,6 +632,15 @@ impl Overlay {
     /// Sets the least and the most a resizable layer may be resized to.
     pub fn size_limits(mut self, limits: SizeLimits) -> Overlay {
         self.size_limits = limits;
+        self
+    }
+
+    /// A modeless overlay mounted in an OS window of its own that belongs to the modal open in the window that opens
+    /// it, as a preview a dialog pops out: it takes input while that modal is the opener's top one. A modal that opens
+    /// in the opener after the window opened blocks it as it blocks the app's other windows. No effect on a layer mount
+    /// or a modal overlay.
+    pub fn beside_modal(mut self) -> Overlay {
+        self.beside_modal = true;
         self
     }
 
