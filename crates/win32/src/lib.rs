@@ -239,6 +239,55 @@ static DPI_FOR_MONITOR: LazyLock<Option<DpiForMonitor>> = LazyLock::new(|| {
     Some(unsafe { transmute::<*const c_void, DpiForMonitor>(found) })
 });
 
+/// `WTA_NONCLIENT` (`WINDOWTHEMEATTRIBUTETYPE::WTA_NONCLIENT`).
+const WTA_NONCLIENT: u32 = 1;
+/// `WTNCA_NODRAWICON`: prevents the system icon in the native title bar from being drawn.
+const WTNCA_NODRAWICON: u32 = 0x0000_0002;
+
+/// `WTA_OPTIONS` passed to `SetWindowThemeAttribute`.
+#[repr(C)]
+struct WtaOptions {
+    flags: u32,
+    mask: u32,
+}
+
+/// `SetWindowThemeAttribute` (uxtheme, Windows Vista and later).
+type SetWindowThemeAttribute = unsafe extern "system" fn(hwnd: *mut c_void, attribute: u32, options: *const WtaOptions, size: u32) -> i32;
+
+static SET_WINDOW_THEME_ATTRIBUTE: LazyLock<Option<SetWindowThemeAttribute>> = LazyLock::new(|| {
+    // By full path so the loader search order cannot pick up a library planted in the current directory.
+    let uxtheme = w::HINSTANCE::LoadLibrary(system_library("uxtheme.dll")?.to_str()?).ok()?;
+    let found = uxtheme.GetProcAddress("SetWindowThemeAttribute").ok()?;
+    // The pointer must outlive this function, so uxtheme stays loaded for the life of the process.
+    std::mem::forget(uxtheme);
+    // SAFETY: the address is uxtheme's `SetWindowThemeAttribute`, whose signature is `SetWindowThemeAttribute`, and
+    // the library is never freed.
+    Some(unsafe { transmute::<*const c_void, SetWindowThemeAttribute>(found) })
+});
+
+/// Shows or hides the system icon in `window`'s native title bar via `SetWindowThemeAttribute` (`WTNCA_NODRAWICON`),
+/// leaving the window's taskbar and Alt-Tab icons and its system menu untouched. Returns whether `uxtheme.dll` applied
+/// the attribute.
+pub fn set_caption_icon_visible(window: &w::HWND, visible: bool) -> bool {
+    use windows_sys::Win32::Graphics::Gdi::{RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow};
+    let Some(set_attr) = *SET_WINDOW_THEME_ATTRIBUTE else {
+        return false;
+    };
+    let options = WtaOptions { flags: if visible { 0 } else { WTNCA_NODRAWICON }, mask: WTNCA_NODRAWICON };
+    let size = u32::try_from(std::mem::size_of::<WtaOptions>()).unwrap_or(0);
+    // SAFETY: `window.ptr()` is validated by the system; `options` is a live `WtaOptions` of `size` bytes valid for
+    // the duration of the call.
+    let hr = unsafe { set_attr(window.ptr(), WTA_NONCLIENT, &raw const options, size) };
+    if hr < 0 {
+        return false;
+    }
+    // SAFETY: `window.ptr()` is validated by the system; null rect and region invalidate the entire frame.
+    unsafe {
+        RedrawWindow(window.ptr(), std::ptr::null(), std::ptr::null_mut(), RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW);
+    }
+    true
+}
+
 /// The path of the system library `name` in the Windows system directory.
 fn system_library(name: &str) -> Option<std::path::PathBuf> {
     Some(std::path::Path::new(&w::GetSystemDirectory().ok()?).join(name))

@@ -208,6 +208,23 @@ impl NativeWindow {
         }
     }
 
+    /// Configures whether Windows draws the application icon in the window's native title bar, leaving the taskbar
+    /// and Alt-Tab icons and the system menu (`Alt+Space` / title-bar context menu) intact. Apply this at window
+    /// startup: on Windows 10/11, DWM may retain the caption icon on an already-mapped window until the application
+    /// restarts. Returns whether the platform theme API accepted the attribute (`true` on Windows when
+    /// `SetWindowThemeAttribute` succeeds, regardless of whether DWM visibly updates immediately; `false` elsewhere).
+    pub fn set_caption_icon_visible(&self, visible: bool) -> bool {
+        #[cfg(windows)]
+        {
+            crate::win32::set_caption_icon_visible(self.hwnd, visible)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = visible;
+            false
+        }
+    }
+
     /// Keeps an undecorated window (one the app draws the frame of) borderless: on Windows, takes off the caption and
     /// border styles winit gives it when the renderer is unknown or uses OpenGL, where some systems still reserve
     /// them for the window surface so the content draws offset from the pointer. The caption stays only when the app
@@ -277,6 +294,18 @@ mod origin_tests {
         assert!(!near_origin([0, 100], [0, i32::MIN], 2));
         assert!(!near_origin([i32::MIN, 0], [0, 0], 2));
         assert!(near_origin([i32::MIN, i32::MAX], [i32::MIN, i32::MAX], 2));
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod non_windows_caption_icon_tests {
+    use super::NativeWindow;
+
+    #[test]
+    fn caption_icon_visibility_reports_unsupported_off_windows() {
+        let window = NativeWindow { title: String::from("test") };
+        assert!(!window.set_caption_icon_visible(false));
+        assert!(!window.set_caption_icon_visible(true));
     }
 }
 

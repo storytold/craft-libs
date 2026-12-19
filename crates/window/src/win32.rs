@@ -110,6 +110,23 @@ pub(crate) fn set_opacity(hwnd: Hwnd, opacity: f32) -> bool {
     window.SetLayeredWindowAttributes(w::COLORREF::from_rgb(0, 0, 0), alpha, co::LWA::ALPHA).is_ok()
 }
 
+/// Applies the non-client caption-icon visibility attribute and notifies Windows that the frame changed. On Windows
+/// 10/11, DWM applies this reliably at window startup; an already-mapped window may keep its cached caption icon until
+/// restart.
+pub(crate) fn set_caption_icon_visible(hwnd: Hwnd, visible: bool) -> bool {
+    let window = hwnd.handle();
+    if !craft_win32::set_caption_icon_visible(&window, visible) {
+        return false;
+    }
+    let _ = window.SetWindowPos(
+        w::HwndPlace::None,
+        w::POINT::new(),
+        w::SIZE::new(),
+        co::SWP::FRAMECHANGED | co::SWP::NOMOVE | co::SWP::NOSIZE | co::SWP::NOZORDER | co::SWP::NOACTIVATE,
+    );
+    true
+}
+
 /// One pass of the borderless guard of an undecorated window (`crate::borderless`): takes off the caption and the thin
 /// border that winit put back unless the app stated `Some(false)` with [`crate::native::set_draws_through_opengl`]
 /// and the window's device context has no pixel format, in which case it puts back a caption an earlier pass took off.

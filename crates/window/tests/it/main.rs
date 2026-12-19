@@ -125,3 +125,32 @@ fn the_caption_guard_leaves_the_app_subclass_available() {
     let registered_during_destroy = REGISTERED_DURING_DESTROY.load(Ordering::Relaxed);
     assert_eq!((second, registered_during_destroy), (1, false), "both observers ran once and registration stopped during destruction");
 }
+
+#[test]
+fn the_caption_icon_visibility_can_be_toggled_without_dropping_the_system_menu() {
+    const ICON_TITLE: &str = "craft-window caption icon test";
+    let style = gui::WindowMainOpts::default().style & !co::WS::VISIBLE;
+    let window = gui::WindowMain::new(gui::WindowMainOpts { title: ICON_TITLE, style, ..Default::default() });
+    let results = Rc::new(Cell::new((false, false, false)));
+
+    window.on().wm_create({
+        let window = window.clone();
+        let results = results.clone();
+        move |_| {
+            if let Some(native) = NativeWindow::titled(ICON_TITLE, None) {
+                let hid = native.set_caption_icon_visible(false);
+                let keeps_sysmenu = window.hwnd().style().has(co::WS::SYSMENU) && window.hwnd().style().has(co::WS::CAPTION);
+                let showed = native.set_caption_icon_visible(true);
+                results.set((hid, keeps_sysmenu, showed));
+            }
+            window.close();
+            Ok(0)
+        }
+    });
+
+    window.run_main(Some(co::SW::HIDE)).expect("run a hidden test window");
+    let (hid, keeps_sysmenu, showed) = results.get();
+    assert!(hid, "hiding the caption icon succeeded");
+    assert!(keeps_sysmenu, "hiding the caption icon kept WS_SYSMENU and WS_CAPTION");
+    assert!(showed, "restoring the caption icon succeeded");
+}
