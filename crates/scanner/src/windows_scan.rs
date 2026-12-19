@@ -1118,7 +1118,8 @@ fn recover_lost(
     };
     let stopped = stop();
     let reason = describe(error);
-    let error = ScanError::new(reason.kind(), format!("Windows could not start or follow the scan: {reason}"));
+    let error =
+        ScanError::new(reason.kind(), format!("Windows could not start or follow the scan: {reason}")).with_windows_code(reason.windows_code());
     match held {
         Some(mut held) => {
             let more = held.hold_more(root, completed());
@@ -1600,7 +1601,7 @@ impl OpenDevice {
             windows_code: None,
             failure: None,
         };
-        let job = submit(cancelled, lease, || self.device.ScanFilesToFolderAsync(source, &storage).map_err(|e| ScanError::from(e.to_string())))?;
+        let job = submit(cancelled, lease, || self.device.ScanFilesToFolderAsync(source, &storage).map_err(|e| describe(&e)))?;
         let requested = Instant::now();
         // This callback counts completed files, not percent. Some drivers only produce one multipage file.
         let files = Arc::new(AtomicU32::new(0));
@@ -2539,6 +2540,7 @@ mod tests {
             let result = lost(feeder_scan(), &root, hold_completed, || 0, &error, || Some(status), |_| panic!("terminal job handed off"));
             let failure = result.err().unwrap();
             assert_eq!(failure.kind(), ErrorKind::Offline);
+            assert_eq!(failure.windows_code(), Some(error.code().0));
             assert_eq!(failure.stop_outcome(), Some((Source::Feeder, outcome)));
         }
     }

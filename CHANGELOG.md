@@ -836,6 +836,8 @@ Breaking (migrate as shown):
   now fails as `Busy`, which a caller can retry, instead of `Other`.
 - Report Windows' own error code beside the kind: `ScanError::windows_code` and `WindowsScan::windows_code`.
   Windows can report a failure as an unspecified error with nothing scanned.
+- Add `SaneJob::acquire_in`, so an app chooses where `scanimage` writes its pages, as `WindowsJob::acquire_in`
+  does on Windows.
 
 ## v0.1.0 — 2026-10-12
 

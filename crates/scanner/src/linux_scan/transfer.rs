@@ -260,12 +260,33 @@ fn stop_warning(previous: Option<String>, error: &io::Error, cleanup: io::Result
 }
 
 impl SaneJob {
+    /// Use a unique folder under the process temporary directory. See [`Self::acquire_in`]
+    /// for applications that manage spool storage separately.
     pub fn acquire(self, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent) + Sync) -> Result<SaneScan, ScanError> {
-        self.acquire_with(command, cancelled, report)
+        self.acquire_in(&std::env::temp_dir(), cancelled, report)
     }
 
+    /// Create a unique scan folder under an existing directory chosen by the caller.
+    /// `scanimage` writes its pages directly into it. The returned data limits do not
+    /// enforce a disk quota.
+    pub fn acquire_in(self, spool_root: &Path, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent) + Sync) -> Result<SaneScan, ScanError> {
+        self.acquire_with_in(spool_root, command, cancelled, report)
+    }
+
+    /// [`Self::acquire_with_in`] under the process temporary directory.
+    #[cfg(test)]
     fn acquire_with(
         self,
+        command: impl FnMut() -> std::process::Command,
+        cancelled: impl Fn() -> bool,
+        report: impl Fn(ScanEvent) + Sync,
+    ) -> Result<SaneScan, ScanError> {
+        self.acquire_with_in(&std::env::temp_dir(), command, cancelled, report)
+    }
+
+    fn acquire_with_in(
+        self,
+        spool_root: &Path,
         mut command: impl FnMut() -> std::process::Command,
         cancelled: impl Fn() -> bool,
         report: impl Fn(ScanEvent) + Sync,
@@ -291,7 +312,7 @@ impl SaneJob {
                 return Err(ScanError::cancelled());
             }
             let attempt = SaneJob { args, glass: None, feeder, source: chosen, deskew, dpi, hardware: hardware.clone(), device: device.clone() };
-            let scan = attempt.run_started(command(), &cancelled, &report, &mut lease)?;
+            let scan = attempt.run_started(spool_root, command(), &cancelled, &report, &mut lease)?;
             Ok(confirmed(scan, &hardware, dpi, cancelled()))
         });
         if let Some(lease) = lease {
@@ -303,12 +324,13 @@ impl SaneJob {
     /// [`Self::run_started`] for a test that needs no word of the driver starting.
     #[cfg(test)]
     fn run(self, cmd: std::process::Command, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent) + Sync) -> Result<SaneScan, ScanError> {
-        self.run_started(cmd, cancelled, report, &mut None)
+        self.run_started(&std::env::temp_dir(), cmd, cancelled, report, &mut None)
     }
 
-    /// Run one attempt, marking the lease sent as soon as the driver starts.
+    /// Run one attempt in a new folder under `spool_root`, marking the lease sent as soon as the driver starts.
     fn run_started(
         self,
+        spool_root: &Path,
         mut cmd: std::process::Command,
         cancelled: impl Fn() -> bool,
         report: impl Fn(ScanEvent) + Sync,
@@ -318,7 +340,7 @@ impl SaneJob {
         if cancelled() {
             return Err(ScanError::cancelled());
         }
-        let folder = tempfile::Builder::new().prefix("craft-scan-").tempdir().map_err(|e| e.to_string())?;
+        let folder = tempfile::Builder::new().prefix("craft-scan-").tempdir_in(spool_root).map_err(|e| e.to_string())?;
         let limit = if self.feeder { PAGE_LIMIT } else { 1 };
         // From here on, any early end of `run`, a callback's panic included, stops and reaps the driver.
         let mut driver = Driver::spawn(
@@ -1334,6 +1356,30 @@ mod tests {
         // checked step by step in `a_page_in_its_part_file_or_cut_short_is_not_counted_until_published`.
         let events = events.into_inner().unwrap();
         assert_eq!(events.iter().filter(|e| matches!(e, ScanEvent::ImagesScanned(_))).collect::<Vec<_>>(), [&ScanEvent::ImagesScanned(1)]);
+    }
+
+    #[test]
+    fn the_driver_writes_under_the_directory_the_caller_chose() {
+        let chosen = tempfile::tempdir().unwrap();
+        let marks = tempfile::tempdir().unwrap();
+        let cwd_file = marks.path().join("cwd");
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.env("CWD_FILE", &cwd_file)
+            .args(["-c", r#"pwd -P > "$CWD_FILE"; printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png"#]);
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: false,
+            source: Source::Glass,
+            deskew: Deskew::NotAsked,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: format!("sane-test-{}", line!()),
+        };
+        let scan = job.acquire_with_in(chosen.path(), once(cmd), || false, |_| {}).unwrap();
+        assert_eq!(scan.files.len(), 1);
+        let ran_in = std::path::PathBuf::from(fs::read_to_string(&cwd_file).unwrap().trim());
+        assert!(ran_in.starts_with(chosen.path().canonicalize().unwrap()), "the driver ran in {ran_in:?}");
     }
 
     #[test]

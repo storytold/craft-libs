@@ -6,7 +6,11 @@ through the system's `scanimage`. Not available on wasm32.
 
 On Linux, install `scanimage` separately. The system's `/bin/cat` holds the driver's process group
 during cancellation by waiting on a private pipe. It receives no scanner data. The driver starts
-only after the group is ready. Neither program ships with this crate.
+only after the group is ready. Neither program ships with this crate. `SaneJob::acquire` has
+`scanimage` write its pages to a unique folder under the process temporary directory;
+`SaneJob::acquire_in` lets an app choose an existing parent directory, for example one with an
+independently enforced storage quota. The crate's limits apply to returned data: `scanimage` can
+write past them between checks.
 
 - `discovery`: browses the DNS-SD scanner and printer services (`_uscan`, `_uscans`, `_ipp`, `_ipps`) over mDNS
   and lists them alongside installed scanners and printer queues. Advertised UUIDs apply only on the
