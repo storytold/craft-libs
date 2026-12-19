@@ -22,7 +22,7 @@ that codec crates use to describe a file and configure a decoder.
 | `ogg` | `craft_media::ogg` | none |
 | `avi` | `craft_media::avi` | none |
 | `bink` | `craft_media::bink` | none |
-| `mxf` | `craft_media::mxf` | `chrono` |
+| `mxf` | `craft_media::mxf` | `bitstream`, `chrono` |
 | `mpegts` | `craft_media::mpegts` | none |
 | `vmd` | `craft_media::vmd` | none |
 | (none) | `Container`, `CodecId`, `CodecParams`, `PcmFormat`, `xiph_lace`, `ByteSource`, `ReadSeekSource`, `craft_media::interleave`, `craft_media::timing`, `craft_media::dolby_vision` | none |
@@ -994,7 +994,8 @@ Implemented from the SMPTE documents (editions used):
 | SMPTE ST 390 | 2011 | OP-Atom |
 | SMPTE ST 379-1 / 379-2 | 2009 / 2010 | generic container: content packages, element keys, frame / clip wrapping |
 | SMPTE ST 381-1 | 2005 | MPEG video mapping (MPEG-2 identified, MPEG video descriptor) |
-| SMPTE ST 381-3 | 2013 | AVC byte-stream mapping and AVC sub-descriptor |
+| SMPTE ST 381-3 | 2013; 2025 for Tables 7 and 8 | AVC byte-stream mapping and AVC sub-descriptor; where the parameter sets may be in the stream |
+| SMPTE RP 2027 | 2012, §6 | AVC-Intra stream structure: the parameter sets, in every picture or only in the first, and the space before the first slice |
 | SMPTE ST 382 | 2007 | AES3 and Broadcast Wave audio mapping (wave / AES3 descriptors) |
 | SMPTE ST 331 | 2011 | element data of 8-channel AES3 sound (D-10) |
 | SMPTE ST 386 | 2004 | D-10 (IMX) mapping: container label, sound element type |
@@ -1046,6 +1047,9 @@ let pcm = mxf.read_pcm(&file, a, 48_000, 1920)?; // planar f32, sample-exact
   registered MXF-GC TIFF/EP container and TIFF/EP picture coding labels, a 42h picture element
   type, or a TIFF header with the DNGVersion tag at the start of the essence; the DNG pictures
   themselves are decoded by `craft-raw`).
+- **AVC parameter sets.** They are in the pictures. When the first picture has them and the next key
+  picture does not, `codec_params()` also gives them as `extradata` (an Annex B byte stream), so
+  that a decoder can start at any key picture, or start again after a reset.
 - **Sound.** PCM chunks (frame- or clip-wrapped) with sample counts; `read_pcm` decodes
   little-endian 8/16/24/32-bit PCM (wave / AES3 descriptors) and ST 331 AES3 elements (D-10).
 - **Timecode.** The material package timecode component (start frame count, rounded base,
