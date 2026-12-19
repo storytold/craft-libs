@@ -44,6 +44,8 @@ serde_json = { workspace = true, optional = true }
 [dev-dependencies]
 unicode-segmentation = "1.13"
 craft-ui = { workspace = true, features = ["suite"] }
+# The screen tests set a region's number format on the host (`I18n::set_format`).
+craft-i18n = { workspace = true }
 
 [features]
 suite = ["screen-testing", "craft-ui/suite"]

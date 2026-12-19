@@ -13,7 +13,10 @@ use crate::runtime::env::Env;
 use crate::style::Ink;
 use crate::style::UiTokens;
 pub(crate) use art::Art;
-use art::Mark;
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub use art::raster_builds;
+use art::{Mark, Outline};
 use craft_behavior::{CountMark, CursorBadge, OutlineWeight, PaintedCursor, PointerGlyph, RingTone};
 use craft_i18n::Direction;
 use egui::{Color32, Pos2, Rect, Stroke, Vec2};
@@ -53,7 +56,10 @@ pub(crate) fn is_compact(env: &Env, cursor: &PaintedCursor) -> bool {
 pub(crate) fn sized_art(env: &Env, cursor: &PaintedCursor, closed: bool, factor: f32, scale: f32) -> Art {
     let fit = if is_compact(env, cursor) { Fit::of(cursor, scale * factor, env.tokens.stroke.thin) } else { None };
     match fit {
-        Some(fit) => art_of(env, cursor, closed, false, Some(fit)).moved(fit.shift()).scaled(fit.factor(scale)),
+        Some(fit) => art_of(env, cursor, closed, false, Some(fit), None).moved(fit.shift()).scaled(fit.factor(scale)),
+        None if matches!(cursor, PaintedCursor::AnchorSelection { .. }) => {
+            art_of(env, cursor, closed, false, None, Fit::standard_edges(scale * factor)).scaled(factor)
+        }
         None => pointer_art(env, cursor, closed, false).scaled(factor),
     }
 }
@@ -62,11 +68,11 @@ pub(crate) fn sized_art(env: &Env, cursor: &PaintedCursor, closed: bool, factor:
 /// and badge without its ring. The ghost paints it and the window's cursor image is rasterised from it, so both look the
 /// same.
 pub(crate) fn pointer_art(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool) -> Art {
-    art_of(env, cursor, closed, marks_only, None)
+    art_of(env, cursor, closed, marks_only, None, None)
 }
 
 /// [`pointer_art`], its hairlines and straight edges on the pixels of `fit` when there is one.
-fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit: Option<Fit>) -> Art {
+fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit: Option<Fit>, badge_fit: Option<Fit>) -> Art {
     let overlay = &env.tokens.color.overlay;
     let monochrome = env.values.get::<DrawingCursorLook>() == DrawingCursorLook::Monochrome;
     let cross = matches!(cursor, PaintedCursor::Crosshair | PaintedCursor::PointerTool { pointer: PointerGlyph::Crosshair, .. });
@@ -160,7 +166,7 @@ fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit
             let side = if monochrome { ICON_UNITS } else { env.tokens.size.icon.md };
             let icon = SvgIcon::of(&env.tokens, env.direction, side, icon, Mirror::Auto);
             // The set's own drawing of the icon may put its working point elsewhere than the one the tool named.
-            let hotspot = icon.and_then(|icon| icon.tip()).unwrap_or(*hotspot);
+            let hotspot = icon.as_ref().and_then(SvgIcon::tip).unwrap_or(*hotspot);
             tool(&pen, icon, hotspot, *badge, side);
         }
         PaintedCursor::Badged { badge, .. } => badge_beside(&pen, *badge),
@@ -171,6 +177,7 @@ fn art_of(env: &Env, cursor: &PaintedCursor, closed: bool, marks_only: bool, fit
         PaintedCursor::IBeam => i_beam_pointer(&pen),
         PaintedCursor::Locator => locator(&pen),
         PaintedCursor::Arrow { hollow, toward, .. } => arrow(&pen, *hollow, *toward),
+        PaintedCursor::AnchorSelection { selected, .. } => anchor_selection(&pen, *selected, fit.or(badge_fit)),
         PaintedCursor::BlackArrow => arrow(&pen, false, None),
         PaintedCursor::PathText { start, end, .. } => path_text(&pen, *start, *end),
         PaintedCursor::PointerTool { pointer, icon, badge, .. } => {
@@ -236,6 +243,8 @@ const ARROW_TRIANGLES: [[usize; 3]; 5] = [[0, 1, 2], [0, 2, 5], [0, 5, 6], [2, 3
 /// The direction the base arrow's tip points in, in radians with y down: opposite the bisector of its two edges (67.5
 /// degrees).
 const ARROW_TIP_ANGLE: f32 = 11.0 * PI / 8.0;
+/// The side of the selection square in cursor-art points, before fitting it to device pixels.
+const ANCHOR_SELECTION_SIDE: f32 = 5.0;
 /// The path-text pointer's triangle toward a grabbable start; the end's is its mirror.
 const GRAB_TRIANGLE: [[f32; 2]; 3] = [[3.0, -4.0], [8.0, 0.0], [3.0, 4.0]];
 /// The precise crosshair: its arms run from the first to the second distance from the hotspot, and its centre dot is
@@ -248,17 +257,16 @@ const CROSSHAIR_ICON: [f32; 2] = [10.0, 10.0];
 /// The top-left corner of the tool icon beside an arrow: below right of the arrow, clear of its body, so the two read as
 /// separate shapes with the halo between them.
 const ARROW_ICON: [f32; 2] = [10.0, 12.0];
-/// The rotate pointer: radius of its arc, half its sweep in radians, and its segment count.
+/// The rotate pointer: radius of its arc, the angle from the arc's middle to each arrowhead's tip in radians, the
+/// segment count of a curved shaft, and the width of a curved shaft in hairlines, which [`Pen::shaft`] limits.
 const TURN_RADIUS: f32 = 12.0;
-const HALF_SWEEP: f32 = 0.75;
-const ARC_SEGMENTS: usize = 16;
-/// A rotate arrowhead's unit of size per radius, and its proportions in those units: the tip lies `HEAD_REACH` past the
-/// arc's end, the head is `HEAD_LENGTH` long, its base lies back by `HEAD_BACK` and is `2 * HEAD_HALF_WIDTH` wide.
-const HEAD_PER_RADIUS: f32 = 1.0 / 12.0;
-const HEAD_REACH: f32 = 2.0;
-const HEAD_LENGTH: f32 = 3.5;
-const HEAD_BACK: f32 = 3.0;
-const HEAD_HALF_WIDTH: f32 = 3.5;
+const HALF_SWEEP: f32 = 1.12;
+const ARC_SEGMENTS: usize = 24;
+const CURVED_SHAFT: f32 = 2.0;
+/// The length and half width of the arrowheads of the rotate and skew pointers and the Rotate View arrow, and the radius
+/// every arrowhead's corners are rounded by.
+const HEAD: [f32; 2] = [6.0, 4.0];
+const HEAD_ROUND: f32 = 0.3;
 /// The distort dart: length, half width, how far back from the tip its notch lies as a fraction of the length, and the
 /// triangles that fill the tip, the left end, the notch and the right end, which meet along the tip and the notch: the dart
 /// is not convex.
@@ -266,53 +274,76 @@ const DART_LENGTH: f32 = 16.0;
 const DART_HALF_WIDTH: f32 = 7.0;
 const DART_NOTCH: f32 = 0.65;
 const DART_TRIANGLES: [[usize; 3]; 2] = [[0, 1, 2], [0, 2, 3]];
-/// The skew arrows: distance of each from the pointer across the edge, half length, head length and head back.
+/// The skew arrows: distance of each from the pointer across the edge, how far its tail lies behind the pointer and how
+/// far its tip lies ahead.
 const SKEW_GAP: f32 = 4.0;
-const SKEW_HALF_LENGTH: f32 = 9.0;
-const SKEW_HEAD: f32 = 3.5;
-const SKEW_BACK: f32 = 2.5;
-/// The move and resize arrows: how far each arrowhead's tip lies from the pointer, its length and its half width.
+const SKEW_TAIL: f32 = 9.0;
+const SKEW_REACH: f32 = 12.5;
+/// The move and resize arrows: how far each arrowhead's tip lies from the pointer, and its length and half width. The
+/// four heads of the move pointer stay apart.
 const DOUBLE_REACH: f32 = 10.0;
-const DOUBLE_HEAD: f32 = 4.0;
-const DOUBLE_HEAD_HALF: f32 = 3.5;
+const DOUBLE_HEAD: [f32; 2] = [4.0, 3.5];
 /// The not-allowed pointer: the radius of its circle and the width of its line, in hairlines.
 const NOT_ALLOWED_RADIUS: f32 = 7.0;
 const NOT_ALLOWED_LINE: f32 = 2.0;
-/// The open hand: the offset of its box from the pointer, the palm's centre, half size and corner radius, the
-/// fingers' x and tip heights, where the fingers start, their radius, and the thumb's ends and radius.
+/// The hand's offset from the pointer, which lies on the palm. The rest of the hand is in coordinates before the offset.
 const HAND_SHIFT: [f32; 2] = [2.0, 0.5];
-/// The Rotate View arrow sits above the open hand, leaving its hotspot in the same part of the palm.
-const ROTATE_VIEW_ARROW_CENTER: [f32; 2] = [1.0, -11.0];
+/// The Rotate View arrow sits above the open hand, leaving its hotspot in the same part of the palm: the center and
+/// radius of its arc, and the angles of its tail and its tip in radians.
+const ROTATE_VIEW_ARROW_CENTER: [f32; 2] = [1.5, -11.0];
 const ROTATE_VIEW_ARROW_RADIUS: f32 = 9.0;
-const PALM_CENTER: [f32; 2] = [0.0, 4.5];
-const PALM_HALF: [f32; 2] = [6.8, 5.5];
-const PALM_ROUND: f32 = 3.0;
-const FINGER_X: [f32; 4] = [-5.1, -1.7, 1.7, 5.1];
-const FINGER_TIP: [f32; 4] = [-7.0, -9.5, -8.5, -5.5];
-const FINGER_BASE: f32 = 3.0;
+const ROTATE_VIEW_ARROW_SWEEP: [f32; 2] = [-0.86 * PI, -0.08 * PI];
+/// A disc of a [`Part::Hull`]: its center and radius.
+type Ball = ([f32; 2], f32);
+/// The palm, its side below the little finger straight and upright, and the corner that side makes with the bottom.
+const PALM: [Ball; 4] = [([-4.6, 3.0], 1.7), ([4.5, 3.0], 1.7), ([-2.4, 7.4], 2.6), ([3.2, 7.0], 3.0)];
+const PALM_CORNER: [f32; 2] = [6.2, 10.0];
+/// The fingers from the index to the little one, fanned out from the palm: each one's root, its tip on the open hand and
+/// its tip folded into the fist.
+const FINGERS: [[[f32; 2]; 3]; 4] = [
+    [[-4.6, 3.0], [-6.0, -5.8], [-4.9, -1.6]],
+    [[-1.6, 2.6], [-2.0, -8.6], [-1.6, -2.7]],
+    [[1.5, 2.6], [1.9, -8.0], [1.7, -2.5]],
+    [[4.5, 3.0], [5.6, -5.0], [4.5, -1.3]],
+];
 const FINGER_R: f32 = 1.7;
-const THUMB: ([f32; 2], [f32; 2], f32) = ([-4.5, 7.0], [-10.5, 1.5], 1.9);
-/// The fist: the box, the knuckles' ends and radius, the thumb, the curl line across the fingers and where the finger
-/// creases start.
-const FIST_CENTER: [f32; 2] = [0.0, 3.0];
-const FIST_HALF: [f32; 2] = [7.2, 6.5];
-const FIST_ROUND: f32 = 3.6;
-const KNUCKLE_FROM: f32 = -1.0;
-const KNUCKLE_TO: f32 = -2.2;
-const KNUCKLE_R: f32 = 1.9;
-const FIST_THUMB: ([f32; 2], [f32; 2], f32) = ([-4.5, 7.0], [-9.6, 3.6], 2.0);
-const FIST_CURL: ([f32; 2], [f32; 2]) = ([-4.0, 4.4], [6.0, 4.4]);
-const FIST_CREASE_FROM: f32 = -2.6;
-const CREASE_X: [f32; 3] = [-3.4, 0.0, 3.4];
-const CREASE_END: f32 = 3.5;
-/// The magnifier: the lens radius (its centre is the pointer), the handle's ends and radius, and the arms of the plus
-/// or minus.
+/// How far down the open hand and the fist the creases between the fingers run.
+const CREASE_END: [f32; 2] = [2.6, 1.6];
+/// The thumb from its root in the palm over its joint to its tip, on the open hand and folded against the fist.
+const THUMB: [Ball; 3] = [([-2.4, 7.4], 2.6), ([-6.9, 3.8], 1.9), ([-9.6, 0.9], 1.7)];
+const FIST_THUMB: [Ball; 3] = [([-2.4, 7.4], 2.6), ([-5.3, 4.8], 2.3), ([-6.8, 2.2], 1.8)];
+/// The magnifier: the lens radius (its center is the pointer), the handle, which widens from inside the lens to its
+/// end, and the arms of the plus or minus.
 const LENS: f32 = 6.5;
-const HANDLE: ([f32; 2], [f32; 2], f32) = ([5.2, 5.2], [10.8, 10.8], 2.2);
-const GLYPH_ARM: f32 = 3.4;
+const HANDLE: [Ball; 2] = [([3.0, 3.0], 0.9), ([10.9, 10.9], 2.2)];
+const GLYPH_ARM: f32 = 3.5;
+/// The directions a hull is sampled in: at a pointer's sizes its sides are then well under a tenth of a pixel off the
+/// true curve.
+const HULL_DIRECTIONS: usize = 48;
+/// Two discs whose reach in a direction differs by less than this, in points, reach equally far.
+const SAME_REACH: f32 = 1e-4;
 
 fn v(point: [f32; 2]) -> Vec2 {
     Vec2::new(point[0], point[1])
+}
+
+/// The outline of the convex hull of `discs`, each grown by `grow`.
+fn hull(discs: &[(Vec2, f32)], grow: f32) -> Vec<Vec2> {
+    let mut points: Vec<Vec2> = Vec::with_capacity(HULL_DIRECTIONS + 4);
+    for step in 0..HULL_DIRECTIONS {
+        let u = Vec2::angled(step as f32 / HULL_DIRECTIONS as f32 * TAU);
+        // The farthest point of the hull along `u` is on the disc that reaches farthest along it. Along a straight side two
+        // reach equally far: the side runs from the first to the last of them the way the directions turn.
+        let reach = |&(centre, radius): &(Vec2, f32)| centre.dot(u) + radius;
+        let farthest = discs.iter().map(reach).fold(f32::NEG_INFINITY, f32::max);
+        let side = || discs.iter().filter(|&disc| reach(disc) > farthest - SAME_REACH).map(|&(centre, radius)| centre + u * (radius + grow));
+        let along = |point: &Vec2| u.x * point.y - u.y * point.x;
+        let first = side().min_by(|a, b| along(a).total_cmp(&along(b)));
+        let last = side().max_by(|a, b| along(a).total_cmp(&along(b)));
+        points.extend(first);
+        points.extend(last.filter(|_| first != last));
+    }
+    points
 }
 
 /// What the pointers draw with: the art they add marks to, the mark colour, its halo, the hairline width, whether the
@@ -345,7 +376,94 @@ enum Line {
     Polyline(Vec<Vec2>),
 }
 
+/// A part of a silhouette [`Pen::solid`] draws, in points from the pointer.
+enum Part {
+    /// The convex hull of discs.
+    Hull(Vec<(Vec2, f32)>),
+    /// A straight line of a width with square ends.
+    Bar(Vec2, Vec2, f32),
+    /// An open line of a width through the points, each end round where its flag is set and square where a head covers it.
+    Curve(Vec<Vec2>, f32, [bool; 2]),
+}
+
+impl Part {
+    /// The hull of `balls` moved by `shift`.
+    fn balls(balls: &[Ball], shift: Vec2) -> Self {
+        Part::Hull(balls.iter().map(|&(centre, radius)| (v(centre) + shift, radius)).collect())
+    }
+
+    /// An arrowhead of a length and half width with its tip at `tip`, pointing along the unit vector `dir`; on whole pixels
+    /// for a compact pointer's along an axis.
+    fn head(pen: &Pen, tip: Vec2, dir: Vec2, [length, half_width]: [f32; 2]) -> Self {
+        let base = tip - dir * length;
+        let ([base, tip], half_width) = pen.fit.map_or(([base, tip], half_width), |fit| fit.head(base, tip, half_width));
+        let (past, across) = (dir * HEAD_ROUND, Vec2::new(-dir.y, dir.x) * (half_width - HEAD_ROUND));
+        Part::Hull([tip - past, base + past + across, base + past - across].map(|corner| (corner, HEAD_ROUND)).into())
+    }
+
+    /// The closed outlines that make up the part grown by `grow`.
+    fn outlines(&self, grow: f32) -> Vec<Outline> {
+        match self {
+            Part::Hull(discs) => vec![hull(discs, grow)],
+            Part::Bar(a, b, width) => {
+                let along = (*b - *a).normalized();
+                let (past, across) = (along * grow, along.rot90() * (width / 2.0 + grow));
+                let (a, b) = (*a - past, *b + past);
+                vec![vec![a - across, b - across, b + across, a + across]]
+            }
+            Part::Curve(points, width, round) => {
+                let half = width / 2.0 + grow;
+                // The line's side `sign` half widths off: each point moves across the chord between its neighbours.
+                let side = |at: usize, sign: f32| {
+                    let (before, after) = (points[at.saturating_sub(1)], points[(at + 1).min(points.len() - 1)]);
+                    points[at] + (after - before).normalized().rot90() * half * sign
+                };
+                let band = (0..points.len()).map(|at| side(at, 1.0)).chain((0..points.len()).rev().map(|at| side(at, -1.0))).collect();
+                let ends = [points.first(), points.last()].into_iter().zip(round).filter(|(_, round)| **round);
+                let ends = ends.filter_map(|(end, _)| Some(hull(&[(*end?, width / 2.0)], grow)));
+                std::iter::once(band).chain(ends).collect()
+            }
+        }
+    }
+}
+
+/// An arrow bent clockwise along the circle round `centre` from the first angle of `sweep` to its tip at the second, in
+/// radians, with a head at its start too when `both`. A head lies along the chord it spans, so it follows the bend.
+fn bent_arrow(pen: &Pen, centre: Vec2, radius: f32, [from, to]: [f32; 2], both: bool) -> Vec<Part> {
+    let at = |angle: f32| centre + Vec2::angled(angle) * radius;
+    // The angle whose chord is the head's length.
+    let span = 2.0 * (HEAD[0] / (2.0 * radius)).asin();
+    let along = |tip: f32, base: f32| (at(tip) - at(base)).normalized();
+    let head = |tip: f32, base: f32| Part::head(pen, at(tip), along(tip, base), HEAD);
+    let (start, end) = (if both { from + span } else { from }, to - span);
+    let width = pen.shaft(CURVED_SHAFT, HEAD);
+    // Where the shaft runs into a head, so no seam shows between them: half its width past the base it is still narrower
+    // than the head.
+    let inside = |tip: f32, base: f32| at(base) + along(tip, base) * (width / 2.0);
+    let mut points: Vec<Vec2> = (0..=ARC_SEGMENTS).map(|step| at(egui::lerp(start..=end, step as f32 / ARC_SEGMENTS as f32))).collect();
+    points.push(inside(to, end));
+    if both {
+        points.insert(0, inside(from, start));
+    }
+    let mut parts = vec![Part::Curve(points, width, [!both, false]), head(to, end)];
+    if both {
+        parts.push(head(from, start));
+    }
+    parts
+}
+
 impl Pen {
+    /// The width of a shaft of `hairlines` that ends in a head of a length and half width: at most half the head's base, so
+    /// a thick stroke token leaves the head its shape.
+    fn shaft(&self, hairlines: f32, [_, half_width]: [f32; 2]) -> f32 {
+        self.at_most(self.thin * hairlines, half_width)
+    }
+
+    /// `width`, or the widest line within `limit` for one that is over it; whole pixels for a compact pointer.
+    fn at_most(&self, width: f32, limit: f32) -> f32 {
+        if width <= limit { width } else { self.fit.map_or(limit, |fit| fit.widest(limit)) }
+    }
+
     fn push(&self, mark: Mark) {
         self.art.borrow_mut().push(mark);
     }
@@ -412,25 +530,20 @@ impl Pen {
         self.push(Mark::Disc(center, radius, color));
     }
 
-    /// The segment `a` to `b` grown by `radius`.
-    fn capsule(&self, a: Vec2, b: Vec2, radius: f32, color: Color32) {
-        self.push(Mark::Line(a, b, Stroke::new(2.0 * radius, color)));
-        self.disc(a, radius, color);
-        self.disc(b, radius, color);
-    }
-
-    /// An upright finger of `radius` from `base` up to the centre of its round end at `tip`, grown by `grow`. A compact
-    /// pointer's has its sides and top on the edges between pixels.
-    fn finger(&self, base: Vec2, tip: Vec2, radius: f32, grow: f32, color: Color32) {
-        let (base, tip, radius) = match self.fit {
-            Some(fit) => {
-                let sides = fit.filled(Rect::from_min_max((tip - Vec2::splat(radius)).to_pos2(), (base + Vec2::X * radius).to_pos2()));
-                let (x, radius) = (sides.center().x, sides.width() / 2.0);
-                (Vec2::new(x, base.y), Vec2::new(x, sides.min.y + radius), radius)
+    /// `parts` as one silhouette in the mark color over the same silhouette a hairline larger all round in the halo: no
+    /// halo shows where the parts meet, and it shows through the mark where `cuts` are. A compact pointer's bars along an
+    /// axis lie on whole pixels.
+    fn solid(&self, parts: &[Part], cuts: &[Part]) {
+        let fitted = |part: &Part, grow: f32| match part {
+            Part::Bar(a, b, width) => {
+                let [a, b] = self.ends(*a, *b);
+                Part::Bar(a, b, *width).outlines(grow)
             }
-            None => (base, tip, radius),
+            part => part.outlines(grow),
         };
-        self.capsule(base, tip, radius + grow, color);
+        let outlines = |parts: &[Part], grow: f32| parts.iter().flat_map(|part| fitted(part, grow)).collect();
+        self.push(Mark::Solid(outlines(parts, self.thin), Vec::new(), self.halo));
+        self.push(Mark::Solid(outlines(parts, 0.0), outlines(cuts, 0.0), self.fill));
     }
 
     /// A polygon filled with the mark colour and outlined in the halo.
@@ -536,69 +649,49 @@ pub(crate) fn outline(pen: &Pen, rings: &[Vec<Pos2>], weight: OutlineWeight) {
 }
 
 /// The hand: open, or the fist while `closed`. Its silhouette is in the mark colour over the same grown by a hairline in
-/// the halo colour, with the creases between the fingers.
+/// the halo color, which shows through the creases between the fingers.
 pub(crate) fn hand(pen: &Pen, closed: bool) {
-    let shift = |p: [f32; 2]| v(p) + v(HAND_SHIFT);
-    for (grow, color) in [(pen.thin, pen.halo), (0.0, pen.fill)] {
-        let (center, half, round) = if closed { (FIST_CENTER, FIST_HALF, FIST_ROUND) } else { (PALM_CENTER, PALM_HALF, PALM_ROUND) };
-        let palm = Rect::from_center_size(shift(center).to_pos2(), v(half) * 2.0);
-        let palm = pen.fit.map_or(palm, |fit| fit.filled(palm));
-        pen.push(Mark::Block(palm.expand(grow), round + grow, color));
-        if closed {
-            for x in FINGER_X {
-                pen.finger(shift([x, KNUCKLE_FROM]), shift([x, KNUCKLE_TO]), KNUCKLE_R, grow, color);
-            }
-        } else {
-            for (x, tip) in FINGER_X.into_iter().zip(FINGER_TIP) {
-                pen.finger(shift([x, FINGER_BASE]), shift([x, tip]), FINGER_R, grow, color);
-            }
-        }
-        let (a, b, r) = if closed { FIST_THUMB } else { THUMB };
-        pen.capsule(shift(a), shift(b), r + grow, color);
-    }
-    let stroke = Stroke::new(pen.thin, pen.halo);
-    let crease = |a: [f32; 2], b: [f32; 2]| {
-        pen.line(shift(a), shift(b), stroke);
-    };
-    if closed {
-        crease(FIST_CURL.0, FIST_CURL.1);
-        for x in CREASE_X {
-            crease([x, FIST_CREASE_FROM], [x, FIST_CURL.0[1]]);
-        }
-    } else {
-        for (x, (a, b)) in CREASE_X.into_iter().zip(FINGER_TIP.into_iter().zip(FINGER_TIP.into_iter().skip(1))) {
-            // Each crease starts just below the lower of the two fingertips it separates.
-            crease([x, a.max(b) + 1.0], [x, CREASE_END]);
-        }
-    }
+    let [parts, creases] = hand_parts(pen, closed);
+    pen.solid(&parts, &creases);
+}
+
+/// The parts of the hand, open or `closed`, and the creases that cut through them.
+fn hand_parts(pen: &Pen, closed: bool) -> [Vec<Part>; 2] {
+    // A compact hand moves by up to half a pixel so the straight side and the bottom of its palm lie on pixel edges.
+    let corner = v(PALM_CORNER) + v(HAND_SHIFT);
+    let shift = v(HAND_SHIFT) + pen.fit.map_or(Vec2::ZERO, |fit| fit.filled(corner) - corner);
+    let fingers = FINGERS.map(|[root, open, folded]| [v(root) + shift, v(if closed { folded } else { open }) + shift]);
+    let [root, joint, tip] = if closed { FIST_THUMB } else { THUMB };
+    let mut parts = vec![Part::balls(&PALM, shift), Part::balls(&[root, joint], shift), Part::balls(&[joint, tip], shift)];
+    parts.extend(fingers.map(|[root, tip]| Part::Hull(vec![(root, FINGER_R), (tip, FINGER_R)])));
+    let end = CREASE_END[usize::from(closed)] + shift.y;
+    let x_at = |[root, tip]: [Vec2; 2], y: f32| egui::remap(y, root.y..=tip.y, root.x..=tip.x);
+    let creases = fingers
+        .into_iter()
+        .zip(fingers.into_iter().skip(1))
+        .map(|(a, b)| {
+            // Each crease runs midway between two fingers, from within the halo round the lower fingertip. At most half a
+            // finger wide, so a thick stroke token leaves the fingers.
+            let between = |y: f32| Vec2::new((x_at(a, y) + x_at(b, y)) / 2.0, y);
+            Part::Bar(between(a[1].y.max(b[1].y) - FINGER_R * 0.75), between(end), pen.thin.min(FINGER_R))
+        })
+        .collect();
+    [parts, creases]
 }
 
 /// Rotate View keeps an open hand during the drag, with its own clockwise arrow above the fingertips.
 pub(crate) fn rotate_view(pen: &Pen) {
-    hand(pen, false);
-    let on_arc = |angle: f32| v(ROTATE_VIEW_ARROW_CENTER) + Vec2::new(angle.cos(), angle.sin()) * ROTATE_VIEW_ARROW_RADIUS;
-    let points = (0..=ARC_SEGMENTS).map(|step| on_arc(-5.0 * PI / 6.0 + 2.0 * PI / 3.0 * step as f32 / ARC_SEGMENTS as f32)).collect();
-    pen.marks(&[Line::Polyline(points)]);
-    let end = -PI / 6.0;
-    let tangent = Vec2::new(-end.sin(), end.cos());
-    let normal = Vec2::new(end.cos(), end.sin());
-    let tip = on_arc(end) + tangent * 1.5;
-    let base = on_arc(end) - tangent * 2.0;
-    pen.polygon(vec![tip, base + normal * 2.0, base - normal * 2.0]);
+    let [mut parts, creases] = hand_parts(pen, false);
+    parts.extend(bent_arrow(pen, v(ROTATE_VIEW_ARROW_CENTER), ROTATE_VIEW_ARROW_RADIUS, ROTATE_VIEW_ARROW_SWEEP, false));
+    pen.solid(&parts, &creases);
 }
 
 /// The magnifier with a plus, or a minus when `out`.
 pub(crate) fn zoom(pen: &Pen, out: bool) {
-    let (a, b, r) = HANDLE;
-    for (grow, color) in [(pen.thin, pen.halo), (0.0, pen.fill)] {
-        pen.disc(Vec2::ZERO, LENS + grow, color);
-        pen.capsule(v(a), v(b), r + grow, color);
-    }
-    let stroke = Stroke::new(pen.thin, pen.halo);
-    pen.line(v([-GLYPH_ARM, 0.0]), v([GLYPH_ARM, 0.0]), stroke);
-    if !out {
-        pen.line(v([0.0, -GLYPH_ARM]), v([0.0, GLYPH_ARM]), stroke);
-    }
+    // At most half the glyph's side wide, so a thick stroke token leaves the plus and the minus their shapes.
+    let arm = |axis: Vec2| Part::Bar(-axis * GLYPH_ARM, axis * GLYPH_ARM, pen.at_most(pen.thin, GLYPH_ARM));
+    let glyph = if out { vec![arm(Vec2::X)] } else { vec![arm(Vec2::X), arm(Vec2::Y)] };
+    pen.solid(&[Part::Hull(vec![(Vec2::ZERO, LENS)]), Part::balls(&HANDLE, Vec2::ZERO)], &glyph);
 }
 
 /// A tool's `icon` of `side` points with `hotspot` (a point of the icon's 24-unit box) on the pointer, in the mark
@@ -622,7 +715,7 @@ fn icon_on_halo(pen: &Pen, rect: Rect, icon: SvgIcon) {
     for dx in [-1.0, 0.0, 1.0] {
         for dy in [-1.0, 0.0, 1.0] {
             if dx != 0.0 || dy != 0.0 {
-                pen.push(Mark::Icon(rect.translate(Vec2::new(dx, dy) * pen.thin), icon, pen.halo));
+                pen.push(Mark::Icon(rect.translate(Vec2::new(dx, dy) * pen.thin), icon.clone(), pen.halo));
             }
         }
     }
@@ -670,7 +763,7 @@ pub(crate) fn type_on(pen: &Pen, path: bool) {
         // design: allow[literal-size/vec2](pointer art is a fixed bitmap-like drawing around the hotspot, not a layout size)
         let square = Rect::from_center_size(centre.to_pos2(), Vec2::splat(DOT_SIDE));
         let square = pen.fit.map_or(square, |fit| fit.square(square));
-        pen.push(Mark::Block(square.expand(grow), 0.0, color));
+        pen.push(Mark::Block(square.expand(grow), color));
     };
     // The dots' halos go under the beam and their fills over it, so a dot on the stem stays whole.
     for &centre in &dots {
@@ -695,6 +788,12 @@ pub(crate) fn locator(pen: &Pen) {
 /// `hollow`. With `toward`, the art turns about the tip so the tip points along that direction (a zero or non-finite
 /// one leaves the art unturned); `None` is the base art.
 pub(crate) fn arrow(pen: &Pen, hollow: bool, toward: Option<Vec2>) {
+    for mark in arrow_marks(pen, hollow, toward) {
+        pen.push(mark);
+    }
+}
+
+fn arrow_marks(pen: &Pen, hollow: bool, toward: Option<Vec2>) -> [Mark; 2] {
     let (fill, edge) = if hollow { (pen.fill, pen.halo) } else { (pen.halo, pen.fill) };
     let points: Vec<Vec2> = ARROW.iter().map(|&p| v(p)).collect();
     let turned: Vec<Vec2> = match toward {
@@ -707,8 +806,39 @@ pub(crate) fn arrow(pen: &Pen, hollow: bool, toward: Option<Vec2>) {
             points.into_iter().map(|p| Vec2::new(cos * p.x - sin * p.y, sin * p.x + cos * p.y)).collect()
         }
     };
-    pen.push(Mark::Fill(turned.clone(), &ARROW_TRIANGLES, fill));
-    pen.push(Mark::Path(turned, true, Stroke::new(pen.thin, edge)));
+    [Mark::Fill(turned.clone(), &ARROW_TRIANGLES, fill), Mark::Path(turned, true, Stroke::new(pen.thin, edge))]
+}
+
+/// The anchor badge keeps its own fill while the arrow uses the hollow pointer's colors.
+fn anchor_selection(pen: &Pen, selected: bool, badge_fit: Option<Fit>) {
+    let square = Rect::from_min_size(Pos2::new(11.0, 13.0), Vec2::splat(ANCHOR_SELECTION_SIDE));
+    let border = pen.thin.min(square.width() * 0.25);
+    // Fit the square and border together so an unselected badge keeps at least one
+    // interior pixel when the cursor follows a small interface zoom.
+    let (square, border) = if let Some(fit) = badge_fit {
+        let pixel = fit.pixel();
+        let side = (square.width() / pixel).round().max(3.0);
+        let border = (border / pixel).round().clamp(1.0, ((side - 1.0) * 0.5).floor()) * pixel;
+        let min = fit.filled(square.min.to_vec2()).to_pos2();
+        (Rect::from_min_size(min, Vec2::splat(side * pixel)), border)
+    } else {
+        (square, border)
+    };
+    // Empty the arrow where the badge will go, including its rim, so a thick arrow stroke cannot darken translucent ink.
+    let rim = square.expand(border);
+    pen.push(Mark::Cutout(Art::from(arrow_marks(pen, true, None)), rim));
+    // The three regions meet without stacking their theme colors. A translucent
+    // border or interior should keep its own opacity.
+    let outline = |rect: Rect| [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()].map(|point| point.to_vec2()).to_vec();
+    let ring = |outer: Rect, inner: Rect, color| pen.push(Mark::Solid(vec![outline(outer)], vec![outline(inner)], color));
+    ring(rim, square, pen.fill);
+    if selected {
+        pen.push(Mark::Block(square, pen.halo));
+    } else {
+        let inside = square.shrink(border);
+        ring(square, inside, pen.halo);
+        pen.push(Mark::Block(inside, pen.fill));
+    }
 }
 
 /// The I-beam across a path with a filled triangle toward each grabbable end: right for `start`, left for `end`.
@@ -895,21 +1025,7 @@ pub(crate) fn turn(pen: &Pen, toward: Vec2) {
     let u = toward / len;
     let centre = u * TURN_RADIUS;
     let mid = (-u.y).atan2(-u.x);
-    let on_arc = |a: f32| centre + Vec2::new(a.cos(), a.sin()) * TURN_RADIUS;
-    let points: Vec<Vec2> = (0..=ARC_SEGMENTS).map(|i| on_arc(mid - HALF_SWEEP + 2.0 * HALF_SWEEP * i as f32 / ARC_SEGMENTS as f32)).collect();
-    pen.push(Mark::Path(points.clone(), false, Stroke::new(pen.thin * 3.0, pen.halo)));
-    pen.push(Mark::Path(points, false, Stroke::new(pen.thin, pen.fill)));
-    let head = TURN_RADIUS * HEAD_PER_RADIUS;
-    for (a, sign) in [(mid - HALF_SWEEP, -1.0f32), (mid + HALF_SWEEP, 1.0)] {
-        let tangent = Vec2::new(-a.sin(), a.cos()) * sign;
-        let normal = Vec2::new(a.cos(), a.sin());
-        let tip = on_arc(a) + tangent * HEAD_REACH * head;
-        pen.polygon(vec![
-            tip + tangent * HEAD_LENGTH * head,
-            tip - tangent * HEAD_BACK * head + normal * HEAD_HALF_WIDTH * head,
-            tip - tangent * HEAD_BACK * head - normal * HEAD_HALF_WIDTH * head,
-        ]);
-    }
+    pen.solid(&bent_arrow(pen, centre, TURN_RADIUS, [mid - HALF_SWEEP, mid + HALF_SWEEP], true), &[]);
 }
 
 /// The unit vector along `dir`, or `fallback` for a zero or non-finite one.
@@ -933,32 +1049,25 @@ pub(crate) fn distort(pen: &Pen, dir: Vec2) {
 pub(crate) fn skew(pen: &Pen, dir: Vec2) {
     let u = unit(dir, Vec2::X);
     let perp = Vec2::new(-u.y, u.x);
-    for (offset, sign) in [(SKEW_GAP, 1.0f32), (-SKEW_GAP, -1.0)] {
-        let centre = perp * offset;
-        let end = centre + u * (sign * SKEW_HALF_LENGTH);
-        let start = centre - u * (sign * SKEW_HALF_LENGTH);
-        pen.line(start, end, Stroke::new(pen.thin * 3.0, pen.halo));
-        pen.line(start, end, Stroke::new(pen.thin, pen.fill));
-        pen.polygon(vec![
-            end + u * (sign * SKEW_HEAD),
-            end - u * (sign * SKEW_BACK) + perp * SKEW_HEAD,
-            end - u * (sign * SKEW_BACK) - perp * SKEW_HEAD,
-        ]);
-    }
+    let arrow = |sign: f32| {
+        let (centre, d) = (perp * SKEW_GAP * sign, u * sign);
+        let tip = centre + d * SKEW_REACH;
+        // The shaft runs into the head, so no seam shows between them.
+        [Part::Bar(centre - d * SKEW_TAIL, tip - d * HEAD[0] / 2.0, pen.shaft(1.0, HEAD)), Part::head(pen, tip, d, HEAD)]
+    };
+    let parts: Vec<Part> = [1.0, -1.0].into_iter().flat_map(arrow).collect();
+    pen.solid(&parts, &[]);
 }
 
 /// A double-headed arrow through the pointer along each unit direction of `axes`: the move pointer takes x and y, the
 /// resize pointer one direction. Every shaft's halo goes under every shaft, so where two cross neither cuts the other.
 pub(crate) fn double_arrows(pen: &Pen, axes: &[Vec2]) {
-    let shaft = DOUBLE_REACH - DOUBLE_HEAD;
-    let shafts: Vec<Line> = axes.iter().map(|&u| Line::Segment(-u * shaft, u * shaft)).collect();
-    pen.marks(&shafts);
-    for &u in axes {
-        for d in [u, -u] {
-            let (base, across) = (d * shaft, Vec2::new(-d.y, d.x) * DOUBLE_HEAD_HALF);
-            pen.polygon(vec![d * DOUBLE_REACH, base + across, base - across]);
-        }
-    }
+    // The shafts run into the heads, so no seam shows between them.
+    let end = DOUBLE_REACH - DOUBLE_HEAD[0] / 2.0;
+    let width = pen.shaft(1.0, DOUBLE_HEAD);
+    let head = |d: Vec2| Part::head(pen, d * DOUBLE_REACH, d, DOUBLE_HEAD);
+    let parts: Vec<Part> = axes.iter().flat_map(|&u| [Part::Bar(-u * end, u * end, width), head(u), head(-u)]).collect();
+    pen.solid(&parts, &[]);
 }
 
 /// The not-allowed pointer: a circle centered on the pointer with a slash from its lower left to its upper right, as the

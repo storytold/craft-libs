@@ -3,7 +3,7 @@
 use crate::color::Rgba;
 
 /// One value per status: good, warn, bad, info.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, craft_ui_macros::PlainData)]
 pub struct Status<T> {
     /// Success, valid input.
     pub good: T,
@@ -68,13 +68,26 @@ pub struct SurfaceColors {
     /// The strip a dialog's title stands on (a flat dialog header), a step lighter than the dialog's own surface.
     /// Follows `raised` unless pinned.
     pub title: Rgba,
-    /// Popups, menus and dialogs.
+    /// Cards and raised plates on a panel: preference and form cards, revision and comment cards, mixer strips, key
+    /// caps, graph nodes, tile cards and raised segments. Popups, menus and dialogs fill with `surface.panel`.
     pub raised: Rgba,
     /// Fields and wells.
     pub sunken: Rgba,
     /// The resting fill of a filled control (`Emphasis::Filled`): a neutral tile with no edge. Follows
     /// `state.hover` unless pinned.
     pub control: Rgba,
+    /// The fill of a primary button (`Emphasis::Primary`), the action a dialog or page leads with, under
+    /// `text.on_primary`. Follows `accent.fill`, its pins included, unless pinned.
+    pub primary: Rgba,
+    /// `surface.primary` under the pointer: moved away from `text.on_primary` as `accent.fill_hover` moves from
+    /// `accent.fill`.
+    pub primary_hover: Rgba,
+    /// `surface.primary` while pressed: moved away from `text.on_primary` as `accent.fill_pressed` moves from
+    /// `accent.fill`.
+    pub primary_pressed: Rgba,
+    /// A disabled primary button's fill: `surface.primary` dimmed towards `state.disabled_fill`, as a disabled solid
+    /// variant's fill dims, so the button keeps its shape.
+    pub primary_disabled: Rgba,
     /// The face of a knob that rides on a track: slider and switch thumbs. Light in both modes.
     pub knob: Rgba,
     /// Translucent cover behind modal surfaces.
@@ -89,6 +102,10 @@ pub struct SurfaceColors {
 }
 
 /// Text and glyph colours.
+///
+/// Neutral inks (white, black and greys) live here, whatever fill they stand on: `text.on_accent_fill`,
+/// `text.on_primary`, `text.on_status`. An ink in a family's own hue lives in that family (`accent.on_soft`,
+/// `status.<s>.on_neutral`). Every fill that carries text names its text pair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TextColors {
     /// Body text.
@@ -99,13 +116,20 @@ pub struct TextColors {
     pub faint: Rgba,
     /// Disabled text; exempt from contrast minimums.
     pub disabled: Rgba,
-    /// Text on `accent.solid`, `accent.hover` and `accent.pressed`. The components'
-    /// accent fills that carry text use `accent.strong` and `text.on_strong` instead.
-    pub on_accent: Rgba,
-    /// Text on `accent.strong`, `accent.strong_hover` and `accent.strong_pressed`: white. Every
-    /// accent fill that carries text (primary buttons, solid badges, active menu rows) uses this
-    /// pair.
-    pub on_strong: Rgba,
+    /// The check, dash and dot marks on `accent.indicator`, `accent.indicator_hover` and `accent.indicator_pressed`:
+    /// white or black, whichever reads better, unless pinned. No text stands on the indicator accent, so the marks are
+    /// held to the non-text minimum (3:1, 4.5:1 in high contrast), and an unpinned hover or pressed shade the pinned
+    /// marks miss darkens or lightens until they reach it.
+    pub on_accent_indicator: Rgba,
+    /// Text on `accent.fill`, `accent.fill_hover` and `accent.fill_pressed`, held to the text minimum: white unless
+    /// pinned.
+    pub on_accent_fill: Rgba,
+    /// Text and marks over a picture, a scrim or a data-coloured body (a timeline clip, a scope): white in every theme
+    /// and mode, as what lies under it is the user's content, not the theme's.
+    pub on_picture: Rgba,
+    /// Text on `surface.primary` and its hover and pressed fills. Follows `text.on_accent_fill`, its pins included, unless
+    /// pinned.
+    pub on_primary: Rgba,
     /// Text on every `status.<s>.solid`, `solid_hover` and `solid_pressed`.
     pub on_status: Rgba,
     /// Text on `state.selected` and `state.selected_hover`.
@@ -121,10 +145,11 @@ pub struct LineColors {
     pub divider: Rgba,
     /// Container borders.
     pub border: Rgba,
-    /// The boundary of a control that must be seen to be used (fields, checkboxes).
+    /// The boundary of a control that must be seen to be used: fields and wells, colour swatches, slider grooves and
+    /// docked scroll bar thumbs. Check boxes, radio buttons and switches outline in `text.faint`.
     pub control_edge: Rgba,
-    /// The edge of an outlined neutral control (an outline or soft button); follows `text.muted` unless pinned.
-    pub outline: Rgba,
+    /// The edge of a standard button (an outline or soft button); follows `text.muted` unless pinned.
+    pub button_edge: Rgba,
     /// The outline of a `surface.knob` face; clear where the face stands out on its own (dark
     /// mode).
     pub knob_edge: Rgba,
@@ -141,34 +166,46 @@ pub struct LineColors {
     /// A quiet outline in the focus colour that marks a state rather than keyboard focus (a view ganged to another):
     /// `line.focus` at half strength unless pinned.
     pub focus_weak: Rgba,
+    /// The ring that marks the push button Enter presses now: a focused push button, else a dialog's default button
+    /// (its OK) while the focused part leaves Enter to it. Inside the button's bounds and around its bevel under a
+    /// bevel theme. Clear (no ring) unless pinned, as Windows frames its default push button.
+    pub default_edge: Rgba,
 }
 
-/// The accent family.
+/// The accent family: two fills, each with its own ink.
+///
+/// - `accent.indicator` is the accent as the theme authors it, for marks and graphics that carry no text: check boxes,
+///   radio buttons, switch tracks, slider and progress fills, dial needles, tab underlines, drop marks, handles, rings and
+///   scrub marks. Its marks are `text.on_accent_indicator`.
+/// - `accent.fill` is every accent fill that carries text: badges, avatars, on states, segmented solid, the lead row of a
+///   command menu, the chosen option of a list, menu or filled tab, key tips, the app-icon placeholder and checked
+///   slicer tiles. Its text is `text.on_accent_fill`.
+///
+/// Neutral inks on accent fills live in `text.*`; an ink in the accent's own hue (`accent.on_soft`) lives here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AccentColors {
-    /// Solid fill: primary buttons, selected indicators.
-    pub solid: Rgba,
-    /// Solid fill under the pointer.
-    pub hover: Rgba,
-    /// Solid fill while pressed.
-    pub pressed: Rgba,
-    /// Solid fill under `text.on_strong`: `accent.solid` with its lightness moved away from that
-    /// text only as far as the text needs to reach its minimum, and `accent.solid` itself where
-    /// the text already does. Accent fills that carry text (primary buttons, solid badges, active
-    /// menu rows) use the strong pair; fills without text (check marks, slider fills) use
-    /// `accent.solid`.
-    pub strong: Rgba,
-    /// `accent.strong` under the pointer: its lightness moved away from `text.on_strong` (darker
-    /// under white text) by the distance `accent.hover` lies from `accent.solid`, so it always
-    /// differs from `accent.strong` and meets the text minimum wherever `accent.strong` does.
-    pub strong_hover: Rgba,
-    /// `accent.strong` while pressed: its lightness moved away from `text.on_strong` by the
-    /// distance `accent.pressed` lies from `accent.solid`, further than `accent.strong_hover`.
-    pub strong_pressed: Rgba,
+    /// The accent as authored, for marks and graphics that carry no text, and the colour the other accent roles start
+    /// from. Holds the non-text minimum on control surfaces.
+    pub indicator: Rgba,
+    /// `accent.indicator` under the pointer.
+    pub indicator_hover: Rgba,
+    /// `accent.indicator` while pressed.
+    pub indicator_pressed: Rgba,
+    /// Every accent fill that carries text, under `text.on_accent_fill`: `accent.indicator` with its lightness moved
+    /// away from that text only as far as the text needs to reach its minimum, and `accent.indicator` itself where the
+    /// text already does. Primary buttons follow it unless the theme sets `surface.primary`.
+    pub fill: Rgba,
+    /// `accent.fill` under the pointer: its lightness moved away from `text.on_accent_fill` (darker
+    /// under white text) by the distance `accent.indicator_hover` lies from `accent.indicator`, so it always
+    /// differs from `accent.fill` and meets the text minimum wherever `accent.fill` does.
+    pub fill_hover: Rgba,
+    /// `accent.fill` while pressed: its lightness moved away from `text.on_accent_fill` by the
+    /// distance `accent.indicator_pressed` lies from `accent.indicator`, further than `accent.fill_hover`.
+    pub fill_pressed: Rgba,
     /// Tinted background.
     pub soft: Rgba,
     /// The outline of a selected or on control (a selected icon button, a toggle button that is
-    /// on): `accent.solid` unless pinned. PhotoCraft's is translucent in several themes, so it
+    /// on): `accent.indicator` unless pinned. PhotoCraft's is translucent in several themes, so it
     /// reads on the control's own fill; high contrast draws it opaque.
     pub border: Rgba,
     /// Accent-coloured text and links.
@@ -182,12 +219,12 @@ pub struct AccentColors {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct StatusColors {
     /// Text and icons.
-    pub fg: Rgba,
+    pub text: Rgba,
     /// Status text on neutral row surfaces, including hover.
     pub on_neutral: Rgba,
     /// Tinted background.
-    pub bg: Rgba,
-    /// Border around a `bg` area.
+    pub soft: Rgba,
+    /// Border around a `soft` area.
     pub border: Rgba,
     /// Solid fill (badges, destructive buttons).
     pub solid: Rgba,
@@ -210,7 +247,7 @@ pub struct StateColors {
     pub selected_hover: Rgba,
     /// Fill of disabled controls.
     pub disabled_fill: Rgba,
-    /// Selected text and table cells: `accent.solid` at 27 %.
+    /// Selected text and table cells: `accent.indicator` at 27 %.
     pub text_selection: Rgba,
     /// Selected text drawn on `text_selection`; follows `text.normal` unless pinned.
     pub text_selection_ink: Rgba,
@@ -249,18 +286,12 @@ pub struct OverlayColors {
     pub marquee: Rgba,
     /// Ruler guides, unless the host gives a guide its own colour.
     pub guide: Rgba,
-    /// The line that follows the pointer while a ruler guide is dragged, whatever colour the guides have.
-    pub guide_drag: Rgba,
-    /// The selected ruler guide, whatever colour the guides have, so it stands apart from them.
-    pub guide_selected: Rgba,
     /// Canvas grid.
     pub grid: Rgba,
     /// The light cells of the transparency checkerboard.
     pub checker_light: Rgba,
     /// The dark cells of the transparency checkerboard.
     pub checker_dark: Rgba,
-    /// The brush stroke being drawn on a selection mask, before it is committed: `accent.solid` at 43 %.
-    pub trail: Rgba,
 }
 
 /// Chart and histogram colours.
@@ -284,52 +315,34 @@ pub struct DataColors {
     pub yellow: Rgba,
     /// The plot behind an RGB histogram: dark in every theme.
     pub scope: Rgba,
-    /// The tone backdrop behind a curve graph's curve: `text.muted` at 50 %.
-    pub backdrop: Rgba,
-    /// The selected range's band on a histogram: `accent.solid` at 35 %.
-    pub selection: Rgba,
-    /// The body of a caption clip that has no colour label, on a timeline's caption track.
-    pub clip_caption: Rgba,
-    /// The body of a selected caption clip that has no colour label.
-    pub clip_caption_selected: Rgba,
-    /// The body of a clip that stands for where a clip sits rather than which clip it is, with no colour label: an
-    /// inspector's lane header, a transition's mini timeline. Follows `surface.raised` unless pinned.
-    pub clip_neutral: Rgba,
-    /// The bar between two stacked panes of a timeline that parts them as a video editor does (its video and audio
-    /// tracks): black unless pinned.
-    pub pane_gap: Rgba,
 }
 
-/// Custom window caption (title bar) colours.
+/// Custom window caption (title bar) colours: the window's close button, a real per-theme value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CaptionColors {
-    /// Close button under the pointer.
+    /// Close button under the pointer; pressed, the same red at 90 %.
     pub close_hover: Rgba,
-    /// Close button while pressed; follows `close_hover` at 90 % unless pinned.
-    pub close_pressed: Rgba,
-    /// Close glyph on `close_hover` and `close_pressed`.
+    /// Close glyph on `close_hover`.
     pub close_text: Rgba,
-    /// A dialog's close square under the pointer (a flat dialog header).
-    pub dialog_close: Rgba,
-    /// A dialog's close square while pressed; follows `dialog_close` at 90 % unless pinned.
-    pub dialog_close_pressed: Rgba,
-    /// The close glyph on `dialog_close` and `dialog_close_pressed`: white unless pinned, at least 3:1 on
-    /// `dialog_close`.
-    pub dialog_close_text: Rgba,
-    /// Resting disc of a round caption button (Adwaita); follows `text.normal` at 10 % unless pinned.
-    pub disc: Rgba,
-    /// Caption glyphs of an inactive window; follows `text.faint` unless pinned.
-    pub inactive: Rgba,
-    /// Pressed disc of an inverting caption button (Breeze); follows `text.muted` unless pinned.
-    pub pressed: Rgba,
 }
 
-/// Bevel colours, used when `shape.edge` is `Edge::Bevel`.
+/// Bevel colours, used when `shape.edge` is `Edge::Bevel`: the four tones of Windows' 3D edges. A bevel is two
+/// rings; each colour's doc names the rings and sides it draws (top-left / bottom-right).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct EdgeColors {
-    /// The lit edge (top and left of a raised surface).
+pub struct BevelColors {
+    /// The brightest tone (3DHILIGHT): the outer top-left ring of a raised control, the inner top-left ring of a
+    /// window, the outer bottom-right ring of a sunken well or a pressed control, and both rings of an etched frame
+    /// (outer bottom-right, inner top-left).
     pub light: Rgba,
-    /// The shaded edge (bottom and right of a raised surface).
+    /// The tone between the face and `light` (3DLIGHT): the inner top-left ring of a raised control, the outer
+    /// top-left ring of a window, and the inner bottom-right ring of a sunken well or a pressed control.
+    pub midlight: Rgba,
+    /// The tone between the face and `dark` (3DSHADOW): the inner bottom-right ring of a raised control or a window,
+    /// the outer top-left ring of a sunken well, the inner top-left ring of a pressed control, and both rings of an
+    /// etched frame (outer top-left, inner bottom-right).
+    pub shadow: Rgba,
+    /// The darkest tone (3DDKSHADOW): the outer bottom-right ring of a raised control or a window, the inner top-left
+    /// ring of a sunken well, and the outer top-left ring of a pressed control.
     pub dark: Rgba,
 }
 
@@ -355,13 +368,13 @@ pub struct ColorTokens {
     /// Window caption.
     pub caption: CaptionColors,
     /// Bevel colours.
-    pub edge: EdgeColors,
+    pub bevel: BevelColors,
 }
 
 impl ColorTokens {
     /// Every colour set to `c`; the starting point that derivation overwrites.
     pub(crate) const fn splat(c: Rgba) -> ColorTokens {
-        let status = StatusColors { fg: c, on_neutral: c, bg: c, border: c, solid: c, solid_hover: c, solid_pressed: c };
+        let status = StatusColors { text: c, on_neutral: c, soft: c, border: c, solid: c, solid_hover: c, solid_pressed: c };
         ColorTokens {
             surface: SurfaceColors {
                 background: c,
@@ -375,31 +388,48 @@ impl ColorTokens {
                 raised: c,
                 sunken: c,
                 control: c,
+                primary: c,
+                primary_hover: c,
+                primary_pressed: c,
+                primary_disabled: c,
                 knob: c,
                 scrim: c,
                 inverse: c,
                 shadow: c,
             },
-            text: TextColors { normal: c, muted: c, faint: c, disabled: c, on_accent: c, on_strong: c, on_status: c, on_selected: c, on_inverse: c },
+            text: TextColors {
+                normal: c,
+                muted: c,
+                faint: c,
+                disabled: c,
+                on_accent_indicator: c,
+                on_accent_fill: c,
+                on_picture: c,
+                on_primary: c,
+                on_status: c,
+                on_selected: c,
+                on_inverse: c,
+            },
             line: LineColors {
                 divider: c,
                 border: c,
                 control_edge: c,
-                outline: c,
+                button_edge: c,
                 knob_edge: c,
                 frame: c,
                 mark: c,
                 grip: c,
                 focus: c,
                 focus_weak: c,
+                default_edge: c,
             },
             accent: AccentColors {
-                solid: c,
-                hover: c,
-                pressed: c,
-                strong: c,
-                strong_hover: c,
-                strong_pressed: c,
+                indicator: c,
+                indicator_hover: c,
+                indicator_pressed: c,
+                fill: c,
+                fill_hover: c,
+                fill_pressed: c,
                 soft: c,
                 border: c,
                 text: c,
@@ -429,42 +459,13 @@ impl ColorTokens {
                 handle_stroke: c,
                 marquee: c,
                 guide: c,
-                guide_drag: c,
-                guide_selected: c,
                 grid: c,
                 checker_light: c,
                 checker_dark: c,
-                trail: c,
             },
-            data: DataColors {
-                series: [c; 8],
-                red: c,
-                green: c,
-                blue: c,
-                luma: c,
-                cyan: c,
-                magenta: c,
-                yellow: c,
-                scope: c,
-                backdrop: c,
-                selection: c,
-                clip_caption: c,
-                clip_caption_selected: c,
-                clip_neutral: c,
-                pane_gap: c,
-            },
-            caption: CaptionColors {
-                close_hover: c,
-                close_pressed: c,
-                close_text: c,
-                dialog_close: c,
-                dialog_close_pressed: c,
-                dialog_close_text: c,
-                disc: c,
-                inactive: c,
-                pressed: c,
-            },
-            edge: EdgeColors { light: c, dark: c },
+            data: DataColors { series: [c; 8], red: c, green: c, blue: c, luma: c, cyan: c, magenta: c, yellow: c, scope: c },
+            caption: CaptionColors { close_hover: c, close_text: c },
+            bevel: BevelColors { light: c, midlight: c, shadow: c, dark: c },
         }
     }
 }
@@ -474,7 +475,7 @@ impl ColorTokens {
 macro_rules! color_tokens {
     ($( #[doc = $doc:literal] $var:ident = $path:literal => $($field:ident).+ $([$idx:literal])? ;)*) => {
         /// Names one semantic colour. The theme file addresses tokens by [`ColorToken::path`].
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, craft_ui_macros::PlainData)]
         pub enum ColorToken {
             $( #[doc = $doc] $var, )*
         }
@@ -483,7 +484,7 @@ macro_rules! color_tokens {
             /// Every colour token, in declaration order.
             pub const ALL: &'static [ColorToken] = &[$(ColorToken::$var),*];
 
-            /// The dotted path, e.g. `"surface.panel"` or `"status.bad.fg"`.
+            /// The dotted path, e.g. `"surface.panel"` or `"status.bad.text"`.
             pub const fn path(self) -> &'static str {
                 match self { $(ColorToken::$var => $path,)* }
             }
@@ -531,6 +532,14 @@ color_tokens! {
     SurfaceSunken = "surface.sunken" => surface.sunken;
     /// `surface.control`
     SurfaceControl = "surface.control" => surface.control;
+    /// `surface.primary`
+    SurfacePrimary = "surface.primary" => surface.primary;
+    /// `surface.primary_hover`
+    SurfacePrimaryHover = "surface.primary_hover" => surface.primary_hover;
+    /// `surface.primary_pressed`
+    SurfacePrimaryPressed = "surface.primary_pressed" => surface.primary_pressed;
+    /// `surface.primary_disabled`
+    SurfacePrimaryDisabled = "surface.primary_disabled" => surface.primary_disabled;
     /// `surface.knob`
     SurfaceKnob = "surface.knob" => surface.knob;
     /// `surface.scrim`
@@ -547,10 +556,14 @@ color_tokens! {
     TextFaint = "text.faint" => text.faint;
     /// `text.disabled`
     TextDisabled = "text.disabled" => text.disabled;
-    /// `text.on_accent`
-    TextOnAccent = "text.on_accent" => text.on_accent;
-    /// `text.on_strong`
-    TextOnStrong = "text.on_strong" => text.on_strong;
+    /// `text.on_accent_indicator`
+    TextOnAccentIndicator = "text.on_accent_indicator" => text.on_accent_indicator;
+    /// `text.on_accent_fill`
+    TextOnAccentFill = "text.on_accent_fill" => text.on_accent_fill;
+    /// `text.on_picture`
+    TextOnPicture = "text.on_picture" => text.on_picture;
+    /// `text.on_primary`
+    TextOnPrimary = "text.on_primary" => text.on_primary;
     /// `text.on_status`
     TextOnStatus = "text.on_status" => text.on_status;
     /// `text.on_selected`
@@ -563,8 +576,8 @@ color_tokens! {
     LineBorder = "line.border" => line.border;
     /// `line.control_edge`
     LineControlEdge = "line.control_edge" => line.control_edge;
-    /// `line.outline`
-    LineOutline = "line.outline" => line.outline;
+    /// `line.button_edge`
+    LineButtonEdge = "line.button_edge" => line.button_edge;
     /// `line.knob_edge`
     LineKnobEdge = "line.knob_edge" => line.knob_edge;
     /// `line.frame`
@@ -577,18 +590,20 @@ color_tokens! {
     LineFocus = "line.focus" => line.focus;
     /// `line.focus_weak`
     LineFocusWeak = "line.focus_weak" => line.focus_weak;
-    /// `accent.solid`
-    AccentSolid = "accent.solid" => accent.solid;
-    /// `accent.hover`
-    AccentHover = "accent.hover" => accent.hover;
-    /// `accent.pressed`
-    AccentPressed = "accent.pressed" => accent.pressed;
-    /// `accent.strong`
-    AccentStrong = "accent.strong" => accent.strong;
-    /// `accent.strong_hover`
-    AccentStrongHover = "accent.strong_hover" => accent.strong_hover;
-    /// `accent.strong_pressed`
-    AccentStrongPressed = "accent.strong_pressed" => accent.strong_pressed;
+    /// `line.default_edge`
+    LineDefaultEdge = "line.default_edge" => line.default_edge;
+    /// `accent.indicator`
+    AccentIndicator = "accent.indicator" => accent.indicator;
+    /// `accent.indicator_hover`
+    AccentIndicatorHover = "accent.indicator_hover" => accent.indicator_hover;
+    /// `accent.indicator_pressed`
+    AccentIndicatorPressed = "accent.indicator_pressed" => accent.indicator_pressed;
+    /// `accent.fill`
+    AccentFill = "accent.fill" => accent.fill;
+    /// `accent.fill_hover`
+    AccentFillHover = "accent.fill_hover" => accent.fill_hover;
+    /// `accent.fill_pressed`
+    AccentFillPressed = "accent.fill_pressed" => accent.fill_pressed;
     /// `accent.soft`
     AccentSoft = "accent.soft" => accent.soft;
     /// `accent.border`
@@ -597,12 +612,12 @@ color_tokens! {
     AccentText = "accent.text" => accent.text;
     /// `accent.on_soft`
     AccentOnSoft = "accent.on_soft" => accent.on_soft;
-    /// `status.good.fg`
-    StatusGoodFg = "status.good.fg" => status.good.fg;
+    /// `status.good.text`
+    StatusGoodText = "status.good.text" => status.good.text;
     /// `status.good.on_neutral`
     StatusGoodOnNeutral = "status.good.on_neutral" => status.good.on_neutral;
-    /// `status.good.bg`
-    StatusGoodBg = "status.good.bg" => status.good.bg;
+    /// `status.good.soft`
+    StatusGoodSoft = "status.good.soft" => status.good.soft;
     /// `status.good.border`
     StatusGoodBorder = "status.good.border" => status.good.border;
     /// `status.good.solid`
@@ -611,12 +626,12 @@ color_tokens! {
     StatusGoodSolidHover = "status.good.solid_hover" => status.good.solid_hover;
     /// `status.good.solid_pressed`
     StatusGoodSolidPressed = "status.good.solid_pressed" => status.good.solid_pressed;
-    /// `status.warn.fg`
-    StatusWarnFg = "status.warn.fg" => status.warn.fg;
+    /// `status.warn.text`
+    StatusWarnText = "status.warn.text" => status.warn.text;
     /// `status.warn.on_neutral`
     StatusWarnOnNeutral = "status.warn.on_neutral" => status.warn.on_neutral;
-    /// `status.warn.bg`
-    StatusWarnBg = "status.warn.bg" => status.warn.bg;
+    /// `status.warn.soft`
+    StatusWarnSoft = "status.warn.soft" => status.warn.soft;
     /// `status.warn.border`
     StatusWarnBorder = "status.warn.border" => status.warn.border;
     /// `status.warn.solid`
@@ -625,12 +640,12 @@ color_tokens! {
     StatusWarnSolidHover = "status.warn.solid_hover" => status.warn.solid_hover;
     /// `status.warn.solid_pressed`
     StatusWarnSolidPressed = "status.warn.solid_pressed" => status.warn.solid_pressed;
-    /// `status.bad.fg`
-    StatusBadFg = "status.bad.fg" => status.bad.fg;
+    /// `status.bad.text`
+    StatusBadText = "status.bad.text" => status.bad.text;
     /// `status.bad.on_neutral`
     StatusBadOnNeutral = "status.bad.on_neutral" => status.bad.on_neutral;
-    /// `status.bad.bg`
-    StatusBadBg = "status.bad.bg" => status.bad.bg;
+    /// `status.bad.soft`
+    StatusBadSoft = "status.bad.soft" => status.bad.soft;
     /// `status.bad.border`
     StatusBadBorder = "status.bad.border" => status.bad.border;
     /// `status.bad.solid`
@@ -639,12 +654,12 @@ color_tokens! {
     StatusBadSolidHover = "status.bad.solid_hover" => status.bad.solid_hover;
     /// `status.bad.solid_pressed`
     StatusBadSolidPressed = "status.bad.solid_pressed" => status.bad.solid_pressed;
-    /// `status.info.fg`
-    StatusInfoFg = "status.info.fg" => status.info.fg;
+    /// `status.info.text`
+    StatusInfoText = "status.info.text" => status.info.text;
     /// `status.info.on_neutral`
     StatusInfoOnNeutral = "status.info.on_neutral" => status.info.on_neutral;
-    /// `status.info.bg`
-    StatusInfoBg = "status.info.bg" => status.info.bg;
+    /// `status.info.soft`
+    StatusInfoSoft = "status.info.soft" => status.info.soft;
     /// `status.info.border`
     StatusInfoBorder = "status.info.border" => status.info.border;
     /// `status.info.solid`
@@ -693,18 +708,12 @@ color_tokens! {
     OverlayMarquee = "overlay.marquee" => overlay.marquee;
     /// `overlay.guide`
     OverlayGuide = "overlay.guide" => overlay.guide;
-    /// `overlay.guide_drag`
-    OverlayGuideDrag = "overlay.guide_drag" => overlay.guide_drag;
-    /// `overlay.guide_selected`
-    OverlayGuideSelected = "overlay.guide_selected" => overlay.guide_selected;
     /// `overlay.grid`
     OverlayGrid = "overlay.grid" => overlay.grid;
     /// `overlay.checker_light`
     OverlayCheckerLight = "overlay.checker_light" => overlay.checker_light;
     /// `overlay.checker_dark`
     OverlayCheckerDark = "overlay.checker_dark" => overlay.checker_dark;
-    /// `overlay.trail`
-    OverlayTrail = "overlay.trail" => overlay.trail;
     /// `data.series.0`
     DataSeries0 = "data.series.0" => data.series[0];
     /// `data.series.1`
@@ -737,40 +746,18 @@ color_tokens! {
     DataYellow = "data.yellow" => data.yellow;
     /// `data.scope`
     DataScope = "data.scope" => data.scope;
-    /// `data.backdrop`
-    DataBackdrop = "data.backdrop" => data.backdrop;
-    /// `data.selection`
-    DataSelection = "data.selection" => data.selection;
-    /// `data.clip_caption`
-    DataClipCaption = "data.clip_caption" => data.clip_caption;
-    /// `data.clip_caption_selected`
-    DataClipCaptionSelected = "data.clip_caption_selected" => data.clip_caption_selected;
-    /// `data.clip_neutral`
-    DataClipNeutral = "data.clip_neutral" => data.clip_neutral;
-    /// `data.pane_gap`
-    DataPaneGap = "data.pane_gap" => data.pane_gap;
     /// `caption.close_hover`
     CaptionCloseHover = "caption.close_hover" => caption.close_hover;
-    /// `caption.close_pressed`
-    CaptionClosePressed = "caption.close_pressed" => caption.close_pressed;
     /// `caption.close_text`
     CaptionCloseText = "caption.close_text" => caption.close_text;
-    /// `caption.dialog_close`
-    CaptionDialogClose = "caption.dialog_close" => caption.dialog_close;
-    /// `caption.dialog_close_pressed`
-    CaptionDialogClosePressed = "caption.dialog_close_pressed" => caption.dialog_close_pressed;
-    /// `caption.dialog_close_text`
-    CaptionDialogCloseText = "caption.dialog_close_text" => caption.dialog_close_text;
-    /// `caption.disc`
-    CaptionDisc = "caption.disc" => caption.disc;
-    /// `caption.inactive`
-    CaptionInactive = "caption.inactive" => caption.inactive;
-    /// `caption.pressed`
-    CaptionPressed = "caption.pressed" => caption.pressed;
-    /// `edge.light`
-    EdgeLight = "edge.light" => edge.light;
-    /// `edge.dark`
-    EdgeDark = "edge.dark" => edge.dark;
+    /// `bevel.light`
+    BevelLight = "bevel.light" => bevel.light;
+    /// `bevel.midlight`
+    BevelMidlight = "bevel.midlight" => bevel.midlight;
+    /// `bevel.shadow`
+    BevelShadow = "bevel.shadow" => bevel.shadow;
+    /// `bevel.dark`
+    BevelDark = "bevel.dark" => bevel.dark;
 }
 
 impl ColorToken {

@@ -243,6 +243,37 @@ impl<'a> BitReader<'a> {
         self.consume(n);
         v
     }
+
+    #[inline]
+    fn scan_diff<const RETRY: bool>(&mut self, table: &Huffman, predictor: i32) -> Result<i32, RawError> {
+        if !RETRY {
+            return table.decode_diff(self, false);
+        }
+        match table.decode(self)? {
+            0 => Ok(0),
+            s @ 1..=15 => Ok(extend(self, u32::from(s))),
+            16 => {
+                // This convention stores an actual signed difference. Wrapping an impossible
+                // payload would turn a damaged sample into a plausible one.
+                let diff = extend(self, 16);
+                u16::try_from(predictor + diff).map_err(|_| err("category-16 sample out of range"))?;
+                Ok(diff)
+            }
+            _ => Err(err("invalid difference category")),
+        }
+    }
+
+    // On a compatibility retry, require real bits for every sample and only one-fill
+    // before the marker. Byte-aligned YI tiles can have eight fill bits instead of zero.
+    fn check_padding(&mut self) -> Result<(), RawError> {
+        self.peek(16);
+        let remaining = self.bits.checked_sub(self.overrun).ok_or_else(|| err("truncated difference"))?;
+        if remaining > 8 || self.get(remaining) != (1 << remaining) - 1 {
+            return Err(err("invalid entropy padding"));
+        }
+        Ok(())
+    }
+
     /// Discard buffered bits and skip to just after the next `RSTn` marker. Returns false if none found.
     fn restart(&mut self) -> bool {
         self.buf = 0;
@@ -270,12 +301,14 @@ pub fn diff_value<B: Bits>(br: &mut B, ssss: u8) -> i32 {
     match ssss {
         0 => 0,
         16 => 32768,
-        s => {
-            let s = s.min(16) as u32;
-            let v = br.get(s) as i32;
-            if v < (1 << (s - 1)) { v - (1 << s) + 1 } else { v }
-        }
+        s => extend(br, u32::from(s.min(16))),
     }
+}
+
+#[inline]
+fn extend(br: &mut impl Bits, s: u32) -> i32 {
+    let v = br.get(s) as i32;
+    if v < (1 << (s - 1)) { v - (1 << s) + 1 } else { v }
 }
 
 struct Header {
@@ -703,7 +736,7 @@ fn predict(pred: u8, ra: i32, rb: i32, rc: i32) -> i32 {
 /// Decode the pixels `x0..x1` (`x0 >= 1`) of one row with the fixed predictor `P`. `prev` is empty on the first
 /// line, which only predicts from the left (`P = 1`).
 #[inline(always)]
-fn decode_run<const P: u8>(
+fn decode_run<const P: u8, const RETRY: bool>(
     tables: &[&Huffman],
     br: &mut BitReader<'_>,
     cur: &mut [u16],
@@ -717,7 +750,7 @@ fn decode_run<const P: u8>(
             let i = x * nc + c;
             let ra = cur[i - nc] as i32;
             let p = if P <= 1 { predict(P, ra, 0, 0) } else { predict(P, ra, prev[i] as i32, prev[i - nc] as i32) };
-            cur[i] = ((p + table.decode_diff(br, false)?) & 0xffff) as u16;
+            cur[i] = ((p + br.scan_diff::<RETRY>(table, p)?) & 0xffff) as u16;
         }
     }
     Ok(())
@@ -743,12 +776,32 @@ pub fn decode(d: &[u8], max_samples: usize) -> Result<Frame, RawError> {
     if (entropy.len() as u64 + 64) * 8 < total as u64 {
         return Err(err("entropy data too short for frame"));
     }
+    let mut out = vec![0u16; total];
+    if let Err(original) = decode_scan::<false>(&h, entropy, &mut out) {
+        // T.81 Table H.2 gives category 16 no extra bits. Some 16-bit DNG tiles instead
+        // extend a full 16-bit difference (raw.pixls.us 2599 and 3229). Only retry a failed
+        // scan whose tables can signal that category. Restart prediction and overwrite every
+        // sample in the same bounded allocation, preserving the original error on failure.
+        if h.precision != 16 || h.pt != 0 || !h.table_for.iter().any(|&i| h.tables[i].as_ref().is_some_and(|t| t.values.contains(&16))) {
+            return Err(original);
+        }
+        decode_scan::<true>(&h, entropy, &mut out).map_err(|_| original)?;
+    }
+    if h.pt > 0 {
+        for v in &mut out {
+            *v <<= h.pt;
+        }
+    }
+    Ok(Frame { width: w, height: ht, components: nc, precision: h.precision, predictor: h.predictor, point_transform: h.pt, data: out })
+}
+
+fn decode_scan<const RETRY: bool>(h: &Header, entropy: &[u8], out: &mut [u16]) -> Result<(), RawError> {
+    let (w, ht, nc) = (h.width, h.height, h.comps.len());
     let tables: Vec<&Huffman> = h
         .table_for
         .iter()
         .map(|&t| h.tables.get(t).and_then(Option::as_ref).ok_or_else(|| err("scan uses an undefined Huffman table")))
         .collect::<Result<_, RawError>>()?;
-    let mut out = vec![0u16; total];
     let mut br = BitReader::new(entropy);
     let init = 1i32 << (h.precision - h.pt - 1);
     let mask = 0xffffi32;
@@ -756,6 +809,7 @@ pub fn decode(d: &[u8], max_samples: usize) -> Result<Frame, RawError> {
     let pred = h.predictor;
     let mut restart_left = h.restart;
     let mut first_line = true; // first line of image or restart interval
+    let mut next_rst = 0xd0;
     let mut reset_pending = true;
     for y in 0..ht {
         let (prev_rows, cur_rows) = out.split_at_mut(y * row_len);
@@ -764,6 +818,13 @@ pub fn decode(d: &[u8], max_samples: usize) -> Result<Frame, RawError> {
         let mut x = 0;
         while x < w {
             if h.restart > 0 && restart_left == 0 {
+                if RETRY {
+                    br.check_padding()?;
+                    if br.marker != Some(next_rst) {
+                        return Err(err("missing restart marker"));
+                    }
+                    next_rst = if next_rst == 0xd7 { 0xd0 } else { next_rst + 1 };
+                }
                 if !br.restart() {
                     return Err(err("missing restart marker"));
                 }
@@ -790,23 +851,23 @@ pub fn decode(d: &[u8], max_samples: usize) -> Result<Frame, RawError> {
                 } else {
                     predict(pred, cur[i - nc] as i32, prev[i] as i32, prev[i - nc] as i32)
                 };
-                cur[i] = ((p + tables[c].decode_diff(&mut br, false)?) & mask) as u16;
+                cur[i] = ((p + br.scan_diff::<RETRY>(tables[c], p)?) & mask) as u16;
             }
             reset_pending = false;
             // the rest of the run: the predictor is fixed, so it is chosen once here, not per sample
             if first_line {
                 // the first line of an interval predicts from the left neighbour
-                decode_run::<1>(&tables, &mut br, cur, prev, nc, x + 1, end)?;
+                decode_run::<1, RETRY>(&tables, &mut br, cur, prev, nc, x + 1, end)?;
             } else {
                 match pred {
-                    0 => decode_run::<0>(&tables, &mut br, cur, prev, nc, x + 1, end)?,
-                    1 => decode_run::<1>(&tables, &mut br, cur, prev, nc, x + 1, end)?,
-                    2 => decode_run::<2>(&tables, &mut br, cur, prev, nc, x + 1, end)?,
-                    3 => decode_run::<3>(&tables, &mut br, cur, prev, nc, x + 1, end)?,
-                    4 => decode_run::<4>(&tables, &mut br, cur, prev, nc, x + 1, end)?,
-                    5 => decode_run::<5>(&tables, &mut br, cur, prev, nc, x + 1, end)?,
-                    6 => decode_run::<6>(&tables, &mut br, cur, prev, nc, x + 1, end)?,
-                    _ => decode_run::<7>(&tables, &mut br, cur, prev, nc, x + 1, end)?,
+                    0 => decode_run::<0, RETRY>(&tables, &mut br, cur, prev, nc, x + 1, end)?,
+                    1 => decode_run::<1, RETRY>(&tables, &mut br, cur, prev, nc, x + 1, end)?,
+                    2 => decode_run::<2, RETRY>(&tables, &mut br, cur, prev, nc, x + 1, end)?,
+                    3 => decode_run::<3, RETRY>(&tables, &mut br, cur, prev, nc, x + 1, end)?,
+                    4 => decode_run::<4, RETRY>(&tables, &mut br, cur, prev, nc, x + 1, end)?,
+                    5 => decode_run::<5, RETRY>(&tables, &mut br, cur, prev, nc, x + 1, end)?,
+                    6 => decode_run::<6, RETRY>(&tables, &mut br, cur, prev, nc, x + 1, end)?,
+                    _ => decode_run::<7, RETRY>(&tables, &mut br, cur, prev, nc, x + 1, end)?,
                 }
             }
             x = end;
@@ -816,12 +877,13 @@ pub fn decode(d: &[u8], max_samples: usize) -> Result<Frame, RawError> {
             return Err(err("entropy data exhausted"));
         }
     }
-    if h.pt > 0 {
-        for v in &mut out {
-            *v <<= h.pt;
+    if RETRY {
+        br.check_padding()?;
+        if br.marker != Some(0xd9) {
+            return Err(err("missing EOI"));
         }
     }
-    Ok(Frame { width: w, height: ht, components: nc, precision: h.precision, predictor: pred, point_transform: h.pt, data: out })
+    Ok(())
 }
 
 // ------------------------------------------------------------------------------------------------ encoder

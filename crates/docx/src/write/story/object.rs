@@ -18,7 +18,7 @@ impl Writer<'_> {
                 w.empty("w:bookmarkEnd", &[("w:id", &id)]);
             }
             InlineObject::PermStart { id, group, editor } => {
-                let id = id.to_string();
+                let id = self.ids.perm(*id).to_string();
                 let mut a = vec![("w:id", id.as_str())];
                 if !group.is_empty() {
                     a.push(("w:edGrp", group.as_str()));
@@ -28,7 +28,7 @@ impl Writer<'_> {
                 }
                 w.empty("w:permStart", &a);
             }
-            InlineObject::PermEnd { id } => w.empty("w:permEnd", &[("w:id", &id.to_string())]),
+            InlineObject::PermEnd { id } => w.empty("w:permEnd", &[("w:id", &self.ids.perm(*id).to_string())]),
             InlineObject::CommentStart { id } => {
                 if self.doc.comments.contains_key(id) {
                     w.empty("w:commentRangeStart", &[("w:id", &id.to_string())]);
@@ -75,9 +75,8 @@ impl Writer<'_> {
             InlineObject::NoteRef { kind, id, custom } => {
                 let foot = *kind == NoteKind::Footnote;
                 if self.current_note == Some((foot, *id)) {
-                    // The note's own number is the w:footnoteRef / w:endnoteRef mark, written once
-                    // per note: here for its first reference to itself, never as a reference.
-                    if let Some(mark) = self.pending_mark.take() {
+                    // Text boxes are separate stories, not part of the scan in `note_blocks`.
+                    if !self.boxes.inside() && std::mem::take(self.note_marks.slot(props)) {
                         let mut p = props.clone();
                         if p.style.is_none() && p.vert_align.is_none() {
                             p.vert_align = Some(craft_wordmodel::props::VertAlign::Superscript);
@@ -87,7 +86,7 @@ impl Writer<'_> {
                         self.rpr(w, &p);
                         // A custom mark is plain text; the placeholder would turn it into a number.
                         if custom.is_empty() {
-                            w.empty(mark, &[]);
+                            w.empty(Self::note_mark(foot), &[]);
                         } else {
                             w.leaf("w:t", &[("xml:space", "preserve")], custom);
                         }
@@ -174,7 +173,8 @@ impl Writer<'_> {
                     self.rev_open(w, props);
                     w.open("w:r", &[]);
                     self.rpr(w, props);
-                    w.leaf("w:t", &[("xml:space", "preserve")], text);
+                    let t = if self.is_del(props) { "w:delText" } else { "w:t" };
+                    w.leaf(t, &[("xml:space", "preserve")], text);
                     w.close("w:r");
                     self.rev_close(w, props);
                 }
@@ -288,7 +288,7 @@ impl Writer<'_> {
         self.pic(w, o, &file, MemberInfo { id: None, off: (0.0, 0.0), link: None }, rels);
         w.close("a:graphicData");
         w.close("a:graphic");
-        w.close(if float.wrap == Wrap::Inline { "wp:inline" } else { "wp:anchor" });
+        super::drawing::close_frame(w, float);
         w.close("w:drawing");
         w.close("w:r");
         self.rev_close(w, props);
@@ -405,10 +405,11 @@ impl Writer<'_> {
         w.empty("wp:cNvGraphicFramePr", &[]);
         w.open("a:graphic", &[]);
         w.open("a:graphicData", &[("uri", "http://schemas.microsoft.com/office/word/2010/wordprocessingShape")]);
+        self.box_del = self.box_deletion(props);
         let content = self.wsp(w, o, MemberInfo { id: None, off: (0.0, 0.0), link: None }, rels, depth);
         w.close("a:graphicData");
         w.close("a:graphic");
-        w.close(if float.wrap == Wrap::Inline { "wp:inline" } else { "wp:anchor" });
+        super::drawing::close_frame(w, float);
         w.close("w:drawing");
         if fallback {
             w.close("mc:Choice");
@@ -608,7 +609,10 @@ impl Writer<'_> {
             }
         };
         let mut remaining = craft_wordmodel::para::MAX_GROUP_CHILDREN;
+        let del = self.box_deletion(props);
+        let outer_del = std::mem::replace(&mut self.group_del, del);
         self.write_group_members(w, children, rels, depth, &mut remaining);
+        self.group_del = outer_del;
         if canvas.is_some() && float.spin() != craft_wordmodel::geom::Spin::default() {
             // The canvas schema has no transform of its own: keep its turn in our
             // extension (Word draws it unturned, as it can't turn a canvas).
@@ -621,7 +625,7 @@ impl Writer<'_> {
         w.close(outer);
         w.close("a:graphicData");
         w.close("a:graphic");
-        w.close(if float.wrap == Wrap::Inline { "wp:inline" } else { "wp:anchor" });
+        super::drawing::close_frame(w, float);
         w.close("w:drawing");
         w.close("w:r");
         self.rev_close(w, props);
@@ -655,6 +659,7 @@ impl Writer<'_> {
                 InlineObject::Shape { extra, .. } => {
                     let id = self.shape_docpr(extra.id);
                     let link = member_link(c.link.as_deref(), rels);
+                    self.box_del = self.group_del;
                     self.wsp(w, &c.obj, MemberInfo { id: Some(&id), off: at, link: link.as_deref() }, rels, depth);
                 }
                 InlineObject::Group { .. } if depth < MAX_DEPTH => {
