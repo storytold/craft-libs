@@ -655,6 +655,11 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                         _ => overlay,
                     };
                     match floor {
+                        // A resize keeps that row in view too: the user cannot drag the popover shorter than the floor.
+                        Some(floor) if resizable.is_some() => {
+                            let least = overlay.size_limits.min;
+                            overlay.cap_floor(floor).min_size(Vec2::new(least.x, least.y.max(floor)))
+                        }
                         Some(floor) => overlay.cap_floor(floor),
                         None => overlay,
                     }
