@@ -8,6 +8,11 @@
 #[path = "interpretation/vertical_forms.rs"]
 mod vertical_forms;
 
+// A TrueType CID font the PDF doesn't embed draws its CIDs in the font it names, when the resolver has it.
+#[cfg(feature = "interpret")]
+#[path = "interpretation/named_cid_face.rs"]
+mod named_cid_face;
+
 #[cfg(feature = "interpret")]
 mod device {
     use craft_pdf::interpret::{
