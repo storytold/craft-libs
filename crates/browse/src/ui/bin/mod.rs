@@ -13,7 +13,7 @@
 //!         BinEvent::Activate(id) => open_source(id),
 //!         BinEvent::Rename { key, text } => cmd("project.rename", key, text),
 //!         BinEvent::FooterDrop { action: 0, keys } => cmd("project.newSequence", keys),
-//!         BinEvent::FilesDrop { files, into } => import(files, into),
+//!         BinEvent::FilesDrop { files, into, .. } => import(files, into),
 //!         _ => {}
 //!     }
 //! }
