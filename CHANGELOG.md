@@ -805,6 +805,8 @@ Breaking (migrate as shown):
   installed (`TWAINDSM.dll`) is loaded from the Windows system folder at run time; the crate ships none of it.
   Its calls are in `src/twain/ffi.rs`, the crate's one `unsafe` module (RFC-0137). `TwainScan::stop` and
   `ScanError::stop_outcome` report whether the driver confirmed a stop, as for Windows.
+- TWAIN loads nothing until the app asks, and every TWAIN call takes a `DriverMarker`. If the app stopped
+  with a driver loaded, TWAIN calls return `ErrorKind::ConfirmReload` until the person agrees to load it again.
 - Retain completed transfers on cancellation and report partial results. Jobs sharing a device ID
   share a lease and cooldown within one process. A separate app can still submit a job.
 - Keep discovery routes scoped to their link and host. Keep the capability peer through eSCL acquisition

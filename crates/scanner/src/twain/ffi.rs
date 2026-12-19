@@ -1410,13 +1410,18 @@ mod tests {
     fn listing_the_drivers_reports_a_manager_that_does_not_close() {
         for refuses_close in [false, true] {
             let _fake = take_fake(Fake { refuses_close, ..Fake::PLAIN });
-            let listed = std::thread::spawn(|| super::super::listed(fake_session())).join().expect("the listing thread");
+            let dir = tempfile::tempdir().unwrap();
+            let marker = super::super::DriverMarker::at(dir.path().join("twain-in-flight"));
+            let listing = marker.clone();
+            let listed = std::thread::spawn(move || super::super::listed(&listing, || Ok(fake_session()))).join().expect("the listing thread");
             let names = listed.as_ref().map(|sources| sources.iter().map(|s| s.name.clone()).collect::<Vec<_>>());
             if refuses_close {
                 assert!(listed.is_err(), "a manager left open was reported as closed: {names:?}");
             } else {
                 assert_eq!(names.ok(), Some(vec!["fake".to_owned()]));
             }
+            // A manager left open keeps the crash marker for the next run to ask about; one that closed clears it.
+            assert_eq!(marker.left_over().unwrap().is_some(), refuses_close);
         }
     }
 
@@ -1425,7 +1430,9 @@ mod tests {
         // An empty list is still a list; a failure after the first driver, or before it, is the manager's failure.
         for (listing, whole) in [([TWRC_ENDOFLIST, TWRC_ENDOFLIST], true), ([TWRC_SUCCESS, TWRC_FAILURE], false), ([TWRC_FAILURE; 2], false)] {
             let _fake = take_fake(Fake { listing, ..Fake::PLAIN });
-            let listed = std::thread::spawn(|| super::super::listed(fake_session())).join().expect("the listing thread");
+            let dir = tempfile::tempdir().unwrap();
+            let marker = super::super::DriverMarker::at(dir.path().join("twain-in-flight"));
+            let listed = std::thread::spawn(move || super::super::listed(&marker, || Ok(fake_session()))).join().expect("the listing thread");
             let names = listed.as_ref().map(|sources| sources.len());
             assert_eq!(listed.is_ok(), whole, "{listing:?} gave {names:?}");
             let opened = std::thread::spawn(|| fake_session().open_source("absent").map_err(|e| e.kind())).join().expect("the open thread");

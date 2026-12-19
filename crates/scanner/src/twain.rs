@@ -6,8 +6,17 @@
 //! it loads the manager from the Windows system folder at run time and ships, links and reads none of it. The calls
 //! that cross into them are in the private `ffi` module; this file is safe code that negotiates a scan and runs it. A 64-bit app can
 //! use only 64-bit TWAIN drivers.
+//!
+//! Nothing here loads the manager or a driver until called (RFC-0137 §2.2.7): call [`installed`] only when the person
+//! opens TWAIN scanning or asks to list TWAIN scanners, never at startup or in background discovery, and
+//! [`TwainScanner::open`] only once they pick a scanner. Every call takes the app's [`DriverMarker`], which keeps a
+//! driver that stopped the app from loading again unasked (§2.2.8).
 
 mod ffi;
+mod marker;
+
+use marker::InFlight;
+pub use marker::{DriverLoad, DriverMarker};
 
 #[cfg(test)]
 use std::sync::Arc;
@@ -82,20 +91,46 @@ pub struct TwainSource {
     pub manufacturer: String,
 }
 
-/// The installed TWAIN drivers. Runs a TWAIN session on the calling thread.
-pub fn installed() -> Result<Vec<TwainSource>, ScanError> {
+/// The installed TWAIN drivers. Runs a TWAIN session on the calling thread, which loads each driver briefly: call it
+/// only when the person asks to see TWAIN scanners.
+pub fn installed(marker: &DriverMarker) -> Result<Vec<TwainSource>, ScanError> {
+    marker.check()?;
     let _one = exclusive()?;
-    listed(Session::open()?)
+    listed(marker, load_manager)
 }
 
-/// The drivers `session` lists, returned only once it has closed: a manager that does not close says so. Its drop
-/// still tries again. A manager that fails to list them says that first, read before the session closes.
-fn listed(mut session: Session) -> Result<Vec<TwainSource>, ScanError> {
-    let sources = session.sources();
+/// The drivers a session from `load` lists, under the marker.
+fn listed(marker: &DriverMarker, load: impl FnOnce() -> Result<Session, ScanError>) -> Result<Vec<TwainSource>, ScanError> {
+    guarded(marker, &DriverLoad::Listing, load, Session::sources)
+        .map(|sources| sources.into_iter().map(|(name, manufacturer)| TwainSource { name, manufacturer }).collect())
+}
+
+/// Load the manager, as [`Session::open`] does. Tests count the loads, to show which calls never reach it.
+fn load_manager() -> Result<Session, ScanError> {
+    #[cfg(test)]
+    tests::MANAGER_LOADS.with(|n| n.set(n.get() + 1));
+    Session::open()
+}
+
+/// Run `work` in a session from `load` that the marker covers from before the manager loads until it closes. The
+/// result comes only once the session has closed: a manager that does not close says so, and keeps the marker for the
+/// next run to ask about. A failure of `work` says that first, read before the session closes.
+fn guarded<T>(
+    marker: &DriverMarker,
+    what: &DriverLoad,
+    load: impl FnOnce() -> Result<Session, ScanError>,
+    work: impl FnOnce(&mut Session) -> Result<T, ScanError>,
+) -> Result<T, ScanError> {
+    let mut flight = marker.begin(what)?;
+    let mut session = load()?;
+    let result = work(&mut session);
     let closed = session.close();
-    let sources = sources?.into_iter().map(|(name, manufacturer)| TwainSource { name, manufacturer }).collect();
+    if closed.is_err() {
+        flight.keep();
+    }
+    let value = result?;
     closed?;
-    Ok(sources)
+    Ok(value)
 }
 
 /// A capability container's numeric items (TW_ONEVALUE, TW_ENUMERATION, TW_ARRAY or TW_RANGE).
@@ -995,15 +1030,20 @@ pub struct TwainScanner {
     name: String,
     key: String,
     capabilities: Capabilities,
+    marker: DriverMarker,
 }
 
 impl TwainScanner {
-    /// Open the driver with this product name (a [`TwainSource`]'s `name`) and read what it offers.
-    pub fn open(name: &str) -> Result<(Self, Capabilities), ScanError> {
+    /// Open the driver with this product name (a [`TwainSource`]'s `name`) and read what it offers. Call it only once
+    /// the person picked this scanner; its scans keep `marker` too.
+    pub fn open(name: &str, marker: &DriverMarker) -> Result<(Self, Capabilities), ScanError> {
+        marker.check()?;
         let _one = exclusive()?;
-        let mut session = Session::open()?;
-        session.open_source(name)?;
-        let profiles = probe(&mut session);
+        // The driver is closed before its capabilities are returned, as promised; one that does not close says so.
+        let profiles = guarded(marker, &DriverLoad::Driver(name.to_owned()), load_manager, |session| {
+            session.open_source(name)?;
+            Ok(probe(session))
+        })?;
         if profiles.is_empty() {
             return Err(ScanError::new(
                 ErrorKind::Unsupported,
@@ -1011,9 +1051,8 @@ impl TwainScanner {
             ));
         }
         let capabilities = Capabilities { model: name.to_owned(), profiles };
-        // The driver is closed before its capabilities are returned, as promised; one that does not close says so.
-        session.close()?;
-        Ok((Self { name: name.to_owned(), key: format!("twain:{name}"), capabilities: capabilities.clone() }, capabilities))
+        let scanner = Self { name: name.to_owned(), key: format!("twain:{name}"), capabilities: capabilities.clone(), marker: marker.clone() };
+        Ok((scanner, capabilities))
     }
 
     /// Name the physical device this driver belongs to, such as a [`crate::discovery::Device`]'s `id`, so that it
@@ -1042,9 +1081,11 @@ fn clean(result: &Result<TwainScan, ScanError>) -> bool {
 
 /// A scan's open session and the device's lease, which starts unsent ([`guard::Lease::before_sending`]). Fields drop
 /// in declaration order, so the session closes the Source before the lease ends, on return and on unwind alike:
-/// another route to the same device, such as WIA, cannot start while TWAIN still holds it.
+/// another route to the same device, such as WIA, cannot start while TWAIN still holds it. The crash marker clears
+/// only after the session has closed.
 struct Held<S: Close> {
     session: S,
+    marker: InFlight,
     lease: guard::Lease,
 }
 
@@ -1075,6 +1116,8 @@ impl<S: Close> Held<S> {
             self.lease.sent();
         }
         if let Err(e) = closed {
+            // The next run asks before loading the driver again.
+            self.marker.keep();
             let message = format!("The TWAIN driver did not close cleanly: {e}");
             match &mut result {
                 Ok(scan) => scan.fail(&ScanError::new(e.kind(), message)),
@@ -1182,13 +1225,18 @@ impl TwainJob {
     pub fn acquire(self, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent)) -> Result<TwainScan, ScanError> {
         // A refusal that never reaches the scanner (another TWAIN scan here, a cancel, no TWAIN manager) is not a
         // failed job, so it neither waits for the device nor makes it rest: only the scan holds the lease.
+        self.scanner.marker.check()?;
         let _one = exclusive()?;
         if cancelled() {
             return Err(ScanError::cancelled());
         }
+        // Marked on the calling thread, before the scan's thread loads anything; a marker left over stops here.
+        let marker = self.scanner.marker.begin(&DriverLoad::Driver(self.scanner.name.clone()))?;
         on_own_thread(&cancelled, &report, |cancelled, report| {
-            let session = Session::open()?;
-            let mut held = Held { session, lease: guard::lease(&self.scanner.key)?.before_sending() };
+            let session = load_manager()?;
+            // A refused lease drops the session, which closes it, before the closure's marker clears.
+            let lease = guard::lease(&self.scanner.key)?.before_sending();
+            let mut held = Held { session, marker, lease };
             let result = self.scan(&mut held.session, cancelled, report);
             held.finish(result)
         })?

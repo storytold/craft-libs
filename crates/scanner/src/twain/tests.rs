@@ -411,7 +411,12 @@ fn the_device_stays_taken_until_the_twain_source_has_closed() {
     }
     let key = format!("twain-test-{}", line!());
     let seen = std::cell::Cell::new(None);
-    let mut held = Held { session: Closing { key: key.clone(), free_while_closing: &seen }, lease: guard::lease(&key).unwrap() };
+    let (_dir, marker) = marker();
+    let mut held = Held {
+        session: Closing { key: key.clone(), free_while_closing: &seen },
+        marker: marker.begin(&DriverLoad::Listing).unwrap(),
+        lease: guard::lease(&key).unwrap(),
+    };
     held.lease.outcome(true);
     drop(held);
     assert_eq!(seen.get(), Some(false), "another route must not take the device while the Source closes");
@@ -446,7 +451,8 @@ fn a_source_that_does_not_close_keeps_its_pages_but_makes_the_device_rest() {
         own_window: false,
         stopping: false,
     };
-    let held = Held { session: Stuck, lease: guard::lease(&key).unwrap() };
+    let (_dir, marker) = marker();
+    let held = Held { session: Stuck, marker: marker.begin(&DriverLoad::Listing).unwrap(), lease: guard::lease(&key).unwrap() };
     let ended = held.finish(Ok(scan)).expect("the pages are kept");
     assert_eq!(ended.files.len(), 1);
     assert!(ended.warning.is_some_and(|w| w.contains("close")), "the caller is told the driver did not close");
@@ -471,7 +477,12 @@ fn a_setting_the_driver_refuses_before_the_source_is_enabled_starts_no_rest() {
     }
     let rests = |enabled: bool, closes: bool| {
         let key = format!("twain-test-{}-{enabled}-{closes}", line!());
-        let held = Held { session: Closes { enabled, closes }, lease: guard::lease(&key).unwrap().before_sending() };
+        let (_dir, marker) = marker();
+        let held = Held {
+            session: Closes { enabled, closes },
+            marker: marker.begin(&DriverLoad::Listing).unwrap(),
+            lease: guard::lease(&key).unwrap().before_sending(),
+        };
         let result = held.finish(Err(ScanError::new(ErrorKind::Unsupported, "The TWAIN driver refused the setting.")));
         assert!(
             result.is_err_and(|e| e.kind() == ErrorKind::Unsupported && e.message().contains("refused") && e.message().contains("close") != closes)
@@ -491,7 +502,8 @@ fn a_setting_the_driver_refuses_before_the_source_is_enabled_starts_no_rest() {
 #[test]
 fn a_refusal_that_never_reaches_the_scanner_does_not_make_it_rest() {
     let capabilities = Capabilities { model: "feeder".into(), profiles: probe(&mut sheet_feeder()) };
-    let scanner = TwainScanner { name: "feeder".into(), key: format!("twain-test-{}", line!()), capabilities };
+    let (_dir, marker) = marker();
+    let scanner = TwainScanner { name: "feeder".into(), key: format!("twain-test-{}", line!()), capabilities, marker };
     let job = scanner.prepare(Settings::new(Source::Feeder, 200, Colour::Gray, Paper::Letter)).expect("the driver offers it");
     // Another TWAIN scan in this process holds the manager.
     let other = SESSION.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1243,4 +1255,105 @@ fn full_frame_stays_within_the_exact_twain_limits() {
     d.values.insert(ICAP_PHYSICALHEIGHT, Container::One(h));
     configure(&mut d, Settings::new(Source::Feeder, 200, Colour::Gray, Paper::Full)).unwrap();
     assert_eq!(d.requested.unwrap().1, from_fix32(h));
+}
+
+thread_local! {
+    /// How many times this thread asked to load the TWAIN manager.
+    pub(super) static MANAGER_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A crash marker in a folder of its own, removed with the folder.
+fn marker() -> (tempfile::TempDir, DriverMarker) {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = DriverMarker::at(dir.path().join("twain-in-flight"));
+    (dir, marker)
+}
+
+/// One page, as a scan that ended well returns it.
+fn one_page() -> TwainScan {
+    TwainScan {
+        files: vec![("page-0001.bmp".into(), vec![1, 2, 3])],
+        warning: None,
+        dpi: 200.0,
+        deskew: Deskew::NotAsked,
+        source: Source::Feeder,
+        stop: None,
+        failure: None,
+        own_window: false,
+        stopping: false,
+    }
+}
+
+#[test]
+fn a_left_over_marker_stops_listing_opening_and_scanning_before_the_manager_loads() {
+    // Review 6413817812: a marker planted as a run that stopped mid-load leaves it; no crash is reproduced.
+    let (_dir, marker) = marker();
+    std::fs::write(marker.path(), "driver\nOffice feeder\n").unwrap();
+    let loads = || MANAGER_LOADS.with(std::cell::Cell::get);
+    let before = loads();
+    // Startup or background discovery lists the drivers: refused, with the driver named for the person.
+    let listing = installed(&marker).err();
+    assert_eq!(listing.as_ref().map(ScanError::kind), Some(ErrorKind::ConfirmReload));
+    assert!(listing.is_some_and(|e| e.message().contains("Office feeder")), "the person is not told which driver");
+    assert_eq!(TwainScanner::open("Office feeder", &marker).err().map(|e| e.kind()), Some(ErrorKind::ConfirmReload));
+    let capabilities = Capabilities { model: "feeder".into(), profiles: probe(&mut sheet_feeder()) };
+    let scanner = TwainScanner { name: "Office feeder".into(), key: format!("twain-test-{}", line!()), capabilities, marker: marker.clone() };
+    let job = scanner.prepare(Settings::new(Source::Feeder, 200, Colour::Gray, Paper::Letter)).expect("the driver offers it");
+    assert_eq!(job.acquire(|| false, |_| {}).err().map(|e| e.kind()), Some(ErrorKind::ConfirmReload));
+    assert_eq!(loads(), before, "a call loaded the TWAIN manager past a left-over marker");
+    assert_eq!(marker.left_over().unwrap(), Some(DriverLoad::Driver("Office feeder".into())), "a refusal cleared the marker");
+}
+
+#[test]
+fn only_confirming_the_reload_lets_the_next_load_go_ahead() {
+    let (_dir, marker) = marker();
+    // A load that never ended cleanly, as when the app stopped with the manager loaded.
+    let mut flight = marker.begin(&DriverLoad::Listing).unwrap();
+    flight.keep();
+    drop(flight);
+    assert_eq!(marker.left_over().unwrap(), Some(DriverLoad::Listing));
+    // A retry, or the next start, is refused every time until the person agrees.
+    for attempt in 0..2 {
+        assert_eq!(marker.begin(&DriverLoad::Listing).err().map(|e| e.kind()), Some(ErrorKind::ConfirmReload), "attempt {attempt}");
+    }
+    marker.confirm_reload().unwrap();
+    assert_eq!(marker.left_over().unwrap(), None);
+    drop(marker.begin(&DriverLoad::Listing).expect("loading goes ahead once confirmed"));
+    assert_eq!(marker.left_over().unwrap(), None, "a load that ended cleanly left the marker");
+}
+
+#[test]
+fn the_marker_clears_after_a_clean_cancel_or_close_and_stays_after_a_failed_close() {
+    /// Stands for a session that closes cleanly or not.
+    struct Closes(bool);
+    impl Close for Closes {
+        fn close(&mut self) -> Result<(), ScanError> {
+            if self.0 { Ok(()) } else { Err("TWRC_FAILURE".into()) }
+        }
+        fn asked_to_enable(&self) -> bool {
+            true
+        }
+    }
+    let left_after = |label: &str, closes: bool, result: Result<TwainScan, ScanError>| {
+        let (_dir, marker) = marker();
+        let key = format!("twain-test-{}-{label}", line!());
+        let load = DriverLoad::Driver("Office feeder".into());
+        let held = Held { session: Closes(closes), marker: marker.begin(&load).unwrap(), lease: guard::lease(&key).unwrap().before_sending() };
+        let _ = held.finish(result);
+        marker.left_over().unwrap()
+    };
+    assert_eq!(left_after("cancel", true, Err(ScanError::cancelled())), None, "a clean cancel left the marker");
+    assert_eq!(left_after("close", true, Ok(one_page())), None, "a clean close left the marker");
+    assert!(left_after("stuck", false, Ok(one_page())).is_some(), "a driver that did not close cleared the marker");
+}
+
+/// RFC-0137 §2.4.2: where TWAIN or a scanner may be absent, as on CI runners, listing returns the drivers or a typed
+/// error and never panics. Where TWAIN drivers are installed, it loads each of them briefly.
+#[test]
+fn listing_returns_the_drivers_or_a_typed_error_without_panicking() {
+    let (_dir, marker) = marker();
+    if let Err(e) = installed(&marker) {
+        assert_ne!(e.kind(), ErrorKind::ConfirmReload, "{e}");
+    }
+    assert_eq!(marker.left_over().unwrap(), None, "a listing that ended left the marker");
 }

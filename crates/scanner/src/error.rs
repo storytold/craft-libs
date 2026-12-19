@@ -32,6 +32,9 @@ pub enum ErrorKind {
     Address,
     /// The scan reached a page or data limit.
     Limit,
+    /// A TWAIN driver was loaded when the app last stopped without closing it. Load TWAIN again only once the person
+    /// has been told why and agreed (`twain::DriverMarker` on Windows).
+    ConfirmReload,
     Other,
 }
 
