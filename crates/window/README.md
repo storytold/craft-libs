@@ -91,6 +91,12 @@ A value with no usable button gives the desktop's default. The app passes the st
 craft-platform, so this crate has no D-Bus dependency and the theme and layout share one
 connection.
 
+`set_gnome` and `on_focus` do not change a caption layout that `<PREFIX>_CAPTION_LAYOUT` set, or
+a tool window's empty one. `LayoutWatch::new` compares the decision's layout with every layout an
+override has set in a `decide_for` call in the process; `LayoutWatch::new_with_prefix(&decision,
+prefix)` compares it with the layout `<PREFIX>_CAPTION_LAYOUT` names, or `CRAFT_CAPTION_LAYOUT`
+when the prefix's variable is unset.
+
 ## Older API
 
 `Choice::probe` and the root `Frame::{Desktop, App}` follow the earlier two-way rule (the desktop

@@ -1072,7 +1072,8 @@ pub fn parse_xmp_with(s: &str, extra: &[XmpNamespace]) -> Result<XmpData, XmpErr
 
 /// The typed [`Metadata`] the flattened `props` and structured `values` of a packet state.
 fn project(props: &BTreeMap<String, Vec<String>>, values: &BTreeMap<String, XmpValue>) -> Metadata {
-    let first = |k: &str| props.get(k).and_then(|v| v.first()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    // The first non-blank value: a blank repeat of a property doesn't hide a later one.
+    let first = |k: &str| props.get(k).and_then(|v| v.iter().map(|s| s.trim()).find(|s| !s.is_empty())).map(str::to_string);
     let num = |k: &str| first(k).and_then(|s| parse_number(&s));
     let mut m = Metadata {
         make: first("tiff:Make"),
@@ -1094,7 +1095,7 @@ fn project(props: &BTreeMap<String, Vec<String>>, values: &BTreeMap<String, XmpV
         width: dimension_candidate(first, "tiff:ImageWidth").or_else(|| dimension_candidate(first, "exif:PixelXDimension")),
         height: dimension_candidate(first, "tiff:ImageLength").or_else(|| dimension_candidate(first, "exif:PixelYDimension")),
         title: first("dc:title"),
-        headline: props.get("photoshop:Headline").and_then(|v| v.iter().find_map(|s| Some(s.trim().to_string()).filter(|t| !t.is_empty()))),
+        headline: first("photoshop:Headline"),
         caption: first("dc:description"),
         alt_text: first("Iptc4xmpCore:AltTextAccessibility"),
         extended_description: first("Iptc4xmpCore:ExtDescrAccessibility"),
@@ -1110,6 +1111,7 @@ fn project(props: &BTreeMap<String, Vec<String>>, values: &BTreeMap<String, XmpV
         }),
         usage_terms: first("xmpRights:UsageTerms"),
         copyright_url: first("xmpRights:WebStatement"),
+        credit: first("photoshop:Credit"),
         rating: num("xmp:Rating").map(|v| v.round().clamp(-1.0, 5.0) as i8),
         label: first("xmp:Label"),
         ..Default::default()
@@ -1268,6 +1270,7 @@ pub fn write_xmp_with(meta: &Metadata, with: &XmpWrite) -> String {
     push("photoshop:Headline", meta.headline.clone());
     push("xmpRights:Marked", meta.copyright_marked.map(|m| if m { "True" } else { "False" }.to_string()));
     push("xmpRights:WebStatement", meta.copyright_url.clone());
+    push("photoshop:Credit", meta.credit.clone());
     if let Some(g) = meta.gps {
         push("exif:GPSLatitude", Some(fmt_gps_coord(g.latitude, 'N', 'S')));
         push("exif:GPSLongitude", Some(fmt_gps_coord(g.longitude, 'E', 'W')));

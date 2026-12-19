@@ -297,7 +297,7 @@ mod tests {
         }
         assert_eq!(decode(&list, &item, &curve).unwrap().unwrap().samples, [0.0, 0.5, 1.0]);
         for end in 0..curve.len() {
-            assert!(std::panic::catch_unwind(|| decode(&list, &item, &curve[..end])).is_ok());
+            assert!(decode(&list, &item, &curve[..end]).unwrap().is_none(), "prefix length {end}");
         }
         for at in 0..curve.len() {
             for bit in 0..8 {

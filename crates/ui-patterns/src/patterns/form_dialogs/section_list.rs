@@ -3,12 +3,14 @@
 
 use crate::contract::{
     ActivateOn, Bind, CollectionEvent, Gap, Pad, Props as _, RowHeight, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
-    Sizing,
+    Sizing, reset_scroll,
 };
 use crate::display::Divider;
 use crate::layout_components::{Row, Stack};
 use crate::list::{List, ListRow};
-use crate::runtime::env::Label;
+use crate::runtime::env::{Env, Label};
+use crate::runtime::measure;
+use crate::runtime::memory::{Remember as _, with_session};
 use crate::style::SurfaceKind;
 use craft_behavior::{ItemSource, Selection, SelectionChange};
 use egui::Ui;
@@ -21,11 +23,13 @@ pub(crate) mod stories;
 type Foot<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
 
 /// A single-select, click-activated list beside the body of the shown section. The body scrolls vertically without
-/// moving the list. An unframed list takes its natural height; a framed list scrolls independently when its rows
-/// exceed the available height.
+/// moving the list. Inside a vertically scrolling body, the list takes the full height of its rows. Elsewhere, the
+/// list scrolls independently when its rows exceed the available height and reveals the shown section when it changes.
 ///
 /// - Keys: the list's own (arrows move, Enter and click pick); a pick is reported in the pass of the pick only.
-/// - Body: the caller draws the shown section; the list is not inside the scrolled stack.
+/// - Body: the caller draws the shown section; the list is not inside the scrolled stack. The body starts at the top
+///   whenever the shown section changes, by a pick or by the caller. Hiding and showing the same section keeps its
+///   scroll position.
 #[must_use = "show the list with `show`"]
 #[derive(crate::contract::Pattern)]
 #[pattern(probe(SectionList<'static, usize>))]
@@ -81,7 +85,27 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'a, K> {
         if framed {
             columns = columns.gap(Gap::Section);
         }
-        columns.show(ui, |ui, _| {
+        columns.show(ui, |ui, cx| {
+            let body_id = cx.key("body");
+            // A change of the shown section resets the body's scroll before the body is laid out. The last key is kept
+            // for the session, as the scroll position is, so hiding and showing the same section does not reset it.
+            // It is recorded before the reset, so reruns of this frame see the new key. A measuring run, in which
+            // `reset_scroll` does nothing, leaves it alone. The same change reveals the shown section's row when the
+            // list owns its scroll. Inside a vertically scrolling body, the list takes its rows' height and a reveal
+            // would scroll the enclosing body.
+            let mut changed = false;
+            if !ui.is_sizing_pass() && !measure::active(ui.ctx()) {
+                changed = with_session(ui.ctx(), cx.key("shown"), |last: &mut Option<K>| {
+                    if last.as_ref() == Some(&shown) {
+                        return false;
+                    }
+                    *last = Some(shown.clone());
+                    true
+                });
+                if changed {
+                    reset_scroll(ui.ctx(), body_id);
+                }
+            }
             let mut list = |ui: &mut Ui| {
                 // A list of sections to go to, as a tree's rows, takes the tree row height (`size.row.tree`, which
                 // follows `size.row.item` unless the app sets it).
@@ -92,10 +116,12 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'a, K> {
                     .allow_empty(false)
                     .header(false)
                     .sizing(Sizing::Content)
-                    .natural_height(!framed)
                     .selection(Bind::given(Selection::single(shown.clone())));
                 if let Some(id) = id {
                     sections = sections.id(id);
+                }
+                if changed && !Env::of(ui).in_vertical_scroll() {
+                    sections = sections.reveal(shown.clone());
                 }
                 let listed = sections.show_items(ui, source, &mut |key, _| row(key));
                 for event in listed.events {
@@ -125,7 +151,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'a, K> {
                 }
                 Divider::vertical().show(ui);
             }
-            let mut shown_body = Stack::new().fill().scroll(Scroll::vertical());
+            let mut shown_body = Stack::new().id(body_id).fill().scroll(Scroll::vertical());
             if let Some(label) = &body_label {
                 shown_body = shown_body.label(label.clone());
             }

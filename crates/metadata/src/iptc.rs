@@ -74,7 +74,7 @@ fn parse_created(date: Option<&str>, time: Option<&str>) -> Option<DateTime> {
     DateTime::parse_iso(&iso)
 }
 
-/// Parse an IIM stream into the fields [`Metadata`] carries (title, keywords, artist, headline, copyright, caption,
+/// Parse an IIM stream into the fields [`Metadata`] carries (title, keywords, artist, headline, credit, copyright, caption,
 /// creation date/time).
 pub fn parse_iptc(b: &[u8]) -> Metadata {
     let mut m = Metadata::default();
@@ -111,6 +111,7 @@ pub fn parse_iptc(b: &[u8]) -> Metadata {
             }
             (2, 80) => m.artist = Some(decode(data, utf8)).filter(|s| !s.is_empty()),
             (2, 105) => m.headline = Some(decode(data, utf8)).filter(|s| !s.is_empty()),
+            (2, 110) => m.credit = Some(decode(data, utf8)).filter(|s| !s.is_empty()),
             (2, 116) => m.copyright = Some(decode(data, utf8)).filter(|s| !s.is_empty()),
             (2, 120) => m.caption = Some(decode(data, utf8)).filter(|s| !s.is_empty()),
             (2, 55) => date = Some(decode(data, utf8)),
@@ -155,6 +156,7 @@ pub(crate) mod tests {
         ds(&mut v, 2, 25, b"alpha");
         ds(&mut v, 2, 80, b"Photographer");
         ds(&mut v, 2, 105, b"A headline");
+        ds(&mut v, 2, 110, b"Agency");
         ds(&mut v, 2, 116, b"CC0");
         ds(&mut v, 2, 120, b"A caption");
         ds(&mut v, 2, 55, b"20210304");
@@ -170,6 +172,7 @@ pub(crate) mod tests {
         assert_eq!(m.artist.as_deref(), Some("Photographer"));
         assert_eq!(m.headline.as_deref(), Some("A headline"));
         assert_eq!(m.copyright.as_deref(), Some("CC0"));
+        assert_eq!(m.credit.as_deref(), Some("Agency"));
         assert_eq!(m.caption.as_deref(), Some("A caption"));
         assert_eq!(m.capture_time.unwrap().to_iso(), "2021-03-04T10:11:12+01:00");
     }

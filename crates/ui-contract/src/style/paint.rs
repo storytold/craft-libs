@@ -58,6 +58,8 @@ impl RuleWidth {
 pub enum RuleKind {
     /// A separator between neighbours: `line.divider`, `stroke.thin` wide.
     Divider,
+    /// A menu separator adjusted to the theme's non-text contrast minimum.
+    EmphasizedDivider,
     /// The edge of a surface or region: `line.border`, `stroke.thin` wide.
     Edge,
     /// A grid line: `overlay.grid`, one physical pixel wide.
@@ -71,10 +73,15 @@ pub(crate) fn rule_look(tokens: &UiTokens, kind: RuleKind) -> RuleLook {
     let thin = RuleWidth::Points(tokens.stroke.thin);
     match kind {
         RuleKind::Divider => RuleLook { color: color(c.line.divider), width: thin },
+        RuleKind::EmphasizedDivider => {
+            let ink = c.line.divider.with_alpha(u8::MAX);
+            let minimum = craft_theme::non_text_contrast_min(tokens.contrast());
+            RuleLook { color: color(craft_theme::ensure_contrast(ink, c.surface.panel, minimum)), width: thin }
+        }
         RuleKind::Edge => RuleLook { color: color(c.line.border), width: thin },
         // A grid over the document stays finer than the chrome around it.
         RuleKind::Grid => RuleLook { color: color(c.overlay.grid), width: RuleWidth::Hairline },
-        RuleKind::DropMark => RuleLook { color: color(c.accent.solid), width: RuleWidth::Points(tokens.stroke.thick) },
+        RuleKind::DropMark => RuleLook { color: color(c.accent.indicator), width: RuleWidth::Points(tokens.stroke.thick) },
     }
 }
 
@@ -98,7 +105,7 @@ pub struct ResizeLineLook {
 /// The resize divider's line, read from `tokens`.
 pub fn resize_line_look(tokens: &UiTokens) -> ResizeLineLook {
     let c = &tokens.color;
-    let (rest, accent, clear) = (style_color(c.line.border), style_color(c.accent.solid), style_color(Rgba::TRANSPARENT));
+    let (rest, accent, clear) = (style_color(c.line.border), style_color(c.accent.indicator), style_color(Rgba::TRANSPARENT));
     let (thin, thick) = (tokens.stroke.thin, tokens.stroke.thick);
     ResizeLineLook {
         line: Stateful::new(rest).off(craft_theme::States::new(rest, accent, accent, rest)),
@@ -127,12 +134,12 @@ pub(crate) fn handle_look(tokens: &UiTokens, hover: super::HandleHover) -> Handl
     let c = &tokens.color;
     let rest = style_color(c.overlay.handle_fill);
     let (hovered, pressed) = match hover {
-        super::HandleHover::Tint => (style_color(c.accent.hover), style_color(c.accent.pressed)),
+        super::HandleHover::Tint => (style_color(c.accent.indicator_hover), style_color(c.accent.indicator_pressed)),
         super::HandleHover::Plain => (rest, rest),
     };
     let fill = Stateful::new(rest)
         .off(craft_theme::States::new(rest, hovered, pressed, style_color(c.state.disabled_fill)))
-        .when(craft_theme::Flags::SELECTED, style_color(c.accent.solid));
+        .when(craft_theme::Flags::SELECTED, style_color(c.accent.indicator));
     HandleLook { side: tokens.size.handle.md, fill, stroke: style_color(c.overlay.handle_stroke), stroke_width: tokens.stroke.thin }
 }
 
@@ -347,7 +354,7 @@ pub(crate) fn state_layer_look(tokens: &UiTokens) -> Stateful<StyleColor> {
 
 pub(crate) fn reset_mark_look(tokens: &UiTokens) -> ResetMarkLook {
     ResetMarkLook {
-        color: style_color(tokens.color.accent.solid),
+        color: style_color(tokens.color.accent.indicator),
         ring: style_color(tokens.color.text.disabled),
         ring_width: tokens.stroke.thin,
         diameter: tokens.size.handle.sm / 2.0,
@@ -371,9 +378,11 @@ pub fn ink_color(tokens: &UiTokens, ink: super::key::Ink) -> Color32 {
     let text = &tokens.color.text;
     color(match ink {
         super::key::Ink::OnPanel => text.normal,
-        super::key::Ink::OnDark => text.on_strong,
+        super::key::Ink::OnDark => text.on_picture,
+        super::key::Ink::OnAccentFill => text.on_accent_fill,
         super::key::Ink::Accent => tokens.color.accent.text,
         super::key::Ink::Muted => text.muted,
+        super::key::Ink::Tone(tone) => tone.ink(tokens),
     })
 }
 

@@ -39,10 +39,10 @@ pub use claims::{claim_alt_tap, take_alt_tap};
 pub(crate) use claims::{fire_claimed, hold_escape};
 /// The types `Intents` reads and returns, for an app that reads the window's intents (`with_window_intents`).
 pub use craft_behavior::{AccessRequest, Intent, MoveMods, NavMove, PartRef};
-pub use input::held;
 #[doc(hidden)]
 pub use input::keyed;
 pub use input::textless_paste;
+pub use input::{HeldKeys, held, held_keys};
 pub(crate) use input::{
     claims_press, count_sent, input_hook, keys_state, note_ime_presses, pressed_in, queue_nav, sent, stirred, take_menu_keys, take_nav,
 };
@@ -56,11 +56,11 @@ pub use intents::settle;
 #[doc(hidden)]
 pub use intents::take_submit;
 pub(crate) use intents::{
-    Lent, context_part, context_request, context_requests, give_back, hand_on_cancel, lend, request_context, route_whole_reset, scope_escape,
-    take_cancel, take_every_escape, take_window_cancel,
+    Lent, context_part, context_request, context_requests, discard_scroll_access, give_back, hand_on_cancel, lend, request_context,
+    route_whole_reset, scope_escape, take_cancel, take_every_escape, take_routed_input, take_window_cancel,
 };
 pub use intents::{with_canvas_window_intents, with_window_intents};
-pub(crate) use nodes::{redirect_node, register_disabled, register_expanded, register_node};
+pub(crate) use nodes::{mark_inert, mark_inert_in, redirect_node, register_disabled, register_expanded, register_node};
 pub(crate) use route::{
     activated_member, begin, focus_in_modal_dialog, layout_of, note_fired, owner_at, pasted, pasted_text, queue_edit, routed_to, take_shortcuts,
 };
@@ -162,6 +162,8 @@ pub(crate) struct NavKeys {
 }
 
 struct Press {
+    /// A logical Enter from the physical keypad position.
+    keypad_enter: bool,
     key: Key,
     mods: Mods,
     /// An auto-repeat of a key that is still held.
@@ -201,6 +203,9 @@ pub(crate) struct Shortcut {
     press: Option<usize>,
     /// The press is the canvas's Space ([`Press::canvas`]): it fires its command whatever the focused stop types.
     pub(crate) canvas: bool,
+    /// The press is a bound Alt chord's whose text is the shortcut's own (`Strip::shortcut_text`, S-L177): the key stage
+    /// read it as the command's, not typing, so a text field that has the keys does not keep it from the command.
+    pub(crate) alt_command: bool,
     /// The input time the event arrived at when an earlier frame held it back; `None` for the pass's own input, which
     /// arrived at the pass time.
     pub(crate) at: Option<f64>,
@@ -340,8 +345,16 @@ struct LastPress {
     input: KeyInput,
     /// Its place in `Batch::presses`, when the strip recorded it there.
     pressed: Option<usize>,
-    /// A claim took it: its text is the claim's too, so it reaches no field.
+    /// A claim, shortcut or mnemonic owns the text of this press.
     claimed: bool,
+    /// A digit shortcut owns only its matching digit text. Explicit claims still own all their text.
+    digit_only: bool,
+}
+
+impl LastPress {
+    fn claims_text(&self, text: &str) -> bool {
+        self.claimed && (!self.digit_only || (text.len() == 1 && text.chars().next().and_then(Key::from_char) == self.input.typed))
+    }
 }
 
 /// An Escape press the strip took as a scope escape.
@@ -366,6 +379,8 @@ struct TabPress {
 #[derive(Clone)]
 struct Item {
     intent: Intent,
+    /// Whether this intent was discarded while a copy of the queue can still settle by index.
+    discarded: bool,
     /// A physical left or right arrow: under right-to-left text it reads as the opposite logical move.
     horizontal: bool,
     /// The press or text it came from; `None` for an intent of no one event.
@@ -381,6 +396,8 @@ struct Source {
     /// Shift was held at the press; never for a text.
     shift: bool,
     mods: Mods,
+    /// The physical keypad Enter produced this submit.
+    keypad_enter: bool,
 }
 
 #[derive(Clone, Default)]
@@ -415,6 +432,9 @@ struct Node {
     /// The collection item whose node `redirect_node` gave its collection: a click on the node is also that item's
     /// own activation, as a pointer click on it is.
     item: Option<Id>,
+    /// The node sat behind a modal layer as its pass ended (`access::hide_behind_modal`): it is inert, and a request
+    /// that names it reaches no one, as a press on it does.
+    inert: bool,
 }
 
 #[derive(Default)]
@@ -472,8 +492,9 @@ pub(crate) struct Stage {
     scalar_rows: Vec<scalar::ScalarRow>,
     activated: IdMap<Id>,
     alt: AltTrack,
-    /// The keys down now, as the input hook read them before it withheld any press.
-    down: Vec<Key>,
+    /// The keys down now, as the input hook read them before it withheld any press, each with the press that put it
+    /// down: a held chord is matched against that press (`HeldKeys::holds`).
+    down: Vec<(Key, KeyInput)>,
     /// The keys down now whose first press, not a repeat, the input hook read, each as its physical key (or typed key
     /// without one) and its typed key: only their releases are routed.
     pressed: Vec<(Key, Option<Key>)>,
@@ -554,6 +575,32 @@ fn current<R>(ctx: &Context, f: impl FnOnce(&mut Stage) -> R) -> R {
     with(ctx, crate::runtime::egui::pass::current_viewport(ctx), f)
 }
 
+#[cfg(all(feature = "testing", any(test, feature = "suite")))]
+pub(crate) mod reset_scroll_tests {
+    use super::route::push;
+    use super::{AccessRequest, Context, Intent, current, discard_scroll_access, intents_of, settle};
+    use crate::testing::trial;
+    use craft_behavior::AccessAction;
+
+    #[trial]
+    fn discarding_scroll_access_preserves_activation_during_settlement() {
+        let ctx = Context::default();
+        let owner = crate::runtime::memory::unique("reset active scroll owner");
+        current(&ctx, |stage| {
+            push(&mut stage.routed, Some(owner), Intent::Access(AccessRequest::new(AccessAction::ScrollDown, None, None)), false);
+            push(&mut stage.routed, Some(owner), Intent::Activate, false);
+        });
+        let mut active = intents_of(&ctx, Some(owner), false);
+        discard_scroll_access(&ctx, owner);
+        assert!(active.take_scroll_access(false).is_some(), "the active copy received the original scroll request");
+        settle(&ctx, Some(owner), &active);
+
+        let mut next = intents_of(&ctx, Some(owner), false);
+        assert_eq!(next.take_where(|intent| *intent == Intent::Activate), Some(Intent::Activate));
+        assert!(next.take_scroll_access(false).is_none());
+    }
+}
+
 pub(crate) fn register_hover_keys(ctx: &Context, id: Id, keys: HoverKeys) {
     crate::runtime::replay::journal(ctx, || (id, keys), |ctx, &(id, keys)| register_hover_keys(ctx, id, keys));
     current(ctx, |stage| {
@@ -561,4 +608,71 @@ pub(crate) fn register_hover_keys(ctx: &Context, id: Id, keys: HoverKeys) {
             stage.hover_keys.push((id, keys));
         }
     });
+}
+
+#[cfg(feature = "suite")]
+pub(crate) mod hold_mnemonic_tests {
+    use super::{MenuKey, take_menu_keys};
+    use crate::contract::Tracked;
+    use crate::runtime::commands::{AppCatalog, Binding, CommandDef, CommandInput, CommandState, CommandStates, Scope};
+    use crate::runtime::focus;
+    use crate::runtime::frame::take_output;
+    use crate::testing::focus::key_release;
+    use crate::testing::input::key_press;
+    use crate::testing::{Frames, trial};
+    use craft_host::target::Os;
+    use std::cell::RefCell;
+
+    #[trial]
+    fn eligible_alt_letter_hold_reaches_the_dispatcher_before_a_menu_mnemonic() {
+        let result = check_alt_letter_hold_with_menu();
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    fn check_alt_letter_hold_with_menu() -> Result<(), String> {
+        const HELD: &str = "holdMnemonicTrial.command";
+        const DELAY: f64 = 0.3;
+        let alt = egui::Modifiers { alt: true, ..egui::Modifiers::NONE };
+        let chord = Binding::parse("Hold Alt+K").map_err(|error| format!("{error:?}"))?;
+        let defs = vec![CommandDef::new(HELD, "Hold", Scope::app()).with_default(chord)];
+        let catalog = AppCatalog::new(defs, 1).map_err(|error| format!("{error:?}"))?;
+        let input = CommandInput::new().catalog(catalog).holds(Some(DELAY));
+
+        for os in [Os::Windows, Os::Linux] {
+            let mut frames = Frames::new();
+            crate::testing::windows::set_os(&frames.ctx, os);
+            frames.commands(input.clone());
+            let seen = RefCell::new(Vec::new());
+            let bar = crate::runtime::egui::memory::unique("holdMnemonicTrial.menu");
+            let mut show = |ui: &mut egui::Ui| {
+                focus::register_menu_bar(ui.ctx(), bar, false, false);
+                seen.borrow_mut().extend(take_menu_keys(ui.ctx()));
+            };
+            frames.idle(3, &mut show);
+            frames.frame(vec![egui::Event::ModifiersChanged(alt), key_press(egui::Key::K, alt)], &mut show);
+            assert!(take_output(&frames.ctx).fired.is_empty(), "{os:?}: a short press cannot fire the hold");
+            frames.advance(DELAY * 2.0);
+            frames.idle(2, &mut show);
+            let fired = take_output(&frames.ctx).fired;
+            assert_eq!(
+                fired.iter().map(|event| event.command.id.as_str()).collect::<Vec<_>>(),
+                [HELD],
+                "{os:?}: the menu bar must yield to the hold"
+            );
+            assert!(!seen.borrow().contains(&MenuKey::Letter('K')), "{os:?}: the held letter must not open a menu");
+            frames.frame(vec![key_release(egui::Key::K, alt), egui::Event::ModifiersChanged(egui::Modifiers::NONE)], &mut show);
+            frames.frame(vec![egui::Event::ModifiersChanged(alt), key_press(egui::Key::F, alt)], &mut show);
+            assert!(seen.borrow().contains(&MenuKey::Letter('F')), "{os:?}: an unbound Alt letter must still reach the menu bar");
+            frames.frame(vec![key_release(egui::Key::F, alt), egui::Event::ModifiersChanged(egui::Modifiers::NONE)], &mut show);
+            let mut states = Tracked::new(CommandStates::new());
+            states.set(HELD, CommandState::new().enabled(false));
+            frames.commands(input.clone().states(&states));
+            frames.frame(vec![egui::Event::ModifiersChanged(alt), key_press(egui::Key::K, alt)], &mut show);
+            frames.advance(DELAY * 2.0);
+            frames.idle(2, &mut show);
+            assert!(take_output(&frames.ctx).fired.is_empty(), "{os:?}: a disabled hold cannot fire");
+            assert!(seen.borrow().contains(&MenuKey::Letter('K')), "{os:?}: a disabled hold leaves the menu mnemonic available");
+        }
+        Ok(())
+    }
 }
