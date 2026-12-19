@@ -117,8 +117,9 @@ impl Component for FeaturedRow {
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let style = cx.style;
         let at = |text: &str, look: &TextLook| cx.layout_at(&Self::run(text, look, None), f32::INFINITY).size();
-        let (title, description) = (at(cx.resolved.label, &style.title), at(self.description.as_str(), &style.description));
-        let address = at(self.address.as_str(), &style.address);
+        let (description, address) = (cx.env.resolve(&self.description), cx.env.resolve(&self.address));
+        let (title, description) = (at(cx.resolved.label, &style.title), at(description.as_str(), &style.description));
+        let address = at(address.as_str(), &style.address);
         let height = style.tile_side.max(title.y + description.y);
         let natural = style.tile_side + style.gap + title.x.max(description.x) + style.gap + address.x;
         let width = match cx.proposal {
@@ -128,14 +129,16 @@ impl Component for FeaturedRow {
         Vec2::new(width, height)
     }
 
-    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
+    fn access(&self, access: &mut Access, cx: &Cx<'_, Self>) {
         access.url(&self.url);
-        access.description(format!("{}, {}", self.description.as_str(), self.address.as_str()));
+        let (description, address) = (cx.env.resolve(&self.description), cx.env.resolve(&self.address));
+        access.description(format!("{}, {}", description.as_str(), address.as_str()));
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let style = cx.style;
         let rtl = cx.flow.is_rtl();
+        let (description, address) = (cx.env.resolve(&self.description), cx.env.resolve(&self.address));
         ui.draw().fill(&PaintShape::Rect(cx.rect, style.surface.radius), cx.resolve(&style.overlay));
         let flow = Flow::new(cx.content_rect, rtl);
         let (tile, rest) = flow.take_start(style.tile_side);
@@ -146,18 +149,18 @@ impl Component for FeaturedRow {
             ui.draw().icon(glyph, &IconSpec::svg(icon.clone()).color(cx.resolve(&style.icon.color)));
         }
         let rest = rest.take_start(style.gap).1;
-        let address_run = Self::run(self.address.as_str(), &style.address, Some(cx.resolve(&style.address.color)));
+        let address_run = Self::run(address.as_str(), &style.address, Some(cx.resolve(&style.address.color)));
         let wanted = ui.draw().layout(&address_run, f32::INFINITY).size().x;
-        let (address, texts) = rest.take_end(wanted.min(rest.rect().width() * 0.45));
+        let (end, texts) = rest.take_end(wanted.min(rest.rect().width() * 0.45));
         let texts = texts.take_end(style.gap).1.rect();
         let title_run = Self::run(cx.resolved.label, &style.title, Some(cx.resolve(&style.title.color)));
-        let description_run = Self::run(self.description.as_str(), &style.description, Some(cx.resolve(&style.description.color)));
+        let description_run = Self::run(description.as_str(), &style.description, Some(cx.resolve(&style.description.color)));
         let draw = ui.draw();
         let (title_h, description_h) = (draw.layout(&title_run, texts.width()).size().y, draw.layout(&description_run, texts.width()).size().y);
         let top = texts.center().y - (title_h + description_h) / 2.0;
         draw.text(Rect::from_min_size(egui::pos2(texts.left(), top), Vec2::new(texts.width(), title_h)), &title_run);
         draw.text(Rect::from_min_size(egui::pos2(texts.left(), top + title_h), Vec2::new(texts.width(), description_h)), &description_run);
-        let line = Rect::from_center_size(address.center(), Vec2::new(address.width(), draw.layout(&address_run, f32::INFINITY).size().y));
+        let line = Rect::from_center_size(end.center(), Vec2::new(end.width(), draw.layout(&address_run, f32::INFINITY).size().y));
         draw.text(line, &address_run.align(HAlign::End));
     }
 

@@ -38,6 +38,7 @@ use crate::tabs::{DialogTabLook, Tab, TabKind, TabStrip};
 use crate::text::SelectableText;
 use contributors::{Writer, sorted_indices};
 use craft_behavior::{ColumnKey, ColumnWidth, EditEvent, IconId, Mixed, SelectionChange, keyed};
+use craft_platform::clipboard::Written;
 use craft_theme::{ControlSize, Mode, Variant};
 use egui::{Response, Ui};
 use featured::FeaturedRow;
@@ -528,10 +529,16 @@ impl Shown<'_> {
         }
     }
 
+    /// The version line, with the app's version in the scope's language.
+    fn version_line(&self, ui: &Ui) -> String {
+        let version = Env::of(ui).view().resolve(&self.info.version);
+        self.words.version.fill(&[("version", version.as_str())])
+    }
+
     /// The version line in `shade`: selectable text, so the whole version (a nightly's build and commit too) can be
     /// selected and copied into a report. It wraps rather than cuts, so none of it is lost on a narrow dialog.
     fn version(&self, ui: &mut Ui, shade: Shade) {
-        let line = self.words.version.fill(&[("version", self.info.version.as_str())]);
+        let line = self.version_line(ui);
         SelectableText::new(line.clone(), &line).multiline().shade(shade).id_salt("version").show(ui);
     }
 
@@ -570,9 +577,8 @@ impl Shown<'_> {
     }
 
     /// The text Copy puts on the clipboard: the app's name and the version line.
-    fn version_text(&self) -> String {
-        let line = self.words.version.fill(&[("version", self.info.version.as_str())]);
-        format!("{} {line}", self.info.app_name.as_str())
+    fn version_text(&self, ui: &Ui) -> String {
+        format!("{} {}", Env::of(ui).view().resolve(&self.info.app_name).as_str(), self.version_line(ui))
     }
 
     /// The About tab of the sidebar layout.
@@ -585,9 +591,11 @@ impl Shown<'_> {
                     self.version(ui, Shade::Muted);
                     let copy = Button::new(words.copy.clone()).size(ControlSize::Sm).tooltip(words.copy_tip.clone()).id_salt("copy").show(ui);
                     if clicked(&copy) {
-                        let text = self.version_text();
+                        let text = self.version_text(ui);
                         match ClipboardHandle::of(ui.ctx()).offer(&[ClipItem::Text(Arc::from(text.as_str()))]) {
-                            Ok(_) => announce(ui.ctx(), words.copied.as_str(), Politeness::Polite),
+                            Ok(Written::Written) => announce(ui.ctx(), words.copied.as_str(), Politeness::Polite),
+                            // Synthetic input writes nothing: the clipboard keeps what the user copied, so nothing is said.
+                            Ok(Written::Fenced) => {}
                             Err(_) => announce(ui.ctx(), words.copy_failed.as_str(), Politeness::Assertive),
                         }
                     }
@@ -620,7 +628,8 @@ impl Shown<'_> {
                     }
                     for (at, fact) in info.facts.iter().enumerate() {
                         Text::new(fact.label.clone()).shade(Shade::Muted).show(ui);
-                        SelectableText::new(fact.value.clone(), fact.value.as_str()).multiline().id_salt(("fact", at)).show(ui);
+                        let value = Env::of(ui).view().resolve(&fact.value);
+                        SelectableText::new(value.clone(), value.as_str()).multiline().id_salt(("fact", at)).show(ui);
                     }
                 });
             }

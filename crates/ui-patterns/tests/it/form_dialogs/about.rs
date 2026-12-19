@@ -1028,3 +1028,76 @@ fn the_sidebar_keeps_the_dialogs_size_and_the_lists_place_on_every_tab() {
         assert!(same(tab, tab_now), "{name}: the list stays in place: {tab:?}, then {tab_now:?}");
     }
 }
+
+/// Copy says it copied only when the clipboard took the text: synthetic input writes nothing, so nothing is said.
+#[trial]
+fn copy_in_the_sidebar_says_it_copied_only_when_the_clipboard_took_it() {
+    use craft_platform::clipboard::{Clipboard, MemoryClipboard};
+    use craft_ui::runtime::commands::ClipboardHandle;
+    use craft_ui::runtime::frame::take_output;
+    use craft_ui::testing::{Frames, install_spec, pointer};
+    for synthetic in [false, true] {
+        let mut frames = Frames::uninstalled();
+        let mut clipboard = Clipboard::new(MemoryClipboard::default());
+        clipboard.set_synthetic(synthetic);
+        craft_ui::install(&frames.ctx, install_spec().clipboard(clipboard)).expect("the runtime installs once");
+        frames.window(Vec2::new(1400.0, 1000.0));
+        let info = sidebar_info();
+        let mut show = |ui: &mut egui::Ui| {
+            let _ = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Sidebar).show(ui);
+        };
+        frames.idle(30, &mut show);
+        let copy = frames.texts().iter().find(|text| text.text == "Copy").expect("the Copy button").rect.center();
+        let _ = take_output(&frames.ctx);
+        let mut said = Vec::new();
+        for events in [vec![pointer::moved(copy)], vec![pointer::press(copy)], vec![pointer::release(copy)], Vec::new()] {
+            frames.frame(events, &mut show);
+            said.extend(take_output(&frames.ctx).announcements);
+        }
+        let written = ClipboardHandle::of(&frames.ctx).read_text().expect("the clipboard reads").is_some();
+        assert_eq!(written, !synthetic, "synthetic input leaves the clipboard alone");
+        assert_eq!(said.iter().any(|text| text.contains("Version copied")), written, "synthetic {synthetic}: {said:?}");
+    }
+}
+
+/// Words the app gives for a large row and for the name show in the scope's language: painted, read out and copied.
+#[trial]
+fn the_sidebar_shows_and_copies_the_apps_words_in_the_scopes_language() {
+    use craft_i18n::{Word, WordRows};
+    use craft_ui::runtime::env::{Label, WordsOverride, with_env};
+    const NAME: Word = Word::keyed("aboutTrial.name", "Painter");
+    const GUIDES: Word = Word::keyed("aboutTrial.guides", "Guides");
+    const ADDRESS: Word = Word::keyed("aboutTrial.address", "wiki.example");
+    let info = AboutInfo::new(Label::Word(NAME), "An image editor.", "1.0").featured([AboutFeatured::new(
+        "Wiki",
+        Label::Word(GUIDES),
+        Label::Word(ADDRESS),
+        "https://wiki.example",
+    )]);
+    let mut fixture = Fixture::new(move |ui| {
+        let rows = WordRows::new().row(NAME, "Maler").row(GUIDES, "Anleitungen").row(ADDRESS, "wiki.beispiel");
+        with_env(
+            ui,
+            |env| env.words = Some(WordsOverride::Overlay(rows)),
+            |ui| {
+                let _ = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Sidebar).show(ui);
+            },
+        );
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    for (shown, english) in [("Anleitungen", "Guides"), ("wiki.beispiel", "wiki.example")] {
+        let painted = |text: &str| fixture.texts().iter().any(|painted| painted.text == text);
+        assert!(painted(shown) && !painted(english), "{english} is painted as {shown}");
+    }
+    let wiki = fixture.by_label("Wiki").expect("the row").node;
+    let described = fixture.tree().description_of(wiki).unwrap_or_default().to_owned();
+    assert!(described.contains("Anleitungen") && described.contains("wiki.beispiel"), "the row is described translated: {described:?}");
+    let copy = fixture.by_label("Copy").expect("the Copy button");
+    fixture.press(&copy).release(&copy);
+    let mut copied = fixture.copied().concat();
+    if copied.is_empty() {
+        fixture.frame(Vec::new());
+        copied = fixture.copied().concat();
+    }
+    assert!(copied.contains("Maler") && !copied.contains("Painter"), "the name is copied translated: {copied:?}");
+}
