@@ -26,6 +26,8 @@ pub(crate) enum Mark {
     /// An axis-aligned line whose position and width round to whole device pixels, so a thin stroke is never split
     /// across two pixel columns; a slanted one is drawn along its longer axis.
     Rule(Vec2, Vec2, Stroke),
+    /// An I-beam stroke whose ends must stay equidistant from the hotspot axis.
+    BeamRule(Vec2, Vec2, Stroke),
     /// A circle's outline.
     Ring(Vec2, f32, Stroke),
     /// A rectangle's outline, centred on its edges.
@@ -63,6 +65,7 @@ impl Mark {
         match self {
             Mark::Line(a, b, stroke) => Mark::Line(a * factor, b * factor, line(stroke)),
             Mark::Rule(a, b, stroke) => Mark::Rule(a * factor, b * factor, line(stroke)),
+            Mark::BeamRule(a, b, stroke) => Mark::BeamRule(a * factor, b * factor, line(stroke)),
             Mark::Ring(centre, radius, stroke) => Mark::Ring(centre * factor, radius * factor, line(stroke)),
             Mark::Frame(r, stroke) => Mark::Frame(rect(r), line(stroke)),
             Mark::Disc(centre, radius, color) => Mark::Disc(centre * factor, radius * factor, color),
@@ -83,6 +86,7 @@ impl Mark {
         match self {
             Mark::Line(a, b, stroke) => Mark::Line(a + by, b + by, stroke),
             Mark::Rule(a, b, stroke) => Mark::Rule(a + by, b + by, stroke),
+            Mark::BeamRule(a, b, stroke) => Mark::BeamRule(a + by, b + by, stroke),
             Mark::Ring(centre, radius, stroke) => Mark::Ring(centre + by, radius, stroke),
             Mark::Frame(r, stroke) => Mark::Frame(r.translate(by), stroke),
             Mark::Disc(centre, radius, color) => Mark::Disc(centre + by, radius, color),
@@ -103,7 +107,7 @@ impl Mark {
         match self {
             Mark::Line(a, b, stroke) => around(&[*a, *b], stroke),
             // A point of room covers the rounding of the edges at any scale from one up.
-            Mark::Rule(a, b, stroke) => around(&[*a, *b], stroke).expand(1.0),
+            Mark::Rule(a, b, stroke) | Mark::BeamRule(a, b, stroke) => around(&[*a, *b], stroke).expand(1.0),
             Mark::Ring(centre, radius, stroke) => Rect::from_center_size(centre.to_pos2(), Vec2::splat(2.0 * radius + stroke.width)),
             Mark::Frame(rect, stroke) => rect.expand(stroke.width / 2.0),
             Mark::Disc(centre, radius, _) => Rect::from_center_size(centre.to_pos2(), Vec2::splat(2.0 * radius)),
@@ -163,12 +167,16 @@ impl Art {
                 Mark::Line(a, b, stroke) => {
                     painter.line_segment([at + *a, at + *b], *stroke);
                 }
-                Mark::Rule(a, b, stroke) => {
+                Mark::Rule(a, b, stroke) | Mark::BeamRule(a, b, stroke) => {
                     // Round to the painter's physical pixels, as egui rounds a pixel-aligned shape.
                     let ppp = painter.pixels_per_point();
                     if ppp.is_finite() && ppp > 0.0 && stroke.width > 0.0 && stroke.color.a() > 0 {
                         let scaled = |p: &Vec2| Pos2::new((at.x + p.x) * ppp, (at.y + p.y) * ppp);
-                        let device = snapped_rule(scaled(a), scaled(b), stroke.width * ppp);
+                        let device = if matches!(mark, Mark::BeamRule(..)) {
+                            beam_rule(at * ppp, *a * ppp, *b * ppp, stroke.width * ppp)
+                        } else {
+                            snapped_rule(scaled(a), scaled(b), stroke.width * ppp)
+                        };
                         let back = |p: Pos2| Pos2::new(p.x / ppp, p.y / ppp);
                         let rect = Rect::from_min_max(back(device.min), back(device.max));
                         painter.rect_filled(rect, 0.0, stroke.color);
@@ -482,13 +490,31 @@ fn snapped_rule(a: Pos2, b: Pos2, width: f32) -> Rect {
     }
 }
 
+/// Snap the I-beam about one pixel centre in both the window image and the painted fallback.
+/// Rounding absolute endpoints separately can put the extra pixel on just one side. The stem
+/// includes both cap centres, and the baseline tick keeps its offset below the hotspot.
+fn beam_rule(at: Pos2, a: Vec2, b: Vec2, width: f32) -> Rect {
+    let hotspot = at.floor() + RASTER_ORIGIN.to_vec2();
+    let width = odd_pixels(width);
+    if a.x == b.x {
+        Rect::from_center_size(hotspot, Vec2::new(width, 2.0 * b.y.abs().round() + 1.0))
+    } else {
+        let centre = hotspot + Vec2::new(0.0, a.y.round());
+        Rect::from_center_size(centre, Vec2::new(odd_pixels((b.x - a.x).abs()), width))
+    }
+}
+
 fn draw(pixmap: &mut tiny_skia::Pixmap, mark: &Mark, transform: tiny_skia::Transform, scale: f32, origin: f32) {
     match mark {
         Mark::Line(a, b, stroke) => stroke_path(pixmap, polyline(&[*a, *b], false), *stroke, transform),
-        Mark::Rule(a, b, stroke) => {
+        Mark::Rule(a, b, stroke) | Mark::BeamRule(a, b, stroke) => {
             if stroke.width > 0.0 && stroke.color.a() > 0 {
                 let device = |p: &Vec2| Pos2::new(origin + p.x * scale, origin + p.y * scale);
-                let rect = snapped_rule(device(a), device(b), stroke.width * scale);
+                let rect = if matches!(mark, Mark::BeamRule(..)) {
+                    beam_rule(Pos2::new(origin, origin), *a * scale, *b * scale, stroke.width * scale)
+                } else {
+                    snapped_rule(device(a), device(b), stroke.width * scale)
+                };
                 fill_path(pixmap, rect_path(rect), stroke.color, tiny_skia::Transform::identity());
             }
         }
