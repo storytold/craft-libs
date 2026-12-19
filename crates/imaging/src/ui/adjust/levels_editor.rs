@@ -342,6 +342,10 @@ pub struct LevelsEditor<'a> {
     /// Hands the editor's histogram the kept band and the transfer line.
     #[prop(flag)]
     transfer: bool,
+    /// The fields' arrow keys add the step to the value as it is, Shift ten steps (gamma a tenth), instead of first
+    /// going to the next multiple of the step, as in a Levels layer's Properties panel. The ranges still hold.
+    #[prop(flag)]
+    steps_as_is: bool,
     /// The locked parts, in the order of [`LevelsPart`]; set through [`LevelsEditor::locked`]. A prop, so a lock
     /// change invalidates a reused measure and paint.
     #[prop(name = "locks", vis = "pub(crate)")]
@@ -394,6 +398,7 @@ impl<'a> LevelsEditor<'a> {
             outputs: LevelsOutputs::default(),
             guides: QuarterGuides::default(),
             transfer: false,
+            steps_as_is: false,
             locks: [false; 5],
             clip: None,
             field_widths: [0.0; 2],
@@ -582,13 +587,14 @@ impl<'a> LevelsEditor<'a> {
     /// A field named `label` showing `value`, within `range`.
     fn field<'c>(&self, label: Label, value: f64, range: RangeInclusive<f64>, step: f64) -> NumberField<'c> {
         let shown = Some(value).filter(|value| value.is_finite());
-        NumberField::new(label, Bind::given(Mixed::Same(shown)))
+        let field = NumberField::new(label, Bind::given(Mixed::Same(shown)))
             .range(range)
             .step(step)
             .snap_typed(true)
             .commit_decimals(decimals_for_step(step))
             .keeps_rejected()
-            .ltr_axis()
+            .ltr_axis();
+        if self.steps_as_is { field.arrow_steps_keep_decimals() } else { field }
     }
 }
 

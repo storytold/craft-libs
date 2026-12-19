@@ -241,6 +241,10 @@ impl<'a> LevelsPanel<'a> {
             });
 
             let mut editor = LevelsEditor::new(name, Bind::given(value)).channel(color).stale(stale);
+            // Properties' fields step from the value as it is; the dialog's keep stepping to the next multiple.
+            if !context.is_dialog() {
+                editor = editor.steps_as_is();
+            }
             if let Some(data) = &data {
                 editor = editor.histogram(data);
             }
