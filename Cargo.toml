@@ -180,6 +180,7 @@ craft-audio = { path = "crates/audio" }
 craft-latex = { path = "crates/latex" }
 craft-markdown = { path = "crates/markdown" }
 craft-macho = { path = "crates/macho" }
+craft-machine = { path = "crates/machine" }
 craft-math = { path = "crates/math" }
 # No default features: craft-audio turns on the craft-media modules each of its features needs.
 craft-media = { path = "crates/media", default-features = false }
@@ -350,16 +351,16 @@ vello_common = { path = "vendor/vello_common" }
 vello_cpu = { path = "vendor/vello_cpu" }
 skrifa = { path = "vendor/skrifa" }
 kurbo = { path = "vendor/kurbo" }
-ecolor = { git = "https://github.com/storytold/egui.git", rev = "327a96f97134fe6b677b902a02534d4583043c4c" }
-emath = { git = "https://github.com/storytold/egui.git", rev = "327a96f97134fe6b677b902a02534d4583043c4c" }
-epaint = { git = "https://github.com/storytold/egui.git", rev = "327a96f97134fe6b677b902a02534d4583043c4c" }
-epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "327a96f97134fe6b677b902a02534d4583043c4c" }
-egui = { git = "https://github.com/storytold/egui.git", rev = "327a96f97134fe6b677b902a02534d4583043c4c" }
-egui-winit = { git = "https://github.com/storytold/egui.git", rev = "327a96f97134fe6b677b902a02534d4583043c4c" }
-egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "327a96f97134fe6b677b902a02534d4583043c4c" }
-egui_glow = { git = "https://github.com/storytold/egui.git", rev = "327a96f97134fe6b677b902a02534d4583043c4c" }
-egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "327a96f97134fe6b677b902a02534d4583043c4c" }
-eframe = { git = "https://github.com/storytold/egui.git", rev = "327a96f97134fe6b677b902a02534d4583043c4c" }
+ecolor = { git = "https://github.com/storytold/egui.git", rev = "5a2a77fb1a9fe849c76f4a834546a8d12685185d" }
+emath = { git = "https://github.com/storytold/egui.git", rev = "5a2a77fb1a9fe849c76f4a834546a8d12685185d" }
+epaint = { git = "https://github.com/storytold/egui.git", rev = "5a2a77fb1a9fe849c76f4a834546a8d12685185d" }
+epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "5a2a77fb1a9fe849c76f4a834546a8d12685185d" }
+egui = { git = "https://github.com/storytold/egui.git", rev = "5a2a77fb1a9fe849c76f4a834546a8d12685185d" }
+egui-winit = { git = "https://github.com/storytold/egui.git", rev = "5a2a77fb1a9fe849c76f4a834546a8d12685185d" }
+egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "5a2a77fb1a9fe849c76f4a834546a8d12685185d" }
+egui_glow = { git = "https://github.com/storytold/egui.git", rev = "5a2a77fb1a9fe849c76f4a834546a8d12685185d" }
+egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "5a2a77fb1a9fe849c76f4a834546a8d12685185d" }
+eframe = { git = "https://github.com/storytold/egui.git", rev = "5a2a77fb1a9fe849c76f4a834546a8d12685185d" }
 # egui-winit at the egui rev above calls `with_tool_window` and the X11 `with_skip_taskbar`, which
 # this winit rev adds. Move the two pins together; craft::egui_fork::{WINIT_GIT, WINIT_REV} must equal this entry.
 winit ={ git = "https://github.com/storytold/winit.git", rev = "60d49bec0ab21a0f085dd0f89587771d42fdeda4" }

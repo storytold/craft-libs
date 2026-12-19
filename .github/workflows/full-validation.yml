@@ -28,7 +28,7 @@ jobs:
       select-os: '[]'
       timeout-minutes: 120
       tools: ""
-      packages: mesa-vulkan-drivers libvulkan1
+      packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       linux-env: WGPU_BACKEND=vulkan
       windows-env: CRAFT_PRINT_REQUIRE_QUEUE=1

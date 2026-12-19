@@ -2018,6 +2018,83 @@ fn a_palette_drops_its_level_while_the_app_is_inactive() {
     assert_eq!(frame(true, false), on_top, "the frame after the main window took focus again");
 }
 
+/// With the main window reporting focus throughout, the palette drops when the system reports the app inactive and
+/// rises when the system reports it active again. The root schedules a delayed repaint to poll the system while the
+/// palette is on top and the system reports the app active, or while the system reports the app inactive and the main
+/// window still reports focus. The root schedules no repaint when the platform reports no activity status, when the
+/// app is inactive and all windows are unfocused, or when the palette is hidden or closed.
+#[trial]
+fn a_palette_drops_its_level_when_the_system_reports_the_app_inactive() {
+    use craft_ui::runtime::egui::repaint::NEXT_FRAME;
+
+    let system = Arc::new(FakeSystem::new());
+    let shell = ShellInfo::default().os(Os::Windows).caps(Caps::native(Os::Windows));
+    let windows = Windows::with(InstallSpec::new(shell, system.clone()));
+    let (minimized, focused) = (Cell::new(false), Cell::new(true));
+    let focus = || ViewportInfo { focused: Some(focused.get()), minimized: Some(minimized.get()), ..ViewportInfo::default() };
+    let frame = || {
+        windows.root_info(focus());
+        let out = windows.frame(vec![], vec![], |ui| {
+            windows.child_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
+            Palette::new("tool", Some(WindowSpec::tool())).show(ui, |_, _| {});
+        });
+        (builder_titled(&out, "tool").1.window_level, out.root_repaint)
+    };
+    let settled = |frame: &dyn Fn() -> (Option<egui::WindowLevel>, std::time::Duration)| {
+        for _ in 0..8 {
+            frame();
+        }
+        frame()
+    };
+    let on_top = Some(egui::WindowLevel::AlwaysOnTop);
+    let inactive = Some(egui::WindowLevel::AlwaysOnBottom);
+    let none = std::time::Duration::MAX;
+
+    let (level, untold) = settled(&frame);
+    assert_eq!(level, on_top, "the main window has focus and the system tells nothing");
+    assert_eq!(untold, none, "a platform that does not tell whether the app is active is not asked again");
+
+    system.set_app_active(Some(true));
+    let (level, polling) = settled(&frame);
+    assert_eq!(level, on_top, "the system reports the app active");
+    assert!(polling > NEXT_FRAME && polling < none, "the root asks for a later pass to ask the system again");
+
+    system.set_app_active(Some(false));
+    let (level, after) = settled(&frame);
+    assert_eq!(level, inactive, "the system reports the app inactive while the main window still reports focus");
+    assert!(after > NEXT_FRAME && after < none, "the root asks for a later pass when focus and system activity disagree");
+
+    system.set_app_active(Some(true));
+    assert_eq!(settled(&frame).0, on_top, "the system reports the app active again without a focus change");
+
+    // The main window minimized hides the palette on Windows: a hidden palette covers no other app.
+    minimized.set(true);
+    assert_eq!(settled(&frame).1, none, "an active app whose palette is hidden asks for no pass");
+    minimized.set(false);
+    let (_, polling) = settled(&frame);
+    assert!(polling > NEXT_FRAME && polling < none, "the root asks for a later pass when the palette is shown again");
+
+    // With the palette closed and an ordinary window open, no window stands above the others, and nothing is kept
+    // current.
+    let ordinary = || {
+        windows.root_info(focus());
+        let out = windows.frame(vec![], vec![], |ui| {
+            windows.child_info(ViewportInfo { focused: Some(false), ..ViewportInfo::default() });
+            Palette::new("dialog", Some(WindowSpec::dialog())).show(ui, |_, _| {});
+        });
+        (builder_titled(&out, "dialog").1.window_level, out.root_repaint)
+    };
+    let (level, idle) = settled(&ordinary);
+    assert_ne!(level, on_top, "the ordinary window does not stand on top");
+    assert_eq!(idle, none, "an active app whose only other window is an ordinary one asks for no pass");
+
+    system.set_app_active(Some(false));
+    focused.set(false);
+    let (level, idle) = settled(&frame);
+    assert_eq!(level, inactive, "every window reports no focus");
+    assert_eq!(idle, none, "an inactive app whose windows agree waits for the next input");
+}
+
 /// A palette stands as an ordinary window while an app-modal layer in the main window blocks it, so the modal is never
 /// behind a palette: the frame after the modal opens builds the palette's window at the ordinary level, a later frame
 /// raises the main window above it once, by its level (egui ignores `Focus` for a window that has focus), and the

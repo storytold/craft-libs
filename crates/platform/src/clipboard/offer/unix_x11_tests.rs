@@ -1644,6 +1644,22 @@ fn a_request_time_before_the_selection_counts_across_the_wrap() {
     assert!(!earlier(100, 100) && !earlier(101, 100) && !earlier(3, u32::MAX) && !earlier(x11rb::CURRENT_TIME, 100));
 }
 
+/// A `MULTIPLE` list with an odd number of atoms, with more than the property read holds, or with more pairs than the
+/// owner answers is refused whole; an even list within the limit is kept as it came.
+#[test]
+fn a_multiple_list_that_is_not_whole_pairs_is_refused() {
+    use super::x11_write::pair_list;
+    let pairs: Vec<u32> = (1..=6).collect();
+    assert_eq!(pair_list(pairs.iter().copied(), 0), Some(pairs.clone()));
+    assert_eq!(pair_list(std::iter::empty(), 0), Some(Vec::new()));
+    assert_eq!(pair_list([1, 2, 3].into_iter(), 0), None);
+    assert_eq!(pair_list([7].into_iter(), 0), None);
+    assert_eq!(pair_list(pairs.iter().copied(), 4), None);
+    assert_eq!(pair_list(1..=128, 0).map(|list| list.len()), Some(128));
+    assert_eq!(pair_list(1..=130, 0), None);
+    assert_eq!(pair_list(1.., 0), None);
+}
+
 #[test]
 fn an_expired_ordered_read_does_not_open_a_content_connection() {
     let mut state = super::State::new();
