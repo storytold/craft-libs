@@ -646,6 +646,46 @@ fn attributes_set_while_staging_are_kept() {
     assert_no_temp(&d.0);
 }
 
+/// A Mac's SMB client marks every new dot-named file hidden (`UF_HIDDEN`), the stage too, and the
+/// rename carried the flag over: the saved document vanished from Finder. The flag is set on the
+/// stage by hand here, as an SMB share would; the saved file, existing or new, is not hidden. A
+/// file that was hidden before the save stays hidden.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_stage_hidden_by_the_share_saves_visible() {
+    use nix::sys::stat::FileFlag;
+    use std::os::macos::fs::MetadataExt;
+    let hidden = |p: &Path| FileFlag::from_bits_retain(std::fs::metadata(p).unwrap().st_flags()).contains(FileFlag::UF_HIDDEN);
+    let hide = |p: &Path| nix::unistd::chflags(p, FileFlag::UF_HIDDEN).unwrap();
+    // The stage is the folder entry that is the open file, whatever else the folder holds.
+    let stage_of = |dir: &Path, f: &File| {
+        let meta = f.metadata().unwrap();
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.st_dev() == meta.st_dev() && m.st_ino() == meta.st_ino()))
+            .expect("the stage is in the target's folder")
+    };
+    let d = TempDir::new("smb-hidden");
+    std::fs::write(d.0.join("other.pdf"), b"another file in the folder").unwrap();
+    let existing = d.0.join("doc.pdf");
+    std::fs::write(&existing, ORIGINAL).unwrap();
+    let kept_hidden = d.0.join("hidden.pdf");
+    std::fs::write(&kept_hidden, ORIGINAL).unwrap();
+    hide(&kept_hidden);
+    for (target, stays_hidden) in [(existing, false), (d.0.join("new.pdf"), false), (kept_hidden, true)] {
+        atomic_write_with(&target, |f| {
+            hide(&stage_of(&d.0, f));
+            f.write_all(b"new")
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert_eq!(hidden(&target), stays_hidden, "{}", target.display());
+        assert_no_temp(&d.0);
+    }
+}
+
 /// An attribute past the 16 MiB value bound refuses the save instead of dropping it: the target
 /// keeps its bytes and its attribute, and no stage is left.
 #[cfg(target_os = "macos")]
