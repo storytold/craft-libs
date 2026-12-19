@@ -48,10 +48,12 @@ pub enum LogCurve {
     FLog,
     /// Fujifilm F-Log2 (also the curve of F-Log2 C).
     FLog2,
+    /// Blackmagic Design DaVinci Intermediate (DaVinci Wide Gamut Intermediate).
+    DaVinciIntermediate,
 }
 
 impl LogCurve {
-    pub const ALL: [LogCurve; 10] = [
+    pub const ALL: [LogCurve; 11] = [
         LogCurve::SLog3,
         LogCurve::VLog,
         LogCurve::CLog2,
@@ -62,6 +64,7 @@ impl LogCurve {
         LogCurve::DLog,
         LogCurve::FLog,
         LogCurve::FLog2,
+        LogCurve::DaVinciIntermediate,
     ];
 
     pub fn domain(self) -> Domain {
@@ -83,6 +86,7 @@ impl LogCurve {
             LogCurve::DLog => "DJI D-Log",
             LogCurve::FLog => "Fujifilm F-Log",
             LogCurve::FLog2 => "Fujifilm F-Log2",
+            LogCurve::DaVinciIntermediate => "DaVinci Intermediate",
         }
     }
 
@@ -99,6 +103,7 @@ impl LogCurve {
             LogCurve::DLog => dlog_encode(x),
             LogCurve::FLog => fujifilm_encode(&FLOG, x),
             LogCurve::FLog2 => fujifilm_encode(&FLOG2, x),
+            LogCurve::DaVinciIntermediate => davinci_intermediate_encode(x),
         }
     }
 
@@ -115,6 +120,7 @@ impl LogCurve {
             LogCurve::DLog => dlog_decode(y),
             LogCurve::FLog => fujifilm_decode(&FLOG, y),
             LogCurve::FLog2 => fujifilm_decode(&FLOG2, y),
+            LogCurve::DaVinciIntermediate => davinci_intermediate_decode(y),
         }
     }
 
@@ -321,6 +327,25 @@ fn fujifilm_decode(k: &Fujifilm, y: f64) -> f64 {
     if y >= k.cut2 { 10f64.powf((y - k.d) / k.c) / k.a - k.b / k.a } else { (y - k.f) / k.e }
 }
 
+// ---------------------------------------------------------------- DaVinci Intermediate
+// Blackmagic Design, "DaVinci Wide Gamut Intermediate" (DaVinci Resolve 17 information note,
+// revision 1.1, 31 July 2021), DaVinci Intermediate OETF and its inverse. `L` is scene-linear
+// (18 % grey = 0.18), `V` the full-scale signal (code value / 1023): 0 → 0, 100 → 1.
+
+const DI_A: f64 = 0.0075;
+const DI_B: f64 = 7.0;
+const DI_C: f64 = 0.073_292_48;
+const DI_M: f64 = 10.444_268_55;
+const DI_LIN_CUT: f64 = 0.002_624_09;
+const DI_LOG_CUT: f64 = 0.027_406_68;
+
+pub fn davinci_intermediate_encode(l: f64) -> f64 {
+    if l > DI_LIN_CUT { ((l + DI_A).log2() + DI_B) * DI_C } else { l * DI_M }
+}
+pub fn davinci_intermediate_decode(v: f64) -> f64 {
+    if v > DI_LOG_CUT { 2f64.powf(v / DI_C - DI_B) - DI_A } else { v / DI_M }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,6 +411,12 @@ mod tests {
         // the decoding cut is where the encoding's two pieces meet (within the published rounding)
         close(LogCurve::FLog.encode(0.000_89), 0.100_537_775_223_865, 2e-4, "F-Log cut");
         close(LogCurve::FLog2.encode(0.000_889), 0.100_686_685_370_811, 2e-4, "F-Log2 cut");
+        // Blackmagic Design (information note, table of linear to DaVinci Intermediate values,
+        // printed to six decimals): −0.01 → −0.104443, 0 → 0, 0.18 → 0.336043, 1 → 0.513837,
+        // 10 → 0.756599, 40 → 0.903125, 100 → 1.
+        for (x, v) in [(-0.01, -0.104_443), (0.0, 0.0), (0.18, 0.336_043), (1.0, 0.513_837), (10.0, 0.756_599), (40.0, 0.903_125), (100.0, 1.0)] {
+            close(LogCurve::DaVinciIntermediate.encode(x), v, 1e-6, "DaVinci Intermediate");
+        }
     }
 
     #[test]
@@ -401,5 +432,8 @@ mod tests {
         let norm = (420.0 - 64.0) / 876.0;
         let s = signal_from_normalized(norm, Range::Limited, Domain::CodeValue);
         assert!((LogCurve::SLog3.decode(s) - 0.18).abs() < 1e-6);
+        // a full-range DaVinci Intermediate file carries the curve's signal unchanged
+        let s = signal_from_normalized(0.336_043, Range::Full, LogCurve::DaVinciIntermediate.domain());
+        assert!((LogCurve::DaVinciIntermediate.decode(s) - 0.18).abs() < 1e-5);
     }
 }
