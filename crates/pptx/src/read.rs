@@ -142,6 +142,8 @@ pub struct Part {
     pub inner_ns: Vec<(String, String)>,
     /// Bytes of namespace declarations this part may still copy onto kept fragments.
     ns_budget: Cell<usize>,
+    /// Separate namespace-copy budget for optional extension lists so they cannot starve opaque objects.
+    ext_ns_budget: Cell<usize>,
 }
 
 impl Part {
@@ -153,6 +155,7 @@ impl Part {
             inner_ns: xmlx::inner_decls(&doc.root, &ns),
             ns,
             ns_budget: Cell::new(xmlx::MAX_COPIED_NS_BYTES),
+            ext_ns_budget: Cell::new(xmlx::MAX_COPIED_NS_BYTES),
         }
     }
     /// Serialize an element with the namespace declarations it needs from the part root.
@@ -163,6 +166,40 @@ impl Part {
     pub fn keep_inner(&self, el: &El) -> String {
         keep_with(el, &[&self.ns, &self.inner_ns], Some(&self.ns_budget))
     }
+    /// Serialize an optional `<ext>` element using its exact ancestor namespace scope (innermost
+    /// first, including default namespaces) before falling back to root/inner declarations, using
+    /// a dedicated budget. Returns `None` if budget exhaustion leaves any prefix unbound.
+    pub fn keep_ext(&self, el: &El, ancestors: &[&El]) -> Option<String> {
+        let mut scope = Vec::new();
+        for a in ancestors {
+            scope.extend(xmlx::ns_decls(a));
+        }
+        let xml = keep_with(el, &[&scope, &self.ns, &self.inner_ns], Some(&self.ext_ns_budget));
+        let parsed = crate::package::parse(xml.as_bytes()).ok()?;
+        prefixes_bound(&parsed.root).then_some(xml)
+    }
+}
+
+/// Whether every prefixed element and attribute name in `el` is bound by an `xmlns:*` attribute on
+/// itself or an ancestor inside `el`.
+fn prefixes_bound(el: &El) -> bool {
+    fn rec<'a>(e: &'a El, bound: &mut Vec<&'a str>, depth: usize) -> bool {
+        if depth > xmlx::MAX_DEPTH {
+            return false;
+        }
+        let n = bound.len();
+        for (k, _) in &e.attrs {
+            if let Some(p) = k.strip_prefix("xmlns:") {
+                bound.push(p);
+            }
+        }
+        let ok = |q: &str, bound: &[&str]| q.split_once(':').is_none_or(|(p, _)| p == "xml" || p == "xmlns" || bound.contains(&p));
+        let self_ok = ok(&e.name, bound) && e.attrs.iter().all(|(k, _)| ok(k, bound));
+        let kids_ok = self_ok && e.elements().all(|c| rec(c, bound, depth + 1));
+        bound.truncate(n);
+        kids_ok
+    }
+    rec(el, &mut Vec::new(), 0)
 }
 
 /// The part being read, as the DrawingML readers see it.
@@ -769,12 +806,12 @@ fn read_aux_master(imp: &mut Imp, part: &Part, doc: &Doc, m: &mut Master) {
 }
 
 /// Kept `<ext>` children of an `<extLst>` (skipping any with relationship references or an
-/// excluded URI), each serialized with the namespace declarations it needs.
-pub(super) fn kept_exts(part: &Part, ext_lst: &El, skip_uri: Option<&str>) -> String {
+/// excluded URI), each serialized with its effective ancestor namespace bindings.
+pub(super) fn kept_exts(part: &Part, ancestors: &[&El], ext_lst: &El, skip_uri: Option<&str>) -> String {
     ext_lst
         .children(Local("ext"))
         .filter(|e| e.attr_local("uri").is_some_and(|u| skip_uri != Some(u)) && !has_rel_refs(e))
-        .map(|e| part.keep_inner(e))
+        .filter_map(|e| part.keep_ext(e, ancestors))
         .collect()
 }
 
@@ -783,18 +820,22 @@ pub(super) fn kept_exts(part: &Part, ext_lst: &El, skip_uri: Option<&str>) -> St
 /// tree root group's `<p:nvGrpSpPr><p:cNvPr><a:extLst>` (where PowerPoint stores its
 /// `a16:creationId`). Stored in the existing `raw_ext` field so downstream models need no change.
 fn read_part_raw_ext(part: &Part, root: &El) -> Option<String> {
-    let mut out = root.child(Local("extLst")).map(|ext| kept_exts(part, ext, None)).unwrap_or_default();
+    let mut out = root.child(Local("extLst")).map(|ext| kept_exts(part, &[ext], ext, None)).unwrap_or_default();
     if let Some(csld) = root.child(Local("cSld")) {
         if let Some(ext) = csld.child(Local("extLst")) {
-            let kept = kept_exts(part, ext, None);
+            let kept = kept_exts(part, &[ext, csld], ext, None);
             if !kept.is_empty() {
                 out.push_str("<p:cSld>");
                 out.push_str(&kept);
                 out.push_str("</p:cSld>");
             }
         }
-        if let Some(ext) = csld.path(&[Local("spTree"), Local("nvGrpSpPr"), Local("cNvPr"), Local("extLst")]) {
-            let kept = kept_exts(part, ext, None);
+        if let Some(tree) = csld.child(Local("spTree"))
+            && let Some(nv) = tree.child(Local("nvGrpSpPr"))
+            && let Some(cnv) = nv.child(Local("cNvPr"))
+            && let Some(ext) = cnv.child(Local("extLst"))
+        {
+            let kept = kept_exts(part, &[ext, cnv, nv, tree, csld], ext, None);
             if !kept.is_empty() {
                 out.push_str("<p:nvGrpSpPr>");
                 out.push_str(&kept);

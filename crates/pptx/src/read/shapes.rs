@@ -136,7 +136,7 @@ fn is_locked(l: &El) -> bool {
 }
 
 /// Common non-visual properties (`p:nvSpPr`, `p:nvPicPr`…).
-fn base(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, nv: Option<&El>) -> Shape {
+fn base(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, shape_el: &El, nv: Option<&El>) -> Shape {
     let c = nv.and_then(|n| n.child(Local("cNvPr")));
     let mut s = Shape { id: ctx.assign(imp, c.and_then(|c| c.attr_local("id").and_then(value::to_u32_lossy))), ..Default::default() };
     if let Some(c) = c {
@@ -148,7 +148,12 @@ fn base(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, nv: Option<&El>) -> Shape {
         s.hover = c.child(Local("hlinkHover")).and_then(|h| dml::hyperlink(&mut Src(imp, part), h));
         s.decorative = c.find(Local("decorative")).and_then(|d| d.attr_local("val").and_then(value::to_bool)).unwrap_or(false);
         if let Some(ext) = c.child(Local("extLst")) {
-            let kept = super::kept_exts(part, ext, Some(crate::DECORATIVE_EXT_URI));
+            let mut ancestors = vec![ext, c];
+            if let Some(nv) = nv {
+                ancestors.push(nv);
+            }
+            ancestors.push(shape_el);
+            let kept = super::kept_exts(part, &ancestors, ext, Some(crate::DECORATIVE_EXT_URI));
             if !kept.is_empty() {
                 s.raw_ext = Some(kept);
             }
@@ -277,7 +282,7 @@ fn style(st: &El) -> ShapeStyle {
 }
 
 fn sp(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Shape {
-    let mut s = base(imp, part, ctx, e.child(Local("nvSpPr")));
+    let mut s = base(imp, part, ctx, e, e.child(Local("nvSpPr")));
     if let Some(pr) = e.child(Local("spPr")) {
         sp_pr(imp, part, &mut s, pr);
     }
@@ -319,7 +324,7 @@ fn content_part(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Option<S
         log::warn!("pptx: 3-D model part missing in {}", part.name);
         None
     })?;
-    let mut s = base(imp, part, ctx, e.child(Local("nvContentPartPr")));
+    let mut s = base(imp, part, ctx, e, e.child(Local("nvContentPartPr")));
     if let Some(x) = e.child(Local("xfrm")) {
         s.xfrm = Some(dml::xfrm(x).0);
     }
@@ -346,7 +351,7 @@ fn read_model_alternate(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> 
 }
 
 fn pic(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Shape {
-    let mut s = base(imp, part, ctx, e.child(Local("nvPicPr")));
+    let mut s = base(imp, part, ctx, e, e.child(Local("nvPicPr")));
     if let Some(pr) = e.child(Local("spPr")) {
         sp_pr(imp, part, &mut s, pr);
     }
@@ -399,7 +404,7 @@ fn pic(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Shape {
 }
 
 fn grp(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, depth: usize) -> Shape {
-    let mut s = base(imp, part, ctx, e.child(Local("nvGrpSpPr")));
+    let mut s = base(imp, part, ctx, e, e.child(Local("nvGrpSpPr")));
     let mut child = None;
     if let Some(pr) = e.child(Local("grpSpPr")) {
         if let Some(x) = pr.child(Local("xfrm")) {
@@ -426,7 +431,7 @@ fn grp(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, depth: usize) -> Sha
 
 fn cxn(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Shape {
     let nv = e.child(Local("nvCxnSpPr"));
-    let mut s = base(imp, part, ctx, nv);
+    let mut s = base(imp, part, ctx, e, nv);
     if let Some(pr) = e.child(Local("spPr")) {
         sp_pr(imp, part, &mut s, pr);
     }
@@ -442,7 +447,7 @@ fn cxn(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El) -> Shape {
 }
 
 fn frame(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, depth: usize) -> Shape {
-    let mut s = base(imp, part, ctx, e.child(Local("nvGraphicFramePr")));
+    let mut s = base(imp, part, ctx, e, e.child(Local("nvGraphicFramePr")));
     if let Some(x) = e.child(Local("xfrm")) {
         s.xfrm = Some(dml::xfrm(x).0);
     }
@@ -507,7 +512,7 @@ fn frame(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, depth: usize) -> S
         })
         .collect::<Option<Vec<_>>>()
         .unwrap_or_default();
-    s.kind = ShapeKind::Opaque { xml: part.keep_inner(e), preview, label, parts };
+    s.kind = ShapeKind::Opaque { xml: part.keep(e), preview, label, parts };
     s
 }
 

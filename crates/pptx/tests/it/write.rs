@@ -804,3 +804,46 @@ fn root_declared_and_default_namespace_creation_ids_stay_bound() {
     common::assert_prefixes_bound("slide1.xml", marker_xml.as_bytes());
     assert!(!marker_xml.contains("extLst"), "{marker_xml}");
 }
+
+/// Inner default namespaces on `p:cSld/p:extLst` and clashing inner prefixes on sibling shape
+/// extension lists keep each element's exact effective ancestor namespace binding.
+#[test]
+fn inner_default_namespace_and_clashing_prefixes_keep_effective_scope() {
+    let mut p = deck();
+    add(&mut p, Shape { name: "First".into(), xfrm: Some(Xfrm::new(10.0, 10.0, 60.0, 40.0)), ..Default::default() });
+    add(&mut p, Shape { name: "Second".into(), xfrm: Some(Xfrm::new(90.0, 10.0, 60.0, 40.0)), ..Default::default() });
+    let bytes = craft_pptx::export(&p, &Plain).unwrap();
+    let doc = common::rewrite(
+        &bytes,
+        |name, data| {
+            if name != "ppt/slides/slide1.xml" {
+                return Some(data.to_vec());
+            }
+            let xml = String::from_utf8(data.to_vec()).unwrap();
+            let xml = xml.replacen(
+                r#"name="First"/>"#,
+                r#"name="First"><a:extLst xmlns:x="urn:one"><a:ext uri="{11111111-AAAA-BBBB-CCCC-000000000001}"><x:tag v="1"/></a:ext></a:extLst></p:cNvPr>"#,
+                1,
+            );
+            let xml = xml.replacen(
+                r#"name="Second"/>"#,
+                r#"name="Second"><a:extLst xmlns:x="urn:two"><a:ext uri="{22222222-AAAA-BBBB-CCCC-000000000002}"><x:tag v="2"/></a:ext></a:extLst></p:cNvPr>"#,
+                1,
+            );
+            let xml = xml.replacen(
+                "</p:cSld>",
+                &format!(r#"<p:extLst xmlns="{NS_P}"><ext uri="{URI_P14_CREATION_ID}"><p14:creationId xmlns:p14="{NS_P14}" val="999111"/></ext></p:extLst></p:cSld>"#),
+                1,
+            );
+            Some(xml.into_bytes())
+        },
+        &[],
+    );
+
+    let saved = craft_pptx::export(&craft_pptx::import(&doc, &Plain).unwrap(), &Plain).unwrap();
+    let xml = part(&saved, "ppt/slides/slide1.xml");
+    common::assert_prefixes_bound("slide1.xml", xml.as_bytes());
+    assert_eq!(creation_ids(&xml, NS_P14, "val"), vec!["999111"], "{xml}");
+    assert_eq!(extension_namespaces(&xml), [NS_P], "inner default xmlns on p:extLst stays in NS_P: {xml}");
+    assert_eq!(namespaces_of(&xml, "tag"), ["urn:one", "urn:two"], "clashing inner prefixes keep their own scope: {xml}");
+}
