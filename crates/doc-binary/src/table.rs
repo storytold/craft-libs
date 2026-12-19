@@ -27,6 +27,7 @@ const T_DXA_GAP_HALF: u16 = 0x9602;
 const T_TABLE_HEADER: u16 = 0x3404;
 const T_TABLE_BORDERS_80: u16 = 0xD605;
 const T_ROW_HEIGHT: u16 = 0x9407;
+const T_AUTOFIT: u16 = 0x3615;
 const T_DEF_TABLE: u16 = 0xD608;
 const T_DEF_TABLE_SHD_80: u16 = 0xD609;
 /// `sprmTDefTableShd` / `Shd2nd` / `Shd3rd`: 10-byte `Shd`s for cells 0-21, 22-43, 44-62.
@@ -42,6 +43,8 @@ const T_CANT_SPLIT_90: u16 = 0x3403;
 const T_MERGE: u16 = 0x5624;
 const T_VERT_MERGE: u16 = 0xD62B;
 const T_VERT_ALIGN: u16 = 0xD62C;
+const T_SET_BRC_80: u16 = 0xD620;
+const T_SET_BRC: u16 = 0xD62F;
 const T_SET_SHD: u16 = 0xD62D;
 const T_CANT_SPLIT: u16 = 0x3466;
 const T_CELL_WIDTH: u16 = 0xD635;
@@ -67,9 +70,11 @@ pub(crate) struct RowInfo {
     height_rule: HeightRule,
     header: bool,
     cant_split: bool,
+    autofit: bool,
     align: Option<Align>,
     indent: Option<f32>,
     borders: Option<Borders>,
+    cell_borders: Vec<Borders>,
     /// Horizontal merges: (itcFirst, itcLim) cell-index ranges.
     merges: Vec<(u8, u8)>,
     /// Per-cell overrides keyed by (pre-merge) cell index.
@@ -131,6 +136,8 @@ fn set<T>(slots: &mut Vec<(u8, T)>, c: u8, v: T) {
     }
 }
 
+/// Decode table membership and row properties from a paragraph mark's PAPX.
+/// Cell indices still refer to the source cells; assembly applies overrides before merges.
 #[cfg(test)]
 pub(crate) fn decode(papx: &[u8]) -> RowInfo {
     decode_with_revs(papx, None)
@@ -162,7 +169,22 @@ pub(crate) fn decode_with_revs(papx: &[u8], revs: Option<&Revisions>) -> RowInfo
             P_IN_TABLE => r.in_table = prl.operand.first().copied().unwrap_or(0) != 0,
             P_TTP => r.ttp = prl.operand.first().copied().unwrap_or(0) != 0,
             P_ITAP => r.depth = i32_of(&prl).unwrap_or(0).max(0) as u32,
-            T_DEF_TABLE => r.edges = def_table_edges(prl.operand),
+            T_DEF_TABLE => {
+                r.edges = def_table_edges(prl.operand);
+                let count = prl.operand.get(2).copied().unwrap_or(0) as usize;
+                let records = prl.operand.get(3 + (count + 1) * 2..).unwrap_or(&[]);
+                let cells = records.as_chunks::<20>().0.iter().take(count.min(MAX_COLS));
+                r.cell_borders = cells.clone().map(tc80_borders).collect();
+                r.vmerge = cells
+                    .enumerate()
+                    .filter_map(|(i, tc)| {
+                        let merge = vertical_merge((tc[0] >> 5) & 3)?;
+                        (merge != VMerge::None).then_some((i as u8, merge))
+                    })
+                    .collect();
+            }
+            T_SET_BRC | T_SET_BRC_80 => set_cell_borders(&mut r.cell_borders, &prl),
+            T_AUTOFIT => r.autofit = prl.operand.first().copied().unwrap_or(0) != 0,
             T_TABLE_HEADER => r.header = prl.operand.first().copied().unwrap_or(0) != 0,
             T_CANT_SPLIT | T_CANT_SPLIT_90 => r.cant_split = prl.operand.first().copied().unwrap_or(0) != 0,
             T_ROW_HEIGHT => {
@@ -196,17 +218,10 @@ pub(crate) fn decode_with_revs(papx: &[u8], revs: Option<&Revisions>) -> RowInfo
                 }
             }
             T_VERT_MERGE => {
-                // cb, itc, flag: 1 = continues the merge from above, 3 = restarts it.
-                if let [_, itc, flag, ..] = prl.operand {
-                    let m = match flag {
-                        3 => VMerge::Restart,
-                        1 => VMerge::Continue,
-                        _ => VMerge::None,
-                    };
-                    // The first override for a cell wins.
-                    if m != VMerge::None && !r.vmerge.iter().any(|(k, _)| k == itc) {
-                        r.vmerge.push((*itc, m));
-                    }
+                if let [_, itc, flag, ..] = prl.operand
+                    && let Some(merge) = vertical_merge(*flag)
+                {
+                    set(&mut r.vmerge, *itc, merge);
                 }
             }
             T_SET_SHD => {
@@ -280,8 +295,8 @@ pub(crate) fn decode_with_revs(papx: &[u8], revs: Option<&Revisions>) -> RowInfo
     }
     // The table indent is the row origin minus half the cell gap.
     if let Some(l) = dxa_left {
-        let gap = gap_half.unwrap_or(0) as f32 / 20.0;
-        r.indent = Some(((l as f32 / 20.0) - gap).clamp(-1584.0, 1584.0));
+        let indent_twips = i32::from(l) - i32::from(gap_half.unwrap_or(0));
+        r.indent = Some((indent_twips as f32 / 20.0).clamp(-1584.0, 1584.0));
     }
     if r.is_table()
         && let Some(snap) = old_snap
@@ -312,6 +327,7 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
     let mut cells: Vec<Cell> = Vec::new();
     let mut cell: Blocks = Vec::new();
     let mut grid: Vec<f32> = Vec::new();
+    let mut row_edges = Vec::new();
     let mut props = TableProps::default();
     let mut tbl_rev: Option<u32> = None;
     let mut old_borders: Option<Option<Borders>> = None;
@@ -328,6 +344,7 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
         cells.push(Cell { props: CellProps { span: 1, ..Default::default() }, blocks, controls: Default::default() });
     }
     fn apply_cell_props(props: &mut CellProps, i: u8, info: &RowInfo) {
+        props.borders = info.cell_borders.get(i as usize).copied().filter(|b| *b != Borders::default());
         if let Some((_, m)) = info.vmerge.iter().find(|(k, _)| *k == i) {
             props.vmerge = *m;
         }
@@ -369,8 +386,14 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
             props.fmt_change = PropChange::boxed(rev, old_tp);
         }
     }
-    fn edge_width(edges: &[f32], idx: u8) -> Option<f32> {
-        edges.windows(2).nth(idx as usize).map(|w| (w[1] - w[0]).max(0.0))
+    fn resolve_edge_width(props: &mut CellProps, edges: &[f32], idx: usize) {
+        if props.width.is_none()
+            && props.width_pct.is_none()
+            && let (Some(left), Some(right)) = (edges.get(idx), edges.get(idx + props.span.max(1) as usize))
+            && right > left
+        {
+            props.width = Some(right - left);
+        }
     }
     fn build_row(mut cells: Vec<Cell>, info: &RowInfo) -> Row {
         // Per-cell overrides first (sprm cell indices count pre-merge cells), then merges.
@@ -387,18 +410,10 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
                 if let Some(&(a, b)) = info.merges.iter().take(MAX_COLS).find(|&&(a, b)| a == idx && b > a) {
                     new_compare.span = (u32::from(b - a)).min(63);
                 }
-                let old_override = old_props.width.is_some();
-                let new_override = new_compare.width.is_some();
-                let old_resolved = old_props.width.or_else(|| edge_width(&old_info.edges, idx));
-                let new_resolved = new_compare.width.or_else(|| edge_width(&info.edges, idx));
-                let width_differs = old_override != new_override || old_resolved != new_resolved;
-                if width_differs {
-                    old_props.width = old_resolved;
-                    if !old_override && !new_override {
-                        new_compare.width = new_resolved;
-                    }
-                }
-                if width_differs || old_props != new_compare {
+                let override_changed = old_props.width.is_some() != new_compare.width.is_some();
+                resolve_edge_width(&mut old_props, &old_info.edges, i);
+                resolve_edge_width(&mut new_compare, &info.edges, i);
+                if override_changed || old_props != new_compare {
                     c.props.fmt_change = PropChange::boxed(rev, old_props);
                 }
             }
@@ -410,6 +425,10 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
                 let removed: Vec<Cell> = cells.drain(a + 1..b).collect();
                 if let Some(first) = cells.get_mut(a) {
                     first.props.span = ((b - a) as u32).min(63);
+                    let right = removed.last().and_then(|cell| cell.props.borders).and_then(|borders| borders.right);
+                    if first.props.borders.is_some() || right.is_some() {
+                        first.props.borders.get_or_insert_with(Borders::default).right = right;
+                    }
                     for c in removed {
                         first.blocks.extend(c.blocks.into_iter().filter(|x| x.as_para().is_none_or(|p| !p.is_empty())));
                     }
@@ -464,6 +483,10 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
     for p in paras {
         let Some(info) = p.row else {
             if open {
+                if cells.is_empty() && cell.is_empty() {
+                    apply_row_edges(&mut rows, &row_edges, &mut grid, &mut props);
+                }
+                row_edges.clear();
                 finalize_table_change(&mut props, tbl_rev.take(), old_borders.take(), old_align.take(), old_indent.take());
                 flush_table(&mut out, &mut rows, &mut cells, &mut cell, &grid, &props, depth_seen > 1);
                 grid.clear();
@@ -535,7 +558,12 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
                 flush_cell(&mut cells, &mut cell);
             }
             if info.ttp {
+                if rows.is_empty() {
+                    // MS-DOC tables keep the recorded column widths unless sprmTFAutofit opts in.
+                    props.fixed = !info.autofit && !info.edges.is_empty();
+                }
                 let row = build_row(std::mem::take(&mut cells), &info);
+                row_edges.push(info.edges);
                 rows.push(row);
             }
         } else {
@@ -543,14 +571,107 @@ pub(crate) fn assemble(paras: Vec<ParaOut>) -> Blocks {
         }
     }
     if open {
+        if cells.is_empty() && cell.is_empty() {
+            apply_row_edges(&mut rows, &row_edges, &mut grid, &mut props);
+        }
         finalize_table_change(&mut props, tbl_rev, old_borders, old_align, old_indent);
         flush_table(&mut out, &mut rows, &mut cells, &mut cell, &grid, &props, depth_seen > 1);
     }
     out
 }
 
+/// Binary DOC defines cell edges per row; the model uses one grid with column spans.
+/// Keep the original grid and rows if the boundaries do not match the source cells,
+/// are not strictly increasing, or would require more than `MAX_COLS` columns.
+fn apply_row_edges(rows: &mut [Row], row_edges: &[Vec<f32>], grid: &mut Vec<f32>, props: &mut TableProps) {
+    let mut edges = Vec::new();
+    for (row, boundaries) in rows.iter().zip(row_edges) {
+        let columns: usize = row.cells.iter().map(|cell| cell.span()).sum();
+        if boundaries.len() != columns + 1 || !boundaries.windows(2).all(|w| w[0] < w[1]) {
+            return;
+        }
+        // A horizontal merge consumes the interior edges of its source cells.
+        let ends = row.cells.iter().scan(0, |column, cell| {
+            *column += cell.span();
+            Some(*column)
+        });
+        for column in std::iter::once(0).chain(ends) {
+            let edge = &boundaries[column];
+            if let Err(i) = edges.binary_search_by(|value: &f32| value.total_cmp(edge)) {
+                if edges.len() > MAX_COLS {
+                    return;
+                }
+                edges.insert(i, *edge);
+            }
+        }
+    }
+    if edges.is_empty() || rows.len() != row_edges.len() {
+        return;
+    }
+    // The table indent refers to the first source row. Leading grid columns
+    // now account for part of that offset when a later row starts further left.
+    let shift = edges[0] - row_edges[0][0];
+    props.indent = match props.indent {
+        Some(indent) => Some(indent + shift),
+        None => (edges[0] != 0.0).then_some(edges[0]),
+    };
+    for (row, boundaries) in rows.iter_mut().zip(row_edges) {
+        let index = |edge: f32| edges.partition_point(|&x| x < edge);
+        let mut col = 0;
+        row.props.grid_before = index(boundaries[0]) as u32;
+        for cell in &mut row.cells {
+            let end = col + cell.span();
+            if cell.props.width.is_none() && cell.props.width_pct.is_none() {
+                cell.props.width = Some(boundaries[end] - boundaries[col]);
+            }
+            cell.props.span = (index(boundaries[end]) - index(boundaries[col])) as u32;
+            col = end;
+        }
+        row.props.grid_after = (edges.len() - 1 - index(boundaries[col])) as u32;
+    }
+    *grid = edges.windows(2).map(|w| w[1] - w[0]).collect();
+}
+
+/// Apply the four modelled sides to a bounded range of pre-merge cells.
+fn set_cell_borders(cells: &mut Vec<Borders>, prl: &Prl<'_>) {
+    let [_, first, limit, mask, bytes @ ..] = prl.operand else { return };
+    let first = usize::from(*first);
+    let limit = usize::from(*limit).min(MAX_COLS);
+    if first >= limit || mask & 0x0f == 0 {
+        return;
+    }
+    let border = if prl.op == T_SET_BRC { fmt::brc_bytes(bytes) } else { fmt::brc80(bytes) };
+    let Some(border) = border else { return };
+    if cells.len() < limit {
+        cells.resize(limit, Borders::default());
+    }
+    for cell in &mut cells[first..limit] {
+        for (bit, side) in [(1, &mut cell.top), (2, &mut cell.left), (4, &mut cell.bottom), (8, &mut cell.right)] {
+            if mask & bit != 0 {
+                *side = Some(border);
+            }
+        }
+    }
+}
+
+/// The TCGRF vertMerge field and sprmTVertMerge use the same VerticalMergeFlag.
+fn vertical_merge(flag: u8) -> Option<VMerge> {
+    match flag {
+        0 => Some(VMerge::None),
+        1 => Some(VMerge::Continue),
+        3 => Some(VMerge::Restart),
+        _ => None,
+    }
+}
+
+/// TC80 stores flags and width, then the top, left, bottom and right Brc80s.
+fn tc80_borders(tc: &[u8; 20]) -> Borders {
+    let side = |offset| tc.get(offset..offset + 4).and_then(fmt::brc80);
+    Borders { top: side(4), left: side(8), bottom: side(12), right: side(16), ..Default::default() }
+}
+
 /// Cell-edge positions (points) from a `sprmTDefTable` operand: cb u16, itcMac u8, then
-/// itcMac+1 twip boundaries followed by the TC80s (skipped). Edges are returned as stored:
+/// itcMac+1 twip boundaries followed by the TC80s. Edges are returned as stored:
 /// per-row, in operand order; sorting and capping happen when the table grid is assembled.
 fn def_table_edges(operand: &[u8]) -> Vec<f32> {
     let itc = operand.get(2).copied().unwrap_or(0) as usize;
