@@ -42,6 +42,7 @@
 pub mod budget;
 mod error;
 pub mod frame;
+pub mod scene;
 
 pub use error::VideoError;
 
