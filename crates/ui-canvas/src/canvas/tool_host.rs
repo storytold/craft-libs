@@ -664,6 +664,41 @@ fn release_when_up(ctx: &Context, at: Id, around: &commands::CommandChain, down:
     }
 }
 
+/// The momentary commands fired for the canvas `canvas` since the last pass.
+fn fired_momentary<'a>(
+    ctx: &'a Context,
+    canvas: Id,
+    around: &'a commands::CommandChain,
+) -> impl Iterator<Item = (MomentaryCommands, commands::Fired)> + 'a {
+    std::iter::from_fn(move || commands::take_around::<MomentaryCommands>(ctx, canvas, around))
+}
+
+/// Takes the pass's momentary commands and key state into `momentary`, and tells the board what the held key runs. Returns
+/// what the held keys run with `mods`, as [`Momentary::tool_holding`] takes it. `holds` are the keys injected input holds
+/// with no key event, `down` every key held.
+fn follow_held_keys(
+    ctx: &Context,
+    canvas: Id,
+    around: &commands::CommandChain,
+    momentary: &mut Momentary,
+    (holds, down): (&[Key], &keys::HeldKeys),
+    mods: Mods,
+    in_gesture: bool,
+) -> Option<Option<MomentaryCommands>> {
+    for (command, event) in fired_momentary(ctx, canvas, around) {
+        momentary.fired_by(command, event.phase, (event.source == FireSource::Key).then_some(event.mods));
+    }
+    release_when_up(ctx, canvas, around, down, momentary);
+    let rebound = rebound_momentary(ctx, canvas, around, momentary, mods);
+    momentary.set_rebound(rebound);
+    let runs = rebound.map(|(_, command)| command);
+    // A drag keeps its tool, so it keeps the keys of that tool's command too.
+    if let Some(start) = momentary.held_start().filter(|_| !in_gesture) {
+        commands::note_held_runs(ctx, canvas, around, start.key, runs.flatten());
+    }
+    held_momentary(ctx, canvas, around, holds, mods).map(Some).or(runs)
+}
+
 /// Space for canvas controls, sampled from the same real and injected held keys as `ToolContext::held`.
 pub(super) fn space_held(ctx: &Context) -> bool {
     keys::held(ctx).contains(&Key::Space)
@@ -800,28 +835,14 @@ impl<'m> ToolHost<'m> {
         if pass.momentary_keys == super::MomentaryKeys::PassedOn {
             publish_momentary(&ctx, pass.id, env.view().command_chain(), momentary.is_some());
         }
-        let fired = std::iter::from_fn(|| commands::take_around::<MomentaryCommands>(&ctx, pass.id, env.view().command_chain()));
         let momentary_tool = match momentary.as_deref_mut() {
             Some(momentary) => {
-                for (command, event) in fired {
-                    momentary.fired_by(command, event.phase, (event.source == FireSource::Key).then_some(event.mods));
-                }
-                release_when_up(&ctx, pass.id, env.view().command_chain(), &down, momentary);
-                let view = env.view();
-                let chain = view.command_chain();
                 let in_gesture = state.gesture.is_some();
-                let rebound = rebound_momentary(&ctx, pass.id, chain, momentary, input.mods);
-                momentary.set_rebound(rebound);
-                let runs = rebound.map(|(_, command)| command);
-                // A drag keeps its tool, so it keeps the keys of that tool's command too.
-                if let Some(start) = momentary.held_start().filter(|_| !in_gesture) {
-                    commands::note_held_runs(&ctx, pass.id, chain, start.key, runs.flatten());
-                }
-                let keys = held_momentary(&ctx, pass.id, chain, &holds, input.mods).map(Some).or(runs);
+                let keys = follow_held_keys(&ctx, pass.id, env.view().command_chain(), momentary, (&holds, &down), input.mods, in_gesture);
                 momentary.tool_holding(keys, navigates, input.mods, in_gesture)
             }
             None => {
-                fired.for_each(drop);
+                fired_momentary(&ctx, pass.id, env.view().command_chain()).for_each(drop);
                 None
             }
         };
