@@ -625,6 +625,98 @@ fn the_end_of_a_swipe_before_another_turn_reads_the_modifiers_held_at_it() {
     }
 }
 
+/// A key pressed after the last end of the pass was not held during the swipe, though no other turn follows. A momentum
+/// run that goes on with the swipe in the next pass counts it.
+#[trial]
+fn a_key_tapped_after_the_end_of_a_swipe_counts_for_its_momentum_run_alone() {
+    for released in [true, false] {
+        let mut press = HeldPress::new(false);
+        press.press_and_move(HeldPress::ON);
+        press.turn(vec![swipe(-10.0, TouchPhase::Start, MouseWheelSource::Trackpad)]);
+        let tap = [Event::ModifiersChanged(Modifiers::SHIFT), Event::ModifiersChanged(Modifiers::NONE)];
+        let mut events = vec![swipe(0.0, TouchPhase::End, MouseWheelSource::Trackpad)];
+        events.extend(tap);
+        if released {
+            events.push(pointer::release(HeldPress::ON));
+        }
+        let (held, _) = press.turn(events);
+        assert_eq!(held.iter().map(|share| share.phase).collect::<Vec<_>>(), [WheelPhase::End], "CONTROL: the swipe ends: {held:?}");
+        assert!(!held[0].held.shift, "release in the pass {released}: Shift came after the end: {held:?}");
+        let (held, _) = press.turn(vec![swipe(-5.0, TouchPhase::Move, MouseWheelSource::Momentum)]);
+        assert_eq!((scrolls(&held), held[0].gathered.y), (vec![-5.0], -15.0), "CONTROL: the run goes on with the swipe: {held:?}");
+        assert!(held[0].held.shift, "release in the pass {released}: the run counts the key: {held:?}");
+    }
+}
+
+/// A touchpad pinch sent as Ctrl+wheel ends its turn as its wheel events say, though it arrives as pinch steps.
+#[trial]
+fn the_end_of_a_ctrl_wheel_pinch_closes_its_turn() {
+    let ctrl = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+    let mut press = HeldPress::new(false);
+    press.press_and_move(HeldPress::ON);
+    let (held, _) = press.turn(vec![
+        wheel_event(MouseWheelUnit::Line, Vec2::new(0.0, 0.25), TouchPhase::End, ctrl),
+        swipe(-7.0, TouchPhase::Move, MouseWheelSource::Wheel),
+    ]);
+    assert!(held.len() == 1 && held[0].zoom > 1.0 && held[0].scroll.y == -7.0, "CONTROL: one share of both: {held:?}");
+    assert_eq!(held[0].phase, WheelPhase::Start, "the scroll begins a gesture after the pinch: {held:?}");
+}
+
+/// A third turn of a value control in a pass counts its notches too, beside the lines and points of the first two.
+#[trial]
+fn a_value_control_counts_the_notches_of_three_turns_in_a_pass() {
+    let mut press = HeldPress::new(true);
+    press.press_and_move(HeldPress::ON);
+    let (one, _) = press.turn(vec![pointer::wheel_lines(-1.0)]);
+    let notch = one[0].scroll.y;
+    let lines = |count: f32, phase| wheel_event(MouseWheelUnit::Line, Vec2::new(0.0, count), phase, Modifiers::NONE);
+    let points = |count: f32, phase| wheel_event(MouseWheelUnit::Point, Vec2::new(0.0, -notch * count), phase, Modifiers::NONE);
+    let (end, go) = (TouchPhase::End, TouchPhase::Move);
+    for speed in [1.0, 3.0] {
+        press.fixture.root(RootEnv::default().wheel_speed(WheelSpeed::new(speed, 1.0)));
+        for (name, first, second, third, count) in [
+            ("a line and points", lines(-1.0, go), points(-1.0, end), points(-1.0, go), -3.0),
+            ("a line back after points", lines(1.0, go), points(1.0, end), lines(-1.0, go), 1.0),
+            ("a line back after a line", points(1.0, go), lines(1.0, end), lines(-1.0, go), 1.0),
+            ("as many lines back", points(1.0, go), lines(1.0, end), lines(-2.0, go), 0.0),
+        ] {
+            press.press_and_move(HeldPress::ON);
+            let (held, _) = press.turn(vec![first, pointer::release(HeldPress::ON), second, third]);
+            assert_eq!(held.len(), 1, "{name}, one share at speed {speed}: {held:?}");
+            let counted = WheelCarry::default().carry(held[0], Vec2::splat(-notch));
+            assert_eq!(counted.lines.y.abs() * counted.scroll.y.signum(), count, "{name}, the notches at speed {speed}: {held:?}");
+        }
+    }
+}
+
+/// Half a notch that a value control gathered before this pass and half in it make a step, also when another component
+/// takes the wheel later in the pass, after the release of the press that held it.
+#[trial]
+fn a_value_control_completes_a_notch_in_a_pass_whose_next_turn_is_anothers() {
+    let panel = Id::unique("part_notch_panel");
+    let seen = RefCell::new(Vec::new());
+    let at = Cell::new((Pos2::ZERO, Pos2::ZERO));
+    let panel_took = Cell::new(None);
+    let mut show_frame = |ui: &mut Ui| {
+        let control = Stepper { common: Common::new(), took: &seen }.id_salt("part_notch_control").show(ui);
+        let panel_rect = control.rect.translate(Vec2::new(0.0, control.rect.height() + 10.0));
+        at.set((control.rect.center(), panel_rect.center()));
+        register(ui.ctx(), WheelTaker::new(control.id, control.rect).vertical(true).value(true).notch(WheelNotch::Points(NOTCH)));
+        register(ui.ctx(), WheelTaker::new(panel, panel_rect).vertical(true));
+        panel_took.set(take(ui.ctx(), panel));
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show_frame);
+    let (on, beside) = at.get();
+    for event in [pointer::moved(on), pointer::press(on), pointer::moved(beside), pointer::wheel(-NOTCH / 2.0)] {
+        frames.frame(vec![event], &mut show_frame);
+    }
+    seen.borrow_mut().clear();
+    frames.frame(vec![pointer::wheel(-NOTCH / 2.0), pointer::release(beside), pointer::wheel(-10.0)], &mut show_frame);
+    assert_eq!(panel_took.get(), Some(Vec2::new(0.0, -10.0)), "CONTROL: the panel takes the wheel after the release");
+    assert_eq!(seen.borrow().iter().map(|share: &Wheel| share.lines.y).collect::<Vec<_>>(), [-1.0], "two halves make a notch: {seen:?}");
+}
+
 /// Two swipes of one view in a pass are one share of it, which gathers the motion of both and is claimed whole, also
 /// when the mouse wheel stepped a value control between them.
 #[trial]
@@ -2374,6 +2466,37 @@ impl Component for Easer<'_> {
         let pan = share.filter(|share| share.unit == WheelUnit::Line).map_or(Vec2::ZERO, |share| share.scroll);
         let step = cx.ease_wheel(pan);
         self.passes.borrow_mut().push((share, step));
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// A value control that steps once per notch, and logs the wheel it took as it reads it.
+#[derive(craft_ui::contract::Component)]
+struct Stepper<'a> {
+    #[common]
+    common: Common,
+    took: &'a RefCell<Vec<Wheel>>,
+}
+
+impl Component for Stepper<'_> {
+    const ROLE: Role = Role::GROUP;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: StepperStyleKey) -> PlainStyle {
+        PlainStyle::min(Vec2::new(200.0, 120.0))
+    }
+
+    /// A press, so that it can hold the wheel.
+    fn sense(&self) -> Sense {
+        Sense::CLICK | Sense::DRAG
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        self.took.borrow_mut().extend(cx.take_value_wheel());
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

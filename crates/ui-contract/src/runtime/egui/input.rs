@@ -1040,19 +1040,22 @@ pub(crate) fn wheel_around_release(ctx: &Context) -> Option<(bool, bool)> {
 
 /// The turns that the events on `side` of the pass make, in order. A device's end or cancel closes its turn when more
 /// wheel, zoom or rotation events follow it on the side, and those begin the next one. A second end that moves nothing
-/// belongs to the turn of the first. `side` is `Whole`, `BeforeRelease` or `AfterRelease`, and is the only turn when no
-/// end divides it.
+/// belongs to the turn of the first. An end that only key events follow closes the last turn, so that it counts none of
+/// them. `side` is `Whole`, `BeforeRelease` or `AfterRelease`, and is the only turn when no end divides it.
 pub(crate) fn turn_spans(ctx: &Context, side: WheelSide) -> SmallVec<[WheelSide; 2]> {
+    let folds = Folds::of(ctx);
     ctx.input(|input| {
         let all = input.raw.events.as_slice();
-        let range = side.range(all);
+        let (range, places) = (side.range(all), folds.places(all));
         let (mut from, mut ended) = (range.start, None);
         let mut spans = SmallVec::new();
         for (at, event) in all.iter().enumerate().take(range.end).skip(range.start).filter(|(_, event)| turns_wheel(event)) {
-            let end = match event {
-                Event::MouseWheel { phase: TouchPhase::End | TouchPhase::Cancel, delta, .. } => Some(*delta),
-                _ => None,
+            // A folded Ctrl+wheel ends its turn as the wheel event it was.
+            let wheel = match event {
+                Event::MouseWheel { phase, delta, .. } => Some((*phase, *delta)),
+                _ => places.iter().find(|(place, _)| *place == at).map(|(_, fold)| (fold.phase, fold.delta)),
             };
+            let end = wheel.filter(|(phase, _)| matches!(phase, TouchPhase::End | TouchPhase::Cancel)).map(|(_, delta)| delta);
             if let Some(to) = ended
                 && end != Some(Vec2::ZERO)
             {
@@ -1061,9 +1064,11 @@ pub(crate) fn turn_spans(ctx: &Context, side: WheelSide) -> SmallVec<[WheelSide;
             }
             ended = end.map(|_| at + 1);
         }
-        spans.push(match side {
-            side if spans.is_empty() => side,
-            WheelSide::BeforeRelease => WheelSide::ToRelease(from),
+        let keys_from = |to: usize| all[to..range.end].iter().any(|event| matches!(event, Event::Key { .. } | Event::ModifiersChanged(_)));
+        spans.push(match (side, ended) {
+            (_, Some(to)) if keys_from(to) => WheelSide::ToEnd(from, to),
+            (side, _) if spans.is_empty() => side,
+            (WheelSide::BeforeRelease, _) => WheelSide::ToRelease(from),
             _ => WheelSide::From(from),
         });
         spans

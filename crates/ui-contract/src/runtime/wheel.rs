@@ -82,6 +82,8 @@ pub(crate) struct State {
     carries: IdMap<(u64, WheelCarry)>,
     /// Counts the gestures opened; a momentum run that resumes a device-ended swipe keeps the swipe's number.
     serial: u64,
+    /// The gesture of each owner's last share of the pass, by number: a later turn of the pass can open another one.
+    serials: SmallVec<[(Id, u64); 2]>,
 }
 
 impl Default for State {
@@ -115,6 +117,7 @@ impl Default for State {
             eases: IdMap::default(),
             carries: IdMap::default(),
             serial: 0,
+            serials: SmallVec::new(),
         }
     }
 }
@@ -329,7 +332,9 @@ impl State {
         let open = self.gesture.last.is_finite();
         let ended = self.gesture.end(if pressed { f64::INFINITY } else { now });
         if open && !self.gesture.last.is_finite() {
-            self.carries.clear();
+            // An owner that has yet to read its share of the pass still adds its part notch to it.
+            let serials = &self.serials;
+            self.carries.retain(|id, _| serials.iter().any(|(owner, _)| owner == id));
             self.gathered = Vec2::ZERO;
             self.zoom_gathered = Vec2::ZERO;
             self.moved = false;
@@ -609,6 +614,8 @@ impl State {
     /// two are one. A value control reads no motion in an `End` share, so an end that comes with motion waits for the next
     /// pass, unless the control's next gesture begins in this one.
     fn give(&mut self, owner: Id, mut share: Wheel, first: usize) {
+        self.serials.retain(|(id, _)| *id != owner);
+        self.serials.push((owner, self.serial));
         // An `End` or `Cancel` share without motion uses its recipient's stand-in for modal marks.
         let recipient = self
             .stand_in
@@ -867,19 +874,23 @@ fn join(first: Wheel, next: Wheel, owns: bool, notch: Vec2, value: bool) -> Whee
     let mut share = next;
     share.scroll += first.scroll;
     // A taker reads no points of a share that has lines, so points beside lines count as the lines they make.
-    let mixed = (first.unit == WheelUnit::Line) != (next.unit == WheelUnit::Line);
+    // `first` can be a share of two turns already, whose lines count both whatever its unit.
+    let in_lines = |share: &Wheel| share.unit == WheelUnit::Line || share.lines != Vec2::ZERO;
+    let mixed = in_lines(&first) != in_lines(&next);
     let in_notches = |scroll: f32, notch: f32| if notch > 0.0 { scroll / notch } else { 0.0 };
     let lines = |share: &Wheel| {
-        if mixed && share.unit != WheelUnit::Line {
-            Vec2::new(in_notches(share.scroll.x, notch.x), in_notches(share.scroll.y, notch.y))
-        } else {
-            share.lines
-        }
+        if mixed && !in_lines(share) { Vec2::new(in_notches(share.scroll.x, notch.x), in_notches(share.scroll.y, notch.y)) } else { share.lines }
     };
     share.lines = lines(&first) + lines(&next);
-    if mixed && value {
-        // A value control steps in the direction of the scroll, which the wheel speed scales for the lines alone.
-        share.scroll = share.lines * notch;
+    if value && (in_lines(&first) || in_lines(&next)) {
+        // A value control steps in the direction of the scroll, which the wheel speed scales for the lines alone. The
+        // two can point apart when `first` already counted points as lines.
+        let side = |motion: f32| motion.partial_cmp(&0.0);
+        for axis in 0..2 {
+            if mixed || side(share.scroll[axis]) != side(share.lines[axis]) {
+                share.scroll[axis] = share.lines[axis] * notch[axis];
+            }
+        }
     }
     share.scroll_fine |= first.scroll_fine;
     let zoom = share.zoom * first.zoom;
@@ -967,11 +978,13 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
         _ => turn.span,
     });
     let pass_mods = input::pass_held_mods(ctx, HeldSpan::Pass(running_span));
-    // With no turn after the release, what is held after it counts for the gesture that goes on.
-    let mods_after = turns
-        .last()
-        .filter(|turn| turn.side == WheelSide::BeforeRelease)
-        .map_or(Mods::NONE, |_| input::pass_held_mods(ctx, HeldSpan::Pass(WheelSide::AfterRelease)));
+    // What is held after the last turn, past a device's end or the release, counts for the gesture that goes on.
+    let span_after = turns.last().and_then(|turn| match (turn.span, turn.side) {
+        (WheelSide::ToEnd(_, to), _) => Some(WheelSide::From(to)),
+        (_, WheelSide::BeforeRelease) => Some(WheelSide::AfterRelease),
+        _ => None,
+    });
+    let mods_after = span_after.map_or(Mods::NONE, |span| input::pass_held_mods(ctx, HeldSpan::Pass(span)));
     let held_by_modal = blocked || modal_family.is_some();
     let over = hover.filter(|_| !blocked).map(|at| Over { at, now, focused, field_by_pointer, by_position, app_field, modal_family, under });
     let wake = PerViewport::<State>::with(ctx, viewport, |state| {
@@ -980,6 +993,7 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
         let hidden = std::mem::take(&mut state.hidden_positions);
         state.this_reset_rooms.clear();
         state.shares.clear();
+        state.serials.clear();
         state.recipients.clear();
         // A scroll owner that missed last pass's registration no longer stands in for the owner until it takes another
         // of the owner's shares.
@@ -1126,7 +1140,7 @@ pub(crate) fn reset_scroll_owner(ctx: &Context, id: Id) {
 pub(crate) fn carry(ctx: &Context, id: Id, wheel: Wheel) -> Wheel {
     PerViewport::<State>::with(ctx, pass::current_viewport(ctx), |state| {
         let notch = state.notch(id);
-        let serial = state.serial;
+        let serial = state.serials.iter().find(|(owner, _)| *owner == id).map_or(state.serial, |(_, serial)| *serial);
         let mut kept = state.carries.remove(&id).filter(|(at, _)| *at == serial).map_or_else(WheelCarry::default, |(_, kept)| kept);
         let out = kept.carry(wheel, notch);
         if !kept.is_empty() {
