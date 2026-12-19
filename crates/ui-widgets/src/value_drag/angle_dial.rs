@@ -85,7 +85,7 @@ impl AngleOrientation {
 }
 
 /// The look of every angle dial (and pan knob) in an app. An app sets it once at its root (`RootEnv::values`); the
-/// default is the face. Both looks have the same parts' places and the same behaviour; they differ in what is filled.
+/// default is the face. All looks keep the same hit targets and behaviour.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, EnvValue, MemoProps)]
 #[env(style)]
 #[non_exhaustive]
@@ -95,6 +95,8 @@ pub enum DialLook {
     Face,
     /// An open ring and a needle in the ring's ink, nothing filled and no dot or arc: FilmCraft's pan knobs.
     Ring,
+    /// A rotary knob with a solid disc, a short index line and a recessed sweep around the disc.
+    Knob,
 }
 
 /// How large the angle dials (and pan knobs) of a scope are. A container sets it for what it holds (`with_env`); the
@@ -166,8 +168,16 @@ pub struct AngleDialStyle {
     scale_ring: f32,
     /// The dot at the centre.
     hub_fill: Stateful<StyleColor>,
-    /// From the face's edge to the needle's tip.
+    /// Space the sweep takes outside a knob's disc.
+    disc_inset: f32,
+    /// Distance from the outer edge to the sweep's centre line.
+    track_inset: f32,
+    track_width: StrokeWidth,
+    lit_width: StrokeWidth,
+    /// From the disc's edge to the needle's tip.
     needle_inset: f32,
+    /// Where along its radius the needle begins.
+    needle_start: f32,
     /// The radius of the dot at the centre.
     hub: f32,
     /// The radius round the centre within which the pointer changes nothing.
@@ -207,7 +217,7 @@ pub struct AngleDial<'a> {
     /// freely under Shift, as the reference application's Rotate View dial does, turns it off.
     #[prop]
     shift_snap: bool,
-    /// The range drawn as an arc of this sweep, in degrees, clockwise from 12 o’clock.
+    /// Degrees on either side of 12 o’clock. A sweep of 135 draws three quarters of a turn.
     /// The sweep uses clockwise orientation; pointing still follows `orientation`.
     #[prop(quantity = "degrees")]
     sweep: Option<f64>,
@@ -297,12 +307,12 @@ impl<'a> AngleDial<'a> {
     }
 
     /// Paints a swept dial's track, its lit stretch from the fill's start to the value and its scale, on a face
-    /// `radius` round `center`. The track and the lit stretch lie where the needle's tip does.
+    /// `radius` round `center`. The track and the lit stretch share one path.
     fn paint_sweep(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, center: Pos2, radius: f32, sweep: f64) {
         let style = cx.style;
-        let track = (radius - style.needle_inset).max(0.0);
+        let track = (radius - style.track_inset).max(0.0);
         if let Some(arc) = &style.arc {
-            draw.stroke(&PaintShape::Path(sweep_path(center, track, sweep, 0.0, 1.0)), StrokeWidth::Thin, cx.resolve(arc));
+            draw.stroke(&PaintShape::Path(sweep_path(center, track, sweep, 0.0, 1.0)), style.track_width, cx.resolve(arc));
         }
         let from = match self.fill {
             DialFill::FromStart => Some(0.0),
@@ -312,7 +322,7 @@ impl<'a> AngleDial<'a> {
         if let (Some(from), Some(lit), Some(value)) = (from, &style.lit, cx.value()) {
             let to = self.share(*value);
             if to != from {
-                draw.stroke(&PaintShape::Path(sweep_path(center, track, sweep, from, to)), StrokeWidth::Medium, cx.resolve(lit));
+                draw.stroke(&PaintShape::Path(sweep_path(center, track, sweep, from, to)), style.lit_width, cx.resolve(lit));
             }
         }
         if self.scale == 0 {
@@ -458,7 +468,29 @@ impl Component for AngleDial<'_> {
         };
         let radius = CornerRadius::same((side / 2.0).round() as u8);
         let muted = states(colors.text.muted, colors.text.muted, colors.text.muted, colors.text.disabled);
-        let (surface, needle, needle_width, arc, lit, hub) = match cx.env::<DialLook>() {
+        let look = cx.env::<DialLook>();
+        let knob = look == DialLook::Knob;
+        let (surface, needle, needle_width, arc, lit, hub) = match look {
+            DialLook::Knob => {
+                // Keep the hub clear even on an icon-sized face. The index shows position
+                // independently of the accent arc, including at the centre of a bipolar range.
+                let rim = colors.surface.sunken;
+                let minimum = craft_theme::non_text_contrast_min(cx.contrast());
+                let raised = |fill| craft_theme::ensure_contrast(fill, rim, minimum);
+                let ink = |fill| craft_theme::ensure_contrast(colors.text.normal, fill, minimum);
+                // At rest the pointer and arc identify the value. Raise the entire face for
+                // high contrast and hover, leaving the ordinary inactive face in its own theme ink.
+                let rest = if cx.contrast() == craft_theme::Contrast::High { raised(colors.surface.knob) } else { colors.surface.knob };
+                let hover = raised(colors.line.mark);
+                let body = states(rest, hover, hover, disabled);
+                let track = states(rim, rim, rim, colors.line.divider);
+                let surface = SurfaceLook::new(body).radius(radius);
+                let over = ink(hover);
+                let index = states(ink(rest), over, over, colors.text.disabled);
+                let accent = raised(colors.accent.solid);
+                let lit = states(accent, accent, accent, colors.text.disabled);
+                (surface, index, StrokeWidth::Thick, Some(track), Some(lit), 0.0)
+            }
             DialLook::Ring => {
                 // The ring and the needle are one ink, brightened under the pointer; nothing inside is filled.
                 let ink = states(colors.text.muted, colors.text.normal, colors.text.normal, colors.text.disabled);
@@ -490,7 +522,12 @@ impl Component for AngleDial<'_> {
             scale_dot,
             scale_ring,
             hub_fill: muted,
-            needle_inset: control.gap,
+            disc_inset: if knob { cx.tokens.stroke.thick + cx.tokens.stroke.thin } else { 0.0 },
+            track_inset: if knob { cx.tokens.stroke.thick / 2.0 } else { control.gap },
+            track_width: if knob { StrokeWidth::Thick } else { StrokeWidth::Thin },
+            lit_width: if knob { StrokeWidth::Thick } else { StrokeWidth::Medium },
+            needle_inset: if knob { cx.tokens.stroke.thin } else { control.gap },
+            needle_start: if knob { 0.35 } else { 0.0 },
             hub,
             dead_zone: standard * DEAD_ZONE_IN_CONTROLS,
             travel: match cx.env::<DialTravel>() {
@@ -644,9 +681,11 @@ impl Component for AngleDial<'_> {
         let draw = ui.draw();
         // The scale's ring lies outside the face, which the dial paints itself inside it.
         let face = cx.rect.shrink(style.scale_ring);
-        draw.surface_look(face, &style.surface, cx.state());
         let (center, radius) = (face.center(), face.width().min(face.height()) / 2.0);
-        let needle_radius = (radius - style.needle_inset).max(0.0);
+        // Keep the smaller rack knobs legible without changing their pointer target.
+        let inset = style.disc_inset.min(radius.max(0.0) / 4.0);
+        draw.surface_look(face.shrink(inset), &style.surface, cx.state());
+        let needle_radius = (radius - inset - style.needle_inset).max(0.0);
         if let Some(sweep) = self.sweep {
             self.paint_sweep(&draw, cx, center, radius, sweep);
         }
@@ -657,7 +696,8 @@ impl Component for AngleDial<'_> {
                 self.orientation.direction(*value)
             };
             let tip = center + direction * needle_radius;
-            draw.stroke(&PaintShape::Path(vec![center, tip]), style.needle_width, cx.resolve(&style.needle));
+            let start = center.lerp(tip, style.needle_start);
+            draw.stroke(&PaintShape::Path(vec![start, tip]), style.needle_width, cx.resolve(&style.needle));
         }
         if style.hub > 0.0 {
             draw.fill(&PaintShape::Circle(center, style.hub), cx.resolve(&style.hub_fill));

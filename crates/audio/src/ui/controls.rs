@@ -14,7 +14,7 @@ use craft_ui::layout_components::{Row, Stack};
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::style::TypeRole;
 use craft_ui::text::{FieldLook, NumberField};
-use craft_ui::value_drag::{AngleDial, DialDrag, Slider, SliderScale, SliderThumb};
+use craft_ui::value_drag::{AngleDial, DialDrag, DialFill, Slider, SliderScale, SliderThumb};
 use egui::Ui;
 
 use super::built_apart;
@@ -172,12 +172,27 @@ pub struct ParamCell<'a> {
     /// The order of the caption, the control and the value text.
     #[prop]
     layout: ParamLayout,
+    /// Where a dial's accent arc begins. By default there is no arc. A choice button ignores this.
+    #[prop]
+    dial_fill: DialFill,
+    /// The space between the control, caption and value. By default they touch.
+    #[prop]
+    gap: Gap,
 }
 
 impl<'a> ParamCell<'a> {
     /// A cell captioned `label` around `control`.
     pub fn new(label: impl Into<Label>, control: ParamControl<'a>) -> Self {
-        Self { label: label.into(), control, key: None, value_text: None, tooltip: None, layout: ParamLayout::CaptionAbove }
+        Self {
+            label: label.into(),
+            control,
+            key: None,
+            value_text: None,
+            tooltip: None,
+            layout: ParamLayout::CaptionAbove,
+            dial_fill: DialFill::None,
+            gap: Gap::None,
+        }
     }
 
     /// Names the cell's control for automation, as `Fader` and `PanKnob` name theirs: the dial of a `Dial` cell or the
@@ -189,8 +204,8 @@ impl<'a> ParamCell<'a> {
 
     /// Draws the cell and reports the edit; a `Steps` edit is reported as its index.
     pub fn show(self, ui: &mut Ui) -> EditResponse<f64> {
-        let ParamCell { label, mut control, key, value_text, tooltip, layout } = self;
-        let stack = built_apart(|| Stack::new().gap(Gap::None)).show(ui, |ui, _| {
+        let ParamCell { label, mut control, key, value_text, tooltip, layout, dial_fill, gap } = self;
+        let stack = built_apart(|| Stack::new().gap(gap)).show(ui, |ui, _| {
             let caption = |ui: &mut Ui| {
                 centred(ui, |ui| {
                     Text::new(label.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
@@ -200,7 +215,9 @@ impl<'a> ParamCell<'a> {
                 caption(ui);
             }
             let edit = centred(ui, |ui| match &mut control {
-                ParamControl::Dial(value, range) => dial(ui, &label, (value, &*range), key.as_ref(), value_text.as_ref(), tooltip.as_ref()),
+                ParamControl::Dial(value, range) => {
+                    dial(ui, &label, (value, &*range), dial_fill, key.as_ref(), value_text.as_ref(), tooltip.as_ref())
+                }
                 ParamControl::Steps(index, choices) => steps(ui, &label, key.as_ref(), tooltip.as_ref(), index, choices),
             });
             if layout == ParamLayout::CaptionBelow {
@@ -239,11 +256,12 @@ fn dial(
     ui: &mut Ui,
     label: &Label,
     (value, range): (&mut Bind<'_, f64>, &RangeInclusive<f64>),
+    fill: DialFill,
     key: Option<&Arc<str>>,
     value_text: Option<&Label>,
     tooltip: Option<&Tooltip>,
 ) -> EditResponse<f64> {
-    let mut dial = AngleDial::new(value.reborrowed()).label(label.clone()).range(range.clone()).drag(DialDrag::Relative).sweep(135.0);
+    let mut dial = AngleDial::new(value.reborrowed()).label(label.clone()).range(range.clone()).drag(DialDrag::Relative).sweep(135.0).fill(fill);
     if let Some(text) = value_text {
         dial = dial.value_text(text.clone());
     }

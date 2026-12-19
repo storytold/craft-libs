@@ -62,6 +62,29 @@ fn angle_dial_ring(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     .into()
 }
 
+/// A mixing desk's rotary knob. Its index stays legible even in densely packed rows of icon-sized controls.
+#[story(AngleDial<'static>, covers = [], drive = Drive::Drag(Grip::new(FACE)), group = "Variants", title = "Rotary knob")]
+fn angle_dial_knob(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let size = *data.choice("size", DialSize::Small, &[("Icon", DialSize::Icon), ("Small", DialSize::Small), ("Standard", DialSize::Standard)]);
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(DialLook::Knob).set(size);
+        },
+        |ui| {
+            AngleDial::new(data.bind("volume", 0.8).reset(0.8))
+                .label("Volume")
+                .range(LEVEL)
+                .step(LEVEL_STEP)
+                .drag(DialDrag::Relative)
+                .sweep(KNOB_SWEEP)
+                .fill(DialFill::FromStart)
+                .show(ui)
+        },
+    )
+    .into()
+}
+
 /// A pan dial in an app that sets `DialTravel::Fixed` at its root: a drag of that many points goes over the whole range.
 #[story(AngleDial<'static>, covers = [], drive = Drive::Drag(Grip::new(FACE)), group = "Variants", title = "Long travel")]
 fn angle_dial_travel(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {

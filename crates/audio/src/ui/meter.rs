@@ -69,6 +69,16 @@ pub enum MeterLook {
     Desk,
 }
 
+/// Desk wells are passive recesses. Use the panel border (including its high-contrast
+/// override) so the edge does not compete with the thin signal and peak indicators.
+fn meter_track(cx: &StyleCx<'_>) -> TrackLook {
+    let mut track = craft_ui::display::bar_track(cx);
+    if cx.env::<MeterLook>() == MeterLook::Desk {
+        track.edge = Stateful::new(cx.color(cx.tokens.color.line.border));
+    }
+    track
+}
+
 /// A bar over a dBFS range (default −60…0) filled from its start, each stretch in its zone's tone, with a peak line and an
 /// optional clip light at the bar's end. Thickness and well come from `craft_ui::display::bar_track`, so this crate does no
 /// token arithmetic; nothing carries between passes; the AccessKit role is `Role::METER`.
@@ -156,7 +166,7 @@ impl Component for LevelMeter<'_> {
         }
         LevelMeterStyle {
             metrics: Metrics::new(),
-            track: craft_ui::display::bar_track(cx),
+            track: meter_track(cx),
             good,
             warn,
             bad: fill(Tone::Bad),
@@ -673,7 +683,7 @@ impl Component for MeterBridge<'_> {
         };
         MeterBridgeStyle {
             metrics: Metrics::new(),
-            track: craft_ui::display::bar_track(cx),
+            track: meter_track(cx),
             text: look.text,
             accent: Stateful::new(cx.ink(Ink::Accent)),
             // The readout is text on the panel, so an over-limit value takes the bad tone's text colour, not the text

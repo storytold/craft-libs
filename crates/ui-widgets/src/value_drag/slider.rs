@@ -58,6 +58,7 @@ pub struct SliderStyle {
     /// The lines at the ends of a trimmed span.
     trim: StyleColor,
     cap: Stateful<SurfaceStyle>,
+    grip: Option<track::CapGrip>,
 }
 
 /// The running drag: where the thumb was along the track when it began, and what the press moves.
@@ -217,6 +218,18 @@ pub enum TrackPress {
     OnPress,
 }
 
+/// The face of a fader's [cap](SliderThumb::Cap). Set once at an app's root or on a scope of faders.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum SliderCapLook {
+    /// A tab with a single centre line.
+    #[default]
+    Tab,
+    /// A solid face with three grip lines across the track and no outline.
+    Ridged,
+}
+
 /// The shape of a slider's thumb.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -227,8 +240,8 @@ pub enum SliderThumb {
     /// A pointer under the track, as colour channel sliders draw it: a track face shows as a colour band
     /// (`size.ramp.bar`) over the pointer, not at the groove's thickness.
     Triangle,
-    /// A fader's rectangular cap over the track, a tab's look in every theme, longer along the track than across it,
-    /// with a centre line; accent while held.
+    /// A fader's rectangular cap over the track, longer along the track than across it. The
+    /// [cap look](SliderCapLook) sets the grip. Its face takes the accent while held.
     Cap,
     /// A tab knob in every theme, whatever the theme's knob shape: the tab's look and size, a small flat cap lying
     /// across the track, for a slider whose app draws its thumb as a tab (an equaliser band, a pace slider).
@@ -452,8 +465,20 @@ impl Component for Slider<'_> {
             let shape = cx.tokens.shape.knob;
             (track::knob(cx, shape), track::knob_size(cx, key.axis), shape)
         };
-        let mut cap = knob.clone();
-        cap.off.pressed.fill = cx.color(cx.tokens.color.accent.solid).egui();
+        let (cap, grip) = if key.thumb == SliderThumb::Cap && shape == KnobShape::Tab && cx.env::<SliderCapLook>() == SliderCapLook::Ridged {
+            let (face, grip) = track::ridged_cap(cx);
+            (face, Some(grip))
+        } else {
+            let mut cap = knob.clone();
+            cap.off.pressed.fill = cx.color(cx.tokens.color.accent.solid).egui();
+            (cap, None)
+        };
+        let mut track = cx.track();
+        // A studio fader reads against a recessed rail. Its ridged cap alone marks the value.
+        if grip.is_some() && cx.contrast() == craft_theme::Contrast::Standard {
+            track.unfilled = Stateful::new(cx.color(cx.tokens.color.surface.sunken));
+            track.filled = track.unfilled.clone();
+        }
         SliderStyle {
             // Where a row shrinks it, the track narrows down to a square of the control's height.
             metrics: Metrics::new()
@@ -461,7 +486,7 @@ impl Component for Slider<'_> {
                 .least_width(control.height),
             focus: cx.focus_look(),
             mark_text: track::mark_text(cx),
-            track: cx.track(),
+            track,
             space: MarkSpace::new(cx),
             knob,
             shape,
@@ -471,6 +496,7 @@ impl Component for Slider<'_> {
             length,
             trim: cx.color(cx.tokens.color.status.warn.fg),
             cap,
+            grip,
         }
     }
 
@@ -892,7 +918,13 @@ impl Component for Slider<'_> {
             SliderThumb::Cap | SliderThumb::Tab => {
                 let rect = Rect::from_center_size(centre, style.thumb);
                 style.ring.paint_round(&draw, rect, knob.radius, ring);
-                track::paint_knob(&draw, rect, &state.resolve(&style.cap), KnobShape::Tab, self.axis);
+                let cap = state.resolve(&style.cap);
+                if let Some(grip) = &style.grip {
+                    draw.surface_styled(rect, &cap);
+                    grip.paint(&draw, along, centre, state.resolve(&grip.ink));
+                } else {
+                    track::paint_knob(&draw, rect, &cap, KnobShape::Tab, self.axis);
+                }
             }
         }
     }
