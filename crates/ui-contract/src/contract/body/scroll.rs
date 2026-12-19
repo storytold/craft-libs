@@ -15,6 +15,7 @@ use crate::runtime::lazy;
 use crate::runtime::pass_state;
 use crate::style::{ScrollBarRest, SurfaceKind, UiTokens, scroll_bar_look, scroll_bar_thickness, surface_style};
 use craft_behavior::{Axis, PartKey, ScrollPos, ScrollSpan};
+use egui::emath::GuiRounding as _;
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2};
 use std::sync::Arc;
 
@@ -29,6 +30,8 @@ impl crate::contract::cx::BodyCx<'_> {
         let along: fn(Vec2) -> f32 = if starts.horizontal { |at| at.x } else { |at| at.y };
         let position = scroll_position(ctx, self.container);
         let offset = if starts.horizontal { position.x } else { position.y } as f32;
+        // The starts are places the content took, so the offset they are compared with is the one it is placed at.
+        let placed = along(placed_offset(position, ctx.pixels_per_point()));
         let extent = if starts.horizontal { state.extent.0 } else { state.extent.1 };
         // At the end of the range a child that starts past the largest offset can never reach the view's start: the
         // last child holds it there.
@@ -40,7 +43,7 @@ impl crate::contract::cx::BodyCx<'_> {
         starts
             .content_starts()
             .filter_map(|(id, at)| wanted.get(&id).map(|&index| (index, along(at))))
-            .filter(|(_, start)| at_end || *start <= offset + lazy::ANCHOR_SLACK)
+            .filter(|(_, start)| at_end || *start <= placed + lazy::ANCHOR_SLACK)
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(index, _)| index)
     }
@@ -58,6 +61,15 @@ pub(crate) fn gliding(ctx: &Context, owner: Id) -> bool {
     crate::runtime::memory::MemoryStage::peek_session::<ScrollState>(ctx, crate::runtime::memory::sub(owner, "scroll")).glide.is_some()
 }
 
+/// How far the content of a scroll area at `offset` is placed behind the view's start, along each axis. The content
+/// moves by whole physical pixels on steps of egui's UI rounding, the grids widget rects and paint are rounded to: a
+/// settled run moved with the content then replays where a run would be (`lazy::keeps_placement`). A child's place in
+/// the view is compared across offsets by this, not by the offset itself, which can lie between two pixels.
+pub(super) fn placed_offset(offset: ScrollPos, pixels_per_point: f32) -> Vec2 {
+    let place = |at: f64| (at as f32).round_to_pixels(pixels_per_point).round_ui();
+    Vec2::new(place(offset.x), place(offset.y))
+}
+
 /// Where the keyed children of a scroll area started in the last real run that laid its content out, from the
 /// content's start, with the view that run showed: the area's record for `BodyCx::child_at_view_start` and the room
 /// past the end (`PastEnd`) of a measuring run.
@@ -67,7 +79,8 @@ pub(super) struct ChildStarts {
     horizontal: bool,
     /// The size of the view the run showed.
     view: Vec2,
-    /// The offset the run showed: what takes a start from the view's start to one from the content's start.
+    /// The offset the run placed the content at (`placed_offset`): what takes a start from the view's start to one from
+    /// the content's start.
     shown: Vec2,
     /// Each child noted and its start from the view's start, the run's own list.
     at: Arc<Vec<(Id, Vec2)>>,
@@ -75,9 +88,8 @@ pub(super) struct ChildStarts {
 
 impl ChildStarts {
     /// The starts a real run's children took (`lazy::Placed::starts`): the run laid the content out for the view
-    /// `view` showing at `shown`.
-    pub(super) fn of(placed: &lazy::Placed, shown: ScrollPos, view: Vec2) -> ChildStarts {
-        let shown = Vec2::new(shown.x as f32, shown.y as f32);
+    /// `view` and placed it at `shown` (`placed_offset`).
+    pub(super) fn of(placed: &lazy::Placed, shown: Vec2, view: Vec2) -> ChildStarts {
         let (x, y) = placed.axes();
         ChildStarts { horizontal: x && !y, view, shown, at: Arc::clone(&placed.starts) }
     }
@@ -279,6 +291,19 @@ pub(super) fn view_within(scroll: Scroll, extent: Vec2, at: Rect, height: f32) -
         .map_or(at, |(back, forward)| Rect::from_min_max(Pos2::new(at.min.x, back.max.y), Pos2::new(at.max.x, forward.min.y)))
 }
 
+/// Whether content `height` tall overflows the view the body `id` last showed by less than that view's height, where a
+/// vertical bar takes room across the view: the measuring run then starts at the full width (`BodyHooks::measure_run`).
+/// It only orders the sweeps: a height or a view that has changed since costs a sweep, not another layout.
+pub(super) fn overflows_by_less_than_a_view(ctx: &Context, id: Id, scroll: Scroll, height: f32) -> bool {
+    use crate::runtime::memory::{MemoryStage, sub};
+    if !scroll.vertical_on() || scroll.horizontal_on() || scroll.has_overlay() || scroll.has_strips() {
+        return false;
+    }
+    let shown = MemoryStage::peek::<super::BodyView>(ctx, sub(id, "view")).view.map_or(0.0, |view| rect_of(view).height());
+    let over = height - shown;
+    over > 0.5 && over < shown
+}
+
 /// The scroll region of a container: its own, or for a layer the vertical one that takes the overflow of any fit
 /// (none when the body is one collection, which owns the scroll, or the overlay turns its body scroll off). A
 /// container whose body is one collection has no scroll of its own, whatever its constructor set.
@@ -303,9 +328,11 @@ pub(super) fn follow_anchor(
         *anchor = None;
         return;
     }
-    let short = |x: f64| x as f32;
-    let moved = Vec2::new(short(offset.x - read.x), short(offset.y - read.y));
-    let back = Vec2::new(short(offset.x), short(offset.y));
+    // The children moved by what the content moved, from place to place, which the offset's own move can differ from by a
+    // pixel.
+    let ppp = ctx.pixels_per_point();
+    let moved = placed_offset(*offset, ppp) - placed_offset(read, ppp);
+    let back = Vec2::new(offset.x as f32, offset.y as f32);
     let ahead = (extent - view) - back;
     if let Some(shift) = lazy::follow(anchor, placed, moved, view, (back, ahead), (scroll.horizontal_on(), scroll.vertical_on())) {
         offset.x += f64::from(shift.x);

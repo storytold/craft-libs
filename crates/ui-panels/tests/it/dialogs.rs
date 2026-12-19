@@ -2253,6 +2253,40 @@ fn escape_in_a_closing_dialog_ends_a_bar_fields_typing_as_a_plain_fields() {
     assert_eq!(radius.get(), Some(2.0), "Escape drops the typing back to the value before it");
 }
 
+/// Escape while the button that pressed a number field is still down cancels that press and the wheel edit under it, and
+/// the dialog stays open, whatever the app lets a drag in the body do.
+#[trial]
+fn escape_under_a_fields_held_press_cancels_its_wheel_edit_and_keeps_the_dialog() {
+    use craft_ui::runtime::env::ScrubDrags;
+    use craft_ui::text::NumberField;
+    for policy in [ScrubDrags::FieldAndLabel, ScrubDrags::LabelOnly, ScrubDrags::Off] {
+        let radius = Rc::new(Cell::new(Some(1.0)));
+        let open = Rc::new(Cell::new(true));
+        let (held, shown) = (Rc::clone(&radius), Rc::clone(&open));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut is_open = shown.get();
+            Dialog::new("Blur")
+                .opened(Bind::bound(&mut is_open))
+                .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+                .show(ui, |ui, _| {
+                    TextField::new("Name", Bind::bound(&mut String::from("Layer 1"))).show(ui);
+                    let mut value = held.get();
+                    NumberField::new("Radius", Bind::bound(&mut value)).show(ui);
+                    held.set(value);
+                });
+            shown.set(is_open);
+        });
+        fixture.root_value(policy).settle();
+        let at = fixture.by_label("Radius").expect("the number field").center();
+        fixture.frame(vec![pointer::moved(at), pointer::press(at)]).frame(vec![pointer::wheel_lines(1.0)]);
+        assert_eq!(radius.get(), Some(2.0), "{policy:?}: the wheel steps the pressed field");
+        fixture.key(egui::Key::Escape, Modifiers::NONE);
+        fixture.frame(vec![pointer::release(at)]).settle();
+        assert_eq!(radius.get(), Some(1.0), "{policy:?}: Escape puts the value back");
+        assert!(open.get(), "{policy:?}: the dialog stays open");
+    }
+}
+
 /// A field with the options bar's keys (`NumberKeys::Bar`) in a dialog that Escape closes keeps the focus after Enter, as
 /// a plain field does: the dialog keeps today's keys. Enter here is the field's alone (`NumberEnter::Commits`), so the
 /// dialog stays open and the next arrow key steps the same field.

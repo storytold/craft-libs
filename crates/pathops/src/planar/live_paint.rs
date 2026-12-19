@@ -44,7 +44,7 @@ pub fn live_paint_with_gaps(shapes: &[Shape], max_gap: f64) -> (Vec<Region>, Vec
 /// closed-contour or the loose-end gap search exceeds its work budget, before building any faces
 /// or edges.
 pub fn try_live_paint_with_gaps(shapes: &[Shape], max_gap: f64) -> Result<WithGaps, TooManyPieces> {
-    let gaps = find_gaps_with_limit(shapes, max_gap, true)?;
+    let gaps = try_find_gaps(shapes, max_gap)?;
     let Some(closed) = with_gap_lines(shapes, &gaps) else {
         let (faces, edges) = try_live_paint(shapes)?;
         return Ok((faces, edges, gaps));
@@ -589,16 +589,43 @@ fn gap_from(
 /// its own, only closed-contour gaps; [`try_find_gaps`] and
 /// [`try_live_paint_with_gaps`] report either limit.
 pub fn find_gaps(shapes: &[Shape], max_gap: f64) -> Vec<[Point; 2]> {
+    find_gaps_with_report(shapes, max_gap).gaps
+}
+
+/// The complete results of each gap search that stayed within its work budget.
+/// A limited search contributes no gaps, even if it found some before reaching its limit.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct GapSearchReport {
+    /// Whether gap detection ran for the requested inputs and distance.
+    pub searched: bool,
+    /// Bridges from the searches that completed.
+    pub gaps: Vec<[Point; 2]>,
+    /// The closed-contour search exceeded its work budget.
+    pub closed_limited: bool,
+    /// The loose-end search exceeded its work budget.
+    pub loose_limited: bool,
+}
+
+impl GapSearchReport {
+    /// Whether either search exceeded its work budget.
+    pub fn is_limited(&self) -> bool {
+        self.closed_limited || self.loose_limited
+    }
+}
+
+/// [`find_gaps`] with the outcome of each search, without searching again to discover limits.
+pub fn find_gaps_with_report(shapes: &[Shape], max_gap: f64) -> GapSearchReport {
     find_gaps_with_limit(shapes, max_gap, false).unwrap_or_default()
 }
 
 /// [`find_gaps`], or [`TooManyPieces`] when the closed-contour search or the loose-end
 /// search exceeds its work budget, instead of the other search's gaps alone.
 pub fn try_find_gaps(shapes: &[Shape], max_gap: f64) -> Result<Vec<[Point; 2]>, TooManyPieces> {
-    find_gaps_with_limit(shapes, max_gap, true)
+    find_gaps_with_limit(shapes, max_gap, true).map(|report| report.gaps)
 }
 
-fn find_gaps_with_limit(shapes: &[Shape], max_gap: f64, checked: bool) -> Result<Vec<[Point; 2]>, TooManyPieces> {
+fn find_gaps_with_limit(shapes: &[Shape], max_gap: f64, checked: bool) -> Result<GapSearchReport, TooManyPieces> {
     find_gaps_with_work(shapes, max_gap, checked, &mut [CLOSED_GAP_WORK, LOOSE_GAP_WORK], GAP_GRID_ENTRIES)
 }
 
@@ -611,29 +638,48 @@ fn find_gaps_with_work(
     checked: bool,
     left: &mut [usize; 2],
     entries: usize,
-) -> Result<Vec<[Point; 2]>, TooManyPieces> {
+) -> Result<GapSearchReport, TooManyPieces> {
+    let mut report = GapSearchReport::default();
     if !(max_gap.is_finite() && max_gap > 0.0) {
-        return Ok(vec![]);
+        return Ok(report);
     }
+    report.searched = true;
     let (tracks, grid, eps) = gap_tracks(shapes, max_gap, entries);
     let [closed_left, loose_left] = left;
-    let mut gaps = match closed_gaps(&tracks, grid.as_ref(), max_gap, eps, closed_left) {
-        Ok(gaps) => gaps,
+    match closed_gaps(&tracks, grid.as_ref(), max_gap, eps, closed_left) {
+        Ok(gaps) => report.gaps = gaps,
         Err(e) if checked => return Err(e),
-        Err(TooManyPieces) => Vec::new(),
-    };
+        Err(TooManyPieces) => report.closed_limited = true,
+    }
     let Some(grid) = grid else {
-        return Ok(gaps);
+        return Ok(report);
     };
-    let closed = gaps.len();
-    match loose_gaps(&tracks, &grid, max_gap, eps, &mut gaps, loose_left) {
-        Ok(()) => Ok(gaps),
+    let closed = report.gaps.len();
+    match loose_gaps(&tracks, &grid, max_gap, eps, &mut report.gaps, loose_left) {
+        Ok(()) => Ok(report),
         Err(e) if checked => Err(e),
         Err(TooManyPieces) => {
-            gaps.truncate(closed);
-            Ok(gaps)
+            report.gaps.truncate(closed);
+            report.loose_limited = true;
+            Ok(report)
         }
     }
+}
+
+#[test]
+fn gap_report_marks_both_limits_and_checked_stops_before_loose_search() {
+    let square = |x, key| {
+        let points = [Point::new(x, 0.0), Point::new(x + 1.0, 0.0), Point::new(x + 1.0, 1.0), Point::new(x, 1.0)];
+        Shape::new(PathData::single(SubPath::polyline(&points, true)), FillRule::NonZero, key)
+    };
+    let open = Shape::new(PathData::single(SubPath::polyline(&[Point::new(4.0, 0.0), Point::new(5.0, 0.0)], false)), FillRule::NonZero, 2);
+    let shapes = [square(0.0, 0), square(1.1, 1), open];
+    let limited = find_gaps_with_work(&shapes, 0.2, false, &mut [0, 0], GAP_GRID_ENTRIES);
+    assert_eq!(limited, Ok(GapSearchReport { searched: true, gaps: vec![], closed_limited: true, loose_limited: true }));
+    let mut checked = [0, 8];
+    assert_eq!(find_gaps_with_work(&shapes, 0.2, true, &mut checked, GAP_GRID_ENTRIES), Err(TooManyPieces));
+    assert_eq!(checked[1], 8);
+    assert_eq!(find_gaps_with_report(&shapes, 0.0), GapSearchReport::default());
 }
 
 /// The subpaths of `shapes` as [`find_gaps`] searches them, a grid of their segments when any of
@@ -656,7 +702,7 @@ fn gap_tracks(shapes: &[Shape], max_gap: f64, entries: usize) -> (Vec<Track>, Op
 #[cfg(test)]
 pub(super) fn gap_grid(shapes: &[Shape], max_gap: f64, entries: usize, p: Point) -> (Result<Vec<[Point; 2]>, TooManyPieces>, [usize; 4]) {
     let mut left = [CLOSED_GAP_WORK, LOOSE_GAP_WORK];
-    let gaps = find_gaps_with_work(shapes, max_gap, true, &mut left, entries);
+    let gaps = find_gaps_with_work(shapes, max_gap, true, &mut left, entries).map(|report| report.gaps);
     let (_, grid, _) = gap_tracks(shapes, max_gap, entries);
     let Some(grid) = grid else { return (gaps, [0; 4]) };
     let mut near = LOOSE_GAP_WORK;
@@ -708,7 +754,7 @@ fn loose_gaps(tracks: &[Track], grid: &SegGrid, max_gap: f64, eps: f64, gaps: &m
 #[cfg(test)]
 pub(super) fn gap_search_work(shapes: &[Shape], max_gap: f64) -> (Result<Vec<[Point; 2]>, TooManyPieces>, [usize; 2]) {
     let mut left = [CLOSED_GAP_WORK, LOOSE_GAP_WORK];
-    let gaps = find_gaps_with_work(shapes, max_gap, true, &mut left, GAP_GRID_ENTRIES);
+    let gaps = find_gaps_with_work(shapes, max_gap, true, &mut left, GAP_GRID_ENTRIES).map(|report| report.gaps);
     (gaps, [CLOSED_GAP_WORK - left[0], LOOSE_GAP_WORK - left[1]])
 }
 
