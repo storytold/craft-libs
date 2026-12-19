@@ -242,6 +242,42 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   is opaque, and `AlphaBinarized` is raised when any pixel is not fully opaque. Gray is
   expanded to RGB, and 16-bit and float images are reduced to 8 bits.
 
+  `decode_iff_indexed` separately recovers ordinary 1–8-plane ILBM source indices,
+  the effective palette, exact source `CMAP`, initial RGB/RGBA image and every
+  eight-byte `CRNG` record before `BODY`, in file order. Duplicate palette colors
+  retain distinct source indices. Mask-plane and transparent-index alpha survive
+  in the initial image; the original BMHD masking/transparent-color fields are
+  available. Reserved words/flag bits, inactive ranges, signed rates (including
+  the historical rate-36 inactive sentinel), and out-of-palette ranges are retained.
+  The signed rate unit is 60/16384 steps per second, as specified by EA's
+  [ILBM CRNG section (October 1988 update)](https://wiki.amigaos.net/wiki/ILBM_IFF_Interleaved_Bitmap#CRNG).
+  The combined image, index, palette, range and temporary planar buffers share
+  `DecodeOptions::limits.max_alloc`. This API refuses HAM/EHB, deep ILBM, PBM,
+  dual playfields, per-scanline palettes, `DEST`/`CLUT` mappings,
+  `DCOL`/`XBMI` pixel models and `DRNG`/`CCRT`;
+  malformed CRNG lengths return `Malformed`. It does not play cycles or write
+  indexed/cycling ILBM.
+  Generic `decode` still returns only the initial image and discards CRNG.
+- `decode_iff_cycling` also recovers DRNG payloads before BODY, including extension bytes and their positions among CRNG records. Use `IffPaletteCycle::with_enhanced` for disjoint CRNG and DRNG playback with explicit RGB cells, palette-register cells and interpolated cells across the circular range. Active extensions and registers shared between moving ranges return an explicit playback limitation.
+
+
+  `IffPaletteCycle::new(palette, raw_records)` separately validates a playback
+  plan from 1–256 RGB entries and persisted eight-byte CRNG records.
+  `palette_at(Duration)` returns only the palette at accumulated active playback
+  time; it never copies pixels. It uses exact integer rate arithmetic, starting
+  at the original palette and applying only completed steps. Query order and
+  skipped frames do not alter phase. Normal cycles move colors toward higher
+  registers; the reverse flag moves them lower. Inactive, zero-rate, rate-36 and
+  singleton records are no-ops, and reserved first words are ignored. Moving
+  ranges with negative rates, unknown flag bits, reversed/out-of-palette bounds
+  or overlaps return an explicit `Unsupported` error. The specification leaves
+  overlap order and clock phase undefined; these are deliberate API boundaries,
+  not claims about a historic application's timer. Callers retain source indices
+  and per-pixel alpha, pause by freezing elapsed time, resume from that duration,
+  and reset to zero. `iff_has_color_cycling` detects pre-BODY CRNG/DRNG/CCRT
+  declarations without decoding pixels, so an unsupported-playback still fallback
+  can report its limitation. Presence alone does not establish active playback.
+
 * **Camera raw files** (DNG, CR2, NEF, ARW… which are TIFF-structured) are recognised and refused
   with `CodecError::Unsupported`: they are sensor data, not flat images. `photocraft-raw` decodes
   and develops them, and `photocraft-io` routes them there.

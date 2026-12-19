@@ -322,3 +322,32 @@ their provenance in their headers.
 The media catalog tests generate their OP-Atom files and Broadcast Wave recordings at runtime with Craft-Libs writers and synthetic samples, under MIT OR Apache-2.0. The catalog uses [rusqlite](https://github.com/rusqlite/rusqlite) and libsqlite3-sys (MIT), which bundles [SQLite](https://sqlite.org/copyright.html) (public domain). File digests use the existing [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) dependency. Versions are pinned in Cargo.lock and the SQLite dependency notices are in NOTICE.
 
 The OP-Atom rename regression in `crates/aaf/src/aaf/tests.rs` generates its AAF edits and both mono MXFs at runtime from literal identifiers and synthetic PCM samples. The fixture generator and inputs are original Craft-Libs test material under MIT OR Apache-2.0.
+
+## Indexed ILBM and CRNG recovery tests
+
+`crates/image-codecs/tests/it/iff_crng.rs` generates its own ILBM containers,
+planar pixels, palettes, masks, compression records and CRNG data from literal
+and procedural inputs. The generator and inputs are original contribution
+material, authored with Codex, under MIT OR Apache-2.0. No historical artwork,
+external decoder output or application assets are embedded. The format source
+is the public EA ILBM specification, January 17, 1986 with October 1988 CRNG
+update, BMHD/CMAP/BODY/CRNG/DEST sections and the CLUT/XBMI supplements:
+<https://wiki.amigaos.net/wiki/ILBM_IFF_Interleaved_Bitmap>.
+The unsupported DCOL marker is identified by the public Netpbm `ppmtoilbm`
+manual (January 15, 2022), Description and `-dcbits` sections:
+<https://netpbm.sourceforge.net/doc/ppmtoilbm.html>. No external implementation
+source or DCOL payload layout is used.
+
+## CRNG palette playback tests
+
+`crates/image-codecs/tests/it/iff_cycle.rs` contains original procedural palettes,
+raw records and expected palette permutations, authored with Codex under
+MIT OR Apache-2.0. Rate/direction/sentinel relationships come from the EA ILBM
+CRNG specification's October 1988 update:
+<https://wiki.amigaos.net/wiki/ILBM_IFF_Interleaved_Bitmap#CRNG>.
+Exact boundary examples use rational arithmetic. Disjoint-only validation,
+elapsed-time phase, no-op handling and explicit ambiguity refusals are documented
+API policy, not copied historical application behavior. No external code,
+historical art or reference-renderer output is included.
+
+The DRNG cases in the same test module and in `iff_crng.rs` use original in-memory cell lists and generated ILBM data under MIT OR Apache-2.0. The wire layout and register/RGB roles follow EA's [DPaint IV DRNG description](https://wiki.amigaos.net/wiki/ILBM_IFF_Interleaved_Bitmap#ILBM.DRNG).
