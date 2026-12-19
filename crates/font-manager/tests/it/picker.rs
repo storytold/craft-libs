@@ -17,6 +17,7 @@ use craft_theme::{Contrast, Mode, Variant};
 use craft_ui::buttons::{Button, ControlPlace, PushButtonLook};
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{Bind, Show as _};
+use craft_ui::fonts::FontRef;
 use craft_ui::runtime::env::{Label, with_env};
 use craft_ui::runtime::frame::take_output;
 use craft_ui::testing::focus::AccessActionKind;
@@ -1283,6 +1284,22 @@ fn samples_on_white_paint_dark_ink_on_a_lighter_paper_in_a_dark_theme() {
     };
     assert!(white_papers(true) >= 3, "each family's sample sits on a white paper, in a dark theme");
     assert_eq!(white_papers(false), 0, "without the setting no sample paper is white");
+}
+
+#[trial]
+fn samples_on_white_also_put_a_host_rows_sample_on_a_white_paper() {
+    let white_papers = |on_white: bool, host: Vec<Vec<HostFontRow>>| {
+        let mut settings = FontPickerSettings::default();
+        settings.samples_on_white = on_white;
+        let (mut fx, _) = rig_full(three_faces(), vec![], settings, None, host, None);
+        fx.theme(Mode::Dark, Contrast::Standard);
+        fx.settle();
+        open(&mut fx);
+        fx.frame_shapes().into_iter().filter(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == Color32::WHITE)).count()
+    };
+    let host = || vec![vec![HostFontRow::face("document", "Document Sans", Some(FontRef::proportional()))]];
+    assert_eq!(white_papers(true, host()), white_papers(true, Vec::new()) + 1, "the host face row's sample sits on a white paper too");
+    assert_eq!(white_papers(false, host()), 0, "without the setting no sample paper is white");
 }
 
 /// A picker as the character controls host it: a given value, the filters (so the class column shows beside the

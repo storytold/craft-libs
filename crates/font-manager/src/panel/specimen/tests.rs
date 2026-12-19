@@ -1,5 +1,5 @@
 //! A sample whose face can't be drawn says so in its band and to a screen reader, and a face that draws shows the
-//! sample.
+//! sample. On the chosen row of a listbox the sample and its note read in the row's selected ink.
 
 use std::cell::Cell;
 use std::path::Path;
@@ -7,14 +7,18 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use craft_host::{AppInfo, Host, InlineJobs};
-use craft_ui::contract::Show as _;
-use craft_ui::testing::{Fixture, trial};
-use egui::{Id, Response, Shape, Ui};
+use craft_theme::{Contrast, Mode, ThemeId};
+use craft_ui::contract::{Bind, Role, Show as _};
+use craft_ui::style::rgba_color;
+use craft_ui::testing::style::tokens_named;
+use craft_ui::testing::{Fixture, Room, trial};
+use egui::{Color32, Id, Key, Modifiers, Rect, Response, Shape, Ui};
 
 use super::{FontSample, SampleFace};
 use crate::craft_font_catalog::{Limits, Os};
 use crate::panel::faces::{Owner, UNCUT_FILE_MAX};
 use crate::picker::banner::FontPreviewBanner;
+use crate::picker::{FontPicker, FontPickerSettings};
 use crate::{Catalog, FaceInfo, FontEnv, Source};
 
 /// A Thai and Latin face, read in place.
@@ -150,4 +154,94 @@ fn the_banner_announces_an_unavailable_preview_again_when_its_list_opens_again()
     open.set(true);
     fixture.settle().idle(3);
     assert_eq!(announced(&fixture), 1, "the list opened again announces it again, once");
+}
+
+/// The Classic theme, whose selected row is a dark fill under light text.
+fn classic(fixture: &mut Fixture) -> &mut Fixture {
+    let theme = ThemeId::parse("craft.classic");
+    assert!(theme.is_ok(), "the Classic theme's id parses");
+    if let Ok(theme) = theme {
+        fixture.theme_id(theme);
+    }
+    fixture.theme(Mode::Light, Contrast::Standard)
+}
+
+/// The normal text color and the selected row's text color of the Classic theme.
+fn classic_inks() -> (Color32, Color32) {
+    let tokens = tokens_named("classic", Mode::Light, Contrast::Standard);
+    (rgba_color(tokens.color.text.normal), rgba_color(tokens.color.text.on_selected))
+}
+
+/// The texts a frame of `fixture` paints, each with the rect it covers and its color.
+fn painted_inks(fixture: &mut Fixture) -> Vec<(String, Rect, Color32)> {
+    let shapes = fixture.frame_shapes();
+    let mut pending: Vec<_> = shapes.iter().collect();
+    let mut texts = Vec::new();
+    while let Some(shape) = pending.pop() {
+        match shape {
+            Shape::Text(text) => {
+                let section = text.galley.job.sections.first().map(|section| section.format.color).filter(|color| *color != Color32::PLACEHOLDER);
+                let ink = text.override_text_color.or(section).unwrap_or(text.fallback_color);
+                texts.push((text.galley.job.text.clone(), text.visual_bounding_rect(), ink));
+            }
+            Shape::Vec(children) => pending.extend(children),
+            Shape::PaintChunk(children) => pending.extend(children.iter().map(|entry| &entry.shape)),
+            _ => {}
+        }
+    }
+    texts
+}
+
+#[trial]
+fn an_unavailable_note_on_a_chosen_row_reads_in_the_rows_selected_ink() {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let Some((_, large)) = faces(&catalog) else { return };
+    let (normal, selected) = classic_inks();
+    for (chosen, ink) in [(true, selected), (false, normal)] {
+        let (catalog, large) = (Arc::clone(&catalog), large.clone());
+        let mut fixture = Fixture::new(move |ui| {
+            let face = SampleFace::Face { catalog: &catalog, owner: Owner::Installed, face: &large };
+            FontSample::new("Sarabun: sample", SAMPLE, face, 24.0).chosen(chosen).show(ui);
+        });
+        classic(fixture.host(host())).settle().idle(1);
+        let notes: Vec<_> = painted_inks(&mut fixture).into_iter().filter(|(text, ..)| text == UNAVAILABLE).map(|(.., ink)| ink).collect();
+        assert_eq!(notes, vec![ink], "the note of a sample on a chosen row ({chosen}) reads in {ink:?}");
+    }
+}
+
+#[trial]
+fn the_pickers_selected_row_draws_its_sample_in_the_rows_selected_ink() {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let inter = include_bytes!("../../../../ui-contract/fonts/inter/Inter-Regular.ttf");
+    assert!(catalog.add_bytes(inter.to_vec(), Source::Bundled, &Limits::default()).is_ok(), "bundled Inter loads");
+    assert!(catalog.add_file(Path::new(SARABUN), Source::Bundled, &Limits::default()).is_ok(), "Sarabun loads");
+    catalog.rescan();
+    let (mut family, mut settings) = ("Inter".to_owned(), FontPickerSettings::default());
+    let mut fixture = Fixture::new(move |ui| {
+        FontPicker::new("Font family", Bind::bound(&mut family), &catalog).settings(Bind::bound(&mut settings)).show(ui);
+    });
+    classic(fixture.host(host()).in_room(Room::Window)).settle();
+    fixture.key(Key::Tab, Modifiers::NONE).key(Key::ArrowDown, Modifiers::ALT).settle().idle(3);
+    // Each family row's sample, as a screen reader finds it: named "<family>: <sample text>", with its band.
+    let samples = |fixture: &Fixture, family: &str| -> Vec<(Rect, String)> {
+        let tree = fixture.tree();
+        let prefix = format!("{family}: ");
+        tree.keys()
+            .into_iter()
+            .filter(|key| tree.role_of(*key) == Some(Role::LABEL))
+            .filter_map(|key| Some((tree.bounds_of(key)?, tree.name_of(key)?.strip_prefix(&prefix)?.to_owned())))
+            .collect()
+    };
+    let (current, other) = (samples(&fixture, "Inter"), samples(&fixture, "Sarabun"));
+    let texts = painted_inks(&mut fixture);
+    // The ink of each sample text painted in its own band: a band that shows a note or nothing adds none.
+    let inks = |bands: &[(Rect, String)]| -> Vec<Color32> {
+        let drawn = |(text, rect, _): &&(String, Rect, Color32)| bands.iter().any(|(band, sample)| sample == text && band.contains(rect.center()));
+        texts.iter().filter(drawn).map(|(.., ink)| *ink).collect()
+    };
+    let (normal, selected) = classic_inks();
+    let (current_inks, other_inks) = (inks(&current), inks(&other));
+    assert!(!current_inks.is_empty() && !other_inks.is_empty(), "both rows draw a sample: {current:?} {other:?} {texts:?}");
+    assert!(current_inks.iter().all(|ink| *ink == selected), "the selected row's sample reads in {selected:?}: {current_inks:?}");
+    assert!(other_inks.iter().all(|ink| *ink == normal), "another row's sample keeps {normal:?}: {other_inks:?}");
 }
