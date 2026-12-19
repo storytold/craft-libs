@@ -9,17 +9,19 @@ use super::divider::{self, Divider, Drag, EdgeReach};
 use super::group::strip_surface;
 use super::{CardInset, DividerKind, DockSizes, DockSpot, DockTargets, DockWords, DragUnit, PanelKey, PanelSpec, Splitter};
 use crate::contract::{
-    Access, BodyCx, Common, Component, Container, ContainerProps, Cx, NoValue, Outcome, Pad, PaintUi, PartsCx, Pointer as _, Props as _, Role,
-    ShowContainer as _, Sizing, WordSetCx as _,
+    Access, Accessible as _, BodyCx, Common, Component, Container, ContainerProps, Cx, NoValue, Outcome, Pad, PaintUi, PartsCx, Pointer as _,
+    Politeness, Props as _, Remember as _, Role, ShowContainer as _, Sizing, WordSetCx as _,
 };
+use crate::display::StatusCard;
 use crate::menu::GroupItem;
+use crate::runtime::commands::FireSource;
 use crate::runtime::env::{AppValues, Label};
 use crate::runtime::focus::KeyUse;
-use crate::style::{ComponentStyle, Corners, FocusLook, StyleCx, SurfaceEdge, SurfaceKind, SurfaceStyle, UiTokens};
+use crate::style::{ComponentStyle, Corners, FocusLook, StyleCx, SurfaceEdge, SurfaceKind, SurfaceStyle, TypeRole, UiTokens};
 use crate::tabs::PanelTabLook;
 use craft_behavior::divider::{self as push, Segment};
 use craft_behavior::dock::{Column, DockEdge, Group};
-use craft_behavior::{Axis, DockSide, Flow, Metrics, PartKey, Sense, Value};
+use craft_behavior::{Axis, DockSide, Flow, Metrics, PartKey, Proposal, Sense, Value};
 use egui::{Context, Id, Pos2, Rect, Response, Ui};
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -43,6 +45,35 @@ type SourceKeyFn<'a, P> = &'a dyn Fn(&super::sources::SourceKind<P>) -> Option<s
 
 const DIVIDER: PartKey = PartKey::new("divider");
 const EDGE: PartKey = PartKey::new("edge");
+
+/// How far past a column's least width, in points, the pointer dragging the column's inner edge goes before the column
+/// is about to close ([`EdgeSnap`]): far enough that a drag to the narrowest the column goes, which overshoots it a
+/// little, keeps the column open.
+const SNAP_PAST: f32 = 49.0;
+/// How much further back out than [`SNAP_PAST`], in points, the pointer goes before a column about to close is open
+/// again, so a pointer held near that point does not make the column flicker.
+const SNAP_RETURN: f32 = 8.0;
+
+/// What a column's inner edge does when it is dragged well past the column's least width and let go, or clicked
+/// ([`DockColumn::edge_snap`]). Past [`SNAP_PAST`] points beyond the least width the column rests at its least width,
+/// faded under a hint that says what letting go does; dragged back out it is open as before. A press that ends without
+/// a release (Escape, the window losing focus) leaves it open, and the keys that move the edge never close it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum EdgeSnap {
+    /// The edge stops at the column's least width and does nothing more: a click does nothing.
+    #[default]
+    Off,
+    /// The column closes: [`DockColumnOutput::closed_by_edge`] is set, and the host closes its panels.
+    Close,
+    /// The column collapses to its icons: [`DockColumnOutput::closed_by_edge`] is set, and the host collapses it.
+    Collapse,
+}
+
+/// What the column is about to do, as its hint announced it, kept between passes while its inner edge is held well past
+/// its least width.
+#[derive(Clone, Copy, Debug, Default)]
+struct AboutToClose(Option<EdgeSnap>);
 
 /// Where a column's bar is. A dock column and a floating window are both one column; the window's title row is the
 /// bar of the column it holds.
@@ -146,6 +177,10 @@ pub struct DockColumnOutput<P> {
     pub resized: Vec<(P, f32)>,
     /// The width the user gave the column on its inner edge this pass.
     pub width: Option<f32>,
+    /// The column's inner edge was let go well past the column's least width, or clicked, this pass: the host closes
+    /// the column's panels, or collapses it to icons, as the column's [`EdgeSnap`] says. A release is reported only
+    /// while the [`EdgeSnap`] is the one the hint announced. Never set with [`EdgeSnap::Off`].
+    pub closed_by_edge: bool,
     /// The dividers drawn this pass: between each two open groups and on the inner edge, each with the rect of its
     /// handle and the id of the handle's accessibility node.
     pub dividers: Vec<(DividerKind<P>, Rect, Id)>,
@@ -174,6 +209,8 @@ pub struct DockColumnStyle {
     card: SurfaceStyle,
     /// The bar across a card's top beside block tabs ([`card_bar_style`]).
     card_bar: SurfaceStyle,
+    /// The least room between the hint's card and the sides of a column about to close.
+    hint_inset: f32,
 }
 
 /// One column of a side dock: the column bar over the stacked groups of `column`. Show it with
@@ -228,12 +265,22 @@ pub struct DockColumn<'a, P: Value + Hash + 'static> {
     /// lies on the surface the groups' tab strips do.
     #[prop]
     tab_look: PanelTabLook,
+    /// What the column's own inner edge does when it is dragged well past the column's least width and let go, or
+    /// clicked: nothing ([`EdgeSnap::Off`], the default), or close or collapse the column.
+    #[prop]
+    edge_snap: EdgeSnap,
     /// The plan `parts` laid out this pass, which update, paint and access read.
     laid: Option<Plan>,
     resized: Vec<(P, f32)>,
     width: Option<f32>,
     /// The bar's chevron was clicked this pass: the column collapses to icons.
     collapse: bool,
+    /// The inner edge is held well past the column's least width: the column shows faded under its hint.
+    about_to_close: bool,
+    /// The hint's card, centred on the column, as `parts` measured it while the column was about to close.
+    hint: Option<Rect>,
+    /// The inner edge was let go while the column was about to close, or clicked: the column closes.
+    closed_by_edge: bool,
 }
 
 impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
@@ -255,10 +302,14 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
             saved_height_floors: false,
             source_key: None,
             tab_look: PanelTabLook::Plain,
+            edge_snap: EdgeSnap::Off,
             laid: None,
             resized: Vec::new(),
             width: None,
             collapse: false,
+            about_to_close: false,
+            hint: None,
+            closed_by_edge: false,
         }
         .label(label)
     }
@@ -339,6 +390,69 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
         if (width - rect.width()).abs() > f32::EPSILON {
             self.width = Some(width);
         }
+    }
+
+    /// Moves the inner edge to the coordinate `coord` the pointer drags it to, and returns whether the column is about
+    /// to close: past [`SNAP_PAST`] points beyond its least width, or, for a column that `was` about to close, not yet
+    /// [`SNAP_RETURN`] points back out from there. The column keeps to its least width meanwhile, as `move_edge` keeps
+    /// it.
+    fn drag_edge(&mut self, rect: Rect, divider: &Divider, coord: f32, was: bool) -> bool {
+        self.move_edge(rect, divider, coord);
+        self.past_snap(rect, divider, coord, was)
+    }
+
+    /// Whether the inner edge at the coordinate `coord` holds the column about to close ([`Self::drag_edge`]).
+    fn past_snap(&self, rect: Rect, divider: &Divider, coord: f32, was: bool) -> bool {
+        // The divider's travel is in coordinates: the least width is at whichever end of it gives the narrower column.
+        let least = Divider::column_width(rect, self.edge, divider.lo).min(Divider::column_width(rect, self.edge, divider.hi));
+        let wanted = Divider::column_width(rect, self.edge, coord);
+        let reach = if was { SNAP_PAST - SNAP_RETURN } else { SNAP_PAST };
+        least - wanted > reach
+    }
+
+    /// Follows the pointer on the inner edge of a column whose edge snaps: whether the column is about to close this
+    /// pass, and whether a release or a click closes it. A press that ended without a release, or no press, leaves it
+    /// open.
+    fn snap_edge(&mut self, cx: &mut Cx<'_, Self>, rect: Rect, edge: &Divider) {
+        let announced = cx.memory::<AboutToClose>().0;
+        // Only what the hint announced is armed: where the host changed what the edge does, the column is armed afresh
+        // and announces it again, and a release before that closes nothing.
+        let was = announced == Some(self.edge_snap);
+        self.about_to_close = match divider::pointer(cx, EDGE, 0, edge) {
+            Some(Drag::Start(coord) | Drag::To(coord)) => self.drag_edge(rect, edge, coord, was),
+            Some(Drag::Release) => {
+                // The pointer can move back out and let go in one pass: where it let go decides, not the last drag.
+                let at = divider::released_at(cx, EDGE, 0, edge);
+                self.closed_by_edge = was && at.is_none_or(|coord| self.past_snap(rect, edge, coord, was));
+                false
+            }
+            None => false,
+        };
+        // A click with no drag closes the column too, as does assistive technology's click; the keys never do.
+        if matches!(cx.part_activated(EDGE.at(0)), Some(FireSource::Pointer | FireSource::Access)) {
+            self.closed_by_edge = true;
+        }
+        let now = self.about_to_close.then_some(self.edge_snap);
+        if now != announced {
+            cx.memory::<AboutToClose>().0 = now;
+            // The hint's card is measured in the parts of the next pass.
+            crate::runtime::frame::request_repaint(&cx.core.ctx);
+            if self.about_to_close {
+                let hint = self.hint_text(&cx.words::<DockWords>());
+                cx.announce(hint, Politeness::Polite);
+            }
+        }
+    }
+
+    /// The hint over a column about to close: what letting go of its edge does.
+    fn hint_text(&self, words: &DockWords) -> String {
+        let word = if self.edge_snap == EdgeSnap::Collapse { &words.let_go_to_collapse } else { &words.let_go_to_close };
+        word.as_str().to_owned()
+    }
+
+    /// The card that shows the hint `text`.
+    fn hint_card(text: String) -> StatusCard {
+        StatusCard::new(text).role(TypeRole::Label)
     }
 
     /// Where the column's bar and groups sit in `rect`: inside its card, if it shows as one.
@@ -531,6 +645,7 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
             rail_end_pad: cx.tokens.space.pad.control,
             card: card_style(cx),
             card_bar: card_bar_style(cx),
+            hint_inset: cx.tokens.space.pad.control,
         }
     }
 
@@ -555,15 +670,23 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         }
         if self.bar == ColumnBar::Own {
             let mut edge = self.edge_divider(rect, &sizes);
+            // An edge that snaps also takes a click, which closes the column.
+            let sense = if self.edge_snap == EdgeSnap::Off { Sense::DRAG } else { Sense::DRAG | Sense::CLICK } | Sense::KEEP_FOCUS;
             if let Some(reach) = self.edge_reach(cx.style) {
                 // The rail's bar takes the pointer up to the divider, so the divider's hit area grows to the target size
                 // on the far side of the edge only.
                 edge.bar.max.x += (sizes.reach - edge.bar.width()).max(0.0) / 2.0;
                 edge.bar.min.x = edge.bar.min.x.max(edge.at - reach);
-                let _ = divider::declare(cx, rect, EDGE, 0, &edge).exact_hit();
+                let _ = divider::declare(cx, rect, EDGE, 0, &edge).sense(sense).exact_hit();
             } else {
-                divider::declare(cx, rect, EDGE, 0, &edge);
+                let _ = divider::declare(cx, rect, EDGE, 0, &edge).sense(sense);
             }
+            // The hint's card, while the edge holds the column about to close.
+            self.hint = (self.edge_snap != EdgeSnap::Off && cx.recall::<AboutToClose>().0.is_some()).then(|| {
+                let room = (rect.width() - 2.0 * cx.style.hint_inset).max(0.0);
+                let size = cx.child("hint", &mut Self::hint_card(self.hint_text(&cx.words::<DockWords>())), Proposal::Width(room));
+                Rect::from_center_size(rect.center(), size)
+            });
         }
         self.laid = Some(plan);
     }
@@ -599,8 +722,16 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         }
         if own {
             let edge = self.edge_divider(rect, &sizes);
-            if let Some(coord) = divider::pointer(cx, EDGE, 0, &edge).and_then(Drag::coord) {
-                self.move_edge(rect, &edge, coord);
+            if self.edge_snap != EdgeSnap::Off {
+                self.snap_edge(cx, rect, &edge);
+            } else {
+                // A column whose edge does not snap is not about to close, nor is it when its edge snaps again.
+                if cx.recall::<AboutToClose>().0.is_some() {
+                    cx.memory::<AboutToClose>().0 = None;
+                }
+                if let Some(coord) = divider::pointer(cx, EDGE, 0, &edge).and_then(Drag::coord) {
+                    self.move_edge(rect, &edge, coord);
+                }
             }
             if let Some((_, coord)) = divider::keys(cx, EDGE, &[(0, edge)], sizes.step, sizes.jump) {
                 self.move_edge(rect, &edge, coord);
@@ -637,6 +768,13 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         for pair in plan.open.windows(2) {
             ui.face(DIVIDER.at(pair[0] as u64), Splitter::new(Axis::Y));
         }
+        // A column about to close shows faded under the scrim, with its hint on a card in the middle.
+        if self.about_to_close {
+            ui.draw().surface(cx.rect, SurfaceKind::Scrim, Corners::None);
+            if let Some(hint) = self.hint {
+                let _ = ui.child("hint", hint, Self::hint_card(self.hint_text(&cx.words::<DockWords>())));
+            }
+        }
         // The edge's line lies on the column's inner edge, over the frame; its handle stays inside the column.
         let (rect, edge) = (cx.rect, self.edge_divider(cx.rect, &cx.style.sizes));
         let x = if cx.flow.is_rtl() { rect.right() - (edge.at - rect.left()) } else { edge.at };
@@ -659,6 +797,10 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
         if self.bar == ColumnBar::Own {
             let edge = self.edge_divider(cx.rect, &sizes);
             let node = divider::describe(access, EDGE, 0, &edge, words.resize.as_str(), sizes.step);
+            // While the column is about to close, the edge says what letting go does.
+            if self.about_to_close {
+                node.description = Some(self.hint_text(&words));
+            }
             if let Some(name) = self.anchor(0).and_then(|first| host_key(DividerKind::ColumnEdge(first.clone()))) {
                 node.full_key(name);
             }
@@ -689,6 +831,7 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
             picked: None,
             resized: self.resized,
             width: self.width,
+            closed_by_edge: self.closed_by_edge,
         }
     }
 }

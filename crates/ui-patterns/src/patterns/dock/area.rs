@@ -14,10 +14,10 @@ use crate::docking::tree::FrameRules;
 use crate::docking::{Arrangement, CardInset, close_requests, cross_window, end_replaced_drags, float_drop, native, open_requests};
 use crate::docking::{
     ColumnArrow, ColumnBar, DividerKind, DockColumn, DockCommandNames, DockCommandWords, DockCommands, DockConfig, DockDropTarget, DockDropped,
-    DockEvent, DockGroup, DockPanels, DockRoot, DockScene, DockSizes, DockSource, DockSpot, DockTargets, DockTo, DockWords, DragUnit, FloatSpace,
-    FloatingGroup, FlyoutResize, GroupAt, GroupDrag, GroupGrip, HidePanels, IconicColumn, IconicMode, IconicSizes, PanelDrag, PanelKey, PanelSpec,
-    PanelSpecs, PanelTitle, Placing, SourceKind, SpecSource, SplitArea, Titles, WindowColumn, actions, dock_states, fit_widths, frame, move_actions,
-    stacked_height,
+    DockEvent, DockGroup, DockPanels, DockRoot, DockScene, DockSizes, DockSource, DockSpot, DockTargets, DockTo, DockWords, DragUnit, EdgeSnap,
+    FloatSpace, FloatingGroup, FlyoutResize, GroupAt, GroupDrag, GroupGrip, HidePanels, IconicColumn, IconicMode, IconicSizes, PanelDrag, PanelKey,
+    PanelSpec, PanelSpecs, PanelTitle, Placing, SourceKind, SpecSource, SplitArea, Titles, WindowColumn, actions, dock_states, fit_widths, frame,
+    move_actions, stacked_height,
 };
 use crate::layout_components::Stack;
 use crate::menu::{GroupItem, MenuWords, PanelMenu, PanelRow};
@@ -1095,6 +1095,9 @@ struct ColumnWork<P> {
     width: Option<f32>,
     /// The size the user gave an iconic column's open flyout.
     flyout: Option<FlyoutResize<P>>,
+    /// The column's inner edge was let go well past the column's least width, or clicked: what the edge was shown to
+    /// do this pass ([`Pass::edge_snap`]), which its hint announced.
+    closed_by_edge: Option<EdgeSnap>,
 }
 
 /// The parts of one pass with the host's panels and what they reported.
@@ -1930,6 +1933,12 @@ fn panel_tab_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &mut 
     rows.push(auto_collapse_row(words, scene.auto_collapse));
     rows.extend(panels.tab_rows(panel));
     rows
+}
+
+/// The column of `layout` that holds the first panel of `column`, a column of the layout pruned of hidden panels: the
+/// whole column, hidden panels included; `column` itself where `layout` holds no such column.
+fn whole_column<'c, P: Clone + Eq + Hash>(layout: &'c Layout<P>, column: &'c Column<P>) -> &'c Column<P> {
+    column.panels().next().and_then(|first| layout.place(first)).and_then(|place| layout.column(&place)).unwrap_or(column)
 }
 
 /// The dock's rows at the top of the menu of `panel`'s icon in a collapsed column: Close and Close Tab Group when the
@@ -3145,6 +3154,26 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         ColumnArrow::of(column, &scene.sizes, &spec, column.panels().all(|panel| scene.permissions(panel).collapses))
     }
 
+    /// What the inner edge of the docked `column` does when it is dragged well past the column's least width and let
+    /// go, or clicked: only where every panel of the whole column, hidden ones included, asks for it
+    /// ([`Permissions::drag_closes`]), the column collapses to icons when every one collapses, else closes when every
+    /// one closes; otherwise nothing.
+    fn edge_snap(&self, column: &Column<P>) -> EdgeSnap {
+        let scene = self.scene;
+        // The gesture acts on the whole column, so the hidden panels the shown column leaves out count too.
+        let whole = whole_column(scene.unpruned, column);
+        let all = |right: fn(Permissions) -> bool| whole.panels().all(|panel| right(scene.permissions(panel)));
+        if column.panels().next().is_none() || !all(|rights| rights.drag_closes) {
+            EdgeSnap::Off
+        } else if all(|rights| rights.collapses) {
+            EdgeSnap::Collapse
+        } else if all(|rights| rights.closable) {
+            EdgeSnap::Close
+        } else {
+            EdgeSnap::Off
+        }
+    }
+
     /// What a click on the double arrow of `column`, whose first panel is `first`, asks for when it reports
     /// `iconic`: the steps it switches to, or the collapse or expansion of the column; nothing for a column with no
     /// double arrow, whose bar's double click reports the same.
@@ -3250,6 +3279,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 resized: Vec::new(),
                 width,
                 flyout: output.flyout,
+                closed_by_edge: None,
             }
         } else {
             if !in_window && scene.rail_beside(column) {
@@ -3273,6 +3303,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     resized: Vec::new(),
                     width: None,
                     flyout: None,
+                    closed_by_edge: None,
                 };
                 self.column_work(column, work);
                 if let (Some(width), Some(first)) = (output.width, column.groups.first().and_then(|group| group.panels.first())) {
@@ -3283,6 +3314,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             let host = self.panels;
             let source_key = |kind: &SourceKind<P>| host.borrow().source_key(kind);
             let arrow = self.arrow_of(column);
+            let edge_snap = if in_window { EdgeSnap::Off } else { self.edge_snap(column) };
             let column_id = placement_id.with("expanded column");
             let show = |ui: &mut Ui, rect: Rect, scrolling: bool, pass: &mut Self| {
                 let shown = DockColumn::new(name.clone(), dock, column, &spec)
@@ -3292,6 +3324,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                     .edge(edge)
                     .bar(bar)
                     .arrow(arrow)
+                    .edge_snap(edge_snap)
                     .within(within)
                     .auto_collapse(scene.auto_collapse)
                     .tab_look(scene.config.tab_look);
@@ -3333,7 +3366,15 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                 self.report.sources.extend(dividers);
             }
             let width = output.width.map(|width| width - inset);
-            ColumnWork { iconic: output.iconic, picked: output.picked, icon_picked: None, resized: output.resized, width, flyout: None }
+            ColumnWork {
+                iconic: output.iconic,
+                picked: output.picked,
+                icon_picked: None,
+                resized: output.resized,
+                width,
+                flyout: None,
+                closed_by_edge: output.closed_by_edge.then_some(edge_snap),
+            }
         };
         self.column_work(column, work);
     }
@@ -3349,6 +3390,15 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         if let Some(iconic) = work.iconic {
             let action = self.arrow(column, first, iconic);
             self.report.actions.extend(action);
+        }
+        match work.closed_by_edge {
+            Some(EdgeSnap::Collapse) => self.report.actions.push(Action::set_iconic(first.clone(), true)),
+            Some(EdgeSnap::Close) => {
+                // Hidden panels close with the column, or they would come back alone when the host shows them again.
+                let whole = whole_column(self.scene.unpruned, column);
+                self.report.actions.extend(whole.panels().map(|panel| Action::close(panel.clone())));
+            }
+            _ => {}
         }
         if let Some(item) = work.picked {
             self.pick(first, item);
@@ -3684,7 +3734,15 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             self.report.fitted.extend(shown_size_edit(window, &anchor, &opening, (fitted, chrome)));
             // The sides of a collapsed window set its column's width, as a docked collapsed column's inner edge does.
             if let Some(width) = output.collapsed_width {
-                let work = ColumnWork { iconic: None, picked: None, icon_picked: None, resized: Vec::new(), width: Some(width), flyout: None };
+                let work = ColumnWork {
+                    iconic: None,
+                    picked: None,
+                    icon_picked: None,
+                    resized: Vec::new(),
+                    width: Some(width),
+                    flyout: None,
+                    closed_by_edge: None,
+                };
                 self.column_work(&window.column, work);
             }
             // The OS close of a native window arrives here as well, also where the title row offers no Close.

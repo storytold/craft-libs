@@ -30,6 +30,11 @@ pub struct Permissions {
     /// an edge of the docked area, where it can lie across the window. Without it the panel docks only in dock columns
     /// or floats: refused is any action that leaves it in a frame, so a toolbar is always a vertical strip.
     pub docks_outside_columns: bool,
+    /// The panel's dock column closes when its inner edge is dragged well past the column's least width and let go,
+    /// or clicked: a gesture the renderer offers only on a column whose panels all have it, and all close or all
+    /// collapse to icons (then the column collapses). No action is refused for it. Off unless the host asks for it,
+    /// in [`Self::ALL`] too.
+    pub drag_closes: bool,
 }
 
 impl Default for Permissions {
@@ -40,7 +45,7 @@ impl Default for Permissions {
 
 impl Permissions {
     /// Every right: the panel moves, floats, closes, takes tabs and splits, collapses, shares its column and docks
-    /// outside dock columns.
+    /// outside dock columns. The opt-in gesture [`Self::drag_closes`] stays off.
     pub const ALL: Self = Self {
         movable: true,
         floatable: true,
@@ -50,6 +55,7 @@ impl Permissions {
         collapses: true,
         shares_column: true,
         docks_outside_columns: true,
+        drag_closes: false,
     };
 
     /// A document canvas: it stays docked and open, and takes neither tabs nor side splits.
@@ -102,6 +108,12 @@ impl Permissions {
     /// These permissions with [`Self::docks_outside_columns`] set to `docks_outside_columns`.
     pub const fn docks_outside_columns(mut self, docks_outside_columns: bool) -> Self {
         self.docks_outside_columns = docks_outside_columns;
+        self
+    }
+
+    /// These permissions with [`Self::drag_closes`] set to `drag_closes`.
+    pub const fn drag_closes(mut self, drag_closes: bool) -> Self {
+        self.drag_closes = drag_closes;
         self
     }
 
