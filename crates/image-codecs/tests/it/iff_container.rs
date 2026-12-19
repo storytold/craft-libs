@@ -1,5 +1,5 @@
 //! Container behavior from EA IFF 85 and ILBM Standard Properties / Appendix A.
-use craft_image_codecs::{CodecError, decode};
+use craft_image_codecs::{CodecError, DecodeOptions, Format, caps, decode, decode_iff_cycling, decode_iff_indexed};
 
 const PALETTE: &[u8] = &[7, 11, 17, 31, 47, 63];
 const PLANAR: &[u8] = &[0x40, 0]; // Two pixels with indices 0, 1.
@@ -42,6 +42,19 @@ fn ordinary() -> Vec<u8> {
 }
 
 #[test]
+fn indexed_and_cycling_decoders_respect_iff_read_support() {
+    let bytes = ordinary();
+    let opts = DecodeOptions::default();
+    for result in [decode_iff_indexed(&bytes, &opts), decode_iff_cycling(&bytes, &opts)] {
+        if caps(Format::Iff).read {
+            assert_eq!(result.unwrap().indices(), [0, 1]);
+        } else {
+            assert!(matches!(result, Err(CodecError::Unsupported { format: Format::Iff, .. })));
+        }
+    }
+}
+
+#[test]
 fn iff_declared_form_end_must_exist_and_contain_the_body_payload() {
     let valid = ordinary();
     // All image bytes still exist, but the container is truncated or BODY escapes it.
@@ -63,10 +76,15 @@ fn iff_malformed_chunks_after_body_are_not_silently_ignored() {
 }
 
 #[test]
-fn iff_chunk_padding_must_be_inside_the_form() {
+fn iff_chunk_padding_must_be_zero_and_inside_the_form() {
     let mut bytes = ordinary();
     append_chunk(&mut bytes, b"ANNO", b"x");
+    set_form_size(&mut bytes);
+    assert_eq!(decode(&bytes).unwrap().data(), PALETTE);
+    *bytes.last_mut().unwrap() = 1;
+    assert!(matches!(decode(&bytes), Err(CodecError::Malformed { .. })));
     // A physical padding byte is present, but declared outside FORM.
+    *bytes.last_mut().unwrap() = 0;
     let declared = (bytes.len() - 9) as u32;
     bytes[4..8].copy_from_slice(&declared.to_be_bytes());
     assert!(matches!(decode(&bytes), Err(CodecError::Malformed { .. })));

@@ -40,6 +40,18 @@ fn chunk(bytes: &[u8], id: &[u8; 4]) -> usize {
     panic!("missing fixture chunk");
 }
 
+// Keep the outer FORM readable so the decoder reaches the damaged payload.
+fn shorten_chunk(bytes: &mut Vec<u8>, id: &[u8; 4], size: usize) {
+    let pos = chunk(bytes, id);
+    let old = u32::from_be_bytes(bytes[pos + 4..pos + 8].try_into().unwrap()) as usize;
+    assert!(size < old);
+    bytes.splice(pos + 8 + size..pos + 8 + old + (old & 1), vec![0; size & 1]);
+    bytes[pos + 4..pos + 8].copy_from_slice(&(size as u32).to_be_bytes());
+    let len = (bytes.len() - 8) as u32;
+    bytes[4..8].copy_from_slice(&len.to_be_bytes());
+    craft_image_codecs::iff_has_color_cycling(bytes).unwrap();
+}
+
 #[test]
 fn ehb_accepts_extended_camg_mode_ids() {
     // Real 32-bit PAL ModeIDs retain the EHB bit, including interlace (bit 2).
@@ -114,11 +126,7 @@ fn ehb_applies_half_brightness_to_default_palette_entries() {
     // palette and gray ramp for an absent palette, then derive the upper bank.
     for size in [0usize, 3, 31 * 3, 32 * 3 - 1] {
         let mut bytes = STORED.to_vec();
-        let cmap = chunk(&bytes, b"CMAP");
-        bytes.drain(cmap + 8 + size + (size & 1)..cmap + 8 + 96);
-        bytes[cmap + 4..cmap + 8].copy_from_slice(&(size as u32).to_be_bytes());
-        let len = (bytes.len() - 8) as u32;
-        bytes[4..8].copy_from_slice(&len.to_be_bytes());
+        shorten_chunk(&mut bytes, b"CMAP", size);
         let image = decode(&bytes).unwrap();
         assert_eq!(image.data().len(), RGB.len());
         for (position, (actual, source)) in image.data().as_chunks::<3>().0.iter().zip(RGB.as_chunks::<3>().0).enumerate() {
@@ -148,15 +156,16 @@ fn ehb_applies_half_brightness_to_default_palette_entries() {
 fn damaged_ehb_rows_return_errors() {
     for bytes in [STORED, &include_bytes!("../fixtures/iff-ehb/ehb-byterun1.iff")[..]] {
         let mut bytes = bytes.to_vec();
-        bytes.pop();
-        assert!(decode(&bytes).is_err());
+        let body = chunk(&bytes, b"BODY");
+        let len = u32::from_be_bytes(bytes[body + 4..body + 8].try_into().unwrap()) as usize;
+        shorten_chunk(&mut bytes, b"BODY", len - 1);
+        assert!(matches!(decode(&bytes), Err(CodecError::Malformed { .. })));
     }
     let mut bytes = include_bytes!("../fixtures/iff-ehb/ehb-byterun1.iff").to_vec();
     let body = chunk(&bytes, b"BODY");
     bytes[body + 8] = 0x81; // 128-byte repeat cannot fit a ten-byte plane row.
     assert!(matches!(decode(&bytes), Err(CodecError::Malformed { .. })));
     let mut bytes = STORED.to_vec();
-    let camg = chunk(&bytes, b"CAMG");
-    bytes[camg + 4..camg + 8].copy_from_slice(&2u32.to_be_bytes());
+    shorten_chunk(&mut bytes, b"CAMG", 2);
     assert!(matches!(decode(&bytes), Err(CodecError::Malformed { .. })));
 }

@@ -218,6 +218,9 @@ fn walk_chunks(b: &[u8], mut before_body: impl FnMut(&[u8], &[u8]) -> Result<(),
         let padded_end = data_end.checked_add(len & 1).ok_or_else(|| bad("chunk padding overflow"))?;
         let data = rest.get(8..data_end).ok_or_else(|| bad("chunk extends beyond FORM"))?;
         let next = rest.get(padded_end..).ok_or_else(|| bad("chunk padding extends beyond FORM"))?;
+        if len & 1 != 0 && rest[data_end] != 0 {
+            return Err(bad("nonzero chunk padding"));
+        }
         if id == b"BODY" {
             if body.replace(data).is_some() {
                 return Err(bad("multiple BODY chunks"));
@@ -313,6 +316,9 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
 }
 
 pub(crate) fn decode_indexed(b: &[u8], limits: &Limits, enhanced: bool) -> Result<IffIndexedImage, CodecError> {
+    if !crate::caps(F).read {
+        return Err(crate::left_out(F));
+    }
     if !looks_like_iff(b) {
         return Err(bad("not an IFF/ILBM file (no FORM ... ILBM)"));
     }
