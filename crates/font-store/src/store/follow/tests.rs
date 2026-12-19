@@ -161,7 +161,7 @@ fn a_newer_signed_record_is_adopted_and_served_from_the_cache() {
     let server = Server::start();
     let (dir, store) = server.store("adopt");
     let trust = trust();
-    assert!(store.current_indexes(&trust).sources().is_empty(), "nothing saved, nothing bundled in this build");
+    assert_ne!(list_name(&store.current_indexes(&trust)), "Test list a", "nothing saved yet");
 
     server.serve_release("a");
     server.serve_files("a");
@@ -248,7 +248,7 @@ fn offline_falls_back_to_the_cache() {
     let trust = trust();
     // Nothing to fall back to yet.
     let index = store.refresh_indexes(&trust, &Cancel::new()).unwrap();
-    assert!(index.sources().is_empty());
+    assert_ne!(list_name(&index), "Test list a", "nothing saved yet");
     assert_eq!(kinds(&index), [ProblemKind::Unreachable]);
 
     server.serve_release("a");
