@@ -2,7 +2,7 @@
 
 use crate::fixtures::library_session;
 use craft_host::{ManualJobs, NoPickFiles};
-use craft_settings::SettingsFiles;
+use craft_settings::{DiskFiles, SettingsFiles};
 use craft_theme::edit::{Edit, PinSlot};
 use craft_theme::{ColorToken, Mode, Rgba};
 use craft_theme_editor::drafts::testing::{Probe, ProbeEvent};
@@ -296,6 +296,208 @@ fn write_on_the_timer(drafts: &mut Drafts, sessions: &Sessions) -> usize {
     drafts.tick(start + INTERVAL, sessions, &jobs);
     assert_eq!(drafts.take_note(), None, "the writes succeeded");
     ran
+}
+
+/// The disk, whose writes fail while `failing` is set.
+#[derive(Default)]
+struct FailingFiles {
+    failing: AtomicBool,
+}
+
+impl SettingsFiles for FailingFiles {
+    fn read_bytes(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        DiskFiles.read_bytes(path)
+    }
+
+    fn write(&self, path: &Path, text: &str) -> io::Result<()> {
+        if self.failing.load(Ordering::SeqCst) {
+            return Err(io::Error::other("the storage is full"));
+        }
+        DiskFiles.write(path, text)
+    }
+
+    fn move_aside(&self, path: &Path) -> io::Result<PathBuf> {
+        DiskFiles.move_aside(path)
+    }
+
+    fn write_backup(&self, path: &Path, text: &str) -> io::Result<()> {
+        DiskFiles.write_backup(path, text)
+    }
+
+    fn check_writable(&self, dir: &Path) -> io::Result<()> {
+        DiskFiles.check_writable(dir)
+    }
+}
+
+/// A removal a flush could not make is reported and made again at the timer's next interval.
+#[trial]
+fn a_removal_that_fails_in_a_flush_is_made_again_on_the_timer() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = Arc::new(FailingFiles::default());
+    let mut drafts = Drafts::in_settings(dir.path(), Arc::clone(&files) as Arc<dyn SettingsFiles>).unwrap();
+    let left = || Drafts::in_settings(dir.path(), Arc::new(DiskFiles)).unwrap().restore(&NoPickFiles::default()).len();
+    let mut sessions = Sessions::default();
+    let session = sessions.open(library_session());
+    let pin = Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Dark, token: ColorToken::SurfacePanel, color: Rgba::rgb(70, 70, 70) };
+    session.edit(SessionEdit::set(pin, "Panel color")).unwrap();
+    let key = session.key();
+    let jobs = ManualJobs::new();
+    let start = Instant::now();
+    drafts.tick(start, &sessions, &jobs);
+    drafts.tick(start + INTERVAL, &sessions, &jobs);
+    assert_eq!(jobs.run_all(), 1, "the dirty draft is written");
+    let session = sessions.get_mut(key).unwrap();
+    assert!(session.step(craft_behavior::edit_history::Step::Undo) && !session.is_dirty(), "the draft is back to its base");
+    files.failing.store(true, Ordering::SeqCst);
+    drafts.flush(&sessions);
+    assert!(drafts.take_note().is_some_and(|note| note.contains("the storage is full")), "the failed removal is reported");
+    assert_eq!(left(), 1, "the record is still there");
+    files.failing.store(false, Ordering::SeqCst);
+    let next = drafts.tick(start + INTERVAL, &sessions, &jobs);
+    assert_eq!(next, Some(start + INTERVAL * 2), "the host wakes for the removal");
+    drafts.tick(start + INTERVAL * 2, &sessions, &jobs);
+    assert_eq!(left(), 0, "the record is gone");
+    assert_eq!(drafts.take_note(), None, "the second removal succeeded");
+}
+
+/// A flush as the app quits makes the removal a discard could not make, though the discarded draft's session is closed.
+#[trial]
+fn a_flush_makes_a_failed_removal_of_a_closed_session_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = Arc::new(FailingFiles::default());
+    let mut drafts = Drafts::in_settings(dir.path(), Arc::clone(&files) as Arc<dyn SettingsFiles>).unwrap();
+    let mut sessions = Sessions::default();
+    let session = sessions.open(library_session());
+    let pin = Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Dark, token: ColorToken::SurfacePanel, color: Rgba::rgb(70, 70, 70) };
+    session.edit(SessionEdit::set(pin, "Panel color")).unwrap();
+    let key = session.key();
+    drafts.flush(&sessions);
+    assert_eq!(drafts.take_note(), None, "the draft is written");
+    files.failing.store(true, Ordering::SeqCst);
+    drafts.discard(key);
+    files.failing.store(false, Ordering::SeqCst);
+    drafts.flush(&Sessions::default());
+    let mut next = Drafts::in_settings(dir.path(), Arc::new(DiskFiles)).unwrap();
+    assert!(next.restore(&NoPickFiles::default()).is_empty(), "the record is gone");
+}
+
+/// A removal a running write made for a discard, and that failed, is made again at the timer's next interval.
+#[trial]
+fn a_removal_left_to_a_write_that_fails_is_made_again_on_the_timer() {
+    let (probe, events) = Probe::new();
+    let mut drafts = Drafts::probed(Arc::clone(&probe));
+    let mut sessions = Sessions::default();
+    let session = sessions.open(library_session());
+    let pin = Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Dark, token: ColorToken::SurfacePanel, color: Rgba::rgb(70, 70, 70) };
+    session.edit(SessionEdit::set(pin, "Panel color")).unwrap();
+    let key = session.key();
+    probe.fail_next_discard();
+    let seen = during_a_write(&probe, events, &mut drafts, &mut sessions, |drafts, _| drafts.discard(key));
+    assert!(matches!(seen, Some(ProbeEvent::Deferred { .. })), "the discard leaves the removal to the running write: {seen:?}");
+    assert_eq!(probe.records().len(), 1, "the removal failed");
+    let jobs = ManualJobs::new();
+    drafts.tick(Instant::now() + INTERVAL * 3, &Sessions::default(), &jobs);
+    assert_eq!(probe.records(), Vec::new(), "the record is gone");
+    assert!(drafts.take_note().is_some(), "the failed removal was reported");
+}
+
+/// The host wakes for a removal left to a running write, as that write does not wake it when the removal fails.
+#[trial]
+fn the_host_wakes_after_a_removal_left_to_a_write() {
+    let (probe, events) = Probe::new();
+    let mut drafts = Drafts::probed(Arc::clone(&probe));
+    let mut sessions = Sessions::default();
+    let session = sessions.open(library_session());
+    let pin = Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Dark, token: ColorToken::SurfacePanel, color: Rgba::rgb(70, 70, 70) };
+    session.edit(SessionEdit::set(pin, "Panel color")).unwrap();
+    let key = session.key();
+    let jobs = ManualJobs::new();
+    let mut next = None;
+    during_a_write(&probe, events, &mut drafts, &mut sessions, |drafts, sessions| {
+        let session = sessions.get_mut(key.clone()).unwrap();
+        assert!(session.step(craft_behavior::edit_history::Step::Undo) && !session.is_dirty(), "the draft is back to its base");
+        drafts.discard(key);
+        next = drafts.tick(Instant::now(), sessions, &jobs);
+    });
+    assert!(next.is_some(), "the tick while the write runs returns when to look at the removal");
+}
+
+/// A flush makes a removal again that a running write made for a discard and that failed while the flush waited.
+#[trial]
+fn a_flush_makes_a_failed_removal_left_to_a_write_again() {
+    let (probe, events) = Probe::new();
+    let mut drafts = Drafts::probed(Arc::clone(&probe));
+    let mut sessions = Sessions::default();
+    let session = sessions.open(library_session());
+    let pin = Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Dark, token: ColorToken::SurfacePanel, color: Rgba::rgb(70, 70, 70) };
+    session.edit(SessionEdit::set(pin, "Panel color")).unwrap();
+    let key = session.key();
+    probe.fail_next_discard();
+    during_a_write(&probe, events, &mut drafts, &mut sessions, |drafts, _| {
+        drafts.discard(key);
+        drafts.flush(&Sessions::default());
+    });
+    assert_eq!(probe.records(), Vec::new(), "the record is gone");
+}
+
+/// A failed removal is made again after an edit that was undone before it was written.
+#[trial]
+fn a_failed_removal_is_made_again_after_an_edit_is_undone() {
+    let (probe, _events) = Probe::new();
+    let mut drafts = Drafts::probed(Arc::clone(&probe));
+    let mut sessions = Sessions::default();
+    let session = sessions.open(library_session());
+    let pin = || Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Dark, token: ColorToken::SurfacePanel, color: Rgba::rgb(70, 70, 70) };
+    session.edit(SessionEdit::set(pin(), "Panel color")).unwrap();
+    let key = session.key();
+    let jobs = ManualJobs::new();
+    let start = Instant::now();
+    drafts.tick(start, &sessions, &jobs);
+    drafts.tick(start + INTERVAL, &sessions, &jobs);
+    assert_eq!(jobs.run_all(), 1, "the dirty draft is written");
+    let undo = |sessions: &mut Sessions| {
+        let session = sessions.get_mut(key.clone()).unwrap();
+        assert!(session.step(craft_behavior::edit_history::Step::Undo) && !session.is_dirty(), "the draft is back to its base");
+    };
+    undo(&mut sessions);
+    probe.fail_next_discard();
+    drafts.tick(start + INTERVAL, &sessions, &jobs);
+    assert_eq!(probe.records().len(), 1, "the removal failed");
+    sessions.get_mut(key.clone()).unwrap().edit(SessionEdit::set(pin(), "Panel color")).unwrap();
+    drafts.tick(start + INTERVAL, &sessions, &jobs);
+    undo(&mut sessions);
+    drafts.tick(start + INTERVAL, &sessions, &jobs);
+    drafts.tick(start + INTERVAL * 2, &sessions, &jobs);
+    assert_eq!(probe.records(), Vec::new(), "the record is gone");
+}
+
+/// A flush whose write fails while a write job of the draft is queued leaves the draft to the timer: the replaced job
+/// writes nothing, and the next interval writes the draft.
+#[trial]
+fn a_draft_whose_flush_failed_is_written_at_the_next_interval() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = Arc::new(FailingFiles::default());
+    let mut drafts = Drafts::in_settings(dir.path(), Arc::clone(&files) as Arc<dyn SettingsFiles>).unwrap();
+    let mut sessions = Sessions::default();
+    let session = sessions.open(library_session());
+    let pin = Edit::SetPin { slot: PinSlot::theme(), mode: Mode::Dark, token: ColorToken::SurfacePanel, color: Rgba::rgb(70, 70, 70) };
+    session.edit(SessionEdit::set(pin, "Panel color")).unwrap();
+    let edited = (***session.draft()).clone();
+    let jobs = ManualJobs::new();
+    let start = Instant::now();
+    drafts.tick(start, &sessions, &jobs);
+    drafts.tick(start + INTERVAL, &sessions, &jobs);
+    assert_eq!(jobs.waiting(), 1, "the dirty draft's write is queued");
+    files.failing.store(true, Ordering::SeqCst);
+    drafts.flush(&sessions);
+    assert!(drafts.take_note().is_some_and(|note| note.contains("the storage is full")), "the failed write is reported");
+    files.failing.store(false, Ordering::SeqCst);
+    assert_eq!(jobs.run_all(), 1, "the replaced job runs and writes nothing");
+    drafts.tick(start + INTERVAL * 2, &sessions, &jobs);
+    assert_eq!(jobs.run_all(), 1, "the draft is written again");
+    let restored = Drafts::in_settings(dir.path(), Arc::new(DiskFiles)).unwrap().restore(&NoPickFiles::default());
+    assert_eq!(restored.len(), 1, "the draft has a record");
+    assert_eq!(***restored[0].draft(), edited, "the draft");
 }
 
 /// A library theme and a theme file of the same id keep separate records in the settings store, and the next run

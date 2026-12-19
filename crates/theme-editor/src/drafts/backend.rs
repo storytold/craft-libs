@@ -60,16 +60,13 @@ impl Backend {
         }
     }
 
-    /// Removes the record of document `doc`.
-    pub(super) fn discard(&self, doc: u64) {
+    /// Removes the record of document `doc`. After an error the record is still the document's, so another call removes
+    /// it.
+    pub(super) fn discard(&self, doc: u64) -> Result<(), String> {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
-            Backend::Recovery(store) => {
-                let _ = store.discard(doc);
-            }
-            Backend::Settings(settings) => {
-                let _ = settings.discard(doc);
-            }
+            Backend::Recovery(store) => store.discard(doc).map_err(|error| error.to_string()),
+            Backend::Settings(settings) => settings.discard(doc),
             #[cfg(feature = "testing")]
             Backend::Probe(probe) => probe.discard(doc),
         }

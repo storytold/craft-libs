@@ -53,13 +53,15 @@ struct State {
     hold: Option<Receiver<()>>,
     /// How many held writes are waiting.
     held: usize,
+    /// Whether the next removal fails.
+    fail_discard: bool,
 }
 
 impl Probe {
     /// An empty store, and the events it reports.
     pub fn new() -> (Arc<Probe>, Receiver<ProbeEvent>) {
         let (sender, events) = channel();
-        let state = State { records: BTreeMap::new(), hold: None, held: 0 };
+        let state = State { records: BTreeMap::new(), hold: None, held: 0, fail_discard: false };
         (Arc::new(Probe { state: Mutex::new(state), events: Mutex::new(Some(sender)) }), events)
     }
 
@@ -69,6 +71,11 @@ impl Probe {
         let (release, hold) = channel();
         self.state().hold = Some(hold);
         release
+    }
+
+    /// Makes the next removal fail: the record stays, and no [`ProbeEvent::Discarded`] is reported.
+    pub fn fail_next_discard(&self) {
+        self.state().fail_discard = true;
     }
 
     /// Stops reporting: the receiver of the events gets the events reported so far, then the end of the channel.
@@ -106,9 +113,16 @@ impl Probe {
         state.records.insert(doc, revision);
     }
 
-    pub(super) fn discard(&self, doc: u64) {
-        self.state().records.remove(&doc);
+    pub(super) fn discard(&self, doc: u64) -> Result<(), String> {
+        {
+            let mut state = self.state();
+            if std::mem::take(&mut state.fail_discard) {
+                return Err("the probe failed the removal".to_owned());
+            }
+            state.records.remove(&doc);
+        }
         self.report(ProbeEvent::Discarded { doc });
+        Ok(())
     }
 
     pub(super) fn waiting(&self, doc: u64) {
