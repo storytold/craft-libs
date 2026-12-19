@@ -52,13 +52,12 @@ impl Backend {
         }
     }
 
-    /// Removes the record of document `doc`.
-    pub(super) fn discard(&self, doc: u64) {
+    /// Removes the record of document `doc`. After an error the record is still the document's, so another call removes
+    /// it.
+    pub(super) fn discard(&self, doc: u64) -> Result<(), String> {
         match self {
             #[cfg(not(target_arch = "wasm32"))]
-            Backend::Recovery(store) => {
-                let _ = store.discard(doc);
-            }
+            Backend::Recovery(store) => store.discard(doc).map_err(|error| error.to_string()),
             Backend::Settings(settings) => settings.discard(doc),
             #[cfg(feature = "testing")]
             Backend::Probe(probe) => probe.discard(doc),
@@ -124,7 +123,9 @@ impl Backend {
             (Backend::Recovery(store), Origin::Recovery(entry)) => {
                 let _ = store.remove(entry);
             }
-            (Backend::Settings(settings), Origin::Settings(key)) => settings.remove(key),
+            (Backend::Settings(settings), Origin::Settings(key)) => {
+                let _ = settings.remove(key);
+            }
             #[cfg(feature = "testing")]
             (Backend::Probe(_), _) => {}
             #[cfg(not(target_arch = "wasm32"))]
@@ -199,20 +200,25 @@ impl SettingsBox {
         Ok(())
     }
 
-    fn discard(&self, doc: u64) {
-        let Some(key) = lock(&self.keys).remove(&doc) else { return };
-        let mut owners = lock(&self.owners);
-        if owners.get(&key).is_some_and(|&owner| owner != doc) {
-            return;
+    /// Removes the record of `doc`; the key and its owner are forgotten only once the record is gone, so a removal that
+    /// failed can be made again.
+    fn discard(&self, doc: u64) -> Result<(), String> {
+        let Some(key) = lock(&self.keys).get(&doc).cloned() else { return Ok(()) };
+        {
+            let mut owners = lock(&self.owners);
+            if owners.get(&key).is_none_or(|&owner| owner == doc) {
+                self.remove(&key)?;
+                owners.remove(&key);
+            }
         }
-        owners.remove(&key);
-        self.remove(&key);
+        lock(&self.keys).remove(&doc);
+        Ok(())
     }
 
-    fn remove(&self, key: &str) {
-        let _ = self.change(|draft_box| {
+    fn remove(&self, key: &str) -> Result<(), String> {
+        self.change(|draft_box| {
             draft_box.records.remove(key);
-        });
+        })
     }
 
     fn leftovers(&self) -> Vec<Leftover> {
