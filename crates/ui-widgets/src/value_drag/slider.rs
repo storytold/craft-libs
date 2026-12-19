@@ -51,6 +51,10 @@ pub struct SliderStyle {
     ring: ThumbRing,
     /// The size of the drawn thumb.
     thumb: Vec2,
+    /// How far the thumb reaches past the slider's room at each end of its travel.
+    overhang: f32,
+    /// How far a lying track is drawn over the middle of its row, where the letters beside it have their middle.
+    lift: f32,
     /// The thickness of a colour channel's band, the track face over a triangle pointer: `size.ramp.bar`.
     band: f32,
     /// The length a slider asks for along its axis.
@@ -229,8 +233,18 @@ pub enum KnobLook {
     /// The theme's knob surface.
     #[default]
     Solid,
-    /// A hollow ring: the panel's fill inside an outline in the normal ink.
+    /// A hollow ring: the panel's fill inside an outline in the normal ink, on a track with square ends, which the ring
+    /// reaches a hair past. Under the pointer the outline takes the accent, with no halo round it.
     Ring,
+    /// [`Ring`](KnobLook::Ring) at the solid knob's size, in the middle of its row, that keeps its ink under the
+    /// pointer: a settings popup's sliders.
+    SmallRing,
+}
+
+impl KnobLook {
+    const fn hollow(self) -> bool {
+        matches!(self, KnobLook::Ring | KnobLook::SmallRing)
+    }
 }
 
 /// The shape of a slider's thumb.
@@ -407,6 +421,8 @@ impl<'a> Slider<'a> {
     /// The track in `rect` for a thumb of `style`, less the room of the mark labels.
     fn along(&self, rect: Rect, style: &SliderStyle, flow: Flow) -> Along {
         let (thumb, across) = self.thumb_extent(style);
+        let reach = if self.axis == Axis::X { Vec2::new(style.overhang, 0.0) } else { Vec2::new(0.0, style.overhang) };
+        let rect = rect.expand2(reach);
         Along { area: self.active_marks().area(rect, &style.track, self.axis, flow.is_rtl()), flow, thumb, across, axis: self.axis }
     }
 
@@ -453,6 +469,11 @@ impl Component for Slider<'_> {
     type Style = SliderStyle;
     type Output = EditResponse<f64>;
 
+    /// A hollow knob ([`KnobLook`]) reaches over the ends of the track.
+    fn paint_outset(tokens: &crate::style::UiTokens) -> f32 {
+        tokens.stroke.thin
+    }
+
     fn style(cx: &StyleCx<'_>, key: SliderStyleKey) -> SliderStyle {
         let control = cx.control();
         let length = if key.short { cx.tokens.size.length.short } else { cx.tokens.size.length.track };
@@ -465,9 +486,25 @@ impl Component for Slider<'_> {
             (track::knob(cx, KnobShape::Tab), track::tab_size(cx, key.axis), KnobShape::Tab)
         } else {
             let shape = cx.tokens.shape.knob;
-            let knob = if cx.env::<KnobLook>() == KnobLook::Ring { track::ring(cx) } else { track::knob(cx, shape) };
-            (knob, track::knob_size(cx, key.axis), shape)
+            let size = track::knob_size(cx, key.axis);
+            match cx.env::<KnobLook>() {
+                // A ring is hollow, so it takes a little more room than a solid knob to read as one
+                KnobLook::Ring => (track::ring(cx, cx.tokens.color.accent.indicator), size + Vec2::splat(cx.tokens.stroke.thin), shape),
+                KnobLook::SmallRing => (track::ring(cx, cx.tokens.color.text.normal), size, shape),
+                KnobLook::Solid => (track::knob(cx, shape), size, shape),
+            }
         };
+        let hair = cx.tokens.stroke.thin;
+        let (overhang, lift) = match cx.env::<KnobLook>() {
+            KnobLook::Solid => (0.0, 0.0),
+            KnobLook::Ring => (hair / 2.0, hair / 2.0),
+            KnobLook::SmallRing => (hair, 0.0),
+        };
+        let mut groove = cx.track();
+        if cx.env::<KnobLook>().hollow() {
+            groove = track::fine(cx);
+            groove.radius = egui::CornerRadius::ZERO;
+        }
         let mut cap = knob.clone();
         cap.off.pressed.fill = cx.color(cx.tokens.color.accent.indicator).egui();
         SliderStyle {
@@ -477,12 +514,14 @@ impl Component for Slider<'_> {
                 .least_width(control.height),
             focus: cx.focus_look(),
             mark_text: track::mark_text(cx),
-            track: if cx.env::<KnobLook>() == KnobLook::Ring { track::fine(cx) } else { cx.track() },
+            track: groove,
             space: MarkSpace::new(cx),
             knob,
             shape,
-            ring: ThumbRing::new(cx),
+            ring: if key.thumb == SliderThumb::Round && cx.env::<KnobLook>().hollow() { ThumbRing::none(cx) } else { ThumbRing::new(cx) },
             thumb,
+            overhang,
+            lift,
             band: cx.tokens.size.ramp.bar,
             length,
             trim: cx.color(cx.tokens.color.status.warn.text),
@@ -816,7 +855,8 @@ impl Component for Slider<'_> {
         let style = cx.style;
         let flow = cx.flow;
         let scale = self.track_scale();
-        let along = self.along(cx.rect, style, flow);
+        let lift = if self.axis == Axis::X { style.lift } else { 0.0 };
+        let along = self.along(cx.rect.translate(Vec2::new(0.0, -lift)), style, flow);
         let value = cx.value().copied();
         let faced = match &self.track_face {
             Some(face) => {

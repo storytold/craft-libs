@@ -85,10 +85,58 @@ pub struct SliderFieldStyle {
     metrics: Metrics,
     /// The gap between the number field and the slider on one line.
     inline_gap: f32,
+    /// The least gap before a flush value in the room its scope sets ([`SliderValueRoom`]); `None` beside another value.
+    flush_gap: Option<f32>,
+    /// The most height the slider under its caption takes, where the look limits it.
+    under: Option<f32>,
     /// The height of the caption line.
     row: f32,
     /// The width of a stacked row with no more room offered: the same for every row, so a column of rows lines up.
     width: f32,
+    /// The least width an inline slider asks for beside a flush value, so a narrow row keeps its label beside it.
+    least: Option<f32>,
+}
+
+impl SliderFieldStyle {
+    /// What an inline row keeps at its end for a number field `field` wide and the gap before it, in a scope of `room`
+    fn value_side(&self, field: f32, room: SliderValueRoom) -> f32 {
+        match (room.0, self.flush_gap) {
+            (Some(room), Some(gap)) => (field + gap).max(room),
+            _ => field + self.inline_gap,
+        }
+    }
+}
+
+/// How near a stacked [`SliderField`]'s slider stands to its caption. An app sets it for the panels that want it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum StackedSliderLook {
+    /// The slider takes a control's height under the caption.
+    #[default]
+    Regular,
+    /// The slider takes little more than its knob's height: a settings popup's rows.
+    Close,
+}
+
+/// The room every inline [`SliderField`] leaves at its row's end for a flush value and the air before it, in points, so
+/// the sliders of a panel end at one place whatever their values' widths. A value too wide for it takes the room it
+/// needs. An app sets it for a panel of flush values ([`NumberLook::flush`](crate::text::NumberLook)); unset, each value
+/// keeps its own width and the standard gap.
+#[derive(Clone, Copy, Debug, Default, PartialEq, crate::contract::MemoProps)]
+pub struct SliderValueRoom(Option<f32>);
+
+impl SliderValueRoom {
+    /// A room of `points`; a negative or non-finite one is none.
+    pub fn points(points: f32) -> Self {
+        SliderValueRoom(Some(if points.is_finite() { points.max(0.0) } else { 0.0 }))
+    }
+}
+
+impl crate::runtime::env::EnvValue for SliderValueRoom {
+    fn root() -> Self {
+        SliderValueRoom::default()
+    }
 }
 
 /// A caption and number field over a full-width slider, on one value. A drag on the slider, a step key, typing in the field or a
@@ -739,13 +787,22 @@ impl Component for SliderField<'_> {
     type Style = SliderFieldStyle;
     type Output = SliderFieldOutput;
 
+    /// As its [`Slider`]: the knob may reach over the ends of the track.
+    fn paint_outset(tokens: &crate::style::UiTokens) -> f32 {
+        tokens.stroke.thin
+    }
+
     fn style(cx: &StyleCx<'_>, _: SliderFieldStyleKey) -> SliderFieldStyle {
         let control = cx.control();
+        let flush = cx.env::<crate::text::NumberLook>().flush();
         SliderFieldStyle {
             metrics: Metrics::new().gap(control.gap),
             inline_gap: cx.tokens.space.gap.section,
+            flush_gap: flush.then_some(cx.tokens.space.gap.tight),
+            under: (cx.env::<StackedSliderLook>() == StackedSliderLook::Close).then_some(cx.tokens.size.icon.sm + cx.tokens.space.gap.tight),
             row: control.height,
             width: control.field,
+            least: flush.then_some(cx.tokens.size.length.short / 2.0),
         }
     }
 
@@ -776,8 +833,12 @@ impl Component for SliderField<'_> {
         // The field is measured at its ideal under any proposal (a label after the control measures it at its least),
         // so every measure records the size `paint` gives it.
         self.field_size = field;
+        let slider = match self.layout {
+            SliderFieldLayout::Inline => Vec2::new(cx.style.least.map_or(slider.x, |least| slider.x.min(least)), slider.y),
+            SliderFieldLayout::Stacked => Vec2::new(slider.x, cx.style.under.map_or(slider.y, |under| slider.y.min(under))),
+        };
         match self.layout {
-            SliderFieldLayout::Inline => Vec2::new(slider.x + cx.style.inline_gap + field.x, slider.y.max(field.y)),
+            SliderFieldLayout::Inline => Vec2::new(slider.x + cx.style.value_side(field.x, cx.env.get()), slider.y.max(field.y)),
             SliderFieldLayout::Stacked => {
                 // At its least the line holds the caption and the number field, over a slider at its least. Offered
                 // less room than its usual width (a popover sized narrower than its rows), it takes that room down to
@@ -830,7 +891,7 @@ impl Component for SliderField<'_> {
             // The field takes the width its own measure gives: a number cell, or its widest value and unit when
             // content-sized, which in a column group are the group's widest. So every row of the column ends its slider
             // at one place.
-            SliderFieldLayout::Inline => arrange(cx.rect.size(), cx.style.inline_gap, self.field_size),
+            SliderFieldLayout::Inline => arrange(cx.rect.size(), cx.style.value_side(self.field_size.x, cx.env.get()), self.field_size),
             SliderFieldLayout::Stacked => stack(cx.rect.size(), cx.style.metrics.gap, cx.style.row),
         };
         let flow = Flow::new(cx.rect, cx.env.direction().is_rtl());
@@ -962,9 +1023,9 @@ fn shown_of(shown: Option<&f64>) -> Mixed<f64> {
 /// The slider's and the number field's rects in a room of `size`, in logical coordinates from the start edge: the
 /// field at the end, the slider in the room before it. The field keeps its own height on the line's top, where the
 /// slider's track runs, so a slider with captioned marks under its track does not stretch the field over them.
-fn arrange(size: Vec2, gap: f32, field_size: Vec2) -> (Rect, Rect) {
+fn arrange(size: Vec2, value_side: f32, field_size: Vec2) -> (Rect, Rect) {
     let field = field_size.x.min(size.x);
-    let track = (size.x - field - gap).max(0.0);
+    let track = (size.x - value_side).max(0.0);
     let height = if field_size.y > 0.0 { field_size.y.min(size.y) } else { size.y };
     (Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(track, size.y)), Rect::from_min_size(pos2(size.x - field, 0.0), Vec2::new(field, height)))
 }
