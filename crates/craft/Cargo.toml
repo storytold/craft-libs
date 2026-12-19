@@ -1015,6 +1015,7 @@ theme-automation-mcp = ["theme-automation", "craft-theme-automation/mcp"]
 
 theme-editor = ["dep:craft-theme-editor"]
 theme-editor-drafts = ["theme-editor", "craft-theme-editor/drafts"]
+theme-editor-testing = ["theme-editor", "craft-theme-editor/testing"]
 
 theme-store = ["dep:craft-theme-store"]
 
