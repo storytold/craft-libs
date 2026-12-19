@@ -1,0 +1,116 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use craft_print::ui::{HostedPrint, PrintCorner, PrintLayout, PrintResize, PrintSheet, State};
+use craft_ui::dialog::DialogHost;
+use craft_ui::patterns::form_dialogs::DialogFields;
+use craft_ui::testing::{Fixture, pointer, trial};
+use egui::load::SizedTexture;
+use egui::{CursorIcon, Key, Modifiers, Rect, vec2};
+
+const IMAGE: Rect = Rect::from_min_max(egui::Pos2::new(72.0, 72.0), egui::Pos2::new(272.0, 372.0));
+
+const HANDLES: [(PrintCorner, &str, CursorIcon); 4] = [
+    (PrintCorner::TopLeft, "Resize from top left", CursorIcon::ResizeNwSe),
+    (PrintCorner::TopRight, "Resize from top right", CursorIcon::ResizeNeSw),
+    (PrintCorner::BottomRight, "Resize from bottom right", CursorIcon::ResizeNwSe),
+    (PrintCorner::BottomLeft, "Resize from bottom left", CursorIcon::ResizeNeSw),
+];
+
+struct Preview {
+    fixture: Fixture,
+    image: Rc<Cell<Rect>>,
+    proposals: Rc<RefCell<Vec<PrintResize>>>,
+    moves: Rc<Cell<usize>>,
+}
+
+fn preview(enabled: bool, initial: Rect) -> Preview {
+    let image = Rc::new(Cell::new(initial));
+    let proposals = Rc::new(RefCell::new(Vec::new()));
+    let moves = Rc::new(Cell::new(0));
+    let (shown, record, record_moves) = (image.clone(), proposals.clone(), moves.clone());
+    let mut host = DialogHost::new();
+    host.open(HostedPrint::new(State::default(), DialogFields::default(), vec![]).layout(PrintLayout::Panes));
+    let mut fixture = Fixture::new(move |ui| {
+        let texture = SizedTexture::new(egui::TextureId::default(), vec2(10.0, 10.0));
+        let sheet = PrintSheet::new(vec2(612.0, 792.0), shown.get(), texture, "Image size".into()).resize_handles(enabled);
+        if let Some(dialog) = host.get_mut::<HostedPrint>() {
+            dialog.set_sheet(sheet);
+        }
+        host.run(ui);
+        if let Some(dialog) = host.get_mut::<HostedPrint>() {
+            record.borrow_mut().extend(dialog.take_resizes());
+            record_moves.set(record_moves.get() + dialog.take_moves().into_iter().count());
+        }
+    });
+    fixture.room(vec2(1400.0, 1000.0)).settle();
+    Preview { fixture, image, proposals, moves }
+}
+
+#[trial]
+fn the_opt_in_handles_are_named_and_use_the_diagonal_cursor() {
+    for (enabled, image, visible) in [(false, IMAGE, false), (true, Rect::ZERO, false), (true, IMAGE, true)] {
+        let mut p = preview(enabled, image);
+        for (_, name, cursor) in HANDLES {
+            let handle = p.fixture.by_label(name);
+            assert_eq!(handle.is_some(), visible, "visibility of {name}");
+            if let Some(handle) = handle {
+                p.fixture.frame(vec![pointer::moved(handle.center())]).settle();
+                assert_eq!(p.fixture.cursor_icon(), cursor, "cursor over {name}");
+            }
+        }
+        if visible {
+            let artwork = p.fixture.by_label("Image box").unwrap().center();
+            p.fixture.frame(vec![pointer::moved(artwork)]).settle();
+            assert_eq!(p.fixture.cursor_icon(), CursorIcon::Move);
+        }
+    }
+}
+
+#[trial]
+fn a_resize_keeps_its_initial_anchor_through_feedback_and_off_paper_release() {
+    let mut p = preview(true, IMAGE);
+    let box_on_screen = p.fixture.by_label("Image box").unwrap().rect;
+    let scale = box_on_screen.width() / IMAGE.width();
+    let corner = p.fixture.by_label("Resize from bottom right").unwrap();
+    let from = corner.center();
+    p.fixture.click(&corner).settle();
+    assert!(p.proposals.borrow().is_empty(), "a click only focuses the handle");
+
+    let delta = vec2(50.0, 20.0);
+    p.fixture.drag_hold_at(from, delta);
+    let first = *p.proposals.borrow().last().expect("handle drag reports a proposal");
+    assert!(!first.finished);
+    assert_eq!(first.corner, PrintCorner::BottomRight);
+    assert_eq!(first.corner.anchor(first.image), IMAGE.min);
+    assert!((first.delta - delta / scale).length() < 0.1);
+
+    // Simulate the host repainting the proposed larger image with its opposite corner fixed.
+    p.image.set(Rect::from_min_size(IMAGE.min, IMAGE.size() * 1.5));
+    let off_paper = vec2(500.0, 800.0);
+    p.fixture.frame(vec![pointer::moved(from + off_paper)]);
+    p.fixture.release_at(from + off_paper);
+    let final_proposal = *p.proposals.borrow().last().expect("release reports the last displacement");
+    assert!(final_proposal.finished);
+    assert_eq!(final_proposal.image, IMAGE);
+    assert!((final_proposal.delta - off_paper / scale).length() < 0.1);
+    assert_eq!(p.moves.get(), 0, "a resize never also moves the whole image");
+}
+
+#[trial]
+fn a_focused_corner_supports_proportional_keyboard_steps() {
+    let mut p = preview(true, IMAGE);
+    let corner = p.fixture.by_label("Resize from top left").unwrap();
+    p.fixture.click(&corner).settle();
+    assert!(p.fixture.focused().is_some(), "the handle can take keyboard focus");
+    p.fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let step = *p.proposals.borrow().last().expect("the arrow grows the image around the other corner");
+    assert!(step.finished);
+    assert_eq!(step.corner, PrintCorner::TopLeft);
+    assert_eq!(step.corner.anchor(step.image), IMAGE.max);
+    assert!(step.delta.x < 0.0 && step.delta.y < 0.0, "the selected corner moves away from the anchor");
+
+    p.fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    let step = *p.proposals.borrow().last().unwrap();
+    assert!(step.delta.x > 0.0 && step.delta.y > 0.0, "the selected corner moves back toward the anchor");
+}
