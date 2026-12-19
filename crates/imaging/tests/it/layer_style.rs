@@ -43,6 +43,10 @@ fn host(draft: LayerStyleDraft, specs: Vec<EffectSpec>) -> Host {
 }
 
 fn rig_of(host: Host) -> (Fixture, Rc<RefCell<Host>>) {
+    rig_of_modes(host, Vec::new())
+}
+
+fn rig_of_modes(host: Host, modes: Vec<craft_ui::contract::Entry<String>>) -> (Fixture, Rc<RefCell<Host>>) {
     let host = Rc::new(RefCell::new(host));
     let shown = host.clone();
     let rows = |_: &(), _: &_| {
@@ -56,10 +60,11 @@ fn rig_of(host: Host) -> (Fixture, Rc<RefCell<Host>>) {
     let mut fixture = Fixture::new(move |ui| {
         let mut guard = shown.borrow_mut();
         let host = &mut *guard;
-        let out = LayerStyleDialog::new("Layer Style", &host.draft, &host.channels).specs(&host.specs).style_presets(&presets).show(ui);
+        let out =
+            LayerStyleDialog::new("Layer Style", &host.draft, &host.channels).specs(&host.specs).blend_modes(&modes).style_presets(&presets).show(ui);
         out.apply_view(&mut host.draft);
         for event in out.edit {
-            if let Some(value) = event.value() {
+            if let Some(value) = event.landed() {
                 host.draft.style = value.clone();
             }
             host.edits.push(event);
@@ -262,6 +267,139 @@ fn the_selected_stroke_plus_inserts_an_independent_copy_above_its_source() {
     assert_eq!(host.draft.page, LayerStylePage::Effect(copy_id));
     host.draft.set_param(copy_id, "size", StyleValue::Number(7.0));
     assert_eq!(host.draft.style.effect(blue.id), Some(&blue));
+}
+
+#[trial]
+fn an_inline_check_shares_the_select_row_and_edits_independently() {
+    let overlay = instance(1, EffectKind::GradientOverlay, true);
+    let id = overlay.id;
+    let mut draft = LayerStyleDraft::new(LayerStyle { effects: vec![overlay], ..LayerStyle::default() });
+    draft.page = LayerStylePage::Effect(id);
+    let mut spec = EffectSpec::photoshop(EffectKind::GradientOverlay);
+    let blend_index = spec.fields.iter().position(|field| field.key == "blend").expect("the Blend Mode field");
+    spec.fields.insert(blend_index + 1, EffectField { key: "dither".into(), label: "Dither".into(), kind: FieldKind::InlineCheck });
+    spec.defaults.set("dither", StyleValue::Bool(false));
+
+    let (mut fixture, host) = rig_of(host(draft, vec![spec]));
+    let blend = one(&fixture, Role::COMBO_BOX, "Blend Mode");
+    let dither = one(&fixture, Role::CHECK_BOX, "Dither");
+    assert!(blend.rect.right() <= dither.rect.left(), "Dither follows Blend Mode horizontally");
+    assert!(blend.rect.y_range().contains(dither.center().y), "Dither shares the Blend Mode row");
+    assert_eq!(fixture.tree().toggled_of(dither.node), Some(Mixed::Same(false)));
+    assert!(host.borrow().edits.is_empty(), "drawing the default emits no edit");
+
+    fixture.click(&dither);
+    {
+        let host = host.borrow();
+        let params = &host.draft.style.effect(id).unwrap().params;
+        assert_eq!(params.bool("dither"), Some(true));
+        assert_eq!(params.get("blend"), None);
+        assert!(matches!(host.edits.as_slice(), [EditEvent::Set { .. }]));
+    }
+
+    focus(&mut fixture, &dither);
+    fixture.key(Key::Space, Modifiers::NONE);
+    assert_eq!(host.borrow().draft.style.effect(id).unwrap().params.bool("dither"), Some(false));
+}
+
+/// A preview that reveals an inline check must leave the select's open list and focus intact.
+#[trial]
+fn a_blend_preview_keeps_its_list_when_an_inline_check_appears() {
+    let overlay = instance(1, EffectKind::GradientOverlay, true);
+    let mut draft = LayerStyleDraft::new(LayerStyle { effects: vec![overlay], ..LayerStyle::default() });
+    draft.page = LayerStylePage::Effect(EffectId(1));
+    let mut spec = spec(EffectKind::GradientOverlay);
+    spec.fields = vec![
+        EffectField { key: "blend".into(), label: "Blend Mode".into(), kind: FieldKind::Blend },
+        EffectField { key: "dither".into(), label: "Dither".into(), kind: FieldKind::InlineCheck },
+    ];
+    spec.defaults.set("blend", StyleValue::Text("Normal".into()));
+    spec.defaults.set("dither", StyleValue::Bool(false));
+    spec = spec.show_when("dither", "blend", vec![StyleValue::Text("Multiply".into())]);
+    let modes = ["Normal", "Multiply"].map(|mode| craft_ui::contract::Entry::new(mode.to_owned(), mode.to_owned())).to_vec();
+    let (mut fixture, host) = rig_of_modes(host(draft, vec![spec]), modes);
+    assert!(named(&fixture, Role::CHECK_BOX, "Dither").is_empty());
+
+    let blend = one(&fixture, Role::COMBO_BOX, "Blend Mode");
+    fixture.click(&blend).settle();
+    fixture.key(Key::ArrowDown, Modifiers::NONE).settle();
+    assert!(named(&fixture, Role::CHECK_BOX, "Dither").len() == 1, "the preview reveals Dither");
+    assert!(!named(&fixture, Role::LIST_BOX_OPTION, "Multiply").is_empty(), "the list remains open during preview");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert!(named(&fixture, Role::CHECK_BOX, "Dither").is_empty(), "Escape restores the original visibility");
+    assert!(named(&fixture, Role::LIST_BOX_OPTION, "Multiply").is_empty(), "Escape closes the list");
+
+    let blend = one(&fixture, Role::COMBO_BOX, "Blend Mode");
+    fixture.click(&blend).settle();
+    let multiply = one(&fixture, Role::LIST_BOX_OPTION, "Multiply");
+    fixture.click(&multiply).settle();
+    let dither = one(&fixture, Role::CHECK_BOX, "Dither");
+    fixture.click(&dither).settle();
+    assert_eq!(host.borrow().draft.style.effect(EffectId(1)).unwrap().params.bool("dither"), Some(true));
+    focus(&mut fixture, &dither);
+    fixture.key(Key::Space, Modifiers::NONE);
+    assert_eq!(host.borrow().draft.style.effect(EffectId(1)).unwrap().params.bool("dither"), Some(false));
+}
+
+/// A room narrower than the Blend Mode and Dither row the page shows in [`ROOM`], wide enough for either alone.
+const NARROW: Vec2 = Vec2::new(450.0, 1400.0);
+
+/// When the page cannot hold a select and its inline check side by side, the check wraps below the select, whole, and
+/// still takes clicks and the keyboard, editing only itself.
+#[trial]
+fn an_inline_check_wraps_below_its_select_in_a_narrow_page() {
+    let rig = |room: Vec2| {
+        let overlay = instance(1, EffectKind::GradientOverlay, true);
+        let mut draft = LayerStyleDraft::new(LayerStyle { effects: vec![overlay], ..LayerStyle::default() });
+        draft.page = LayerStylePage::Effect(EffectId(1));
+        let mut spec = spec(EffectKind::GradientOverlay);
+        spec.fields = vec![
+            EffectField { key: "blend".into(), label: "Blend Mode".into(), kind: FieldKind::Blend },
+            EffectField { key: "dither".into(), label: "Dither".into(), kind: FieldKind::InlineCheck },
+        ];
+        spec.defaults.set("blend", StyleValue::Text("Normal".into()));
+        spec.defaults.set("dither", StyleValue::Bool(false));
+        let modes = ["Normal", "Multiply"].map(|mode| craft_ui::contract::Entry::new(mode.to_owned(), mode.to_owned())).to_vec();
+        let (mut fixture, host) = rig_of_modes(host(draft, vec![spec]), modes);
+        fixture.room(room).settle();
+        (fixture, host)
+    };
+
+    let (wide, _) = rig(ROOM);
+    let wide_blend = one(&wide, Role::COMBO_BOX, "Blend Mode");
+    let wide_dither = one(&wide, Role::CHECK_BOX, "Dither");
+    assert!(wide_blend.rect.y_range().contains(wide_dither.center().y), "in the wide room Dither shares the Blend Mode row");
+    let wide_label = painted_after(&wide, &wide_dither, "Dither").expect("Dither's label is painted after its box");
+    let pair = wide_label.right() - one(&wide, Role::GROUP, "Gradient Overlay").rect.left();
+
+    let (mut fixture, host) = rig(NARROW);
+    let page = one(&fixture, Role::GROUP, "Gradient Overlay").rect;
+    assert!(pair > page.width(), "the narrow page cannot hold the pair's row: {pair} in {page:?}");
+    let blend = one(&fixture, Role::COMBO_BOX, "Blend Mode");
+    assert!(blend.rect.width() >= wide_blend.rect.width() - 0.5 && page.contains_rect(blend.rect), "Blend Mode fits alone: {blend:?} in {page:?}");
+    let dither = one(&fixture, Role::CHECK_BOX, "Dither");
+    let label = painted_after(&fixture, &dither, "Dither").expect("Dither's label is painted whole after its box");
+    assert!(dither.rect.top() >= blend.rect.bottom(), "Dither wraps below Blend Mode: {dither:?} under {blend:?}");
+    assert!(page.contains_rect(dither.rect.union(label)), "Dither fits alone: {dither:?} and {label:?} in {page:?}");
+    assert!(host.borrow().edits.is_empty(), "drawing the default emits no edit");
+
+    fixture.click(&dither);
+    {
+        let host = host.borrow();
+        let params = &host.draft.style.effect(EffectId(1)).unwrap().params;
+        assert_eq!(params.bool("dither"), Some(true), "a click on the wrapped Dither checks it");
+        assert_eq!(params.get("blend"), None, "the click leaves Blend Mode alone");
+        assert!(matches!(host.edits.as_slice(), [EditEvent::Set { .. }]), "the click is one edit: {:?}", host.edits);
+    }
+
+    focus(&mut fixture, &blend);
+    fixture.key(Key::Tab, Modifiers::NONE);
+    assert!(fixture.focused_stop().is_some_and(|(id, _)| NodeKey::of(id) == dither.node), "Tab from Blend Mode reaches the wrapped Dither");
+    fixture.key(Key::Space, Modifiers::NONE);
+    let host = host.borrow();
+    let params = &host.draft.style.effect(EffectId(1)).unwrap().params;
+    assert_eq!(params.bool("dither"), Some(false), "Space toggles the wrapped Dither");
+    assert_eq!(params.get("blend"), None, "the key leaves Blend Mode alone");
 }
 
 fn size_spec(kind: EffectKind) -> EffectSpec {
