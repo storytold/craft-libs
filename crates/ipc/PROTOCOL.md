@@ -228,6 +228,38 @@ contracts. `engine.commands` now also lists plugin commands and carries a `schem
 5. Errors: header `{"req","error":"..."}` with `payload_len` 0.
 All integers little endian. Tickets expire when the control connection closes.
 
+### Optional shared Vulkan buffers
+
+`surface::vulkan` defines control payloads for peers that already support a trusted native
+import. It adds no session methods and leaves the bulk protocol unchanged.
+Use bulk frames when native sharing is unavailable. Each direction of an authenticated
+link uses a separate allocation, fresh UUID slot and two logical completion counters starting at zero.
+OS handles, pixels and memory addresses never travel in these payloads.
+
+- `vulkan.bind.v1` carries `slot` and `buffer`. Compare the declaration with the locally
+  verified buffer before accepting it. The nonzero Vulkan `device_uuid` is an array of 16 bytes.
+  Both `width` and `height` are 1 through 16384. Format `linear_rgba32f_premul` stores linear
+  RGB (sRGB primaries, D65) with premultiplied alpha, four little-endian floats per pixel,
+  top row first at offset zero, exactly `width * height * 16` bytes without row padding.
+- `vulkan.ready.v1` carries `slot`, `generation` and `key`. Generation starts at one, advances
+  by one per write and never wraps. The key contains unsigned 64-bit `request` and `revision`
+  and a signed 64-bit `tick` in 1/254016000000 seconds. The writer queues its signal first.
+- `vulkan.done.v1` echoes all three fields after the reader queues the wait, optional read
+  and release signal for that generation. A superseded key skips only the read. The writer
+  requires both the exact reply and a locally observed matching reader completion before
+  reuse. Retire the slot on submission, transport or device failure.
+
+The host owns synchronization and queue-family transfers. It may map both logical
+counters onto one native Vulkan timeline per slot. For logical generation `g`, signal
+ready at `2*g - 1` and done at `2*g`. Pass `native_value / 2` (integer division) to
+`reclaim` after querying the local timeline. A ready signal alone leaves the previous
+generation complete. Keep `g` on the wire and limit it to `u64::MAX / 2` so both signals fit.
+
+The tests in
+`vulkan` exercise layout, device matching, bidirectional
+isolation, stale keys and delayed releases with simulated resources and timeline values.
+Native import and GPU completion require separate host-side verification.
+
 ## 7. Error codes (in `error` objects for new methods)
 
 `{"code": "<snake_case>", "message": "<human text>", "data": {...}}`. Codes: `auth_required`,
