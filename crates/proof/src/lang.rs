@@ -80,6 +80,8 @@ pub enum ProofLang {
     /// ([`crate::hi`]). Hyphenation breaks between aksharas ([`crate::indic`]), or follows a `hi`
     /// pack's patterns.
     Hi,
+    /// Hebrew (`he`, `he-IL`, `iw`, `iw-IL`): installed Hunspell he_IL dictionary.
+    He,
     /// German (`de`, `de-DE`, `de-AT`…; `de-CH` and `de-LI` are [`ProofLang::Pack`] `de-ch`, with
     /// their own dictionary and these patterns): hyphenation by the German patterns (reformed
     /// spelling), and spelling when a German Hunspell dictionary or `de` pack is found. No grammar
@@ -100,7 +102,7 @@ pub enum ProofLang {
 
 impl ProofLang {
     /// Every language with a spelling dictionary, in display order.
-    pub const PROOFED: [ProofLang; 18] = [
+    pub const PROOFED: [ProofLang; 19] = [
         ProofLang::En,
         ProofLang::EnGb,
         ProofLang::EnAu,
@@ -119,6 +121,7 @@ impl ProofLang {
         ProofLang::EsUy,
         ProofLang::Gu,
         ProofLang::Hi,
+        ProofLang::He,
     ];
 
     /// The proofing language of a BCP 47 tag (`pl-PL`, `en_GB`, `PL`…). The primary subtag
@@ -133,6 +136,8 @@ impl ProofLang {
         let primary = tag.split(['-', '_', '.', '@']).next().unwrap_or("");
         if primary.eq_ignore_ascii_case("en") || primary.eq_ignore_ascii_case("eng") {
             ProofLang::english(tag)
+        } else if primary.eq_ignore_ascii_case("he") || primary.eq_ignore_ascii_case("heb") || primary.eq_ignore_ascii_case("iw") {
+            ProofLang::He
         } else if primary.eq_ignore_ascii_case("pl") || primary.eq_ignore_ascii_case("pol") {
             ProofLang::Pl
         } else if primary.eq_ignore_ascii_case("bg") || primary.eq_ignore_ascii_case("bul") {
@@ -247,6 +252,7 @@ impl ProofLang {
             ProofLang::Hi => "hi",
             ProofLang::Es | ProofLang::EsMx | ProofLang::Es419 | ProofLang::EsUy => "es",
             ProofLang::De => "de",
+            ProofLang::He => "he",
             ProofLang::Other => "",
         }
     }
