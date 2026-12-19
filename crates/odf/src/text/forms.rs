@@ -406,22 +406,37 @@ pub(in crate::text) fn form_xml(c: &ContentControl, text: &str, id: &str, n: usi
 }
 
 /// The `office:forms` holding the controls `xml` (empty when there are none).
-pub(in crate::text) fn forms_xml(xml: &[String], hidden: &[String], radio_forms: &HashMap<String, u32>) -> String {
+pub(in crate::text) fn forms_xml(
+    xml: &[String],
+    hidden: &[String],
+    radio_forms: &HashMap<String, u32>,
+    taken: &std::collections::BTreeSet<String>,
+) -> String {
     if xml.is_empty() && hidden.is_empty() {
         return String::new();
     }
-    // Hidden controls, each with an id of its own.
+    // Hidden controls, each with an id of its own, none of them an id a kept control already has.
+    let mut next = 0usize;
     let hidden: String = hidden
         .iter()
-        .enumerate()
-        .filter_map(|(i, h)| {
+        .filter_map(|h| {
             let end = h.find(|ch: char| ch.is_whitespace() || ch == '>')?;
+            while taken.contains(&format!("hidden{next}")) {
+                next += 1;
+            }
+            let i = next;
+            next += 1;
             Some(format!("{} xml:id=\"hidden{i}\" form:id=\"hidden{i}\"{}", h.get(..end)?, h.get(end..)?))
         })
         .collect();
     let mut forms = std::collections::BTreeMap::<u32, String>::new();
     for (i, control) in xml.iter().enumerate() {
-        let form = radio_forms.get(&format!("control{}", i + 1)).copied().unwrap_or(0);
+        // By the control's own id: ids skip the ones the file's kept controls have.
+        let id = control
+            .split_once(" form:id=\"")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map_or_else(|| format!("control{}", i + 1), |(id, _)| id.to_string());
+        let form = radio_forms.get(&id).copied().unwrap_or(0);
         forms.entry(form).or_default().push_str(control);
     }
     if !hidden.is_empty() {
