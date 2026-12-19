@@ -4,6 +4,30 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-odf, craft-flow: a list bullet keeps its font
+
+- An ODT bullet level's own `style:text-properties` (`fo:font-family`, or `style:font-name` through the font face
+  declarations) give its bullet's font. A symbol font's bullet keeps that font: Wingdings' U+F0E0 arrow and U+F0FC check
+  mark and Symbol's U+F0B7 bullet were given Segoe UI Symbol and drawn as round bullets (storytold/wordcraft#11174).
+- `craft_flow::Label` has a `font` (`FontName`, a name of at most 32 bytes kept inline so labels stay `Copy`), set with
+  `with_font`/`set_font`. Read from a document, a bullet level's label carries its font; the ODT writer writes it on the
+  level, with `style:font-charset="x-symbol"` for a symbol font's character (U+F000–U+F0FF).
+- craft-odf writes a font family quoted as LibreOffice reads it, without escapes (`'ACME, Symbols'`, and
+  `"O'Brien Sans"` for a name with an apostrophe), and reads a font family list as LibreOffice 26.8 does: the list
+  ends at a comma outside quotes (either quote opens one, only the same quote closes it), a family in a pair of the
+  same quotes is the text between them, and a backslash or any other quote is part of the name (`'O'Brien Sans'`, as
+  LibreOffice writes it, and `'A'B"C,D'`). A font face's family (`svg:font-family`) is read so once: a style naming
+  the face by `style:font-name` gets its whole name. A font named with a comma kept only its part before the comma
+  after a save and reopen, and one named with an apostrophe lost it (bullet, run, script and default fonts alike).
+- Known limit: a font name with a comma, an apostrophe and a double quote may come back from an ODT save as another
+  name. The font family list has no escape LibreOffice reads, and some such names (`A, B', C", D`) have a comma
+  outside quotes however they are written, so LibreOffice too reads them cut short; craft-odf writes them in
+  apostrophes, as LibreOffice does. Every other name comes back whole (`Label::font` says so too).
+- Breaking: `craft_flow::Label` gains the public `font` field, so a struct literal or an exhaustive destructuring
+  pattern of it needs the field. Affected apps: none. No app builds or exhaustively matches a `Label` (checked: a
+  code search of the organization's repositories and WordCraft's main branch); in craft-libs only craft-odf builds
+  one, updated here.
+
 ### craft-ui-contract: a live room in a memoized view
 
 - `contract::LiveRoom` lets a memoized view leave a room in its flow for content that changes in nearly every pass,

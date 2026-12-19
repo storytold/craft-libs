@@ -1,7 +1,7 @@
 //! Style properties written for text and paragraphs (ODF 1.3 §17.6, §17.8): character
 //! formatting, scripts and languages, spacing, tab stops, alignment and borders.
 
-use super::{Align, Border, BorderStyle, Borders, Fmt, Kind, LineSpacing, Rgb, model, pt, x};
+use super::{Align, Border, BorderStyle, Borders, Fmt, Kind, LineSpacing, Rgb, model, pt, quoted_family};
 
 /// `style:text-properties` attributes for what only [`Fmt::extra`] holds (underline and strike
 /// are written with the rest); `size` is the text's size, which a raised position is a share of.
@@ -130,10 +130,10 @@ pub(in crate::text) fn is_script(subtag: &str) -> bool {
 pub(in crate::text) fn script_attrs(x: &craft_wordmodel::props::CharProps) -> String {
     let mut p = String::new();
     if let Some(f) = x.font_ea.as_deref() {
-        p.push_str(&format!(" style:font-family-asian=\"'{}'\"", crate::text::writer::x(&f.replace('\'', ""))));
+        p.push_str(&format!(" style:font-family-asian=\"{}\"", quoted_family(f)));
     }
     if let Some(f) = x.font_cs.as_deref() {
-        p.push_str(&format!(" style:font-family-complex=\"'{}'\"", crate::text::writer::x(&f.replace('\'', ""))));
+        p.push_str(&format!(" style:font-family-complex=\"{}\"", quoted_family(f)));
     }
     if let Some(s) = x.size_cs.filter(|s| s.is_finite()) {
         p.push_str(&format!(" style:font-size-complex=\"{}\"", pt(s)));
@@ -252,7 +252,7 @@ pub(in crate::text) fn text_props(f: &Fmt) -> String {
     if f.code {
         p.push_str(&format!(" fo:font-family=\"'{}'\" style:font-family-generic=\"modern\" style:font-pitch=\"fixed\"", model::MONO_FONT));
     } else if let Some(fam) = &f.font {
-        p.push_str(&format!(" fo:font-family=\"'{}'\"", x(&fam.replace('\'', ""))));
+        p.push_str(&format!(" fo:font-family=\"{}\"", quoted_family(fam)));
     }
     p
 }

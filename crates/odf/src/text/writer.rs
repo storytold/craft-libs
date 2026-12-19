@@ -64,6 +64,25 @@ pub(super) fn x(s: &str) -> String {
     o
 }
 
+/// `name` as one family of a font family list (`fo:font-family`, `svg:font-family`: XSL 1.1
+/// §7.9.2), ready for an attribute value and escaped for XML ([`x`]), in the first form that
+/// LibreOffice, and so [`super::styles::first_family`], reads back as the whole name: in quotes
+/// it has none of (apostrophes, or double quotes for a name with an apostrophe: valid CSS too,
+/// for other readers), in the other quotes, or bare. A name without a comma, or without an
+/// apostrophe or a double quote, always has one. A name with all three may have none (`A, B',
+/// C", D`: each form has a comma outside quotes, and LibreOffice reads no escape); it is written
+/// in apostrophes, as LibreOffice writes it, and reads back cut short at that comma, as in
+/// LibreOffice.
+pub(super) fn quoted_family(name: &str) -> String {
+    let quotes = if name.contains('\'') { ["\"", "'", ""] } else { ["'", "\"", ""] };
+    let reads_back = |q: &str| super::styles::first_family(&format!("{q}{name}{q}")) == (name.to_string(), "");
+    match quotes.into_iter().find(|q| reads_back(q)) {
+        Some("\"") => format!("&quot;{}&quot;", x(name)),
+        Some("") => x(name),
+        _ => format!("'{}'", x(name)),
+    }
+}
+
 pub(super) const NS: &str = concat!(
     "xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" ",
     "xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" ",
@@ -1187,9 +1206,16 @@ impl Writer {
                 } else {
                     let own = out.label.and_then(|lb| lb.bullet()).map(|c| c.to_string());
                     let ch = own.as_deref().unwrap_or_else(|| ["•", "◦", "▪"].get(l % 3).copied().unwrap_or("•"));
+                    // The bullet's own font: a symbol font's character is its glyph only in that
+                    // font, which says so with its character set (`style:font-charset`).
+                    let font = out.label.and_then(|lb| lb.font).map_or(String::new(), |f| {
+                        let symbol = own.as_deref().and_then(|c| c.chars().next()).is_some_and(|c| ('\u{F000}'..='\u{F0FF}').contains(&c));
+                        let charset = if symbol { " style:font-charset=\"x-symbol\"" } else { "" };
+                        format!("<style:text-properties fo:font-family=\"{}\"{charset}/>", quoted_family(f.as_str()))
+                    });
                     let ch = x(ch);
                     s.push_str(&format!(
-                        "<text:list-level-style-bullet text:level=\"{lv}\" text:bullet-char=\"{ch}\">{props}</text:list-level-style-bullet>"
+                        "<text:list-level-style-bullet text:level=\"{lv}\" text:bullet-char=\"{ch}\">{props}{font}</text:list-level-style-bullet>"
                     ));
                 }
             }

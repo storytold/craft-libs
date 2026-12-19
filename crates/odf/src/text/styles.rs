@@ -130,9 +130,8 @@ fn underline_kind(a: &Attrs) -> Underline {
 /// attributes), into `x`.
 fn script_properties(a: &Attrs, x: &mut craft_wordmodel::props::CharProps, faces: &HashMap<String, String>) {
     let family = |fam: &str, name: &str| {
-        let v = get(a, fam).or_else(|| get(a, name).map(|n| faces.get(n).map_or(n, String::as_str)))?;
-        let v = v.split(',').next().unwrap_or("").trim().trim_matches(['\'', '"']);
-        (!v.is_empty() && v.len() <= model::MAX_FONT_NAME).then(|| v.to_string())
+        let v = named_family(a, fam, name, faces)?;
+        (!v.is_empty() && v.len() <= model::MAX_FONT_NAME).then_some(v)
     };
     if let Some(f) = family("style:font-family-asian", "style:font-name-asian") {
         x.font_ea = Some(f);
@@ -874,16 +873,68 @@ pub(super) fn column_sep(a: &Attrs) -> bool {
     get(a, "style:style") != Some("none")
 }
 
-/// The font family `a` names: `fo:font-family`, else the family of the font face `style:font-name`
-/// names (ODF 1.3 §20.194, §16.23), else that name itself.
-fn family_of<'a>(a: &'a Attrs, faces: &'a HashMap<String, String>) -> Option<&'a str> {
-    get(a, "fo:font-family").or_else(|| get(a, "style:font-name").map(|n| faces.get(n).map_or(n, String::as_str)))
+/// The font family `a` names: the first family of its `fo:font-family` list, else the family of
+/// the font face `style:font-name` names (ODF 1.3 §20.194, §16.23), else that name itself.
+fn family_of(a: &Attrs, faces: &HashMap<String, String>) -> Option<String> {
+    named_family(a, "fo:font-family", "style:font-name", faces)
+}
+
+/// The font family `a` names in its font family list `list` (its first family), else in its font
+/// face name `face`: that face's family, already one whole name (`Styles::faces` holds each
+/// face's first family, so it is not read as a list again), else the name itself.
+fn named_family(a: &Attrs, list: &str, face: &str, faces: &HashMap<String, String>) -> Option<String> {
+    match get(a, list) {
+        Some(list) => Some(first_family(list).0),
+        None => get(a, face).map(|n| faces.get(n).map_or(n, String::as_str).trim().to_string()),
+    }
+}
+
+/// A bullet level's own `style:text-properties` (in `text:list-level-style-bullet`), in `list`'s
+/// level `at`: the first family it names is its bullet's font.
+fn level_font(list: &mut Option<(String, Vec<ListLevel>)>, at: Option<usize>, a: &Attrs, faces: &HashMap<String, String>) {
+    let label = list.as_mut().zip(at).and_then(|((_, v), i)| v.get_mut(i)).and_then(|slot| slot.label.as_mut());
+    if let Some(label) = label.filter(|l| l.format == NumFormat::Bullet) {
+        label.set_font(family_of(a, faces).as_deref());
+    }
+}
+
+/// The first family of a font family list (`fo:font-family`, `svg:font-family`: XSL 1.1 §7.9.2),
+/// and the rest of the list after its comma, read as LibreOffice 26.8 reads it, so a file shows
+/// the font there and here alike: the list ends at the first comma outside quotes, where either
+/// quote opens and only the same quote closes, wherever it stands (no comma outside quotes: the
+/// whole list is one family); the family, without the space around it, is the text between its
+/// quotes when it starts and ends with the same quote, else itself, quotes and all. A quote has
+/// no escape (LibreOffice keeps `'O\'Brien'` as `O\'Brien` and `'\41 BC'` as `\41 BC`): a
+/// backslash is a character of the name. So `'O'Brien Sans'`, as LibreOffice writes it, is
+/// `O'Brien Sans`, `'A'B"C,D'` is `A'B"C,D` (the double quote holds the comma), and in
+/// `'O'Neil Sans', 'Other, Font'` the second family's comma ends the first. A name with no form
+/// that reads back whole: [`super::writer::quoted_family`].
+pub(super) fn first_family(list: &str) -> (String, &str) {
+    let mut open = None;
+    let comma = list.char_indices().find(|&(_, c)| {
+        match (c, open) {
+            ('\'' | '"', None) => open = Some(c),
+            (c, Some(q)) if c == q => open = None,
+            (',', None) => return true,
+            _ => {}
+        }
+        false
+    });
+    let (first, rest) = match comma {
+        Some((i, _)) => (list.get(..i).unwrap_or(""), list.get(i + 1..).unwrap_or("")),
+        None => (list, ""),
+    };
+    let first = first.trim();
+    let name = match first.chars().next() {
+        Some(q @ ('\'' | '"')) if first.len() > 1 && first.ends_with(q) => first.get(1..first.len() - 1).unwrap_or(""),
+        _ => first,
+    };
+    (name.to_string(), rest)
 }
 
 fn default_font(a: &Attrs, faces: &HashMap<String, String>) -> Option<String> {
     let family = family_of(a, faces)?;
-    let family = family.split(',').next().unwrap_or("").trim().trim_matches(['\'', '"']);
-    (!family.is_empty() && !model::is_mono(family)).then(|| family.to_string())
+    (!family.is_empty() && !model::is_mono(&family)).then_some(family)
 }
 
 fn text_properties(a: &Attrs, style: &mut StyleInfo, faces: &HashMap<String, String>) {
@@ -948,7 +999,6 @@ fn text_properties(a: &Attrs, style: &mut StyleInfo, faces: &HashMap<String, Str
         style.relative_size = get(a, "style:font-size-rel").and_then(length).filter(|size| size.is_finite());
     }
     if let Some(family) = family_of(a, faces) {
-        let family = family.split(',').next().unwrap_or("").trim().trim_matches(['\'', '"']).to_string();
         // A monospaced font keeps its name (it is not "code" here, which would be Courier New).
         if !family.is_empty() {
             fmt.font = model::kept_font(&family);
@@ -1068,8 +1118,8 @@ pub(super) fn num_format(f: &str) -> NumFormat {
 /// A level's `style:list-level-properties` (its label's alignment, `fo:text-align`) or
 /// `style:list-level-label-alignment` (its indent, `fo:margin-left`, and the label's hanging,
 /// `fo:text-indent`), ODF 1.3 §17.19–17.20, into `slot`'s label.
-fn level_position(slot: &mut ListLevel, local: &str, a: &Attrs) {
-    let Some(label) = slot.label.as_mut() else { return };
+fn level_position(slot: Option<&mut ListLevel>, local: &str, a: &Attrs) {
+    let Some(label) = slot.and_then(|s| s.label.as_mut()) else { return };
     if local == "list-level-properties" {
         label.align = match get(a, "fo:text-align").map(str::trim) {
             Some("end" | "right") => Some(Align::Right),
@@ -1103,6 +1153,7 @@ fn list_level(local: &str, a: &Attrs) -> ListLevel {
                 indent: None,
                 hanging: None,
                 align: None,
+                font: None,
             };
             ListLevel { ordered, label: ordered.then_some(label), start }
         }
@@ -1243,6 +1294,8 @@ impl Styles {
                         self.default_tab = Some(d.clamp(1.0, MAX_LEN));
                     }
                 }
+                // In a list level (never inside a style:style): its bullet's font.
+                "text-properties" if level_at.is_some() => level_font(&mut list, level_at, &a, &self.faces),
                 "text-properties" => {
                     if let Some((_, s)) = &mut cur {
                         text_properties(&a, s, &self.faces);
@@ -1254,9 +1307,9 @@ impl Styles {
                 name if cur.as_mut().is_some_and(|(_, s)| style_child(name, &q, &a, s)) => {}
                 "font-face" if q.starts_with("style:") && self.faces.len() < MAX_FACES => {
                     if let (Some(n), Some(f)) = (get(&a, "style:name"), get(&a, "svg:font-family")) {
-                        let family = f.split(',').next().unwrap_or("").trim().trim_matches(['\'', '"']);
+                        let (family, _) = first_family(f);
                         if !family.is_empty() && family.len() <= model::MAX_FONT_NAME {
-                            self.faces.insert(n.to_string(), family.to_string());
+                            self.faces.insert(n.to_string(), family);
                         }
                     }
                 }
@@ -1280,14 +1333,12 @@ impl Styles {
                         level_at = Some(lv - 1);
                     }
                 }
-                "list-level-properties" | "list-level-label-alignment" => {
+                name @ ("list-level-properties" | "list-level-label-alignment") => {
                     let slot = match (&mut list, level_at) {
                         (Some((_, v)), Some(i)) => v.get_mut(i),
                         _ => self.outline.as_mut().zip(outline_at).and_then(|(o, i)| o.get_mut(i)),
                     };
-                    if let Some(slot) = slot {
-                        level_position(slot, local(&q), &a);
-                    }
+                    level_position(slot, name, &a);
                 }
                 _ => {}
             },
