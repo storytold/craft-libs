@@ -2434,7 +2434,8 @@ fn pass_hold_on(ctx: &Context, up: &Held, mods: craft_keymap::Mods) {
     with(ctx, |board| {
         if let Some(held) = board.held.iter_mut().rev().find(|held| held.target == up.target && held.command == up.command) {
             held.followed = true;
-            held.runs = runs;
+            // A key pressed and let go during a drag has no answer of its own: the one before it keeps what the drag keeps.
+            held.runs = runs.or(held.runs);
         }
     });
 }
