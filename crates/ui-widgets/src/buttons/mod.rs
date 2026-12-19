@@ -90,6 +90,14 @@ pub enum ControlPlace {
     CallToAction,
     /// A start page's New and Open.
     PageAction,
+    /// New on a desktop Home page.
+    HomeAction,
+    /// Open on a desktop Home page.
+    HomeOpen,
+    /// Home and Learn links on a desktop Home page.
+    HomeNavigation,
+    /// Community links on a desktop Home page.
+    HomeCommunity,
     /// Over document pictures, with flat controls that reveal their surface on interaction.
     OverPicture,
     /// In a rack of dense rows, as a mixer strip's effect and send slots: a button is a caption line and

@@ -27,7 +27,7 @@ use crate::runtime::env::{AgeStyle, Env, Label, Overrides, with_env};
 use crate::sections::{HeaderStrength, Section};
 use crate::style::{Corners, DataColor, StyleCx, SurfaceKind, SurroundLook, TypeRole, rgba_color};
 use crate::tile_grid::{CaptionPlace, CardText, ColumnRule, GridZoom, Tile, TileGrid, TileMark};
-use craft_behavior::{DisplayOrder, IconId, ItemSource, Proposal, SelectionChange, keyed};
+use craft_behavior::{Cursor, CursorIcon as BehaviorCursorIcon, CursorPriority, DisplayOrder, IconId, ItemSource, Proposal, SelectionChange, keyed};
 use craft_theme::variant::{CustomVariant, Emphasis, RadiusStep, Tone, VariantLook};
 use craft_theme::{PageSizes, Rgba, Tokens, Variant};
 use egui::{CornerRadius, Rect, Response, Ui, UiBuilder, Vec2, pos2, vec2};
@@ -56,8 +56,10 @@ const HOME_DROP_ICON: f32 = 34.0;
 // design: allow[literal-size/vec2](the desktop Home page's outer margins are larger than any spacing token)
 const HOME_DESKTOP_INSET: Vec2 = vec2(36.0, 54.0);
 const HOME_DROP_LOOK: CustomVariant = CustomVariant::new::<ButtonStyleKey>("craft_ui.home-drop", home_drop_look);
-/// New and Open on the desktop Home page: the control radius, not the pill of dialog buttons.
+/// The original Home New look: the control radius, not the pill of dialog buttons.
 const HOME_NEW_LOOK: CustomVariant = CustomVariant::new::<ButtonStyleKey>("craft_ui.home-new", home_new_look);
+/// The desktop Home New button's lighter hover, separate from the compact page's original New look.
+const HOME_DESKTOP_NEW_LOOK: CustomVariant = CustomVariant::new::<ButtonStyleKey>("craft_ui.home-desktop-new", home_desktop_new_look);
 const HOME_OPEN_LOOK: CustomVariant = CustomVariant::new::<ButtonStyleKey>("craft_ui.home-open", home_open_look);
 /// A row of the Home rail (Home, Learn, the community links): no edge or fill at rest, muted ink that turns normal
 /// under the pointer. The selected row keeps normal ink and an accent bar at its leading edge.
@@ -1038,14 +1040,14 @@ impl HomeLayout<'_> {
                 let stack = || Stack::new().id_salt("home-page").fill().pad(Pad::Regular).gap(gap).scroll(Scroll::vertical());
                 let mut body = |ui: &mut Ui, cx: &mut BodyCx<'_>, middle: f32| {
                     if !wide {
-                        let _ = Row::new().gap(Gap::Tight).fill_width().show(ui, |ui, _| home_new_and_open(page, ui));
+                        let _ = Row::new().gap(Gap::Tight).fill_width().show(ui, |ui, _| home_new_and_open(page, ui, false));
                     }
                     let _ = Text::new(self.title.clone()).role(TypeRole::Heading).show(ui);
                     home_divider(ui);
                     sections(ui, cx, middle, wide);
                     if !wide {
-                        home_links(ui, page, "home-nav", links, Gap::Tight);
-                        home_links(ui, page, "home-footer", self.footer_links, Gap::Tight);
+                        home_links(ui, page, "home-nav", links, Gap::Tight, false);
+                        home_links(ui, page, "home-footer", self.footer_links, Gap::Tight, false);
                     }
                 };
                 // A room with no height limit (a body measured for its content) holds the page as tall as its content,
@@ -1077,15 +1079,15 @@ impl HomeLayout<'_> {
         let stack = || Stack::new().id_salt("home-rail").pad(Pad::Regular).gap(Gap::Section);
         let top = |ui: &mut Ui| {
             let _ = Stack::new().id_salt("home-actions").gap(Gap::Stack).fill_width().show(ui, |ui, _| {
-                home_new_and_open(page, ui);
+                home_new_and_open(page, ui, true);
             });
             home_divider(ui);
-            home_links(ui, page, "home-nav", links, Gap::Section);
+            home_links(ui, page, "home-nav", links, Gap::Section, true);
         };
         let footer = |ui: &mut Ui| {
             if !self.footer_links.is_empty() {
                 home_divider(ui);
-                home_links(ui, page, "home-footer", self.footer_links, Gap::Section);
+                home_links(ui, page, "home-footer", self.footer_links, Gap::Section, true);
             }
         };
         // A short window scrolls the entire rail so the fixed footer cannot crowd the opening buttons out.
@@ -1125,10 +1127,14 @@ fn home_columns(room: Rect, rtl: bool) -> (Rect, Rect) {
     }
 }
 
-fn home_links(ui: &mut Ui, page: &Page<'_>, id: &'static str, links: &[StartLink], gap: Gap) {
+fn home_links(ui: &mut Ui, page: &Page<'_>, id: &'static str, links: &[StartLink], gap: Gap, desktop: bool) {
     if !links.is_empty() {
-        let _ =
-            Stack::new().id_salt(id).gap(gap).label(page.words.start_links.clone()).fill_width().show(ui, |ui, cx| home_link_items(ui, cx, links));
+        let _ = Stack::new()
+            .id_salt(id)
+            .gap(gap)
+            .label(page.words.start_links.clone())
+            .fill_width()
+            .show(ui, |ui, cx| home_link_items(ui, cx, links, desktop, id == "home-footer"));
     }
 }
 
@@ -1153,6 +1159,21 @@ fn home_new_look(tokens: &Tokens) -> VariantLook {
     Variant::PRIMARY.resolve(tokens).radius(RadiusStep::Control)
 }
 
+fn home_desktop_new_look(tokens: &Tokens) -> VariantLook {
+    let mut look = home_new_look(tokens);
+    let base = look.fill.rest.to_oklch();
+    let candidate = craft_theme::Oklch { l: (base.l + 0.03).min(1.0), ..base }.to_rgba();
+    let (standard, high) =
+        (craft_theme::text_contrast_min(craft_theme::Contrast::Standard), craft_theme::text_contrast_min(craft_theme::Contrast::High));
+    let minimum = if craft_theme::contrast_ratio(look.text.rest, look.fill.rest) >= high { high } else { standard };
+    let hover_text = craft_theme::ensure_contrast(look.text.hover, candidate, minimum);
+    if craft_theme::contrast_ratio(hover_text, candidate) >= minimum {
+        look.fill.hover = candidate;
+        look.text.hover = hover_text;
+    }
+    look
+}
+
 fn home_open_look(tokens: &Tokens) -> VariantLook {
     home_drop_look(tokens)
 }
@@ -1168,17 +1189,54 @@ fn home_row_selected_look(tokens: &Tokens) -> VariantLook {
     Variant::GHOST.resolve(tokens).radius(RadiusStep::Control)
 }
 
-/// New and Open on the desktop Home page, filling the rail (or the narrow page's row).
-fn home_new_and_open(page: &Page<'_>, ui: &mut Ui) {
+/// New and Open on the desktop Home rail or the compact Home page's row.
+fn home_new_and_open(page: &Page<'_>, ui: &mut Ui, desktop: bool) {
     if page.offers_new {
-        let new = Button::new(page.new_label()).id_salt("new").variant(Variant::Custom(HOME_NEW_LOOK)).sizing(Sizing::FillWidth);
-        if clicked(&new.show(ui)) {
+        let new_look = if desktop { HOME_DESKTOP_NEW_LOOK } else { HOME_NEW_LOOK };
+        let new = Button::new(page.new_label()).id_salt("new").variant(Variant::Custom(new_look)).sizing(if desktop {
+            Sizing::Content
+        } else {
+            Sizing::FillWidth
+        });
+        let shown = if desktop {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(ControlPlace::HomeAction);
+                },
+                |ui| new.show(ui),
+            )
+        } else {
+            new.show(ui)
+        };
+        if desktop && shown.response.enabled() && shown.response.hovered() {
+            crate::runtime::cursor::request(ui.ctx(), Cursor::System(BehaviorCursorIcon::PointingHand), CursorPriority::Hover);
+        }
+        if clicked(&shown) {
             page.push(StartAction::New);
         }
     }
     if page.offers_open {
-        let open = Button::new(page.open_label()).id_salt("open").variant(Variant::Custom(HOME_OPEN_LOOK)).sizing(Sizing::FillWidth);
-        if clicked(&open.show(ui)) {
+        let open = Button::new(page.open_label()).id_salt("open").variant(Variant::Custom(HOME_OPEN_LOOK)).sizing(if desktop {
+            Sizing::Content
+        } else {
+            Sizing::FillWidth
+        });
+        let shown = if desktop {
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(ControlPlace::HomeOpen);
+                },
+                |ui| open.show(ui),
+            )
+        } else {
+            open.show(ui)
+        };
+        if desktop && shown.response.enabled() && shown.response.hovered() {
+            crate::runtime::cursor::request(ui.ctx(), Cursor::System(BehaviorCursorIcon::PointingHand), CursorPriority::Hover);
+        }
+        if clicked(&shown) {
             page.push(StartAction::Open);
         }
     }
@@ -1186,7 +1244,7 @@ fn home_new_and_open(page: &Page<'_>, ui: &mut Ui) {
 
 /// The rows of a Home rail group: each link is a full-width row with its icon, a URL opening in the browser (the URL
 /// is its tooltip) and a command firing as a pointer activation. A selected row has an accent bar at its leading edge.
-fn home_link_items(ui: &mut Ui, cx: &mut BodyCx<'_>, links: &[StartLink]) {
+fn home_link_items(ui: &mut Ui, cx: &mut BodyCx<'_>, links: &[StartLink], desktop: bool, community: bool) {
     for (at, link) in links.iter().enumerate() {
         let look = if link.selected { HOME_ROW_SELECTED_LOOK } else { HOME_ROW_LOOK };
         let mut button =
@@ -1197,7 +1255,21 @@ fn home_link_items(ui: &mut Ui, cx: &mut BodyCx<'_>, links: &[StartLink]) {
         if let StartLinkTarget::Url(url) = &link.target {
             button = button.tooltip(url.clone());
         }
-        let shown = button.show(ui);
+        let shown = if desktop {
+            let place = if community { ControlPlace::HomeCommunity } else { ControlPlace::HomeNavigation };
+            with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(place);
+                },
+                |ui| button.show(ui),
+            )
+        } else {
+            button.show(ui)
+        };
+        if desktop && shown.response.enabled() && shown.response.hovered() {
+            crate::runtime::cursor::request(ui.ctx(), Cursor::System(BehaviorCursorIcon::PointingHand), CursorPriority::Hover);
+        }
         if link.selected {
             home_selected_bar(ui, shown.response().rect);
         }
@@ -1240,7 +1312,11 @@ fn home_drop(page: &Page<'_>, ui: &mut Ui, hint: &Label, center: f32, wide: bool
     let left = room.center().x - width / 2.0;
     let card = Rect::from_min_max(pos2(left, top), pos2(left + width, slot.bottom()));
     let _ = Stack::new().id_salt("home-drop").show_at_taking_room(ui, slot, |ui, _| {
-        if clicked(&Button::new(hint.clone()).id_salt("drop").variant(Variant::Custom(HOME_DROP_LOOK)).show_at(ui, card)) {
+        let shown = Button::new(hint.clone()).id_salt("drop").variant(Variant::Custom(HOME_DROP_LOOK)).show_at(ui, card);
+        if wide && shown.response.enabled() && shown.response.hovered() {
+            crate::runtime::cursor::request(ui.ctx(), Cursor::System(BehaviorCursorIcon::PointingHand), CursorPriority::Hover);
+        }
+        if clicked(&shown) {
             page.push(StartAction::Open);
         }
         let tokens = &page.env.tokens;

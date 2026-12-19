@@ -1073,9 +1073,11 @@ fn the_home_rail_shows_its_links_as_rows_with_a_bar_on_the_selected_one() {
     let new = fixture.by_label("New…").expect("New").rect;
     let rows: Vec<_> =
         ["Home", "Learn", "Website", "Discord", "GitHub"].into_iter().map(|label| (label, fixture.by_label(label).expect(label).rect)).collect();
+    let rail_width = rows[0].1.width();
     for (label, row) in &rows {
-        assert!((row.width() - new.width()).abs() < 1.0, "{label} {row:?} is a row as wide as New {new:?}");
+        assert!((row.width() - rail_width).abs() < 1.0, "{label} {row:?} spans the Home rail width {rail_width}");
     }
+    assert!(rail_width > new.width(), "the full-width rail links are wider than the 130-point opening action");
     let rect = |label: &str| rows.iter().find(|(name, _)| *name == label).map(|(_, row)| *row).expect(label);
     // Upright lines at the rail's leading edge: the selected row's bar.
     let bars: Vec<_> = fixture
@@ -1093,6 +1095,56 @@ fn the_home_rail_shows_its_links_as_rows_with_a_bar_on_the_selected_one() {
     assert!(on("Home"), "the selected Home row has a bar at its leading edge: {bars:?}");
     for label in ["Learn", "Website", "Discord", "GitHub"] {
         assert!(!on(label), "{label} is not selected and has no bar: {bars:?}");
+    }
+}
+
+/// The desktop Home controls recover their compact action sizes and show a pointing hand over every enabled action.
+#[trial]
+fn desktop_home_controls_restore_sizes_and_pointing_cursor() {
+    use craft_ui::testing::pointer::moved;
+    use egui::vec2;
+
+    let (mut fixture, _) = home_screen(false);
+    fixture.room(vec2(1100.0, 700.0)).settle();
+    for (label, height) in [("New…", 32.0), ("Open…", 30.0)] {
+        let action = fixture.by_label(label).expect(label);
+        assert!((action.rect.width() - 130.0).abs() < 1.0, "{label} is 130 points wide: {:?}", action.rect);
+        assert!((action.rect.height() - height).abs() < 1.0, "{label} is {height} points high: {:?}", action.rect);
+    }
+    for (label, height) in [("Home", 32.0), ("Learn", 32.0), ("Website", 28.0), ("Discord", 28.0), ("GitHub", 28.0)] {
+        let link = fixture.by_label(label).expect(label);
+        assert!((link.rect.height() - height).abs() < 1.0, "{label} is {height} points high: {:?}", link.rect);
+    }
+    for label in ["New…", "Open…", "Home", "Learn", "Website", "Discord", "GitHub", "Drop an image"] {
+        let target = fixture.by_label(label).expect(label);
+        fixture.frame(vec![moved(target.center())]);
+        assert_eq!(fixture.cursor_icon(), egui::CursorIcon::PointingHand, "{label} is actionable under the pointer");
+    }
+}
+
+/// The desktop New hover is lighter while its label keeps AA text contrast in both default colour modes.
+#[trial]
+fn desktop_home_new_hover_lightens_with_readable_text_in_both_modes() {
+    use craft_theme::{Mode, Rgba, TypeRole, Variant};
+    use craft_ui::runtime::env::RootEnv;
+    use egui::vec2;
+
+    for mode in [Mode::Light, Mode::Dark] {
+        let (mut fixture, _) = home_screen(false);
+        fixture.root(RootEnv::default().mode(mode)).room(vec2(1100.0, 700.0)).settle();
+        let button_type = std::any::type_name::<Button<'static>>();
+        let style = fixture
+            .styles_of(button_type)
+            .into_iter()
+            .find(|seen| matches!(seen.variant, Variant::Custom(variant) if variant.id() == "craft_ui.home-desktop-new"))
+            .expect("the filled desktop New button style");
+        let surface = style.looks.surface.as_ref().expect("New has a surface");
+        let text = style.looks.texts.iter().find(|text| text.role == TypeRole::BodyStrong).expect("New uses semibold body text");
+        let base = Rgba::from(surface.fill.off.rest.egui());
+        let hover = Rgba::from(surface.fill.off.hover.egui());
+        let ink = Rgba::from(text.color.off.hover.egui());
+        assert!(craft_theme::relative_luminance(hover) > craft_theme::relative_luminance(base), "New's hover fill lightens in {mode:?}");
+        assert!(craft_theme::contrast_ratio(ink, hover) >= 4.5, "New's hover label keeps AA contrast in {mode:?}");
     }
 }
 
