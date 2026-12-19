@@ -1157,20 +1157,24 @@ mod tests {
         let k = ((samples.len() as f32 * 0.995) as usize).min(samples.len() - 1);
         assert_eq!(airlight_view(crop).to_bits(), samples[k].max(0.05).to_bits());
 
-        // Nonuniform padded view for resize_view (both horizontal-first and vertical-first branches).
-        let resized_down = crate::raster::resample::resize_view(crop, 9, 7, crate::raster::resample::Filter::Bilinear);
-        let ref_down = resample_indep(&data, w, h, 9, 7, true);
-        for (i, (&g, &want)) in resized_down.data.iter().zip(&ref_down).enumerate() {
-            assert!((g - want).abs() < 1e-5, "resize_view(9x7) mismatch at {i}: {g} vs {want}");
+        // Nonuniform padded view for resize_view: exercise both horizontal-first (9x7) and
+        // vertical-first (32x4, where 32*13 > 17*4*4) branches against the independent reference.
+        for (rw, rh) in [(9usize, 7usize), (32, 4)] {
+            let resized = crate::raster::resample::resize_view(crop, rw, rh, crate::raster::resample::Filter::Bilinear);
+            let ref_resized = resample_indep(&data, w, h, rw, rh, true);
+            assert_eq!(resized.data.len(), ref_resized.len());
+            for (i, (&g, &want)) in resized.data.iter().zip(&ref_resized).enumerate() {
+                assert!((g - want).abs() < 1e-5, "resize_view({rw}x{rh}) mismatch at {i}: {g} vs {want}");
+            }
+            assert_eq!(
+                resized.data.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                crate::raster::resample::resize(&owned, rw, rh, crate::raster::resample::Filter::Bilinear)
+                    .data
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>()
+            );
         }
-        assert_eq!(
-            resized_down.data.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-            crate::raster::resample::resize(&owned, 9, 7, crate::raster::resample::Filter::Bilinear)
-                .data
-                .iter()
-                .map(|v| v.to_bits())
-                .collect::<Vec<_>>()
-        );
 
         // Nonuniform padded view for tone_base_view: compare at sigma = 4.0 (step 1) against the
         // fully independent detail_free + guided reference, and at sigma = 7.5 against owned tone_base.
