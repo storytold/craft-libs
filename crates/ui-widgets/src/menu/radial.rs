@@ -47,8 +47,9 @@ const CAPTION_IN_CONTROLS: f32 = 1.0;
 const MARGIN_IN_CONTROLS: f32 = 1.0 / 3.0;
 /// Smallest item size the menu accepts, in control heights.
 const MIN_BUTTON_IN_CONTROLS: f32 = 2.0 / 3.0;
-/// How far the pointer must move from the open point before a release of the opening key aims at an item, in control
-/// heights.
+/// Minimum movement, in control heights, for the opening key's release to pick an item. Movement is measured from
+/// the pointer position recorded at opening, or from the bound open point if the pointer moved during the opening
+/// pass or no position was recorded. The release must also be outside the close button at the drawn center.
 const FLICK_IN_CONTROLS: f32 = 1.0 / 6.0;
 /// Largest radius, item size or control height the menu accepts; larger or non-finite values fall back.
 const MAX_SIZE: f32 = 1024.0;
@@ -286,7 +287,10 @@ impl RadialRing {
         self.control * MIN_BUTTON_IN_CONTROLS
     }
 
-    /// How far the pointer must move from the open point before a release of the opening key aims at an item.
+    /// Minimum movement in points for a pick on release of the opening key. Movement is measured from the pointer
+    /// position recorded at opening, or from the bound open point if the pointer moved during the opening pass or
+    /// no position was recorded.
+    /// The release must also be outside the close button, farther than [`Self::inner_radius`] from the drawn center.
     pub fn flick(self) -> f32 {
         self.control * FLICK_IN_CONTROLS
     }
@@ -464,9 +468,13 @@ pub struct RadialMenu<'a> {
     at: Option<Pos2>,
     /// The ring opened in this pass: it starts with the first enabled item highlighted.
     fresh: bool,
-    /// The key the ring was opened by, still held down when the ring opens. Releasing it picks the item the pointer
-    /// points at from the drawn ring's center, once the pointer has moved from where it was when the ring opened. The
-    /// ring stays open when that item is disabled, when the pointer has not moved, or when the arrows or Tab moved the
+    /// The key the ring was opened by, still held down when the ring opens. To pick on release, the pointer must move
+    /// at least [`RadialRing::flick`] from the pointer position recorded at opening. If the pointer moved during the
+    /// opening pass or no position was recorded, movement is measured from the bound open point instead.
+    /// The release must also be outside the close button, aiming at an item from the drawn center. That center can
+    /// shift away from the bound open point near an edge.
+    /// A release over the close button picks nothing and leaves the ring open unless separately dismissed. The ring
+    /// also stays open when that item is disabled, when movement is too short, or when the arrows or Tab moved the
     /// highlight before the release; Enter then picks. A key that is no longer down when the ring opens picks nothing.
     ///
     /// The key is compared with the physical key of the release, named by its position on a US layout, or with the
