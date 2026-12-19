@@ -1157,12 +1157,13 @@ fn struct_doc(spec: &StructSpec) -> Vec<u8> {
     clx.extend_from_slice(&(plc.len() as u32).to_le_bytes());
     clx.extend_from_slice(&plc);
 
-    let chpx_page_at = (TEXT_FC as usize + text.len() * 2).div_ceil(512) * 512;
-    let papx_page_at = chpx_page_at + 512;
     let mut word = vec![0u8; TEXT_FC as usize];
     for piece in &all {
         word.extend_from_slice(&piece_bytes(piece));
     }
+    // The formatting pages follow every story's bytes, so no story is cut short.
+    let chpx_page_at = word.len().div_ceil(512) * 512;
+    let papx_page_at = chpx_page_at + 512;
     word.resize(chpx_page_at, 0);
     word.extend_from_slice(&chpx_fkp(&spec.chpx_runs, ccp));
     word.extend_from_slice(&papx_fkp(&spec.papx_entries));
@@ -1957,6 +1958,9 @@ fn note_story_keeps_one_number_however_many_marks() {
         .collect();
     assert_eq!(refs.len(), 1, "reference objects in the note");
     assert_eq!(refs.first(), Some(id), "the note's number refers to the note");
+    // The text after all the marks is read, so every mark was walked, not a cut-short story.
+    let note_text: String = part.blocks.iter().filter_map(|b| b.as_para()).map(|p| p.text.clone()).collect();
+    assert!(note_text.contains("body"), "the note's text after the marks: {note_text:?}");
 }
 
 #[test]
