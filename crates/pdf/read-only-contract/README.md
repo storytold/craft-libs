@@ -2,8 +2,9 @@
 
 This nested workspace tests the shipping `craft-pdf/read` graph separately from the parent
 workspace, whose facade dev-dependencies include an interpreter. Its sole normal dependency is
-`craft-pdf` with defaults disabled and `read` enabled. The local syntax patch is required to
-exercise the vendored decode-limit and incremental-Flate behavior. No interpreter, rasterizer,
+`craft-pdf` with defaults disabled and `read` enabled. `craft-pdf` brings in the vendored
+`hayro-syntax` by path, so this workspace exercises the vendored decode-limit and
+incremental-Flate behavior with no patch entry. No interpreter, rasterizer,
 writer, or image codec dependency is declared here.
 
 The same three assertions run natively and under `wasm-bindgen-test`: valid Flate page opening
