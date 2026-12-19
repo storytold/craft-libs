@@ -30,8 +30,10 @@ fn time_bounds_without_options_also_runs_test_lint() {
         "#[test]\nfn t() {\n    let _ = made();\n}\n#[test]\nfn u() {\n    std::thread::sleep(WAIT);\n    made().unwrap();\n}\n",
     )
     .unwrap();
+    // CI runs the tests from an unpacked archive, where the path that Cargo compiled in does not exist.
+    let lint = craft_testkit::bin_path!("craft-design-lint");
     let run = |args: &[&str]| {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_craft-design-lint")).args(args).current_dir(&root).output().unwrap();
+        let out = std::process::Command::new(&lint).args(args).current_dir(&root).output().unwrap();
         (out.status.code(), String::from_utf8(out.stdout).unwrap())
     };
     let (ci, bounds_only, tests_only) = (run(&["time-bounds"]), run(&["time-bounds", "--root", "."]), run(&["test-lint"]));

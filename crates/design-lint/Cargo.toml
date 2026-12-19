@@ -72,6 +72,9 @@ syn = { version = "2", features = ["full", "visit", "visit-mut"] }
 toml = { version = "1.1", default-features = false, features = ["std", "parse", "serde"] }
 toml_edit = "0.25"
 
+[dev-dependencies]
+craft-testkit = { workspace = true }
+
 [lints]
 workspace = true
 
