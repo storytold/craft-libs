@@ -73,16 +73,11 @@ mod tests {
 
     #[test]
     fn detects_parent_traversal() {
-        assert!(has_traversal_component(".."));
-        assert!(has_traversal_component("../"));
-        assert!(has_traversal_component("..\\"));
-        assert!(has_traversal_component("../../etc/passwd"));
-        assert!(has_traversal_component(r"..\..\windows\system32"));
-        assert!(has_traversal_component("foo/../bar"));
-        assert!(has_traversal_component(r"foo\..\bar"));
-        assert!(has_traversal_component("foo/bar/.."));
-        assert!(has_traversal_component("foo/bar/../"));
-        assert!(has_traversal_component("a/b/../../c"));
+        let paths: Vec<&str> = include_str!("../tests/fixtures/paths/parent-traversal.txt").lines().collect();
+        assert_eq!(paths.len(), 10);
+        for path in paths {
+            assert!(has_traversal_component(path), "{path}");
+        }
     }
 
     #[test]

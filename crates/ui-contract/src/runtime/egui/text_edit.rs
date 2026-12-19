@@ -155,6 +155,9 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         font_id.size = size;
     }
     let had_focus = ui.memory(|memory| memory.has_focus(id));
+    // Tab, Shift+Tab or F6 moved the focus in this pass, to this widget's `holder` or away from every stop.
+    let keyed_to = (!had_focus && crate::runtime::focus::move_this_pass(ui.ctx()) == crate::runtime::focus::FocusMove::Keys)
+        .then(|| super::focus::holder(ui.ctx()));
     let entered = had_focus && ui.input(|input| input.key_pressed(egui::Key::Enter));
     // A masked text shows dots and a disabled one the disabled colour: neither is coloured.
     let colors = colors.filter(|_| !password && enabled);
@@ -362,6 +365,17 @@ pub(crate) fn show(ui: &mut Ui, env: &crate::runtime::env::Env, edit: Edit<'_>) 
         let text_rect = egui::Rect::from_min_size(output.galley_pos, output.galley.rect.size());
         let content = placed.union(output.response.rect).union(text_rect);
         super::widgets::note_scroll_region(ui.ctx(), rect.intersect(ui.clip_rect()), content);
+    }
+    // egui's text edit takes the focus again on the release of its click. A key that moved the focus in the pass of that
+    // release came after the press, so the focus stays where the key put it.
+    if let Some(to) = keyed_to
+        && output.response.clicked()
+        && !ui.input(|input| input.pointer.any_pressed())
+    {
+        match to {
+            Some((holder, keys)) => super::focus::focus_with_filter(ui.ctx(), holder, keys),
+            None => super::focus::surrender(ui.ctx(), id),
+        }
     }
     // The widget's key focus, whether or not the window has the system's: switching to another app is no focus move,
     // so the typing run, caret and selection carry on (egui's `Response::has_focus` is false while the window is in

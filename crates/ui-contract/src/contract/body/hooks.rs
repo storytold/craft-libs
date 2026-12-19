@@ -10,8 +10,8 @@ use super::regions::{
 };
 use super::reorder::REORDER_BAND;
 use super::scroll::{
-    ChildStarts, Glide, Jumps, STRIP_BACK, STRIP_FORWARD, ScrollState, aim_glide, follow_anchor, jump_frame, overflow_inset, past_end_room,
-    scroll_of, scroll_strip_height, strips_of, view_within,
+    ChildStarts, Glide, Jumps, STRIP_BACK, STRIP_FORWARD, ScrollState, aim_glide, follow_anchor, jump_frame, overflow_inset,
+    overflows_by_less_than_a_view, past_end_room, placed_offset, scroll_of, scroll_strip_height, strips_of, view_within,
 };
 use super::size::MeasureKey;
 use super::view::{BodyParts, ContainerMeasure, ContainerPass, ContainerView, MeasureOf, PassOf};
@@ -40,7 +40,6 @@ use crate::style::{StyleCx, SurfaceKind, band_color, scroll_bar_thickness, surfa
 use craft_behavior::layout_memory::measure_tolerance;
 use craft_behavior::{CancelRule, CursorIcon, EditEvent, KeyRole, Mixed, ReorderKeys, Roving, ScrollPos, ScrollSpan, WheelRoom, WheelTaker};
 use craft_theme::variant::Tone;
-use egui::emath::GuiRounding as _;
 use egui::layers::ShapeIdx;
 use egui::{Context, CornerRadius, Id, Pos2, Rect, Shape, Ui, UiBuilder, Vec2};
 use std::any::Any;
@@ -1295,27 +1294,44 @@ impl BodyHooks<'_> {
         // shrink the view, so no draft re-sweep is needed at all). When the overflow leaves another view (content that
         // fits), the sweep is taken back and the content runs once more at that view. Content that overflows beside the
         // vertical bar's lane by less than a view (`lane_overflows`) runs once more at the full width, and keeps that
-        // run when it fits there: wrapped text that the lane pushed onto another line shows no bar.
+        // run when it fits there: wrapped text that the lane pushed onto another line shows no bar. A body that overflowed
+        // by less than a view in the last pass asks the full width first: content that overflows there too then runs once
+        // more, beside the lane, and content that fits there runs as if it had not asked.
         if let Some(scroll) = scroll_of(&self.props) {
             let no_room_taken = scroll.has_overlay() && !scroll.has_strips();
             let assume = if no_room_taken || !scroll.vertical_on() { 0.0 } else { crate::contract::MAX_EXTENT };
+            let asks = overflows_by_less_than_a_view(at.ui.ctx(), pass.core().id, scroll, self.last_extent.1);
             (self.last_extent, self.view_moves, self.lane_overflows) = ((assume, assume), None, None);
             if no_room_taken {
                 self.sweeps(pass, at, (layer, rect), &values);
                 (self.view_moves, self.lane_overflows) = (None, None);
             } else {
                 let ctx = at.ui.ctx().clone();
+                let mut over = None;
+                if asks {
+                    self.last_extent = (0.0, 0.0);
+                    (over, _) = crate::contract::draft(
+                        &ctx,
+                        || {
+                            self.sweeps(pass, at, (layer, rect), &values);
+                            self.lane_overflows = None;
+                            self.view_moves.take()
+                        },
+                        |_| false,
+                    );
+                    self.last_extent = over.unwrap_or((assume, assume));
+                }
                 let (outcome, _) = crate::contract::draft(
                     &ctx,
                     || {
                         self.sweeps(pass, at, (layer, rect), &values);
                         (self.view_moves.take(), self.lane_overflows.take())
                     },
-                    |(moves, lane)| moves.is_none() && lane.is_none(),
+                    |(moves, lane)| moves.is_none() && (lane.is_none() || over.is_some()),
                 );
                 let overflow = match outcome {
                     (Some(extent), _) => Some(extent),
-                    (None, Some((x, _))) => {
+                    (None, Some((x, _))) if over.is_none() => {
                         // Laid out as fitting along y, the content takes the full width; when it overflows there too, it
                         // leaves the view with the lane and runs again beside it.
                         self.last_extent = (x, 0.0);
@@ -1330,7 +1346,7 @@ impl BodyHooks<'_> {
                         )
                         .0
                     }
-                    (None, None) => None,
+                    (None, _) => None,
                 };
                 if let Some(extent) = overflow {
                     self.last_extent = extent;
@@ -2265,11 +2281,7 @@ impl BodyHooks<'_> {
             Pos2::new(if rtl { shows.max.x } else { shows.max.x - inset.x }, bottom),
         );
         let (width, height) = (if scroll.horizontal_on() { big } else { seen.width() }, if scroll.vertical_on() { big } else { seen.height() });
-        // The content moves by whole physical pixels on steps of egui's UI rounding, the grids widget rects and paint
-        // are rounded to: a settled run moved with the content then replays where a run would be
-        // (`lazy::keeps_placement`).
-        let ppp = ctx.pixels_per_point();
-        let (x, y) = ((off.x as f32).round_to_pixels(ppp).round_ui(), (off.y as f32).round_to_pixels(ppp).round_ui());
+        let Vec2 { x, y } = placed_offset(off, ctx.pixels_per_point());
         let x = if scroll.horizontal_on() { x } else { 0.0 };
         let min_x = if rtl { seen.max.x - width + x } else { seen.min.x - x };
         let max = Rect::from_min_size(Pos2::new(min_x, seen.min.y - y), Vec2::new(width, height));
@@ -2325,7 +2337,7 @@ impl BodyHooks<'_> {
         // the last real run's.
         let last_start = match &placed {
             Some(placed) => {
-                let starts = ChildStarts::of(placed, shown, seen.size());
+                let starts = ChildStarts::of(placed, placed_offset(shown, ctx.pixels_per_point()), seen.size());
                 let last = starts.last();
                 self.child_starts = Some(starts);
                 last

@@ -156,6 +156,8 @@ pub(crate) struct TextState {
     /// Focus arrived on a `select_on_focus` part with a pointer press that is still down: the press keeps the caret or
     /// range the pointer makes, and its release as a plain click selects the whole text, as an address bar does.
     pub select_on_click: bool,
+    /// The character the running `AdapterIn::drag_select` went down at, kept while a long line scrolls under the drag.
+    pub drag_anchor: Option<usize>,
     /// The selection, `(caret, anchor)`, the text part had when its edit menu, or a menu bar or menu the keyboard goes
     /// back to it from, took the focus (`AdapterIn::keeps_selection`): egui collapses the selection of a widget without
     /// focus, and the menu's command acts on it once the focus is back, which reaches the widget the pass after the
@@ -275,6 +277,9 @@ pub(crate) struct AdapterIn<'a> {
     /// Where a click that brought the focus in this pass was, for a part that puts its caret there
     /// (`TextOptions::pointer_caret_on_focus`) while the press itself went to the component.
     pub caret_at: Option<Pos2>,
+    /// Where a press that can select text by a drag went down, and where the pointer is once it drags, while the press
+    /// belongs to the component: the press brought the focus, so the widget did not see it.
+    pub drag_select: Option<(Pos2, Option<Pos2>)>,
     /// A press went down on one of the component's step parts (`TextOptions::step_parts`) this pass.
     pub step_press: bool,
     pub ink: egui::Color32,
@@ -891,6 +896,30 @@ fn place_clicked_caret(ctx: &Context, widget: Id, input: &AdapterIn<'_>, shown: 
     }
 }
 
+/// Puts the caret at the character `input.drag_select` went down at, then selects from it to the one under the pointer.
+fn select_dragged(ctx: &Context, widget: Id, state: &mut TextState, input: &AdapterIn<'_>, shown: &text_edit::Shown) {
+    let Some((from, to)) = input.drag_select else {
+        state.drag_anchor = None;
+        return;
+    };
+    if !shown.focused || state.preedit.is_some() {
+        return;
+    }
+    let char_at = |at: Pos2| shown.galley.cursor_from_pos(at - shown.galley_pos).index.0;
+    if to.is_none() && state.drag_anchor.is_some() {
+        return;
+    }
+    let rect = input.rect;
+    let anchor = *state.drag_anchor.get_or_insert_with(|| char_at(from.clamp(rect.min, rect.max)));
+    // Past the field's left or right edge the drag reaches the characters that do not show.
+    let caret = to.map_or(anchor, |to| char_at(Pos2::new(to.x, to.y.clamp(rect.top(), rect.bottom()))));
+    if selection(ctx, widget) != Some((caret, anchor)) {
+        select(ctx, widget, anchor, caret);
+        // The widget painted before the pointer's character was known.
+        crate::runtime::egui::repaint::request(ctx);
+    }
+}
+
 fn restore_held_selection(state: &mut TextState, input: &AdapterIn<'_>, widget: egui::Id) {
     let ctx = input.ctx;
     if input.keeps_selection {
@@ -1157,6 +1186,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     crate::runtime::pointer::record_text_widget(ctx, widget, input.id);
     keep_focus_and_place_caret(ctx, widget, &input, &shown, focused_before && state.preedit.is_none());
     place_clicked_caret(ctx, widget, &input, &shown);
+    select_dragged(ctx, widget, state, &input, &shown);
     restore_kept_selection(ctx, widget, kept);
     // A single line keeps its caret in view through egui's own line offset; a multi-line part scrolls its text itself.
     // The caret is revealed only when it moved (against last pass's, `state.caret`), so a wheel that scrolled it out of

@@ -1,6 +1,6 @@
 //! Integration tests of craft-settings: the store over browser storage items, with the in-memory items.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::testing::MemoryItems;
@@ -27,6 +27,9 @@ impl Settings for Web {
 fn settings_in_browser_items_survive_a_reload_and_an_oversized_save() {
     let items = MemoryItems::new();
     let files = LocalStorageFiles::over(Arc::new(items.clone()), CAP);
+    // Items are keyed by the path's text, which has the platform's separators.
+    let path = PathBuf::from("/web").join("config.toml");
+    let key = path.to_string_lossy().into_owned();
     let options = || OpenOptions::<Web>::new(Location::Dir(PathBuf::from("/web"))).files(Arc::new(files.clone()));
 
     let (mut store, _) = SettingsStore::<Web>::open_with(options());
@@ -35,10 +38,10 @@ fn settings_in_browser_items_survive_a_reload_and_an_oversized_save() {
     let (mut reloaded, report) = SettingsStore::<Web>::open_with(options());
     assert!(reloaded.get().dark, "{report:?}");
     assert!(matches!(report.source, Source::File), "{report:?}");
-    assert!(items.all().contains_key("/web/config.toml"), "{:?}", items.all().keys());
+    assert!(items.all().contains_key(&key), "{:?}", items.all().keys());
 
     assert!(reloaded.update(|w| w.note = "x".repeat(CAP)));
     assert!(reloaded.flush().is_err());
-    let stored = files.read(Path::new("/web/config.toml")).unwrap().unwrap();
+    let stored = files.read(&path).unwrap().unwrap();
     assert!(stored.contains("dark = true") && !stored.contains("xxxx"), "{stored}");
 }

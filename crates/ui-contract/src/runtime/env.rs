@@ -624,6 +624,13 @@ impl Scoped {
         self.scroll_owner.is_some_and(|owner| owner.view)
     }
 
+    /// Whether a scroll owner encloses the scope and the scope's room is unbounded along y, or the innermost scroll
+    /// owner shows the scope through a view of its own. An uncapped collection here leaves its rows' scroll
+    /// to that owner.
+    pub fn in_vertical_scroll(&self) -> bool {
+        (self.scroll_owner.is_some() && self.unbounded.1) || self.in_view_body()
+    }
+
     /// The height, icon side, padding, gap and field widths of a control of `size`, with the line ratio of this scope.
     pub(crate) fn control(&self, size: craft_theme::ControlSize) -> craft_behavior::ControlMetrics {
         crate::style::control_metrics(&self.tokens, size, self.line_ratio)
