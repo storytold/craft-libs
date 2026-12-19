@@ -137,102 +137,62 @@ fn has_default_at_pixels(template: Template, at_pixels: &[AdaptiveTemplatePixel;
 
 /// Decode a bitmap using MMR coding (6.2.6).
 pub(crate) fn decode_bitmap_mmr(bitmap: &mut Bitmap, data: &[u8]) -> Result<usize> {
-    /// A decoder sink that writes decoded pixels into a `Bitmap`.
+    /// A decoder sink that writes decoded rows into a `Bitmap`.
     struct BitmapDecoder<'a> {
         bitmap: &'a mut Bitmap,
         x: u32,
         y: u32,
-        /// Precomputed start index into `bitmap.data` for the current row.
-        row_start: usize,
-        /// Accumulator for pixels emitted by `push_pixel`.
-        buf: u8,
-        /// Number of bits accumulated in `buf`.
-        buf_len: u8,
     }
 
     impl<'a> BitmapDecoder<'a> {
         fn new(bitmap: &'a mut Bitmap) -> Self {
-            Self { bitmap, x: 0, y: 0, row_start: 0, buf: 0, buf_len: 0 }
+            Self { bitmap, x: 0, y: 0 }
         }
 
+        /// Sets `count` pixels from the current position, black or white. JBIG2 stores a black
+        /// pixel as a 1 bit. Long black runs fill whole words, as the pixel callbacks this
+        /// replaced did.
         #[inline]
-        fn flush_buf(&mut self) {
-            if self.buf_len == 0 {
-                return;
+        fn push_run(&mut self, white: bool, count: u32) {
+            let end = self.x.saturating_add(count).min(self.bitmap.width);
+            if !white && self.x < end && self.y < self.bitmap.height {
+                let row = (self.y * self.bitmap.stride) as usize;
+                let first = self.x / WORD_BITS;
+                let last = (end - 1) / WORD_BITS;
+                let first_mask = Word::MAX >> (self.x % WORD_BITS);
+                let last_mask = Word::MAX << (WORD_SHIFT - (end - 1) % WORD_BITS);
+                if first == last {
+                    self.bitmap.data[row + first as usize] |= first_mask & last_mask;
+                } else {
+                    self.bitmap.data[row + first as usize] |= first_mask;
+                    self.bitmap.data[row + first as usize + 1..row + last as usize].fill(Word::MAX);
+                    self.bitmap.data[row + last as usize] |= last_mask;
+                }
             }
-
-            let start_x = self.x - self.buf_len as u32;
-            if start_x < self.bitmap.width {
-                let word_idx = (start_x / WORD_BITS) as usize;
-                let bit_in_word = start_x % WORD_BITS;
-                let shift = WORD_SHIFT - bit_in_word - (self.buf_len as u32 - 1);
-                self.bitmap.data[self.row_start + word_idx] |= (self.buf as Word) << shift;
-            }
-            self.buf = 0;
-            self.buf_len = 0;
+            self.x = end;
         }
     }
 
     impl hayro_ccitt::Decoder for BitmapDecoder<'_> {
-        #[inline]
-        fn push_pixel(&mut self, white: bool) {
-            self.buf = (self.buf << 1) | white as u8;
-            self.buf_len += 1;
-            self.x += 1;
-
-            if self.buf_len == 8 {
-                self.flush_buf();
-            }
-        }
-
-        #[inline]
-        fn push_pixel_chunk(&mut self, white: bool, chunk_count: u32) {
-            const WORD_BYTES: usize = (WORD_BITS / 8) as usize;
-            const BYTE_MASKS: [Word; WORD_BYTES] = {
-                #[allow(trivial_numeric_casts)]
-                let mut masks = [0 as Word; WORD_BYTES];
-                let mut i = 0;
-                while i < WORD_BYTES {
-                    #[allow(trivial_numeric_casts)]
-                    {
-                        masks[i] = (0xFF as Word) << ((WORD_BYTES - 1 - i) * 8);
-                    }
-                    i += 1;
+        fn push_row(&mut self, changes: &[u32]) {
+            // A row starts white; each change swaps the colour until the row's end.
+            let columns = self.bitmap.width;
+            let mut x = 0;
+            let mut white = true;
+            for &change in changes {
+                let change = change.clamp(x, columns);
+                if change > x {
+                    self.push_run(white, change - x);
+                    x = change;
                 }
-                masks
-            };
-
-            let row_start = self.row_start;
-            let end_x = (self.x + chunk_count * 8).min(self.bitmap.width);
-            let white_mask = (white as Word).wrapping_neg();
-
-            let start = (self.x / 8) as usize;
-            let end = (end_x / 8) as usize;
-            let first_full = start.div_ceil(WORD_BYTES);
-            let last_full = end / WORD_BYTES;
-
-            for b in start..(first_full * WORD_BYTES).min(end) {
-                self.bitmap.data[row_start + b / WORD_BYTES] |= BYTE_MASKS[b % WORD_BYTES] & white_mask;
+                white = !white;
             }
-
-            if last_full > first_full {
-                self.bitmap.data[row_start + first_full..row_start + last_full].fill(white_mask);
+            if x < columns {
+                self.push_run(white, columns - x);
             }
-
-            for b in (first_full.max(last_full) * WORD_BYTES)..end {
-                self.bitmap.data[row_start + b / WORD_BYTES] |= BYTE_MASKS[b % WORD_BYTES] & white_mask;
-            }
-
-            self.x = end_x;
-        }
-
-        #[inline]
-        fn next_line(&mut self) {
-            self.flush_buf();
 
             self.x = 0;
             self.y += 1;
-            self.row_start = (self.y * self.bitmap.stride) as usize;
         }
     }
 
@@ -254,11 +214,9 @@ pub(crate) fn decode_bitmap_mmr(bitmap: &mut Bitmap, data: &[u8]) -> Result<usiz
         // "Pixels decoded by the MMR decoder having the value 'black' shall be
         // treated as having the value 1. Pixels decoded by the MMR decoder
         // having the value 'white' shall be treated as having the value 0."
-        // (6.2.6)
-        //
-        // hayro-ccitt uses 1 for white, 0 for black by default, so we need to
-        // invert to match JBIG2 convention.
-        invert_black: true,
+        // (6.2.6) `push_row` names each run's colour, and `BitmapDecoder` sets a
+        // black run's bits.
+        strict: false,
     };
 
     // "An invocation of the generic region decoding procedure with MMR equal to
