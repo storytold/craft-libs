@@ -25,9 +25,10 @@ use std::sync::OnceLock;
 pub use error::ProfileError;
 pub use protocol::{
     LAUNCH_PROFILE_FLAG, NIGHTLY_V1_CONTRACT, PROFILE_ROOT_FLAG, canonical_profile_root, launch_arguments, nightly_flatpak_id, nightly_package_id,
+    version_query_arguments,
 };
 pub use startup::{BuildFlavor, Launch, Profile, StartupOptions, parse_startup};
-pub use validate::{AppProfileSpec, validate_and_prepare_root};
+pub use validate::{AppProfileSpec, PortableLayoutPolicy, validate_and_prepare_root, validate_and_prepare_root_with_policy};
 
 static CURRENT_PROFILE: OnceLock<Profile> = OnceLock::new();
 
@@ -43,12 +44,23 @@ pub fn prepare_launch(
     args: impl IntoIterator<Item = OsString>,
     options: &StartupOptions,
 ) -> Result<Launch, ProfileError> {
+    prepare_launch_with_policy(flavor, spec, &PortableLayoutPolicy::new(), args, options)
+}
+
+/// Like [`prepare_launch`], with the application's additional portable storage conventions.
+pub fn prepare_launch_with_policy(
+    flavor: BuildFlavor,
+    spec: &AppProfileSpec,
+    policy: &PortableLayoutPolicy,
+    args: impl IntoIterator<Item = OsString>,
+    options: &StartupOptions,
+) -> Result<Launch, ProfileError> {
     let mut launch = parse_startup(flavor, spec, args, options)?;
     if launch.is_version_query() {
         return Ok(launch);
     }
     if let Profile::NightlyV1(ref root) = launch.profile {
-        let canonical = validate_and_prepare_root(root, spec)?;
+        let canonical = validate_and_prepare_root_with_policy(root, spec, policy)?;
         launch.profile = Profile::NightlyV1(canonical);
     }
 
@@ -82,7 +94,9 @@ mod tests {
     use std::ffi::OsString;
     use std::fs;
 
-    use crate::{AppProfileSpec, BuildFlavor, Profile, StartupOptions, current, current_root, launch_arguments, prepare_launch};
+    use crate::{
+        AppProfileSpec, BuildFlavor, Profile, StartupOptions, current, current_root, launch_arguments, prepare_launch, version_query_arguments,
+    };
 
     #[test]
     fn prepare_launch_installs_process_wide_nightly_profile() {
@@ -101,8 +115,8 @@ mod tests {
             extra_forbidden_roots: Vec::new(),
         };
 
-        let version_args = launch_arguments(&root, &[OsString::from("--version")]);
-        let version = prepare_launch(BuildFlavor::NightlyV1, &spec, version_args, &StartupOptions::default()).expect("version query");
+        let version =
+            prepare_launch(BuildFlavor::NightlyV1, &spec, version_query_arguments(&root), &StartupOptions::default()).expect("version query");
         assert!(version.is_version_query());
         assert!(current().is_none());
         assert!(!root.exists());

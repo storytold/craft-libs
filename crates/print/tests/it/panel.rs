@@ -153,3 +153,30 @@ fn printer_picker_scrolls_long_names_without_losing_the_search_or_pdf_choice() {
     fixture.click(&pdf).idle(3);
     assert_eq!(settings.borrow().destination, Destination::File, "the PDF row is clickable with the whole fleet shown");
 }
+
+/// The two-column layout keeps the driver's page controls, and a document dialog's compact rows leave Refresh out.
+#[trial]
+fn the_columns_layout_keeps_the_page_controls_and_leaves_refresh_out_inline() {
+    use craft_print::ui::{DriverControls, PrintPanelLayout};
+    let mut settings = Settings { destination: Destination::Printer("Office".into()), ..Settings::default() };
+    let printers = vec![Printer::new("Office")];
+    let inline = Rc::new(RefCell::new(false));
+    let shown = Rc::clone(&inline);
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = PrintPanel::new(Bind::bound(&mut settings), &printers)
+            .layout(PrintPanelLayout::Columns)
+            .driver(DriverControls::Page)
+            .page(Vec2::new(612.0, 792.0))
+            .inline(*shown.borrow())
+            .show(ui);
+    });
+    fixture.room(Vec2::new(900.0, 700.0));
+    fixture.settle();
+    for label in ["Print Settings…", "Portrait", "Landscape", "Refresh"] {
+        assert!(fixture.by_label(label).is_some(), "{label} shows");
+    }
+    *inline.borrow_mut() = true;
+    fixture.settle();
+    assert!(fixture.by_label("Refresh").is_none(), "inline rows leave Refresh out");
+    assert!(fixture.by_label("Print Settings…").is_some(), "the page controls stay inline");
+}
