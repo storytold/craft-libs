@@ -30,6 +30,7 @@ pub mod convert;
 pub mod curve;
 pub mod gamut;
 mod gpu_matrix_shaper;
+mod invert;
 pub mod lab_f32;
 pub mod lut3d;
 pub mod lutfile;
