@@ -184,6 +184,193 @@ fn xmp_resolution_is_rewritten() {
     }
 }
 
+#[test]
+fn xmp_resolution_matches_tiff_namespace_uri_regardless_of_prefix() {
+    // Equivalent attribute packets using `tiff:` and an aliased `t:` prefix.
+    let canonical = concat!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+        r#"<rdf:Description xmlns:tiff="http://ns.adobe.com/tiff/1.0/" tiff:XResolution="300/1" tiff:YResolution="200/1" tiff:ResolutionUnit="2"/>"#,
+        r#"</rdf:RDF></x:xmpmeta>"#,
+    );
+    let aliased_attr = concat!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:t="http://ns.adobe.com/tiff/1.0/">"#,
+        r#"<r:Description t:XResolution="300/1" t:YResolution='200/1' t:ResolutionUnit="2"/>"#,
+        r#"</r:RDF></x:xmpmeta>"#,
+    );
+    let aliased_elem = concat!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+        r#"<rdf:Description xmlns:t="http://ns.adobe.com/tiff/1.0/">"#,
+        r#"<t:XResolution>300/1</t:XResolution><t:YResolution>200/1</t:YResolution><t:ResolutionUnit>2</t:ResolutionUnit>"#,
+        r#"</rdf:Description></rdf:RDF></x:xmpmeta>"#,
+    );
+    let default_ns_elem = concat!(
+        r#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+        r#"<XResolution xmlns="http://ns.adobe.com/tiff/1.0/">300/1</XResolution>"#,
+        r#"<YResolution xmlns="http://ns.adobe.com/tiff/1.0/">200/1</YResolution>"#,
+        r#"</rdf:Description>"#,
+    );
+    for pkt in [canonical, aliased_attr, aliased_elem, default_ns_elem] {
+        assert_eq!(xmp_resolution(pkt), Some((300.0, 200.0)), "{pkt}");
+        assert!(matches!(xmp_with_resolution(pkt, (300.0, 200.0)), Cow::Borrowed(_)), "{pkt}");
+        let rewritten = xmp_with_resolution(pkt, (150.0, 100.0));
+        assert_eq!(xmp_resolution(&rewritten), Some((150.0, 100.0)), "{rewritten}");
+    }
+
+    // Rewriting an aliased packet with centimetre units updates values and resets unit to 2 (inch).
+    let aliased_cm = concat!(
+        r#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:t="http://ns.adobe.com/tiff/1.0/" "#,
+        r#"t:XResolution="100/1" t:YResolution="100/1" t:ResolutionUnit="3" t:Make="Cam"/>"#,
+    );
+    near(xmp_resolution(aliased_cm), 254.0);
+    let updated = xmp_with_resolution(aliased_cm, (240.0, 240.0));
+    assert_eq!(
+        updated,
+        concat!(
+            r#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:t="http://ns.adobe.com/tiff/1.0/" "#,
+            r#"t:XResolution="240/1" t:YResolution="240/1" t:ResolutionUnit="2" t:Make="Cam"/>"#,
+        )
+    );
+
+    // A foreign namespace bound to `tiff:` must not impersonate the TIFF namespace, and unprefixed
+    // attributes must not inherit a default `xmlns` declaration (XML Namespaces 1.0 §6.2).
+    let foreign_tiff = concat!(
+        r#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:tiff="http://example.com/not-tiff/" "#,
+        r#"tiff:XResolution="300/1" tiff:YResolution="300/1" tiff:ResolutionUnit="2"/>"#,
+    );
+    assert_eq!(xmp_resolution(foreign_tiff), None);
+    assert!(matches!(xmp_with_resolution(foreign_tiff, (240.0, 240.0)), Cow::Borrowed(_)));
+
+    let unprefixed_attr = concat!(
+        r#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns="http://ns.adobe.com/tiff/1.0/" "#,
+        r#"XResolution="300/1" YResolution="300/1"/>"#,
+    );
+    assert_eq!(xmp_resolution(unprefixed_attr), None);
+
+    // When both a foreign `tiff:` and a real aliased TIFF prefix appear, only the real one counts.
+    let mixed = concat!(
+        r#"<?xpacket begin="\u{feff}" id="W5M0MpCehiHzreSzNTczkc9d"?>"#,
+        "\n<!-- tiff:XResolution=\"888/1\" -->\n",
+        r#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" "#,
+        r#"xmlns:tiff="http://example.com/not-tiff/" xmlns:t="http://ns.adobe.com/tiff/1.0/" "#,
+        r#"tiff:XResolution="999/1" tiff:YResolution="999/1" t:XResolution="300/1" t:YResolution="150/1" t:ResolutionUnit="2"/>"#,
+        "\n<?xpacket end=\"w\"?>",
+    );
+    assert_eq!(xmp_resolution(mixed), Some((300.0, 150.0)));
+    let mixed_out = export_xmp(mixed, Some((240.0, 120.0)));
+    assert_eq!(xmp_resolution(&mixed_out), Some((240.0, 120.0)));
+    assert!(mixed_out.contains(r#"tiff:XResolution="999/1""#), "foreign property must stay untouched: {mixed_out}");
+    assert!(mixed_out.contains(r#"<!-- tiff:XResolution="888/1" -->"#), "comment must stay untouched: {mixed_out}");
+    assert!(mixed_out.ends_with("<?xpacket end=\"w\"?>"), "xpacket trailer must stay untouched: {mixed_out}");
+}
+
+#[test]
+fn xmp_resolution_with_leading_bom_rewrites_valid_xml() {
+    let cases = [
+        (
+            concat!(
+                r#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:t="http://ns.adobe.com/tiff/1.0/">"#,
+                r#"<t:XResolution>300/1</t:XResolution><t:YResolution>200/1</t:YResolution><t:ResolutionUnit>2</t:ResolutionUnit>"#,
+                r#"</rdf:Description>"#,
+            ),
+            concat!(
+                r#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:t="http://ns.adobe.com/tiff/1.0/">"#,
+                r#"<t:XResolution>240/1</t:XResolution><t:YResolution>120/1</t:YResolution><t:ResolutionUnit>2</t:ResolutionUnit>"#,
+                r#"</rdf:Description>"#,
+            ),
+            (300.0f32, 200.0f32),
+        ),
+        (
+            concat!(
+                r#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:tiff="http://ns.adobe.com/tiff/1.0/">"#,
+                r#"<tiff:XResolution>300/1</tiff:XResolution><tiff:YResolution>200/1</tiff:YResolution><tiff:ResolutionUnit>2</tiff:ResolutionUnit>"#,
+                r#"</rdf:Description>"#,
+            ),
+            concat!(
+                r#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:tiff="http://ns.adobe.com/tiff/1.0/">"#,
+                r#"<tiff:XResolution>240/1</tiff:XResolution><tiff:YResolution>120/1</tiff:YResolution><tiff:ResolutionUnit>2</tiff:ResolutionUnit>"#,
+                r#"</rdf:Description>"#,
+            ),
+            (300.0, 200.0),
+        ),
+        (
+            concat!(
+                r#"<?xpacket begin=""#,
+                "\u{feff}",
+                r#"" id="W5M0MpCehiHzreSzNTczkc9d"?>"#,
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+                r#"<rdf:Description xmlns:t="http://ns.adobe.com/tiff/1.0/" t:XResolution="300/1" t:YResolution="200/1" t:ResolutionUnit="2"/>"#,
+                r#"</rdf:RDF></x:xmpmeta><?xpacket end="w"?>"#,
+            ),
+            concat!(
+                r#"<?xpacket begin=""#,
+                "\u{feff}",
+                r#"" id="W5M0MpCehiHzreSzNTczkc9d"?>"#,
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+                r#"<rdf:Description xmlns:t="http://ns.adobe.com/tiff/1.0/" t:XResolution="240/1" t:YResolution="120/1" t:ResolutionUnit="2"/>"#,
+                r#"</rdf:RDF></x:xmpmeta><?xpacket end="w"?>"#,
+            ),
+            (300.0, 200.0),
+        ),
+        (
+            concat!(
+                r#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" "#,
+                r#"xmlns:tiff="http://ns.adobe.com/tiff/1.0/" tiff:XResolution="300/1" tiff:YResolution="200/1" tiff:ResolutionUnit="2"/>"#,
+            ),
+            concat!(
+                r#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" "#,
+                r#"xmlns:tiff="http://ns.adobe.com/tiff/1.0/" tiff:XResolution="240/1" tiff:YResolution="120/1" tiff:ResolutionUnit="2"/>"#,
+            ),
+            (300.0, 200.0),
+        ),
+        (
+            concat!(
+                r#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:t="http://ns.adobe.com/tiff/1.0/">"#,
+                r#"<t:XResolution>100/1</t:XResolution><t:YResolution>100/1</t:YResolution><t:ResolutionUnit>3</t:ResolutionUnit>"#,
+                r#"</rdf:Description>"#,
+            ),
+            concat!(
+                r#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:t="http://ns.adobe.com/tiff/1.0/">"#,
+                r#"<t:XResolution>240/1</t:XResolution><t:YResolution>120/1</t:YResolution><t:ResolutionUnit>2</t:ResolutionUnit>"#,
+                r#"</rdf:Description>"#,
+            ),
+            (254.0, 254.0),
+        ),
+        (
+            concat!(
+                r#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" "#,
+                r#"xmlns:t="http://ns.adobe.com/tiff/1.0/" t:XResolution="100/1" t:YResolution="100/1" t:ResolutionUnit="3"/>"#,
+            ),
+            concat!(
+                r#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" "#,
+                r#"xmlns:t="http://ns.adobe.com/tiff/1.0/" t:XResolution="240/1" t:YResolution="120/1" t:ResolutionUnit="2"/>"#,
+            ),
+            (254.0, 254.0),
+        ),
+    ];
+    for bom in ["", "\u{feff}", "\u{feff}\u{feff}"] {
+        for (body, expected_body, expected_initial) in cases {
+            let pkt = format!("{bom}{body}");
+            let expected = format!("{bom}{expected_body}");
+            let (got_x, got_y) = xmp_resolution(&pkt).unwrap_or_else(|| panic!("expected initial resolution for {pkt:?}"));
+            assert!(
+                (got_x - expected_initial.0).abs() < 0.01 && (got_y - expected_initial.1).abs() < 0.01,
+                "got ({got_x}, {got_y}), expected {expected_initial:?} for {pkt:?}"
+            );
+            let rewritten = xmp_with_resolution(&pkt, (240.0, 120.0));
+            assert_eq!(export_xmp(&pkt, Some((240.0, 120.0))).as_ref(), rewritten.as_ref());
+            assert_eq!(rewritten.as_ref(), expected);
+            assert!(rewritten.starts_with(bom), "expected BOM prefix {bom:?} in {rewritten:?}");
+            assert!(!rewritten[bom.len()..].starts_with('\u{feff}'), "unexpected extra BOM in {rewritten:?}");
+            let parsed = craft_metadata::parse_xmp(&rewritten).expect("rewritten XMP must be valid XML");
+            assert_eq!(parsed.properties.get("tiff:XResolution"), Some(&vec!["240/1".to_owned()]));
+            assert_eq!(parsed.properties.get("tiff:YResolution"), Some(&vec!["120/1".to_owned()]));
+            assert_eq!(parsed.properties.get("tiff:ResolutionUnit"), Some(&vec!["2".to_owned()]));
+            assert_eq!(xmp_resolution(&rewritten), Some((240.0, 120.0)));
+            assert!(matches!(xmp_with_resolution(&rewritten, (240.0, 120.0)), Cow::Borrowed(_)), "{rewritten:?}");
+        }
+    }
+}
+
 /// `camera_exif` plus IFD1, the embedded thumbnail a camera (or the last editor) wrote:
 /// JPEGInterchangeFormat / JPEGInterchangeFormatLength naming a fake JPEG after the IFD.
 fn exif_with_thumbnail(e: &Exif) -> Vec<u8> {

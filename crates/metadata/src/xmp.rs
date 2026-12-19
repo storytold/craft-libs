@@ -335,8 +335,8 @@ impl Node {
     }
 }
 
-const MAX_DEPTH: usize = 64;
-const MAX_NODES: usize = 200_000;
+pub(crate) const MAX_DEPTH: usize = 64;
+pub(crate) const MAX_NODES: usize = 200_000;
 // Expanding a long namespace URI on many short names must not amplify a small packet without bound.
 pub(crate) const MAX_OPAQUE_NAME_BYTES: usize = 8 * 1024 * 1024;
 
@@ -398,7 +398,7 @@ pub(crate) fn canonical_name(
     })
 }
 
-fn entity(name: &str) -> Option<char> {
+pub(crate) fn entity(name: &str) -> Option<char> {
     Some(match name {
         "lt" => '<',
         "gt" => '>',
