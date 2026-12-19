@@ -6,5 +6,6 @@ mod common;
 mod comments;
 mod notes;
 mod read;
+mod slide_ids;
 mod timing;
 mod write;
