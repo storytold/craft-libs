@@ -18,7 +18,7 @@ pub(crate) use story::written_toc_span;
 mod watermark;
 mod wordart;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use craft_wordmodel::ParaProps;
 use craft_wordmodel::numbering::{Level, LevelSuffix};
@@ -120,28 +120,115 @@ pub(crate) struct AnnotationIds {
     perms: BTreeMap<u32, u32>,
 }
 
+fn each_story_para(doc: &Document, include_glossary: bool, f: &mut impl FnMut(&craft_wordmodel::Paragraph)) {
+    let separators = [&doc.footnote_separators, &doc.endnote_separators]
+        .into_iter()
+        .flat_map(|s| [&s.separator, &s.continuation_separator, &s.continuation_notice])
+        .flatten();
+    let glossary = include_glossary.then_some(doc.glossary.iter().map(|e| &e.blocks)).into_iter().flatten();
+    let stories = std::iter::once(&doc.body).chain(doc.parts.values().map(|p| &p.blocks)).chain(separators).chain(glossary);
+    for b in stories.flat_map(|blocks| blocks.iter()) {
+        craft_wordmodel::walk::each_para(b, 0, f);
+    }
+}
+
+/// Unanchored comment replies in regenerated main-document stories, grouped by the anchored
+/// ancestor whose range they share. Retained passthrough glossary packages keep their own verbatim
+/// markup and separate comment identifiers.
+#[derive(Default)]
+pub(crate) struct CommentReplyAnchors {
+    pub(crate) starts: HashMap<u32, Vec<u32>>,
+    pub(crate) ends: HashMap<u32, Vec<u32>>,
+}
+
+impl CommentReplyAnchors {
+    pub(crate) fn new(doc: &Document) -> Self {
+        if !doc.comments.values().any(|c| c.parent.is_some()) {
+            return Self::default();
+        }
+        let mut has_start = HashSet::new();
+        let mut has_end = HashSet::new();
+        each_story_para(doc, false, &mut |p| {
+            for o in &p.objects {
+                match o {
+                    InlineObject::CommentStart { id } => {
+                        has_start.insert(*id);
+                    }
+                    InlineObject::CommentEnd { id } => {
+                        has_end.insert(*id);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let mut out = Self::default();
+        let mut resolved = HashMap::with_capacity(doc.comments.len());
+        let mut path = Vec::new();
+        for (&cid, c) in &doc.comments {
+            if c.parent.is_none() || has_start.contains(&cid) || has_end.contains(&cid) {
+                continue;
+            }
+            let anc = anchored_ancestor(doc, c.parent, &has_start, &has_end, &mut resolved, &mut path);
+            resolved.insert(cid, anc);
+            if let Some(anc) = anc {
+                if has_start.contains(&anc) {
+                    out.starts.entry(anc).or_default().push(cid);
+                }
+                if has_end.contains(&anc) {
+                    out.ends.entry(anc).or_default().push(cid);
+                }
+            }
+        }
+        out
+    }
+}
+
+fn anchored_ancestor(
+    doc: &Document,
+    mut parent: Option<u32>,
+    has_start: &HashSet<u32>,
+    has_end: &HashSet<u32>,
+    resolved: &mut HashMap<u32, Option<u32>>,
+    path: &mut Vec<u32>,
+) -> Option<u32> {
+    path.clear();
+    let anc = loop {
+        let Some(pid) = parent else {
+            break None;
+        };
+        if has_start.contains(&pid) || has_end.contains(&pid) {
+            break Some(pid);
+        }
+        if let Some(&cached) = resolved.get(&pid) {
+            break cached;
+        }
+        // Mark visited before stepping so cycles terminate in O(1) and aggregate work stays O(N).
+        resolved.insert(pid, None);
+        path.push(pid);
+        parent = doc.comments.get(&pid).and_then(|c| c.parent);
+    };
+    if let Some(anc) = anc {
+        for &pid in path.iter() {
+            resolved.insert(pid, Some(anc));
+        }
+    }
+    anc
+}
+
 impl AnnotationIds {
     pub(crate) fn new(doc: &Document) -> Self {
         let comments: BTreeSet<u32> = doc.comments.keys().copied().collect();
         let mut kept = comments.clone();
         // Every story the writer writes: the body, the parts (headers, notes, comments, text
         // boxes), the note separators and the building blocks.
-        let separators = [&doc.footnote_separators, &doc.endnote_separators]
-            .into_iter()
-            .flat_map(|s| [&s.separator, &s.continuation_separator, &s.continuation_notice])
-            .flatten();
-        let stories =
-            std::iter::once(&doc.body).chain(doc.parts.values().map(|p| &p.blocks)).chain(separators).chain(doc.glossary.iter().map(|e| &e.blocks));
         let mut perms = BTreeSet::new();
-        for b in stories.flat_map(|blocks| blocks.iter()) {
-            craft_wordmodel::walk::each_para(b, 0, &mut |p| {
-                for o in &p.objects {
-                    if let InlineObject::PermStart { id, .. } | InlineObject::PermEnd { id } = o {
-                        perms.insert(*id);
-                    }
+        each_story_para(doc, true, &mut |p| {
+            for o in &p.objects {
+                if let InlineObject::PermStart { id, .. } | InlineObject::PermEnd { id } = o {
+                    perms.insert(*id);
                 }
-            });
-        }
+            }
+        });
         kept.extend(perms.iter().copied());
         // Fresh ids start at 1, where revisions were numbered before #3307.
         let mut ids = Self { kept, next: 1, perms: BTreeMap::new() };
@@ -202,6 +289,8 @@ pub(crate) struct Writer<'d> {
     bookmarks: HashMap<String, u32>,
     /// The `w:id`s revisions, move ranges and bookmarks are given (see [`AnnotationIds`]).
     ids: AnnotationIds,
+    /// Unanchored comment replies emitted alongside their anchored ancestor's range.
+    comment_replies: CommentReplyAnchors,
     /// Move ranges open in the output: (revision, range `w:id`, destination?).
     open_moves: Vec<(u32, String, bool)>,
     docpr: u32,

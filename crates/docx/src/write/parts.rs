@@ -35,6 +35,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor, options: WriteOptions)
         media_files: BTreeMap::new(),
         bookmarks: HashMap::new(),
         ids: super::AnnotationIds::new(doc),
+        comment_replies: super::CommentReplyAnchors::new(doc),
         open_moves: Vec::new(),
         // Fresh drawing ids start past the shapes' own (connectors refer to those).
         docpr: doc.next_shape_id().saturating_sub(1),
