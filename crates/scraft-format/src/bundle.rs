@@ -76,6 +76,12 @@ pub fn write_bundle(session: &Session, limits: BundleLimits) -> Result<(Vec<u8>,
         account(&mut count, &mut total, bytes.len(), limits)?;
         zip.add(&target, &bytes, Compression::Stored).map_err(|e| BundleError::Invalid(e.to_string()))?;
         names.insert(target.clone());
+        // Bundle export encodes a new float WAV. Retain the input identity as provenance.
+        source.reference = Default::default();
+        let input_identity = source.media_identity.take();
+        if source.original_media_identity.is_none() {
+            source.original_media_identity = input_identity;
+        }
         source.path = target;
         source.unsaved = false;
         source.format = FileFormat::Wav;
@@ -214,6 +220,15 @@ mod tests {
             frames: samples.len() as u64,
             sample_rate: 48_000,
             format: FileFormat::Other,
+            media_identity: Some(crate::MediaIdentity::Mxf {
+                file_package_umid: [1; 32],
+                aaf_source_slot: Some(1),
+                mxf_track_id: Some(2),
+                material_package_umid: Some([2; 32]),
+            }),
+            original_media_identity: None,
+            // Linked in place and verified: the bundle's copy is neither.
+            reference: crate::SourceReference { external: true, digest: Some([3; 32]), location: None },
             time_reference: 0,
             unsaved: true,
         });
@@ -224,6 +239,9 @@ mod tests {
         assert_eq!(source.path, "Audio Files/Lead _ take_.wav");
         assert_eq!(source.format, FileFormat::Wav);
         assert!(!source.unsaved);
+        assert_eq!(source.media_identity, None);
+        assert_eq!(source.original_media_identity, session.sources[0].media_identity);
+        assert_eq!(source.reference, crate::SourceReference::default(), "the bundle's WAV is managed and not yet verified");
 
         let (text, files) = read_bundle(&bytes, DEFAULT_BUNDLE_LIMITS).unwrap();
         let parsed = Session::from_json(&text).unwrap();
@@ -255,6 +273,9 @@ mod tests {
             frames: 1000,
             sample_rate: 48_000,
             format: FileFormat::Other,
+            media_identity: None,
+            original_media_identity: None,
+            reference: Default::default(),
             time_reference: 0,
             unsaved: false,
         });
@@ -291,6 +312,9 @@ mod tests {
             frames: 1000,
             sample_rate: 48_000,
             format: FileFormat::Other,
+            media_identity: None,
+            original_media_identity: None,
+            reference: Default::default(),
             time_reference: 0,
             unsaved: false,
         });
@@ -331,6 +355,9 @@ mod tests {
             frames: 1000,
             sample_rate: 48_000,
             format: FileFormat::Other,
+            media_identity: None,
+            original_media_identity: None,
+            reference: Default::default(),
             time_reference: 0,
             unsaved: false,
         });

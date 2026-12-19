@@ -1,19 +1,88 @@
 //! `LayersPanel` in a host's memoized view: what the panel derives from its tracked tree, and when.
 
-use craft_layers::ui::filter::{FilterBy, LayerFilter};
+use craft_layers::ui::filter::{FilterBy, FilterKind, LayerFilter};
 use craft_layers::ui::mock::FakeLayers;
 use craft_layers::ui::panel::{LayersEvent, LayersPanel};
-use craft_layers::ui::tree::{LayerPart, LayerSelection};
+use craft_layers::ui::rows::LayerPropertyEdit;
+use craft_layers::ui::tree::{LayerPart, LayerSelection, LockKind};
 use craft_ui::contract::{Bind, MemoProps, MemoView, Outbox, Tracked};
 use craft_ui::testing::{Fixture, MemoRun, last_frame_derived_builds, last_frame_memo_runs, last_pass_memo_runs, pointer, trial};
 use egui::{Ui, Vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The panel's room: wide enough for a row's parts, tall enough for the sample tree and the footer.
 const PANEL: Vec2 = Vec2::new(420.0, 560.0);
 
 type Shared<T> = Rc<RefCell<T>>;
+
+#[trial]
+fn the_header_and_lock_buttons_can_be_disabled_without_disabling_layer_rows() {
+    let mut layers = FakeLayers::sample();
+    layers.layers[0].info.blend_key = "multiply".into();
+    let tree = Tracked::new(layers);
+    let availability = Rc::new(Cell::new((true, true, true)));
+    let filter = Rc::new(RefCell::new(LayerFilter::default()));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let (enabled, criteria, seen) = (Rc::clone(&availability), Rc::clone(&filter), Rc::clone(&events));
+    let mut fixture = Fixture::new(move |ui| {
+        let (blend, filter, locks) = enabled.get();
+        let panel = LayersPanel::new(&tree)
+            .filter(Bind::bound(&mut *criteria.borrow_mut()))
+            .blend_controls_enabled(blend)
+            .filter_controls_enabled(filter)
+            .lock_buttons_enabled(locks)
+            .show(ui);
+        seen.borrow_mut().extend(panel.events);
+    });
+    fixture.room(PANEL).settle();
+
+    let disabled = |fixture: &Fixture, label| fixture.tree().is_disabled_key(fixture.by_label(label).unwrap().node);
+    let lock = "Lock transparent pixels";
+    let pixel = "Filter for pixel layers";
+    for label in [lock, pixel, "Blend Mode", "Opacity", "Fill"] {
+        assert!(!disabled(&fixture, label), "{label} starts enabled");
+    }
+    availability.set((true, true, false));
+    fixture.settle();
+    assert!(disabled(&fixture, lock));
+    assert!(!disabled(&fixture, pixel));
+    assert!(!disabled(&fixture, "Fill"));
+    let lock_button = fixture.by_label(lock).unwrap();
+    fixture.click_at(lock_button.center()).settle();
+    assert!(!events.borrow().iter().any(|event| matches!(event, LayersEvent::Properties(_))));
+
+    availability.set((false, false, true));
+    fixture.settle();
+    for label in [lock, pixel, "Blend Mode", "Opacity", "Fill"] {
+        assert!(disabled(&fixture, label), "{label} is disabled with its value visible");
+    }
+    assert!(fixture.texts().iter().any(|run| run.text == "Multiply"), "the stored mode remains visible when disabled");
+    let pixel_button = fixture.by_label(pixel).unwrap();
+    fixture.click_at(pixel_button.center()).settle();
+    assert!(filter.borrow().kinds.is_empty());
+    assert!(!disabled(&fixture, "Title"), "the body remains interactive");
+    let row = fixture.by_label("Title").unwrap();
+    fixture.click(&row).settle();
+    assert!(events.borrow().iter().any(|event| matches!(event, LayersEvent::Select(_))));
+
+    availability.set((true, false, true));
+    fixture.settle();
+    let lock_button = fixture.by_label(lock).unwrap();
+    fixture.click(&lock_button).settle();
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .any(|event| matches!(event, LayersEvent::Properties(LayerPropertyEdit::Lock { kind: LockKind::Transparency, on: true, .. })))
+    );
+    assert!(disabled(&fixture, pixel));
+    availability.set((true, true, true));
+    fixture.settle();
+    let pixel_button = fixture.by_label(pixel).unwrap();
+    fixture.click(&pixel_button).settle();
+    assert!(filter.borrow().kinds.contains(&FilterKind::Pixel));
+}
 
 /// What a host's view of the panel reads: the tracked tree, the filter the app stores, and an outbox for the events.
 #[derive(MemoProps)]
@@ -279,4 +348,58 @@ fn the_active_layers_blend_mode_runs_the_blend_rows() {
     assert!(rig.view_runs("BlendProps").0 <= 2, "and at most once more, in the header's measuring run");
     rig.frame();
     assert_eq!(rig.host_runs(), (0, 1), "and the panel replays after it");
+}
+
+/// The pointer moving over the layer rows runs the panel's list but replays its filter bar and footer alongside the
+/// blend rows, under the replay audit (photocraft#17131).
+#[trial]
+fn a_pointer_over_the_rows_replays_the_filter_bar_and_the_footer() {
+    let mut rig = rig(FakeLayers::fifty());
+    craft_ui::testing::audit_replays(rig.fixture.ctx(), true);
+    for step in 0..3 {
+        rig.fixture.frame(vec![pointer::moved(egui::Pos2::new(100.0, 300.0 + step as f32))]);
+        assert_eq!(rig.host_runs().0, 1, "step {step}: the pointer runs the panel");
+        assert_eq!(rig.view_runs("FilterProps"), (0, 1), "step {step}: the filter bar replays");
+        assert_eq!(rig.view_runs("BlendProps"), (0, 1), "step {step}: the blend rows replay");
+        assert_eq!(rig.view_runs("FooterProps"), (0, 1), "step {step}: the footer replays");
+    }
+    craft_ui::testing::audit_replays(rig.fixture.ctx(), false);
+}
+
+/// Editing the filter criteria runs the filter bar while replaying the footer, and changing the selection's footer
+/// state runs the footer while replaying the filter bar; clicking a footer button still delivers its event once.
+#[trial]
+fn filter_and_footer_changes_run_only_their_own_views() {
+    let mut rig = rig(FakeLayers::fifty());
+    craft_ui::testing::audit_replays(rig.fixture.ctx(), true);
+    {
+        let mut filter = rig.filter.borrow_mut();
+        filter.by = FilterBy::Name;
+        filter.name = String::from("mark");
+    }
+    rig.frame();
+    assert_eq!(rig.real_runs("FilterProps"), 1, "the filter edit runs the filter bar");
+    assert_eq!(rig.view_runs("FooterProps").0, 0, "and never runs the footer");
+    assert!(rig.view_runs("FooterProps").1 >= 1, "the footer replays");
+    rig.frame();
+    assert_eq!(rig.host_runs(), (0, 1), "the panel settles after the filter edit");
+
+    {
+        let mut tree = rig.tree.borrow_mut();
+        let ids: Vec<u32> = tree.layers.iter().take(2).map(|layer| layer.id).collect();
+        tree.selection = LayerSelection::new(ids.clone(), ids.first().copied(), LayerPart::Pixels);
+    }
+    rig.frame();
+    assert_eq!(rig.real_runs("FooterProps"), 1, "selecting two layers updates Link Layers and runs the footer");
+    assert_eq!(rig.view_runs("FilterProps").0, 0, "while never running the filter bar");
+    assert!(rig.view_runs("FilterProps").1 >= 1, "the filter bar replays");
+    rig.frame();
+    assert_eq!(rig.host_runs(), (0, 1), "the panel settles after the selection edit");
+
+    let new_layer = rig.fixture.by_label("Create a new layer").expect("the footer's New Layer button is in the access tree");
+    rig.seen.borrow_mut().clear();
+    rig.fixture.click(&new_layer).idle(2);
+    let footers = rig.seen.borrow().iter().filter(|event| matches!(event, LayersEvent::Footer(_))).count();
+    assert_eq!(footers, 1, "clicking a memoized footer button delivers its footer event once: {:?}", rig.seen.borrow());
+    craft_ui::testing::audit_replays(rig.fixture.ctx(), false);
 }

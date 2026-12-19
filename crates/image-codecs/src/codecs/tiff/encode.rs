@@ -360,6 +360,29 @@ fn lab_file(img: &Image) -> Image {
     file
 }
 
+/// `bytes` as native-endian samples of `T`, borrowed when the buffer is aligned for `T` and copied
+/// through `copy` when it is not. The `tiff` writer writes samples in the native byte order and
+/// declares it in the file header, so the borrowed samples give the same bytes as the copy and no
+/// whole-frame copy is needed on the aligned path.
+fn cast_or_copy<T: bytemuck::Pod>(bytes: &[u8], copy: impl FnOnce() -> Vec<T>) -> Cow<'_, [T]> {
+    match bytemuck::try_cast_slice(bytes) {
+        Ok(samples) => Cow::Borrowed(samples),
+        Err(_) => Cow::Owned(copy()),
+    }
+}
+
+/// The `u16` samples of `img`: borrowed when its buffer is aligned, copied otherwise.
+fn u16_samples(img: &Image) -> Cow<'_, [u16]> {
+    let copy = || img.to_u16_samples().unwrap_or_default();
+    if img.sample_type() == SampleType::U16 { cast_or_copy(img.data(), copy) } else { Cow::Owned(copy()) }
+}
+
+/// The `f32` samples of `img`: borrowed when its buffer is aligned, copied otherwise.
+fn f32_samples(img: &Image) -> Cow<'_, [f32]> {
+    let copy = || img.to_f32_samples().unwrap_or_default();
+    if img.sample_type() == SampleType::F32 { cast_or_copy(img.data(), copy) } else { Cow::Owned(copy()) }
+}
+
 /// Writes the image with the colour type matching its layout and sample type.
 fn write_image<K: TiffKind>(enc: &mut TiffEncoder<&mut Cursor<Vec<u8>>, K>, img: &Image, tags: &TagSet<'_>) -> tiff::TiffResult<()> {
     use ChannelLayout as L;
@@ -368,8 +391,8 @@ fn write_image<K: TiffKind>(enc: &mut TiffEncoder<&mut Cursor<Vec<u8>>, K>, img:
         return write_with_extras::<K>(enc, img, tags);
     }
     let (w, h) = img.dimensions();
-    let u16s = || img.to_u16_samples().unwrap_or_default();
-    let f32s = || img.to_f32_samples().unwrap_or_default();
+    let u16s = || u16_samples(img);
+    let f32s = || f32_samples(img);
     let d8 = img.data();
     match (img.layout(), img.sample_type()) {
         (L::Gray, S::U8) => write_one::<colortype::Gray8, K>(enc, w, h, d8, tags),
@@ -392,7 +415,7 @@ fn write_image<K: TiffKind>(enc: &mut TiffEncoder<&mut Cursor<Vec<u8>>, K>, img:
         (L::CmykA, S::F32) => write_one::<CmykA32F, K>(enc, w, h, &f32s(), tags),
         (L::Lab | L::LabA, _) => {
             let file = lab_file(img);
-            let u16s = || file.to_u16_samples().unwrap_or_default();
+            let u16s = || u16_samples(&file);
             match (file.layout(), file.sample_type()) {
                 (L::Lab, S::U8) => write_one::<Lab8, K>(enc, w, h, file.data(), tags),
                 (L::Lab, _) => write_one::<Lab16, K>(enc, w, h, &u16s(), tags),
@@ -681,5 +704,120 @@ fn encode_ready(img: &Image, opts: &EncodeOptions) -> Result<Vec<u8>, CodecError
         Ok(v) => Ok(v),
         Err(tiff::TiffError::IntSizeError) if !big => write(true).map_err(|e| CodecError::encode(F, e)),
         Err(e) => Err(CodecError::encode(F, e)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(feature = "tiff")]
+    use crate::{DecodeOptions, Format, TiffCompression};
+
+    /// Deterministic samples in `sample`'s width for a `w` x `h` image of `layout`; the float
+    /// images carry NaN, infinity and negative zero, whose bit patterns must survive.
+    #[cfg(feature = "tiff")]
+    fn image(w: u32, h: u32, layout: ChannelLayout, sample: SampleType) -> Image {
+        let n = w as usize * h as usize * layout.channels();
+        let mut state = 0x9e37_79b9_u32;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let bytes: Vec<u8> = match sample {
+            SampleType::U16 => (0..n).flat_map(|_| (next() as u16).to_ne_bytes()).collect(),
+            _ => (0..n)
+                .flat_map(|i| {
+                    let v = match i % 11 {
+                        3 => f32::NAN,
+                        5 => f32::INFINITY,
+                        7 => -0.0,
+                        _ => next() as f32 / 1e6,
+                    };
+                    v.to_ne_bytes()
+                })
+                .collect(),
+        };
+        Image::from_raw(w, h, layout, sample, bytes).expect("sized buffer")
+    }
+
+    /// 16-bit and float TIFF export (16-bit for Lab) writes every sample of the frame it borrows: each layout,
+    /// uncompressed and compressed, classic and BigTIFF, with and without a pyramid, decodes
+    /// back to the bytes it was given (NaN, infinity and negative zero included). It goes through
+    /// `crate::encode`, which needs the `tiff` feature; the borrow test below needs none.
+    #[cfg(feature = "tiff")]
+    #[test]
+    fn exported_16_bit_and_float_frames_decode_back_to_their_samples() {
+        use ChannelLayout as L;
+        // Wide and tall enough for one pyramid level. The `tiff` writer puts a whole frame this size in one strip
+        // (1_000_000 bytes per strip), except with PackBits, which writes one row per strip: those cases cover the
+        // multi-strip path.
+        let (w, h) = (67, 41);
+        let cases = [
+            (L::Gray, SampleType::U16),
+            (L::Gray, SampleType::F32),
+            (L::GrayA, SampleType::U16),
+            (L::GrayA, SampleType::F32),
+            (L::Rgb, SampleType::U16),
+            (L::Rgb, SampleType::F32),
+            (L::Rgba, SampleType::U16),
+            (L::Rgba, SampleType::F32),
+            (L::Cmyk, SampleType::U16),
+            (L::Cmyk, SampleType::F32),
+            (L::CmykA, SampleType::U16),
+            (L::CmykA, SampleType::F32),
+            // Lab has no float form. 16-bit Lab and LabA are written through the converted copy, whose samples are borrowed.
+            (L::Lab, SampleType::U16),
+            (L::LabA, SampleType::U16),
+        ];
+        for (layout, sample) in cases {
+            let mut img = image(w, h, layout, sample);
+            if matches!(layout, L::Lab | L::LabA) {
+                // The file keeps a* and b* at a coarser step than the 16-bit image: start from values it holds exactly.
+                let channels = layout.channels();
+                convert_ab(img.data_mut(), channels, sample, true, true);
+                convert_ab(img.data_mut(), channels, sample, true, false);
+            }
+            for (compression, bigtiff, pyramid) in [
+                (TiffCompression::None, false, false),
+                (TiffCompression::None, true, true),
+                (TiffCompression::Lzw, false, false),
+                (TiffCompression::Deflate, false, true),
+                (TiffCompression::PackBits, true, false),
+            ] {
+                let opts = EncodeOptions { tiff_compression: compression, tiff_bigtiff: bigtiff, tiff_pyramid: pyramid, ..EncodeOptions::default() };
+                let case = format!("{layout:?} {sample:?} {compression:?} big={bigtiff} pyramid={pyramid}");
+                let bytes = crate::encode(&img, Format::Tiff, &opts).unwrap_or_else(|e| panic!("{case}: {e}"));
+                let back = crate::decode_with(&bytes, &DecodeOptions::default()).unwrap_or_else(|e| panic!("{case}: {e}"));
+                assert_eq!((back.layout(), back.sample_type(), back.dimensions()), (layout, sample, (w, h)), "{case}");
+                assert!(back.data() == img.data(), "{case}: the decoded samples differ");
+            }
+        }
+    }
+
+    /// A buffer that is not aligned for the sample type (here shifted by one byte) cannot be
+    /// reinterpreted: it takes the copy, which reads the same bytes as `from_ne_bytes`.
+    #[test]
+    fn a_misaligned_buffer_is_copied_and_an_aligned_one_is_borrowed() {
+        let words: Vec<u16> = (0..64).map(|i| i * 997 + 3).collect();
+        let aligned: &[u8] = bytemuck::cast_slice(&words);
+        let borrowed = cast_or_copy(aligned, || -> Vec<u16> { panic!("an aligned buffer is borrowed") });
+        assert!(matches!(borrowed, Cow::Borrowed(s) if s == words));
+        let shifted = &aligned[1..aligned.len() - 1];
+        let read = |b: &[u8]| b.as_chunks::<2>().0.iter().map(|c| u16::from_ne_bytes(*c)).collect::<Vec<u16>>();
+        let got = cast_or_copy(shifted, || read(shifted));
+        assert!(matches!(got, Cow::Owned(_)), "a misaligned buffer must not be borrowed");
+        assert_eq!(&*got, read(shifted).as_slice());
+
+        let floats: Vec<f32> = (0..64).map(|i| i as f32 * 0.37 - 5.0).collect();
+        let aligned: &[u8] = bytemuck::cast_slice(&floats);
+        let borrowed = cast_or_copy(aligned, || -> Vec<f32> { panic!("an aligned buffer is borrowed") });
+        assert!(matches!(borrowed, Cow::Borrowed(s) if s == floats));
+        let shifted = &aligned[1..aligned.len() - 3];
+        let read = |b: &[u8]| b.as_chunks::<4>().0.iter().map(|c| f32::from_ne_bytes(*c)).collect::<Vec<f32>>();
+        let got = cast_or_copy(shifted, || read(shifted));
+        assert!(matches!(got, Cow::Owned(_)), "a misaligned buffer must not be borrowed");
+        assert_eq!(&*got, read(shifted).as_slice());
     }
 }

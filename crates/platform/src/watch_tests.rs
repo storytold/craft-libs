@@ -25,6 +25,25 @@ fn file(dir: &TempDir, name: &str, content: &str) -> PathBuf {
     path
 }
 
+#[test]
+fn a_file_added_to_a_watched_folder_is_reported() {
+    let dir = TempDir::new("craft-watch-folder").unwrap();
+    let mut watch = watcher();
+    watch.set([(1, dir.path().to_path_buf())]);
+    settle(&mut watch);
+    assert!(watch.take_changes().is_empty());
+    file(&dir, "new.txt", "content");
+    watch.tick();
+    assert!(watch.take_changes().is_empty());
+    watch.tick();
+    let changes = watch.take_changes();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].key, 1);
+    assert!(changes[0].bytes.is_none());
+    settle(&mut watch);
+    assert!(watch.take_changes().is_empty());
+}
+
 // A file rewritten by another writer is reported once it has stayed the same for SETTLE; the
 // version recorded with known_now after the app's own save is never reported.
 #[test]
@@ -104,6 +123,7 @@ fn the_same_bytes_as_a_new_file_are_not_a_change_on_disk() {
     let mut watch = FileWatch::<u32>::new(Wake::none());
     watch.known_now(1, &path);
     assert!(watch.wait_for_digest(&1));
+
     let before = FileStamp::at(&path).unwrap();
     replace(&path, "saved");
     assert_ne!(FileStamp::at(&path).unwrap(), before, "a new file has a new stamp");
@@ -128,6 +148,52 @@ fn the_same_bytes_as_a_new_file_are_not_a_change_on_disk() {
     watch.forget(&1);
     replace(&path, "other");
     assert!(!watch.check_disk(&1, &path, None).wait());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_replacement_with_the_same_windows_times_checks_the_bytes() {
+    use std::fs::{File, FileTimes};
+    use std::os::windows::fs::FileTimesExt as _;
+
+    let dir = TempDir::new("craft-watch-test").unwrap();
+    let path = file(&dir, "doc.txt", "saved");
+    let times = std::fs::metadata(&path).unwrap();
+    let created = times.created().unwrap();
+    let modified = times.modified().unwrap();
+    let mut watch = FileWatch::<u32>::new(Wake::none());
+    watch.known_now(1, &path);
+    assert!(watch.wait_for_digest(&1));
+
+    let replace = |content| {
+        let temp = file(&dir, "doc.sync", content);
+        File::options().write(true).open(&temp).unwrap().set_times(FileTimes::new().set_created(created).set_modified(modified)).unwrap();
+        std::fs::rename(temp, &path).unwrap();
+        let times = std::fs::metadata(&path).unwrap();
+        assert_eq!(times.created().unwrap(), created);
+        assert_eq!(times.modified().unwrap(), modified);
+    };
+
+    replace("saved");
+    assert!(!watch.check_disk(&1, &path, None).wait(), "the same bytes need no Save confirmation");
+    replace("other");
+    assert!(watch.check_disk(&1, &path, None).wait(), "replacement bytes need Save confirmation even when the file times match");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_metadata_stamps_still_record_the_open_version() {
+    let dir = TempDir::new("craft-watch-test").unwrap();
+    let path = file(&dir, "doc.txt", "saved");
+    let stamp = FileStamp::of(&std::fs::metadata(&path).unwrap());
+    let mut watch = watcher();
+    watch.known_as(1, &path, Some(stamp));
+    assert!(watch.wait_for_digest(&1), "a digest can still be recorded from a metadata stamp");
+    watch.known_stamp_only_as(2, &path, Some(stamp));
+    watch.set([(1, path.clone()), (2, path.clone())]);
+    settle(&mut watch);
+    assert!(watch.take_changes().is_empty(), "the watcher does not report its own version");
+    assert!(!watch.check_stamp(&2, &path).wait(), "an unchanged metadata-only file needs no prompt");
 }
 
 // A comparison on its thread wakes the app once it has the answer, so a save waiting for it
@@ -183,6 +249,55 @@ fn a_check_answers_at_once_when_it_need_not_read() {
     replace(&path, "longer bytes");
     let mut none = watch.check_disk(&2, &path, None);
     assert_eq!(none.answer(), Some(true), "no digest to compare with");
+}
+
+// A save the app may not read back records the new version's stamp without a digest: the version
+// is not a change, a later edit by another writer is a difference, and with no digest any change
+// of stamp is a difference unless the app passes the bytes it wrote.
+#[test]
+fn a_stamp_only_version_is_recorded_without_a_digest() {
+    let dir = TempDir::new("craft-watch-test").unwrap();
+    let path = file(&dir, "doc.txt", "first");
+    let mut watch = watcher();
+    watch.known_now(1, &path);
+    assert!(watch.wait_for_digest(&1));
+
+    std::fs::write(&path, "saved!").unwrap();
+    watch.known_stamp_only(1, &path);
+    assert!(!watch.wait_for_digest(&1), "no digest is taken, and the earlier one is gone");
+    assert!(!watch.disk_differs(&1, &path, None), "the version written is the one recorded");
+    assert!(!watch.check_disk(&1, &path, None).wait());
+    watch.set([(1, path.clone())]);
+    settle(&mut watch);
+    assert!(watch.take_changes().is_empty(), "the app's own save is not a change");
+
+    // Another length, so the stamp changes on file systems with coarse times too.
+    std::fs::write(&path, "edited text").unwrap();
+    assert!(watch.disk_differs(&1, &path, None), "another writer's edit");
+    assert!(watch.check_disk(&1, &path, None).wait(), "another writer's edit, without the bytes");
+    assert!(!watch.check_disk(&1, &path, Some(std::sync::Arc::new(b"edited text".to_vec()))).wait(), "the bytes the app passes");
+}
+
+// A version recorded with the digest of the bytes the app wrote keeps that digest when another app
+// put the same bytes back as a new file before the app recorded it: the file is not read for the
+// digest, and the same bytes are not a change on disk. Other bytes of the same length are.
+#[cfg(unix)]
+#[test]
+fn a_digest_of_the_written_bytes_survives_a_rewrite_before_it_is_recorded() {
+    let dir = TempDir::new("craft-watch-test").unwrap();
+    let path = file(&dir, "doc.txt", "saved");
+    let written = FileStamp::at(&path);
+    replace(&path, "saved");
+    let mut watch = FileWatch::<u32>::new(Wake::none());
+    watch.known_as_digest(1, &path, written, content_digest(b"saved"));
+    assert!(watch.wait_for_digest(&1), "the version has the digest the app gave");
+    assert!(!watch.check_disk(&1, &path, None).wait(), "the same bytes as a new file");
+    replace(&path, "other");
+    assert!(watch.check_disk(&1, &path, None).wait(), "other bytes of the same length");
+
+    // Without a stamp the digest is dropped, as with known_as.
+    watch.known_as_digest(1, &path, None, content_digest(b"other"));
+    assert!(!watch.wait_for_digest(&1), "no version, no digest");
 }
 
 // A version read without a stamp (the file was missing when its stamp was taken) drops the digest

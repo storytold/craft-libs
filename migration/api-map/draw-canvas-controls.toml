@@ -657,6 +657,7 @@ name = "BezierHit"
 old = "craft_draw::ui::BezierHit"
 new = "craft_draw::ui::BezierHit"
 status = "same"
+note = "`Fill` identifies a closed path body press."
 
 [[type]]
 name = "EditPath"
@@ -774,7 +775,7 @@ name = "PenTool"
 old = ""
 new = "craft_draw::ui::pen::PenTool"
 status = "replaced"
-note = "The pen draft as a `CanvasTool`; setters `draft`, `mode`, `sensing`, `auto_add_delete`, `path_options`, `ends`, `remove_last`; `take_events` returns `PenEvent`s."
+note = "The pen draft as a `CanvasTool`; setters `draft`, `mode`, `shape`, `sensing`, `auto_add_delete`, `path_options`, `ends`, `remove_last`; `take_events` returns `PenEvent`s."
 
 [[type]]
 name = "PenResponse"
