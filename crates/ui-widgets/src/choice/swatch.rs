@@ -82,11 +82,16 @@ pub struct SwatchMetrics {
 }
 
 impl SwatchMetrics {
+    /// The corners of a well under the theme: `shape.radius.sm`.
+    pub fn themed_radius(tokens: &UiTokens) -> CornerRadius {
+        UiTokens::corner(tokens.shape.radius.sm)
+    }
+
     /// The metrics at the control size of `cx`.
     pub fn of(cx: &StyleCx<'_>) -> SwatchMetrics {
         let tokens = cx.tokens;
         let radius = match cx.env::<SwatchCorners>() {
-            SwatchCorners::Themed => UiTokens::corner(tokens.shape.radius.sm),
+            SwatchCorners::Themed => SwatchMetrics::themed_radius(tokens),
             SwatchCorners::Square => CornerRadius::ZERO,
         };
         let side = cx.control().height;
@@ -124,9 +129,9 @@ pub struct SwatchStyle {
     /// The side of an icon cell's glyph: `size.icon.sm`, cut to the well.
     glyph: f32,
     /// The checkerboard behind a translucent colour: the colours of its corners and its other cells.
-    checker: [Rgba; 2],
+    checker: [StyleColor; 2],
     /// The mixed well's colour, which `inner_edge` contrasts with.
-    mixed_rgba: Rgba,
+    mixed: StyleColor,
     /// The size of a [`SwatchShape::Bar`] well: `size.stroke.heavy` wide, `size.icon.md` high.
     bar: Vec2,
     /// The colour of the channel bar along the well's bottom ([`Swatch::bar`]): the channel's `tokens.color.data`
@@ -136,6 +141,8 @@ pub struct SwatchStyle {
     channel_bar_height: f32,
     /// How far the channel bar keeps from the well's sides and bottom, and the caption from its top: `space.pad.chip`.
     channel_bar_inset: f32,
+    /// The least a square well leaves at each side of its caption, the width of its outline: `stroke.thin`.
+    caption_clear: f32,
     /// The side of a dot's round well (`size.icon.sm`), centred in its cell; zero for every other swatch.
     dot: f32,
 }
@@ -157,11 +164,12 @@ impl SwatchStyle {
 
     /// Black or white, whichever at `alpha` has the greater least contrast against `colors` shown over the checker.
     fn contrast_base(&self, colors: &[Option<Srgba>], alpha: u8) -> Rgba {
+        let rgba = |color: StyleColor| Rgba(color.egui().to_srgba_unmultiplied());
         let shown: Vec<Rgba> = colors
             .iter()
             .flat_map(|color| {
-                let color = color.map_or(self.mixed_rgba, Srgba::to_rgba);
-                self.checker.map(|behind| over(color, behind))
+                let color = color.map_or(rgba(self.mixed), Srgba::to_rgba);
+                self.checker.map(|behind| over(color, rgba(behind)))
             })
             .collect();
         let ink = |base: Rgba| base.with_alpha(alpha);
@@ -347,7 +355,8 @@ impl<E> crate::contract::ItemOutput<E> for SwatchOutput {
 /// an inverted well's description says so. `stroke` shows the colour as a ring and `face` replaces the fill with a
 /// host painter; both are drawn on a square or round well. `shape` makes the well round, or a hexagon, a cell of a
 /// honeycomb. `caption` writes a short text at the top of the well and `bar` draws a channel's colour along its
-/// bottom: an export's channel wells.
+/// bottom: an export's channel wells. A lone square well widens to hold a caption wider than it, as at the large text
+/// size.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(
     content_painter,
@@ -687,7 +696,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
         let metrics = SwatchMetrics::of(cx);
         let clear = cx.color(Rgba::TRANSPARENT);
         let rest = cx.color(colors.line.control_edge);
-        let accent = cx.color(colors.accent.solid);
+        let accent = cx.color(colors.accent.indicator);
         SwatchStyle {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
@@ -711,12 +720,13 @@ impl<T: Value + 'static> Component for Swatch<T> {
             mark: cx.color(colors.text.normal),
             mark_size: cx.tokens.size.icon.sm,
             glyph: cx.tokens.size.icon.sm,
-            checker: [colors.overlay.checker_light, colors.overlay.checker_dark],
-            mixed_rgba: colors.surface.sunken,
+            checker: [cx.color(colors.overlay.checker_light), cx.color(colors.overlay.checker_dark)],
+            mixed: cx.color(colors.surface.sunken),
             bar: Vec2::new(cx.tokens.stroke.heavy, cx.tokens.size.icon.md),
             channel_bar_color: key.bar.map(|channel| DataColor::new(crate::style::rgba_color(channel.token(&colors.data)))),
             channel_bar_height: cx.tokens.stroke.heavy,
             channel_bar_inset: cx.tokens.space.pad.chip,
+            caption_clear: cx.tokens.stroke.thin,
             dot: if key.dot { cx.tokens.size.icon.sm } else { 0.0 },
         }
     }
@@ -726,11 +736,19 @@ impl<T: Value + 'static> Component for Swatch<T> {
             return cx.style.bar;
         }
         let side = cx.style.side;
-        // Only a lone square well widens; a round or hexagon well and a dot's cell keep their shape. A well that fills
-        // its width (`Sizing::FillWidth`) measures this size too: the size step widens it where the body around gives
-        // it the width, and a body sizing from its content (a popover's) keeps it at this size.
-        let width = if self.shape == SwatchShape::Square && !self.dot { cx.style.width } else { side };
-        Vec2::new(width, side)
+        // Only a lone square well widens; a round or hexagon well, a table's cell and a dot's cell keep their shape. A
+        // well that fills its width (`Sizing::FillWidth`) measures this size too: the size step widens it where the
+        // body around gives it the width, and a body sizing from its content (a popover's) keeps it at this size.
+        if self.shape != SwatchShape::Square || self.cell || self.dot {
+            return Vec2::splat(side);
+        }
+        // Text grows with the text size and a control height does not, so a long caption widens its well.
+        let caption = self
+            .caption
+            .as_ref()
+            .filter(|caption| !caption.as_str().is_empty())
+            .map_or(0.0, |caption| cx.layout(&TextRun::new(caption.as_str()).role(TypeRole::Caption)).size().x + 2.0 * cx.style.caption_clear);
+        Vec2::new(cx.style.width.max(caption), side)
     }
 
     fn sense(&self) -> Sense {

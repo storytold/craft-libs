@@ -1,41 +1,53 @@
-//! "Import as copy": a free id for a theme whose id is taken, and the file with only its id
-//! changed.
+//! "Import as copy": a free id for a library file whose id is taken, and the file with only its
+//! id changed.
 
-use craft_theme::{IdError, ThemeId};
+use craft_theme::IdError;
 use serde_json::Value;
 
-/// The id an "import as copy" gives a theme whose id is taken: `<id>-<n>`, shortening `<id>` so
-/// the result keeps the id length limit. The result is checked against the id rules again.
-pub(crate) fn copy_id(id: &ThemeId, n: u32) -> Result<ThemeId, IdError> {
+/// The id an "import as copy" gives a file whose id is taken: `<id>-<n>`, shortening `<id>` so
+/// the result keeps the id length limit. The result is checked against the id rules again, with `parse`.
+pub(crate) fn copy_id<T>(id: &str, n: u32, parse: impl FnOnce(&str) -> Result<T, IdError>) -> Result<T, IdError> {
     const MAX_ID: usize = 64;
     let suffix = format!("-{n}");
-    let keep = MAX_ID.saturating_sub(suffix.len()).min(id.as_str().len());
+    let keep = MAX_ID.saturating_sub(suffix.len()).min(id.len());
     // Ids are ASCII, so any byte index is a char boundary.
-    let stem = id.as_str().get(..keep).unwrap_or_default();
-    ThemeId::parse_user(&format!("{stem}{suffix}"))
+    let stem = id.get(..keep).unwrap_or_default();
+    parse(&format!("{stem}{suffix}"))
 }
 
-/// `bytes` with every top-level `"id"` member's value replaced by `id`, everything else byte for
-/// byte. `bytes` must be a JSON object that [`craft_theme::format::parse`] accepted.
-pub(crate) fn replace_top_level_id(bytes: &[u8], id: &ThemeId) -> Option<Vec<u8>> {
+/// `bytes` with every top-level `"id"` member's value replaced by `id`, everything else byte for byte. `bytes` must be
+/// a JSON object that a library file parser accepted.
+pub(crate) fn replace_top_level_id(bytes: &[u8], id: &str) -> Option<Vec<u8>> {
+    edit_top_level(bytes, &[("id", Some(id))])
+}
+
+/// `bytes` with top-level members edited, everything else byte for byte: for each `(key, Some(text))` every member
+/// named `key` gets the string `text` as its value, and there must be one; for each `(key, None)` the member named
+/// `key` is removed with its separating comma, and there may be at most one. `bytes` must be a JSON object that a file parser accepted.
+pub(crate) fn edit_top_level(bytes: &[u8], edits: &[(&str, Option<&str>)]) -> Option<Vec<u8>> {
+    /// One member: where its key starts, where its value starts and ends.
+    struct Member {
+        key: usize,
+        value: usize,
+        end: usize,
+        name: String,
+    }
     let mut scan = Scanner { bytes, pos: bytes.len() - strip_bom(bytes).len() };
-    let mut spans = Vec::new();
+    let mut members = Vec::new();
     scan.ws();
     scan.expect(b'{')?;
     scan.ws();
     if scan.peek()? != b'}' {
         loop {
-            let key_start = scan.pos;
+            let key = scan.pos;
             scan.string()?;
-            let key: String = serde_json::from_slice(bytes.get(key_start..scan.pos)?).ok()?;
+            let name: String = serde_json::from_slice(bytes.get(key..scan.pos)?).ok()?;
             scan.ws();
             scan.expect(b':')?;
             scan.ws();
-            let value_start = scan.pos;
+            let value = scan.pos;
             scan.value()?;
-            if key == "id" {
-                spans.push((value_start, scan.pos));
-            }
+            members.push(Member { key, value, end: scan.pos, name });
             scan.ws();
             match scan.next()? {
                 b',' => scan.ws(),
@@ -44,10 +56,35 @@ pub(crate) fn replace_top_level_id(bytes: &[u8], id: &ThemeId) -> Option<Vec<u8>
             }
         }
     }
-    let replacement = json_string(id.as_str());
-    let mut out = Vec::with_capacity(bytes.len() + replacement.len());
+    let mut spans: Vec<(usize, usize, String)> = Vec::new();
+    for (key, text) in edits {
+        let named: Vec<usize> = members.iter().enumerate().filter(|(_, m)| m.name == *key).map(|(i, _)| i).collect();
+        match text {
+            Some(text) => {
+                if named.is_empty() {
+                    return None;
+                }
+                spans.extend(named.iter().map(|&i| (members[i].value, members[i].end, json_string(text))));
+            }
+            None => match named[..] {
+                [] => {}
+                [i] => {
+                    // The member and the comma after it; the last member takes the comma before it instead.
+                    let (start, end) = match (members.get(i + 1), i.checked_sub(1).and_then(|p| members.get(p))) {
+                        (Some(next), _) => (members[i].key, next.key),
+                        (None, Some(prev)) => (prev.end, members[i].end),
+                        (None, None) => (members[i].key, members[i].end),
+                    };
+                    spans.push((start, end, String::new()));
+                }
+                _ => return None,
+            },
+        }
+    }
+    spans.sort_by_key(|&(start, _, _)| start);
+    let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
-    for (start, end) in spans {
+    for (start, end, replacement) in spans {
         out.extend_from_slice(bytes.get(at..start)?);
         out.extend_from_slice(replacement.as_bytes());
         at = end;

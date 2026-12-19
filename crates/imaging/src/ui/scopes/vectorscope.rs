@@ -257,7 +257,7 @@ impl Component for VectorscopePlot<'_> {
             ring: cx.color(colors.text.faint.faded(RING_ALPHA)),
             spoke: cx.color(colors.text.faint.faded(SPOKE_ALPHA)),
             skin_tone: cx.color(colors.text.muted),
-            target_inner: cx.color(colors.text.on_strong),
+            target_inner: cx.color(colors.text.on_picture),
             target_outer: cx.color(colors.data.scope),
             target_arm: cx.control().icon * ARM_SHARE,
             level: f32::from(colors.data.red.0[0]) / 255.0,

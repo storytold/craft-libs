@@ -119,7 +119,7 @@ pub trait LayerTree: PlainData {
     /// Whether the dragged `rows` may lie at the top level, beside its layers. Where they may not, a drop over any part
     /// of a top-level row goes into that row, and one below the last row in it stays in it (VectorCraft: objects lie
     /// only in layers). The mark is on the whole row, except over the lower edge of an open row, where it is the line
-    /// above its first child. A top-level leaf that cannot hold children shows no mark and takes no drop. A row that
+    /// above its first child, unless its effects or Smart Filter rows come first. A top-level leaf that cannot hold children shows no mark and takes no drop. A row that
     /// takes nothing refuses the drop in [`accepts_drop`](Self::accepts_drop). By default every row may lie at the top
     /// level. While a filter lists rows without the groups that hold them, a drop beside a top-level layer is refused
     /// instead of going into it.
@@ -798,6 +798,8 @@ impl LayerProperties {
 #[derive(Clone, Debug, PartialEq, craft_ui::contract::MemoProps)]
 #[non_exhaustive]
 pub struct LayersFooterState {
+    /// The New Layer button is enabled.
+    pub new_layer_enabled: bool,
     /// Link Layers is enabled (two or more layers selected, PhotoCraft).
     pub link_enabled: bool,
     /// The mask button's tooltip and name: "Add layer mask" or "Add vector mask"; `None` greys
@@ -818,10 +820,11 @@ pub struct LayersFooterState {
 }
 
 impl LayersFooterState {
-    /// A footer whose Delete button reads `delete_label`: Link Layers disabled, the mask button
+    /// A footer whose Delete button reads `delete_label`: New Layer enabled, Link Layers disabled, the mask button
     /// greyed, Delete disabled, both menus empty.
     pub fn new(delete_label: impl Into<String>) -> Self {
         Self {
+            new_layer_enabled: true,
             link_enabled: false,
             mask_label: None,
             delete_label: delete_label.into(),

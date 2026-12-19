@@ -265,12 +265,55 @@ pub struct Area {
     pub heading: Option<&'static str>,
     /// The search field's placeholder while this entry is shown. `None`: no placeholder.
     pub search_hint: Option<&'static str>,
+    /// The entry lists its commands as their menus' tree: each top-level menu and each submenu is a row that opens and
+    /// closes, the top-level menus closed while no search is typed, a submenu's name ending in ">", every level
+    /// indented one step more, and a search opens the parents of every hit.
+    pub tree: bool,
+    /// The top-level menus of a tree in the order the app's menu bar shows them; a menu it leaves out follows them in
+    /// catalog order. Empty: catalog order.
+    pub tree_order: &'static [&'static str],
+    /// A command's place in the app's menus, smaller first: a tree lists its commands in this order, each menu where
+    /// its first command comes, so menus and commands read as the menu bar shows them. `None`: catalog order.
+    pub tree_rank: Option<fn(&CommandDef) -> usize>,
+    /// A command's second and later shortcuts show on rows of their own below its row, with an empty command cell.
+    pub key_rows: bool,
+    /// Optional display rank for this area's rows. Unranked rows follow ranked rows in catalog order.
+    pub order: Option<fn(&CommandDef) -> Option<usize>>,
+    /// Whether command icons are shown beside labels in this area.
+    pub show_icons: bool,
 }
 
 impl Area {
     /// An entry with the id `id`, shown as `label`, listing the catalog entries `rows` returns true for.
     pub const fn new(id: &'static str, label: &'static str, rows: fn(&CommandDef) -> bool) -> Self {
-        Area { id, label, rows, heading: None, search_hint: None }
+        Area {
+            id,
+            label,
+            rows,
+            heading: None,
+            search_hint: None,
+            tree: false,
+            tree_order: &[],
+            tree_rank: None,
+            key_rows: false,
+            order: None,
+            show_icons: false,
+        }
+    }
+
+    /// Show the catalog's optional command icons beside labels in this area.
+    #[must_use]
+    pub const fn with_icons(mut self) -> Self {
+        self.show_icons = true;
+        self
+    }
+
+    /// Show this area as a flat list sorted by a display-only rank. Equal and unranked rows retain catalog order.
+    /// This does not change the keymap or other areas.
+    #[must_use]
+    pub const fn order_by(mut self, order: fn(&CommandDef) -> Option<usize>) -> Self {
+        self.order = Some(order);
+        self
     }
 
     /// The entry with `heading` over the command column while it is shown.
@@ -284,6 +327,36 @@ impl Area {
     #[must_use]
     pub const fn search_hint(mut self, hint: &'static str) -> Self {
         self.search_hint = Some(hint);
+        self
+    }
+
+    /// The entry listed as its menus' tree ([`Area::tree`]).
+    #[must_use]
+    pub const fn tree(mut self) -> Self {
+        self.tree = true;
+        self
+    }
+
+    /// The entry listed as its menus' tree, its top-level menus in the order `menus` gives ([`Area::tree_order`]).
+    #[must_use]
+    pub const fn tree_order(mut self, menus: &'static [&'static str]) -> Self {
+        self.tree = true;
+        self.tree_order = menus;
+        self
+    }
+
+    /// The entry listed as its menus' tree, its commands in the order `rank` gives ([`Area::tree_rank`]).
+    #[must_use]
+    pub const fn tree_rank(mut self, rank: fn(&CommandDef) -> usize) -> Self {
+        self.tree = true;
+        self.tree_rank = Some(rank);
+        self
+    }
+
+    /// The entry with each shortcut after a command's first on a row of its own ([`Area::key_rows`]).
+    #[must_use]
+    pub const fn key_rows(mut self) -> Self {
+        self.key_rows = true;
         self
     }
 }
@@ -494,6 +567,9 @@ pub struct Options {
     pub cell_edit: CellEdit,
     /// With [`CellEdit::Pending`]: the app's warning for a free chord waiting in a shortcut cell.
     pub pending_note: Option<PendingNote>,
+    /// With [`CellEdit::Pending`]: the app's warning, on its own lines under the conflict message, for a chord waiting in
+    /// a shortcut cell that other commands hold; `None` (or a rule that returns `None`) adds nothing.
+    pub conflict_note: Option<PendingNote>,
     /// `None`: no instructions. Otherwise this text, already translated, is shown under the table while no shortcut
     /// cell is being edited.
     pub instructions: Option<String>,
@@ -542,6 +618,7 @@ impl Default for Options {
             undo: UndoButtons::History,
             cell_edit: CellEdit::Immediate,
             pending_note: None,
+            conflict_note: None,
             instructions: None,
             bindings_per_command: craft_keymap::keymap::MAX_BINDINGS,
             clicks: ClickCells::None,

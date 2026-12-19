@@ -612,6 +612,21 @@ fn a_drop_on_a_closed_group_with_effects_lands_first_inside_it() {
     }
 }
 
+/// The lower edge of an open group whose effects show under its row marks the group row, not a line between the group
+/// and its effects, and the release lands first inside the group. (storytold/photocraft#21376)
+#[trial]
+fn the_lower_edge_of_an_open_group_with_effects_marks_the_group() {
+    let (tree, group, source) = styled_group(true);
+    let (mut fixture, app) = rig(tree);
+    let from = row(&fixture, "Dragged").center();
+    let group_row = row(&fixture, "Group");
+    let to = at(&group_row, 0.9);
+    let (mark, landed) = marked_drop(&mut fixture, &app, from, to);
+    let Some(DropMark::Into(marked)) = mark else { panic!("the group row is marked as the target: {mark:?}") };
+    assert_eq!(marked, group_row.rect, "the mark is on the group row");
+    assert_eq!(landed, Some((vec![source], group, LayerPosition::Into, false)), "the drop lands first inside the group");
+}
+
 /// A sublayer with no children takes a drop into itself, also over its lower edge when its effects show under its row:
 /// the mark is on the row, not a line above the effects, and the release lands inside it.
 /// (storytold/photocraft#21376)

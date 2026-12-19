@@ -187,7 +187,8 @@ impl Outcome for PageListOutput {
 ///   double click on the number fits the row (`Fit`).
 /// - Pointer, keys, rename and drag are the table's: click activates and picks; Shift-click extends,
 ///   Cmd/Ctrl-click toggles; one Tab stop, up and down move the active row, F2 renames, Enter activates, Delete and
-///   Backspace delete, Cmd/Ctrl+] and [ move the picked rows, the Menu key and Shift+F10 open the menu.
+///   Backspace delete, Cmd/Ctrl+] and [ move the picked rows, the Menu key and Shift+F10 open the menu. Select All
+///   picks every row and keeps the active row; [`select_all`](Self::select_all) leaves it to the app.
 /// - Footer: Rearrange, Delete, New, Move Down and Move Up as icon actions; New takes this list's dragged rows (a
 ///   row dropped on New duplicates the grabbed row).
 #[derive(craft_ui::contract::Pattern)]
@@ -198,13 +199,14 @@ pub struct PageList<'a> {
     active: usize,
     rename: Option<usize>,
     document: Option<u64>,
+    select_all: bool,
 }
 
 impl<'a> PageList<'a> {
     /// A list named `label` of `rows`, with `picked` as the selection and `active` as the page or artboard being
     /// edited.
     pub fn new(label: impl Into<Label>, rows: &'a [PageListRow], picked: &'a mut Selection<usize>, active: usize) -> Self {
-        PageList { label: label.into(), rows, picked, active, rename: None, document: None }
+        PageList { label: label.into(), rows, picked, active, rename: None, document: None, select_all: true }
     }
 
     /// The document the list shows, so the list's own state (rename, scroll, lead) is per document: a rename left
@@ -219,6 +221,14 @@ impl<'a> PageList<'a> {
         self
     }
 
+    /// Whether Select All with the list focused selects every row (on by default). Off, it stays with the app's
+    /// commands: an app whose Select All selects the art unless the artboard tool is in use.
+    #[must_use]
+    pub fn select_all(mut self, on: bool) -> Self {
+        self.select_all = on;
+        self
+    }
+
     /// Starts renaming `row` (the app's Rename command): its field opens at the list's next pass.
     #[must_use]
     pub fn start_rename(mut self, row: usize) -> Self {
@@ -228,7 +238,7 @@ impl<'a> PageList<'a> {
 
     /// Shows the list and returns its response and the events for the app to apply.
     pub fn show(self, ui: &mut Ui) -> PageListOutput {
-        let PageList { label, rows, picked, active, rename, document } = self;
+        let PageList { label, rows, picked, active, rename, document, select_all } = self;
         // Row numbers restart in every document, so with a document the list's state (the panel's scroll and the
         // table inside it) is keyed by the list's label and the document.
         let panel = Panel::new(label.clone());
@@ -286,6 +296,7 @@ impl<'a> PageList<'a> {
                 let shown = Table::new(label.clone(), columns.clone())
                     .header(false)
                     .select(SelectMode::Multi)
+                    .select_all(select_all)
                     .selection(Bind::bound(&mut *picked))
                     .reorder(ReorderRule::new())
                     .rename(true)

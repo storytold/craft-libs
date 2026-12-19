@@ -1119,6 +1119,24 @@ fn each_open_of_a_dialog_has_its_own_serial() {
 }
 
 #[trial]
+fn a_queued_close_does_not_cancel_a_replacement_opening() {
+    let mut frames = Frames::new();
+    let mut host = DialogHost::new();
+    let id = host.open(Probe::<1>::new("picker"));
+    host.close_by_id(id);
+    assert_eq!(host.open(Probe::<1>::new("picker")), id);
+    let replacement = host.open_serial(id).unwrap();
+
+    run(&mut host, &mut frames);
+    assert_eq!(host.open_serial(id), Some(replacement));
+
+    host.close_by_id(id);
+    run(&mut host, &mut frames);
+    assert_eq!(host.open_serial(id), None);
+    assert_eq!(host.take_by_open_serial::<Probe<1>>(replacement), Some(DialogResult::Cancel));
+}
+
+#[trial]
 fn results_belong_to_the_opening_that_reported_them() {
     let frames = Frames::new();
     let mut host = DialogHost::new();
@@ -3275,6 +3293,191 @@ fn a_dialog_button_size_sizes_the_footer_buttons() {
     let ok = fixture.by_label("OK").expect("the OK button").rect;
     assert!(ok.width() >= 82.0, "OK is at least 82 across: {ok:?}");
     assert!((ok.height() - 30.0).abs() < 0.5, "OK is 30 high: {ok:?}");
+}
+
+/// The content of the dialogs in their own windows below: wider than a dialog's least width, so the window's width is
+/// the content's.
+const WINDOW_CONTENT: Vec2 = Vec2::new(480.0, 120.0);
+
+/// A frame of `windows` that shows an "Options" dialog in a window of its own from a flow with no room left, resizable
+/// when `resizable`.
+fn options_window_frame(windows: &craft_ui_test_kit::windows::Windows, resizable: bool) -> craft_ui_test_kit::windows::Out {
+    options_window_frame_with(windows, resizable, vec![])
+}
+
+/// [`options_window_frame`] with `events` for the dialog's window.
+fn options_window_frame_with(
+    windows: &craft_ui_test_kit::windows::Windows,
+    resizable: bool,
+    events: Vec<egui::Event>,
+) -> craft_ui_test_kit::windows::Out {
+    windows.frame(vec![], events, |ui| {
+        let full = Rect::from_min_size(ui.cursor().min, Vec2::ZERO);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(full), |ui| {
+            let mut open = true;
+            Dialog::new("Options")
+                .resizable(resizable)
+                .viewport()
+                .opened(Bind::bound(&mut open))
+                .buttons([FooterButton::new("Cancel", DialogRole::Cancel), FooterButton::new("OK", DialogRole::Accept)])
+                .show(ui, |ui, _| {
+                    ui.allocate_exact_size(WINDOW_CONTENT, egui::Sense::hover());
+                });
+        });
+    })
+}
+
+/// The window facts of a child window at `rect`.
+fn window_at(rect: Rect) -> egui::ViewportInfo {
+    egui::ViewportInfo { inner_rect: Some(rect), outer_rect: Some(rect), native_pixels_per_point: Some(1.0), ..Default::default() }
+}
+
+/// Whether `size` holds the window content with a footer of one line of buttons and the padding around them, and is
+/// about as wide as the content: no wider than a quarter again.
+fn holds_the_content(size: Vec2) -> bool {
+    size.x > WINDOW_CONTENT.x && size.y > WINDOW_CONTENT.y + 24.0 && size.x < WINDOW_CONTENT.x * 1.25
+}
+
+/// A dialog sized by its content opens at that size in a window of its own and keeps it, also when it is shown from a
+/// flow with no room left. Measured in that flow, its footer buttons stacked and the window lost the difference to
+/// the footer it showed in every frame; the window was also as wide as the room it was first given.
+#[trial]
+fn a_content_sized_dialog_in_its_own_window_keeps_its_size() {
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    windows.child_info(window_at(Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(900.0, 700.0))));
+    let first = options_window_frame(&windows, false);
+    let (window, builder) =
+        first.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Options")).expect("the dialog opened a window");
+    let (window, opening) = (*window, builder.inner_size);
+    let size = || windows.facts(window).inner_rect.expect("the window has a place").size();
+    for _ in 0..6 {
+        options_window_frame(&windows, false);
+    }
+    let settled = size();
+    assert!(holds_the_content(settled), "the window holds the content and the footer: {settled:?}");
+    assert!(opening.is_some_and(|opening| (settled - opening).abs().max_elem() < 0.5), "the window opens at that size: {opening:?}, {settled:?}");
+    for _ in 0..6 {
+        options_window_frame(&windows, false);
+    }
+    assert_eq!(size(), settled, "the window keeps its size from frame to frame");
+}
+
+/// A dialog in a window of its own that is not resizable is fixed at its content's size: the least and the largest
+/// size the window is sent are that size, from the frame it opens on. With the overlay's limits, the window system
+/// offered resizing and maximizing, and an open window was sent an unbounded largest size.
+#[trial]
+fn a_dialog_window_that_is_not_resizable_is_fixed_at_its_content_size() {
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    windows.child_info(window_at(Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(900.0, 700.0))));
+    let first = options_window_frame(&windows, false);
+    let (window, builder) =
+        first.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Options")).expect("the dialog opened a window");
+    let window = *window;
+    let opening = builder.inner_size.expect("the window opens at a size");
+    assert_eq!(builder.resizable, Some(false), "the user does not resize the window");
+    assert_eq!((builder.min_inner_size, builder.max_inner_size), (Some(opening), Some(opening)), "the window is fixed at its size");
+    assert_eq!(builder.maximize_button, Some(false), "the window offers no maximize");
+    for _ in 0..12 {
+        let out = options_window_frame(&windows, false);
+        for (_, command) in out.commands.iter().filter(|(id, _)| *id == window) {
+            if let egui::ViewportCommand::MinInnerSize(size) | egui::ViewportCommand::MaxInnerSize(size) = command {
+                assert_eq!(*size, opening, "the window stays fixed at its size: {command:?}");
+            }
+        }
+    }
+}
+
+/// On Linux with no frame decision installed, a dialog in a window of its own shows one title row, its own: the window
+/// has no system decorations, a drag beside the dialog's title moves the window, and a drag of its right edge resizes
+/// the window only when the dialog is resizable.
+#[trial]
+fn a_dialog_window_on_linux_has_one_title_row_that_moves_it_and_edges_only_when_resizable() {
+    for resizable in [true, false] {
+        // The rule is Linux's: the shell runs on Linux whatever the OS the trial runs on.
+        let shell = craft_host::target::ShellInfo::default().os(Os::Linux).caps(craft_host::target::Caps::native(Os::Linux));
+        let windows = craft_ui_test_kit::windows::Windows::with(craft_ui::runtime::InstallSpec::new(
+            shell,
+            Arc::new(craft_ui::testing::windows::FakeSystem::new()),
+        ));
+        windows.child_info(window_at(Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(900.0, 700.0))));
+        let first = options_window_frame(&windows, resizable);
+        let (window, builder) =
+            first.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Options")).expect("the dialog opened a window");
+        let window = *window;
+        assert_eq!(builder.decorations, Some(false), "resizable {resizable}: the window has no system title bar");
+        let size = builder.inner_size.expect("the window opens at a size");
+        windows.child_info(window_at(Rect::from_min_size(Pos2::new(100.0, 100.0), size)));
+        let mut title = None;
+        for _ in 0..4 {
+            let out = options_window_frame(&windows, resizable);
+            title = out
+                .texts
+                .iter()
+                .find(|(id, _)| *id == window)
+                .and_then(|(_, texts)| texts.iter().find(|text| text.text == "Options"))
+                .map(|text| text.visible_bounds);
+        }
+        let title = title.expect("the dialog painted its title");
+        let drag = |at: Pos2, by: Vec2| {
+            let mut steps = vec![vec![pointer::moved(at)], vec![pointer::press(at)]];
+            steps.extend((1..=4).map(|step| vec![pointer::moved(at + by * (step as f32 / 4.0))]));
+            steps.push(vec![pointer::release(at + by)]);
+            steps.push(vec![]);
+            steps
+                .into_iter()
+                .flat_map(|events| options_window_frame_with(&windows, resizable, events).commands)
+                .filter(|(id, _)| *id == window)
+                .map(|(_, command)| command)
+                .collect::<Vec<_>>()
+        };
+        let sent = drag(Pos2::new(title.max.x + 16.0, title.center().y), vec2(40.0, 20.0));
+        assert!(sent.contains(&egui::ViewportCommand::StartDrag), "resizable {resizable}: a drag beside the title moves the window: {sent:?}");
+        let sent = drag(Pos2::new(size.x - 1.0, size.y / 2.0), vec2(30.0, 0.0));
+        let resized = sent.iter().any(|command| matches!(command, egui::ViewportCommand::BeginResize(_)));
+        assert_eq!(resized, resizable, "resizable {resizable}: a drag of the right edge resizes the window: {sent:?}");
+    }
+}
+
+/// A resizable dialog in a window of its own opens at its content's size, which is the least the window may be
+/// resized to; the user enlarges it, the dialog fills it, and the window keeps the user's size.
+#[trial]
+fn a_resizable_dialog_in_its_own_window_opens_at_its_content_size_and_takes_the_users() {
+    let windows = craft_ui_test_kit::windows::Windows::new();
+    windows.child_info(window_at(Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(900.0, 700.0))));
+    let first = options_window_frame(&windows, true);
+    let (window, builder) =
+        first.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Options")).expect("the dialog opened a window");
+    let window = *window;
+    let opening = builder.inner_size.expect("the window opens at a size");
+    assert!(holds_the_content(opening), "the window opens at the content's size: {opening:?}");
+    assert_eq!(builder.resizable, Some(true), "the user resizes the window");
+    let least = builder.min_inner_size.expect("the window has a least size");
+    assert!(least.x >= opening.x - 0.5 && least.y >= opening.y - 0.5, "the window is never smaller than its content: {least:?}, {opening:?}");
+    // The OS opened the window at the size the builder asked for.
+    let natural = Rect::from_min_size(Pos2::new(100.0, 100.0), opening);
+    windows.child_info(window_at(natural));
+    let ok_bottom = |out: &craft_ui_test_kit::windows::Out| {
+        let (_, texts) = out.texts.iter().find(|(id, _)| *id == window).expect("the window painted");
+        texts.iter().find(|text| text.text == "OK").expect("the OK button is painted").visible_bounds.max.y
+    };
+    let resized = |out: &craft_ui_test_kit::windows::Out| {
+        out.commands.iter().any(|(id, command)| *id == window && matches!(command, egui::ViewportCommand::InnerSize(_)))
+    };
+    let mut at_natural = options_window_frame(&windows, true);
+    for _ in 0..6 {
+        at_natural = options_window_frame(&windows, true);
+        assert!(!resized(&at_natural), "the window keeps the size it opened at");
+    }
+    // The user enlarges the window.
+    let grown = Rect::from_min_size(natural.min, opening + vec2(200.0, 150.0));
+    windows.child_info(window_at(grown));
+    let mut at_grown = options_window_frame(&windows, true);
+    for _ in 0..6 {
+        at_grown = options_window_frame(&windows, true);
+        assert!(!resized(&at_grown), "the window keeps the user's size");
+    }
+    assert_eq!(windows.facts(window).inner_rect, Some(grown), "the window keeps the user's size");
+    assert!(ok_bottom(&at_grown) > ok_bottom(&at_natural) + 100.0, "the dialog fills the larger window, its footer at its foot");
 }
 
 /// A dialog opened at the start of a pass, as a command fired by a key or a menu opens it, holds the window from that
