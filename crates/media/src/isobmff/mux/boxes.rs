@@ -110,7 +110,7 @@ pub(super) fn write_trak(b: &mut BoxBuf, t: &WTrack, movie_ts: u32, created: u64
     b.u16(0);
     b.i16(if t.handler == Handler::Audio { 0x100 } else { 0 });
     b.u16(0);
-    for v in MATRIX {
+    for v in t.cfg.matrix {
         b.i32(v);
     }
     let (w, h) = match &t.cfg.entry.video {
