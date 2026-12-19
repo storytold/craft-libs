@@ -30,4 +30,4 @@ proptest = { workspace = true }
 rand = { version = "0.8", default-features = false, features = ["std", "std_rng"] }
 sha1 = { version = "0.10", default-features = false }
 ed25519-dalek = { version = "2", default-features = false }
-rsa = { version = "0.9", default-features = false }
+rsa = { version = "0.10", default-features = false }
