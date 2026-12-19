@@ -1962,6 +1962,37 @@ fn default_swatches_fit_the_ten_grays_in_a_narrow_dock_and_still_zoom() {
     assert_eq!(*shown.range.end(), 5.0, "the larger end of the zoom range stays available");
 }
 
+#[trial]
+fn a_host_zoom_range_lets_swatches_draw_smaller_than_the_default_floor() {
+    use craft_ui::tile_grid::TileZoom;
+
+    let grays = SwatchLibrary::default().groups.into_iter().find(|group| group.name == "Grays").expect("the factory Grays group");
+    let groups = vec![grays];
+    let first_name = swatch_rows(&groups, &SwatchesWords::default()).into_iter().find_map(|row| row.accessible_name).expect("a named gray swatch");
+    let width = |zoom: f64, range: Option<TileZoom>| {
+        let mut state = SwatchesState::default();
+        state.browser.zoom = zoom;
+        let held = Rc::new(RefCell::new(state));
+        let groups = groups.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut current = held.borrow().clone();
+            let mut panel = SwatchesPanel::new(&groups, Bind::bound(&mut current), RED);
+            if let Some(range) = range {
+                panel = panel.thumb_range(range);
+            }
+            let _ = panel.show(ui);
+            *held.borrow_mut() = current;
+        });
+        fixture.room(Vec2::new(320.0, 400.0)).settle();
+        let tile = fixture.by_label(&first_name).and_then(|tile| fixture.visible(&tile)).expect("the first gray is visible");
+        tile.rect.width()
+    };
+    let small = TileZoom::bounded(0.25, 5.0, 1.0 / 12.0, 1.0 / 3.0);
+    assert!(width(0.25, Some(small)) < width(1.0 / 3.0, Some(small)), "a range that reaches 0.25 draws smaller swatches at 0.25");
+    assert_eq!(width(0.1, Some(small)), width(0.25, Some(small)), "a zoom below the host's floor draws at the floor");
+    assert_eq!(width(0.25, None), width(1.0 / 3.0, None), "the default range keeps its floor of a third");
+}
+
 /// Through the panel, a selected swatch deleted reports one `Delete`, and a swatch dragged onto another group's header
 /// reports one `MoveTo` the host can run; New Swatch from the menu reports an `Add` in the selected swatch's group under
 /// the next free numbered name. The slots of multi-swatch moves are checked in library.rs.

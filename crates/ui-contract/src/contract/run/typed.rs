@@ -603,6 +603,14 @@ pub(crate) fn show_leaf<C: Component + Meta<Shape = crate::contract::shape::Leaf
     typed.output()
 }
 
+/// The slot of a container's show, on the heap: the container's body shows its children while the slot holds it, so a
+/// slot in the show's frame would sit on the stack once per nesting level.
+// Kept out of the recursive frame: the container moves through this function's frame, not the show's.
+#[inline(never)]
+pub(crate) fn container_slot<C: Container>(comp: C) -> Box<Option<C>> {
+    Box::new(Some(comp))
+}
+
 /// Shows a container at `rect` and takes the rect's room in the flow of `ui`, through the one helper that moves a
 /// parent's flow past a rect, so a sibling shown after it lies past it. An inert container leaves the flow as it was,
 /// unless it is the collection item its scope shows.
@@ -758,8 +766,7 @@ pub(crate) fn measured_extent<C: Component>(
     style: &C::Style,
     shown: Option<Arc<ValueOf<C>>>,
 ) -> (Vec2, Option<Arc<ValueOf<C>>>) {
-    let response = steps::inert_response(at.ui, at.resolved.id);
-    let mut core = blank_core(at.env.view(), at.resolved, stage, at.ui.ctx().clone(), at.env.ink, response, at.command.clone());
+    let mut core = super::measuring_core(at, stage);
     let mut cx = Cx::<C> {
         core: &mut core,
         style,

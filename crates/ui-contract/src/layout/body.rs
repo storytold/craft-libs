@@ -2912,7 +2912,7 @@ pub(crate) fn run_body_measured<R>(
     let row = (sizing && matches!(layout, BodyLayout::Row { wrap: false, .. })).then_some(id);
     // Each sweep and the real run start the body's flow, and a bracketed row's reports, afresh.
     let (after_rule, bracket) = (env.after_rule, env.bracket == Some(id));
-    let body = |ui: &mut Ui| {
+    let mut body = |ui: &mut Ui| {
         open_sweep(&ctx, target, row, least);
         pass_state::with::<FlowStarts, _>(&ctx, |starts| starts.0.insert(id, after_rule));
         if bracket {
@@ -2921,6 +2921,8 @@ pub(crate) fn run_body_measured<R>(
         body(ui)
     };
     // Each layout runs in its own function, so a body nested in bodies keeps only its own layout's frame on the stack.
+    // They borrow `body`: passed by value, it has a copy in this frame for each layout of an unoptimized build.
+    let body = &mut body;
     let line = RowIn { id, gap, shared, sizing, rtl };
     let fits =
         matches!(layout, BodyLayout::Row { wrap: true, align: RowAlign::SpaceBetween }).then(|| one_line_spread(ui, env, sizing, id)).flatten();

@@ -51,6 +51,43 @@ fn a_press_arms_a_gated_taker_until_the_pointer_leaves() {
     assert_eq!(read.get(), (scroll, None), "once the pointer leaves, the panel takes it again");
 }
 
+/// A component holding the primary press takes the whole wheel wherever the pointer is, and a wheel that arrives in
+/// the same pass before the release is still the press's. A wheel that arrives in the pass after the release goes by
+/// position: to the panel under the pointer.
+#[trial]
+fn a_wheel_after_the_release_in_the_same_pass_goes_by_position() {
+    let canvas = ProbeRoot::id("released_canvas");
+    let panel = Id::unique("released_panel");
+    let canvas_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(200.0, 200.0));
+    let panel_rect = Rect::from_min_size(Pos2::new(200.0, 0.0), Vec2::new(200.0, 200.0));
+    let (on_canvas, on_panel) = (canvas_rect.center(), panel_rect.center());
+    let taken = |passes: Vec<Vec<Event>>| {
+        let probe = ProbeRoot::new("released_canvas", canvas_rect, Sense::CLICK | Sense::DRAG);
+        let read = Cell::new((None, None));
+        let mut show_frame = |ui: &mut Ui| {
+            show(ui, std::slice::from_ref(&probe));
+            register(ui.ctx(), WheelTaker::new(canvas, canvas_rect).vertical(true));
+            register(ui.ctx(), WheelTaker::new(panel, panel_rect).vertical(true));
+            read.set((take(ui.ctx(), canvas), take(ui.ctx(), panel)));
+        };
+        let mut frames = Frames::new();
+        frames.idle(2, &mut show_frame);
+        frames.frame(vec![pointer::moved(on_canvas)], &mut show_frame);
+        frames.frame(vec![pointer::press(on_canvas)], &mut show_frame);
+        for events in passes {
+            frames.frame(events, &mut show_frame);
+        }
+        read.get()
+    };
+    let scroll = Some(Vec2::new(0.0, -30.0));
+    let held = taken(vec![vec![pointer::moved(on_panel), pointer::wheel(-30.0)]]);
+    assert_eq!(held, (scroll, None), "CONTROL: the held press takes the wheel over the panel");
+    let before = taken(vec![vec![pointer::moved(on_panel), pointer::wheel(-30.0), pointer::release(on_panel)]]);
+    assert_eq!(before, (scroll, None), "a wheel before the release in the pass is the press's");
+    let after = taken(vec![vec![pointer::moved(on_panel), pointer::release(on_panel), pointer::wheel(-30.0)]]);
+    assert_eq!(after, (None, scroll), "a wheel after the release in the pass goes to the panel under the pointer");
+}
+
 /// A held press keeps the wheel wherever the pointer goes, until its release: a turn that comes after the release in
 /// the same pass goes by position, as one in a later pass does.
 #[trial]

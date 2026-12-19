@@ -18,7 +18,7 @@ use crate::runtime::{focus, frame, keys, lazy, measure, overlay, replay, sampler
 use craft_behavior::{CommandFlags, EditCommand, KeyOwner, OwnerClass, pick_instance};
 use craft_keymap::{
     Active, Chord, CommandDef, CommandKind, CommandRef, Dispatch, Hit, KeyInput, Keymap, Layout, Matcher, ModalRule, Overrides, Platform, Press,
-    Problem, ScopeKind, Scopes, Trigger, TypingRule,
+    PressKind, Problem, ScopeKind, Scopes, Trigger, TypingRule,
 };
 use egui::{Context, Id, ViewportId};
 use std::collections::{HashMap, HashSet};
@@ -117,9 +117,25 @@ struct KeymapCache {
 
 /// A momentary command whose key is down: its release fires the command again.
 struct Held {
-    key: craft_keymap::Key,
+    down: HeldDown,
     command: CommandRef,
     target: Option<Id>,
+    /// The id of the command the key runs since the modifiers changed ([`note_held_runs`]), `None` for `command`.
+    runs: Option<&'static str>,
+}
+
+/// The press that started a held command ([`held_down`]).
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct HeldDown {
+    /// The key that is down, as its release names it.
+    pub key: craft_keymap::Key,
+    /// The key of the binding the press matched: on some layouts not `key`, which is the physical key.
+    pub bound: craft_keymap::Key,
+    /// Whether the press completed a double press.
+    pub double: bool,
+    /// The keymap the press matched in.
+    pub keymap: Arc<Keymap>,
 }
 
 /// A key down that has a hold binding: its release or its deadline settles whether it was a tap or a hold. Interaction
@@ -134,6 +150,8 @@ struct HoldWait {
     delay: f64,
     /// What a release before the delay runs.
     tap: Option<Hit>,
+    /// The keymap the press matched in.
+    keymap: Arc<Keymap>,
     viewport: ViewportId,
 }
 
@@ -666,7 +684,7 @@ impl Board {
         let keymap = self.keymap.as_ref().map(|cache| Arc::clone(&cache.keymap))?;
         let scopes = self.scopes_around(chain);
         let typing = scopes.iter().copied().filter(|scope| self.registry.is_typing_scope(scope)).collect();
-        Some(KeyScopes { keymap, scopes, held: self.held_scopes(), typing })
+        Some(KeyScopes { keymap, scopes, held: self.held_scopes(None), typing })
     }
 
     /// Where keys go when no stop takes them: an open key layer, or the window and its page.
@@ -679,9 +697,12 @@ impl Board {
         }
     }
 
-    /// The scopes whose keys work now: those of the momentary commands whose key is held.
-    fn held_scopes(&self) -> Vec<&'static str> {
-        self.held.iter().filter_map(|held| self.registry.held_scope(&held.command.id)).collect()
+    /// The scopes whose keys work now: those of the momentary commands whose key is held, and of the command each key
+    /// runs since the modifiers changed. The scopes that the key `but` holds are left out.
+    fn held_scopes(&self, but: Option<craft_keymap::Key>) -> Vec<&'static str> {
+        let others = self.held.iter().filter(|held| Some(held.down.key) != but);
+        let ids = others.flat_map(|held| [Some(held.command.id.as_str()), held.runs]);
+        ids.flatten().filter_map(|id| self.registry.held_scope(id)).collect()
     }
 
     /// Whether the commands of `scope` go to the application: the app scope's, and a held scope's, which no instance
@@ -2289,46 +2310,104 @@ pub fn take_around<S: CommandSet>(ctx: &Context, at: Id, around: &CommandChain) 
     take(ctx, instance, is_app(scope), S::from_ref)
 }
 
-/// The key that holds down `command` of set `S` routed to the instance `take_around` takes from for `at` inside
-/// `around`: its press fired there and its release has not. The latest such press wins; `None` when no key holds it. A
-/// canvas reads it to note the key that started its momentary tool, and to end a tool whose release never reached it
+/// The press that holds down `command` of set `S` routed to the instance `take_around` takes from for `at` inside
+/// `around`: it fired there and its release has not. The latest such press wins; `None` when no key holds it. A
+/// canvas reads it to note the press that started its momentary tool, and to end a tool whose release never reached it
 /// (the canvas did not run when the key went up, so the queue dropped the release, or the instance ended and its hold
 /// with it).
 #[doc(hidden)]
-pub fn held_down<S: CommandSet + PartialEq>(ctx: &Context, at: Id, around: &CommandChain, command: &S) -> Option<craft_keymap::Key> {
+pub fn held_down<S: CommandSet + PartialEq>(ctx: &Context, at: Id, around: &CommandChain, command: &S) -> Option<HeldDown> {
     crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keys);
     with(ctx, |board| {
         let instance = board.instance_around(at, around, S::SCOPE.name());
-        board.held.iter().rev().find(|held| held.target == instance && S::from_ref(&held.command).as_ref() == Some(command)).map(|held| held.key)
+        let held = board.held.iter().rev().find(|held| held.target == instance && S::from_ref(&held.command).as_ref() == Some(command))?;
+        Some(held.down.clone())
     })
+}
+
+/// Notes the command of set `S` that the held `key` runs at the instance `take_around` takes from for `at` inside
+/// `around`, after the modifiers changed during its hold; `None` for the command its press fired. The scope that command
+/// holds then has its keys too. The key's release still ends the command its press fired.
+#[doc(hidden)]
+pub fn note_held_runs<S: CommandSet>(ctx: &Context, at: Id, around: &CommandChain, key: craft_keymap::Key, runs: Option<S>) {
+    with(ctx, |board| {
+        let instance = board.instance_around(at, around, S::SCOPE.name());
+        if let Some(held) = board.held.iter_mut().find(|held| held.down.key == key && held.target == instance) {
+            held.runs = runs.map(S::id);
+        }
+    });
 }
 
 /// Whether `key` holds down a momentary or tool command: its press fired one and its release has not come yet.
 pub(crate) fn holds_key(ctx: &Context, key: craft_keymap::Key) -> bool {
-    with(ctx, |board| board.held.iter().any(|held| held.key == key))
+    with(ctx, |board| board.held.iter().any(|held| held.down.key == key))
+}
+
+/// Whether the press `shortcut` with the current focus runs an enabled momentary command at the canvas instance `at`:
+/// the enabled hold binding of the key when one matches, else the enabled tap that wins in the scopes around the focus, a
+/// double press before a single one. `earlier` holds the presses of the pass that reach the board before it, which count
+/// toward the double press; the board's own matcher stays as it is.
+pub(crate) fn holds_momentary(ctx: &Context, shortcut: &keys::Shortcut, earlier: &[keys::Shortcut], at: Id) -> bool {
+    crate::runtime::replay::note_input(ctx, crate::runtime::inputs::Input::Keymap);
+    let Some((keys, from)) = key_scopes_at_focus(ctx, pass::current_viewport(ctx)) else { return false };
+    let accept = |command: &CommandRef| with(ctx, |board| keys.reaches(board, command)) && resolve_from(ctx, command, Some(&from)).0.enabled;
+    let at_canvas = |winner: &CommandRef| {
+        with(ctx, |board| {
+            board.def(winner).is_some_and(|def| matches!(def.kind, CommandKind::Momentary))
+                && board.instances.get(at).is_some_and(|instance| board.within(instance.scope.name(), board.scope_of(winner)))
+                && board.target_of(ctx, winner, &from).1 == Some(at)
+        }) && resolve_once(ctx, winner, Some(at), Reach::Focus, None).enabled
+    };
+    let layout = keys::layout_of(ctx);
+    if !overlay::any_open(ctx, overlay::OpenFilter::Modal)
+        && let Some(hit) = keys.hold(&layout, &shortcut.input, false).filter(|hit| accept(&hit.command))
+    {
+        return at_canvas(&hit.command);
+    }
+    let now = pass::now(ctx);
+    let mut matcher = with(ctx, |board| board.matcher.clone());
+    let mut tap = |press: &keys::Shortcut| keys.press(&layout, &press.input, false, Some((&mut matcher, press.at.unwrap_or(now), false, &accept)));
+    for press in earlier {
+        tap(press);
+    }
+    tap(shortcut).is_some_and(|hit| at_canvas(&hit.command))
 }
 
 /// The command of set `S` that `chord` runs at `at` (a canvas that is an instance of a scope itself) inside `around`:
-/// the lookup for a key that automation holds, so it starts what the real key starts. The key is matched as the key
-/// stage matches a press with `at` in focus (the viewport's layout, the keymap's scopes, panel fallthrough), on its
+/// the lookup for a key that is already down, so it runs what a fresh press of the key runs. The key is matched as the
+/// key stage matches a press with `at` in focus (the viewport's layout, the keymap's scopes, panel fallthrough), on its
 /// own since a held key completes no double press, and not while the focused component keeps the keys for typing;
-/// the command goes where `take_around` takes it from and runs only
-/// when it is enabled there, the gate included.
+/// the command goes where `take_around` takes it from. A binding of a command disabled there, the gate included, is
+/// passed over. `start` is the press that holds the key down: the key is matched in that press's keymap, without the
+/// scopes the key itself holds, since they were not active before it went down. `None` matches in the window's keymap with
+/// every held scope.
 #[doc(hidden)]
-pub fn bound_around<S: CommandSet>(ctx: &Context, at: Id, around: &CommandChain, chord: &Chord) -> Option<S> {
+pub fn bound_around<S: CommandSet>(ctx: &Context, at: Id, around: &CommandChain, chord: &Chord, start: Option<&HeldDown>) -> Option<S> {
     let layout = keys::layout_of(ctx);
     let typing = focus::typing(ctx, pass::current_viewport(ctx));
-    let (command, instance) = with(ctx, |board| {
+    let mut keys = with(ctx, |board| {
         let mut chain: Vec<Id> = around.ids().collect();
         if !chain.contains(&at) {
             chain.push(at);
         }
-        let hit = board.key_scopes(&chain)?.press(&layout, &chord_input(chord), typing, None)?;
-        S::from_ref(&hit.command)?;
-        Some((hit.command, board.instance_around(at, around, S::SCOPE.name())))
+        let mut keys = board.key_scopes(&chain)?;
+        if let Some(start) = start {
+            keys.held = board.held_scopes(Some(start.key));
+        }
+        Some(keys)
     })?;
-    let resolved = resolve_once(ctx, &command, instance, Reach::Chain(around), None);
-    if resolved.enabled { S::from_ref(&command) } else { None }
+    if let Some(start) = start {
+        keys.keymap = Arc::clone(&start.keymap);
+    }
+    let accept = |command: &CommandRef| {
+        let reached = with(ctx, |board| {
+            let instance = || board.instance_around(at, around, board.scope_of(command)).or_else(|| board.target_of(ctx, command, &board.here).1);
+            keys.reaches(board, command).then(instance)
+        });
+        reached.is_some_and(|instance| resolve_once(ctx, command, instance, Reach::Chain(around), None).enabled)
+    };
+    let hit = keys.press(&layout, &chord_input(chord), typing, Some((&mut Matcher::new(), pass::now(ctx), false, &accept)))?;
+    S::from_ref(&hit.command)
 }
 
 /// Whether the keymap binds `chord` to an enabled scoped command of the focused component's command chain, matched
@@ -2556,8 +2635,9 @@ pub(crate) fn begin(ctx: &Context) {
         wait = None;
     }
     // The fired press of `hit`, or `None` when its command is disabled now or blocked by a modal layer an earlier hit of
-    // the pass opened (kb.C9). A momentary or tool command is kept with its key, whose release fires it again.
-    let press = |hit: Hit, key: Option<craft_keymap::Key>, time: f64, place: Option<usize>| -> Option<Fired> {
+    // the pass opened (kb.C9). A momentary or tool command is kept with its key, whose release fires it again, and the
+    // keymap the key's press matched in.
+    let press = |hit: Hit, key: Option<(craft_keymap::Key, &Arc<Keymap>)>, time: f64, place: Option<usize>| -> Option<Fired> {
         let (blocked, holds_key) = with(ctx, |board| {
             board.def(&hit.command).map_or((false, false), |def| {
                 (def.modal == ModalRule::Blocked, matches!(def.kind, CommandKind::Momentary | CommandKind::Tool { .. }))
@@ -2575,9 +2655,15 @@ pub(crate) fn begin(ctx: &Context) {
         // An app-scope command a modal layer's instance declares is delivered to that instance.
         let target = if app { resolved.instance } else { instance };
         let pasted = with(ctx, |board| {
-            if let Some(key) = key.filter(|_| holds_key) {
-                board.held.retain(|held| held.key != key);
-                board.held.push(Held { key, command: hit.command.clone(), target });
+            if let Some((key, keymap)) = key.filter(|_| holds_key) {
+                board.held.retain(|held| held.down.key != key);
+                let down = HeldDown {
+                    key,
+                    bound: hit.trigger.chord().map_or(key, |chord| chord.key),
+                    double: hit.trigger.press() == Some(PressKind::Double),
+                    keymap: Arc::clone(keymap),
+                };
+                board.held.push(Held { down, command: hit.command.clone(), target, runs: None });
             }
             board.registry.edit_of(&hit.command.id) == Some(EditCommand::Paste)
         });
@@ -2589,7 +2675,7 @@ pub(crate) fn begin(ctx: &Context) {
     let settle = |wait: Option<HoldWait>, time: f64, place: Option<usize>| -> Option<Fired> {
         let wait = wait?;
         let hit = if time - wait.since >= wait.delay { Some(wait.hold) } else { wait.tap }?;
-        press(hit, Some(wait.key), time, place)
+        press(hit, Some((wait.key, &wait.keymap)), time, place)
     };
     // A binding whose command is disabled where the press lands (a window command with no floating window, a canvas's
     // view command it does not offer) is passed over: the press runs the next binding of its chord, in an outer scope,
@@ -2632,7 +2718,8 @@ pub(crate) fn begin(ctx: &Context) {
                 if wait.as_ref().is_some_and(|wait| Some(wait.key) == key) {
                     fired.extend(settle(wait.take(), time, Some(shortcut.place)));
                 }
-                let held = with(ctx, |board| key.and_then(|key| board.held.iter().position(|held| held.key == key)).map(|at| board.held.remove(at)));
+                let held =
+                    with(ctx, |board| key.and_then(|key| board.held.iter().position(|held| held.down.key == key)).map(|at| board.held.remove(at)));
                 fired.extend(held.map(|held| release_fired(held, shortcut.input.mods, time, Some(shortcut.place))));
             }
             FirePhase::Repeat => {
@@ -2650,6 +2737,17 @@ pub(crate) fn begin(ctx: &Context) {
                 let tap = keys.press(&shortcuts.layout, &shortcut.input, typing, Some((&mut matcher, time, true, &enabled)));
                 // A refused winner must not fall through to another binding.
                 let tap = tap.filter(|hit| repeat_ids.as_deref().is_none_or(|ids| ids.contains(&hit.command.id)));
+                // A key that holds a momentary command repeats that command only: with the modifiers changed during the
+                // hold, or after a double press, the repeat's chord may name a command whose press never ran.
+                let tap = tap.filter(|hit| {
+                    with(ctx, |board| {
+                        !board.held.iter().any(|held| {
+                            Some(held.down.key) == key
+                                && held.command != hit.command
+                                && board.def(&held.command).is_some_and(|def| matches!(def.kind, CommandKind::Momentary))
+                        })
+                    })
+                });
                 if let Some(repeated) = tap.and_then(|tap| press(tap, None, time, Some(shortcut.place))) {
                     // A host that reads the keys nothing took (`keys::leftover_events`) leaves this repeat to the command. A
                     // repeat that fires nothing goes the way of its press: the command's while a fired press holds the
@@ -2678,10 +2776,10 @@ pub(crate) fn begin(ctx: &Context) {
                         // The wait fires the tap or the hold for this key in a later event or pass: a host that reads
                         // the keys nothing took (`keys::leftover_events`) leaves the press, its repeats and its release to it.
                         keys::note_fired(ctx, &shortcut.input, false);
-                        wait = Some(HoldWait { key, hold, since: time, delay, tap, viewport });
+                        wait = Some(HoldWait { key, hold, since: time, delay, tap, keymap: Arc::clone(&keys.keymap), viewport });
                     }
                     (None, Some(tap)) => {
-                        if let Some(pressed) = press(tap, key, time, Some(shortcut.place)) {
+                        if let Some(pressed) = press(tap, key.map(|key| (key, &keys.keymap)), time, Some(shortcut.place)) {
                             // A host that reads the keys nothing took (`keys::leftover_events`) leaves this press to the command.
                             keys::note_fired(ctx, &shortcut.input, false);
                             fired.push(pressed);
@@ -2718,7 +2816,7 @@ pub(crate) fn begin(ctx: &Context) {
         if now < due {
             frame::request_repaint_after(ctx, due - now);
         } else if frame::running(ctx).is_some_and(|pass| pass.elapsed > 0.0) {
-            fired.extend(wait.take().and_then(|wait| press(wait.hold, Some(wait.key), now, None)));
+            fired.extend(wait.take().and_then(|wait| press(wait.hold, Some((wait.key, &wait.keymap)), now, None)));
         }
     }
     with(ctx, |board| {
