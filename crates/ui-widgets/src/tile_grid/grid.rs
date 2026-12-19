@@ -935,7 +935,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> Component for TileGrid<'_, K>
             focus: cx.focus_look(),
             pinned: cx.color(cx.tokens.color.surface.panel),
             header: ListRow::style(cx, ListRow::new(Label::default()).heading().style_key()),
-            insert: cx.color(cx.tokens.color.accent.solid),
+            insert: cx.color(cx.tokens.color.accent.indicator),
             insert_idle: cx.color(cx.tokens.color.text.muted),
             insert_width: cx.tokens.size.icon.lg,
         }

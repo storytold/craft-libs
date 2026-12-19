@@ -16,7 +16,7 @@ use std::ops::{Range, RangeInclusive};
 pub(crate) const GROOVE: PartKey = PartKey::new("groove");
 
 /// How wide a tab knob is, in its heights: the old Classic slider thumb, 10 by 16.
-const TAB_WIDTH_IN_HEIGHTS: f32 = 0.625;
+pub const TAB_WIDTH_IN_HEIGHTS: f32 = 0.625;
 
 /// The size of a thumb on a value track along `axis`, from the theme's knob shape: a round knob is the control's glyph
 /// across; a tab is the control's icon side long across the track and narrower than that along it, so a vertical
@@ -69,7 +69,7 @@ pub(crate) fn knob(cx: &StyleCx<'_>, shape: KnobShape) -> Stateful<SurfaceStyle>
     Stateful::new(knob).off(States::new(knob, knob, knob, disabled))
 }
 
-/// A slider's thumb over a picture: a round dot in the scrim's ink (`text.on_strong`) with no edge or shadow. Disabled
+/// A slider's thumb over a picture: a round dot in the picture's ink (`text.on_picture`) with no edge or shadow. Disabled
 /// it takes the disabled text colour.
 pub(crate) fn dot(cx: &StyleCx<'_>) -> Stateful<SurfaceStyle> {
     let face = |fill: Rgba| SurfaceStyle {
@@ -78,7 +78,7 @@ pub(crate) fn dot(cx: &StyleCx<'_>) -> Stateful<SurfaceStyle> {
         edge: SurfaceEdge::None,
         shadow: None,
     };
-    let (dot, disabled) = (face(cx.tokens.color.text.on_strong), face(cx.tokens.color.text.disabled));
+    let (dot, disabled) = (face(cx.tokens.color.text.on_picture), face(cx.tokens.color.text.disabled));
     Stateful::new(dot).off(States::new(dot, dot, dot, disabled))
 }
 
@@ -112,7 +112,7 @@ pub(crate) fn paint_knob(draw: &Draw<'_>, rect: Rect, face: &SurfaceStyle, shape
     };
     let edge = match face.edge {
         SurfaceEdge::Border(stroke) => stroke.color,
-        SurfaceEdge::Bevel { bottom_right, .. } => bottom_right,
+        SurfaceEdge::Bevel { inner, outer, .. } => inner.unwrap_or(outer).bottom_right,
         _ => face.fill,
     };
     draw.stroke(&PaintShape::Path(points), StrokeWidth::Thin, StyleColor(edge));
@@ -122,7 +122,7 @@ pub(crate) fn paint_knob(draw: &Draw<'_>, rect: Rect, face: &SurfaceStyle, shape
 pub(crate) fn paint_pointer(draw: &Draw<'_>, points: Vec<Pos2>, face: &SurfaceStyle) {
     let edge = match face.edge {
         SurfaceEdge::Border(stroke) => stroke.color,
-        SurfaceEdge::Bevel { bottom_right, .. } => bottom_right,
+        SurfaceEdge::Bevel { outer, .. } => outer.bottom_right,
         _ => face.fill,
     };
     let shape = PaintShape::Polygon(points);

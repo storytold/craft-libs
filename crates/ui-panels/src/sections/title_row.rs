@@ -17,7 +17,7 @@ use crate::runtime::env::{EnvValue, Label};
 use crate::style::{ComponentStyle, FocusLook, IconLook, Ink, StyleColor, StyleCx, TextLook, TypeRole};
 use craft_behavior::{CursorIcon, EditEvent, Flow, IconId, Insets, Metrics, Mixed, NavShape, PartKey, Roving, Sense};
 use craft_theme::variant::Tone;
-use craft_theme::{ControlSize, Stateful, States, Variant};
+use craft_theme::{Contrast, ControlSize, Rgba, Stateful, States, Variant};
 use egui::{Id, Rect, Response, Ui, Vec2};
 
 #[cfg(feature = "suite")]
@@ -117,7 +117,7 @@ pub enum TitleActionLook {
     /// A row across the top edge of the surface it heads (a dialog's flat title strip, `DialogHeaderLook::Flat`),
     /// `size.bar.dialog_title` high: the title stands the dialog's padding less a tight gap in from the start edge,
     /// and the actions are unframed squares of the row's height flush with the end edge. The close square draws its
-    /// x in two `stroke.medium` strokes across a `size.icon.glyph_sm` square and takes `caption.dialog_close` under
+    /// x in two `stroke.medium` strokes across a `size.icon.glyph_sm` square and takes the dialog close red under
     /// the pointer, rounded at the surface's corner.
     Corner,
 }
@@ -240,6 +240,15 @@ const COMMAND: PartKey = PartKey::new("command");
 /// The title band: a click on it toggles a disclosure lead, and it carries the tooltip of an elided title.
 const TITLE: PartKey = PartKey::new("title");
 
+/// The close square of a flat dialog title under the pointer: a clear red in every theme, lighter than the window
+/// caption's close red (PhotoCraft's).
+const DIALOG_CLOSE: Rgba = Rgba::rgb(0xe7, 0x3b, 0x3b);
+/// The alpha (0..=255) of the close square while pressed, on [`DIALOG_CLOSE`]: 90 %, as the window's close button.
+const DIALOG_CLOSE_PRESSED_ALPHA: u8 = 0xe6;
+/// The x on the close red, at standard and at high contrast: white reaches the non-text minimum (3:1) on
+/// [`DIALOG_CLOSE`]; high contrast's 4.5:1 takes a near black.
+const DIALOG_CLOSE_INK: (Rgba, Rgba) = (Rgba::rgb(0xff, 0xff, 0xff), Rgba::rgb(0x13, 0x13, 0x13));
+
 /// The style of a title row.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
@@ -283,11 +292,11 @@ struct CornerLook {
     ink: StyleColor,
     /// The glyph of a disabled row.
     disabled: StyleColor,
-    /// The close square's fill under the pointer (`caption.dialog_close`).
+    /// The close square's fill under the pointer ([`DIALOG_CLOSE`]).
     fill: StyleColor,
-    /// The close red while pressed (`caption.dialog_close_pressed`).
+    /// The close red while pressed.
     pressed: StyleColor,
-    /// The glyph on the close red (`caption.dialog_close_text`).
+    /// The glyph on the close red ([`DIALOG_CLOSE_INK`]).
     on_fill: StyleColor,
     /// The surface's corner radius.
     radius: f32,
@@ -659,9 +668,9 @@ impl Component for TitleRow<'_> {
                 cross: cx.tokens.size.icon.glyph_sm,
                 ink: cx.color(text.normal),
                 disabled: cx.color(text.disabled),
-                fill: cx.color(cx.tokens.color.caption.dialog_close),
-                pressed: cx.color(cx.tokens.color.caption.dialog_close_pressed),
-                on_fill: cx.color(cx.tokens.color.caption.dialog_close_text),
+                fill: cx.color(DIALOG_CLOSE),
+                pressed: cx.color(DIALOG_CLOSE.with_alpha(DIALOG_CLOSE_PRESSED_ALPHA)),
+                on_fill: cx.color(if cx.contrast() == Contrast::High { DIALOG_CLOSE_INK.1 } else { DIALOG_CLOSE_INK.0 }),
                 radius: cx.tokens.shape.radius.surface,
                 edge: cx.tokens.stroke.thin,
             },

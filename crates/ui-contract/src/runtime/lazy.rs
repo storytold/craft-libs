@@ -125,6 +125,14 @@ impl View {
         Vec2::new(if self.axes.0 { along } else { 0.0 }, if self.axes.1 { along } else { 0.0 })
     }
 
+    /// `rect` spanning the view across the axes the area does not scroll: a child no pass sized has no extent there
+    /// yet, so only its place along the scrolled axes decides whether it meets the view.
+    fn across(&self, rect: Rect) -> Rect {
+        let x = if self.axes.0 { rect.x_range() } else { self.rect.x_range() };
+        let y = if self.axes.1 { rect.y_range() } else { self.rect.y_range() };
+        Rect::from_x_y_ranges(x, y)
+    }
+
     /// The view moved by `offset`, with its area.
     fn moved(self, offset: Vec2) -> View {
         View { rect: self.rect.translate(offset), content: self.content.translate(offset), ..self }
@@ -581,6 +589,9 @@ struct Settled {
 struct Changes {
     /// The values changed in a frame, each with the serial of its last edit, and the frame.
     edited: (u64, HashMap<BindKey, u64>),
+    /// The values changed after the views of their pass ran (`note_late_edit`), each with the serial of its last edit,
+    /// in whatever frame it was: a run that started before it is out of date until it runs again.
+    late: HashMap<BindKey, u64>,
     /// The serial of the last edit (`note_edit`).
     serial: u64,
 }
@@ -589,6 +600,16 @@ impl Changes {
     /// The values edited in `frame`, each with the serial of its last edit; `None` when there were none.
     fn edited_in(&self, frame: u64) -> Option<HashMap<BindKey, u64>> {
         (self.edited.0 == frame && !self.edited.1.is_empty()).then(|| self.edited.1.clone())
+    }
+
+    /// Whether a run that started at the edit serial `since` and found `facts` read a value changed late after it. It
+    /// looks through the smaller of the run's reads and the values changed late.
+    fn late_for(&self, facts: &replay::Facts, since: u64) -> bool {
+        if facts.reads.len() < self.late.len() {
+            facts.reads.iter().any(|key| self.late.get(key).is_some_and(|serial| *serial > since))
+        } else {
+            self.late.iter().any(|(key, serial)| *serial > since && facts.reads.contains(key))
+        }
     }
 }
 
@@ -763,10 +784,13 @@ pub(crate) fn decide(
         let size = entry.sizes[kind].or(entry.sizes[1 - kind]).map_or(estimate, |measured| measured.size);
         let cached = entry.decided.filter(|(decided_in, _)| *decided_in == pass_nr && !recheck).map(|(_, skip)| skip);
         let skip = cached.unwrap_or_else(|| {
-            let shown = entry.sizes[1].or(entry.sizes[0]).map_or(estimate, |measured| measured.size);
+            let known = entry.sizes[1].or(entry.sizes[0]).map(|measured| measured.size);
+            let shown = known.unwrap_or(estimate);
             let focus = entry.focus.stop_ids().any(|stop| targets.contains(&Some(stop)));
             let remeasure = sizing && entry.measure_wrap_in.is_some_and(|requested| frame.saturating_sub(requested) <= 1);
-            !remeasure && !focus && !at(shown).into_iter().flatten().any(|rect| rect.intersects(view.rect))
+            // A child no pass sized has no extent across the scrolled axes yet: only its place along them decides.
+            let placed = |rect: Rect| if known.is_some() { rect } else { view.across(rect) };
+            !remeasure && !focus && !at(shown).into_iter().flatten().any(|rect| placed(rect).intersects(view.rect))
         });
         let centered = || {
             last_measurement(entry, pass_nr)
@@ -982,7 +1006,8 @@ pub(crate) struct Replay {
 /// - it read no cross-layer scroll mapping and holds no deferred rule on another layer;
 /// - the shown life of no component it showed ended (`memory::ended_since`): a replay would show memory state that is
 ///   gone;
-/// - no framework input its run read outside its props has moved (`runtime::inputs`), the scroll view a nested `Lazy`
+/// - no framework input its run read outside its props has moved (`runtime::inputs`), no shared column it read has
+///   another width in this pass (`layout_memory::columns_moved`), the scroll view a nested `Lazy`
 ///   child of it decided by is the same (moved with it, `moved`), the viewport it read for whole scroll members is
 ///   unchanged, no command waits for a command scope instance of it, and no close waits for a layer it shows.
 pub(crate) fn settled(
@@ -1010,6 +1035,8 @@ pub(crate) fn settled(
         let changes = &store.changes;
         // Usually `None`: only the values written this frame.
         let edited = changes.edited_in(frame);
+        let kept = store.entries.get(&id).and_then(|entry| entry.settled.as_ref());
+        let late = kept.is_some_and(|kept| changes.late_for(&kept.record.facts, kept.edits));
         let entry = store.touch(owner, id, frame);
         if sizing.is_some() && entry.measure_wrap_in.is_some_and(|requested| frame.saturating_sub(requested) <= 1) {
             // Only a fresh measure can repair a wrapping footprint found wrong during the real run.
@@ -1032,6 +1059,7 @@ pub(crate) fn settled(
                         && !facts.blocked
                         && !facts.discards
                         && facts.quiet(now, edited.as_ref())
+                        && !late
                         && !settled.record.focus.stop_ids().any(|stop| revealed == Some(stop) || routed.contains(&stop))
                         && !routed.iter().any(|id| settled.record.widgets.contains(id) || settled.record.facts.node_owners.contains(id))
                         && focused.within(&settled.record.focus, &settled.record.widgets) == settled.record.held
@@ -1112,13 +1140,14 @@ pub(crate) fn settled(
 }
 
 /// Whether something a memoized view's run read outside its props moved since: a framework input it read has another
-/// generation, the scroll view a nested `Lazy` child decided by is another than the one it needs (`view`: the view it
+/// generation, a shared column it read has another width, the scroll view a nested `Lazy` child decided by is another than the one it needs (`view`: the view it
 /// needs and the view now, in a real run whose record replays only in that view; a measuring run lays the content out
 /// from offset zero, so its view is not the one the real run decided by), a command waits for one of its instances,
 /// or a close waits for a layer it shows.
 fn moved(ctx: &Context, settled: &Settled, view: Option<(Option<View>, Option<View>)>) -> bool {
     let facts = &settled.record.facts;
     inputs::moved(ctx, facts.inputs, &settled.seen)
+        || layout_memory::columns_moved(ctx, &facts.columns)
         || (facts.inputs.contains(Input::Scroll) && view.is_some_and(|(needs, now)| needs != now))
         || crate::runtime::commands::queued_for(ctx, &facts.instances)
         || crate::runtime::overlay::close_queued(ctx, &facts.layers)
@@ -1361,6 +1390,17 @@ pub(crate) fn note_edit(ctx: &Context, key: BindKey) {
         }
         changes.serial += 1;
         changes.edited.1.insert(key, changes.serial);
+    });
+}
+
+/// [`note_edit`] for a value that changes after the views that read it ran, as a live room's size does
+/// (`contract::LiveRoom`). A view that read it runs in the frame's discard pass, or in the next frame that shows the
+/// view when the frame has none left.
+pub(crate) fn note_late_edit(ctx: &Context, key: BindKey) {
+    note_edit(ctx, key);
+    with(ctx, |store, _, _| {
+        let changes = &mut store.changes;
+        changes.late.insert(key, changes.serial);
     });
 }
 

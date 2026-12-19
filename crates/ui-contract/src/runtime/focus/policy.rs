@@ -590,6 +590,12 @@ impl KeyUse {
         self
     }
 
+    /// Whether the focused component takes a plain Enter itself, as the key stage routes it: Enter activates it, or it
+    /// takes the `Submit` intent. A component that does not leaves Enter to its dialog's default button.
+    pub const fn takes_enter(&self) -> bool {
+        self.activate.enter() || self.submits
+    }
+
     /// The same use with `end` as the meaning of a bare End.
     pub const fn with_end(mut self, end: EndKey) -> Self {
         self.end = end;
