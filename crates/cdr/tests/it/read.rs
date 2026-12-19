@@ -2667,36 +2667,43 @@ fn multibyte_character_sets_are_reported_as_not_read() {
     assert_eq!(named("Gothic").warnings, Vec::<Warning>::new());
 }
 
-/// Underline in a character style and script position in a paragraph font entry are reported
-/// as not read (R82, R84, R85); the case bits alone are not. Explicit character flags replace
-/// paragraph flags.
+/// A run warns for discarded line, script or case formatting (R82, R84, R85).
+/// Explicit character flags replace the paragraph flags, including the case field.
 #[test]
 fn discarded_text_formatting_is_reported_from_the_flags_the_run_takes() {
     use synth::{CharStyle, FontRow, TextStyle, TxPara, TxText};
-    let v = V(1100);
-    for (own, base, warns) in [
-        (Some(0x4_0040), 0x40, true),
-        (None, 0x1000_0040, true),
-        (Some(0x40), 0x4_0040, false),
-        (Some(0x2000_0040), 0x40, false),
-        (None, 0x8000_0040, false),
-    ] {
-        let mut para = TxPara::plain(0x30, "text");
-        para.styles[0] = CharStyle { style: own, ..CharStyle::default() };
-        let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![para] };
-        let table = synth::stlt_text(
-            v,
-            &[],
-            &[FontRow { id: 0x10, font: 2, charset: 0, size: 18.0, style: base }],
-            &[],
-            &[TextStyle { id: 0x30, parent: 0, fill: 0, font: 0x10, align: 0 }],
-        );
-        let object = synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t);
-        let d = read(&text_drawing_with(1100, vec![table], vec![object]), Limits::default()).unwrap();
-        let run = &texts(&d)[0].paragraphs[0].runs[0];
-        assert_eq!((run.text.as_str(), run.weight), ("text", 400));
-        let expected = if warns { vec![Warning::UnsupportedObjects] } else { vec![] };
-        assert_eq!(d.warnings, expected, "own: {own:?}, base: {base:#x}");
+    for version in [700, 800, 801, 900, 1000, 1100, 1200, 1300, 1400, 1500] {
+        let v = V(version);
+        for (own, base, warns) in [
+            (Some(0x4_0040), 0x40, true),
+            (None, 0x1000_0040, true),
+            (Some(0x40), 0x4_0040, false),
+            (Some(0x2000_0040), 0x40, true),
+            (Some(0x4000_0040), 0x40, true),
+            (None, 0x8000_0040, true),
+            (None, 0x6000_0040, true),
+            (Some(0x40), 0xe000_0040, false),
+            (None, 0x40, false),
+        ] {
+            let mut para = TxPara::plain(0x30, "TeXt");
+            para.styles[0] = CharStyle { style: own, ..CharStyle::default() };
+            let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![para] };
+            let table = synth::stlt_text(
+                v,
+                &[],
+                &[FontRow { id: 0x10, font: 2, charset: 0, size: 18.0, style: base }],
+                &[],
+                &[TextStyle { id: 0x30, parent: 0, fill: 0, font: 0x10, align: 0 }],
+            );
+            let object = synth::text_object(v, 4, &[(200, 0x30u32.to_le_bytes().to_vec())], None, &t);
+            let d = read(&text_drawing_with(version, vec![table], vec![object]), Limits::default()).unwrap();
+            let run = &texts(&d)[0].paragraphs[0].runs[0];
+            assert_eq!(run.text, "TeXt");
+            assert_eq!((run.weight, run.italic), (400, false));
+            assert_eq!(d.left_out.objects(), 0);
+            let expected = if warns { vec![Warning::UnsupportedObjects] } else { vec![] };
+            assert_eq!(d.warnings, expected, "version {version}, own: {own:?}, base: {base:#x}");
+        }
     }
 }
 
@@ -3059,5 +3066,97 @@ fn text_on_a_path_reads_as_straight_text() {
             .unwrap();
         assert_eq!(texts(&d)[0].paragraphs[0].runs[0].text, "curve", "{version}");
         assert_eq!(d.warnings, [Warning::UnsupportedObjects], "{version}");
+    }
+}
+
+/// Different case fields warn once per drawing and leave the supported
+/// properties of each run intact.
+#[test]
+fn case_warnings_keep_mixed_case_and_distinct_weights() {
+    use synth::{CharStyle, TxPara, TxText};
+    let mut para = TxPara::plain(0x30, "aB");
+    para.styles[0].style = Some(0x2000_0040);
+    para.styles.push(CharStyle { style: Some(0x4000_2000), ..Default::default() });
+    para.chars[1].0 = 1;
+    let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![para] };
+    let object = synth::text_object(V(1500), 4, &[], None, &t);
+    let d = read(&text_drawing(1500, vec![object]), Limits::default()).unwrap();
+    let runs = &texts(&d)[0].paragraphs[0].runs;
+    assert_eq!(runs.iter().map(|r| (r.text.as_str(), r.weight, r.italic)).collect::<Vec<_>>(), [("a", 400, false), ("B", 700, true)]);
+    assert_eq!(d.warnings, [Warning::UnsupportedObjects]);
+}
+
+/// R82 link and locale fields follow the font. Only populated fields on a
+/// style that contributes characters lose information.
+#[test]
+fn dropped_links_and_locales_warn_only_on_used_styles() {
+    use synth::{CharStyle, Node, TxPara, TxText};
+    for version in TEXT_VERSIONS.into_iter().filter(|&v| v >= 800) {
+        let v = V(version);
+        let drawing = |used: bool, flags: u8, extra: &[u8]| {
+            let mut para = TxPara::plain(0x30, "AbC");
+            para.styles.push(CharStyle { font: Some((5, 0)), ..Default::default() });
+            if used {
+                for (style, _) in &mut para.chars {
+                    *style = 1;
+                }
+            }
+            let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![para] };
+            let mut object = synth::text_object(v, 4, &[], None, &t);
+            let Node::List(_, kids) = &mut object else { unreachable!() };
+            let Some(Node::Chunk(_, body)) = kids.last_mut() else { unreachable!() };
+            // Locate the second style by count, field flags, font and character set.
+            let row = [if used { 3 } else { 0 }, 0, 1, 0, 5, 0, 0, 0];
+            let offset = body.windows(row.len()).position(|w| w == row).unwrap();
+            body[offset + 3] = flags;
+            let end = offset + row.len();
+            body.splice(end..end, extra.iter().copied());
+            read(&text_drawing(version, vec![object]), Limits::default()).unwrap()
+        };
+        let link = [1, 0, 0, 0, b'x', 0];
+        let locale: &[u8] = if version < 1300 { b"EN\0\0" } else { &[2, 0, 0, 0, b'e', 0, b'n', 0] };
+        for (flags, value) in [(2, link.as_slice()), (8, locale), (10, [link.as_slice(), locale].concat().as_slice())] {
+            let d = drawing(true, flags, value);
+            let run = &texts(&d)[0].paragraphs[0].runs[0];
+            assert_eq!((run.text.as_str(), run.font.as_deref()), ("AbC", Some("Sans B")));
+            assert_eq!(d.left_out.objects(), 0);
+            assert_eq!(d.warnings, [Warning::UnsupportedObjects], "{version}, flags {flags}");
+            assert!(drawing(false, flags, value).warnings.is_empty());
+        }
+        assert!(drawing(true, 10, &[0; 8]).warnings.is_empty());
+        assert!(drawing(true, 2, &[1, 0, 0, 0, 0, 0]).warnings.is_empty());
+        let damaged = drawing(true, 2, &u32::MAX.to_le_bytes());
+        assert!(texts(&damaged).is_empty());
+        assert_eq!(damaged.warnings, [Warning::Damaged]);
+    }
+}
+
+/// R84: a spacing entry belongs to the style that names it and its children,
+/// not to every paragraph in a drawing with a spacing table.
+#[test]
+fn paragraph_spacing_warns_only_when_referenced() {
+    use synth::{Node, TextStyle, TxPara, TxText};
+    for version in TEXT_VERSIONS {
+        let v = V(version);
+        let style = |id, parent| TextStyle { id, parent, fill: 0, font: 0, align: 0 };
+        let mut table = synth::stlt_text(v, &[], &[], &[], &[style(2, 1), style(3, 0), style(1, 0)]);
+        let Node::Chunk(_, body) = &mut table else { unreachable!() };
+        // The final style's interval id precedes set5 and (from 8.01) set11.
+        let at = body.len() - if version >= 801 { 12 } else { 8 };
+        body[at..at + 4].copy_from_slice(&7u32.to_le_bytes());
+        // After "stlt" and the style, fill, outline, font and alignment counts.
+        let mut intervals = [0u32; 14];
+        intervals[0] = 1;
+        intervals[1] = 7;
+        intervals[7] = 2_000_000; // double line spacing
+        body.splice(24..28, intervals.into_iter().flat_map(u32::to_le_bytes));
+        for id in [1, 2, 3] {
+            let t = TxText { frame: 9, artistic: true, on_path: false, frame_34: false, paras: vec![TxPara::plain(id, "A\rB")] };
+            let object = synth::text_object(v, 4, &[], None, &t);
+            let d = read(&text_drawing_with(version, vec![table.clone()], vec![object]), Limits::default()).unwrap();
+            assert_eq!(texts(&d)[0].paragraphs[0].runs[0].text, "A\nB");
+            let expected = if id == 3 { vec![] } else { vec![Warning::UnsupportedObjects] };
+            assert_eq!(d.warnings, expected, "version {version}, style {id}");
+        }
     }
 }

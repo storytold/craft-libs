@@ -1,7 +1,7 @@
 //! The style table in a `LIST stlt` of versions 7 to 15 (R45): the fill and outline records that a
 //! style gives the objects that name it and have no fill or outline argument of their own, and the
 //! font, alignment and presence of indents it gives the paragraphs of text that name it, and
-//! whether it names tab, bullet, hyphenation or drop cap entries, which are not read (R84).
+//! whether it names spacing, tab, bullet, hyphenation or drop cap entries, which are not read (R84).
 
 use std::collections::{HashMap, HashSet};
 
@@ -10,7 +10,7 @@ use crate::bytes::{Rd, u32_at};
 use crate::limits::Budget;
 
 /// One style: its parent, the fill, outline, font, alignment and indent table entries it names
-/// (0: none), and whether it names a tab, bullet, hyphenation or drop cap entry (1) or none (0).
+/// (0: none), and whether it names a spacing, tab, bullet, hyphenation or drop cap entry (1) or none (0).
 #[derive(Clone, Copy)]
 struct Style {
     parent: u32,
@@ -33,7 +33,7 @@ pub(crate) struct FontEntry {
 }
 
 /// The styles of a drawing: for each style id, the fill and outline records, font entry,
-/// alignment, presence of indents and presence of tab, bullet, hyphenation or drop cap entries it
+/// alignment, presence of indents and presence of spacing, tab, bullet, hyphenation or drop cap entries it
 /// gives, its parents' included.
 #[derive(Default)]
 pub(crate) struct Styles {
@@ -90,7 +90,7 @@ impl Styles {
         self.indents.get(&id).is_some_and(|&indented| indented != 0)
     }
 
-    /// Whether style `id` names a tab, bullet, hyphenation or drop cap entry (R84), whose
+    /// Whether style `id` names a spacing, tab, bullet, hyphenation or drop cap entry (R84), whose
     /// contents are not read.
     pub(crate) fn decorated(&self, id: u32) -> bool {
         self.decorated.get(&id).is_some_and(|&decorated| decorated != 0)
@@ -110,7 +110,7 @@ fn parse(b: &[u8], version: u16, take: &mut dyn FnMut(usize) -> bool) -> Option<
     let outlines = table(&mut r, 12, take)?;
     // The text style tables: fonts, alignments, spacings, two tables of fixed records, bullets,
     // indents, hyphenation and drop caps, and from version 8.01 one more. Of these only the fonts,
-    // alignments and indents are read; no style field is known to name a spacing.
+    // alignments and indents are read. A spacing reference alone gives a warning.
     let (entries, font_table) = fonts(&mut r, version, take)?;
     let aligns = table(&mut r, 12, take)?;
     skip_table(&mut r, 52)?;
@@ -272,7 +272,7 @@ fn bullet(r: &mut Rd, version: u16) -> Option<()> {
 
 /// A style record: its kind (u32), id, parent, 8 bytes, a name length and the name (bytes before
 /// version 12, UTF-16 units from it), the fill and outline entries, then the entries of text
-/// styles: for kinds above 1 the font and alignment entries first, and for kinds above 2 the
+/// styles: for kinds above 1 the font, alignment and spacing entries first, and for kinds above 2 the
 /// tab, bullet, indent, hyphenation and drop cap entry ids (R84).
 fn style(r: &mut Rd, version: u16) -> Option<(u32, Style)> {
     let kind = r.u32()?;
@@ -281,17 +281,18 @@ fn style(r: &mut Rd, version: u16) -> Option<(u32, Style)> {
     let len = r.u32()? as usize;
     r.skip(len.checked_mul(if version >= 1200 { 2 } else { 1 })?)?;
     let (fill, outline) = (r.u32()?, r.u32()?);
-    let (mut font, mut align) = (0, 0);
+    let (mut font, mut align, mut spacing) = (0, 0, 0);
     if kind > 1 {
-        (font, align) = (r.u32()?, r.u32()?);
-        r.skip(if version >= 801 { 12 } else { 8 })?;
+        (font, align, spacing) = (r.u32()?, r.u32()?, r.u32()?);
+        r.skip(if version >= 801 { 8 } else { 4 })?;
     }
-    let (mut indent, mut decorated) = (0, 0);
+    let mut indent = 0;
+    let mut decorated = u32::from(spacing != 0);
     if kind > 2 {
         let (tab, bullet) = (r.u32()?, r.u32()?);
         indent = r.u32()?;
         let (hyphenation, drop_cap) = (r.u32()?, r.u32()?);
-        decorated = u32::from(tab != 0 || bullet != 0 || hyphenation != 0 || drop_cap != 0);
+        decorated |= u32::from(tab != 0 || bullet != 0 || hyphenation != 0 || drop_cap != 0);
     }
     Some((id, Style { parent, fill, outline, font, align, indent, decorated }))
 }
