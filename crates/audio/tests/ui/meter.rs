@@ -284,6 +284,32 @@ fn a_level_shows_its_share_in_its_zones_and_a_hot_peak_turns_bad() {
     assert!(silent.len() < warm.len(), "a non-finite level leaves its zones empty");
 }
 
+/// Assistive tools hear a level inside the range the meter declares: silence below the floor reads as the floor, a level
+/// over the end as the end, and only a level that is no number reports none.
+#[trial]
+fn a_meter_reports_its_level_inside_its_range() {
+    let level = Rc::new(Cell::new(-90.0_f32));
+    let shown = level.clone();
+    let room = Rect::from_min_size(pos2(30.0, 30.0), vec2(20.0, 200.0));
+    let mut fixture = Fixture::new(move |ui| {
+        LevelMeter::new("Level", shown.get()).range(-57.0..=0.0).automation_key("level").show_at(ui, room);
+    });
+    fixture.room(vec2(120.0, 260.0));
+    let mut reported = |value: f32| {
+        level.set(value);
+        let tree = fixture.settle().tree();
+        let node = tree.find_key("level").first().copied().expect("the meter has a node");
+        let numeric = tree.numeric_of(node).expect("the meter reports a range");
+        assert_eq!(numeric.range, -57.0..=0.0, "{value}: the declared range");
+        numeric.value
+    };
+    assert_eq!(reported(-90.0), Some(-57.0), "silence below the floor reads as the floor");
+    assert_eq!(reported(f32::NEG_INFINITY), Some(-57.0), "no signal at all reads as the floor");
+    assert_eq!(reported(-12.0), Some(-12.0), "a level inside the range reads as itself");
+    assert_eq!(reported(3.0), Some(0.0), "a level over the end reads as the end");
+    assert_eq!(reported(f32::NAN), None, "a level that is no number reports none");
+}
+
 /// A scale takes the room its own labels need: a bridge whose range ends at -57 keeps its scale narrower than one whose
 /// labels run to -100.
 #[trial]
