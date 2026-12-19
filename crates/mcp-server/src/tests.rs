@@ -277,7 +277,7 @@ fn modern_discovery_and_results_keep_legacy_requests_unchanged() {
     assert!(call.get("ttlMs").is_none());
     assert!(call.get("cacheScope").is_none());
 
-    assert_eq!(replies[3]["error"]["code"], -32002, "a modern error stays a JSON-RPC error");
+    assert_eq!(replies[3]["error"]["code"], -32602, "missing resources are invalid params for modern clients");
     assert_eq!(replies[4]["result"]["protocolVersion"], PROTOCOL_VERSION);
     let legacy = &replies[5]["result"];
     assert!(legacy.get("resultType").is_none());
@@ -285,6 +285,40 @@ fn modern_discovery_and_results_keep_legacy_requests_unchanged() {
     assert!(legacy.get("cacheScope").is_none());
     assert!(legacy.get("_meta").is_none());
     assert!(s.is_initialized());
+}
+
+/// Modern requests validate their declared protocol version and client capabilities before dispatch.
+#[test]
+fn modern_requests_validate_protocol_version_and_client_capabilities() {
+    let request = |id: u64, method: &str, meta: Value| json!({"jsonrpc": "2.0", "id": id, "method": method, "params": {"_meta": meta, "name": "echo", "arguments": {"text": "hi"}}});
+    let unsupported = json!({
+        "io.modelcontextprotocol/protocolVersion": "1900-01-01",
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    let missing_capabilities = json!({
+        "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSION,
+    });
+    let modern = json!({
+        "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSION,
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    let (mut s, replies) = serve(&[
+        request(1, "server/discover", unsupported.clone()),
+        request(2, "tools/list", unsupported),
+        request(3, "server/discover", missing_capabilities.clone()),
+        request(4, "tools/list", missing_capabilities),
+        request(5, "tools/list", modern),
+        json!({"jsonrpc": "2.0", "id": 6, "method": "server/discover", "params": {}}),
+    ]);
+    assert_eq!(replies[0]["error"]["code"], -32022);
+    assert_eq!(replies[0]["error"]["data"], json!({"supported": [MODERN_PROTOCOL_VERSION], "requested": "1900-01-01"}));
+    assert_eq!(replies[1]["error"]["code"], -32022);
+    assert_eq!(replies[2]["error"]["code"], -32602);
+    assert_eq!(replies[3]["error"]["code"], -32602);
+    assert!(replies[4]["result"].get("resultType").is_some());
+    assert_eq!(replies[5]["error"]["code"], -32022);
+    assert_eq!(replies[5]["error"]["data"], json!({"supported": [MODERN_PROTOCOL_VERSION]}));
+    assert!(s.tools().calls.is_empty(), "rejected requests must not dispatch tools");
 }
 
 /// `arguments: null` is no arguments; a value outside a property's `enum` is refused before the
