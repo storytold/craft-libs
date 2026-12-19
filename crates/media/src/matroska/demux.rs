@@ -14,7 +14,7 @@ const MAX_EBML_HEADER: u64 = 4096;
 /// (audio); a bigger one is skipped as damage rather than read whole.
 const MAX_LACED_BODY: u64 = 16 << 20;
 /// Warnings kept per file; the rest are counted in one last entry.
-const MAX_WARNINGS: usize = 256;
+pub(super) const MAX_WARNINGS: usize = 256;
 /// Upper bound for level-1 metadata elements read into memory (Info, Tracks, Cues, Tags…).
 const MAX_META: u64 = 256 << 20;
 /// Cap on the frames indexed from one file, all tracks together.
@@ -237,6 +237,22 @@ mod block;
 mod io;
 mod open;
 mod stream;
+
+/// What a scan of `d` gives and the index it saves; `None` when the scan fails.
+#[cfg(test)]
+pub(super) fn scan_and_save(d: &[u8]) -> Option<(MkvFile, Vec<u8>)> {
+    let (file, elements) = open::open_impl(d, &OpenOptions::default(), &mut io::Cache::default(), None).ok()?;
+    let tracks: Vec<_> = file.tracks.iter().map(|t| (t.number, t.samples.as_slice(), t.keyframes())).collect();
+    let saved = super::index_store::encode(&file.clusters, &tracks, &elements, &file.warnings, d.len() as u64);
+    Some((file, saved))
+}
+
+/// What an open of `src` takes from the index `saved`; `None` when it does not use it.
+#[cfg(test)]
+pub(super) fn open_saved<S: crate::source::ByteSource + ?Sized>(src: &S, saved: &[u8]) -> Option<MkvFile> {
+    let saved = super::index_store::decode(saved, src.len())?;
+    open::open_impl(src, &OpenOptions::default(), &mut io::Cache::default(), Some(saved)).ok().map(|(file, _)| file)
+}
 
 pub use open::{open, open_with};
 pub use stream::Demuxer;

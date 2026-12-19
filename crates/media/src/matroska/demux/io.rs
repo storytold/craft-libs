@@ -23,6 +23,14 @@ impl Default for Cache {
     }
 }
 
+impl Cache {
+    /// Drops the bytes the window holds: the next read takes them from the source again.
+    pub(super) fn forget_window(&mut self) {
+        self.buf.clear();
+        self.start = 0;
+    }
+}
+
 pub(super) struct Io<'a, S: ByteSource + ?Sized> {
     pub(super) src: &'a S,
     pub(super) len: u64,
