@@ -302,13 +302,19 @@ fn modern_requests_validate_protocol_version_and_client_capabilities() {
         "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSION,
         "io.modelcontextprotocol/clientCapabilities": {},
     });
+    let non_string = json!({
+        "io.modelcontextprotocol/protocolVersion": 7,
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
     let (mut s, replies) = serve(&[
         request(1, "server/discover", unsupported.clone()),
         request(2, "tools/list", unsupported),
         request(3, "server/discover", missing_capabilities.clone()),
         request(4, "tools/list", missing_capabilities),
         request(5, "tools/list", modern),
-        json!({"jsonrpc": "2.0", "id": 6, "method": "server/discover", "params": {}}),
+        request(6, "tools/call", non_string.clone()),
+        request(7, "server/discover", non_string),
+        json!({"jsonrpc": "2.0", "id": 8, "method": "server/discover", "params": {}}),
     ]);
     assert_eq!(replies[0]["error"]["code"], -32022);
     assert_eq!(replies[0]["error"]["data"], json!({"supported": [MODERN_PROTOCOL_VERSION], "requested": "1900-01-01"}));
@@ -316,8 +322,11 @@ fn modern_requests_validate_protocol_version_and_client_capabilities() {
     assert_eq!(replies[2]["error"]["code"], -32602);
     assert_eq!(replies[3]["error"]["code"], -32602);
     assert!(replies[4]["result"].get("resultType").is_some());
-    assert_eq!(replies[5]["error"]["code"], -32022);
-    assert_eq!(replies[5]["error"]["data"], json!({"supported": [MODERN_PROTOCOL_VERSION]}));
+    assert_eq!(replies[5]["error"]["code"], -32602);
+    assert_eq!(replies[5]["error"]["data"]["envelope"]["key"], "io.modelcontextprotocol/protocolVersion");
+    assert_eq!(replies[6]["error"]["code"], -32602);
+    assert_eq!(replies[7]["error"]["code"], -32022);
+    assert_eq!(replies[7]["error"]["data"], json!({"supported": [MODERN_PROTOCOL_VERSION]}));
     assert!(s.tools().calls.is_empty(), "rejected requests must not dispatch tools");
 }
 

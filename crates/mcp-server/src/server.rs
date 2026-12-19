@@ -179,7 +179,17 @@ fn error_with_data(id: Value, code: i64, message: impl Into<String>, data: Value
 /// protocol-version marker continue unchanged.
 fn validate_request_metadata(method: &str, params: &Value) -> Result<(), (i64, String, Option<Value>)> {
     let meta = params.get("_meta");
-    let version = meta.and_then(|meta| meta.get(PROTOCOL_VERSION_META)).and_then(Value::as_str);
+    let version = match meta.and_then(|meta| meta.get(PROTOCOL_VERSION_META)) {
+        None => None,
+        Some(Value::String(version)) => Some(version.as_str()),
+        Some(_) => {
+            return Err((
+                INVALID_PARAMS,
+                format!("Invalid _meta envelope for protocol revision {MODERN_PROTOCOL_VERSION}: {PROTOCOL_VERSION_META}: expected string"),
+                Some(json!({"envelope": {"key": PROTOCOL_VERSION_META, "problem": "expected string"}})),
+            ));
+        }
+    };
     if method == "server/discover" && version != Some(MODERN_PROTOCOL_VERSION) {
         return Err(match version {
             Some(requested) => (
