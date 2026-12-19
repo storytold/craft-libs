@@ -93,6 +93,14 @@ impl Rec {
         None
     }
 
+    /// The record's first `n` values by position, when all are numbers: a value that is not a
+    /// number in one of those places is no number to read, and a record with a long tail costs no
+    /// more than `n` values.
+    fn leading_nums(&self, n: usize) -> Option<Vec<f64>> {
+        let v: Vec<f64> = self.toks.iter().take(n).map_while(|t| if let Tok::Num(v) = t { Some(*v) } else { None }).collect();
+        (v.len() == n).then_some(v)
+    }
+
     /// The numbers, in order.
     fn nums(&self) -> Vec<f64> {
         self.toks.iter().filter_map(|t| if let Tok::Num(v) = t { Some(*v) } else { None }).collect()
@@ -154,13 +162,37 @@ fn spend(visits: &mut usize, n: usize) -> Option<()> {
 /// could not read (a degenerate ellipse, malformed spline data, a spline degree or size past
 /// the converter's limits); `broken` when a topology chain breaks
 /// off or a loop's ring of coedges doesn't come back to its first; `ambiguous` when an edge's
-/// endpoint lies on separate parts of its curve.
+/// endpoint lies on separate parts of its curve. `faces` lists the surface each face of the path
+/// lies on, one per face of every body, in the order the path takes them: the path itself does not
+/// say whether it is one face, or whether its faces are flat and face upwards, so a caller that
+/// draws it seen from above decides on `faces` which outlines to use.
 #[derive(Clone, Debug)]
 pub struct Outline {
     pub path: BezPath,
     pub approximated: bool,
     pub broken: bool,
     pub ambiguous: bool,
+    pub faces: Vec<Face>,
+}
+
+/// One face of an [`Outline`].
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Face {
+    pub surface: Surface,
+}
+
+/// The surface a face lies on.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Surface {
+    /// A plane. `normal` is the plane's normal as the data holds it, turned and scaled by the
+    /// body's transform into drawing space, so it is not necessarily a unit vector, and its sign
+    /// does not follow the face's or the surface's sense. All its values are finite and not all
+    /// zero. A transform that shears the body leaves a plane that stays flat with its normal.
+    Plane { normal: [f64; 3] },
+    /// Any other surface, one that is missing or damaged, or a plane whose normal can't be read.
+    Other,
 }
 
 /// A REGION's text data: its `AcDbModelerGeometry` groups 1 (one line each) and 3 (the rest of a
@@ -556,6 +588,14 @@ impl Xf {
         std::array::from_fn(|i| (p[0] * a[i] + p[1] * b[i] + p[2] * c[i]) * self.scale)
     }
 
+    /// The normal `n` of a plane, placed: through the matrix's cofactors (a normal turns with the
+    /// matrix but does not shear with it, so a plane that stays flat keeps its normal) and scaled.
+    fn normal(&self, n: P3) -> P3 {
+        let [a, b, c] = self.m;
+        let (bc, ca, ab) = (cross(b, c), cross(c, a), cross(a, b));
+        std::array::from_fn(|i| (n[0] * bc[i] + n[1] * ca[i] + n[2] * ab[i]) * self.scale)
+    }
+
     fn point(&self, p: P3) -> P3 {
         let v = self.vector(p);
         std::array::from_fn(|i| v[i] + self.t[i])
@@ -621,7 +661,7 @@ fn append(bp: &mut BezPath, seg: &BezPath) {
 
 /// Every face's loops of every body, as one path (filled even-odd).
 fn outline(m: &Model, max_elements: usize) -> Option<Outline> {
-    let mut o = Outline { path: BezPath::new(), approximated: false, broken: false, ambiguous: false };
+    let mut o = Outline { path: BezPath::new(), approximated: false, broken: false, ambiguous: false, faces: vec![] };
     // Records visited at every level together: chains shared between records are walked again
     // each time.
     let mut visits = 0usize;
@@ -632,6 +672,7 @@ fn outline(m: &Model, max_elements: usize) -> Option<Outline> {
         for lump in m.chain(body.ptr(0), "lump", 0, &mut o.broken, &mut visits)? {
             for shell in m.chain(lump.ptr(1), "shell", 0, &mut o.broken, &mut visits)? {
                 for face in m.chain(shell.ptr(2), "face", 0, &mut o.broken, &mut visits)? {
+                    o.faces.push(Face { surface: surface(m, face, &placed.xf) });
                     for lp in m.chain(face.ptr(1), "loop", 0, &mut o.broken, &mut visits)? {
                         let ring = m.chain(lp.ptr(1), "coedge", 0, &mut o.broken, &mut visits)?;
                         let complete = ring.last().is_some_and(|c| c.ptr(0) == lp.ptr(1));
@@ -648,6 +689,19 @@ fn outline(m: &Model, max_elements: usize) -> Option<Outline> {
     }
     let ok = !o.path.elements().is_empty() && o.path.is_finite();
     ok.then_some(o)
+}
+
+/// The surface a face lies on, its plane's normal placed by `xf`. A plane whose normal has no
+/// direction (all zeros, or placed by a transform that flattens it to nothing) is [`Surface::Other`].
+/// Only the plane record's first six values are read, by position (root point, then normal): a
+/// value there that is not a number makes the surface [`Surface::Other`], and faces that share a
+/// plane record with a long tail cost no more than faces on a short one.
+fn surface(m: &Model, face: &Rec, xf: &Xf) -> Surface {
+    let normal = m.get_is(face.ptr(4), "plane-surface").and_then(|r| p3(&r.leading_nums(6)?, 3)).map(|n| xf.normal(n));
+    match normal {
+        Some(n) if n.iter().all(|c| c.is_finite()) && n.iter().any(|c| *c != 0.0) => Surface::Plane { normal: n },
+        _ => Surface::Other,
+    }
 }
 
 /// A body's placement, and the spline curves of its edges converted so far by record: a curve

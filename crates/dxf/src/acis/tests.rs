@@ -952,3 +952,167 @@ fn a_shared_spline_is_charged_for_its_spans_at_each_use() {
     // About 5,000 faces of a few records each are far from 1,000,000 records, but 200 spans each are not.
     assert!(text_outline(&shared(MAX_VISITS / spans + 100)).is_none());
 }
+
+/// `text` read as text data and as binary data: the outline of each.
+fn read_both(text: &str) -> [Outline; 2] {
+    let e = vec![(0, "REGION".to_string()), (5, "2A".into()), (8, "0".into()), (100, "AcDbModelerGeometry".into()), (290, "0".into())];
+    let binary = only(&drawing("AC1032", &e, &acds(&sab(text)))).unwrap();
+    [text_outline(text).unwrap(), binary]
+}
+
+/// The surfaces of the faces of both readings, which must agree.
+fn surfaces(text: &str) -> Vec<Surface> {
+    let [t, b] = read_both(text);
+    let (t, b): (Vec<_>, Vec<_>) = (t.faces.into_iter().map(|f| f.surface).collect(), b.faces.into_iter().map(|f| f.surface).collect());
+    assert_eq!(t, b, "text and binary data read alike");
+    t
+}
+
+const PLANE: &str = "plane-surface $-1 -1 $-1 0 0 0 0 0 1 1 0 0";
+
+/// The unit-length part of a normal: its direction.
+fn direction(n: [f64; 3]) -> [f64; 3] {
+    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    n.map(|c| c / len)
+}
+
+#[test]
+fn a_face_on_a_plane_says_its_normal() {
+    // The plane's own normal is +z, so the normal comes back as +z.
+    let [Surface::Plane { normal }] = surfaces(&sat(&[square(0.0, 10.0)], None))[..] else { panic!("one plane") };
+    assert_eq!(direction(normal), [0.0, 0.0, 1.0]);
+    // A plane's normal is read from its own record, not assumed: a tilted one comes back tilted.
+    let tilted = sat(&[square(0.0, 10.0)], None).replace(PLANE, "plane-surface $-1 -1 $-1 0 0 0 0 3 4 1 0 0");
+    let [Surface::Plane { normal }] = surfaces(&tilted)[..] else { panic!("one plane") };
+    assert!(normal[2] > normal[1] && normal[1] > 0.0 && normal[0] == 0.0, "{normal:?}");
+    assert!((direction(normal)[1] - 0.6).abs() < 1e-12, "{normal:?}");
+}
+
+#[test]
+fn a_face_on_a_vertical_plane_has_a_normal_without_a_z_part() {
+    let text = sat(&[square(0.0, 10.0)], None).replace(PLANE, "plane-surface $-1 -1 $-1 0 0 0 1 0 0 0 0 1");
+    let [Surface::Plane { normal }] = surfaces(&text)[..] else { panic!("one plane") };
+    assert_eq!(direction(normal), [1.0, 0.0, 0.0]);
+}
+
+#[test]
+fn a_face_on_another_surface_or_a_plane_without_a_normal_is_other() {
+    let text = sat(&[square(0.0, 10.0)], None);
+    // The same numbers on a cone, a sphere, a surface that is not there, and a plane whose
+    // normal is not a number or has too few values.
+    for replaced in [
+        "cone-surface $-1 -1 $-1 0 0 0 0 0 1 1 0 0",
+        "sphere-surface $-1 -1 $-1 0 0 0 0 0 1 1 0 0",
+        "plane-surface $-1 -1 $-1 0 0 0 1e999 0 1 1 0 0",
+        "plane-surface $-1 -1 $-1 0 0 0",
+        "plane-surface $-1 -1 $-1 0 0 0 0 0 0 1 0 0",
+    ] {
+        assert_eq!(surfaces(&text.replace(PLANE, replaced)), [Surface::Other], "{replaced}");
+    }
+    // A face whose surface pointer names nothing.
+    let none = text.replace("face $-1 -1 $-1 $-1 $6 $2 $-1 $4 forward", "face $-1 -1 $-1 $-1 $6 $2 $-1 $-1 forward");
+    assert_eq!(surfaces(&none), [Surface::Other]);
+    // The outline itself is read as before.
+    for o in read_both(&text.replace(PLANE, "cone-surface $-1 -1 $-1 0 0 0 0 0 1 1 0 0")) {
+        assert!(clean(&o), "{o:?}");
+    }
+}
+
+#[test]
+fn every_face_of_the_region_is_listed_in_the_order_the_path_takes_them() {
+    // A second face on a vertical plane, after the first, which is on a horizontal one. It shares
+    // the first's loop, as a face of another body would have its own.
+    let text = sat(&[square(0.0, 10.0)], None);
+    let records = text.lines().filter(|l| !l.is_empty()).count() - 4;
+    let (second, plane) = (records, records + 1);
+    let text = text
+        .replace("face $-1 -1 $-1 $-1 $6", &format!("face $-1 -1 $-1 ${second} $6"))
+        .replace("End-of-ACIS-data", &format!("face $-1 -1 $-1 $-1 $6 $2 $-1 ${plane} forward single #\nplane-surface $-1 -1 $-1 0 0 0 0 1 0 1 0 0 forward_v I I I I #\nEnd-of-ACIS-data"));
+    let found = surfaces(&text);
+    let [Surface::Plane { normal: first }, Surface::Plane { normal: second }] = found[..] else { panic!("two planes: {found:?}") };
+    assert_eq!(direction(first), [0.0, 0.0, 1.0]);
+    assert_eq!(direction(second), [0.0, 1.0, 0.0]);
+}
+
+#[test]
+fn a_body_transform_turns_and_scales_a_planes_normal_but_does_not_move_it() {
+    // Rows 1 0 0 / 0 0 1 / 0 -1 0 turn +z to -y; the scale doubles it; the translation (5, 6, 7)
+    // does not change a direction.
+    let text = sat(&[square(0.0, 10.0)], Some("1 0 0 0 0 1 0 -1 0 5 6 7 2"));
+    let [Surface::Plane { normal }] = surfaces(&text)[..] else { panic!("one plane") };
+    assert_eq!(normal, [0.0, -2.0, 0.0]);
+    // Placed so that its plane is vertical, the outline's loops lie on a line seen from above.
+    let b = read_both(&text)[0].path.bounding_box();
+    assert!(b.height() < 1e-9, "{b:?}");
+    // A transform with a zero scale leaves no direction.
+    let flat = sat(&[square(0.0, 10.0)], Some("1 0 0 0 1 0 0 0 1 0 0 0 0"));
+    assert_eq!(surfaces(&flat), [Surface::Other]);
+}
+
+#[test]
+fn a_shear_does_not_tilt_the_normal_of_a_plane_that_stays_flat() {
+    // Points go (x, y, z) to (x + z, y, z): the plane z = 0 stays where it is, so its normal stays +z
+    // (the matrix applied to the normal itself would tilt it to (1, 0, 1)).
+    let text = sat(&[square(0.0, 10.0)], Some("1 0 0 0 1 0 1 0 1 0 0 0 1"));
+    let [Surface::Plane { normal }] = surfaces(&text)[..] else { panic!("one plane") };
+    assert_eq!(direction(normal), [0.0, 0.0, 1.0]);
+}
+
+#[test]
+fn many_faces_on_one_plane_record_with_a_long_tail_are_read_without_reading_the_tail_each_time() {
+    // Faces share one plane record that carries a million values after the ones a plane uses. Reading
+    // the whole record for every face is tens of billions of steps: measured in a debug build, 385 s
+    // with the whole record read and 0.7 s with the six numbers that matter. A regression shows as a
+    // test that runs for minutes.
+    const FACES: usize = 20_000;
+    let text = sat(&[square(0.0, 10.0)], None);
+    let head = text.lines().take(3).count();
+    let records = text.lines().skip(head).take_while(|l| !l.starts_with("End-of-ACIS-data")).count();
+    let tail = " 0".repeat(1_000_000);
+    let mut text = text.replace(PLANE, &format!("{PLANE}{tail}"));
+    // The real face (record 3) goes on to the extra ones, each on the plane (record 4).
+    let first = records;
+    text = text.replace("face $-1 -1 $-1 $-1 $6", &format!("face $-1 -1 $-1 ${first} $6"));
+    let mut extra = String::new();
+    for k in 0..FACES {
+        let next = if k + 1 < FACES { format!("${}", first + k + 1) } else { "$-1".into() };
+        extra.push_str(&format!("face $-1 -1 $-1 {next} $-1 $2 $-1 $4 forward single #\n"));
+    }
+    text = text.replace("End-of-ACIS-data", &format!("{extra}End-of-ACIS-data"));
+    let o = text_outline(&text).expect("the outline of the real face");
+    assert_eq!(o.faces.len(), FACES + 1);
+    assert!(o.faces.iter().all(|f| matches!(f.surface, Surface::Plane { .. })));
+}
+
+#[test]
+fn a_plane_whose_normal_holds_something_that_is_not_a_number_is_other() {
+    // The values are read where the format puts them: a word in the normal's place does not move
+    // the numbers after it into the normal (which would give 0 1 1), in text and in binary data.
+    for bad in ["0 0 0 0 x 1 1 0 0", "0 0 0 x 0 1 1 0 0", "0 0 0 0 0 x 1 0 0", "0 0 0 0 0 $3 1 0 0", "x 0 0 0 0 1 1 0 0"] {
+        let text = sat(&[square(0.0, 10.0)], None).replace(PLANE, &format!("plane-surface $-1 -1 $-1 {bad}"));
+        assert_eq!(surfaces(&text), [Surface::Other], "{bad}");
+    }
+}
+
+#[test]
+fn faces_on_a_plane_record_with_few_numbers_and_a_long_tail_are_read_without_reading_the_tail() {
+    // The shared plane record has five numbers, then a million words. Looking for a sixth number
+    // would scan the whole tail for every face: measured in a debug build, minutes. By position,
+    // the sixth value is a word and every face is Other at once.
+    const FACES: usize = 20_000;
+    let text = sat(&[square(0.0, 10.0)], None);
+    let head = text.lines().take(3).count();
+    let records = text.lines().skip(head).take_while(|l| !l.starts_with("End-of-ACIS-data")).count();
+    let tail = " w".repeat(1_000_000);
+    let mut text = text.replace(PLANE, &format!("plane-surface $-1 -1 $-1 0 0 0 0 0{tail}"));
+    text = text.replace("face $-1 -1 $-1 $-1 $6", &format!("face $-1 -1 $-1 ${records} $6"));
+    let mut extra = String::new();
+    for k in 0..FACES {
+        let next = if k + 1 < FACES { format!("${}", records + k + 1) } else { "$-1".into() };
+        extra.push_str(&format!("face $-1 -1 $-1 {next} $-1 $2 $-1 $4 forward single #\n"));
+    }
+    text = text.replace("End-of-ACIS-data", &format!("{extra}End-of-ACIS-data"));
+    let o = text_outline(&text).expect("the outline of the real face");
+    assert_eq!(o.faces.len(), FACES + 1);
+    assert!(o.faces.iter().all(|f| f.surface == Surface::Other));
+}
