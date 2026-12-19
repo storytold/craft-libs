@@ -555,6 +555,21 @@ fn a_leading_group_header_sits_at_the_top_edge_and_ungrouped_tiles_keep_the_inse
     assert!((loose.rows[0].top - INSET).abs() < EPS, "tiles that open the grid keep the inset above them");
 }
 
+/// A group's last row keeps the row height so its tiles are not stretched, but never runs past the content width: a
+/// last tile wider than the content at the row height is scaled down to fit, as a full row's are.
+#[craft_ui::testing::trial]
+fn a_last_row_wider_than_the_content_fits_the_content_width() {
+    let aspects = [1.0, 1.0, 4.0];
+    let none: [TileGroup<usize>; 0] = [];
+    let laid = arrange(&aspects, &none, WIDTH, Tiling::justified(ROW), spacing(), Around::default());
+    let wide = laid.tiles[2];
+    assert_eq!(laid.rows.len(), 2, "the wide tile has a row of its own: {:?}", laid.tiles);
+    assert!(wide.right() <= WIDTH - INSET + EPS, "the last tile {wide:?} ends inside the content, which ends at {}", WIDTH - INSET);
+    assert!(wide.height() <= ROW + EPS, "the last row is no taller than the row height: {wide:?}");
+    let short = arrange(&[1.0, 1.0, 1.0], &none, WIDTH, Tiling::justified(ROW), spacing(), Around::default());
+    assert!((short.tiles[2].height() - ROW).abs() < EPS, "a last row that fits keeps the row height: {:?}", short.tiles[2]);
+}
+
 /// A divider header that opens the grid takes no height: the first tiles sit the inset below the top edge. A divider
 /// between two groups keeps the header height.
 #[craft_ui::testing::trial]
