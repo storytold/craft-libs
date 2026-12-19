@@ -82,6 +82,14 @@ fn typed_levels_keep_their_leading_number_and_text_without_one_keeps_the_value()
 }
 
 #[trial]
+fn a_long_paste_keeps_its_leading_number() {
+    let (mut fixture, shown) = posterize(4.0, false);
+    let pasted = format!("3{}", "a".repeat(10_000));
+    type_and_enter(&mut fixture, &pasted);
+    assert_eq!(levels(&shown), 3.0);
+}
+
+#[trial]
 fn shift_arrows_add_ten_to_the_levels_as_they_are_and_stop_at_the_limits() {
     let (mut fixture, shown) = posterize(7.0, false);
     let target = field(&fixture);

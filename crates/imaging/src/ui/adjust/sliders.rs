@@ -112,7 +112,8 @@ impl AdjustField {
 
     /// Typed text that starts with a number and goes on with text that is not part of it commits as that number, held
     /// in the range: "3abc" is 3. Text that the field reads whole reads as before, and text with no leading number
-    /// ("abc") is refused, or commits as [`unreadable_as`](Self::unreadable_as) where that is set.
+    /// ("abc") is refused, or commits as [`unreadable_as`](Self::unreadable_as) where that is set. A leading number is
+    /// read only from the text's first 64 characters, so a long paste costs no more to read than a short one.
     #[must_use]
     pub fn reads_leading_number(mut self) -> Self {
         self.leading_number = true;
@@ -241,10 +242,17 @@ impl AdjustField {
     }
 }
 
-/// The number at the start of `text` that `reader` reads: that of its longest leading part `reader` takes whole, or
-/// `None` where no leading part is a number.
+/// The most characters a leading number [`leading_number`] reads can have. Each read scans its whole prefix, so trying
+/// every prefix of a long paste ("3" and a page of letters) would take time quadratic in its length; trying only the
+/// prefixes this long or shorter keeps the work bounded. A leading number longer than this is not one these fields
+/// take.
+const LEADING_NUMBER_CHARS: usize = 64;
+
+/// The number at the start of `text` that `reader` reads: that of its longest leading part, of at most
+/// [`LEADING_NUMBER_CHARS`] characters, that `reader` takes whole, or `None` where no such part is a number.
 fn leading_number(reader: &Reader, text: &str) -> Option<f64> {
-    text.char_indices().rev().map(|(at, c)| at + c.len_utf8()).find_map(|end| reader.read(&text[..end], None).ok().filter(|x| x.is_finite()))
+    let head = text.char_indices().nth(LEADING_NUMBER_CHARS).map_or(text, |(at, _)| &text[..at]);
+    head.char_indices().rev().map(|(at, c)| at + c.len_utf8()).find_map(|end| reader.read(&head[..end], None).ok().filter(|x| x.is_finite()))
 }
 
 /// The places after the decimal mark a range bound is written with: those of the shortest decimal that reads back as
