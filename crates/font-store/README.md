@@ -87,7 +87,17 @@ The index repository publishes a signed record for each change: `index-pin.json`
 | `SignedIndex::accept_record`, `accept_key_list` | The rollback rules: a record needs an `issued` above the floor (the bundled record's, the key list's `pin_floor` and the accepted record's); a key list needs a higher `serial`, and drops an accepted record its signers no longer cover. |
 | `FontStore::signed_index(&trust)`, `save_record`, `save_key_list` | The accepted record and key list in `indexes/`, each saved with its signature in one file (`index-pin.json.saved`, `index-keys.json.saved`) so a crash leaves the old pair or the new one, and verified again on every read; a saved file that can't be read is reported. Only a newer file replaces a saved one, under the store lock, so every app on the store folder shares them. |
 
-A signer is a set of keys; a file is signed by it when every one of its keys has a valid signature. The required keys come from the compiled-in keys or the accepted key list, never from the envelope, so taking a signature out can't weaken the check; signatures by an unknown algorithm or key are ignored. Every failure is a `SignedError` with a reason. Nothing here fetches: the records are passed in.
+A signer is a set of keys; a file is signed by it when every one of its keys has a valid signature. The required keys come from the compiled-in keys or the accepted key list, never from the envelope, so taking a signature out can't weaken the check; signatures by an unknown algorithm or key are ignored. Every failure is a `SignedError` with a reason. `SignedIndex` and `Trust` fetch nothing: the records are passed in. The store fetches them as below.
+
+### Following the latest record
+
+| Call | Does |
+|---|---|
+| `store.current_indexes(&trust)` | The built-in font list without a request: the accepted record's indexes from the cache, else the bundled ones (feature `bundled-index`), with the user's sources as last fetched. `Index::issued()` is the record's date. |
+| `store.refresh_indexes(&trust, &cancel)` | The user's Refresh: asks now, and fetches the user's sources. |
+| `store.update_indexes(&trust, &cancel)` | The same, but only when the last successful check is `CHECK_INTERVAL` (24 h) old; else `current_indexes`. |
+
+Both need downloads on (`Error::NetworkOff`) and ask nothing otherwise. They ask the preview service (`<service>/v1/index-pin.json` and `.sig`, and `index-keys.json`) first, then the index repository's latest GitHub release; a record and signature that don't match are fetched once more. The first record that verifies and is newer than the one in use wins; its `sources.json` and indexes are downloaded at its commit only when the cache lacks them, checked down the sha chain, and the record is saved last. Nothing is replaced unless everything checks out. Each failure is a `SourceProblem` in `Index::problems()` with a `ProblemKind` a host words in its own language: `Unreachable` (the list in use is dated `Index::issued()`), `NotVerified`, `Rollback`, `NeedsNewerApp`, `Incomplete`. `fetch_indexes(&IndexPin)` stays for a service that mirrors one pinned commit.
 
 ## Exact matches only
 
@@ -297,4 +307,4 @@ The index (`from_host_bytes` included), the lookups, `verify_font`, `verify_face
 
 ## Tests
 
-`cargo test -p craft-font-store --all-features`. The store tests run a small HTTP server on 127.0.0.1 that stands in for jsDelivr, raw GitHub and a user's host; no test uses the network. The signed-record tests (`tests/it/signed.rs`) verify signatures OpenSSL made: fixtures from `tests/it/signed/make-fixtures.sh` (signing in a debug build takes seconds per signature) and the cross-verification vector of storytold/craft-font-index in `tests/it/vectors/`. One ignored test fetches the pinned indexes and installs a Noto family over the network: `cargo test -p craft-font-store --all-features -- --ignored`.
+`cargo test -p craft-font-store --all-features`. The store tests run a small HTTP server on 127.0.0.1 that stands in for jsDelivr, raw GitHub and a user's host; no test uses the network. The follow tests (`src/store/follow/tests.rs`) serve signed fixture records (`tests/it/signed/follow/`) from that server. The signed-record tests (`tests/it/signed.rs`) verify signatures OpenSSL made: fixtures from `tests/it/signed/make-fixtures.sh` (signing in a debug build takes seconds per signature) and the cross-verification vector of storytold/craft-font-index in `tests/it/vectors/`. One ignored test fetches the pinned indexes and installs a Noto family over the network: `cargo test -p craft-font-store --all-features -- --ignored`.

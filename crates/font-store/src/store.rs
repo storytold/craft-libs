@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::http::{Cancel, Client, FetchError};
 use crate::index::{
-    Face, Family, FontFile, GOOGLE_FONTS, Index, IndexError, LicenseFile, MAX_INDEX_BYTES, MAX_LICENSE_BYTES, SourceProblem, Unavailable,
+    Face, Family, FontFile, GOOGLE_FONTS, Index, IndexError, LicenseFile, MAX_INDEX_BYTES, MAX_LICENSE_BYTES, ProblemKind, SourceProblem, Unavailable,
 };
 use crate::pin::IndexPin;
 use crate::service::{LegalText, PREVIEW_SERVICE_ENV, PreviewServiceSource};
@@ -40,11 +40,13 @@ use crate::{Conflict, UserSource};
 
 pub(crate) mod archive;
 use archive::{Archives, Wanted};
+mod follow;
 mod os_fonts;
 mod signed;
 mod sources;
 mod transaction;
 
+pub use follow::CHECK_INTERVAL;
 pub use os_fonts::{OsFontFolder, OsFontLayout};
 pub(crate) use transaction::Stage;
 use transaction::{Commit, merge_entry};

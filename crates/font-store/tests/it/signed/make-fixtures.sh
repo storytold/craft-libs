@@ -48,3 +48,27 @@ record record-reader 500 1.4 && sign record-reader.json ci-a
 printf '{"format":1,"serial":2,"pin_floor":%d,"ci_signers":[[{"alg":"slh-dsa-sha2-128s","key":"%s"}]]}\n' \
   "$((base + 150))" "$(raw_key ci-b)" > index-keys.json
 sign index-keys.json root
+
+# The font lists the follow tests serve: two tiny sources.json + index pairs (a, b) at two
+# commits, and the records that name them, signed by ci-a.
+mkdir -p follow
+fixture_list() { # NAME COMMIT: follow/NAME-index.json, follow/NAME-sources.json
+  local name=$1 commit=$2 index
+  printf '{"schema":1,"version":"1.1","source":"testfonts","commit":"%s","source_info":{"id":"testfonts","name":"Test list %s","homepage":"https://example.org","curated":true,"file_urls":["https://cdn.jsdelivr.net/gh/{repo}@{ref}/{path}"]},"repo":"example/fonts","ref":"%s","languages":[],"scripts":[],"families":[]}\n' \
+    "$commit" "$name" "$commit" > "follow/$name-index.json"
+  index=follow/$name-index.json
+  printf '{"schema":1,"version":"1.1","indexes":[{"source":"testfonts","name":"Test list %s","curated":true,"path":"indexes/test.json","size":%d,"sha256":"%s","commit":"%s"}]}\n' \
+    "$name" "$(wc -c < "$index")" "$(sha256sum "$index" | cut -d' ' -f1)" "$commit" > "follow/$name-sources.json"
+}
+# follow_record NAME LIST COMMIT ISSUED: follow/NAME.json signed by ci-a, naming LIST's sources.json.
+follow_record() {
+  printf '{"format":1,"repo":"%s","commit":"%s","sources_sha256":"%s","issued":%d,"reader":"1.3"}\n' \
+    "$repo" "$3" "$(sha256sum "follow/$2-sources.json" | cut -d' ' -f1)" "$((base + $4))" > "follow/$1.json"
+  sign "follow/$1.json" ci-a
+}
+commit_a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+commit_b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+fixture_list a "$commit_a"
+fixture_list b "$commit_b"
+follow_record record-a a "$commit_a" 1000
+follow_record record-b b "$commit_b" 2000

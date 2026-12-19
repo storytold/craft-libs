@@ -47,7 +47,8 @@ mod store;
 pub use collection::{FontCollectionError, encode_font_collection};
 pub use index::{
     ArchiveMember, Axis, Face, Family, FontFile, FontSource, GOOGLE_FONTS, Index, IndexError, Instance, LICENSES, Language, LicenseFile,
-    MAJOR_VERSION, MAX_ARCHIVE_BYTES, MAX_FILE_BYTES, MAX_INDEX_BYTES, MAX_LICENSE_BYTES, Sample, Script, SourceProblem, Unavailable, parse_style,
+    MAJOR_VERSION, MAX_ARCHIVE_BYTES, MAX_FILE_BYTES, MAX_INDEX_BYTES, MAX_LICENSE_BYTES, ProblemKind, Sample, Script, SourceProblem, Unavailable,
+    parse_style,
 };
 pub use pin::{IndexPin, PINNED_INDEX};
 pub use preflight::{FontBinaryFormat, FontPreflight, FontPreflightError, preflight_font};
@@ -83,7 +84,8 @@ pub use language_packs::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use store::{
-    Caller, Error, FontStore, InstalledFamily, InstalledFile, Network, OsFontFolder, OsFontLayout, Problem, Progress, check_preview_service,
+    CHECK_INTERVAL, Caller, Error, FontStore, InstalledFamily, InstalledFile, Network, OsFontFolder, OsFontLayout, Problem, Progress,
+    check_preview_service,
 };
 
 #[cfg(test)]
