@@ -20,7 +20,7 @@ use craft_ui::text::NumberField;
 use craft_ui::value_drag::{Follow, Order, RowOp, RowRules, Thumb, ThumbOp, ThumbRow, TrackFace};
 use egui::{Color32, Rect, Response, Vec2, pos2};
 
-use super::style::tones;
+use super::style::{rgb8, tones};
 use crate::ui::curve::ToneRamp;
 use crate::ui::histogram::{ChannelColor, Histogram, HistogramData, LevelRange, PlotHeight, QuarterGuides, StaleMark};
 
@@ -510,9 +510,13 @@ impl<'a> LevelsEditor<'a> {
             LevelsOutputs::Cross => [Order::Free; 2],
             LevelsOutputs::KeepSides => kept_sides(shown, self.min_gap * self.step),
         };
+        let faces = match shown {
+            Some(levels) => [output_face(levels.out_black, &self.range, tones::BLACK), output_face(levels.out_white, &self.range, tones::WHITE)],
+            None => [tones::BLACK, tones::WHITE],
+        };
         let thumbs = [
-            Thumb::new(words.out_black.clone()).face(tones::BLACK).order(black).reset(start).locked(self.is_locked(LevelsPart::OutBlack)),
-            Thumb::new(words.out_white.clone()).face(tones::WHITE).order(white).reset(end).locked(self.is_locked(LevelsPart::OutWhite)),
+            Thumb::new(words.out_black.clone()).face(faces[0]).order(black).reset(start).locked(self.is_locked(LevelsPart::OutBlack)),
+            Thumb::new(words.out_white.clone()).face(faces[1]).order(white).reset(end).locked(self.is_locked(LevelsPart::OutWhite)),
         ]
         .map(|thumb| self.opening(thumb));
         let bind = match shown {
@@ -624,6 +628,17 @@ fn fixed_height(captions: bool, fields: LevelsFields, style: &LevelsEditorStyle)
     // The plot with the input row, and the output row; then the two captions and the two field rows.
     let rows = 2.0 + 2.0 * f32::from(u8::from(captions) + u8::from(field_rows));
     2.0 * caption + style.row + style.bar_row + 2.0 * field + style.metrics.gap * (rows - 1.0)
+}
+
+/// The grey of an output `value` on `range`, from black at its start to white at its end; `fallback` when the value is not a number.
+pub(crate) fn output_face(value: f64, range: &RangeInclusive<f64>, fallback: DataColor) -> DataColor {
+    let (start, end) = (*range.start(), *range.end());
+    let at = (value - start) / (end - start);
+    if !at.is_finite() {
+        return fallback;
+    }
+    let grey = (at.clamp(0.0, 1.0) * 255.0).round() as u8;
+    rgb8(grey, grey, grey)
 }
 
 /// The orders of the output thumbs under [`LevelsOutputs::KeepSides`]: each stays `gap` short of the other on the side
