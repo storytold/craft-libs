@@ -461,6 +461,7 @@ struct Inner {
     pending: HashMap<PickId, Pending>,
     answered: VecDeque<PickAnswer>,
     last_folder: HashMap<String, PathBuf>,
+    last_chosen_folder: Option<PathBuf>,
     /// The answers `Files::answer_next` gave, which the panels answer the next requests with.
     forced: VecDeque<Answer>,
 }
@@ -482,6 +483,7 @@ impl FileService {
             pending: HashMap::new(),
             answered: VecDeque::new(),
             last_folder: HashMap::new(),
+            last_chosen_folder: None,
             forced: VecDeque::new(),
         }));
         let (to_panels, requests) = std::sync::mpsc::channel();
@@ -1102,6 +1104,9 @@ impl FilePanels {
                 inner.last_folder.insert(request.purpose.clone(), folder.to_path_buf());
             }
         }
+        if let Some(folder) = picked.chosen_folder(request.kind) {
+            inner.last_chosen_folder = Some(folder);
+        }
         inner.answered.push_back(PickAnswer { id, request, picked });
     }
 }
@@ -1197,6 +1202,10 @@ impl Files for FileService {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).last_folder.get(purpose).cloned()
     }
 
+    fn last_chosen_folder(&self) -> Option<PathBuf> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).last_chosen_folder.clone()
+    }
+
     /// Answers the next pick with `picked` instead of showing a panel, through the settling a native answer passes.
     /// `Picked::Contents`, `Failed` and `Downloaded` have no `Answer` form: they are `Err(FileError::Unsupported)`.
     fn answer_next(&self, picked: Picked) -> Result<(), FileError> {
@@ -1264,6 +1273,35 @@ pub(crate) mod service_tests {
             answers.next().unwrap_or(Answer::Cancelled)
         })));
         (service, panels, log)
+    }
+
+    #[trial]
+    fn session_folder_tracks_latest_success_and_preserves_purpose_history() {
+        let (service, mut panels, _) = service_with(vec![
+            Answer::Paths(vec![PathBuf::from("/one/a.png"), PathBuf::from("/last/b.png")]),
+            Answer::Paths(vec![PathBuf::from("/two/b.png")]),
+            Answer::Cancelled,
+            Answer::Unavailable("no picker".into()),
+            Answer::Paths(Vec::new()),
+        ]);
+        let req = |purpose: &str, kind| PickRequest::new(kind, purpose);
+        service.pick(req("open", PickKind::OpenMany));
+        panels.pump::<NoWindow>(NONE);
+        assert_eq!(service.last_chosen_folder(), Some(PathBuf::from("/last")));
+        assert_eq!(service.last_folder("open"), Some(PathBuf::from("/one")));
+        service.pick(req("save", PickKind::Save));
+        panels.pump::<NoWindow>(NONE);
+        assert_eq!(service.last_chosen_folder(), Some(PathBuf::from("/two")));
+        assert_eq!(service.last_folder("open"), Some(PathBuf::from("/one")));
+        service.pick(req("cancel", PickKind::Open));
+        panels.pump::<NoWindow>(NONE);
+        assert_eq!(service.last_chosen_folder(), Some(PathBuf::from("/two")));
+        service.pick(req("unavailable", PickKind::Open));
+        panels.pump::<NoWindow>(NONE);
+        assert_eq!(service.last_chosen_folder(), Some(PathBuf::from("/two")));
+        service.pick(req("empty", PickKind::Open));
+        panels.pump::<NoWindow>(NONE);
+        assert_eq!(service.last_chosen_folder(), Some(PathBuf::from("/two")));
     }
 
     /// Simulates the native worker's reply, including name information that overrides cannot supply.
