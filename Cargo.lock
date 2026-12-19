@@ -1920,6 +1920,7 @@ dependencies = [
  "craft-latex",
  "craft-layers",
  "craft-lottie",
+ "craft-machine",
  "craft-macho",
  "craft-markdown",
  "craft-material-graph",
