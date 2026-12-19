@@ -80,6 +80,11 @@ fn a_pdf_header_line_after_other_bytes_makes_a_pdf_when_nothing_else_says_more()
     tar[257..262].copy_from_slice(b"ustar");
     tar.push(b'\n');
     assert_eq!(found(&tar), (None, None));
+    // A PDF's own bytes where a tar keeps `ustar` do not make it a tar.
+    let mut body = b"\n%PDF-1.7\n%".to_vec();
+    body.resize(257, b' ');
+    body.extend_from_slice(b"ustar\n");
+    assert_eq!(super::pdf_offset(&body), Some(1));
     // Another format's signature and a file name say more than a late header line.
     assert_eq!(super::detect("", &after(b"\x89PNG\r\n\x1a\n")), Some(Format::Png));
     assert_eq!(super::detect("", &after(b"<svg xmlns=\"http://www.w3.org/2000/svg\"><!--\n")), Some(Format::Svg));

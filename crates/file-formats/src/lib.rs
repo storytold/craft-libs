@@ -558,12 +558,13 @@ pub fn pdf_offset(bytes: &[u8]) -> Option<usize> {
     if bytes.starts_with(b"%!") || bytes.starts_with(&craft_eps::DOS_MAGIC) {
         return None;
     }
-    // An archive's first file can be a PDF with a line of its own before its header.
-    if bytes.starts_with(b"PK\x03\x04") || bytes.get(257..262) == Some(b"ustar") {
-        return None;
-    }
     // The first one, as `craft-pdf`'s `cos` reader takes it: a later one is not the file's header.
     let at = bytes.get(..PDF_HEADER_WINDOW).unwrap_or(bytes).windows(HEADER.len()).position(|w| w == HEADER)?;
+    // An archive's first file can be a PDF with a line of its own before its header: a ZIP's
+    // start and a tar's `ustar` before the header mean the header is that file's.
+    if bytes.starts_with(b"PK\x03\x04") || (at >= 262 && bytes.get(257..262) == Some(b"ustar")) {
+        return None;
+    }
     let (before, rest) = bytes.split_at_checked(at)?;
     let version = matches!(rest.get(HEADER.len()..HEADER.len() + 3), Some([major, b'.', minor]) if major.is_ascii_digit() && minor.is_ascii_digit());
     let starts_line =
