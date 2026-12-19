@@ -26,6 +26,7 @@ that codec crates use to describe a file and configure a decoder.
 | `mpegts` | `craft_media::mpegts` | none |
 | `vmd` | `craft_media::vmd` | none |
 | (none) | `Container`, `CodecId`, `CodecParams`, `PcmFormat`, `xiph_lace`, `ByteSource`, `ReadSeekSource`, `craft_media::interleave`, `craft_media::timing`, `craft_media::dolby_vision` | none |
+| (none) | `craft_media::chapter_batch` | none |
 | `serde` | `Serialize`/`Deserialize` on `Container`, `CodecId`, `CodecParams`, `PcmFormat` and `DolbyVisionSummary` | `serde` |
 
 `default = ["isobmff"]`, so `bitstream` and `isobmff` build. `matroska` is opt-in: it is about as
@@ -432,6 +433,14 @@ for b in BoxIter::new(&bytes) {
   read, and chapter-track samples are read as titles only (`styl`/`hlit` atoms and per-chapter URLs or
   images are ignored). ffprobe ends the last chapter early by the empty edit when the first chapter
   starts after zero.
+
+## Batch export by chapters
+
+`chapter_batch::ChapterBatchPlanner` turns named markers (start ticks in any timescale) plus a
+total duration into a batch plan: consecutive ranges (each ending at the next marker or the
+total) with numbered, sanitized file names (`01_Intro`, `02_Main`, …; duplicates disambiguated so
+a batch cannot overwrite itself), and a timestamp list for a video description (`00:00 Intro`,
+`02:15 Review`) that switches every line to `HH:MM:SS` for programs of an hour or longer.
 
 ## `matroska`
 
