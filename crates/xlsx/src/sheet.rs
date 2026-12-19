@@ -56,7 +56,7 @@ const WORKSHEET: &[&str] = &[
 
 /// Row attributes read into [`Row`]'s fields; the others go to [`Row::attrs`]. `spans` is
 /// dropped: it is a hint that goes stale when cells change.
-const ROW_ATTRS: &[&str] = &["r", "spans", "ht", "customHeight", "hidden", "outlineLevel", "collapsed", "s", "customFormat"];
+pub(crate) const ROW_ATTRS: &[&str] = &["r", "spans", "ht", "customHeight", "hidden", "outlineLevel", "collapsed", "s", "customFormat"];
 
 /// What a cell's `<v>` holds, by its type (`t`, 18.18.11).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -366,38 +366,113 @@ pub(crate) struct RowReader {
     pub(crate) dropped_cells: u64,
 }
 
+/// A `<row>` as the row reader sees it: the parsed tree, or the streamed fast path's borrowed
+/// slices. Both go through the same [`RowReader::read`], so they give the same [`Row`].
+pub(crate) trait RowSource {
+    type Cell<'c>: CellSource
+    where
+        Self: 'c;
+    fn attr(&self, name: &str) -> Option<&str>;
+    /// The attributes [`ROW_ATTRS`] does not name, as written.
+    fn other_attrs(&self) -> Vec<(String, String)>;
+    fn cells(&self) -> impl Iterator<Item = Self::Cell<'_>>;
+}
+
+/// A `<c>` as [`cell`] sees it.
+pub(crate) trait CellSource {
+    fn attr(&self, name: &str) -> Option<&str>;
+    /// `<v>`'s text, `None` without a `<v>`.
+    fn v(&self) -> Option<std::borrow::Cow<'_, str>>;
+    /// `<is>`, only the tree has one (the fast path hands such rows to the tree).
+    fn inline(&self) -> Option<&El>;
+    /// `<f>`: its text, its `t`, `si` and `ref`, and every attribute as written.
+    fn formula(&self) -> Option<CellFormula>;
+}
+
+impl RowSource for El {
+    type Cell<'c> = &'c El;
+    fn attr(&self, name: &str) -> Option<&str> {
+        El::attr(self, name)
+    }
+    fn other_attrs(&self) -> Vec<(String, String)> {
+        self.attrs.iter().filter(|(k, _)| !ROW_ATTRS.contains(&k.as_str())).cloned().collect()
+    }
+    fn cells(&self) -> impl Iterator<Item = &El> {
+        self.children("c")
+    }
+}
+
+impl CellSource for &El {
+    fn attr(&self, name: &str) -> Option<&str> {
+        El::attr(self, name)
+    }
+    fn v(&self) -> Option<std::borrow::Cow<'_, str>> {
+        self.child("v").map(|v| v.text())
+    }
+    fn inline(&self) -> Option<&El> {
+        self.child("is")
+    }
+    fn formula(&self) -> Option<CellFormula> {
+        self.child("f").map(|f| formula_from(&f.text(), f.attrs.clone()))
+    }
+}
+
+/// A `<f>` from its text and its attributes as written.
+pub(crate) fn formula_from(text: &str, attrs: Vec<(String, String)>) -> CellFormula {
+    let attr = |name: &str| attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+    CellFormula {
+        kind: match attr("t") {
+            Some("shared") => FormulaKind::Shared,
+            Some("array") => FormulaKind::Array,
+            Some("dataTable") => FormulaKind::DataTable,
+            _ => FormulaKind::Normal,
+        },
+        text: text.trim().to_string(),
+        shared_index: attr("si").and_then(craft_xml::value::to_u32),
+        range: attr("ref").and_then(Range::parse),
+        attrs,
+    }
+}
+
 impl RowReader {
     /// `None` for a row outside the grid (counted in `dropped`).
     pub(crate) fn row(&mut self, e: &El) -> Option<Row> {
+        self.read(e)
+    }
+
+    /// [`RowReader::row`] for any [`RowSource`].
+    pub(crate) fn read<R: RowSource>(&mut self, e: &R) -> Option<Row> {
+        let attr_u32 = |n: &str| e.attr(n).and_then(craft_xml::value::to_u32);
+        let flag = |n: &str| e.attr(n).and_then(craft_xml::value::to_bool).unwrap_or(false);
         self.rows += 1;
-        let index = match e.attr_u32("r") {
+        let index = match attr_u32("r") {
             Some(r) if (1..=MAX_ROWS).contains(&r) => r - 1,
             Some(_) => {
                 self.dropped += 1;
-                self.dropped_cells += e.children("c").count() as u64;
+                self.dropped_cells += e.cells().count() as u64;
                 return None;
             }
             None if self.next_row < MAX_ROWS => self.next_row,
             None => {
                 self.dropped += 1;
-                self.dropped_cells += e.children("c").count() as u64;
+                self.dropped_cells += e.cells().count() as u64;
                 return None;
             }
         };
         self.next_row = index + 1;
         let mut row = Row {
             index,
-            height: e.attr_f64("ht"),
-            custom_height: e.flag("customHeight", false),
-            hidden: e.flag("hidden", false),
-            outline_level: e.attr_u32("outlineLevel").unwrap_or(0).min(7) as u8,
-            collapsed: e.flag("collapsed", false),
-            style: if e.flag("customFormat", false) { e.attr_u32("s") } else { None },
-            cells: Vec::new(),
-            attrs: e.attrs.iter().filter(|(k, _)| !ROW_ATTRS.contains(&k.as_str())).cloned().collect(),
+            height: e.attr("ht").and_then(craft_xml::value::to_f64),
+            custom_height: flag("customHeight"),
+            hidden: flag("hidden"),
+            outline_level: attr_u32("outlineLevel").unwrap_or(0).min(7) as u8,
+            collapsed: flag("collapsed"),
+            style: if flag("customFormat") { attr_u32("s") } else { None },
+            cells: Vec::with_capacity(e.cells().size_hint().0),
+            attrs: e.other_attrs(),
         };
         let mut next_col = 0u32;
-        for c in e.children("c") {
+        for c in e.cells() {
             let at = match c.attr("r") {
                 Some(a) => match CellRef::parse(a.trim()) {
                     Some(p) => p,
@@ -415,14 +490,14 @@ impl RowReader {
                 }
             };
             next_col = at.col + 1;
-            row.cells.push(cell(c, at));
+            row.cells.push(cell(&c, at));
         }
         Some(row)
     }
 }
 
-fn cell(c: &El, at: CellRef) -> Cell {
-    let v = c.child("v").map(|v| v.text());
+fn cell(c: &impl CellSource, at: CellRef) -> Cell {
+    let v = c.v();
     let v = v.as_deref();
     let value = match c.attr("t").unwrap_or("n") {
         "s" => match v.map(str::trim) {
@@ -430,7 +505,7 @@ fn cell(c: &El, at: CellRef) -> Cell {
             None => CellValue::Empty,
         },
         "str" => v.map_or(CellValue::Empty, |v| CellValue::Text(decode_xstring(v).into())),
-        "inlineStr" => match c.child("is") {
+        "inlineStr" => match c.inline() {
             Some(is) => CellValue::Inline(StringItem::read(is)),
             None => v.map_or(CellValue::Empty, |v| CellValue::Text(decode_xstring(v).into())),
         },
@@ -448,26 +523,15 @@ fn cell(c: &El, at: CellRef) -> Cell {
             None => CellValue::Empty,
         },
     };
-    let formula = c.child("f").map(|f| CellFormula {
-        kind: match f.attr("t") {
-            Some("shared") => FormulaKind::Shared,
-            Some("array") => FormulaKind::Array,
-            Some("dataTable") => FormulaKind::DataTable,
-            _ => FormulaKind::Normal,
-        },
-        text: f.text().trim().to_string(),
-        shared_index: f.attr_u32("si"),
-        range: f.attr("ref").and_then(Range::parse),
-        attrs: f.attrs.clone(),
-    });
+    let attr_u32 = |n: &str| c.attr(n).and_then(craft_xml::value::to_u32);
     Cell {
         at,
-        style: c.attr_u32("s").unwrap_or(0),
+        style: attr_u32("s").unwrap_or(0),
         value,
-        formula,
-        value_metadata: c.attr_u32("vm"),
-        cell_metadata: c.attr_u32("cm"),
-        phonetic: c.flag("ph", false),
+        formula: c.formula(),
+        value_metadata: attr_u32("vm"),
+        cell_metadata: attr_u32("cm"),
+        phonetic: c.attr("ph").and_then(craft_xml::value::to_bool).unwrap_or(false),
     }
 }
 
