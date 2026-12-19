@@ -2,7 +2,7 @@
 
 use super::{Grid, Row, Stack};
 use crate::contract::{Bind, Bracket, Gap, LeastWidth, MostHeight, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, WrapWidth};
-use crate::display::Text;
+use crate::display::{Elide, Text};
 use crate::form::{Field, FieldGroup};
 use crate::layout::{CellAlign, GridFit, empty_cell};
 use crate::story_kit::sample::{outlined, words};
@@ -83,6 +83,47 @@ fn stack_fill_height(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     })
 }
 
+/// Mixer strips a role's width wide: each column is a strip wide whatever its content asks, one word or a field that
+/// fills, and as tall as the row.
+#[story(Stack<'static>, covers = [], title = "Role width")]
+fn stack_role_width(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    outlined(ui, |ui| {
+        // design: allow[contract/allocate, literal-size/vec2](the story gives the strips a fixed stage box to show their height)
+        ui.allocate_ui(egui::vec2(360.0, 200.0), |ui| {
+            Row::new().fill().show(ui, |ui, _| {
+                let strip = || Stack::new().sizing(Sizing::RoleWidth(LeastWidth::Strip)).gap(Gap::Tight).pad(Pad::Control);
+                strip().show(ui, |ui, _| words(ui, 0..1));
+                strip().show(ui, |ui, _| {
+                    words(ui, 1..2);
+                    NumberField::new("Gain", Bind::given(Some(0.0))).sizing(Sizing::FillWidth).show(ui);
+                });
+            })
+        })
+        .inner
+        .into()
+    })
+}
+
+/// Clip strips at most a role's width: four columns in a stage too short for four strips narrow together to share it,
+/// each still wider than its content's least.
+#[story(Stack<'static>, covers = [], title = "Role width at most")]
+fn stack_role_width_at_most(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    outlined(ui, |ui| {
+        // design: allow[contract/allocate, literal-size/vec2](the story gives the strips a stage box shorter than four strips)
+        ui.allocate_ui(egui::vec2(300.0, 200.0), |ui| {
+            Row::new().fill().show(ui, |ui, _| {
+                for at in 0..4 {
+                    Stack::new().sizing(Sizing::RoleWidthAtMost(LeastWidth::Strip)).gap(Gap::Tight).pad(Pad::Control).show(ui, |ui, _| {
+                        words(ui, at..at + 1);
+                    });
+                }
+            })
+        })
+        .inner
+        .into()
+    })
+}
+
 /// Two panels side by side that share a row's width 55 : 45 by their fill weights, as an information panel beside a
 /// histogram.
 #[story(Row, covers = [], title = "Shared by weight")]
@@ -133,7 +174,7 @@ fn stack_width(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
             .pad(Pad::Regular)
             .show(ui, |ui, _| {
                 words(ui, 0..1);
-                let _ = Text::new("Environment lighting from a captured sky, turned to the light's angle").show(ui);
+                let _ = Text::new("Environment lighting from a captured sky, turned to the light's angle").elide(Elide::End).show(ui);
             })
             .into()
     })

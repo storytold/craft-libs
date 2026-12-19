@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use craft_keymap::import::kys;
+use craft_keymap::import::{MAX_SUGGESTIONS, kys};
 use craft_keymap::{CommandRef, ForeignEntry, ForeignKey, ForeignSet, ImportOptions, Overrides, Platform};
 use craft_menu::shortcuts::Outcome;
 use craft_ui::contract::Role;
@@ -79,6 +79,20 @@ fn a_large_review_draws_only_the_rows_in_view() {
     let drawn = rig.names_with(Role::CHECK_BOX, "").len();
     assert!(drawn > 0, "the lines in view carry include boxes");
     assert!(drawn < 100, "{drawn} include boxes drawn for 400 entries");
+}
+
+#[trial]
+fn a_large_review_reports_suggestion_limits_separately_from_truncated_input() {
+    let commands: Vec<String> = (0..MAX_SUGGESTIONS + 3).map(|i| command(&format!("Foreign command {i}"), "Cmd+K")).collect();
+    let import_options = ImportOptions { suggest: true, ..ImportOptions::default() };
+    let mut rig = Rig::new(keymap(Platform::Mac), options(), None);
+    rig.review(set(&commands), import_options.clone());
+    let counts = "0 commands will change · 203 items not matched · 3 entries beyond the suggestion limit";
+    assert!(rig.has(counts));
+    rig.click("Cancel Import");
+
+    rig.review(set(&commands).with_truncated(1), import_options);
+    assert!(rig.has(&format!("{counts} · 1 entry cut at a limit")));
 }
 
 /// Start, include and a picked target re-plan the import; a pick and No equivalent reach the app.

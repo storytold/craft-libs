@@ -118,6 +118,9 @@ struct Inner {
     window: WindowKey,
     mode: BodyMode,
     tab_reveal: bool,
+    /// In body-only mode Shift+Tab flipped the end dock against the Tab reveal: it shows alone without the Tab reveal
+    /// and hides under it.
+    dock_flipped: bool,
     /// The edge reveal flags, indexed by `RevealEdge::index`.
     edges: [bool; 3],
     tabs: bool,
@@ -126,6 +129,8 @@ struct Inner {
     /// body hide with the shell's bars, while the body itself and the document tabs stay.
     chrome_hidden: bool,
     regions: ShellRegions,
+    /// In body-only mode, the part of the body that the slots covering it leave: where revealed panels go.
+    reveal_room: Option<Rect>,
     float_bounds: Rect,
     region: Option<Rect>,
     /// The key of the shell's revealed rects: the same in every pass of the shell, so a replayed view registers its
@@ -197,11 +202,13 @@ impl ShellCx {
             window,
             mode,
             tab_reveal: false,
+            dock_flipped: false,
             edges: [false; 3],
             tabs: true,
             panels_hidden: false,
             chrome_hidden: false,
             regions,
+            reveal_room: None,
             float_bounds,
             region: None,
             reveals,
@@ -241,9 +248,22 @@ impl ShellCx {
         self
     }
 
+    /// In body-only mode Shift+Tab flipped the end dock against the Tab reveal, or not.
+    pub fn with_dock_flipped(mut self, flipped: bool) -> Self {
+        Arc::make_mut(&mut self.inner).dock_flipped = flipped;
+        self
+    }
+
     /// The edge reveal of `edge` is on or off.
     pub fn with_edge_reveal(mut self, edge: RevealEdge, on: bool) -> Self {
         Arc::make_mut(&mut self.inner).edges[edge.index()] = on;
+        self
+    }
+
+    /// The part of the body that the slots covering it in body-only mode leave: revealed panels go there, below the
+    /// revealed bars instead of under them.
+    pub fn with_reveal_room(mut self, room: Rect) -> Self {
+        Arc::make_mut(&mut self.inner).reveal_room = Some(room);
         self
     }
 
@@ -297,12 +317,25 @@ impl ShellCx {
         self.inner.chrome_hidden
     }
 
+    /// Whether Shift+Tab flipped the end dock in body-only mode: it shows alone without the Tab reveal and hides under
+    /// it. Always false in normal mode.
+    pub fn dock_flipped(&self) -> bool {
+        self.inner.mode == BodyMode::Only && self.inner.dock_flipped
+    }
+
     /// Whether the dock at `edge` shows: in normal mode and during the Tab reveal unless the panels are hidden or the
     /// editor's chrome is, and the `Start` and `End` docks also while that edge's reveal is on, in body-only mode or
-    /// while the panels are hidden.
+    /// while the panels are hidden. In body-only mode Shift+Tab flips the `End` dock: it shows alone without the Tab
+    /// reveal and hides under it, and the panels outside the start and end docks hide.
     pub fn dock_visible(&self, edge: super::PaneEdge) -> bool {
         let inner = &*self.inner;
         let base = !inner.panels_hidden && !inner.chrome_hidden && (inner.mode == BodyMode::Normal || inner.tab_reveal);
+        let base = match edge {
+            _ if !self.dock_flipped() => base,
+            super::PaneEdge::Start => base,
+            super::PaneEdge::End => !inner.tab_reveal,
+            _ => false,
+        };
         base || match edge {
             super::PaneEdge::Start => self.edge_revealed(RevealEdge::Start),
             super::PaneEdge::End => self.edge_revealed(RevealEdge::End),
@@ -311,9 +344,12 @@ impl ShellCx {
     }
 
     /// Whether floating frames show: in normal mode; in body-only mode only during the Tab reveal; never while the
-    /// panels are hidden or the editor's chrome is.
+    /// panels are hidden, the editor's chrome is or Shift+Tab flipped the dock in body-only mode.
     pub fn floating_visible(&self) -> bool {
-        !self.inner.panels_hidden && !self.inner.chrome_hidden && (self.inner.mode == BodyMode::Normal || self.inner.tab_reveal)
+        !self.dock_flipped()
+            && !self.inner.panels_hidden
+            && !self.inner.chrome_hidden
+            && (self.inner.mode == BodyMode::Normal || self.inner.tab_reveal)
     }
 
     /// The same skeleton with its revealed rects registered under `id`, which stays the same across passes. Without
@@ -367,7 +403,7 @@ impl ShellCx {
         let inner = &*self.inner;
         let body_only = inner.mode == BodyMode::Only;
         let hides_docks = body_only || inner.panels_hidden || inner.chrome_hidden;
-        (body_only && inner.tab_reveal) || (hides_docks && inner.edges.iter().any(|on| *on))
+        (body_only && (inner.tab_reveal || inner.dock_flipped)) || (hides_docks && inner.edges.iter().any(|on| *on))
     }
 
     /// Is the edge reveal on for `edge`? False while the panels show in normal mode with the editor's chrome shown,
@@ -380,6 +416,12 @@ impl ShellCx {
     /// The body rect and the shown slots of this pass.
     pub fn regions(&self) -> &ShellRegions {
         &self.inner.regions
+    }
+
+    /// Where revealed panels go in body-only mode: the body less the slots that cover it. The body rect when the shell
+    /// set no such room.
+    pub fn reveal_room(&self) -> Rect {
+        self.inner.reveal_room.unwrap_or(self.inner.regions.body)
     }
 
     /// Where floating frames may go: the body rect plus the area under bars that overlay the body.
@@ -414,11 +456,13 @@ impl crate::contract::MemoProps for ShellEntry {
             window,
             mode,
             tab_reveal,
+            dock_flipped,
             edges,
             tabs,
             panels_hidden,
             chrome_hidden,
             regions,
+            reveal_room,
             float_bounds,
             region,
             page_band,
@@ -428,13 +472,14 @@ impl crate::contract::MemoProps for ShellEntry {
         key.write_u32(1);
         key.feed_hash(window);
         key.feed_hash(&std::mem::discriminant(mode));
-        (*tab_reveal, *edges, *tabs, *panels_hidden, *chrome_hidden).key(key);
+        (*tab_reveal, *dock_flipped, *edges, *tabs, *panels_hidden, *chrome_hidden).key(key);
         regions.body.key(key);
         key.write_u32(regions.slots.len() as u32);
         for (slot, rect) in &regions.slots {
             slot.key(key);
             rect.key(key);
         }
+        reveal_room.key(key);
         float_bounds.key(key);
         region.key(key);
         page_band.key(key);
