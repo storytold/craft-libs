@@ -49,6 +49,8 @@ pub(crate) struct FeaturedStyle {
 pub(crate) struct FeaturedRow {
     #[common]
     common: Common,
+    /// The glyph in the tile; an empty tile without one.
+    #[prop(optional, vis = "pub(super)")]
     icon: Option<IconId>,
     description: Label,
     address: Label,
@@ -62,12 +64,7 @@ impl FeaturedRow {
     }
 
     fn sample() -> Self {
-        FeaturedRow::new("Wiki", "Guides and reference", "wiki.example", "https://wiki.example").with_icon(Some(IconId::new("file")))
-    }
-
-    pub(super) fn with_icon(mut self, icon: Option<IconId>) -> Self {
-        self.icon = icon;
-        self
+        FeaturedRow::new("Wiki", "Guides and reference", "wiki.example", "https://wiki.example").icon(Some(IconId::new("file")))
     }
 
     fn run<'a>(text: &'a str, look: &TextLook, color: Option<StyleColor>) -> TextRun<'a> {

@@ -1002,6 +1002,27 @@ fn the_sidebars_about_tab_scrolls_to_its_last_row_in_a_short_window() {
     assert!(in_view(&fixture), "the wheel brings the last row above the footer");
 }
 
+/// A tab the dialog does not have shows About, which scrolls in a short window as it does when picked.
+#[trial]
+fn the_sidebar_scrolls_about_when_it_stands_in_for_a_tab_it_does_not_have() {
+    for missing in [AboutTab::Licenses, AboutTab::App(0)] {
+        let info = sidebar_info();
+        let mut fixture = Fixture::new(move |ui| {
+            let _ = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Sidebar).tab(Bind::given(missing)).show(ui);
+        });
+        fixture.window(Vec2::new(760.0, 360.0));
+        fixture.settle();
+        let wiki = |fixture: &Fixture| fixture.by_label("Wiki").expect("About shows its Wiki row").rect;
+        let before = wiki(&fixture);
+        fixture.frame(vec![egui::Event::PointerMoved(before.center())]);
+        for _ in 0..5 {
+            fixture.frame(vec![craft_ui::testing::pointer::wheel(-120.0)]);
+        }
+        fixture.settle();
+        assert!(wiki(&fixture).top() < before.top(), "the wheel scrolls About in place of {missing:?}");
+    }
+}
+
 /// The sidebar layout keeps the dialog and its list of tabs where they are while the shown tab changes.
 #[trial]
 fn the_sidebar_keeps_the_dialogs_size_and_the_lists_place_on_every_tab() {

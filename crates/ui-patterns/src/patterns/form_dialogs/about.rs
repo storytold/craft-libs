@@ -546,7 +546,8 @@ impl Shown<'_> {
     fn sidebar(&self, ui: &mut Ui, title: &Label, app: &[Label], view: &RefCell<View>, content: &mut dyn FnMut(&mut Ui)) {
         let tabs = self.tab_list(app);
         let source = keyed(&tabs[..], |tab: &(AboutTab, Label)| tab.0).with_text(|tab| Cow::Borrowed(tab.1.as_str()));
-        let shown = view.borrow().tab;
+        // A tab that is not listed (an app tab past the given ones, Licenses without licenses) shows About.
+        let shown = Some(view.borrow().tab).filter(|shown| tabs.iter().any(|tab| tab.0 == *shown)).unwrap_or(AboutTab::About);
         let dark = Env::of(ui).view().mode() == Mode::Dark;
         let mark = self.info.mark.clone();
         // The credit, license and app tabs scroll in parts of their own; About scrolls as a whole in a small window.
@@ -606,7 +607,7 @@ impl Shown<'_> {
                 Stack::new().fill_width().show(ui, |ui, _| {
                     for (at, item) in info.featured.iter().enumerate() {
                         let row = FeaturedRow::new(item.title.clone(), item.description.clone(), item.address.clone(), item.url.clone())
-                            .with_icon(item.icon.clone())
+                            .icon(item.icon.clone())
                             .sizing(Sizing::FillWidth)
                             .id_salt(("featured", at))
                             .show(ui);
