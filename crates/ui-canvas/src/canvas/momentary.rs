@@ -199,6 +199,10 @@ impl Momentary {
     /// [`fired`](Self::fired), noting whether a key fired it (`from_key`): only a key's hold ends once its key is no
     /// longer down.
     pub(crate) fn fired_by(&mut self, command: MomentaryCommands, phase: FirePhase, from_key: bool) {
+        // A hold the app started over a key that is down, also of that key's command, outlasts the key's repeats and release.
+        if phase != FirePhase::Press && from_key && self.held.is_some() && !self.held_from_key {
+            return;
+        }
         self.fired(command, phase);
         if phase != FirePhase::Release {
             self.held_from_key = from_key;

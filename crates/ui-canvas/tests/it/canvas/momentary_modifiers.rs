@@ -1068,18 +1068,26 @@ fn a_drag_keeps_the_hands_keys_after_another_hold_of_its_command_in_it() {
     assert_eq!(rig.tool.get(), None, "both keys up");
 }
 
-/// A Rotate View that the app itself puts in effect over a held Space stays when Space goes up, until the app ends it.
+/// A Rotate View or a Hand that the app itself puts in effect over a held Space stays when Space repeats and goes up, until
+/// the app ends it.
 #[trial]
 fn a_tool_the_app_fired_outlasts_the_release_of_a_held_key() {
-    let (mut rig, _) = momentary_on(MomentaryCommands::RotateView, &[]);
-    rig.fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]).settle();
-    rig.set.borrow_mut().fired(MomentaryCommands::RotateView, FirePhase::Press);
-    rig.fixture.settle();
-    rig.fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
-    assert_eq!(rig.tool.get(), Some(MomentaryTool::RotateView), "Space up keeps the app's Rotate View");
-    rig.set.borrow_mut().fired(MomentaryCommands::RotateView, FirePhase::Release);
-    rig.fixture.settle();
-    assert_eq!(rig.tool.get(), None, "the app ends its Rotate View");
+    for command in [MomentaryCommands::RotateView, MomentaryCommands::Hand] {
+        let (mut rig, _) = momentary_on(MomentaryCommands::RotateView, &[]);
+        let mut root = craft_ui::runtime::env::RootEnv::new();
+        root.shortcuts_repeat = true;
+        rig.fixture.root(root).settle();
+        rig.fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]).settle();
+        rig.set.borrow_mut().fired(command, FirePhase::Press);
+        rig.fixture.settle();
+        rig.fixture.frame(vec![key_repeat(Key::Space, Modifiers::NONE)]).settle();
+        assert_eq!(rig.tool.get(), Some(command.into()), "a repeat of Space keeps the app's {command:?}");
+        rig.fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+        assert_eq!(rig.tool.get(), Some(command.into()), "Space up keeps the app's {command:?}");
+        rig.set.borrow_mut().fired(command, FirePhase::Release);
+        rig.fixture.settle();
+        assert_eq!(rig.tool.get(), None, "the app ends its {command:?}");
+    }
 }
 
 /// Once the app itself puts Rotate View in effect over a held Ctrl+Space, F pressed in the frame that lets go of Ctrl does
