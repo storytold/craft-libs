@@ -115,7 +115,7 @@ fn a_device_pixel_picture_keeps_one_texel_to_a_pixel_at_every_scale() {
         let size = Rc::new(Cell::new(Vec2::ZERO));
         let seen = size.clone();
         let mut fixture = Fixture::new(move |ui| {
-            seen.set(Picture::new("Gradient", 1, &image).extent(PictureSize::DevicePixels).show(ui).rect.size());
+            seen.set(Picture::new("Gradient", 1, image).extent(PictureSize::DevicePixels).show(ui).rect.size());
         });
         fixture.scale(Scale::new(scale));
         fixture.settle();
@@ -244,4 +244,45 @@ fn a_rendered_picture_paints_a_checker_unless_it_opts_out() {
     let with = shapes_of_rendered(false);
     let without = shapes_of_rendered(true);
     assert!(with > without, "the default paints {with} shapes, the opt-out {without}: the grid is the difference");
+}
+
+/// A rendered picture whose render job records its key when it runs, so the order the queue runs them in shows.
+struct OrderedThumb(std::sync::Arc<std::sync::Mutex<Vec<u64>>>);
+
+impl craft_ui::primitives::textures::ThumbSource<u64> for OrderedThumb {
+    fn revision(&self, _: &u64, _: &craft_ui::primitives::textures::ThumbRequest) -> craft_ui::primitives::Revision {
+        craft_ui::primitives::Revision::new(1)
+    }
+
+    fn render(&self, key: &u64, _: &craft_ui::primitives::textures::ThumbRequest) -> craft_ui::primitives::textures::ThumbRender {
+        let (order, key) = (std::sync::Arc::clone(&self.0), *key);
+        craft_ui::primitives::textures::ThumbRender::Later(Box::new(move |_| {
+            order.lock().expect("the order list").push(key);
+            Ok(craft_ui::primitives::LoadedPicture::Image(ColorImage::filled([4, 4], Color32::WHITE)))
+        }))
+    }
+}
+
+/// A rendered picture asked for at a higher priority is made before pictures asked for earlier at the default, which is
+/// how a hover preview overtakes the tiles around it.
+#[trial]
+fn a_rendered_picture_with_a_higher_priority_is_made_before_the_earlier_asked() {
+    use craft_ui::primitives::Priority;
+    use craft_ui::primitives::textures::{ThumbnailOptions, Thumbnails};
+    const URGENT: u64 = 3;
+    let jobs = std::sync::Arc::new(craft_host::ManualJobs::new());
+    let order = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (queue, source) = (jobs.clone(), OrderedThumb(std::sync::Arc::clone(&order)));
+    let mut fixture = Fixture::new(move |ui| {
+        let options = ThumbnailOptions::new().lanes(1).jobs(queue.clone());
+        let thumbnails = Thumbnails::<u64>::in_context(ui.ctx(), "picture_priority_test", options);
+        for key in 1..=URGENT {
+            let picture = Picture::rendered("Tile", key, &thumbnails, &source);
+            if key == URGENT { picture.priority(Priority(Priority::VISIBLE.0 + 50)) } else { picture }.show(ui);
+        }
+    });
+    fixture.settle();
+    jobs.run_next();
+    let first = order.lock().expect("the order list").first().copied();
+    assert_eq!(first, Some(URGENT), "the urgent picture, asked for last, is made first");
 }

@@ -11,14 +11,14 @@ use super::toggle::ToggleCell;
 use super::view::DocumentRows;
 use super::words::ListWords;
 use crate::contract::{Common, OpenChange, RowHeight, RowPressed, RowState, Show};
-use crate::primitives::{ContentPainterCx, HAlign, IconSpec, Span, TextRun};
+use crate::primitives::{ContentPainterCx, HAlign, IconSpec, Span, TextRun, Wrap};
 use crate::runtime::env::Label;
-use crate::style::DataColor;
+use crate::style::StyleColor;
 use craft_behavior::{ColumnKey, Cursor, PartRef};
 use craft_i18n::Word;
 use craft_theme::variant::Tone;
 use craft_theme::{LabelColor, TypeRole};
-use egui::Rect;
+use egui::{Rect, Ui};
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -30,7 +30,7 @@ mod style;
 pub(crate) mod thumb;
 mod trailing;
 
-use crate::contract::Hosting;
+use crate::contract::{BodyCx, Hosting, HostingBody, Inner, ShowContainer};
 pub use output::{RowEvent, RowOutput};
 #[cfg(feature = "testing")]
 pub use placement::RowPlacement;
@@ -42,10 +42,10 @@ pub use placement::indent_steps;
 pub use placement::placement_under_fixed_sizes;
 pub use placement::{TreeLeaves, tree_steps};
 pub(crate) use placement::{chip_column_width, chip_strip_width};
-pub use style::{ChosenOption, CommandHighlight, ListRowStyle, RowStyleCx, ThumbRows, TreeIndent};
+pub use style::{ChosenOption, CommandHighlight, HoverTint, ListRowStyle, RowStyleCx, SelectedTint, ThumbRows, TreeIndent};
 pub(crate) use thumb::RowThumb;
-pub(super) use thumb::Thumb;
 use thumb::ThumbPayload;
+pub(super) use thumb::{InkedThumbPaint, Thumb};
 pub use thumb::{ThumbAspect, ThumbPaint, ThumbPoints, ThumbSize, ThumbTarget, ThumbTargetLook, ThumbTargets};
 use trailing::Hosted;
 pub(super) use trailing::{Trailing, TrailingItem};
@@ -121,6 +121,18 @@ pub fn label_color_label(color: Option<LabelColor>, words: &ListWords) -> Label 
 
 /// How strongly a row's label reads: the shared [`TextInk`](crate::style::TextInk), also a button's.
 pub type RowInk = crate::style::TextInk;
+
+/// How narrow a row lets its label get before its indent and its trailing items narrow, and an optional item drops.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum LabelLeast {
+    /// Three control heights: the name stays readable beside what the row carries.
+    #[default]
+    Standard,
+    /// One small control height: a row whose trailing controls are what it is for (an effect row's inline blend mode
+    /// and opacity) keeps them whole and lets its name elide first.
+    Short,
+}
 
 /// The part of a row that a colour from data inks.
 #[non_exhaustive]
@@ -453,6 +465,11 @@ pub struct ListRow<'a> {
     #[style_key]
     pub(super) sub_row: bool,
     pub(super) sub_steps: usize,
+    /// How narrow the label may get before the trailing items narrow and an optional one drops; three control heights
+    /// by default.
+    #[style_key]
+    #[prop(must_use)]
+    pub(super) label_least: LabelLeast,
     /// The divider under the row: off where the next row is a sub-row that continues it (`RowState::continued`) and
     /// under a collection's last row (`RowState::last`), since dividers fall between rows.
     pub(super) divider_below: bool,
@@ -462,6 +479,10 @@ pub struct ListRow<'a> {
     /// The line under the row's label: `Solid` underlines the label span, `Dashed` draws a dashed line under it.
     #[prop]
     pub(super) underline: LabelUnderline,
+    /// A label too long for its row is cut in the middle, keeping its start and its end (a layer name), instead of at
+    /// its end.
+    #[prop]
+    pub(super) elide_middle: bool,
     /// A filled right triangle in the row's trailing top corner, in the label's ink: it marks the list's current row
     /// and mirrors.
     #[prop]
@@ -477,6 +498,16 @@ pub struct ListRow<'a> {
     /// in a run of rows.
     #[prop]
     pub(super) run: Option<RowRun>,
+    /// An outline inside the row's rect in the ink of `tone`, drawn after the selection fill and before the focus ring.
+    #[prop(must_use)]
+    pub(super) outline: Option<Tone>,
+    /// Marks the whole row with the status `tone` (an outdated resource with `Tone::Bad`): the tone's tint fills the row
+    /// under its content and a thin border in the tone's ink runs inside its rect. The icon's tone is `tone`'s own
+    /// prop. Colour is not the only signal: the row says its state in its text or description.
+    #[prop(must_use)]
+    pub(super) status_tone: Option<Tone>,
+    /// The six-dot grip in the leading slot (`grip`): its drag is the row's, its click asks for the row's menu.
+    pub(super) grip: bool,
     /// The row is the divider that sets a group off (`GroupHeads::Rule`): a rule across the row, no title, no disclosure
     /// and no focus stop; the label stays its accessible name.
     pub(super) rule_head: bool,
@@ -526,7 +557,7 @@ pub struct ListRow<'a> {
     pub(super) line_limit: Option<u8>,
     /// The colour from data that inks a part of the row. It is no style key (`DataColor` has no `Eq` or `Hash`): the
     /// part's ink is resolved where the row paints it.
-    pub(super) hue: Option<(DataColor, HueTarget)>,
+    pub(super) hue: Option<(crate::style::Hue, HueTarget)>,
     /// The document text the label is laid out as, from the collection's `document_rows`; unset, the label stays UI
     /// text.
     #[prop(vis = "pub(crate)")]
@@ -548,8 +579,8 @@ pub struct ListRow<'a> {
     #[style_key]
     pub(super) separator: bool,
     pub(super) cells: Vec<(ColumnKey, Rect)>,
-    /// Each column's alignment and whether its figures are tabular, from `columns(..)`.
-    pub(super) aligns: Vec<(ColumnKey, HAlign, bool)>,
+    /// Each column's alignment, whether its figures are tabular and how its text is cut, from `columns(..)`.
+    pub(super) aligns: Vec<(ColumnKey, HAlign, bool, Wrap)>,
     /// The columns that read in the muted look.
     pub(super) muted: Vec<ColumnKey>,
     /// The columns whose wrapped text can be selected and copied.
@@ -623,11 +654,23 @@ pub struct ListRow<'a> {
     /// Fitted thumbnails stand the row as tall as their box, not their tallest picture (`thumb_box_high`).
     pub(super) fit_box_high: bool,
     pub(super) first: Option<ThumbPaint<'a>>,
+    /// The first thumbnail's painter that also takes the row's icon ink ([`thumb_inked`](Self::thumb_inked)).
+    pub(super) first_inked: Option<InkedThumbPaint<'a>>,
     pub(super) extras: Vec<Thumb<'a>>,
     /// The thumbnails the row's editing is aimed at: one target, or several together (`[ThumbTarget; N]`), framed
     /// whether or not the row is selected, as `thumb_target_look` says.
     #[prop(into, name = "thumb_target")]
     pub(super) targets: ThumbTargets,
+    /// The thumbnails outlined in a tone (`thumb_outline`), each once.
+    pub(super) thumb_outlines: Vec<(ThumbTarget, Tone)>,
+    /// The names, each a pattern with `{row}`, and descriptions of thumbnails (`thumb_name`), each once.
+    pub(super) thumb_names: Vec<(ThumbTarget, Label, Option<Label>)>,
+    /// The thumbnails that act as buttons (`thumb_button`), each once, with the expanded state of what they open.
+    pub(super) thumb_buttons: Vec<(ThumbTarget, Option<bool>)>,
+    /// A tone badge at the first thumbnail's end-bottom corner with the tip `status.tip`; it does not change the row's
+    /// height and does nothing for a row without a thumbnail.
+    #[prop(must_use)]
+    pub(super) thumb_status: Option<CellStatus>,
     /// How the targets are framed: corner brackets unless set.
     #[prop(name = "thumb_target_look")]
     pub(super) target_look: ThumbTargetLook,
@@ -638,6 +681,8 @@ pub struct ListRow<'a> {
     pub(super) cell_fields: Vec<(ColumnKey, Hosted<'a>)>,
     /// Columns whose field is followed by their text cell.
     pub(super) field_suffixes: Vec<ColumnKey>,
+    /// The columns whose cell holds a container and its body (`cell_body`): the row grows to hold them.
+    pub(super) body_cells: Vec<ColumnKey>,
     /// The row's depth in a tree, which indents it; `None` for a row of a flat list.
     /// The row is at `depth` levels of a tree: indented by it, an `AccessKit` tree item.
     #[prop]
@@ -739,14 +784,19 @@ impl<'a> ListRow<'a> {
             lead_key: None,
             sub_row: false,
             sub_steps: 0,
+            label_least: LabelLeast::Standard,
             divider_below: true,
             italic: false,
             underline: LabelUnderline::None,
+            elide_middle: false,
             corner_mark: false,
             thumbnails_only: false,
             stripe: None,
             stripe_look: StripeLook::Edge,
             run: None,
+            outline: None,
+            status_tone: None,
+            grip: false,
             rule_head: false,
             caption_head: false,
             label_spans: Vec::new(),
@@ -798,13 +848,19 @@ impl<'a> ListRow<'a> {
             fit: None,
             fit_box_high: false,
             first: None,
+            first_inked: None,
             extras: Vec::new(),
             targets: ThumbTargets::default(),
+            thumb_outlines: Vec::new(),
+            thumb_names: Vec::new(),
+            thumb_buttons: Vec::new(),
+            thumb_status: None,
             target_look: ThumbTargetLook::Brackets,
             trailing: Vec::new(),
             below: Vec::new(),
             cell_fields: Vec::new(),
             field_suffixes: Vec::new(),
+            body_cells: Vec::new(),
             depth: None,
             group: None,
             disclosure_by_host: false,
@@ -895,8 +951,28 @@ impl<'a> ListRow<'a> {
     /// A colour from data inks `target` of the row in place of its tone or ink, read against the row's surface; a
     /// selected row keeps the selection ink and a dimmed or disabled row its ink.
     #[must_use]
-    pub fn hue(mut self, color: DataColor, target: HueTarget) -> Self {
-        self.hue = Some((color, target));
+    pub fn hue(mut self, hue: impl Into<crate::style::Hue>, target: HueTarget) -> Self {
+        self.hue = Some((hue.into(), target));
+        self
+    }
+
+    /// A six-dot grip in the leading slot, in the icon's place, with the grab cursor: a drag on it moves the row as a
+    /// drag on the row does (the list's reorder, when the list reorders), and a click on it asks for the row's menu,
+    /// hung from the grip, as the row's "More" button does (`CollectionEvent::ContextMenu`); the app offers Move up and
+    /// Move down there. The menu key and Shift+F10 open the same menu from the keyboard.
+    #[must_use]
+    pub fn grip(mut self) -> Self {
+        self.grip = true;
+        self.icon = Some(IconSpec::svg(craft_behavior::IconId::new("grip")));
+        self
+    }
+
+    /// An outline round the thumbnail `target` in the ink of `tone`, drawn after the selection fill and before the
+    /// focus ring.
+    #[must_use]
+    pub fn thumb_outline(mut self, target: ThumbTarget, tone: Tone) -> Self {
+        self.thumb_outlines.retain(|(held, _)| *held != target);
+        self.thumb_outlines.push((target, tone));
         self
     }
 
@@ -962,6 +1038,21 @@ impl<'a> ListRow<'a> {
         self
     }
 
+    /// A container and its body in the cell of `column`, as `cell_field` hosts a component; its controls are row stops
+    /// and the row is as tall as its tallest cell.
+    #[must_use]
+    pub fn cell_body<C: ShowContainer + 'a, R: 'a>(
+        mut self,
+        column: ColumnKey,
+        container: C,
+        body: impl FnMut(&mut Ui, &mut BodyCx<'_>) -> R + 'a,
+        output: impl FnOnce(Inner<C::Output, R>) + 'a,
+    ) -> Self {
+        self.body_cells.push(column.clone());
+        self.cell_fields.push((column, Hosted { item: Some(Box::new(HostingBody::new(container, body, output))), size: None }));
+        self
+    }
+
     /// Text following a hosted field in the same column. The field takes the room the text and their gap leave.
     #[must_use]
     pub fn cell_field_suffix(mut self, column: ColumnKey, text: impl Into<Label>) -> Self {
@@ -983,6 +1074,21 @@ impl<'a> ListRow<'a> {
         self.thumb = size;
         self.thumb_aspect = ThumbAspect::SQUARE;
         self.first = Some(Box::new(paint));
+        self.first_inked = None;
+        self
+    }
+
+    /// Like [`thumb`](Self::thumb), and `paint` also gets the row's icon ink as its row resolves it: the ink the row's
+    /// icon is drawn in unless the icon has a colour of its own. It follows the selection and the row's state. A glyph
+    /// painted in it reads on the row's fill.
+    ///
+    /// `paint` returns whether the row strokes its frame round the thumbnail's slot, as it does for every thumbnail
+    /// of [`thumb`](Self::thumb): `false` leaves the frame off (a glyph that stands on the row without a box). The
+    /// thumbnails after the first keep their frames.
+    #[must_use]
+    pub fn thumb_inked(mut self, size: ThumbSize, paint: impl FnOnce(&ContentPainterCx, Rect, StyleColor) -> bool + 'a) -> Self {
+        self = self.thumb(size, |_, _| {});
+        self.first_inked = Some(Box::new(paint));
         self
     }
 
@@ -1051,11 +1157,37 @@ impl<'a> ListRow<'a> {
         self
     }
 
+    /// The AccessKit name and description of the thumbnail `target`: `name` is a whole pattern with `{row}` for the row's
+    /// label, as [`thumb_link`](Self::thumb_link) takes it. Without it a thumbnail has no name.
+    #[must_use]
+    pub fn thumb_name(mut self, target: ThumbTarget, name: impl Into<Label>, description: Option<Label>) -> Self {
+        self.thumb_names.retain(|(held, ..)| *held != target);
+        self.thumb_names.push((target, name.into(), description));
+        self
+    }
+
+    /// The thumbnail `target` acts as a button of its own (a layer's content or mask, which opens its effect stack): a
+    /// focus stop among the row's parts, in reading order, that Enter and Space activate as a click does
+    /// ([`RowEvent::ThumbClicked`], with no modifiers), and whose menu key asks for the row's menu with the thumbnail as
+    /// the request's part, as a secondary click on it does. `expanded` is the state of what it opens and closes, read
+    /// out and offered as Expand or Collapse, which report the same click: the host opens or closes what the thumbnail
+    /// opens and passes the new state in the next pass. `None` when it opens nothing. Name it with
+    /// [`thumb_name`](Self::thumb_name). Without this a thumbnail is a pointer target only, and the keys act on the row.
+    #[must_use]
+    pub fn thumb_button(mut self, target: ThumbTarget, expanded: Option<bool>) -> Self {
+        self.thumb_buttons.retain(|(held, _)| *held != target);
+        self.thumb_buttons.push((target, expanded));
+        self
+    }
+
     /// A text at the trailing end, in the caption role and `text.muted`, as wide as it measures, that always shows.
     /// The first item added is the outermost.
     #[must_use]
     pub fn trailing(mut self, text: impl Into<Label>) -> Self {
-        self.trailing.push(Trailing { item: TrailingItem::Text { text: text.into(), name: None, strong: false }, optional: false });
+        self.trailing.push(Trailing {
+            item: TrailingItem::Text { text: text.into(), name: None, strong: false, short: None, accent: false },
+            optional: false,
+        });
         self
     }
 
@@ -1063,7 +1195,10 @@ impl<'a> ListRow<'a> {
     /// (a font class's sign for the class): `name` is its tooltip and part of the row's description.
     #[must_use]
     pub fn trailing_named(mut self, text: impl Into<Label>, name: impl Into<Label>) -> Self {
-        self.trailing.push(Trailing { item: TrailingItem::Text { text: text.into(), name: Some(name.into()), strong: false }, optional: false });
+        self.trailing.push(Trailing {
+            item: TrailingItem::Text { text: text.into(), name: Some(name.into()), strong: false, short: None, accent: false },
+            optional: false,
+        });
         self
     }
 
@@ -1071,7 +1206,22 @@ impl<'a> ListRow<'a> {
     /// (a layer's `fx`).
     #[must_use]
     pub fn trailing_strong(mut self, text: impl Into<Label>, name: impl Into<Label>) -> Self {
-        self.trailing.push(Trailing { item: TrailingItem::Text { text: text.into(), name: Some(name.into()), strong: true }, optional: false });
+        self.trailing.push(Trailing {
+            item: TrailingItem::Text { text: text.into(), name: Some(name.into()), strong: true, short: None, accent: false },
+            optional: false,
+        });
+        self
+    }
+
+    /// A text at the trailing end, shown as [`trailing_named`](Self::trailing_named) shows one, with a `short` icon
+    /// (a mode tag's moon for "Dark"), drawn as [`trailing_icon`](Self::trailing_icon) draws one, the row shows
+    /// instead when the label would get narrower than its least width with the full forms; every text of the row that
+    /// has a short form switches together. `accent` paints the text or the icon in the accent's text ink (the tag of
+    /// the mode in effect). `name` is its tooltip and part of the row's description.
+    #[must_use]
+    pub fn trailing_short(mut self, text: impl Into<Label>, short: impl Into<IconSpec<'static>>, name: impl Into<Label>, accent: bool) -> Self {
+        let item = TrailingItem::Text { text: text.into(), name: Some(name.into()), strong: false, short: Some(short.into()), accent };
+        self.trailing.push(Trailing { item, optional: false });
         self
     }
 
@@ -1079,7 +1229,8 @@ impl<'a> ListRow<'a> {
     /// sized to its content makes room for it.
     #[must_use]
     pub fn optional(mut self, text: impl Into<Label>) -> Self {
-        self.trailing.push(Trailing { item: TrailingItem::Text { text: text.into(), name: None, strong: false }, optional: true });
+        self.trailing
+            .push(Trailing { item: TrailingItem::Text { text: text.into(), name: None, strong: false, short: None, accent: false }, optional: true });
         self
     }
 
@@ -1137,9 +1288,9 @@ impl<'a> ListRow<'a> {
     }
 
     /// A component at the trailing end as [`trailing_field`](Self::trailing_field) adds one (its own width, its own
-    /// height up to the row's), that drops out when the
-    /// label would get narrower than its least width with it (a binding's badge). A row sized to its content makes
-    /// room for it.
+    /// height up to the row's), that narrows toward its own least width first and drops out only when the label would
+    /// get narrower than its least width even with it at its least (a binding's badge). A row sized to its content
+    /// makes room for it.
     #[must_use]
     pub fn optional_field<C: Show + 'a>(self, field: C, output: impl FnOnce(C::Output) + 'a) -> Self {
         self.hosted(Hosting::new(field, output), true)
@@ -1249,8 +1400,13 @@ impl<'a> ListRow<'a> {
         self
     }
 
-    /// The payload of the drag that starts on `spot`, if it drags.
+    /// The payload of the drag that starts on `spot`, if it drags. A disabled trailing part is no drag handle.
     pub(super) fn drag_at(&self, spot: RowDragSpot) -> Option<&ThumbPayload> {
+        if let RowDragSpot::Trailing(part) = spot
+            && self.trailing.iter().any(|held| matches!(&held.item, TrailingItem::Part { part: have, enabled: false, .. } if *have == part))
+        {
+            return None;
+        }
         self.drags.iter().find(|(held, _)| *held == spot).map(|(_, payload)| payload)
     }
 }

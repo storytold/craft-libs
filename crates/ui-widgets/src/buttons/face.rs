@@ -1,7 +1,7 @@
 //! What a push or toggle button shows: a leading icon (or spinner), a label and a trailing icon, centred in the
 //! button unless it aligns them to an edge, and the look parts the buttons share.
 
-use super::{ActiveLook, ControlPlace, GroupLevel, RibbonLook};
+use super::{ActiveLook, ButtonFrame, ControlPlace, DefaultRing, GroupLevel, RibbonLook};
 use crate::contract::{Component, Cx, MeasureCx, PaintUi, Styled as _};
 use crate::list::ThumbAspect;
 use crate::primitives::{HAlign, IconSpec, TextLayout, TextRun, Wrap};
@@ -10,7 +10,7 @@ use crate::style::{
 };
 use craft_behavior::{Flow, Insets, Metrics, Proposal};
 use craft_theme::{
-    Stateful, States, Variant,
+    Flags, Rgba, Stateful, States, Variant,
     variant::{Emphasis, Tone},
 };
 use egui::{Rect, Vec2, pos2};
@@ -396,10 +396,32 @@ pub(super) fn surface(cx: &StyleCx<'_>, parts: &VariantParts) -> SurfaceLook {
     }
     // A variant without an edge draws none in any state: the kind's own edge would frame a disabled solid button, and
     // a border in a clear colour would still leave an anti-aliased trace at the corners.
+    // A neutral outline or a filled tile takes the raised kind's edge (its bevel under a bevel theme); a toned outline
+    // keeps its tone ring, which is the variant's identity, and so does every other variant.
+    let kind_edge = matches!(cx.variant, Variant::Look { emphasis: Emphasis::Filled, .. })
+        || matches!(cx.variant, Variant::Look { emphasis: Emphasis::Outline, tone: Tone::Neutral, .. });
     match parts.edge.clone() {
+        Some(edge) if kind_edge && !flat => look.border(cx.kind_edge(SurfaceKind::Raised, edge), cx.tokens.stroke.thin).border_replaces_edge(),
         Some(edge) => look.border(edge, cx.tokens.stroke.thin).border_replaces_edge(),
         None => look.border_replaces_edge(),
     }
+}
+
+/// The surface of a push button with the default ring (`line.default_edge`) as `ring` asks: a ring at its edge with
+/// the face inside it, in the disabled ink while disabled. `WhileFocused` shows it only on a push face in the standard
+/// place, and only while focused. A clear ring (every theme but Classic) leaves the surface as it is.
+pub(super) fn default_ring(cx: &StyleCx<'_>, look: SurfaceLook, ring: DefaultRing, frame: ButtonFrame) -> SurfaceLook {
+    let edge = cx.tokens.color.line.default_edge;
+    let push = frame == ButtonFrame::Face && cx.env::<ControlPlace>() == ControlPlace::Standard;
+    if edge.a() == 0 || ring == DefaultRing::Never || (ring == DefaultRing::WhileFocused && !push) {
+        return look;
+    }
+    let (edge, clear) = (cx.color(edge), cx.color(Rgba::TRANSPARENT));
+    let shown = match ring {
+        DefaultRing::Always => Stateful::new(edge).off(States::new(edge, edge, edge, cx.color(cx.tokens.color.text.disabled))),
+        _ => Stateful::new(clear).when(Flags::FOCUSED, edge),
+    };
+    look.ring(shown, cx.tokens.stroke.thin)
 }
 
 /// The surface of a button that shows the on look while on: the variant's surface, with the on plate and edge in
@@ -415,8 +437,11 @@ pub(super) fn on_surface(cx: &StyleCx<'_>, off: &VariantParts, on: &VariantParts
 }
 
 /// The look of a button that shows only its icon: an icon button, or a toggle button that is `icon_only`.
-pub(crate) struct IconFace {
+#[non_exhaustive]
+pub struct IconFace {
+    /// The plate the icon sits on.
     pub surface: SurfaceLook,
+    /// The square the face measures.
     pub metrics: Metrics,
     /// The glyph at the side of the scope's glyph role, in the on look's text colour while on.
     pub glyph: IconLook,
@@ -426,7 +451,7 @@ pub(crate) struct IconFace {
 /// button of the old look (a capsule would round the on plate), showing the on look while on. The scope's glyph role
 /// sets the glyph's side and, in a rail, the quieter ink it rests in. An explicitly full-radius variant keeps its
 /// resolved maximal corners; the other variants use the control corners.
-pub(crate) fn icon_face(cx: &StyleCx<'_>) -> IconFace {
+pub fn icon_face(cx: &StyleCx<'_>) -> IconFace {
     // A lead slot's button is only its glyph, with no room for a plate: it shows on by lighting the glyph.
     let look = if cx.glyph_role() == GlyphRole::Lead { ActiveLook::Ink } else { cx.env::<ActiveLook>() };
     icon_face_on(cx, &active_parts(cx, look))
@@ -483,14 +508,10 @@ pub(crate) fn icon_face_on(cx: &StyleCx<'_>, on: &VariantParts) -> IconFace {
     }
 }
 
-/// The look of a control that is on: the accent's soft fill with the accent's text colour,
-/// inside the soft accent edge.
+/// The look of a control that is on: the soft accent variant, its fill kept in every state.
 pub(super) fn on_parts(cx: &StyleCx<'_>) -> VariantParts {
     let soft = cx.with_variant(Variant::look(Emphasis::Soft, Tone::Accent)).variant_look();
-    let colors = &cx.tokens.color;
-    let fill = cx.color(colors.accent.soft);
-    let ink = cx.color(colors.accent.on_soft);
-    VariantParts { fill: Stateful::new(fill), text: Stateful::new(ink).off(States::new(ink, ink, ink, soft.text.off.disabled)), ..soft }
+    VariantParts { fill: Stateful::new(cx.color(cx.tokens.color.accent.soft)), ..soft }
 }
 
 /// The on look of a switch lit in a status `tone` (`SwitchTones::Status`): the tone's solid fill and the ink the solid

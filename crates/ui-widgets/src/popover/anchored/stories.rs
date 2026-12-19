@@ -2,13 +2,16 @@
 
 use super::Popover;
 use crate::bars::{Bar, BarItem, BarItems, BarKind};
-use crate::buttons::Button;
-use crate::contract::{Show as _, ShowContainer as _};
-use crate::layout_components::Stack;
+use crate::buttons::{Button, IconButton};
+use crate::contract::{BodyCx, Props as _, Show as _, ShowContainer as _};
+use crate::display::Text;
+use crate::layout_components::{Row, Stack};
 use crate::runtime::commands::EditCommands;
 use crate::runtime::focus::Initial;
+use crate::runtime::words::common::CommonWords;
 use crate::style::SurfaceKind;
 use crate::testing::{Drive, StoryData, StoryOutput, story};
+use craft_behavior::IconId;
 use egui::Ui;
 
 /// What the story popovers hold: two buttons; whether one was clicked.
@@ -70,6 +73,27 @@ fn popover(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 #[story(Popover<'static>, covers = [], drive = Drive::Never)]
 fn popover_resizable_closing_on_enter(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     popover_with(ui, data, |popover| popover.resizable(true).close_on_enter(true).initial_focus(Initial::First), body)
+}
+
+/// The titled popover's header: its title and a Close action, which closes it as requested.
+fn title_row(ui: &mut Ui, cx: &mut BodyCx<'_>) {
+    let name = cx.env.words::<CommonWords>().close.clone();
+    let close = Row::new()
+        .show(ui, |ui, _| {
+            Text::new("Grid options").show(ui);
+            crate::contract::clicked(&IconButton::new(IconId::new("close")).label(name.clone()).show(ui))
+        })
+        .inner
+        .unwrap_or(false);
+    if close {
+        cx.request_close();
+    }
+}
+
+/// A header with the title and a Close action over the body; dragging the header moves the popover.
+#[story(Popover<'static>, covers = [], drive = Drive::Never)]
+fn popover_titled(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    popover_with(ui, data, |popover| popover.header(title_row), body)
 }
 
 #[story(Popover<'static>, covers = [], drive = Drive::Never)]

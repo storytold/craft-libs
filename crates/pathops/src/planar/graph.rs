@@ -55,9 +55,7 @@ impl Fill {
 pub(super) struct Edge {
     pub(super) segs: Vec<Seg>,
     pub(super) ends: [usize; 2],
-    /// The input it came from (the front-most, where inputs share it).
-    pub(super) source: usize,
-    /// Every input it lies on, back to front (`source` last).
+    /// Every input it lies on, back to front.
     pub(super) sources: Vec<usize>,
     /// How far [`pin_ends`] moved the start and the end of `segs` from where the sweep put them.
     pub(super) pinned: [kurbo::Vec2; 2],
