@@ -174,6 +174,21 @@ pub struct PictureCodingExtension {
 }
 
 impl PictureCodingExtension {
+    /// Whether `payload`, a picture coding extension after its start code, holds every field,
+    /// including the composite display fields that follow `composite_display_flag` when it is set.
+    /// [`Extension::parse`] stops before that flag, since decoding needs none of them, so the
+    /// decoder and the access-unit splitter keep taking an extension that ends there.
+    pub(crate) fn is_whole(payload: &[u8]) -> bool {
+        let mut b = Bits::new(payload);
+        // extension id, f_code, intra_dc_precision, picture_structure and nine flags
+        b.skip(33);
+        if b.bit() {
+            // v_axis, field_sequence, sub_carrier, burst_amplitude and sub_carrier_phase
+            b.skip(20);
+        }
+        !b.overrun()
+    }
+
     /// The values an MPEG-1 picture behaves as (progressive frame picture, zigzag, linear q).
     pub fn mpeg1(ph: &PictureHeader) -> Self {
         Self {
