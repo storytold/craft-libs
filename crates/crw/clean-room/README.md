@@ -19,7 +19,7 @@ decoder documentation.
 | [`sources.md`](sources.md) | Every URL opened and search run, with the time, what was asked and what was taken. The rules in force are at its top. |
 | [`02-crw-format.md`](02-crw-format.md) | **The frozen format** (revision 2) and its reopening rule. The decoder implements this document. |
 | [`03-verification.md`](03-verification.md) | Full-frame exact comparison against the reference, zero tuning: 28 of 29 files, then 1,516 of 1,516 D60 files. |
-| [`04-color.md`](04-color.md) | CFA phase, active area, black and white levels, white-balance records, orientation and time: what the decoder reports beyond the samples. §3's colour matrices concern LightCraft (below). |
+| [`04-color.md`](04-color.md) | CFA phase, active area, black and white levels, white-balance records, orientation and time, and (§5, added 2026-12-18) focal length and f-number: what the decoder reports beyond the samples. §3's colour matrices concern LightCraft (below). |
 | [`05-private-corpus.md`](05-private-corpus.md) | A summary of private-corpus decoder verification; no image data or identifying file list is included. |
 
 ## What stayed local

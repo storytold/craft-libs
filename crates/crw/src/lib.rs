@@ -11,8 +11,8 @@
 //! source was consulted; the whole derivation record is in the crate's `clean-room/` folder.
 //!
 //! - [`probe`] recognises the CIFF signature.
-//! - [`header`] reads geometry, bit depth, CFA phase, make and model, capture time, orientation
-//!   and as-shot white balance without touching the entropy-coded data.
+//! - [`header`] reads geometry, bit depth, CFA phase, make and model, capture time, orientation,
+//!   as-shot white balance, focal length and f-number without touching the entropy-coded data.
 //! - [`decode`] also decodes the sensor samples and measures the black level (masked borders)
 //!   and the white level (saturation plateau or the sensor's clip level).
 //!
@@ -178,6 +178,16 @@ pub struct Header {
     /// slot the ShotInfo white-balance setting selects; `None` on bodies without the record
     /// (D30, PowerShots).
     pub wb_multipliers: Option<[f32; 3]>,
+    /// Focal length in millimetres, from the FocalLength record over the CameraSettings focal
+    /// units (`clean-room/04-color.md` §5). `None` when the lens reports none (the record holds
+    /// zero, as with a lens without electronic contacts), when a record is missing, or when the
+    /// value is implausible.
+    pub focal_length: Option<f64>,
+    /// Aperture as an f-number, from the ShotInfo FNumber value (`clean-room/04-color.md` §5),
+    /// as recorded: not rounded to the nominal third-stop scale. `None` when the camera recorded
+    /// none (the not-available value, a lens without electronic contacts), when the record is
+    /// missing, or when the value is implausible.
+    pub f_number: Option<f64>,
 }
 
 /// A decoded CRW.
@@ -235,9 +245,11 @@ fn u32_at(b: &[u8], at: usize, o: Order) -> Option<u32> {
 
 /// Walk a heap block (`start..start + len` of `bytes`) depth-first in record-table order,
 /// recording each in-heap record's tag (typeCode & 0x3fff), absolute offset and length — first
-/// occurrence wins. In-record values and reserved storage classes are skipped; dataType 5/6
-/// records are sub-heaps. `budget` is the number of records the whole file may still visit;
-/// the walk stops wherever it runs out.
+/// occurrence wins. A record stored in its entry (storage class [`IN_ENTRY`]) is recorded under
+/// `IN_ENTRY | tag`, its value being the entry's 8 length and offset bytes (CIFF specification
+/// §4.3.1.1), so it never stands in for an in-heap record of the same tag. Reserved storage
+/// classes are skipped; dataType 5/6 records are sub-heaps. `budget` is the number of records the
+/// whole file may still visit; the walk stops wherever it runs out.
 fn walk(bytes: &[u8], start: usize, len: usize, o: Order, depth: usize, budget: &mut usize, out: &mut BTreeMap<u16, (usize, usize)>) {
     if depth > MAX_DEPTH || len < 6 {
         return;
@@ -261,8 +273,14 @@ fn walk(bytes: &[u8], start: usize, len: usize, o: Order, depth: usize, budget: 
         tests::count_record_visit();
         let at = abs_tbl + 2 + k * 10;
         let (Some(tc), Some(rl), Some(ro)) = (u16_at(bytes, at, o), u32_at(bytes, at + 2, o), u32_at(bytes, at + 6, o)) else { return };
-        if tc & 0xc000 != 0 {
-            continue; // in-record value or reserved storage: nothing we need
+        match tc & 0xc000 {
+            0 => {}
+            IN_ENTRY => {
+                // the value is the entry's length and offset fields, which were just read
+                out.entry(tc & 0x7fff).or_insert((at + 2, 8));
+                continue;
+            }
+            _ => continue, // reserved storage: nothing we need
         }
         let (rl, ro) = (rl as usize, ro as usize);
         if ro.checked_add(rl).is_none_or(|e| e > len) {
@@ -286,6 +304,12 @@ const IMAGE_INFO: u16 = 0x1810;
 const TIME_STAMP: u16 = 0x180e;
 const COLOR_BALANCE: u16 = 0x10a9;
 const SHOT_INFO: u16 = 0x102a;
+const CAMERA_SETTINGS: u16 = 0x102d;
+const FOCAL_LENGTH: u16 = 0x1029;
+
+/// Storage class of a record whose value sits in its record entry (CIFF specification
+/// §4.3.1.1, `kStg_InRecordEntry`); [`walk`] keys such records by `IN_ENTRY | tag`.
+const IN_ENTRY: u16 = 0x4000;
 
 /// Whether `bytes` start with a CIFF raw header: `II` or `MM`, then `HEAPCCDR` at offset 6.
 pub fn probe(bytes: &[u8]) -> bool {
@@ -450,6 +474,8 @@ fn parse(bytes: &[u8], limits: &Limits, full: bool) -> Result<Image> {
         capture_unix,
         exif_orientation,
         wb_multipliers: wb_from_color_balance(bytes, &rec, o),
+        focal_length: focal_length(bytes, &rec, o),
+        f_number: f_number(bytes, &rec, o),
     };
     Ok(Image { header, samples, black, white, stream_end_fill })
 }
@@ -500,6 +526,50 @@ fn wb_from_color_balance(bytes: &[u8], rec: &BTreeMap<u16, (usize, usize)>, o: O
     }
     let (mr, mb) = (r / g, b / g);
     ((0.2..=8.0).contains(&mr) && (0.2..=8.0).contains(&mb)).then_some([mr, 1.0, mb])
+}
+
+/// Word `index` (counted from the record's start, as ExifTool's prose tables count) of a record of
+/// 16-bit values, when the record holds it.
+fn record_word(bytes: &[u8], rec: &BTreeMap<u16, (usize, usize)>, tag: u16, index: usize, o: Order) -> Option<u16> {
+    let &(at, len) = rec.get(&tag)?;
+    if len / 2 <= index {
+        return None;
+    }
+    u16_at(bytes, at.checked_add(index * 2)?, o)
+}
+
+/// Longest focal length taken as real, in millimetres: far past any lens these bodies take. The
+/// record is a 16-bit count, so a damaged one can say 65 m.
+const MAX_FOCAL_MM: f64 = 5000.0;
+
+/// Focal length in millimetres: word 1 of the FocalLength record (0x1029: four 16-bit words,
+/// 0 the focal type, 1 the focal length, 2–3 the focal-plane size; ExifTool's prose
+/// `canon_raw.html` and `TagNames/Canon.html`), divided by word 25 of CameraSettings (0x102d,
+/// FocalUnits). Every corpus body stores the record in its entry (typeCode 0x5029); an in-heap
+/// copy is read too. FocalUnits is 1 on the EOS bodies and 32 on the PowerShots, whose
+/// CameraSettings focal range (words 23–24) reads 224–672 on the G1 and 230–922 on the G6: 7–21 mm
+/// and 7.2–28.8 mm, the ranges Canon publishes for their lenses (`clean-room/04-color.md` §5). A
+/// zero focal length is a lens that reports none; without FocalUnits the unit is unknown.
+fn focal_length(bytes: &[u8], rec: &BTreeMap<u16, (usize, usize)>, o: Order) -> Option<f64> {
+    let tag = if rec.contains_key(&(IN_ENTRY | FOCAL_LENGTH)) { IN_ENTRY | FOCAL_LENGTH } else { FOCAL_LENGTH };
+    let raw = record_word(bytes, rec, tag, 1, o)?;
+    let units = record_word(bytes, rec, CAMERA_SETTINGS, 25, o)? as i16;
+    if raw == 0 || units <= 0 {
+        return None;
+    }
+    let mm = f64::from(raw) / f64::from(units);
+    (mm <= MAX_FOCAL_MM).then_some(mm)
+}
+
+/// The f-number: word 21 of ShotInfo (0x102a, FNumber, a signed 16-bit value; ExifTool's prose
+/// `TagNames/Canon.html`), in steps of 1/32 APEX value like ShotInfo's ISO (word 2,
+/// `clean-room/04-color.md` §2): Av = v / 32 and N = 2^(Av / 2) = 2^(v / 64)
+/// (`clean-room/04-color.md` §5 has the corpus check). The not-available value −32768 and
+/// anything outside f/0.5 (the limit of a lens in air) to f/256 is `None`.
+fn f_number(bytes: &[u8], rec: &BTreeMap<u16, (usize, usize)>, o: Order) -> Option<f64> {
+    let v = record_word(bytes, rec, SHOT_INFO, 21, o)? as i16;
+    let n = (f64::from(v) / 64.0).exp2();
+    (0.5..=256.0).contains(&n).then_some(n)
 }
 
 /// Fewest samples at the top of the data that count as the sensor's clip level (hot pixels are

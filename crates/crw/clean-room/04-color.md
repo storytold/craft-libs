@@ -120,3 +120,79 @@ vs −0.67 GRBG). Unsampled PowerShots default to RGGB, unverified.
   UTC offset.
 - Make/model: 0x080a, two NUL-terminated strings ("Canon", "Canon EOS D60"); the G5
   refusal and the G1 CFA special-case key on the model string.
+
+## 5 Focal length and aperture (added 2026-12-18)
+
+Derived for storytold/lightcraft#6059 (a zoom's lens profile needs the photo's focal length).
+Sources, all logged in `sources.md`: Canon's CIFF specification v1.0 r4 (§4.3.1.1, page 5:
+`kInRecordEntry`; §5.4.10.5, page 23: ShootingRecord.Exposure; appendix §8.2: type codes),
+ExifTool's prose pages `canon_raw.html` (the TagID table: FocalLength 0x1029, ExposureInfo
+0x1818) and `TagNames/CanonRaw.html` / `TagNames/Canon.html` (the FocalLength, CameraSettings
+and ShotInfo tables: indices, names and storage types only; no value conversions are given there),
+Canon's published lens ranges for the PowerShot G1 and G6 (Canon Camera Museum), and the eleven
+CC0 corpus files. Records were read with a local stdlib script implementing only the container
+rules above; it is not part of this record. ExifTool's index numbers count 16-bit words from the
+record's start, word 0 being the byte-length word where a record has one (as in §3).
+
+### 5.1 Focal length: FocalLength (0x1029) over CameraSettings FocalUnits
+
+- **Where:** the ExifInformation heap (0x300b). On every corpus file, all eight bodies, the record
+  is stored **in its record entry**: typeCode 0x5029, storage class 01 (`kStg_InRecordEntry`),
+  data type 010 (16-bit words). The specification (§4.3.1.1) puts such a value in the entry's
+  `length` and `offset` fields, 8 bytes, in the file's byte order; `canon_raw.html` says the same
+  ("stored in the directory Size and Offset fields", storage bits 0x4000). The decoder used to
+  skip every in-entry record, which is why it read no focal length. It now keeps them under
+  `0x4000 | tag`, so an in-entry record never takes the place of an in-heap one with the same tag;
+  an in-heap FocalLength (none seen) is read too.
+- **Layout** (`canon_raw.html`, `TagNames/Canon.html`): four 16-bit words: 0 focal type (Canon.html:
+  1 fixed, 2 zoom; 0 on every EOS sample, 2 on the three PowerShots, which have zooms), 1 the focal
+  length, 2–3 the focal-plane size in 1/1000 inch ("only valid for some models"). Words 2–3 read
+  914 × 610 on the EOS samples and 252 × 189 / 286 × 215 on the G1 / G5–G6: 3:2 and 4:3, the
+  bodies' frame shapes, which confirms the word order and byte order.
+- **Unit:** word 1 counts **CameraSettings (0x102d) word 25, FocalUnits, per millimetre**. That
+  word is 1 on every EOS sample and 32 on the PowerShots. In the same units CameraSettings words
+  23–24 (MaxFocalLength, MinFocalLength) give the lens's range: 224–672 on the G1 and 230–922 on
+  the G5 and G6, that is 7–21 mm and 7.19–28.8 mm, the 7–21 mm (G1) and 7.2–28.8 mm (G6) Canon
+  publishes. `canon_raw.html`'s "focal length in mm" holds where FocalUnits is 1, the EOS bodies.
+  Without FocalUnits (no CameraSettings record, or a value ≤ 0) the unit is unknown and the decoder
+  reports none.
+- **Not recorded:** word 1 is 0 on the CC0 EOS D60 sample, whose CameraSettings also reads a focal
+  range of 0–0 and the not-available value −32768 for both aperture limits, and whose ShotInfo
+  reads −32768 for the f-number: the lens reported nothing (as a lens without electronic contacts
+  can't). A zero focal length is `None`, and so is one past 5,000 mm (a damaged 16-bit count).
+
+### 5.2 Aperture: ShotInfo (0x102a) word 21, FNumber
+
+- **The specified record is absent.** The specification defines ShootingRecord.Exposure (0x1818,
+  §5.4.10.5: three 32-bit floats, exposure compensation, Tv, Av), but no corpus file has it: none
+  of the eleven holds a ShootingRecord heap (0x3002) at all. It is not read; nothing could verify
+  it.
+- **ShotInfo word 21** (`TagNames/Canon.html`: FNumber, int16s) is present on every body. Its unit
+  is not documented in prose. Hypothesis: the 1/32-step APEX scale ShotInfo word 2 (ISO) already
+  follows (§2), so Av = v / 32 and, by the APEX relation Av = 2·log₂ N, the f-number
+  N = 2^(v / 64). Corpus evidence:
+  - **Unit-free:** on all ten files with a value, FNumber lies inside the same file's
+    CameraSettings aperture limits, words 26–27 (MaxAperture, MinAperture), in the same units. On
+    the G1, ShotInfo word 4 (TargetAperture, 73) asks for more than the lens's MaxAperture (79) at
+    that focal length, and FNumber is 79: word 21 is the aperture used, not the target.
+  - **Scale:** on the same scale the lens limits come out at familiar values: MinAperture 192 is
+    f/8.0 on all three PowerShots, 285 is f/21.9 and 320 f/32.0 on the EOS lenses, and the two
+    50 mm primes (focal range 50–50) have MaxAperture 31, f/1.40. The PowerShots' MaxAperture at
+    the recorded focal length is f/2.35 (G1 at 14.6 mm), f/2.07 (G5 at 7.19 mm, its wide end) and
+    f/2.74 (G6 at 20.7 mm): inside the f/2.0–2.5 (G1) and f/2.0–3.0 (G6) Canon publishes, f/2.0 at
+    the wide end. A scale of 1/16 steps would put those minimum apertures at f/64 and beyond, one
+    of 1/64 steps at f/2.8–f/4.7.
+  - **Not rounded:** the value is not snapped to a nominal stop. A 10D sample whose TargetAperture
+    is 159 (f/5.58) records 164 (f/5.91), an eighth of a stop smaller; the decoder reports what is
+    recorded.
+- The not-available value −32768 (the D60 sample) and anything outside f/0.5–f/256 is `None`.
+- **Not used:** MeasuredEV (0x1814, a float in its record entry) differs from Av + Tv − log₂(ISO/100)
+  by 3–5 EV on the EOS samples and reads 0 on the PowerShots: too loose to check anything.
+
+### 5.3 Bodies
+
+Read and checked on the EOS D30, 10D, 300D / Digital Rebel and PowerShot G1 and G6 samples. The
+EOS D60 sample carries the same records in the same places (0x5029 in its entry, a 54-byte
+ShotInfo, an 86-byte CameraSettings) but with the not-available values, so the D60's values rest
+on the layout it shares with the D30 and 10D. The PowerShot G5's records read like the G6's, but
+the decoder refuses the file before its header returns (`02-crw-format.md` §4).

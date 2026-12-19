@@ -8,7 +8,7 @@
     "expect": {
       "width": 2224, "height": 1456, "bits": 12, "selector": 1, "cfa": "RGGB",
       "active": [56, 12, 2160, 1440], "model": "Canon EOS D30", "exif_orientation": 1, "capture_unix": 1482512730,
-      "wb": null, "black": [127.9338, 127.8187, 128.2763, 128.4221], "white": 4095.0,
+      "focal_length": 50.0, "f_number": 1.4142, "wb": null, "black": [127.9338, 127.8187, 128.2763, 128.4221], "white": 4095.0,
       "samples_sha256": "8ac62f45a4ee04efebed7900eb46dd263dc4a03a96c4fe711dc41b6bec6078fe"
     }
   },
@@ -21,7 +21,7 @@
     "expect": {
       "width": 3152, "height": 2068, "bits": 12, "selector": 0, "cfa": "RGGB",
       "active": [72, 16, 3072, 2048], "model": "Canon EOS D60", "exif_orientation": 1, "capture_unix": 1467566074,
-      "wb": [2.627477, 1.0, 1.0990753], "black": [127.4332, 127.0843, 127.3606, 126.9793], "white": 3984.0,
+      "focal_length": null, "f_number": null, "wb": [2.627477, 1.0, 1.0990753], "black": [127.4332, 127.0843, 127.3606, 126.9793], "white": 3984.0,
       "samples_sha256": "e01a6bc5cb8f67cd066f68863a04050f183c41e45395e8d4bc3b5ba4393561bb"
     }
   },
@@ -34,7 +34,7 @@
     "expect": {
       "width": 3152, "height": 2068, "bits": 12, "selector": 0, "cfa": "RGGB",
       "active": [72, 16, 3072, 2048], "model": "Canon EOS 10D", "exif_orientation": 1, "capture_unix": 1228574022,
-      "wb": [2.09375, 1.0, 1.4915866], "black": [127.8010, 126.4857, 127.8322, 126.5070], "white": 3983.0,
+      "focal_length": 24.0, "f_number": 5.9073, "wb": [2.09375, 1.0, 1.4915866], "black": [127.8010, 126.4857, 127.8322, 126.5070], "white": 3983.0,
       "samples_sha256": "3aecb01756492569734885710dafd6ffc26421ac0b5a7fa1c151973d48cd389a"
     }
   },
@@ -47,7 +47,7 @@
     "expect": {
       "width": 3152, "height": 2068, "bits": 12, "selector": 2, "cfa": "RGGB",
       "active": [72, 16, 3072, 2048], "model": "Canon EOS 10D", "exif_orientation": 1, "capture_unix": 1105175848,
-      "wb": [1.8184005, 1.0, 1.3529766], "black": [124.6726, 125.9032, 124.6995, 125.9359], "white": 3990.0,
+      "focal_length": 85.0, "f_number": 4.5552, "wb": [1.8184005, 1.0, 1.3529766], "black": [124.6726, 125.9032, 124.6995, 125.9359], "white": 3990.0,
       "samples_sha256": "25d8c540bace7ae9b92ab631fae3c4effee9625e388af600cdf60894764d3f92"
     }
   },
@@ -60,7 +60,7 @@
     "expect": {
       "width": 3152, "height": 2068, "bits": 12, "selector": 2, "cfa": "RGGB",
       "active": [72, 16, 3072, 2048], "model": "Canon EOS 10D", "exif_orientation": 1, "capture_unix": 1109761444,
-      "wb": [1.9759471, 1.0, 1.1220685], "black": [127.7952, 128.2460, 127.8664, 128.3089], "white": 3988.0,
+      "focal_length": 24.0, "f_number": 10.3747, "wb": [1.9759471, 1.0, 1.1220685], "black": [127.7952, 128.2460, 127.8664, 128.3089], "white": 3988.0,
       "samples_sha256": "c1bc8c958de399ecb5fbaeb3bd473baabbb534c5874508f9b51c3984a1319c7f"
     }
   },
@@ -73,7 +73,7 @@
     "expect": {
       "width": 3152, "height": 2068, "bits": 12, "selector": 0, "cfa": "RGGB",
       "active": [72, 16, 3072, 2048], "model": "Canon EOS 300D DIGITAL", "exif_orientation": 8, "capture_unix": 1083408238,
-      "wb": [1.9579327, 1.0, 1.2632211], "black": [125.1676, 124.4162, 125.1797, 124.3886], "white": 3987.0,
+      "focal_length": 70.0, "f_number": 14.0500, "wb": [1.9579327, 1.0, 1.2632211], "black": [125.1676, 124.4162, 125.1797, 124.3886], "white": 3987.0,
       "samples_sha256": "87848353618212be07370d659ceaa2ab349ba79b29c73702368233be2371de65"
     }
   },
@@ -86,7 +86,7 @@
     "expect": {
       "width": 3152, "height": 2068, "bits": 12, "selector": 2, "cfa": "RGGB",
       "active": [72, 16, 3072, 2048], "model": "Canon EOS 300D DIGITAL", "exif_orientation": 8, "capture_unix": 1182188238,
-      "wb": [2.230908, 1.0, 1.1737823], "black": [124.8050, 124.1321, 125.1695, 124.2802], "white": 3992.0,
+      "focal_length": 21.0, "f_number": 9.9349, "wb": [2.230908, 1.0, 1.1737823], "black": [124.8050, 124.1321, 125.1695, 124.2802], "white": 3992.0,
       "samples_sha256": "b1b61526c67948b600a03a89df0a301bc220f303bf8b70c93ea657356875a715"
     }
   },
@@ -99,7 +99,7 @@
     "expect": {
       "width": 3152, "height": 2068, "bits": 12, "selector": 0, "cfa": "RGGB",
       "active": [72, 16, 3072, 2048], "model": "Canon EOS DIGITAL REBEL", "exif_orientation": 1, "capture_unix": 1480372394,
-      "wb": [1.6094965, 1.0, 1.676627], "black": [262.0760, 260.0167, 261.7442, 260.0508], "white": 4095.0,
+      "focal_length": 50.0, "f_number": 1.4142, "wb": [1.6094965, 1.0, 1.676627], "black": [262.0760, 260.0167, 261.7442, 260.0508], "white": 4095.0,
       "samples_sha256": "ec487fc432a31a648fc8238452976fd96115ff058bc6989352bdebdf997d99aa"
     }
   },
@@ -112,7 +112,7 @@
     "expect": {
       "width": 2144, "height": 1560, "bits": 10, "selector": 1, "cfa": "GBRG",
       "active": [24, 15, 2048, 1536], "model": "Canon PowerShot G1", "exif_orientation": 1, "capture_unix": 1065594172,
-      "wb": null, "black": [28.7314, 28.7637, 28.7544, 28.6963], "white": 1023.0,
+      "focal_length": 14.59375, "f_number": 2.3528, "wb": null, "black": [28.7314, 28.7637, 28.7544, 28.6963], "white": 1023.0,
       "samples_sha256": "2316b72fd8d84cff2abbac1e56d9a6ea76997ee9a4182a040d9e261735393ba2"
     }
   },
@@ -133,7 +133,7 @@
     "expect": {
       "width": 3160, "height": 2344, "bits": 12, "selector": 0, "cfa": "RGGB",
       "active": [64, 24, 3072, 2304], "model": "Canon PowerShot G6", "exif_orientation": 1, "capture_unix": 1607955982,
-      "wb": null, "black": [128.9415, 128.9516, 129.0142, 129.0901], "white": 4080.0,
+      "focal_length": 20.6875, "f_number": 4.0000, "wb": null, "black": [128.9415, 128.9516, 129.0142, 129.0901], "white": 4080.0,
       "samples_sha256": "17804ed2ff64873e7d24ca06c58a4c8d095aad1907affb938ebcd12b618fa7ac"
     }
   }

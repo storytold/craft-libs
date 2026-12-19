@@ -77,3 +77,30 @@ revision 2). After the two corrections every file was compared against LibRaw 0.
 The nine learned codes came from 30 of the failing files; the other 202 failing files and
 the 1,284 that already decoded are a blind check of them. The public files were re-run
 with the same build: 10 EXACT, the G5 still refused.
+
+## Focal length and f-number (2026-12-18)
+
+Not a decode check: what `Header::focal_length` and `Header::f_number` read from each CC0 file,
+and why each value is believed (`04-color.md` §5). Values were read with a local stdlib script
+that implements the container rules only, compared with what the decoder reports, and pinned in
+`tests/samples.json`. No other tool's output was used.
+
+| File | FocalLength word 1 / FocalUnits | Lens range (CameraSettings) | `focal_length` | FNumber word 21 | Lens limits | `f_number` |
+|---|---|---|---|---|---|---|
+| `crw-canon-eos-d30.crw` | 50 / 1 | 50–50 | 50 mm | 32 | f/1.40–f/21.9 | f/1.41 |
+| `crw-canon-eos-d60.crw` | 0 / 1 | 0–0 | `None` | −32768 | not available | `None` |
+| `crw-canon-eos-10d-a.crw` | 24 / 1 | 24–135 | 24 mm | 164 | f/3.51–f/21.9 | f/5.91 |
+| `crw-canon-eos-10d-b.crw` | 85 / 1 | 24–85 | 85 mm | 140 | f/4.00–f/32.0 | f/4.56 |
+| `crw-canon-eos-10d-c.crw` | 24 / 1 | 24–85 | 24 mm | 216 | f/3.51–f/21.9 | f/10.37 |
+| `crw-canon-eos-300d-a.crw` | 70 / 1 | 35–70 | 70 mm | 244 | f/4.00–f/26.9 | f/14.05 |
+| `crw-canon-eos-300d-b.crw` | 21 / 1 | 18–200 | 21 mm | 212 | f/3.51–f/21.9 | f/9.93 |
+| `crw-canon-eos-digital-rebel.crw` | 50 / 1 | 50–50 | 50 mm | 32 | f/1.40–f/21.9 | f/1.41 |
+| `crw-canon-powershot-g1.crw` | 467 / 32 | 7–21 mm | 14.59 mm | 79 | f/2.35–f/8.0 | f/2.35 |
+| `crw-canon-powershot-g5.crw` | 230 / 32 | 7.19–28.8 mm | (refused) | 128 | f/2.07–f/8.0 | (refused) |
+| `crw-canon-powershot-g6.crw` | 662 / 32 | 7.19–28.8 mm | 20.69 mm | 128 | f/2.74–f/8.0 | f/4.00 |
+
+Checks, all passing: every focal length lies inside its lens's range from the independent
+CameraSettings words, both ends in the same units; every f-number lies inside its lens's aperture
+limits; the primes report their one focal length; the PowerShot ranges in millimetres are those
+Canon publishes for the G1 and G6; and the D60 sample, which carries no lens data in any record,
+reports neither value.
