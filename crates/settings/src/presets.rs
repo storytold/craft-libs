@@ -346,7 +346,8 @@ impl<T: Serialize + DeserializeOwned> PresetFolder<T> {
                 if old != to && entry_path(dir, old).exists() {
                     std::fs::rename(entry_path(dir, old), entry_path(dir, to))?;
                 }
-                craft_atomic::atomic_write(&entry_path(dir, to), bytes)?;
+                craft_atomic::atomic_write(&entry_path(dir, to), bytes)
+                    .or_else(|e| if craft_atomic::written_but_not_flushed(&e) { Ok(()) } else { Err(e) })?;
                 Ok(())
             }
             PresetPlace::Settings(store) => {

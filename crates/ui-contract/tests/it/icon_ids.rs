@@ -49,9 +49,10 @@ fn uses_icon_ids(krate: &Path) -> bool {
 
 #[trial]
 fn every_icon_id_literal_in_the_workspace_names_a_catalog_icon() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates");
+    let shown = |file: &Path| Path::new("crates").join(file.strip_prefix(&crates).unwrap());
     let mut files = Vec::new();
-    for krate in std::fs::read_dir(root.join("crates")).unwrap().flatten() {
+    for krate in std::fs::read_dir(&crates).unwrap().flatten() {
         if uses_icon_ids(&krate.path()) {
             sources(&krate.path().join("src"), &mut files);
         }
@@ -64,7 +65,7 @@ fn every_icon_id_literal_in_the_workspace_names_a_catalog_icon() {
             if let Some((at, id)) = const_icon(line) {
                 seen += 1;
                 if !has_icon(&IconId::from(std::borrow::Cow::Owned(id.to_owned()))) {
-                    unknown.push(format!("{}:{}: {:?}", file.strip_prefix(&root).unwrap().display(), number + 1, &line[at..at + id.len()]));
+                    unknown.push(format!("{}:{}: {:?}", shown(file).display(), number + 1, &line[at..at + id.len()]));
                 }
             }
             for form in FORMS {
@@ -77,7 +78,7 @@ fn every_icon_id_literal_in_the_workspace_names_a_catalog_icon() {
                     let Some(end) = rest.find('"') else { continue };
                     seen += 1;
                     if !has_icon(&IconId::from(std::borrow::Cow::Owned(rest[..end].to_owned()))) {
-                        unknown.push(format!("{}:{}: {:?}", file.strip_prefix(&root).unwrap().display(), number + 1, &rest[..end]));
+                        unknown.push(format!("{}:{}: {:?}", shown(file).display(), number + 1, &rest[..end]));
                     }
                 }
             }

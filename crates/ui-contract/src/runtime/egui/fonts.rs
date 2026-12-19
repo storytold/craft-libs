@@ -9,7 +9,7 @@
 //! it, so serving a face drops nothing egui has parsed, laid out or put in its atlas, as adding it to the definitions
 //! would.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use egui::epaint::ClippedShape;
@@ -17,7 +17,7 @@ use egui::epaint::text::{Fonts, TextOptions};
 use egui::{Context, FontData, FontDefinitions, FontFamily, FontId, FontInsert, FontPriority, FontProvider, FullOutput, InsertFontFamily};
 use egui::{Plugin, Ui, ViewportId};
 
-use crate::fonts::FontRef;
+use crate::fonts::{FontRef, refresh_system_rows};
 use crate::runtime::egui::{memory, pass, repaint};
 use crate::runtime::frame;
 
@@ -28,7 +28,9 @@ pub(crate) fn set_definitions(ctx: &Context, definitions: FontDefinitions) {
         let first = providers.served_since.is_none();
         (Arc::clone(&providers.served), first.then(|| providers.all(ctx)))
     });
-    served.set_interface(&definitions);
+    refresh_system_rows(ctx, &definitions);
+    let queued = crate::fonts::on_demand::queued_name(ctx);
+    served.interface.write().unwrap_or_else(PoisonError::into_inner).seed(&definitions, queued.as_deref());
     ctx.set_fonts(definitions);
     if let Some(providers) = providers {
         ctx.set_font_providers(providers);
@@ -45,20 +47,42 @@ struct ServedFace {
     chain: Vec<String>,
 }
 
-/// The faces served one family at a time, by family name, and the proportional family's faces as the definitions
-/// last given to egui list them (`None` until definitions are given or a face over them is served).
+/// The faces served one family at a time, by family name, and their interface fallback chain.
 #[derive(Default)]
 struct Served {
     families: RwLock<HashMap<String, ServedFace>>,
-    interface: RwLock<Option<Vec<FontInsert>>>,
+    interface: RwLock<InterfaceFaces>,
 }
 
-impl Served {
-    fn set_interface(&self, definitions: &FontDefinitions) {
+#[derive(Default)]
+struct InterfaceFaces {
+    /// The proportional family's faces, with baseline copies where needed. Set when definitions are given or a
+    /// face over the interface is first served.
+    faces: Option<Vec<FontInsert>>,
+    /// Baseline copies of fitted faces, keyed by the proportional copy's name.
+    baselines: HashMap<String, FontInsert>,
+}
+
+impl InterfaceFaces {
+    fn seed(&mut self, definitions: &FontDefinitions, queued: Option<&str>) {
+        self.baselines.retain(|name, _| definitions.font_data.contains_key(name) || queued == Some(name.as_str()));
         let names = definitions.families.get(&FontFamily::Proportional).map(Vec::as_slice).unwrap_or_default();
-        let faces =
-            names.iter().filter_map(|name| definitions.font_data.get(name).map(|data| FontInsert::new(name, (**data).clone(), Vec::new()))).collect();
-        *self.interface.write().unwrap_or_else(PoisonError::into_inner) = Some(faces);
+        let faces = names
+            .iter()
+            .filter_map(|name| {
+                self.baselines
+                    .get(name)
+                    .cloned()
+                    .or_else(|| definitions.font_data.get(name).map(|data| FontInsert::new(name, (**data).clone(), Vec::new())))
+            })
+            .chain(
+                queued
+                    .filter(|name| !definitions.font_data.contains_key(*name) && !names.iter().any(|entry| entry.as_str() == *name))
+                    .and_then(|name| self.baselines.get(name))
+                    .cloned(),
+            )
+            .collect();
+        self.faces = Some(faces);
     }
 }
 
@@ -75,7 +99,7 @@ impl FontProvider for Served {
         }
         if face.over_interface {
             let interface = self.interface.read().unwrap_or_else(PoisonError::into_inner);
-            faces.extend(interface.iter().flatten().filter(|face| *face.name != **name).cloned());
+            faces.extend(interface.faces.iter().flatten().filter(|face| *face.name != **name).cloned());
         }
         faces
     }
@@ -137,19 +161,76 @@ pub(crate) fn reload_providers(ctx: &Context) {
     ctx.set_font_providers(providers);
 }
 
-/// Adds `data` under `name` to every font family at the lowest priority.
-pub(crate) fn add_face(ctx: &Context, name: String, data: FontData) {
-    let mut families: Vec<FontFamily> = ctx.fonts(|fonts| fonts.definitions().families.keys().cloned().collect());
+/// Adds a face to every family using the name and data `place` gives for each family. In replacement definitions,
+/// it reuses the previous copy's slot and any unchanged font data. A new copy has the lowest priority.
+/// Served families get `baseline` among their interface fallbacks. Returns the proportional copy's name.
+pub(crate) fn add_face_per_family(
+    ctx: &Context,
+    replacement: Option<(&mut FontDefinitions, &[String])>,
+    baseline: (&str, &FontData),
+    mut place: impl FnMut(&FontFamily) -> (String, FontData),
+) -> String {
+    let mut inserts = BTreeMap::new();
+    let mut proportional_name = String::new();
+    let families = match &replacement {
+        Some((definitions, _)) => every_family(definitions),
+        None => ctx.fonts(|fonts| every_family(fonts.definitions())),
+    };
+    for family in families {
+        let (name, data) = place(&family);
+        if family == FontFamily::Proportional {
+            proportional_name.clone_from(&name);
+        }
+        // egui skips an insertion if the name is already installed, so families sharing a name use one insert.
+        let insert = inserts.entry(name.clone()).or_insert_with(|| FontInsert::new(&name, data, Vec::new()));
+        insert.families.push(InsertFontFamily { family, priority: FontPriority::Lowest });
+    }
+    {
+        let served = served(ctx);
+        let mut interface = served.interface.write().unwrap_or_else(PoisonError::into_inner);
+        let (name, data) = baseline;
+        let baseline = FontInsert::new(name, data.clone(), Vec::new());
+        if replacement.is_none()
+            && let Some(faces) = &mut interface.faces
+        {
+            faces.push(baseline.clone());
+        }
+        if name != proportional_name {
+            interface.baselines.insert(proportional_name.clone(), baseline);
+        }
+    }
+    if let Some((definitions, previous_copies)) = replacement {
+        for insert in inserts.into_values() {
+            for family in insert.families {
+                let chain = definitions.families.entry(family.family).or_default();
+                if let Some(index) = chain.iter().position(|name| previous_copies.contains(name)) {
+                    chain.retain(|name| !previous_copies.contains(name));
+                    chain.insert(index, insert.name.clone());
+                } else {
+                    chain.push(insert.name.clone());
+                }
+            }
+            if definitions.font_data.get(&insert.name).is_none_or(|data| **data != insert.data) {
+                definitions.font_data.insert(insert.name, Arc::new(insert.data));
+            }
+        }
+    } else {
+        for insert in inserts.into_values() {
+            ctx.add_font(insert);
+        }
+    }
+    proportional_name
+}
+
+/// The families of the context's font definitions, with the proportional and monospace families.
+fn every_family(definitions: &FontDefinitions) -> Vec<FontFamily> {
+    let mut families: Vec<FontFamily> = definitions.families.keys().cloned().collect();
     for family in [FontFamily::Proportional, FontFamily::Monospace] {
         if !families.contains(&family) {
             families.push(family);
         }
     }
-    if let Some(interface) = served(ctx).interface.write().unwrap_or_else(PoisonError::into_inner).as_mut() {
-        interface.push(FontInsert::new(&name, data.clone(), Vec::new()));
-    }
-    let families = families.into_iter().map(|family| InsertFontFamily { family, priority: FontPriority::Lowest }).collect();
-    ctx.add_font(FontInsert { name, data, families });
+    families
 }
 
 /// Serves `data` as the family `family` (its face's name too): the face, then the faces of the served families of
@@ -160,9 +241,14 @@ pub(crate) fn add_face(ctx: &Context, name: String, data: FontData) {
 pub(crate) fn serve_face(ctx: &Context, family: &FontRef, data: FontData, over_interface: bool, chain: Vec<String>) -> bool {
     let FontFamily::Name(name) = family.family() else { return false };
     let (served, since) = memory::with::<Providers, _>(ctx, |providers| (Arc::clone(&providers.served), providers.served_since));
-    let unset = served.interface.read().unwrap_or_else(PoisonError::into_inner).is_none();
-    if over_interface && unset {
-        ctx.fonts(|fonts| served.set_interface(fonts.definitions()));
+    if over_interface && served.interface.read().unwrap_or_else(PoisonError::into_inner).faces.is_none() {
+        let queued = crate::fonts::on_demand::queued_name(ctx);
+        ctx.fonts(|fonts| {
+            let mut interface = served.interface.write().unwrap_or_else(PoisonError::into_inner);
+            if interface.faces.is_none() {
+                interface.seed(fonts.definitions(), queued.as_deref());
+            }
+        });
     }
     served.families.write().unwrap_or_else(PoisonError::into_inner).insert(name.to_string(), ServedFace { data, over_interface, chain });
     match since {
@@ -208,6 +294,7 @@ pub(crate) fn first_without_glyph(ctx: &Context, chars: impl IntoIterator<Item =
 }
 
 /// Asks every viewport for a pass. Callable from any thread.
+#[track_caller]
 pub(crate) fn wake(ctx: &Context) {
     let viewports: Vec<ViewportId> = ctx.input(|input| input.raw.viewports.keys().copied().collect());
     repaint::request_of(ctx, ViewportId::ROOT);
@@ -242,6 +329,7 @@ impl Plugin for FontsPlugin {
     }
 
     fn on_begin_pass(&mut self, ui: &mut Ui) {
+        crate::fonts::on_demand::before_pass(ui.ctx());
         let steps = memory::with::<Steps, _>(ui.ctx(), |steps| steps.0.clone());
         for step in steps {
             step(ui.ctx());

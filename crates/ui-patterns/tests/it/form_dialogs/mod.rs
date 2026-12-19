@@ -2,12 +2,20 @@
 //! guide layout and the export file name.
 
 pub(crate) mod about;
+pub(crate) mod access_keys;
+pub(crate) mod bug_report;
+pub(crate) mod canvas_current_unit;
+pub(crate) mod canvas_field_clamp;
+pub(crate) mod canvas_relative_label;
 pub(crate) mod custom_row_list;
 pub(crate) mod dialog;
 pub(crate) mod document_layout;
 pub(crate) mod export;
+pub(crate) mod export_assets;
+pub(crate) mod export_rows;
 pub(crate) mod files;
 pub(crate) mod hosted;
+pub(crate) mod image_size_letters;
 pub(crate) mod image_unit_order;
 pub(crate) mod list_manager;
 pub(crate) mod long_value;
@@ -23,5 +31,7 @@ pub(crate) mod preview;
 pub(crate) mod preview_width;
 pub(crate) mod properties;
 pub(crate) mod save_for_web;
+pub(crate) mod scale_styles_menu;
 pub(crate) mod section_list;
 pub(crate) mod size_model;
+pub(crate) mod text_edit_menu;

@@ -106,16 +106,21 @@ pub struct HitSink {
     published: Arc<Mutex<Option<Published>>>,
     /// The caption events the window procedure reported since the last pass.
     events: Arc<Mutex<Vec<CaptionEvent>>>,
+    /// The caption button the window procedure last reported the pointer over, until it reports it left.
+    over: Arc<Mutex<Option<Button>>>,
     /// The window to repaint when an event arrives from the window procedure.
     wake: Option<(Context, ViewportId)>,
     /// The window's background as of its last pass (egui's panel fill, which the theme sets), for the window
     /// procedure to fill a growing window's new area with until the next frame reaches it.
     background: Arc<Mutex<Option<[u8; 3]>>>,
+    /// The window shows a layer of another window above the palettes: a press leaves the keyboard with that window, and
+    /// the window stays transparent.
+    lifted: bool,
 }
 
 impl HitSink {
-    pub(super) fn linked(ctx: &Context, viewport: ViewportId) -> Self {
-        HitSink { wake: Some((ctx.clone(), viewport)), ..HitSink::default() }
+    pub(super) fn linked(ctx: &Context, viewport: ViewportId, lifted: bool) -> Self {
+        HitSink { wake: Some((ctx.clone(), viewport)), lifted, ..HitSink::default() }
     }
 
     /// What lies at `pixel`, in physical pixels from the top left of the window's client area: the hit test's screen
@@ -138,6 +143,10 @@ impl HitSink {
     fn take_events(&self) -> Vec<CaptionEvent> {
         std::mem::take(&mut *self.events.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
     }
+
+    fn over(&self) -> Option<Button> {
+        *self.over.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 impl Hits for HitSink {
@@ -150,13 +159,25 @@ impl Hits for HitSink {
     }
 
     fn caption(&self, event: CaptionEvent) {
+        {
+            let mut over = self.over.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            match event {
+                CaptionEvent::Hover(button) => *over = Some(button),
+                CaptionEvent::Leave | CaptionEvent::Cancel => *over = None,
+                _ => {}
+            }
+        }
         self.events.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(event);
         if let Some((ctx, viewport)) = &self.wake {
             ctx.request_repaint_of(*viewport);
         }
     }
     fn background(&self) -> Option<[u8; 3]> {
-        *self.background.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.background.lock().unwrap_or_else(std::sync::PoisonError::into_inner).filter(|_| !self.lifted)
+    }
+
+    fn activates(&self) -> bool {
+        !self.lifted
     }
 }
 
@@ -174,15 +195,31 @@ fn edge_of(edge: ResizeEdge) -> Edge {
     }
 }
 
+/// Caption replay distinguishes physical evidence from synthetic numeric cleanup.
+#[derive(Default)]
+pub(super) struct CaptionReplay {
+    pub pointed: bool,
+    pub numeric_cleanup: bool,
+}
+
 /// Turns the caption events the window procedure reported for `viewport` into the pointer events the caption button
 /// would have had, so the button looks and acts as on the other platforms: a hover moves the pointer onto it, a press
 /// presses the primary button, a release releases it there (a click), and a leave or a cancelled press moves the
-/// pointer away first so the release is no click.
-pub(super) fn replay_caption_events(ctx: &Context, viewport: ViewportId, input: &mut RawInput) {
-    let Some(sink) = PerViewport::<Record>::with(ctx, viewport, |record| record.sink.clone()) else { return };
+/// pointer away first so the release is no click. A double click on a drag area moves the pointer there and is kept
+/// for the pass ([`band_double_at`]) rather than replayed: its four button events in one pass would end the first press
+/// with the second, and the second press's double click would never be reported (photocraft#26232).
+///
+/// A pointer that reaches the button from the client area also leaves the client area, so winit reports the pointer
+/// gone in the same frame as the hover or a later one. While the procedure holds the pointer over the button, that
+/// leave is the pointer moving onto the button, not away from the window: it moves the pointer onto the button
+/// instead, so the button keeps its hover (photocraft#21947).
+pub(super) fn replay_caption_events(ctx: &Context, viewport: ViewportId, input: &mut RawInput) -> CaptionReplay {
+    let Some(sink) = PerViewport::<Record>::with(ctx, viewport, |record| record.sink.clone()) else { return CaptionReplay::default() };
     let events = sink.take_events();
-    if events.is_empty() {
-        return;
+    let over = sink.over();
+    let client_left = over.is_some() && input.events.iter().any(|event| matches!(event, egui::Event::PointerGone));
+    if events.is_empty() && !client_left {
+        return CaptionReplay::default();
     }
     let (buttons, moves) =
         with_exclusive(ctx, viewport, |exclusive| exclusive.done.as_ref().map(|regions| (regions.buttons.clone(), regions.moves.clone())))
@@ -197,7 +234,14 @@ pub(super) fn replay_caption_events(ctx: &Context, viewport: ViewportId, input: 
         moves.iter().any(|rect| rect.contains(at)).then_some(at)
     };
     let mut replay = Vec::new();
+    let mut pointed = false;
+    let mut numeric_cleanup = false;
     for event in events {
+        let synthetic = matches!(&event, CaptionEvent::Cancel);
+        // Cancel replays its own release, so H4 need not synthesize one. Retire the
+        // lifted contact separately without claiming physical delivery or its origin.
+        numeric_cleanup |= synthetic;
+        let before = replay.len();
         match event {
             CaptionEvent::Hover(caption) => replay.extend(center(caption).map(egui::Event::PointerMoved)),
             CaptionEvent::Press(caption) => {
@@ -210,7 +254,8 @@ pub(super) fn replay_caption_events(ctx: &Context, viewport: ViewportId, input: 
             CaptionEvent::Cancel => replay.extend([egui::Event::PointerMoved(OUTSIDE), primary(OUTSIDE, false), egui::Event::PointerGone]),
             CaptionEvent::BandDouble(pixel) => {
                 if let Some(at) = on_band(pixel) {
-                    replay.extend([egui::Event::PointerMoved(at), primary(at, true), primary(at, false), primary(at, true), primary(at, false)]);
+                    replay.push(egui::Event::PointerMoved(at));
+                    PerViewport::<Record>::with(ctx, viewport, |record| record.band_double = Some(at));
                 }
             }
             CaptionEvent::BandMenu(pixel) => {
@@ -224,11 +269,31 @@ pub(super) fn replay_caption_events(ctx: &Context, viewport: ViewportId, input: 
             }
             _ => {}
         }
+        // Cancellation ends the press but is not evidence of physical pointer delivery.
+        if !synthetic {
+            pointed |= replay.iter().skip(before).any(|event| matches!(event, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. }));
+        }
+    }
+    if let Some(at) = over.and_then(center) {
+        for event in &mut input.events {
+            if matches!(event, egui::Event::PointerGone) {
+                *event = egui::Event::PointerMoved(at);
+                pointed = true;
+            }
+        }
     }
     // Before the events winit delivered in the same frame: a pointer that moved on from the button to the client
     // area is the later fact.
     input.events.splice(0..0, replay);
     ctx.request_repaint_of(viewport);
+    CaptionReplay { pointed, numeric_cleanup }
+}
+
+/// Whether the window procedure reported a double click inside `band`, a drag area of `viewport`'s window, for this
+/// pass. The system took both presses of it (the drag area is the window's caption to it), so no press of the app
+/// counts it.
+pub(crate) fn band_double_at(ctx: &Context, viewport: ViewportId, band: Rect) -> bool {
+    PerViewport::<Record>::with(ctx, viewport, |record| record.band_double.is_some_and(|at| band.contains(at)))
 }
 
 /// A position outside every window: a release there ends a press without a click.
@@ -276,8 +341,10 @@ fn covers_of(ctx: &Context, viewport: ViewportId, owner: Id, part: PartRef, band
 }
 
 /// Keeps the regions of the running pass's exclusive parts for [`WindowHost::caption_regions`] and gives them to
-/// the viewport's hit-test sink.
+/// the viewport's hit-test sink. A double click the window procedure reported for the pass ([`band_double_at`]) ends
+/// with it.
 pub(super) fn publish_regions(ctx: &Context, viewport: ViewportId) {
+    PerViewport::<Record>::with(ctx, viewport, |record| record.band_double = None);
     let parts = with_exclusive(ctx, viewport, |exclusive| exclusive.current.clone());
     let regions = regions_of(ctx, viewport, &parts);
     with_exclusive(ctx, viewport, |exclusive| exclusive.done = regions.clone());
