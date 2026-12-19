@@ -92,11 +92,6 @@ fn help_search_ignores_accents_and_matches_the_english_label_and_the_path() {
     }
 }
 
-/// The bar's aggregate open fact is the existing way a caller can identify a menu popup.
-fn owns_menu_popup(ctx: &egui::Context, _popup: Id) -> bool {
-    craft_ui::menu::bar::is_open(ctx)
-}
-
 /// The bar owns its title menu and its nested submenu while they are open.
 #[trial]
 fn menu_bar_popup_ownership_follows_the_open_menu_family() {
@@ -116,19 +111,19 @@ fn menu_bar_popup_ownership_follows_the_open_menu_family() {
     let filter = fixture.by_label("Filter").expect("the Filter title");
     fixture.click(&filter).settle();
     let root = overlay::top(fixture.ctx()).expect("the title menu");
-    assert!(owns_menu_popup(fixture.ctx(), root), "the bar owns its title menu");
+    assert!(craft_ui::menu::bar::owns_popup(fixture.ctx(), root), "the bar owns its title menu");
     let blur = fixture.by_label("Blur").expect("the submenu row");
     fixture.frame(vec![pointer::moved(blur.center())]).advance(0.25).idle(1);
     let submenu = overlay::top(fixture.ctx()).expect("the open submenu");
     assert_ne!(submenu, root, "the submenu has its own layer");
     assert_eq!(overlay::entry(fixture.ctx(), submenu).expect("the submenu layer").parent, Some(root));
-    assert!(owns_menu_popup(fixture.ctx(), submenu), "the bar owns the submenu");
-    assert!(owns_menu_popup(fixture.ctx(), root), "the title menu is still owned");
+    assert!(craft_ui::menu::bar::owns_popup(fixture.ctx(), submenu), "the bar owns the submenu");
+    assert!(craft_ui::menu::bar::owns_popup(fixture.ctx(), root), "the title menu is still owned");
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     fixture.key(Key::Escape, Modifiers::NONE).settle();
     assert!(!craft_ui::menu::bar::is_open(fixture.ctx()), "both menus close");
-    assert!(!owns_menu_popup(fixture.ctx(), root), "a closed title menu is no longer owned");
-    assert!(!owns_menu_popup(fixture.ctx(), submenu), "a closed submenu is no longer owned");
+    assert!(!craft_ui::menu::bar::owns_popup(fixture.ctx(), root), "a closed title menu is no longer owned");
+    assert!(!craft_ui::menu::bar::owns_popup(fixture.ctx(), submenu), "a closed submenu is no longer owned");
 }
 
 /// A separate popup or modal keeps its own identity even while a menu bar reports an open menu.
@@ -162,11 +157,8 @@ fn menu_bar_popup_ownership_excludes_another_layer() {
         show_menu.set(true);
         fixture.settle();
         assert!(craft_ui::menu::bar::is_open(fixture.ctx()), "the requested bar menu is open");
-        assert!(
-            overlay::entry(fixture.ctx(), other).is_some_and(|entry| !entry.exiting),
-            "the independent layer remains open"
-        );
-        assert!(!owns_menu_popup(fixture.ctx(), other), "the independent layer does not belong to the bar");
+        assert!(overlay::entry(fixture.ctx(), other).is_some_and(|entry| !entry.exiting), "the independent layer remains open");
+        assert!(!craft_ui::menu::bar::owns_popup(fixture.ctx(), other), "the independent layer does not belong to the bar");
     }
 }
 /// craft-libs #9046: an entry's label is the text its menu row shows, not menu markup, so a help result paints and
