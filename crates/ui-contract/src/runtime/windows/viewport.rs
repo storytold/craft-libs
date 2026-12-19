@@ -64,6 +64,15 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
     let (size, pos, saved_maximized, saved_scale) = saved_geometry(ctx, open, opened)
         .or_else(|| (!opened).then(|| opening_geometry(ctx, open, chrome)).flatten())
         .map_or((open.size, None, false, 1.0), |(size, pos, maximized, scale)| (Some(size), pos, maximized, scale));
+    // A dialog opens no larger than the room its owner's monitor gives it, and its least size gives way to that room:
+    // content taller than the screen scrolls in the window instead of running past the screen's edge. A window fixed
+    // at its size stays fixed, at the fitted size.
+    let room = (spec.kind == WindowKind::Dialog).then(|| dialog_room(ctx, chrome)).flatten();
+    let fit = |size: Vec2| room.map_or(size, |room| size.min(room));
+    let size = size.map(fit);
+    let fixed = open.limits.0.is_some() && open.limits.0 == open.limits.1;
+    let least = open.limits.0.map(fit);
+    let limits = (least, if fixed { least } else { open.limits.1 });
     let user_moves_dialog = spec.kind == WindowKind::Dialog && open.position.is_none() && !open.moved_by_app;
     let pos = if user_moves_dialog && !opened && base_shell(ctx).window_positions() {
         // The owner's facts as its begin hook recorded them, with the zoom its rects were measured at.
@@ -113,8 +122,8 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         record.chrome = Some(chrome);
         record.captions = captions.clone();
         record.resizable = Some(open.resizable);
-        record.min_size = open.limits.0;
-        record.max_size = open.limits.1;
+        record.min_size = limits.0;
+        record.max_size = limits.1;
         record.moved_by_app = open.moved_by_app;
         record.cancel_to = cancel_to;
         if waits && record.facts.is_none() && record.awaits_palettes_since.is_none() {
@@ -182,10 +191,10 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         chrome,
         // A tool window has no OS caption buttons; its panel's title row carries a close action.
         os_buttons: !(spec.kind == WindowKind::Tool && captions.is_none() && chrome != WindowChrome::Native),
-        min_size: open.limits.0,
+        min_size: limits.0,
         // egui sends a limit only when it has one: an open window always carries its maximum, unbounded when the
         // caller has none, so a lifted maximum reaches the OS.
-        max_size: open.limits.1.or(opened.then_some(Vec2::INFINITY)),
+        max_size: limits.1.or(opened.then_some(Vec2::INFINITY)),
         level: standing.level,
         resizable: open.resizable,
         taskbar: spec.taskbar,
@@ -633,6 +642,32 @@ fn saved_geometry(ctx: &Context, open: &ViewportOpen<'_>, opened: bool) -> Optio
 /// desktop OS with the tallest one draws them at 100 %. Kept where the opener's own frame says less, because an
 /// opener that draws its frame itself reports none (or only the overhang of a maximized window).
 const NATIVE_FRAME: Vec2 = Vec2::new(16.0, 39.0);
+
+/// The share of a monitor's height a dialog window takes where the platform reports no work area (macOS, Linux): the
+/// rest keeps the menu bar and the Dock or a panel clear.
+const NO_WORK_AREA_HEIGHT_SHARE: f32 = 0.85;
+
+/// The most a dialog window's inner size takes, in points at the interface zoom: the work area of its owner's monitor,
+/// less the native frame around a window that has one. A monitor without a work area gives
+/// [`NO_WORK_AREA_HEIGHT_SHARE`] of its height. Where no listed monitor is under the owner (it has not reported its
+/// place, the platform gives none, or no monitor is listed), the owner's monitor size as egui reports it. `None` where
+/// nothing tells the monitor's size.
+fn dialog_room(ctx: &Context, chrome: WindowChrome) -> Option<Vec2> {
+    let owner_viewport = crate::runtime::egui::pass::current_viewport(ctx);
+    let owner = PerViewport::<Record>::with(ctx, owner_viewport, |record| record.facts).unwrap_or_else(|| viewports::current(ctx));
+    let zoom = ctx.zoom_factor().max(f32::EPSILON);
+    let edges_kept = |size: Vec2| Vec2::new(size.x, size.y * NO_WORK_AREA_HEIGHT_SHARE);
+    let area = match super::host::monitor_of(ctx, &owner) {
+        Some(monitor) if monitor.work_px.is_some() => monitor.work_points_at(monitor.scale * zoom).size(),
+        Some(monitor) => edges_kept(monitor.work_points_at(monitor.scale * zoom).size()),
+        None => {
+            let size = ctx.input_for(owner_viewport, |input| input.viewport().monitor_size)?;
+            edges_kept(size.is_finite().then_some(size).filter(|size| size.x > 0.0 && size.y > 0.0)?)
+        }
+    };
+    let frame = if chrome == WindowChrome::Native { NATIVE_FRAME } else { Vec2::ZERO };
+    Some((area - frame).max(Vec2::splat(1.0)))
+}
 
 /// The place a window that fits its opener ([`ViewportOpen::fits_opener`]) first opens at when nothing is saved and
 /// the caller gives no position: its opening size at the opener's place, fitted to the opener's monitor as a saved

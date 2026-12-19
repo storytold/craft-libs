@@ -3480,6 +3480,71 @@ fn a_resizable_dialog_in_its_own_window_opens_at_its_content_size_and_takes_the_
     assert!(ok_bottom(&at_grown) > ok_bottom(&at_natural) + 100.0, "the dialog fills the larger window, its footer at its foot");
 }
 
+/// A dialog taller than its owner's monitor opens in a window of its own that fits the monitor's work area, its least
+/// size too, and its body scrolls there: the last row comes into view and the footer stays in the window. The window
+/// took the content's height, past the screen's foot, and nothing in it scrolled.
+#[trial]
+fn a_dialog_taller_than_the_monitor_opens_within_its_work_area_and_scrolls_its_body() {
+    use craft_behavior::{Monitor, MonitorKey};
+    const ROWS: usize = 80;
+    let system = Arc::new(craft_ui::testing::windows::FakeSystem::new());
+    let work = Rect::from_min_size(Pos2::new(0.0, 25.0), vec2(1440.0, 800.0));
+    system.set_monitors(vec![Monitor::new(MonitorKey::new("only", [1440, 900]), [0, 0], [1440, 900], 1.0).with_work_px([0, 25], [1440, 800])]);
+    let windows = craft_ui_test_kit::windows::Windows::with(craft_ui::runtime::InstallSpec::new(craft_host::target::ShellInfo::default(), system));
+    windows.root_info(window_at(work));
+    windows.child_info(window_at(Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(900.0, 700.0))));
+    let frame = |events: Vec<egui::Event>| {
+        windows.frame(vec![], events, |ui| {
+            let mut open = true;
+            Dialog::new("Tall")
+                .resizable(true)
+                .viewport()
+                .opened(Bind::bound(&mut open))
+                .buttons([FooterButton::new("Cancel", DialogRole::Cancel), FooterButton::new("OK", DialogRole::Accept)])
+                .show(ui, |ui, _| {
+                    for row in 0..ROWS {
+                        ui.label(format!("Row {row}"));
+                    }
+                });
+        })
+    };
+    let first = frame(vec![]);
+    let (window, builder) = first.builders.iter().find(|(_, builder)| builder.title.as_deref() == Some("Tall")).expect("the dialog opened a window");
+    let window = *window;
+    let opening = builder.inner_size.expect("the window opens at a size");
+    let least = builder.min_inner_size.expect("the window has a least size");
+    assert!(opening.y <= work.height() && least.y <= work.height(), "the window fits the work area: {opening:?}, least {least:?}");
+    // The OS opened the window at the size the builder asked for.
+    let placed = Rect::from_min_size(work.min, opening);
+    windows.child_info(window_at(placed));
+    let shown = |out: &craft_ui_test_kit::windows::Out, text: &str| {
+        out.texts
+            .iter()
+            .filter(|(id, _)| *id == window)
+            .flat_map(|(_, texts)| texts.iter())
+            .find(|painted| painted.text == text && painted.visible_bounds.is_positive())
+            .map(|painted| painted.visible_bounds)
+    };
+    let mut out = frame(vec![]);
+    for _ in 0..6 {
+        out = frame(vec![]);
+    }
+    let last = format!("Row {}", ROWS - 1);
+    assert!(shown(&out, &last).is_none(), "the last row starts out of view");
+    let inside = |rect: Rect| rect.max.y <= opening.y + 0.5;
+    assert!(shown(&out, "OK").is_some_and(inside), "the footer's OK is in the window");
+    let middle = Pos2::new(opening.x / 2.0, opening.y / 2.0);
+    out = frame(vec![pointer::moved(middle)]);
+    for _ in 0..12 {
+        out = frame(vec![pointer::moved(middle), pointer::wheel(-400.0)]);
+    }
+    for _ in 0..4 {
+        out = frame(vec![]);
+    }
+    assert!(shown(&out, &last).is_some_and(inside), "the body scrolls its last row into the window");
+    assert!(shown(&out, "OK").is_some_and(inside), "the footer's OK stays in the window");
+}
+
 /// A dialog opened at the start of a pass, as a command fired by a key or a menu opens it, holds the window from that
 /// pass on, before its first show: an access click, a click released in that pass and a shortcut reach nothing behind
 /// it (production TextureCraft ac7ffdbd). Each is checked against the same input with no dialog opening.
