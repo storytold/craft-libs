@@ -361,6 +361,59 @@ pub(crate) fn pilot_pick(o: [f32; 3], mh: [f32; 3], vh: f32, mv: [f32; 3], vvar:
 type Pair = [f32; 2];
 type PairImage = crate::raster::Image<Pair>;
 
+/// Within a row, horizontal weights come first, then vertical weights. A
+/// sweep consumes contiguous weights in only its direction.
+struct Links(crate::raster::Plane);
+
+impl Links {
+    fn new(w: usize, h: usize) -> Self {
+        Self(crate::raster::Plane::new(2 * w, h))
+    }
+    fn axis(&self, y: usize, vertical: bool) -> &[f32] {
+        let row = AxisRow::from_flat(self.0.row(y), self.0.width / 2);
+        if vertical { row.v } else { row.h }
+    }
+}
+
+/// Borrowed horizontal and vertical slices packed back-to-back within one row.
+struct AxisRow<'a> {
+    h: &'a [f32],
+    v: &'a [f32],
+}
+
+impl<'a> AxisRow<'a> {
+    #[inline]
+    fn from_flat(row: &'a [f32], w: usize) -> Self {
+        let (h, v) = row.split_at(w);
+        Self { h, v }
+    }
+
+    #[inline]
+    fn from_pairs(row: &'a [[f32; 2]]) -> Self {
+        Self::from_flat(row.as_flattened(), row.len())
+    }
+}
+
+/// Mutable horizontal and vertical slices packed back-to-back within one row.
+struct AxisRowMut<'a> {
+    h: &'a mut [f32],
+    v: &'a mut [f32],
+}
+
+impl<'a> AxisRowMut<'a> {
+    #[inline]
+    fn from_flat(row: &'a mut [f32], w: usize) -> Self {
+        let (h, v) = row.split_at_mut(w);
+        Self { h, v }
+    }
+
+    #[inline]
+    fn from_pairs(row: &'a mut [[f32; 2]]) -> Self {
+        let w = row.len();
+        Self::from_flat(row.as_flattened_mut(), w)
+    }
+}
+
 fn rgb2(y: f32, uv: Pair) -> [f32; 3] {
     let r = y + uv[0];
     let b = y + uv[1];
@@ -373,7 +426,7 @@ fn rgb2(y: f32, uv: Pair) -> [f32; 3] {
 ///
 /// Per pixel: `out = p`, then the lower neighbour's exchange, then the upper one's, in that order
 /// (the order the result depends on, bit for bit).
-fn diffuse(src: &PairImage, dst: &mut PairImage, links: &PairImage, delta: usize, vertical: bool, rate: f32) {
+fn diffuse(src: &PairImage, dst: &mut PairImage, links: &Links, delta: usize, vertical: bool, rate: f32) {
     if vertical { diffuse_v(src, dst, links, delta, rate) } else { diffuse_h(src, dst, links, delta, rate) }
 }
 
@@ -383,40 +436,38 @@ fn exchange(out: &mut Pair, p: Pair, q: Pair, weight: f32) {
     out[1] += weight * (q[1] - p[1]);
 }
 
-fn diffuse_h(src: &PairImage, dst: &mut PairImage, links: &PairImage, delta: usize, rate: f32) {
+fn diffuse_h(src: &PairImage, dst: &mut PairImage, links: &Links, delta: usize, rate: f32) {
     let w = src.width;
     for_rows(&mut dst.data, w, |y, out| {
-        let (Some(s), Some(l)) = (src.data.get(y * w..(y + 1) * w), links.data.get(y * w..(y + 1) * w)) else { return };
+        let (s, l) = (src.row(y), links.axis(y, false));
         for (x, o) in out.iter_mut().enumerate() {
             let p = s[x];
             *o = p;
             if x >= delta {
-                exchange(o, p, s[x - delta], rate * l[x - delta][0]);
+                exchange(o, p, s[x - delta], rate * l[x - delta]);
             }
             if x + delta < w {
-                exchange(o, p, s[x + delta], rate * l[x][0]);
+                exchange(o, p, s[x + delta], rate * l[x]);
             }
         }
     });
 }
 
-fn diffuse_v(src: &PairImage, dst: &mut PairImage, links: &PairImage, delta: usize, rate: f32) {
+fn diffuse_v(src: &PairImage, dst: &mut PairImage, links: &Links, delta: usize, rate: f32) {
     let (w, h) = (src.width, src.height);
     for_rows(&mut dst.data, w, |y, out| {
         let Some(s) = src.data.get(y * w..(y + 1) * w) else { return };
         out.copy_from_slice(s);
-        if y >= delta
-            && let (Some(up), Some(lu)) = (src.data.get((y - delta) * w..(y - delta + 1) * w), links.data.get((y - delta) * w..(y - delta + 1) * w))
-        {
+        if y >= delta {
+            let (up, lu) = (src.row(y - delta), links.axis(y - delta, true));
             for (((o, &p), &q), lk) in out.iter_mut().zip(s).zip(up).zip(lu) {
-                exchange(o, p, q, rate * lk[1]);
+                exchange(o, p, q, rate * *lk);
             }
         }
-        if y + delta < h
-            && let (Some(down), Some(ld)) = (src.data.get((y + delta) * w..(y + delta + 1) * w), links.data.get(y * w..(y + 1) * w))
-        {
+        if y + delta < h {
+            let (down, ld) = (src.row(y + delta), links.axis(y, true));
             for (((o, &p), &q), lk) in out.iter_mut().zip(s).zip(down).zip(ld) {
-                exchange(o, p, q, rate * lk[1]);
+                exchange(o, p, q, rate * *lk);
             }
         }
     });
@@ -656,7 +707,7 @@ fn denoise_with(img: &mut Rgb32f, params: &NrcParams, step: usize, detail: f32, 
     let original = (step != 1).then_some(original);
     let mut scratch = PairImage::new(w, h);
     let mut paths = PairImage::new(w, h);
-    let mut links = PairImage::new(w, h);
+    let mut links = Links::new(w, h);
     // Direct neighbours: the path over one step is the pair's own distance, and its weight is exp(−distance).
     // `paths` holds exp(−path), the largest distance along a path, exponentiated: exp(−max(a, b)) is
     // min(exp(−a), exp(−b)) bit for bit (exp is monotonic), so longer paths take minima and a weight with
@@ -675,20 +726,20 @@ fn denoise_with(img: &mut Rgb32f, params: &NrcParams, step: usize, detail: f32, 
             distance_run(a, b, &noise, dv);
         }
     };
-    let init_row = |(dh, dv): &mut (Vec<f32>, Vec<f32>), y: usize, prow: &mut [[f32; 2]], lrow: &mut [[f32; 2]]| {
+    let init_row = |(dh, dv): &mut (Vec<f32>, Vec<f32>), y: usize, prow: &mut [[f32; 2]], lrow: &mut [f32]| {
         row_distances(y, 1, dh, dv);
-        for (x, (((out, link), &d0), &d1)) in prow.iter_mut().zip(lrow.iter_mut()).zip(dh.iter()).zip(dv.iter()).enumerate() {
-            *link = [0.0; 2];
-            *out = [1.0; 2];
-            if x + 1 < w {
-                link[0] = weight(d0, d0);
-                out[0] = link[0];
+        let out_paths = AxisRowMut::from_pairs(prow);
+        let out_links = AxisRowMut::from_flat(lrow, w);
+        let init = |d: &[f32], p: &mut [f32], l: &mut [f32], count: usize| {
+            for ((o, b), &v) in p[..count].iter_mut().zip(&mut l[..count]).zip(d) {
+                *o = weight(v, v);
+                *b = *o;
             }
-            if y + 1 < h {
-                link[1] = weight(d1, d1);
-                out[1] = link[1];
-            }
-        }
+            p[count..].fill(1.0);
+            l[count..].fill(0.0);
+        };
+        init(dh, out_paths.h, out_links.h, w.saturating_sub(1));
+        init(dv, out_paths.v, out_links.v, if y + 1 < h { w } else { 0 });
     };
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -696,14 +747,14 @@ fn denoise_with(img: &mut Rgb32f, params: &NrcParams, step: usize, detail: f32, 
         paths
             .data
             .par_chunks_mut(w)
-            .zip(links.data.par_chunks_mut(w))
+            .zip(links.0.data.par_chunks_mut(2 * w))
             .enumerate()
             .for_each_init(|| (Vec::new(), Vec::new()), |bufs, (y, (prow, lrow))| init_row(bufs, y, prow, lrow));
     }
     #[cfg(target_arch = "wasm32")]
     {
         let mut bufs = (Vec::new(), Vec::new());
-        for (y, (prow, lrow)) in paths.data.chunks_mut(w).zip(links.data.chunks_mut(w)).enumerate() {
+        for (y, (prow, lrow)) in paths.data.chunks_mut(w).zip(links.0.data.chunks_mut(2 * w)).enumerate() {
             init_row(&mut bufs, y, prow, lrow);
         }
     }
@@ -722,30 +773,29 @@ fn denoise_with(img: &mut Rgb32f, params: &NrcParams, step: usize, detail: f32, 
         // In one pass: paths of length 2·delta (from the two adjacent delta-length paths, read from
         // `paths`, written to `scratch`) and the next scale's pair weights from them.
         let old = &paths;
-        let step_row = |(dh, dv): &mut (Vec<f32>, Vec<f32>), y: usize, prow: &mut [[f32; 2]], lrow: &mut [[f32; 2]]| {
+        let step_row = |(dh, dv): &mut (Vec<f32>, Vec<f32>), y: usize, prow: &mut [[f32; 2]], lrow: &mut [f32]| {
             row_distances(y, next, dh, dv);
-            let (Some(here), below) = (old.data.get(y * w..(y + 1) * w), old.data.get((y + delta) * w..(y + delta + 1) * w)) else { return };
-            for (x, (((out, link), &d0), &d1)) in prow.iter_mut().zip(lrow.iter_mut()).zip(dh.iter()).zip(dv.iter()).enumerate() {
-                let Some(&p) = here.get(x) else { continue };
-                *out = p;
-                if x + delta < w
-                    && let Some(q) = here.get(x + delta)
-                {
-                    out[0] = out[0].min(q[0]);
+            let old_row = AxisRow::from_pairs(old.row(y));
+            let out_paths = AxisRowMut::from_pairs(prow);
+            let out_links = AxisRowMut::from_flat(lrow, w);
+            let keep = k + 2 < plan.len();
+            let next_weights = |a: &[f32], b: &[f32], d: &[f32], p: &mut [f32], l: &mut [f32], count: usize| {
+                let shared = b.len().min(a.len());
+                for (i, o) in l.iter_mut().take(count).enumerate() {
+                    let path = a[i].min(b[i]);
+                    *o = path_weight(d[i], path);
                 }
-                if y + delta < h
-                    && let Some(q) = below.and_then(|b| b.get(x))
-                {
-                    out[1] = out[1].min(q[1]);
+                l[count..].fill(0.0);
+                if keep {
+                    for ((o, &x), &y) in p[..shared].iter_mut().zip(a).zip(b) {
+                        *o = x.min(y);
+                    }
+                    p[shared..].copy_from_slice(&a[shared..]);
                 }
-                *link = [0.0; 2];
-                if x + next < w {
-                    link[0] = path_weight(d0, out[0]);
-                }
-                if y + next < h {
-                    link[1] = path_weight(d1, out[1]);
-                }
-            }
+            };
+            next_weights(old_row.h, &old_row.h[delta.min(w)..], dh, out_paths.h, out_links.h, w.saturating_sub(next));
+            let below = if y + delta < h { AxisRow::from_pairs(old.row(y + delta)).v } else { &[] };
+            next_weights(old_row.v, below, dv, out_paths.v, out_links.v, if y + next < h { w } else { 0 });
         };
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -753,14 +803,14 @@ fn denoise_with(img: &mut Rgb32f, params: &NrcParams, step: usize, detail: f32, 
             scratch
                 .data
                 .par_chunks_mut(w)
-                .zip(links.data.par_chunks_mut(w))
+                .zip(links.0.data.par_chunks_mut(2 * w))
                 .enumerate()
                 .for_each_init(|| (Vec::new(), Vec::new()), |bufs, (y, (prow, lrow))| step_row(bufs, y, prow, lrow));
         }
         #[cfg(target_arch = "wasm32")]
         {
             let mut bufs = (Vec::new(), Vec::new());
-            for (y, (prow, lrow)) in scratch.data.chunks_mut(w).zip(links.data.chunks_mut(w)).enumerate() {
+            for (y, (prow, lrow)) in scratch.data.chunks_mut(w).zip(links.0.data.chunks_mut(2 * w)).enumerate() {
                 step_row(&mut bufs, y, prow, lrow);
             }
         }
@@ -1189,6 +1239,34 @@ mod tests {
         distance_run(planes.run(0, 0, 64).unwrap(), planes.run(2, 0, 64).unwrap(), &noise, &mut out);
         for (x, d) in out.iter().enumerate() {
             assert_eq!(d.to_bits(), distance(img.get(x, 0), img.get(x, 2), &noise).to_bits(), "pixel {x}");
+        }
+    }
+
+    #[test]
+    fn directional_links_match_reference_at_one_two_and_three_scales() {
+        for (w, h) in [(37usize, 23usize), (29, 41)] {
+            let clean = Rgb32f::from_fn(w, h, |x, y| {
+                if x < w / 2 && y < h / 2 {
+                    [0.04, 0.02, 0.01]
+                } else if y < h / 2 {
+                    [0.01, 0.05, 0.02]
+                } else {
+                    [0.015, 0.025, 0.045]
+                }
+            });
+            let input = noisy(&clean, 0x9e37_79b9_7f4a_7c15, 0.005);
+            for (sigma, expected_scales) in [(0.8f32, 1usize), (2.0, 2), (4.0, 3)] {
+                assert_eq!(scale_plan(sigma, w, h).len(), expected_scales, "{w}x{h} sigma {sigma}");
+                let p = NrcParams { off: 0.003, passes: vec![NrcPass { sigma, step: 1, k: 64.0, pct: 0.2 }] };
+                let (mut got, mut want) = (input.clone(), input.clone());
+                denoise_grid(&mut got, &p, 1, 0.5, 1.0, SpeckBrake::OFF);
+                crate::nrc_joint_reference::denoise_grid(&mut want, &p, 1, 0.5, 1.0);
+                for (i, (a, b)) in got.data.iter().zip(&want.data).enumerate() {
+                    for c in 0..3 {
+                        assert_eq!(a[c].to_bits(), b[c].to_bits(), "{w}x{h} scales {expected_scales} idx {i} ch {c}: {} vs {}", a[c], b[c]);
+                    }
+                }
+            }
         }
     }
 }
