@@ -35,8 +35,8 @@ pub struct PaintRecord {
     /// The primary clicks reported by selection parts in this pass.
     pub(crate) selection_clicks: Vec<(PartRef, crate::runtime::pointer::SelectionClick)>,
     /// The focus ring of the selection part that Tab reached (`PaintUi::selectable_text`), which step 13 paints with
-    /// the component's ring, outside the content clip.
-    pub(crate) selection_ring: Vec<egui::Shape>,
+    /// the component's ring, outside the content clip, each shape inside the `PaintUi::clipped` cut it was painted in.
+    pub(crate) selection_ring: Vec<(Option<egui::Rect>, egui::Shape)>,
 }
 
 /// An adopted child event with its value type erased, queued in the paint record and read back at step 15.

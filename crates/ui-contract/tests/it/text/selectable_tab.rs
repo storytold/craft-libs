@@ -162,7 +162,10 @@ fn a_press_on_a_selection_part_focuses_it_and_selects_whether_or_not_it_is_a_tab
         fixture.frame(vec![Event::Copy]);
         let copied = fixture.copied();
         assert_eq!(copied.len(), 1, "tab stop: {tab_stop}: Copy copies once");
-        assert!(!copied[0].is_empty() && copied[0].len() < QUOTE.len() && QUOTE.starts_with(copied[0].as_str()), "tab stop: {tab_stop}: the drag selected the start of the text, got {copied:?}");
+        assert!(
+            !copied[0].is_empty() && copied[0].len() < QUOTE.len() && QUOTE.starts_with(copied[0].as_str()),
+            "tab stop: {tab_stop}: the drag selected the start of the text, got {copied:?}"
+        );
         if tab_stop {
             fixture.key(Key::Tab, Modifiers::NONE);
             assert_eq!(stop(&fixture), Some((ids[2].get(), None)), "Tab moves on from the pressed text");
@@ -295,4 +298,120 @@ fn opening_focus_passes_over_a_tab_stops_text() {
         fixture.settle();
         assert_eq!(stop(&fixture), Some((after.get(), None)), "dialog: {dialog}: focus lands on the control after the text");
     }
+}
+
+/// Where `Placed` paints its Tab-stop text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Place {
+    /// In `paint`, inside `PaintUi::clipped` cut to the start half of its rect.
+    Cut,
+    /// In `paint_over`.
+    Over,
+}
+
+/// Read-only text whose one selection part is a Tab stop, painted where `place` says.
+#[derive(craft_ui::contract::Component)]
+struct Placed {
+    #[common]
+    common: Common,
+    place: Place,
+}
+
+impl Component for Placed {
+    const ROLE: Role = Role::LABEL;
+    const INPUT: Input = Input::Display;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: PlacedStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::HOVER
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        cx.layout(&TextRun::new(QUOTE)).size()
+    }
+
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        cx.selectable_text(TEXT, &TextRun::new(QUOTE)).tab_stop();
+    }
+
+    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
+        access.value(QUOTE.to_owned());
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if self.place == Place::Cut {
+            let cut = Rect::from_min_max(cx.rect.min, cx.rect.center_bottom());
+            ui.clipped(cut, |ui| ui.selectable_text(TEXT, cx.rect, &TextRun::new(QUOTE)));
+        }
+    }
+
+    fn paint_over(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if self.place == Place::Over {
+            ui.selectable_text(TEXT, cx.rect, &TextRun::new(QUOTE));
+        }
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// `Placed` alone, reached by Tab, with the clipped shapes of the pass that shows it focused and the painted text's rect.
+fn tabbed_to(place: Place) -> (Vec<(Rect, egui::Shape)>, Rect) {
+    let id = Rc::new(Cell::new(Id::NULL));
+    let seen = id.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        egui::Frame::NONE.inner_margin(8.0).show(ui, |ui| {
+            seen.set(Placed { common: Common::new(), place }.label("Comment").show(ui).id);
+        });
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    assert_eq!(stop(&fixture), Some((id.get(), Some(TEXT.into()))), "{place:?}: Tab reaches the text");
+    let shapes = fixture.frame_clipped_shapes();
+    let text = fixture.texts().iter().find(|painted| painted.text == QUOTE).expect("the text is painted").rect;
+    (shapes, text)
+}
+
+/// Text painted inside `PaintUi::clipped` rings under that cut: the part of the ring past the cut is not drawn.
+#[trial]
+fn a_tab_stops_ring_keeps_the_cut_it_was_painted_in() {
+    let (shapes, text) = tabbed_to(Place::Cut);
+    let rings = rings_round(&shapes, text);
+    assert!(!rings.is_empty(), "a focus ring goes round the text");
+    for (clip, ring) in rings {
+        assert!(clip.max.x < text.max.x, "the ring {ring:?} paints under the cut, not the clip {clip:?} past it");
+    }
+}
+
+/// Text painted in `paint_over` rings when Tab reaches it, as text painted in `paint` does.
+#[trial]
+fn a_tab_stop_painted_over_the_content_rings() {
+    let (shapes, text) = tabbed_to(Place::Over);
+    assert!(!rings_round(&shapes, text).is_empty(), "a focus ring goes round the text");
+}
+
+/// A host that moves the focus into a region by key (a form row's access key) asks `stops_in` for the region's first
+/// stop: it is the control after a Tab stop's text, not the text, whose typing keys would hold the app's shortcuts.
+#[trial]
+fn a_regions_first_stop_passes_over_a_tab_stops_text() {
+    let after = Rc::new(Cell::new(Id::NULL));
+    let first = Rc::new(Cell::new(None));
+    let (seen, found) = (after.clone(), first.clone());
+    let probe = Rc::new(RefCell::new(Seen::default()));
+    let mut fixture = Fixture::new(move |ui| {
+        let ctx = ui.ctx().clone();
+        let ((), stops) = craft_ui::runtime::focus::stops_in(&ctx, || {
+            Quote { common: Common::new(), tab_stop: true }.label("Comment").show(ui);
+            seen.set(Probe::new(&probe).label("After").id_salt("after").show(ui).id);
+        });
+        found.set(stops.first);
+    });
+    fixture.settle();
+    assert_eq!(first.get(), Some(craft_ui::runtime::focus::FocusTarget::Id(after.get())), "the region's first stop is the control");
 }

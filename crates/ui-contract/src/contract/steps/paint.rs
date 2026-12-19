@@ -111,6 +111,16 @@ pub(crate) fn paint_part_layers(ui: &Ui, env: &Env, core: &CxCore<'_>) {
     }
 }
 
+/// Paints the focus ring a selection part that Tab reached recorded this pass (`PaintUi::selectable_text`), under
+/// `ui`'s clip, each shape cut as well to the `PaintUi::clipped` it was painted in, and empties the record.
+pub(crate) fn paint_selection_ring(ui: &Ui, core: &CxCore<'_>) {
+    let ring = std::mem::take(&mut core.paint.borrow_mut().selection_ring);
+    for (cut, shape) in ring {
+        let clip = cut.map_or(ui.clip_rect(), |cut| cut.intersect(ui.clip_rect()));
+        ui.painter().with_clip_rect(clip).add(shape);
+    }
+}
+
 /// Step 13, paint, after `C::paint`: the focus ring of the focused component or its active part, when focus is
 /// keyboard-visible. An active part's ring takes the shape the part declared (`focus_shape`), else its rect; the
 /// component's own ring takes the shape it declared (`Cx::focus_shape`), else its rect with its surface's corners. Never
@@ -119,7 +129,7 @@ pub(crate) fn paint_part_layers(ui: &Ui, env: &Env, core: &CxCore<'_>) {
 pub(crate) fn paint_focus(ui: &Ui, core: &CxCore<'_>, style: &dyn StyleView) {
     // A selection part that Tab reaches rings its own text, in the ring `PaintUi::selectable_text` recorded.
     if core.tab_selection.is_some() {
-        ui.painter().extend(std::mem::take(&mut core.paint.borrow_mut().selection_ring));
+        paint_selection_ring(ui, core);
         return;
     }
     let Some(look) = style.focus() else { return };

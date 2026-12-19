@@ -689,6 +689,7 @@ pub(super) fn paint_ui<'a>(ui: &'a mut Ui, env: &'a Env, core: &'a CxCore<'_>, s
         size: core.resolved.size,
         selections: &core.selections,
         ring: core.tab_selection.filter(|_| core.state.flags.contains(crate::style::Flags::FOCUS_VISIBLE)),
+        cut: None,
         variant: core.resolved.variant,
         fade: core.fade,
         node: core.node,
@@ -1560,8 +1561,12 @@ fn paint_over_step(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostSte
     e.paint_over(ui, env);
     steps::unfade(ui, e.core(), fade);
     ui.set_clip_rect(h.outer_clip);
-    if e.shape() == ShapeKind::Item && h.line.filter(|_| p.facts.rule && !h.cut).is_none() {
+    let bar_rule = h.line.filter(|_| p.facts.rule && !h.cut);
+    if e.shape() == ShapeKind::Item && bar_rule.is_none() {
         steps::paint_focus(ui, e.core_ref(), p.style);
+    } else if bar_rule.is_none() {
+        // A selection part that Tab reaches and `paint_over` painted recorded its ring after step 13 ran.
+        steps::paint_selection_ring(ui, e.core_ref());
     }
     // Every member of the root's arena has joined: its widgets take their senses.
     if h.member.is_none() {

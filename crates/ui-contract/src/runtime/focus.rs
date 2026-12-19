@@ -782,9 +782,14 @@ pub(crate) fn first_stop_inside(ctx: &Context, id: Id, from: usize, prefer: Opti
     })
 }
 
-/// The first stop the running pass registered in `range` (of `stop_count`s) that Tab and a request reach.
+/// The first stop the running pass registered in `range` (of `stop_count`s) that Tab and a request reach, passing over
+/// read-only text that Tab reaches (`SelectablePart::tab_stop`): moving the focus into a region lands on a control or
+/// field, not on text whose typing keys would hold the app's shortcuts.
 pub(crate) fn first_stop_in(ctx: &Context, range: std::ops::Range<usize>) -> Option<FocusTarget> {
-    with(ctx, |state| state.stops.get(range.start..range.end.min(state.stops.len()))?.iter().find(|rec| !rec.stop.press_only).map(target_of))
+    with(ctx, |state| {
+        let stops = state.stops.get(range.start..range.end.min(state.stops.len()))?;
+        stops.iter().find(|rec| !rec.stop.press_only && !rec.stop.selection).map(target_of)
+    })
 }
 
 /// The request target of the stop `rec`.
@@ -1167,8 +1172,9 @@ pub fn request_first_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, bo
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RegionStops {
-    /// The first stop that Tab and a request reach, a text entry included: what [`request`] gives the focus to move it
-    /// into the region. `None` when the region registered no such stop (a disabled control).
+    /// The first stop that Tab and a request reach, a text entry included but not read-only text that Tab reaches
+    /// (`SelectablePart::tab_stop`): what [`request`] gives the focus to move it into the region. `None` when the
+    /// region registered no such stop (a disabled control).
     pub first: Option<FocusTarget>,
     /// Focus is on one of the region's stops.
     pub focused: bool,
