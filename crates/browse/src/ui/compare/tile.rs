@@ -89,7 +89,7 @@ struct Shown {
 /// - **Render state.** The picture stays. An overdue render shows a "Rendering…" pill (scrim, spinner) and a failed
 ///   one a "Render failed" pill (`status.bad.solid`) with the message as its tooltip, centred at the top of the visible
 ///   picture. Before the host's wait a pending render shows nothing more.
-/// - **Marks.** The rejected veil (`surface.scrim`) and the active ring (`accent.solid`, with its halo) are painted
+/// - **Marks.** The rejected veil (`surface.scrim`) and the active ring (`accent.indicator`, with its halo) are painted
 ///   over the well from the tile's style.
 /// - **Access.** An image named by the caption read as text, with the pending or failed text as its description.
 #[must_use = "show the tile with `show`"]

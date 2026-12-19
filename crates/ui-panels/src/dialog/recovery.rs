@@ -259,7 +259,8 @@ impl RecoveryDialog {
                 prompt = session_list(prompt, heading, rows, &mut picked);
             }
         } else {
-            prompt = apply_to_all(prompt, words.unsaved_apply_to_all.clone(), self.remaining, hosted.then_some(&mut self.apply_to_all), &mut ticked);
+            prompt =
+                apply_to_all(prompt, words.unsaved_apply_to_all.clone(), self.remaining, hosted.then_some(&mut self.apply_to_all), &mut ticked, true);
         }
         if hosted {
             prompt = prompt.opened(Bind::bound(&mut self.open));

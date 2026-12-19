@@ -2,7 +2,7 @@
 
 use super::dress::{RowDress, SelectPicture};
 use crate::contract::{Entry, Props as _, TooltipSpec};
-use crate::list::{ChosenOption, ListRow, ThumbAspect, ThumbSize};
+use crate::list::{ChosenOption, HueTarget, ListRow, ThumbAspect, ThumbSize};
 use crate::runtime::env::Label;
 use craft_behavior::{DisplayOrder, ItemSource};
 use std::borrow::Cow;
@@ -47,9 +47,9 @@ impl<'e, 'l, T> EntryRows<'e, 'l, T> {
         EntryRows { entries, labels, marked: chosen != ChosenOption::Accent, heading }
     }
 
-    /// The row of the entry at `at`: its label and icon as an option, checked when it is the `chosen` entry, the
-    /// app's [`PickListHeading`] row for a heading, a separator row for a separator, the host's picture as the thumbnail at its aspect and its dress
-    /// over the rest.
+    /// The row of the entry at `at`: its label, in the entry's hue when it has one, and icon as an option, checked
+    /// when it is the `chosen` entry, the app's [`PickListHeading`] row for a heading, a separator row for a separator,
+    /// the host's picture as the thumbnail at its aspect and its dress over the rest.
     pub(super) fn row<'r>(
         &self,
         at: usize,
@@ -70,6 +70,10 @@ impl<'e, 'l, T> EntryRows<'e, 'l, T> {
         // The collection's member node puts the picker's key before the entry key.
         let row = match entry.key_text() {
             Some(key) => row.automation_key(key),
+            None => row,
+        };
+        let row = match entry.hue_of() {
+            Some(hue) => row.hue(hue, HueTarget::Label),
             None => row,
         };
         let row = match entry.icon_spec() {

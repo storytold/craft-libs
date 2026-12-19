@@ -68,7 +68,7 @@ pub fn session_json_len(session: &Session) -> Result<u64, BundleError> {
         }
     }
     let mut count = Count(0);
-    serde_json::to_writer_pretty(&mut count, &*session.as_saved()).map_err(|error| BundleError::Session(error.to_string()))?;
+    serde_json::to_writer_pretty(&mut count, &session.as_saved()).map_err(|error| BundleError::Session(error.to_string()))?;
     Ok(count.0)
 }
 
@@ -95,7 +95,7 @@ pub fn write_session_named(session: &Session, name: &str, limit: u64) -> Result<
     }
     let capacity = usize::try_from(limit).unwrap_or(usize::MAX);
     let mut output = Bounded(Vec::with_capacity(capacity.min(1024 * 1024)), limit, false);
-    let serialized = serde_json::to_writer_pretty(&mut output, &*session.as_saved());
+    let serialized = serde_json::to_writer_pretty(&mut output, &session.as_saved());
     if output.2 {
         check_session_size(name, limit.saturating_add(1), limit, true)?;
     }
@@ -136,10 +136,43 @@ mod session_io_tests {
         };
         assert_eq!(written(&session), Some(1), "a plain managed WAV stays v1");
         session.sources[0].reference.external = true;
-        assert_eq!(written(&session), Some(u64::from(Session::FORMAT_VERSION)), "a linked source is v3 through the bounded writer");
+        assert_eq!(written(&session), Some(3), "a linked source is v3 through the bounded writer");
         session.sources[0].reference.external = false;
         session.sources[0].format = FileFormat::Mxf;
-        assert_eq!(written(&session), Some(u64::from(Session::FORMAT_VERSION)), "an MXF source is v3 through the bounded writer");
+        assert_eq!(written(&session), Some(3), "an MXF source is v3 through the bounded writer");
+        session.add_track(TrackKind::BasicFolder, ChannelFormat::Stereo, None);
+        assert_eq!(written(&session), Some(4), "a basic folder with MXF raises the bounded writer to v4");
+        session.group_attribute_defaults = Some(vec!["volume".into()]);
+        assert_eq!(written(&session), Some(5), "group defaults raise the bounded writer to v5");
+    }
+
+    /// Following groups with stale attributes are written with the defaults by every writer, and
+    /// the bounded writer still refuses one byte under the length. The output matches a copy of the
+    /// session with the defaults written into those groups, serialized as derived.
+    #[test]
+    fn bounded_and_canonical_writers_agree_on_stale_following_groups() {
+        let mut session = Session { group_attribute_defaults: Some(vec!["volume".into(), "mute".into()]), ..Session::default() };
+        for (id, (attributes, use_defaults)) in
+            [(&["solo"][..], true), (&["solo"][..], false), (&["rec", "pan", "mute"][..], true)].into_iter().enumerate()
+        {
+            let group = serde_json::json!({"id": id, "name": "Drums", "letter": "a", "members": [], "edit": true,
+                "mix": true, "active": true, "color": [0, 0, 0], "attributes": attributes, "use_defaults": use_defaults});
+            session.groups.push(serde_json::from_value(group).unwrap());
+        }
+        let mut expected = session.clone();
+        expected.format_version = 5;
+        for group in expected.groups.iter_mut().filter(|g| g.use_defaults) {
+            group.attributes = vec!["volume".into(), "mute".into()];
+        }
+        let expected = serde_json::to_string_pretty(&expected).unwrap();
+
+        let canonical = session.to_json().unwrap();
+        assert_eq!(canonical, expected);
+        let len = session_json_len(&session).unwrap();
+        assert_eq!(len, u64::try_from(canonical.len()).unwrap());
+        assert_eq!(write_session(&session, len).unwrap(), canonical);
+        assert!(write_session(&session, len - 1).is_err(), "the byte limit still holds");
+        assert_eq!(session.groups[0].attributes, ["solo"], "saving leaves the session as it was");
     }
 
     #[test]

@@ -559,6 +559,15 @@ fn opened_long_list(room: Vec2, list_width: Option<f32>) -> OpenList {
     OpenList { window, field, popup, list, rows, pad: pad.get() }
 }
 
+/// The open list hangs from its field: its popup starts at or below the field's bottom and is at least as wide as the
+/// field. The rows keep the framework's popup padding and check column (L-115).
+#[trial]
+fn the_open_list_hangs_under_its_field_at_least_as_wide() {
+    let OpenList { field, popup, .. } = opened_long_list(Vec2::new(900.0, 640.0), None);
+    assert!(popup.top() >= field.bottom() - 0.5, "the list's popup {popup:?} hangs under its field {field:?}");
+    assert!(popup.width() >= field.width() - 0.5, "the list's popup {popup:?} is at least as wide as its field {field:?}");
+}
+
 /// A popup that asks to be as wide as the window or wider keeps `space.pad.regular` off the window's edges, except
 /// where its field reaches nearer the edge than that.
 #[trial]
@@ -636,6 +645,57 @@ fn hovering_a_row_moves_the_lead_and_leaves_the_selected_option_held() {
     fixture.key(Key::Enter, Modifiers::NONE);
     fixture.settle();
     assert_eq!(value(&mut fixture), 3, "the lead followed the pointer, so Enter chooses the row under it");
+}
+
+/// A wheel over the view beside an open list scrolls that view: the open list does not take it, stays open and keeps
+/// the value.
+#[trial]
+fn the_wheel_beside_an_open_select_reaches_what_is_under_it() {
+    use craft_ui::contract::Scroll;
+    use craft_ui::testing::layout::Block;
+    use craft_ui::testing::pointer::{moved, wheel_lines};
+    use std::cell::RefCell;
+    let value = Rc::new(RefCell::new(1u8));
+    let view = Rc::new(Cell::new(egui::Rect::NOTHING));
+    let mark = Rc::new(Cell::new(egui::Rect::NOTHING));
+    let (held, seen, marked) = (value.clone(), view.clone(), mark.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let entries = [Entry::new(1u8, "One"), Entry::new(2u8, "Two"), Entry::new(3u8, "Three"), Entry::new(4u8, "Four")];
+        Stack::new().fill_width().show(ui, |ui, _| {
+            Select::new("Pick", Bind::bound(&mut *held.borrow_mut()), &entries).show(ui);
+            Stack::new().fill_width().room_height(160.0).show(ui, |ui, _| {
+                Stack::new().fill_width().scroll(Scroll::vertical()).show(ui, |ui, cx| {
+                    if !ui.is_sizing_pass() {
+                        seen.set(cx.rect);
+                    }
+                    Block::new(Vec2::new(100.0, 40.0)).show(ui);
+                    let button = Button::new("Mark").show(ui).response.rect;
+                    if !ui.is_sizing_pass() {
+                        marked.set(button);
+                    }
+                    Block::new(Vec2::new(100.0, 600.0)).show(ui);
+                });
+            });
+        });
+    });
+    fixture.room(Vec2::new(600.0, 400.0)).settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    fixture.key(Key::ArrowDown, Modifiers::ALT);
+    fixture.settle();
+    assert!(list_open(&mut fixture), "Alt+Down opens the list");
+    let field = fixture.by_role(Role::COMBO_BOX).first().expect("the field").rect;
+    let list = fixture.by_role(Role::LIST_BOX).first().expect("the open list").rect;
+    let view = view.get();
+    let beside = egui::Pos2::new((field.right().max(list.right()) + view.right()) / 2.0, view.center().y);
+    assert!(view.contains(beside) && !list.contains(beside), "a point {beside:?} in the view {view:?} beside the list {list:?}");
+    let before = mark.get();
+    fixture.frame(vec![moved(beside)]);
+    fixture.frame(vec![wheel_lines(-1.0)]);
+    fixture.settle();
+    let after = mark.get();
+    assert!(after.top() < before.top() - 0.5, "the wheel scrolled the view beside the list: {after:?}, was {before:?}");
+    assert!(list_open(&mut fixture), "the list stays open");
+    assert_eq!(*value.borrow(), 1, "and the value is unchanged");
 }
 
 /// One to Four with a separator between Two and Three.

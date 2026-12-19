@@ -43,7 +43,7 @@ pub fn bounds(ctx: &Context, id: Id) -> Option<egui::Rect> {
 /// that pass, so automation never gets a rect the tree hides. That order puts a transformed body's sublayer directly
 /// above the layer it is a sublayer of, so the body is judged as that layer, as [`hide_behind_modal`] judges it.
 fn behind_modal(ctx: &Context, viewport: ViewportId, layer: egui::LayerId) -> bool {
-    modal_open(ctx, viewport) && !ctx.memory(|memory| memory.is_above_modal_layer(layer))
+    crate::runtime::frame::external_modal_open(ctx) || (modal_open(ctx, viewport) && !ctx.memory(|memory| memory.is_above_modal_layer(layer)))
 }
 
 /// Whether a modal is open in `viewport`, the running one: a framework modal layer, or a modal egui alone shows. The
@@ -86,6 +86,9 @@ struct Settled {
     trees: HashMap<ViewportId, std::sync::Arc<AccessTree>>,
     /// The clip each node of a viewport's last pass shows under ([`note_clip`]), taken when the pass settles.
     clips: HashMap<ViewportId, HashMap<accesskit::NodeId, egui::Rect>>,
+    /// The nodes of a viewport's last pass that [`hide_behind_modal`] made inert, taken when the pass settles: their
+    /// descendants are behind the modal too ([`disable_inert_subtrees`]).
+    inert: HashMap<ViewportId, Vec<accesskit::NodeId>>,
     /// Layout-only body Uis to check before delivering an accessibility update.
     layout_bodies: HashMap<ViewportId, HashSet<accesskit::NodeId>>,
 }
@@ -120,6 +123,7 @@ pub(crate) fn note_layout_body(ctx: &Context, id: Id) {
 /// update the platform gets into the clips its nodes show under ([`note_clip`]).
 pub(crate) fn settle_output(ctx: &Context, output: &mut egui::FullOutput) {
     settle_focus(output);
+    disable_inert_subtrees(ctx, output);
     // A closed window never runs again to replace or drop its entry, so the begin hook prunes the store to the viewports
     // that are open as a frame begins.
     crate::runtime::frame::register_prune(ctx, std::any::TypeId::of::<Settled>(), prune_settled);
@@ -440,30 +444,146 @@ pub(crate) fn order_children(ctx: &Context) -> IdSet {
 }
 
 /// While a modal layer is open in the running viewport, hides the nodes in `written` that the runtime wrote on layers
-/// below it: what sits behind a modal is inert for assistive technology, as it is for the pointer and the keys. Runs
+/// below it, and reports the controls among them disabled: what sits behind a modal is inert for assistive technology,
+/// as it is for the pointer and the keys. Runs
 /// after the overlay's pass end, so a layer is judged against the pass's own top modal and layer order: a dialog that
 /// first shows over a modal, or as the modal under it finishes, is in the tree in its first frame.
 pub(crate) fn hide_behind_modal(ctx: &Context, written: &IdSet) {
+    if crate::runtime::frame::external_modal_open(ctx) {
+        for id in written {
+            hide(ctx, *id);
+        }
+        return;
+    }
     let viewport = pass::current_viewport(ctx);
     // Without a modal nothing is behind one; this spares reading every written node's response.
     if !modal_open(ctx, viewport) {
         return;
     }
+    let mut roots = Vec::new();
     for id in written {
         let Some(layer) = ctx.read_response(*id).map(|response| response.layer_id) else { continue };
-        // A layer the overlay does not order (an app panel) is judged by egui's modal gate.
+        // With an overlay modal the pass's own order judges every layer; a modal egui alone shows is judged by egui's gate.
         let behind =
             crate::runtime::overlay::below_pass_modal(ctx, layer).unwrap_or_else(|| !ctx.memory(|memory| memory.is_above_modal_layer(layer)));
         if behind {
-            hide(ctx, *id);
+            make_inert(ctx, *id);
+            crate::runtime::keys::mark_inert(ctx, *id);
+            roots.push(id.accesskit_id());
         }
     }
+    memory::with::<Settled, _>(ctx, |settled| settled.inert.insert(viewport, roots));
+}
+
+/// Reports disabled every control below a node [`hide_behind_modal`] made inert in the pass that settles, and makes it
+/// inert for the requests of the next pass: the marking visits only the nodes the runtime wrote children for (a panel,
+/// a toolbar), and a control inside one (the toolbar's buttons) is behind the modal as its container is. Assistive
+/// technology reads it hidden through its hidden ancestor; this gives it the disabled state an inert control has.
+fn disable_inert_subtrees(ctx: &Context, output: &mut egui::FullOutput) {
+    let Some(viewport) = memory::with::<Settled, _>(ctx, |settled| settled.ending.last().copied()) else { return };
+    let roots = memory::with::<Settled, _>(ctx, |settled| settled.inert.remove(&viewport)).unwrap_or_default();
+    let Some(update) = output.platform_output.accesskit_update.as_mut() else { return };
+    if roots.is_empty() {
+        return;
+    }
+    let places: HashMap<accesskit::NodeId, usize> = update.nodes.iter().enumerate().map(|(place, (id, _))| (*id, place)).collect();
+    let mut pending: Vec<accesskit::NodeId> = roots;
+    let mut seen: std::collections::HashSet<accesskit::NodeId> = std::collections::HashSet::new();
+    let mut disabled = Vec::new();
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(&place) = places.get(&id) else { continue };
+        let node = &mut update.nodes[place].1;
+        if is_control(node) && !node.is_disabled() {
+            node.set_disabled();
+            disabled.push(id.0);
+        }
+        pending.extend(node.children().iter().copied());
+    }
+    crate::runtime::keys::mark_inert_in(ctx, viewport, &disabled);
+}
+
+/// The actions that make a node a control a user operates: a node that offers one of them before it goes inert behind
+/// a modal is reported disabled there.
+const OPERATED_BY: [accesskit::Action; 8] = [
+    accesskit::Action::Click,
+    accesskit::Action::Focus,
+    accesskit::Action::SetValue,
+    accesskit::Action::Increment,
+    accesskit::Action::Decrement,
+    accesskit::Action::Expand,
+    accesskit::Action::Collapse,
+    accesskit::Action::ShowContextMenu,
+];
+
+/// The roles of controls: a node of one of them is a control behind a modal even when its actions are declared later
+/// in the pass, or not at all while it is already blocked.
+const CONTROL_ROLES: [accesskit::Role; 22] = [
+    accesskit::Role::Button,
+    accesskit::Role::CheckBox,
+    accesskit::Role::RadioButton,
+    accesskit::Role::Switch,
+    accesskit::Role::ComboBox,
+    accesskit::Role::EditableComboBox,
+    accesskit::Role::TextInput,
+    accesskit::Role::MultilineTextInput,
+    accesskit::Role::SearchInput,
+    accesskit::Role::DateInput,
+    accesskit::Role::NumberInput,
+    accesskit::Role::ColorWell,
+    accesskit::Role::Slider,
+    accesskit::Role::SpinButton,
+    accesskit::Role::Link,
+    accesskit::Role::Tab,
+    accesskit::Role::MenuItem,
+    accesskit::Role::MenuItemCheckBox,
+    accesskit::Role::MenuItemRadio,
+    accesskit::Role::ListBoxOption,
+    accesskit::Role::TreeItem,
+    accesskit::Role::DisclosureTriangle,
+];
+
+/// Whether `node` is a control: a control's role, or an action a user operates it by.
+fn is_control(node: &accesskit::Node) -> bool {
+    CONTROL_ROLES.contains(&node.role()) || OPERATED_BY.into_iter().any(|action| node.supports_action(action))
+}
+
+/// Makes the node of `id` behind a modal inert: hidden and without actions, as [`hide`] makes it, and, when it is a
+/// control (a control's role, or an action a user operates it by), disabled too, since nothing behind the modal can be
+/// operated. Its other flags stay.
+fn make_inert(ctx: &Context, id: Id) {
+    crate::runtime::egui::widgets::note_node(ctx, id);
+    ctx.accesskit_node_builder(id, |node| {
+        if is_control(node) {
+            node.set_disabled();
+        }
+        node.set_hidden();
+        node.clear_actions();
+    });
 }
 
 /// Records that the component `id` has a `Trigger::Context` opener in this pass, so its node declares the context
-/// menu action. An opener that runs after the component reported (a context menu hung on its response after `show`)
-/// adds the action to the node written already: only the node's own write clears its actions, and that ran.
+/// menu action and its own hit shapes take secondary presses (`pointer::takes_context_clicks`). An opener that runs
+/// after the component reported (a context menu hung on its response after `show`) adds the action to the node written
+/// already: only the node's own write clears its actions, and that ran.
 pub(crate) fn offer_context_menu(ctx: &Context, id: Id) {
+    crate::runtime::pointer::takes_context_clicks(ctx, id);
+    declare_context_action(ctx, id);
+    crate::runtime::replay::journal(ctx, || id, |ctx, &id| offer_context_menu(ctx, id));
+}
+
+/// Records that the node of `id` offers the context menu action, whose request another component answers (a
+/// collection answers its rows'): `id`'s own hit shapes keep their sense, so a secondary press on them still reaches
+/// the component that opens the menu.
+pub(crate) fn offer_context_action(ctx: &Context, id: Id) {
+    declare_context_action(ctx, id);
+    crate::runtime::replay::journal(ctx, || id, |ctx, &id| offer_context_action(ctx, id));
+}
+
+/// The context menu action on the node of `id` and its parts' nodes, as [`offer_context_menu`] declares it.
+fn declare_context_action(ctx: &Context, id: Id) {
     let (written, parts) = with_emitted(ctx, |emitted| {
         emitted.context.insert(id);
         (emitted.written.contains(&id), emitted.context_parts.get(&id).cloned().unwrap_or_default())
@@ -474,7 +594,6 @@ pub(crate) fn offer_context_menu(ctx: &Context, id: Id) {
     for part in parts {
         ctx.accesskit_node_builder(part, |node| node.add_action(accesskit::Action::ShowContextMenu));
     }
-    crate::runtime::replay::journal(ctx, || id, |ctx, &id| offer_context_menu(ctx, id));
 }
 
 /// Records that the sub-node `node` of the component `owner` belongs to a part that takes context requests: a
