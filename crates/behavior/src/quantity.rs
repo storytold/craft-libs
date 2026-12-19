@@ -103,15 +103,16 @@ impl Reader {
         self
     }
 
-    /// The decimal separator.
+    /// The decimal separator. ASCII `.` also reads as a decimal mark whenever `.` is not the reader's digit-group
+    /// separator (such as space-grouped comma locales like French).
     #[must_use]
     pub fn decimal(mut self, decimal: char) -> Self {
         self.decimal = decimal;
         self
     }
 
-    /// The digit-group separator, which the reader skips between digits. A comma or point after zero reads as a
-    /// decimal when it is the number's only separator and digits follow it.
+    /// The digit-group separator, which the reader skips between digits. A comma or point after zero, or a leading
+    /// point (`.25`), reads as a decimal when it is the number's only separator and digits follow it.
     #[must_use]
     pub fn group(mut self, group: char) -> Self {
         self.group = Some(group);
@@ -144,6 +145,12 @@ impl Reader {
     /// The decimal separator the reader reads and writes.
     pub fn decimal_separator(&self) -> char {
         self.decimal
+    }
+
+    /// Whether `c` is unconditionally a decimal mark for this reader: the locale's mark, or ASCII `.` when `.` is not
+    /// used for digit grouping (so numpad `.` works in space-grouped comma locales such as French).
+    fn is_decimal(&self, c: char) -> bool {
+        c == self.decimal || (c == '.' && self.group != Some('.'))
     }
 
     /// Whether `c` is a character of one of the registered unit spellings, in either case, so typed text can name a
@@ -189,7 +196,7 @@ impl Reader {
             while raw.get(at).is_some_and(|c| c.is_whitespace()) {
                 at += 1;
             }
-            let number_char = |c: &char| digit(*c).is_some() || *c == self.decimal;
+            let number_char = |c: &char| digit(*c).is_some() || *c == self.decimal || *c == '.';
             let before = start.checked_sub(1).and_then(|i| raw.get(i));
             if before.is_some_and(number_char) && raw.get(at).is_some_and(number_char) {
                 let group = at == start + 1 && before.is_some_and(|c| digit(*c).is_some()) && three_digits_after(&raw, start);
@@ -396,7 +403,7 @@ impl Parse<'_> {
                 self.at += len;
                 self.tag = unit.tag;
                 match unit.rest {
-                    Some(rest) if self.peek().is_some_and(|c| digit(c).is_some() || c == reader.decimal) => {
+                    Some(rest) if self.peek().is_some_and(|c| digit(c).is_some() || c == reader.decimal || c == '.') => {
                         let remainder = self.number()?;
                         if remainder == 0.0 {
                             Ok(Amount::Measure { number, factor: unit.factor })
@@ -422,17 +429,17 @@ impl Parse<'_> {
                     return Err(NotAValue);
                 }
                 text.push(d.ascii());
-            } else if c == self.reader.decimal && !seen_decimal {
+            } else if self.reader.is_decimal(c) && !seen_decimal {
                 seen_decimal = true;
                 text.push('.');
-            } else if Some(c) == self.reader.group && !seen_decimal && !text.is_empty() {
+            } else if Some(c) == self.reader.group && !seen_decimal {
                 let after = &self.chars[self.at + 1..];
                 let digits = after.iter().take_while(|c| digit(**c).is_some()).count();
-                let only_mark = after.get(digits).is_none_or(|&next| next != c && next != self.reader.decimal);
-                if text == "0" && matches!(c, '.' | ',') && digits > 0 && only_mark {
+                let only_mark = after.get(digits).is_none_or(|&next| next != c && !self.reader.is_decimal(next));
+                if ((text == "0" && matches!(c, '.' | ',')) || (text.is_empty() && c == '.')) && digits > 0 && only_mark {
                     seen_decimal = true;
                     text.push('.');
-                } else if digits != 3 {
+                } else if text.is_empty() || digits != 3 {
                     break;
                 }
             } else {
@@ -761,5 +768,61 @@ mod tests {
             assert_eq!(reader.read(mixed, None), Err(NotAValue), "{mixed:?}");
         }
         assert_eq!(reader.read("૧૨+3", None), reader.read("12+3", None));
+    }
+
+    #[test]
+    fn a_decimal_point_reads_in_non_dot_grouped_locales_and_as_a_leading_decimal() {
+        // Space-grouped comma-decimal locales (French, Russian, Polish, Swedish, ...): `.` is never a group mark.
+        let french = Reader::new().decimal(',').unit("cm", 2.0).split_unit("p", 12.0, 1.0, 0);
+        for (text, want) in [
+            (".25", 0.25),
+            ("0.25", 0.25),
+            ("0,25", 0.25),
+            (",25", 0.25),
+            ("1.25", 1.25),
+            ("1.234", 1.234),
+            ("-.25 cm", -0.5),
+            ("-0.25 cm", -0.5),
+            ("1.5+0.25", 1.75),
+            ("1,5+0.25", 1.75),
+            ("1 234.5", 1234.5),
+            ("1\u{202f}234.5", 1234.5),
+            ("2p.5", 24.5),
+            ("٠.٢٥", 0.25),
+        ] {
+            assert_eq!(french.read(text, None), Ok(want), "french: {text:?}");
+        }
+        assert_eq!(french.share("0.25%"), Some(0.0025));
+        assert_eq!(french.share(".25%"), Some(0.0025));
+        for bad in [".", "1.2.3", "1.2,3", "1,2.3", "1.234,5", "1 .5", "0 .5", "1. 5", ". 5", "2p.", "1.٥"] {
+            assert_eq!(french.read(bad, None), Err(NotAValue), "french bad: {bad:?}");
+        }
+        assert_eq!(french.read_tagged_strict("0.25", None), Err(StrictReadError::WrongDecimalSeparator { leading: 0.0 }));
+        assert_eq!(french.read_tagged_strict("1.25", None), Err(StrictReadError::WrongDecimalSeparator { leading: 1.0 }));
+        assert_eq!(french.read_tagged_strict(".25", None), Err(StrictReadError::Invalid));
+
+        // Dot-grouped comma-decimal locales (German, Spanish, Italian, ...): leading `.25` reads as decimal while
+        // grouped thousands and malformed mid-number dots keep their existing rules.
+        let german = Reader::new().decimal(',').group('.').unit("cm", 2.0).split_unit("p", 12.0, 1.0, 0);
+        for (text, want) in [(".25", 0.25), (".125", 0.125), ("-.25 cm", -0.5), ("2x.25", 0.5), (".125+2", 2.125), ("2p.5", 24.5), (".٢٥", 0.25)] {
+            assert_eq!(german.read(text, None), Ok(want), "german: {text:?}");
+        }
+        for bad in [".", ".25,5", ".25.5", ".123.456", "0 .5", "1 .5", "2p."] {
+            assert_eq!(german.read(bad, None), Err(NotAValue), "german bad: {bad:?}");
+        }
+        assert_eq!(german.read_tagged_strict(".25", None), Err(StrictReadError::Invalid));
+
+        // Dot-decimal locales do not treat a leading grouping comma as a decimal mark.
+        let english = Reader::new().group(',');
+        for bad in [",25", ",123"] {
+            assert_eq!(english.read(bad, None), Err(NotAValue), "english bad: {bad:?}");
+        }
+
+        // Arabic-Indic decimal locales accept `.` alongside `٫`.
+        let arabic = Reader::new().decimal('\u{066b}').group('\u{066c}');
+        for (text, want) in [(".25", 0.25), ("0.25", 0.25), ("١٬٢٣٤.٥", 1234.5)] {
+            assert_eq!(arabic.read(text, None), Ok(want), "arabic: {text:?}");
+        }
+        assert_eq!(arabic.read("١٢٫٥.٣", None), Err(NotAValue));
     }
 }
