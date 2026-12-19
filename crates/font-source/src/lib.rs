@@ -4,6 +4,10 @@
 //! The caller supplies package files or a UFOZ archive. The reader never extracts files, installs
 //! fonts, or compiles OpenType features. Coordinates and component transforms remain in font units.
 
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeExamples;
+
 use craft_plist::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -16,18 +20,31 @@ mod tests;
 /// Input and retained-data limits. All limits apply to both storage formats where relevant.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
+    /// Compressed UFOZ input bytes.
     pub max_archive_bytes: usize,
+    /// Entries declared in a ZIP directory.
     pub max_archive_entries: u64,
+    /// Decoded bytes of one source file.
     pub max_file_bytes: usize,
+    /// Total bytes of source files read by one import.
     pub max_total_bytes: usize,
+    /// Glyph names in the default layer.
     pub max_glyphs: usize,
+    /// Points retained across all glyph contours before component expansion.
     pub max_points: usize,
+    /// Component references retained across all glyphs before expansion.
     pub max_components: usize,
+    /// Maximum component-reference chain length.
     pub max_component_depth: usize,
+    /// Total contour points that would be produced by expanding every glyph.
     pub max_expanded_points: usize,
+    /// Total component references encountered by expanding every glyph, even empty ones.
     pub max_expanded_components: usize,
+    /// Stored kerning records, before applying groups and exceptions.
     pub max_kerning_pairs: usize,
+    /// UTF-8 bytes of a source name or individual path component.
     pub max_name_bytes: usize,
+    /// UTF-8 bytes of a complete archive entry path.
     pub max_path_bytes: usize,
 }
 
