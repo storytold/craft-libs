@@ -68,6 +68,7 @@ const MAX_CHUNK_FRAMES: usize = 6_000;
 /// Why [`diarize`] gave every word one speaker without comparing voices. The speaker keeps the plain
 /// name `Speaker 1`; an app that wants to tell the user shows its own (translated) notice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Degraded {
     /// More turns than the diarization bound (8,192); very long recordings reach it.
     TooManyTurns,
