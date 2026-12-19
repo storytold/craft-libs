@@ -415,6 +415,9 @@ impl<'a> Lexer<'a> {
     fn number(&mut self) -> Result<Object, CosError> {
         let start = self.pos;
         let tok = self.token();
+        if let Some(object) = plain_number(tok) {
+            return Ok(object);
+        }
         let s = std::str::from_utf8(tok).map_err(|_| self.err("bad number"))?;
         if s.contains('.') {
             // Tolerate forms like "--5", "5-" or "1.2.3" by parsing the longest valid prefix.
@@ -436,6 +439,48 @@ impl<'a> Lexer<'a> {
                 cleaned.parse::<f64>().map(Object::Real).map_err(|_| CosError::Syntax { offset: start, detail: format!("bad number {s:?}") })
             }
         }
+    }
+}
+
+/// `10^k` for the `k` that [`plain_number`] divides by; each is exact in an `f64`.
+const POW10: [f64; 16] = [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15];
+
+/// A number written as `[-]digits` or `[-]digits.digits`, of at most 15 digits, read straight
+/// from its bytes. Such a mantissa and `10^k` are both exact in an `f64`, so the one division
+/// rounds exactly as `str::parse` does. A page of InDesign `/PieceInfo` is thousands of these.
+/// Anything else (a `+`, an exponent, a bare `.`, a long run of digits) is `None`, left to the
+/// general reader.
+fn plain_number(tok: &[u8]) -> Option<Object> {
+    let (negative, body) = match tok.split_first() {
+        Some((b'-', rest)) => (true, rest),
+        _ => (false, tok),
+    };
+    let mut mantissa: u64 = 0;
+    let mut digits = 0usize;
+    let mut point: Option<usize> = None;
+    for (i, &b) in body.iter().enumerate() {
+        match b {
+            b'0'..=b'9' => {
+                mantissa = mantissa * 10 + u64::from(b - b'0');
+                digits += 1;
+                if digits > 15 {
+                    return None;
+                }
+            }
+            b'.' if point.is_none() => point = Some(i),
+            _ => return None,
+        }
+    }
+    match point {
+        None if digits > 0 => {
+            let v = mantissa as i64;
+            Some(Object::Int(if negative { -v } else { v }))
+        }
+        Some(at) if at > 0 && at + 1 < body.len() => {
+            let v = mantissa as f64 / POW10[body.len() - at - 1];
+            Some(Object::Real(if negative { -v } else { v }))
+        }
+        _ => None,
     }
 }
 
@@ -702,6 +747,52 @@ fn find_endstream(data: &[u8], from: usize, endstreams: Option<&EndstreamIndex>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_numbers_read_exactly_as_str_parse_does() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..200_000 {
+            let int_digits = 1 + (next() % 9) as usize;
+            let frac_digits = (next() % 7) as usize;
+            let mut text = String::new();
+            if next() % 3 == 0 {
+                text.push('-');
+            }
+            for _ in 0..int_digits {
+                text.push(char::from(b'0' + (next() % 10) as u8));
+            }
+            if frac_digits > 0 {
+                text.push('.');
+                for _ in 0..frac_digits {
+                    text.push(char::from(b'0' + (next() % 10) as u8));
+                }
+            }
+            match plain_number(text.as_bytes()) {
+                Some(Object::Int(v)) => assert_eq!(Some(v), text.parse::<i64>().ok(), "{text}"),
+                Some(Object::Real(v)) => assert_eq!(v.to_bits(), text.parse::<f64>().unwrap().to_bits(), "{text}"),
+                other => panic!("{text} read as {other:?}"),
+            }
+        }
+        for edge in ["-0", "0", "-0.0", "0.0", "0.5", "123456789012345", "99999999999999.9", "-9007199254740993"] {
+            if let Some(object) = plain_number(edge.as_bytes()) {
+                match object {
+                    Object::Int(v) => assert_eq!(v, edge.parse::<i64>().unwrap(), "{edge}"),
+                    Object::Real(v) => assert_eq!(v.to_bits(), edge.parse::<f64>().unwrap().to_bits(), "{edge}"),
+                    other => panic!("{edge} read as {other:?}"),
+                }
+            }
+        }
+        // Left to the general reader: a sign, an exponent, a bare point, a doubled sign, 16 digits.
+        for odd in ["+5", "1e5", ".", "-", "5.", ".5", "1.2.3", "--5", "5-", "1234567890123456", ""] {
+            assert!(plain_number(odd.as_bytes()).is_none(), "{odd}");
+        }
+    }
 
     /// A key written with raw spaces reads as one key, and the rest of the dictionary reads.
     #[test]

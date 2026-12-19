@@ -140,6 +140,12 @@ All crates share the workspace version. See [the versioning policy](docs/version
   SoundCraft (one exhaustive match in `crates/ui-egui/src/mix_window.rs`; `TrackKind::ALL` feeds its New Tracks
   dialog).
 
+### craft-pdf: plain numbers in a PDF are read faster
+
+- A number written as plain digits, with or without a minus sign and one decimal point, is now read straight from its
+  bytes instead of through a general text parse. Values are bit-for-bit the same; opening a file with a lot of
+  numbers, such as an InDesign page's `/PieceInfo`, takes less time.
+
 ### craft-ui-contract: a dialog's OS window is owned by the window it was opened from
 
 - A dialog shown in its own OS window names the viewport it was opened from as its owner (egui
