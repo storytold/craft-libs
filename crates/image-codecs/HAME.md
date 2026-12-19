@@ -50,11 +50,19 @@ in a 24-plane bitmap. It cannot recreate a HAM-E screen.
 
 ## Limits and tests
 
-The reader accepts unmasked, even widths of at least 400 screen
-positions, with stored or ByteRun1-compressed rows. Multiple control
-lines require a high-resolution CAMG viewport to distinguish interlace
-from additional banks. Missing banks, incomplete field pairs, mixed
-modes, a later trigger and per-line palette changes are rejected.
+One HAM-E palette line needs 16 positions for the trigger and 384 for
+the colors. Even a matching trigger leaves a narrower bitmap, an odd
+width, a mask plane or a transparent color on the ordinary ILBM path.
+This applies to both stored and ByteRun1-compressed rows.
+
+Multiple control lines require a high-resolution CAMG viewport to
+distinguish interlace from additional banks. In interlace, each bank
+needs a pair of palette lines and each field needs at least one picture
+line. The reader keeps an extra final picture line in the first field.
+For example, three picture lines use the first, second and first palettes.
+Missing banks, incomplete palette pairs, mixed modes, a later trigger
+and per-line palette changes are rejected once HAM-E is recognized.
+
 A shifted or damaged initial trigger or an incomplete signal palette
 can leave an ordinary indexed bitmap. Physical blanking, split screens,
 animation and HAM-E Plus interpolation are outside this still reader.

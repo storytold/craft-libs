@@ -10,24 +10,31 @@ fn control(mode: u8, bias: u8) -> Vec<u8> {
 }
 
 fn screen(rows: &[Vec<u8>], interlace: bool, compressed: bool) -> Vec<u8> {
-    // 402 screen positions also exercise padding. Reverse the order of all 16 pens.
+    bitmap(rows, interlace, compressed, 402, 0)
+}
+
+fn bitmap(rows: &[Vec<u8>], interlace: bool, compressed: bool, width: u16, masking: u8) -> Vec<u8> {
+    // Reverse the order of all 16 pens. Widths such as 402 exercise padding.
     let palette: [[u8; 3]; 16] = std::array::from_fn(|i| {
         let v = 15 - i as u8;
         [(v >> 3) * 224, ((v >> 2) & 1) * 224, ((v >> 1) & 1) * 224 + (v & 1) * 16]
     });
     let mut body = Vec::new();
     for row in rows {
-        for p in 0..4 {
-            let mut plane = [0u8; 52];
-            for x in 0..402 {
+        for p in 0..4 + u8::from(masking == 1) {
+            let mut plane = vec![0u8; usize::from(width).div_ceil(16) * 2];
+            for x in 0..usize::from(width) {
                 let pair = row.get(x / 2).copied().unwrap_or(1);
                 let pen = if x % 2 == 0 { pair >> 4 } else { pair & 15 };
-                plane[x / 8] |= ((!pen >> p) & 1) << (7 - x % 8);
+                let bit = if p == 4 { u8::from(x != 0) } else { (!pen >> p) & 1 };
+                plane[x / 8] |= bit << (7 - x % 8);
             }
             if compressed { pack_byte_run1(&plane, &mut body) } else { body.extend_from_slice(&plane) }
         }
     }
-    let mut b = ilbm(402, rows.len() as u16, 4, &palette, compressed.into(), &body);
+    let mut b = ilbm(width, rows.len() as u16, 4, &palette, compressed.into(), &body);
+    b[29] = masking;
+    b[33] = 5; // First pen of the trigger, transparent for masking 2.
     let mode = if interlace { 0x8004u32 } else { 0x8000 };
     push_chunk(&mut b, b"CAMG", &mode.to_be_bytes()).unwrap();
     let len = b.len() as u32 - 8;
@@ -66,6 +73,37 @@ fn ordinary_four_plane_screens_keep_their_palette_and_size() {
     let img = crate::decode(&b).unwrap();
     assert_eq!(img.dimensions(), (402, 2));
     assert_eq!(&img.data()[..6], &[224, 0, 224, 0, 0, 224]);
+}
+
+#[test]
+fn a_marker_alone_cannot_displace_an_ordinary_bitmap() {
+    let rows = [control(0x14, 0), vec![1]];
+    for compressed in [false, true] {
+        for (width, masking) in [(398, 0), (401, 0), (402, 1), (402, 2)] {
+            let b = bitmap(&rows, false, compressed, width, masking);
+            let image = crate::decode(&b).unwrap();
+            assert!(!crate::is_iff_hame(&b));
+            assert_eq!(image.dimensions(), (u32::from(width), 2));
+            if masking == 0 {
+                assert_eq!(&image.data()[..6], &[224, 0, 224, 0, 0, 224]);
+            } else {
+                assert_eq!(&image.data()[..8], &[224, 0, 224, 0, 0, 0, 224, 255]);
+            }
+        }
+        let exact = bitmap(&rows, false, compressed, 400, 0);
+        assert!(crate::is_iff_hame(&exact));
+        assert_eq!(crate::decode(&exact).unwrap().dimensions(), (200, 1));
+    }
+}
+
+#[test]
+fn paired_palettes_can_colour_an_odd_number_of_picture_lines() {
+    let b = screen(&[control(0x14, 0), control(0x14, 20), vec![1], vec![1], vec![1]], true, false);
+    let image = crate::decode(&b).unwrap();
+    assert_eq!(image.dimensions(), (201, 3));
+    let rows = image.data().as_chunks::<{ 201 * 3 }>().0;
+    assert_ne!(rows[0], rows[1]);
+    assert_eq!(rows[0], rows[2]);
 }
 
 #[test]

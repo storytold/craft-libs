@@ -10,7 +10,7 @@ const REG: u8 = 0x14;
 const HAM: u8 = 0x18;
 const PREFIX: [u8; 7] = [0xa2, 0xf5, 0x84, 0xdc, 0x6d, 0xb0, 0x7f];
 
-/// Whether an ILBM begins with a HAM-E palette line. Use this after successful
+/// Whether an eligible ILBM begins with a HAM-E palette line. Use this after successful
 /// decoding to protect the source from an ordinary IFF save. Reads only the
 /// first four plane rows and does not validate the rest of the picture.
 pub fn is_iff_hame(bytes: &[u8]) -> bool {
@@ -18,7 +18,7 @@ pub fn is_iff_hame(bytes: &[u8]) -> bool {
         return false;
     }
     let Ok(h) = parse_header(bytes, false) else { return false };
-    if h.planes != 4 || h.width < 16 {
+    if !candidate(&h) {
         return false;
     }
     let Some(body) = chunks(bytes).find(|c| &c.id == b"BODY") else { return false };
@@ -28,6 +28,12 @@ pub fn is_iff_hame(bytes: &[u8]) -> bool {
     read_rows(body.data, h.compression, stride, &mut first).is_ok() && Screen::recognize(&h, cmap, &first).is_some()
 }
 
+fn candidate(h: &Header) -> bool {
+    // A control line needs 16 trigger positions followed by 64 RGB triples.
+    // A marker in an ordinary bitmap must not take away its colour or mask.
+    !h.chunky && h.planes == 4 && h.masking == 0 && h.width >= 400 && h.width.is_multiple_of(2)
+}
+
 pub(super) struct Screen {
     signals: [u8; 16],
     stride: usize,
@@ -35,7 +41,7 @@ pub(super) struct Screen {
 
 impl Screen {
     pub(super) fn recognize(h: &Header, cmap: Option<&[u8]>, stored: &[u8]) -> Option<Self> {
-        if h.chunky || h.planes != 4 || h.width < 16 {
+        if !candidate(h) {
             return None;
         }
         // The adapter sees the four digital video lines, not the palette index.
@@ -64,9 +70,6 @@ impl Screen {
     }
 
     pub(super) fn decode(&self, bytes: &[u8], h: &Header, stored: &[u8], limits: &Limits) -> Result<Image, CodecError> {
-        if h.masking != 0 || h.width < 400 || !h.width.is_multiple_of(2) {
-            return Err(unsupported("HAM-E needs an unmasked, even screen width of at least 400"));
-        }
         let end = be32(bytes, 4).and_then(|n| (n as usize).checked_add(8)).ok_or_else(|| bad("invalid HAM-E FORM size"))?;
         let form = bytes.get(..end).ok_or_else(|| bad("truncated HAM-E FORM"))?;
         let mut viewport = None;
