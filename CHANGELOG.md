@@ -799,8 +799,12 @@ Breaking (migrate as shown):
   Query capabilities before submitting a job. Acquire from a local eSCL address, an installed Windows
   scanner or a Linux SANE driver. Apps choose the scanner, confirm the scan and build the document.
 - Linux, Android and macOS discovery checks the OS route and binds each TCP socket to the receiving
-  interface. Elsewhere use a known local address or an installed scanner where supported. TWAIN is
-  outside this extraction.
+  interface. Elsewhere use a known local address or an installed scanner where supported.
+- Classic TWAIN drivers on Windows (`twain`), written from the TWAIN 2.4 Specification: `installed`,
+  `TwainScanner::open`, `prepare` and `TwainJob::acquire`, one BMP file per page. The TWAIN manager the user
+  installed (`TWAINDSM.dll`) is loaded from the Windows system folder at run time; the crate ships none of it.
+  Its calls are in `src/twain/ffi.rs`, the crate's one `unsafe` module (RFC-0137). `TwainScan::stop` and
+  `ScanError::stop_outcome` report whether the driver confirmed a stop, as for Windows.
 - Retain completed transfers on cancellation and report partial results. Jobs sharing a device ID
   share a lease and cooldown within one process. A separate app can still submit a job.
 - Keep discovery routes scoped to their link and host. Keep the capability peer through eSCL acquisition

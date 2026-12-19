@@ -256,6 +256,8 @@ fn merged_capabilities_build_escl_tickets_only_from_escl_profiles() {
             escl: None,
             #[cfg(windows)]
             wia_area: None,
+            #[cfg(windows)]
+            twain: false,
         }],
     };
     merged.include(&escl);
@@ -387,6 +389,15 @@ fn automatic_needs_its_glass_and_its_feeder_on_one_route() {
     split.profiles[0].escl = None;
     // A native feeder and a network glass also belong to separate routes.
     assert!(!split.supports(settings(Source::Auto)));
+    // So do a feeder through the system scanner API and a glass through TWAIN, both native.
+    #[cfg(windows)]
+    {
+        let mut native = split.clone();
+        native.profiles[1].escl = None;
+        assert!(native.supports(settings(Source::Auto)), "one native route with both sources scans automatically");
+        native.profiles[1].twain = true;
+        assert!(!native.supports(settings(Source::Auto)), "a TWAIN glass joined a WIA feeder");
+    }
     // A third service with both sources cannot join the first two services' settings.
     let mut extra = merged.clone().served_by("http://192.168.1.21/eSCL/");
     extra.profiles[0].colours = vec![Colour::Mono];
@@ -1483,6 +1494,8 @@ fn a_range_list_profiles_share_is_expanded_once_and_equal_ranges_in_other_lists_
         escl: None,
         #[cfg(windows)]
         wia_area: None,
+        #[cfg(windows)]
+        twain: false,
     };
     let shared: std::sync::Arc<[crate::capabilities::DpiRange]> = [range].into();
     let separate: std::sync::Arc<[crate::capabilities::DpiRange]> = [range].into();
@@ -1512,6 +1525,8 @@ fn a_resolution_domain_referenced_many_times_is_looked_through_once() {
         escl: None,
         #[cfg(windows)]
         wia_area: None,
+        #[cfg(windows)]
+        twain: false,
     };
     // The glass takes 100 and 300; the feeder 1,024 values from 300, in one list that 1,024 of its profiles share.
     let glass: std::sync::Arc<[u32]> = [100, 300].into();
@@ -1580,6 +1595,8 @@ fn finding_which_offered_resolutions_both_sources_take_stops_within_its_budget()
         escl: None,
         #[cfg(windows)]
         wia_area: None,
+        #[cfg(windows)]
+        twain: false,
     };
     let mut caps = Capabilities { model: "Office scanner".into(), profiles: vec![profile(Source::Glass), profile(Source::Duplex)] };
     assert_eq!(caps.common_resolutions_within(Source::Duplex, Colour::Gray, 2), (vec![100], false), "the budget was renewed for each value");

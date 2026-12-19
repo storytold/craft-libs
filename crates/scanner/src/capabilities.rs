@@ -130,6 +130,9 @@ pub(crate) struct Profile {
     /// Retain the unrounded driver limit for the same fixed-paper check as preparation.
     #[cfg(windows)]
     pub(crate) wia_area: Option<windows::Foundation::Size>,
+    /// The profile came from a TWAIN driver, a separate native route from the system scanner API's.
+    #[cfg(windows)]
+    pub(crate) twain: bool,
 }
 
 /// The eSCL service a profile came from: its protocol version, and its address once a [`crate::Scanner`] read it.
@@ -191,7 +194,7 @@ const MAX_MEMBERSHIP_CHECKS: usize = 1 << 20;
 
 impl DpiRange {
     /// The resolutions `first, first + stride, …, last`; `None` unless `0 < first <= last` and `stride > 0`.
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", windows, test))]
     pub(crate) fn new(first: u32, last: u32, stride: u64) -> Option<Self> {
         (first > 0 && first <= last && stride > 0).then_some(Self { first, last, stride })
     }
@@ -235,7 +238,10 @@ impl Profile {
 
 #[derive(Eq, PartialEq, Hash)]
 enum Route<'a> {
-    Native,
+    /// A native driver: on Windows, TWAIN and the system scanner API are separate routes to one device.
+    Native {
+        twain: bool,
+    },
     Service(&'a str, Option<std::net::SocketAddr>),
     Reply(*const Escl),
 }
@@ -243,7 +249,10 @@ enum Route<'a> {
 impl Profile {
     fn route(&self) -> Route<'_> {
         match &self.escl {
-            None => Route::Native,
+            #[cfg(windows)]
+            None => Route::Native { twain: self.twain },
+            #[cfg(not(windows))]
+            None => Route::Native { twain: false },
             Some(e) => e.service.as_deref().map_or_else(|| Route::Reply(Arc::as_ptr(e)), |service| Route::Service(service, e.peer)),
         }
     }
@@ -263,7 +272,7 @@ pub struct Settings {
     pub dpi: u32,
     pub colour: Colour,
     pub paper: Paper,
-    /// Ask a SANE driver to straighten a feeder's pages (on unless [`Settings::with_straightening`] turns it
+    /// Ask a TWAIN or SANE driver to straighten a feeder's pages (on unless [`Settings::with_straightening`] turns it
     /// off). Off requests that the driver disable straightening. The driver may keep it enabled.
     pub straighten: bool,
 }
@@ -522,6 +531,8 @@ impl Capabilities {
                             escl: Some(escl.clone()),
                             #[cfg(windows)]
                             wia_area: None,
+                            #[cfg(windows)]
+                            twain: false,
                         });
                     }
                 }

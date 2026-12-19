@@ -17,6 +17,8 @@ mod guard;
 #[cfg(target_os = "linux")]
 pub mod linux_scan;
 #[cfg(windows)]
+pub mod twain;
+#[cfg(windows)]
 pub mod windows_scan;
 
 pub use capabilities::{Capabilities, Colour, Deskew, Paper, Settings, Source};

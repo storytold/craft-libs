@@ -216,6 +216,12 @@ impl Lease {
     pub(crate) fn unused(mut self) {
         self.unused = true;
     }
+
+    /// Record how the job went without ending the lease, for a route that must close its own connection first.
+    #[cfg(windows)]
+    pub(crate) fn outcome(&mut self, clean: bool) {
+        self.clean = clean;
+    }
 }
 
 impl Drop for Lease {

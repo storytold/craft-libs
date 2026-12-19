@@ -1,8 +1,8 @@
 # craft-scanner
 
 Document acquisition from scanners: the [Mopria eSCL protocol](https://mopria.org/mopria-escl-specification)
-over the local network, installed Windows scanners through `Windows.Devices.Scanners`, and SANE drivers on Linux
-through the system's `scanimage`. Not available on wasm32.
+over the local network, installed Windows scanners through `Windows.Devices.Scanners` or a classic TWAIN driver,
+and SANE drivers on Linux through the system's `scanimage`. Not available on wasm32.
 
 On Linux, install `scanimage` separately. The system's `/bin/cat` holds the driver's process group
 during cancellation by waiting on a private pipe. It receives no scanner data. The driver starts
@@ -27,7 +27,9 @@ only after the group is ready. Neither program ships with this crate.
   the client. If peers conflict, refresh capabilities and confirm the settings again. To select a
   replacement scanner, start with a new client. The hostname remains available for TLS.
 - `windows_scan` and `linux_scan`: the same capabilities, settings and progress events for installed drivers.
-  Windows uses the system scanner API. A driver available only through TWAIN is outside this crate.
+  Windows uses the system scanner API, and `twain` reaches a scanner whose driver is available only through
+  TWAIN. `twain` loads the TWAIN manager the user installed (`TWAINDSM.dll`) from the Windows system folder at run
+  time and ships, links and reads none of it. A 64-bit app can use only 64-bit TWAIN drivers.
   A Windows scanner stores the device ID. Inspection, preparation and acquisition each open it on the
   calling thread and release it before leaving that thread's apartment. Only acquisition submits a job.
   `WindowsJob::acquire` creates a unique folder under the process temporary directory.
@@ -119,24 +121,33 @@ milestone and admission exception await maintainer confirmation. No exception to
   still excludes other jobs for that device across routes.
 - A configured device ID and its eSCL endpoint share the job reservation, idle check and
   cooldown. A connection refusal before submission leaves both free.
-- A feeder can pull sheets slightly crooked. A SANE feeder scan
+- A feeder can pull sheets slightly crooked. A TWAIN feeder scan asks the driver to straighten its pages
+  (`ICAP_AUTOMATICDESKEW`, counted only when the driver's setting reads back as on), and a SANE feeder scan
   turns on the driver's own on/off deskew option when it lists one. Every result's `deskew` says whether the
   pages were asked for straight. eSCL's scan request and `Windows.Devices.Scanners` have no such setting: their
   feeder scans report `Deskew::Unavailable`, which an app should pass on to the user. This crate does not
   straighten pages itself. `Settings::with_straightening(false)` turns the driver's straightening off, so the
-  pages arrive as fed. A SANE driver that keeps straightening on anyway reports `Deskew::StillOn`.
+  pages arrive as fed. A TWAIN or SANE driver that keeps straightening on anyway reports `Deskew::StillOn`.
 - `Source::Auto`, offered when a scanner has a glass and a feeder, scans the feeder when it holds paper and
   the glass otherwise, with the settings both accept. eSCL uses the same peer for the feeder status
   check, submission and any glass retry. If a hostname cannot be reached to select a peer, the scan
   stops. Once a peer is selected, a failed status request or missing feeder state selects the glass
   even when paper is loaded, with a warning identifying the source.
-  Windows and SANE try the feeder first and turn to the glass only if it reports no paper before
+  Windows, TWAIN and SANE try the feeder first and turn to the glass only if it reports no paper before
   any page arrives. `WindowsJob::acquire` holds the reservation internally. Glass fallback runs only
   while it holds that reservation. If the feeder reports no paper and Windows does not confirm that
-  the feeder job stopped, the glass scan does not start and the scan returns `Busy`.
+  the feeder job stopped, the glass scan does not start and the scan returns `Busy`. TWAIN turns to
+  the glass only after the driver disabled the feeder scan.
   A jam or other fault is the scan's error. `Source::AutoDuplex`, offered when the feeder scans both sides, does the
   same with a two-sided feeder scan. Its resolutions are those both sources take; for a scanner that advertises
   very many resolution ranges, `Capabilities::resolutions_complete` says when that comparison hit its bound.
+- A TWAIN scan gives up when the driver reports no page ready within two minutes, and `cancelled` is checked
+  between pages. A page transfer in progress cannot be interrupted, since TWAIN offers no way to abort it. A caller
+  that needs a hard time bound runs the scan where it can abandon it, such as another process. The scan runs on a
+  thread of its own, which handles the driver's window messages, so the calling thread's own messages stay in its
+  queue. `report` and `cancelled` still run on the calling thread. Read `TwainScan::stop` for retained pages and
+  `ScanError::stop_outcome` for a failed scan, as for Windows: `StopOutcome::Cancelled` means the driver disabled
+  the scan after the stop, and `StopOutcome::Unconfirmed` that it did not, so the scanner may still be running.
 
 Choosing a device, confirming a scan, building a PDF from the pages and every user-visible decision
 stay in each app. Acquisition errors use `ScanError`. Its `message()` gives an English explanation and
