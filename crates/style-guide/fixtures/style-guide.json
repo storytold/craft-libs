@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "name": "Orchard Studio",
+  "theme": "house.thmx",
+  "fontSources": {
+    "major": { "fallback": "sans-serif" }
+  },
+  "styles": {
+    "title": {
+      "font": { "themeRole": "major", "weight": 700 },
+      "color": { "slot": "accent1", "lumMod": 75000, "lumOff": 25000 },
+      "page": { "sizePt": 26 },
+      "slide": { "sizePt": 36 }
+    },
+    "body": {
+      "font": { "themeRole": "minor" },
+      "color": { "slot": "dk1" },
+      "page": { "sizePt": 11 },
+      "slide": { "sizePt": 20 }
+    },
+    "projectLabel": {
+      "color": { "slot": "accent2" },
+      "slide": { "sizePt": 16 }
+    }
+  },
+  "exampleExtension": { "description": "A version 1 reader ignores new optional fields." }
+}
