@@ -111,12 +111,13 @@ pub(crate) fn register_stops(input: &StopsIn<'_>) -> Vec<Stop> {
     if let Some(key) = input.doc_key.filter(|_| input.focusable || part_stops) {
         focus::register_doc(ctx, key, input.id);
     }
-    // A selection part is a press-only stop in no group: neither Tab nor the arrows reach it.
+    // A selection part is a stop in no group, so the arrows never reach it; Tab reaches it only when it is a Tab stop
+    // (`SelectablePart::tab_stop`), else only a press does.
     if input.parts_focus {
         for decl in &input.parts.text.selections {
             let widget = crate::contract::text::selection_id(input.id, decl.part);
-            let stop = Stop::new(input.id, decl.keys()).part(decl.part).root(widget).in_body(input.body).press_only();
-            focus::register_stop(ctx, stop);
+            let stop = Stop::new(input.id, decl.keys()).part(decl.part).root(widget).in_body(input.body);
+            focus::register_stop(ctx, if decl.tab_stop { stop } else { stop.press_only() });
         }
     }
     let mut after_header = Vec::new();

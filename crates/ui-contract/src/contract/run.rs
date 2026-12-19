@@ -444,6 +444,7 @@ fn blank_core<'a>(
         gestures: Default::default(),
         texts: None,
         selections: Vec::new(),
+        tab_selection: None,
         faded: false,
         node: false,
         in_scope: false,
@@ -686,6 +687,8 @@ pub(super) fn paint_ui<'a>(ui: &'a mut Ui, env: &'a Env, core: &'a CxCore<'_>, s
         read_only: core.resolved.read_only,
         size: core.resolved.size,
         selections: &core.selections,
+        ring: core.tab_selection.filter(|_| core.state.flags.contains(crate::style::Flags::FOCUS_VISIBLE)),
+        variant: core.resolved.variant,
         fade: core.fade,
         node: core.node,
         kids: None,
@@ -1352,7 +1355,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
         e.editor(ui, &mut parts.text, keys);
     }
     if !parts.text.selections.is_empty() {
-        super::text::run_selections(e.core(), &parts.text.selections);
+        e.core().tab_selection = super::text::run_selections(e.core(), &parts.text.selections);
         e.core().selections = parts.text.selections.iter().map(|decl| decl.part).collect();
     }
     Some(Box::new(HostStep {

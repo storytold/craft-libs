@@ -829,6 +829,8 @@ pub(crate) fn paint_face<C: Show>(
             read_only: resolved.read_only,
             size: step1.size,
             selections: &[],
+            ring: None,
+            variant: resolved.variant,
             fade: None,
             node: false,
             kids: None,
