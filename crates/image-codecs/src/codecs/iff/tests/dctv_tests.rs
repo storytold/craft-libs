@@ -96,6 +96,57 @@ fn a_near_match_remains_an_ordinary_palette_image() {
     assert_eq!(&image.data()[WIDTH * 3..WIDTH * 3 + 3], &[0, 0, 16]);
 }
 
+// A two-plane screen alternating indices 0 and 2 according to the raw sync bits.
+fn raw_sync_body() -> [u8; 4 * WIDTH / 8] {
+    let mut body = [0; 4 * WIDTH / 8];
+    body[WIDTH / 8..2 * WIDTH / 8].copy_from_slice(&super::dctv::SYNC);
+    body
+}
+
+#[test]
+fn raw_sync_without_a_palette_keeps_the_grey_ramp() {
+    let mut b = ilbm(WIDTH as u16, 2, 2, &[], 0, &raw_sync_body());
+    // Omit CMAP altogether by labelling the empty chunk as padding.
+    let pos = b.windows(4).position(|s| s == b"CMAP").unwrap();
+    b[pos..pos + 4].copy_from_slice(b"JUNK");
+    assert!(!is_iff_dctv(&b));
+    let image = decode(&b).unwrap();
+    assert_eq!(image.dimensions(), (256, 2));
+    for (x, pixel) in image.data().as_chunks::<3>().0.iter().enumerate() {
+        let high = x < WIDTH && super::bit_at(&super::dctv::SYNC, 0, x);
+        assert_eq!(*pixel, [if high { 170 } else { 0 }; 3]);
+    }
+}
+
+#[test]
+fn a_short_palette_must_define_the_entire_control_line() {
+    let body = raw_sync_body();
+    let palette = [[40, 0, 0], [0; 3], [0, 0, 0x10]];
+    let ordinary = ilbm(WIDTH as u16, 2, 2, &palette[..1], 0, &body);
+    let image = decode(&ordinary).unwrap();
+    assert!(!is_iff_dctv(&ordinary));
+    for (x, pixel) in image.data().as_chunks::<3>().0[..WIDTH].iter().enumerate() {
+        assert_eq!(*pixel, if super::bit_at(&super::dctv::SYNC, 0, x) { [0; 3] } else { palette[0] });
+    }
+
+    // The control line now has both its colours, but the picture still lacks pen 3.
+    let signed = ilbm(WIDTH as u16, 2, 2, &palette, 0, &body);
+    assert!(is_iff_dctv(&signed));
+    assert!(matches!(decode(&signed), Err(CodecError::Malformed { .. })));
+}
+
+#[test]
+fn a_missing_colour_cannot_supply_the_zero_bits_of_sync() {
+    let mut body = raw_sync_body();
+    // Swap indices 0 and 2. Treating the missing entry as black would fake a match.
+    for byte in &mut body[WIDTH / 8..2 * WIDTH / 8] {
+        *byte = !*byte;
+    }
+    let b = ilbm(WIDTH as u16, 2, 2, &[[0, 0, 0x10]], 0, &body);
+    assert!(!is_iff_dctv(&b));
+    assert!(decode(&b).is_ok());
+}
+
 #[test]
 fn expanded_picture_obeys_limits_and_incomplete_input_fails() {
     let mut b = picture(3, 1, true, 0);

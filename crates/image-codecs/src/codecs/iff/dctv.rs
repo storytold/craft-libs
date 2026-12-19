@@ -50,7 +50,7 @@ pub(super) struct Signal<'a> {
     row: usize,
     planes: usize,
     pens: [u8; 16],
-    complete: bool,
+    colours: usize,
 }
 
 impl<'a> Signal<'a> {
@@ -59,30 +59,39 @@ impl<'a> Signal<'a> {
             return None;
         }
         let planes = usize::from(h.planes);
-        let palette = cmap.unwrap_or_default();
+        let palette = cmap?.as_chunks::<3>().0;
         let mut pens = [0; 16];
-        for (pen, rgb) in pens.iter_mut().zip(palette.as_chunks::<3>().0) {
+        for (pen, rgb) in pens.iter_mut().zip(palette) {
             // Blue low, red high, blue high and green high feed the adapter.
             *pen = ((rgb[2] & 0x10) >> 1) | ((rgb[0] & 0x80) >> 5) | ((rgb[2] & 0x80) >> 6) | (rgb[1] >> 7);
         }
         let row = h.width.div_ceil(16) as usize * 2;
-        let signal = Self { bitmap, row, planes, pens, complete: palette.len() >= 3 << planes };
-        if signal.control(0) || (!signal.complete && bitmap.get((planes - 1) * row..)?.starts_with(&SYNC)) { Some(signal) } else { None }
+        let signal = Self { bitmap, row, planes, pens, colours: palette.len() };
+        signal.control(0).then_some(signal)
+    }
+
+    fn index(&self, y: usize, x: usize) -> usize {
+        planar_index(self.bitmap, y * self.planes * self.row, self.row, self.planes, x)
     }
 
     fn pen(&self, y: usize, x: usize) -> u8 {
-        self.pens[planar_index(self.bitmap, y * self.planes * self.row, self.row, self.planes, x)]
+        self.pens[self.index(y, x)]
     }
 
     fn control(&self, y: usize) -> bool {
-        (0..SYNC.len() * 8).all(|x| (self.pen(y, x) & 8 != 0) == super::bit_at(&SYNC, 0, x))
+        // Only stored palette colours can establish sync. A missing entry
+        // renders as black in ordinary ILBM, but cannot supply a sync bit.
+        (0..SYNC.len() * 8).all(|x| {
+            let i = self.index(y, x);
+            i < self.colours && (self.pens[i] & 8 != 0) == super::bit_at(&SYNC, 0, x)
+        })
     }
 
     pub(super) fn decode(&self, bytes: &[u8], h: &Header, limits: &Limits) -> Result<Image, CodecError> {
         if h.masking != 0 || !h.width.is_multiple_of(2) {
             return Err(unsupported("DCTV requires unmasked pairs of screen positions"));
         }
-        if !self.complete {
+        if self.colours < 1 << self.planes {
             return Err(bad("incomplete DCTV palette"));
         }
         let fields = if h.height > 1 && self.control(1) { 2 } else { 1 };

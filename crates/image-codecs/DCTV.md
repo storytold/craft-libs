@@ -26,7 +26,10 @@ The adapter, television and capture settings can affect the actual colours.
   four bits of each palette channel take the low blue bit and the high red,
   blue and green bits, in that order. This preserves palette remapping.
 - Look for the complete 256-bit synchronisation pattern on the low blue wire
-  at the start of the top row. An interlaced image has a second control row.
+  at the start of the top row. Every colour used by that pattern must be
+  present in the file's palette. A match in the raw bits alone leaves the
+  image on the ordinary ILBM path, including grayscale when no palette is
+  stored. An interlaced image has a second control row.
   Decode its alternating fields separately. Without interlace, duplicate each
   picture line vertically for display. Check both stored and output dimensions
   against the caller's limits.
