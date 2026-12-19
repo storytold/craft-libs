@@ -1,6 +1,6 @@
 //! A cancellable conversion in a real worker. The worker setting is process-wide and the worker is
 //! a copy of this test program, so there is no test harness: `main` turns the copy into a worker
-//! first, then runs the cases one after another.
+//! first, then runs the cases one after another. It lists itself as one test for nextest.
 
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 mod cases {
@@ -40,10 +40,11 @@ mod cases {
         let start = Instant::now();
         let r = craft_dwg::stall_worker_for_test(&|| stop.get(), &mut |p| {
             seen.borrow_mut().push(p);
-            stop.set(true);
+            // From the worker's own first report on, not from the start of the call.
+            stop.set(p.stage != DecodeStage::Starting);
         });
         assert_eq!(r.unwrap_err(), DecodeError::Cancelled);
-        assert!(start.elapsed() < Duration::from_secs(20), "returned long before the worker's timeout");
+        assert!(start.elapsed() < Duration::from_secs(20), "returned long before the worker's timeout"); // time-bound: allow(a prompt cancel is what is tested: the stalled worker never ends, so the bound is 20 s against a 30-minute timeout)
         assert!(!seen.borrow().is_empty(), "the worker's first report arrived before the cancel");
         let pid = craft_dwg::last_worker_pid_for_test().expect("a worker was started");
         assert!(!running(pid), "worker {pid} is gone");
@@ -54,10 +55,14 @@ mod cases {
     fn a_callback_that_panics_does_not_leave_the_worker_running() {
         let start = Instant::now();
         let panicked = std::panic::catch_unwind(|| {
-            let _ = craft_dwg::stall_worker_for_test(&|| false, &mut |_| panic!("the sink gave up"));
+            let _ = craft_dwg::stall_worker_for_test(&|| false, &mut |p| {
+                if p.stage != DecodeStage::Starting {
+                    panic!("the sink gave up")
+                }
+            });
         });
         assert!(panicked.is_err(), "the panic is not swallowed");
-        assert!(start.elapsed() < Duration::from_secs(20), "it did not wait for the stalled worker");
+        assert!(start.elapsed() < Duration::from_secs(20), "it did not wait for the stalled worker"); // time-bound: allow(the stalled worker never ends: a call that waited for it would end at the 30-minute timeout)
         let pid = craft_dwg::last_worker_pid_for_test().expect("a worker was started");
         assert!(!running(pid), "worker {pid} is gone");
     }
@@ -71,6 +76,7 @@ mod cases {
         let milles: Vec<u16> = reports.iter().filter_map(|p| p.per_mille).collect();
         assert!(milles.windows(2).all(|w| w[0] <= w[1]) && milles.iter().all(|&m| m <= 1000), "{milles:?}");
         assert!(reports.iter().all(|p| (p.stage == DecodeStage::Reading) == p.per_mille.is_some()), "{reports:?}");
+        assert_eq!(reports.first().map(|p| p.stage), Some(DecodeStage::Starting), "the first report is the start: {reports:?}");
         assert_eq!(reports.last().map(|p| p.stage), Some(DecodeStage::Writing), "{reports:?}");
         // What it returns is what the plain call returns.
         assert_eq!((dxf, notes), decode(&dwg, Limits::DEFAULT).expect("decodes"));
@@ -115,6 +121,16 @@ fn main() {
     {
         if let Some(code) = craft_dwg::serve_if_asked() {
             std::process::exit(code);
+        }
+        // nextest lists a custom harness with `--list --format terse` (and again with `--ignored`) and runs
+        // a test as `<name> --exact`; this binary is one test, the cases in order (they share the
+        // process-wide worker setting).
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if args.iter().any(|a| a == "--list") {
+            if !args.iter().any(|a| a == "--ignored") {
+                println!("worker_cancel: test");
+            }
+            return;
         }
         cases::run();
     }

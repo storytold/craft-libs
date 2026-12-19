@@ -424,7 +424,7 @@ fn count_ascii_pairs_checked(bytes: &[u8], mut stop: impl FnMut() -> bool) -> Op
         }
         let Some(value) = lines.next() else { break };
         tags += 1;
-        if code == b"0" && value.trim_ascii() == b"EOF" {
+        if code == b"0" && value.trim_ascii_end() == b"EOF" {
             break;
         }
     }

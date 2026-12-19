@@ -115,3 +115,20 @@ fn a_cancel_during_the_counting_pass_of_a_large_ascii_file_is_seen_before_any_gr
     assert!(matches!(r, Err(CancellableParseError::Cancelled)));
     assert!(!reported.get(), "the second poll came during the first pass over the file");
 }
+
+/// The parser keeps a space before `EOF` in a value, so `" EOF"` is not the end of the file: the total
+/// the progress is told must be the groups the parser reads, not stop at that first pair.
+#[test]
+fn the_progress_total_counts_the_groups_the_parser_reads_past_a_spaced_eof() {
+    let mut text = String::from("0\n EOF\n");
+    text.push_str(&"1\nx\n".repeat(8192));
+    text.push_str("0\nEOF\n");
+    let tags = parse(text.as_bytes()).unwrap().len();
+    assert_eq!(tags, 8194, "the parser reads every pair");
+    let mut reports: Vec<(u64, u64)> = Vec::new();
+    let got = parse_with_cancel(text.as_bytes(), &|| false, &mut |done, total| reports.push((done, total))).unwrap();
+    assert_eq!(got.len(), tags);
+    assert!(reports.iter().all(|&(_, t)| t == tags as u64), "{reports:?}");
+    assert!(reports.len() >= 2, "a report before the end: {reports:?}");
+    assert_eq!(reports.last().copied(), Some((tags as u64, tags as u64)));
+}

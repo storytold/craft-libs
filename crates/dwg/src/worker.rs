@@ -166,9 +166,11 @@ fn unwritten_from(notes: &[String]) -> super::Unwritten {
 /// `cancel` is asked every few milliseconds while the worker runs. When it says stop, the worker
 /// process is killed and the call returns [`DecodeError::Cancelled`]; so it does when `cancel` says
 /// stop on the call's last look, even though the worker had finished, because nobody wants the
-/// drawing then. `progress` gets each stage the worker reaches and, while the DWG's objects are
+/// drawing then. `progress` first gets [`DecodeStage::Starting`], as soon as the worker is running,
+/// and then where the worker is, looked at every few milliseconds and, while the DWG's objects are
 /// decoded, how far it is. It only ever moves forward, and it ends in [`DecodeStage::Writing`] when
-/// the conversion succeeds. Both callbacks run on this thread.
+/// the conversion succeeds. A stage the worker passes between two looks is not reported: the report
+/// is the latest position, not a log of every step. Both callbacks run on this thread.
 ///
 /// Without a worker, and with [`allow_in_process`] called, the conversion runs in this process
 /// and cannot be stopped part-way (the reader has no cancel check): `cancel` is asked before and
@@ -191,7 +193,7 @@ pub fn decode_with_cancel(
         return super::dwg_to_dxf_noted(bytes, limits).map_err(DecodeError::Failed);
     }
     let reply_limit = (limits.max_dxf_bytes as u64).saturating_add(MAX_NOTES_BYTES);
-    let mut watch = Watch { cancel, progress, last: 0 };
+    let mut watch = Watch { cancel, progress, last: None };
     match call_watched(&request(DECODE, limits, ""), bytes, reply_limit, "reading this file", Some(&mut watch)) {
         Some(Ok(reply)) => reply.map_err(DecodeError::Failed),
         Some(Err(Stop::Cancelled)) => Err(DecodeError::Cancelled),
@@ -214,7 +216,7 @@ pub fn decode_with_cancel(
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub fn stall_worker_for_test(cancel: &dyn Fn() -> bool, progress: &mut dyn FnMut(DecodeProgress)) -> Result<(), DecodeError> {
-    let mut watch = Watch { cancel, progress, last: 0 };
+    let mut watch = Watch { cancel, progress, last: None };
     match call_watched(&request(STALL, Limits::DEFAULT, ""), &[], 1024, "testing", Some(&mut watch)) {
         Some(Err(Stop::Cancelled)) => Err(DecodeError::Cancelled),
         Some(Err(Stop::Message(m)) | Ok(Err(m))) => Err(DecodeError::Failed(m)),
@@ -237,15 +239,16 @@ static LAST_PID: AtomicU32 = AtomicU32::new(0);
 struct Watch<'a> {
     cancel: &'a dyn Fn() -> bool,
     progress: &'a mut dyn FnMut(DecodeProgress),
-    /// The last mark sent on, in the form [`mark`] makes.
-    last: u32,
+    /// The last mark sent on, in the form [`mark`] makes; `None` before the first.
+    last: Option<u32>,
 }
 
 impl Watch<'_> {
-    /// Send on what the worker has reported (the packed mark of [`pump_stderr`]) when it is further on.
+    /// Send on what the worker has reported (the packed mark of [`pump_stderr`]) when it is further
+    /// on than the last one sent; the first mark is always sent.
     fn poll(&mut self, packed: u32) {
-        if packed > self.last {
-            self.last = packed;
+        if self.last.is_none_or(|last| packed > last) {
+            self.last = Some(packed);
             (self.progress)(unmark(packed));
         }
     }
@@ -397,9 +400,17 @@ fn call_watched(header: &[u8], payload: &[u8], reply_limit: u64, doing: &str, mu
         let _ = child.wait();
         return Some(Err(Stop::Message("the DWG worker could not start (no pipes); nothing else is affected".to_string())));
     };
-    let furthest = AtomicU32::new(0);
+    // Shared with a thread that is not joined: see below.
+    let furthest = std::sync::Arc::new(AtomicU32::new(0));
     let mut cancelled = false;
     let received = std::thread::scope(|scope| {
+        // First, before any thread is started: a panic (a callback, or a thread that could not be
+        // started) must not leave the worker running, because the scope waits for the threads
+        // below, and they wait for the worker's pipes to close, before the panic goes on.
+        let guard = KillOnUnwind(&mut child);
+        if let Some(w) = watch.as_deref_mut() {
+            w.poll(mark(DecodeStage::Starting, 0));
+        }
         // Written beside the read: a worker that replies before it has read everything, or dies,
         // must block neither side. A failed write shows up as the reply going wrong.
         scope.spawn(move || {
@@ -411,13 +422,13 @@ fn call_watched(header: &[u8], payload: &[u8], reply_limit: u64, doing: &str, mu
             let read = from_child.take(reply_limit).read_to_end(&mut reply);
             let _ = tx.send(read.map(|_| reply));
         });
-        let furthest = &furthest;
-        scope.spawn(move || pump_stderr(from_child_err, furthest));
+        // Not in the scope: a helper process that inherited the worker's standard error and keeps it
+        // open must not hold the call up after the reply or a cancel. The thread ends when the pipe
+        // closes; the call only ever reads the mark. If it cannot start, nothing is reported.
+        let pump = std::sync::Arc::clone(&furthest);
+        let _ = std::thread::Builder::new().name("dwg-worker-stderr".into()).spawn(move || pump_stderr(from_child_err, &pump));
         // A call nobody watches waits the whole time at once; a watched one in short slices, so it
         // sees a cancel soon and passes on what the worker has reported.
-        // A callback that panics must not leave the worker running: the threads above wait for its pipes to
-        // close, and the scope waits for them before the panic goes on.
-        let guard = KillOnUnwind(&mut child);
         let deadline = Instant::now() + TIMEOUT;
         let slice = if watch.is_some() { SLICE } else { TIMEOUT };
         let received = loop {
