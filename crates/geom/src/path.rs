@@ -599,8 +599,14 @@ impl SubPath {
     }
 
     /// Split segment `seg` at parameter `t`, inserting a new anchor. Returns the new anchor index.
+    /// With nothing changed when there is no such segment (as with [`Self::bend_segment`]), so an
+    /// empty or one-anchor subpath never splits; it then returns the anchor count, which is never
+    /// an anchor's index, where a real split always returns less than the new count.
     pub fn insert_anchor(&mut self, seg: usize, t: f64) -> usize {
         let n = self.anchors.len();
+        if seg >= self.segment_count() {
+            return n;
+        }
         let c = self.segment(seg);
         let line = self.segment_is_line(seg);
         let (l, r) = (c.subsegment(0.0..t), c.subsegment(t..1.0));
@@ -1205,6 +1211,32 @@ mod tests {
         let area0 = pd.subpaths[0].area();
         pd.subpaths[0].insert_anchor(1, 0.3);
         assert!((pd.subpaths[0].area() - area0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn insert_anchor_refuses_a_missing_segment_and_changes_nothing() {
+        let a = Point::new(0.0, 0.0);
+        let b = Point::new(4.0, 0.0);
+        let cases = [
+            (SubPath::new(vec![], false), 0),
+            (SubPath::new(vec![], true), 0),
+            (SubPath::polyline(&[a], false), 0),
+            (SubPath::polyline(&[a], true), 0),
+            (SubPath::polyline(&[a, b], false), 1),
+            (SubPath::polyline(&[a, b], false), usize::MAX),
+            (SubPath::polyline(&[a, b], true), 2),
+        ];
+        for (sp, seg) in cases {
+            let mut after = sp.clone();
+            let i = after.insert_anchor(seg, 0.5);
+            assert!(i >= after.anchors.len(), "{sp:?} segment {seg} gave anchor {i}");
+            assert_eq!(after, sp, "a refused insert leaves the subpath as it was");
+        }
+        // The last segment of a closed subpath still splits, and the new anchor lands at the end.
+        let mut closed = SubPath::polyline(&[a, b, Point::new(4.0, 4.0)], true);
+        let i = closed.insert_anchor(2, 0.5);
+        assert!(i < closed.anchors.len());
+        assert_eq!(closed.anchors.len(), 4);
     }
 
     #[test]
