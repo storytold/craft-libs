@@ -25,7 +25,7 @@ pub fn is_iff_hame(bytes: &[u8]) -> bool {
     let cmap = chunks(bytes).find(|c| &c.id == b"CMAP").map(|c| c.data);
     let stride = (h.width as usize).div_ceil(16) * 2;
     let mut first = vec![0; 4 * stride]; // BMHD width is u16, at most 32 KiB.
-    read_rows(body.data, h.compression, stride, &mut first).is_ok() && Screen::recognize(&h, cmap, &first).is_some()
+    read_rows(body.data, h.compression, stride, &mut first).is_ok() && Screen::recognize(bytes, &h, cmap, &first).is_some()
 }
 
 fn candidate(h: &Header) -> bool {
@@ -40,7 +40,7 @@ pub(super) struct Screen {
 }
 
 impl Screen {
-    pub(super) fn recognize(h: &Header, cmap: Option<&[u8]>, stored: &[u8]) -> Option<Self> {
+    pub(super) fn recognize(bytes: &[u8], h: &Header, cmap: Option<&[u8]>, stored: &[u8]) -> Option<Self> {
         if !candidate(h) {
             return None;
         }
@@ -53,7 +53,17 @@ impl Screen {
             seen |= 1 << *dst;
         }
         let screen = Self { signals, stride: (h.width as usize).div_ceil(16) * 2 };
-        (seen == u16::MAX && screen.marker(stored).is_some()).then_some(screen)
+        if seen != u16::MAX || screen.marker(stored).is_none() {
+            return None;
+        }
+        // An absent CAMG can still describe a single palette line. An explicit
+        // low-resolution, HAM or EHB mode rules out a HAM-E screen.
+        if let Some(camg) = chunks(bytes).find(|c| &c.id == b"CAMG")
+            && be32(camg.data, 0)? & (0x8000 | 0x800 | 0x80) != 0x8000
+        {
+            return None;
+        }
+        Some(screen)
     }
 
     fn byte(&self, row: &[u8], x: usize) -> u8 {

@@ -97,6 +97,21 @@ fn a_marker_alone_cannot_displace_an_ordinary_bitmap() {
 }
 
 #[test]
+fn an_explicit_low_resolution_viewport_keeps_the_original_bitmap() {
+    for compressed in [false, true] {
+        let mut b = screen(&[control(0x14, 0), vec![1]], false, compressed);
+        let mode = b.windows(4).position(|id| id == b"CAMG").unwrap() + 8;
+        for flags in [0u32, 4] {
+            b[mode..mode + 4].copy_from_slice(&flags.to_be_bytes());
+            let image = crate::decode(&b).unwrap();
+            assert!(!crate::is_iff_hame(&b));
+            assert_eq!(image.dimensions(), (402, 2));
+            assert_eq!(&image.data()[..6], &[224, 0, 224, 0, 0, 224]);
+        }
+    }
+}
+
+#[test]
 fn paired_palettes_can_colour_an_odd_number_of_picture_lines() {
     let b = screen(&[control(0x14, 0), control(0x14, 20), vec![1], vec![1], vec![1]], true, false);
     let image = crate::decode(&b).unwrap();

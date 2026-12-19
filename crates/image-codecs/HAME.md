@@ -53,6 +53,7 @@ in a 24-plane bitmap. It cannot recreate a HAM-E screen.
 One HAM-E palette line needs 16 positions for the trigger and 384 for
 the colors. Even a matching trigger leaves a narrower bitmap, an odd
 width, a mask plane or a transparent color on the ordinary ILBM path.
+An explicit low-resolution viewport also keeps the original bitmap.
 This applies to both stored and ByteRun1-compressed rows.
 
 Multiple control lines require a high-resolution CAMG viewport to
