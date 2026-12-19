@@ -265,7 +265,7 @@ pub fn verify_hashed(
 
 /// The RSA key of `key`: [`Fault::Weak`] under [`MIN_RSA_BITS`], [`Fault::Unknown`] past what
 /// the library takes (8192 bits) or when it can't be read.
-fn rsa_key(key: &SubjectPublicKeyInfoOwned) -> Result<rsa::RsaPublicKey, Fault> {
+fn rsa_key(key: &SubjectPublicKeyInfoOwned) -> Result<rsa::PublicKey, Fault> {
     let bits = key.subject_public_key.as_bytes().ok_or(Fault::Unknown)?;
     let pkcs1 = pkcs1::RsaPublicKey::<der::asn1::UintRef<'_>>::from_der(bits).map_err(|_| Fault::Unknown)?;
     let bits = modulus_bits(pkcs1.modulus.as_bytes());
@@ -275,7 +275,7 @@ fn rsa_key(key: &SubjectPublicKeyInfoOwned) -> Result<rsa::RsaPublicKey, Fault> 
     if bits > MAX_RSA_BITS {
         return Err(Fault::Unknown);
     }
-    rsa::RsaPublicKey::new(
+    rsa::PublicKey::new(
         rsa::BoxedUint::from_be_slice_vartime(pkcs1.modulus.as_bytes()),
         rsa::BoxedUint::from_be_slice_vartime(pkcs1.public_exponent.as_bytes()),
     )
