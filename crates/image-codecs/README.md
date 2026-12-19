@@ -7,6 +7,15 @@ It builds for `wasm32-unknown-unknown` and does no filesystem I/O: decoders take
 encoders return `Vec<u8>`. `read_bounded(reader, max_bytes)` reads a caller's file or stream into
 bytes for them and fails with `ErrorKind::FileTooLarge` when the input is longer than `max_bytes`.
 
+`glowicons::decode` reads indexed Amiga ColorIcon (GlowIcons) images from the
+trailing IFF ICON form in a Workbench .info file. It returns the normal and
+optional selected image with palette, indices and transparency. It skips
+earlier representations and refuses OS4 ARGB data. `glowicons::encode_project`
+creates a fresh project icon from one or two RGBA8 images, up to 256 × 256
+and 256 colors per state. It requires binary alpha and at most one hidden
+RGB color per state. It writes approximate two-plane classic fallbacks
+and no tool settings. It never quantizes the enhanced artwork.
+
 It follows the "Avoiding GIMP's hole" rules in `docs/architecture.md` §1.1:
 
 * **Symmetric.** Every format we write, we can also read. The only exceptions are listed in
