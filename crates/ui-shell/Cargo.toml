@@ -63,6 +63,8 @@ craft-platform = { workspace = true, features = ["apple-events"] }
 [dev-dependencies]
 craft-ui-shell = { path = ".", features = ["suite", "app"] }
 eframe = { version = "0.37", default-features = false }
+# The root listing's integration test names a winit window.
+winit = { version = "0.30", default-features = false }
 craft-behavior = { workspace = true }
 craft-host = { workspace = true }
 craft-theme = { workspace = true }
