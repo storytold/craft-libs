@@ -4,6 +4,18 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-ui-contract: a live room in a memoized view
+
+- `contract::LiveRoom` lets a memoized view leave a room in its flow for content that changes in nearly every pass,
+  such as a status bar's frame-time readout. The view calls `LiveRoom::reserve(ui, content)` where the content would
+  stand, and the code around the view calls `LiveRoom::show(ui, content)` after it. The view then replays while only the
+  content changes, and the content runs on its own in every pass.
+- The content shows at the room's place in the env the view had there. Its AccessKit nodes go under the node of the
+  `Ui` that reserved the room, and its focus stops go where the room stands among the view's stops.
+- The room takes the size the content took in its last run. Before the content ran, `reserve` measures it, so the first
+  frame that shows the room runs no extra pass. When a run of the content takes another size, the frame
+  gets a discard pass and the view runs in it at the new size.
+
 ### craft-stencilcraft-format, craft-stencilcraft-document: the newest format version is written only when the content needs it
 
 - New `NEWEST_FORMAT_VERSION` (3). The readers (`File::read`, `read_from`, `read_typed`, `read_typed_from`) now
@@ -850,6 +862,13 @@ even when the embedding binary disables defaults.
   (their formats can't carry one). Of the apps, only EffectCraft builds one, in `crates/media/src/craft_source.rs`
   and `crates/media/src/craft_source/raw_avi.rs`. FilmCraft and craft-libs' `timeline` crate have
   `VideoStreamInfo` types of their own.
+
+### craft-material-source: the ambientCG material catalog (new crate)
+
+- A read-only client for ambientCG's CC0 materials: `Client::search`, `lookup`, `preview` and `download`,
+  with bounded pages, previews, archives and redirects. The app supplies a `Transport`, or uses the `Https`
+  one behind the `net` feature. A request that fails after its cancel flag is set returns
+  `Error::Cancelled` (storytold/vectorcraft#2561).
 
 ### craft-publish: YouTube uploads and Google sign-in (new crate)
 
