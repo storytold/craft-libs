@@ -933,6 +933,14 @@ impl<'r> Builder<'r> {
         if e.kind != ElKind::Inline {
             self.flush();
         }
+        // The head group ends with its thead, however the thead closes (an ancestor's end
+        // tag pops it too).
+        if e.name == "thead"
+            && self.stack.iter().rfind(|element| element.name == "table").is_some_and(|element| element.kind == ElKind::Table)
+            && let Some(table) = self.tables.last_mut()
+        {
+            table.finish_row_group();
+        }
         match e.kind {
             ElKind::Cell => {
                 self.flush();

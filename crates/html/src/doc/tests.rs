@@ -2787,6 +2787,10 @@ fn the_thead_decides_which_rows_repeat() {
     // Only the first thead is the table's header group, and only rows at its top repeat.
     assert_eq!(repeats("<table><thead><tr><td>a</thead><thead><tr><td>b</thead><tbody><tr><td>c</tbody></table>"), [true, false, false]);
     assert_eq!(repeats("<table><tbody><tr><td>a</tbody><thead><tr><td>b</thead></table>"), [false, false]);
+    // The head group ends when its thead closes, however it closes.
+    assert_eq!(repeats("<table><thead><tr><td>a<tbody><tr><td>b</table>"), [true, false]);
+    let popped = "<table><div><thead><tr><td>a</td></tr></div><tr><td>b</td></tr></table>";
+    assert_eq!(repeats(popped), [true, false], "{popped}");
     // A table without row groups of its own still goes by its header cells.
     assert_eq!(repeats("<table><tr><th>a<th>b<tr><td>c<td>d</table>"), [true, false]);
 
