@@ -863,6 +863,13 @@ even when the embedding binary disables defaults.
   and `crates/media/src/craft_source/raw_avi.rs`. FilmCraft and craft-libs' `timeline` crate have
   `VideoStreamInfo` types of their own.
 
+### craft-material-source: the ambientCG material catalog (new crate)
+
+- A read-only client for ambientCG's CC0 materials: `Client::search`, `lookup`, `preview` and `download`,
+  with bounded pages, previews, archives and redirects. The app supplies a `Transport`, or uses the `Https`
+  one behind the `net` feature. A request that fails after its cancel flag is set returns
+  `Error::Cancelled` (storytold/vectorcraft#2561).
+
 ### craft-publish: YouTube uploads and Google sign-in (new crate)
 
 - FilmCraft's publishing crate, moved here: `youtube` (`videos.insert` over the resumable upload
