@@ -374,6 +374,14 @@ impl State {
         share.modal = self.modal;
         if self.gesture.owner == Some(owner) {
             self.claim.give(share);
+            if self.last_share.is_none()
+                && let Some((_, _, scroll, zoom_lines)) = self.left_share.filter(|(left, ..)| *left == owner)
+            {
+                // The gesture begins in a share with the motion of one that ended earlier in the pass, so it gathers both.
+                self.last_share = self.left_share.take();
+                self.gathered += scroll;
+                self.zoom_gathered += zoom_lines;
+            }
             if let Some((_, _, scroll, zoom_lines)) = self.last_share.as_mut().filter(|(shared, ..)| *shared == owner) {
                 // The share of the pass's second turn is one with the first's, and so is the claim of both.
                 *scroll += share.scroll;
@@ -487,7 +495,7 @@ impl State {
         }
         let running = self.gesture.runs(now);
         let running_owner = self.gesture.owner.filter(|_| running);
-        let held_mods = if running { turn.passed } else { turn.held };
+        let released = self.by_press && running_owner.is_some() && turn.captured != running_owner;
         let swipe = self.open_gesture(source, now);
         let continuing = running_owner.or(swipe);
         // A focused field can delegate vertical motion to the scroll target inside it.
@@ -505,10 +513,18 @@ impl State {
             self.recipients.clear();
         }
         // A running gesture the split hands to another owner starts its claims again: the new owner claimed none.
-        if previous_owner.is_some() && self.gesture.owner != previous_owner {
+        let handed = previous_owner.is_some() && self.gesture.owner != previous_owner;
+        if handed {
             self.clear_claim(Claim::default());
         }
-        self.held = either(self.held, either(mods, held_mods));
+        // A value control keeps the gesture of its press until the split: what follows the release elsewhere begins anew.
+        let anew = handed && released;
+        if anew {
+            self.serial = self.serial.wrapping_add(1);
+            (self.gathered, self.zoom_gathered, self.moved, self.held) = (Vec2::ZERO, Vec2::ZERO, false, Mods::NONE);
+            self.modal = now - self.modal_last < GESTURE_GAP;
+        }
+        self.held = either(self.held, either(mods, if running && !anew { turn.passed } else { turn.held }));
         self.device_ended = None;
         // The device's lines and pages become points of each taker: the notch is the scroll owner's to choose.
         for (split_owner, mut share) in shares {
@@ -537,6 +553,9 @@ impl State {
             }
             self.give(owner, share, first, left);
         }
+        if anew {
+            self.recipients.retain(|(owner, _)| Some(*owner) != previous_owner);
+        }
         if turn.device_end {
             let (gathered, zoom_gathered, moved, held, modal, claim) =
                 (self.gathered, self.zoom_gathered, self.moved, self.held, self.modal, self.claim);
@@ -545,8 +564,8 @@ impl State {
     }
 
     /// Hands `owner` its `share` of a turn. With a share of an earlier turn of the pass (one of those from `first` on) the
-    /// two are one, except the end a value control hears as it loses its gesture (`left`): the control reads no motion
-    /// in an `End` share, so that end waits for the next pass.
+    /// two are one, except the end a value control hears after a step, the device's or the one it hears as it loses its
+    /// gesture (`left`): the control reads no motion in an `End` share, so that end waits for the next pass.
     fn give(&mut self, owner: Id, share: Wheel, first: usize, left: bool) {
         // An `End` or `Cancel` share without motion uses its recipient's stand-in for modal marks.
         let recipient = self
@@ -555,8 +574,9 @@ impl State {
             .map_or(owner, |(_, inside)| inside);
         let (owns, notch) = (self.gesture.owner == Some(owner), self.notch(owner));
         let value = self.last.iter().any(|taker| taker.owner == owner && taker.value);
+        let ends = value && still(&share) && matches!(share.phase, WheelPhase::End | WheelPhase::Cancel);
         match self.shares[first..].iter_mut().find(|(id, _)| *id == owner) {
-            Some(_) if left => {
+            Some((_, earlier)) if left || (ends && !still(earlier)) => {
                 self.late_end = Some((owner, share));
                 return;
             }
@@ -650,6 +670,8 @@ fn scroll_owner_inside(takers: &[WheelTaker<Id>], owner: Id, at: Pos2, dy: f32) 
 /// The wheel, pinch, rotation and touch input of a pass that is split at once: all of it, or what came on one side of
 /// the release that ends a held press.
 struct Turn {
+    /// The side of the release it came on, or the whole pass.
+    side: WheelSide,
     /// The component whose held press takes it, wherever the pointer is.
     captured: Option<Id>,
     read: input::WheelRead,
@@ -735,14 +757,15 @@ fn turns(ctx: &Context, frame: &PointerFrame) -> SmallVec<[Turn; 2]> {
             .touch_fingers(touch_fingers);
         let device_end = wheel_in.is_some() && matches!(read.phase, WheelPhase::End | WheelPhase::Cancel);
         let held = input::pass_held_mods(ctx, HeldSpan::FromWheel(side));
-        Turn { captured, read, share, device_end, held, passed: input::pass_held_mods(ctx, HeldSpan::Pass(side)) }
+        Turn { side, captured, read, share, device_end, held, passed: input::pass_held_mods(ctx, HeldSpan::Pass(side)) }
     };
     let whole = |captured| turn(WheelSide::Whole, captured, frame.multi_touch);
     let captured = pointer::primary_press_owner(ctx).filter(|_| !crate::runtime::drag::running(ctx));
     match captured.and_then(|_| input::wheel_around_release(ctx)) {
         // The fingers' motion is the whole pass's: the press, held as they moved, keeps it.
         Some((true, true)) => smallvec![turn(WheelSide::BeforeRelease, captured, frame.multi_touch), turn(WheelSide::AfterRelease, None, None)],
-        Some((false, _)) => smallvec![whole(None)],
+        Some((false, true)) => smallvec![turn(WheelSide::AfterRelease, None, frame.multi_touch)],
+        Some((false, false)) => smallvec![whole(None)],
         _ => smallvec![whole(captured)],
     }
 }
@@ -845,7 +868,9 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
     let under = hover.filter(|_| wheel_like).and_then(|at| crate::runtime::overlay::layer_under(ctx, at));
     let turns = frame.as_ref().filter(|_| wheel_like).map(|frame| turns(ctx, frame)).unwrap_or_default();
     // The modifiers the gesture running as the pass starts was held with: those up to the release that splits the pass.
-    let pass_mods = turns.first().map_or_else(|| input::pass_held_mods(ctx, HeldSpan::Pass(WheelSide::Whole)), |turn| turn.passed);
+    let divided = turns.first().is_some_and(|turn| turn.side != WheelSide::Whole);
+    let running_side = if divided { WheelSide::BeforeRelease } else { WheelSide::Whole };
+    let pass_mods = input::pass_held_mods(ctx, HeldSpan::Pass(running_side));
     let held_by_modal = blocked || modal_family.is_some();
     let over = hover.filter(|_| !blocked).map(|at| Over { at, now, focused, field_by_pointer, by_position, app_field, modal_family, under });
     let wake = PerViewport::<State>::with(ctx, viewport, |state| {
