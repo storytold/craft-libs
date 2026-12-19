@@ -9,7 +9,7 @@ use craft_ui::canvas_controls::CanvasControlWords;
 use craft_ui::canvas_controls::brush::{
     BrushCursor, BrushCursorOptions, BrushDimensions, BrushLevel, BrushResize, BrushResizeOptions, BrushTip, PaintingCursor, ResizeAxes, ResizeChords,
 };
-use craft_ui::primitives::{Draw, PaintShape};
+use craft_ui::primitives::Draw;
 use egui::Pos2;
 
 use super::{BrushSizes, EditPhase, SelectMaskTool, SelectMaskToolOptions};
@@ -149,64 +149,6 @@ impl SelectMaskCanvas {
             self.polygon = None;
         }
     }
-}
-
-/// A piece of the brush stroke painted on the canvas: a line of the brush's width, or a filled shape.
-#[derive(Clone, Debug)]
-enum TrailPiece {
-    Line(Vec<Pos2>),
-    Fill(PaintShape),
-}
-
-/// The pieces that paint the brush stroke through `points` (screen points) at `radius`, in a layer whose edges
-/// feather over `feather` points: the area a disc swept along the path covers, as the stroke the edit paints does
-/// (#26233: a disc at each sample left gaps where the pointer moved fast).
-///
-/// The path is one line, not a band per segment beside a disc per sample: the trail's ink is translucent, so pieces
-/// that overlap at a sample would show it as a darker dot. Half discs past the two ends round them off without
-/// covering the line. A line narrower than the feather fades out and gets no caps from egui, so it reaches a radius
-/// past its ends instead, where a full-strength cap would show as a dot. Repeated and non-finite samples are skipped;
-/// a stroke with no length is a disc.
-fn trail_pieces(points: &[Pos2], radius: f32, feather: f32) -> Vec<TrailPiece> {
-    let mut path: Vec<Pos2> = Vec::with_capacity(points.len());
-    for &at in points {
-        if at.x.is_finite() && at.y.is_finite() && path.last() != Some(&at) {
-            path.push(at);
-        }
-    }
-    let (Some(&first), Some(&second), Some(&last), Some(&before_last)) = (path.first(), path.get(1), path.last(), path.iter().nth_back(1)) else {
-        return path.first().map(|at| vec![TrailPiece::Fill(PaintShape::Circle(*at, radius))]).unwrap_or_default();
-    };
-    let (back, ahead) = ((first - second).normalized(), (last - before_last).normalized());
-    if 2.0 * radius < feather {
-        if let Some(start) = path.first_mut() {
-            *start += back * radius;
-        }
-        if let Some(end) = path.last_mut() {
-            *end += ahead * radius;
-        }
-        return vec![TrailPiece::Line(path)];
-    }
-    vec![TrailPiece::Line(path), TrailPiece::Fill(end_cap(first, back, radius, feather)), TrailPiece::Fill(end_cap(last, ahead, radius, feather))]
-}
-
-/// The half disc of `radius` around `centre` on the side `outward` points to, which rounds off a line's end. Its flat
-/// edge sits half a `feather` outward: egui fades the line's end out over one feather past it and the fill fades in
-/// over half a feather each side of its edge, so the two fades meet instead of overlapping into a darker seam.
-fn end_cap(centre: Pos2, outward: egui::Vec2, radius: f32, feather: f32) -> PaintShape {
-    let across = outward.rot90();
-    let from = (0.5 * feather / radius).clamp(0.0, 1.0).asin();
-    let arc = std::f32::consts::PI - 2.0 * from;
-    // Enough corners that the arc strays from the circle by at most a quarter point.
-    let corners = (std::f32::consts::PI / (1.0 - 0.25 / radius.max(0.25)).acos()).ceil().clamp(4.0, 128.0) as usize;
-    PaintShape::Polygon(
-        (0..=corners)
-            .map(|i| {
-                let angle = from + arc * i as f32 / corners as f32;
-                centre + (outward * angle.sin() + across * angle.cos()) * radius
-            })
-            .collect(),
-    )
 }
 
 /// An edit or a Refine Edge Brush stroke, built from a gesture.
@@ -572,14 +514,7 @@ impl CanvasTool for SelectMaskCanvasTool<'_> {
         let screen = |points: &[Point]| points.iter().map(|p| view.to_screen(*p)).collect::<Vec<Pos2>>();
         let stroke = |tool: SelectMaskTool, points: &[Point]| {
             let radius = (self.options.sizes.get(tool) / 2.0 * view.zoom) as f32;
-            // A line, not a filled polygon: egui fades a line thinner than its feather (a small brush zoomed out)
-            // instead of turning its edges inside out.
-            for piece in trail_pieces(&screen(points), radius, draw.feather_reach()) {
-                match piece {
-                    TrailPiece::Line(path) => draw.stroke_path(path, craft_ui::primitives::DataWidth::points(2.0 * radius), ink),
-                    TrailPiece::Fill(shape) => draw.fill(&shape, ink),
-                }
-            }
+            draw.fill_swept_disc(&screen(points), radius, ink);
         };
         // The released stroke stays until the preview shows it.
         if canvas.gesture.is_none()
@@ -621,103 +556,5 @@ impl CanvasTool for SelectMaskCanvasTool<'_> {
             SelectMaskTool::Hand => ToolPath::Command("the scroll keys and the scroll bars"),
             SelectMaskTool::Zoom => ToolPath::Command("the Zoom In, Zoom Out and Fit commands"),
         }
-    }
-}
-
-#[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    use craft_ui::testing::trial;
-
-    /// How many of `pieces` paint `at`, with a line `radius` wide on each side of its segments and cut square at their
-    /// ends.
-    fn layers(pieces: &[TrailPiece], radius: f32, at: Pos2) -> usize {
-        let covers = |piece: &TrailPiece| match piece {
-            TrailPiece::Line(path) => path.windows(2).any(|pair| {
-                let (a, along) = (pair[0], pair[1] - pair[0]);
-                let t = (at - a).dot(along) / along.length_sq();
-                (0.0..=1.0).contains(&t) && (at - (a + along * t)).length() <= radius
-            }),
-            TrailPiece::Fill(PaintShape::Circle(centre, r)) => (at - *centre).length() <= *r,
-            // A convex polygon: `at` lies on the same side of every edge.
-            TrailPiece::Fill(PaintShape::Polygon(ring)) => {
-                let sides: Vec<f32> = (0..ring.len())
-                    .map(|i| {
-                        let (edge, to) = (ring[(i + 1) % ring.len()] - ring[i], at - ring[i]);
-                        edge.x * to.y - edge.y * to.x
-                    })
-                    .collect();
-                sides.iter().all(|s| *s >= 0.0) || sides.iter().all(|s| *s <= 0.0)
-            }
-            TrailPiece::Fill(_) => false,
-        };
-        pieces.iter().filter(|piece| covers(piece)).count()
-    }
-
-    #[trial]
-    fn a_fast_stroke_leaves_no_gap_between_distant_samples() {
-        // Two pointer samples far apart, as a quick drag gives: every point along the line between them is painted.
-        let (a, b, radius) = (Pos2::new(10.0, 20.0), Pos2::new(250.0, 140.0), 6.0);
-        let pieces = trail_pieces(&[a, b], radius, 1.0);
-        for i in 0..=100 {
-            let at = a + (b - a) * (i as f32 / 100.0);
-            assert!(layers(&pieces, radius, at) > 0, "unpainted gap at {at:?}");
-        }
-        // The stroke is no wider than the brush: a point beyond the radius beside the line stays clear.
-        let normal = (b - a).normalized().rot90();
-        let beside = a + (b - a) * 0.5 + normal * (radius * 1.5);
-        assert_eq!(layers(&pieces, radius, beside), 0, "painted beyond the brush");
-    }
-
-    #[trial]
-    fn no_point_of_a_stroke_is_painted_twice() {
-        // The ink is translucent: a sample under two pieces would show as a darker dot on the stroke.
-        let (points, radius) = ([Pos2::new(10.0, 10.0), Pos2::new(110.0, 10.0), Pos2::new(200.0, 60.0), Pos2::new(260.0, 40.0)], 8.0);
-        let pieces = trail_pieces(&points, radius, 1.0);
-        for at in points {
-            assert_eq!(layers(&pieces, radius, at), 1, "sample {at:?}");
-        }
-        for x in 0..280 {
-            for y in 0..80 {
-                let at = Pos2::new(x as f32, y as f32);
-                assert!(layers(&pieces, radius, at) <= 1, "{at:?} painted twice");
-            }
-        }
-    }
-
-    #[trial]
-    fn a_stroke_ends_round_at_the_brush_radius() {
-        let (a, b, radius) = (Pos2::new(10.0, 10.0), Pos2::new(60.0, 10.0), 8.0);
-        let pieces = trail_pieces(&[a, b], radius, 1.0);
-        for (end, outward) in [(a, egui::vec2(-1.0, 0.0)), (b, egui::vec2(1.0, 0.0))] {
-            let across = outward.rot90();
-            assert_eq!(layers(&pieces, radius, end + outward * (0.9 * radius)), 1, "short of the radius past {end:?}");
-            assert_eq!(layers(&pieces, radius, end + outward * (1.1 * radius)), 0, "beyond the radius past {end:?}");
-            // Round, not square: the corner of a square end lies outside the brush.
-            assert_eq!(layers(&pieces, radius, end + (outward + across) * (0.68 * radius)), 1);
-            assert_eq!(layers(&pieces, radius, end + (outward + across) * (0.75 * radius)), 0);
-        }
-    }
-
-    #[trial]
-    fn a_stroke_thinner_than_the_feather_reaches_past_its_ends_without_caps() {
-        let (a, b, radius) = (Pos2::new(10.0, 10.0), Pos2::new(30.0, 10.0), 0.1);
-        let pieces = trail_pieces(&[a, b], radius, 1.0);
-        // The line alone: a cap at full strength would show as a dot on the faded line.
-        assert!(matches!(pieces.as_slice(), [TrailPiece::Line(_)]), "{pieces:?}");
-        // Inside the end discs, beyond the samples; not beyond the discs.
-        assert!(layers(&pieces, radius, Pos2::new(9.95, 10.0)) == 1 && layers(&pieces, radius, Pos2::new(30.05, 10.0)) == 1);
-        assert!(layers(&pieces, radius, Pos2::new(9.8, 10.0)) == 0 && layers(&pieces, radius, Pos2::new(30.2, 10.0)) == 0);
-    }
-
-    #[trial]
-    fn repeated_samples_add_no_segment() {
-        let at = Pos2::new(5.0, 5.0);
-        assert!(
-            matches!(trail_pieces(&[at, at], 4.0, 1.0).as_slice(), [TrailPiece::Fill(PaintShape::Circle(..))]),
-            "a stroke with no length is a disc"
-        );
-        let pieces = trail_pieces(&[at, at, at + egui::vec2(3.0, 0.0)], 4.0, 1.0);
-        assert!(matches!(pieces.first(), Some(TrailPiece::Line(path)) if path.len() == 2), "{pieces:?}");
     }
 }
