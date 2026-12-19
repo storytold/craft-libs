@@ -772,8 +772,17 @@ let au: Vec<u8> = file.read_unit(&bytes, v, 0)?; // the first access unit
 - **Transport streams**: 188-byte packets, 192-byte BDAV packets (sync byte after a 4-byte
   arrival timestamp) and 204-byte packets; the packet size is sniffed from five consecutive sync
   bytes. Lost sync resynchronises on the next aligned run. PSI sections are reassembled across
-  packets and checked with the MPEG CRC-32; the first program of the PAT is demuxed. Continuity
-  counter errors, CRC errors and resyncs are reported as warnings.
+  packets and checked with the MPEG CRC-32. Continuity counter errors, CRC errors and resyncs are
+  reported as warnings.
+- **Program of a transport stream** (`File::program`): the first one, in the order the PAT lists
+  them, whose PMT and video or audio packets (not scrambled) are in the file. A recorder that stores one program of
+  a multiplex often keeps the multiplex's PAT, so the programs listed before it may be missing; the
+  programs a later PAT adds come after those of the PATs before it. An earlier program is taken
+  however late it begins. A packet counts for the programs whose PMT lists its PID at that point of
+  the file, so a PID that a later PMT leaves out no longer does. When no program has video or audio
+  packets, it is the first one with a PMT; without any PMT there are no streams, and a warning says
+  so. A program taken after an earlier one's PMT was seen is read from its first video or audio
+  packet on, any other from its PMT on.
 - **Program streams**: MPEG-2 and MPEG-1 packs, system headers, the program stream map (stream
   types for elementary stream ids), padding, private stream 2 (DVD navigation) skipped, private
   stream 1 split by sub-stream id. Garbage resynchronises on the next pack or PES start code,
@@ -828,7 +837,8 @@ and `pcm`.
 Limits, each with a test: 2²³ access units per stream (the rest are not indexed, with a warning),
 128 MiB per unit read (`MAX_UNIT_BYTES`), a PES header given up after 1024 bytes, 16 stuffing bytes
 in an MPEG-1 packet header, a pack header sniffed behind at most 64 zero bytes, and E-AC-3 frames of
-at least 8 bytes.
+at least 8 bytes. While an earlier program of the PAT may still begin, the programs with a PMT and
+their streams are remembered up to 8192 together, the first ones in the PAT's order.
 
 ### Specifications
 
@@ -846,8 +856,8 @@ at least 8 bytes.
 
 ### Gaps
 
-- One program per TS (the first in the PAT); no program switching, no section-based
-  metadata (SDT / EIT), no scrambled streams.
+- One program per TS, chosen as above; the others' streams are not listed. No program switching, no
+  section-based metadata (SDT / EIT), no scrambled streams.
 - H.264 / HEVC access units follow PES packets: streams that put several pictures in one PES
   packet (rare in practice; not seen in broadcast, AVCHD or FFmpeg output) would be indexed as
   one unit.
