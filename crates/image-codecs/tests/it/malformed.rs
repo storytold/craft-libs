@@ -29,6 +29,11 @@ fn samples() -> Vec<(Format, Vec<u8>)> {
         v.push((Format::Heif, bytes));
     }
     // Extra variants: interlaced PNG, ASCII PNM, CMYK JPEG.
+    // The writer produces deep ILBM, so its round trips never enter EHB's indexed path.
+    #[cfg(feature = "iff")]
+    for bytes in [&include_bytes!("../fixtures/iff-ehb/ehb-stored.iff")[..], &include_bytes!("../fixtures/iff-ehb/ehb-mask.iff")[..]] {
+        v.push((Format::Iff, bytes.to_vec()));
+    }
     let img = synth(19, 13, ChannelLayout::Rgb, SampleType::U8, 1, 0.3);
     v.push((Format::Png, encode(&img, Format::Png, &EncodeOptions { png_interlaced: true, ..Default::default() }).unwrap()));
     v.push((Format::Pnm, b"P3\n2 2\n255\n0 1 2 3 4 5 6 7 8 9 10 11\n".to_vec()));
