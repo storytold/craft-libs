@@ -3021,10 +3021,17 @@ fn run_spread_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, fits: Option<Vec2>, mut
 
 /// The line of a `TopRow` given the room `room`: as tall as the room, its centre at the room's middle, settled from the
 /// start, so a child that fills its line fills the room and one-line children sit on its middle. `None` while the room
-/// has no height to give (a body measured for its content).
-fn room_line(body: Id, room: Rect) -> Option<RowLine> {
+/// has no height to give (a body measured for its content) and in a body that scrolls along y (`unbounded`), whose
+/// room is the scroll extent, not a view: there the children start at the top.
+fn room_line(body: Id, room: Rect, unbounded: bool) -> Option<RowLine> {
     let height = room.height();
-    (height.is_finite() && height > 0.0).then_some(RowLine { body, centre: Some(height / 2.0), height: Some(height), settled: true, places: true })
+    (!unbounded && height.is_finite() && height > 0.0).then_some(RowLine {
+        body,
+        centre: Some(height / 2.0),
+        height: Some(height),
+        settled: true,
+        places: true,
+    })
 }
 
 /// An unwrapped `Row` placed from its start, whose children share and shrink to its room. A `TopRow` (`top`) stands its
@@ -3033,7 +3040,7 @@ fn run_start_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, top: bool, mut body: imp
     let ctx = ui.ctx().clone();
     let RowIn { id, shared, sizing, rtl, .. } = *at;
     let room = ui.available_rect_before_wrap();
-    let line = if top { room_line(id, room) } else { Some(on_line(id, row_line(&ctx, sizing, id, shared), shared)) };
+    let line = if top { room_line(id, room, env.unbounded.1) } else { Some(on_line(id, row_line(&ctx, sizing, id, shared), shared)) };
     let track_row = !sizing && layout_memory::measured(&ctx, sub(id, "row_deps")).is_none();
     if track_row {
         pass_state::with::<RowLines, _>(&ctx, |rows| rows.0.insert(id, LineTook::default()));

@@ -1234,3 +1234,24 @@ fn a_top_row_centres_its_children_on_its_room_and_settles_to_one_pass() {
     assert!((first.center().y - room.center().y).abs() < SLACK, "a child sits on the room's middle: {first:?} in {room:?}");
     assert_eq!(frames.frame(Vec::new(), &mut show), 1, "a settled top row asks for no discard pass");
 }
+
+/// A `TopRow` in a body that scrolls along y starts its children at the top of the view: the room it is given there is
+/// the scroll extent, not a view, so centring on it would put them far below what shows.
+#[trial]
+fn a_top_row_that_scrolls_down_starts_its_children_at_the_top() {
+    let log = RefCell::new(Vec::new());
+    let seen = RefCell::new(Seen::default());
+    let rect = Rect::from_min_size(Pos2::new(40.0, 60.0), Vec2::new(300.0, 80.0));
+    let mut show = |ui: &mut Ui| {
+        let overlay = Overlay::floating().modeless().placed(rect);
+        let props = ContainerProps::new().mount(Mount::Layer(overlay)).layout(BodyLayout::TopRow).scroll(Scroll::vertical());
+        Pane { common: Common::new(), props, log: &log }.id_salt("scrolling top row").show(ui, |ui, _| {
+            Probe::new(&seen).id_salt("child").size(Vec2::new(40.0, 20.0)).show(ui);
+        });
+    };
+    let mut frames = Frames::new();
+    frames.idle(6, &mut show);
+    let child = seen.borrow().rect;
+    assert!(child.is_positive() && rect.contains_rect(child), "the child shows inside the layer: {child:?} in {rect:?}");
+    assert!(child.top() < rect.center().y, "the child starts in the top half, not on a far middle: {child:?} in {rect:?}");
+}
