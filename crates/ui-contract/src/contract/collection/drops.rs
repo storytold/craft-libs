@@ -108,7 +108,8 @@ impl<K> fmt::Debug for DropKind<'_, K> {
 pub struct DropPayload(Arc<dyn Any + Send + Sync>);
 
 impl DropPayload {
-    pub(crate) fn new(payload: Arc<dyn Any + Send + Sync>) -> Self {
+    /// The payload of a drag a component's own target took, for the event it reports.
+    pub fn new(payload: Arc<dyn Any + Send + Sync>) -> Self {
         DropPayload(payload)
     }
 
