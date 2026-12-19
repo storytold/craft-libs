@@ -6,7 +6,7 @@ use craft_behavior::IconId;
 use craft_keymap::CommandRef;
 use craft_ui::buttons::{Arrangement, Button, ControlPlace, IconButton};
 use craft_ui::contract::MemoProps;
-use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, scroll_extent};
+use craft_ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _, Sizing, Trigger, scroll_extent, spec};
 use craft_ui::display::{Divider, Shade, Text};
 use craft_ui::layout::{RowAlign, levelled_unit};
 use craft_ui::layout_components::{Row, Stack};
@@ -154,7 +154,8 @@ impl<'a> RibbonGroup<'a> {
     /// sets the line its neighbours sit on: an open group stands at the row's top, and a collapsed group's button sits
     /// in the middle of its height. Returns the rect it took.
     fn unit(&self, ui: &mut Ui, id: Id, add: &mut dyn FnMut(&mut Ui), level: GroupLevel, room: &TitleRoom) -> Rect {
-        Stack::new()
+        let glow_slot = ui.painter().add(egui::Shape::Noop);
+        let rect = Stack::new()
             .id(id)
             .label(self.title.clone())
             .sizing(Sizing::FillHeight)
@@ -169,7 +170,11 @@ impl<'a> RibbonGroup<'a> {
                 });
             })
             .output
-            .rect
+            .rect;
+        let strength = glow(ui, id, rect);
+        let accent = craft_ui::style::rgba_color(Env::of(ui).tokens.color.accent.solid);
+        ui.painter().set(glow_slot, edge_glow(rect, accent, strength, room.line));
+        rect
     }
 }
 
@@ -243,4 +248,41 @@ impl RibbonRow<'_> {
         }
         self
     }
+}
+
+/// The bottom-edge accent glow of a hovered group, 0 to 1 in `strength`, as a paint-only mesh: transparent at its top
+/// and sides, so it reads as light under the group's bottom edge. Invalid geometry or no strength paints nothing.
+fn edge_glow(rect: Rect, color: egui::Color32, strength: f32, height: f32) -> egui::Shape {
+    if !rect.is_finite()
+        || rect.width() <= 0.0
+        || rect.height() <= 0.0
+        || !strength.is_finite()
+        || strength <= 0.0
+        || !height.is_finite()
+        || height <= 0.0
+    {
+        return egui::Shape::Noop;
+    }
+    let height = height.min(rect.height());
+    let soft = (rect.width() * 0.3).min(22.0);
+    let xs = [rect.left(), rect.left() + soft, rect.right() - soft, rect.right()];
+    let mut mesh = egui::Mesh::default();
+    for (y, vertical) in [(rect.bottom(), 1.0), (rect.bottom() - height, 0.0)] {
+        for (i, &x) in xs.iter().enumerate() {
+            let side = if i == 0 || i == 3 { 0.0 } else { 1.0 };
+            mesh.colored_vertex(egui::pos2(x, y), color.gamma_multiply(strength.min(1.0) * vertical * side));
+        }
+    }
+    for i in 0..3_u32 {
+        mesh.add_triangle(i, i + 1, i + 5);
+        mesh.add_triangle(i, i + 5, i + 4);
+    }
+    egui::Shape::mesh(mesh)
+}
+
+/// The hover strength of a group's glow, eased by the framework motion policy.
+fn glow(ui: &mut Ui, id: Id, rect: Rect) -> f32 {
+    let over = rect.is_finite() && ui.rect_contains_pointer(rect);
+    let motion = Env::of(ui).motion;
+    craft_ui::runtime::motion::anim_bool_at(ui.ctx(), id, id, motion, "ribbon.group.glow", over, spec::HOVER)
 }

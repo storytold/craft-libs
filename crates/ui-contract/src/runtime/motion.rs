@@ -281,6 +281,15 @@ pub(crate) fn layer_fading(ctx: &Context, base: Id) -> bool {
         .is_some_and(|tween| !tween.is_settled() || tween.target() > 0.0 || tween.shown() > 0.0)
 }
 
+/// A 0 to 1 value approaching 1 when `on`, for a plain `Ui` that no component context drives. `owner` is the id whose
+/// pass keeps the slot; the view that paints the value stays unsettled while the tween runs.
+pub fn anim_bool_at(ctx: &Context, base: Id, owner: Id, policy: MotionPolicy, name: &'static str, on: bool, spec: MotionSpec) -> f32 {
+    let stage = MemoryStage::open_after(ctx, base, owner);
+    let shown = Driver { stage: &stage, base, policy }.anim_bool(name, on, spec);
+    stage.write_back();
+    shown
+}
+
 /// The open-close presence of an overlay layer `base` that no component context drives: the overlay host reads it.
 /// A layer that is closed and fully faded out answers without opening a stage.
 pub(crate) fn layer_presence(ctx: &Context, base: Id, owner: Id, policy: MotionPolicy, open: bool, spec: MotionSpec) -> Presence {
