@@ -179,8 +179,8 @@ pub enum PlotKind {
     /// The editor's main surface, whose nodes the user drags (a parametric equaliser's response):
     /// `size.plot.editor` high.
     Editor,
-    /// An axis-free compact trace: `size.control.md` high at the room's width, with no grid rules, labels, corner
-    /// captions or nodes.
+    /// An axis-free compact trace that starts at a short field's width (`size.length.short`) and grows to the
+    /// room offered. One control high with no grid rules, labels, corner captions or nodes.
     Trace,
 }
 
@@ -450,9 +450,10 @@ impl Component for ResponsePlot<'_> {
         let hit = cx.tokens.size.control.sm;
         // A trace is a control high and has no nodes: it keeps only a tight gap round its curve.
         let trace = key.kind == PlotKind::Trace;
+        let least_width = if trace { cx.tokens.size.length.short } else { cx.tokens.size.plot.width };
         let least_height = if trace { cx.tokens.size.control.md } else { cx.tokens.size.plot.height };
         ResponsePlotStyle {
-            metrics: Metrics::new().min_size(Vec2::new(cx.tokens.size.plot.width, least_height)),
+            metrics: Metrics::new().min_size(Vec2::new(least_width, least_height)),
             focus: cx.focus_look(),
             caption: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(colors.text.faint))),
             series: colors.data.series.map(|color| DataColor::new(cx.color(color).egui())),
@@ -467,7 +468,7 @@ impl Component for ResponsePlot<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        let least = cx.tokens.size.plot.width;
+        let least = cx.style.metrics.min_size.x;
         let square = self.square();
         let height = match self.kind {
             PlotKind::Standard => cx.tokens.size.plot.height,
