@@ -1,7 +1,7 @@
 //! Room past the end of a scrolling body (`Scroll::past_end`): the last `Lazy` child can reach the view's start.
 
-use craft_ui::contract::{ContainerProps, Lazy, PastEnd, Props as _, Scroll, Show as _, ShowContainer as _};
-use craft_ui::testing::layout::{Block, in_region};
+use craft_ui::contract::{ContainerProps, Lazy, PastEnd, Props as _, Scroll, Show as _, ShowContainer as _, scroll_extent};
+use craft_ui::testing::layout::{Block, in_region, scroll_area};
 use craft_ui::testing::{Frames, pointer, trial};
 use craft_ui_test_kit::body::Slab;
 use egui::{Pos2, Rect, Ui, Vec2};
@@ -31,17 +31,28 @@ struct Column {
     reveal: Cell<Option<usize>>,
     starts: RefCell<BTreeMap<usize, f32>>,
     view: Cell<Rect>,
+    /// The height the body scrolls over, the room past its end with it.
+    extent: Cell<f32>,
 }
 
 impl Column {
     fn new(heights: Vec<f32>, past_end: PastEnd) -> Self {
-        Column { heights, past_end, reveal: Cell::new(None), starts: RefCell::new(BTreeMap::new()), view: Cell::new(Rect::NOTHING) }
+        Column {
+            heights,
+            past_end,
+            reveal: Cell::new(None),
+            starts: RefCell::new(BTreeMap::new()),
+            view: Cell::new(Rect::NOTHING),
+            extent: Cell::new(0.0),
+        }
     }
 
     fn show(&self, ui: &mut Ui) {
         in_region(ui, Rect::from_min_size(ORIGIN, VIEW), |ui| {
             Slab::new(ContainerProps::new().scroll(Scroll::vertical().past_end(self.past_end))).id_salt("column").show(ui, |ui, cx| {
                 self.view.set(cx.rect);
+                let area = scroll_area(ui).expect("the body scrolls");
+                self.extent.set(scroll_extent(ui.ctx(), area).y);
                 for (at, &height) in self.heights.iter().enumerate() {
                     Lazy::new(at, height).reveal(self.reveal.get() == Some(at)).show(ui, |ui| {
                         let start = ui.max_rect().min.y;
@@ -83,6 +94,25 @@ impl Column {
             frames.frame(vec![pointer::wheel(WHEEL_DOWN)], |ui| self.show(ui));
         }
         self.settle(frames);
+    }
+}
+
+/// The room past the end follows from where the last child starts in the content, which a scroll does not move: at
+/// offsets between two pixels, where the content is placed on the pixel beside, the extent stays what it was at rest.
+#[trial]
+fn the_room_past_the_end_is_the_same_at_an_offset_between_pixels() {
+    let column = Column::new(vec![SHORT; 6], PastEnd::Always);
+    let mut frames = Frames::new();
+    frames.pixels_per_point(1.0);
+    column.settle(&mut frames);
+    let rest = column.extent.get();
+    assert!(rest > VIEW.y + SAME, "the column overflows its view: {rest}");
+    frames.frame(vec![pointer::moved(column.view.get().center())], |ui| column.show(ui));
+    for step in [10.4, 0.4] {
+        frames.frame(vec![pointer::wheel(-step)], |ui| column.show(ui));
+        column.settle(&mut frames);
+        let extent = column.extent.get();
+        assert!((extent - rest).abs() < 0.01, "after a step of {step} the extent is {extent}, at rest {rest}");
     }
 }
 
