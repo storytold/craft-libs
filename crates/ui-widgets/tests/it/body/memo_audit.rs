@@ -572,11 +572,11 @@ fn a_view_whose_container_takes_another_id_runs_once_there() {
     for on in [true, false] {
         above.set(on);
         fixture.frame(vec![]);
-        let runs = last_frame_memo_runs(fixture.ctx());
-        assert!(runs.iter().all(|(_, _, run)| *run == MemoRun::Ran), "the view runs in its container's new id: {runs:?}");
+        let shown: Vec<_> = last_pass_memo_runs(fixture.ctx()).into_iter().map(|(_, _, run)| run).collect();
+        assert_eq!(shown, [MemoRun::Ran], "the view runs in its container's new id");
         fixture.frame(vec![]);
-        let runs = last_frame_memo_runs(fixture.ctx());
-        assert!(runs.iter().all(|(_, _, run)| *run == MemoRun::Replayed), "the view replays in the next frame: {runs:?}");
+        let shown: Vec<_> = last_pass_memo_runs(fixture.ctx()).into_iter().map(|(_, _, run)| run).collect();
+        assert_eq!(shown, [MemoRun::Replayed], "the view replays in the next frame");
     }
 }
 
