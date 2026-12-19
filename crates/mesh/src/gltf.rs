@@ -55,7 +55,7 @@
 //! a texture without an image (named in a warning) or the writer leaves out a mesh without
 //! triangles or an image without bytes or a URI: the later ones then move up. Indices into
 //! accessors, buffer views and buffers are not rewritten. Authored tangents and their morph target
-//! offsets are also written. Cameras and lights are not written.
+//! offsets are also written. Animations, cameras and lights are not written.
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -1224,8 +1224,12 @@ impl Writer {
         }
         if tangents {
             let rows = u.corners.iter().map(|c| mesh.tangents.get(c.position as usize).copied().unwrap_or_default().map(|x| x as f32));
-            if !rows.clone().all(|t| t.iter().all(|x| x.is_finite()) && (t[3] == 1.0 || t[3] == -1.0)) {
-                return Err(malformed(KIND, format!("mesh `{}` has a non-finite tangent or invalid handedness", mesh.name)));
+            if !rows.clone().all(|t| {
+                let length_squared: f32 = t[..3].iter().map(|x| x * x).sum();
+                // The authored direction is stored unchanged. Allow rounding in its unit length.
+                (length_squared - 1.0).abs() <= 1e-3 && (t[3] == 1.0 || t[3] == -1.0)
+            }) {
+                return Err(malformed(KIND, format!("mesh `{}` has a non-unit or non-finite tangent or invalid handedness", mesh.name)));
             }
             attrs.insert("TANGENT".into(), json!(self.floats(rows, "VEC4", false)?));
         }

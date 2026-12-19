@@ -461,9 +461,23 @@ fn writer_refuses_invalid_authored_tangent_data() {
     assert!(matches!(write_glb(&scene, &limits), Err(Error::Malformed(_))));
     scene.meshes[0].tangents.fill([f64::INFINITY, 0.0, 0.0, -1.0]);
     assert!(matches!(write_glb(&scene, &limits), Err(Error::Malformed(_))));
+    for direction in [[0.0, 0.0, 0.0, -1.0], [2.0, 0.0, 0.0, 1.0]] {
+        scene.meshes[0].tangents.fill(direction);
+        assert!(matches!(write_glb(&scene, &limits), Err(Error::Malformed(_))));
+    }
     scene.meshes[0].tangents.fill([1.0, 0.0, 0.0, -1.0]);
     scene.meshes[0].morph_targets[0].tangents = vec![[f64::NAN, 0.0, 0.0]; 4];
     assert!(matches!(write_glb(&scene, &limits), Err(Error::Malformed(_))));
+}
+
+#[test]
+fn rounding_in_an_authored_tangent_keeps_its_direction() {
+    let mut scene = rig();
+    scene.meshes[0].parts[0].has_tangents = true;
+    let tangent = [0.6f32, 0.8001, 0.0, -1.0].map(f64::from);
+    scene.meshes[0].tangents = vec![tangent; 4];
+    let reopened = parse(&write_glb(&scene, &Limits::default()).unwrap()).unwrap();
+    assert_eq!(reopened.meshes[0].tangents, [tangent; 4]);
 }
 
 #[test]
