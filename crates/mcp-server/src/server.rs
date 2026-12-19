@@ -7,9 +7,63 @@ use serde_json::{Value, json};
 use crate::content::{Contents, text_result};
 use crate::schema::{check_arguments, check_prompt_arguments};
 
-/// The newest protocol revision we speak; offered when the client asks for one we don't know.
+/// The newest legacy protocol revision we speak; offered when the client asks for one we don't know.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 pub const SUPPORTED_VERSIONS: &[&str] = &[PROTOCOL_VERSION, "2025-03-26", "2024-11-05"];
+/// The modern protocol revision served by `server/discover` and per-request `_meta` envelopes.
+pub const MODERN_PROTOCOL_VERSION: &str = "2026-07-28";
+
+const PROTOCOL_VERSION_META: &str = "io.modelcontextprotocol/protocolVersion";
+const SERVER_INFO_META: &str = "io.modelcontextprotocol/serverInfo";
+/// Results whose 2026-07-28 encoding carries cache hints.
+const CACHEABLE_RESULTS: &[&str] = &["tools/list", "prompts/list", "resources/list", "resources/templates/list", "resources/read", "server/discover"];
+
+/// Whether a request carries the modern 2026-07-28 `_meta` envelope.
+pub fn is_modern_request(params: &Value) -> bool {
+    params
+        .get("_meta")
+        .and_then(|meta| meta.get(PROTOCOL_VERSION_META))
+        .and_then(Value::as_str)
+        .is_some_and(|version| version == MODERN_PROTOCOL_VERSION)
+}
+
+/// Add the 2026-07-28 result fields (`resultType`, cache hints on cacheable methods and
+/// `serverInfo` metadata) to a successful result.
+pub fn modern_result(info: Info, method: &str, mut result: Value) -> Value {
+    let Some(object) = result.as_object_mut() else { return result };
+    object.insert("resultType".into(), json!("complete"));
+    if CACHEABLE_RESULTS.contains(&method) {
+        object.insert("ttlMs".into(), json!(0));
+        object.insert("cacheScope".into(), json!("private"));
+    }
+    let server_info = json!({
+        "name": info.name,
+        "title": info.title,
+        "version": info.version,
+    });
+    match object.get_mut("_meta") {
+        Some(Value::Object(meta)) => {
+            meta.insert(SERVER_INFO_META.into(), server_info);
+        }
+        _ => {
+            object.insert("_meta".into(), json!({ SERVER_INFO_META: server_info }));
+        }
+    }
+    result
+}
+
+/// The 2026-07-28 reply to `server/discover`.
+pub fn discover_result(info: Info, capabilities: Value, instructions: String) -> Value {
+    modern_result(
+        info,
+        "server/discover",
+        json!({
+            "supportedVersions": [MODERN_PROTOCOL_VERSION],
+            "capabilities": capabilities,
+            "instructions": instructions,
+        }),
+    )
+}
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -258,6 +312,8 @@ impl<T: Tools> Server<T> {
             return Some(error(Value::Null, INVALID_REQUEST, "`id` must be a string or number"));
         }
         Some(match self.request(method, &params) {
+            Ok(r) if method == "server/discover" => response(id, r),
+            Ok(r) if is_modern_request(&params) => response(id, modern_result(self.info, method, r)),
             Ok(r) => response(id, r),
             Err((code, m)) => error(id, code, m),
         })
@@ -265,6 +321,7 @@ impl<T: Tools> Server<T> {
 
     fn request(&mut self, method: &str, params: &Value) -> Result<Value, (i64, String)> {
         match method {
+            "server/discover" => Ok(discover_result(self.info, self.capabilities(), self.tools.instructions())),
             "initialize" => {
                 let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL_VERSION);
                 let version = if SUPPORTED_VERSIONS.contains(&asked) { asked } else { PROTOCOL_VERSION };

@@ -1,8 +1,8 @@
 use serde_json::{Value, json};
 
 use crate::{
-    Contents, Effect, Info, Options, PROTOCOL_VERSION, Reference, SUPPORTED_VERSIONS, Server, Tools, check_arguments, object, string, text_result,
-    tool,
+    Contents, Effect, Info, MODERN_PROTOCOL_VERSION, Options, PROTOCOL_VERSION, Reference, SUPPORTED_VERSIONS, Server, Tools, check_arguments,
+    object, string, text_result, tool,
 };
 
 /// One app's tools: `echo` and `level`, nothing behind them (no engine, no design). `log` records
@@ -235,6 +235,56 @@ fn an_unknown_protocol_version_gets_ours() {
     assert_eq!(version(&mut s, json!({"protocolVersion": 7})), json!(PROTOCOL_VERSION));
     assert_eq!(version(&mut s, json!({})), json!(PROTOCOL_VERSION));
     assert!(!s.is_initialized(), "initialized only by the client's notification");
+}
+
+/// A 2026-07-28 client discovers versions and gets result metadata on modern requests, while
+/// legacy requests keep the 2025-era shape.
+#[test]
+fn modern_discovery_and_results_keep_legacy_requests_unchanged() {
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSION,
+        "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    let request = |id: u64, method: &str, params: Value| json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+    let (s, replies) = serve(&[
+        request(1, "server/discover", json!({"_meta": meta})),
+        request(2, "tools/list", json!({"_meta": meta})),
+        request(3, "tools/call", json!({"name": "echo", "arguments": {"text": "hi"}, "_meta": meta})),
+        request(4, "resources/read", json!({"uri": "x://y", "_meta": meta})),
+        request(5, "initialize", json!({"protocolVersion": PROTOCOL_VERSION})),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        request(6, "tools/list", json!({})),
+    ]);
+    let discover = &replies[0]["result"];
+    assert!(discover["supportedVersions"].as_array().unwrap().contains(&json!(MODERN_PROTOCOL_VERSION)));
+    assert_eq!(discover["capabilities"], json!({"tools": {"listChanged": false}}));
+    assert_eq!(discover["instructions"], "Echo test tools.");
+    assert_eq!(discover["resultType"], "complete");
+    assert_eq!(discover["ttlMs"], 0);
+    assert_eq!(discover["cacheScope"], "private");
+    assert_eq!(discover["_meta"]["io.modelcontextprotocol/serverInfo"], json!({"name": "echo", "title": "Echo", "version": "1.0.0"}));
+
+    let tools = &replies[1]["result"];
+    assert_eq!(tools["resultType"], "complete");
+    assert_eq!(tools["ttlMs"], 0);
+    assert_eq!(tools["cacheScope"], "private");
+    assert_eq!(tools["tools"][0]["name"], "echo");
+
+    let call = &replies[2]["result"];
+    assert_eq!(call["resultType"], "complete");
+    assert_eq!(call["content"][0]["text"], "hi");
+    assert!(call.get("ttlMs").is_none());
+    assert!(call.get("cacheScope").is_none());
+
+    assert_eq!(replies[3]["error"]["code"], -32002, "a modern error stays a JSON-RPC error");
+    assert_eq!(replies[4]["result"]["protocolVersion"], PROTOCOL_VERSION);
+    let legacy = &replies[5]["result"];
+    assert!(legacy.get("resultType").is_none());
+    assert!(legacy.get("ttlMs").is_none());
+    assert!(legacy.get("cacheScope").is_none());
+    assert!(legacy.get("_meta").is_none());
+    assert!(s.is_initialized());
 }
 
 /// `arguments: null` is no arguments; a value outside a property's `enum` is refused before the
