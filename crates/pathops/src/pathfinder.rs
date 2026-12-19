@@ -599,6 +599,26 @@ pub(crate) fn regions_capped(shapes: &[Shape], precision: f64, max_edges: usize)
     Some(regions_of(&a))
 }
 
+/// [`regions_capped`], or `None` as well when an outline runs through one of the areas
+/// ([`own_edges_inside`]): the areas are then not all bounded by edges.
+pub(crate) fn undivided_regions(shapes: &[Shape], precision: f64, max_edges: usize) -> Option<Vec<Region>> {
+    let Some(a) = arrangement(shapes, precision) else { return Some(Vec::new()) };
+    if a.top.segment_indices().nth(max_edges).is_some() || own_edges_inside(&a) {
+        return None;
+    }
+    Some(regions_of(&a))
+}
+
+/// Does an edge of `arr` have the same shapes filling both its sides, as where a non-zero filled
+/// path crosses itself? Its faces, split only where the coverage changes, run across such an edge.
+fn own_edges_inside(arr: &Arrangement) -> bool {
+    arr.top.segment_indices().any(|s| {
+        let h = s.first_half();
+        let (a, b) = (arr.top.winding_clockwise(h), arr.top.winding_counter_clockwise(h));
+        a != b && arr.covered(a).next().is_some() && arr.covered(a).eq(arr.covered(b))
+    })
+}
+
 /// [`regions`] when there are at most `limit` of them; `None` when there are more, found as soon
 /// as the face past `limit` is built (the faces after it are not built).
 pub fn regions_within(shapes: &[Shape], limit: usize) -> Option<Vec<Region>> {
@@ -627,12 +647,15 @@ pub fn merge_regions(regions: &[&Region]) -> PathData {
 /// outlines ([`merge_regions`]) could leave those edges in, as a hairline gap or a spur, where
 /// neighbouring faces' outlines had been refit apart. Shapes with open paths (faces lines cut, as
 /// [`shape_builder`](crate::shape_builder) gives them) merge in their planar map the same way
-/// (#893), and so do faces with a gap closed paths enclose, which no shape covers (#1691). Either
-/// falls back to [`merge_regions`] when it can't place a face.
+/// (#893), and so do faces with a gap closed paths enclose, which no shape covers (#1691), and
+/// faces of shapes that cross themselves (vectorcraft#12847). Either falls back to
+/// [`merge_regions`] when it can't place a face.
 pub struct FaceMerger {
     /// The arrangement (`None`: open paths, or the sweep failed) and the number of shapes.
     arr: Option<Arrangement>,
     shapes: usize,
+    /// Whether the planar map can split the arrangement's faces ([`own_edges_inside`]).
+    divided: bool,
     /// The shapes, and their planar map once a merge has needed it (open paths, or a gap).
     lines: Option<(Vec<Shape>, std::cell::OnceCell<Option<crate::planar::Map>>)>,
     /// Whether every merge moves the points of the faces' contours together first: the first
@@ -646,12 +669,8 @@ impl FaceMerger {
         // The Shape Builder's faces come from the planar map only up to its cap.
         let segments: usize = shapes.iter().flat_map(|s| &s.path.subpaths).map(|sp| sp.segment_count()).sum();
         let lines = (segments <= crate::SHAPE_BUILDER_MAX_SEGMENTS).then(|| (shapes.to_vec(), std::cell::OnceCell::new()));
-        Self {
-            arr: if has_open { None } else { arrangement(shapes, DEFAULT_PRECISION) },
-            shapes: shapes.len(),
-            lines,
-            snap: std::cell::OnceCell::new(),
-        }
+        let arr = if has_open { None } else { arrangement(shapes, DEFAULT_PRECISION) };
+        Self { divided: arr.as_ref().is_some_and(own_edges_inside), arr, shapes: shapes.len(), lines, snap: std::cell::OnceCell::new() }
     }
 
     /// Merge faces found with Gap Detection using the same temporary bridges as Live Paint.
@@ -679,7 +698,14 @@ impl FaceMerger {
     }
 
     fn merge_with(&self, faces: &[&Region], rest: Option<(usize, &[&Region])>) -> PathData {
-        self.exact(faces, rest).or_else(|| self.planar(faces, rest)).filter(|p| !p.is_empty()).unwrap_or_else(|| merge_regions(faces))
+        let merged = if self.divided {
+            // `faces` are the map's when they come from `shape_builder`, and the arrangement's when
+            // they come from `regions`: only the one they come from gives back the area they cover.
+            self.planar(faces, rest).or_else(|| self.exact(faces, rest).filter(|p| covers(p, faces)))
+        } else {
+            self.exact(faces, rest).or_else(|| self.planar(faces, rest))
+        };
+        merged.filter(|p| !p.is_empty()).unwrap_or_else(|| merge_regions(faces))
     }
 
     /// `faces` merged in the planar map of the shapes: each face found again by a point inside
@@ -695,9 +721,7 @@ impl FaceMerger {
         });
         let merged = map.merge(&inside, &cover(faces, shapes.len()), rest.as_ref())?;
         // A face not found as itself (two points in one face of the map) shows in the area.
-        let want: f64 = faces.iter().map(|r| crate::area(&r.path, FillRule::NonZero)).sum();
-        let outlines: f64 = faces.iter().map(|r| r.path.to_bezpath().perimeter(1e-6)).sum();
-        ((crate::area(&merged, FillRule::NonZero) - want).abs() <= 1e-9 * want.max(1.0) + crate::DEFAULT_PRECISION * outlines).then_some(merged)
+        covers(&merged, faces).then_some(merged)
     }
 
     fn exact(&self, faces: &[&Region], rest: Option<(usize, &[&Region])>) -> Option<PathData> {
@@ -774,6 +798,13 @@ struct Rest<'a> {
     shape: usize,
     merged: Vec<&'a Region>,
     corners: HashSet<(u64, u64)>,
+}
+
+/// Is the area of `merged` that of `faces`, as closely as refitting their outlines lets it be?
+fn covers(merged: &PathData, faces: &[&Region]) -> bool {
+    let want: f64 = faces.iter().map(|r| crate::area(&r.path, FillRule::NonZero)).sum();
+    let outlines: f64 = faces.iter().map(|r| r.path.to_bezpath().perimeter(1e-6)).sum();
+    (crate::area(merged, FillRule::NonZero) - want).abs() <= 1e-9 * want.max(1.0) + crate::DEFAULT_PRECISION * outlines
 }
 
 /// For each of `shapes` inputs, whether it covers one of `faces`.
@@ -1626,6 +1657,59 @@ mod tests {
         let merged = FaceMerger::new(&v).merge(&[frame]);
         let area = crate::area(&merged, FillRule::NonZero);
         assert!((area - (100.0 * 100.0 - 60.0 * 60.0)).abs() < 1e-6, "{area}");
+    }
+
+    /// A five-pointed star drawn in one stroke, 100 from middle to point: its sides cross around a
+    /// pentagon.
+    fn crossing_star(rule: FillRule) -> Shape {
+        let corners = [0, 2, 4, 1, 3].map(|k| {
+            let a = (-90.0 + 72.0 * f64::from(k)).to_radians();
+            Point::new(100.0 * a.cos(), 100.0 * a.sin())
+        });
+        Shape::new(PathData::single(SubPath::polyline(&corners, true)), rule, 0)
+    }
+
+    /// The edges of a path that crosses itself bound Shape Builder regions inside its filled area,
+    /// and those regions merge as themselves (vectorcraft#12847).
+    #[test]
+    fn a_path_that_crosses_itself_bounds_regions_with_its_own_edges() {
+        let star = [crossing_star(FillRule::NonZero)];
+        let whole = crate::area(&star[0].path, FillRule::NonZero);
+        let faces = crate::shape_builder(&star, false).regions;
+        assert_eq!(faces.len(), 6, "five points and the pentagon between them");
+        assert!(faces.iter().all(|f| f.sources == [0]), "{faces:?}");
+        let face_at = |x: f64, y: f64| faces.iter().find(|f| f.contains(Point::new(x, y))).unwrap();
+        let (top, middle) = (face_at(0.0, -70.0), face_at(0.0, 0.0));
+        let merger = FaceMerger::new(&star);
+        let merged = |picked: &[&Region]| {
+            let m = merger.merge(picked);
+            let want: f64 = picked.iter().map(|r| crate::area(&r.path, FillRule::NonZero)).sum();
+            let got = crate::area(&m, FillRule::NonZero);
+            assert!((got - want).abs() < 1e-6, "{got} of {want}");
+            m.subpaths.len()
+        };
+        assert_eq!(merged(&[top]), 1);
+        assert_eq!(merged(&[top, middle]), 1, "the edge between them goes");
+        let all: Vec<&Region> = faces.iter().collect();
+        assert_eq!(merged(&all), 1);
+        // The area `regions` gives for the whole star still merges as itself.
+        let filled = regions(&star);
+        assert_eq!(filled.len(), 1);
+        let area = crate::area(&merger.merge(&[&filled[0]]), FillRule::NonZero);
+        assert!((area - whole).abs() < 1e-6, "{area} of {whole}");
+    }
+
+    /// With the even-odd rule the pentagon is a pocket that nothing fills, and no edge runs inside
+    /// a filled area: the filled areas are the regions, as [`regions`] gives them.
+    #[test]
+    fn an_even_odd_path_that_crosses_itself_has_no_edge_inside_its_filled_areas() {
+        let star = [crossing_star(FillRule::EvenOdd)];
+        let filled = undivided_regions(&star, DEFAULT_PRECISION, usize::MAX).unwrap();
+        assert_eq!(filled.len(), 5);
+        let faces = crate::shape_builder(&star, false).regions;
+        assert_eq!(faces.len(), 6);
+        assert_eq!(faces.iter().filter(|f| f.sources.is_empty()).count(), 1, "the pentagon");
+        assert_eq!(undivided_regions(&star, DEFAULT_PRECISION, 1), None, "more pieces than the limit");
     }
 
     #[test]

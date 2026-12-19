@@ -58,7 +58,9 @@ pub fn has_open_path(shapes: &[Shape]) -> bool {
 ///
 /// Closed paths bound regions with their filled areas, as in [`regions`](crate::regions), and the
 /// gaps they enclose that nothing fills are regions too (empty `sources`), such as the middle of
-/// four circles that touch (#1691). Open paths (the caller closes the ones whose fill should count)
+/// four circles that touch (#1691). Where a path crosses itself or its subpaths overlap, its own
+/// outline bounds regions too: a five-pointed star drawn in one stroke has six
+/// (vectorcraft#12847). Open paths (the caller closes the ones whose fill should count)
 /// are cutting edges: a line across a shape splits it, lines around an area enclose a region
 /// nothing fills, and each path with no closed subpath comes back cut wherever another path meets
 /// it, as pieces keyed by its index in `shapes`. Outlines are cut the same way. With more than
@@ -177,13 +179,15 @@ fn builder_from_gaps(shapes: &[Shape], edges: bool, gaps: &[[Point; 2]], precisi
     let (lines, outline): (Vec<Shape>, Vec<Shape>) = pieces.into_iter().partition(|e| is_line(e.key));
     // The bridges split filled faces too: a near-tangent circle inside a larger
     // one divides its annulus even though the larger circle fills that space.
-    let regions = if has_open || bridged {
-        faces
-    } else {
+    let filled = if has_open || bridged { None } else { crate::pathfinder::undivided_regions(shapes, precision, SHAPE_BUILDER_MAX_MAP_EDGES) };
+    let regions = match filled {
         // The filled areas from their arrangement, whose faces merge exactly, then the gaps.
-        let mut regions = crate::pathfinder::regions_capped(shapes, precision, SHAPE_BUILDER_MAX_MAP_EDGES).unwrap_or_default();
-        regions.extend(faces.into_iter().filter(|f| f.sources.is_empty()));
-        regions
+        Some(mut regions) => {
+            regions.extend(faces.into_iter().filter(|f| f.sources.is_empty()));
+            regions
+        }
+        // Edges run through filled areas: a path across one, or where an outline crosses itself.
+        None => faces,
     };
     let arrangement = BuilderArrangement {
         regions,
