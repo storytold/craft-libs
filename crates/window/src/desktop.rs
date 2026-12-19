@@ -5,6 +5,8 @@
 #[cfg(feature = "ui")]
 mod work_area;
 
+#[cfg(all(feature = "ui", feature = "appkit", target_os = "macos"))]
+pub use work_area::visible_part_on_appkit_screens;
 #[cfg(feature = "ui")]
 pub use work_area::{TASKBAR, WindowState, fits, visible_part, visible_part_on_monitors};
 
