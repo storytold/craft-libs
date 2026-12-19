@@ -24,7 +24,7 @@ workspace = true
 suite = ["testing", "craft-ui-contract/suite", "craft-ui-widgets/suite", "craft-ui-panels/suite", "craft-ui-canvas/suite", "craft-ui-patterns/suite", "craft-ui-shell/suite"]
 default = []
 # `shell::app`: the eframe entry point.
-app = ["craft-ui-shell/app"]
+app = ["craft-ui-shell/app", "craft-ui-shell/default_fonts"]
 # `craft_ui::testing`: the fixture and suite runner, with every crate's test helpers.
 testing = [
     "craft-ui-contract/testing",
