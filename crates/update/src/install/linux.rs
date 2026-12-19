@@ -87,7 +87,7 @@ fn immutable_ostree() -> bool {
 pub fn available_kinds() -> Vec<PackageKind> {
     let flatpak = process::is_flatpak_available();
     let is_flatpak = process::in_sandbox();
-    let is_appimage = std::env::var_os("APPIMAGE").is_some();
+    let is_appimage = std::env::current_exe().is_ok_and(|exe| process::own_appimage(&exe).is_some());
     let root = pkexec().is_some();
     let os = ["/etc/os-release", "/usr/lib/os-release"].iter().find_map(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     let native = distro::native_package(&distro::parse_os_release(&os));
