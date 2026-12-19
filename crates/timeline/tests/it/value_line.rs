@@ -36,6 +36,8 @@ struct Model {
     over: Option<(f64, f64)>,
     /// A third clip, without a line, listed after the second, over this time.
     next: Option<(f64, f64)>,
+    /// The host gives Shift on the clip line's keys a meaning of its own.
+    shift_taken: bool,
 }
 
 impl Model {
@@ -102,7 +104,8 @@ impl TimelineModel for Model {
     }
 
     fn clip_line(&self, clip: ClipId) -> Option<ValueLineInfo<'_>> {
-        (clip == ALPHA && !self.on_track).then(|| ValueLineInfo::new(&self.points, &self.keys, "timeline.clip.1.volume").name("Volume"))
+        (clip == ALPHA && !self.on_track)
+            .then(|| ValueLineInfo::new(&self.points, &self.keys, "timeline.clip.1.volume").name("Volume").shift_locks_axis(!self.shift_taken))
     }
 
     fn track_line(&self, track: TrackId) -> Option<ValueLineInfo<'_>> {
@@ -132,6 +135,7 @@ fn panel_at(view: TimeView) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) 
         height: None,
         over: None,
         next: None,
+        shift_taken: false,
     };
     model.redraw();
     let model = Rc::new(RefCell::new(model));
@@ -571,4 +575,99 @@ fn a_pen_click_beside_a_track_key_does_not_add_a_second_key_on_the_same_frame() 
     let edits = sets(&seen.borrow());
     assert!(matches!(edits.as_slice(), [ValueLineEdit::AddKey { at, .. }] if *at == seconds(7.0) + FrameRate::FPS_24.tick_of(1)), "{edits:?}");
     assert_eq!(model.borrow().keys.len(), 4);
+}
+
+/// The key move a drag of the key at 3 s by `by` commits with `held` down the whole way.
+fn key_drag(fixture: &mut Fixture, seen: &Rc<RefCell<Seen>>, held: Modifiers, by: egui::Vec2) -> (Tick, Tick, f32) {
+    seen.borrow_mut().edits.clear();
+    let from = Place::of(fixture).at(3.0);
+    fixture.hold(held);
+    fixture.drag_hold_at(from, by);
+    fixture.release_at(from + by);
+    fixture.hold(Modifiers::NONE);
+    fixture.settle();
+    match committed(&seen.borrow()) {
+        Some(ValueLineEdit::MoveKey { from, to, position, .. }) => (from, to, position),
+        other => panic!("a drag on a key by {by:?} with {held:?} commits a key move: {other:?}"),
+    }
+}
+
+/// With Shift held a key drag moves the key in time only or in value only, whichever way the pointer went further from
+/// the press, so it can be placed precisely; without Shift a diagonal drag moves it both ways.
+#[trial]
+fn a_shift_key_drag_moves_the_key_in_time_or_in_value_only() {
+    let (mut fixture, _, seen) = panel();
+    let (from, to, position) = key_drag(&mut fixture, &seen, Modifiers::NONE, vec2(30.0, -12.0));
+    assert!(to > from && position > LEVEL, "premise: a diagonal drag moves the key in time and value: {to:?} {position}");
+
+    let (from, to, position) = key_drag(&mut fixture, &seen, Modifiers::SHIFT, vec2(30.0, -12.0));
+    assert!(to > from, "mostly across: the key moves in time: {to:?}");
+    assert_eq!(position, LEVEL, "mostly across: the key keeps its value");
+
+    let (from, to, position) = key_drag(&mut fixture, &seen, Modifiers::SHIFT, vec2(12.0, -30.0));
+    assert_eq!(to, from, "mostly up: the key keeps its time");
+    assert!(position > LEVEL, "mostly up: the key moves in value: {position}");
+}
+
+/// The axis Shift picks holds for the rest of the drag, though the pointer then goes further the other way; letting go
+/// of Shift frees the key to move both ways again.
+#[trial]
+fn a_shift_key_drag_keeps_its_axis_until_shift_is_let_go() {
+    let (mut fixture, _, seen) = panel();
+    let from = Place::of(&fixture).at(3.0);
+    for (let_go, both) in [(false, false), (true, true)] {
+        seen.borrow_mut().edits.clear();
+        fixture.hold(Modifiers::SHIFT);
+        fixture.drag_hold_at(from, vec2(30.0, -2.0));
+        if let_go {
+            fixture.hold(Modifiers::NONE);
+        }
+        let end = from + vec2(30.0, -40.0);
+        fixture.frame(vec![pointer::moved(end)]);
+        fixture.frame(Vec::new());
+        fixture.release_at(end);
+        fixture.hold(Modifiers::NONE);
+        fixture.settle();
+        match committed(&seen.borrow()) {
+            Some(ValueLineEdit::MoveKey { from, to, position, .. }) => {
+                assert!(to > from, "Shift let go {let_go}: the key moved in time: {to:?}");
+                assert_eq!(position > LEVEL, both, "Shift let go {let_go}: the key moved in value: {position}");
+            }
+            other => panic!("the drag commits a key move: {other:?}"),
+        }
+    }
+}
+
+/// The axis comes from the press's first move past the click distance, though the next move goes further the other way.
+#[trial]
+fn a_shift_key_drag_takes_its_axis_from_its_first_move() {
+    let (mut fixture, _, seen) = panel();
+    let from = Place::of(&fixture).at(3.0);
+    fixture.hold(Modifiers::SHIFT);
+    fixture.frame(vec![pointer::moved(from)]);
+    fixture.frame(vec![pointer::press(from)]);
+    fixture.frame(vec![pointer::moved(from + vec2(12.0, -1.0))]);
+    fixture.frame(vec![pointer::moved(from + vec2(12.0, -20.0))]);
+    fixture.frame(Vec::new());
+    fixture.release_at(from + vec2(12.0, -20.0));
+    fixture.hold(Modifiers::NONE);
+    fixture.settle();
+    match committed(&seen.borrow()) {
+        Some(ValueLineEdit::MoveKey { from, to, position, .. }) => {
+            assert!(to > from, "the key moved in time: {to:?}");
+            assert_eq!(position, LEVEL, "the key kept its value");
+        }
+        other => panic!("the drag commits a key move: {other:?}"),
+    }
+}
+
+/// A host that gives Shift on a line's keys a meaning of its own turns the axis lock off for that line: a Shift drag
+/// moves the key both ways, as the host's own handling expects.
+#[trial]
+fn a_host_can_keep_shift_on_a_lines_keys_for_itself() {
+    let (mut fixture, model, seen) = panel();
+    model.borrow_mut().shift_taken = true;
+    fixture.settle();
+    let (from, to, position) = key_drag(&mut fixture, &seen, Modifiers::SHIFT, vec2(30.0, -12.0));
+    assert!(to > from && position > LEVEL, "the key moved both ways: {to:?} {position}");
 }

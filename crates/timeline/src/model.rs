@@ -219,12 +219,22 @@ pub struct ValueLineInfo<'a> {
     pub name: Option<&'a str>,
     /// The line's automation key.
     pub key: &'a str,
+    /// Shift held during a drag of one of the line's keys keeps the key to one axis, its time or its value, as the
+    /// pointer first goes further across or up and down. `false` leaves Shift to a host that gives it a meaning of its
+    /// own on this line (moving the level of several lines together): the key then moves both ways.
+    pub shift_locks_axis: bool,
 }
 
 impl<'a> ValueLineInfo<'a> {
     /// A line through `points` with `keys`, automation key `key`.
     pub const fn new(points: &'a [(Tick, f32)], keys: &'a [ValueKey], key: &'a str) -> Self {
-        ValueLineInfo { points, keys, name: None, key }
+        ValueLineInfo { points, keys, name: None, key, shift_locks_axis: true }
+    }
+
+    /// Whether Shift keeps a dragged key to one axis (the default); `false` leaves Shift to the host on this line.
+    pub const fn shift_locks_axis(mut self, locks: bool) -> Self {
+        self.shift_locks_axis = locks;
+        self
     }
 
     /// The line's accessible name.
