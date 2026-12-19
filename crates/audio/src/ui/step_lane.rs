@@ -558,7 +558,7 @@ impl Component for StepLane<'_> {
             stripe: cx.color(colors.state.stripe),
             hover: cx.color(colors.state.hover),
             pressed: cx.color(colors.state.pressed),
-            inset_edge: cx.color(colors.line.outline),
+            inset_edge: cx.color(if cx.contrast() == craft_theme::Contrast::High { colors.line.outline } else { colors.line.control_edge }),
             edge: cx.color(edge),
             centre: cx.color(colors.text.muted),
             radius: UiTokens::corner(tokens.shape.radius.sm),

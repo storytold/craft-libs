@@ -228,6 +228,8 @@ pub enum SliderCapLook {
     Tab,
     /// A solid face with three grip lines across the track and no outline.
     Ridged,
+    /// A ridged cap picked out in the accent, for a primary fader in a bank.
+    AccentRidged,
 }
 
 /// The shape of a slider's thumb.
@@ -465,8 +467,9 @@ impl Component for Slider<'_> {
             let shape = cx.tokens.shape.knob;
             (track::knob(cx, shape), track::knob_size(cx, key.axis), shape)
         };
-        let (cap, grip) = if key.thumb == SliderThumb::Cap && shape == KnobShape::Tab && cx.env::<SliderCapLook>() == SliderCapLook::Ridged {
-            let (face, grip) = track::ridged_cap(cx);
+        let cap_look = cx.env::<SliderCapLook>();
+        let (cap, grip) = if key.thumb == SliderThumb::Cap && shape == KnobShape::Tab && cap_look != SliderCapLook::Tab {
+            let (face, grip) = track::ridged_cap(cx, cap_look == SliderCapLook::AccentRidged);
             (face, Some(grip))
         } else {
             let mut cap = knob.clone();

@@ -32,10 +32,19 @@ fn slider_vertical_table(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
 /// A mixing desk's cap with a ridged grip.
 #[story(Slider<'static>, covers = [], drive = Drive::Drag(Grip::new(Slider::THUMB)), group = "Values", title = "Ridged cap")]
 fn slider_ridged_cap(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    ridged(ui, data, SliderCapLook::Ridged)
+}
+
+#[story(Slider<'static>, covers = [], drive = Drive::Drag(Grip::new(Slider::THUMB)), group = "Values", title = "Accented ridged cap")]
+fn slider_accented_cap(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    ridged(ui, data, SliderCapLook::AccentRidged)
+}
+
+fn ridged(ui: &mut Ui, data: &mut StoryData, look: SliderCapLook) -> StoryOutput {
     with_env(
         ui,
         |overrides| {
-            overrides.values.set(SliderCapLook::Ridged);
+            overrides.values.set(look);
         },
         |ui| Slider::new(data.bind("level", 0.0), -24.0..=6.0).axis(Axis::Y).thumb(SliderThumb::Cap).label("Level").show(ui),
     )

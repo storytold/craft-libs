@@ -258,7 +258,10 @@ impl<'a> ChannelStrip<'a> {
         let column_label = self.label.clone();
         let routing = self.routing.as_mut();
         let column = built_apart(|| {
-            let column = Stack::new().label(column_label).sizing(sizing).surface(SurfaceKind::Raised).gap(Gap::Tight);
+            // A bank of strips has a shared backdrop. The gutters separate the flat columns,
+            // and selection follows the whole signal path down to the sends.
+            let face = if selected { SurfaceKind::Chrome } else { SurfaceKind::Canvas };
+            let column = Stack::new().label(column_label).sizing(sizing).surface(face).gap(Gap::Tight);
             match routing {
                 // A source strip has no send to itself. Keep the routing line under it so selecting
                 // a different source cannot change the fader travel or the scale of its meters.

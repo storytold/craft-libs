@@ -6,13 +6,13 @@ use std::sync::Arc;
 use craft_behavior::{Axis, EditEvent, EditEvents, Mixed};
 use craft_theme::Variant;
 use craft_theme::variant::{Emphasis, Tone};
-use craft_ui::buttons::Button;
+use craft_ui::buttons::{Button, PushButtonLook};
 use craft_ui::contract::{Bind, EditResponse, Gap, Pattern, Props, Show as _, ShowContainer as _, Sizing, Tooltip};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::runtime::env::{Env, Label};
-use craft_ui::style::TypeRole;
+use craft_ui::style::{StyleCx, TypeRole};
 use craft_ui::text::{FieldLook, NumberField};
 use craft_ui::value_drag::{AngleDial, DialDrag, DialFill, Slider, SliderScale, SliderThumb};
 use egui::Ui;
@@ -290,7 +290,15 @@ fn steps(
         _ => 0,
     };
     let env = Env::of(ui);
-    let mut button = Button::new(label.clone()).variant(Variant::look(Emphasis::Outline, Tone::Accent));
+    // Follow the host's push faces. Keep the accent on the value, with a perimeter
+    // only for outlined themes or when high contrast is requested.
+    let cx = StyleCx::of_env(ui.ctx(), &env);
+    let emphasis = if cx.env::<PushButtonLook>() == PushButtonLook::Filled && cx.contrast() == craft_theme::Contrast::Standard {
+        Emphasis::Filled
+    } else {
+        Emphasis::Outline
+    };
+    let mut button = Button::new(label.clone()).variant(Variant::look(emphasis, Tone::Accent));
     if let Some(chosen) = choices.get(at) {
         button = button.painted(chosen.clone()).description(env.view().resolve(chosen).as_str().to_owned());
     }

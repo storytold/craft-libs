@@ -45,12 +45,15 @@ pub struct Lamp {
     #[style_key]
     #[prop]
     tone: Tone,
+    /// A small round light for a passive indicator beside a square switch.
+    #[prop(flag)]
+    dot: bool,
 }
 
 impl Lamp {
     /// A lamp named `label`, lit to `level` (0 to 1).
     pub fn new(label: impl Into<Label>, level: f32) -> Self {
-        Lamp { common: Common::new(), level, tone: Tone::Neutral }.label(label).read_only(true)
+        Lamp { common: Common::new(), level, tone: Tone::Neutral, dot: false }.label(label).read_only(true)
     }
 
     /// The level as shown and reported: clamped to 0 to 1, and 0 when it is not a number.
@@ -92,7 +95,18 @@ impl Component for Lamp {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let level = cx.anim("level", self.level(), spec::CHECK);
         let face = Rect::from_center_size(cx.content_rect.center(), Vec2::splat(cx.style.side));
-        lamp_face(&ui.draw(), face, level, cx.resolve(&cx.style.lit), 0.0, 0.0);
+        let draw = ui.draw();
+        let lit = cx.resolve(&cx.style.lit);
+        if self.dot {
+            // Leave space around the lamp and grow it as it lights. A lit dot has both a
+            // different size and a different tone, even when its neighbours are checked.
+            let radius = (face.width() / 2.0 - draw.width(StrokeWidth::Medium)).max(0.0);
+            let disc = PaintShape::Circle(face.center(), radius * (0.75 + 0.25 * level));
+            draw.fill(&disc, draw.role(|c| c.surface.sunken));
+            draw.faded(level, |draw| draw.fill(&disc, lit));
+        } else {
+            lamp_face(&draw, face, level, lit, 0.0, 0.0);
+        }
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {

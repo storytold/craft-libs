@@ -90,7 +90,7 @@ impl CapGrip {
 
 /// A solid cap carries its own contrast against the panel. Only the grip lines need
 /// contrasting ink on the cap, leaving the edges quiet in a bank of faders.
-pub(crate) fn ridged_cap(cx: &StyleCx<'_>) -> (Stateful<SurfaceStyle>, CapGrip) {
+pub(crate) fn ridged_cap(cx: &StyleCx<'_>, accent: bool) -> (Stateful<SurfaceStyle>, CapGrip) {
     let colors = &cx.tokens.color;
     let minimum = craft_theme::non_text_contrast_min(cx.contrast());
     let face = |fill| SurfaceStyle {
@@ -101,8 +101,8 @@ pub(crate) fn ridged_cap(cx: &StyleCx<'_>) -> (Stateful<SurfaceStyle>, CapGrip) 
     };
     let raised = |fill| craft_theme::ensure_contrast(fill, colors.surface.panel, minimum);
     let ink = |fill| cx.color(craft_theme::ensure_contrast(colors.surface.sunken, fill, minimum));
-    let rest = raised(colors.surface.knob);
-    let hover = raised(colors.line.mark);
+    let rest = raised(if accent { colors.accent.solid } else { colors.surface.knob });
+    let hover = raised(if accent { colors.line.focus } else { colors.line.mark });
     let pressed = raised(colors.accent.solid);
     let cap = Stateful::new(face(rest)).off(States::new(face(rest), face(hover), face(pressed), face(colors.state.disabled_fill)));
     let line = ink(rest);

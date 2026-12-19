@@ -27,6 +27,11 @@ fn lamp_on(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     Lamp::new("Recording", 1.0).tone(Tone::Bad).show(ui).into()
 }
 
+#[story(Lamp, covers = [], drive = Drive::Never, group = "Levels", title = "Activity dot")]
+fn lamp_dot(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Lamp::new("Playing", 1.0).tone(Tone::Good).dot().show(ui).into()
+}
+
 /// A lit lamp in every tone, each named by its tone.
 #[story(Lamp, covers = [], drive = Drive::Never, group = "Tones", title = "Each tone")]
 fn lamp_tones(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {

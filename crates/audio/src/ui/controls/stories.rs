@@ -105,6 +105,18 @@ fn param_cell_steps(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     ParamCell::new("Filter", ParamControl::Steps(data.bind("filter", 0usize), &choices)).show(ui).into()
 }
 
+/// A bank of knobs with filled push buttons leaves its choice values in the accent ink.
+#[story(ParamCell<'static>, covers = [], drive = Drive::Activate)]
+fn param_cell_filled_steps(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    craft_ui::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(craft_ui::buttons::PushButtonLook::Filled);
+        },
+        |ui| param_cell_steps(ui, data),
+    )
+}
+
 /// A plugin's parameters as a six-column grid of cells, dials and choices mixed, as a device panel lays them out. Each
 /// cell is keyed `plugin.<parameter>` (`ParamCell::automation_key`), so a script finds and drives it by name.
 #[story(ParamCell<'static>, covers = [], drive = Drive::Never)]
