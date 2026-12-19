@@ -248,6 +248,27 @@ fn a_summary_cards_long_description_wraps_instead_of_eliding() {
 }
 
 #[trial]
+fn a_summary_cards_title_is_centred_on_its_icon() {
+    let mut frames = Frames::new();
+    let mut shapes = Vec::new();
+    for _ in 0..3 {
+        shapes = frames.frame_shapes(|ui| {
+            Tile::new("Arrange").icon(craft_behavior::IconId::new("grid")).detail("Move pages").summary_action("Use now").card().show(ui);
+        });
+    }
+    let icon = shapes.iter().find(|shape| matches!(shape, Shape::Mesh(_))).map(Shape::visual_bounding_rect).expect("the icon is painted");
+    let title = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            Shape::Text(text) if text.galley.job.text == "Arrange" => Some(text.galley.rect.translate(text.pos.to_vec2())),
+            _ => None,
+        })
+        .expect("the title is painted");
+    assert!(icon.height() > title.height(), "the icon {icon:?} is taller than the title's line {title:?}");
+    assert!((icon.center().y - title.center().y).abs() <= 0.5, "the title {title:?} is centred on the icon {icon:?}");
+}
+
+#[trial]
 fn the_badge_bar_leaves_out_what_does_not_fit_and_never_overlaps() {
     let (_, glyphs, dots) = badges(400.0);
     assert_eq!((glyphs.len(), dots.len()), (6, 1), "at the default card width the five stars, the flag and the dot show");
