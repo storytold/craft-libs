@@ -9,6 +9,7 @@ No feature is enabled by default.
 | `read` | Bounded opening and the patched Hayro syntax types |
 | `interpret` | `read` plus an app-owned Device interpreter, fonts and CMaps |
 | `raster` | `interpret` plus premultiplied RGBA8 rendering |
+| `svg` | `interpret` plus one page, or a rectangle of it, as a standalone SVG document |
 | `write` | Guarded Krilla authoring; no shared reader dependency |
 | `write-svg` | `write` plus bounded SVG-to-PDF vector drawing |
 | `write-pdf` | `write` plus Krilla's embedded-PDF support |
@@ -69,6 +70,16 @@ and 64,000,000 pixels total. Invalid geometry and buffer lengths fail before dra
 identities, cancellation, preview quality and warning callbacks. Preview caches remain
 separate from final-quality image entries. Reading-colour presets and print bypass policy
 belong to the app; the shared layer only maps the requested colours.
+
+`svg::page_to_svg` writes a page, or a rectangle of it (`Options::region`, points from the top-left
+of the page as shown), as an SVG document through the vendored `hayro-svg` (see
+`vendor/hayro-svg/README.craft.md`). Shapes are paths, text is glyph outlines (not selectable),
+images and shadings are embedded PNG rasters. A whole page is sized like the raster page (crop box,
+`/Rotate`); a region is sized in `pt` with its view box the rectangle cut to the page, everything
+under a clip to it, and draws wholly outside it left out. A draw that crosses the edge keeps its
+whole geometry, so a region is not redaction. A counting pass estimates the output first and
+refuses a page over `Options::max_bytes` (256 MiB by default); a backend panic is
+`Error::BackendPanic`, after which the parser is discarded as for `raster`.
 
 Diagnostics report known image failures and incomplete page or nested painting content,
 including omitted streams, failed decoding and exhausted content budgets. They are not a fidelity certificate: the

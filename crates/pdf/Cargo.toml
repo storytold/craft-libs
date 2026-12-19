@@ -26,6 +26,8 @@ read = ["dep:hayro-syntax", "dep:thiserror"]
 interpret = ["read", "dep:hayro-interpret"]
 paths = ["interpret", "dep:kurbo"]
 raster = ["interpret", "dep:hayro", "dep:bytemuck"]
+# One page, or a rectangle of it, as SVG (`svg`), through the vendored hayro-svg.
+svg = ["interpret", "dep:hayro-svg", "dep:kurbo"]
 write = ["dep:krilla", "dep:thiserror"]
 write-svg = ["write", "dep:craft-svg", "dep:krilla-svg", "dep:usvg", "craft-svg/tree-text"]
 write-pdf = ["write", "krilla/pdf"]
@@ -46,6 +48,7 @@ fonts = []
 hayro-syntax = { workspace = true, optional = true }
 hayro-interpret = { workspace = true, optional = true }
 hayro = { workspace = true, optional = true }
+hayro-svg = { workspace = true, optional = true }
 bytemuck = { workspace = true, optional = true }
 krilla = { workspace = true, optional = true }
 craft-svg = { workspace = true, optional = true }

@@ -3977,6 +3977,7 @@ dependencies = [
  "hayro",
  "hayro-cmap",
  "hayro-interpret",
+ "hayro-svg",
  "hayro-syntax",
  "js-sys",
  "krilla",
@@ -7860,6 +7861,18 @@ dependencies = [
 [[package]]
 name = "hayro-postscript"
 version = "0.1.0"
+
+[[package]]
+name = "hayro-svg"
+version = "0.7.0"
+dependencies = [
+ "base64 0.22.1",
+ "hayro-interpret",
+ "image",
+ "kurbo",
+ "siphasher",
+ "xmlwriter",
+]
 
 [[package]]
 name = "hayro-syntax"

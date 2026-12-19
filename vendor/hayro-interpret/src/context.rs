@@ -33,6 +33,9 @@ pub(crate) const MAX_NESTED_PAINTS: u32 = 50_000;
 
 std::thread_local! {
     static NESTED_PAINTS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+    // Nested paints spent finding resources (`with_discovery_budget`), counted apart from the ones drawn.
+    static DISCOVERY_PAINTS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+    static DISCOVERING: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
     static CONTENT_LEFT: core::cell::Cell<usize> = const { core::cell::Cell::new(MAX_PAGE_CONTENT) };
     // PdfCraft patch (18): whether this page's content budget ran out, reported as
     // `InterpreterWarning::ContentTruncated`.
@@ -180,13 +183,28 @@ pub(crate) fn content_was_truncated() -> bool {
     CONTENT_TRUNCATED.with(core::cell::Cell::get)
 }
 
+/// PdfCraft patch: run `f` with its nested paints counted against a budget of their own, so a
+/// pass that only finds what a paint uses cannot spend the paints the drawing pass needs. The
+/// budget is as large as the drawing one and is renewed with it.
+pub fn with_discovery_budget<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            DISCOVERING.with(|d| d.set(self.0));
+        }
+    }
+    let _restore = Restore(DISCOVERING.with(|d| d.replace(true)));
+    f()
+}
+
 /// PdfCraft patch: count a paint at `depth` (top-level ones are free); `false` once this
 /// page's budget is spent, and the paint is skipped.
 pub(crate) fn take_nested_paint(depth: u32) -> bool {
     if depth < 2 {
         return true;
     }
-    NESTED_PAINTS.with(|n| {
+    let counter = if DISCOVERING.with(core::cell::Cell::get) { &DISCOVERY_PAINTS } else { &NESTED_PAINTS };
+    counter.with(|n| {
         let used = n.get();
         if used >= MAX_NESTED_PAINTS {
             return false;
@@ -351,6 +369,7 @@ impl<'a> Context<'a> {
         let state = State::new(initial_transform);
         // PdfCraft patch: a page (or other top-level content) starts with fresh budgets.
         NESTED_PAINTS.with(|n| n.set(0));
+        DISCOVERY_PAINTS.with(|n| n.set(0));
         CONTENT_LEFT.with(|c| c.set(MAX_PAGE_CONTENT));
         CONTENT_TRUNCATED.with(|truncated| truncated.set(false));
         // PdfCraft patch (89): no form of another page is being drawn.
