@@ -1941,6 +1941,51 @@ fn a_table_of_contents_keeps_its_entries_as_paragraphs() {
     assert!(first.runs.iter().any(|r| r.props.link.as_deref() == Some("#_Toc1")), "{:?}", first.runs);
 }
 
+/// A table of contents whose end character is missing reads as its entries alone: no field start
+/// is left without its end, so every writer saves the same content.
+#[test]
+fn a_table_of_contents_without_an_end_keeps_its_entries_and_no_lone_start() {
+    let text = "Contents\r\u{13} TOC \\o \"1-3\" \u{14}1 Introduction\t1\rBody\r";
+    let doc = read(&text_doc(&[Piece { compressed: false, text: text.into() }], &[], 0)).expect("opens");
+    let objects: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).flat_map(|p| p.objects.iter()).collect();
+    assert!(!doc.has_unbalanced_field_ranges(), "{objects:?}");
+    let plain = doc.plain_text(craft_wordmodel::StoryRef::Body);
+    assert!(plain.contains("1 Introduction\t1") && plain.contains("Body") && !plain.contains("TOC"), "{plain:?}");
+}
+
+/// A table of contents that starts in one table cell and ends in the next can't be a range in the
+/// model, whose ranges never leave their cell: its result stays as the cells' text, with no lone
+/// marker, and a table of contents inside one cell stays a range.
+#[test]
+fn a_table_of_contents_across_table_cells_keeps_the_text_and_no_lone_marker() {
+    let text = "\u{13} TOC \u{14}a\u{7}b\u{15}\u{13} TOC \\o \u{14}c\u{15}\u{7}tail\r";
+    let cp_after =
+        |n: usize| text.char_indices().filter(|(_, c)| *c == '\u{7}').nth(n).map(|(i, _)| text[..=i].chars().count() as u32).expect("cell mark");
+    let in_tbl = grpprl(&[(0x2416, &[0x01])]);
+    let ttp: Vec<u8> = [grpprl(&[(0x2416, &[0x01]), (0x2417, &[0x01])]), t_def_table(&[0, 2880, 5760])].concat();
+    let spec = StructSpec {
+        text,
+        header_stories: vec![],
+        sections: vec![(text.chars().count() as u32, Vec::new())],
+        chpx_runs: vec![(0, Vec::new())],
+        papx_entries: vec![(0, 0, in_tbl), (cp_after(0), 0, ttp), (cp_after(1), 0, Vec::new())],
+        plf_lst: Vec::new(),
+        plf_lfo: Vec::new(),
+        note_stories: vec![],
+        endnote_stories: vec![],
+        extra_pairs: Vec::new(),
+        data_stream: Vec::new(),
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let tbl = doc.body.iter().find_map(|b| b.as_table()).expect("table");
+    let cell_text = |c: usize| tbl.rows[0].cells[c].blocks.iter().filter_map(|b| b.as_para()).map(|p| p.plain_text()).collect::<String>();
+    assert_eq!((cell_text(0), cell_text(1)), ("a".to_string(), "bc".to_string()));
+    let objects = |c: usize| tbl.rows[0].cells[c].blocks.iter().filter_map(|b| b.as_para()).flat_map(|p| p.objects.iter()).collect::<Vec<_>>();
+    assert!(!doc.has_unbalanced_field_ranges(), "{:?} | {:?}", objects(0), objects(1));
+    let ranges = doc.field_ranges(craft_wordmodel::StoryRef::Body);
+    assert!(ranges.len() == 1 && ranges[0].instr == "TOC \\o" && ranges[0].start.path == ranges[0].end.path, "{ranges:?}");
+}
+
 #[test]
 fn hyperlink_target_sublocation_and_quotes() {
     assert_eq!(super::hyperlink_target(r#"HYPERLINK "http://example.com" \l "heading""#), Some("http://example.com#heading".into()));
