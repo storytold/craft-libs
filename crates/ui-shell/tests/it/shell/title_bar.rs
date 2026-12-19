@@ -1,7 +1,7 @@
 //! A title bar in an embedded shell is a picture of a window: it reports its captions and acts on no window. An action
 //! title is a button that reports its activation. A double click on a control in the bar is the control's.
 
-use craft_host::target::{Os, ShellInfo};
+use craft_host::target::{Caps, Os, Runtime, ShellInfo};
 use craft_ui::buttons::Button;
 use craft_ui::contract::{Props as _, Role, Show as _};
 use craft_ui::runtime::InstallSpec;
@@ -159,6 +159,64 @@ fn a_press_on_a_control_over_the_band_never_moves_or_zooms_the_window() {
     assert!(home_double.is_empty(), "a double click on Home does not maximize the window: {home_double:?}");
     assert!(band_drag.contains(&ViewportCommand::StartDrag), "a drag of the free band moves the window: {band_drag:?}");
     assert!(band_double.contains(&ViewportCommand::Maximized(true)), "a double click on the free band maximizes the window: {band_double:?}");
+}
+
+/// On Linux the free band of a focused window hands the move to the window manager on the press itself, so the pressed
+/// point stays under the pointer: handed over once the pointer had passed the click distance, a quick drag had left
+/// the bar by the time the pass ran, and the window followed the pointer that far off. The second press of a double
+/// click is no move, so the double click still maximizes; a window without the focus starts the move once dragged.
+#[trial]
+fn on_linux_a_focused_windows_band_starts_the_move_on_the_press() {
+    let commands_of = |focused: bool, steps: Vec<Vec<Event>>| -> Vec<Vec<ViewportCommand>> {
+        let layout = craft_window::Layout { left: vec![], right: vec![Caption::Minimize, Caption::Maximize, Caption::Close] };
+        let frame = Frame::Integrated(Captions { family: CaptionFamily::Windows, layout });
+        let desktop = Desktop { kind: DesktopKind::Other, ssd: None, gtk_theme: None, icon_theme: None };
+        // Linux whatever the host: the hand-off on the press is Linux's.
+        let linux = ShellInfo::default().os(Os::Linux).runtime(Runtime::Native).caps(Caps::native(Os::Linux));
+        let windows = Windows::with(InstallSpec::new(linux, Arc::new(NoWindows)).frame(Decision { frame, overridden: None, desktop }));
+        windows.root_info(ViewportInfo { focused: Some(focused), ..ViewportInfo::default() });
+        let bar = Cell::new(Rect::NOTHING);
+        let pass = |events: Vec<Event>| {
+            windows.frame(events, vec![], |ui| {
+                bar.set(TitleBar::new().show_titled(ui, Title::new("Landscape.psd"), |_, _| {}, |_, _| {}).response.rect);
+            })
+        };
+        pass(vec![]);
+        pass(vec![]);
+        let band = bar.get().center();
+        steps
+            .into_iter()
+            .map(|events| {
+                let events = events
+                    .into_iter()
+                    .map(|event| match event {
+                        Event::PointerMoved(pos) => Event::PointerMoved(band + pos.to_vec2()),
+                        Event::PointerButton { pos, button, pressed, modifiers } => {
+                            Event::PointerButton { pos: band + pos.to_vec2(), button, pressed, modifiers }
+                        }
+                        event => event,
+                    })
+                    .collect();
+                pass(events)
+                    .commands
+                    .into_iter()
+                    .map(|(_, command)| command)
+                    .filter(|command| matches!(command, ViewportCommand::StartDrag | ViewportCommand::Maximized(_)))
+                    .collect()
+            })
+            .collect()
+    };
+    let at = Pos2::ZERO;
+    let away = at + vec2(40.0, 0.0);
+    let drag = vec![vec![moved(at)], vec![press(at)], vec![moved(away)], vec![release(away)], vec![]];
+    let focused = commands_of(true, drag.clone());
+    assert_eq!(focused[1], vec![ViewportCommand::StartDrag], "the press alone hands the move over: {focused:?}");
+    let unfocused = commands_of(false, drag);
+    assert!(unfocused[1].is_empty(), "an unfocused window's press hands nothing over: {unfocused:?}");
+    assert!(unfocused.concat().contains(&ViewportCommand::StartDrag), "its drag still moves the window: {unfocused:?}");
+    let double = commands_of(true, vec![vec![moved(at)], vec![press(at)], vec![release(at)], vec![press(at)], vec![release(at)], vec![]]);
+    assert!(!double[3].contains(&ViewportCommand::StartDrag), "the double click's second press is no move: {double:?}");
+    assert!(double.concat().contains(&ViewportCommand::Maximized(true)), "a double click on the band still maximizes: {double:?}");
 }
 
 /// The OS may move the window (macOS `NSWindow.movable`) only where a press would go to the bar's free band: not over
