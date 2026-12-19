@@ -769,7 +769,9 @@ pub(crate) fn peeking<R>(ctx: &Context, f: impl FnOnce(&dyn Fn(Id) -> Option<Vec
 }
 
 /// Records the size a block measured this pass. A change asks for a discard pass only under the tolerance
-/// rule: this pass placed with the old value, and the size did not also change in the previous frame.
+/// rule: this pass placed with the old value, and the size did not also change in the previous frame. A size within the
+/// tolerance of the old value keeps the old value, so the next run places the block where this pass showed it. On a
+/// first appearance the old value is the size the pass placed the block by ([`assume`]).
 pub(crate) fn record(ctx: &Context, id: Id, real: Vec2) {
     crate::runtime::replay::note_layout_keep(ctx, id);
     let moment = Moment::of(ctx);
@@ -779,7 +781,7 @@ pub(crate) fn record(ctx: &Context, id: Id, real: Vec2) {
         entry.touched = moment.frame;
         let placed = entry.used.take().filter(|(pass, _)| *pass == moment.pass).map(|(_, value)| value);
         let changed_last_frame = entry.changed.is_some_and(|frame| frame + 1 == moment.frame);
-        let previous = entry.value.map(|value| value.at(moment.now));
+        let previous = entry.value.map(|value| value.at(moment.now)).or(placed.flatten());
         if let Some(recorded) = placed
             && measured_change_asks_for_discard(recorded, real, changed_last_frame, tolerance)
         {
@@ -2583,6 +2585,7 @@ pub(crate) mod guard {
         ("runtime::env::host_words::HostWords", "host words: cache"),
         ("runtime::env::host_words::host_format::System", "host number format: cache"),
         ("runtime::env::host_words::host_dates::System", "host dates: cache"),
+        ("runtime::env::host_words::overlaid_words::Overlays", "overlaid words: cache keyed by the inherited words and the rows over them"),
         ("fonts::stack::install::State", "installed fonts: cache"),
         ("primitives::textures::Loaded", "textures: cache"),
         (
