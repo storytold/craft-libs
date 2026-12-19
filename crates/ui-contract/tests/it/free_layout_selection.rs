@@ -7,8 +7,9 @@ use crate::collection::kit::{Count, Dismissed, List, Row, Words};
 use craft_behavior::{CanvasTransform, EditEvent, FreeLayout, HitLevel, HitPriority, ItemSource, PartKey, PartRef, Selection};
 use craft_ui::contract::{
     Bind, BindMut, Collection, CollectionEvent, CollectionProps, CollectionResponse, Common, Component, ContainerProps, Cx, DragSelection, DropAt,
-    DropKind, DropPlace, ListDrag, PartsCx, Pointer as _, Props as _, Role, SelectMode, ShowCollection as _,
+    DropKind, DropMark, DropPlace, ListDrag, PartsCx, Pointer as _, Props as _, Role, SelectMode, ShowCollection as _,
 };
+use craft_ui::runtime::drag;
 use craft_ui::style::StyleCx;
 use craft_ui::testing::layout::in_region;
 use craft_ui::testing::pointer::{moved, press, release, secondary};
@@ -410,6 +411,51 @@ fn an_onto_drop_reaches_an_item_panned_in_from_above_the_origin() {
     let got: Vec<DropAt<usize>> =
         events.borrow().iter().filter_map(|event| if let CollectionEvent::Dropped { at, .. } = event { Some(at.clone()) } else { None }).collect();
     assert_eq!(got, [DropAt::Onto(1)], "the drop lands onto the item where it shows");
+}
+
+/// The `Onto` mark of an item panned into view from above the board's top outlines the item where it shows: the mark
+/// is cut to the board's rect on screen, not to that rect moved again by the pan.
+#[trial]
+fn an_onto_mark_outlines_an_item_panned_in_from_above_the_origin() {
+    let pan = Vec2::new(0.0, 100.0);
+    let words = Words::flat(&["a", "b", "c"]);
+    let (rows, board_at) = (Shown::default(), Shown::default());
+    let region = Rect::from_min_size(Pos2::new(200.0, 10.0), Vec2::new(400.0, 300.0));
+    let mut frames = Frames::new();
+    let items = vec![Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::splat(40.0)), Rect::from_min_size(Pos2::new(150.0, -60.0), Vec2::splat(40.0))];
+    let mut show = |ui: &mut Ui| {
+        in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(150.0, 100.0)), |ui| {
+            let _ = List::new(SelectMode::Single).reorder().id_salt("rows").show_items(ui, &words, &mut |key, cx| {
+                rows.note(*key, cx.rect);
+                Row::new()
+            });
+        });
+        in_region(ui, region, |ui| {
+            let onto = DropKind::new(DropPlace::Onto, |_: &ListDrag<usize>, _: &DropAt<usize>| true);
+            let board = Board::new(items.clone()).takes_drop(onto).transformed(CanvasTransform::new(1.0, pan));
+            let _ = board.id_salt("board").show_items(ui, &Count(2), &mut |key, cx| {
+                board_at.note(*key, cx.rect);
+                Row::new()
+            });
+        });
+    };
+    frames.idle(3, &mut show);
+    let shown = board_at.rect(1).translate(pan);
+    assert!(shown.max.y < region.min.y + pan.y, "the item shows above where the pan moves the board's top to");
+    let (from, to) = (rows.rect(0).center(), shown.center());
+    frames.frame(vec![moved(from)], &mut show);
+    frames.frame(vec![press(from)], &mut show);
+    for step in 1..=4 {
+        frames.frame(vec![moved(from + (to - from) * (step as f32 / 4.0))], &mut show);
+    }
+    frames.idle(1, &mut show);
+    let Some(DropMark::Into(mark)) = drag::mark(&frames.ctx) else { panic!("the item under the pointer is outlined") };
+    assert!(
+        (mark.min - shown.min).length() < SAME && (mark.max - shown.max).length() < SAME,
+        "the item's outline where it shows: {mark:?} {shown:?}"
+    );
+    frames.frame(vec![release(to)], &mut show);
+    frames.idle(2, &mut show);
 }
 
 /// A secondary click on an item panned into view from above the board's top asks for that item's menu: the release is
