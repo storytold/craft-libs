@@ -78,7 +78,7 @@ fn pad_grid_dim(ui: &mut Ui, _data: &mut StoryData) -> StoryOutput {
         .into()
 }
 
-/// Sixteen pads with the sixth selected: the selection fill.
+/// Sixteen pads with the sixth selected, showing the selection fill and optional accent edge.
 #[story(PadGrid<'static, usize>, covers = [], drive = Drive::Never)]
 fn pad_grid_selected(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     let pads = bank(16);
@@ -88,7 +88,7 @@ fn pad_grid_selected(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         .automation_key(GRID)
         .order(PadOrder::BottomUp)
         .selection(Bind::bound(selection))
-        .show_items(ui, &source, &mut |key, _| numbered(*key))
+        .show_items(ui, &source, &mut |key, _| numbered(*key).selection_edge())
         .into()
 }
 

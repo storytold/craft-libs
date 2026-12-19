@@ -150,6 +150,11 @@ pub struct Pad {
     /// The placement of the label on this pad.
     #[prop]
     layout: PadLayout,
+    /// Outline the selected pad in the accent even while focus is elsewhere.
+    /// A sounding pad keeps its filled face and thick inner rim.
+    #[style_key]
+    #[prop(flag)]
+    selection_edge: bool,
     lit: bool,
     dim: bool,
 }
@@ -158,6 +163,7 @@ pub struct Pad {
 impl PartialEq for Pad {
     fn eq(&self, other: &Self) -> bool {
         self.layout == other.layout
+            && self.selection_edge == other.selection_edge
             && self.number == other.number
             && self.name == other.name
             && self.corner == other.corner
@@ -172,7 +178,7 @@ impl Pad {
         let number = number.into();
         let mut common = Common::new();
         common.label = number.clone();
-        Pad { common, number, name: None, corner: None, layout: PadLayout::default(), lit: false, dim: false }
+        Pad { common, number, name: None, corner: None, layout: PadLayout::default(), selection_edge: false, lit: false, dim: false }
     }
 
     /// Sets the pad's name.
@@ -408,13 +414,20 @@ impl Component for Pad {
     type Style = PadStyle;
     type Output = Response;
 
-    fn style(cx: &StyleCx<'_>, _: PadStyleKey) -> PadStyle {
+    fn style(cx: &StyleCx<'_>, key: PadStyleKey) -> PadStyle {
         let colors = &cx.tokens.color;
         let (state, text) = (&colors.state, &colors.text);
         let c = |rgba: Rgba| cx.color(rgba);
         let clear = c(Rgba::TRANSPARENT);
         let (height, _) = pad_sizes(cx);
         let (line, inset) = pad_text(cx);
+        let rim = c(colors.line.control_edge);
+        let mut edge = Stateful::new(rim);
+        if key.selection_edge {
+            let minimum = craft_theme::non_text_contrast_min(cx.contrast());
+            let accent = |fill| c(craft_theme::ensure_contrast(colors.accent.solid, craft_theme::over(fill, colors.surface.control), minimum));
+            edge = edge.on(States::new(accent(state.selected), accent(state.selected_hover), accent(state.pressed), rim));
+        }
         PadStyle {
             metrics: Metrics::new(),
             face: c(colors.surface.control),
@@ -427,7 +440,7 @@ impl Component for Pad {
                 .off(States::new(c(text.normal), c(text.normal), c(text.normal), c(text.disabled)))
                 .on(States::new(c(text.on_selected), c(text.on_selected), c(text.on_selected), c(text.disabled)))
                 .when(Flags::CHECKED, c(text.on_accent)),
-            edge: c(colors.line.control_edge),
+            edge,
             dim_ink: c(text.faint),
             height,
             line,
@@ -467,7 +480,7 @@ impl Component for Pad {
         if self.lit {
             draw.stroke(&shape, StrokeWidth::Thick, ink);
         } else {
-            draw.stroke(&shape, StrokeWidth::Thin, style.edge);
+            draw.stroke(&shape, StrokeWidth::Thin, cx.resolve(&style.edge));
         }
         let room = rect.shrink(style.inset);
         if !room.is_positive() {
@@ -510,8 +523,8 @@ pub struct PadStyle {
     fill: Stateful<StyleColor>,
     /// The text, on whichever fill the pad shows.
     ink: Stateful<StyleColor>,
-    /// The pad's edge: a control's boundary, so pads read apart.
-    edge: StyleColor,
+    /// The quiet boundary between pads, optionally accented while selected.
+    edge: Stateful<StyleColor>,
     /// The text of a [`dim`](Pad::dim) pad that is not lit.
     dim_ink: StyleColor,
     /// A pad's height, which is also its least width.

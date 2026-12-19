@@ -3,12 +3,12 @@
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
-use craft_behavior::{Axis, EditEvent, EditEvents, Mixed};
+use craft_behavior::{Axis, EditEvent, EditEvents, Mixed, Proposal};
 use craft_theme::Variant;
 use craft_theme::variant::{CustomVariant, Emphasis, Tone, VariantLook};
 use craft_ui::buttons::button::ButtonStyleKey;
 use craft_ui::buttons::{Button, PushButtonLook};
-use craft_ui::contract::{Bind, EditResponse, Gap, Pattern, Props, Show as _, ShowContainer as _, Sizing, Tooltip};
+use craft_ui::contract::{Bind, EditResponse, Gap, LeastHeight, LeastWidth, Pattern, Props, Show as _, ShowContainer as _, Sizing, Tooltip};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout::RowAlign;
 use craft_ui::layout_components::{Row, Stack};
@@ -176,6 +176,10 @@ pub struct ParamCell<'a> {
     /// Where a dial's accent arc begins. By default there is no arc. A choice button ignores this.
     #[prop]
     dial_fill: DialFill,
+    /// The least width for a choice button in a grid of dials. The button is centred in the
+    /// dial's height, so the captions of top-aligned cells line up. A dial ignores this.
+    #[prop]
+    step_well: Option<LeastWidth>,
     /// The space between the control, caption and value. By default they touch.
     #[prop]
     gap: Gap,
@@ -191,6 +195,7 @@ impl<'a> ParamCell<'a> {
             value_text: None,
             tooltip: None,
             layout: ParamLayout::CaptionAbove,
+            step_well: None,
             dial_fill: DialFill::None,
             gap: Gap::None,
         }
@@ -205,27 +210,31 @@ impl<'a> ParamCell<'a> {
 
     /// Draws the cell and reports the edit; a `Steps` edit is reported as its index.
     pub fn show(self, ui: &mut Ui) -> EditResponse<f64> {
-        let ParamCell { label, mut control, key, value_text, tooltip, layout, dial_fill, gap } = self;
+        let ParamCell { label, mut control, key, value_text, tooltip, layout, dial_fill, step_well, gap } = self;
         let stack = built_apart(|| Stack::new().gap(gap)).show(ui, |ui, _| {
             let caption = |ui: &mut Ui| {
-                centred(ui, |ui| {
+                centred(ui, None, |ui| {
                     Text::new(label.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                 });
             };
             if layout == ParamLayout::CaptionAbove {
                 caption(ui);
             }
-            let edit = centred(ui, |ui| match &mut control {
+            let height = match (&control, step_well) {
+                (ParamControl::Steps(..), Some(_)) => Some(LeastHeight::Points(AngleDial::new(Bind::given(0.0)).measure_in(ui, Proposal::Ideal).y)),
+                _ => None,
+            };
+            let edit = centred(ui, height, |ui| match &mut control {
                 ParamControl::Dial(value, range) => {
                     dial(ui, &label, (value, &*range), dial_fill, key.as_ref(), value_text.as_ref(), tooltip.as_ref())
                 }
-                ParamControl::Steps(index, choices) => steps(ui, &label, key.as_ref(), tooltip.as_ref(), index, choices),
+                ParamControl::Steps(index, choices) => steps(ui, &label, key.as_ref(), tooltip.as_ref(), index, choices, step_well),
             });
             if layout == ParamLayout::CaptionBelow {
                 caption(ui);
             }
             if let Some(text) = &value_text {
-                centred(ui, |ui| {
+                centred(ui, None, |ui| {
                     Text::new(text.clone()).role(TypeRole::Caption).show(ui);
                 });
             }
@@ -236,9 +245,16 @@ impl<'a> ParamCell<'a> {
 }
 
 /// Shows `content` centred across the cell's width.
-fn centred<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+fn centred<R>(ui: &mut Ui, height: Option<LeastHeight>, content: impl FnOnce(&mut Ui) -> R) -> Option<R> {
     let mut content = Some(content);
-    built_apart(|| Row::new().fill_width().align(RowAlign::Center)).show(ui, |ui, _| content.take().map(|content| content(ui))).inner.flatten()
+    let row = built_apart(|| {
+        let row = Row::new().fill_width().align(RowAlign::Center);
+        match height {
+            Some(height) => row.least_height(height),
+            None => row,
+        }
+    });
+    row.show(ui, |ui, _| content.take().map(|content| content(ui))).inner.flatten()
 }
 
 /// The choice after `at` among `count` (`forward`) or before it, wrapping at both ends; `None` with no choices.
@@ -296,6 +312,7 @@ fn steps(
     tooltip: Option<&Tooltip>,
     index: &mut Bind<'_, usize>,
     choices: &[Label],
+    step_well: Option<LeastWidth>,
 ) -> EditResponse<f64> {
     let at = match index.reborrow().get() {
         Some(Mixed::Same(at)) => at.min(choices.len().saturating_sub(1)),
@@ -311,6 +328,9 @@ fn steps(
         Variant::look(Emphasis::Outline, Tone::Accent)
     };
     let mut button = Button::new(label.clone()).variant(variant);
+    if let Some(width) = step_well {
+        button = button.least_width(width);
+    }
     if let Some(chosen) = choices.get(at) {
         button = button.painted(chosen.clone()).description(env.view().resolve(chosen).as_str().to_owned());
     }

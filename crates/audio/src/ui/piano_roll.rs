@@ -11,8 +11,10 @@ use craft_behavior::{
     PointerButton, PressCancel, PressPhase, PressState, Proposal, SelectionChange, Sense,
 };
 use craft_keymap::{Chord, Key, Mods};
-use craft_theme::Opacity;
-use craft_timeline::ui::{CellMove, TimeAxis, TimeKeys, TimelineRuler, TimelineRulerResponse, cell_cursor, time_axis, time_divisions, time_keys};
+use craft_theme::{Contrast, Opacity, Rgba, over};
+use craft_timeline::ui::{
+    CellMove, TimeAxis, TimeKeys, TimelineLook, TimelineRuler, TimelineRulerResponse, cell_cursor, time_axis, time_divisions, time_keys,
+};
 use craft_timeline::{ClipEdge, ClipId, EdgeZones, SnapTargets, Tick, TimeDivisions, TimeRange, edge_at, snap_floor, snap_time_except};
 use craft_ui::buttons::{Button, ButtonOutput};
 use craft_ui::contract::{
@@ -24,10 +26,10 @@ use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{ActivateKeys, KeyUse, NudgeMods};
-use craft_ui::style::{ComponentStyle, RuleKind, StyleColor, StyleCx, TypeRole};
+use craft_ui::style::{ComponentStyle, DataColor, RuleKind, StyleColor, StyleCx, TypeRole};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2};
 
-use super::piano_keys::{KeyEdge, PianoKeys, PitchRows, note_name};
+use super::piano_keys::{KeyEdge, PianoKeys, PitchRows, is_black, note_name};
 
 /// The most cells a Paint drag places in one pass, however far the pointer jumped.
 const PAINT_BURST: usize = 64;
@@ -84,7 +86,9 @@ pub struct PianoRollStyle {
     dim: f32,
     /// A row of the roll: the plain keys.
     row: StyleColor,
-    /// A shaded row (a black key, or a key outside the scale) and the level lane's floor.
+    /// A black key or a key outside the scale.
+    shaded: StyleColor,
+    /// The level lane's floor.
     sunken: StyleColor,
     /// The line at each octave and the lane's lines.
     divider: StyleColor,
@@ -96,7 +100,7 @@ pub struct PianoRollStyle {
     note: StyleColor,
     /// The pitch name on a note.
     name_ink: StyleColor,
-    /// The outline of a selected note, light against the note's fill.
+    /// The edge of a selected note or a held resize, visible against the pitch rows.
     selected: StyleColor,
     /// The outline of a note that is not selected.
     outline: StyleColor,
@@ -120,6 +124,8 @@ pub struct PianoNote {
     pub key: u8,
     /// The note's lane value, 0 to 1.
     pub level: f32,
+    /// Velocity for note shading, independent of the value edited in the lane. Defaults to the lane value.
+    pub velocity: Option<f32>,
     /// Whether the note is muted.
     pub muted: bool,
 }
@@ -127,12 +133,18 @@ pub struct PianoNote {
 impl PianoNote {
     /// A note `id` of `len` at `start` on `key`, at the full level and not muted.
     pub fn new(id: u64, start: Tick, len: Tick, key: u8) -> Self {
-        Self { id, start, len, key, level: 1.0, muted: false }
+        Self { id, start, len, key, level: 1.0, velocity: None, muted: false }
     }
 
     /// Sets the note's lane value, 0 to 1.
     pub fn level(mut self, level: f32) -> Self {
         self.level = level;
+        self
+    }
+
+    /// Shade this note by its velocity (0 to 1) even when the lane edits a different value.
+    pub fn velocity(mut self, velocity: f32) -> Self {
+        self.velocity = velocity.is_finite().then_some(velocity.clamp(0.0, 1.0));
         self
     }
 
@@ -466,6 +478,9 @@ pub struct PianoRoll<'a> {
     /// The tool a press on the grid uses.
     #[prop]
     tool: NoteTool,
+    /// Pointer for the tool over empty pitch rows. Notes and resize handles keep their own cursors.
+    #[prop(into)]
+    grid_cursor: craft_behavior::Cursor,
     /// Who runs the cell cursor's editing keys.
     #[prop]
     edit_keys: EditKeys,
@@ -476,9 +491,16 @@ pub struct PianoRoll<'a> {
     /// The keys of the scale, from C, shaded in the rows.
     #[prop]
     scale: Option<[bool; 12]>,
+    /// With a scale, tint its rows and keys over the usual pitch bands, marking this pitch class
+    /// (C is zero) more strongly on the grid. Without a root the scale sets the bands alone.
+    #[prop]
+    scale_root: Option<u8>,
     /// The time range the roll covers.
     #[prop]
     range: Option<TimeRange>,
+    /// A selected span of time on the pitch rows. Unlike the roll's range, it does not constrain edits.
+    #[prop]
+    time_selection: Option<TimeRange>,
     /// The targets a time snaps to.
     #[prop]
     snap: Option<&'a SnapTargets>,
@@ -491,7 +513,10 @@ pub struct PianoRoll<'a> {
     /// Where a Shift move of the cursor started.
     #[prop]
     cursor_anchor: Option<Bind<'a, Option<(Tick, u8)>>>,
-    /// Whether a note's fill runs from dim at level 0 to the full fill at 1.
+    /// The channel colour for notes, resize previews and lane stems. Defaults to the theme accent.
+    #[prop(into)]
+    note_color: Option<DataColor>,
+    /// Whether a note's fill runs from dim to full with its velocity, or its level if velocity is absent.
     #[prop]
     shade_by_level: bool,
     /// The key gutter beside the rows.
@@ -541,14 +566,18 @@ impl<'a> PianoRoll<'a> {
             ghosts_pickable: false,
             selection: &[],
             tool: NoteTool::Draw,
+            grid_cursor: CursorIcon::Crosshair.into(),
             edit_keys: EditKeys::Own,
             key_height: f32::NAN,
             scale: None,
+            scale_root: None,
             range: None,
+            time_selection: None,
             snap: None,
             levels: None,
             cursor: None,
             cursor_anchor: None,
+            note_color: None,
             shade_by_level: false,
             keys: None,
             ruler: None,
@@ -578,7 +607,12 @@ impl<'a> PianoRoll<'a> {
 
     /// Hands the gutter the rows this pass places keys with, so its keys stand level with the notes.
     fn feed_gutter(&mut self, style: &PianoRollStyle) {
-        let rows = PitchRows { top_key: self.shown_top(), key_height: self.row_height(style), keys: self.key_range() };
+        let rows = PitchRows {
+            top_key: self.shown_top(),
+            key_height: self.row_height(style),
+            keys: self.key_range(),
+            scale: self.scale.filter(|_| self.scale_root.is_some()),
+        };
         self.keys = self.keys.take().map(|keys| keys.rows(rows));
     }
 
@@ -1150,26 +1184,38 @@ impl<'a> PianoRoll<'a> {
         }
     }
 
-    fn paint_grid(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, axis: &TimeAxis, layout: &Layout) {
+    fn paint_pitch_bands(&self, draw: &Draw<'_>, layout: &Layout, style: &PianoRollStyle) {
         let grid = layout.grid;
         let rows = layout.rows;
-        let square = CornerRadius::ZERO;
-        let style = cx.style;
         for key in rows.key_at(grid.bottom())..=rows.key_at(grid.top()) {
             let y = rows.y_of(key);
             let row = Rect::from_min_max(pos2(grid.left(), y), pos2(grid.right(), y + rows.height)).intersect(grid);
             if !row.is_positive() {
                 continue;
             }
-            let shaded = match self.scale {
-                Some(scale) => !scale[usize::from(key % 12)],
-                None => matches!(key % 12, 1 | 3 | 6 | 8 | 10),
+            let band = PaintShape::Rect(row, CornerRadius::ZERO);
+            let degree = self.scale.map(|scale| scale[usize::from(key % 12)]);
+            let shaded = match (degree, self.scale_root) {
+                (Some(in_scale), None) => !in_scale,
+                _ => is_black(key),
             };
-            draw.fill(&PaintShape::Rect(row, square), if shaded { style.sunken } else { style.row });
+            draw.fill(&band, if shaded { style.shaded } else { style.row });
+            if let (Some(true), Some(root)) = (degree, self.scale_root) {
+                let opacity = if key % 12 == root % 12 { Opacity::TINT } else { Opacity::WASH };
+                draw.faded(opacity, |draw| draw.fill(&band, style.note));
+            }
             if key % 12 == 0 {
                 draw.stroke(&PaintShape::Path(vec![row.left_bottom(), row.right_bottom()]), StrokeWidth::Hairline, style.divider);
             }
         }
+    }
+
+    fn paint_grid(&self, draw: &Draw<'_>, cx: &Cx<'_, Self>, axis: &TimeAxis, layout: &Layout, scope: &StyleCx<'_>, channel: Option<StyleColor>) {
+        let grid = layout.grid;
+        let rows = layout.rows;
+        let square = CornerRadius::ZERO;
+        let style = cx.style;
+        self.paint_pitch_bands(draw, layout, style);
         // The pitch bands cover the view's background. Draw its divisions over them from the ruler's
         // time origin, after the key gutter, before the range shading and the notes.
         if grid.is_positive()
@@ -1198,48 +1244,23 @@ impl<'a> PianoRoll<'a> {
                 }
             }
         }
+        // The opaque pitch rows cover the timeline's background. Carry the ruler's
+        // selection down from its own origin, past the key gutter and behind the notes.
+        if let Some(span) = self.time_selection {
+            let start = axis.x_of(span.start, grid.left()).max(grid.left());
+            let end = axis.x_of(span.end(), grid.left()).min(grid.right());
+            if start < end && grid.is_positive() {
+                let band = Rect::from_x_y_ranges(start..=end, grid.y_range());
+                draw.faded(Opacity::WASH, |draw| draw.fill(&PaintShape::Rect(band, square), style.note));
+            }
+        }
         for ghost in self.ghosts {
             if let Some(rect) = layout.shown(ghost, axis) {
                 // The ghost ink can follow the same accent as editable notes. Keep the grid visible through it.
                 draw.faded(style.dim, |draw| draw.fill(&PaintShape::Rect(rect, square), style.ghost));
             }
         }
-        for note in self.notes {
-            let Some(rect) = layout.shown(note, axis) else { continue };
-            let shape = PaintShape::Rect(rect, square);
-            let fill = style.note;
-            if note.muted {
-                draw.faded(style.dim, |draw| draw.fill(&shape, fill));
-            } else if self.shade_by_level {
-                let share = style.dim + (1.0 - style.dim) * note.level.clamp(0.0, 1.0);
-                draw.faded(share, |draw| draw.fill(&shape, fill));
-            } else {
-                draw.fill(&shape, fill);
-            }
-            let room = rect.shrink2(Vec2::new(style.name_inset, 0.0));
-            if room.width() >= style.name_room.x && room.height() >= style.name_room.y {
-                let name = self.key_name(note.key);
-                let run = TextRun::new(name.as_str()).role(TypeRole::Caption).color(style.name_ink).elide();
-                draw.clipped(rect, |draw| {
-                    draw.text(room, &run);
-                });
-            }
-            if self.selection.contains(&note.id) {
-                draw.stroke(&shape, StrokeWidth::Medium, style.selected);
-            } else {
-                draw.stroke(&shape, StrokeWidth::Hairline, style.outline);
-            }
-        }
-        // A held resize changes no note yet: each note it holds shows its new length see-through over the note.
-        if let Some((held, dlen, least)) = &self.resizing {
-            for note in self.notes.iter().filter(|note| held.contains(&note.id)) {
-                let resized = PianoNote { len: (note.len + *dlen).max(*least), ..note.clone() };
-                let Some(rect) = layout.shown(&resized, axis) else { continue };
-                let shape = PaintShape::Rect(rect, square);
-                draw.faded(Opacity::TINT, |draw| draw.fill(&shape, style.note));
-                draw.stroke(&shape, StrokeWidth::Medium, style.selected);
-            }
-        }
+        self.paint_notes(draw, axis, layout, style, scope, channel);
         if let Some((origin, now)) = self.band {
             let band = PaintShape::Rect(Rect::from_two_pos(origin, now).intersect(grid), square);
             draw.faded(Opacity::TINT, |draw| draw.fill(&band, style.marquee));
@@ -1269,7 +1290,62 @@ impl<'a> PianoRoll<'a> {
         }
     }
 
-    fn paint_lane(&self, draw: &Draw<'_>, axis: &TimeAxis, lane: Rect, levels: &NoteLevels, style: &PianoRollStyle) {
+    fn paint_notes(
+        &self,
+        draw: &Draw<'_>,
+        axis: &TimeAxis,
+        layout: &Layout,
+        style: &PianoRollStyle,
+        scope: &StyleCx<'_>,
+        channel: Option<StyleColor>,
+    ) {
+        let square = CornerRadius::ZERO;
+        for note in self.notes {
+            let Some(rect) = layout.shown(note, axis) else { continue };
+            let shape = PaintShape::Rect(rect, square);
+            let share = if note.muted {
+                style.dim
+            } else if self.shade_by_level {
+                style.dim + (1.0 - style.dim) * note.velocity.unwrap_or(note.level).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            // A channel can be any colour. Composite the shaded face before choosing its text ink,
+            // so the same velocity reads alike over pitch bands and time selections.
+            let fill = channel.map(|color| scope.color(over(Rgba::from(color.egui()).faded(share), style.row.egui().into())));
+            if let Some(fill) = fill {
+                draw.fill(&shape, fill);
+            } else {
+                draw.faded(share, |draw| draw.fill(&shape, style.note));
+            }
+            let room = rect.shrink2(Vec2::new(style.name_inset, 0.0));
+            if room.width() >= style.name_room.x && room.height() >= style.name_room.y {
+                let name = self.key_name(note.key);
+                let ink = fill.map_or(style.name_ink, |face| scope.ink_on(DataColor::new(face.egui())));
+                let run = TextRun::new(name.as_str()).role(TypeRole::Caption).color(ink).elide();
+                draw.clipped(rect, |draw| {
+                    draw.text(room, &run);
+                });
+            }
+            if self.selection.contains(&note.id) {
+                draw.stroke(&shape, StrokeWidth::Medium, style.selected);
+            } else {
+                draw.stroke(&shape, StrokeWidth::Hairline, style.outline);
+            }
+        }
+        // A held resize changes no note yet: each note it holds shows its new length see-through over the note.
+        if let Some((held, dlen, least)) = &self.resizing {
+            for note in self.notes.iter().filter(|note| held.contains(&note.id)) {
+                let resized = PianoNote { len: (note.len + *dlen).max(*least), ..note.clone() };
+                let Some(rect) = layout.shown(&resized, axis) else { continue };
+                let shape = PaintShape::Rect(rect, square);
+                draw.faded(Opacity::TINT, |draw| draw.fill(&shape, channel.unwrap_or(style.note)));
+                draw.stroke(&shape, StrokeWidth::Medium, style.selected);
+            }
+        }
+    }
+
+    fn paint_lane(&self, draw: &Draw<'_>, axis: &TimeAxis, lane: Rect, levels: &NoteLevels, style: &PianoRollStyle, ink: StyleColor) {
         draw.fill(&PaintShape::Rect(lane, CornerRadius::ZERO), style.sunken);
         draw.stroke(&PaintShape::Path(vec![lane.left_top(), lane.right_top()]), StrokeWidth::Hairline, style.divider);
         let y_of = |level: f32| lane.bottom() - lane.height() * level.clamp(0.0, 1.0);
@@ -1285,7 +1361,6 @@ impl<'a> PianoRoll<'a> {
             }
             let head = pos2(x, y_of(note.level));
             let stem = |draw: &Draw<'_>| {
-                let ink = style.note;
                 draw.stroke(&PaintShape::Path(vec![pos2(x, rest), head]), StrokeWidth::Medium, ink);
                 draw.fill(&PaintShape::Circle(head, style.stem_radius), ink);
             };
@@ -1424,6 +1499,15 @@ impl Component for PianoRoll<'_> {
         let tokens = cx.tokens;
         let plot = &tokens.size.plot;
         let grab = tokens.size.hit.grab;
+        // Keep the note grid on the same canvas as the arrangement. The lane colour is
+        // reserved for track headers there. Pitch bands should sit behind the notes.
+        let surface = &tokens.color.surface;
+        let music = cx.env::<TimelineLook>() == TimelineLook::Music;
+        let (row, shaded) = if music && cx.contrast() == Contrast::Standard {
+            (surface.canvas, over(surface.sunken.faded(Opacity::DERIVED), surface.canvas))
+        } else {
+            (surface.lane, surface.sunken)
+        };
         PianoRollStyle {
             metrics: Metrics::new(),
             zones: EdgeZones { edge: grab, roll: 0.0 },
@@ -1439,14 +1523,15 @@ impl Component for PianoRoll<'_> {
             name_inset: tokens.space.gap.tight,
             stem_radius: tokens.size.handle.sm / 2.0,
             dim: Opacity::DISABLED,
-            row: cx.color(tokens.color.surface.lane),
+            row: cx.color(row),
+            shaded: cx.color(shaded),
             sunken: cx.color(tokens.color.surface.sunken),
             divider: cx.color(tokens.color.line.divider),
             scrim: cx.color(tokens.color.surface.scrim),
             ghost: cx.color(tokens.color.overlay.ghost),
             note: cx.color(tokens.color.accent.solid),
             name_ink: cx.color(tokens.color.text.on_accent),
-            selected: cx.color(tokens.color.text.on_strong),
+            selected: cx.color(if music { tokens.color.text.normal } else { tokens.color.text.on_strong }),
             outline: cx.color(tokens.color.line.outline),
             marquee: cx.color(tokens.color.overlay.marquee),
             cursor: cx.color(tokens.color.line.focus),
@@ -1520,7 +1605,7 @@ impl Component for PianoRoll<'_> {
             cx.part(GRID, layout.grid)
                 .sense(Sense::CLICK | Sense::DRAG | Sense::CONTEXT_CLICK | Sense::TAKE_FOCUS)
                 .priority(HitPriority::BODY)
-                .cursor(CursorIcon::Crosshair)
+                .cursor(self.grid_cursor.clone())
                 .pointer_only("the cell cursor places and picks notes from the keyboard");
         }
         if self.ghosts_pickable {
@@ -1620,10 +1705,14 @@ impl Component for PianoRoll<'_> {
         let axis = time_axis(&cx.env);
         if let Some(axis) = &axis {
             let draw = ui.draw();
-            self.paint_grid(&draw, cx, axis, &layout);
-            if let (Some(lane), Some(levels)) = (layout.lane, self.levels.as_ref()) {
-                self.paint_lane(&draw, axis, lane, levels, cx.style);
-            }
+            ui.with_style(cx.resolved.variant, |scope| {
+                // Lift a quiet channel colour against the pitch rows once for the whole roll.
+                let channel = self.note_color.map(|color| scope.ink_of(color, cx.style.row.egui().into()));
+                self.paint_grid(&draw, cx, axis, &layout, scope, channel);
+                if let (Some(lane), Some(levels)) = (layout.lane, self.levels.as_ref()) {
+                    self.paint_lane(&draw, axis, lane, levels, cx.style, channel.unwrap_or(cx.style.note));
+                }
+            });
         }
         if let Some(ruler) = self.ruler.take()
             && layout.ruler.is_positive()
@@ -1677,6 +1766,7 @@ impl Component for PianoRoll<'_> {
             }
             let node = access.node(NOTE.at(index as u64), Role::BUTTON);
             node.name = Name::Text(self.spoken(note.key, note.start, note.len));
+            node.selected = Some(self.selection.contains(&note.id));
             node.automation_key(&format!("note{index}"));
         }
         if self.ghosts_pickable {

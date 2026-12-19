@@ -2,7 +2,7 @@
 
 use super::{Fader, PanKnob, ParamCell, ParamControl, ParamLayout};
 use craft_behavior::{ColumnWidth, PartKey};
-use craft_ui::contract::ShowContainer as _;
+use craft_ui::contract::{LeastWidth, ShowContainer as _};
 use craft_ui::layout_components::Grid;
 use craft_ui::runtime::env::{Env, Label};
 use craft_ui::testing::{Drive, Grip, StoryData, StoryOutput, story};
@@ -113,7 +113,14 @@ fn param_cell_filled_steps(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
         |overrides| {
             overrides.values.set(craft_ui::buttons::PushButtonLook::Filled);
         },
-        |ui| param_cell_steps(ui, data),
+        |ui| {
+            let choices: [Label; 3] = ["Off".into(), "Low pass".into(), "High pass".into()];
+            ParamCell::new("Filter", ParamControl::Steps(data.bind("filter", 0usize), &choices))
+                .layout(ParamLayout::CaptionBelow)
+                .step_well(LeastWidth::StripLarge)
+                .show(ui)
+                .into()
+        },
     )
 }
 

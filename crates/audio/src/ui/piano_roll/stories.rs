@@ -297,7 +297,7 @@ fn shown(ui: &mut Ui, data: &mut StoryData, name: &'static str, look: Look) -> S
                     Some(bipolar) => roll.levels(NoteLevels::new(if bipolar { "Pan" } else { "Velocity" }, bipolar)),
                     None => roll,
                 };
-                let roll = if look.scale { roll.scale(C_MAJOR) } else { roll };
+                let roll = if look.scale { roll.scale(C_MAJOR).scale_root(0) } else { roll };
                 let roll = if look.ruler { roll.ruler(TimelineRuler::new("Ruler", Bind::bound(&mut *playhead))) } else { roll };
                 let roll = if look.corner { roll.lane_corner(Button::new("Velocity")) } else { roll };
                 roll.show(ui)

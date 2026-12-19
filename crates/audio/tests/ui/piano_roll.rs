@@ -12,7 +12,7 @@ use craft_behavior::{EditEvent, GestureId, GesturePhase, Mixed, PartKey, PartRef
 use craft_timeline::ui::{TimeKeys, TimelineView};
 use craft_timeline::{Division, FrameRate, SnapTargets, TICKS_PER_SECOND, Tick, TimeDivisions, TimeFormat, TimeRange, TimeView};
 use craft_ui::contract::CommandSet;
-use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft_ui::layout_components::Stack;
 use craft_ui::runtime::commands::Commands as _;
 use craft_ui::testing::{Fixture, focus, input, trial};
@@ -59,9 +59,13 @@ struct Setup {
     notes: Vec<PianoNote>,
     ghosts: Vec<PianoNote>,
     ghosts_pickable: bool,
+    time_selection: Option<TimeRange>,
+    channel: Option<egui::Color32>,
     levels: bool,
     /// The gutter's keys, when the roll shows one.
     gutter: Option<RangeInclusive<u8>>,
+    scale: Option<([bool; 12], u8)>,
+    held: Vec<u8>,
     /// Whether a cursor and its anchor are bound.
     cursor: bool,
     /// The top key.
@@ -169,15 +173,28 @@ fn show_roll(ui: &mut egui::Ui, setup: &Setup, held: &Rc<RefCell<Host>>, divisio
                 .show(ui, |ui, _| {
                     let mut roll = |ui: &mut egui::Ui| {
                         let roll = PianoRoll::new("Notes", &setup.notes[..], Bind::bound(&mut *top))
+                            .automation_key("roll")
                             .ghosts(&setup.ghosts[..])
                             .ghosts_pickable(setup.ghosts_pickable)
                             .selection(&selection[..])
                             .snap(&targets)
                             .tool(setup.tool)
                             .edit_keys(setup.edit_keys);
+                        let roll = match setup.channel {
+                            Some(color) => roll.note_color(color).shade_by_level(true),
+                            None => roll,
+                        };
+                        let roll = match setup.time_selection {
+                            Some(span) => roll.time_selection(span),
+                            None => roll,
+                        };
                         let roll = if setup.own_rows { roll } else { roll.key_height(0.0) };
                         let roll = match &setup.gutter {
-                            Some(keys) => roll.keys(PianoKeys::new("Keys", keys.clone())),
+                            Some(keys) => roll.keys(PianoKeys::new("Keys", keys.clone()).held(&setup.held)),
+                            None => roll,
+                        };
+                        let roll = match setup.scale {
+                            Some((mask, root)) => roll.scale(mask).scale_root(root),
                             None => roll,
                         };
                         let roll = if setup.levels { roll.levels(NoteLevels::new("Velocity", false)) } else { roll };
@@ -267,15 +284,95 @@ fn one_gesture(edits: &[EditEvent<NoteEdit>], phase: GesturePhase) -> EditEvent<
     end
 }
 
+/// The lane can show pan while the note keeps its velocity shade. Its stem still identifies the channel.
+#[trial]
+fn a_note_keeps_its_channel_and_velocity_when_the_lane_edits_another_value() {
+    let sample = |channel, level, velocity| {
+        let note = PianoNote::new(1, beats(1), BEAT, 60).level(level).velocity(velocity);
+        let mut roll = Roll::new(Setup { channel: Some(channel), notes: vec![note], levels: true, top: 66.0, ..Setup::default() });
+        let note = roll.note(0);
+        let lane = roll.part(PartKey::new("lane"));
+        let shapes = roll.fixture.frame_shapes();
+        let face = shapes
+            .iter()
+            .rev()
+            .find_map(|shape| match shape {
+                egui::Shape::Rect(rect) if rect.rect.contains(note.center()) && rect.fill.a() > 0 => Some(rect.fill),
+                _ => None,
+            })
+            .expect("a filled note");
+        let head = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Circle(circle) if lane.contains(circle.center) => Some((circle.fill, circle.center.y)),
+                _ => None,
+            })
+            .expect("a stem head");
+        (face, head.0, head.1)
+    };
+    let (loud, stem, low) = sample(egui::Color32::RED, 0.25, 1.0);
+    let (same, _, high) = sample(egui::Color32::RED, 0.75, 1.0);
+    let (quiet, same_stem, _) = sample(egui::Color32::RED, 0.25, 0.25);
+    let (other, other_stem, _) = sample(egui::Color32::BLUE, 0.25, 1.0);
+    assert!(low > high && same == loud, "only the lane follows the edited level");
+    assert!(quiet != loud && stem == same_stem, "velocity shades the note alone");
+    assert!(other != loud && other_stem != stem, "the note and stem both follow the channel");
+}
+
+/// C major has the same pitches as the white keys. Even here the scale must read on both the grid
+/// and the keys, with a stronger wash at the tonic and no change to the key being played.
+#[trial]
+fn c_major_lights_the_white_keys_and_their_rows_without_hiding_a_held_key() {
+    let sample = |scale| {
+        let mut roll = Roll::new(Setup { scale, held: vec![64], gutter: Some(55..=67), top: 67.0, own_rows: true, ..Setup::default() });
+        let grid = roll.part(PartKey::new("grid"));
+        let shapes = roll.fixture.frame_clipped_shapes();
+        let fill = |at: Pos2| {
+            shapes
+                .iter()
+                .rev()
+                .find_map(|(clip, shape)| match shape {
+                    egui::Shape::Rect(rect) if clip.contains(at) && rect.rect.contains(at) && rect.fill.a() > 0 => Some(rect.fill),
+                    _ => None,
+                })
+                .expect("the key or its row has a fill")
+        };
+        ["C5", "D5", "C#5", "E5"].map(|name| {
+            let key = roll.fixture.by_label(name).expect("a key in the gutter").rect.center();
+            (fill(key), fill(pos2(grid.center().x, key.y)))
+        })
+    };
+    let major = [true, false, true, false, true, true, false, true, false, true, false, true];
+    let [c, d, sharp, held] = sample(None);
+    let [root, degree, outside, sounding] = sample(Some((major, 0)));
+    assert_ne!(root.0, c.0, "the root key lights up");
+    assert_ne!(degree.0, d.0, "another scale key lights up");
+    assert_ne!(root.1, c.1, "the root also lights its row");
+    assert_ne!(degree.1, d.1, "the scale also shows on the grid");
+    assert!(root.1.a() > degree.1.a(), "the root stands out among the scale rows");
+    assert_eq!(outside, sharp, "a key outside the scale and its row stay unchanged");
+    assert_ne!(sounding.0, degree.0, "a held key still stands out");
+    assert_eq!(sounding.0, held.0, "playing a key takes precedence over the scale");
+}
+
 /// The pitch bands must leave the time divisions visible beside the key gutter. The note names
 /// belong on the notes as well as on the keys.
 #[trial]
 fn the_pitch_rows_show_a_named_note_between_the_beats_it_covers() {
     let note = PianoNote::new(7, beats(2), beats(2), 60);
-    let roll = Roll::new(Setup { notes: vec![note], gutter: Some(55..=67), top: 63.0, own_rows: true, ..Setup::default() });
+    let time_selection = Some(TimeRange::new(note.start, note.len));
+    let roll = Roll::new(Setup { notes: vec![note], time_selection, gutter: Some(55..=67), top: 63.0, own_rows: true, ..Setup::default() });
     let note = roll.note(0);
     let grid = roll.part(PartKey::new("grid"));
     assert!(roll.fixture.texts().iter().any(|text| text.text == "C5" && note.contains(text.rect.center())), "pitch missing inside {note:?}");
+    // A time selection spanning the same beats as the note covers every pitch at just those times.
+    let shaded = roll.fixture.shape_bounds().iter().any(|band| {
+        (band.left() - note.left()).abs() <= 1.0
+            && (band.right() - note.right()).abs() <= 1.0
+            && (band.top() - grid.top()).abs() <= 1.0
+            && (band.bottom() - grid.bottom()).abs() <= 1.0
+    });
+    assert!(shaded, "no time selection aligned to {note:?} across {grid:?}");
     // The note starts on a beat and ends at a bar. The host timeline's own lines start before the gutter.
     for edge in [note.left(), note.right()] {
         let division = roll.fixture.shape_bounds().iter().any(|line| {
@@ -452,9 +549,15 @@ fn resize_of(edit: &EditEvent<NoteEdit>) -> (Vec<u64>, Tick) {
 fn an_end_drag_resizes_the_whole_selection_once_on_release_and_a_release_near_its_start_changes_nothing() {
     let (first, second, other) =
         (PianoNote::new(1, beats(0), beats(2), 60), PianoNote::new(2, beats(4), beats(2), 62), PianoNote::new(3, beats(8), beats(1), 64));
-    let mut roll = Roll::new(Setup { notes: vec![first.clone(), second.clone(), other], top: 66.0, ..Setup::default() });
+    let mut roll = Roll::new(Setup { notes: vec![first.clone(), second.clone(), other.clone()], top: 66.0, ..Setup::default() });
     roll.host.borrow_mut().selection = vec![1, 2];
     roll.fixture.idle(2);
+    let tree = roll.fixture.tree();
+    for (index, note) in [first.id, second.id, other.id].into_iter().enumerate() {
+        let key = format!("roll.note{index}");
+        let node = tree.find_key(&key).into_iter().next().expect("the visible note");
+        assert_eq!(tree.toggled_of(node), Some(Mixed::Same(roll.host.borrow().selection.contains(&note))), "{key}");
+    }
     let rect = roll.note(1);
     let beat = rect.width() / 2.0;
     let end = pos2(rect.right() - 1.0, rect.center().y);

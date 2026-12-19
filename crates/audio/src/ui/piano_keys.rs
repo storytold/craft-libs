@@ -4,7 +4,7 @@ use std::ops::RangeInclusive;
 
 use craft_behavior::nav::NavShape;
 use craft_behavior::{HitLevel, HitPriority, Metrics, PartKey, PressPhase, PressState, Roving, Sense};
-use craft_theme::Flags;
+use craft_theme::{Flags, Opacity, over};
 use craft_ui::contract::{
     Access, CollectionResponse, Common, Component, Cx, Focus as _, Input, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props,
     Role,
@@ -39,7 +39,7 @@ pub(crate) fn note_name(key: u8) -> String {
 }
 
 /// Whether `key` is a black key.
-fn is_black(key: u8) -> bool {
+pub(super) fn is_black(key: u8) -> bool {
     matches!(key % 12, 1 | 3 | 6 | 8 | 10)
 }
 
@@ -66,6 +66,11 @@ pub struct PianoKeysStyle {
     white: StyleColor,
     /// A black key: dark in every mode, as a piano's.
     black: StyleColor,
+    /// Scale degrees keep their key colour under an accent tint. Their names read against the tinted faces.
+    scale_white: StyleColor,
+    scale_black: StyleColor,
+    scale_white_ink: StyleColor,
+    scale_black_ink: StyleColor,
     /// A black key's rim: the frame colour, so the key reads apart from the white ones around it.
     black_edge: StyleColor,
     /// A key the host holds.
@@ -285,12 +290,14 @@ pub(crate) struct PitchRows {
     pub key_height: f32,
     /// The keys the rows cover.
     pub keys: RangeInclusive<u8>,
+    /// Pitch classes the roll tints on the keys, starting at C.
+    pub scale: Option<[bool; 12]>,
 }
 
 // `RangeInclusive` has no `Default`: the root value is no rows over an empty range.
 impl Default for PitchRows {
     fn default() -> Self {
-        Self { top_key: 0.0, key_height: 0.0, keys: RangeInclusive::new(1, 0) }
+        Self { top_key: 0.0, key_height: 0.0, keys: RangeInclusive::new(1, 0), scale: None }
     }
 }
 
@@ -305,6 +312,9 @@ impl Component for PianoKeys<'_> {
         let colors = &cx.tokens.color;
         let white = cx.color(colors.data.key_white);
         let black = cx.color(colors.data.key_black);
+        let tint = colors.accent.solid.faded(Opacity::TINT);
+        let scale_white = cx.color(over(tint, colors.data.key_white));
+        let scale_black = cx.color(over(tint, colors.data.key_black));
         PianoKeysStyle {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
@@ -315,6 +325,10 @@ impl Component for PianoKeys<'_> {
             gap: cx.tokens.space.gap.tight,
             white,
             black,
+            scale_white,
+            scale_black,
+            scale_white_ink: cx.ink_on(DataColor::new(scale_white.egui())),
+            scale_black_ink: cx.ink_on(DataColor::new(scale_black.egui())),
             black_edge: cx.color(colors.line.frame),
             lit: cx.color(colors.accent.solid),
             edge: cx.color(colors.line.control_edge),
@@ -426,18 +440,23 @@ impl Component for PianoKeys<'_> {
             // The key's face and where its name stands.
             let (face, fill, ink, name_room) = match self.axis {
                 PianoKeysAxis::Vertical => {
+                    let (white, black, white_ink, black_ink) = if self.rows.scale.is_some_and(|mask| mask[usize::from(laid.key % 12)]) {
+                        (style.scale_white, style.scale_black, style.scale_white_ink, style.scale_black_ink)
+                    } else {
+                        (style.white, style.black, style.white_ink, style.black_ink)
+                    };
                     let back = Rect::from_min_max(row.min, pos2(row.left() + row.width() * BLACK_SHARE, row.bottom()));
                     // A black key's row is white beside the key; a black key a name overrides is a whole row, so the
                     // name shows whole, as a kit's pad does.
                     if laid.black && named.is_none() {
-                        let white = PaintShape::Rect(row, CornerRadius::ZERO);
-                        draw.fill(&white, style.white);
-                        draw.stroke(&white, StrokeWidth::Thin, style.edge);
-                        let fill = if lit { style.lit } else { style.black };
-                        (back, fill, if lit { style.lit_ink } else { style.black_ink }, None)
+                        let base = PaintShape::Rect(row, CornerRadius::ZERO);
+                        draw.fill(&base, white);
+                        draw.stroke(&base, StrokeWidth::Thin, style.edge);
+                        let fill = if lit { style.lit } else { black };
+                        (back, fill, if lit { style.lit_ink } else { black_ink }, None)
                     } else {
-                        let fill = if lit { style.lit } else { style.white };
-                        let ink = if lit { style.lit_ink } else { style.white_ink };
+                        let fill = if lit { style.lit } else { white };
+                        let ink = if lit { style.lit_ink } else { white_ink };
                         let room = if named.is_some() { row } else { Rect::from_min_max(pos2(back.right(), row.top()), row.max) };
                         (row, fill, ink, Some(room))
                     }
