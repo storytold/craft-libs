@@ -3149,15 +3149,18 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
 
     /// What the inner edge of the docked `column` does when it is dragged well past the column's least width and let
     /// go, or clicked: only where every panel of the column asks for it ([`Permissions::drag_closes`]), the column
-    /// collapses to icons when every panel collapses, else closes when every panel closes; otherwise nothing.
+    /// collapses to icons when every panel collapses, hidden ones included, else closes when every panel closes;
+    /// otherwise nothing.
     fn edge_snap(&self, column: &Column<P>) -> EdgeSnap {
         let scene = self.scene;
-        let all = |right: fn(Permissions) -> bool| column.panels().all(|panel| right(scene.permissions(panel)));
-        if column.panels().next().is_none() || !all(|rights| rights.drag_closes) {
+        let all = |column: &Column<P>, right: fn(Permissions) -> bool| column.panels().all(|panel| right(scene.permissions(panel)));
+        // Collapsing acts on the whole column, so the hidden panels the shown column leaves out must collapse too.
+        let whole = column.panels().next().and_then(|first| scene.unpruned.place(first)).and_then(|place| scene.unpruned.column(&place));
+        if column.panels().next().is_none() || !all(column, |rights| rights.drag_closes) {
             EdgeSnap::Off
-        } else if all(|rights| rights.collapses) {
+        } else if all(whole.unwrap_or(column), |rights| rights.collapses) {
             EdgeSnap::Collapse
-        } else if all(|rights| rights.closable) {
+        } else if all(column, |rights| rights.closable) {
             EdgeSnap::Close
         } else {
             EdgeSnap::Off
