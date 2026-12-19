@@ -50,7 +50,9 @@ pub mod pacing;
 mod pick_budget;
 #[cfg(test)]
 mod pick_budget_tests;
-#[cfg(all(feature = "appearance", unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
+#[cfg(all(feature = "process-capture", not(target_arch = "wasm32"), any(unix, windows)))]
+pub mod process;
+#[cfg(all(not(feature = "process-capture"), feature = "appearance", unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
 mod process;
 #[cfg(feature = "screen")]
 pub mod screen;

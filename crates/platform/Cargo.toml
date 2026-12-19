@@ -13,6 +13,8 @@ workspace = true
 
 [features]
 default = ["watch-events"]
+# Bounded asynchronous output capture on native Unix and Windows.
+process-capture = ["dep:futures-lite", "dep:async-io", "dep:async-process"]
 # `appearance`: also Windows' UI settings and macOS' accessibility display setting (reduced motion).
 appearance = ["dep:craft-theme", "dep:zbus", "dep:futures-lite", "dep:async-channel", "dep:async-io", "dep:async-process", "dep:web-sys", "dep:windows", "dep:objc2-app-kit"]
 # `browser`: downloads, and the file picker and save through `rfd`.
@@ -68,12 +70,16 @@ notify = { version = "9", optional = true }
 # freedesktop trash elsewhere. Never deletes for good: an item the system can't recycle fails and stays.
 trash = { version = "5.4", optional = true }
 
-[target.'cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))'.dependencies]
-zbus = { version = "5", default-features = false, features = ["async-io"], optional = true }
+# The same optional dependencies serve the Unix appearance fallback and explicit native capture.
+# Appearance also activates these on Windows/macOS; defaults do not enable these dependencies.
+[target.'cfg(all(not(target_arch = "wasm32"), any(unix, windows)))'.dependencies]
 futures-lite = { version = "2", optional = true }
-async-channel = { version = "2", optional = true }
 async-io = { version = "2", optional = true }
 async-process = { version = "2", optional = true }
+
+[target.'cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))'.dependencies]
+zbus = { version = "5", default-features = false, features = ["async-io"], optional = true }
+async-channel = { version = "2", optional = true }
 x11rb = { version = "0.13", default-features = false, features = ["image", "randr"], optional = true }
 getrandom = { version = "0.3", optional = true }
 libc = { version = "0.2", optional = true }
