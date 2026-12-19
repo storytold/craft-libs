@@ -35,6 +35,7 @@ fn the_table_has_unix_line_endings() {
 fn the_table_ends_in_one_line_break() {
     let text = include_str!("../../../docs/color-tokens.md");
     assert_eq!(text, text.trim_end().to_owned() + "\n");
+    assert_eq!(text, text.trim_end_matches(['\r', '\n']).to_owned() + "\n");
 }
 
 #[test]

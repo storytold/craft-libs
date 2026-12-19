@@ -541,6 +541,20 @@ fn chain_methods(mut e: &ExprMethodCall) -> Vec<String> {
     methods
 }
 
+/// Whether a chain drops a CR at the end of a text: with all white space, or by name as in
+/// `trim_end_matches(['\r', '\n'])`.
+fn chain_trims(expr: &Expr) -> bool {
+    let mut at = peel(expr);
+    while let Expr::MethodCall(m) = at {
+        let method = m.method.to_string();
+        if method == "trim" || method == "trim_end" || (method.starts_with("trim") && m.args.to_token_stream().to_string().contains("\\r")) {
+            return true;
+        }
+        at = &m.receiver;
+    }
+    false
+}
+
 fn chain_has_jobs(mut expr: &Expr) -> bool {
     while let Expr::MethodCall(m) = expr {
         if m.method == "jobs" {
@@ -1107,11 +1121,22 @@ impl<'ast> Visit<'ast> for FunctionBody<'_, 'ast> {
 
     fn visit_expr_match(&mut self, e: &'ast syn::ExprMatch) {
         self.visit_expr(&e.expr);
-        let before = self.held.clone();
+        let mut before = self.held.clone();
         let mut after = HashSet::new();
         for arm in &e.arms {
             self.held.clone_from(&before);
-            self.visit_arm(arm);
+            if let Some((_, guard)) = &arm.guard {
+                self.visit_expr(guard);
+                // The next arm follows a guard that failed, or a pattern that did not match. `&&` and `||` can skip a
+                // part of the guard.
+                let guard = guard.to_token_stream().to_string();
+                if matches!(arm.pat, Pat::Wild(_)) && !guard.contains("&&") && !guard.contains("||") {
+                    before.clone_from(&self.held);
+                } else {
+                    before.extend(self.held.iter().cloned());
+                }
+            }
+            self.visit_expr(&arm.body);
             let leaves = match &*arm.body {
                 Expr::Block(b) => diverges(&b.block),
                 body => is_jump(body),
@@ -1567,11 +1592,12 @@ impl<'ast> FunctionBody<'_, 'ast> {
         }
         impl<'e> Visit<'e> for Reads<'_, '_, '_> {
             fn visit_expr(&mut self, expr: &'e Expr) {
-                // `text.trim_end().to_owned() + "\n"` ends in LF whatever the checkout gave the file.
+                // `text.trim_end().to_owned() + "\n"` ends in LF whatever the checkout gave the file. A
+                // `trim_end_matches('\n')` keeps the CR.
                 if let Expr::Binary(b) = expr
                     && matches!(b.op, BinOp::Add(_))
                     && b.right.to_token_stream().to_string().contains("\\n")
-                    && b.left.to_token_stream().to_string().contains(". trim")
+                    && chain_trims(&b.left)
                 {
                     return;
                 }

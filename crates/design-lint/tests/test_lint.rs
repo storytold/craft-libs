@@ -15,9 +15,9 @@ use craft_design_lint::{
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
 const RULES: [(&str, &str, &[usize]); 6] = [
     (TEMP_PATH_TEXT, "temp-path-text.rs", &[15, 16, 26, 35]),
-    (COMMITTED_TEXT, "committed-text.rs", &[14, 19, 25, 31, 37, 42]),
+    (COMMITTED_TEXT, "committed-text.rs", &[14, 19, 25, 31, 37, 38, 43]),
     (THREAD_JOBS, "thread-jobs.rs", &[4, 42, 50, 64, 72]),
-    (CONTROL_CLICK, "control-click.rs", &[14, 25, 33, 41, 51, 58]),
+    (CONTROL_CLICK, "control-click.rs", &[14, 25, 33, 41, 51, 58, 69]),
     (NO_ASSERTION, "no-assertion.rs", &[8, 13, 22, 25, 30, 38, 43, 48, 57, 63]),
     (SLEEP, "sleep.rs", &[7, 13, 17, 22, 32, 33, 43, 52]),
 ];

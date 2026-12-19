@@ -16,6 +16,13 @@ fn the_lines_of_the_table_are_current() {
     assert_eq!(old.replace("\r\n", "\n"), color_token_table());
 }
 
+/// Trimming only the LF keeps the CR.
+#[test]
+fn the_table_ends_in_one_line_break() {
+    let text = include_str!("../../../docs/color-tokens.md");
+    assert_eq!(text, text.trim_end_matches('\n').to_owned() + "\n");
+}
+
 /// Trimming the end keeps the line endings inside the text.
 #[test]
 fn two_committed_copies_differ_only_at_the_end() {

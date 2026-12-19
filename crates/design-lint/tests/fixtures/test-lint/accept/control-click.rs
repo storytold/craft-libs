@@ -46,6 +46,12 @@ fn clicks_that_are_primary_on_every_system() {
     };
     first.click(&row);
     first.hold(Modifiers::CTRL);
+    match mode {
+        _ if released(first.hold(Modifiers::NONE)) => (),
+        _ => (),
+    }
+    first.click(&row);
+    first.hold(Modifiers::CTRL);
     if skipped() {
         return;
     } else {

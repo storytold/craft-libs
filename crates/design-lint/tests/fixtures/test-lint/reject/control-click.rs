@@ -58,4 +58,15 @@ mod tests {
         fixture.hold(Modifiers::CTRL).click(&row);
         assert_eq!(selected(), count);
     }
+
+    #[trial]
+    fn a_guard_that_may_skip_the_release_does_not_count() {
+        fixture.hold(Modifiers::CTRL);
+        match mode {
+            _ if ready && released(fixture.hold(Modifiers::NONE)) => (),
+            _ => (),
+        }
+        fixture.click(&row);
+        assert_eq!(selected(), 2);
+    }
 }
