@@ -304,15 +304,22 @@ fn anchors_within<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Anchors, D::
             f.write_str("a list of anchors")
         }
         fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut a: A) -> Result<Anchors, A::Error> {
-            let mut out = Anchors::new();
-            while let Some(anchor) = a.next_element::<Anchor>()? {
+            fn charge<E: serde::de::Error>() -> Result<(), E> {
                 if let Some(left) = ANCHORS_LEFT.get() {
-                    let left = left
-                        .checked_sub(1)
-                        .ok_or_else(|| serde::de::Error::custom(format!("the paths have more than {} anchors", ANCHOR_LIMIT.get())))?;
+                    let left = left.checked_sub(1).ok_or_else(|| E::custom(format!("the paths have more than {} anchors", ANCHOR_LIMIT.get())))?;
                     ANCHORS_LEFT.set(Some(left));
                 }
+                Ok(())
+            }
+            let mut out = Anchors::new();
+            while let Some(anchor) = a.next_element::<Anchor>()? {
+                charge()?;
                 out.push(anchor);
+            }
+            // An empty subpath still takes memory of its own, so it costs as much as one anchor:
+            // a file of millions of them cannot grow without using up the budget.
+            if out.is_empty() {
+                charge()?;
             }
             Ok(out)
         }
@@ -1457,6 +1464,20 @@ mod tests {
             assert!(!read(1));
         });
         assert!(read(4));
+    }
+
+    /// Empty subpaths take memory too, so they are charged to the budget: a read of many of them
+    /// is refused instead of growing without bound.
+    #[test]
+    fn empty_subpaths_are_charged_to_the_anchor_budget() {
+        let path = |n: usize| format!("{{\"subpaths\":[{}]}}", vec!["{\"anchors\":[]}"; n].join(","));
+        let read = |n: usize| serde_json::from_str::<PathData>(&path(n)).is_ok();
+        with_anchor_budget(3, || {
+            assert!(read(3));
+            assert!(!read(1));
+        });
+        with_anchor_budget(3, || assert!(!read(1000)));
+        assert!(read(1000));
     }
 
     /// A read past the budget names the limit in force, the scope's own or the outer scope's
