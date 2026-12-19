@@ -28,12 +28,17 @@ enum PocType {
 }
 
 fn sps(profile: u8, max_refs: u32, gaps: bool, poc: PocType) -> Vec<u8> {
+    sps_frame_num_bits(profile, max_refs, gaps, poc, 4)
+}
+
+/// `sps` with a `frame_num_bits`-bit frame_num; slices then set `Pic::frame_num_bits` to the same.
+fn sps_frame_num_bits(profile: u8, max_refs: u32, gaps: bool, poc: PocType, frame_num_bits: u32) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.write_bits(profile as u32, 8);
     w.write_bits(0, 8);
     w.write_bits(30, 8);
     w.write_ue(0); // sps id
-    w.write_ue(0); // log2_max_frame_num - 4 -> 16
+    w.write_ue(frame_num_bits - 4); // log2_max_frame_num - 4
     match poc {
         PocType::T0 => {
             w.write_ue(0);
@@ -105,6 +110,8 @@ struct Pic {
     wt: Option<[[(i32, i32); 3]; 2]>,
     /// first_mb_in_slice (`mbs` then lists the slice's macroblocks from there).
     first_mb: u32,
+    /// Bits of frame_num (0 = the 4 bits of `sps`).
+    frame_num_bits: u32,
 }
 
 impl Pic {
@@ -126,7 +133,7 @@ fn slice_header(w: &mut BitWriter, p: &Pic, cabac: bool) {
         7
     });
     w.write_ue(0); // pps id
-    w.write_bits(p.frame_num, 4);
+    w.write_bits(p.frame_num, if p.frame_num_bits == 0 { 4 } else { p.frame_num_bits });
     if p.idr {
         w.write_ue(0);
     }
@@ -653,6 +660,7 @@ fn avcc_rejects_a_valid_picture_slice_without_starting_a_picture() {
             poc_delta: None,
             wt: None,
             first_mb: 0,
+            frame_num_bits: 0,
         },
         false,
     );
@@ -740,6 +748,110 @@ fn frame_num_gap_is_filled_when_the_sps_allows_gaps() {
     assert!(dec.take_error().is_none());
     assert_eq!(out.len(), 2);
     assert_eq!(dec.stats().frame_num_gaps, 1);
+}
+
+/// The shared sets and the first pictures of a stream cut at an I picture that is not an IDR
+/// picture, in decoding order: the I picture (`a`), a B picture shown before it (which refers to a
+/// picture from before the cut), a P picture (`b`), and a B picture between the two. The picture
+/// order count is negative at the I picture and crosses 0 at the P picture.
+fn cut_open_gop(bits: u32, frame_num: u32, a: &[Option<Vec<u8>>], b: &[Option<Vec<u8>>]) -> Vec<u8> {
+    let next = |n: u32| (frame_num + n) % (1 << bits);
+    let skip = vec![None; NMB];
+    let pics = [
+        Pic { frame_num, ref_idc: 2, poc_lsb: Some(12), mbs: a.to_vec(), ..Default::default() },
+        Pic { frame_num: next(1), ref_idc: 0, poc_lsb: Some(10), b: true, mbs: skip.clone(), ..Default::default() },
+        Pic { frame_num: next(1), ref_idc: 2, poc_lsb: Some(4), mbs: b.to_vec(), ..Default::default() },
+        Pic { frame_num: next(2), ref_idc: 0, poc_lsb: Some(14), b: true, mbs: skip, ..Default::default() },
+    ];
+    let mut stream = sps_frame_num_bits(77, 4, false, PocType::T0, bits);
+    stream.extend(pps(false, false));
+    for p in pics {
+        stream.extend(slice_nal(&Pic { frame_num_bits: bits, ..p }, false));
+    }
+    stream
+}
+
+/// frame_num of the first picture is where counting starts: a decoder that starts in the middle of
+/// a stream, or goes on there after a reset, has no earlier picture to measure a gap from.
+#[test]
+fn decoding_starts_at_an_i_picture_with_any_frame_num() {
+    let mut seed = 3u32;
+    let a: Vec<Option<Vec<u8>>> = (0..NMB).map(|_| Some(random_mb(&mut seed))).collect();
+    let b: Vec<Option<Vec<u8>>> = (0..NMB).map(|_| Some(random_mb(&mut seed))).collect();
+    let (pa, pb) = (render(&a, None), render(&b, None));
+    let mean = |x: &[u8], y: &[u8]| -> Vec<u8> { x.iter().zip(y).map(|(&p, &q)| (p as u16 + q as u16).div_ceil(2) as u8).collect() };
+    let between = (mean(&pa.0, &pb.0), mean(&pa.1, &pb.1), mean(&pa.2, &pb.2));
+    for threads in [1, 3] {
+        let mut dec = Decoder::with_threads(threads);
+        for (bits, frame_num) in [(4, 0), (4, 1), (4, 9), (4, 15), (8, 18), (8, 244), (16, 40000), (16, 65535)] {
+            let what = format!("{bits}-bit frame_num {frame_num}, {threads} threads");
+            let mut out = dec.decode(&cut_open_gop(bits, frame_num, &a, &b), 0).unwrap_or_else(|e| panic!("{what}: {e}"));
+            out.extend(dec.flush());
+            assert_eq!(dec.take_error(), None, "{what}");
+            assert_eq!(out.len(), 4, "{what}: the picture shown before the I picture comes out too");
+            for (i, (p, want)) in out[1..].iter().zip([&pa, &between, &pb]).enumerate() {
+                assert!((&p.y, &p.u, &p.v) == (&want.0, &want.1, &want.2), "{what}: picture {i} from the start on differs");
+            }
+            assert_eq!(dec.stats().frame_num_gaps, 0, "{what}");
+            dec.reset();
+        }
+    }
+}
+
+/// A stream with a gradual refresh has no I pictures to start at: what its first pictures refer to
+/// is gray (D.2.8), whatever the first frame_num.
+#[test]
+fn decoding_starts_at_a_p_picture_from_gray() {
+    let mut seed = 5u32;
+    let half: Vec<Option<Vec<u8>>> = (0..NMB).map(|i| (i % 2 == 0).then(|| random_mb(&mut seed))).collect();
+    let gray = (vec![128; NMB * 256], vec![128; NMB * 64], vec![128; NMB * 64]);
+    let want = render(&half, Some(&gray));
+    for (bits, frame_num) in [(4, 0), (4, 1), (4, 9), (8, 244), (16, 65535)] {
+        let pic = |n: u32, mbs: Vec<Option<Vec<u8>>>| {
+            slice_nal(&Pic { frame_num: (frame_num + n) % (1 << bits), ref_idc: 2, mbs, frame_num_bits: bits, ..Default::default() }, false)
+        };
+        let stream = [sps_frame_num_bits(66, 2, false, PocType::T2, bits), pps(false, false), pic(0, half.clone()), pic(1, vec![None; NMB])].concat();
+        let what = format!("{bits}-bit frame_num {frame_num}");
+        let mut dec = Decoder::with_threads(1);
+        let mut out = dec.decode(&stream, 0).unwrap_or_else(|e| panic!("{what}: {e}"));
+        out.extend(dec.flush());
+        assert_eq!(dec.take_error(), None, "{what}");
+        assert_eq!(out.len(), 2, "{what}");
+        for (i, p) in out.iter().enumerate() {
+            assert!((&p.y, &p.u, &p.v) == (&want.0, &want.1, &want.2), "{what}: picture {i} differs");
+        }
+    }
+}
+
+/// An SPS with a shorter frame_num that no IDR picture activates (two recordings joined, or a
+/// hostile stream): the numbers of the pictures before it mean nothing in the new one, and its first
+/// picture is a start of its own. Measuring the gap between them underflowed.
+#[test]
+fn another_frame_num_length_without_an_idr_picture_is_a_new_start() {
+    let mut seed = 13u32;
+    let mut pcm = || (0..NMB).map(|_| Some(random_mb(&mut seed))).collect::<Vec<_>>();
+    let pics = [pcm(), pcm(), pcm(), pcm()];
+    let pic = |bits: u32, frame_num: u32, mbs: &[Option<Vec<u8>>]| {
+        slice_nal(&Pic { idr: frame_num == 0, frame_num, ref_idc: 2, mbs: mbs.to_vec(), frame_num_bits: bits, ..Default::default() }, false)
+    };
+    let mut stream = sps_frame_num_bits(66, 4, false, PocType::T2, 5);
+    stream.extend(pps(false, false));
+    for (frame_num, mbs) in [(0, &pics[0]), (15, &pics[1]), (30, &pics[2])] {
+        stream.extend(pic(5, frame_num, mbs));
+    }
+    stream.extend(sps(66, 4, false, PocType::T2));
+    stream.extend(pps(false, false));
+    stream.extend(pic(4, 3, &pics[3]));
+    stream.extend(pic(4, 4, &vec![None; NMB]));
+    let mut dec = Decoder::with_threads(1);
+    let mut out = dec.decode(&stream, 0).unwrap();
+    out.extend(dec.flush());
+    assert_eq!(dec.take_error(), None);
+    let want: Vec<Planes3> = [0, 1, 2, 3, 3].iter().map(|&i: &usize| render(&pics[i], None)).collect();
+    assert_eq!(out.len(), want.len());
+    for (i, (p, want)) in out.iter().zip(&want).enumerate() {
+        assert!((&p.y, &p.u, &p.v) == (&want.0, &want.1, &want.2), "picture {i} differs");
+    }
 }
 
 /// An IDR picture followed by `pictures` reference P pictures of P_Skip macroblocks.
