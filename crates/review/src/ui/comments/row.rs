@@ -355,9 +355,13 @@ fn strip(at: Pos2, width: f32) -> Rect {
 }
 
 impl CommentRow<'_> {
-    /// A message's time as the card writes it: the date and time on an inline card, else its age.
+    /// A message's time as the card writes it: the date and time on an inline card or a balloon card, else its age.
     fn when(&self, env: &EnvView<'_>, then: i64) -> String {
-        if self.actions == CardActions::Inline { date_time_text(env, then) } else { age_text(env, then, self.now) }
+        if matches!(self.actions, CardActions::Inline | CardActions::Buttons) {
+            date_time_text(env, then)
+        } else {
+            age_text(env, then, self.now)
+        }
     }
 
     /// Places every part of the row for `width` and returns the row's height. `age` writes an age.
