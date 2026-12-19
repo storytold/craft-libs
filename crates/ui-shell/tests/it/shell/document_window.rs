@@ -11,6 +11,7 @@ use craft_host::target::{Caps, ShellInfo};
 use craft_ui::contract::MAX_EXTENT;
 use craft_ui::contract::{Props as _, ShowContainer as _, SizeLimits};
 use craft_ui::runtime::InstallSpec;
+use craft_ui::runtime::env::{RootEnv, Scale};
 use craft_ui::shell::{DocumentWindow, Wrapped};
 use craft_ui::testing::trial;
 use craft_ui::testing::windows::FakeSystem;
@@ -154,6 +155,59 @@ fn a_wrapped_document_window_takes_the_document_between_its_minimum_and_the_scre
     let fallback = wrap_frame(&layered, normal(inner), Some((body_canvas, vec2(800.0, 500.0))));
     assert_eq!(fallback.wrapped, None, "the fallback layer has no OS window to size");
     assert_eq!(fallback.size, None, "nothing goes out without OS windows");
+}
+
+/// Under an interface zoom the window's facts and the wanted size are egui points, which the desktop sees times the
+/// zoom: a window capped to the work area stays inside it in the desktop's points, and one that fits there is not capped.
+#[trial]
+fn a_wrapped_document_window_is_capped_in_the_desktops_points_under_an_interface_zoom() {
+    let zoom = 2.0;
+    let work = vec2(1920.0, 1040.0);
+    let system = FakeSystem::new();
+    system.set_monitors(vec![Monitor::new(MonitorKey::new("DP-1", [1920, 1080]), [0, 0], [1920, 1080], 1.0).with_work_px([0, 0], [1920, 1040])]);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(system)));
+    windows.root_env(RootEnv::default().scale(Scale::new(zoom)));
+    let inner = Rect::from_min_size(pos2(100.0, 100.0), vec2(300.0, 200.0));
+    let body_canvas = Rect::from_min_size(pos2(0.0, 30.0), vec2(300.0, 170.0));
+    for _ in 0..3 {
+        wrap_frame(&windows, normal(inner), None);
+    }
+
+    // 1400 egui points are 2800 desktop points: wider than the work area.
+    let large = wrap_frame(&windows, normal(inner), Some((body_canvas, vec2(1400.0, 900.0))));
+    assert_eq!(large.wrapped, Some(Wrapped::Capped));
+    let size = large.size.unwrap_or(Vec2::ZERO);
+    assert!(
+        (size.x * zoom) <= work.x + TOLERANCE && ((size.y + TITLE) * zoom) <= work.y + TOLERANCE,
+        "the window with its frame stays inside the work area in desktop points: inner {size:?} at zoom {zoom}"
+    );
+    assert!(size.x * zoom > work.x - 1.0, "the cap, not less, applies: {size:?}");
+
+    // 800 egui points are 1600 desktop points: they fit.
+    let fits = wrap_frame(&windows, normal(inner), Some((body_canvas, vec2(800.0, 400.0))));
+    assert_eq!(fits.wrapped, Some(Wrapped::Fits), "a size that fits the work area in desktop points is not capped");
+    assert!(fits.size.is_some_and(|size| near(size, vec2(800.0, 430.0))), "the wanted size is kept: {:?}", fits.size);
+}
+
+/// A size that fits the work area is `Fits` whatever the zoom: dividing the capped size by a zoom that is not a power of
+/// two moves it by an f32 ulp, which must not read as a cap.
+#[trial]
+fn a_fitting_wrapped_document_window_is_not_capped_by_float_rounding_under_a_zoom() {
+    let zoom = 1.5;
+    let system = FakeSystem::new();
+    system.set_monitors(vec![Monitor::new(MonitorKey::new("DP-1", [1920, 1080]), [0, 0], [1920, 1080], 1.0).with_work_px([0, 0], [1920, 1040])]);
+    let windows = Windows::with(InstallSpec::new(ShellInfo::default(), Arc::new(system)));
+    windows.root_env(RootEnv::default().scale(Scale::new(zoom)));
+    let inner = Rect::from_min_size(pos2(100.0, 100.0), vec2(300.0, 200.0));
+    let body_canvas = Rect::from_min_size(pos2(0.0, 30.0), vec2(300.0, 170.0));
+    for _ in 0..3 {
+        wrap_frame(&windows, normal(inner), None);
+    }
+    // The canvas spans the inner width, so the asked inner width is the wanted width.
+    for width in [240.4_f32, 333.3, 517.7, 799.9] {
+        let fits = wrap_frame(&windows, normal(inner), Some((body_canvas, vec2(width, 400.0))));
+        assert_eq!(fits.wrapped, Some(Wrapped::Fits), "a width of {width} fits the work area at zoom {zoom}");
+    }
 }
 
 /// A body that fills its room gets the window's room, not a scroll region's unbounded extent, in the OS window and

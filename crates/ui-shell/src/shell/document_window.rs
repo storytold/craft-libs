@@ -122,26 +122,33 @@ impl<'a> DocumentWindow<'a> {
     /// minimum, at most the work area of its monitor less its frame, about its centre. `None`, with nothing sent,
     /// where there is no OS window, it is maximised, minimised or full screen, or it has not reported its facts, its
     /// outer rect (the frame is unknown without it) and monitor.
-    fn wrap(&self, host: &WindowHost, viewport: ViewportId, canvas: Rect, wanted: Vec2) -> Option<Wrapped> {
+    fn wrap(&self, host: &WindowHost, viewport: ViewportId, zoom: f32, canvas: Rect, wanted: Vec2) -> Option<Wrapped> {
         if !host.viewports_available() {
             return None;
         }
         let facts = host.facts(viewport).filter(|facts| facts.state == WindowState::Normal)?;
         let scale = facts.scale?;
         let outer = facts.outer?;
-        let frame = outer.size() - facts.inner.size();
+        // The facts and the wanted size are egui points; the monitor's work area is in the desktop's points, which are
+        // those times the interface zoom. `capped` works in the desktop's points, so convert before it and back after.
+        let zoom = if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 };
+        let frame = (outer.size() - facts.inner.size()) * zoom;
         let monitors = host.monitors();
         // `capped` converts the monitor's work area to points itself, so `scale` only finds the monitor here.
-        let monitor = monitor_of(&monitors, Rect::from_min_max(outer.min * scale, outer.max * scale))?;
+        let px = scale * zoom;
+        let monitor = monitor_of(&monitors, Rect::from_min_max(outer.min * px, outer.max * px))?;
         let min = match &self.props.mount {
             Mount::Viewport { fallback, .. } => fallback.size_limits.min,
             _ => Vec2::ZERO,
         };
         let asked = facts.inner.size() - canvas.size() + wanted;
-        let size = capped(asked, monitor, frame, min);
-        host.set_outer(viewport, Rect::from_center_size(outer.center(), size + frame));
-        // A size the minimum raised still shows the whole document: `Fits`.
-        if size.x < asked.x || size.y < asked.y { Some(Wrapped::Capped) } else { Some(Wrapped::Fits) }
+        let zoomed = asked * zoom;
+        let capped_size = capped(zoomed, monitor, frame, min * zoom);
+        let size = capped_size / zoom;
+        host.set_outer(viewport, Rect::from_center_size(outer.center(), size + frame / zoom));
+        // A size the minimum raised still shows the whole document: `Fits`. Compared before the division by `zoom`,
+        // so the f32 round trip cannot turn a fitting request into `Capped`.
+        if capped_size.x < zoomed.x || capped_size.y < zoomed.y { Some(Wrapped::Capped) } else { Some(Wrapped::Fits) }
     }
 
     /// A window titled `title`, resizable, with the installed decision's frame.
@@ -293,7 +300,7 @@ impl Component for DocumentWindow<'_> {
         }
         let body = sub(cx.core.id, "body");
         let ask = std::mem::take(cx.core.memory.shown::<WrapAsk>(body)).0;
-        let wrapped = ask.zip(viewport).and_then(|((canvas, wanted), viewport)| self.wrap(&host, viewport, canvas, wanted));
+        let wrapped = ask.zip(viewport).and_then(|((canvas, wanted), viewport)| self.wrap(&host, viewport, cx.ctx.zoom_factor(), canvas, wanted));
         DocumentWindowOutput {
             response: cx.response.clone(),
             close_requested: self.closed,
