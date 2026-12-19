@@ -638,6 +638,29 @@ fn a_shift_key_drag_keeps_its_axis_until_shift_is_let_go() {
     }
 }
 
+/// The axis comes from the press's first move past the click distance, though the next move goes further the other way.
+#[trial]
+fn a_shift_key_drag_takes_its_axis_from_its_first_move() {
+    let (mut fixture, _, seen) = panel();
+    let from = Place::of(&fixture).at(3.0);
+    fixture.hold(Modifiers::SHIFT);
+    fixture.frame(vec![pointer::moved(from)]);
+    fixture.frame(vec![pointer::press(from)]);
+    fixture.frame(vec![pointer::moved(from + vec2(12.0, -1.0))]);
+    fixture.frame(vec![pointer::moved(from + vec2(12.0, -20.0))]);
+    fixture.frame(Vec::new());
+    fixture.release_at(from + vec2(12.0, -20.0));
+    fixture.hold(Modifiers::NONE);
+    fixture.settle();
+    match committed(&seen.borrow()) {
+        Some(ValueLineEdit::MoveKey { from, to, position, .. }) => {
+            assert!(to > from, "the key moved in time: {to:?}");
+            assert_eq!(position, LEVEL, "the key kept its value");
+        }
+        other => panic!("the drag commits a key move: {other:?}"),
+    }
+}
+
 /// A host that gives Shift on a line's keys a meaning of its own turns the axis lock off for that line: a Shift drag
 /// moves the key both ways, as the host's own handling expects.
 #[trial]
