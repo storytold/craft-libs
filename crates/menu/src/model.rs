@@ -211,6 +211,9 @@ pub struct Item {
     pub enabled: bool,
     /// Plain, check or radio.
     pub kind: ItemKind,
+    /// Whether activating an app-dispatched command leaves the in-window menu open. Built-in window
+    /// actions ignore this setting.
+    pub keep_open: bool,
     /// The fixed place a layout gives the item, if any.
     pub role: Option<ItemRole>,
     /// The platforms the item is shown on.
@@ -412,6 +415,7 @@ impl Item {
             shortcut: None,
             enabled: true,
             kind: ItemKind::Plain,
+            keep_open: false,
             role: None,
             platforms: Platforms::ALL,
             layout_shortcut: false,
@@ -453,6 +457,13 @@ impl Item {
     /// Set whether the item can be chosen.
     pub fn enabled(mut self, enabled: bool) -> Item {
         self.enabled = enabled;
+        self
+    }
+
+    /// Keeps the in-window menu open when an app-dispatched command runs. Built-in window actions
+    /// and native menus ignore this.
+    pub fn keep_open(mut self, keep_open: bool) -> Item {
+        self.keep_open = keep_open;
         self
     }
 
@@ -768,6 +779,9 @@ pub struct Row {
     pub enabled: bool,
     /// Plain, check or radio.
     pub kind: ItemKind,
+    /// Whether activating an app-dispatched command leaves the in-window menu open. Built-in window
+    /// actions ignore this setting.
+    pub keep_open: bool,
     /// A label colour for the row.
     pub tint: Option<Srgba>,
     /// A hover tooltip.
@@ -789,6 +803,7 @@ impl Row {
             shortcut: None,
             enabled: true,
             kind: ItemKind::Plain,
+            keep_open: false,
             tint: None,
             tooltip: None,
             alternate: None,
@@ -817,6 +832,13 @@ impl Row {
     /// Plain, check or radio.
     pub fn kind(mut self, kind: ItemKind) -> Row {
         self.kind = kind;
+        self
+    }
+
+    /// Keeps the in-window menu open when an app-dispatched command runs. Built-in window actions
+    /// and native menus ignore this.
+    pub fn keep_open(mut self, keep_open: bool) -> Row {
+        self.keep_open = keep_open;
         self
     }
 
@@ -884,6 +906,7 @@ pub fn from_items(tops: &[&str], rows: &[Row]) -> MenuBar {
                     shortcut: it.shortcut,
                     enabled: it.enabled,
                     kind: it.kind,
+                    keep_open: it.keep_open,
                     tint: it.tint,
                     tooltip: it.tooltip.clone(),
                     alternate: it.alternate.clone(),
