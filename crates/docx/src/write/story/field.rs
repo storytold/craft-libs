@@ -1,5 +1,6 @@
 use super::toc::is_toc;
 use super::{CharProps, W, Writer, rpr};
+use craft_wordmodel::para::FieldPayload;
 
 pub(super) struct FieldData<'a> {
     pub instr: &'a str,
@@ -7,11 +8,12 @@ pub(super) struct FieldData<'a> {
     pub locked: bool,
     pub dirty: bool,
     pub form: &'a str,
+    pub payload: Option<&'a FieldPayload>,
 }
 
 impl Writer<'_> {
     pub(super) fn field(&mut self, w: &mut W, field: FieldData<'_>, props: &CharProps) {
-        let FieldData { instr, result, locked, dirty, form } = field;
+        let FieldData { instr, result, locked, dirty, form, .. } = field;
         if self.toc_hold_end && is_toc(instr) {
             // A TOC heading's field opens in the first entry and closes after the last (see `toc_span`).
             self.toc_hold_end = false;
@@ -107,7 +109,7 @@ impl Writer<'_> {
 
     /// A field's begin, code and separator. Its legacy form data belongs inside the begin.
     pub(super) fn field_start(&mut self, w: &mut W, field: FieldData<'_>, props: &CharProps) {
-        let FieldData { instr, result, locked, dirty, form } = field;
+        let FieldData { instr, result, locked, dirty, form, payload } = field;
         let del = self.is_del(props);
         w.open("w:r", &[]);
         // A compact field with visible text writes the revision there; empty fields and
@@ -124,18 +126,53 @@ impl Writer<'_> {
         if dirty {
             attrs.push(("w:dirty", "true"));
         }
+        // A begin holds form data or field data, never both (`CT_FldChar` is a choice).
         if form.is_empty() {
-            w.empty("w:fldChar", &attrs);
+            field_begin(w, &attrs, payload.map_or("", |p| &p.data));
         } else {
             w.open("w:fldChar", &attrs);
             w.raw(form);
             w.close("w:fldChar");
         }
         w.close("w:r");
-        let instr_text = format!(" {} ", instr.trim());
-        field_run(w, props, &|w| w.leaf(if del { "w:delInstrText" } else { "w:instrText" }, &[("xml:space", "preserve")], &instr_text));
+        field_code(w, props, del, instr);
+        // Each data field goes in its own tracked change. The caller has the field's open, and closes it.
+        let mut open = props.clone();
+        for nested in payload.iter().flat_map(|p| &p.nested) {
+            self.switch_change(w, &mut open, nested.ins, nested.del);
+            field_run(w, &open, &|w| field_begin(w, &[("w:fldCharType", "begin")], &nested.data));
+            field_code(w, &open, self.is_del(&open), &nested.instr);
+            field_run(w, &open, &|w| w.empty("w:fldChar", &[("w:fldCharType", "end")]));
+        }
+        self.switch_change(w, &mut open, props.ins, props.del);
         field_run(w, props, &|w| w.empty("w:fldChar", &[("w:fldCharType", "separate")]));
     }
+
+    /// Closes the tracked change `open` is in and opens that of `ins` and `del`, unless they are the same.
+    fn switch_change(&mut self, w: &mut W, open: &mut CharProps, ins: Option<u32>, del: Option<u32>) {
+        if (open.ins, open.del) != (ins, del) {
+            self.rev_close(w, open);
+            (open.ins, open.del) = (ins, del);
+            self.rev_open(w, open);
+        }
+    }
+}
+
+/// The run holding a field's code.
+fn field_code(w: &mut W, props: &CharProps, del: bool, instr: &str) {
+    let instr_text = format!(" {} ", instr.trim());
+    field_run(w, props, &|w| w.leaf(if del { "w:delInstrText" } else { "w:instrText" }, &[("xml:space", "preserve")], &instr_text));
+}
+
+/// A begin marker with its `w:fldData`, if any.
+fn field_begin(w: &mut W, attrs: &[(&str, &str)], data: &str) {
+    if data.is_empty() {
+        w.empty("w:fldChar", attrs);
+        return;
+    }
+    w.open("w:fldChar", attrs);
+    w.leaf("w:fldData", &[("xml:space", "preserve")], data);
+    w.close("w:fldChar");
 }
 
 /// One `w:r` with `props`, holding what `f` writes (a field character or code).

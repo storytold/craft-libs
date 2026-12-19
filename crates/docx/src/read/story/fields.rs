@@ -1,5 +1,9 @@
-use super::{CharProps, FieldState, InlineObject, Item, MAX_FIELD_DEPTH, PB, Phase, Reader, StoryCtx};
+use super::{
+    CharProps, El, FieldState, InlineObject, Item, MAX_FIELD_DATA, MAX_FIELD_DEPTH, MAX_FORM, MAX_NESTED_DATA, PB, Phase, Reader, StoryCtx,
+    on_off_attr,
+};
 use craft_wordmodel::link::hyperlink_target;
+use craft_wordmodel::para::{FieldPayload, NestedDataField};
 
 /// Enclosed characters (`eq \o\ac(○,字)`), with their style from the code's font sizes: Word
 /// enlarges the symbol (bigger than the text, which keeps the field's size) or shrinks the text
@@ -22,7 +26,35 @@ fn enclosure(f: &FieldState) -> Option<craft_wordmodel::eq::Enclosure> {
 /// Fields kept as ranges: those whose result another program writes, with formatting and often
 /// several paragraphs (TOCs and citation managers' `ADDIN` fields).
 fn is_range_instr(instr: &str) -> bool {
-    crate::read::is_toc(instr) || instr.trim_start().get(..5).is_some_and(|k| k.eq_ignore_ascii_case("ADDIN"))
+    crate::read::is_toc(instr) || is_addin(instr)
+}
+
+fn is_addin(instr: &str) -> bool {
+    instr.trim_start().get(..5).is_some_and(|k| k.eq_ignore_ascii_case("ADDIN"))
+}
+
+/// The begin marker's `w:fldData`, exactly as written.
+fn field_data(begin: &El) -> String {
+    let Some(data) = begin.child("w:fldData").map(|d| d.text()) else { return String::new() };
+    if data.len() > MAX_FIELD_DATA {
+        log::warn!("docx: field data of {} bytes is over the limit and is dropped", data.len());
+        return String::new();
+    }
+    data
+}
+
+impl FieldState {
+    /// The start marker that keeps this field as a range. Takes the form and payload.
+    fn start_marker(&mut self) -> InlineObject {
+        let payload = std::mem::take(&mut self.payload);
+        InlineObject::FieldStart {
+            instr: self.instr.trim().to_string(),
+            locked: self.locked,
+            dirty: self.dirty,
+            form: std::mem::take(&mut self.form),
+            payload: (payload != FieldPayload::default()).then(|| std::sync::Arc::new(payload)),
+        }
+    }
 }
 
 /// `ASK` and `SET` only assign text to a bookmark: their result is never shown (ECMA-376 §17.16.5.4, §17.16.5.60).
@@ -33,7 +65,8 @@ fn shows_nothing(instr: &str) -> bool {
 impl Reader<'_> {
     // ---- fields ----
 
-    pub(super) fn begin_field(&mut self, sc: &mut StoryCtx, props: CharProps, instr: String, locked: bool, dirty: bool, form: String) {
+    /// Opens a field at `begin`: a `w:fldChar` begin, or a `w:fldSimple`, whose code is `instr`.
+    pub(super) fn begin_field(&mut self, sc: &mut StoryCtx, props: CharProps, instr: String, begin: &El) {
         if sc.fields.len() >= MAX_FIELD_DEPTH || sc.ignored_begins > 0 {
             sc.ignored_begins += 1;
             return;
@@ -45,11 +78,12 @@ impl Reader<'_> {
             spilled: false,
             buf: Vec::new(),
             props,
-            locked,
-            dirty,
+            locked: on_off_attr(begin, "w:fldLock"),
+            dirty: on_off_attr(begin, "w:dirty"),
             range: false,
             sizes: Vec::new(),
-            form,
+            form: begin.child("w:ffData").map(|f| f.to_xml()).filter(|x| x.len() <= MAX_FORM).unwrap_or_default(),
+            payload: FieldPayload { data: field_data(begin), nested: Vec::new() },
         });
     }
 
@@ -73,8 +107,7 @@ impl Reader<'_> {
         f.phase = Phase::Result;
         if !f.spilled && !nested_in_instr && is_range_instr(&f.instr) {
             f.range = true;
-            let obj =
-                InlineObject::FieldStart { instr: f.instr.trim().to_string(), locked: f.locked, dirty: f.dirty, form: std::mem::take(&mut f.form) };
+            let obj = f.start_marker();
             let props = f.props.clone();
             self.emit_obj(sc, pb, obj, &props);
         }
@@ -86,12 +119,31 @@ impl Reader<'_> {
             return;
         }
         let nested_in_instr = Self::parent_in_instr(sc);
-        let Some(f) = sc.fields.pop() else { return };
+        let Some(mut f) = sc.fields.pop() else { return };
         if f.range {
             self.emit_obj(sc, pb, InlineObject::FieldEnd, &f.props);
             return;
         }
         if f.spilled {
+            return;
+        }
+        // An `ADDIN` field with no result in another's code only holds data for it: a citation manager's
+        // record, which the program needs to find the citation's sources again.
+        if nested_in_instr
+            && f.buf.is_empty()
+            && is_addin(&f.instr)
+            && let Some(parent) = sc.fields.last_mut().filter(|p| is_addin(&p.instr))
+        {
+            if parent.payload.nested.len() < MAX_NESTED_DATA {
+                parent.payload.nested.push(NestedDataField {
+                    instr: f.instr.trim().to_string(),
+                    data: f.payload.data,
+                    ins: f.props.ins,
+                    del: f.props.del,
+                });
+            } else {
+                log::warn!("docx: more than {MAX_NESTED_DATA} data fields in one field's code; the rest are dropped");
+            }
             return;
         }
         // A `HYPERLINK` field with no result has no characters to carry its link (LibreOffice writes a link to
@@ -101,12 +153,8 @@ impl Reader<'_> {
             !nested_in_instr && hyperlink_target(&f.instr).is_some() && f.buf.iter().all(|(it, _)| matches!(it, Item::Text(t) if t.is_empty()));
         if (f.phase == Phase::Instr && !nested_in_instr && is_range_instr(&f.instr)) || empty_link {
             // A range field with no result yet.
-            self.emit_obj(
-                sc,
-                pb,
-                InlineObject::FieldStart { instr: f.instr.trim().to_string(), locked: f.locked, dirty: f.dirty, form: f.form },
-                &f.props,
-            );
+            let start = f.start_marker();
+            self.emit_obj(sc, pb, start, &f.props);
             self.emit_obj(sc, pb, InlineObject::FieldEnd, &f.props);
             return;
         }
@@ -141,12 +189,8 @@ impl Reader<'_> {
                 || clearing_break
                 || f.buf.iter().any(|(it, _)| matches!(it, Item::Obj(o) if o.frame().is_some())))
         {
-            self.emit_obj(
-                sc,
-                pb,
-                InlineObject::FieldStart { instr: f.instr.trim().to_string(), locked: f.locked, dirty: f.dirty, form: f.form },
-                &f.props,
-            );
+            let start = f.start_marker();
+            self.emit_obj(sc, pb, start, &f.props);
             for (it, p) in f.buf {
                 match it {
                     Item::Text(t) => self.emit_text(sc, pb, &t, &p),
