@@ -489,6 +489,51 @@ fn host_index() -> serde_json::Value {
     v
 }
 
+#[test]
+fn a_shared_postscript_suffix_uses_instance_names_in_either_file_order() {
+    let mut raw = host_index();
+    raw["version"] = json!("1.2");
+    let files = &mut raw["families"][1]["files"];
+    let mut italic = file_entry(
+        "apache/testvar/TestVar-Italic[wght].ttf",
+        &font("Test Var", "Italic", 400),
+        "italic",
+        400,
+        files[0]["axes"].clone(),
+        &["TestVarItalic-CondensedBold", "TestVarItalic-SmallCaps", "TestVarItalic-Text"],
+    );
+    italic["instances"] = json!([
+        {"name": "Condensed Bold Italic", "coordinates": {"wght": 700}},
+        {"name": "SmallCaps", "coordinates": {"wght": 500}}
+    ]);
+    files[0]["postscript"] = json!(["TestVarRoman-CondensedBold", "TestVarRoman-SmallCaps", "TestVarRoman-Text"]);
+    files[0]["instances"] = json!([
+        {"name": "Condensed Bold", "coordinates": {"wght": 700}},
+        {"name": "Small Caps", "coordinates": {"wght": 500}}
+    ]);
+    files.as_array_mut().unwrap().insert(0, italic);
+    let first = Index::from_host_bytes(raw.to_string().as_bytes(), "first").unwrap();
+    let mut family = first.family("Test Var").unwrap().clone();
+    for _ in 0..2 {
+        assert!(!family.face("Condensed Bold").unwrap().is_italic());
+        assert!(!family.face("CondensedBold").unwrap().is_italic());
+        // Both names normalize to the same suffix. Only an exact spelling breaks the tie.
+        assert!(family.face("SmallCaps").unwrap().is_italic());
+        assert!(!family.face("Small Caps").unwrap().is_italic());
+        assert!(matches!(family.face("small-caps"), Err(Unavailable::NoStyle { .. })));
+        assert!(matches!(family.face("Text"), Err(Unavailable::NoStyle { .. })));
+        family.files.reverse();
+    }
+
+    // An unresolved tie lets the next source supply the style.
+    let mut later = host_index();
+    later["families"][1]["files"][0]["postscript"] = json!(["TestVar-CondensedBold", "TestVar-Text"]);
+    let second = Index::from_host_bytes(later.to_string().as_bytes(), "second").unwrap();
+    let index = Index::merge([first, second]);
+    assert_eq!(index.find_face("Test Var", "Condensed Bold").unwrap().family.source, "host:first");
+    assert_eq!(index.find_face("Test Var", "Text").unwrap().family.source, "host:second");
+}
+
 fn host_index_read() -> Index {
     Index::from_host_bytes(host_index().to_string().as_bytes(), "page").unwrap()
 }
