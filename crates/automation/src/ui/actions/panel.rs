@@ -108,7 +108,8 @@ pub struct ActionsPanelState {
     /// The expanded actions, by [`expand_key`](Self::expand_key): the name for the first action of
     /// a name, so expansion survives moves. The panel moves the keys along when it reports a
     /// [`Reorder`](ActionsEvent::Reorder); before deleting an action the app calls
-    /// [`remove_expanded`](Self::remove_expanded).
+    /// [`remove_expanded`](Self::remove_expanded), around renaming one
+    /// [`rename_expanded`](Self::rename_expanded).
     pub expanded: BTreeSet<String>,
     /// The sets a shift-click selected, from the current set to the clicked one, in the set order; empty when there is
     /// no range.
@@ -146,9 +147,19 @@ impl ActionsPanelState {
         });
     }
 
-    /// Rekeys [`expanded`](Self::expanded) after `edit` reorders or removes the rows of `list`
-    /// (each a name and whether it is expanded), so a namesake's count follows its action.
-    pub(super) fn follow(&mut self, list: &ActionList, edit: impl FnOnce(&mut Vec<(&str, bool)>)) {
+    /// Keeps every action's expansion, the renamed one's and its old and new namesakes', when the
+    /// action at `index` is renamed to `name`; `list` is the list before the rename.
+    pub fn rename_expanded<'a>(&mut self, list: &'a ActionList, index: usize, name: &'a str) {
+        self.follow(list, |rows| {
+            if let Some(row) = rows.get_mut(index) {
+                row.0 = name.trim();
+            }
+        });
+    }
+
+    /// Rekeys [`expanded`](Self::expanded) after `edit` reorders, renames or removes the rows of
+    /// `list` (each a name and whether it is expanded), so a namesake's count follows its action.
+    pub(super) fn follow<'a>(&mut self, list: &'a ActionList, edit: impl FnOnce(&mut Vec<(&'a str, bool)>)) {
         let names: Vec<&str> = list.actions().iter().map(|action| action.name.as_str()).collect();
         let mut rows = Vec::with_capacity(names.len());
         for (index, name) in names.iter().enumerate() {
@@ -446,7 +457,11 @@ impl Default for Session {
 ///     match event {
 ///         ActionsEvent::Play { action, from, .. } => app.play(action, from),
 ///         ActionsEvent::BeginRecording { into, .. } => app.record(into),
-///         ActionsEvent::Rename { action, text, .. } => { app.actions.rename(action, &text, |_, _, _| {})?; }
+///         ActionsEvent::Rename { action, text, .. } => {
+///             let before = app.actions.clone();
+///             app.actions.rename(action, &text, |_, _, _| {})?;
+///             ui_state.actions.rename_expanded(&before, action, &text);
+///         }
 ///         _ => app.run_action_event(event),
 ///     }
 /// }

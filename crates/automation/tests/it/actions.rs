@@ -449,3 +449,16 @@ fn a_namesakes_expansion_follows_it_through_moves_and_deletes() {
     let list = shown.list.clone();
     assert!(shown.state.is_expanded(&list, 1), "the open Twin stays open when the closed one goes");
 }
+
+/// Renaming an action keeps every action's expansion: its namesake's count moves with the rename (#26172).
+#[trial]
+fn a_rename_keeps_the_namesakes_expansion() {
+    let mut list = list_of(vec![action("Twin", None, &["a"]), action("Twin", None, &["b"])]);
+    let mut state = ActionsPanelState::default();
+    state.set_expanded(&list, 1, true);
+    for (index, name) in [(0, "Other"), (1, " Other ")] {
+        state.rename_expanded(&list.clone(), index, name);
+        list.rename(index, name, |_, _, _| {}).unwrap();
+        assert!(state.is_expanded(&list, 1) && !state.is_expanded(&list, 0), "the second action stays open after renaming {index}");
+    }
+}
