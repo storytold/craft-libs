@@ -127,6 +127,8 @@ pub(crate) struct TextState {
     /// deletion alone is no composition.
     pub ime_this_pass: bool,
     pub draft: Option<String>,
+    /// A cut retained across passes after rewriting an unchanged draft.
+    pub rewrote_cut: bool,
     /// The value when the run began (a `K::Value`).
     pub start: Option<Arc<dyn Any + Send + Sync>>,
     /// The value the run last showed or applied (a `K::Value`): a different value at the next pass was set outside

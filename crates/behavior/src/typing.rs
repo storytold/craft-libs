@@ -15,6 +15,8 @@ pub struct EditRun<V> {
     pub error: Option<NotAValue>,
     /// The last text a commit refused and the value it left in place.
     pub rejected: Option<(String, V)>,
+    /// Cut reported by a rewrite of this unchanged draft.
+    pub rewrote_cut: bool,
     /// An IME composition is under way in the part.
     pub composing: bool,
     /// The gesture the run is, for the undo step it names.
@@ -24,7 +26,7 @@ pub struct EditRun<V> {
 impl<V: Clone> EditRun<V> {
     /// No run is open; `start` is the value shown.
     pub fn new(start: V) -> Self {
-        EditRun { start, draft: None, error: None, rejected: None, composing: false, gesture: GestureId::default() }
+        EditRun { start, draft: None, error: None, rejected: None, rewrote_cut: false, composing: false, gesture: GestureId::default() }
     }
 
     /// A run is open.
@@ -130,6 +132,7 @@ impl<C: Codec> TypingRun<C> {
     /// Opens the run on `start` when none is open.
     pub fn open(&self, run: &mut EditRun<C::Value>, start: &C::Value) {
         if !run.is_open() {
+            run.rewrote_cut = false;
             run.start = start.clone();
             run.draft = Some(self.codec.format(start));
             run.error = None;
@@ -150,6 +153,7 @@ impl<C: Codec> TypingRun<C> {
         {
             draft.truncate(at);
         }
+        run.rewrote_cut = false;
         run.rejected = None;
         let parsed = self.codec.parse(&draft, &run.start);
         run.error = parsed.as_ref().err().copied();
@@ -175,7 +179,8 @@ impl<C: Codec> TypingRun<C> {
             }
             return kept;
         }
-        let Ok(value) = self.codec.parse(draft, &run.start) else { return false };
+        let Ok((value, note)) = self.codec.parse_tagged(draft, &run.start) else { return false };
+        run.rewrote_cut |= note.cut;
         let normal = self.codec.normalise(draft, &value);
         run.draft = Some(normal);
         run.error = None;
@@ -193,7 +198,9 @@ impl<C: Codec> TypingRun<C> {
     pub fn commit_tagged(&self, run: &mut EditRun<C::Value>) -> (Ended<C::Value>, ParseNote) {
         let Some(draft) = run.draft.as_deref() else { return (Ended::Idle, ParseNote::default()) };
         match self.codec.parse_tagged(draft, &run.start) {
-            Ok((value, note)) => {
+            Ok((value, mut note)) => {
+                note.cut |= run.rewrote_cut;
+                run.rewrote_cut = false;
                 run.draft = None;
                 run.error = None;
                 (Ended::Commit(value), note)
@@ -209,6 +216,7 @@ impl<C: Codec> TypingRun<C> {
     /// Closes the run without a commit and returns the value from before it; `None` when no run was open.
     pub fn cancel(&self, run: &mut EditRun<C::Value>) -> Option<C::Value> {
         run.draft.take()?;
+        run.rewrote_cut = false;
         run.error = None;
         Some(run.start.clone())
     }
@@ -219,6 +227,7 @@ impl<C: Codec> TypingRun<C> {
         match (&run.draft, self.escape) {
             (None, _) => Escaped::Idle,
             (Some(_), EscapeRule::Clear) => {
+                run.rewrote_cut = false;
                 run.draft = Some(String::new());
                 match self.commit(run) {
                     Ended::Commit(value) => Escaped::Cleared(value),
@@ -234,6 +243,26 @@ impl<C: Codec> TypingRun<C> {
 mod tests {
     use super::*;
     use crate::codec::NumberCodec;
+
+    #[test]
+    fn cut_survives_rewrite_until_edit_or_cancel() {
+        let typing = TypingRun::new(NumberCodec::default().zoom_typing());
+        let mut run = EditRun::new(Some(100.0));
+        typing.edit(&mut run, &Some(100.0), "1.2.3");
+        assert!(typing.rewrite(&mut run));
+        assert!(typing.rewrite(&mut run));
+        let (_, note) = typing.commit_tagged(&mut run);
+        assert!(note.cut);
+        typing.edit(&mut run, &Some(100.0), "1.2.3");
+        typing.rewrite(&mut run);
+        typing.edit(&mut run, &Some(100.0), "2");
+        assert!(!typing.commit_tagged(&mut run).1.cut);
+        typing.edit(&mut run, &Some(100.0), "1.2.3");
+        typing.rewrite(&mut run);
+        typing.cancel(&mut run);
+        typing.open(&mut run, &Some(100.0));
+        assert!(!typing.commit_tagged(&mut run).1.cut);
+    }
 
     #[test]
     fn a_number_run_applies_on_commit_rejects_bad_text_and_restores_on_escape() {
