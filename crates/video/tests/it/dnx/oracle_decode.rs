@@ -57,10 +57,12 @@ fn decode_matches_ffmpeg() {
         let pk = packets(&ff, &mov);
         assert_eq!(pk.len(), spec.frames as usize, "{}", spec.name);
         let raw = reference(&ff, &mov, spec.pix_fmt);
+        // HQX is read with the table this ffmpeg reads it with (Table D.4 before ffmpeg 9.1).
+        let hqx_table_d4 = craft_video::dnx::probe(&pk[0]).unwrap().cid == HQX_CID && oracle_reads_hqx_with_table_d4(&ff);
         let mut st = Stats::default();
         let mut off = 0;
         for (i, p) in pk.iter().enumerate() {
-            let f = decode_frame_with(p, &DecodeOptions { threads: i % 2 == 0, ..Default::default() })
+            let f = decode_frame_with(p, &DecodeOptions { threads: i % 2 == 0, hqx_table_d4, ..Default::default() })
                 .unwrap_or_else(|e| panic!("{} frame {i}: {e}", spec.name));
             let ours = planes(&f, spec.pix_fmt);
             let n = frame_samples(&f);

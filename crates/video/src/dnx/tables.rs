@@ -65,7 +65,9 @@ const fn ri(cid: u32, c0: u32, weights: &'static [[u8; 63]; 2], vlc: usize) -> C
     CidInfo { cid, kind: Kind::Ri { c0 }, weights, vlc, p: 32 }
 }
 
-/// Every compression ID of SMPTE ST 2019-1:2016 (Tables C.1 and C.2).
+/// Every compression ID of SMPTE ST 2019-1:2016 (Tables C.1 and C.2). CID 1271 has the Table D.1
+/// weights that Table C.2 gives it, as ffmpeg has since 9.1; before that ffmpeg used Table D.4 (see
+/// the README and `DecodeOptions::hqx_table_d4`).
 pub(crate) const CIDS: [CidInfo; 20] = [
     hd(1235, Kind::Hd { width: 1920, height: 1080, interlaced: false, depth: 10, frame_size: 917504 }, &W_D_1, 0),
     hd(1237, Kind::Hd { width: 1920, height: 1080, interlaced: false, depth: 8, frame_size: 606208 }, &W_D_2, 1),
@@ -83,7 +85,7 @@ pub(crate) const CIDS: [CidInfo; 20] = [
     hd(1259, Kind::Hd { width: 1440, height: 1080, interlaced: false, depth: 8, frame_size: 417792 }, &W_D_2, 1),
     hd(1260, Kind::Hd { width: 1440, height: 1080, interlaced: true, depth: 8, frame_size: 417792 }, &W_D_7, 1),
     ri(1270, 1835008, &W_D_11, 0),
-    ri(1271, 917504, &W_D_4, 0),
+    ri(1271, 917504, &W_D_1, 0),
     ri(1272, 917504, &W_D_3, 2),
     ri(1273, 606208, &W_D_2, 1),
     ri(1274, 188416, &W_D_2, 1),
@@ -249,6 +251,15 @@ mod tests {
         assert_eq!(ri_frame_size(16, 16, 188416, false), 8192);
         // 640x544 CID 1274 with alpha scales before truncation
         assert_eq!(ri_frame_size(640, 544, 188416, true), 49152);
+    }
+
+    #[test]
+    fn hqx_has_the_weights_table_c_2_gives_it() {
+        // Table C.2: CID 1271 uses Table D.1, the weights of CID 1235, and not those of CID 1241.
+        let weights = |cid| *cid_info(cid).unwrap().weights;
+        assert_eq!(weights(1271), weights(1235));
+        assert_eq!(weights(1271), W_D_1);
+        assert_ne!(weights(1271), weights(1241));
     }
 
     #[test]
