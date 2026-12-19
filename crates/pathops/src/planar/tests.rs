@@ -1520,9 +1520,7 @@ fn run_around_a_folded_piece_measures_the_same_stop_only_once() {
     // Every segment passes within tolerance of the stop, but only the last segment actually
     // contains it. The hover is on the first segment, so the run crosses all the folds.
     let n = 500usize;
-    let pts: Vec<_> = (0..=n)
-        .map(|k| (if k % 2 == 0 { 0.0 } else { 100.0 }, 0.02 * n.saturating_sub(k + 1) as f64 / n as f64))
-        .collect();
+    let pts: Vec<_> = (0..=n).map(|k| (if k % 2 == 0 { 0.0 } else { 100.0 }, 0.02 * n.saturating_sub(k + 1) as f64 / n as f64)).collect();
     let piece = poly(&pts, false);
     let stop = Point::new(50.0, 0.0);
     let started = work_done();
