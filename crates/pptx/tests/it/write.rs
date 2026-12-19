@@ -515,3 +515,62 @@ fn a_link_to_a_bare_fragment_stays_an_internal_fragment_and_a_web_link_stays_ext
     assert!(links.contains(&("#_ftn1", false)), "{links:?}");
     assert!(links.contains(&("https://example.com/", true)), "{links:?}");
 }
+
+#[test]
+fn an_unchanged_chart_keeps_its_theme_override_when_written_again() {
+    const TYPE: &str = "application/vnd.openxmlformats-officedocument.themeOverride+xml";
+    const PART: &str = "ppt/theme/themeOverride11.xml";
+    // Original synthetic theme override, generated in this test (no Office fixture).
+    let mut theme =
+        String::from(r#"<a:themeOverride xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:clrScheme name="Chart palette">"#);
+    for (slot, color) in [
+        ("dk1", "000000"),
+        ("lt1", "FFFFFF"),
+        ("dk2", "151F29"),
+        ("lt2", "FCFAF8"),
+        ("accent1", "274C77"),
+        ("accent2", "A95D23"),
+        ("accent3", "497B55"),
+        ("accent4", "65438A"),
+        ("accent5", "0C7474"),
+        ("accent6", "933B59"),
+        ("hlink", "185CA5"),
+        ("folHlink", "653581"),
+    ] {
+        theme.push_str(&format!(r#"<a:{slot}><a:srgbClr val="{color}"/></a:{slot}>"#));
+    }
+    theme.push_str("</a:clrScheme></a:themeOverride>");
+
+    let mut p = deck();
+    add(&mut p, Shape { xfrm: Some(Xfrm::new(4.0, 8.0, 200.0, 120.0)), kind: ShapeKind::Chart(Box::default()), ..Default::default() });
+    let mut bytes = common::rewrite(
+        &common::export(&p),
+        |name, bytes| {
+            if name.eq_ignore_ascii_case("[Content_Types].xml") {
+                let types = std::str::from_utf8(bytes).unwrap();
+                assert!(types.contains("</Types>"));
+                return Some(types.replace("</Types>", &format!(r#"<Override PartName="/{PART}" ContentType="{TYPE}"/></Types>"#)).into_bytes());
+            }
+            Some(bytes.to_vec())
+        },
+        &[
+            (PART, &theme),
+            (
+                "ppt/charts/_rels/chart1.xml.rels",
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/themeOverride" Target="../theme/themeOverride11.xml"/></Relationships>"#,
+            ),
+        ],
+    );
+    let verify = |bytes: &[u8]| {
+        let pkg = craft_opc::Package::open(bytes, &craft_pptx::LIMITS).unwrap();
+        let rels = pkg.rels("ppt/charts/chart1.xml");
+        let link = rels.list.iter().find(|r| r.kind() == "themeOverride" && !r.external).expect("the chart keeps its theme override relationship");
+        assert_eq!(pkg.get(&link.target), Some(theme.as_bytes()));
+        assert_eq!(pkg.content_types().of(&link.target), Some(TYPE));
+    };
+    verify(&bytes);
+    for _ in 0..2 {
+        bytes = common::export(&common::import(&bytes));
+        verify(&bytes);
+    }
+}
