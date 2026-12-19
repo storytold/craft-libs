@@ -4,9 +4,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_keymap::{Binding, CommandRef, Platform};
-use craft_menu::shortcuts::HostedShortcuts;
+use craft_menu::shortcuts::{HostedShortcuts, Options};
 use craft_ui::dialog::{DialogHost, DialogResult};
-use craft_ui::testing::{Fixture, trial};
+use craft_ui::testing::{Fixture, focus::AccessActionKind, trial};
 use serde_json::json;
 
 use super::fixture::keymap;
@@ -43,6 +43,40 @@ fn a_shortcut_cell_is_keyed_and_its_recording_field_keeps_the_key() {
     fixture.access(craft_ui::testing::focus::AccessActionKind::Click, &none).settle();
     let recording = keyed(&fixture, "shortcuts.cell.object.front");
     assert_eq!(fixture.tree().focused_key(), recording.node, "the recording field took the focus from the search field");
+}
+
+#[trial]
+fn an_idle_editable_shortcut_table_explains_replacing_and_adding() {
+    let has_hint = |fixture: &Fixture| {
+        let tree = fixture.tree();
+        tree.keys().into_iter().any(|key| tree.name_of(key) == Some("Click a shortcut to replace it. Use + to add another."))
+    };
+    for editable in [true, false] {
+        let host = Rc::new(RefCell::new(DialogHost::new()));
+        let shown = Rc::clone(&host);
+        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+        fixture.room(egui::vec2(1000.0, 700.0));
+        let options = Options::default().with(|options| options.editable = editable);
+        host.borrow_mut().open(HostedShortcuts::new(keymap(Platform::Windows)).options(options).automation_key("shortcuts"));
+        fixture.settle();
+        assert_eq!(has_hint(&fixture), editable, "only the editable table explains editing");
+        if !editable {
+            continue;
+        }
+
+        for key in [egui::Key::Enter, egui::Key::Space] {
+            let cell = fixture.tree().find_key("shortcuts.cell.file.save")[0];
+            let target = fixture.target(cell).expect("Save shortcut is on screen");
+            fixture.access(AccessActionKind::Focus, &target).settle();
+            fixture.key(key, egui::Modifiers::NONE).settle();
+            assert!(!has_hint(&fixture), "the recorder replaces the idle instruction");
+            let recorder = fixture.tree().find_key("shortcuts.cell.file.save")[0];
+            assert_eq!(fixture.tree().value_of(recorder), Some("press keys"), "the shortcut cell shows the recording prompt");
+            assert_eq!(fixture.tree().focused_key(), recorder, "keyboard activation focuses the recorder");
+            fixture.key(egui::Key::Escape, egui::Modifiers::NONE).settle();
+            assert!(has_hint(&fixture), "Escape returns to the idle table");
+        }
+    }
 }
 
 /// A keyed dialog keys its footer buttons under its key, also while a cell records: a script presses OK as `<key>.ok`,

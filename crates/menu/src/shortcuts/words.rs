@@ -256,6 +256,13 @@ craft_ui::words! {
     }
 }
 
+craft_ui::words! {
+    /// The editable table's keyboard shortcut hint.
+    pub struct ShortcutEditHintWords {
+        edit_shortcut_hint: "keyboardShortcuts.editShortcutHint" = "Click a shortcut to replace it. Use + to add another.";
+    }
+}
+
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -269,6 +276,7 @@ use craft_ui::runtime::env::Env;
 /// What the dialog says in one pass: its words, the Host's command labels and the interface direction.
 pub(crate) struct Say {
     words: Arc<ShortcutWords>,
+    edit_hint: Arc<ShortcutEditHintWords>,
     keys: Arc<DisplayWords>,
     host: Option<Arc<Host>>,
     rtl: bool,
@@ -289,7 +297,14 @@ impl Say {
 
     fn of_env(env: &Env) -> Say {
         let view = env.view();
-        Say { words: view.words(), keys: view.words(), host: view.host().cloned(), rtl: view.direction().is_rtl(), folder: env.folder() }
+        Say {
+            words: view.words(),
+            edit_hint: view.words(),
+            keys: view.words(),
+            host: view.host().cloned(),
+            rtl: view.direction().is_rtl(),
+            folder: env.folder(),
+        }
     }
 
     /// The words of `host`'s interface language, for code without a `Ui`: what [`Say::of`] reads in a scope under
@@ -297,7 +312,14 @@ impl Say {
     pub(crate) fn of_host(host: &Arc<Host>) -> Say {
         let words = host.words();
         let rtl = host.i18n().is_some_and(|i18n| i18n.rtl(host.lang()));
-        Say { words: words.set(), keys: words.set(), host: Some(Arc::clone(host)), rtl, folder: Folder::new(host.language_code()) }
+        Say {
+            words: words.set(),
+            edit_hint: words.set(),
+            keys: words.set(),
+            host: Some(Arc::clone(host)),
+            rtl,
+            folder: Folder::new(host.language_code()),
+        }
     }
 
     /// The folder that folds search text in the dialog's language.
@@ -308,6 +330,11 @@ impl Say {
     /// The dialog's own words.
     pub(crate) fn words(&self) -> &ShortcutWords {
         &self.words
+    }
+
+    /// The hint shown above the editable shortcut table.
+    pub(crate) fn edit_hint(&self) -> &ShortcutEditHintWords {
+        &self.edit_hint
     }
 
     /// A command's label.
