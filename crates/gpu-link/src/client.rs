@@ -649,6 +649,13 @@ impl Client {
             (_, true) => (Layout::Composite, bytes.checked_add(bytes / 2).ok_or("image budget overflow")?),
             (_, false) => (Layout::Parameters, bytes),
         };
+        if export {
+            // Preview may stop submitting entirely at handover. Dispatch any
+            // completed Images::drop leases before admission, outside budget
+            // locks. Poll never waits for GPU work still in flight. A host
+            // that retries inside admit must keep driving progress there.
+            host.device().poll(wgpu::PollType::Poll)?;
+        }
         let (lanes, lease) = admit((bytes, share), export, double)?;
         // Even a cancelled setup or a failed buffer allocation must keep the
         // renderer's working memory charged through its asynchronous teardown.
@@ -987,6 +994,66 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_an_inflight_preview_wakes_both_monitors_and_leaves_both_lanes_reusable() {
+        let (adapter, device, queue) = noop();
+        let (entered, started) = mpsc::channel();
+        let (resume, wait) = mpsc::channel();
+        type Gate = (mpsc::Sender<()>, mpsc::Receiver<()>);
+        static OPEN: std::sync::Mutex<Option<Gate>> = std::sync::Mutex::new(None);
+        *OPEN.lock().unwrap() = Some((entered, wait));
+        let source = Source::Resident {
+            adapter,
+            project: PathBuf::new(),
+            open: |_, _, _, _| {
+                let mut gate = OPEN.lock().unwrap().take();
+                let source: FrameSource = (
+                    [8, 8],
+                    Box::new(move |_, _, _| {
+                        if let Some((entered, wait)) = gate.take() {
+                            entered.send(()).unwrap();
+                            wait.recv().unwrap();
+                        }
+                        Ok(0)
+                    }),
+                );
+                Ok(Box::new(source))
+            },
+        };
+        let [mut a, mut b]: [Client; 2] =
+            Client::connect_preview_cancellable(Host::new(device, queue), source, || false, |_, _, _| Ok((2, Arc::new(()))))
+                .unwrap()
+                .try_into()
+                .ok()
+                .unwrap();
+        let (wake_a, ready_a) = mpsc::channel();
+        let (wake_b, ready_b) = mpsc::channel();
+        a.on_preview_ready(move || wake_a.send(()).unwrap());
+        b.on_preview_ready(move || wake_b.send(()).unwrap());
+        let timeout = Duration::from_secs(10);
+        a.begin_preview_on_worker(1, 0, (8, 8), |_| true, |_| panic!("cancelled display submitted")).unwrap();
+        started.recv_timeout(timeout).unwrap();
+        b.begin(2, 0, |_| Some((8, 8))).unwrap();
+        a.cancel_preview();
+        resume.send(()).unwrap();
+        ready_a.recv_timeout(timeout).unwrap();
+        assert!(a.poll_timed(|_| panic!("cancelled picture consumed"), |_| panic!("cancelled timing published")).unwrap());
+        let consume = |lane: &mut Client, wake: &mpsc::Receiver<()>| {
+            wake.recv_timeout(timeout).unwrap();
+            let mut shown = false;
+            assert!(lane.poll_timed(|_| shown = true, |_| {}).unwrap());
+            assert!(shown);
+        };
+        consume(&mut b, &ready_b);
+        // Retry the cancelled key. Its unfinished output must not count as a hit.
+        a.begin(1, 0, |_| Some((8, 8))).unwrap();
+        b.begin(3, 0, |_| Some((8, 8))).unwrap();
+        consume(&mut a, &ready_a);
+        consume(&mut b, &ready_b);
+        assert!(a.last_transfers().renderer_gpu_frames > 0);
+        assert!(b.last_transfers().renderer_gpu_frames > 0);
+    }
+
+    #[test]
     fn terminal_preview_failure_replies_to_and_wakes_the_queued_monitor() {
         let (adapter, device, queue) = noop();
         let source = Source::Resident {
@@ -1131,6 +1198,36 @@ mod tests {
         assert_eq!(released.try_recv(), Err(mpsc::TryRecvError::Empty), "the renderer still owns its caches");
         resume.send(()).unwrap();
         assert_eq!(released.recv_timeout(Duration::from_secs(10)), Err(mpsc::RecvTimeoutError::Disconnected));
+    }
+
+    #[test]
+    fn export_admission_reclaims_completed_preview_leases_even_without_timing_or_new_submissions() {
+        let (adapter, device, queue) = noop();
+        let host = Host::new(device, queue);
+        let source = Source::Resident {
+            adapter,
+            project: PathBuf::new(),
+            open: |_, _, _, _| {
+                let source: FrameSource = ([8, 8], Box::new(|_, _, _| Ok(0)));
+                Ok(Box::new(source))
+            },
+        };
+        let charge: Lease = Arc::new(());
+        let preview = Arc::downgrade(&charge);
+        let images = host.allocate(8 * 8 * 16, charge, Layout::Composite).unwrap();
+        host.queue().submit([]);
+        drop(images);
+        Client::connect_foreground_export_cancellable(
+            host,
+            source,
+            false,
+            || false,
+            |_, _| {
+                assert!(preview.upgrade().is_none(), "completed preview is still charged at export admission");
+                Ok((1, Arc::new(())))
+            },
+        )
+        .unwrap();
     }
 
     #[test]
