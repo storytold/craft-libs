@@ -19,6 +19,7 @@ use craft_ui::patterns::presets::{
 };
 use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Count, Env};
+use craft_ui::tile_grid::TileZoom;
 use egui::{AsIdSalt, IdSalt, Response, Ui};
 
 use super::library::{GroupView, HostThumb, RowIndex, find_swatch, keep_live, panel_source};
@@ -81,7 +82,8 @@ type PayloadAdder<'a> = Box<dyn for<'b> Fn(PresetBrowser<'b, SwatchKey>) -> Pres
 /// - The browser's options [`thumb`](SwatchesPanel::thumb), [`tools`](SwatchesPanel::tools), [`band`](SwatchesPanel::band),
 ///   [`drop_zone`](SwatchesPanel::drop_zone), [`footer`](SwatchesPanel::footer), [`reveal`](SwatchesPanel::reveal),
 ///   [`search`](SwatchesPanel::search), [`row_icons`](SwatchesPanel::row_icons), [`takes_drop`](SwatchesPanel::takes_drop),
-///   [`row_items`](SwatchesPanel::row_items) and [`columns`](SwatchesPanel::columns) pass through; the events they cause come out in
+///   [`row_items`](SwatchesPanel::row_items), [`columns`](SwatchesPanel::columns) and
+///   [`thumb_range`](SwatchesPanel::thumb_range) pass through; the events they cause come out in
 ///   [`SwatchesPanelOutput::events`].
 /// - [`document`](SwatchesPanel::document) keeps the browser's own state (an open rename field, the scroll position)
 ///   per document, so a host that shows one panel for several documents does not carry it from one to another.
@@ -116,6 +118,7 @@ pub struct SwatchesPanel<'a> {
     group_view: GroupView<'a>,
     bulk_reorder_at: Option<usize>,
     columns: u16,
+    thumb_range: TileZoom,
 }
 
 /// What the body decided; `show` stores the state and reports the rest after the real run.
@@ -157,6 +160,7 @@ impl<'a> SwatchesPanel<'a> {
             group_view: GroupView::Inline,
             bulk_reorder_at: None,
             columns: 0,
+            thumb_range: SWATCH_ZOOM,
         }
     }
 
@@ -316,6 +320,14 @@ impl<'a> SwatchesPanel<'a> {
         self
     }
 
+    /// The zoom range of the swatches, as `PresetBrowser::thumb_range` takes it: the browser clamps the state's zoom
+    /// to it each pass, and the footer's slider and buttons stay inside it. The default runs from a third of the card
+    /// thumbnail to five times it, so a host whose views use a smaller swatch passes a range that reaches it.
+    pub fn thumb_range(mut self, range: TileZoom) -> Self {
+        self.thumb_range = range;
+        self
+    }
+
     /// Emits one [`SwatchEdit::Reorder`] for a move of at least `items`, so a host using
     /// [`SwatchLibrary::apply`](super::SwatchLibrary::apply) can move them together. Single moves still report an
     /// individual edit. Without this option the panel reports one edit per moved item.
@@ -352,6 +364,7 @@ impl<'a> SwatchesPanel<'a> {
             group_view,
             bulk_reorder_at,
             columns,
+            thumb_range,
         } = self;
         let cmyk = cmyk.unwrap_or_else(|| CmykConverter::coated());
         let words = Env::of(ui).words::<SwatchesWords>();
@@ -386,7 +399,7 @@ impl<'a> SwatchesPanel<'a> {
             };
             let out = {
                 let mut browser = PresetBrowser::new(words.title.clone(), Bind::bound(&mut st.browser), &source)
-                    .thumb_range(SWATCH_ZOOM)
+                    .thumb_range(thumb_range)
                     .toolbar(true)
                     .tools_at_start(tools_at_start)
                     .search(search)
