@@ -14,6 +14,7 @@ mod comment_reference_style;
 mod complex_script_inheritance;
 mod content_control_save_cost;
 mod content_controls;
+mod core_properties;
 mod custom_xml;
 mod default_size;
 mod drawing_payload;
