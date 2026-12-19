@@ -140,39 +140,14 @@ pub(super) fn read(bytes: &[u8], limits: Limits, budget: &mut Budget) -> Result<
                     identifier: optional_name(el, "identifier", limits)?,
                 });
             }
-            "outline" => {
-                ensure_blank_text(el)?;
-                for part in elements(el) {
-                    match part.name.as_str() {
-                        "contour" => {
-                            let contour = read_contour(part, limits, budget)?;
-                            if !contour.points.is_empty() {
-                                glyph.outline.push(OutlineElement::Contour(contour));
-                            }
-                        }
-                        "component" => glyph.outline.push(OutlineElement::Component(read_component(part, limits, budget)?)),
-                        _ => return Err(Error::Unsupported(format!("GLIF outline element {}", part.name))),
-                    }
-                }
-            }
+            "outline" => glyph.outline = read_outline(el, limits, budget)?,
             "note" => {
                 if elements(el).next().is_some() {
                     return Err(Error::Malformed("nested element in glyph note".into()));
                 }
                 glyph.note = Some(el.text().into_owned());
             }
-            "lib" => {
-                ensure_blank_text(el)?;
-                let mut children = elements(el);
-                let Some(dict) = children.next().filter(|child| child.name == "dict") else {
-                    return Err(Error::Malformed("GLIF lib must contain a dictionary".into()));
-                };
-                if children.next().is_some() {
-                    return Err(Error::Malformed("GLIF lib must contain one dictionary".into()));
-                }
-                let plist = format!("<plist version='1.0'>{}</plist>", dict.to_xml());
-                glyph.lib = dictionary(parse_plist(plist.as_bytes(), limits)?)?;
-            }
+            "lib" => glyph.lib = read_lib(el, limits)?,
             // These are optional drawing aids. Don't imply that their data was imported.
             "guideline" | "image" => {
                 ensure_leaf(el)?;
@@ -183,6 +158,37 @@ pub(super) fn read(bytes: &[u8], limits: Limits, budget: &mut Budget) -> Result<
     }
     glyph.omitted = omitted.into_iter().collect();
     Ok(glyph)
+}
+
+fn read_outline(el: &El, limits: Limits, budget: &mut Budget) -> Result<Vec<OutlineElement>, Error> {
+    ensure_blank_text(el)?;
+    let mut outline = Vec::new();
+    for part in elements(el) {
+        match part.name.as_str() {
+            "contour" => {
+                let contour = read_contour(part, limits, budget)?;
+                if !contour.points.is_empty() {
+                    outline.push(OutlineElement::Contour(contour));
+                }
+            }
+            "component" => outline.push(OutlineElement::Component(read_component(part, limits, budget)?)),
+            _ => return Err(Error::Unsupported(format!("GLIF outline element {}", part.name))),
+        }
+    }
+    Ok(outline)
+}
+
+fn read_lib(el: &El, limits: Limits) -> Result<BTreeMap<String, Value>, Error> {
+    ensure_blank_text(el)?;
+    let mut children = elements(el);
+    let Some(dict) = children.next().filter(|child| child.name == "dict") else {
+        return Err(Error::Malformed("GLIF lib must contain a dictionary".into()));
+    };
+    if children.next().is_some() {
+        return Err(Error::Malformed("GLIF lib must contain one dictionary".into()));
+    }
+    let plist = format!("<plist version='1.0'>{}</plist>", dict.to_xml());
+    dictionary(parse_plist(plist.as_bytes(), limits)?)
 }
 
 fn elements(el: &El) -> impl Iterator<Item = &El> {

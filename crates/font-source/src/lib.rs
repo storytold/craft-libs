@@ -28,6 +28,7 @@ pub struct Limits {
     pub max_expanded_components: usize,
     pub max_kerning_pairs: usize,
     pub max_name_bytes: usize,
+    pub max_path_bytes: usize,
 }
 
 impl Default for Limits {
@@ -45,6 +46,7 @@ impl Default for Limits {
             max_expanded_components: 1_000_000,
             max_kerning_pairs: 65_536,
             max_name_bytes: 1_024,
+            max_path_bytes: 4_096,
         }
     }
 }
@@ -104,22 +106,36 @@ pub fn read_ufoz(bytes: &[u8], limits: Limits) -> Result<FontSource, Error> {
     }
     let mut root = None;
     let mut names = BTreeSet::new();
+    let mut regular = BTreeSet::new();
     for index in 0..archive.len() {
         let name = archive.entry_name(index)?.ok_or_else(|| Error::Malformed("invalid archive entry name".into()))?;
         if archive.entry_is_symlink(index)? != Some(false) {
             return Err(Error::Malformed("symbolic link in UFO archive".into()));
         }
         let name = name.strip_suffix('/').unwrap_or(&name);
+        if name.len() > limits.max_path_bytes {
+            return Err(Error::Limit("archive path bytes"));
+        }
         for part in name.split('/') {
             component(part, limits)?;
         }
         let (top, relative) = name.split_once('/').unwrap_or((name, ""));
-        if root.as_ref().is_some_and(|root: &String| root != top) || (relative.is_empty() && archive.entry_is_dir(index)? != Some(true)) {
+        let is_dir = archive.entry_is_dir(index)? == Some(true);
+        if root.as_ref().is_some_and(|root: &String| root != top) || (relative.is_empty() && !is_dir) {
             return Err(Error::Malformed("UFO files must share one enclosing directory".into()));
         }
         root.get_or_insert_with(|| top.to_owned());
-        if !names.insert(name.to_lowercase()) {
+        let name = name.to_lowercase();
+        if !names.insert(name.clone()) {
             return Err(Error::Malformed("ambiguous archive entry spelling".into()));
+        }
+        if !is_dir {
+            regular.insert(name);
+        }
+    }
+    for name in &names {
+        if name.match_indices('/').any(|(at, _)| regular.contains(&name[..at])) {
+            return Err(Error::Malformed("archive file is also a directory".into()));
         }
     }
     let root = root.ok_or_else(|| Error::Malformed("empty UFO archive".into()))?;
@@ -269,7 +285,7 @@ fn default_layer(value: &Value, limits: Limits) -> Result<(String, Vec<String>),
         if directory == "glyphs" {
             default = Some(name.to_owned());
         } else {
-            if name == "public.default" || !directory.strip_prefix("glyphs.").is_some_and(|suffix| !suffix.is_empty()) {
+            if name == "public.default" || directory.strip_prefix("glyphs.").is_none_or(str::is_empty) {
                 return Err(Error::Malformed("invalid non-default glyph layer".into()));
             }
             others.push(name.to_owned());

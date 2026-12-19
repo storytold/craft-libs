@@ -104,6 +104,12 @@ fn rejects_ambiguous_archive_and_unsafe_component_graphs() -> Result<(), Error> 
     }
     writer.add("Another/file", b"x", craft_zip::Compression::Stored)?;
     assert!(read_ufoz(&writer.finish()?, Limits::default()).is_err());
+    let mut writer = craft_zip::Writer::new();
+    for (name, bytes) in fixture() {
+        writer.add(&format!("Font/{name}"), &bytes, craft_zip::Compression::Stored)?;
+    }
+    writer.add("Font/glyphs", b"not a directory", craft_zip::Compression::Stored)?;
+    assert!(read_ufoz(&writer.finish()?, Limits::default()).is_err());
     for base in ["missing", "composite"] {
         let mut files = fixture();
         files.insert("glyphs/comp.glif".into(), format!("<glyph format='2'><outline><component base='{base}'/></outline></glyph>").into_bytes());
@@ -178,5 +184,6 @@ fn enforces_read_and_expansion_budgets() -> Result<(), Error> {
     let bytes = zip(&files, "Font")?;
     assert!(read_ufoz(&bytes, Limits { max_archive_entries: 2, ..Limits::default() }).is_err());
     assert!(read_ufoz(&bytes, Limits { max_archive_bytes: 10, ..Limits::default() }).is_err());
+    assert!(read_ufoz(&bytes, Limits { max_path_bytes: 10, ..Limits::default() }).is_err());
     Ok(())
 }
