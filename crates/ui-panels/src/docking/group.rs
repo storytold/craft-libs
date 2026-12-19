@@ -966,7 +966,8 @@ impl<P: Clone + PartialEq + Debug + Hash + Send + Sync + 'static> Component for 
         self.rect = cx.rect;
         self.id = cx.core.id;
         // A document's title closes the document, as its tab's close does
-        if let Some(key) = self.titled_close().filter(|_| cx.part_activated(CLOSE).is_some()).map(|panel| panel.key) {
+        if self.titled_close().is_some() && cx.part_activated(CLOSE).is_some() {
+            let key = shown_tab(self.panels.as_slice(), self.active);
             match self.panels.document_of(key) {
                 Some(document) => self.reported.closed_documents.push(document),
                 None => self.reported.closed.push(key),
