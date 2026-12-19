@@ -274,6 +274,29 @@ The tests parse every prefix of sample files, files with each byte replaced, and
 The three code sources (DeckCraft, WordCraft and VectorCraft) are MIT OR Apache-2.0. The tests build every file they read in code; the crate
 bundles no sample files.
 
+## Recover a Macintosh QuickDraw PICT drawing as an SVG
+
+You can turn a supported PICT from an old Macintosh disk into a drawing you can edit.
+QuickDraw, the Mac's drawing system, could store both pixels and instructions for
+drawing shapes in one picture. For example, you can move a rectangle marking a
+landmark on a scanned map while leaving the scan in place.
+
+```sh
+cargo run -p craft-metafile --example pict_to_svg -- old.pict recovered.svg
+```
+
+The example uses the existing PICT v1 and v2 reader. It writes a new file with
+solid paths and embedded PNGs in drawing order. It applies rectangle-based region
+clips and leaves unpainted areas transparent. It stops on reported playback
+losses, text, tiled patterns, dashed strokes or path clips. Use a new output name each time.
+Limits are 32 MiB of input, 4,096 items, a 40 million pixel frame and 64 MiB of SVG.
+
+Check the result in your editor and keep the original. The reader approximates
+some drawing commands, SVG renderers can smooth edges differently, and display
+colors may lose palette indices or an extra component such as alpha.
+The example reconstructs drawing operations. It cannot restore the original
+editor's groups or layer names, and it does not write PICT files.
+
 ## Migration
 
 ### DeckCraft (`deckcraft-metafile`)
