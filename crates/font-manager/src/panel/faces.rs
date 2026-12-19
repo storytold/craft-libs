@@ -106,9 +106,15 @@ impl Drawn {
     }
 }
 
-/// The bytes of `face` from `catalog`.
-fn load(catalog: &Catalog, face: &FaceInfo) -> Option<FaceBytes> {
-    let data = catalog.load(face).ok()?;
+/// The most bytes a face of a file is drawn whole from ([`Way::of`]): the file may have been replaced since the catalog
+/// read its size, so the load itself refuses more.
+fn whole_max(whole_file_max: u64) -> u64 {
+    if Cut::MADE { whole_file_max } else { whole_file_max.max(UNCUT_FILE_MAX) }
+}
+
+/// The bytes of `face` from `catalog`, at most `max` of them; `None`, logged, when there are more or they can't be read.
+fn load(catalog: &Catalog, face: &FaceInfo, max: u64) -> Option<FaceBytes> {
+    let data = catalog.load_within(face, max).inspect_err(|e| log::debug!("face {:?}#{}: {e}", face.path, face.index)).ok()?;
     Some(FaceBytes::new(data.bytes, data.index).coords(face.variations.iter().map(|(tag, v)| (*tag, *v))))
 }
 
@@ -176,6 +182,68 @@ impl Lasts {
     }
 }
 
+/// The most whole-file loads a context keeps a scan marker for ([`WholeLoads`]): more than a window shows at once.
+const WHOLE_LOADS_MAX: usize = 256;
+
+/// Only outstanding or failed whole-file loads need a scan marker. Reuse the original
+/// registry key when retrying so repeated scans cannot accumulate failed registrations.
+///
+/// The registry cancels a load nobody asks for again without telling us, so a marker is kept for at most
+/// [`WHOLE_LOADS_MAX`] keys, those asked for longest ago going first. A dropped marker leaves only the newest scan any
+/// dropped marker held: a failed key asked for again without a marker retries once if a scan completed since then, so
+/// a restored file shows after one rescan, and never retries under the scan its marker was dropped in.
+#[derive(Default)]
+struct WholeLoads {
+    /// The catalog and completed scan a whole key was last asked under, and when, in `clock` ticks.
+    asked: HashMap<String, ((u64, u64), u64)>,
+    /// The newest scan of a dropped marker, for the catalog that dropped one last.
+    dropped: Option<(u64, u64)>,
+    clock: u64,
+}
+
+impl WholeLoads {
+    /// `whole`, not ready, is asked for under `scan`, and is `unavailable` or still loading. Whether a failed load may
+    /// be retried: a scan completed since the marker's. A loading key keeps the scan it was submitted under, since a
+    /// scan can finish before its failure is seen. Only making a fresh job resets that scan while loading.
+    fn asked(&mut self, whole: &str, scan: (u64, u64), unavailable: bool, submitted: bool) -> bool {
+        self.clock += 1;
+        let used = self.clock;
+        if let Some((asked, at)) = self.asked.get_mut(whole) {
+            *at = used;
+            if submitted {
+                *asked = scan;
+                return false;
+            }
+            return unavailable && std::mem::replace(asked, scan) != scan;
+        }
+        // No marker: if one was dropped, it held at most the newest dropped scan.
+        let retry = unavailable && !submitted && self.dropped.is_some_and(|dropped| dropped.0 == scan.0 && dropped.1 < scan.1);
+        self.asked.insert(whole.to_owned(), (scan, used));
+        if self.asked.len() > WHOLE_LOADS_MAX
+            && let Some(oldest) = self.asked.iter().min_by_key(|(_, (_, at))| *at).map(|(whole, _)| whole.clone())
+            && let Some((gone, _)) = self.asked.remove(&oldest)
+        {
+            self.dropped = Some(match self.dropped {
+                Some(dropped) if dropped.0 == gone.0 => dropped.max(gone),
+                _ => gone,
+            });
+        }
+        retry
+    }
+
+    /// A fresh job for `whole` was submitted under `scan` after its marker was last asked: the marker keeps that scan.
+    fn submitted(&mut self, whole: &str, scan: (u64, u64)) {
+        if let Some((asked, _)) = self.asked.get_mut(whole) {
+            *asked = scan;
+        }
+    }
+
+    /// `whole` is ready: it needs no marker.
+    fn ready(&mut self, whole: &str) {
+        self.asked.remove(whole);
+    }
+}
+
 /// The face's last ready cut as [`found`] reads it: its key, whether it holds the new sample's characters, and the text
 /// last drawn from it.
 struct Held {
@@ -217,10 +285,46 @@ fn found<'t>(
     let whole = key(owner, face);
     match Drawn::of(face, text, whole_file_max) {
         Drawn::Whole => {
-            let shown = at.document_face(&whole, || {
-                let (catalog, info) = (Arc::clone(catalog), face.clone());
-                move || load(&catalog, &info)
-            });
+            let ask = |key: &str| {
+                let mut submitted = false;
+                let shown = at.document_face(key, || {
+                    // The registry calls the factory only for a new job. Loading alone could
+                    // also mean a previous request survived, even if the catalog rescanned.
+                    submitted = true;
+                    // A face with no file of its own is drawn whole at any size ([`Drawn::of`]).
+                    let max = if face.path.is_some() { whole_max(whole_file_max) } else { u64::MAX };
+                    let (catalog, info) = (Arc::clone(catalog), face.clone());
+                    move || load(&catalog, &info, max)
+                });
+                (shown, submitted)
+            };
+            // A scan can finish between submitting a load and observing its failure.
+            let scan = face.path.as_ref().map(|_| (catalog.id(), catalog.completed_scans()));
+            let (mut shown, submitted) = ask(&whole);
+            if let Some(scan) = scan {
+                let retry = at.faces_state(|loads: &mut WholeLoads| {
+                    if matches!(shown, Shown::Ready(_)) {
+                        loads.ready(&whole);
+                        return false;
+                    }
+                    loads.asked(&whole, scan, matches!(shown, Shown::Unavailable), submitted)
+                });
+                if retry {
+                    at.retry_failed_document_face(&whole);
+                    // A scan can also complete between the first ask and this one: the new job is tracked under the
+                    // scan it was submitted after, so that scan cannot qualify its failure for another retry.
+                    let resubmitted = (catalog.id(), catalog.completed_scans());
+                    let (again, submitted) = ask(&whole);
+                    if submitted && !matches!(again, Shown::Ready(_)) {
+                        at.faces_state(|loads: &mut WholeLoads| loads.submitted(&whole, resubmitted));
+                    }
+                    shown = again;
+                }
+            }
+            // A view that shows the failure may replay: this ask retries it whenever the view runs.
+            if matches!(shown, Shown::Unavailable) {
+                at.settle_failed_document_face(&whole);
+            }
             Some(Found { key: whole, shown, text: Cow::Borrowed(text), cut: false })
         }
         Drawn::Cut(cut) => Some(found_cut(at, catalog, face, &whole, (text, &cut), ask)),
@@ -263,6 +367,10 @@ fn found_cut<'t>(at: &impl FacesCx, catalog: &Arc<Catalog>, face: &FaceInfo, who
             }
         }
         _ => {}
+    }
+    // A cut that failed stays failed, so a view that shows it may replay.
+    if matches!(shown, Shown::Unavailable) {
+        at.settle_failed_document_face(&key);
     }
     Found { key, shown, text: Cow::Borrowed(text), cut: true }
 }
