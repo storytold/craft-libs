@@ -334,6 +334,38 @@ fn a_shift_drag_scrubs_the_width_and_leaves_the_point() {
     assert_eq!(point.get(), Mixed::each(PEAK), "the release leaves the point too");
 }
 
+/// An editor that fixes its Q sensitivity keeps the same drag when its plot gets taller.
+#[trial]
+fn fixed_width_travel_is_independent_of_plot_height() {
+    use craft_audio::ui::response::PlotKind;
+    use craft_ui::runtime::env::RootEnv;
+    use std::sync::Arc;
+    let scrub = |kind: PlotKind, travel: u16| {
+        let width = Rc::new(Cell::new(1.0_f64));
+        let wide = width.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut q = wide.get();
+            let node = PlotNode::new("peak", "Peak", Bind::given(Mixed::each(PEAK)))
+                .width(Bind::bound(&mut q), craft_keymap::Mods::SHIFT)
+                .width_travel(travel);
+            ResponsePlot::new("Response", PlotAxis::LogFrequency, -30.0..=30.0).kind(kind).nodes(vec![node]).show(ui);
+            wide.set(q);
+        });
+        let mut root = RootEnv::default();
+        root.sizes = Arc::new(craft_theme::AppSizes::parse(br#"{"all":{"size.plot.editor":320}}"#).expect("the sizes parse"));
+        fixture.root(root).room(vec2(640.0, 600.0)).settle();
+        let at = fixture.by_label("Peak").expect("the node").center();
+        fixture.hold(Modifiers::SHIFT);
+        fixture.drag_hold_at(at, vec2(0.0, -60.0));
+        fixture.release_at(at + vec2(0.0, -60.0)).settle();
+        width.get()
+    };
+    let short = scrub(PlotKind::Standard, 40);
+    let tall = scrub(PlotKind::Editor, 40);
+    assert!((short - tall).abs() < 0.0001, "same drag in both plots: {short}, {tall}");
+    assert!(short > scrub(PlotKind::Standard, 80), "a longer travel is less sensitive");
+}
+
 /// A changed plot samples once per device column; a settled plot replays its paint.
 #[trial]
 fn the_curve_is_sampled_once_per_device_pixel_column() {

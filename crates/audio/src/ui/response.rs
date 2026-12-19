@@ -520,13 +520,14 @@ impl Component for ResponsePlot<'_> {
         // A trace shows no nodes, so it reports none.
         let shows_nodes = self.kind != PlotKind::Trace;
         for node in std::mem::take(&mut self.nodes).into_iter().filter(|_| shows_nodes) {
-            let PlotNode { key, automation_key, label: name, value, on, fixed_y, step, width } = node;
+            let PlotNode { key, automation_key, label: name, value, on, fixed_y, step, width, width_travel } = node;
             let before = value.value().copied().unwrap_or(ALL_MIXED);
             let rect = Rect::from_center_size(map.point(map.placed(&before)), Vec2::splat(style.hit));
             let shown = cx.env.resolve(&name);
             let mut handle = PlotHandle::new(name, value, map.clone(), fixed_y);
             handle.step = step;
             handle.width = width;
+            handle.width_travel = width_travel;
             // A node is a part of the plot: the pointer over it shows the plot's hint, as over the curve beside it.
             if let Some(tooltip) = cx.resolved.tooltip.cloned() {
                 handle = handle.tooltip(tooltip);
@@ -570,12 +571,23 @@ pub struct PlotNode<'a> {
     fixed_y: bool,
     step: Option<[f64; 2]>,
     width: Option<(Bind<'a, f64>, craft_keymap::Mods)>,
+    width_travel: Option<u16>,
 }
 
 impl<'a> PlotNode<'a> {
     /// A node with `key`, which tells it from the plot's other nodes, and `label`, editing `value`.
     pub fn new(key: impl Into<Arc<str>>, label: impl Into<Label>, value: Bind<'a, [Mixed<f64>; 2]>) -> Self {
-        Self { key: key.into(), automation_key: None, label: label.into(), value, on: true, fixed_y: false, step: None, width: None }
+        Self {
+            key: key.into(),
+            automation_key: None,
+            label: label.into(),
+            value,
+            on: true,
+            fixed_y: false,
+            step: None,
+            width: None,
+            width_travel: None,
+        }
     }
 
     /// A third value the node's drag scrubs while `mods` are held (others may be held too): an equaliser band's width
@@ -588,6 +600,14 @@ impl<'a> PlotNode<'a> {
     #[must_use]
     pub fn width(mut self, value: Bind<'a, f64>, mods: craft_keymap::Mods) -> Self {
         self.width = Some((value, mods));
+        self
+    }
+
+    /// Sets the number of points a vertical drag travels to double or halve [`Self::width`],
+    /// independent of plot size. Zero restores the default quarter-height travel.
+    #[must_use]
+    pub fn width_travel(mut self, points: u16) -> Self {
+        self.width_travel = (points > 0).then_some(points);
         self
     }
 
@@ -706,6 +726,7 @@ struct PlotHandle<'a> {
     step: Option<[f64; 2]>,
     /// The width a drag scrubs while its modifiers are held ([`PlotNode::width`]).
     width: Option<(Bind<'a, f64>, craft_keymap::Mods)>,
+    width_travel: Option<u16>,
     /// The width's events this pass.
     width_events: craft_behavior::EditEvents<f64>,
     wheel: i32,
@@ -732,6 +753,7 @@ impl<'a> PlotHandle<'a> {
             fixed_y,
             step: None,
             width: None,
+            width_travel: None,
             width_events: craft_behavior::EditEvents::new(),
             wheel: 0,
             toggled: false,
@@ -751,7 +773,7 @@ impl<'a> PlotHandle<'a> {
     /// scales it by the travel since, writing each change through its binding.
     fn scrub_width(&mut self, cx: &mut Cx<'_, Self>, y: f32) {
         let label: Arc<str> = Arc::from(cx.resolved.label.to_owned());
-        let octave = self.map.area.height() * WIDTH_OCTAVE_SHARE;
+        let octave = self.width_travel.map_or(self.map.area.height() * WIDTH_OCTAVE_SHARE, f32::from);
         let Some((bind, _)) = self.width.as_mut() else { return };
         let mut bind = bind.reborrow();
         let drag = match cx.press_slot::<WidthDrag>().clone() {
