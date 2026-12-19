@@ -429,7 +429,8 @@ impl SubPath {
     /// dv / 3t(1-t), since B(t) moves by 3t(1-t) times that. A smooth anchor stays smooth: its other
     /// handle turns with the moved one. False when there is no such segment, and at `t` of 0 or 1
     /// (or not a number): at an end the inner control points cannot move the point, so the handles
-    /// would grow without bound.
+    /// would grow without bound. False too, with nothing changed, when the moved handles would not
+    /// be finite: a `dv` that is not finite, or a `t` so close to an end that the divisor underflows.
     ///
     /// A straight segment's handles lie on its anchors, so moving them as they are curls its ends
     /// round (#9225). It is bent as the same line with its handles at its thirds instead, so it
@@ -443,20 +444,29 @@ impl SubPath {
             return true;
         }
         let mut t = t;
-        if self.segment_is_line(seg) {
-            let c = self.segment(seg);
-            let third = (c.p3 - c.p0) / 3.0;
-            if let Some(a) = self.anchors.get_mut(seg % n) {
-                a.set_handle(true, c.p0 + third, false);
-            }
-            if let Some(b) = self.anchors.get_mut((seg + 1) % n) {
-                b.set_handle(false, c.p3 - third, false);
-            }
+        let is_line = self.segment_is_line(seg);
+        if is_line {
             // With its handles on its anchors, the line is at t²(3 - 2t) of the way along at t; with
             // them at its thirds, that far along is where it is at that same parameter.
             t = t * t * (3.0 - 2.0 * t);
         }
+        let c = self.segment(seg);
+        let third = (c.p3 - c.p0) / 3.0;
+        let (h_out, h_in) = if is_line { (c.p0 + third, c.p3 - third) } else { (c.p1, c.p2) };
+        // A tiny `t` underflows the divisor to zero, and a `dv` that is not finite is no bend:
+        // check where the handles would land before anything is written.
         let v = dv / (3.0 * t * (1.0 - t));
+        if !((h_out + v).is_finite() && (h_in + v).is_finite()) {
+            return false;
+        }
+        if is_line {
+            if let Some(a) = self.anchors.get_mut(seg % n) {
+                a.set_handle(true, h_out, false);
+            }
+            if let Some(b) = self.anchors.get_mut((seg + 1) % n) {
+                b.set_handle(false, h_in, false);
+            }
+        }
         if let Some(a) = self.anchors.get_mut(seg % n) {
             a.set_handle(true, a.h_out + v, false);
         }
@@ -469,8 +479,8 @@ impl SubPath {
     /// line between its anchors, on the same side and at the same length, so that its point at `t`
     /// lies as far from that line as the old point at `t` moved by `dv` does. A smooth anchor stays
     /// smooth, as with [`Self::bend_segment`]. A segment whose anchors coincide bends as
-    /// [`Self::bend_segment`] bends it. False when there is no such segment, and at `t` of 0 or 1
-    /// (or not a number), as with [`Self::bend_segment`].
+    /// [`Self::bend_segment`] bends it. False when there is no such segment, at `t` of 0 or 1
+    /// (or not a number), and when the handles would not be finite, as with [`Self::bend_segment`].
     pub fn bend_segment_perpendicular(&mut self, seg: usize, t: f64, dv: kurbo::Vec2) -> bool {
         let n = self.anchors.len();
         if seg >= self.segment_count() || n == 0 || !(t > 0.0 && t < 1.0) {
@@ -485,6 +495,9 @@ impl SubPath {
         let normal = kurbo::Vec2::new(-chord.y, chord.x) / len;
         // Handles of length l along the normal put the point at t 3t(1-t)·l from the line.
         let v = normal * ((c.eval(t) + dv - c.p0).dot(normal) / (3.0 * t * (1.0 - t)));
+        if !((c.p0 + v).is_finite() && (c.p3 + v).is_finite()) {
+            return false;
+        }
         if let Some(a) = self.anchors.get_mut(seg % n) {
             a.set_handle(true, a.p + v, false);
         }
@@ -1498,6 +1511,40 @@ mod tests {
         }
         assert!(sp.bend_segment(0, 0.5, kurbo::Vec2::new(0.0, 30.0)));
         assert!(sp.anchors.iter().all(|a| a.h_out.is_finite() && a.h_in.is_finite()));
+    }
+
+    /// A `t` so near an end that the divisor underflows, or a `dv` that is not a number, would write
+    /// non-finite handles: the bend reports false and leaves the path as it was.
+    #[test]
+    fn bends_that_would_write_non_finite_handles_change_nothing_and_report_false() {
+        let line = SubPath::polyline(&[Point::new(0.0, 0.0), Point::new(10.0, 0.0)], false);
+        let mut curve = line.clone();
+        assert!(curve.bend_segment(0, 0.5, kurbo::Vec2::new(0.0, 30.0)));
+        let dv = kurbo::Vec2::new(0.0, 30.0);
+        let nan = kurbo::Vec2::new(f64::NAN, 0.0);
+        // A straight segment's `t` is cubed away first, so 1e-200 already underflows there.
+        let mut sp = line.clone();
+        assert!(!sp.bend_segment(0, 1e-200, dv));
+        assert_eq!(sp, line);
+        for base in [line, curve] {
+            let mut sp = base.clone();
+            let t = 1e-320;
+            assert!(!sp.bend_segment(0, t, dv));
+            assert!(!sp.bend_segment_perpendicular(0, t, dv));
+            assert_eq!(sp, base);
+            for bad in [nan, kurbo::Vec2::new(f64::INFINITY, 0.0)] {
+                assert!(!sp.bend_segment(0, 0.5, bad));
+                assert!(!sp.bend_segment_perpendicular(0, 0.5, bad));
+                assert_eq!(sp, base);
+            }
+        }
+        // A finite offset can still carry a long handle past the largest f64 once it is added.
+        let half = kurbo::Vec2::new(0.0, f64::MAX / 2.0);
+        let mut far = SubPath::polyline(&[Point::new(0.0, 0.0), Point::new(10.0, 0.0)], false);
+        assert!(far.bend_segment(0, 0.5, half));
+        let before = far.clone();
+        assert!(!far.bend_segment(0, 0.5, half));
+        assert_eq!(far, before);
     }
 
     /// A closed loop drawn by one curve has only two anchors: merging its closing duplicate
