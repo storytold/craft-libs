@@ -251,11 +251,11 @@ fn a_hidden_panel_that_does_not_collapse_keeps_the_column_from_offering_to_colla
     assert!(!dock.open() && !dock.iconic(), "letting go closes the shown panel, as the hint said");
 }
 
-/// A column whose hidden panel does not ask for the gesture is never offered to close by its edge, which the hidden
-/// panel would not follow: held well past, it shows no hint, and letting go keeps it open.
+/// A column whose hidden panel does not ask for the gesture, or does not close, is never offered to close by its
+/// edge, which the hidden panel would not follow: held well past, it shows no hint, and letting go keeps it open.
 #[trial]
-fn a_hidden_panel_that_does_not_opt_in_keeps_the_edge_from_closing_the_column() {
-    let cases = [("does not ask for the gesture", false, true)];
+fn a_hidden_panel_that_does_not_opt_in_or_close_keeps_the_edge_from_closing_the_column() {
+    let cases = [("does not ask for the gesture", false, true), ("does not close", true, false)];
     for (name, hidden_drag_closes, hidden_closable) in cases {
         let mut dock = Dock::with_hidden(Rights { drag_closes: true, collapses: false, hidden_drag_closes, hidden_closable });
         let to = dock.hold_at_width(LEAST - WELL_PAST);
@@ -264,6 +264,19 @@ fn a_hidden_panel_that_does_not_opt_in_keeps_the_edge_from_closing_the_column() 
         dock.fixture.release_at(to).settle();
         assert!(dock.kept_open(), "{name}: the column stays open: {:?}", dock.column());
     }
+}
+
+/// Letting go of a column offered to close closes its hidden panels too, so none comes back alone when the host
+/// shows it again.
+#[trial]
+fn closing_a_column_by_its_edge_closes_its_hidden_panels_too() {
+    let mut dock = Dock::with_hidden(Rights { drag_closes: true, collapses: false, hidden_drag_closes: true, hidden_closable: true });
+    let to = dock.hold_at_width(LEAST - WELL_PAST);
+    dock.fixture.idle(1);
+    assert!(dock.faded(), "held well past, the column is about to close");
+    dock.fixture.release_at(to).settle();
+    assert!(!dock.open(), "the shown panel closes");
+    assert!(!dock.workspace.borrow().layout().contains(&HIDDEN), "the hidden panel closes with it");
 }
 
 /// The host changes what the edge does as the pointer lets go: a column whose hint said it collapses to icons does not

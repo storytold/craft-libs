@@ -3157,7 +3157,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     /// What the inner edge of the docked `column` does when it is dragged well past the column's least width and let
     /// go, or clicked: only where every panel of the whole column, hidden ones included, asks for it
     /// ([`Permissions::drag_closes`]), the column collapses to icons when every one collapses, else closes when every
-    /// panel shown closes; otherwise nothing.
+    /// one closes; otherwise nothing.
     fn edge_snap(&self, column: &Column<P>) -> EdgeSnap {
         let scene = self.scene;
         // The gesture acts on the whole column, so the hidden panels the shown column leaves out count too.
@@ -3167,7 +3167,7 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
             EdgeSnap::Off
         } else if all(|rights| rights.collapses) {
             EdgeSnap::Collapse
-        } else if column.panels().all(|panel| scene.permissions(panel).closable) {
+        } else if all(|rights| rights.closable) {
             EdgeSnap::Close
         } else {
             EdgeSnap::Off
@@ -3393,7 +3393,11 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
         }
         match work.closed_by_edge {
             Some(EdgeSnap::Collapse) => self.report.actions.push(Action::set_iconic(first.clone(), true)),
-            Some(EdgeSnap::Close) => self.report.actions.extend(column.panels().map(|panel| Action::close(panel.clone()))),
+            Some(EdgeSnap::Close) => {
+                // Hidden panels close with the column, or they would come back alone when the host shows them again.
+                let whole = whole_column(self.scene.unpruned, column);
+                self.report.actions.extend(whole.panels().map(|panel| Action::close(panel.clone())));
+            }
             _ => {}
         }
         if let Some(item) = work.picked {
