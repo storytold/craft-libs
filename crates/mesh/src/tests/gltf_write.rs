@@ -551,3 +551,326 @@ fn the_data_limit_stops_the_writer_before_the_binary_chunk_passes_it() {
     assert!(write_glb(&scene, &Limits { max_morph_targets: 64, ..Limits::default() }).is_ok());
     assert!(matches!(write_glb(&scene, &limits), Err(Error::TooLarge(_))));
 }
+
+/// Two nodes kept in parts, the child turning a quarter about z over a second and moving.
+fn animated() -> Scene {
+    use crate::{Animation, Channel, ChannelPath, Interpolation, Trs};
+    let placed = |name: &str, t: [f64; 3]| {
+        let trs = Trs { translation: t, rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3] };
+        Node { name: name.into(), transform: trs.matrix(), trs: Some(trs), ..Node::default() }
+    };
+    let root = Node { children: vec![1], ..placed("Shoulder", [0.0; 3]) };
+    let elbow = placed("Elbow", [1.0, 0.0, 0.0]);
+    let h = std::f32::consts::FRAC_1_SQRT_2;
+    let turn = Channel {
+        node: 1,
+        path: ChannelPath::Rotation,
+        interpolation: Interpolation::Linear,
+        times: vec![0.0, 1.0],
+        values: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -h, h],
+    };
+    let shift = Channel {
+        node: 1,
+        path: ChannelPath::Translation,
+        interpolation: Interpolation::Step,
+        times: vec![0.0, 0.5],
+        values: vec![1.0, 0.0, 0.0, 1.0, 0.5, 0.0],
+    };
+    Scene {
+        nodes: vec![root, elbow],
+        roots: vec![0],
+        animations: vec![Animation { name: "Wave".into(), channels: vec![turn, shift] }],
+        ..Scene::default()
+    }
+}
+
+#[test]
+fn animations_and_node_parts_are_written_and_read_back() {
+    let scene = animated();
+    let glb = write_glb(&scene, &Limits::default()).unwrap();
+    let j = json_of(&glb);
+    let nodes = j["nodes"].as_array().unwrap();
+    assert!(nodes[1].get("matrix").is_none(), "an animated node has no matrix");
+    assert_eq!(nodes[1]["translation"], json!([1.0, 0.0, 0.0]));
+    assert!(nodes[0].get("translation").is_none(), "parts at rest are left out");
+    // the input accessor carries the min and max glTF asks for
+    let input = j["animations"][0]["samplers"][0]["input"].as_u64().unwrap() as usize;
+    assert_eq!(j["accessors"][input]["min"], json!([0.0]));
+    assert_eq!(j["accessors"][input]["max"], json!([1.0]));
+    assert_eq!(j["animations"][0]["samplers"][1]["interpolation"], json!("STEP"));
+    let back = parse(&glb).unwrap();
+    assert_eq!(back.animations.len(), 1);
+    assert_eq!(back.animations[0].name, "Wave");
+    assert_eq!(back.animations[0].channels, scene.animations[0].channels);
+    assert_eq!(back.nodes[1].trs, scene.nodes[1].trs);
+}
+
+#[test]
+fn a_bad_animation_is_refused_not_written() {
+    let broken = |f: &dyn Fn(&mut Scene)| {
+        let mut s = animated();
+        f(&mut s);
+        matches!(write_glb(&s, &Limits::default()), Err(Error::Malformed(_)))
+    };
+    assert!(broken(&|s| s.animations[0].channels[0].node = 7), "no such node");
+    assert!(broken(&|s| s.nodes[1].trs = None), "an animated node needs its parts");
+    assert!(broken(&|s| s.animations[0].channels[0].times = vec![1.0, 0.0]), "times must rise");
+    assert!(broken(&|s| s.animations[0].channels[0].times = vec![0.0, f32::NAN]), "times must be finite");
+    assert!(broken(&|s| s.animations[0].channels[0].values.pop().map(drop).unwrap_or(())), "one value short");
+    assert!(broken(&|s| s.animations[0].channels[1].values[0] = f32::INFINITY), "values must be finite");
+    assert!(broken(&|s| s.animations[0].channels[0].times = vec![0.0, 0.0]), "times must rise strictly");
+    assert!(broken(&|s| s.animations[0].channels[0].times = vec![-1.0, 0.0]), "times start at 0 or later");
+    assert!(broken(&|s| s.animations[0].channels[0].values[..4].copy_from_slice(&[0.0; 4])), "a zero rotation key");
+    assert!(broken(&|s| s.animations[0].channels[0].values[..4].copy_from_slice(&[0.0, 0.0, 0.0, 2.0])), "a rotation key of length 2");
+    assert!(
+        broken(&|s| {
+            let again = s.animations[0].channels[0].clone();
+            s.animations[0].channels.push(again);
+        }),
+        "two channels on one node's rotation"
+    );
+    // a single key is fine for step and linear channels
+    let mut s = animated();
+    s.animations[0].channels[0].times.pop();
+    s.animations[0].channels[0].values.truncate(4);
+    s.animations[0].channels[1].times.pop();
+    s.animations[0].channels[1].values.truncate(3);
+    assert!(write_glb(&s, &Limits::default()).is_ok());
+    // the same channels in two animations are fine
+    let mut s = animated();
+    let again = crate::Animation { name: "Again".into(), ..s.animations[0].clone() };
+    s.animations.push(again);
+    assert!(write_glb(&s, &Limits::default()).is_ok());
+    // an animation without channels is left out rather than written empty
+    let mut s = animated();
+    s.animations.push(crate::Animation { name: "Empty".into(), channels: Vec::new() });
+    assert_eq!(json_of(&write_glb(&s, &Limits::default()).unwrap())["animations"].as_array().map(Vec::len), Some(1));
+}
+
+/// A cubic-spline translation and rotation over two keys: in-tangent, value and out-tangent.
+fn cubic(scene: &mut Scene) {
+    use crate::{Channel, ChannelPath, Interpolation};
+    let h = std::f32::consts::FRAC_1_SQRT_2;
+    let turn = Channel {
+        node: 1,
+        path: ChannelPath::Rotation,
+        interpolation: Interpolation::CubicSpline,
+        times: vec![0.0, 1.0],
+        values: [[0.0; 4], [0.0, 0.0, 0.0, 1.0], [0.0; 4], [0.0; 4], [0.0, 0.0, -h, h], [0.0; 4]].concat(),
+    };
+    let shift = Channel {
+        node: 1,
+        path: ChannelPath::Translation,
+        interpolation: Interpolation::CubicSpline,
+        times: vec![0.0, 1.0],
+        values: [[0.0; 3], [1.0, 0.0, 0.0], [0.0; 3], [0.0; 3], [1.0, 0.5, 0.0], [0.0; 3]].concat(),
+    };
+    scene.animations[0].channels = vec![turn, shift];
+}
+
+#[test]
+fn a_cubic_spline_needs_two_keys_and_unit_rotation_values_but_not_unit_tangents() {
+    let mut s = animated();
+    cubic(&mut s);
+    // the tangents are zero, which is fine: only the values are rotations
+    let glb = write_glb(&s, &Limits::default()).unwrap();
+    assert_eq!(parse(&glb).unwrap().animations[0].channels, s.animations[0].channels);
+    let broken = |f: &dyn Fn(&mut Scene)| {
+        let mut s = animated();
+        cubic(&mut s);
+        f(&mut s);
+        matches!(write_glb(&s, &Limits::default()), Err(Error::Malformed(_)))
+    };
+    let one_key = |s: &mut Scene| {
+        let c = &mut s.animations[0].channels[1];
+        c.times.truncate(1);
+        c.values.truncate(9);
+    };
+    assert!(broken(&one_key), "a one-key cubic spline");
+    assert!(broken(&|s| s.animations[0].channels[0].values[16..20].copy_from_slice(&[0.0; 4])), "a zero rotation value");
+}
+
+#[test]
+fn a_node_whose_transform_was_edited_apart_from_its_parts_is_written_as_its_transform() {
+    let mut s = animated();
+    s.animations.clear();
+    let moved = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 5.0, 6.0, 7.0, 1.0];
+    s.nodes[1].transform = moved;
+    let glb = write_glb(&s, &Limits::default()).unwrap();
+    let j = json_of(&glb);
+    assert_eq!(j["nodes"][1]["matrix"], json!(moved));
+    assert!(j["nodes"][1].get("translation").is_none(), "the stale parts are not written");
+    assert_eq!(parse(&glb).unwrap().nodes[1].transform, moved);
+    // a node an animation moves keeps its parts, so the edit is refused rather than dropped
+    let mut s = animated();
+    s.nodes[1].transform = moved;
+    assert!(matches!(write_glb(&s, &Limits::default()), Err(Error::Malformed(_))));
+    // parts that still give the transform are written as parts
+    let j = json_of(&write_glb(&animated(), &Limits::default()).unwrap());
+    assert!(j["nodes"][1].get("matrix").is_none());
+}
+
+#[test]
+fn node_parts_that_are_not_finite_or_not_a_unit_rotation_are_refused() {
+    let broken = |f: &dyn Fn(&mut crate::Trs)| {
+        let mut s = animated();
+        s.animations.clear();
+        f(s.nodes[1].trs.as_mut().unwrap());
+        matches!(write_glb(&s, &Limits::default()), Err(Error::Malformed(_)))
+    };
+    assert!(broken(&|t| t.translation[0] = f64::NAN), "a translation that is not finite");
+    assert!(broken(&|t| t.scale[2] = f64::INFINITY), "a scale that is not finite");
+    assert!(broken(&|t| t.rotation[3] = f64::NAN), "a rotation that is not finite");
+    // the zero quaternion gives the identity placement, but is not a rotation
+    let mut s = animated();
+    s.animations.clear();
+    s.nodes[0].trs.as_mut().unwrap().rotation = [0.0; 4];
+    assert_eq!(s.nodes[0].trs.unwrap().matrix(), s.nodes[0].transform);
+    assert!(matches!(write_glb(&s, &Limits::default()), Err(Error::Malformed(_))));
+    // a unit rotation other than the identity is fine
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let mut s = animated();
+    s.animations.clear();
+    let trs = crate::Trs { rotation: [0.0, 0.0, h, h], ..s.nodes[1].trs.unwrap() };
+    (s.nodes[1].transform, s.nodes[1].trs) = (trs.matrix(), Some(trs));
+    assert_eq!(json_of(&write_glb(&s, &Limits::default()).unwrap())["nodes"][1]["rotation"], json!([0.0, 0.0, h, h]));
+}
+
+#[test]
+fn rotations_accepted_close_to_unit_length_are_written_at_unit_length() {
+    let length = |q: &Value| q.as_array().unwrap().iter().map(|x| x.as_f64().unwrap().powi(2)).sum::<f64>().sqrt();
+    // a node: 1 + 1/128 is accepted, and written as the identity (so left out)
+    let mut s = animated();
+    s.animations.clear();
+    s.nodes[0].trs.as_mut().unwrap().rotation = [0.0, 0.0, 0.0, 1.007_812_5];
+    s.nodes[0].transform = s.nodes[0].trs.unwrap().matrix();
+    let before = s.nodes[0].transform;
+    let j = json_of(&write_glb(&s, &Limits::default()).unwrap());
+    assert!(j["nodes"][0].get("rotation").is_none(), "the identity at unit length is left out");
+    assert_eq!(s.nodes[0].transform, before, "the scene is not changed");
+    let mut s = animated();
+    s.animations.clear();
+    let trs = crate::Trs { rotation: [0.0, 0.0, 0.7, 0.71], ..s.nodes[1].trs.unwrap() };
+    // the transform the parts give at unit length, so they are written as parts
+    let norm = (0.7_f64 * 0.7 + 0.71 * 0.71).sqrt();
+    let unit = crate::Trs { rotation: trs.rotation.map(|x| x / norm), ..trs };
+    (s.nodes[1].transform, s.nodes[1].trs) = (unit.matrix(), Some(trs));
+    let j = json_of(&write_glb(&s, &Limits::default()).unwrap());
+    assert!((length(&j["nodes"][1]["rotation"]) - 1.0).abs() < 1e-12);
+    // linear keys: every value is a rotation
+    let mut s = animated();
+    s.animations[0].channels[0].values[..4].copy_from_slice(&[0.0, 0.0, 0.0, 1.007_812_5]);
+    let back = parse(&write_glb(&s, &Limits::default()).unwrap()).unwrap();
+    assert_eq!(back.animations[0].channels[0].values[..4], [0.0, 0.0, 0.0, 1.0]);
+    // cubic keys: the values are, the tangents are written as they are
+    let mut s = animated();
+    cubic(&mut s);
+    let values = &mut s.animations[0].channels[0].values;
+    values[..4].copy_from_slice(&[0.0, 0.0, 0.0, 1.007_812_5]);
+    values[4..8].copy_from_slice(&[0.0, 0.0, 0.0, 1.007_812_5]);
+    let back = parse(&write_glb(&s, &Limits::default()).unwrap()).unwrap();
+    let written = &back.animations[0].channels[0].values;
+    assert_eq!(written[..4], [0.0, 0.0, 0.0, 1.007_812_5], "an in-tangent is not a rotation");
+    assert_eq!(written[4..8], [0.0, 0.0, 0.0, 1.0]);
+}
+
+#[test]
+fn node_parts_are_compared_with_the_transform_at_the_rotation_they_are_written_with() {
+    // a rotation 0.5% short of unit length, with the transform it gives as it is: written at
+    // unit length it would place the node differently, so the transform is written. The parts
+    // are binary fractions, so the matrix reads back from JSON exactly.
+    let off = |s: &mut Scene| {
+        let trs = crate::Trs { rotation: [0.0, 0.0, 0.6875, 0.71875], ..s.nodes[1].trs.unwrap() };
+        (s.nodes[1].transform, s.nodes[1].trs) = (trs.matrix(), Some(trs));
+    };
+    let mut s = animated();
+    s.animations.clear();
+    off(&mut s);
+    let glb = write_glb(&s, &Limits::default()).unwrap();
+    let j = json_of(&glb);
+    assert!(j["nodes"][1].get("rotation").is_none());
+    assert_eq!(j["nodes"][1]["matrix"], json!(s.nodes[1].transform));
+    assert_eq!(parse(&glb).unwrap().nodes[1].transform, s.nodes[1].transform);
+    // an animated node must keep its parts, so it is refused
+    let mut s = animated();
+    off(&mut s);
+    assert!(matches!(write_glb(&s, &Limits::default()), Err(Error::Malformed(_))));
+    // a rotation written with f32 digits is unit length to rounding, and stays in parts
+    let mut s = animated();
+    let h = f64::from(std::f32::consts::FRAC_1_SQRT_2);
+    let trs = crate::Trs { rotation: [0.0, 0.0, h, h], ..s.nodes[1].trs.unwrap() };
+    (s.nodes[1].transform, s.nodes[1].trs) = (trs.matrix(), Some(trs));
+    let j = json_of(&write_glb(&s, &Limits::default()).unwrap());
+    assert!(j["nodes"][1].get("matrix").is_none());
+    assert!(j["nodes"][1].get("rotation").is_some());
+}
+
+/// Node 1 of [`animated`] kept in parts with an `f32`-digit quarter turn about z, the given
+/// scale and translation, and the transform those parts give at `rotation`.
+fn placed_at(s: &mut Scene, scale: f64, translation: [f64; 3], rotation: [f64; 4]) {
+    let h = f64::from(std::f32::consts::FRAC_1_SQRT_2);
+    let trs = crate::Trs { translation, rotation: [0.0, 0.0, h, h], scale: [scale; 3] };
+    let placed = crate::Trs { rotation, ..trs };
+    (s.nodes[1].transform, s.nodes[1].trs) = (placed.matrix(), Some(trs));
+}
+
+/// Whether the scene is refused as malformed.
+fn refused(s: &Scene) -> bool {
+    matches!(write_glb(s, &Limits::default()), Err(Error::Malformed(_)))
+}
+
+#[test]
+fn a_rounded_rotation_matches_its_placement_at_any_scale_but_an_edit_does_not() {
+    let h = f64::from(std::f32::consts::FRAC_1_SQRT_2);
+    let quarter = [0.0, 0.0, h, h];
+    // turned a thousandth of a radian further
+    let (sin, cos) = (0.0005_f64.sin(), 0.0005_f64.cos());
+    let turned = [0.0, 0.0, h * cos + h * sin, h * cos - h * sin];
+    // a quarter turn the other way: half a turn apart
+    let back = [0.0, 0.0, -h, h];
+    for scale in [1.0, 100.0, 1e-6, 1e-8] {
+        // f32 digits: rounding moves the diagonal from about 3.4e-8 times the scale to 0,
+        // which is rounding at any scale, not an edit
+        let mut s = animated();
+        placed_at(&mut s, scale, [1.0, 0.0, 0.0], quarter);
+        let j = json_of(&write_glb(&s, &Limits::default()).unwrap());
+        assert!(j["nodes"][1].get("matrix").is_none(), "scale {scale}: an animated node keeps its parts");
+        assert!(j["nodes"][1].get("rotation").is_some(), "scale {scale}: the rotation is written in parts");
+        // a scale of 1 is glTF's default and left out; any other is written (to JSON's rounding)
+        let written = j["nodes"][1].get("scale").map(|v| v[0].as_f64().unwrap());
+        assert!((written.unwrap_or(1.0) / scale - 1.0).abs() < 1e-15, "scale {scale}: written as {written:?}");
+        for edit in [turned, back] {
+            // a turn apart from the parts is refused when animated, however small the scale
+            let mut s = animated();
+            placed_at(&mut s, scale, [1.0, 0.0, 0.0], edit);
+            assert!(refused(&s), "scale {scale}: an animated node turned apart from its parts");
+            // and written as its transform when nothing animates it
+            s.animations.clear();
+            let j = json_of(&write_glb(&s, &Limits::default()).unwrap());
+            assert!(j["nodes"][1].get("rotation").is_none() && j["nodes"][1].get("matrix").is_some(), "scale {scale}");
+        }
+    }
+}
+
+#[test]
+fn a_translation_edit_is_caught_whatever_the_axes_and_the_other_coordinates() {
+    let h = f64::from(std::f32::consts::FRAC_1_SQRT_2);
+    let quarter = [0.0, 0.0, h, h];
+    // a large X does not hide an edit to Y
+    let mut s = animated();
+    placed_at(&mut s, 1.0, [1_000_000.0, 0.0, 0.0], quarter);
+    assert!(!refused(&s), "unchanged");
+    s.nodes[1].transform[13] = 0.5;
+    assert!(refused(&s), "Y moved beside a large X");
+    s.animations.clear();
+    let j = json_of(&write_glb(&s, &Limits::default()).unwrap());
+    assert_eq!(j["nodes"][1]["matrix"][13], json!(0.5), "the move is kept");
+    // large or small axes do not loosen or tighten the translation
+    for scale in [1e6, 1.0, 1e-6] {
+        let mut s = animated();
+        placed_at(&mut s, scale, [1.0, 0.0, 0.0], quarter);
+        assert!(!refused(&s), "scale {scale}: unchanged");
+        s.nodes[1].transform[12] += 0.001;
+        assert!(refused(&s), "scale {scale}: X moved by a thousandth");
+    }
+}
