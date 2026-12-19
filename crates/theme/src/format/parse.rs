@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use super::keys::{
-    ACCENT, BEVEL, CONTRAST_INTENT, CONTROLS, FLAT, FULL, KNOB, NEUTRAL, RADIUS_KEYS, RADIUS_OFFSET_KEYS, SHAPE_FIELDS, STATUS, STATUS_KEYS,
-    VARIANTS, WELLS, WIDTH, lookup,
+    ACCENT, APP_KEYS, BASED_ON_KEYS, BEVEL, CONTRAST_INTENT, CONTROLS, FLAT, FULL, KNOB, MODE_KEYS, NEUTRAL, RADIUS_KEYS, RADIUS_OFFSET_KEYS,
+    SEED_KEYS, SHAPE_FIELDS, STATUS, STATUS_KEYS, TOP_ORDER, VARIANTS, WELLS, WIDTH, lookup,
 };
 use super::{
     APP_ICONS, EDGE, Embedded, ErrorKind, FormatError, FormatErrors, ICON_PACK, KNOB_EXPECTED, LENGTH, MAX_SHARED_THEME_BYTES, MAX_THEME_BYTES,
-    OFFSET, SCHEMA, SCHEMA_VERSION, ThemeFile, WELLS_EXPECTED,
+    OFFSET, SCHEMA, SCHEMA_VERSION, ThemeFile, UnknownKey, WELLS_EXPECTED,
 };
 use crate::color::Rgba;
 use crate::edit::{NO_SHAPE, ShapeField, ShapeValue};
@@ -22,8 +22,8 @@ use crate::theme::{
 use crate::tokens::{ColorToken, Status};
 use crate::{AppIconSetId, AppId, IconPackId, IdError, ThemeId, app_icons, icon_pack};
 
-/// Parses and validates a theme file. Unknown keys are allowed anywhere except in colour maps, and
-/// kept for [`write`](super::write). Every field error is reported, not
+/// Parses and validates a theme file. Unknown keys are allowed anywhere except in colour maps: each is listed in
+/// [`ThemeFile::unknown_keys`] and kept for [`write`](super::write). Every field error is reported, not
 /// only the first.
 /// This is the form of a library file: at most [`MAX_THEME_BYTES`], and an `embedded` key is an error.
 pub fn parse(bytes: &[u8]) -> Result<ThemeFile, FormatErrors> {
@@ -65,13 +65,14 @@ fn parse_with(bytes: &[u8], find_cycles: bool, shared: bool) -> Result<ThemeFile
         }
         Some(value) => p.at("embedded", |p| p.embedded(value, theme.as_ref())),
     };
+    let unknown_keys = std::mem::take(&mut p.unknown_keys);
     match theme {
-        Some(theme) if p.errors.is_empty() && !find_cycles => Ok(ThemeFile { theme, embedded, raw }),
+        Some(theme) if p.errors.is_empty() && !find_cycles => Ok(ThemeFile { theme, embedded, unknown_keys, raw }),
         Some(theme) if p.errors.is_empty() => {
             #[cfg(test)]
             CYCLE_SEARCHES.set(CYCLE_SEARCHES.get() + 1);
             let cycles = theme.reference_errors();
-            if cycles.is_empty() { Ok(ThemeFile { theme, embedded, raw }) } else { Err(FormatErrors(cycles)) }
+            if cycles.is_empty() { Ok(ThemeFile { theme, embedded, unknown_keys, raw }) } else { Err(FormatErrors(cycles)) }
         }
         _ => Err(FormatErrors(p.errors)),
     }
@@ -82,19 +83,29 @@ fn reference_name(s: &str) -> Option<&str> {
     s.strip_prefix('{')?.strip_suffix('}')
 }
 
-/// Collects errors while walking the file; `path` is the position being read.
+/// Collects errors and unknown keys while walking the file; `path` is the position being read.
 pub(crate) struct Parser {
     pub(crate) errors: Vec<FormatError>,
+    unknown_keys: Vec<UnknownKey>,
     path: Vec<String>,
 }
 
 impl Parser {
     pub(crate) fn new() -> Parser {
-        Parser { errors: Vec::new(), path: Vec::new() }
+        Parser { errors: Vec::new(), unknown_keys: Vec::new(), path: Vec::new() }
     }
 
     pub(crate) fn fail(&mut self, kind: ErrorKind) {
         self.errors.push(FormatError { path: self.path.clone(), kind });
+    }
+
+    /// Lists each key of `obj`, the object at the current path, that `known` leaves out.
+    fn note_unknown(&mut self, obj: &Map<String, Value>, known: &[&str]) {
+        for key in obj.keys().filter(|key| !known.contains(&key.as_str())) {
+            let mut path = self.path.clone();
+            path.push(key.clone());
+            self.unknown_keys.push(UnknownKey { path });
+        }
     }
 
     /// Runs `f` with `key` pushed onto the path.
@@ -195,6 +206,7 @@ impl Parser {
     }
 
     fn theme(&mut self, raw: &Map<String, Value>) -> Option<ThemeDef> {
+        self.note_unknown(raw, &TOP_ORDER);
         let id = self.id(raw, ThemeId::parse);
         let name = self.name(raw);
         let version = self.version(raw);
@@ -209,10 +221,7 @@ impl Parser {
         let shape = self.shape(raw);
         let pins = self.mode_pins(raw, variants, true);
         let mode_seeds = self.mode_seeds(raw, variants);
-        let high_contrast = match self.optional_object(raw, "high_contrast") {
-            Some(hc) => self.at("high_contrast", |p| p.mode_pins(hc, variants, false)),
-            None => Some(ModePins::default()),
-        };
+        let high_contrast = self.high_contrast(raw, variants);
         let apps = self.apps(raw, variants);
         let id = id?;
         Some(ThemeDef {
@@ -331,10 +340,12 @@ impl Parser {
     }
 
     fn seed_values(&mut self, seeds: &Map<String, Value>) -> Option<Seeds> {
+        self.note_unknown(seeds, &SEED_KEYS);
         let neutral = self.colour_at(seeds, NEUTRAL);
         let accent = self.colour_at(seeds, ACCENT);
         let status = self.required_object(seeds, STATUS).and_then(|st| {
             self.at(STATUS, |p| {
+                p.note_unknown(st, &STATUS_KEYS);
                 let [good, warn, bad, info] = STATUS_KEYS.map(|k| p.colour_at(st, k));
                 Some(Status { good: good?, warn: warn?, bad: bad?, info: info? })
             })
@@ -346,6 +357,7 @@ impl Parser {
     fn based_on(&mut self, raw: &Map<String, Value>) -> Option<Option<BasedOn>> {
         let Some(base) = self.optional_object(raw, "based_on") else { return Some(None) };
         self.at("based_on", |p| {
+            p.note_unknown(base, &BASED_ON_KEYS);
             let id = p.id(base, ThemeId::parse);
             let version = p.version(base);
             Some(Some(BasedOn { id: id?, version }))
@@ -356,6 +368,7 @@ impl Parser {
     fn shape(&mut self, raw: &Map<String, Value>) -> Option<Option<ShapeSeed>> {
         let Some(shape) = self.optional_object(raw, "shape") else { return Some(None) };
         self.at("shape", |p| {
+            p.note_unknown(shape, &SHAPE_FIELDS.map(|(key, _)| key));
             let mut seed = NO_SHAPE;
             let mut whole = true;
             for (key, field) in SHAPE_FIELDS {
@@ -409,6 +422,7 @@ impl Parser {
 
     /// The radii; each key is optional, and a missing one keeps the Size preset's.
     fn radius_seed(&mut self, r: &Map<String, Value>) -> Option<RadiusSeed> {
+        self.note_unknown(r, &RADIUS_KEYS);
         let mut get = |key: &str| match r.get(key) {
             None | Some(Value::Null) => Some(None),
             Some(v) => self.at(key, |p| p.length(v)).map(Some),
@@ -419,6 +433,7 @@ impl Parser {
 
     /// The radius offsets; each key is optional, and a missing one is not set.
     fn radius_offset(&mut self, r: &Map<String, Value>) -> Option<RadiusOffset> {
+        self.note_unknown(r, &RADIUS_OFFSET_KEYS);
         let mut get = |key: &str| match r.get(key) {
             None | Some(Value::Null) => Some(None),
             Some(v) => self.at(key, |p| p.offset(v)).map(Some),
@@ -453,7 +468,14 @@ impl Parser {
     fn edge(&mut self, v: &Value) -> Option<EdgeSeed> {
         let width = match v {
             Value::String(s) if s == FLAT => return Some(EdgeSeed::Flat),
-            Value::Object(o) => o.get(BEVEL).and_then(|b| b.get(WIDTH)).and_then(Value::as_f64).filter(|w| w.is_finite() && *w > 0.0),
+            Value::Object(o) => {
+                self.note_unknown(o, &[BEVEL]);
+                let bevel = o.get(BEVEL).and_then(Value::as_object);
+                if let Some(bevel) = bevel {
+                    self.at(BEVEL, |p| p.note_unknown(bevel, &[WIDTH]));
+                }
+                bevel.and_then(|b| b.get(WIDTH)).and_then(Value::as_f64).filter(|w| w.is_finite() && *w > 0.0)
+            }
             _ => None,
         };
         if width.is_none() {
@@ -495,11 +517,13 @@ impl Parser {
                         p.fail(ErrorKind::NoSuchMode);
                         return None;
                     }
+                    p.note_unknown(seeds, &SEED_KEYS);
                     let neutral = p.optional_colour(seeds, NEUTRAL);
                     let accent = p.optional_colour(seeds, ACCENT);
                     let status = match p.optional_object(seeds, STATUS) {
                         None => Some(Status { good: None, warn: None, bad: None, info: None }),
                         Some(st) => p.at(STATUS, |p| {
+                            p.note_unknown(st, &STATUS_KEYS);
                             let [good, warn, bad, info] = STATUS_KEYS.map(|k| p.optional_colour(st, k));
                             Some(Status { good: good?, warn: warn?, bad: bad?, info: info? })
                         }),
@@ -511,6 +535,15 @@ impl Parser {
         let light = one(self, "light", variants != Variants::DarkOnly);
         let dark = one(self, "dark", variants != Variants::LightOnly);
         Some(ModeSeeds { light: light?, dark: dark? })
+    }
+
+    /// The `high_contrast` object of `obj`: pins used only in high contrast, one map per mode.
+    fn high_contrast(&mut self, obj: &Map<String, Value>, variants: Variants) -> Option<ModePins> {
+        let Some(hc) = self.optional_object(obj, "high_contrast") else { return Some(ModePins::default()) };
+        self.at("high_contrast", |p| {
+            p.note_unknown(hc, &MODE_KEYS);
+            p.mode_pins(hc, variants, false)
+        })
     }
 
     /// `Some(None)` when `key` is absent; `None` when it is present and not a colour.
@@ -586,11 +619,9 @@ impl Parser {
                         p.at("sizes", |p| p.fail(ErrorKind::UnknownToken));
                         return false;
                     }
+                    p.note_unknown(app, &APP_KEYS);
                     let pins = p.mode_pins(app, variants, false);
-                    let high_contrast = match p.optional_object(app, "high_contrast") {
-                        Some(hc) => p.at("high_contrast", |p| p.mode_pins(hc, variants, false)),
-                        None => Some(ModePins::default()),
-                    };
+                    let high_contrast = p.high_contrast(app, variants);
                     let shape = p.shape(app);
                     let controls = p.choice(app, "controls", crate::values::ControlDerivation::Preserve, &CONTROLS);
                     match (pins, high_contrast, shape) {

@@ -1012,6 +1012,8 @@ struct Typing {
     discard_wheel: bool,
     /// The open list waited on font information in the last pass, so its loading and its result are announced once.
     loading: bool,
+    /// The face whose unavailable preview the open list's banner announced last, so it is announced once.
+    unavailable: Option<String>,
 }
 
 /// How many passes of closed-field input [`Typing::steps`] holds. A human cannot enter more before the next pass replays
@@ -1814,6 +1816,7 @@ impl Component for FontPicker<'_> {
         typing.highlight = None;
         typing.expanded.clear();
         typing.rested.clear();
+        typing.unavailable = None;
         // Collect stepping input before building the sorted stop list: idle frames carry neither arrow moves nor
         // wheel ticks, so skipping `stops` avoids collating every installed family on every repaint.
         let mut moves: Vec<bool> = Vec::new();
