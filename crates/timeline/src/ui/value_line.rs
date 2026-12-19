@@ -9,7 +9,7 @@ use craft_behavior::{
     PressState, SelectionChange, Sense,
 };
 use craft_keymap::Mods;
-use craft_theme::Opacity;
+use craft_theme::{Opacity, Rgba, ensure_contrast, non_text_contrast_min, over};
 use craft_ui::contract::{
     Access, Component, ContentPainter, Cx, Focus as _, Name, PaintUi, PartBuilder, PartsCx, Pointer as _, Remember as _, Role, Styled as _,
 };
@@ -17,7 +17,7 @@ use craft_ui::primitives::{Draw, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::access::{Numeric, part_key};
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
-use craft_ui::style::{ScrollBarKind, Stateful, States, StyleColor, StyleCx, TypeRole};
+use craft_ui::style::{DataColor, ScrollBarKind, Stateful, States, StyleColor, StyleCx, TypeRole};
 use egui::{CornerRadius, Pos2, Rect, Vec2, pos2, vec2};
 
 use super::clips::{LineOwner, context_menu};
@@ -231,6 +231,19 @@ impl ValueLineLook {
             grab: tokens.size.hit.grab,
             min_band: cx.control().height * MIN_BAND_SHARE,
         }
+    }
+
+    /// A music clip shows its curve on a tinted canvas below the solid title band.
+    /// Keep the keys and bends legible against that clip's tint, including while selected.
+    pub(super) fn on_tint(&self, cx: &StyleCx<'_>, fill: Option<DataColor>) -> Self {
+        let colors = &cx.tokens.color;
+        // An inactive clip's data fill is the disabled colour in place of its label.
+        let tint = fill.map_or(colors.state.disabled_fill, |fill| Rgba::from(fill.0));
+        let body = over(tint.faded(Opacity::TINT), colors.surface.canvas);
+        let ink = |color| cx.color(ensure_contrast(color, body, non_text_contrast_min(cx.contrast())));
+        let line = ink(colors.text.normal);
+        let hot = ink(colors.accent.solid);
+        Self { line, key: Stateful::new(line).off(States::new(line, hot, hot, line)), selection: hot, ..self.clone() }
     }
 
     /// The side of a key's glyph, for a lane that draws handles of its own at a key's size.

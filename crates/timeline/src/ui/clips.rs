@@ -2243,6 +2243,10 @@ impl<'a> ClipLane<'a> {
             .collect();
         let ranges: Vec<TimeRange> = faces.iter().map(|(clip, ..)| clip.range).collect();
         let has_line: Vec<bool> = face_lines.iter().map(Option::is_some).collect();
+        let paint_clip_line = |(line, fill): (&ValueLine<'_>, Option<DataColor>)| {
+            let tinted = music.then(|| ui.with_style(Variant::SECONDARY, |style| look.lines.on_tint(style, fill)));
+            line.paint(ui, axis, tinted.as_ref().unwrap_or(&look.lines), cx);
+        };
         let mut on_top = LinesOnTop::default();
         {
             let draw = ui.draw();
@@ -2250,7 +2254,7 @@ impl<'a> ClipLane<'a> {
             // clip a drag carries over another, which the model lists last, hides the one under it and that one's line.
             for i in paint_order(&ranges, &has_line) {
                 let (clip, ghost, body, face) = &faces[i];
-                on_top.covered_by(clip.range, |_, _, line: &ValueLine<'_>| line.paint(ui, axis, &look.lines, cx));
+                on_top.covered_by(clip.range, |_, _, line| paint_clip_line(line));
                 // A ghost shares its clip's id, so it paints in no part's state: the clip's hover is not its own.
                 let face_draw = if *ghost { ui.draw() } else { ui.draw_part(CLIP.at(clip.id.0)) };
                 let show_name = !music || face.name_band.bottom() <= face.picture.top() || self.content.is_none();
@@ -2305,7 +2309,7 @@ impl<'a> ClipLane<'a> {
                     draw.stroke(&PaintShape::Path(vec![body.left_top(), body.left_bottom()]), StrokeWidth::Hairline, look.separator);
                 }
                 if let Some(line) = face_lines[i] {
-                    on_top.add(clip.range, line);
+                    on_top.add(clip.range, (line, clip.enabled.then_some(face.fill)));
                 }
                 // A ghost is outlined as a selected clip is, as production drew the copy a drag will make.
                 if *ghost || self.selection.contains(&clip.id) {
@@ -2331,8 +2335,10 @@ impl<'a> ClipLane<'a> {
             self.paint_through_edits(&draw, &geometry, look);
         }
         // Last the lines no clip covers, over all the clips: a key at a clip's end reaches past it, over the next one.
-        let track_lines = lines.iter().filter(|(owner, _)| matches!(owner, LineOwner::Track(_))).map(|(_, line)| line);
-        for line in on_top.lines().chain(track_lines) {
+        for line in on_top.lines() {
+            paint_clip_line(line);
+        }
+        for (_, line) in lines.iter().filter(|(owner, _)| matches!(owner, LineOwner::Track(_))) {
             line.paint(ui, axis, &look.lines, cx);
         }
         // The selected edit points' brackets lie under the transitions, which shade them, as production painted them

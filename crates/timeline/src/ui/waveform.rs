@@ -11,6 +11,7 @@ use craft_behavior::{
     Axis, CancelReason, CursorIcon, EditEvent, GestureId, HitLevel, HitPriority, Metrics, Mixed, NavMove, PartKey, PointerButton, PressPhase,
     PressState, Sense, ValueDrag,
 };
+use craft_theme::Opacity;
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
     Props, Remember as _, Role, Styled as _, WordSetCx as _,
@@ -271,8 +272,10 @@ pub struct WaveformStripStyle {
     metrics: Metrics,
     #[style(focus)]
     focus: FocusLook,
-    /// The In/Out shade, the selection band and a band region's tint.
+    /// The In/Out shade and a band region's tint.
     shade: StyleColor,
+    /// The selection edges and the translucent wash between them.
+    selection_ink: StyleColor,
     wave: StyleColor,
     head: StyleColor,
     /// The centre line.
@@ -969,6 +972,7 @@ impl Component for WaveformStrip<'_> {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
             shade: cx.color(c.state.selected),
+            selection_ink: hot,
             wave: cx.color(match key.ink {
                 WaveInk::Data => c.data.green,
                 WaveInk::Accent => c.accent.solid,
@@ -1105,8 +1109,15 @@ impl Component for WaveformStrip<'_> {
             {
                 draw.fill(&PaintShape::Rect(span, CornerRadius::ZERO), cx.style.shade);
             }
-            if let Some(span) = self.selection.and_then(|range| time_span(&axis, rect, range.start, range.end())) {
-                draw.fill(&PaintShape::Rect(span, CornerRadius::ZERO), cx.style.shade);
+            if let Some(range) = self.selection
+                && let Some(span) = time_span(&axis, rect, range.start, range.end())
+            {
+                // Keep both the samples and the centre lines visible. A clipped range has no edge at the viewport.
+                let ink = cx.style.selection_ink;
+                draw.faded(Opacity::TINT, |draw| draw.fill(&PaintShape::Rect(span, CornerRadius::ZERO), ink));
+                for at in [range.start, range.end()] {
+                    vline(&draw, rect, axis.x_of(at, rect.left()), ink);
+                }
             }
             for &mark in self.marks {
                 vline(&draw, rect, axis.x_of(mark, rect.left()), cx.style.mark);

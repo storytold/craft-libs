@@ -28,6 +28,7 @@ fn seconds(at: f64) -> Tick {
 struct Model {
     view: TimeView,
     selection: Vec<ClipId>,
+    enabled: bool,
     keys: Vec<ValueKey>,
     points: Vec<(Tick, f32)>,
     /// The line is A1's track line instead of the clip's.
@@ -96,7 +97,7 @@ impl TimelineModel for Model {
         if track != A1 || !range.overlaps(&visible) {
             return Vec::new();
         }
-        let clip = |id, name, range| ClipInfo { id, track: A1, range, name, label: None, enabled: true, source: None, ..Default::default() };
+        let clip = |id, name, range| ClipInfo { id, track: A1, range, name, label: None, enabled: self.enabled, source: None, ..Default::default() };
         let over = self.over.map(|(start, end)| clip(ClipId(2), "beta", TimeRange::from_bounds(seconds(start), seconds(end))));
         let next = self.next.map(|(start, end)| clip(ClipId(3), "gamma", TimeRange::from_bounds(seconds(start), seconds(end))));
         std::iter::once(clip(ALPHA, "alpha", range)).chain(over).chain(next).collect()
@@ -132,6 +133,7 @@ fn panel_at(view: TimeView) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) 
     let mut model = Model {
         view,
         selection: Vec::new(),
+        enabled: true,
         keys: vec![ValueKey::new(seconds(3.0), LEVEL), ValueKey::new(seconds(5.0), LEVEL)],
         points: Vec::new(),
         on_track: false,
@@ -743,6 +745,42 @@ fn painted(shapes: &[Shape]) -> Vec<Shape> {
         shape => vec![shape.clone()],
     };
     shapes.iter().flat_map(each).collect()
+}
+
+/// The music clip has a vivid title but a muted body. Its curve must read over the body in either theme.
+#[trial]
+fn a_music_clips_value_line_contrasts_with_its_preview() {
+    use craft_theme::{Contrast, Mode, Rgba, ThemeId, contrast_ratio, non_text_contrast_min, over};
+    use craft_timeline::ui::TimelineLook;
+
+    for (mode, enabled) in [(Mode::Light, true), (Mode::Light, false), (Mode::Dark, true), (Mode::Dark, false)] {
+        let (mut fixture, model, _) = panel();
+        model.borrow_mut().height = Some(100.0);
+        model.borrow_mut().enabled = enabled;
+        fixture.root_value(TimelineLook::Music).theme_id(ThemeId::parse("craft.studio").unwrap()).theme(mode, Contrast::Standard).settle();
+        let place = Place::of(&fixture);
+        let middle = place.at(4.0);
+        let shapes = painted(&fixture.frame_shapes());
+        let mut background = None;
+        let mut curve = None;
+        for shape in &shapes {
+            match shape {
+                Shape::Rect(face) if face.rect.contains(middle) => {
+                    let fill = Rgba::from(face.fill);
+                    background = if fill.a() == 255 { Some(fill) } else { background.map(|base| over(fill, base)) };
+                }
+                Shape::Path(path) if !path.closed && shape.visual_bounding_rect().expand(0.5).contains(middle) => {
+                    let egui::epaint::ColorMode::Solid(ink) = path.stroke.color else { continue };
+                    curve = Some((ink, background));
+                }
+                _ => {}
+            }
+        }
+        let (ink, body) = curve.expect("the curve crosses the clip between its keys");
+        let body = body.expect("the clip is opaque beneath the curve");
+        let ratio = contrast_ratio(over(Rgba::from(ink), body), body);
+        assert!(ratio >= non_text_contrast_min(Contrast::Standard), "{mode:?} music clip (enabled={enabled}) curve contrast is {ratio:.2}:1");
+    }
 }
 
 /// A clip over another hides that one's line with it, as a clip dragged over it does: the line is painted before the clip

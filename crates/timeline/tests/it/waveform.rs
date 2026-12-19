@@ -119,6 +119,35 @@ fn an_accent_waveform_paints_its_columns_in_another_ink_than_the_data_waveform()
     assert!(accent.iter().any(|color| !data.contains(color)), "the accent strip's columns take their own ink: {accent:?} against {data:?}");
 }
 
+/// A selection over the middle of the waveform must leave its samples visible.
+#[trial]
+fn the_selection_tints_the_waveform_without_covering_it() {
+    let peaks = [(-0.8_f32, 0.8_f32); 40];
+    let mut view = TimeView::new(Tick::ZERO, 20.0);
+    let mut fixture = Fixture::new(move |ui| {
+        TimelineView::new("Time", Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_30), Tick::from_seconds_f64(40.0)).strip().show(
+            ui,
+            |ui, _| {
+                WaveformStrip::new("Waveform", WaveData::buckets(&peaks, 1.0, Tick::ZERO))
+                    .selection(TimeRange::from_bounds(Tick::from_seconds_f64(5.0), Tick::from_seconds_f64(25.0)))
+                    .show(ui)
+            },
+        );
+    });
+    fixture.room(vec2(600.0, 120.0)).settle();
+    let wave = fixture.by_label("Waveform").expect("waveform").rect;
+    let shapes = fixture.frame_shapes();
+    assert!(columns(&shapes, wave) > 0, "the strip has samples");
+    let wash = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            Shape::Rect(r) if r.rect.contains(wave.center()) && r.rect.width() > wave.width() / 2.0 && r.rect.width() < wave.width() => Some(r.fill),
+            _ => None,
+        })
+        .expect("the selected part of the waveform is shaded");
+    assert!(wash.a() > 0 && wash.a() < u8::MAX, "the selection must be translucent: {wash:?}");
+}
+
 /// The horizontal segments `shapes` paint, as their x range and y.
 fn horizontal_lines(shapes: &[Shape]) -> Vec<(f32, f32, f32)> {
     let mut lines = Vec::new();
