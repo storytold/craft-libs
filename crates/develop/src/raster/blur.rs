@@ -46,7 +46,7 @@ pub fn box_sigma(sigma: f32) -> f32 {
 
 /// One horizontal box pass over `row` (clamped edges), using `tmp` as scratch.
 #[inline]
-fn box_row<T: Pixel>(row: &mut [T], tmp: &mut Vec<T>, r: usize) {
+pub(crate) fn box_row<T: Pixel>(row: &mut [T], tmp: &mut Vec<T>, r: usize) {
     let w = row.len();
     if r == 0 || w == 0 {
         return;
@@ -120,17 +120,19 @@ pub fn radii_for(sigma: f32, w: usize, h: usize) -> Option<[usize; 3]> {
 
 /// Blur with Gaussian `sigma` (pixels). `sigma <= 0.3` returns a copy.
 pub fn gaussian<T: Pixel>(img: &Image<T>, sigma: f32) -> Image<T> {
-    let Some(radii) = radii_for(sigma, img.width, img.height) else {
-        return img.clone();
-    };
-    let mut a = img.clone();
-    par_rows(&mut a.data, img.width, |_, row| {
+    gaussian_owned(img.clone(), sigma)
+}
+
+/// Consume an image that can supply the horizontal pass's scratch storage.
+pub(crate) fn gaussian_owned<T: Pixel>(mut a: Image<T>, sigma: f32) -> Image<T> {
+    let Some(radii) = radii_for(sigma, a.width, a.height) else { return a };
+    par_rows(&mut a.data, a.width, |_, row| {
         let mut tmp = Vec::with_capacity(row.len());
         for r in radii {
             box_row(row, &mut tmp, r);
         }
     });
-    let mut b = Image::<T>::new(img.width, img.height);
+    let mut b = Image::<T>::new(a.width, a.height);
     for r in radii {
         if r == 0 {
             continue;

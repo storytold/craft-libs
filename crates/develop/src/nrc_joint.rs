@@ -5,7 +5,21 @@
 
 use crate::colorops::luminance_2020;
 use crate::local::{NrcNoise, NrcParams, fit_nonneg_line};
-use crate::raster::{Rgb32f, blur::gaussian, par_rows as for_rows, resample::Filter};
+use crate::raster::{Rgb32f, par_rows as for_rows, resample::Filter};
+
+/// The three first moments and the two chroma second moments share one blur.
+#[derive(Clone, Copy, Default)]
+struct Moments([f32; 5]);
+
+impl crate::raster::resample::Pixel for Moments {
+    fn zero() -> Self {
+        Self::default()
+    }
+    #[inline]
+    fn madd(self, other: Self, weight: f32) -> Self {
+        Self(std::array::from_fn(|i| self.0[i] + other.0[i] * weight))
+    }
+}
 
 /// A pixel sub-rectangle of an image (`x`, `y`, `w`, `h`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -258,6 +272,7 @@ impl Planes {
 fn distance_run(a: [&[f32]; 3], b: [&[f32]; 3], noise: &JointNoise, out: &mut [f32]) {
     let ([ay, au, av], [by, bu, bv]) = (a, b);
     let (alpha, beta, ymax, tolerance) = (noise.model.alpha, noise.model.beta, noise.ymax, noise.tolerance);
+    let three_tol = 3.0 * tolerance;
     for ((((((o, &ay), &au), &av), &by), &bu), &bv) in out.iter_mut().zip(ay).zip(au).zip(av).zip(by).zip(bu).zip(bv) {
         let y = 0.5 * (ay + by);
         let allowance = (0.025 * y.max(0.0)).powi(2);
@@ -265,7 +280,7 @@ fn distance_run(a: [&[f32]; 3], b: [&[f32]; 3], noise: &JointNoise, out: &mut [f
         let term = |i: usize, d: f32| {
             let v = (alpha[i] * y.min(ymax[i]).max(0.0) + beta[i]).max(1e-14);
             let excess = (d.powi(2) - v).max(0.0);
-            excess / (3.0 * tolerance * v + allowance)
+            excess / (three_tol * v + allowance)
         };
         *o = term(0, ay - by) + term(1, au - bu) + term(2, av - bv);
     }
@@ -282,7 +297,7 @@ fn weight(distance: f32, path: f32) -> f32 {
 /// for a distance of 0.
 #[inline]
 fn path_weight(distance: f32, path: f32) -> f32 {
-    if distance == 0.0 { path } else { (-distance).exp().min(path) }
+    if distance == 0.0 || path == 0.0 { path } else { (-distance).exp().min(path) }
 }
 
 /// Denoise the pilot along a clearly smoother axis at strong edges. An isotropic blur
@@ -290,52 +305,73 @@ fn path_weight(distance: f32, path: f32) -> f32 {
 /// ambiguous structure uses the isotropic pilot, so noise alone does not protect itself.
 /// Written straight into planes (see `Planes`), one row at a time without branches per pixel.
 fn pilot(original: &Rgb32f, noise: &JointNoise) -> Planes {
-    let blurred = gaussian(original, 0.8);
+    use crate::raster::blur::{BAND, box_row};
+    use crate::raster::resample::Pixel;
     let (w, h) = (original.width, original.height);
     let mut planes = Planes { c: std::array::from_fn(|_| vec![0.0; original.len()]), w };
     let [py, pu, pv] = &mut planes.c;
-    let process_row = |out: &mut Vec<[f32; 3]>, y: usize, ry: &mut [f32], ru: &mut [f32], rv: &mut [f32]| {
-        let Some(blur) = blurred.data.get(y * w..(y + 1) * w) else { return };
-        out.clear();
-        out.extend_from_slice(blur);
-        if y > 0
-            && y + 1 < h
-            && let (Some(up), Some(mid), Some(down)) =
-                (original.data.get((y - 1) * w..y * w), original.data.get(y * w..(y + 1) * w), original.data.get((y + 1) * w..(y + 2) * w))
-        {
-            // columns 1 .. w − 1: the pixel, its left/right (axis 0) and upper/lower (axis 1) neighbours
-            for (((o, win), &u), &d) in out.iter_mut().skip(1).zip(mid.windows(3)).zip(up.iter().skip(1)).zip(down.iter().skip(1)) {
-                let &[l, p, r] = win else { continue };
-                let var: [f32; 3] = std::array::from_fn(|i| 9.0 * noise.var(i, p[0]));
-                let axis = |a: [f32; 3], b: [f32; 3]| {
-                    let m: [f32; 3] = std::array::from_fn(|i| (a[i] + p[i] + b[i]) / 3.0);
-                    let t = |i: usize| ((a[i] - m[i]).powi(2) + (p[i] - m[i]).powi(2) + (b[i] - m[i]).powi(2)) / var[i];
-                    (m, t(0) + t(1) + t(2))
-                };
-                let (mh, vh) = axis(l, r);
-                let (mv, vvar) = axis(u, d);
-                *o = pilot_pick(*o, mh, vh, mv, vvar);
+    let process = |band: usize, by: &mut [f32], bu: &mut [f32], bv: &mut [f32]| {
+        let y0 = band * BAND;
+        let rows = by.len() / w;
+        // Sigma 0.8 is one radius-one box per axis. Keep the horizontal rows
+        // and the vertical sums local to the same 32-row band as gaussian.
+        let mut tmp = Vec::with_capacity(w);
+        let mut horizontal = vec![[0.0; 3]; (rows + 2) * w];
+        for (k, row) in horizontal.chunks_mut(w).enumerate() {
+            row.copy_from_slice(original.row((y0 + k).saturating_sub(1).min(h - 1)));
+            box_row(row, &mut tmp, 1);
+        }
+        let mut acc = vec![[0.0; 3]; w];
+        for row in horizontal.chunks(w).take(3) {
+            for (a, &p) in acc.iter_mut().zip(row) {
+                *a = a.madd(p, 1.0);
             }
         }
-        for (((c, y), u), v) in out.iter().zip(ry.iter_mut()).zip(ru.iter_mut()).zip(rv.iter_mut()) {
-            (*y, *u, *v) = (c[0], c[1], c[2]);
+        for (k, ((ry, ru), rv)) in by.chunks_mut(w).zip(bu.chunks_mut(w)).zip(bv.chunks_mut(w)).enumerate() {
+            let y = y0 + k;
+            let mid = original.row(y);
+            let up = original.row(y.saturating_sub(1));
+            let down = original.row((y + 1).min(h - 1));
+            for (x, (((oy, ou), ov), &a)) in ry.iter_mut().zip(ru.iter_mut()).zip(rv.iter_mut()).zip(&acc).enumerate() {
+                let blur = [0.0; 3].madd(a, 1.0 / 3.0);
+                let c = if x > 0 && x + 1 < w && y > 0 && y + 1 < h {
+                    let (l, p, r, u, d) = (mid[x - 1], mid[x], mid[x + 1], up[x], down[x]);
+                    let var: [f32; 3] = std::array::from_fn(|i| 9.0 * noise.var(i, p[0]));
+                    let axis = |a: [f32; 3], b: [f32; 3]| {
+                        let m: [f32; 3] = std::array::from_fn(|i| (a[i] + p[i] + b[i]) / 3.0);
+                        let t = |i: usize| ((a[i] - m[i]).powi(2) + (p[i] - m[i]).powi(2) + (b[i] - m[i]).powi(2)) / var[i];
+                        (m, t(0) + t(1) + t(2))
+                    };
+                    let (mh, vh) = axis(l, r);
+                    let (mv, vvar) = axis(u, d);
+                    pilot_pick(blur, mh, vh, mv, vvar)
+                } else {
+                    blur
+                };
+                [*oy, *ou, *ov] = c;
+            }
+            if k + 1 < rows {
+                let add = &horizontal[(k + 3) * w..(k + 4) * w];
+                let sub = &horizontal[k * w..(k + 1) * w];
+                for ((a, &p), &m) in acc.iter_mut().zip(add).zip(sub) {
+                    *a = a.madd(p, 1.0).madd(m, -1.0);
+                }
+            }
         }
     };
+    let span = w.saturating_mul(BAND).max(1);
     #[cfg(not(target_arch = "wasm32"))]
     {
         use rayon::prelude::*;
-        py.par_chunks_mut(w.max(1))
-            .zip(pu.par_chunks_mut(w.max(1)))
-            .zip(pv.par_chunks_mut(w.max(1)))
+        py.par_chunks_mut(span)
+            .zip(pu.par_chunks_mut(span))
+            .zip(pv.par_chunks_mut(span))
             .enumerate()
-            .for_each_init(Vec::new, |out, (y, ((ry, ru), rv))| process_row(out, y, ry, ru, rv));
+            .for_each(|(band, ((y, u), v))| process(band, y, u, v));
     }
     #[cfg(target_arch = "wasm32")]
-    {
-        let mut out = Vec::new();
-        for (y, ((ry, ru), rv)) in py.chunks_mut(w.max(1)).zip(pu.chunks_mut(w.max(1))).zip(pv.chunks_mut(w.max(1))).enumerate() {
-            process_row(&mut out, y, ry, ru, rv);
-        }
+    for (band, ((y, u), v)) in py.chunks_mut(span).zip(pu.chunks_mut(span)).zip(pv.chunks_mut(span)).enumerate() {
+        process(band, y, u, v);
     }
     planes
 }
@@ -563,17 +599,22 @@ fn despeck(img: &mut Rgb32f, noise: &JointNoise, brake: SpeckBrake) {
         let mut changed = Vec::new();
         let rows: [Option<&[[f32; 3]]>; 5] = std::array::from_fn(|k| source.data.get((y + k - 2) * w..(y + k - 1) * w));
         let [Some(r0), Some(r1), Some(r2), Some(r3), Some(r4)] = rows else { return changed };
-        for (x, ((((w0, w1), w2), w3), w4)) in r0.windows(5).zip(r1.windows(5)).zip(r2.windows(5)).zip(r3.windows(5)).zip(r4.windows(5)).enumerate() {
-            let (&[a0, a1, a2, a3, a4], &[b0, _, _, _, b4], &[c0, _, p, _, c4], &[d0, _, _, _, d4], &[e0, e1, e2, e3, e4]) = (w0, w1, w2, w3, w4)
-            else {
-                continue;
-            };
-            // the ring: corners and edge centres of the 5 × 5 square, far enough that a speck spread over
-            // its direct neighbours by demosaicing does not reach them; the rest of the border: with the
-            // ring, every thin line or edge through the pixel crosses at least one of the 16 at any angle
-            let ring = [a0, a2, a4, c0, c4, e0, e2, e4];
-            let rest = [a1, a3, b0, b4, d0, d4, e1, e3];
-            let (k, m) = speck_share(p, &ring, rest.into_iter(), noise, brake);
+        for x in 0..w - 4 {
+            let p = r2[x + 2];
+            let ring = [r0[x], r0[x + 2], r0[x + 4], r2[x], r2[x + 4], r4[x], r4[x + 2], r4[x + 4]];
+            // The compactness check runs after both threshold gates. Defer all
+            // reads from the two extra rows until it actually consumes them.
+            let rest = (0..8).map(|i| match i {
+                0 => r0[x + 1],
+                1 => r0[x + 3],
+                2 => r1[x],
+                3 => r1[x + 4],
+                4 => r3[x],
+                5 => r3[x + 4],
+                6 => r4[x + 1],
+                _ => r4[x + 3],
+            });
+            let (k, m) = speck_share(p, &ring, rest, noise, brake);
             if k > 0.0 {
                 changed.push((y * w + x + 2, [p[1] + k * (m[1] - p[1]), p[2] + k * (m[2] - p[2])]));
             }
@@ -725,25 +766,29 @@ fn denoise_with(img: &mut Rgb32f, params: &NrcParams, step: usize, detail: f32, 
         let step_row = |(dh, dv): &mut (Vec<f32>, Vec<f32>), y: usize, prow: &mut [[f32; 2]], lrow: &mut [[f32; 2]]| {
             row_distances(y, next, dh, dv);
             let (Some(here), below) = (old.data.get(y * w..(y + 1) * w), old.data.get((y + delta) * w..(y + delta + 1) * w)) else { return };
-            for (x, (((out, link), &d0), &d1)) in prow.iter_mut().zip(lrow.iter_mut()).zip(dh.iter()).zip(dv.iter()).enumerate() {
-                let Some(&p) = here.get(x) else { continue };
-                *out = p;
-                if x + delta < w
-                    && let Some(q) = here.get(x + delta)
-                {
-                    out[0] = out[0].min(q[0]);
+            prow.copy_from_slice(here);
+            for (p, q) in prow.iter_mut().zip(here.iter().skip(delta)) {
+                p[0] = p[0].min(q[0]);
+            }
+            if let Some(below) = below {
+                for (p, q) in prow.iter_mut().zip(below) {
+                    p[1] = p[1].min(q[1]);
                 }
-                if y + delta < h
-                    && let Some(q) = below.and_then(|b| b.get(x))
-                {
-                    out[1] = out[1].min(q[1]);
+            }
+            let width = w.saturating_sub(next);
+            for ((link, path), &distance) in lrow[..width].iter_mut().zip(prow.iter()).zip(dh.iter()) {
+                link[0] = path_weight(distance, path[0]);
+            }
+            for link in &mut lrow[width..] {
+                link[0] = 0.0;
+            }
+            if y + next < h {
+                for ((link, path), &distance) in lrow.iter_mut().zip(prow.iter()).zip(dv.iter()) {
+                    link[1] = path_weight(distance, path[1]);
                 }
-                *link = [0.0; 2];
-                if x + next < w {
-                    link[0] = path_weight(d0, out[0]);
-                }
-                if y + next < h {
-                    link[1] = path_weight(d1, out[1]);
+            } else {
+                for link in lrow {
+                    link[1] = 0.0;
                 }
             }
         };
@@ -783,13 +828,15 @@ fn denoise_with(img: &mut Rgb32f, params: &NrcParams, step: usize, detail: f32, 
         Some(original) => {
             // Reconstruct only rows. Keep the fine residual with a shared, noise-subtracted
             // Wiener share; a flat noisy patch receives no automatic protection from noisy Y.
-            let mean = gaussian(original, 1.0);
-            let corr = gaussian(&original.map(|p| p.map(|v| v * v)), 1.0);
-            let share = corr.zip_map(&mean, |c, m| {
-                let snr = (1..3).map(|i| ((c[i] - m[i] * m[i]).max(0.0) / noise.var(i, m[0]) - 1.0).max(0.0)).sum::<f32>() * 0.5;
-                [snr / (snr + 8.0); 3]
+            use crate::raster::blur::gaussian_owned;
+            let moments = gaussian_owned(original.map(|[y, u, v]| Moments([y, u, v, u * u, v * v])), 1.0);
+            let share = moments.map(|Moments([y, u, v, uu, vv])| {
+                let signal = |i, mean: f32, square: f32| ((square - mean * mean).max(0.0) / noise.var(i, y) - 1.0).max(0.0);
+                let snr = (signal(1, u, uu) + signal(2, v, vv)) * 0.5;
+                snr / (snr + 8.0)
             });
-            let share = gaussian(&share, 0.8);
+            drop(moments);
+            let share = gaussian_owned(share, 0.8);
             // Resize one output row at a time using the raster resampler's exact pixel centres.
             use crate::raster::resample::weights;
             let ux = weights(w, img.width, Filter::Bilinear);
@@ -807,7 +854,7 @@ fn denoise_with(img: &mut Rgb32f, params: &NrcParams, step: usize, detail: f32, 
                                 let weight = dx * dy;
                                 f = std::array::from_fn(|c| f[c] + weight * q[c]);
                                 o = std::array::from_fn(|c| o[c] + weight * r[c]);
-                                a += weight * s[0];
+                                a += weight * s;
                             }
                         }
                     }
@@ -1092,7 +1139,7 @@ mod tests {
     #[test]
     fn joint_estimates_correlated_noise_at_a_matching_scale() {
         let clean = Rgb32f::filled(256, 192, [0.03; 3]);
-        let correlated = gaussian(&noisy(&clean, 0x2545_f491_4f6c_dd1d, 0.012), 0.8).map(yuv);
+        let correlated = crate::raster::blur::gaussian(&noisy(&clean, 0x2545_f491_4f6c_dd1d, 0.012), 0.8).map(yuv);
         let model = noise_model(&correlated);
         for i in 0..3 {
             let mean = correlated.data.iter().map(|p| p[i] as f64).sum::<f64>() / correlated.len() as f64;
@@ -1189,6 +1236,60 @@ mod tests {
         distance_run(planes.run(0, 0, 64).unwrap(), planes.run(2, 0, 64).unwrap(), &noise, &mut out);
         for (x, d) in out.iter().enumerate() {
             assert_eq!(d.to_bits(), distance(img.get(x, 0), img.get(x, 2), &noise).to_bits(), "pixel {x}");
+        }
+    }
+
+    /// Previous `pilot` implementation (full-image `gaussian(original, 0.8)` followed by per-row
+    /// axis variance and `pilot_pick`), retained as a bitwise oracle across band boundaries.
+    fn legacy_pilot(original: &Rgb32f, noise: &JointNoise) -> Planes {
+        let blurred = crate::raster::blur::gaussian(original, 0.8);
+        let (w, h) = (original.width, original.height);
+        let mut planes = Planes { c: std::array::from_fn(|_| vec![0.0; original.len()]), w };
+        for y in 0..h {
+            let mut out = blurred.row(y).to_vec();
+            if y > 0 && y + 1 < h {
+                let (up, mid, down) = (original.row(y - 1), original.row(y), original.row(y + 1));
+                for x in 1..w.saturating_sub(1) {
+                    let (l, p, r, u, d) = (mid[x - 1], mid[x], mid[x + 1], up[x], down[x]);
+                    let var: [f32; 3] = std::array::from_fn(|i| 9.0 * noise.var(i, p[0]));
+                    let axis = |a: [f32; 3], b: [f32; 3]| {
+                        let m: [f32; 3] = std::array::from_fn(|i| (a[i] + p[i] + b[i]) / 3.0);
+                        let t = |i: usize| ((a[i] - m[i]).powi(2) + (p[i] - m[i]).powi(2) + (b[i] - m[i]).powi(2)) / var[i];
+                        (m, t(0) + t(1) + t(2))
+                    };
+                    let (mh, vh) = axis(l, r);
+                    let (mv, vvar) = axis(u, d);
+                    out[x] = pilot_pick(out[x], mh, vh, mv, vvar);
+                }
+            }
+            for (x, c) in out.iter().enumerate() {
+                for ch in 0..3 {
+                    planes.c[ch][y * w + x] = c[ch];
+                }
+            }
+        }
+        planes
+    }
+
+    #[test]
+    fn streamed_pilot_matches_gaussian_plus_axis_bit_for_bit() {
+        let noise =
+            JointNoise { model: NrcNoise { alpha: [1.2e-4, 9.0e-5, 1.1e-4], beta: [2.5e-6, 1.8e-6, 2.2e-6] }, ymax: [0.6, 0.6, 0.6], tolerance: 0.7 };
+        for (w, h) in [(1usize, 31usize), (2, 32), (3, 33), (5, 31), (7, 32), (17, 33), (33, 65)] {
+            let clean = Rgb32f::from_fn(w, h, |x, y| {
+                let edge = if x < w / 2 { 0.08 } else { 0.02 };
+                let stripe = if y % 5 == 0 { 0.03 } else { 0.0 };
+                [edge + stripe, 0.02 + 0.001 * (x % 7) as f32, 0.015 + 0.002 * (y % 9) as f32]
+            });
+            let yuv_img = noisy(&clean, 0x2545_f491_4f6c_dd1d, 0.005).map(yuv);
+            let got = pilot(&yuv_img, &noise);
+            let want = legacy_pilot(&yuv_img, &noise);
+            for ch in 0..3 {
+                assert_eq!(got.c[ch].len(), want.c[ch].len());
+                for (i, (g, e)) in got.c[ch].iter().zip(&want.c[ch]).enumerate() {
+                    assert_eq!(g.to_bits(), e.to_bits(), "{w}x{h} ch {ch} idx {i}: {g} vs {e}");
+                }
+            }
         }
     }
 }
