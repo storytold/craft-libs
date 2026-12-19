@@ -50,6 +50,8 @@ fn page() -> PlacedPage {
 /// Balloons over `threads`, each anchored at the page height beside it, with what a pass reported kept.
 struct Shown {
     fixture: Fixture,
+    /// The threads and the page height each is anchored at, which a trial may change between passes.
+    threads: Rc<RefCell<Vec<(CommentThread, f32)>>>,
     state: Rc<RefCell<CommentsPanelState>>,
     edits: Rc<RefCell<Vec<CommentEdit>>>,
     cards: Rc<RefCell<Vec<(ThreadId, Rect)>>>,
@@ -72,6 +74,8 @@ impl Shown {
         direction: Direction,
         read_only: bool,
     ) -> Shown {
+        let threads = Rc::new(RefCell::new(threads));
+        let shown_threads = threads.clone();
         let state = Rc::new(RefCell::new(state));
         let edits = Rc::new(RefCell::new(Vec::new()));
         let cards = Rc::new(RefCell::new(Vec::new()));
@@ -80,6 +84,7 @@ impl Shown {
         let (shown_cover, shown_covered_clicks) = (cover.clone(), covered_clicks.clone());
         let pages = [page()];
         let mut fixture = Fixture::new(move |ui| {
+            let threads = shown_threads.borrow();
             let items: Vec<BalloonItem<'_>> = threads.iter().map(|(thread, y)| BalloonItem::thread(thread, 0, Pos2::new(30.0, *y))).collect();
             let mut state = shown_state.borrow_mut();
             let out = CommentBalloons::new("Comments", &pages, &items, &mut state).place(place).now(Some(3_600)).read_only(read_only).show(ui);
@@ -93,7 +98,7 @@ impl Shown {
             }
         });
         fixture.room(room).direction(direction).settle();
-        Shown { fixture, state, edits, cards, cover, covered_clicks }
+        Shown { fixture, threads, state, edits, cards, cover, covered_clicks }
     }
 
     fn card(&self, id: u64) -> Rect {
@@ -494,4 +499,40 @@ fn a_double_click_a_layer_over_a_card_takes_opens_no_editor() {
     shown.fixture.click_at(body.center()).click_at(body.center()).settle();
     assert!(shown.covered_clicks.get() > 0, "the layer over the card took the clicks");
     assert_eq!(shown.state.borrow().editing, None, "the card beneath the layer opens no editor");
+}
+
+/// A double click edits only the thread whose text took both its presses. When the cards re-sort during it, so that
+/// another thread's text comes under the pointer in the same place, either between the two clicks or between the
+/// second press and its release, no editor opens on that other thread.
+#[trial]
+fn a_double_click_across_a_re_sort_never_edits_another_thread() {
+    let (first, second) = ("Check the figures in this table", "Use the brand colour here");
+    for before_release in [false, true] {
+        let threads = vec![(thread(1, first), 100.0), (thread(2, second), 400.0)];
+        let mut shown = Shown::new(threads, selecting(1), BalloonPlace::Column, room(), Direction::Ltr);
+        let at = painted(&shown, first).center();
+        // The second thread's anchor moves above the first's, so its card takes the first card's place.
+        let re_sort = |shown: &Shown| {
+            let mut threads = shown.threads.borrow_mut();
+            threads[0].1 = 400.0;
+            threads[1].1 = 100.0;
+        };
+        shown.fixture.click_at(at);
+        if before_release {
+            shown.fixture.frame(vec![craft_ui::testing::pointer::press(at)]);
+            re_sort(&shown);
+            shown.fixture.release_at(at);
+        } else {
+            re_sort(&shown);
+            shown.fixture.click_at(at);
+        }
+        shown.fixture.settle();
+        assert!(painted(&shown, second).contains(at), "re-sorted before the release {before_release}: the second thread's text is under the pointer");
+        let editing = shown.state.borrow().editing.as_ref().map(|(thread, ..)| *thread);
+        assert_ne!(
+            editing,
+            Some(ThreadId(2)),
+            "re-sorted before the release {before_release}: the editor never opens on the thread the press missed"
+        );
+    }
 }
