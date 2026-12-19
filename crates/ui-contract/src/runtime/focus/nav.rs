@@ -572,9 +572,13 @@ impl State {
         };
         // A request for a part lands on that part, never on another stop of its component: a part first declared in
         // this pass registers its stop after `update` asks for it, and then takes the focus (the awaited stop below).
+        // A request for a component with no stop of its own picks among the stops it registered this pass, and only
+        // when it has none yet among those of the pass before: a control it removed this pass is not one to land on.
         let found = self.find_stop(key).or_else(|| match key.1 {
             Some(_) => None,
-            None => super::preferred_stop(self.stops.iter().chain(&self.last_stops).filter(|rec| rec.stop.id == key.0)).cloned(),
+            None => super::preferred_stop(self.stops.iter().filter(|rec| rec.stop.id == key.0))
+                .or_else(|| super::preferred_stop(self.last_stops.iter().filter(|rec| rec.stop.id == key.0)))
+                .cloned(),
         });
         match found {
             Some(rec) => self.focus_stop(rec),

@@ -491,3 +491,78 @@ fn a_popover_holding_only_a_tab_stops_text_opens_on_it() {
     fixture.settle();
     assert_eq!(stop(&fixture), Some((id.get(), Some(TEXT.into()))), "focus lands on the text");
 }
+
+const CONTROL: PartKey = PartKey::new("control");
+
+/// Read-only text, a Tab stop, with a control part after it while `control` is set; the component has no stop of its
+/// own.
+#[derive(craft_ui::contract::Component)]
+struct Captioned {
+    #[common]
+    common: Common,
+    control: bool,
+}
+
+impl Component for Captioned {
+    const ROLE: Role = Role::LABEL;
+    const INPUT: Input = Input::Display;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: CaptionedStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::HOVER
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        cx.layout(&TextRun::new(QUOTE)).size() + Vec2::new(40.0, 0.0)
+    }
+
+    fn parts(&mut self, rect: Rect, cx: &mut PartsCx<'_, Self>) {
+        cx.selectable_text(TEXT, &TextRun::new(QUOTE)).tab_stop();
+        if self.control {
+            let end = Rect::from_min_max(Pos2::new(rect.max.x - 40.0, rect.min.y), rect.max);
+            cx.part(CONTROL, end).sense(Sense::CLICK | Sense::FOCUS | Sense::TAKE_FOCUS).focusable();
+        }
+    }
+
+    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
+        access.value(QUOTE.to_owned());
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let text = Rect::from_min_max(cx.rect.min, Pos2::new(cx.rect.max.x - 40.0, cx.rect.max.y));
+        ui.selectable_text(TEXT, text, &TextRun::new(QUOTE));
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// A request for a component with no stop of its own, made in a pass after the component removed its control and
+/// kept its text, lands on the text the pass shows, not on the control the pass before showed, which would leave the
+/// focus nowhere.
+#[trial]
+fn a_request_lands_on_a_stop_the_component_shows_now_not_one_it_removed() {
+    let control = Rc::new(Cell::new(true));
+    let ask = Rc::new(Cell::new(false));
+    let id = Rc::new(Cell::new(Id::NULL));
+    let (shows, asks, seen) = (control.clone(), ask.clone(), id.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = Captioned { common: Common::new(), control: shows.get() }.label("Caption").show(ui).id;
+        seen.set(shown);
+        if asks.take() {
+            craft_ui::runtime::focus::request(ui.ctx(), craft_ui::runtime::focus::FocusTarget::Id(shown));
+        }
+    });
+    fixture.settle();
+    control.set(false);
+    ask.set(true);
+    fixture.frame(Vec::new());
+    fixture.settle();
+    assert_eq!(stop(&fixture), Some((id.get(), Some(TEXT.into()))), "focus lands on the text the component still shows");
+}
