@@ -13,6 +13,7 @@ use craft_ui::contract::{Bind, SelectMode, ShowCollection as _, ShowContainer as
 use craft_ui::list::{List, ListRow};
 use craft_ui::primitives::Draw;
 use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandGate, CommandInput, CommandKind, CommandSet as _, Scope};
+use craft_ui::runtime::frame;
 use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::{key_press, key_repeat, text};
 use craft_ui::testing::{Fixture, pointer, trial};
@@ -502,4 +503,216 @@ fn rebinding_a_held_space_to_rotate_view_keeps_the_hand() {
     assert_eq!(rig.tool.get(), Some(MomentaryTool::Hand), "the new bindings leave the Hand in effect");
     rig.fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
     assert_eq!(rig.tool.get(), None, "letting go of Space ends the Hand");
+}
+
+/// Rotate View held by a double press of Space stays in effect when Alt, whose Alt+Space is Zoom Out, is added to it.
+#[trial]
+fn alt_added_to_a_double_press_of_space_keeps_rotate_view() {
+    let mut rig = list_above_a_canvas();
+    let double_space = Binding::parse("Space Space").expect("the trial's double press parses");
+    let catalog =
+        AppCatalog::new(Vec::new(), 1).expect("the catalog is valid").replace_defaults(MomentaryCommands::RotateView.id(), vec![double_space]);
+    rig.fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    let at = rig.fixture.by_role(craft_ui::runtime::access::Role::CANVAS)[0].rect.center();
+    rig.fixture.frame(vec![pointer::moved(at)]).settle();
+    rig.fixture
+        .frame(vec![key_press(Key::Space, Modifiers::NONE)])
+        .frame(vec![key_release(Key::Space, Modifiers::NONE)])
+        .frame(vec![key_press(Key::Space, Modifiers::NONE)])
+        .settle();
+    assert_eq!(rig.tool.get(), Some(MomentaryTool::RotateView), "the second Space holds Rotate View");
+
+    rig.fixture.hold(held(Mods::ALT)).frame(vec![pointer::moved(at + Vec2::splat(1.0))]).settle();
+    assert_eq!(rig.tool.get(), Some(MomentaryTool::RotateView), "Alt added keeps Rotate View");
+    rig.fixture.hold(Modifiers::NONE).frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+    assert_eq!(rig.tool.get(), None, "letting go of Space ends Rotate View");
+}
+
+/// A binding that the keymap gains during a hold does not replace the hold's tool: Space with Shift added stays the Hand
+/// when Shift+Space becomes Rotate View.
+#[trial]
+fn binding_the_held_chord_to_rotate_view_keeps_the_hand() {
+    let mut rig = list_above_a_canvas();
+    let at = rig.fixture.by_role(craft_ui::runtime::access::Role::CANVAS)[0].rect.center();
+    rig.fixture.frame(vec![pointer::moved(at)]).settle();
+    rig.fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]).settle();
+    rig.fixture.hold(Modifiers::SHIFT).frame(vec![pointer::moved(at + Vec2::splat(1.0))]).settle();
+    assert_eq!(rig.tool.get(), Some(MomentaryTool::Hand), "Shift added keeps the Hand");
+
+    let shift_space = Binding::parse("Shift+Space").expect("the trial's chord parses");
+    let catalog =
+        AppCatalog::new(Vec::new(), 1).expect("the catalog is valid").replace_defaults(MomentaryCommands::RotateView.id(), vec![shift_space]);
+    rig.fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    rig.fixture.frame(vec![pointer::moved(at)]).settle();
+    assert_eq!(rig.tool.get(), Some(MomentaryTool::Hand), "the new binding leaves the Hand in effect");
+
+    rig.fixture.hold(Modifiers::NONE).frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+    rig.fixture.hold(Modifiers::SHIFT).frame(vec![key_press(Key::Space, Modifiers::SHIFT)]).settle();
+    assert_eq!(rig.tool.get(), Some(MomentaryTool::RotateView), "a fresh Shift+Space runs the new binding");
+    rig.fixture.hold(Modifiers::NONE).frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+}
+
+/// Letting go of Ctrl reads Space in the keymap the hold began with: the Hand, though the keymap has since given Space to
+/// Rotate View.
+#[trial]
+fn letting_go_of_ctrl_reads_the_bindings_the_hold_began_with() {
+    let mut rig = list_above_a_canvas();
+    let at = rig.fixture.by_role(craft_ui::runtime::access::Role::CANVAS)[0].rect.center();
+    let ctrl = held(Mods::CMD);
+    rig.fixture.frame(vec![pointer::moved(at)]).settle();
+    rig.fixture.hold(ctrl).frame(vec![key_press(Key::Space, ctrl)]).settle();
+    assert_eq!(rig.tool.get(), Some(MomentaryTool::ZoomIn), "Ctrl+Space is Zoom In");
+
+    let h = Binding::parse("H").expect("the trial's chord parses");
+    let space = Binding::parse("Space").expect("the trial's chord parses");
+    let catalog = AppCatalog::new(Vec::new(), 1)
+        .expect("the catalog is valid")
+        .replace_defaults(MomentaryCommands::Hand.id(), vec![h])
+        .replace_defaults(MomentaryCommands::RotateView.id(), vec![space]);
+    rig.fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    assert_eq!(rig.tool.get(), Some(MomentaryTool::ZoomIn), "the new bindings leave Zoom In in effect");
+    rig.fixture.hold(Modifiers::NONE).frame(vec![pointer::moved(at + Vec2::splat(1.0))]).settle();
+    assert_eq!(rig.tool.get(), Some(MomentaryTool::Hand), "Ctrl up is the Hand");
+    rig.fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+}
+
+/// With the Hand disabled and Rotate View on Space too, letting go of Ctrl runs Rotate View, as a fresh press of Space
+/// does.
+#[trial]
+fn letting_go_of_ctrl_skips_a_disabled_space_binding() {
+    let mut rig = list_above_a_canvas();
+    let space = Binding::parse("Space").expect("the trial's chord parses");
+    let catalog = AppCatalog::new(Vec::new(), 1).expect("the catalog is valid").replace_defaults(MomentaryCommands::RotateView.id(), vec![space]);
+    rig.fixture.commands(CommandInput::new().catalog(catalog));
+    rig.fixture.gate(CommandGate::new((), |_: &(), command| command.id != MomentaryCommands::Hand.id())).settle();
+    let at = rig.fixture.by_role(craft_ui::runtime::access::Role::CANVAS)[0].rect.center();
+    let ctrl = held(Mods::CMD);
+    rig.fixture.frame(vec![pointer::moved(at)]).settle();
+    rig.fixture.frame(vec![key_press(Key::Space, Modifiers::NONE)]).settle();
+    assert_eq!(rig.tool.get(), Some(MomentaryTool::RotateView), "a press of Space skips the disabled Hand");
+    rig.fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+
+    rig.fixture.hold(ctrl).frame(vec![key_press(Key::Space, ctrl)]).settle();
+    assert_eq!(rig.tool.get(), Some(MomentaryTool::ZoomIn), "Ctrl+Space is Zoom In");
+    rig.fixture.hold(Modifiers::NONE).frame(vec![pointer::moved(at + Vec2::splat(1.0))]).settle();
+    assert_eq!(rig.tool.get(), Some(MomentaryTool::RotateView), "Ctrl up with Space down is Rotate View");
+    rig.fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+}
+
+/// The rig with an app command on a double press of Ctrl+Space, enabled when `enabled`, after a click on Row 1 and one
+/// press and release of Ctrl+Space over the canvas. Ctrl stays down.
+fn after_one_ctrl_space_with_an_app_double(enabled: bool) -> Rig {
+    let mut rig = list_above_a_canvas();
+    let double = Binding::parse("Cmd+Space Cmd+Space").expect("the trial's double press parses");
+    let def = CommandDef::new("app.peek", "Peek", Scope::app()).with_default(double);
+    let catalog = AppCatalog::new(vec![def], 1).expect("the catalog is valid");
+    rig.fixture.commands(CommandInput::new().catalog(catalog));
+    rig.fixture.gate(CommandGate::new(enabled, |enabled: &bool, command| *enabled || command.id != "app.peek")).settle();
+    let row = rig.fixture.by_label("Row 1").expect("the row shows");
+    rig.fixture.click(&row).settle();
+    let at = rig.fixture.by_role(craft_ui::runtime::access::Role::CANVAS)[0].rect.center();
+    let ctrl = held(Mods::CMD);
+    rig.fixture.frame(vec![pointer::moved(at)]).settle();
+    rig.fixture.hold(ctrl).frame(vec![key_press(Key::Space, ctrl)]);
+    assert_eq!(rig.set.borrow().held(), Some(MomentaryCommands::ZoomIn), "the first Ctrl+Space holds Zoom In");
+    assert_eq!(rig.selection.borrow().items, vec![1], "the first Ctrl+Space leaves the list's selection");
+    rig.fixture.frame(vec![key_release(Key::Space, ctrl)]);
+    rig
+}
+
+/// An enabled app command on a double press of Ctrl+Space wins the second press, so that press stays with the focused
+/// list.
+#[trial]
+fn a_second_ctrl_space_stays_with_the_list_when_an_app_double_press_wins() {
+    let mut rig = after_one_ctrl_space_with_an_app_double(true);
+    let ctrl = held(Mods::CMD);
+    rig.fixture.frame(vec![key_press(Key::Space, ctrl)]).settle();
+    assert!(rig.selection.borrow().items.is_empty(), "the second Ctrl+Space toggles the lead row out");
+    assert_eq!(rig.set.borrow().held(), None, "the second Ctrl+Space starts no canvas hold");
+    rig.fixture.hold(Modifiers::NONE).frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+}
+
+/// Of several presses of Ctrl+Space in one frame, the first goes to the canvas and the others to the list: a press the
+/// list took does not count toward the app's double press.
+#[trial]
+fn ctrl_space_presses_after_the_first_in_one_frame_go_to_the_list() {
+    for to_list in [1, 2] {
+        let mut rig = after_one_ctrl_space_with_an_app_double(true);
+        // Past the double press time, so the presses below pair among themselves.
+        rig.fixture.advance(craft_keymap::DOUBLE_PRESS * 2.0);
+        let ctrl = held(Mods::CMD);
+        let mut events = vec![key_press(Key::Space, ctrl)];
+        for _ in 0..to_list {
+            events.extend([key_release(Key::Space, ctrl), key_press(Key::Space, ctrl)]);
+        }
+        rig.fixture.frame(events);
+        let fired = frame::take_output(rig.fixture.ctx()).fired;
+        assert!(fired.iter().all(|fired| fired.command.id != "app.peek"), "{to_list} more: no press completes the app's double press");
+        rig.fixture.settle();
+        assert!(rig.selection.borrow().items.is_empty(), "{to_list} more: the list toggles its lead row out");
+        assert_eq!(rig.set.borrow().held(), None, "{to_list} more: the last press starts no canvas hold");
+        rig.fixture.hold(Modifiers::NONE).frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+    }
+}
+
+/// A keymap change between the press of Hold Ctrl+Space and its deadline does not change the hold's tools: letting go of
+/// Ctrl is the Hand, though the keymap has since given Space to Rotate View.
+#[trial]
+fn a_waiting_hold_keeps_the_bindings_of_its_press() {
+    let mut rig = list_above_a_canvas();
+    let delay = 0.3;
+    let parse = |binding: &str| vec![Binding::parse(binding).expect("the trial's binding parses")];
+    let catalog = |generation: u64| {
+        AppCatalog::new(Vec::new(), generation)
+            .expect("the catalog is valid")
+            .replace_defaults(MomentaryCommands::ZoomIn.id(), parse("Hold Cmd+Space"))
+    };
+    rig.fixture.commands(CommandInput::new().catalog(catalog(1)).holds(Some(delay))).settle();
+    let at = rig.fixture.by_role(craft_ui::runtime::access::Role::CANVAS)[0].rect.center();
+    let ctrl = held(Mods::CMD);
+    rig.fixture.frame(vec![pointer::moved(at)]).settle();
+    rig.fixture.hold(ctrl).frame(vec![key_press(Key::Space, ctrl)]);
+    assert_eq!(rig.set.borrow().held(), None, "the hold waits for its delay");
+
+    let edited =
+        catalog(2).replace_defaults(MomentaryCommands::Hand.id(), parse("H")).replace_defaults(MomentaryCommands::RotateView.id(), parse("Space"));
+    rig.fixture.commands(CommandInput::new().catalog(edited).holds(Some(delay)));
+    rig.fixture.advance(delay * 2.0).settle();
+    assert_eq!(rig.tool.get(), Some(MomentaryTool::ZoomIn), "the hold delay starts Zoom In");
+    rig.fixture.hold(Modifiers::NONE).frame(vec![pointer::moved(at + Vec2::splat(1.0))]).settle();
+    assert_eq!(rig.tool.get(), Some(MomentaryTool::Hand), "Ctrl up is the Hand");
+    rig.fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+}
+
+/// On a layout that types A at the US Q position, letting go of Shift from a held Shift+A reads A's binding, not Q's.
+#[trial]
+fn letting_go_of_shift_reads_the_typed_key_of_the_layout() {
+    let mut rig = list_above_a_canvas();
+    let parse = |binding: &str| vec![Binding::parse(binding).expect("the trial's binding parses")];
+    let catalog = AppCatalog::new(Vec::new(), 1)
+        .expect("the catalog is valid")
+        .replace_defaults(MomentaryCommands::RotateView.id(), parse("Shift+A"))
+        .replace_defaults(MomentaryCommands::Hand.id(), parse("A"))
+        .replace_defaults(MomentaryCommands::ZoomIn.id(), parse("Q"));
+    rig.fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    let at = rig.fixture.by_role(craft_ui::runtime::access::Role::CANVAS)[0].rect.center();
+    let key = |pressed, modifiers| Event::Key { key: Key::A, physical_key: Some(Key::Q), pressed, repeat: false, modifiers };
+    rig.fixture.frame(vec![pointer::moved(at)]).settle();
+    rig.fixture.hold(Modifiers::SHIFT).frame(vec![key(true, Modifiers::SHIFT)]).settle();
+    assert_eq!(rig.tool.get(), Some(MomentaryTool::RotateView), "Shift+A holds Rotate View");
+    rig.fixture.hold(Modifiers::NONE).frame(vec![pointer::moved(at + Vec2::splat(1.0))]).settle();
+    assert_eq!(rig.tool.get(), Some(MomentaryTool::Hand), "A alone is the Hand");
+    rig.fixture.frame(vec![key(false, Modifiers::NONE)]).settle();
+    assert_eq!(rig.tool.get(), None, "letting go of A ends the Hand");
+}
+
+/// A disabled app command on a double press of Ctrl+Space leaves the second press to the canvas's Zoom In.
+#[trial]
+fn a_second_ctrl_space_holds_zoom_in_despite_a_disabled_app_double_press() {
+    let mut rig = after_one_ctrl_space_with_an_app_double(false);
+    let ctrl = held(Mods::CMD);
+    rig.fixture.frame(vec![key_press(Key::Space, ctrl)]).settle();
+    assert_eq!(rig.set.borrow().held(), Some(MomentaryCommands::ZoomIn), "the second Ctrl+Space holds Zoom In");
+    assert_eq!(rig.selection.borrow().items, vec![1], "the second Ctrl+Space leaves the list's selection");
+    rig.fixture.hold(Modifiers::NONE).frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
 }

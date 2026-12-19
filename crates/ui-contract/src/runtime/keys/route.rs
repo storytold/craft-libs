@@ -101,10 +101,12 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     // Space alone, or Space with modifiers when the shortcut runs a momentary command at the document canvas
     // (Cmd+Space's Zoom In, Alt+Space's Zoom Out).
     let document = focus::document_canvas(ctx).map(|canvas| canvas.stop.id);
-    let canvas_chord = |press: &Press| {
-        press.key == Key::Space
-            && (press.mods.is_none() || document.is_some_and(|at| commands::board::holds_momentary(ctx, &Chord::new(press.mods, Key::Space), at)))
-    };
+    let driven = target.as_ref().and_then(|rec| Driven::of(ctx, rec));
+    let field_list = target.as_ref().filter(|_| driven.is_none()).and_then(|rec| list_of_field(ctx, rec));
+    let left_by_stop =
+        |press: &Press| target.as_ref().is_none_or(|rec| matches!(press_route(ctx, os, rec, press, driven.or(field_list)), PressRoute::Free));
+    let momentary = momentary_spaces(ctx, &batch, document, over_canvas, left_by_stop);
+    let canvas_chord = |press: &Press| press.key == Key::Space && (press.mods.is_none() || momentary.contains(&press.place));
     let fresh_space = |press: &Press| !press.repeat && canvas_chord(press);
     // Whether the Space held down from an earlier pass began as the canvas's, and whether the one held down at the end of
     // this batch does: a fresh Space sets it by where it began, a release of the key ends it.
@@ -161,8 +163,6 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     let mut activated = IdMap::default();
     let mut consumed = vec![Taken::No; batch.presses.len()];
     let scalar_owned = route_scalar_rows(ctx, &scalar_rows, target.as_ref(), press_captured, &batch, &mut routed, &mut consumed);
-    let driven = target.as_ref().and_then(|rec| Driven::of(ctx, rec));
-    let field_list = target.as_ref().filter(|_| driven.is_none()).and_then(|rec| list_of_field(ctx, rec));
     // Whether a component took each text of the pass, as typing, type-ahead or digits; and whether the framework took
     // it from egui's input, so no egui text widget reads it in this pass (`withdraw_taken`).
     let mut taken_texts = vec![false; batch.texts.len()];
@@ -545,6 +545,28 @@ fn route_scalar_rows(
         consumed[at] = Taken::Yes;
     }
     owned
+}
+
+/// The places of the fresh presses of Space with modifiers that run a momentary command at the canvas `document`. The
+/// command board counts only the presses that reach it toward a double press: those the canvas takes (`over_canvas`) and
+/// those the focused stop leaves (`left_by_stop`).
+fn momentary_spaces(ctx: &Context, batch: &Batch, document: Option<Id>, over_canvas: bool, left_by_stop: impl Fn(&Press) -> bool) -> Vec<usize> {
+    let chord = |press: &Press| press.key == Key::Space && !press.mods.is_none();
+    let mut places = Vec::new();
+    let Some(document) = document.filter(|_| batch.presses.iter().any(|press| !press.repeat && chord(press))) else { return places };
+    let mut reached = Vec::new();
+    for shortcut in batch.shortcuts.iter().filter(|shortcut| shortcut.phase == FirePhase::Press) {
+        let Some(press) = shortcut.press.and_then(|at| batch.presses.get(at)) else { continue };
+        let momentary = chord(press) && commands::board::holds_momentary(ctx, shortcut, &reached, document);
+        if momentary {
+            places.push(press.place);
+        }
+        let canvas = press.canvas || (over_canvas && press.key == Key::Space && (press.mods.is_none() || momentary));
+        if canvas || left_by_stop(press) {
+            reached.push(*shortcut);
+        }
+    }
+    places
 }
 
 /// The shortcut events the key owner leaves to the app (9.3), and the presses the focused component holds

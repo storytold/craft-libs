@@ -14,8 +14,8 @@
 use super::CanvasTool;
 use super::navigate::NavigationOptions;
 use super::tools::{HandTool, RotateViewTool, ZoomTool};
-use crate::runtime::commands::FirePhase;
-use craft_keymap::{Key, Mods};
+use crate::runtime::commands::{FirePhase, HeldDown};
+use craft_keymap::Mods;
 
 /// The commands that put a tool in effect while their key is held. They are scoped like [`ViewCommands`](super::ViewCommands): a canvas is
 /// an instance of the one `canvasView` scope, and a full-window dialog's canvas leaves it to the dialog. They fire
@@ -117,8 +117,8 @@ pub struct Momentary {
     held: Option<MomentaryCommands>,
     /// Whether a key started the current hold.
     held_from_key: bool,
-    /// The key that started the current hold, once the board has named it.
-    held_key: Option<Key>,
+    /// The press that started the current hold, once the board has named it.
+    held_start: Option<HeldDown>,
     /// The modifiers when the key that started the hold was noted.
     held_mods: Mods,
     /// The tool the last pass without a gesture chose: the one a drag keeps.
@@ -138,7 +138,7 @@ impl Momentary {
         Momentary {
             held: None,
             held_from_key: false,
-            held_key: None,
+            held_start: None,
             held_mods: Mods::NONE,
             latched: None,
             hand: HandTool::new(options).lent(),
@@ -183,7 +183,7 @@ impl Momentary {
     pub fn fired(&mut self, command: MomentaryCommands, phase: FirePhase) {
         self.held_from_key = false;
         if phase != FirePhase::Repeat || self.held != Some(command) {
-            self.held_key = None;
+            self.held_start = None;
             self.held_mods = Mods::NONE;
         }
         match phase {
@@ -208,16 +208,16 @@ impl Momentary {
         self.held.filter(|_| self.held_from_key)
     }
 
-    /// Notes `key` as the key that started the current key hold, unless one is already noted.
-    pub(crate) fn note_key(&mut self, key: Key) {
-        if self.key_held().is_some() && self.held_key.is_none() {
-            self.held_key = Some(key);
+    /// Notes `start` as the press that started the current key hold, unless one is already noted.
+    pub(crate) fn note_start(&mut self, start: HeldDown) {
+        if self.key_held().is_some() && self.held_start.is_none() {
+            self.held_start = Some(start);
         }
     }
 
-    /// The key that started the current key hold, if the board named it.
-    pub(crate) fn held_key(&self) -> Option<Key> {
-        self.held_key.filter(|_| self.key_held().is_some())
+    /// The press that started the current key hold, if the board named it.
+    pub(crate) fn held_start(&self) -> Option<&HeldDown> {
+        self.held_start.as_ref().filter(|_| self.key_held().is_some())
     }
 
     /// The modifiers of the noted key hold.
