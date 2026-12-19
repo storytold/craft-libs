@@ -693,9 +693,10 @@ fn follow_held_keys(
     commands::follow_held::<MomentaryCommands>(ctx, canvas, around, Some(held_runs));
     let rebound = momentary.held_start().and_then(|start| rebound_momentary(ctx, canvas, around, start, momentary.rebound(), mods));
     momentary.set_rebound(rebound);
-    // A drag keeps its tool, so it keeps the keys of that tool's command too.
-    if let Some(start) = momentary.held_start().filter(|_| !in_gesture) {
-        commands::note_held_runs(ctx, canvas, around, start.key, rebound);
+    // A drag keeps its tool, so it keeps the keys of that tool's command too. A command the app fired itself takes over
+    // from every held key.
+    if !in_gesture {
+        commands::note_held_runs(ctx, canvas, around, momentary.held_start().map(|start| start.key), rebound);
     }
     held_momentary(ctx, canvas, around, holds, mods).map(Some).or(rebound.map(|(_, command)| command))
 }

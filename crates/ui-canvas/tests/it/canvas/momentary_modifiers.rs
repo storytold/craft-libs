@@ -12,7 +12,7 @@ use craft_ui::canvas::{
 use craft_ui::contract::{Bind, CommandSet, SelectMode, ShowCollection as _, ShowContainer as _};
 use craft_ui::list::{List, ListRow};
 use craft_ui::primitives::Draw;
-use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandGate, CommandInput, CommandKind, Scope};
+use craft_ui::runtime::commands::{AppCatalog, Binding, CommandDef, CommandGate, CommandInput, CommandKind, FirePhase, Scope};
 use craft_ui::runtime::frame;
 use craft_ui::testing::focus::key_release;
 use craft_ui::testing::input::{key_press, key_repeat, text};
@@ -927,6 +927,22 @@ fn a_key_pressed_as_an_earlier_holds_modifier_goes_up_follows_the_later_hold() {
             rig.fixture.frame(vec![key_release(key, Modifiers::NONE)]).settle();
         }
     }
+}
+
+/// Once the app itself puts Rotate View in effect over a held Ctrl+Space, F pressed in the frame that lets go of Ctrl does
+/// not run the `canvasHand` command.
+#[trial]
+fn a_key_pressed_after_the_app_fires_another_tool_is_not_the_hands() {
+    let (mut rig, _) = hand_keys_on_f();
+    let ctrl = held(Mods::CMD);
+    rig.fixture.hold(ctrl).frame(vec![key_press(Key::Space, ctrl)]).settle();
+    rig.set.borrow_mut().fired(MomentaryCommands::RotateView, FirePhase::Press);
+    rig.fixture.settle();
+    assert_eq!(rig.tool.get(), Some(MomentaryTool::RotateView), "the app's Rotate View is in effect");
+    rig.fixture.hold(Modifiers::NONE);
+    let ids = press_f_after(&mut rig, vec![Event::ModifiersChanged(Modifiers::NONE)], Modifiers::NONE);
+    assert_eq!(ids, Vec::<String>::new(), "Ctrl up, then F");
+    rig.fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
 }
 
 /// A drag of the Hand that Ctrl up made of a held Ctrl+Space keeps the `canvasHand` keys when R, which holds Rotate View,

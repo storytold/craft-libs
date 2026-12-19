@@ -2357,19 +2357,19 @@ pub fn held_down<S: CommandSet + PartialEq>(ctx: &Context, at: Id, around: &Comm
 /// Notes the command of set `S` that the held `key` runs at the instance `take_around` takes from for `at` inside
 /// `around`, after the modifiers changed during its hold, with those modifiers; `None` for the command its press fired.
 /// The scope that command holds then has its keys too. The key's release still ends the command its press fired. Every
-/// other key that holds a command of `S` there runs that command only.
+/// other key that holds a command of `S` there runs that command only; with no `key`, all of them do.
 #[doc(hidden)]
 pub fn note_held_runs<S: CommandSet>(
     ctx: &Context,
     at: Id,
     around: &CommandChain,
-    key: craft_keymap::Key,
+    key: Option<craft_keymap::Key>,
     runs: Option<(craft_keymap::Mods, Option<S>)>,
 ) {
     with(ctx, |board| {
         let instance = board.instance_around(at, around, S::SCOPE.name());
         for held in board.held.iter_mut().filter(|held| held.target == instance && S::from_ref(&held.command).is_some()) {
-            held.followed = held.down.key == key;
+            held.followed = Some(held.down.key) == key;
             held.runs = runs.filter(|_| held.followed).map(|(mods, command)| (mods, command.map(S::id)));
         }
     });
