@@ -21,8 +21,12 @@ use egui::{CornerRadius, Pos2, Rect, Vec2};
 impl ListRow<'_> {
     /// Whether the trailing part `key` shows: a `revealed` one only on a hovered or `selected` row, while it has focus,
     /// while the menu it opens is open, or while it is a toggle that is `on`. A part that does not show is neither
-    /// painted nor exposed.
+    /// painted nor exposed, and a part `parts` did not declare this pass never shows: a heading or a spacer declares
+    /// none, and a slot placed only at paint has no part to paint a face for.
     pub(super) fn part_shown(cx: &Cx<'_, Self>, key: PartRef, revealed: bool, on: bool, selected: bool, menu_open: bool) -> bool {
+        if cx.part_if_declared(key).is_none() {
+            return false;
+        }
         !revealed
             || on
             || cx.response.hovered()

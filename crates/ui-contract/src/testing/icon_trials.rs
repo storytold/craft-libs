@@ -3,9 +3,9 @@
 //! in every set, library packs drawn first with their gaps and refused drawings falling back, a theme scope's pack
 //! beside the root's, app icons' ordered colour runs and disabled silhouettes, and an app icon's layers by class.
 
-use crate::primitives::svg_set::{drawings_checked, icons_split};
+use crate::primitives::svg_set::{drawings_checked, icons_split, with_name_cache_borrowed_for_test};
 use crate::primitives::{
-    AppIcons, Class, DataMode, Draw, DrawEnv, FlagMark, Glyph, IconSet, IconSpec, Layer, LayerInks, Mirror, PaintRecord, SvgIcon, TextRun,
+    AppIcons, Class, DataMode, Draw, DrawEnv, FlagMark, Glyph, IconSet, IconSpec, Layer, LayerInks, Mirror, PaintRecord, SvgIcon, TextRun, has_icon,
     icon_names, paint_icon, register_app_icons,
 };
 use crate::runtime::env::{Env, RootEnv, ThemeScope};
@@ -17,9 +17,23 @@ use craft_i18n::Direction;
 use craft_theme::icon_pack::IconPackDef;
 use craft_theme::{AppSizes, Appearance, Contrast, IconPackId, Mode, Size, TextSize, ThemeDef, builtins};
 use egui::{Color32, ColorImage, Painter, Rect, Shape, TextureId, pos2, vec2};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+thread_local! {
+    static SEARCHES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Counts one search of the catalog and app sets for an icon name on this thread.
+pub(crate) fn count_name_search() {
+    SEARCHES.with(|searches| searches.set(searches.get() + 1));
+}
+
+/// How many times this thread has searched the catalog and app sets for an icon name.
+fn name_searches() -> usize {
+    SEARCHES.with(Cell::get)
+}
 
 // Built from parts so the workspace scan of icon-id literals does not read them.
 const FIRST_NAME: &str = concat!("zz_t10_", "first");
@@ -590,6 +604,91 @@ fn app_icons_are_parsed_at_their_first_lookup_and_a_later_set_draws_a_name_no_ea
     let later = mask(BROKEN_NAME);
     assert!(later.is_some(), "a later set draws a name no earlier document could draw");
     assert_eq!(later, mask(UNUSED_NAME), "the later set's own document is drawn");
+}
+
+#[trial]
+fn repeated_paints_reuse_icon_name_lookups_across_registrations() {
+    const OWN_NAME: &str = concat!("zz_i19_", "own");
+    const LIMIT_NAME: &str = concat!("zz_i19_", "an_icon_name_that_fills_the_sixty_four_byte_limit_exactly");
+    const LONG_NAME: &str = concat!("zz_i19_", "an_app_icon_name_that_is_longer_than_the_sixty_four_byte_cache_limit");
+    const OWN_SET: AppIcons = AppIcons::new("i19-own", None, &[(OWN_NAME, DISC), (LIMIT_NAME, DISC), (LONG_NAME, DISC)]);
+    const MISSING_NAME: &str = concat!("zz_i19_", "missing");
+    const LATER_NAME: &str = concat!("zz_i19_", "later");
+    const LATER_SET: AppIcons = AppIcons::new("i19-later", None, &[(LATER_NAME, DISC)]);
+    const PAINTS: usize = 50;
+    const WORKING_SET: usize = 200;
+    register_app_icons(&OWN_SET);
+    let tokens = style::tokens(Mode::Light, Contrast::Standard);
+    let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(24.0, 24.0));
+    let searches_while = |work: &dyn Fn()| {
+        let searches = name_searches();
+        work();
+        name_searches() - searches
+    };
+    for name in [CATALOG_NAME, OWN_NAME] {
+        let spec = IconSpec::svg(IconId::new(name));
+        let searches = searches_while(&|| {
+            let shapes = Frames::new().frame_shapes(|ui| {
+                for _ in 0..PAINTS {
+                    paint_icon(ui.painter(), &tokens, Direction::Ltr, rect, &spec);
+                }
+            });
+            assert!(!textured(&shapes).is_empty(), "the frame paints {name} with a texture");
+        });
+        assert!(searches <= 1, "{PAINTS} paints of {name} searched its name {searches} times");
+    }
+
+    // A name given as an owned string finds the entry its text names.
+    let owned = IconId::from(std::borrow::Cow::Owned(OWN_NAME.to_owned()));
+    let by_owned = SvgIcon::of(&tokens, Direction::Ltr, 24.0, &owned, Mirror::Auto);
+    assert!(by_owned.is_some() && by_owned == icon(OWN_NAME));
+
+    // A name no set has is searched at every lookup and never resolves.
+    let searches = searches_while(&|| {
+        for _ in 0..3 {
+            assert!(!has_icon(&IconId::new(MISSING_NAME)));
+        }
+    });
+    assert_eq!(searches, 3);
+
+    let padded_catalog_name = IconId::from(std::borrow::Cow::Owned(format!("{CATALOG_NAME}{}", "x".repeat(64))));
+    assert!(!has_icon(&padded_catalog_name), "a padded catalog name does not resolve");
+    assert_eq!(LIMIT_NAME.len(), 64);
+    let searches = searches_while(&|| {
+        for _ in 0..2 {
+            assert!(icon(LIMIT_NAME).is_some(), "a registered name at the cache limit resolves");
+        }
+    });
+    assert_eq!(searches, 1, "a name at the byte limit is cached after its first lookup");
+    let searches = searches_while(&|| {
+        for _ in 0..2 {
+            assert!(icon(LONG_NAME).is_some(), "a registered long name resolves");
+        }
+    });
+    assert_eq!(searches, 2, "a long name uses the search on every lookup");
+
+    let searches = searches_while(&|| {
+        with_name_cache_borrowed_for_test(|| assert!(icon(CATALOG_NAME).is_some(), "a catalog name resolves while the cache is borrowed"));
+    });
+    assert_eq!(searches, 1, "a borrowed cache forces one name search");
+
+    // A frame's worth of different names stays found: a second pass over them searches none again, and each name keeps
+    // its own entry.
+    let pass = || icon_names().iter().take(WORKING_SET).map(|name| icon(name)).collect::<Vec<_>>();
+    let first_pass = pass();
+    assert_eq!(first_pass.len(), WORKING_SET);
+    assert!(first_pass.iter().all(Option::is_some));
+    assert!(first_pass.windows(2).all(|pair| pair[0] != pair[1]));
+    let searches = searches_while(&|| assert_eq!(pass(), first_pass));
+    assert_eq!(searches, 0, "a second pass over {WORKING_SET} names uses the cache");
+
+    let cached = icon(OWN_NAME);
+    assert!(cached.is_some());
+    assert!(icon(LATER_NAME).is_none(), "the new name does not resolve before registration");
+    register_app_icons(&LATER_SET);
+    let searches = searches_while(&|| assert_eq!(icon(OWN_NAME), cached));
+    assert_eq!(searches, 0, "registration keeps the earlier name cached");
+    assert!(icon(LATER_NAME).is_some(), "the new name resolves after registration");
 }
 
 /// Whether `tint` leaves every colour it multiplies as it is (`ink` and a red, a green and a blue), as a fixed part's
