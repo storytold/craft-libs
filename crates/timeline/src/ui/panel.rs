@@ -682,6 +682,17 @@ struct Held {
     refused: bool,
 }
 
+impl Held {
+    /// `start` holding the clips a Track Select press picked, when this press is one: the capture then knows
+    /// the clips its drag moves from its first update, so the drag snaps from the start and not a pass later.
+    fn moving_start(&self, mut start: MoveStart) -> MoveStart {
+        if let Some(picked) = &self.track_select {
+            start.set_moving(picked);
+        }
+        start
+    }
+}
+
 /// Where a marquee began, in terms that survive a scroll or a zoom: the time under it and the row it was over with the
 /// offset into that row, else its last screen y.
 #[derive(Clone, Copy, Debug)]
@@ -1491,8 +1502,10 @@ impl<M: TimelineModel> Timeline<'_, M> {
                     let sources = move_sources(model, &placed, &tracks, *track, clips);
                     let row = Rect::from_min_max(Pos2::new(left, pointer.row.top()), pointer.row.max);
                     let await_selection = edits.iter().any(|edit| matches!(edit, TimelineEdit::Select { change: SelectionChange::Set(_), .. }));
-                    held.move_capture = Some(MoveCapture { start: start.clone(), track: *track, row, sources, before, await_selection });
-                    cx.take_part_drag(MOVE_CAPTURE, start.origin);
+                    let start = held.moving_start(start.clone());
+                    let origin = start.origin;
+                    held.move_capture = Some(MoveCapture { start, track: *track, row, sources, before, await_selection });
+                    cx.take_part_drag(MOVE_CAPTURE, origin);
                     memory.taken.push(id);
                 }
                 if reports.move_start.is_none()
