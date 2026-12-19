@@ -609,6 +609,18 @@ pub(super) fn holds(offer: &mut Offer, mime: &str, offered: &mut Option<Offered>
     held_offered(mime, encoded, offered, formats)
 }
 
+/// Whether a read of `mime`, [`TEXT`] or [`HTML`], may give it: the offer [`holds`] it, or can hold it without listing
+/// it ([`unix::may_hold_unlisted`], and on macOS a list as long as [`formats`] makes it).
+pub(super) fn may_hold(offer: &mut Offer, mime: &str, offered: &mut Option<Offered>) -> bool {
+    let held = holds(offer, mime, offered);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return held || offered.as_ref().is_some_and(|offered| unix::may_hold_unlisted(offered, mime));
+    #[cfg(target_os = "macos")]
+    return held || offered.as_ref().is_some_and(|offered| offered.len() >= platform::MAX_TYPES);
+    #[cfg(windows)]
+    held
+}
+
 fn held_with<T>(encoded: Option<bool>, offered: &mut Option<T>, formats: impl FnOnce() -> T, lookup: impl FnOnce(&T) -> bool) -> bool {
     match encoded {
         Some(held) => held,

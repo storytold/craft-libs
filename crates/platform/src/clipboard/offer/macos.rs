@@ -18,7 +18,7 @@ use super::pasteboard::{Item, RTF_TYPE, mime, plan_items, read_types};
 use crate::clipboard::types::{ClipboardError, RTF};
 
 /// Most types looked at.
-const MAX_TYPES: usize = 128;
+pub(super) const MAX_TYPES: usize = 128;
 
 /// The pasteboard's change count recorded after this process's last write, by any `SystemClipboard` of the process.
 static CHANGE: Mutex<Option<isize>> = Mutex::new(None);

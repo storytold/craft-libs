@@ -1208,7 +1208,7 @@ fn encoded_and_rtf_reads_list_the_offer_once() {
                 &mut offered,
                 |_| {
                     listed += 1;
-                    Offered { formats: vec!["TARGETS".to_owned(), "Image/PNG".to_owned()], data_device: false, wayland: false }
+                    Offered { formats: vec!["TARGETS".to_owned(), "Image/PNG".to_owned()], data_device: false, wayland: false, whole: true }
                 },
                 $pick,
                 |_, wayland, target| {
