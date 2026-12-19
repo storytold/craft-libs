@@ -1,5 +1,6 @@
 //! The Angle field of the Layer Style pages: Drop Shadow, Inner Shadow and Gradient Overlay take a typed angle in
-//! −360..=360 and pass it on as typed (photocraft#14893, #14940, #14913); the other pages keep −180..=180.
+//! −360..=360 and pass it on as typed, a full turn either way stored as 0 (photocraft#14893, #14940, #14913), as
+//! Pattern Overlay's does (photocraft#14973); Bevel & Emboss and Satin keep −180..=180.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -49,50 +50,57 @@ fn type_angle(fixture: &mut Fixture, draft: &Rc<RefCell<LayerStyleDraft>>, text:
     draft.borrow().style.effect(EffectId(1)).and_then(|effect| effect.params.number("angle"))
 }
 
-/// The pages whose Angle field takes up to a turn either way, and those that keep the dial's one turn.
-const TURN_EITHER_WAY: [EffectKind; 3] = [EffectKind::DropShadow, EffectKind::InnerShadow, EffectKind::GradientOverlay];
-const ONE_TURN: [EffectKind; 3] = [EffectKind::PatternOverlay, EffectKind::BevelEmboss, EffectKind::Satin];
+/// The pages whose Angle field takes up to a turn either way as an `AngleRange`, and those that keep the dial's one
+/// turn.
+const TURN_EITHER_WAY: [EffectKind; 2] = [EffectKind::DropShadow, EffectKind::InnerShadow];
+const ONE_TURN: [EffectKind; 2] = [EffectKind::BevelEmboss, EffectKind::Satin];
 
 #[trial]
 fn the_photoshop_tables_give_each_angle_field_its_typed_range() {
     let range = |kind| EffectSpec::photoshop(kind).field("angle").map(|field| field.kind.clone());
     for kind in TURN_EITHER_WAY {
-        assert_eq!(range(kind), Some(FieldKind::Angle { min: -360.0, max: 360.0 }), "{kind:?}");
+        assert_eq!(range(kind), Some(FieldKind::angle_range(-360.0, 360.0)), "{kind:?}");
     }
     for kind in ONE_TURN {
-        assert_eq!(range(kind), Some(FieldKind::Angle { min: -180.0, max: 180.0 }), "{kind:?}");
+        assert_eq!(range(kind), Some(FieldKind::Angle), "{kind:?}");
     }
+    assert!(matches!(range(EffectKind::GradientOverlay), Some(FieldKind::GradientAngle { .. })), "Gradient Overlay keeps its Reset Alignment row");
 }
 
 /// Drop Shadow, with Use Global Light on: 200 and −200 are written as typed, to the instance and to the shared light
-/// angle, for the host to wrap; 400 and −400 stop at the range's ends.
+/// angle, for the host to wrap; a full turn either way is stored as 0, and 400 and −400 stop at the range's ends, a
+/// full turn, so 0 as well.
 #[trial]
 fn a_drop_shadow_angle_past_half_a_turn_is_written_as_typed() {
     let (mut fixture, draft) = rig(EffectKind::DropShadow);
     assert_eq!(type_angle(&mut fixture, &draft, "200"), Some(200.0));
     assert_eq!(draft.borrow().style.global_light, 200.0, "with Use Global Light on the shared angle takes it too");
     assert_eq!(type_angle(&mut fixture, &draft, "-200"), Some(-200.0));
-    assert_eq!(type_angle(&mut fixture, &draft, "400"), Some(360.0));
-    assert_eq!(type_angle(&mut fixture, &draft, "-400"), Some(-360.0));
+    assert_eq!(draft.borrow().style.global_light, -200.0, "with Use Global Light on the shared angle takes it too");
+    for typed in ["360", "-360", "400", "-400"] {
+        assert_eq!(type_angle(&mut fixture, &draft, "45"), Some(45.0));
+        assert_eq!(type_angle(&mut fixture, &draft, typed), Some(0.0), "typed {typed}");
+    }
 }
 
 #[trial]
 fn an_inner_shadow_angle_past_half_a_turn_is_written_as_typed() {
     let (mut fixture, draft) = rig(EffectKind::InnerShadow);
     assert_eq!(type_angle(&mut fixture, &draft, "200"), Some(200.0));
-    assert_eq!(type_angle(&mut fixture, &draft, "400"), Some(360.0));
+    assert_eq!(type_angle(&mut fixture, &draft, "-270"), Some(-270.0));
+    assert_eq!(type_angle(&mut fixture, &draft, "400"), Some(0.0));
 }
 
-/// Gradient Overlay keeps the typed sign: −270 and −90 stay as typed, and 360 reaches the host, which stores it as 0.
+/// Gradient Overlay keeps the typed sign: −270 and −90 stay as typed, and a full turn is stored as 0.
 #[trial]
 fn a_gradient_overlay_angle_keeps_its_typed_sign() {
     let (mut fixture, draft) = rig(EffectKind::GradientOverlay);
-    for (typed, written) in [("270", 270.0), ("-270", -270.0), ("-90", -90.0), ("360", 360.0), ("400", 360.0)] {
+    for (typed, written) in [("270", 270.0), ("-270", -270.0), ("-90", -90.0), ("360", 0.0), ("45", 45.0), ("400", 0.0)] {
         assert_eq!(type_angle(&mut fixture, &draft, typed), Some(written), "typed {typed}");
     }
 }
 
-/// The other pages keep −180..=180 until their own items measure a range.
+/// Bevel & Emboss and Satin keep −180..=180 until their own items measure a range.
 #[trial]
 fn the_other_angle_fields_keep_one_turn() {
     for kind in ONE_TURN {
@@ -251,13 +259,14 @@ fn escape_during_a_multi_pass_drag_on_a_shown_wrapped_angle_puts_back_the_stored
 }
 
 /// A dial drag on an Angle field with a custom range of one turn from 0 (0..=360), from 270 (straight down) towards
-/// 4 o'clock: the dial proposes values in the field's range, so each preview the host applies comes back as the
-/// value it proposed, and the drag runs to its commit instead of cancelling itself after its first preview.
+/// 4 o'clock: each preview the host applies comes back as the direction the dial proposed, and the drag runs to its
+/// commit instead of cancelling itself after its first preview. The dial keeps its own one turn, so the committed
+/// angle may be the same direction within −180..=180.
 #[trial]
 fn a_dial_drag_on_a_custom_zero_to_a_turn_range_commits_inside_that_range() {
     let mut spec = EffectSpec::photoshop(EffectKind::Satin);
     for field in spec.fields.iter_mut().filter(|field| field.key == "angle") {
-        field.kind = FieldKind::Angle { min: 0.0, max: 360.0 };
+        field.kind = FieldKind::angle_range(0.0, 360.0);
     }
     let mut params = spec.defaults.clone();
     params.set("angle", craft_imaging::layer_style::StyleValue::Number(270.0));
@@ -290,5 +299,8 @@ fn a_dial_drag_on_a_custom_zero_to_a_turn_range_commits_inside_that_range() {
     assert!(!edits.iter().any(|event| matches!(event, EditEvent::Cancel { .. })), "the drag does not cancel itself: {edits:?}");
     assert!(edits.iter().any(|event| matches!(event, EditEvent::Commit { .. })), "the drag commits: {edits:?}");
     let angle = draft.borrow().style.effect(EffectId(1)).and_then(|effect| effect.params.number("angle"));
-    assert!(angle.is_some_and(|angle| (300.0..=360.0).contains(&angle)), "the committed angle is inside 0..=360: {angle:?}");
+    assert!(
+        angle.is_some_and(|angle| (300.0..=360.0).contains(&angle.rem_euclid(360.0))),
+        "the committed angle is a direction in 300..=360: {angle:?}"
+    );
 }

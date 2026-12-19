@@ -49,13 +49,13 @@ pub struct ListRowStyle {
     #[style(text)]
     pub(super) cell_muted: TextLook,
 
+    /// `accent.text`: the ink of a lead column's time line ([`LeadColumn::time`](super::LeadColumn::time)), as every
+    /// time value reads, and of an accent trailing text ([`ListRow::trailing_short`](super::ListRow::trailing_short)).
+    pub(super) accent_text: StyleColor,
     /// The edge of an off toggle cell's empty box (`ToggleCell::off_box`): `line.control_edge`, `stroke.thin` wide.
     pub(super) toggle_box: StyleColor,
     /// The inside of that box: `surface.sunken`, a little darker than the row.
     pub(super) toggle_box_fill: StyleColor,
-    /// The ink of a lead column's time line ([`LeadColumn::time`](super::LeadColumn::time)): `accent.text`, as every
-    /// time value reads.
-    pub(super) time: StyleColor,
     /// The frame at the edge of each thumbnail's slot, around its picture: `line.frame`, `stroke.thin` wide.
     pub(super) thumb_frame: StyleColor,
     /// The rule of a separator row and its room, as a menu's separator has.
@@ -94,11 +94,53 @@ impl RowForm {
 #[env(style)]
 #[non_exhaustive]
 pub enum CommandHighlight {
-    /// `accent.solid` with `text.on_accent`.
+    /// `accent.fill` with `text.on_accent_fill`.
     #[default]
     Accent,
     /// The hover tint (`state.hover`) with the row's own ink, as a row with an open submenu shows it.
     Hover,
+}
+
+/// The fill of a hovered and of a highlighted (`ListRow::highlight`) row, as the host tints it. A host sets it on the
+/// scope of its list (`with_env`); the default `None` keeps the theme's hover token (`state.hover`) everywhere.
+#[derive(Clone, Copy, Debug, Default, PartialEq, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+pub struct HoverTint(Option<DataColor>);
+
+impl HoverTint {
+    /// The host's tint for the hovered and the highlighted row.
+    pub const fn new(color: DataColor) -> Self {
+        HoverTint(Some(color))
+    }
+}
+
+impl std::hash::Hash for HoverTint {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        // (a colour folded into the style key by its four bytes)
+        self.0.map(|color| color.0.to_array()).hash(state);
+    }
+}
+
+/// A colour from data laid over the selection's fill of a selected row, as the host tints it (photocraft#17796: in Quick
+/// Mask the active layer row takes the overlay colour at its opacity). The colour's alpha is how much of it covers the
+/// selection's fill. A host sets it on the scope of its list (`with_env`); the default `None` keeps the theme's
+/// selection fill (`state.selected`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+pub struct SelectedTint(Option<DataColor>);
+
+impl SelectedTint {
+    /// The host's tint over the selected rows' fill.
+    pub const fn new(color: DataColor) -> Self {
+        SelectedTint(Some(color))
+    }
+}
+
+impl std::hash::Hash for SelectedTint {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        // (a colour folded into the style key by its four bytes)
+        self.0.map(|color| color.0.to_array()).hash(state);
+    }
 }
 
 /// How the chosen row of a listbox (a select's or a combo box's open list) shows it. An app sets it once at its root
@@ -110,7 +152,7 @@ pub enum ChosenOption {
     /// `state.selected` with `text.on_selected`, and a check mark before the chosen row's text.
     #[default]
     Selected,
-    /// `accent.solid` with `text.on_accent`, apart from a list's selected rows, and no mark column: the fill alone
+    /// `accent.fill` with `text.on_accent_fill`, apart from a list's selected rows, and no mark column: the fill alone
     /// marks the chosen row. FilmCraft's.
     Accent,
 }
@@ -121,7 +163,7 @@ impl ChosenOption {
     pub fn fill_and_ink(self, colors: &craft_theme::ColorTokens) -> (Rgba, Rgba) {
         match self {
             ChosenOption::Selected => (colors.state.selected, colors.text.on_selected),
-            ChosenOption::Accent => (colors.accent.solid, colors.text.on_accent),
+            ChosenOption::Accent => (colors.accent.fill, colors.text.on_accent_fill),
         }
     }
 }
@@ -183,17 +225,27 @@ pub(super) fn fill_of(cx: &StyleCx<'_>, key: FillKey) -> Stateful<StyleColor> {
     let state = &cx.tokens.color.state;
     let clear = Rgba::TRANSPARENT;
     let rest = if key.striped { state.stripe } else { clear };
-    let hover = state.hover;
+    // A host's tint (`HoverTint`) stands in for the theme's hover token on the scope it set it on; `None` keeps the token.
+    let hover = match cx.env::<HoverTint>().0 {
+        Some(tint) => Rgba(tint.0.to_array()),
+        None => state.hover,
+    };
     let c = |rgba: Rgba| cx.color(rgba);
     // `over` keeps the alpha of what is under it, so over a clear rest the tint is the token itself.
     let tinted = if rest.a() == 0 { hover } else { over(hover, rest) };
     let pressed = if rest.a() == 0 { state.pressed } else { over(state.pressed, rest) };
-    let selected_hover = if key.layer { state.selected } else { state.selected_hover };
+    // A host's tint (`SelectedTint`) lies over the selection's fills on the scope it set it on; `None` keeps them.
+    let selection = |token: Rgba| match cx.env::<SelectedTint>().0 {
+        Some(tint) => over(Rgba(tint.0.to_srgba_unmultiplied()), token),
+        None => token,
+    };
+    let selected = selection(state.selected);
+    let selected_hover = if key.layer { selected } else { selection(state.selected_hover) };
     let mut fill = Stateful::new(c(rest)).off(States::new(c(rest), c(tinted), c(pressed), c(rest))).on(States::new(
-        c(state.selected),
+        c(selected),
         c(selected_hover),
         c(selected_hover),
-        c(state.selected),
+        c(selected),
     ));
     if key.form != RowForm::List {
         // A command row and an option are active by their lead alone: the pointer moves the lead, so the pointer
@@ -208,9 +260,9 @@ pub(super) fn fill_of(cx: &StyleCx<'_>, key: FillKey) -> Stateful<StyleColor> {
     for rule in flag_rules(key.form, cx.env::<CommandHighlight>(), chosen) {
         let rgba = match rule.fill {
             RuleFill::Tinted => tinted,
-            RuleFill::Selected => state.selected,
+            RuleFill::Selected => selected,
             RuleFill::SelectedHover => selected_hover,
-            RuleFill::Accent => cx.tokens.color.accent.solid,
+            RuleFill::Accent => cx.tokens.color.accent.fill,
             RuleFill::Hover => hover,
         };
         fill = fill.when(rule.flags, c(rgba));
@@ -247,7 +299,7 @@ enum RuleFill {
 enum RuleInk {
     Base,
     OnSelected,
-    OnAccent,
+    OnAccentFill,
 }
 
 /// A flag rule of a row: the fill it paints and whether its ink is the selection's paired ink.
@@ -261,16 +313,16 @@ struct FlagRule {
 /// the fill under it: the lead row on a selected row paints the selected hover fill with `text.on_selected`, a
 /// selected row shows its selection whether or not it is emphasized, an emphasized row that is not selected keeps its
 /// hover-like fill and base ink, and the lead row alone keeps the hover tint. The command
-/// form of a menu paints the lead row as `highlight` says: `accent.solid` with `text.on_accent`, or the hover tint with
+/// form of a menu paints the lead row as `highlight` says: `accent.fill` with `text.on_accent_fill`, or the hover tint with
 /// the base ink. The option form paints the chosen row as `chosen` says, `state.selected` with `text.on_selected` or
-/// `accent.solid` with `text.on_accent`, lead or not, and the lead row alone with `state.hover`.
+/// `accent.fill` with `text.on_accent_fill`, lead or not, and the lead row alone with `state.hover`.
 fn flag_rules(form: RowForm, highlight: CommandHighlight, chosen: ChosenOption) -> Vec<FlagRule> {
     let emphasized = FlagRule { flags: Flags::EMPHASIZED, fill: RuleFill::Tinted, ink: RuleInk::Base };
     match form {
         RowForm::Command => {
             let emphasized = FlagRule { fill: RuleFill::Hover, ..emphasized };
             let lead = match highlight {
-                CommandHighlight::Accent => FlagRule { flags: Flags::LEAD, fill: RuleFill::Accent, ink: RuleInk::OnAccent },
+                CommandHighlight::Accent => FlagRule { flags: Flags::LEAD, fill: RuleFill::Accent, ink: RuleInk::OnAccentFill },
                 CommandHighlight::Hover => FlagRule { flags: Flags::LEAD, ..emphasized },
             };
             return vec![emphasized, lead];
@@ -278,7 +330,7 @@ fn flag_rules(form: RowForm, highlight: CommandHighlight, chosen: ChosenOption) 
         RowForm::Option => {
             let chosen = match chosen {
                 ChosenOption::Selected => FlagRule { flags: Flags::SELECTED, fill: RuleFill::Selected, ink: RuleInk::OnSelected },
-                ChosenOption::Accent => FlagRule { flags: Flags::SELECTED, fill: RuleFill::Accent, ink: RuleInk::OnAccent },
+                ChosenOption::Accent => FlagRule { flags: Flags::SELECTED, fill: RuleFill::Accent, ink: RuleInk::OnAccentFill },
             };
             return vec![chosen, FlagRule { flags: Flags::LEAD, fill: RuleFill::Hover, ink: RuleInk::Base }];
         }
@@ -339,17 +391,17 @@ pub(super) fn quiet_row_ink(cx: &StyleCx<'_>, form: RowForm, rest: Rgba) -> Stat
     ink
 }
 
-/// The ink of a part a colour from data inks (`ListRow::hue`): `color` read against `surface`, the row's own fill
-/// over what it sits on, pushed to the text contrast (`StyleCx::ink_of`). It pairs with the fills as `row_ink_of`
-/// pairs every base, so a selected row keeps the selection's ink and a disabled row `text.disabled`.
-pub(super) fn hued_ink(cx: &StyleCx<'_>, color: DataColor, surface: Rgba, form: RowForm) -> Stateful<StyleColor> {
-    row_ink_of(cx, cx.ink_of(color, surface), form)
+/// The ink of a part a hue inks (`ListRow::hue`): the hue read against `surface`, the row's own fill over what it
+/// sits on, pushed to the text contrast (`StyleCx::hue_ink`). It pairs with the fills as `row_ink_of` pairs every
+/// base, so a selected row keeps the selection's ink and a disabled row `text.disabled`.
+pub(super) fn hued_ink(cx: &StyleCx<'_>, hue: crate::style::Hue, surface: Rgba, form: RowForm) -> Stateful<StyleColor> {
+    row_ink_of(cx, cx.hue_ink(hue, surface), form)
 }
 
 /// `row_ink` for a base that is already a style colour (a tone). A disabled row's ink is `text.disabled`.
 pub(super) fn row_ink_of(cx: &StyleCx<'_>, base: StyleColor, form: RowForm) -> Stateful<StyleColor> {
     let on_selected = cx.color(cx.tokens.color.text.on_selected);
-    let on_accent = cx.color(cx.tokens.color.text.on_accent);
+    let on_fill = cx.color(cx.tokens.color.text.on_accent_fill);
     let disabled = cx.color(cx.tokens.color.text.disabled);
     let mut ink = Stateful::new(base).off(States::new(base, base, base, disabled)).on(States::new(on_selected, on_selected, on_selected, disabled));
     for rule in flag_rules(form, cx.env::<CommandHighlight>(), cx.env::<ChosenOption>()) {
@@ -358,7 +410,7 @@ pub(super) fn row_ink_of(cx: &StyleCx<'_>, base: StyleColor, form: RowForm) -> S
             match rule.ink {
                 RuleInk::Base => base,
                 RuleInk::OnSelected => on_selected,
-                RuleInk::OnAccent => on_accent,
+                RuleInk::OnAccentFill => on_fill,
             },
         );
     }

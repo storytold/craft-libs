@@ -1238,6 +1238,33 @@ pub(crate) fn encode(src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<Ve
     Ok(out)
 }
 
+/// Encode directly to a caller-owned writer, retaining a bounded band for a scanline image.
+pub(crate) fn encode_to<W: Write>(out: W, src: &Image, plan: Plan, opts: &EncodeOptions) -> Result<(), CodecError> {
+    if opts.png_interlaced {
+        let img = src.converted(plan.layout, plan.sample);
+        let (w, h) = img.dimensions();
+        let writer = start(out, (w, h), (plan.layout, plan.sample), img.icc.as_ref(), img.cicp, &img.meta, opts)?;
+        let mut data = png_pixels(img);
+        if plan.sample == SampleType::U16 {
+            to_big_endian(data.to_mut());
+        }
+        return write_data(writer, &data, (w, h), plan.layout.channels() * plan.sample.bytes(), opts);
+    }
+    let stride = src.data().len() / src.height() as usize;
+    // Feed several bands together so the parallel deflater stays busy, bounded to 4 MiB of input bands.
+    let rows_per_band = band_rows(stride.max(src.width() as usize * plan.layout.channels() * plan.sample.bytes())) * encode_threads().min(8);
+    let mut stream = PngRows::new(out, src, src.height(), opts)?;
+    for chunk in src.data().chunks(rows_per_band.saturating_mul(stride)) {
+        if (src.layout(), src.sample_type()) == (plan.layout, plan.sample) {
+            stream.push_rows(chunk)?;
+        } else {
+            let band = Image::from_raw(src.width(), (chunk.len() / stride) as u32, src.layout(), src.sample_type(), chunk.to_vec())?;
+            stream.push(&band)?;
+        }
+    }
+    stream.finish()
+}
+
 /// Moves owned converted storage; a caller's unchanged image stays borrowed until endian swapping.
 fn png_pixels(img: std::borrow::Cow<'_, Image>) -> std::borrow::Cow<'_, [u8]> {
     match img {
@@ -1520,7 +1547,16 @@ impl<W: Write> PngRows<W> {
             return Err(CodecError::InvalidImage("cannot encode an empty image".into()));
         }
         let plan = crate::fidelity::plan(first, F, opts);
-        let writer = start(out, (width, height), (plan.layout, plan.sample), first.icc.as_ref(), first.cicp, &first.meta, opts)?;
+        let same_model = plan.layout.same_model(first.layout());
+        let writer = start(
+            out,
+            (width, height),
+            (plan.layout, plan.sample),
+            first.icc.as_ref().filter(|_| same_model),
+            first.cicp.filter(|_| same_model),
+            &first.meta,
+            opts,
+        )?;
         Ok(Self {
             writer,
             plan,
@@ -1541,14 +1577,26 @@ impl<W: Write> PngRows<W> {
         if band.width() != self.width {
             return Err(CodecError::InvalidImage(format!("a {} px wide band for a {} px wide image", band.width(), self.width)));
         }
-        let rows = self.rows.checked_add(band.height()).filter(|&r| r <= self.height);
+        if band.height() > self.height - self.rows {
+            return Err(CodecError::InvalidImage(format!("more than the image's {} rows", self.height)));
+        }
+        let img = band.converted(self.plan.layout, self.plan.sample);
+        self.push_rows(img.data())
+    }
+
+    /// Append complete native-endian rows in this stream's selected PNG layout and precision.
+    fn push_rows(&mut self, data: &[u8]) -> Result<(), CodecError> {
+        let stride = self.width as usize * self.plan.layout.channels() * self.plan.sample.bytes();
+        if !data.len().is_multiple_of(stride) {
+            return Err(CodecError::InvalidImage("incomplete PNG row".into()));
+        }
+        let rows = u32::try_from(data.len() / stride).ok().and_then(|n| self.rows.checked_add(n)).filter(|&r| r <= self.height);
         let Some(rows) = rows else {
             return Err(CodecError::InvalidImage(format!("more than the image's {} rows", self.height)));
         };
-        let img = band.converted(self.plan.layout, self.plan.sample);
         let at = self.pending.len();
-        self.pending.try_reserve(img.data().len()).map_err(|_| CodecError::encode(F, "not enough memory for a band of rows"))?;
-        self.pending.extend_from_slice(img.data());
+        self.pending.try_reserve(data.len()).map_err(|_| CodecError::encode(F, "not enough memory for a band of rows"))?;
+        self.pending.extend_from_slice(data);
         if self.plan.sample == SampleType::U16 {
             to_big_endian(self.pending.get_mut(at..).unwrap_or_default());
         }
@@ -1875,6 +1923,20 @@ pub fn encode_indexed(
     dpi: Option<(f32, f32)>,
     stereo: Option<PngStereo>,
 ) -> Result<Vec<u8>, CodecError> {
+    encode_indexed_with_icc((width, height), indices, palette, transparent, dpi, stereo, None)
+}
+
+/// Like [`crate::encode_png_indexed`], with `(width, height)` and an optional RGB ICC profile
+/// describing the palette colours (`iCCP`, PNG Third Edition §11.3.2.3). `None` omits the profile.
+pub fn encode_indexed_with_icc(
+    (width, height): (u32, u32),
+    indices: &[u8],
+    palette: &[[u8; 3]],
+    transparent: Option<u8>,
+    dpi: Option<(f32, f32)>,
+    stereo: Option<PngStereo>,
+    icc: Option<&[u8]>,
+) -> Result<Vec<u8>, CodecError> {
     if width == 0 || height == 0 || indices.len() != width as usize * height as usize {
         return Err(CodecError::InvalidImage("index data does not match the size".into()));
     }
@@ -1884,6 +1946,7 @@ pub fn encode_indexed(
     let mut info = png::Info::with_size(width, height);
     info.color_type = png::ColorType::Indexed;
     info.bit_depth = png::BitDepth::Eight;
+    info.icc_profile = icc.map(std::borrow::Cow::Borrowed);
     info.palette = Some(palette.iter().flatten().copied().collect::<Vec<u8>>().into());
     if let Some(t) = transparent.filter(|&t| usize::from(t) < palette.len()) {
         let mut trns = vec![255u8; usize::from(t) + 1];
@@ -2181,6 +2244,24 @@ mod indexed_tests {
         assert_eq!(px.data()[11], 0, "transparent entry");
         assert!(encode_indexed(3, 2, &[9; 6], &pal, None, None, None).is_err());
         assert!(encode_indexed(3, 3, &idx, &pal, None, None, None).is_err());
+    }
+
+    #[test]
+    fn png8_preserves_the_profile_and_palette_metadata() {
+        let pal = [[16, 32, 48], [64, 80, 96]];
+        let idx = [0, 1];
+        let dpi = Some((144.0, 72.0));
+        let profile = b"synthetic palette profile\0\x80";
+        let write = |icc| encode_indexed_with_icc((2, 1), &idx, &pal, Some(1), dpi, None, icc).unwrap();
+        assert_eq!(write(None), encode_indexed(2, 1, &idx, &pal, Some(1), dpi, None).unwrap());
+
+        let bytes = write(Some(profile.as_slice()));
+        let reader = png::Decoder::new(Cursor::new(&bytes)).read_info().unwrap();
+        assert_eq!(reader.info().icc_profile.as_deref(), Some(profile.as_slice()));
+        assert_eq!(palette(&bytes).unwrap(), Some(PngPalette { colors: pal.to_vec(), transparent: Some(1) }));
+        let dims = reader.info().pixel_dims.unwrap();
+        assert_eq!(dims.unit, png::Unit::Meter);
+        assert_eq!(Some((dpi_of_ppm(dims.xppu), dpi_of_ppm(dims.yppu))), dpi);
     }
 
     fn png(color: png::ColorType, trns: Option<&[u8]>) -> Vec<u8> {

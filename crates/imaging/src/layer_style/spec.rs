@@ -49,6 +49,13 @@ pub enum FieldKind {
     Blend,
     /// A select over `options`; the first is the fallback for a missing value.
     Choice(Cow<'static, [ChoiceOption]>),
+    /// Radio buttons over `options`, side by side in one row; the first is the fallback for a
+    /// missing value. Stored as `Choice` is.
+    Radio(Cow<'static, [ChoiceOption]>),
+    /// The title of a group: the rows under it, up to the next `Group` row, sit in a section with
+    /// this row's label as its title. It holds no value; its key names the title for the dialog's
+    /// words (`"structure"`).
+    Group,
     /// Gradient Overlay's Method: Smooth, Perceptual, Linear, Classic, and Custom first while the
     /// stored value names none of them (an imported curve kept until the user picks).
     GradientMethod,
@@ -56,15 +63,31 @@ pub enum FieldKind {
     Gradient,
     #[allow(missing_docs)]
     Check,
-    /// An angle dial and a degree field, both over `min..=max` (−360..=360 where Photoshop takes
-    /// up to a turn either way, else −180..=180). The field holds a typed value to that range and
-    /// passes it on as typed, so a host that keeps angles in −180..=180 wraps it when it applies
-    /// the style. With the effect's `useGlobalLight` on, it edits the shared light angle.
-    Angle {
+    /// An angle dial and field, −180..=180°. With the effect's `useGlobalLight` on, it edits the
+    /// shared light angle.
+    Angle,
+    /// An angle dial beside a degree field that takes `min..=max`, for an angle the reference
+    /// application lets a user type past half a turn (Pattern Overlay: −360..=360). The dial keeps
+    /// one turn, −180..=180; a value committed as a full turn either way, ±360°, is stored as 0,
+    /// the same direction. A range with a bound that is not finite, or `min` above `max`, gives
+    /// −180..=180. With the effect's `useGlobalLight` on, it edits the shared light angle. Built
+    /// with [`FieldKind::angle_range`], so the variant can gain fields without a break.
+    #[non_exhaustive]
+    AngleRange {
         /// The lowest value the field takes, in degrees.
         min: f64,
         /// The highest value the field takes, in degrees.
         max: f64,
+    },
+    /// Gradient Overlay's Angle: the [`AngleRange`](Self::AngleRange) dial and field over −360..=360, the range the
+    /// reference application's field takes (photocraft#14913), with a Reset Alignment button right of the field, on the
+    /// same row and always enabled. As with `AngleRange`, the dial keeps −180..=180 and a value committed as a full
+    /// turn either way is stored as 0. A click sets the point parameter `offset` back to (0, 0) in one edit and leaves
+    /// every other value as it is; with the point already there it makes no edit.
+    GradientAngle {
+        /// The key of the point parameter the button centres: Gradient Overlay's `offset`, which the drag on the image
+        /// moves.
+        offset: Cow<'static, str>,
     },
     /// A pattern from the host's pattern list; the first entry when the value is empty.
     Pattern,
@@ -74,6 +97,9 @@ pub enum FieldKind {
         #[allow(missing_docs)]
         anti_alias: Option<Cow<'static, str>>,
     },
+    /// A group title, not a parameter: the rows after it, up to the next heading, form a group
+    /// the page titles with the row's label. `key` only names the group.
+    Heading,
 }
 
 /// One row of an effect page.
@@ -89,6 +115,20 @@ pub struct EffectField {
     pub kind: FieldKind,
 }
 
+/// A rule that shows a row only while another parameter holds one of some values: a Stroke's
+/// gradient rows only while its Fill Type is Gradient. Rules are added with
+/// [`EffectSpec::show_when`].
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ShowWhen {
+    /// The key of the row the rule shows or hides.
+    pub field: Cow<'static, str>,
+    /// The parameter the rule reads (`"fillType"`).
+    pub key: Cow<'static, str>,
+    /// The values of `key` that show the row.
+    pub values: Vec<StyleValue>,
+}
+
 /// An effect's page: its fields in order and its factory defaults. An app with effects of its
 /// own builds its specs by hand; Photoshop's ten come from [`EffectSpec::photoshop`].
 #[derive(Clone, Debug, PartialEq)]
@@ -102,6 +142,14 @@ pub struct EffectSpec {
     pub fields: Vec<EffectField>,
     /// The values a new instance starts from.
     pub defaults: StyleParams,
+    /// Rows shown only for some values of another parameter; a row without a rule always shows.
+    /// The page reads them on every pass, so a row appears or goes as soon as the value changes.
+    pub show_when: Vec<ShowWhen>,
+    /// The most instances the dialog adds to a layer: at this count every `+` of the kind is
+    /// greyed and [`LayerStyleDraft::try_add_instance`](super::LayerStyleDraft::try_add_instance)
+    /// adds none. `None` sets no limit. A style that already holds more keeps them all; only adding
+    /// stops.
+    pub max_instances: Option<usize>,
 }
 
 impl EffectSpec {
@@ -121,36 +169,46 @@ impl EffectSpec {
     }
 
     /// Photoshop's table and factory defaults for `kind`, as PhotoCraft has them. Keys and labels,
-    /// ranges in the field's unit (Slider min..max unit). An angle field takes −180..=180° unless
-    /// its entry says otherwise:
+    /// ranges in the field's unit (Slider min..max unit):
     ///
     /// - Drop Shadow: blend Blend Mode; color Color; opacity Opacity 0..100 %; angle Angle
-    ///   −360..360 °; useGlobalLight Use Global Light; distance Distance 0..300 px; spread
-    ///   Spread 0..100 %; size Size 0..250 px; contour Contour (anti-alias key `antiAlias`); noise
-    ///   Noise 0..100 %; knocksOut Layer Knocks Out Drop Shadow. Defaults: Multiply, #000000, 75, 120, true, 5, 0,
+    ///   −360..360 ° (`AngleRange`, a typed full turn stored as 0, photocraft#14893);
+    ///   useGlobalLight Use Global Light; distance Distance 0..300 px; spread Spread 0..100 %;
+    ///   size Size 0..250 px; contour Contour (anti-alias key `antiAlias`); noise Noise 0..100 %;
+    ///   knocksOut Layer Knocks Out Drop Shadow. Defaults: Multiply, #000000, 75, 120, true, 5, 0,
     ///   5, Linear, antiAlias false, 0, true.
-    /// - Inner Shadow: as Drop Shadow with choke Choke 0..100 % in place of Spread and no
-    ///   knocksOut. Defaults: Multiply, #000000, 75, 120, true, 5, choke 0, 5, Linear, false, 0.
+    /// - Inner Shadow: as Drop Shadow (angle −360..360 °, photocraft#14940) with choke Choke
+    ///   0..100 % in place of Spread and no knocksOut, under two group titles: structure Structure
+    ///   (Blend Mode to Size) and quality Quality (Contour and Noise), photocraft#15895. Defaults:
+    ///   Multiply, #000000, 75, 120, true, 5, choke 0, 5, Linear, false, 0, and `localAngle` 90, the
+    ///   angle a new instance shows once Use Global Light is off.
     /// - Outer Glow (Technique before Spread and Range after Contour, Photoshop's order, #6698;
-    ///   Noise right under Opacity, photocraft#14944): blend; opacity 0..100 %; noise 0..100 %;
-    ///   color; technique Technique (softer Softer, precise Precise); spread 0..100 %; size
-    ///   0..250 px; contour; range Range 1..100 %. Defaults: Screen, 75, noise 0, #ffffbe, softer,
+    ///   Noise right under Opacity and the three group headings, photocraft#14944): heading
+    ///   structure Structure; blend; opacity 0..100 %; noise 0..100 %; color; heading elements
+    ///   Elements; technique Technique (softer Softer, precise Precise); spread 0..100 %; size
+    ///   0..250 px; heading quality Quality; contour; range Range 1..100 %. Defaults: Screen, 75, noise 0, #ffffbe, softer,
     ///   0, 5, Linear, false, range 50.
-    /// - Inner Glow (Noise right under Opacity, photocraft#14917): blend; opacity; noise 0..100 %;
-    ///   color; technique; source Source (edge Edge, center Center); choke 0..100 %; size 0..250
-    ///   px; contour; range 1..100 %. Defaults: Screen, 75, noise 0, #ffffbe, softer, edge, 0, 5,
+    /// - Inner Glow (Noise right under Opacity, in Photoshop's three groups, photocraft#14917):
+    ///   structure Structure (Group); blend; opacity; noise 0..100 %; color; elements Elements
+    ///   (Group); technique; source Source (Radio: center Center, edge Edge); choke 0..100 %; size
+    ///   0..250 px; quality Quality (Group); contour; range 1..100 %. Defaults: Screen, 75, noise 0, #ffffbe, softer, edge, 0, 5,
     ///   Linear, false, 50.
     /// - Stroke: size Size 1..250 px; position Position (outside Outside, inside Inside, center
     ///   Center); blend; opacity 0..100 %; overprint Overprint; color. Defaults: 1, inside,
     ///   Normal, 100, false, #000000.
     /// - Color Overlay: blend; color; opacity 0..100 %. Defaults: Normal, #ff0000, 100.
-    /// - Gradient Overlay: blend; opacity; stops Gradient (Gradient); reverse Reverse; style
+    /// - Gradient Overlay (every row under one group heading, photocraft#16710): heading gradient
+    ///   Gradient; blend; opacity; stops Gradient (Gradient); reverse Reverse; style
     ///   Style (linear Linear, radial Radial, angle Angle, reflected Reflected, diamond Diamond);
-    ///   angle −360..360 °; scale Scale 10..150 %; method Method (GradientMethod). Defaults:
-    ///   Normal, 100, black to white, false, linear, 90, 100, custom, and `offset` (0, 0), a point
-    ///   with no field that the drag on the image moves.
-    /// - Pattern Overlay: blend; opacity; pattern Pattern; angle; scale Scale 1..1000 %; link Link
-    ///   with Layer. Defaults: Normal, 100, "", 0, 100, true.
+    ///   angle Angle −360..360 ° (GradientAngle, a typed full turn stored as 0, photocraft#14913,
+    ///   with Reset Alignment of `offset`); scale Scale 10..150 %; method Method (GradientMethod).
+    ///   Defaults: Normal, 100, black to white, false, linear, 90, 100, smooth, and `offset` (0, 0),
+    ///   a point with no field of its own that the drag on the image moves and Reset Alignment puts
+    ///   back.
+    /// - Pattern Overlay: blend; opacity; pattern Pattern; angle Angle −360..360 ° (`AngleRange`,
+    ///   a typed full turn stored as 0, photocraft#14973); scale Scale 1..1000 %; link Link with
+    ///   Layer. Defaults: Normal, 100, "", 0, 100, true. `phaseX` and `phaseY` are two numbers
+    ///   with no field that the drag on the image moves; each counts as 0 when missing.
     /// - Bevel & Emboss: style Style (outer Outer Bevel, inner Inner Bevel, emboss Emboss, pillow
     ///   Pillow Emboss, stroke Stroke Emboss); technique Technique (smooth Smooth, chiselHard Chisel Hard, chiselSoft
     ///   Chisel Soft); depth Depth 1..1000 %; direction Direction (up Up, down Down); size 0..250
@@ -164,6 +222,9 @@ impl EffectSpec {
     /// - Satin: blend; color; opacity; angle; distance Distance 0..250 px; size 0..250 px;
     ///   contour; invert Invert. Defaults: Multiply, #000000, 50, 19, 11, 14, Linear, antiAlias
     ///   true, invert true.
+    ///
+    /// Drop Shadow and Stroke have `max_instances` 10, as the reference dialog adds no eleventh
+    /// of either; the other kinds have none.
     ///
     /// The defaults name blend modes by Photoshop's English names (`"Multiply"`, `"Screen"`,
     /// `"Normal"`), as PhotoCraft's engine stores them; a host whose `BlendChoice` keys differ
@@ -183,7 +244,7 @@ impl EffectSpec {
                     field("blend", "Blend Mode", FieldKind::Blend),
                     field("color", "Color", FieldKind::Color),
                     field("opacity", "Opacity", percent()),
-                    field("angle", "Angle", turn_either_way()),
+                    field("angle", "Angle", FieldKind::angle_range(-360.0, 360.0)),
                     field("useGlobalLight", "Use Global Light", FieldKind::Check),
                     field("distance", "Distance", slider(0.0, 300.0, Pixels)),
                     field("spread", "Spread", percent()),
@@ -210,14 +271,16 @@ impl EffectSpec {
             EffectKind::InnerShadow => (
                 "Inner Shadow",
                 vec![
+                    field("structure", "Structure", FieldKind::Heading),
                     field("blend", "Blend Mode", FieldKind::Blend),
                     field("color", "Color", FieldKind::Color),
                     field("opacity", "Opacity", percent()),
-                    field("angle", "Angle", turn_either_way()),
+                    field("angle", "Angle", FieldKind::angle_range(-360.0, 360.0)),
                     field("useGlobalLight", "Use Global Light", FieldKind::Check),
                     field("distance", "Distance", slider(0.0, 300.0, Pixels)),
                     field("choke", "Choke", percent()),
                     field("size", "Size", slider(0.0, 250.0, Pixels)),
+                    field("quality", "Quality", FieldKind::Heading),
                     field("contour", "Contour", contour("antiAlias")),
                     field("noise", "Noise", percent()),
                 ],
@@ -226,6 +289,7 @@ impl EffectSpec {
                     ("color", hex("#000000")),
                     ("opacity", num(75.0)),
                     ("angle", num(120.0)),
+                    ("localAngle", num(90.0)),
                     ("useGlobalLight", StyleValue::Bool(true)),
                     ("distance", num(5.0)),
                     ("choke", num(0.0)),
@@ -238,13 +302,16 @@ impl EffectSpec {
             EffectKind::OuterGlow => (
                 "Outer Glow",
                 vec![
+                    field("structure", "Structure", FieldKind::Heading),
                     field("blend", "Blend Mode", FieldKind::Blend),
                     field("opacity", "Opacity", percent()),
                     field("noise", "Noise", percent()),
                     field("color", "Color", FieldKind::Color),
+                    field("elements", "Elements", FieldKind::Heading),
                     field("technique", "Technique", glow_technique()),
                     field("spread", "Spread", percent()),
                     field("size", "Size", slider(0.0, 250.0, Pixels)),
+                    field("quality", "Quality", FieldKind::Heading),
                     field("contour", "Contour", contour("antiAlias")),
                     field("range", "Range", slider(1.0, 100.0, Percent)),
                 ],
@@ -264,14 +331,17 @@ impl EffectSpec {
             EffectKind::InnerGlow => (
                 "Inner Glow",
                 vec![
+                    field("structure", "Structure", FieldKind::Group),
                     field("blend", "Blend Mode", FieldKind::Blend),
                     field("opacity", "Opacity", percent()),
                     field("noise", "Noise", percent()),
                     field("color", "Color", FieldKind::Color),
+                    field("elements", "Elements", FieldKind::Group),
                     field("technique", "Technique", glow_technique()),
-                    field("source", "Source", choice(&[("edge", "Edge"), ("center", "Center")])),
+                    field("source", "Source", radio(&[("center", "Center"), ("edge", "Edge")])),
                     field("choke", "Choke", percent()),
                     field("size", "Size", slider(0.0, 250.0, Pixels)),
+                    field("quality", "Quality", FieldKind::Group),
                     field("contour", "Contour", contour("antiAlias")),
                     field("range", "Range", slider(1.0, 100.0, Percent)),
                 ],
@@ -320,6 +390,7 @@ impl EffectSpec {
             EffectKind::GradientOverlay => (
                 "Gradient Overlay",
                 vec![
+                    field("gradient", "Gradient", FieldKind::Heading),
                     field("blend", "Blend Mode", FieldKind::Blend),
                     field("opacity", "Opacity", percent()),
                     field("stops", "Gradient", FieldKind::Gradient),
@@ -329,7 +400,7 @@ impl EffectSpec {
                         "Style",
                         choice(&[("linear", "Linear"), ("radial", "Radial"), ("angle", "Angle"), ("reflected", "Reflected"), ("diamond", "Diamond")]),
                     ),
-                    field("angle", "Angle", turn_either_way()),
+                    field("angle", "Angle", FieldKind::GradientAngle { offset: Cow::Borrowed("offset") }),
                     field("scale", "Scale", slider(10.0, 150.0, Percent)),
                     field("method", "Method", FieldKind::GradientMethod),
                 ],
@@ -342,7 +413,7 @@ impl EffectSpec {
                     ("style", text("linear")),
                     ("angle", num(90.0)),
                     ("scale", num(100.0)),
-                    ("method", text("custom")),
+                    ("method", text("smooth")),
                 ],
             ),
             EffectKind::PatternOverlay => (
@@ -351,7 +422,7 @@ impl EffectSpec {
                     field("blend", "Blend Mode", FieldKind::Blend),
                     field("opacity", "Opacity", percent()),
                     field("pattern", "Pattern", FieldKind::Pattern),
-                    field("angle", "Angle", one_turn()),
+                    field("angle", "Angle", FieldKind::angle_range(-360.0, 360.0)),
                     field("scale", "Scale", slider(1.0, 1000.0, Percent)),
                     field("link", "Link with Layer", FieldKind::Check),
                 ],
@@ -383,7 +454,7 @@ impl EffectSpec {
                     field("direction", "Direction", choice(&[("up", "Up"), ("down", "Down")])),
                     field("size", "Size", slider(0.0, 250.0, Pixels)),
                     field("soften", "Soften", slider(0.0, 16.0, Pixels)),
-                    field("angle", "Angle", one_turn()),
+                    field("angle", "Angle", FieldKind::Angle),
                     field("useGlobalLight", "Use Global Light", FieldKind::Check),
                     field("altitude", "Altitude", slider(0.0, 90.0, Degrees)),
                     field("glossContour", "Gloss Contour", contour("glossAntiAlias")),
@@ -427,7 +498,7 @@ impl EffectSpec {
                     field("blend", "Blend Mode", FieldKind::Blend),
                     field("color", "Color", FieldKind::Color),
                     field("opacity", "Opacity", percent()),
-                    field("angle", "Angle", one_turn()),
+                    field("angle", "Angle", FieldKind::Angle),
                     field("distance", "Distance", slider(0.0, 250.0, Pixels)),
                     field("size", "Size", slider(0.0, 250.0, Pixels)),
                     field("contour", "Contour", contour("antiAlias")),
@@ -447,12 +518,53 @@ impl EffectSpec {
             ),
         };
         let defaults = StyleParams(defaults.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
-        EffectSpec { kind, label: Cow::Borrowed(label), fields, defaults }
+        // The reference dialog adds at most ten Drop Shadows (photocraft#14891) and ten Strokes (photocraft#15004).
+        let max_instances = matches!(kind, EffectKind::DropShadow | EffectKind::Stroke).then_some(10);
+        EffectSpec { kind, label: Cow::Borrowed(label), fields, defaults, show_when: Vec::new(), max_instances }
     }
 
     /// The field with `key`.
     pub fn field(&self, key: &str) -> Option<&EffectField> {
         self.fields.iter().find(|f| f.key == key)
+    }
+
+    /// The spec with the row `field` shown only while parameter `key` holds one of `values`. Several
+    /// rules for one row must all hold.
+    pub fn show_when(mut self, field: impl Into<Cow<'static, str>>, key: impl Into<Cow<'static, str>>, values: Vec<StyleValue>) -> Self {
+        self.show_when.push(ShowWhen { field: field.into(), key: key.into(), values });
+        self
+    }
+
+    /// Whether the row `field` shows for an instance with `params`: every rule for it holds. A rule
+    /// reads the instance's value, else the default, else the value the page shows for a missing
+    /// one (a Choice row's first option, an unchecked Check, a Slider's minimum). A Pattern row with
+    /// no value and no default never matches: what it shows depends on the host's patterns.
+    pub fn shows(&self, field: &str, params: &StyleParams) -> bool {
+        self.show_when.iter().filter(|rule| rule.field == field).all(|rule| {
+            let value = params.get(&rule.key).or_else(|| self.defaults.get(&rule.key)).cloned().or_else(|| self.missing_value(&rule.key));
+            value.is_some_and(|value| rule.values.contains(&value))
+        })
+    }
+
+    /// The value the page shows for `key` when neither the instance nor the defaults hold one.
+    fn missing_value(&self, key: &str) -> Option<StyleValue> {
+        let Some(field) = self.field(key) else {
+            // A contour's Anti-aliased key has no row of its own; its check shows unchecked.
+            let anti_alias = |f: &EffectField| matches!(&f.kind, FieldKind::Contour { anti_alias: Some(k) } if k == key);
+            return self.fields.iter().any(anti_alias).then_some(StyleValue::Bool(false));
+        };
+        match &field.kind {
+            FieldKind::Slider { min, .. } => Some(num(*min)),
+            FieldKind::Angle | FieldKind::AngleRange { .. } | FieldKind::GradientAngle { .. } => Some(num(0.0)),
+            FieldKind::Check => Some(StyleValue::Bool(false)),
+            FieldKind::Color => Some(StyleValue::Color(Srgba::BLACK)),
+            FieldKind::Blend => Some(text("Normal")),
+            FieldKind::Choice(options) | FieldKind::Radio(options) => options.first().map(|first| text(&first.value)),
+            FieldKind::GradientMethod => Some(text("custom")),
+            FieldKind::Gradient => Some(StyleValue::Gradient(craft_color_ui::gradient::GradientStops::default())),
+            FieldKind::Contour { .. } => Some(linear()),
+            FieldKind::Pattern | FieldKind::Group | FieldKind::Heading => None,
+        }
     }
 }
 
@@ -460,23 +572,27 @@ fn field(key: &'static str, label: &'static str, kind: FieldKind) -> EffectField
     EffectField { key: Cow::Borrowed(key), label: Cow::Borrowed(label), kind }
 }
 
-/// An angle field that takes half a turn either way, −180..=180°; the dial gives the same range.
-fn one_turn() -> FieldKind {
-    FieldKind::Angle { min: -180.0, max: 180.0 }
-}
-
-/// An angle field that takes up to a turn either way, −360..=360°; the dial gives the same range.
-fn turn_either_way() -> FieldKind {
-    FieldKind::Angle { min: -360.0, max: 360.0 }
+impl FieldKind {
+    /// A [`FieldKind::AngleRange`] whose degree field takes `min..=max`.
+    pub fn angle_range(min: f64, max: f64) -> Self {
+        FieldKind::AngleRange { min, max }
+    }
 }
 
 fn slider(min: f64, max: f64, unit: FieldUnit) -> FieldKind {
     FieldKind::Slider { min, max, unit }
 }
 
-fn choice(options: &[(&'static str, &'static str)]) -> FieldKind {
-    let options = options.iter().map(|&(value, label)| ChoiceOption { value: Cow::Borrowed(value), label: Cow::Borrowed(label) }).collect();
-    FieldKind::Choice(Cow::Owned(options))
+fn options(options: &[(&'static str, &'static str)]) -> Cow<'static, [ChoiceOption]> {
+    Cow::Owned(options.iter().map(|&(value, label)| ChoiceOption { value: Cow::Borrowed(value), label: Cow::Borrowed(label) }).collect())
+}
+
+fn choice(entries: &[(&'static str, &'static str)]) -> FieldKind {
+    FieldKind::Choice(options(entries))
+}
+
+fn radio(entries: &[(&'static str, &'static str)]) -> FieldKind {
+    FieldKind::Radio(options(entries))
 }
 
 fn num(n: f64) -> StyleValue {

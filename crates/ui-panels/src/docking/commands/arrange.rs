@@ -1,7 +1,7 @@
 //! The Window › Arrange commands and how they place the document windows.
 
 use crate::runtime::commands::CommandState;
-use craft_behavior::dock::{Arrangement, DocumentWindows};
+use craft_behavior::dock::{Arrangement, DocumentWindows, arrange_rects};
 use craft_behavior::placement::cascade_rects;
 use egui::{Rect, Vec2};
 use std::hash::Hash;
@@ -44,7 +44,8 @@ pub enum ArrangeCommands {
     /// Floating windows stepped from the top left.
     #[command(label = "Cascade")]
     Cascade,
-    /// Every document in an even grid of split panes, floating windows docked first.
+    /// Every document in an even grid of split panes, filled column by column, floating windows docked first; while nothing
+    /// is docked and two or more floating windows each hold one document, the windows stay floating, one per cell.
     #[command(label = "Tile")]
     Tile,
     /// The active document into a floating window.
@@ -141,12 +142,13 @@ pub struct ArrangeSpace<D> {
     /// The active document.
     pub active: Option<D>,
     consolidate_in_pane_order: bool,
+    n_up_in_pane_order: bool,
 }
 
 impl<D> ArrangeSpace<D> {
     /// The document area `area`, new windows of `size` stepped by `step`, and the `active` document.
     pub fn new(area: Rect, size: Vec2, step: f32, active: Option<D>) -> Self {
-        ArrangeSpace { area, size, step, active, consolidate_in_pane_order: false }
+        ArrangeSpace { area, size, step, active, consolidate_in_pane_order: false, n_up_in_pane_order: false }
     }
 
     /// Consolidate All to Tabs joins the active pane first, then the remaining panes. The host
@@ -155,6 +157,14 @@ impl<D> ArrangeSpace<D> {
     #[must_use]
     pub fn consolidate_in_pane_order(mut self) -> Self {
         self.consolidate_in_pane_order = true;
+        self
+    }
+
+    /// Keep existing panes when changing an n-up layout and split or join only what is needed.
+    /// The host supplies floating panes in back-to-front order.
+    #[must_use]
+    pub fn n_up_in_pane_order(mut self) -> Self {
+        self.n_up_in_pane_order = true;
         self
     }
 }
@@ -184,6 +194,7 @@ pub fn arrange<D: Clone + Eq + Hash>(windows: &mut DocumentWindows<D>, command: 
     let ArrangeSpace { area, size, step, active, .. } = space;
     let next_slot = |windows: &DocumentWindows<D>| cascade_rects(*area, *size, windows.floating.len() + 1, *step).pop();
     match arrangement {
+        Arrangement::Tile if tile_floating(windows, *area, active.as_ref()) => {}
         Arrangement::TileAllVertically | Arrangement::TileAllHorizontally | Arrangement::Tile => {
             windows.consolidate(active.as_ref());
             let documents = windows.docked.first().map_or(0, |group| group.documents.len());
@@ -197,8 +208,16 @@ pub fn arrange<D: Clone + Eq + Hash>(windows: &mut DocumentWindows<D>, command: 
         | Arrangement::ThreeUpStacked
         | Arrangement::FourUp
         | Arrangement::SixUp => {
-            windows.consolidate(active.as_ref());
-            windows.split_into(arrangement.group_count(0).unwrap_or(0));
+            // From one tab strip the active document's pane keeps the rest and each other pane takes one document from
+            // the end. With the host's opt-in, panes split up already keep their order and only what the layout needs
+            // is joined or split; otherwise (and for the start states the opt-in does not cover) the documents are
+            // joined and cut into even runs.
+            if !windows.split_out_from_end(arrangement, active.as_ref())
+                && !(space.n_up_in_pane_order && windows.split_into_in_pane_order(arrangement, active.as_ref()))
+            {
+                windows.consolidate(active.as_ref());
+                windows.split_into(arrangement.group_count(0).unwrap_or(0));
+            }
             windows.arrangement = Some(arrangement);
         }
         Arrangement::ConsolidateAllToTabs if space.consolidate_in_pane_order => windows.consolidate_in_pane_order(active.as_ref()),
@@ -227,4 +246,28 @@ pub fn arrange<D: Clone + Eq + Hash>(windows: &mut DocumentWindows<D>, command: 
         _ => {}
     }
     Arranged::Windows
+}
+
+/// Tile while every document is alone in its own floating window (two or more windows): the windows stay floating and
+/// each takes one of Tile's cells over the document area, in the order of `floating` except the window of the `active`
+/// document, which takes the last cell (bottom right with six), and any earlier arrangement ends. `false`, changing
+/// nothing, while a document is docked, a floating window holds tabs, or there are fewer than two windows: Tile then
+/// docks them as before.
+fn tile_floating<D: Eq>(windows: &mut DocumentWindows<D>, area: Rect, active: Option<&D>) -> bool {
+    if windows.docked.iter().any(|group| !group.documents.is_empty()) || windows.floating.iter().any(|(group, _)| group.documents.len() != 1) {
+        return false;
+    }
+    let Some(mut cells) = arrange_rects(Arrangement::Tile, area, windows.floating.len()) else { return false };
+    if let Some(at) = active.and_then(|document| windows.floating.iter().position(|(group, _)| group.documents.contains(document))) {
+        let last = cells.pop();
+        if let Some(last) = last {
+            cells.insert(at, last);
+        }
+    }
+    for ((_, rect), cell) in windows.floating.iter_mut().zip(cells) {
+        *rect = cell;
+    }
+    // Ends any n-up arrangement, as floating a document does: the document area shows no split.
+    windows.arrangement = None;
+    true
 }

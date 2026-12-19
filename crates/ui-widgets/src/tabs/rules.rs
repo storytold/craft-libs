@@ -16,14 +16,29 @@ pub enum DocumentTabLook {
     /// prefix), stand the inline gap apart, and a modified tab shows the marker dot in place of the `*`.
     Shrinking,
     /// VectorCraft's tabs: whole titles as [`Whole`](Self::Whole), the title and its `*` in the label's semibold face,
-    /// or in the tab-title family's condensed face (`craft_theme::TypeRole::TabTitle`) where the app's font stack has it.
-    /// The selected tab carries an accent bar along its top edge, and an inactive tab under the pointer takes the hover
+    /// or in the tab-title family's condensed face (`craft_theme::TypeRole::TabTitle`) where the app's font stack has it
+    /// and the app's [`TabTitleWidth`] is `Condensed`. The selected tab carries an accent bar along its top edge, and an inactive tab under the pointer takes the hover
     /// fill rather than the selected tab's.
     Semibold,
     /// FilmCraft's tabs: whole titles as [`Whole`](Self::Whole), on the strip's own surface with no fill and no
     /// divider, the shown tab's label in the text colour and underlined, a tab under the pointer in the text colour,
     /// as a panel tab in [`PanelTabLook::Underline`] is.
     Underline,
+}
+
+/// The face of a standard-size document tab's title under [`DocumentTabLook::Semibold`] app-wide. An app sets it at its
+/// root (`RootEnv::values`), for example from a user preference; the tabs read it from the env. Large tabs, whose titles
+/// are in the body type, and the other looks are unaffected.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum TabTitleWidth {
+    /// The tab-title family's condensed face (`craft_theme::TypeRole::TabTitle`) where the app's font stack has it.
+    #[default]
+    Condensed,
+    /// The label's semibold face at the label's size (`craft_theme::TypeRole::Label`), as where the stack has no
+    /// tab-title family.
+    Regular,
 }
 
 /// The kind of tab that shows a dialog's row of categories app-wide (a tabbed form dialog's pages). An app sets it
@@ -326,6 +341,13 @@ impl TabKind {
     /// Whether closable tabs show a close button on the tab: document and panel tabs.
     pub fn shows_close(self) -> bool {
         matches!(self, Self::Document | Self::Panel)
+    }
+
+    /// Whether a tab's close button gives way before the first letters of its title (panel tabs): the least a tab
+    /// takes is its letters without the button, and it shows the button only when its rect holds both. A tab without
+    /// it still closes on a middle click and from the panel menu.
+    pub fn close_gives_way(self) -> bool {
+        self == Self::Panel
     }
 
     /// Whether tabs draw only their label, with no surface, indicator or strip fill: text and ribbon tabs.
