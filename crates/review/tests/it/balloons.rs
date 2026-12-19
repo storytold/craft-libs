@@ -1,6 +1,6 @@
 //! The comment balloons: stacking, floating, selecting and replying, the buttons of the selected card, and long bodies.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use craft_pages::ui::PlacedPage;
@@ -53,6 +53,9 @@ struct Shown {
     state: Rc<RefCell<CommentsPanelState>>,
     edits: Rc<RefCell<Vec<CommentEdit>>>,
     cards: Rc<RefCell<Vec<(ThreadId, Rect)>>>,
+    /// A layer over the balloons that takes the pointer in this rect, once set, and the clicks it took.
+    cover: Rc<Cell<Option<Rect>>>,
+    covered_clicks: Rc<Cell<usize>>,
 }
 
 impl Shown {
@@ -72,7 +75,9 @@ impl Shown {
         let state = Rc::new(RefCell::new(state));
         let edits = Rc::new(RefCell::new(Vec::new()));
         let cards = Rc::new(RefCell::new(Vec::new()));
+        let (cover, covered_clicks) = (Rc::new(Cell::new(None::<Rect>)), Rc::new(Cell::new(0)));
         let (shown_state, shown_edits, shown_cards) = (state.clone(), edits.clone(), cards.clone());
+        let (shown_cover, shown_covered_clicks) = (cover.clone(), covered_clicks.clone());
         let pages = [page()];
         let mut fixture = Fixture::new(move |ui| {
             let items: Vec<BalloonItem<'_>> = threads.iter().map(|(thread, y)| BalloonItem::thread(thread, 0, Pos2::new(30.0, *y))).collect();
@@ -80,9 +85,15 @@ impl Shown {
             let out = CommentBalloons::new("Comments", &pages, &items, &mut state).place(place).now(Some(3_600)).read_only(read_only).show(ui);
             shown_edits.borrow_mut().extend(out.edits);
             *shown_cards.borrow_mut() = out.cards;
+            if let Some(rect) = shown_cover.get() {
+                egui::Area::new(egui::Id::unique("cover")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ui.ctx(), |ui| {
+                    let response = ui.allocate_rect(rect, egui::Sense::click());
+                    shown_covered_clicks.set(shown_covered_clicks.get() + usize::from(response.clicked()));
+                });
+            }
         });
         fixture.room(room).direction(direction).settle();
-        Shown { fixture, state, edits, cards }
+        Shown { fixture, state, edits, cards, cover, covered_clicks }
     }
 
     fn card(&self, id: u64) -> Rect {
@@ -469,4 +480,18 @@ fn a_click_on_a_cards_text_selects_it_and_a_double_click_edits_it() {
         shown.fixture.click_at(body.center()).click_at(body.center()).settle();
         assert_eq!(shown.state.borrow().editing, None, "read-only {read_only}: no editor opens");
     }
+}
+
+/// A double click that a layer over a card takes opens no editor of the card beneath it, though it lands on the
+/// comment's text.
+#[trial]
+fn a_double_click_a_layer_over_a_card_takes_opens_no_editor() {
+    let text = "Check the figures in this table";
+    let mut shown = Shown::new(vec![(thread(1, text), 100.0)], selecting(1), BalloonPlace::Column, room(), Direction::Ltr);
+    let body = painted(&shown, text);
+    shown.cover.set(Some(body));
+    shown.fixture.settle();
+    shown.fixture.click_at(body.center()).click_at(body.center()).settle();
+    assert!(shown.covered_clicks.get() > 0, "the layer over the card took the clicks");
+    assert_eq!(shown.state.borrow().editing, None, "the card beneath the layer opens no editor");
 }

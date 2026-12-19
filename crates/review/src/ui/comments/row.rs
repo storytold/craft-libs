@@ -725,8 +725,6 @@ struct Paint<'a, 'b> {
     focus_edit: bool,
     /// The reply field's id once it is shown, for the Reply button to focus.
     reply_id: Option<egui::Id>,
-    /// A double click on the comment's text opens its editor: the card can be edited and its thread is open.
-    edits_on_double_click: bool,
     events: &'a mut Vec<CardEvent>,
 }
 
@@ -909,14 +907,6 @@ impl Sink for Paint<'_, '_> {
         let rect = self.place(Rect::from_min_size(at.min, vec2(at.width(), size.y)));
         // A cut text shows cut while the part declares it whole, so a selection and Copy reach all of it.
         self.ui.selectable_text(BODY.at(index as u64), rect, &run);
-        // A double click on the comment's text edits it, as a double click on a card of the panel does; the press
-        // before it selected the card.
-        let double = self.ctx.input(|input| {
-            input.pointer.button_double_clicked(egui::PointerButton::Primary) && input.pointer.interact_pos().is_some_and(|at| rect.contains(at))
-        });
-        if let (0, true, true, Some(thread)) = (index, double, self.edits_on_double_click, self.thread) {
-            self.events.push(CardEvent::Edit { thread, index, text: text.to_owned() });
-        }
         size
     }
 }
@@ -1110,7 +1100,6 @@ impl Component for CommentRow<'_> {
             focus_reply: self.focus_reply,
             focus_edit: self.focus_edit,
             reply_id: None,
-            edits_on_double_click: self.editable && self.thread.is_some_and(|thread| !thread.resolved),
             events: &mut events,
         };
         self.lay(st, rect.width(), &age, &mut sink);
@@ -1118,11 +1107,21 @@ impl Component for CommentRow<'_> {
     }
 
     /// A click on a message's text, which the text takes for its selection, is the card's click, so it still selects
-    /// the card.
-    fn finish(self, cx: Cx<'_, Self>) -> RowOut {
+    /// the card. A double click on the comment's text edits it, as a double click on a card of the panel does, when the
+    /// card can be edited and its thread is open: only a click the text itself took counts, so a press that a layer
+    /// over the card owns opens no editor.
+    fn finish(mut self, cx: Cx<'_, Self>) -> RowOut {
         let mut response = cx.response.clone();
         if self.bodies.iter().any(|&(index, _)| cx.selection_click(BODY.at(index as u64)).is_some()) {
             response.flags.insert(egui::response::Flags::CLICKED);
+        }
+        let comment = self.thread.filter(|thread| self.editable && !thread.resolved).and_then(|thread| Some((thread.id, thread.messages.first()?)));
+        if let Some((thread, message)) = comment
+            && self.bodies.iter().any(|&(index, _)| index == 0)
+            && cx.selection_click(BODY.at(0)).is_some()
+            && cx.ctx.input(|input| input.pointer.button_double_clicked(egui::PointerButton::Primary))
+        {
+            self.events.push(CardEvent::Edit { thread, index: 0, text: message.text.clone() });
         }
         RowOut { response, events: self.events }
     }
