@@ -7,7 +7,7 @@ both revisions, decoded by ffmpeg and by the Rust decoder, and compared sample f
 The options dict narrows what is generated, for example {'w': 17, 'h': 8, 'sig': b'BIKi'},
 {'planes': [7, 8, 9]}, {'frames': 4, 'new16': 1, 'cover': 1}; see the opt.get calls. It is read
 as a Python literal, and anything else is an error. 'maxchunk' is the most values in one chunk
-of more than one block row: a number for every kind, or a dict such as {'bt': 40, 'col': 900} for
+of more than one block row: a whole number for every kind, or a dict such as {'bt': 40, 'col': 900} for
 the kinds it names. Use 'new16' with 'cover' so every block is drawn: where a 16x16 entry steps over blocks nothing
 drew, ffmpeg shows whatever its recycled buffer held, which differs from run to run of content. Cases that
 differ, or that a decoder doesn't finish, are kept in a new directory, made for the run in the one BINK_PROBE_CASES
@@ -358,7 +358,7 @@ def read_options(text):
         if isinstance(lim,dict) and not all(k in KINDS for k in lim):
             raise ValueError("'maxchunk' names a kind that is not one of "+', '.join(KINDS))
         if not all(type(v) is int and v>0 for v in (lim.values() if isinstance(lim,dict) else [lim])):
-            raise ValueError("'maxchunk' takes a positive number or a dict of them by kind")
+            raise ValueError("'maxchunk' takes a positive whole number or a dict of them by kind")
     return opt
 if __name__=='__main__':
     import json
