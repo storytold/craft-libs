@@ -211,8 +211,9 @@ pub(crate) fn render_named_check(command: &str, baseline: &Baseline, report: &Re
     }
     let code = check.exit_code();
     let verdict = if code == 0 { "ok" } else { "failed" };
-    let _ =
-        writeln!(out, "{command}: {verdict}: {} findings now, {} in the baseline, {} files rising", check.now, check.baseline, check.increases.len());
+    // A file can rise in more than one rule.
+    let rising = check.increases.iter().map(|i| &i.path).collect::<HashSet<_>>().len();
+    let _ = writeln!(out, "{command}: {verdict}: {} findings now, {} in the baseline, {rising} files rising", check.now, check.baseline);
     (out, code)
 }
 

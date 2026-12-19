@@ -14,12 +14,12 @@ use craft_design_lint::{
 
 /// Each rule, its fixture's name, and the lines it reports in the reject fixture.
 const RULES: [(&str, &str, &[usize]); 6] = [
-    (TEMP_PATH_TEXT, "temp-path-text.rs", &[15, 16, 26]),
-    (COMMITTED_TEXT, "committed-text.rs", &[14, 19, 25, 31, 36]),
-    (THREAD_JOBS, "thread-jobs.rs", &[4, 42, 50, 64]),
-    (CONTROL_CLICK, "control-click.rs", &[14, 25, 33, 41, 48]),
-    (NO_ASSERTION, "no-assertion.rs", &[8, 13, 22, 25, 30, 38, 43, 48, 57]),
-    (SLEEP, "sleep.rs", &[7, 13, 17, 22, 32, 33, 41]),
+    (TEMP_PATH_TEXT, "temp-path-text.rs", &[15, 16, 26, 35]),
+    (COMMITTED_TEXT, "committed-text.rs", &[14, 19, 25, 31, 37, 42]),
+    (THREAD_JOBS, "thread-jobs.rs", &[4, 42, 50, 64, 72]),
+    (CONTROL_CLICK, "control-click.rs", &[14, 25, 33, 41, 51, 58]),
+    (NO_ASSERTION, "no-assertion.rs", &[8, 13, 22, 25, 30, 38, 43, 48, 57, 63]),
+    (SLEEP, "sleep.rs", &[7, 13, 17, 22, 32, 33, 43, 52]),
 ];
 
 fn fixture(dir: &str, name: &str) -> String {
@@ -128,13 +128,24 @@ fn the_nearest_gitattributes_decides_whether_a_checkout_converts_a_file() {
         "    assert_eq!(include_str!(\"data/auto.txt\"), made());\n",
         "    assert_eq!(include_str!(\"../../../design/notes/fixed.md\"), made());\n",
         "    assert_eq!(include_str!(\"data/with space.txt\"), made());\n",
+        "    assert_eq!(include_str!(\"data/one.txt\"), made());\n",
+        "    assert_eq!(include_str!(\"data/one.tzt\"), made());\n",
+        "    assert_eq!(include_str!(\"data/v7.md\"), made());\n",
+        "    assert_eq!(include_str!(\"data/va.md\"), made());\n",
         "}\n"
     );
     let tree = Tree::new(
         "attributes",
         &[
             (".gitattributes", "# notes\ncrates/a/tests/data/fixed.txt text eol=lf\nauto.txt text eol=lf\ncrates/*/tests/**/*.csv -text\n"),
-            ("crates/a/tests/data/.gitattributes", "again.csv text=auto\nauto.txt text=auto\n\"with space.txt\" text eol=lf\n"),
+            (
+                "crates/a/tests/data/.gitattributes",
+                "again.csv text=auto\nauto.txt text=auto\n\"with space.txt\" text eol=lf\none.t[xy]t text eol=lf\nv[!a-f].md text eol=lf\n",
+            ),
+            ("crates/a/tests/data/one.txt", "a\nb\n"),
+            ("crates/a/tests/data/one.tzt", "a\nb\n"),
+            ("crates/a/tests/data/v7.md", "a\nb\n"),
+            ("crates/a/tests/data/va.md", "a\nb\n"),
             ("crates/a/tests/data/with space.txt", "a\nb\n"),
             ("crates/a/tests/data/auto.txt", "a\nb\n"),
             ("design/notes/.gitattributes", "*.md text eol=lf\n"),
@@ -149,7 +160,7 @@ fn the_nearest_gitattributes_decides_whether_a_checkout_converts_a_file() {
         ],
     );
     let found: Vec<_> = check_tests(&tree.0).unwrap().findings.iter().map(|f| (f.rule, f.line)).collect();
-    assert_eq!(found, [(COMMITTED_TEXT, 3), (COMMITTED_TEXT, 6)]);
+    assert_eq!(found, [3, 6, 13, 15].map(|line| (COMMITTED_TEXT, line)));
 }
 
 #[test]

@@ -40,5 +40,17 @@ fn clicks_that_are_primary_on_every_system() {
     fixture.hold(Modifiers::CTRL).key(Key::A, Modifiers::CTRL).hold(Modifiers::NONE).click(&row);
     first.hold(Modifiers::CTRL);
     second.click(&row);
+    match mode {
+        Mode::Plain => first.hold(Modifiers::NONE),
+        Mode::Shift => first.hold(Modifiers::SHIFT),
+    };
+    first.click(&row);
+    first.hold(Modifiers::CTRL);
+    if skipped() {
+        return;
+    } else {
+        first.hold(Modifiers::NONE);
+    }
+    first.click(&row);
     assert_eq!(selected(), 1);
 }

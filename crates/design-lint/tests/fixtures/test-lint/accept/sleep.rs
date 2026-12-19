@@ -18,6 +18,20 @@ fn unauthenticated_peers_beyond_the_cap_are_refused_at_once() {
         std::thread::sleep(Duration::from_millis(1));
         done = server.ready();
     }
+    'wait: for _ in 0..500 {
+        for peer in server.peers() {
+            if peer.ready() {
+                break 'wait;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    'outer: loop {
+        while if server.ready() { break 'outer } else { more() } {
+            step();
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
     let mut peers = 0;
     while peers != 2 {
         std::thread::sleep(Duration::from_millis(1));

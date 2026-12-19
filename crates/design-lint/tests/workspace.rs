@@ -25,7 +25,11 @@ fn time_bounds_without_options_also_runs_test_lint() {
     let root = std::env::temp_dir().join(format!("craft-design-lint-command-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("crates/a/tests")).unwrap();
-    std::fs::write(root.join("crates/a/tests/t.rs"), "#[test]\nfn t() {\n    let _ = made();\n}\n").unwrap();
+    std::fs::write(
+        root.join("crates/a/tests/t.rs"),
+        "#[test]\nfn t() {\n    let _ = made();\n}\n#[test]\nfn u() {\n    std::thread::sleep(WAIT);\n    made().unwrap();\n}\n",
+    )
+    .unwrap();
     let run = |args: &[&str]| {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_craft-design-lint")).args(args).current_dir(&root).output().unwrap();
         (out.status.code(), String::from_utf8(out.stdout).unwrap())
@@ -35,6 +39,7 @@ fn time_bounds_without_options_also_runs_test_lint() {
     for (code, text) in [&ci, &tests_only] {
         assert_eq!(*code, Some(1), "{text}");
         assert!(text.contains("t.rs:2:4: error[test/no-assertion]"), "{text}");
+        assert!(text.contains("test-lint: failed: 2 findings now, 0 in the baseline, 1 files rising"), "{text}");
     }
     assert!(ci.1.contains("time-bounds: ok"), "{}", ci.1);
     assert_eq!(bounds_only.0, Some(0), "{}", bounds_only.1);

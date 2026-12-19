@@ -32,6 +32,12 @@ fn the_table_has_unix_line_endings() {
 }
 
 #[test]
+fn the_table_ends_in_one_line_break() {
+    let text = include_str!("../../../docs/color-tokens.md");
+    assert_eq!(text, text.trim_end().to_owned() + "\n");
+}
+
+#[test]
 fn the_table_included_by_its_full_path_is_current() {
     assert_eq!(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/color-tokens.md")), color_token_table());
 }

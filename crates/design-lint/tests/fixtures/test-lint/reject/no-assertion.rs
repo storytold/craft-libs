@@ -58,4 +58,10 @@ mod tests {
         let _ = open("a.svg");
         Ok(())
     }
+
+    #[test]
+    fn a_qualified_ok_is_always_ok_too() -> Result<(), Error> {
+        let _ = open("a.svg");
+        std::result::Result::Ok(())
+    }
 }

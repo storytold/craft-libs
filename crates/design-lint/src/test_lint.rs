@@ -132,7 +132,10 @@ pub fn run_test_lint(args: &[String]) -> Result<ExitCode, Error> {
         return Ok(ExitCode::SUCCESS);
     }
     let path = baseline.clone().unwrap_or_else(|| root.join(TEST_LINT_BASELINE));
-    let counts = if baseline.is_some() || path.exists() { Baseline::load(&path)? } else { Baseline::default() };
+    let counts = match Baseline::load(&path) {
+        Err(Error::Io { source, .. }) if baseline.is_none() && source.kind() == std::io::ErrorKind::NotFound => Baseline::default(),
+        loaded => loaded?,
+    };
     let (text, code) = render_named_check("test-lint", &counts, &report, &path);
     print!("{text}");
     Ok(ExitCode::from(code))
@@ -308,7 +311,7 @@ impl FileScan {
 struct FileFacts {
     /// Struct fields whose type is a temporary folder of the `tempfile` crate.
     temp_fields: HashSet<String>,
-    /// The names in the file's imports from `tempfile`.
+    /// The names that the file's imports give `tempfile::TempDir` and `tempfile::tempdir`.
     from_tempfile: HashSet<String>,
     /// The names that the file's imports give `std::thread::sleep` and `std::thread`.
     sleeps: HashSet<String>,
@@ -346,17 +349,15 @@ impl FileFacts {
                 }
             }
             fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
-                let words = Words::of(item.tree.to_token_stream());
                 for (parent, name, local) in imports(&item.tree, "") {
                     match (parent.as_str(), name.as_str()) {
                         ("thread", "sleep") => _ = self.sleeps.insert(local),
                         ("thread", "*") => _ = self.sleeps.insert("sleep".to_owned()),
                         ("std", "thread") | ("thread", "self") => _ = self.threads.insert(local),
+                        ("tempfile", "TempDir" | "tempdir") => _ = self.from_tempfile.insert(local),
+                        ("tempfile", "*") => self.from_tempfile.extend(["TempDir".to_owned(), "tempdir".to_owned()]),
                         _ => {}
                     }
-                }
-                if words.has("tempfile") {
-                    self.from_tempfile.extend(words.idents);
                 }
             }
             fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
@@ -419,12 +420,21 @@ fn calls(block: &Block) -> Vec<Call> {
     struct Locals {
         bound: Vec<(String, (usize, usize))>,
         jobs: Vec<(String, (usize, usize))>,
+        /// Where a `.build()` is called on it without `.jobs(..)` in the same chain.
+        plain: Vec<(String, (usize, usize))>,
+        /// The chains already read from their outermost call.
+        seen: HashSet<(usize, usize)>,
+        /// The chains whose result is assigned to the local they start from.
+        reassigned: HashSet<(usize, usize)>,
     }
     impl Locals {
-        /// Whether the local that the `let` ending at `end` binds gets jobs before another `let` takes its name.
+        /// Whether the local that the `let` ending at `end` binds gets jobs before another `let` takes its name, and
+        /// before any chain builds it without them.
         fn get_jobs(&self, name: &str, end: (usize, usize)) -> bool {
             let next = self.bound.iter().filter(|(other, at)| other == name && *at > end).map(|(_, at)| *at).min();
-            self.jobs.iter().any(|(other, at)| other == name && *at > end && next.is_none_or(|next| *at < next))
+            let used =
+                |uses: &[(String, (usize, usize))]| uses.iter().any(|(other, at)| other == name && *at > end && next.is_none_or(|next| *at < next));
+            used(&self.jobs) && !used(&self.plain)
         }
     }
     impl<'ast> Visit<'ast> for Locals {
@@ -435,13 +445,31 @@ fn calls(block: &Block) -> Vec<Call> {
             }
             visit::visit_local(self, local);
         }
+        fn visit_expr_assign(&mut self, e: &'ast syn::ExprAssign) {
+            if let (Expr::Path(to), Expr::Path(from)) = (&*e.left, chain_root(&e.right))
+                && to.path.get_ident() == from.path.get_ident()
+            {
+                let start = from.span().start();
+                self.reassigned.insert((start.line, start.column));
+            }
+            visit::visit_expr_assign(self, e);
+        }
         fn visit_expr_method_call(&mut self, e: &'ast ExprMethodCall) {
-            if e.method == "jobs"
-                && let Expr::Path(p) = chain_root(&e.receiver)
+            if let Expr::Path(p) = chain_root(&e.receiver)
                 && let Some(name) = p.path.get_ident()
             {
-                let start = name.span().start();
-                self.jobs.push((name.to_string(), (start.line, start.column)));
+                let start = (name.span().start().line, name.span().start().column);
+                if self.seen.insert(start) {
+                    let methods = chain_methods(e);
+                    let has = |name: &str| methods.iter().any(|method| method == name);
+                    // `builder = builder.jobs(..)` sets the jobs of every later use.
+                    let set = self.jobs.iter().any(|(other, at)| name == other && self.reassigned.contains(at));
+                    if has("jobs") {
+                        self.jobs.push((name.to_string(), start));
+                    } else if has("build") && !set {
+                        self.plain.push((name.to_string(), start));
+                    }
+                }
             }
             visit::visit_expr_method_call(self, e);
         }
@@ -503,6 +531,16 @@ fn chain_root(mut expr: &Expr) -> &Expr {
     expr
 }
 
+/// The methods of a chain, from its last call.
+fn chain_methods(mut e: &ExprMethodCall) -> Vec<String> {
+    let mut methods = vec![e.method.to_string()];
+    while let Expr::MethodCall(m) = &*e.receiver {
+        methods.push(m.method.to_string());
+        e = m;
+    }
+    methods
+}
+
 fn chain_has_jobs(mut expr: &Expr) -> bool {
     while let Expr::MethodCall(m) = expr {
         if m.method == "jobs" {
@@ -556,20 +594,20 @@ fn picture_tests(functions: &[(String, HashSet<String>, bool)]) -> HashSet<Strin
 
 fn is_temp_type(ty: &Type, imported: &HashSet<String>) -> bool {
     match ty {
-        Type::Path(p) => p.path.segments.last().is_some_and(|s| s.ident == "TempDir") && is_tempfile(&p.path, imported),
+        Type::Path(p) => is_tempfile(&p.path, imported),
         Type::Reference(r) => is_temp_type(&r.elem, imported),
         _ => false,
     }
 }
 
 /// Whether a path names `TempDir` or `tempdir` of the `tempfile` crate, which keeps the path as the system gives it.
-/// craft-testkit's `TempDir` is canonical. `imported` holds the names that the file imports from `tempfile`.
+/// craft-testkit's `TempDir` is canonical. `imported` holds the names that the file's imports give the two.
 fn is_tempfile(path: &syn::Path, imported: &HashSet<String>) -> bool {
     let names: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
-    match names.iter().position(|name| name == "TempDir" || name == "tempdir") {
-        Some(0) => imported.contains(&names[0]),
-        Some(_) => names[0] == "tempfile",
-        None => false,
+    match names.as_slice() {
+        [krate, name, ..] if krate == "tempfile" => name == "TempDir" || name == "tempdir",
+        [name, ..] => imported.contains(name),
+        [] => false,
     }
 }
 
@@ -966,7 +1004,7 @@ impl Walk<'_> {
 fn returns_result(sig: &Signature, block: &Block) -> bool {
     let syn::ReturnType::Type(_, ty) = &sig.output else { return false };
     let Some(syn::Stmt::Expr(last, None)) = block.stmts.last() else { return false };
-    let ok = matches!(last, Expr::Call(c) if matches!(&*c.func, Expr::Path(p) if p.path.is_ident("Ok")));
+    let ok = matches!(last, Expr::Call(c) if matches!(&*c.func, Expr::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Ok")));
     type_name(ty).is_some_and(|name| name == "Result") && !ok
 }
 
@@ -1048,6 +1086,41 @@ impl<'ast> Visit<'ast> for FunctionBody<'_, 'ast> {
         if let (Some(name), Some(init)) = (bound_name(&local.pat), &local.init) {
             self.locals.insert(name, &init.expr);
         }
+    }
+
+    // A fixture holds Control after branches when it does after any of them.
+    fn visit_expr_if(&mut self, e: &'ast syn::ExprIf) {
+        self.visit_expr(&e.cond);
+        let before = self.held.clone();
+        self.visit_block(&e.then_branch);
+        let then = std::mem::replace(&mut self.held, before);
+        if let Some((_, other)) = &e.else_branch {
+            self.visit_expr(other);
+            if matches!(&**other, Expr::Block(b) if diverges(&b.block)) {
+                self.held.clear();
+            }
+        }
+        if !diverges(&e.then_branch) {
+            self.held.extend(then);
+        }
+    }
+
+    fn visit_expr_match(&mut self, e: &'ast syn::ExprMatch) {
+        self.visit_expr(&e.expr);
+        let before = self.held.clone();
+        let mut after = HashSet::new();
+        for arm in &e.arms {
+            self.held.clone_from(&before);
+            self.visit_arm(arm);
+            let leaves = match &*arm.body {
+                Expr::Block(b) => diverges(&b.block),
+                body => is_jump(body),
+            };
+            if !leaves {
+                after.extend(self.held.drain());
+            }
+        }
+        self.held = after;
     }
 
     fn visit_expr_for_loop(&mut self, e: &'ast syn::ExprForLoop) {
@@ -1170,6 +1243,27 @@ fn counts(cond: &Expr, stepped: &HashSet<String>) -> bool {
     !calls.others && (calls.clock || Words::of(cond.to_token_stream()).idents.iter().any(|name| stepped.contains(name)))
 }
 
+/// Whether a branch ends in a jump, so nothing after it runs.
+fn diverges(block: &Block) -> bool {
+    match block.stmts.last() {
+        Some(syn::Stmt::Expr(last, _)) => is_jump(last),
+        Some(syn::Stmt::Macro(m)) => is_panic(&m.mac),
+        _ => false,
+    }
+}
+
+fn is_jump(expr: &Expr) -> bool {
+    match expr {
+        Expr::Return(_) | Expr::Break(_) | Expr::Continue(_) => true,
+        Expr::Macro(m) => is_panic(&m.mac),
+        _ => false,
+    }
+}
+
+fn is_panic(mac: &Macro) -> bool {
+    mac.path.segments.last().is_some_and(|s| s.ident == "panic" || s.ident == "unreachable")
+}
+
 /// The locals that a loop body moves by a fixed step, as in `n += 1`.
 fn stepped(body: &Block) -> HashSet<String> {
     struct Steps(HashSet<String>);
@@ -1195,9 +1289,29 @@ fn stepped(body: &Block) -> HashSet<String> {
 fn leaves(body: &Block) -> bool {
     struct Finder {
         stepped: HashSet<String>,
+        /// The labels of the loops inside the body around the current node.
+        inner: Vec<Option<String>>,
         leaves: bool,
     }
+    impl Finder {
+        fn inner_loop(&mut self, label: Option<&syn::Label>, body: &Block) {
+            self.inner.push(label.map(|label| label.name.ident.to_string()));
+            self.visit_block(body);
+            self.inner.pop();
+        }
+    }
     impl<'ast> Visit<'ast> for Finder {
+        fn visit_expr_for_loop(&mut self, e: &'ast syn::ExprForLoop) {
+            self.visit_expr(&e.expr);
+            self.inner_loop(e.label.as_ref(), &e.body);
+        }
+        fn visit_expr_while(&mut self, e: &'ast syn::ExprWhile) {
+            self.visit_expr(&e.cond);
+            self.inner_loop(e.label.as_ref(), &e.body);
+        }
+        fn visit_expr_loop(&mut self, e: &'ast syn::ExprLoop) {
+            self.inner_loop(e.label.as_ref(), &e.body);
+        }
         fn visit_expr_if(&mut self, e: &'ast syn::ExprIf) {
             if !counts(&e.cond, &self.stepped) {
                 visit::visit_expr_if(self, e);
@@ -1205,15 +1319,18 @@ fn leaves(body: &Block) -> bool {
                 self.visit_expr(other);
             }
         }
-        fn visit_expr_break(&mut self, _: &'ast syn::ExprBreak) {
-            self.leaves = true;
+        fn visit_expr_break(&mut self, e: &'ast syn::ExprBreak) {
+            self.leaves |= match &e.label {
+                Some(label) => !self.inner.contains(&Some(label.ident.to_string())),
+                None => self.inner.is_empty(),
+            };
         }
         fn visit_expr_return(&mut self, _: &'ast syn::ExprReturn) {
             self.leaves = true;
         }
         fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
     }
-    let mut finder = Finder { stepped: stepped(body), leaves: false };
+    let mut finder = Finder { stepped: stepped(body), inner: Vec::new(), leaves: false };
     finder.visit_block(body);
     finder.leaves
 }
@@ -1450,9 +1567,18 @@ impl<'ast> FunctionBody<'_, 'ast> {
         }
         impl<'e> Visit<'e> for Reads<'_, '_, '_> {
             fn visit_expr(&mut self, expr: &'e Expr) {
+                // `text.trim_end().to_owned() + "\n"` ends in LF whatever the checkout gave the file.
+                if let Expr::Binary(b) = expr
+                    && matches!(b.op, BinOp::Add(_))
+                    && b.right.to_token_stream().to_string().contains("\\n")
+                    && b.left.to_token_stream().to_string().contains(". trim")
+                {
+                    return;
+                }
                 // `text.replace("\r\n", "\n")` and `text.lines()` no longer have the checkout's line endings.
                 if let Expr::MethodCall(m) = expr
-                    && (m.method == "lines" || (m.method == "replace" && m.args.to_token_stream().to_string().contains("\\r")))
+                    && (matches!(m.method.to_string().as_str(), "lines" | "split_whitespace")
+                        || (m.method.to_string().starts_with("replace") && m.args.to_token_stream().to_string().contains("\\r")))
                 {
                     return;
                 }
@@ -1604,11 +1730,39 @@ fn matches_folders(pattern: &[&str], path: &[&str]) -> bool {
     }
 }
 
+/// Whether a byte is in the class that starts after a `[`, such as `xy]`, `a-z]` or `!0-9]`, and the pattern after the
+/// class. `None` when nothing closes it.
+fn matches_class(class: &[u8], byte: u8) -> Option<(bool, &[u8])> {
+    let negated = matches!(class.first(), Some(b'!' | b'^'));
+    let class = &class[usize::from(negated)..];
+    // A `]` in the first place is a member.
+    let end = class.iter().skip(1).position(|&b| b == b']')? + 1;
+    let mut members = &class[..end];
+    let mut found = false;
+    while let Some((&low, rest)) = members.split_first() {
+        members = match rest {
+            [b'-', high, rest @ ..] => {
+                found |= (low..=*high).contains(&byte);
+                rest
+            }
+            _ => {
+                found |= low == byte;
+                rest
+            }
+        };
+    }
+    Some((found != negated, &class[end + 1..]))
+}
+
 fn matches_name(pattern: &[u8], name: &[u8]) -> bool {
     match (pattern.split_first(), name.split_first()) {
         (None, None) => true,
         (Some((b'*', rest)), _) => (0..=name.len()).any(|skip| matches_name(rest, &name[skip..])),
         (Some((b'?', rest)), Some((_, name))) => matches_name(rest, name),
+        (Some((b'[', class)), Some((n, name))) => match matches_class(class, *n) {
+            Some((matches, rest)) => matches && matches_name(rest, name),
+            None => *n == b'[' && matches_name(class, name),
+        },
         (Some((p, rest)), Some((n, name))) => p == n && matches_name(rest, name),
         _ => false,
     }

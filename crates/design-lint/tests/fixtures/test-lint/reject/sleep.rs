@@ -35,6 +35,17 @@ mod renamed {
     }
 
     #[test]
+    fn a_break_of_an_inner_loop_does_not_end_this_one() {
+        for _ in 0..3 {
+            loop {
+                break;
+            }
+            pause(WAIT);
+        }
+        assert!(served(0));
+    }
+
+    #[test]
     fn a_loop_that_only_counts_waits_for_nothing() {
         let mut tries = 0;
         loop {

@@ -43,6 +43,16 @@ mod tests {
     }
 
     #[trial]
+    fn a_release_in_one_branch_does_not_count() {
+        fixture.hold(Modifiers::CTRL);
+        if clear {
+            fixture.hold(Modifiers::NONE);
+        }
+        fixture.click(&row);
+        assert_eq!(selected(), 2);
+    }
+
+    #[trial]
     fn a_feature_is_not_a_system() {
         let count = if cfg!(feature = "testing") { 2 } else { 1 };
         fixture.hold(Modifiers::CTRL).click(&row);

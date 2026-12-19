@@ -16,6 +16,12 @@ fn the_lines_of_the_table_are_current() {
     assert_eq!(old.replace("\r\n", "\n"), color_token_table());
 }
 
+/// Trimming the end keeps the line endings inside the text.
+#[test]
+fn two_committed_copies_differ_only_at_the_end() {
+    assert_eq!(include_str!("data/copy.md"), include_str!("../../../docs/color-tokens.md").trim_end());
+}
+
 #[test]
 fn a_file_the_test_wrote_holds_the_text() {
     let path = dir.path().join("out.md");

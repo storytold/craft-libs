@@ -39,6 +39,9 @@ fn bare() -> craft_host::HostBuilder {
 fn the_builder_gets_its_jobs_later() {
     let builder = Host::builder(AppInfo { id: "wordcraft", name: "WordCraft", version: "1.0" });
     let mut plain = rig_for(DialogHost::new(), builder.jobs(Arc::new(InlineJobs)).build());
+    let mut assigned = Host::builder(AppInfo { id: "cadcraft", name: "CadCraft", version: "1.0" });
+    assigned = assigned.jobs(Arc::new(InlineJobs));
+    assert_eq!(textured_shapes(&mut rig_for(DialogHost::new(), assigned.build())), 1);
     let mut other = rig_for(DialogHost::new(), bare().jobs(Arc::new(InlineJobs)).build());
     assert_eq!(textured_shapes(&mut plain), textured_shapes(&mut other));
 }

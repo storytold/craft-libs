@@ -25,3 +25,13 @@ fn a_report_names_the_file_it_wrote() {
     let report = run(&out);
     assert!(report["file"].as_str().unwrap() == shown);
 }
+
+mod renamed {
+    use tempfile::tempdir as make_dir;
+
+    #[test]
+    fn a_renamed_constructor_makes_the_same_folder() {
+        let dir = make_dir().unwrap();
+        assert_eq!(run(dir.path())["folder"], dir.path().display().to_string());
+    }
+}

@@ -58,6 +58,14 @@ fn both_hosts_show_the_icon() {
     assert_eq!(textured_shapes(&mut inline), textured_shapes(&mut plain));
 }
 
+/// One branch builds the host without jobs.
+#[trial]
+fn a_branch_can_leave_the_jobs_out() {
+    let builder = Host::builder(AppInfo { id: "cadcraft", name: "CadCraft", version: "1.0" });
+    let host = if inline() { builder.jobs(Arc::new(InlineJobs)).build() } else { builder.build() };
+    assert_eq!(textured_shapes(&mut rig_for(DialogHost::new(), host)), 1);
+}
+
 /// The second `builder` gets jobs, the first does not.
 #[trial]
 fn a_shadowed_builder_is_another_builder() {
