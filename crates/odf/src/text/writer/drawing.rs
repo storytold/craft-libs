@@ -21,15 +21,26 @@ pub(in crate::text) fn box_look_attrs(look: &model::BoxLook, defs: &mut crate::t
         pt(b)
     ));
     a.push_str(&fill_attrs(look.fill.as_ref(), true, defs, prefix));
+    text_layout_attrs(&mut a, look);
+    a
+}
+
+fn text_layout_attrs(out: &mut String, look: &model::BoxLook) {
+    use craft_wordmodel::props::VAlign;
+    out.push_str(match look.anchor {
+        VAlign::Top => r#" draw:textarea-vertical-align="top""#,
+        VAlign::Center => r#" draw:textarea-vertical-align="middle""#,
+        VAlign::Bottom => r#" draw:textarea-vertical-align="bottom""#,
+    });
     // Which way its text runs (§20.404; upward is LibreOffice's own `bt-lr`; stacked letters
     // have no ODF form).
-    a.push_str(match look.vert {
+    out.push_str(match look.vert {
         craft_wordmodel::props::TextVert::Vert => " style:writing-mode=\"tb-rl\"",
         craft_wordmodel::props::TextVert::Vert270 => " loext:writing-mode=\"bt-lr\"",
         craft_wordmodel::props::TextVert::VertLeftToRight => " style:writing-mode=\"tb-lr\"",
-        _ => "",
+        craft_wordmodel::props::TextVert::Horz => " style:writing-mode=\"lr-tb\"",
+        craft_wordmodel::props::TextVert::Stacked => "",
     });
-    a
 }
 
 /// The graphic properties of fill `fill` (§20.118 `draw:fill`, §20.119 `draw:fill-color`,
@@ -114,6 +125,15 @@ fn clip_attr(img: &model::Img) -> String {
     format!(" fo:clip=\"rect({}, {}, {}, {})\"", pt(t * h), pt(r * w), pt(b * h), pt(l * w))
 }
 
+/// A raised inline drawing's top edge relative to the baseline, before any rotation.
+fn inline_top(float: Option<&craft_wordmodel::para::Float>, height: f32) -> Option<f32> {
+    let f = float?;
+    (f.wrap == craft_wordmodel::para::Wrap::Inline && !crate::text::frames::turned(f) && f.y.is_finite() && f.y != 0.0).then_some(-(height + f.y))
+}
+
+/// Identifies the named text frame paired with an outline in an exported group member.
+pub(in crate::text) const LINKED_OUTLINE: &str = "OutlineFor_";
+
 /// How a frame or shape `w` × `h` at `place` is anchored and placed: its `text:anchor-type`
 /// attribute, its graphic style's placement and its `svg:x`/`svg:y` (or `draw:transform` when
 /// it is turned). A group's member has no anchor of its own: it is placed by its position alone.
@@ -129,11 +149,11 @@ pub(in crate::text) fn placement(place: Place<'_>, w: f32, h: f32) -> (String, S
             let turn = f.filter(|f| crate::text::frames::turned(f)).map(|f| crate::text::frames::transform_attr(0.0, 0.0, w, h, f.rot));
             // Raised or lowered (its float's `y`, points up): its top that far from the baseline
             // (§20.387 `from-top`); else standing on it.
-            match f.map(|f| f.y).filter(|r| r.is_finite() && *r != 0.0 && turn.is_none()) {
-                Some(raise) => (
+            match inline_top(f, h) {
+                Some(top) => (
                     anchor("as-char"),
                     " style:vertical-pos=\"from-top\" style:vertical-rel=\"baseline\"".to_string(),
-                    format!(" svg:y=\"{}\"", pt(-(h + raise))),
+                    format!(" svg:y=\"{}\"", pt(top)),
                 ),
                 None => (anchor("as-char"), " style:vertical-pos=\"top\" style:vertical-rel=\"baseline\"".to_string(), turn.unwrap_or_default()),
             }
@@ -175,6 +195,7 @@ pub(in crate::text) fn shape_look_attrs(look: &model::BoxLook, defs: &mut crate:
         _ => " draw:stroke=\"none\"".to_string(),
     };
     a.push_str(&fill_attrs(look.fill.as_ref(), false, defs, prefix));
+    text_layout_attrs(&mut a, look);
     // Its size is its own unless it resizes to fit its text (LibreOffice otherwise grows and
     // shrinks a shape with text to it).
     a.push_str(&format!(" draw:auto-grow-height=\"{}\" draw:auto-grow-width=\"false\"", look.auto_fit));
@@ -220,10 +241,35 @@ impl Writer {
         blocks: &[FBlock],
         out: &mut String,
     ) {
+        let z = format!(r#" draw:z-index="{}""#, place.z_index(self.stacking));
         if kind == craft_wordmodel::para::ShapeKind::TextBox {
-            self.text_box(size, place, look, blocks, out);
+            self.text_box(size, (place, &z), look, blocks, out);
+        } else if kind == craft_wordmodel::para::ShapeKind::Freeform
+            && let Some(chain) = look.chain.as_ref().filter(|c| self.linked_frames.contains(&c.name))
+        {
+            // ODF chains link text frames. Put the outline beneath a transparent frame at the
+            // same position so both parts occupy a single place in the surrounding text.
+            let reopen = self.open_ins.as_ref().map(|(m, _)| m.clone());
+            self.close_ins(out);
+            let (x, y) = match place {
+                Place::Text(float) => self.open_group(size, float, out),
+                Place::Member(..) => {
+                    out.push_str(&format!(r#"<draw:g draw:name="{LINKED_OUTLINE}{}{}"{z}>"#, self.prefix, x(&chain.name)));
+                    place.origin()
+                }
+            };
+            let member = Place::Member(x, y, place.float());
+            // The two members paint in document order within their group (ODF 1.3 §19.231).
+            let outline = model::BoxLook { auto_fit: false, ..look.clone() };
+            self.shape(kind, size, (member, ""), (&outline, path), &[], out);
+            let frame = model::BoxLook { fill: None, line: None, ..look.clone() };
+            self.text_box(size, (member, ""), &frame, blocks, out);
+            out.push_str("</draw:g>");
+            if let Some(m) = reopen {
+                self.open_ins(&m, out);
+            }
         } else {
-            self.shape(kind, size, place, (look, path), blocks, out);
+            self.shape(kind, size, (place, &z), (look, path), blocks, out);
         }
     }
 
@@ -364,18 +410,22 @@ impl Writer {
     ) {
         let reopen = self.open_ins.as_ref().map(|(m, _)| m.clone());
         self.close_ins(out);
-        // The group isn't turned: its members are placed by their own positions.
-        let (anchor, props, _) = placement(Place::Text(float.filter(|f| f.wrap != craft_wordmodel::para::Wrap::Inline)), size.0, size.1);
-        let style = self.graphic_style(props);
-        self.boxes += 1;
-        let z = crate::text::frames::z_index(float, self.stacking);
-        out.push_str(&format!("<draw:g draw:name=\"{}Group{}\" draw:style-name=\"{style}\"{anchor} draw:z-index=\"{z}\">", self.prefix, self.boxes));
-        let at = Place::Text(float).origin();
+        let at = self.open_group(size, float, out);
         self.members(members, at, 0, out);
         out.push_str("</draw:g>");
         if let Some(m) = reopen {
             self.open_ins(&m, out);
         }
+    }
+
+    fn open_group(&mut self, size: (f32, f32), float: Option<&craft_wordmodel::para::Float>, out: &mut String) -> (f32, f32) {
+        // The group isn't turned: its members are placed by their own positions.
+        let (anchor, props, _) = placement(Place::Text(float), size.0, size.1);
+        let style = self.graphic_style(props);
+        self.boxes += 1;
+        let z = crate::text::frames::z_index(float, self.stacking);
+        out.push_str(&format!("<draw:g draw:name=\"{}Group{}\" draw:style-name=\"{style}\"{anchor} draw:z-index=\"{z}\">", self.prefix, self.boxes));
+        inline_top(float, size.1).map_or_else(|| Place::Text(float).origin(), |top| (0.0, top))
     }
 
     /// A group's `members`, its corner at `at` from where it is anchored (a group in it `depth`
@@ -401,7 +451,14 @@ impl Writer {
 
     /// A text box (ODF 1.3 §10.4.3 `draw:text-box` in a `draw:frame`) of `size` (points): in line
     /// with the text, or anchored and placed as it floats, with its fill, line and padding.
-    pub(in crate::text) fn text_box(&mut self, size: (f32, f32), place: Place<'_>, look: &model::BoxLook, blocks: &[FBlock], out: &mut String) {
+    pub(in crate::text) fn text_box(
+        &mut self,
+        size: (f32, f32),
+        (place, z): (Place<'_>, &str),
+        look: &model::BoxLook,
+        blocks: &[FBlock],
+        out: &mut String,
+    ) {
         let reopen = self.open_ins.as_ref().map(|(m, _)| m.clone());
         self.close_ins(out);
         let frame = box_look_attrs(look, &mut self.draw_defs, self.prefix);
@@ -428,9 +485,8 @@ impl Writer {
             .and_then(|c| c.next.as_deref())
             .map(|n| format!(" draw:chain-next-name=\"{}{}\"", self.prefix, x(n)))
             .unwrap_or_default();
-        let z = place.z_index(self.stacking);
         out.push_str(&format!(
-            "<draw:frame draw:name=\"{}\" draw:style-name=\"{style}\"{anchor} svg:width=\"{}\"{height}{xy} draw:z-index=\"{z}\"><draw:text-box{min}{next}>{body}</draw:text-box></draw:frame>",
+            "<draw:frame draw:name=\"{}\" draw:style-name=\"{style}\"{anchor} svg:width=\"{}\"{height}{xy}{z}><draw:text-box{min}{next}>{body}</draw:text-box></draw:frame>",
             x(&name),
             pt(fit(size.0)),
         ));
@@ -446,7 +502,7 @@ impl Writer {
         &mut self,
         kind: craft_wordmodel::para::ShapeKind,
         size: (f32, f32),
-        place: Place<'_>,
+        (place, z): (Place<'_>, &str),
         (look, path): (&model::BoxLook, Option<&craft_wordmodel::freeform::Freeform>),
         blocks: &[FBlock],
         out: &mut String,
@@ -469,7 +525,10 @@ impl Writer {
             ("draw:path", _) if path.is_none() => ("draw:rect", None),
             // Paths filled and unfilled: a custom shape, whose path says which is which
             // (LibreOffice fills no part of a path with an open part).
-            ("draw:path", _) if path.is_some_and(crate::text::path::is_mixed) => ("draw:custom-shape", Some("non-primitive")),
+            ("draw:path", _) if path.is_some_and(crate::text::path::is_mixed) || float.is_some_and(|f| f.flip_h || f.flip_v) => {
+                // Enhanced geometry also carries mirroring without reversing the shape's text.
+                ("draw:custom-shape", Some("non-primitive"))
+            }
             e => e,
         };
         let mut custom_path = String::new();
@@ -531,9 +590,8 @@ impl Writer {
             })
             .unwrap_or_default();
         let conn = self.conn_attrs(kind, look);
-        let z = place.z_index(self.stacking);
         out.push_str(&format!(
-            "<{element} draw:name=\"{}Shape{}\" draw:style-name=\"{style}\"{anchor}{at}{conn} draw:z-index=\"{z}\">{body}{geometry}</{element}>",
+            "<{element} draw:name=\"{}Shape{}\" draw:style-name=\"{style}\"{anchor}{at}{conn}{z}>{body}{geometry}</{element}>",
             self.prefix, self.boxes,
         ));
         if let Some(m) = reopen {

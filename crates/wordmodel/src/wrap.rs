@@ -59,7 +59,7 @@ impl WrapPolygon {
 
 /// A shape's outline in unit coordinates (0..1 across a `w` × `h` frame), flattened to straight
 /// lines. `None` for shapes whose outline is their rectangle (rectangles, text boxes, lines,
-/// freeforms). `corner` is a rounded rectangle's (see [`crate::connector::ShapeExtra::corner`]).
+/// freeforms). `corner` is the preset's adjustment (see [`crate::connector::ShapeExtra::corner`]).
 pub fn shape_outline(kind: ShapeKind, w: f32, h: f32, corner: Option<u32>) -> Option<Vec<(f32, f32)>> {
     use std::f32::consts::{FRAC_PI_2, PI, TAU};
     let pos = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0e6) } else { 0.0 };
@@ -76,6 +76,11 @@ pub fn shape_outline(kind: ShapeKind, w: f32, h: f32, corner: Option<u32>) -> Op
         | ShapeKind::CurvedConnector => return None,
         ShapeKind::Ellipse | ShapeKind::FlowchartOr => {
             (0..48).map(|i| (i as f32) * TAU / 48.0).map(|a| (0.5 + 0.5 * a.cos(), 0.5 + 0.5 * a.sin())).collect()
+        }
+        ShapeKind::Snip1Rect => {
+            let d = crate::connector::corner_radius(corner.or(Some(16_667)), w, h);
+            let (dx, dy) = if w > 0.0 && h > 0.0 { (d / w, d / h) } else { (0.0, 0.0) };
+            vec![(0.0, 0.0), (1.0 - dx, 0.0), (1.0, dy), (1.0, 1.0), (0.0, 1.0)]
         }
         ShapeKind::RoundedRectangle => {
             // Corner radius as drawn.
