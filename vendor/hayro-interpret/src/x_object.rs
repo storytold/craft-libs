@@ -1604,12 +1604,17 @@ pub(crate) fn decode_inks(
     let identity = !cs.is_indexed()
         && space.len() == n
         && !matches!(space, InkSpace::Cmyk { converted: true });
-    let matte = obj
+    let mut matte = obj
         .stream
         .dict()
         .get::<Stream<'_>>(SMASK)
         .and_then(|s| s.dict().get::<ColorComponents>(MATTE))
         .filter(|m| m.len() == n && !cs.is_indexed());
+    // The `/Matte` in the units the colours are in (an ICC `/Lab` image's unit encoding is not what
+    // the converter takes), as `decode_raster` does.
+    if let Some(matte) = &mut matte {
+        let _ = cs.to_converter_units(matte, bpc as f32, &ctx.decode_arr);
+    }
 
     let mut alpha_height = height;
     let alpha = resolve_alpha(
@@ -1655,6 +1660,8 @@ pub(crate) fn decode_inks(
                 }
                 colors.resize(start + n, 0.0);
             }
+            // Each component in the units the converter takes, within the range it has there.
+            let ranges = cs.to_converter_units(&mut colors, bpc as f32, &ctx.decode_arr);
             if let (Some(matte), Some(alpha)) = (&matte, matte_alpha) {
                 for (k, pixel) in colors.chunks_exact_mut(n).enumerate() {
                     let a = alpha.data.get(c * CHUNK + k).copied().unwrap_or(255);
@@ -1664,6 +1671,12 @@ pub(crate) fn decode_inks(
                     let a = f32::from(a) / 255.0;
                     for (v, m) in pixel.iter_mut().zip(matte.iter()) {
                         *v = m + (*v - m) / a;
+                    }
+                    for (v, &(lo, hi)) in pixel.iter_mut().zip(&ranges) {
+                        // `max` and `min`, unlike `clamp`, can't panic on a range the file made NaN.
+                        if v.is_finite() {
+                            *v = v.max(lo.min(hi)).min(lo.max(hi));
+                        }
                     }
                 }
             }
@@ -2262,7 +2275,7 @@ mod tests {
     /// space, before the colours are converted, and an ICC `/Lab` image's components reach the
     /// converter in the units it takes on every path.
     mod matte_source_space {
-        use super::super::{ImageData, ImageXObject, decode_raster};
+        use super::super::{ImageData, ImageXObject, decode_inks, decode_raster};
         use crate::color::{ColorSpace, Ink, Plate};
         use crate::cache::Cache;
         use crate::interpret::WarningSinkFn;
@@ -2580,6 +2593,37 @@ mod tests {
             );
             assert!(plain[0] < 250, "a mid grey puts some black on the plate: {plain:?}");
             assert!(close(&matted, &plain), "matted {matted:?}, plain {plain:?}");
+        }
+
+        /// `decode_inks` (the flatten path) takes an ICC `/Lab` image's unit encoding as the
+        /// converter does on the draw path: the same samples under the physical `/Decode` they
+        /// stand for give the same inks, and a mid L\* is not the near black of L\* 0.5. A
+        /// `/Matte` in the unit encoding equal to the colour leaves it as it is.
+        #[test]
+        fn decode_inks_converts_an_icc_lab_image_in_the_unit_encoding() {
+            let data = [32768_u16.to_be_bytes(), 32896_u16.to_be_bytes(), 32896_u16.to_be_bytes()].concat();
+            let inks = |extra: &str, mask: Option<(u8, &str)>| {
+                let common = "/Type /XObject /Subtype /Image /Width 1 /Height 1";
+                let smask = if mask.is_some() { "/SMask 2 0 R" } else { "" };
+                let (alpha, matte) = mask.unwrap_or((255, ""));
+                let objects = [
+                    stream(&format!("{common} /BitsPerComponent 16 /ColorSpace [/ICCBased 3 0 R] {extra} {smask}"), &data),
+                    stream(&format!("{common} /BitsPerComponent 8 /ColorSpace /DeviceGray /Matte [{matte}]"), &[alpha]),
+                    stream("/N 3", &lab_profile()),
+                ];
+                let pdf = pdf(&objects);
+                let stream = pdf.xref().get::<Stream<'_>>(ObjectIdentifier::new(1, 0)).expect("image");
+                let sink: WarningSinkFn = Arc::new(|_| {});
+                let cache = Cache::new();
+                let image = ImageXObject::new(&stream, |_| None, &sink, None, &cache, None, false, None, None).expect("image object");
+                decode_inks(&image, None).expect("inks").samples
+            };
+            let unit = inks("", None);
+            let physical = inks("/Decode [0 100 -128 127 -128 127]", None);
+            let matted = inks("", Some((128, "0.500008 0.501961 0.501961")));
+            assert_eq!(unit.len(), 4);
+            assert!(close(&unit, &physical), "unit {unit:?}, physical {physical:?}");
+            assert!(close(&matted, &unit), "matted {matted:?}, unit {unit:?}");
         }
 
         /// A matted spot-colour image on a plate still runs its tint transform once per colour,
