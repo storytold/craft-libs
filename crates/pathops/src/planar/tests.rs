@@ -1515,6 +1515,22 @@ fn run_around_a_ring_of_4000_sides_measures_only_the_stops_it_reaches() {
     assert!(work <= 1_000_000, "20 runs made {work} searches");
 }
 
+#[test]
+fn run_around_a_folded_piece_measures_the_same_stop_only_once() {
+    // Every segment passes within tolerance of the stop, but only the last segment actually
+    // contains it. The hover is on the first segment, so the run crosses all the folds.
+    let n = 500usize;
+    let pts: Vec<_> = (0..=n).map(|k| (if k % 2 == 0 { 0.0 } else { 100.0 }, 0.02 * n.saturating_sub(k + 1) as f64 / n as f64)).collect();
+    let piece = poly(&pts, false);
+    let stop = Point::new(50.0, 0.0);
+    let started = work_done();
+    let run = run_around(&piece, &[stop], piece.segment(0).eval(0.5), 0.05).expect("a run through all the folds");
+    assert_eq!(ends(&run), (Point::from(pts[0]), stop));
+    assert_eq!(run.segment_count(), n);
+    let work = work_done() - started;
+    assert_eq!(work, 2 * n as u64, "one nearest-point search for the hover and one for the stop");
+}
+
 /// Proptest shrank a failure of `pieces_cut_out_of_their_inputs` to this input with linesweeper
 /// 0.5. The sweep cuts lines 0 and 1 at points of their crossing up to 1.4 `eps` apart, and
 /// `vertex_id` merges a point only into a vertex within `eps` of it. Line 0's loose end in the
