@@ -28,6 +28,7 @@ pub mod exif_color;
 pub mod exr_stream;
 mod fidelity;
 mod format;
+#[cfg(not(all(target_arch = "wasm32", feature = "web-lean")))]
 pub mod glowicons;
 mod image;
 mod inspection;

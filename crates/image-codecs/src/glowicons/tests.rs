@@ -158,3 +158,32 @@ fn rejects_truncation_invalid_codes_and_overlong_packets() {
         assert!(decode(&file(&[(b"FACE", FACE), (b"IMAG", NORMAL), (b"IMAG", &data)]), Limits::default()).is_err());
     }
 }
+
+#[test]
+fn ignored_fallback_links_in_both_states_leave_the_color_images_intact() -> Result<(), CodecError> {
+    let normal = [1, 2, 3, 255];
+    let selected = [6, 7, 8, 255];
+    let mut file = encode_project(1, 1, &normal, Some(&selected))?;
+    // Each 1x1 fallback has a 20-byte header and two word-aligned planes.
+    for start in [78, 102] {
+        file[start + 16..start + 20].fill(0xff);
+    }
+    let icon = decode(&file, Limits::default())?;
+    assert_eq!(rgba(&icon.normal), normal);
+    assert_eq!(rgba(&icon.selected.ok_or_else(|| invalid("missing selected"))?), selected);
+    Ok(())
+}
+
+#[test]
+fn an_empty_fallback_has_no_plane_bytes_before_the_enhanced_icon() -> Result<(), CodecError> {
+    let mut data = file(&[(b"FACE", FACE), (b"IMAG", NORMAL)]);
+    data[87] = 0;
+    data[92] = 0;
+    data.drain(98..100);
+    assert_eq!(decode(&data, Limits::default())?.normal.indices, [1, 0, 1, 0, 2, 2]);
+    for depth in [9, 255] {
+        data[87] = depth;
+        assert!(decode(&data, Limits::default()).is_err());
+    }
+    Ok(())
+}

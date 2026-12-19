@@ -15,6 +15,7 @@ creates a fresh project icon from one or two RGBA8 images, up to 256 × 256
 and 256 colors per state. It requires binary alpha and at most one hidden
 RGB color per state. It writes approximate two-plane classic fallbacks
 and no tool settings. It never quantizes the enhanced artwork.
+The module is omitted from `web-lean` WebAssembly builds.
 
 It follows the "Avoiding GIMP's hole" rules in `docs/architecture.md` §1.1:
 

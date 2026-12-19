@@ -77,9 +77,10 @@ fn extension(mut src: &[u8]) -> Result<&[u8], CodecError> {
             let bitmap = take(&mut src, 20)?;
             let word = |i: usize| i16::from_be_bytes([bitmap[i], bitmap[i + 1]]);
             let (width, height, depth) = (word(4), word(6), word(8));
-            if width <= 0 || height <= 0 || !(1..=8).contains(&depth) || bitmap[16..] != [0; 4] {
+            if width <= 0 || height <= 0 || !(0..=8).contains(&depth) {
                 return Err(invalid("unsupported fallback bitmap"));
             }
+            // NextImage is ignored on disk. A zero-plane fallback has no data.
             // Positive signed dimensions and at most eight planes fit on wasm32.
             let row = (width as usize).div_ceil(16) * 2;
             take(&mut src, row * height as usize * depth as usize)?;
