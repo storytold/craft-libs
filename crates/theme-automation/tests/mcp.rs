@@ -199,15 +199,9 @@ async fn files_stay_inside_the_roots_and_the_library_needs_its_grant() {
     let result = call(&client, "command_run", json!({ "id": "theme.new", "params": { "base": SUITE_DEFAULT, "name": "X" } })).await;
     assert_eq!(refusal(&result)["error"], "no-library");
     let folders = ok(&call(&client, "agent_folders", json!({})).await);
-    // The roots are canonical (on Windows a `\\?\` long path), and a temporary folder may be named in its short form
-    // (`RUNNER~1`), so both sides are compared canonical.
-    let canonical = |folder: &Value| {
-        let path = std::path::Path::new(folder.as_str().unwrap());
-        assert!(path.is_absolute(), "{folders}");
-        path.canonicalize().unwrap()
-    };
-    assert_eq!(canonical(&folders["read_folder"]), setup.read.path().canonicalize().unwrap(), "{folders}");
-    assert_eq!(canonical(&folders["write_folder"]), setup.write.path().canonicalize().unwrap(), "{folders}");
+    // The server holds its roots canonical: on Windows the verbatim form, with short names written out.
+    assert_eq!(folders["read_folder"], setup.read.path().canonicalize().unwrap().display().to_string());
+    assert_eq!(folders["write_folder"], setup.write.path().canonicalize().unwrap().display().to_string());
     client.cancel().await.unwrap();
 }
 
