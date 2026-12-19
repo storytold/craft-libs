@@ -129,13 +129,28 @@ pub enum DdsCompression {
     /// BC5 (ATI2): 8 bits per pixel, two channels: red and green, for tangent-space normal maps
     /// (X and Y; Z is reconstructed by the renderer). Written from RGB pixels, blue dropped.
     Bc5,
+    /// BC1 blocks under the DXT1 name with the header's `DDPF_ALPHAPIXELS` promise (DXT1a):
+    /// texels under half opacity become BC1's transparent black.
+    Bc1a,
+    /// One alpha byte per pixel, no colour (`DDPF_ALPHA`, DXGI A8_UNORM): an alpha-only
+    /// mask channel. Any layout writes it; colour channels are dropped.
+    A8,
 }
 
 impl DdsCompression {
-    pub const ALL: [DdsCompression; 6] =
-        [DdsCompression::None, DdsCompression::Bc1, DdsCompression::Bc2, DdsCompression::Bc3, DdsCompression::Bc4, DdsCompression::Bc5];
+    pub const ALL: [DdsCompression; 8] = [
+        DdsCompression::None,
+        DdsCompression::Bc1,
+        DdsCompression::Bc2,
+        DdsCompression::Bc3,
+        DdsCompression::Bc4,
+        DdsCompression::Bc5,
+        DdsCompression::Bc1a,
+        DdsCompression::A8,
+    ];
 
-    /// The name scripts and the CLI use: `none`, `bc1`, `bc2`, `bc3`, `bc4` or `bc5`.
+    /// The name scripts and the CLI use: `none`, `bc1`, `bc2`, `bc3`, `bc4`, `bc5`, `bc1a`
+    /// or `a8`.
     pub fn name(self) -> &'static str {
         match self {
             DdsCompression::None => "none",
@@ -144,11 +159,13 @@ impl DdsCompression {
             DdsCompression::Bc3 => "bc3",
             DdsCompression::Bc4 => "bc4",
             DdsCompression::Bc5 => "bc5",
+            DdsCompression::Bc1a => "bc1a",
+            DdsCompression::A8 => "a8",
         }
     }
 
-    /// [`Self::name`] back to a compression, also taking the DXT and ATI names (`dxt1`, `dxt3`,
-    /// `dxt5`, `ati1`, `ati2`), in any case. Anything else is `None`.
+    /// [`Self::name`] back to a compression, also taking the DXT and ATI names (`dxt1`,
+    /// `dxt1a`, `dxt3`, `dxt5`, `ati1`, `ati2`), in any case. Anything else is `None`.
     pub fn from_name(name: &str) -> Option<Self> {
         match name.to_ascii_lowercase().as_str() {
             "none" => Some(DdsCompression::None),
@@ -157,24 +174,27 @@ impl DdsCompression {
             "bc3" | "dxt5" => Some(DdsCompression::Bc3),
             "bc4" | "ati1" => Some(DdsCompression::Bc4),
             "bc5" | "ati2" => Some(DdsCompression::Bc5),
+            "bc1a" | "dxt1a" => Some(DdsCompression::Bc1a),
+            "a8" => Some(DdsCompression::A8),
             _ => None,
         }
     }
 
     /// The pixel layout the compression is written from: gray for BC4, RGB for BC5, RGBA for
-    /// the other block compressions. `None` for uncompressed textures, which take every layout.
+    /// the other block compressions. `None` for uncompressed textures, which take every
+    /// layout — including A8, which keeps only an alpha channel (opaque when there is none).
     pub fn layout(self) -> Option<Layout> {
         match self {
-            DdsCompression::None => None,
+            DdsCompression::None | DdsCompression::A8 => None,
             DdsCompression::Bc4 => Some(Layout::Gray),
             DdsCompression::Bc5 => Some(Layout::Rgb),
-            DdsCompression::Bc1 | DdsCompression::Bc2 | DdsCompression::Bc3 => Some(Layout::Rgba),
+            DdsCompression::Bc1 | DdsCompression::Bc1a | DdsCompression::Bc2 | DdsCompression::Bc3 => Some(Layout::Rgba),
         }
     }
 
     /// A block compression (lossy), not uncompressed pixels.
     pub fn is_block(self) -> bool {
-        self != DdsCompression::None
+        !matches!(self, DdsCompression::None | DdsCompression::A8)
     }
 }
 
@@ -193,6 +213,7 @@ const DX10_HEADER: usize = 20;
 
 const DDSD_DEPTH: u32 = 0x80_0000;
 const DDPF_ALPHAPIXELS: u32 = 0x1;
+const DDPF_ALPHA: u32 = 0x2;
 const DDPF_FOURCC: u32 = 0x4;
 const DDPF_RGB: u32 = 0x40;
 const DDPF_LUMINANCE: u32 = 0x2_0000;
@@ -274,6 +295,16 @@ enum Encoding {
         gray: bool,
         fields: [Option<Field>; 4],
     },
+    /// `DDPF_ALPHA`: a single alpha channel, no colour at all (A8). It decodes RGBA with
+    /// black colour so the channel data is intact for an importer to route.
+    Alpha {
+        bytes: usize,
+        field: Field,
+    },
+    /// RGBA, four half floats per pixel (D3DFMT_A16B16G16R16F, DXGI R16G16B16A16_FLOAT).
+    Float16,
+    /// RGBA, four floats per pixel (D3DFMT_A32B32G32R32F, DXGI R32G32B32A32_FLOAT).
+    Float32,
     Bc1,
     Bc2,
     Bc3,
@@ -282,13 +313,41 @@ enum Encoding {
     Unorm16 {
         channels: usize,
     },
-    /// One value block: gray.
-    Bc4,
-    /// Two value blocks: red, then green.
-    Bc5,
+    /// One value block: gray; `signed` is the SNORM form (BC4S, DXGI BC4_SNORM).
+    Bc4 {
+        signed: bool,
+    },
+    /// Two value blocks: red, then green; `signed` is the SNORM form (BC5S, DXGI BC5_SNORM).
+    Bc5 {
+        signed: bool,
+    },
+    /// BC2's blocks, but its RGB is premultiplied by alpha (DXT2).
+    Dxt2,
+    /// BC3's blocks, but its RGB is premultiplied by alpha (DXT4).
+    Dxt4,
+    /// A BC3 file GIMP's DDS plug-in writes for `AEXP`: RGB stores colour premultiplied by
+    /// the interpolated "alpha" channel, which is the exponent's scale; output is opaque.
+    Aexp,
+    /// GIMP's `YCG1`: BC3 carrying YCoCg in its A, R and G channels; blue is the output alpha.
+    Ycg1,
+    /// GIMP's `YCG2`: `YCG1` with the chroma channels scaled by blue.
+    Ycg2,
+    /// idTech's `RXGB`: a BC3 file written with its red and alpha channels swapped
+    /// (X in the interpolated alpha block, the colour block's red unused); decode
+    /// swaps them back.
+    Rxgb,
 }
 
 impl Encoding {
+    /// An alpha-only pixel (`DDPF_ALPHA` or DXGI A8_UNORM).
+    fn alpha(bits: u32, mask: u32) -> Result<Encoding, DdsError> {
+        if !matches!(bits, 8 | 16 | 24 | 32) {
+            return Err(bad(format!("{bits} bits per pixel is not 8, 16, 24 or 32")));
+        }
+        let field = Field::new(mask, bits)?.ok_or_else(|| bad("the alpha pixel format has no channel mask"))?;
+        Ok(Encoding::Alpha { bytes: bits as usize / 8, field })
+    }
+
     fn masks(bits: u32, masks: [u32; 4], gray: bool) -> Result<Encoding, DdsError> {
         if !matches!(bits, 8 | 16 | 24 | 32) {
             return Err(bad(format!("{bits} bits per pixel is not 8, 16, 24 or 32")));
@@ -311,8 +370,8 @@ impl Encoding {
             Encoding::Masks { fields, .. } if fields[3].is_none() => Layout::Rgb,
             Encoding::Unorm16 { channels: 1 } => Layout::Gray,
             Encoding::Unorm16 { channels: 2 } => Layout::Rgb,
-            Encoding::Bc4 => Layout::Gray,
-            Encoding::Bc5 => Layout::Rgb,
+            Encoding::Bc4 { .. } => Layout::Gray,
+            Encoding::Bc5 { .. } | Encoding::Aexp | Encoding::Ycg2 => Layout::Rgb,
             _ => Layout::Rgba,
         }
     }
@@ -320,9 +379,9 @@ impl Encoding {
     /// Bytes per 4×4 block; 0 for uncompressed pixels.
     fn block_size(&self) -> usize {
         match self {
-            Encoding::Masks { .. } | Encoding::Unorm16 { .. } => 0,
-            Encoding::Bc1 | Encoding::Bc4 => 8,
-            Encoding::Bc2 | Encoding::Bc3 | Encoding::Bc5 => 16,
+            Encoding::Masks { .. } | Encoding::Unorm16 { .. } | Encoding::Alpha { .. } | Encoding::Float16 | Encoding::Float32 => 0,
+            Encoding::Bc1 | Encoding::Bc4 { .. } => 8,
+            _ => 16,
         }
     }
 
@@ -331,8 +390,10 @@ impl Encoding {
         let overflow = || bad("pixel data size overflow");
         let (w, h) = (usize::try_from(width).map_err(|_| overflow())?, usize::try_from(height).map_err(|_| overflow())?);
         let pixel_bytes = match self {
-            Encoding::Masks { bytes, .. } => Some(*bytes),
+            Encoding::Masks { bytes, .. } | Encoding::Alpha { bytes, .. } => Some(*bytes),
             Encoding::Unorm16 { channels } => Some(2 * channels),
+            Encoding::Float16 => Some(8),
+            Encoding::Float32 => Some(16),
             _ => None,
         };
         let (row_bytes, rows) = match pixel_bytes {
@@ -363,18 +424,38 @@ fn legacy_encoding(b: &[u8]) -> Result<Encoding, DdsError> {
         if fourcc == D3DFMT_A16B16G16R16 {
             return Ok(Encoding::Unorm16 { channels: 4 });
         }
+        // GIMP's DDS plug-in writes AEXP/YCG1/YCG2 files claiming "DXT5" and stashes the real
+        // name in reserved header fields after a "GIMP-DDS" marker (file offsets 32–39, the
+        // variant's FourCC at 44).
+        if &fourcc.to_le_bytes() == b"DXT5" && b.get(32..40) == Some(b"GIMP-DDS") {
+            match &le32(b, 44).unwrap_or(0).to_le_bytes() {
+                b"AEXP" => return Ok(Encoding::Aexp),
+                b"YCG1" => return Ok(Encoding::Ycg1),
+                b"YCG2" => return Ok(Encoding::Ycg2),
+                _ => {}
+            }
+        }
         return match &fourcc.to_le_bytes() {
             b"DXT1" => Ok(Encoding::Bc1),
             b"DXT3" => Ok(Encoding::Bc2),
             b"DXT5" => Ok(Encoding::Bc3),
+            b"RXGB" => Ok(Encoding::Rxgb),
+            b"DXT2" => Ok(Encoding::Dxt2),
+            b"DXT4" => Ok(Encoding::Dxt4),
             // Microsoft's mapping (DirectXTex reads ATI2 as BC5_UNORM, as Pillow does): red in
             // the first block, green in the second. FFmpeg's reader swaps the two blocks of
             // ATI2, after the old ATI 3Dc tools; this reader doesn't.
-            b"ATI1" | b"BC4U" => Ok(Encoding::Bc4),
-            b"ATI2" | b"BC5U" => Ok(Encoding::Bc5),
-            b"BC4S" | b"BC5S" => Err(unsupported(format!("signed (SNORM) `{}` textures are not supported", fourcc_name(fourcc)))),
-            b"DXT2" | b"DXT4" => Err(unsupported("premultiplied-alpha DXT2/DXT4 textures are not supported")),
-            _ => Err(unsupported(format!("compression `{}` is not supported (DXT1, DXT3, DXT5, ATI1/BC4U and ATI2/BC5U are)", fourcc_name(fourcc)))),
+            b"ATI1" | b"BC4U" => Ok(Encoding::Bc4 { signed: false }),
+            b"BC4S" => Ok(Encoding::Bc4 { signed: true }),
+            b"ATI2" | b"BC5U" | b"A2XY" => Ok(Encoding::Bc5 { signed: false }),
+            b"BC5S" => Ok(Encoding::Bc5 { signed: true }),
+            b"AEXP" => Ok(Encoding::Aexp),
+            b"YCG1" => Ok(Encoding::Ycg1),
+            b"YCG2" => Ok(Encoding::Ycg2),
+            // D3DFMT_A16B16G16R16F / D3DFMT_A32B32G32R32F.
+            _ if fourcc == 113 => Ok(Encoding::Float16),
+            _ if fourcc == 116 => Ok(Encoding::Float32),
+            _ => Err(unsupported(format!("compression `{}` is not supported", fourcc_name(fourcc)))),
         };
     }
     if flags & DDPF_RGB != 0 {
@@ -383,7 +464,16 @@ fn legacy_encoding(b: &[u8]) -> Result<Encoding, DdsError> {
     if flags & DDPF_LUMINANCE != 0 {
         return Encoding::masks(bits, [le32(b, 92)?, 0, 0, alpha], true);
     }
-    Err(unsupported(format!("pixel format flags {flags:#x} are not RGB, luminance or a supported compression")))
+    if flags & DDPF_ALPHA != 0 {
+        // Writers disagree on the slot: Microsoft's docs put the mask in R (offset 92),
+        // others in A (104).
+        let mask = match le32(b, 92)? {
+            0 => le32(b, 104)?,
+            mask => mask,
+        };
+        return Encoding::alpha(bits, mask);
+    }
+    Err(unsupported(format!("pixel format flags {flags:#x} are not RGB, luminance, alpha or a supported compression")))
 }
 
 /// The DX10 header's DXGI format, refusing anything but a single 2D texture.
@@ -400,12 +490,17 @@ fn dx10_encoding(b: &[u8]) -> Result<Encoding, DdsError> {
     }
     // miscFlags2 bits 0-2 are the alpha mode; 2 is premultiplied. Only the formats with a real
     // alpha channel are affected, and the legacy path refuses their DXT2/DXT4 equivalents too.
-    if le32(b, HEADER + 16)? & 0x7 == 2 && matches!(dxgi, 9 | 11 | 27..=29 | 73..=78 | 87 | 90 | 91) {
+    if le32(b, HEADER + 16)? & 0x7 == 2 && matches!(dxgi, 2 | 9..=11 | 24 | 27..=29 | 73..=78 | 86 | 87 | 90 | 91 | 115) {
         return Err(unsupported(format!("premultiplied-alpha DX10 textures are not supported (DXGI format {dxgi})")));
     }
     const RGBA: [u32; 4] = [0xff, 0xff00, 0xff_0000, 0xff00_0000];
     const BGRA: [u32; 4] = [0xff_0000, 0xff00, 0xff, 0xff00_0000];
     const BGRX: [u32; 4] = [0xff_0000, 0xff00, 0xff, 0];
+    const R10A2: [u32; 4] = [0x3ff, 0xffc00, 0x3ff0_0000, 0xc000_0000];
+    const RG8: [u32; 4] = [0xff, 0xff00, 0, 0];
+    const B565: [u32; 4] = [0xf800, 0x7e0, 0x1f, 0];
+    const B5A1: [u32; 4] = [0x7c00, 0x3e0, 0x1f, 0x8000];
+    const B4A4: [u32; 4] = [0xf00, 0xf0, 0xf, 0xf000];
     match dxgi {
         27..=29 => Encoding::masks(32, RGBA, false),
         // Typeless, then UNORM, as for BC4 and BC5 below.
@@ -414,15 +509,25 @@ fn dx10_encoding(b: &[u8]) -> Result<Encoding, DdsError> {
         53 | 56 => Ok(Encoding::Unorm16 { channels: 1 }),
         87 | 90 | 91 => Encoding::masks(32, BGRA, false),
         88 | 92 | 93 => Encoding::masks(32, BGRX, false),
+        24 => Encoding::masks(32, R10A2, false),
+        49 => Encoding::masks(16, RG8, false),
+        61 => Encoding::masks(8, [0xff, 0, 0, 0], true),
+        65 => Encoding::alpha(8, 0xff),
+        85 => Encoding::masks(16, B565, false),
+        86 => Encoding::masks(16, B5A1, false),
+        115 => Encoding::masks(16, B4A4, false),
+        10 => Ok(Encoding::Float16),
+        2 => Ok(Encoding::Float32),
         70..=72 => Ok(Encoding::Bc1),
         73..=75 => Ok(Encoding::Bc2),
         76..=78 => Ok(Encoding::Bc3),
-        // Typeless, then UNORM: a typeless texture's view is unsigned unless a program says
-        // otherwise, and Pillow writes BC5 as typeless.
-        79 | 80 => Ok(Encoding::Bc4),
-        82 | 83 => Ok(Encoding::Bc5),
-        81 | 84 => Err(unsupported(format!("signed (SNORM) BC4 and BC5 textures are not supported (DXGI format {dxgi})"))),
-        _ => Err(unsupported(format!("DXGI format {dxgi} is not supported (BC1 to BC5, 8-bit RGBA or BGRA and 16-bit R, RG or RGBA are)"))),
+        // Typeless, then UNORM, then SNORM: a typeless texture's view is unsigned unless a
+        // program says otherwise, and Pillow writes BC5 as typeless.
+        79 | 80 => Ok(Encoding::Bc4 { signed: false }),
+        81 => Ok(Encoding::Bc4 { signed: true }),
+        82 | 83 => Ok(Encoding::Bc5 { signed: false }),
+        84 => Ok(Encoding::Bc5 { signed: true }),
+        _ => Err(unsupported(format!("DXGI format {dxgi} is not supported"))),
     }
 }
 
@@ -437,6 +542,8 @@ pub struct Texture<'a> {
     width: u32,
     height: u32,
     encoding: Encoding,
+    /// The pixel format's `DDPF_ALPHAPIXELS` promise — a DXT1 carrying it reads back `bc1a`.
+    alpha_pixels: bool,
     /// Where the top level's pixel data starts.
     start: usize,
     levels: u32,
@@ -467,7 +574,8 @@ impl<'a> Texture<'a> {
             return Err(bad("texture dimensions must be nonzero"));
         }
         let levels = le32(b, 28)?.max(1).min(mip_levels(width, height));
-        Ok(Texture { bytes: b, flags, width, height, encoding, start, levels })
+        let alpha_pixels = le32(b, 80)? & DDPF_ALPHAPIXELS != 0;
+        Ok(Texture { bytes: b, flags, width, height, encoding, alpha_pixels, start, levels })
     }
 
     pub fn width(&self) -> u32 {
@@ -488,27 +596,40 @@ impl<'a> Texture<'a> {
         self.levels
     }
 
-    /// Bits in the widest channel the file stores: 16 for the 16-bit formats, the widest mask
-    /// field for other uncompressed pixels, 8 for block compressions. Above 8,
-    /// [`Texture::decode`] rounds samples that [`Texture::decode16`] keeps.
+    /// Bits in the widest channel the file stores: 32 for the float formats, 16 for the
+    /// 16-bit formats, the widest mask field for other uncompressed pixels, 8 for block
+    /// compressions. Above 8, [`Texture::decode`] rounds samples that [`Texture::decode16`]
+    /// keeps.
     pub fn bits_per_channel(&self) -> u32 {
         match self.encoding {
-            Encoding::Unorm16 { .. } => 16,
+            Encoding::Float32 => 32,
+            Encoding::Unorm16 { .. } | Encoding::Float16 => 16,
             Encoding::Masks { fields, .. } => fields.iter().flatten().map(|f| u32::BITS - f.max.leading_zeros()).max().unwrap_or(0),
-            Encoding::Bc1 | Encoding::Bc2 | Encoding::Bc3 | Encoding::Bc4 | Encoding::Bc5 => 8,
+            Encoding::Alpha { field, .. } => u32::BITS - field.max.leading_zeros(),
+            _ => 8,
         }
     }
 
-    /// The encoding named by the header, including unsigned BC4 and BC5.
-    pub fn compression(&self) -> DdsCompression {
-        match self.encoding {
+    /// The file's pixels are floating-point: [`Texture::decode_f32`] reads them exactly and
+    /// [`Texture::decode`]/[`Texture::decode16`] quantize.
+    pub fn is_float(&self) -> bool {
+        matches!(self.encoding, Encoding::Float16 | Encoding::Float32)
+    }
+
+    /// The compression a save could write this encoding back as; `None` when the file's form
+    /// isn't writable (premultiplied, GIMP's variants, float or signed).
+    pub fn compression(&self) -> Option<DdsCompression> {
+        Some(match self.encoding {
             Encoding::Masks { .. } | Encoding::Unorm16 { .. } => DdsCompression::None,
+            Encoding::Alpha { .. } => DdsCompression::A8,
+            Encoding::Bc1 if self.alpha_pixels => DdsCompression::Bc1a,
             Encoding::Bc1 => DdsCompression::Bc1,
             Encoding::Bc2 => DdsCompression::Bc2,
             Encoding::Bc3 => DdsCompression::Bc3,
-            Encoding::Bc4 => DdsCompression::Bc4,
-            Encoding::Bc5 => DdsCompression::Bc5,
-        }
+            Encoding::Bc4 { signed: false } => DdsCompression::Bc4,
+            Encoding::Bc5 { signed: false } => DdsCompression::Bc5,
+            _ => return None,
+        })
     }
 
     /// A borrowed view of one mip level, without allocating or decoding pixels.
@@ -534,6 +655,7 @@ impl<'a> Texture<'a> {
             width,
             height,
             encoding: self.encoding,
+            alpha_pixels: self.alpha_pixels,
             start,
             levels: self.levels - index,
         })
@@ -553,13 +675,31 @@ impl<'a> Texture<'a> {
         let mut pixels = alloc_zeroed(total)?;
         match encoding {
             Encoding::Masks { bytes, gray, fields } => decode_masks(Masks { bytes, gray, fields }, data, row_pitch, &mut pixels, row_size),
+            Encoding::Alpha { bytes, field } => rows(&mut pixels, row_size, |y, dst| {
+                let src_row = data.get(y * row_pitch..).unwrap_or_default();
+                for (src, dst) in src_row.chunks_exact(bytes).zip(dst.chunks_exact_mut(channels)) {
+                    let pixel = src.iter().rev().fold(0u32, |v, &byte| v << 8 | u32::from(byte));
+                    dst.copy_from_slice(&[0, 0, 0, field.get(pixel)][..channels]);
+                }
+            }),
+            // Floats quantized to 8 bits; `decode_f32` keeps them exact.
+            Encoding::Float16 => rows(&mut pixels, row_size, |y, dst| {
+                let src_row = data.get(y * row_pitch..).unwrap_or_default();
+                for (d, s) in dst.iter_mut().zip(src_row.as_chunks::<2>().0) {
+                    *d = float_u8(bptc::half(u16::from_le_bytes(*s)));
+                }
+            }),
+            Encoding::Float32 => rows(&mut pixels, row_size, |y, dst| {
+                let src_row = data.get(y * row_pitch..).unwrap_or_default();
+                for (d, s) in dst.iter_mut().zip(src_row.as_chunks::<4>().0) {
+                    *d = float_u8(f32::from_le_bytes(*s));
+                }
+            }),
             // Each 16-bit sample rounded to the nearest 8-bit level.
             Encoding::Unorm16 { channels: stored } => rows(&mut pixels, row_size, |y, dst| {
                 unorm16_row(data.get(y * row_pitch..).unwrap_or_default(), stored, dst, to8);
             }),
-            Encoding::Bc1 | Encoding::Bc2 | Encoding::Bc3 | Encoding::Bc4 | Encoding::Bc5 => {
-                decode_blocks(encoding, data, (w, channels), &mut pixels)
-            }
+            _ => decode_blocks(encoding, data, (w, channels), &mut pixels),
         }
         Ok(pixels)
     }
@@ -582,15 +722,73 @@ impl<'a> Texture<'a> {
         let mut pixels = alloc_zeroed(total / 2)?;
         match encoding {
             Encoding::Masks { bytes, gray, fields } => decode_masks16(Masks { bytes, gray, fields }, data, row_pitch, &mut pixels, row_size),
+            Encoding::Alpha { bytes, field } => rows(&mut pixels, row_size, |y, dst| {
+                let src_row = data.get(y * row_pitch..).unwrap_or_default();
+                for (src, dst) in src_row.chunks_exact(bytes).zip(dst.chunks_exact_mut(channels)) {
+                    let pixel = src.iter().rev().fold(0u32, |v, &byte| v << 8 | u32::from(byte));
+                    dst.copy_from_slice(&[0, 0, 0, field.get16(pixel)][..channels]);
+                }
+            }),
+            // Floats quantized to 16 bits; `decode_f32` keeps them exact.
+            Encoding::Float16 => rows(&mut pixels, row_size, |y, dst| {
+                let src_row = data.get(y * row_pitch..).unwrap_or_default();
+                for (d, s) in dst.iter_mut().zip(src_row.as_chunks::<2>().0) {
+                    *d = float_u16(bptc::half(u16::from_le_bytes(*s)));
+                }
+            }),
+            Encoding::Float32 => rows(&mut pixels, row_size, |y, dst| {
+                let src_row = data.get(y * row_pitch..).unwrap_or_default();
+                for (d, s) in dst.iter_mut().zip(src_row.as_chunks::<4>().0) {
+                    *d = float_u16(f32::from_le_bytes(*s));
+                }
+            }),
             Encoding::Unorm16 { channels: stored } => rows(&mut pixels, row_size, |y, dst| {
                 unorm16_row(data.get(y * row_pitch..).unwrap_or_default(), stored, dst, |v| v);
             }),
-            Encoding::Bc4 | Encoding::Bc5 => decode_value_blocks16(encoding, data, (w, channels), &mut pixels),
-            Encoding::Bc1 | Encoding::Bc2 | Encoding::Bc3 => {
+            Encoding::Bc4 { .. } | Encoding::Bc5 { .. } => decode_value_blocks16(encoding, data, (w, channels), &mut pixels),
+            _ => {
                 // The limit was checked above for the 16-bit buffer, which is twice this one.
                 let narrow = self.decode_with_limit(u64::MAX)?;
                 for (d, v) in pixels.iter_mut().zip(narrow) {
                     *d = u16::from(v) * 257;
+                }
+            }
+        }
+        Ok(pixels)
+    }
+
+    /// The top mip level's pixels in [`Texture::layout`] as `f32` samples, bounded by
+    /// [`DEFAULT_MAX_DECODE_BYTES`]. Float formats come back exactly; integer encodings
+    /// are their 0..=1 values ([`Texture::decode16`] over 65535).
+    pub fn decode_f32(&self) -> Result<Vec<f32>, DdsError> {
+        self.decode_f32_with_limit(DEFAULT_MAX_DECODE_BYTES)
+    }
+
+    /// [`Texture::decode_f32`] with an explicit per-buffer output byte budget (four bytes a
+    /// sample).
+    pub fn decode_f32_with_limit(&self, max_bytes: u64) -> Result<Vec<f32>, DdsError> {
+        let encoding = self.encoding;
+        let (data, row_pitch, total) = self.top_level(4, max_bytes)?;
+        let (w, channels) = (self.width as usize, encoding.layout().channels());
+        let row_size = w * channels;
+        let mut pixels = alloc_zeroed(total / 4)?;
+        match encoding {
+            Encoding::Float16 => rows(&mut pixels, row_size, |y, dst| {
+                let src_row = data.get(y * row_pitch..).unwrap_or_default();
+                for (d, s) in dst.iter_mut().zip(src_row.as_chunks::<2>().0) {
+                    *d = bptc::half(u16::from_le_bytes(*s));
+                }
+            }),
+            Encoding::Float32 => rows(&mut pixels, row_size, |y, dst| {
+                let src_row = data.get(y * row_pitch..).unwrap_or_default();
+                for (d, s) in dst.iter_mut().zip(src_row.as_chunks::<4>().0) {
+                    *d = f32::from_le_bytes(*s);
+                }
+            }),
+            _ => {
+                let wide = self.decode16_with_limit(u64::MAX)?;
+                for (d, v) in pixels.iter_mut().zip(wide) {
+                    *d = f32::from(v) / 65535.0;
                 }
             }
         }
@@ -635,6 +833,37 @@ fn unorm16_row<T: Copy + Default>(src: &[u8], stored: usize, dst: &mut [T], conv
 /// A 16-bit sample rounded to the nearest 8-bit level.
 fn to8(v: u16) -> u8 {
     ((u32::from(v) + 128) / 257) as u8
+}
+
+/// A float sample clamped to 0..=1 and rounded to the nearest 8-bit level (NaN gives 0).
+fn float_u8(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+
+/// [`float_u8`] at 16 bits.
+fn float_u16(v: f32) -> u16 {
+    (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16
+}
+
+/// One YCoCg texel of GIMP's DDS variants as RGBA: luma sits in the stored alpha channel,
+/// orange and green chroma in red and green; `scaled` (YCG2) divides the chroma by a scale
+/// in blue, otherwise blue is the output alpha.
+fn ycocg(p: &[u8; 4], scaled: bool) -> [u8; 4] {
+    const OFFSET: f32 = 0.5 * 256.0 / 255.0;
+    let y = f32::from(p[3]) / 255.0;
+    let (mut co, mut cg) = (f32::from(p[0]) / 255.0 - OFFSET, f32::from(p[1]) / 255.0 - OFFSET);
+    let mut alpha = 255;
+    if scaled {
+        let s = 1.0 / ((255.0 / 8.0) * (f32::from(p[2]) / 255.0) + 1.0);
+        co *= s;
+        cg *= s;
+    } else {
+        alpha = p[2];
+    }
+    let r = (y + co - cg).clamp(0.0, 1.0);
+    let g = (y + cg).clamp(0.0, 1.0);
+    let b = (y - co - cg).clamp(0.0, 1.0);
+    [(r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8, alpha]
 }
 
 /// An uncompressed pixel format: bytes per pixel, luminance or RGB, and the red (or
@@ -721,8 +950,10 @@ fn decode_value_blocks16(encoding: Encoding, data: &[u8], (width, channels): (us
     rows(pixels, row_size.saturating_mul(4), |by, band| {
         let src = data.get(by * blocks_x * block_size..).unwrap_or_default();
         for (bx, block) in src.chunks_exact(block_size).take(blocks_x).enumerate() {
-            let red = bc::decode_values16(block);
-            let green = if matches!(encoding, Encoding::Bc5) { bc::decode_values16(block.get(8..).unwrap_or_default()) } else { [0; 16] };
+            let signed = matches!(encoding, Encoding::Bc4 { signed: true } | Encoding::Bc5 { signed: true });
+            let red = bc::decode_values16(block, signed);
+            let green =
+                if matches!(encoding, Encoding::Bc5 { .. }) { bc::decode_values16(block.get(8..).unwrap_or_default(), signed) } else { [0; 16] };
             let x0 = bx * 4;
             for (ty, line) in band.chunks_exact_mut(row_size).enumerate() {
                 let dst = line.get_mut(x0 * channels..).unwrap_or_default();
@@ -752,13 +983,35 @@ fn decode_blocks(encoding: Encoding, data: &[u8], (width, channels): (usize, usi
         let src = data.get(by * blocks_x * block_size..).unwrap_or_default();
         for (bx, block) in src.chunks_exact(block_size).take(blocks_x).enumerate() {
             let second = block.get(8..).unwrap_or_default();
-            let texels = match encoding {
+            let mut texels = match encoding {
                 Encoding::Bc1 => bc::decode_colour(block, true),
-                Encoding::Bc2 => with_alpha(bc::decode_colour(second, false), bc::decode_bc2_alpha(block)),
-                Encoding::Bc4 => values(&[bc::decode_values(block)]),
-                Encoding::Bc5 => values(&[bc::decode_values(block), bc::decode_values(second)]),
-                _ => with_alpha(bc::decode_colour(second, false), bc::decode_values(block)),
+                Encoding::Bc2 | Encoding::Dxt2 => with_alpha(bc::decode_colour(second, false), bc::decode_bc2_alpha(block)),
+                Encoding::Bc4 { signed } => values(&[bc::decode_values(block, signed)]),
+                Encoding::Bc5 { signed } => values(&[bc::decode_values(block, signed), bc::decode_values(second, signed)]),
+                _ => with_alpha(bc::decode_colour(second, false), bc::decode_values(block, false)),
             };
+            // The premultiplied and GIMP channel orders become straight colour per texel.
+            for p in texels.iter_mut() {
+                match encoding {
+                    Encoding::Dxt2 | Encoding::Dxt4 => {
+                        let a = u32::from(p[3]);
+                        for c in p.iter_mut().take(3) {
+                            *c = (u32::from(*c) * 255).checked_div(a).map_or(0, |v| v.min(255) as u8);
+                        }
+                    }
+                    Encoding::Aexp => {
+                        let a = u32::from(p[3]);
+                        for c in p.iter_mut().take(3) {
+                            *c = ((u32::from(*c) * a + 1) >> 8) as u8;
+                        }
+                        p[3] = 255;
+                    }
+                    Encoding::Ycg1 | Encoding::Ycg2 => *p = ycocg(p, matches!(encoding, Encoding::Ycg2)),
+                    // (a, g, b, r) on disk; the swap is its own inverse.
+                    Encoding::Rxgb => p.swap(0, 3),
+                    _ => {}
+                }
+            }
             let x0 = bx * 4;
             // The band holds the block's rows that lie inside the image (fewer than four in the
             // last band of a height that isn't a multiple of four).
@@ -812,7 +1065,7 @@ fn encode_err(reason: impl fmt::Display) -> DdsError {
 }
 
 /// A zeroed buffer of `len` samples, or [`DdsError::Alloc`] (in bytes) when it can't be reserved.
-fn alloc_zeroed<T: Sample>(len: usize) -> Result<Vec<T>, DdsError> {
+fn alloc_zeroed<T: Copy + Default + Send>(len: usize) -> Result<Vec<T>, DdsError> {
     let mut v = Vec::new();
     v.try_reserve_exact(len).map_err(|_| DdsError::Alloc(len.saturating_mul(size_of::<T>())))?;
     v.resize(len, T::default());
@@ -860,6 +1113,10 @@ enum Store {
     Bc3,
     Bc4,
     Bc5,
+    /// BC1 blocks under the DXT1 name, but the header promises `DDPF_ALPHAPIXELS` (DXT1a).
+    Bc1a,
+    /// One alpha byte per pixel (`DDPF_ALPHA`, DXGI A8_UNORM).
+    Alpha8,
     /// 16-bit gray (`R16_UNORM`).
     R16,
     /// 16-bit gray and alpha, or any two channels (`R16G16_UNORM`).
@@ -880,10 +1137,13 @@ impl Store {
             (DdsCompression::None, Layout::Rgb) => Store::Bgrx,
             (DdsCompression::None, Layout::Rgba) => Store::Bgra,
             (DdsCompression::Bc1, Layout::Rgba) => Store::Bc1,
+            (DdsCompression::Bc1a, Layout::Rgba) => Store::Bc1a,
             (DdsCompression::Bc2, Layout::Rgba) => Store::Bc2,
             (DdsCompression::Bc3, Layout::Rgba) => Store::Bc3,
             (DdsCompression::Bc4, Layout::Gray) => Store::Bc4,
             (DdsCompression::Bc5, Layout::Rgb) => Store::Bc5,
+            // A8 keeps only the alpha: a layout without one is an all-opaque mask.
+            (DdsCompression::A8, _) => Store::Alpha8,
             (_, layout) => return Err(encode_err(format!("{layout:?} pixels can't be written as `{}`", compression.name()))),
         })
     }
@@ -902,17 +1162,17 @@ impl Store {
     /// Bytes per pixel, or per 4×4 block for a block compression.
     fn unit(self) -> usize {
         match self {
-            Store::Luminance => 1,
+            Store::Luminance | Store::Alpha8 => 1,
             Store::LuminanceAlpha | Store::R16 => 2,
             Store::Bgrx | Store::Bgra | Store::Rg16 => 4,
             Store::Rgb16 | Store::Rgba16 => 8,
-            Store::Bc1 | Store::Bc4 => 8,
+            Store::Bc1 | Store::Bc1a | Store::Bc4 => 8,
             Store::Bc2 | Store::Bc3 | Store::Bc5 => 16,
         }
     }
 
     fn is_block(self) -> bool {
-        matches!(self, Store::Bc1 | Store::Bc2 | Store::Bc3 | Store::Bc4 | Store::Bc5)
+        matches!(self, Store::Bc1 | Store::Bc1a | Store::Bc2 | Store::Bc3 | Store::Bc4 | Store::Bc5)
     }
 
     /// The DXGI format of the DX10 header, for the formats the legacy header can't name.
@@ -942,9 +1202,11 @@ impl Store {
         match self {
             Store::Luminance => (DDPF_LUMINANCE, [0; 4], 8, [0xff, 0, 0, 0]),
             Store::LuminanceAlpha => (DDPF_LUMINANCE | DDPF_ALPHAPIXELS, [0; 4], 16, [0xff, 0, 0, 0xff00]),
+            Store::Alpha8 => (DDPF_ALPHA, [0; 4], 8, [0, 0, 0, 0xff]),
             Store::Bgrx => (DDPF_RGB, [0; 4], 32, [0xff_0000, 0xff00, 0xff, 0]),
             Store::Bgra => (DDPF_RGB | DDPF_ALPHAPIXELS, [0; 4], 32, [0xff_0000, 0xff00, 0xff, 0xff00_0000]),
             Store::Bc1 => (DDPF_FOURCC, *b"DXT1", 0, [0; 4]),
+            Store::Bc1a => (DDPF_FOURCC | DDPF_ALPHAPIXELS, *b"DXT1", 0, [0; 4]),
             Store::Bc2 => (DDPF_FOURCC, *b"DXT3", 0, [0; 4]),
             Store::Bc3 => (DDPF_FOURCC, *b"DXT5", 0, [0; 4]),
             Store::Bc4 | Store::Bc5 | Store::R16 | Store::Rg16 | Store::Rgb16 | Store::Rgba16 => (DDPF_FOURCC, *b"DX10", 0, [0; 4]),
@@ -984,7 +1246,7 @@ pub fn encode16(width: u32, height: u32, layout: Layout, pixels: &[u16], options
     }
     let store = Store::new16(options.compression, layout)?;
     check_len((width, height), layout, pixels)?;
-    if matches!(store, Store::Bc1 | Store::Bc2 | Store::Bc3) {
+    if matches!(store, Store::Bc1 | Store::Bc1a | Store::Bc2 | Store::Bc3 | Store::Alpha8) {
         let mut narrow = alloc_zeroed(pixels.len())?;
         for (d, &v) in narrow.iter_mut().zip(pixels) {
             *d = to8(v);
@@ -1117,6 +1379,14 @@ fn write_level(store: Store, pixels: &[u8], (width, height): (usize, usize), dst
             let src = pixels.get(..dst.len()).ok_or_else(|| encode_err("the level is smaller than its size"))?;
             dst.copy_from_slice(src);
         }
+        Store::Alpha8 => {
+            // A8 stores the alpha alone; a layout without one is all-opaque.
+            let stride = pixels.len() / (width * height).max(1);
+            let alpha = stride == 2 || stride == 4;
+            for (d, s) in dst.iter_mut().zip(pixels.chunks_exact(stride.max(1))) {
+                *d = if alpha { s[stride - 1] } else { 255 };
+            }
+        }
         Store::Bgrx | Store::Bgra => {
             let channels = if store == Store::Bgra { 4 } else { 3 };
             rows(dst, row_bytes, |y, row| {
@@ -1127,13 +1397,13 @@ fn write_level(store: Store, pixels: &[u8], (width, height): (usize, usize), dst
                 }
             });
         }
-        Store::Bc1 | Store::Bc2 | Store::Bc3 => {
+        Store::Bc1 | Store::Bc1a | Store::Bc2 | Store::Bc3 => {
             let (texels, _) = pixels.as_chunks::<4>();
             rows(dst, row_bytes, |by, row| {
                 for (bx, d) in row.chunks_exact_mut(store.unit()).enumerate() {
                     let (block, inside) = gather(texels, (width, height), bx, by);
                     let encoded: &[u8] = match store {
-                        Store::Bc1 => &bc::encode_bc1(&block, inside),
+                        Store::Bc1 | Store::Bc1a => &bc::encode_bc1(&block, inside),
                         Store::Bc2 => &bc::encode_bc2(&block, inside),
                         _ => &bc::encode_bc3(&block, inside),
                     };
