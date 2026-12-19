@@ -211,8 +211,10 @@ pub struct CxCore<'a> {
     pub(crate) texts: Option<(PartKey, Box<dyn TextResult>)>,
     /// The selection parts step 7 declared, which `PaintUi::selectable_text` shows.
     pub(crate) selections: Vec<craft_behavior::PartRef>,
-    /// The focused selection part, when it is a Tab stop (`SelectablePart::tab_stop`): it paints its own focus ring
-    /// around its text, in place of the component's.
+    /// The selection parts that are Tab stops (`SelectablePart::tab_stop`).
+    pub(crate) tab_stops: Vec<craft_behavior::PartRef>,
+    /// The one of `tab_stops` that holds focus once `update` has run: it paints its own focus ring around its text, in
+    /// place of the component's.
     pub(crate) tab_selection: Option<craft_behavior::PartRef>,
     /// Not enabled, with `DisabledLook::Faded`: the component and its faces paint their enabled look, which step 13
     /// fades.

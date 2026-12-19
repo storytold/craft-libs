@@ -3,9 +3,11 @@
 //! passes over it.
 
 use craft_behavior::{PartKey, Sense};
-use craft_ui::contract::{Access, Common, Component, Cx, Input, MeasureCx, PaintUi, PartsCx, Props as _, Role, Show as _};
+use craft_ui::contract::{Access, Common, Component, Cx, Focus as _, Input, MeasureCx, PaintUi, PartsCx, Props as _, Role, Show as _};
 use craft_ui::primitives::TextRun;
+use craft_ui::runtime::focus::{FocusPolicy, request_first_in};
 use craft_ui::style::StyleCx;
+use craft_ui::testing::focus::{begin_body, end_body, named_id, pop_scope, push_scope};
 use craft_ui::testing::{Fixture, trial};
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
 use egui::{Event, Id, Key, Modifiers, Rect, Response, Vec2};
@@ -52,8 +54,9 @@ impl Component for Quote {
         access.value(QUOTE.to_owned());
     }
 
+    // No padding: the text fills the component's rect, which its paint is clipped to.
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        ui.selectable_text(TEXT, cx.content_rect, &TextRun::new(QUOTE));
+        ui.selectable_text(TEXT, cx.rect, &TextRun::new(QUOTE));
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> Response {
@@ -61,15 +64,27 @@ impl Component for Quote {
     }
 }
 
+/// The stroked rects of `shapes` that go round `text`: the focus rings around it.
+fn rings_round(shapes: &[(Rect, egui::Shape)], text: Rect) -> Vec<(Rect, Rect)> {
+    let ring = |shape: &egui::Shape| match shape {
+        egui::Shape::Rect(rect) if rect.stroke.width > 0.0 && rect.rect.contains_rect(text) => Some(rect.rect),
+        _ => None,
+    };
+    shapes.iter().filter_map(|(clip, shape)| ring(shape).map(|rect| (*clip, rect))).collect()
+}
+
 /// A control, the quote and a control, with the ids each showed under.
 fn between(tab_stop: bool) -> (Fixture, Rc<[Cell<Id>; 3]>) {
     let ids = Rc::new([Cell::new(Id::NULL), Cell::new(Id::NULL), Cell::new(Id::NULL)]);
     let seen = ids.clone();
     let probes = Rc::new([RefCell::new(Seen::default()), RefCell::new(Seen::default())]);
+    // A margin keeps the window's edge from cutting a ring that sits outside a control.
     let mut fixture = Fixture::new(move |ui| {
-        seen[0].set(Probe::new(&probes[0]).label("Before").id_salt("before").show(ui).id);
-        seen[1].set(Quote { common: Common::new(), tab_stop }.label("Comment").show(ui).id);
-        seen[2].set(Probe::new(&probes[1]).label("After").id_salt("after").show(ui).id);
+        egui::Frame::NONE.inner_margin(8.0).show(ui, |ui| {
+            seen[0].set(Probe::new(&probes[0]).label("Before").id_salt("before").show(ui).id);
+            seen[1].set(Quote { common: Common::new(), tab_stop }.label("Comment").show(ui).id);
+            seen[2].set(Probe::new(&probes[1]).label("After").id_salt("after").show(ui).id);
+        });
     });
     fixture.settle();
     (fixture, ids)
@@ -131,4 +146,131 @@ fn tab_passes_over_a_selection_part_by_default() {
     assert_eq!(stop(&fixture), Some((ids[0].get(), None)));
     fixture.key(Key::Tab, Modifiers::NONE);
     assert_eq!(stop(&fixture), Some((ids[2].get(), None)), "Tab passes over the text");
+}
+
+/// The ring of a Tab stop that fills its component's rect paints outside the component's content clip, as a
+/// component's own ring does: all of it lies inside the clip it paints under, so none of it is cut away.
+#[trial]
+fn a_tab_stops_ring_is_not_cut_by_its_components_clip() {
+    let (mut fixture, ids) = between(true);
+    fixture.key(Key::Tab, Modifiers::NONE).key(Key::Tab, Modifiers::NONE);
+    assert_eq!(stop(&fixture), Some((ids[1].get(), Some(TEXT.into()))));
+    let shapes = fixture.frame_clipped_shapes();
+    let text = fixture.texts().iter().find(|painted| painted.text == QUOTE).expect("the text is painted").rect;
+    let rings = rings_round(&shapes, text);
+    assert!(!rings.is_empty(), "a focus ring goes round the text");
+    for (clip, ring) in rings {
+        assert!(clip.contains_rect(ring), "the ring {ring:?} lies inside the clip {clip:?} it paints under");
+    }
+}
+
+const FIRST: PartKey = PartKey::new("first");
+const SECOND: PartKey = PartKey::new("second");
+const FIRST_LINE: &str = "Proof one";
+const SECOND_LINE: &str = "Proof two";
+
+/// Two lines of read-only text, each a Tab stop; `update` moves the focus from the first to the second when `hop` is
+/// set.
+#[derive(craft_ui::contract::Component)]
+struct Pair {
+    #[common]
+    common: Common,
+    hop: Rc<Cell<bool>>,
+}
+
+impl Component for Pair {
+    const ROLE: Role = Role::LABEL;
+    const INPUT: Input = Input::Display;
+    type Style = PlainStyle;
+    type Output = Response;
+
+    fn style(_: &StyleCx<'_>, _: PairStyleKey) -> PlainStyle {
+        PlainStyle::default()
+    }
+
+    fn sense(&self) -> Sense {
+        Sense::HOVER
+    }
+
+    fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+        let line = cx.layout(&TextRun::new(FIRST_LINE)).size().max(cx.layout(&TextRun::new(SECOND_LINE)).size());
+        Vec2::new(line.x, line.y * 2.0)
+    }
+
+    fn parts(&mut self, _: Rect, cx: &mut PartsCx<'_, Self>) {
+        cx.selectable_text(FIRST, &TextRun::new(FIRST_LINE)).tab_stop();
+        cx.selectable_text(SECOND, &TextRun::new(SECOND_LINE)).tab_stop();
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_, Self>) {
+        if self.hop.take() && cx.is_focused() {
+            cx.focus_part(SECOND);
+        }
+    }
+
+    fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
+        access.value(format!("{FIRST_LINE} {SECOND_LINE}"));
+    }
+
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        let (top, bottom) = cx.content_rect.split_top_bottom_at_fraction(0.5);
+        ui.selectable_text(FIRST, top, &TextRun::new(FIRST_LINE));
+        ui.selectable_text(SECOND, bottom, &TextRun::new(SECOND_LINE));
+    }
+
+    fn finish(self, cx: Cx<'_, Self>) -> Response {
+        cx.response.clone()
+    }
+}
+
+/// `update` moves the focus from one Tab stop to the other: the pass that moves it rings the text that now holds
+/// the focus, not the one it left.
+#[trial]
+fn the_ring_follows_a_focus_move_that_update_makes() {
+    let hop = Rc::new(Cell::new(false));
+    let id = Rc::new(Cell::new(Id::NULL));
+    let (shown, seen) = (hop.clone(), id.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        seen.set(Pair { common: Common::new(), hop: shown.clone() }.label("Proofs").show(ui).id);
+    });
+    fixture.settle();
+    fixture.key(Key::Tab, Modifiers::NONE);
+    assert_eq!(stop(&fixture), Some((id.get(), Some(FIRST.into()))), "Tab reaches the first line");
+    hop.set(true);
+    let shapes = fixture.frame_clipped_shapes();
+    assert_eq!(stop(&fixture), Some((id.get(), Some(SECOND.into()))), "update moved the focus to the second line");
+    let rect_of = |line: &str| fixture.texts().iter().find(|painted| painted.text == line).expect("the line is painted").rect;
+    let (first, second) = (rect_of(FIRST_LINE), rect_of(SECOND_LINE));
+    assert!(!rings_round(&shapes, second).is_empty(), "the ring goes round the line that holds the focus");
+    assert!(rings_round(&shapes, first).iter().all(|(_, ring)| ring.contains_rect(second)), "no ring marks the line focus left");
+}
+
+/// A Tab stop's text is not where focus lands when something moves it into a region for the user: a dialog with no
+/// field or default stop opens on the first control of its body after it, and a host that focuses a region it shows
+/// focuses the control after it, so the text's typing keys hold none of the app's shortcuts.
+#[trial]
+fn opening_focus_passes_over_a_tab_stops_text() {
+    for dialog in [true, false] {
+        let after = Rc::new(Cell::new(Id::NULL));
+        let seen = after.clone();
+        let probe = Rc::new(RefCell::new(Seen::default()));
+        let mut fixture = Fixture::new(move |ui| {
+            let region = |ui: &mut egui::Ui| {
+                Quote { common: Common::new(), tab_stop: true }.label("Comment").show(ui);
+                seen.set(Probe::new(&probe).label("After").id_salt("after").show(ui).id);
+            };
+            if dialog {
+                push_scope(ui.ctx(), named_id("dialog"), FocusPolicy::DIALOG, None);
+                begin_body(ui.ctx());
+                region(ui);
+                end_body(ui.ctx());
+                pop_scope(ui.ctx());
+            } else {
+                let ctx = ui.ctx().clone();
+                request_first_in(&ctx, || region(ui));
+            }
+        });
+        fixture.settle();
+        assert_eq!(stop(&fixture), Some((after.get(), None)), "dialog: {dialog}: focus lands on the control after the text");
+    }
 }

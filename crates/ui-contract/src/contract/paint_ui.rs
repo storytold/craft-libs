@@ -120,7 +120,9 @@ impl PaintUi<'_> {
             let look = crate::style::FocusLook::new(look.stroke, look.stroke.width);
             let outline = crate::primitives::PaintShape::Rect(rect, egui::CornerRadius::ZERO);
             let ppp = self.ui.ctx().pixels_per_point();
-            self.ui.painter().extend(crate::primitives::FocusRing::shapes(&look, crate::primitives::FocusKind::Ring, &outline, ppp));
+            // Step 13 paints it after the content clip is lifted, as the component's own ring.
+            let ring = crate::primitives::FocusRing::shapes(&look, crate::primitives::FocusKind::Ring, &outline, ppp);
+            self.record.borrow_mut().selection_ring.extend(ring);
         }
     }
 

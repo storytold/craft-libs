@@ -163,7 +163,8 @@ impl SelectablePart<'_> {
     /// press elsewhere leave it. Focused, it takes Select All and Copy as a pressed part does, and a Copy with nothing
     /// selected copies its whole text, since a part reached by Tab shows no caret to say where a selection would
     /// start. Its key focus is reported on the component's node, which names it. Off by default: Tab passes over a
-    /// selection part, and only a press focuses it. It is not the field a dialog opens on.
+    /// selection part, and only a press focuses it. It never takes the focus a dialog or a flyout opens with, nor the
+    /// focus `focus::request_first_in` moves into a region, so its typing keys hold none of the app's shortcuts.
     pub fn tab_stop(self) -> Self {
         self.decl.tab_stop = true;
         self
@@ -192,11 +193,12 @@ pub fn selection_click_of(response: &egui::Response, part: impl Into<PartRef>) -
 }
 
 /// Step 8b for selection parts: the focused one takes this pass's Select All, Copy and Cut. A Tab stop's Copy or Cut
-/// with nothing selected copies its whole text. Returns the focused part when it is a Tab stop, which paints its own
-/// focus ring.
-pub(crate) fn run_selections(core: &mut super::cx::CxCore<'_>, selections: &[SelectDecl]) -> Option<PartRef> {
+/// with nothing selected copies its whole text.
+pub(crate) fn run_selections(core: &mut super::cx::CxCore<'_>, selections: &[SelectDecl]) {
     let ctx = core.ctx.clone();
-    let focused = selections.iter().find(|decl| crate::runtime::egui::focus::has_focus(&ctx, selection_id(core.id, decl.part)))?;
+    let Some(focused) = selections.iter().find(|decl| crate::runtime::egui::focus::has_focus(&ctx, selection_id(core.id, decl.part))) else {
+        return;
+    };
     let widget = selection_id(core.id, focused.part);
     while let Some(command) = core.intents.take_edit() {
         let copies = matches!(command, EditCommand::Copy | EditCommand::Cut);
@@ -207,7 +209,11 @@ pub(crate) fn run_selections(core: &mut super::cx::CxCore<'_>, selections: &[Sel
             adapter::select_or_copy(&ctx, widget, &focused.text, command);
         }
     }
-    focused.tab_stop.then_some(focused.part)
+}
+
+/// The selection part that is a Tab stop and holds focus now, which paints its own focus ring.
+pub(crate) fn focused_tab_stop(core: &super::cx::CxCore<'_>) -> Option<PartRef> {
+    core.tab_stops.iter().copied().find(|&part| crate::runtime::egui::focus::has_focus(&core.ctx, selection_id(core.id, part)))
 }
 
 pub(crate) struct TextDecl {

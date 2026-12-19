@@ -26,6 +26,10 @@ pub struct Stop {
     /// Focus reaches the stop from a press only; Tab and F6 pass over it. Read-only text is such a stop: the user
     /// focuses it to select and copy.
     pub press_only: bool,
+    /// The stop is read-only text's selection part. One that Tab reaches (`SelectablePart::tab_stop`) still takes no
+    /// focus that moves into a region for the user (a dialog's or a flyout's opening focus, `request_first_in`): its
+    /// typing keys would hold the app's shortcuts.
+    pub selection: bool,
     /// The stop is its scope's default (`Initial::Default`).
     pub default: bool,
     /// The name `Initial::Key` matches.
@@ -53,6 +57,7 @@ impl Stop {
             role: KeyRole::new(),
             text: false,
             press_only: false,
+            selection: false,
             default: false,
             name: None,
             group: None,
@@ -95,6 +100,12 @@ impl Stop {
     /// Marks the stop as one that focus reaches from a press only.
     pub fn press_only(mut self) -> Self {
         self.press_only = true;
+        self
+    }
+
+    /// Marks the stop as read-only text's selection part.
+    pub fn selection(mut self) -> Self {
+        self.selection = true;
         self
     }
 

@@ -116,7 +116,7 @@ pub(crate) fn register_stops(input: &StopsIn<'_>) -> Vec<Stop> {
     if input.parts_focus {
         for decl in &input.parts.text.selections {
             let widget = crate::contract::text::selection_id(input.id, decl.part);
-            let stop = Stop::new(input.id, decl.keys()).part(decl.part).root(widget).in_body(input.body);
+            let stop = Stop::new(input.id, decl.keys()).part(decl.part).root(widget).in_body(input.body).selection();
             focus::register_stop(ctx, if decl.tab_stop { stop } else { stop.press_only() });
         }
     }
