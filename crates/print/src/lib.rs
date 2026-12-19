@@ -20,6 +20,8 @@ mod font_names;
 mod grayscale;
 #[cfg(any(test, windows))]
 mod image_tiles;
+#[cfg(any(target_os = "macos", test))]
+mod mac_custom_papers;
 /// Plan the two passes of manual two-sided printing and handle spooler replies.
 pub mod manual_duplex;
 /// Print as image: the pixel grid a printed region is drawn on.
@@ -106,6 +108,24 @@ pub struct PrinterPaper {
     pub width: f64,
     /// The height the driver lists, in points.
     pub height: f64,
+}
+
+/// The user's macOS Manage Custom Sizes entries, with dimensions in points. Missing, malformed
+/// or oversized preferences add nothing. This reads only the preferences file; it neither changes
+/// printer settings nor queries a device. Other platforms return no entries.
+/// At most 400 distinct name/size entries are returned, sorted by name, with names capped at
+/// 128 characters and positive, finite sides no greater than 200 inches (14,400 points).
+pub fn mac_custom_papers() -> Vec<PrinterPaper> {
+    #[cfg(target_os = "macos")]
+    {
+        let Some(folder) = std::env::var_os("HOME") else { return Vec::new() };
+        let path = std::path::PathBuf::from(folder).join("Library/Preferences/com.apple.print.custompapers.plist");
+        mac_custom_papers::read(&path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
 }
 
 /// One paper offered by a Windows queue, with an identity when the driver has a distinct named option.

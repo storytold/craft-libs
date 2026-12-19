@@ -56,7 +56,9 @@ pub enum LayersEvent<K> {
     /// view change: no undo step.
     Open(OpenChange<K>),
     /// A layer's effects and Smart Filter rows asked to open or close: the `fx` disclosure, or the
-    /// effects commands on the lead; `all` (Alt) for every layer.
+    /// effects commands on the lead; `all` (Alt) for every layer. A stack thumbnail's badge
+    /// ([`LayerInfo::stack_thumbs`](crate::ui::tree::LayerInfo::stack_thumbs)) sends none: its activation arrives as
+    /// the thumbnail's click, and the host opens or closes that thumbnail's group.
     #[non_exhaustive]
     FxOpen {
         /// The layer.
@@ -69,8 +71,8 @@ pub enum LayersEvent<K> {
     /// A rename committed: never empty after trimming, never the unchanged name.
     #[non_exhaustive]
     Rename {
-        /// The layer.
-        layer: K,
+        /// The renamed row: a layer or a renamable sub-row.
+        row: LayerRowKey<K>,
         /// The new name, trimmed.
         text: String,
     },
@@ -116,6 +118,18 @@ pub enum LayersEvent<K> {
     /// A drop of rows or a mask thumbnail (a drag, a stacking key in the list, or a stacking command): one `Set`, one
     /// undo step.
     Drop(EditEvent<LayerDrop<K>>),
+    /// A mask thumbnail's drag released over a row with no drop: onto its own row, or onto a row that does not take
+    /// the mask. Nothing moved; the app may select `layer` and target its composite. A release outside the rows, an
+    /// Escape and a taken drop (`Drop`) report none.
+    #[non_exhaustive]
+    MaskReleased {
+        /// The layer the mask belongs to.
+        layer: K,
+        /// The mask: [`LayerPart::LayerMask`] or [`LayerPart::VectorMask`].
+        part: LayerPart,
+        /// The layer of the row it was released over.
+        over: K,
+    },
     /// A press on a footer button.
     Footer(LayersFooterAction),
     /// Rows dropped on a footer button: Delete deletes layers, clears effects, removes filters,
@@ -190,14 +204,19 @@ impl<K> LayersEvent<K> {
         Self::MaskLink { layer, part, linked }
     }
 
+    /// The mask `part` of `layer` released over the row of `over` with no drop.
+    pub fn mask_released(layer: K, part: LayerPart, over: K) -> Self {
+        Self::MaskReleased { layer, part, over }
+    }
+
     /// A double click or Enter on `row` that isn't a rename.
     pub fn activate(row: LayerRowKey<K>, on: ActivateOn) -> Self {
         Self::Activate { row, on }
     }
 
-    /// A committed rename of `layer` to `text`, which the panel gives trimmed, not empty and not the unchanged name.
-    pub fn rename(layer: K, text: impl Into<String>) -> Self {
-        Self::Rename { layer, text: text.into() }
+    /// A committed rename of `row` to `text`, which the panel gives trimmed, not empty and not the unchanged name.
+    pub fn rename(row: LayerRowKey<K>, text: impl Into<String>) -> Self {
+        Self::Rename { row, text: text.into() }
     }
 
     /// A layer's effects and Smart Filter rows asked to open or close.
@@ -246,12 +265,22 @@ pub struct LayerSelect<Id> {
     pub row: Option<LayerRowKey<Id>>,
     /// The modifiers of the press that made the change; `Mods::NONE` from keys.
     pub mods: Mods,
+    /// A primary-button click on the row made the change. `false` for a key, a right-click, a marquee, an access
+    /// action and a select the filter bar makes, so a host can act on a row click alone (photocraft#19671).
+    pub click: bool,
 }
 
 impl<Id> LayerSelect<Id> {
-    /// A selection change with an optional thumbnail target, made on a layer row.
+    /// A selection change with an optional thumbnail target, made on a layer row, not by a click.
     pub fn new(change: SelectionChange<Id>, part: Option<LayerPart>) -> Self {
-        Self { change, part, row: None, mods: Mods::NONE }
+        Self { change, part, row: None, mods: Mods::NONE, click: false }
+    }
+
+    /// The change made by a primary-button click on the row.
+    #[must_use]
+    pub fn by_click(mut self) -> Self {
+        self.click = true;
+        self
     }
 
     /// The change made on `row`; a layer row leaves [`row`](Self::row) `None`.

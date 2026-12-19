@@ -211,22 +211,18 @@ impl MenuLevel {
         self.with(|state| state.pad)
     }
 
-    /// Starts a run of the menu in pass `pass`. A menu that did not run in the pass before (it was closed, and a
-    /// closed menu does not run) drops what its last open run left for the next: the letters shown, a typed row, a
-    /// close or a step not yet taken. A menu whose layer shows first in this pass (`opening`: it was closed) also drops
-    /// the open submenu and the active row, so it opens again with no submenu open. A menu that stayed open while a
-    /// memoized view around it replayed did not run in those passes either, but it is not opening: it keeps its open
-    /// submenu and active row.
-    pub(crate) fn resume(&self, pass: u64, opening: bool) {
+    /// Starts a run of the menu. A menu whose layer shows first in this pass (`opening`: it was closed, and a closed
+    /// menu does not run) drops what its last open run left for the next: the letters shown, a typed row, a close or a
+    /// step not yet taken, and the open submenu and the active row, so it opens again with no submenu open. A menu
+    /// that stayed open keeps them, though passes went by without it running: a memo view around it replays them.
+    pub(crate) fn resume(&self, opening: bool) {
         self.with(|state| {
-            if state.pass.saturating_add(1) < pass {
+            if opening {
                 state.now.clear();
                 state.shown.clear();
                 state.run = None;
                 state.close = false;
                 state.step = None;
-            }
-            if opening {
                 state.open_submenu = None;
                 state.active = None;
             }
@@ -306,9 +302,19 @@ impl MenuLevel {
         width
     }
 
-    /// The enabled rows the user last saw with a mnemonic, and the letter of each.
-    pub(crate) fn lettered_rows(&self) -> Vec<(char, Id)> {
-        self.with(|state| state.shown.iter().filter(|row| row.enabled).filter_map(|row| row.mnemonic.map(|(letter, _)| (letter, row.id))).collect())
+    /// The rows the user last saw with a mnemonic, the letter of each and whether the row is enabled: the enabled rows
+    /// first, so a letter an enabled row shares with a greyed one runs the enabled row.
+    pub(crate) fn lettered_rows(&self) -> Vec<(char, Id, bool)> {
+        self.with(|state| {
+            let lettered = |enabled: bool| {
+                state
+                    .shown
+                    .iter()
+                    .filter(move |row| row.enabled == enabled)
+                    .filter_map(move |row| row.mnemonic.map(|(letter, _)| (letter, row.id, enabled)))
+            };
+            lettered(true).chain(lettered(false)).collect()
+        })
     }
 
     pub(crate) fn values(&self) -> bool {
@@ -511,7 +517,7 @@ pub(crate) fn level_env<C: Component>(
     let pointer = crate::runtime::pointer::frame(&cx.core.ctx).pos;
     let keyboard = crate::runtime::focus::keyboard_in_menu(&cx.core.ctx);
     let marked = valued.then(|| cx.env.get::<ValueMark>());
-    level.begin(submenu, marked, keyboard, (!cx.env.shell().os.is_mac()).then(|| cx.env.folder()), pointer, pad);
+    level.begin(submenu, marked, keyboard, (!cx.env.os().is_mac()).then(|| cx.env.folder()), pointer, pad);
     // The env here is the one around the container: a submenu reads the level of the menu it opens from.
     let owner_key = cx.core.resolved.automation_key.map(Arc::from).or(rows_key).or_else(|| cx.env.get::<MenuLevel>().owner_key());
     level.set_owner_key(owner_key);

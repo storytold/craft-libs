@@ -9,7 +9,7 @@ use crate::runtime::access::SubNode;
 use crate::runtime::env::EnvValue;
 use craft_behavior::dock::DockEdge;
 use craft_behavior::nav::{StepResult, ValueAxes, ValueSteps, step_value};
-use craft_behavior::{Axis, CursorIcon, Flow, HitLevel, HitPriority, HitShape, NavMove, PartKey, PressPhase, Sense};
+use craft_behavior::{Axis, CursorIcon, Flow, HitLevel, HitPriority, HitShape, NavMove, PartKey, PointerButton, PressPhase, Sense};
 use egui::{Pos2, Rect};
 
 /// The distance a rail's scroll bar clears the divider at its end edge, in points.
@@ -164,10 +164,16 @@ pub fn pointer<C: Component>(cx: &Cx<'_, C>, key: PartKey, index: u64, divider: 
 }
 
 /// What the press phase of a divider's part says the pointer did to `divider`, for a container `rect` that is
-/// mirrored for right-to-left. A body reads the phase from `BodyCx::part_press`.
+/// mirrored for right-to-left. A body reads the phase from `BodyCx::part_press`. A secondary press moves nothing: a
+/// divider that senses `Sense::CONTEXT_CLICK` takes it only so it does not reach the pane under it.
 pub fn drag(phase: PressPhase, rect: Rect, rtl: bool, divider: &Divider) -> Option<Drag> {
     let along = |pos: Pos2| if divider.axis == Axis::X { logical_x(rect, rtl, pos.x) } else { pos.y };
     match phase {
+        PressPhase::DragStart { start, .. } | PressPhase::Drag { start, .. } | PressPhase::Release { start, .. }
+            if start.button == PointerButton::Secondary =>
+        {
+            None
+        }
         PressPhase::DragStart { pos, .. } => Some(Drag::Start(along(pos))),
         PressPhase::Drag { pos, .. } => Some(Drag::To(along(pos))),
         PressPhase::Release { .. } => Some(Drag::Release),

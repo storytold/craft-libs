@@ -4,7 +4,7 @@ use super::BodyHooks;
 use super::scroll::scroll_of;
 use super::view::ContainerView;
 use crate::contract::cx::BodyCx;
-use crate::contract::{ContainerProps, FooterPlace, Gap, HeaderParts, LeastWidth, Mount, Pad, PadEdges, SectionRhythm, Sizing};
+use crate::contract::{BandFill, ContainerProps, FooterPlace, Gap, HeaderParts, LeastWidth, Mount, Pad, PadEdges, SectionRhythm, Sizing};
 use crate::layout::{ColumnGroup, Columns, Reached};
 use crate::primitives::{RectSide, Rule};
 use crate::runtime::access::{self};
@@ -250,10 +250,15 @@ pub(super) struct Regions {
 }
 
 impl Regions {
-    /// The regions with the header's band, which may spread over the padding, below `top`: the bottom of the band a
-    /// layer keeps clear for its top grip.
-    pub(super) fn below(mut self, top: f32) -> Regions {
-        self.header.min.y = self.header.min.y.max(top);
+    /// The regions with the header's band, which may spread over the padding, below the `band` a layer keeps clear
+    /// for its top grip under the container's top `edge`. A clear band (`BandFill::Clear`) lies at the edge itself,
+    /// under the grip, as a title bar's close square stands in the window's corner.
+    pub(super) fn below(mut self, props: &ContainerProps, edge: f32, band: f32) -> Regions {
+        if props.header.is_some_and(|header| header.fill == Some(BandFill::Clear)) {
+            self.header = self.header.translate(Vec2::new(0.0, edge - self.header.min.y));
+        } else {
+            self.header.min.y = self.header.min.y.max(edge + band);
+        }
         self
     }
 }
@@ -380,7 +385,7 @@ impl<'b> BodyHooks<'b> {
     ) -> Option<CloseReason> {
         let ctx = ui.ctx().clone();
         let (id, rtl) = (frame.id, frame.rtl);
-        let (line, _) = self.header_line(header, inset, parts, rtl);
+        let (line, _, end) = self.header_line(header, inset, parts, rtl);
         let mut header_rect = line;
         let header = line;
         let mut controls = Vec2::ZERO;
@@ -423,19 +428,21 @@ impl<'b> BodyHooks<'b> {
         if took.y > 0.0 {
             took.y += self.header_room.kept();
         }
+        // The end parts count at the width the line gave them: an end edge that narrowed (`HeaderParts::end_narrows`)
+        // counts narrowed, so a header that fits its line measures no wider than it.
         let slot = |width: f32| if width > 0.0 { width + self.region_gap } else { 0.0 };
-        took.x += 2.0 * inset + slot(parts.start) + slot(parts.end);
+        took.x += 2.0 * inset + slot(parts.start) + slot(end);
         self.header_size = Some(took);
         bcx.close_requested()
     }
 
     /// The header's line inside its inset, less the slots of the container's own header parts at its two edges: the
-    /// rect the header's children get, and the slots. An end edge that narrows (`HeaderParts::end_narrows`) gives up
-    /// room, down to its least, until the children keep their room. The room a ruled header keeps under its row
-    /// (`HeaderPlace::under`) is left out: the children, the trailing controls and the slots lie in the band above it,
-    /// so a control centered on the line stays level with the title and a child that fills its region does not take
-    /// that room as its own.
-    pub(super) fn header_line(&self, header: Rect, inset: f32, parts: HeaderParts, rtl: bool) -> (Rect, PartSlots) {
+    /// rect the header's children get, the slots, and the width the end parts take. An end edge that narrows
+    /// (`HeaderParts::end_narrows`) gives up room, down to its least, until the children keep their room. The room a
+    /// ruled header keeps under its row (`HeaderPlace::under`) is left out: the children, the trailing controls and the
+    /// slots lie in the band above it, so a control centered on the line stays level with the title and a child that
+    /// fills its region does not take that room as its own.
+    pub(super) fn header_line(&self, header: Rect, inset: f32, parts: HeaderParts, rtl: bool) -> (Rect, PartSlots, f32) {
         let mut line = header.shrink2(Vec2::new(inset, 0.0));
         if line.height().is_finite() {
             line.max.y = (line.max.y - self.header_room.under).max(line.min.y);
@@ -456,7 +463,7 @@ impl<'b> BodyHooks<'b> {
             slots.end = Some(slot);
             flow = rest.take_end(self.region_gap).1;
         }
-        (flow.rect(), slots)
+        (flow.rect(), slots, end)
     }
 
     /// The end region: its content runs in reading order, so its roving order is its order on the line; the region

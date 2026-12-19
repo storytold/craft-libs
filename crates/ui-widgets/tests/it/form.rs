@@ -1,9 +1,11 @@
 //! `SliderField`: Tab visits its slider and its number field in the order a reader meets them on the row. `Field`: a
 //! readout fits its text by default and can match an editable row's pitch.
 
+use std::{cell::Cell, rc::Rc};
+
 use craft_ui::contract::{Bind, Props as _, Role, Show as _, ShowContainer as _, TooltipSpec};
 use craft_ui::display::Text;
-use craft_ui::form::{Field, ReadoutHeight, SliderField, SliderFieldLayout};
+use craft_ui::form::{AfterSlider, Field, ReadoutHeight, SliderField, SliderFieldLayout};
 use craft_ui::layout_components::Row;
 use craft_ui::runtime::env::{Direction, RootEnv};
 use craft_ui::testing::focus::AccessActionKind;
@@ -11,7 +13,6 @@ use craft_ui::testing::{Fixture, Target, trial};
 use craft_ui::text::{NumberField, TextField};
 use egui::{Key, Modifiers};
 use std::cell::RefCell;
-use std::rc::Rc;
 
 fn readout_fields(root: RootEnv) -> (egui::Rect, egui::Rect) {
     let rows: Rc<RefCell<Vec<egui::Rect>>> = Rc::default();
@@ -165,6 +166,115 @@ fn a_click_on_a_slider_fields_label_focuses_its_number_field() {
     }
 }
 
+/// A dialog can hand the released slider to its number field without changing the default behavior in panels.
+#[trial]
+fn slider_pointer_focus_can_hand_off_to_the_number_field() {
+    for handoff in [false, true] {
+        let mut value = 20.0;
+        let mut fixture = Fixture::new(move |ui| {
+            let slider = SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0);
+            let slider = if handoff { slider.after_slider(AfterSlider::FocusNumber) } else { slider };
+            slider.step(1.0).show(ui);
+        });
+        fixture.settle();
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
+        fixture.click(&slider).settle();
+        let role = if handoff { Role::SPIN_BUTTON } else { Role::SLIDER };
+        assert_eq!(focused(&fixture), size(role));
+        if handoff {
+            fixture.frame(vec![egui::Event::Text("25".into())]).key(Key::Enter, Modifiers::NONE).settle();
+            let tree = fixture.tree();
+            let field = tree.with_role(Role::SPIN_BUTTON)[0];
+            assert_eq!(tree.value_of(field), Some("25"));
+        }
+    }
+}
+
+#[trial]
+fn tab_after_a_slider_release_cancels_the_handoff() {
+    let mut value = 20.0;
+    let mut other_value = Some(5.0);
+    let mut fixture = Fixture::new(move |ui| {
+        SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0).after_slider(AfterSlider::FocusNumber).show(ui);
+        NumberField::new("Other", Bind::bound(&mut other_value)).show(ui);
+    });
+    fixture.settle();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
+    fixture.press(&slider).release(&slider);
+    assert_eq!(focused(&fixture), size(Role::SLIDER), "the slider holds focus on release");
+
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(focused(&fixture), other("Other"), "the later Tab move wins");
+}
+
+#[trial]
+fn a_pointer_press_after_slider_release_cancels_the_handoff() {
+    use craft_ui::testing::pointer;
+    let mut value = 20.0;
+    let mut next = 5.0;
+    let mut fixture = Fixture::new(move |ui| {
+        SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0).after_slider(AfterSlider::FocusNumber).show(ui);
+        SliderField::new("Other", Bind::bound(&mut next), 0.0..=100.0).show(ui);
+    });
+    fixture.settle();
+    let sliders = fixture.by_role(Role::SLIDER);
+    let (slider, next) = (&sliders[0], &sliders[1]);
+    fixture.press(slider).release(slider);
+    assert_eq!(focused(&fixture), size(Role::SLIDER), "the slider holds focus on release");
+
+    fixture.frame(vec![pointer::moved(next.center()), pointer::press(next.center())]);
+    fixture.release(next).settle();
+    assert_eq!(focused(&fixture), (Some(Role::SLIDER), Some("Other".to_owned())), "the newer press wins");
+}
+
+#[trial]
+fn an_inert_slider_discards_its_pending_number_field_focus() {
+    let read_only = Rc::new(Cell::new(false));
+    let shown = read_only.clone();
+    let mut value = 20.0;
+    let mut fixture = Fixture::new(move |ui| {
+        SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0)
+            .layout(SliderFieldLayout::Inline)
+            .after_slider(AfterSlider::FocusNumber)
+            .read_only(shown.get())
+            .show(ui);
+    });
+    fixture.settle();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
+    // The release asks for the handoff; the row turns read-only before the pass that would honour it, and the slider
+    // keeps its focus.
+    fixture.press(&slider).release(&slider);
+    read_only.set(true);
+    fixture.settle();
+    read_only.set(false);
+    fixture.settle();
+    assert_eq!(focused(&fixture), size(Role::SLIDER), "the request made before the row went read-only is dropped");
+}
+
+/// A slider field that hands focus on and one that does not treat a read-only flip alike: the typed text survives it.
+#[trial]
+fn toggling_read_only_keeps_a_handoff_fields_typed_text() {
+    for handoff in [false, true] {
+        let read_only = Rc::new(Cell::new(false));
+        let shown = read_only.clone();
+        let mut value = 20.0;
+        let mut fixture = Fixture::new(move |ui| {
+            let field = SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0).layout(SliderFieldLayout::Stacked);
+            let field = if handoff { field.after_slider(AfterSlider::FocusNumber) } else { field };
+            field.read_only(shown.get()).show(ui);
+        });
+        fixture.settle();
+        let caption = label(&fixture);
+        fixture.click(&caption).settle();
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("10+").settle();
+        read_only.set(true);
+        fixture.settle();
+        read_only.set(false);
+        fixture.settle();
+        assert!(fixture.texts().iter().any(|text| text.text == "10+"), "the field keeps its typed text (handoff {handoff})");
+    }
+}
+
 /// An enabled inline slider field's tooltip describes both its parts: the slider Tab reaches first and the number field
 /// a click on the row's label focuses.
 #[trial]
@@ -175,6 +285,25 @@ fn an_inline_slider_fields_tooltip_describes_both_its_parts() {
         let part = tree.with_role(role).into_iter().find(|key| tree.name_of(*key) == Some("Size"));
         let description = part.and_then(|key| tree.description_of(key));
         assert_eq!(description, Some("The brush size"), "the {role:?} of an inline slider field");
+    }
+}
+
+/// An inline slider field with no label of its own, in a `Field` that shows the row's label, gives that label to both
+/// its parts: each is read on its own, so an unnamed slider or number field would be read as nothing.
+#[trial]
+fn an_unlabelled_inline_slider_field_names_its_parts_by_the_enclosing_field() {
+    let mut fixture = Fixture::new(|ui| {
+        let mut offset = 0.25;
+        Field::new("Offset U").show(ui, |ui, _| SliderField::new("", Bind::bound(&mut offset), 0.0..=1.0).layout(SliderFieldLayout::Inline).show(ui));
+    });
+    fixture.settle();
+    let tree = fixture.tree();
+    for role in [Role::SLIDER, Role::SPIN_BUTTON] {
+        let names: Vec<Option<&str>> = tree.with_role(role).into_iter().map(|key| tree.name_of(key)).collect();
+        assert!(
+            !names.is_empty() && names.iter().all(|name| name.is_some_and(|name| name.starts_with("Offset U"))),
+            "the {role:?} of an inline slider field inside the \"Offset U\" field is named {names:?}"
+        );
     }
 }
 
@@ -269,7 +398,9 @@ fn a_fields_lead_stands_before_its_label_and_the_groups_labels_line_up() {
 fn changing_a_slider_fields_edit_target_clears_the_old_draft_with_equal_values() {
     use std::cell::Cell;
 
-    for layout in [SliderFieldLayout::Inline, SliderFieldLayout::Stacked] {
+    for (layout, handoff) in
+        [false, true].into_iter().flat_map(|handoff| [SliderFieldLayout::Inline, SliderFieldLayout::Stacked].map(|layout| (layout, handoff)))
+    {
         let target = Rc::new(Cell::new(0));
         let values = Rc::new([Cell::new(20.0), Cell::new(20.0)]);
         let (shown_target, shown_values) = (target.clone(), values.clone());
@@ -277,13 +408,14 @@ fn changing_a_slider_fields_edit_target_clears_the_old_draft_with_equal_values()
             let current = shown_target.get();
             let model = &shown_values[current];
             let mut value = model.get();
-            fn field(value: &mut f64, layout: SliderFieldLayout, current: usize) -> SliderField<'_> {
-                SliderField::new("Size", Bind::bound(value), 0.0..=100.0).layout(layout).edit_target(current)
+            fn field(value: &mut f64, layout: SliderFieldLayout, current: usize, handoff: bool) -> SliderField<'_> {
+                let field = SliderField::new("Size", Bind::bound(value), 0.0..=100.0).layout(layout).edit_target(current);
+                if handoff { field.after_slider(AfterSlider::FocusNumber) } else { field }
             }
             if matches!(layout, SliderFieldLayout::Inline) {
-                Field::new("Size").show(ui, |ui, _| field(&mut value, layout, current).show(ui));
+                Field::new("Size").show(ui, |ui, _| field(&mut value, layout, current, handoff).show(ui));
             } else {
-                field(&mut value, layout, current).show(ui);
+                field(&mut value, layout, current, handoff).show(ui);
             }
             model.set(value);
         });
@@ -302,6 +434,250 @@ fn changing_a_slider_fields_edit_target_clears_the_old_draft_with_equal_values()
 
         fixture.key(Key::A, Modifiers::COMMAND).type_text("5+8").key(Key::Enter, Modifiers::NONE).settle();
         assert_eq!((values[0].get(), values[1].get()), (20.0, 13.0), "the next value goes to the new target ({layout:?})");
+    }
+}
+
+/// A host refresh that replaces the field's bound value ends a slider field's typed Undo history, with or without the
+/// handoff: Undo does not bring the typed text back over the host's value.
+#[trial]
+fn a_host_value_refresh_ends_a_slider_fields_undo_history() {
+    for handoff in [false, true] {
+        let model = Rc::new(Cell::new(20.0));
+        let shown = model.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut value = shown.get();
+            let field = SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0).layout(SliderFieldLayout::Stacked).edit_target(1);
+            let field = if handoff { field.after_slider(AfterSlider::FocusNumber) } else { field };
+            field.show(ui);
+            shown.set(value);
+        });
+        fixture.settle();
+        let caption = label(&fixture);
+        fixture.click(&caption).key(Key::A, Modifiers::COMMAND).type_text("9+9").settle();
+        // Advance the manual clock so the editor seals this typing group in its history.
+        fixture.advance(2.0).settle();
+        fixture.type_text("+1").advance(2.0).settle();
+        assert!(fixture.texts().iter().any(|text| text.text == "9+9+1"), "the typed text shows (handoff {handoff})");
+        // The host replaces the bound value while the draft and its history exist.
+        model.set(30.0);
+        fixture.settle();
+        assert!(fixture.texts().iter().any(|text| text.text == "30"), "the field shows the host's value (handoff {handoff})");
+        fixture.key(Key::Z, Modifiers::COMMAND).settle();
+        assert!(!fixture.texts().iter().any(|text| text.text.starts_with("9+9")), "Undo does not bring the typing back (handoff {handoff})");
+        assert_eq!(model.get(), 30.0, "the host's value stands (handoff {handoff})");
+    }
+}
+
+/// Flipping the handoff option between passes (a host that picks it from its context) keeps the number field's draft and
+/// Undo history: the edit target is keyed the same way in both modes.
+#[trial]
+fn flipping_the_handoff_option_keeps_a_slider_fields_draft_and_history() {
+    // `released` first presses and releases the slider with the handoff on, which moves the field's revision past 0, so
+    // the flip runs against an edit target that has already been through a handoff.
+    for released in [false, true] {
+        for (from, to) in [(false, true), (true, false)] {
+            let handoff = Rc::new(Cell::new(released || from));
+            let shown = handoff.clone();
+            let mut value = 20.0;
+            let mut fixture = Fixture::new(move |ui| {
+                let after = if shown.get() { AfterSlider::FocusNumber } else { AfterSlider::Stay };
+                SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0)
+                    .layout(SliderFieldLayout::Stacked)
+                    .edit_target(1)
+                    .after_slider(after)
+                    .show(ui);
+            });
+            fixture.settle();
+            if released {
+                let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
+                fixture.click(&slider).settle();
+                assert_eq!(focused(&fixture), size(Role::SPIN_BUTTON), "the release handed focus to the number field");
+                handoff.set(from);
+                fixture.settle();
+            }
+            let caption = label(&fixture);
+            fixture.click(&caption).key(Key::A, Modifiers::COMMAND).type_text("9+9").settle();
+            fixture.advance(2.0).settle();
+            fixture.type_text("+1").advance(2.0).settle();
+            let case = format!("released {released}, {from} to {to}");
+            assert!(fixture.texts().iter().any(|text| text.text == "9+9+1"), "the typed text shows ({case})");
+            handoff.set(to);
+            fixture.settle();
+            assert!(fixture.texts().iter().any(|text| text.text == "9+9+1"), "the flip keeps the draft ({case})");
+            fixture.key(Key::Z, Modifiers::COMMAND).settle();
+            assert!(fixture.texts().iter().any(|text| text.text == "9+9"), "Undo still steps back through the history ({case})");
+        }
+    }
+}
+
+/// Whether some text on screen parses to `number`, however the field formats it.
+fn shows_number(fixture: &Fixture, number: f64) -> bool {
+    fixture.texts().iter().any(|text| text.text.parse::<f64>().is_ok_and(|shown| shown == number))
+}
+
+/// A spin button by its name.
+fn spin(fixture: &Fixture, name: &str) -> Target {
+    let tree = fixture.tree();
+    let key = tree.keys().into_iter().find(|key| tree.name_of(*key) == Some(name) && tree.role_of(*key) == Some(Role::SPIN_BUTTON));
+    key.and_then(|key| fixture.target(key)).unwrap_or_else(|| panic!("no number field named {name}"))
+}
+
+/// The slider handoff starts a fresh text session in the slider's number field: Undo there cannot step back through
+/// text typed before the release. The value typed is the one the click on the track's centre produces, so the bound value
+/// is the same before and after the release and a host resync cannot be what ends the history.
+#[trial]
+fn a_slider_handoff_starts_a_fresh_text_history_in_its_number_field() {
+    let model = Rc::new(Cell::new(20.0));
+    let shown = model.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut value = shown.get();
+        SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0)
+            .layout(SliderFieldLayout::Stacked)
+            .edit_target(1)
+            .after_slider(AfterSlider::FocusNumber)
+            .show(ui);
+        shown.set(value);
+    });
+    fixture.settle();
+    let caption = label(&fixture);
+    fixture.click(&caption).key(Key::A, Modifiers::COMMAND).type_text("25+25").settle();
+    fixture.advance(2.0).settle();
+    fixture.type_text("+0").advance(2.0).settle();
+    assert!(fixture.texts().iter().any(|text| text.text == "25+25+0"), "the typed text shows");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    let committed = model.get();
+    let typed_sum = 25.0 + 25.0 + 0.0;
+    assert_eq!(committed, typed_sum, "Tab committed the typed sum, so the model is no longer its starting value");
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
+    fixture.click(&slider).settle();
+    assert_eq!(focused(&fixture), size(Role::SPIN_BUTTON), "the release handed focus to the number field");
+    assert_eq!(model.get(), committed, "the release left the bound value as committed, so no resync ends the history");
+    assert!(fixture.texts().iter().any(|text| text.text.parse::<f64>().is_ok_and(|shown| shown == committed)), "the field shows the committed value");
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    let texts = fixture.texts();
+    assert!(!texts.iter().any(|text| text.text == "25+25" || text.text == "25+25+0"), "Undo does not step back through the old typing");
+    assert_eq!(model.get(), committed, "Undo changed nothing");
+}
+
+/// A slider handoff leaves an unrelated number field's Undo history alone. Pressing the slider blurs the other field,
+/// which commits its draft (14) before the handoff; a blur keeps the editor's history, so refocused after the handoff the
+/// field still steps back to the text it was typed with. A handoff that re-keyed or reset every number field would drop it.
+#[trial]
+fn a_slider_handoff_keeps_an_unrelated_fields_history() {
+    let other = Rc::new(Cell::new(Some(5.0)));
+    let shown = other.clone();
+    let mut value = 20.0;
+    let mut fixture = Fixture::new(move |ui| {
+        SliderField::new("Size", Bind::bound(&mut value), 0.0..=100.0)
+            .layout(SliderFieldLayout::Stacked)
+            .edit_target(1)
+            .after_slider(AfterSlider::FocusNumber)
+            .show(ui);
+        let mut field = shown.get();
+        NumberField::new("Other", Bind::bound(&mut field)).show(ui);
+        shown.set(field);
+    });
+    fixture.settle();
+    let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
+    fixture.click(&spin(&fixture, "Other")).key(Key::A, Modifiers::COMMAND).type_text("7+").settle();
+    fixture.advance(2.0).settle();
+    fixture.type_text("7").advance(2.0).settle();
+    assert!(fixture.texts().iter().any(|text| text.text == "7+7"), "the other field's draft shows");
+    fixture.press(&slider).release(&slider);
+    assert_eq!(other.get(), Some(14.0), "the press committed the other field's draft before the handoff");
+    fixture.settle();
+    assert_eq!(focused(&fixture), size(Role::SPIN_BUTTON), "the release handed focus to the slider's number field");
+    assert_eq!(other.get(), Some(14.0), "the handoff pass left the other field's value alone");
+    assert!(shows_number(&fixture, 14.0), "the other field still shows its committed 14 after the handoff pass");
+
+    // Back in the other field, Undo steps back through the typing from before the handoff.
+    fixture.click(&spin(&fixture, "Other")).settle();
+    assert!(shows_number(&fixture, 14.0), "the field shows its committed value");
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    let texts = fixture.texts();
+    assert!(!shows_number(&fixture, 14.0), "Undo leaves the committed text for the typing before the handoff");
+    assert!(texts.iter().any(|text| ["7+7", "7+"].contains(&text.text.as_str())), "and shows a state from that typing");
+
+    // A new draft in the same field still shows and has its own Undo step.
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("3+3").settle();
+    assert!(fixture.texts().iter().any(|text| text.text == "3+3"), "a new draft shows in the field");
+    fixture.key(Key::Z, Modifiers::COMMAND).settle();
+    assert!(!fixture.texts().iter().any(|text| text.text == "3+3"), "Undo steps back from the new draft");
+}
+
+/// A release whose handoff is still pending when the option goes off is spent: turning the option back on while the
+/// slider is still focused does not move focus without a new release. Consuming it also leaves the number field's draft,
+/// its Undo history from before the release and the bound value as they were (no new edit target), in both layouts.
+#[trial]
+fn a_pending_handoff_does_not_survive_the_option_going_off() {
+    for layout in [SliderFieldLayout::Inline, SliderFieldLayout::Stacked] {
+        let handoff = Rc::new(Cell::new(true));
+        let shown = handoff.clone();
+        // Held at 50 so the sum typed below and the click on the track's centre both leave the value alone: nothing but
+        // the consume can end the number field's history.
+        let model = Rc::new(Cell::new(50.0));
+        let shown_model = model.clone();
+        let mut fixture = Fixture::new(move |ui| {
+            let mut value = shown_model.get();
+            let after = if shown.get() { AfterSlider::FocusNumber } else { AfterSlider::Stay };
+            fn field(value: &mut f64, layout: SliderFieldLayout, after: AfterSlider) -> SliderField<'_> {
+                SliderField::new("Size", Bind::bound(value), 0.0..=100.0).layout(layout).edit_target(1).after_slider(after)
+            }
+            if matches!(layout, SliderFieldLayout::Inline) {
+                Field::new("Size").show(ui, |ui, _| field(&mut value, layout, after).show(ui));
+            } else {
+                field(&mut value, layout, after).show(ui);
+            }
+            shown_model.set(value);
+        });
+        fixture.settle();
+        let start = model.get();
+        // Undoable history in the number field before the release.
+        let caption = label(&fixture);
+        fixture.click(&caption).key(Key::A, Modifiers::COMMAND).type_text("25+25").settle();
+        fixture.advance(2.0).settle();
+        fixture.type_text("+0").advance(2.0).settle();
+        assert!(fixture.texts().iter().any(|text| text.text == "25+25+0"), "the typed text shows ({layout:?})");
+
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
+        // The release only queues the handoff: the slider still holds focus until the next painted frame takes it.
+        fixture.press(&slider).release(&slider);
+        assert_eq!(focused(&fixture), size(Role::SLIDER), "the slider holds focus on release ({layout:?})");
+        handoff.set(false);
+        fixture.settle();
+        assert_eq!(focused(&fixture), size(Role::SLIDER), "Stay leaves focus on the slider ({layout:?})");
+        handoff.set(true);
+        fixture.settle();
+        assert_eq!(focused(&fixture), size(Role::SLIDER), "the stale release does not move focus ({layout:?})");
+
+        assert_eq!(model.get(), start, "the click on the slider and the flips left the bound value alone ({layout:?})");
+
+        // The consume left the number field's history: refocused, Undo steps back through the earlier typing.
+        let caption = label(&fixture);
+        fixture.click(&caption).settle();
+        fixture.key(Key::Z, Modifiers::COMMAND).settle();
+        let texts = fixture.texts();
+        assert!(!shows_number(&fixture, 50.0), "Undo leaves the committed text ({layout:?})");
+        assert!(
+            texts.iter().any(|text| text.text == "25+25+0" || text.text == "25+25"),
+            "and steps back through the typing from before the release ({layout:?})"
+        );
+
+        // A draft opened after the consume survives the option flipping, and so does its Undo step.
+        fixture.key(Key::A, Modifiers::COMMAND).type_text("8+8").settle();
+        handoff.set(false);
+        fixture.settle();
+        handoff.set(true);
+        fixture.settle();
+        assert!(fixture.texts().iter().any(|text| text.text == "8+8"), "the flips keep the draft ({layout:?})");
+        assert_eq!(model.get(), start, "the open draft is not committed by the flips ({layout:?})");
+        fixture.key(Key::Z, Modifiers::COMMAND).settle();
+        assert!(!fixture.texts().iter().any(|text| text.text == "8+8"), "Undo still steps back through the history ({layout:?})");
+
+        // A new release still hands off.
+        let slider = fixture.by_role(Role::SLIDER).into_iter().next().expect("the slider track");
+        fixture.click(&slider).settle();
+        assert_eq!(focused(&fixture), size(Role::SPIN_BUTTON), "a new release hands off ({layout:?})");
     }
 }
 
@@ -464,4 +840,31 @@ fn a_slider_drag_with_an_unchanged_edit_target_continues() {
     let events = rig.events.borrow();
     assert!(!events.iter().any(|event| matches!(event, EditEvent::Cancel { .. })), "nothing cancels: {events:?}");
     assert_eq!(events.iter().filter(|event| matches!(event, EditEvent::Commit { .. })).count(), 1, "one commit: {events:?}");
+}
+
+/// Guards a child row losing its inset: in an inspector group a level-1 field's label starts past its parent's
+/// while both controls keep the group's one column, and a level-1 check box row moves its box in past its parent's.
+#[trial]
+fn a_child_field_steps_in_and_keeps_the_control_column() {
+    use craft_ui::choice::Checkbox;
+    use craft_ui::contract::{FieldLayout, LabelScheme};
+    use craft_ui::form::FieldGroup;
+    let mut fixture = Fixture::new(|ui| {
+        let (mut parent, mut child, mut on, mut sub) = (Some(1.0), Some(2.0), true, false);
+        FieldGroup::new("Culling").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+            Field::new("Parent").show(ui, |ui, _| NumberField::new("Parent", Bind::bound(&mut parent)).show(ui));
+            Field::new("Child").level(1).show(ui, |ui, _| NumberField::new("Child", Bind::bound(&mut child)).show(ui));
+            Field::new("Parent box").layout(FieldLayout::After).show(ui, |ui, _| Checkbox::new(Bind::bound(&mut on)).show(ui));
+            Field::new("Child box").layout(FieldLayout::After).level(1).show(ui, |ui, _| Checkbox::new(Bind::bound(&mut sub)).show(ui));
+        });
+    });
+    fixture.room(egui::vec2(400.0, 300.0)).settle();
+    let text = |name: &str| fixture.texts().iter().find(|run| run.text == name).map(|run| run.rect).unwrap_or_else(|| panic!("{name}"));
+    assert!(text("Child").left() > text("Parent").left() + 0.5, "the child's label steps in");
+    let fields: Vec<_> = fixture.by_role(Role::SPIN_BUTTON).into_iter().map(|field| field.rect.left()).collect();
+    assert_eq!(fields.len(), 2, "both number fields");
+    assert!((fields[0] - fields[1]).abs() < 0.5, "both controls start in one column: {fields:?}");
+    let boxes: Vec<_> = fixture.by_role(Role::CHECK_BOX).into_iter().map(|check| check.rect.left()).collect();
+    assert_eq!(boxes.len(), 2, "both check boxes");
+    assert!(boxes[1] > boxes[0] + 0.5, "the child's check box steps in with its label: {boxes:?}");
 }

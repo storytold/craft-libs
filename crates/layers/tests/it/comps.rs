@@ -3,6 +3,8 @@
 
 use craft_layers::ui::comps::{LayerCompRow, LayerCompsEvent, LayerCompsPanel};
 use craft_ui::contract::Bind;
+use craft_ui::contract::tooltip::DELAY;
+use craft_ui::testing::pointer::moved;
 use craft_ui::testing::{Fixture, trial};
 use egui::{Key, Modifiers, Rect, Shape, Vec2};
 use std::cell::{Cell, RefCell};
@@ -152,4 +154,44 @@ fn a_comp_row_paints_its_cells_in_their_columns() {
         })
         .expect("the name paints");
     assert!(name.left() >= apply.right() && name.right() <= options[0].left(), "the name paints between the Apply and option columns: {name:?}");
+}
+
+/// Layer Comps shows stock option glyphs in the narrow headers, while keeping the full names available to accessibility and hover.
+#[trial]
+fn option_headers_use_glyphs_and_keep_their_full_accessible_names() {
+    let mut rig = rig();
+    let heading = rig.fixture.by_label("Visibility").expect("the full ColumnHeader name remains accessible").rect;
+    assert!(rig.fixture.texts().iter().any(|run| run.text == "Name"), "an ordinary text header remains visible");
+    assert!(
+        rig.fixture.texts().iter().all(|run| !run.text.starts_with("Visibility")),
+        "the option header does not paint its clipped text in place of the glyph",
+    );
+    rig.fixture.frame(vec![moved(heading.center())]);
+    rig.fixture.advance(DELAY);
+    rig.fixture.settle();
+    assert!(rig.fixture.texts().iter().any(|run| run.text == "Visibility"), "the header tooltip exposes the full translated name");
+}
+
+/// Regression (photocraft#21442): the Apply column's header painted its name clipped to "A..." in the narrow column.
+/// It shows the apply marker glyph instead, and keeps "Apply" as its accessible name and tooltip.
+#[trial]
+fn the_apply_header_uses_a_glyph_and_keeps_its_full_name() {
+    let mut rig = rig();
+    let heading = rig.fixture.by_label("Apply").expect("the Apply ColumnHeader keeps its full accessible name").rect;
+    let painted: Vec<&str> = rig.fixture.texts().iter().filter(|run| heading.intersects(run.rect)).map(|run| run.text.as_str()).collect();
+    assert!(painted.is_empty(), "the Apply header paints no clipped text in place of the glyph: {painted:?}");
+    // The glyph is a non-text shape inside the header, narrower than the cell (not its fill) and wider than an edge line.
+    let glyph = rig.fixture.frame_shapes().iter().any(|shape| {
+        let bounds = shape.visual_bounding_rect();
+        !matches!(shape, Shape::Text(_))
+            && heading.expand(0.5).contains_rect(bounds)
+            && bounds.width() >= 2.0
+            && bounds.height() >= 2.0
+            && bounds.width() < heading.width()
+    });
+    assert!(glyph, "the Apply header paints a glyph, not a blank cell");
+    rig.fixture.frame(vec![moved(heading.center())]);
+    rig.fixture.advance(DELAY);
+    rig.fixture.settle();
+    assert!(rig.fixture.texts().iter().any(|run| run.text == "Apply"), "the header tooltip shows the full translated name");
 }
