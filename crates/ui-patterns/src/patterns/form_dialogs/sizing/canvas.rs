@@ -188,6 +188,7 @@ impl<'a> CanvasSize<'a> {
             open,
             values,
             (held, Initial::FirstField),
+            |dialog| dialog,
             |ui, _, state| {
                 let size = state.size.original();
                 let has_background = state.has_background;

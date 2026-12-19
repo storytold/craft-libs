@@ -193,3 +193,46 @@ fn a_dimensions_unit_pick_keeps_a_held_refusal() {
     fixture.click(&ok).idle(4);
     assert!(held(&host).is_some(), "OK still asks the host");
 }
+
+/// Reset (Alt turns Cancel into it) puts the Dimensions line back in Pixels, as the dialog opened, along with the
+/// fields.
+#[trial]
+fn reset_puts_the_dimensions_line_back_in_pixels() {
+    let (mut fixture, host) = open(ImageSizeValues::new(SIZE).pixels_per_inch(72.0));
+    let (id, ctx) = (dialog_id(HostedImageSize::KEY), fixture.ctx().clone());
+    pick(&mut fixture, "Centimetres");
+    host.borrow_mut().set_json_field(&ctx, id, "width", json!(200.0)).expect("the width takes pixels");
+    fixture.idle(4);
+    assert_line(&fixture, "7.06 cm × 5.29 cm", "the edited size in centimetres");
+
+    fixture.hold(egui::Modifiers::ALT).idle(2);
+    let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+    fixture.click(&reset).idle(2);
+    fixture.hold(egui::Modifiers::NONE).idle(4);
+    assert_line(&fixture, "400 px × 300 px", "Reset reads the opening size in pixels");
+    let rows = menu_rows(&mut fixture);
+    let checked: Vec<&str> = rows.iter().filter(|(_, on)| *on).map(|(name, _)| name.as_str()).collect();
+    assert_eq!(checked, ["Pixels"], "Pixels is the checked row again");
+}
+
+/// A unit pick alone enables Reset, which puts the line back in Pixels.
+#[trial]
+fn a_unit_pick_alone_enables_reset() {
+    let (mut fixture, _host) = open(ImageSizeValues::new(SIZE).pixels_per_inch(72.0));
+    let reset_enabled = |fixture: &mut Fixture| {
+        fixture.hold(egui::Modifiers::ALT).idle(2);
+        let reset = fixture.by_label("Reset").expect("Alt turns Cancel into Reset");
+        let enabled = !fixture.tree().is_disabled_key(reset.node);
+        (enabled, reset)
+    };
+    let (enabled, _) = reset_enabled(&mut fixture);
+    assert!(!enabled, "nothing to reset at the opening");
+    fixture.hold(egui::Modifiers::NONE).idle(2);
+
+    pick(&mut fixture, "Inches");
+    let (enabled, reset) = reset_enabled(&mut fixture);
+    assert!(enabled, "the unit pick is something to reset");
+    fixture.click(&reset).idle(2);
+    fixture.hold(egui::Modifiers::NONE).idle(4);
+    assert_line(&fixture, "400 px × 300 px", "Reset reads pixels again");
+}

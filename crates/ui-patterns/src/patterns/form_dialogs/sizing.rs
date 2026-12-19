@@ -289,17 +289,20 @@ fn set_size_json(size: &mut LinkedSize, field: &str, value: &serde_json::Value) 
 
 /// A size dialog on `FormDialog`: `rows` edits the values and `answer` makes the result from them at OK. OK, Cancel
 /// and Alt-for-Reset follow `ParamDialog`; OK is refused while the pixel size is empty or over the limit. With `held`,
-/// OK files the values there for the host and the form shows the host's refusal ([`FormDialog::held`]).
+/// OK files the values there for the host and the form shows the host's refusal ([`FormDialog::held`]). `kept` adds
+/// what the rows keep in the form's own memory to Reset ([`FormDialog::on_reset`], [`FormDialog::kept_edited`]).
+#[allow(clippy::too_many_arguments, reason = "the dialogs' shared shell, called from two places")]
 pub(super) fn show_form<'a, S: SizeForm + Default, R>(
     ui: &mut Ui,
     title: Label,
     open: Option<Bind<'a, bool>>,
     values: Bind<'a, S>,
     (held, initial_focus): (Option<&'a mut HeldAnswer<S>>, Initial),
+    kept: impl FnOnce(FormDialog<'a, S>) -> FormDialog<'a, S>,
     mut rows: impl FnMut(&mut Ui, &mut FormCx<'_, '_>, &mut S),
     answer: impl Fn(&S) -> R,
 ) -> SizingOutput<R> {
-    let mut dialog = FormDialog::new(title.clone(), values).outer_gesture(true).initial_focus(initial_focus);
+    let mut dialog = kept(FormDialog::new(title.clone(), values).outer_gesture(true).initial_focus(initial_focus));
     if let Some(held) = held {
         dialog = dialog.held(held);
     }

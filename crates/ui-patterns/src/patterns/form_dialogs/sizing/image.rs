@@ -95,8 +95,8 @@ fn is_physical(unit: UnitKind) -> bool {
 }
 
 /// The unit the Dimensions line reads in, picked in its menu: the dialog keeps it in its own memory, not in the
-/// values, so a pick changes only that line and is no edit (it leaves a held refusal and the Reset state alone).
-/// Pixels at every opening.
+/// values, so a pick changes only that line and leaves a held refusal alone. Pixels at every opening and after Reset;
+/// another unit enables Reset.
 #[derive(Clone, Copy)]
 struct DimensionsUnit(UnitKind);
 
@@ -276,6 +276,13 @@ impl<'a> ImageSize<'a> {
             open,
             values,
             (held, initial_focus),
+            // Reset puts the Dimensions line back in Pixels, as the dialog opened, and a unit pick alone is something
+            // to reset.
+            |dialog| {
+                dialog
+                    .on_reset(|cx| cx.memory::<DimensionsUnit>().0 = UnitKind::Pixels)
+                    .kept_edited(|cx| cx.memory::<DimensionsUnit>().0 != UnitKind::Pixels)
+            },
             |ui, form, state| {
                 if let (false, Some(first)) = (entries.iter().any(|entry| entry.value() == Some(&state.method)), first_method) {
                     state.method = first;
