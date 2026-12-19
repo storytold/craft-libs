@@ -15,6 +15,9 @@ use std::time::Duration;
 
 use crate::MachineError;
 
+#[cfg(any(test, all(feature = "bluetooth", any(target_os = "macos", target_os = "windows"))))]
+mod ble_reply;
+
 mod async_transport;
 pub use async_transport::AsyncTransport;
 
@@ -86,6 +89,10 @@ pub trait Transport {
     fn read_timeout(&mut self, buf: &mut [u8], _timeout: Duration) -> Result<usize, MachineError> {
         self.read(buf)
     }
+    /// A timed-out status read can continue without issuing another untagged request.
+    fn status_pending(&self) -> bool {
+        false
+    }
     /// Whether the other end can answer queries. Spool files and stdout
     /// cannot, so sessions skip the handshake and just stream.
     fn interactive(&self) -> bool {
@@ -139,6 +146,10 @@ impl<T: Transport> Transport for PacketTransport<T> {
 
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, MachineError> {
         self.inner.read(buf)
+    }
+
+    fn status_pending(&self) -> bool {
+        self.inner.status_pending()
     }
 
     fn read_timeout(&mut self, buf: &mut [u8], timeout: Duration) -> Result<usize, MachineError> {

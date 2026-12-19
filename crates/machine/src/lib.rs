@@ -673,7 +673,9 @@ fn read_reply(transport: &mut dyn Transport) -> Result<Vec<u8>, MachineError> {
 
 /// Ask a Silhouette-family device for its status (`ESC ENQ`).
 pub fn query_status(transport: &mut dyn Transport) -> Result<DeviceStatus, MachineError> {
-    transport.write(ESC_STATUS.as_bytes())?;
+    if !transport.status_pending() {
+        transport.write(ESC_STATUS.as_bytes())?;
+    }
     Ok(parse_status(&read_reply(transport)?))
 }
 
