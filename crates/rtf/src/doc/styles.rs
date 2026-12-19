@@ -32,6 +32,7 @@ impl Reader {
             out.font = out.font.or(d.font);
             out.rtl = out.rtl.or(d.rtl);
             out.widow = out.widow.or(d.widow);
+            out.noline = out.noline.or(d.noline);
             cur = d.based_on;
         }
         out
@@ -97,6 +98,10 @@ impl Reader {
         // alone) decides — off by default, not every paragraph importing as on (#7098).
         let x = p.extra.get_or_insert_with(Default::default);
         x.widow_control = Some(st.widctlpar.or_else(|| self.file_style(st.style).widow).unwrap_or(st.widow_doc));
+        // The paragraph's own `\noline`, else its style's (through `\sbasedon`).
+        if st.noline.or_else(|| self.file_style(st.style).noline).unwrap_or(false) {
+            p.extra.get_or_insert_with(Default::default).suppress_line_numbers = Some(true);
+        }
         p.spacing = spacing(st);
         p.borders = st.borders.any_visible().then_some(st.borders);
         if let Some(ls) = st.ls {
@@ -152,6 +157,9 @@ pub(super) struct StyleDef {
     pub(super) rtl: Option<bool>,
     /// `\widctlpar` (`Some(true)`) or `\nowidctlpar`: the widow control the style sets.
     pub(super) widow: Option<bool>,
+    /// `\noline` (`Some(true)`) or `\noline0`: whether the style leaves its lines out of line
+    /// numbering.
+    pub(super) noline: Option<bool>,
 }
 
 /// Clear from `f` the formatting a paragraph of kind `kind` gets from its style, whose
@@ -223,6 +231,7 @@ pub(super) fn is_format_word(w: &str) -> bool {
             | "widowctrl"
             | "widctlpar"
             | "nowidctlpar"
+            | "noline"
             | "rtlpar"
             | "ltrpar"
             | "rtldir"
