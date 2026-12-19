@@ -75,12 +75,23 @@ the app's pins (`apps.<id>`), then the theme's high-contrast pins, then the app'
 - Two-variant themes whose modes need different seeds (Pro, Soft) put the differing fields in `light.seeds` or `dark.seeds` instead of pinning the derived colours.
 - `write` refuses a theme that would not parse back (`ThemeDef::validate`: pins for a missing
   mode, overrides of the wrong kind, translucent surfaces, negative or non-finite lengths).
-- Unknown keys outside the pin maps are allowed and kept byte for byte when the store rewrites
-  the file. An unknown path inside a pin map is an error.
-- A newer `schema_version` is refused and the file left alone. A file with another `schema`
-  (the earlier `craft-theme` format) is skipped by the library and counted, not reported.
+- Unknown keys outside the pin maps are ignored, listed in `ThemeFile::unknown_keys` with their
+  path, and kept byte for byte when the store rewrites the file. An unknown path inside a pin map
+  is an error.
+- The names a file uses (colour token paths and format keys) are fixed for each `schema_version`;
+  `crates/theme/tests/format-names/v<N>.txt` lists those of version N, and a test fails when a
+  listed name is no longer current. Renaming or removing a name raises `schema_version`, and the
+  new version gets its own list; adding a name keeps the version. A version change that can carry
+  old files forward does it with a one-step migration from vN to vN+1 that rewrites the file's
+  keys, apart from the parser; there is none yet.
+- A file of another `schema_version` is refused before any key is read, with both versions named
+  (`schema_version 2 is newer than this build reads (1)`), and the file left alone. A file with
+  another `schema` (the earlier `craft-theme` format) is skipped by the library and counted, not
+  reported.
 - `themecraft-cli check <file>... [--json]` reports every error with its path (`dark."surface.panel":
-  not a colour`) and every contrast warning per appearance. Exit code 1 for errors, 0 otherwise.
+  not a colour`), every unknown key as a warning (`shape.button_radius: unknown key, ignored`;
+  `unknown_keys` in the JSON) and every contrast warning per appearance. Exit code 1 for errors,
+  0 otherwise.
 
 ### Built-in themes
 
