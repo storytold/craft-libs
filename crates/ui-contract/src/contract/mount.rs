@@ -270,17 +270,13 @@ impl Host for LayerHost {
             overlay.opening_height = None;
         }
         let sized = placement.size.map(Vec2::from);
-        let at = placement.pos.zip(sized).map(|(pos, size)| ShowAt::Rect(Rect::from_min_size(Pos2::from(pos), size)));
         // Without an opener, an anchor given as a rect or point is in the parent's layer, and `Response` is the
         // parent's cursor.
         let own = Rect::from_min_max(parent.cursor().min, parent.cursor().min);
         let anchor = overlay::resolve_anchor(&ctx, id, &overlay, own, to_screen);
         // The layer is placed by the size the container takes in this pass: its placed rect or the size the user gave
         // it, else what it measured.
-        let size = at.map_or(sized.unwrap_or(self.size), |shown| match shown {
-            ShowAt::Rect(rect) => rect.size(),
-            ShowAt::Flow => self.size,
-        });
+        let size = sized.unwrap_or(self.size);
         let layer = Layer {
             id,
             owner: self.owner.unwrap_or(id),
@@ -293,9 +289,13 @@ impl Host for LayerHost {
             region,
         };
         let out = overlay::host(&ctx, &layer, &mut |ui| {
-            // A layer the user sized with no position of its own shows at that size where the host placed it from its
-            // anchor, within the room the host leaves it.
-            let at = at.or_else(|| sized.map(|size| ShowAt::Rect(Rect::from_min_size(ui.max_rect().min, size.min(ui.max_rect().size())))));
+            // A sized layer shows at `ui.max_rect().min` (where `overlay::host` placed its `Area`), so the body and
+            // its layer's hit rect stay aligned when safe-rect clamping, a nudge or a popup window shifts the layer.
+            // A layer the user sized with no position of its own still fits within the room the host leaves it.
+            let at = sized.map(|size| {
+                let size = if placement.pos.is_some() { size } else { size.min(ui.max_rect().size()) };
+                ShowAt::Rect(Rect::from_min_size(ui.max_rect().min, size))
+            });
             // The container runs in the env the layer installed, not in its opener's.
             pass(ui, Some(at.unwrap_or(ShowAt::Flow)), Some(&Env::of(ui)));
             // A body shown at a rect takes no room in the layer's flow: the layer covers the rect, so the pointer

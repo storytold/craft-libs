@@ -18,7 +18,8 @@ use craft_ui::testing::input::key_press;
 use craft_ui::testing::layout::{allocate, in_region};
 use craft_ui::testing::{Frames, MemoRun, audit_replays, last_frame_memo_runs, pointer, trial};
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
-use egui::{Align2, Id, Key, Modifiers, Pos2, Rect, Response, Ui, Vec2};
+use craft_ui_test_kit::windows::Windows;
+use egui::{Align2, Id, Key, Modifiers, Pos2, Rect, Response, Ui, Vec2, ViewportInfo};
 use std::cell::{Cell, RefCell};
 
 use super::super::collection::kit::{Count, List, Row};
@@ -1124,4 +1125,50 @@ fn dragging_a_floating_layer_past_its_press_origin_replays_a_settled_background_
         !runs.iter().any(|(name, _, run)| name.contains("Underneath") && *run == MemoRun::Ran),
         "releasing the floating drag leaves the background MemoView replayed: {runs:?}"
     );
+}
+
+/// A caller-placed floating layer whose requested rect lies outside the viewport's safe rect paints and hit-tests
+/// where `overlay::host` clamps its `egui::Area`, so its controls still take clicks and no stretched phantom area
+/// blocks background controls beside it (#9665).
+#[trial]
+fn a_placed_layer_clamped_by_the_safe_rect_takes_clicks_where_it_is_drawn() {
+    let windows = Windows::new();
+    // Window extends 240 pt past the left edge of an 800×600 monitor, so `safe_rect` starts at x = 240.
+    windows.root_info(ViewportInfo {
+        inner_rect: Some(Rect::from_min_size(Pos2::new(-240.0, 0.0), Vec2::new(800.0, 600.0))),
+        monitor_size: Some(Vec2::new(800.0, 600.0)),
+        ..ViewportInfo::default()
+    });
+    let placed = Rect::from_min_size(Pos2::new(20.0, 80.0), Vec2::new(140.0, 120.0));
+    let beside = Rect::from_min_size(Pos2::new(410.0, 100.0), Vec2::new(60.0, 60.0));
+    let (layer_rect, log) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()));
+    let (fg_seen, bg_seen) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+    let show = |ui: &mut Ui| {
+        in_region(ui, beside, |ui| {
+            Probe::new(&bg_seen).size(beside.size()).id_salt("bg").show(ui);
+        });
+        let props = ContainerProps::new()
+            .mount(Mount::Layer(Overlay::floating().placed(placed)))
+            .sizing(Sizing::Content)
+            .header(HeaderRegion::new().band(DragBand::Move));
+        let out = Pane { common: Common::new(), props, log: &log }.id_salt("clamped-placed").show(ui, |ui, _| {
+            Probe::new(&fg_seen).size(BODY).id_salt("fg").show(ui);
+        });
+        layer_rect.set(out.output.rect);
+    };
+    for _ in 0..4 {
+        windows.frame(vec![], vec![], show);
+    }
+
+    let shown = layer_rect.get();
+    assert!(shown.min.x >= 240.0 - SLACK, "clamped placed layer paints inside safe_rect (x >= 240): {shown:?}");
+    let target = fg_seen.borrow().rect.center();
+    windows.frame(vec![pointer::moved(target), pointer::press(target)], vec![], show);
+    windows.frame(vec![pointer::release(target)], vec![], show);
+    assert_eq!(fg_seen.borrow().activations, 1, "control inside the clamped placed layer takes clicks at {target:?}");
+
+    let bg_target = bg_seen.borrow().rect.center();
+    windows.frame(vec![pointer::moved(bg_target), pointer::press(bg_target)], vec![], show);
+    windows.frame(vec![pointer::release(bg_target)], vec![], show);
+    assert_eq!(bg_seen.borrow().activations, 1, "background control beside the clamped layer is not blocked at {bg_target:?}");
 }
