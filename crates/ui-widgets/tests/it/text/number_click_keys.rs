@@ -153,6 +153,60 @@ fn the_cursor_over_a_number_field_says_what_a_drag_does() {
     }
 }
 
+/// Text typed in the frame of a click's release replaces the whole value the click selected.
+#[trial]
+fn typing_in_the_frame_of_a_clicks_release_replaces_the_value() {
+    for policy in POLICIES {
+        for select_on_focus in [false, true] {
+            let value = Rc::new(Cell::new(Some(12345.0)));
+            let held = Rc::clone(&value);
+            let mut fixture = Fixture::new(move |ui| {
+                let mut now = held.get();
+                let field = NumberField::new("Amount", Bind::bound(&mut now));
+                if select_on_focus { field.select_on_focus() } else { field }.show(ui);
+                held.set(now);
+            });
+            fixture.root_value(policy).settle();
+            let at = fixture.by_label("Amount").expect("the field").center();
+            fixture.frame(vec![moved(at), press(at)]).idle(2);
+            fixture.frame(vec![release(at), Event::Text("7".to_owned())]).settle();
+            fixture.key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(value.get(), Some(7.0), "{policy:?}, select on focus: {select_on_focus}");
+        }
+    }
+}
+
+/// A number wider than its field stays where it is under a press that can select, so the drag selects the characters the
+/// pointer passed; a click still selects the whole number.
+#[trial]
+fn a_selecting_drag_in_a_clipped_number_selects_the_characters_it_passed() {
+    const DIGITS: &str = "123456789012345";
+    for (policy, select_on_focus) in [(ScrubDrags::LabelOnly, false), (ScrubDrags::LabelOnly, true), (ScrubDrags::Off, false)] {
+        for drags in [true, false] {
+            let case = format!("{policy:?}, select on focus: {select_on_focus}, drags: {drags}");
+            let value = Rc::new(Cell::new(DIGITS.parse::<f64>().ok()));
+            let held = Rc::clone(&value);
+            let mut fixture = Fixture::new(move |ui| {
+                let mut now = held.get();
+                let field = NumberField::new("Amount", Bind::bound(&mut now));
+                if select_on_focus { field.select_on_focus() } else { field }.show(ui);
+                held.set(now);
+            });
+            fixture.root_value(policy).settle();
+            let field = fixture.by_label("Amount").expect("the field").rect;
+            let run = fixture.texts().iter().find(|run| run.text == DIGITS).expect("the painted number").rect;
+            assert!(run.width() > field.width(), "{case}: the number is wider than its field");
+            let before = |digit: f32| run.left_center() + Vec2::new(run.width() / DIGITS.len() as f32 * digit, 0.0);
+            let (from, to) = (before(2.0), if drags { before(5.0) } else { before(2.0) });
+            fixture.frame(vec![moved(from), press(from)]).idle(3);
+            fixture.frame(vec![moved(to)]).idle(1).frame(vec![release(to)]).settle();
+            fixture.type_text("0").key(Key::Enter, Modifiers::NONE).settle();
+            let expected = if drags { format!("{}0{}", &DIGITS[..2], &DIGITS[5..]) } else { "0".to_owned() };
+            assert_eq!(value.get(), expected.parse::<f64>().ok(), "{case}");
+        }
+    }
+}
+
 /// A selecting drag follows the pointer back over its start and keeps its range on the release, which enters no click:
 /// a `select_on_focus` field keeps the dragged characters too.
 #[trial]

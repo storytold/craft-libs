@@ -277,9 +277,9 @@ pub(crate) struct AdapterIn<'a> {
     /// Where a click that brought the focus in this pass was, for a part that puts its caret there
     /// (`TextOptions::pointer_caret_on_focus`) while the press itself went to the component.
     pub caret_at: Option<Pos2>,
-    /// Where a drag that selects text went down and where the pointer is now, while the drag's press belongs to the
-    /// component: the press brought the focus, so the widget did not see it.
-    pub drag_select: Option<(Pos2, Pos2)>,
+    /// Where a press that can select text by a drag went down, and where the pointer is once it drags, while the press
+    /// belongs to the component: the press brought the focus, so the widget did not see it.
+    pub drag_select: Option<(Pos2, Option<Pos2>)>,
     /// A press went down on one of the component's step parts (`TextOptions::step_parts`) this pass.
     pub step_press: bool,
     pub ink: egui::Color32,
@@ -896,7 +896,7 @@ fn place_clicked_caret(ctx: &Context, widget: Id, input: &AdapterIn<'_>, shown: 
     }
 }
 
-/// Selects from the character `input.drag_select` went down at to the one under the pointer.
+/// Puts the caret at the character `input.drag_select` went down at, then selects from it to the one under the pointer.
 fn select_dragged(ctx: &Context, widget: Id, state: &mut TextState, input: &AdapterIn<'_>, shown: &text_edit::Shown) {
     let Some((from, to)) = input.drag_select else {
         state.drag_anchor = None;
@@ -906,8 +906,11 @@ fn select_dragged(ctx: &Context, widget: Id, state: &mut TextState, input: &Adap
         return;
     }
     let char_at = |at: Pos2| shown.galley.cursor_from_pos(at.clamp(input.rect.min, input.rect.max) - shown.galley_pos).index.0;
+    if to.is_none() && state.drag_anchor.is_some() {
+        return;
+    }
     let anchor = *state.drag_anchor.get_or_insert_with(|| char_at(from));
-    let caret = char_at(to);
+    let caret = to.map_or(anchor, char_at);
     if selection(ctx, widget) != Some((caret, anchor)) {
         select(ctx, widget, anchor, caret);
         // The widget painted before the pointer's character was known.
