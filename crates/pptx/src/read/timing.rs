@@ -1,11 +1,12 @@
 //! Slide transitions (`p:transition`) and animations (`p:timing`).
 
-use crate::anim::{AnimClass, AnimStart, Animation, BuildRole, TextBuild, Transition, build_filled, paragraph_build_roles};
+use crate::anim::{AnimClass, AnimStart, Animation, BuildRole, KeptSequence, TextBuild, Transition, build_filled, paragraph_build_roles};
 use crate::{Shape, ShapeKind, TextBody, find_shape, find_shape_mut};
 
 use super::shapes::IdCtx;
-use super::{Imp, Part, Src, dml};
+use super::{Imp, Part, Src, dml, has_rel_refs};
 use crate::maps;
+use crate::package::map_attr;
 use craft_xml::{El, Local, value};
 
 fn ms_attr(e: &El, name: &str) -> Option<u32> {
@@ -54,6 +55,178 @@ pub fn transition(imp: &mut Imp, part: &Part, t: &El) -> Option<Transition> {
     Some(tr)
 }
 
+/// Whether an interactive sequence starts at something other than a click on a shape.
+fn other_start(ctn: &El) -> bool {
+    ctn.child(Local("stCondLst")).is_some_and(|l| l.children(Local("cond")).any(|c| c.attr_local("evt").is_some_and(|evt| evt != "onClick")))
+}
+
+/// The interactive sequences that are not modelled: those in the slide's main list that start at
+/// something other than a click. [`kept_sequences`] keeps them, up to [`MAX_KEPT_SEQUENCES`]; one
+/// past that is left out, not read as clicks. One anywhere else is read as the effects it holds,
+/// as every sequence was before any were kept.
+fn kept_candidates(timing: &El) -> Vec<&El> {
+    let Some(list) = timing.path(&[Local("tnLst"), Local("par"), Local("cTn"), Local("childTnLst")]) else { return vec![] };
+    list.children(Local("seq"))
+        .filter(|seq| seq.child(Local("cTn")).is_some_and(|c| c.attr_local("nodeType") == Some("interactiveSeq") && other_start(c)))
+        .collect()
+}
+
+/// The most sequences one slide keeps verbatim.
+const MAX_KEPT_SEQUENCES: usize = 1000;
+
+/// The shape and group (`grpId`) pairs of a sequence's effects, which name their `p:bldLst`
+/// entries. An effect's behaviours can act on several shapes; those of an effect nested in it,
+/// with a group of its own, are that effect's.
+fn build_groups(seq: &El) -> std::collections::HashSet<(u32, u32)> {
+    let mut out = std::collections::HashSet::new();
+    for effect in seq.find_all(Local("cTn")) {
+        let Some(group) = effect.attr_u32("grpId") else { continue };
+        let mut open: Vec<&El> = effect.elements().collect();
+        while let Some(e) = open.pop() {
+            if e.is(Local("cTn")) && e.has_attr("grpId") {
+                continue;
+            }
+            if e.is(Local("spTgt"))
+                && let Some(spid) = e.attr_u32("spid")
+            {
+                out.insert((spid, group));
+            }
+            open.extend(e.elements());
+        }
+    }
+    out
+}
+
+/// A `p:bldLst` entry as kept sequences carry it.
+enum KeptBuild {
+    /// Not looked at yet.
+    Unread,
+    /// With model shape ids, as written into every sequence that has it.
+    Xml(String),
+    /// Left out with the sequence it was read for: only its size is remembered, so a sequence
+    /// it cannot fit in is left out without the entry being read again.
+    Sized(usize),
+    /// Names a shape the slide does not have: no sequence carries it.
+    NoShape,
+}
+
+/// The slide's `p:bldLst` entries, each read once however many kept sequences share it.
+struct KeptBuilds<'a> {
+    entries: Vec<(&'a El, KeptBuild, Option<bool>)>,
+    /// The entries of each shape and group (`grpId`), by position.
+    by_group: std::collections::HashMap<(u32, u32), Vec<usize>>,
+}
+
+impl<'a> KeptBuilds<'a> {
+    fn new(timing: &'a El) -> Self {
+        let entries: Vec<_> = timing.child(Local("bldLst")).into_iter().flat_map(|b| b.elements()).map(|b| (b, KeptBuild::Unread, None)).collect();
+        let mut by_group: std::collections::HashMap<_, Vec<usize>> = Default::default();
+        for (i, (b, ..)) in entries.iter().enumerate() {
+            if let Some(pair) = b.attr_u32("spid").zip(b.attr_u32("grpId")) {
+                by_group.entry(pair).or_default().push(i);
+            }
+        }
+        KeptBuilds { entries, by_group }
+    }
+
+    /// The entries of a sequence's effects, in file order: the same shape and group as one of them.
+    fn of(&self, seq: &El) -> Vec<usize> {
+        let mut of: Vec<usize> = build_groups(seq).iter().filter_map(|g| self.by_group.get(g)).flatten().copied().collect();
+        of.sort_unstable();
+        of
+    }
+
+    fn has_rel_refs(&mut self, i: usize) -> bool {
+        let (el, _, rel) = &mut self.entries[i];
+        *rel.get_or_insert_with(|| has_rel_refs(el))
+    }
+
+    /// The size of entry `i` as far as it is known.
+    fn known_len(&self, i: usize) -> usize {
+        match &self.entries[i].1 {
+            KeptBuild::Xml(xml) => xml.len(),
+            KeptBuild::Sized(len) => *len,
+            KeptBuild::Unread | KeptBuild::NoShape => 0,
+        }
+    }
+}
+
+/// The slide's interactive sequences that start at something other than a click, such as a media
+/// bookmark (`onMediaBookmark`). The model has no trigger for them, so each is kept verbatim with
+/// its `p:bldLst` entries and its shape ids turned into model ids, for the writer to put back.
+/// One naming a shape the slide does not have is left out, and so is one whose build entries no
+/// longer fit [`super::MAX_KEPT_BUILD_BYTES`] or that comes after [`MAX_KEPT_SEQUENCES`] kept ones.
+pub fn kept_sequences(imp: &mut Imp, part: &Part, ctx: &IdCtx, timing: &El) -> Vec<KeptSequence> {
+    let mut out = vec![];
+    let candidates = kept_candidates(timing);
+    if candidates.is_empty() {
+        return out;
+    }
+    let mut builds = KeptBuilds::new(timing);
+    for seq in candidates {
+        if out.len() >= MAX_KEPT_SEQUENCES {
+            imp.warn(format!("animation sequences were left out: a slide keeps at most {MAX_KEPT_SEQUENCES} that do not start on a click"));
+            break;
+        }
+        let mut to_model = |id: u32| ctx.lookup(id).map(|s| s.0);
+        let mut el = seq.clone();
+        if !map_attr(&mut el, None, "spid", &mut to_model) {
+            log::warn!("pptx: an animation sequence naming a missing shape was left out");
+            continue;
+        }
+        let of = builds.of(seq);
+        // Written back verbatim, it cannot carry a relationship id (a sound's `r:embed`): the
+        // slide's relationships are rebuilt on save and would not hold it.
+        if has_rel_refs(seq) || of.iter().any(|&i| builds.has_rel_refs(i)) {
+            log::warn!("pptx: an animation sequence with a sound or other linked part was left out");
+            continue;
+        }
+        // Sequences that share an entry each carry a copy of it, so the copies are budgeted.
+        let held = imp.kept_build_bytes;
+        let fits = |bytes: usize| held.checked_add(bytes).filter(|t| *t <= super::MAX_KEPT_BUILD_BYTES);
+        // Keeping a fragment spends the part's namespace budget; a sequence that is then left out
+        // gives back what its build entries spent, so later sequences still get their declarations.
+        let ns_budget = part.ns_budget.get();
+        // An entry is read once and shared; one already known not to fit is not read again, so a
+        // large entry that many sequences name costs its size once, not once for each of them.
+        let mut read = vec![];
+        if fits(of.iter().map(|&i| builds.known_len(i)).sum()).is_some() {
+            for &i in &of {
+                let (b, kept, _) = &mut builds.entries[i];
+                if matches!(kept, KeptBuild::Unread | KeptBuild::Sized(_)) {
+                    let mut b = b.clone();
+                    *kept = if map_attr(&mut b, None, "spid", &mut to_model) { KeptBuild::Xml(part.keep_inner(&b)) } else { KeptBuild::NoShape };
+                    read.push(i);
+                }
+            }
+        }
+        let Some(total) = fits(of.iter().map(|&i| builds.known_len(i)).sum()) else {
+            if !imp.kept_builds_capped {
+                imp.kept_builds_capped = true;
+                imp.warn("animation sequences were left out: their build entries are too large to keep".into());
+            }
+            for i in read {
+                let len = builds.known_len(i);
+                if let KeptBuild::Xml(_) = builds.entries[i].1 {
+                    builds.entries[i].1 = KeptBuild::Sized(len);
+                }
+            }
+            part.ns_budget.set(ns_budget);
+            continue;
+        };
+        imp.kept_build_bytes = total;
+        let carried = of
+            .iter()
+            .filter_map(|&i| match &builds.entries[i].1 {
+                KeptBuild::Xml(xml) => Some(xml.clone()),
+                _ => None,
+            })
+            .collect();
+        out.push(KeptSequence { xml: part.keep_inner(&el), builds: carried });
+    }
+    out
+}
+
 struct Found<'a> {
     ctn: &'a El,
     trigger: Option<u32>,
@@ -71,7 +244,7 @@ struct At {
     offset: u32,
 }
 
-fn collect<'a>(e: &'a El, at: At, groups: &mut usize, out: &mut Vec<Found<'a>>, depth: usize) {
+fn collect<'a>(e: &'a El, at: At, kept: &std::collections::HashSet<*const El>, groups: &mut usize, out: &mut Vec<Found<'a>>, depth: usize) {
     if depth > 64 || out.len() > 10_000 {
         return;
     }
@@ -85,6 +258,12 @@ fn collect<'a>(e: &'a El, at: At, groups: &mut usize, out: &mut Vec<Found<'a>>, 
             && let Some(ctn) = c.child(Local("cTn"))
             && ctn.attr_local("nodeType") == Some("interactiveSeq")
         {
+            // Only a click starts a button sequence the model has. A media bookmark
+            // (`onMediaBookmark`) or other start in the main list is kept verbatim instead
+            // ([`kept_sequences`]), not read as clicks on the media shape.
+            if kept.contains(&std::ptr::from_ref(c)) {
+                continue;
+            }
             at.trigger = ctn
                 .path(&[Local("stCondLst"), Local("cond"), Local("tgtEl"), Local("spTgt")])
                 .and_then(|s| s.attr_local("spid").and_then(value::to_u32_lossy));
@@ -100,7 +279,7 @@ fn collect<'a>(e: &'a El, at: At, groups: &mut usize, out: &mut Vec<Found<'a>>, 
                 at.offset = at.offset.saturating_add(ms_attr(cond, "delay").unwrap_or(0));
             }
         }
-        collect(c, at, groups, out, depth + 1);
+        collect(c, at, kept, groups, out, depth + 1);
     }
 }
 
@@ -245,7 +424,8 @@ pub fn animations(imp: &mut Imp, part: &Part, ctx: &IdCtx, timing: &El, shapes: 
     let _ = (imp, part);
     let Some(tn) = timing.child(Local("tnLst")) else { return vec![] };
     let mut found = vec![];
-    collect(tn, At { trigger: None, group: 0, offset: 0 }, &mut 0, &mut found, 0);
+    let kept = kept_candidates(timing).into_iter().map(std::ptr::from_ref).collect();
+    collect(tn, At { trigger: None, group: 0, offset: 0 }, &kept, &mut 0, &mut found, 0);
     // Paragraph builds (`bldP build="p"`) by (spid, grpId).
     let by_para: Vec<(u32, String)> = timing
         .child(Local("bldLst"))
