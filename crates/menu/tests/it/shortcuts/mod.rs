@@ -12,6 +12,8 @@ pub(crate) mod review;
 pub(crate) mod rows;
 pub(crate) mod sets;
 pub(crate) mod tabs;
+pub(crate) mod tool_presentation;
+pub(crate) mod tree;
 pub(crate) mod undo_toggle;
 
 use craft_keymap::{Binding, CommandDef, CommandRef, Keymap, Platform, Policy, Scope, Scopes, Trigger};

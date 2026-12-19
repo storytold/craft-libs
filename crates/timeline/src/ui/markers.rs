@@ -421,7 +421,7 @@ impl Component for MarkerStrip<'_> {
             name_fill: cx.color(tokens.color.surface.sunken),
             name_edge: cx.color(tokens.color.line.control_edge),
             bin_idle: cx.color(tokens.color.text.muted),
-            bin_hot: cx.color(tokens.color.accent.solid),
+            bin_hot: cx.color(tokens.color.accent.indicator),
             flag_width: tokens.size.handle.md,
             reach: tokens.size.hit.target,
             pad: tokens.space.gap.inline,

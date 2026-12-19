@@ -3,7 +3,7 @@
 use super::host::{monitors, scale_of};
 use super::native::{WindowAction, act, keep_borderless, native_of, route_hit_test};
 use super::placement::{content_room, record_placement, saved_placement};
-use super::shell::{app_id, base_shell, os_of, refresh, shell_of, window_info};
+use super::shell::{app_id, base_shell, os_of, refresh, shell_of, window_icon, window_info};
 use super::spec::{WindowLevel, WindowSpec, frame_of_spec};
 use super::{Record, refuse_close_under_modal, shared};
 use crate::runtime::egui::viewports;
@@ -199,6 +199,7 @@ pub(crate) fn show_viewport(ctx: &Context, open: &ViewportOpen<'_>, mut body: im
         passes_pointer: spec.passes_pointer,
         transparent: spec.transparent,
         app_id: &app,
+        icon: window_icon(ctx),
         x11_type: x11_window_type(spec.kind),
         // A dialog belongs to the window it was opened from, so that window can't cover it.
         owner: (spec.kind == WindowKind::Dialog).then_some(owner),
@@ -354,16 +355,19 @@ const PALETTES_LOWER_WITHIN: u64 = 4;
 /// Whether a palette window other than `viewport` shows above every ordinary window, as it was last built. A Wayland
 /// compositor gives an app's windows no such level.
 fn palette_on_top(ctx: &Context, viewport: ViewportId) -> bool {
-    let on_top = |window: ViewportId| {
-        PerViewport::<Record>::with_existing(ctx, window, |record| {
-            record.level == Some(WindowLevel::Palette)
-                && !record.is_hidden()
-                && !record.lifted
-                && record.stood_at == Some(egui::WindowLevel::AlwaysOnTop)
-        })
-        .unwrap_or(false)
-    };
-    base_shell(ctx).window_positions() && viewports::reported(ctx).into_iter().any(|(window, _)| window != viewport && on_top(window))
+    base_shell(ctx).window_positions()
+        && viewports::reported(ctx)
+            .into_iter()
+            .any(|(window, _)| window != viewport && shown_palette_level(ctx, window) == Some(egui::WindowLevel::AlwaysOnTop))
+}
+
+/// The level `window` was last built at when it is a shown palette window other than one showing a lifted layer;
+/// `None` for any other window.
+pub(super) fn shown_palette_level(ctx: &Context, window: ViewportId) -> Option<egui::WindowLevel> {
+    PerViewport::<Record>::with_existing(ctx, window, |record| {
+        record.stood_at.filter(|_| record.level == Some(WindowLevel::Palette) && !record.is_hidden() && !record.lifted)
+    })
+    .flatten()
 }
 
 /// Gives the focus back to the window that had it when the app's state showed `viewport` again, once `viewport`

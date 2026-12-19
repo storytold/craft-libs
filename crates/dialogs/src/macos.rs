@@ -6,12 +6,16 @@
 //! rfd can't show this panel: its async dialogs always begin a sheet, on the main or first window
 //! when no parent is given (rfd 0.17.2 `backend/macos/modal_future.rs:71-102`).
 //!
-//! Save and message boxes are sheets on the parent window, as native apps show them. A Save that
-//! offers two or more file types is a sheet made here ([`show_save_sheet`]), with a Format menu:
-//! rfd's Save panel lists the extensions of every type and has no menu to choose one
-//! (rfd 0.17.2 `backend/macos/file_dialog/panel_ffi.rs:107-120`). Other Saves and message boxes
-//! are rfd's sheets. rfd falls back to the blocking `runModal` when the app isn't running or has no
-//! window (`modal_future.rs:79-118`), so [`sheet_parent`] lets a sheet start only with a parent in a
+//! Save and message boxes are sheets on the parent window, as native apps show them. A Save with a
+//! parent window on screen is a sheet made here ([`show_save_sheet`]); one that offers two or more
+//! file types gets a Format menu, which rfd's Save panel lacks (rfd 0.17.2
+//! `backend/macos/file_dialog/panel_ffi.rs:107-120`). Such a Save doesn't use rfd's panel: rfd keeps
+//! the window that was key when its panel opened and orders that window front again when it closes
+//! (`utils/focus_manager.rs`), which brings back a dialog window the app closed as it asked to save
+//! (DesignCraft's Export PDF). Only a Save whose parent window can't be found, or that runs off the
+//! main thread, still falls back to rfd's sheet. Message boxes are rfd's sheets.
+//! rfd falls back to the blocking `runModal` when the app isn't running or has no window
+//! (`modal_future.rs:79-118`), so [`sheet_parent`] lets a sheet start only with a parent in a
 //! running app.
 
 use std::cell::{Cell, RefCell};
@@ -85,24 +89,21 @@ const GAP: f64 = 8.0;
 /// The Format menu's size, in points.
 const MENU: NSSize = NSSize::new(260.0, 26.0);
 
-/// Shows a Save sheet with a Format menu on `parent` (a [`sheet_parent`]) when `d` offers two or more file types
-/// ([`format_menu::entries`]), and answers through `reply` with the type chosen in the menu. Choosing a type puts the
+/// Shows `d` as a Save sheet on `parent` (a [`sheet_parent`]). With two or more file types
+/// ([`format_menu::entries`]) the sheet has a Format menu and answers through `reply` with the type chosen in it;
+/// with fewer it has no menu ([`show_plain_save_sheet`]). Choosing a type puts the
 /// type's extensions first in the allowed types, which AppKit adds to a name typed without one, and sets the name
 /// field to [`format_menu::renamed`]. The SDK's `NSSavePanel.h` says the name field can only be set while the panel is
 /// configured; macOS 27.2 shows the new name. Where a system keeps the suggested name, the answer's `filter` still names the chosen
 /// type, so the save flow settles the extension (`ExtensionPolicy::picked_type`, or the app's own rule) and asks
 /// before replacing a file the panel did not ask about; a kept name with another extension reports that extension's
-/// type ([`format_menu::answered_type`]). Gives `reply` back when `d` offers fewer types, for rfd's panel.
+/// type ([`format_menu::answered_type`]). Gives `reply` back, for rfd's panel, only off the main thread or when `parent`'s window isn't found.
 ///
 /// The menu is the panel's accessory view, set before `beginSheetModalForWindow:completionHandler:` shows the sheet:
 /// an accessory set after the sheet began made macOS dismiss the sheet at once (storytold/vectorcraft#1800). The
 /// completion handler holds the panel, the menu and the menu's target until the sheet closes; the target holds the
 /// panel weakly.
 pub(crate) fn show_save_sheet<W: HasWindowHandle>(d: &FileDialog, parent: &W, reply: Reply) -> Result<(), Reply> {
-    let entries = format_menu::entries(&d.filters);
-    if entries.is_empty() {
-        return Err(reply);
-    }
     let Some(mtm) = MainThreadMarker::new() else { return Err(reply) };
     let Some(window) = window_of(mtm, parent) else { return Err(reply) };
     let Some(panel) = craft_appkit::save_panel::new_save_panel(mtm) else {
@@ -110,18 +111,31 @@ pub(crate) fn show_save_sheet<W: HasWindowHandle>(d: &FileDialog, parent: &W, re
         return Ok(());
     };
     let name = d.file_name.clone().unwrap_or_default();
-    let selected = format_menu::initial(&name, &d.filters, &entries);
-    set_allowed_types(&panel, &d.filters, &entries, selected);
+    let entries = format_menu::entries(&d.filters);
+    // The allowed types go first, before the name, as rfd and the earlier sheet set them: AppKit fits the name field
+    // to them.
+    let selected = (!entries.is_empty()).then(|| format_menu::initial(&name, &d.filters, &entries));
+    match selected {
+        Some(selected) => set_allowed_types(&panel, &d.filters, &entries, selected),
+        None => set_plain_allowed_types(&panel, &d.filters),
+    }
     if let Some(title) = &d.title {
         panel.setMessage(Some(&NSString::from_str(title)));
     }
     if let Some(directory) = d.directory.as_deref().and_then(NSURL::from_directory_path) {
         panel.setDirectoryURL(Some(&directory));
     }
-    panel.setExtensionHidden(false);
+    // The menu's sheet shows the extension, which a choice changes; a plain Save keeps AppKit's default, as rfd's did.
+    if selected.is_some() {
+        panel.setExtensionHidden(false);
+    }
     if !name.is_empty() {
         panel.setNameFieldStringValue(&NSString::from_str(&name));
     }
+    let Some(selected) = selected else {
+        show_plain_save_sheet(&panel, &window, reply);
+        return Ok(());
+    };
     let label = d.format_label.as_deref().unwrap_or(FORMAT_LABEL);
     let (accessory, popup) = accessory(mtm, label, &d.filters, &entries, selected);
     panel.setAccessoryView(Some(&accessory));
@@ -157,6 +171,34 @@ pub(crate) fn show_save_sheet<W: HasWindowHandle>(d: &FileDialog, parent: &W, re
     });
     panel.beginSheetModalForWindow_completionHandler(&window, &handler);
     Ok(())
+}
+
+/// Sets `panel`'s allowed file types for a Save with no Format menu to [`format_menu::plain_allowed`]; none (any
+/// file) leaves them unset.
+fn set_plain_allowed_types(panel: &NSSavePanel, filters: &[Filter]) {
+    if let Some(allowed) = format_menu::plain_allowed(filters) {
+        let types: Vec<Retained<NSString>> = allowed.iter().map(|e| NSString::from_str(e)).collect();
+        #[allow(deprecated)]
+        panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&types)));
+    }
+}
+
+/// Begins `panel`, already set up, as a sheet on `window` for a Save with no Format menu (zero or one listed type),
+/// and answers the path with no file type, or `Cancelled`.
+fn show_plain_save_sheet(panel: &Retained<NSSavePanel>, window: &NSWindow, reply: Reply) {
+    let reply = Cell::new(Some(reply));
+    let answered = panel.clone();
+    let handler = RcBlock::new(move |response: NSModalResponse| {
+        let Some(reply) = reply.take() else { return };
+        if response != NSModalResponseOK {
+            return reply.send(Answer::Cancelled);
+        }
+        match answered.URL().and_then(|url| url.to_file_path()) {
+            Some(path) => reply.send(Answer::Saved { path, filter: None }),
+            None => reply.send(Answer::Cancelled),
+        }
+    });
+    panel.beginSheetModalForWindow_completionHandler(window, &handler);
 }
 
 /// Sets `panel`'s allowed file types to [`format_menu::allowed`].
