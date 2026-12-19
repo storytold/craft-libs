@@ -1,9 +1,14 @@
 //! The Pattern Fill dialog's automation: its fields, set and confirmed through the host.
 
-use craft_draw::ui::pattern::{PatternColors, PatternFillDialog, PatternFillOptions, PatternSwatch};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use craft_draw::ui::pattern::{PatternColors, PatternFillDialog, PatternFillEditor, PatternFillOptions, PatternSwatch};
 use craft_theme::Srgba;
+use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::{DialogHost, DialogId, DialogResult};
-use craft_ui::testing::trial;
+use craft_ui::testing::{Fixture, trial};
+use egui::{Key, Modifiers};
 use serde_json::{Value, json};
 
 fn swatches() -> Vec<PatternSwatch> {
@@ -38,4 +43,34 @@ fn pattern_fill_automation_lists_sets_and_confirms_its_fields() {
     let id = host.open(PatternFillDialog::new(PatternFillOptions::preset("bubbles", colors), swatches()));
     assert!(host.set_json_field(&ctx, id, "scale", json!(200)).is_err(), "a bitmap row is inactive in preset mode");
     assert_eq!(host.set_json_field(&ctx, id, "colors", json!({ "foreground": Srgba::WHITE, "background": Srgba::BLACK })), Ok(()));
+}
+
+/// A click on a pattern in the Pattern field's picker applies it and leaves the picker open for the next pick; Escape
+/// then closes the picker and keeps the pick.
+#[trial]
+fn a_click_on_a_pattern_applies_it_and_keeps_the_picker_open_and_escape_keeps_the_pick() {
+    let held = Rc::new(RefCell::new(PatternFillOptions::bitmap("bubbles")));
+    let value = Rc::clone(&held);
+    let library = swatches();
+    let mut fixture = Fixture::new(move |ui| {
+        let given = value.borrow().clone();
+        let out = PatternFillEditor::new("Pattern fill", Bind::given(given), &library).show(ui);
+        for event in out.events.iter() {
+            event.apply(&mut *value.borrow_mut());
+        }
+    });
+    fixture.settle();
+    let field = fixture.by_role(Role::COMBO_BOX).into_iter().next().expect("the Pattern field");
+    fixture.click(&field);
+    fixture.settle();
+    let dots = fixture.by_label("Dots").expect("the open picker lists Dots");
+    fixture.click(&dots);
+    fixture.settle();
+    assert_eq!(held.borrow().pattern, "dots", "the click applies the pattern");
+    assert!(fixture.by_label("Bubbles").is_some(), "the picker is still open after the pick");
+
+    fixture.key(Key::Escape, Modifiers::NONE);
+    fixture.settle();
+    assert!(fixture.by_label("Bubbles").is_none(), "Escape closes the picker");
+    assert_eq!(held.borrow().pattern, "dots", "Escape keeps the pick");
 }
