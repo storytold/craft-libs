@@ -100,6 +100,21 @@ fn clip_paths_nest_with_and_replace_with_copy_and_end_with_restore_dc() {
 }
 
 #[test]
+fn emf_reports_when_a_path_bracket_drops_an_operation() {
+    let count = crate::MAX_PATH_OPS - 1;
+    let mut points = vec![0; 16];
+    points.extend(h32(count as u32));
+    points.resize(20 + 4 * count, 0);
+    let mut records = vec![rect(0, 0, 10, 10), erec(59, &[]), move_to(1, 1), erec(89, &points), erec(60, &[]), erec(64, &[0; 16])];
+
+    assert!(!parse_emf(&records).truncated, "exactly filling the path does not discard an operation");
+    records.insert(4, line_to(2, 2));
+    let picture = parse_emf(&records);
+    assert!(picture.truncated, "the reader must report a discarded path operation");
+    assert_eq!(picture.skipped_records, 0);
+}
+
+#[test]
 fn clip_path_ops_count_against_the_byte_budget() {
     // Each clip path is charged once, when it is selected, so RGN_COPY in a loop cannot hold more
     // than the budget (the earlier paths stay alive while items drawn under them do).

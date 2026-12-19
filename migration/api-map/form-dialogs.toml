@@ -437,6 +437,12 @@ new = "take_action() / take_edited()"
 note = "New: the id of the footer or row button pressed, once; the row keys an edit changed since the last take."
 
 [[setter]]
+type = "HostedParamDialog"
+old = "take_named()"
+new = "take_named()"
+note = "New: the fields a set through automation named since the last take, including a field the set left at the value it had."
+
+[[setter]]
 type = "ParamDialog"
 old = "set_preview(bool)"
 new = ""

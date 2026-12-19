@@ -4,7 +4,7 @@
 //! Storage, file names and size caps stay with the application. A file that does not parse or
 //! validate, or comes from a newer version, should be kept on disk and not overwritten.
 
-use std::{collections::HashSet, hash::Hash};
+use std::{collections::HashSet, hash::Hash, sync::Arc};
 
 use craft_tracked::{Revision, Tracked};
 
@@ -119,6 +119,32 @@ impl<P> Workspace<P> {
     /// The generation of this live workspace: it moves with every [`replace`](Self::replace) and nothing else.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Installs an edited workspace, acknowledging native placement reports before a snapshot can restore it.
+    /// The installed snapshot supplies the window ID floor. Stage the dock's edit events to preserve its floor.
+    /// This acknowledges the reports of every dock area. When several dock areas show copies of one workspace, install
+    /// through `DockAreaOutput::install`, which acknowledges only the reports of the area that produced the output.
+    pub fn install(current: &mut Arc<Self>, next: Arc<Self>) {
+        let previous = std::mem::replace(current, next);
+        previous.acknowledge_native_changes(current, None);
+    }
+
+    /// Acknowledges native reports superseded by a successful write through a live binding: the reports from the dock
+    /// area `dock`, or from every dock area for `None`.
+    #[doc(hidden)]
+    pub fn acknowledge_native_changes(&self, next: &Self, dock: Option<u64>) {
+        for window in &self.layout.floating {
+            let source = window.native_source();
+            let retained = next
+                .layout
+                .floating
+                .iter()
+                .any(|after| after.id == window.id && after.native == window.native && after.native_source().same_as(&source));
+            if !retained {
+                source.supersede(dock);
+            }
+        }
     }
 
     /// The workspace with its arrangement replaced by `layout`, for a stored set whose saved arrangement is kept apart.
@@ -311,7 +337,7 @@ impl<P: Clone + Eq + Hash> Workspace<P> {
 
     /// Show or hide one panel. Showing restores its recorded location, following the chain of
     /// hidden anchors when its own anchor is hidden too, and brings back the hidden panels of its
-    /// group that closed with it in one batch (Close Tab Group, a preset) as tabs of its group;
+    /// group that closed with it in one batch (Close Panel Group, a preset) as tabs of its group;
     /// otherwise it opens as [`Action::Open`] with `fallback` as the anchor, following
     /// `permissions`. The other hidden panels on that chain reopen beside it later, so a group or
     /// window closed one panel at a time comes back as one.

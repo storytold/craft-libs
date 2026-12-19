@@ -960,6 +960,39 @@ fn tab_reaches_the_app_s_egui_widgets_beside_the_framework_stops_in_registration
     assert_eq!(back, reversed, "Shift+Tab walks back from the first, wrapping to the last");
 }
 
+/// An app's own modal area (`egui::Modal`) over its document canvas opens no runtime trap, but egui takes no input
+/// behind it: Tab goes round the area's two buttons, from nothing focused, from its last button and both ways, and never
+/// reaches the canvas, the app's button or the framework stop behind the area.
+#[trial]
+fn tab_goes_round_an_app_s_own_modal_area_over_its_canvas() {
+    let (canvas, behind, framework) = (named_id("host canvas"), named_id("host behind"), named_id("framework behind"));
+    let (first, last) = (named_id("modal first"), named_id("modal last"));
+    let mut show = move |ui: &mut Ui| {
+        fixture::host_button(ui, canvas, Rect::from_min_size(Pos2::new(20.0, 20.0), egui::vec2(400.0, 300.0)));
+        host_canvas(ui.ctx(), canvas, KeyUse::CANVAS);
+        fixture::host_button(ui, behind, Rect::from_min_size(Pos2::new(20.0, 340.0), egui::vec2(80.0, 30.0)));
+        push_scope(ui.ctx(), named_id("document"), FocusPolicy::NONE, None);
+        widget(ui, framework);
+        register_stop(ui.ctx(), Stop::new(framework, KeyUse::of(Input::Pointer)));
+        pop_scope(ui.ctx());
+        areas::show_modal(ui.ctx(), "app modal", |ui| {
+            let at = ui.max_rect().min;
+            fixture::host_button(ui, first, Rect::from_min_size(at, egui::vec2(80.0, 30.0)));
+            fixture::host_button(ui, last, Rect::from_min_size(at + egui::vec2(100.0, 0.0), egui::vec2(80.0, 30.0)));
+        });
+    };
+    let mut frames = Frames::new();
+    frames.idle(2, &mut show);
+    let forward: Vec<Option<Id>> = (0..3).map(|_| tab_with(&mut frames, &mut show, Modifiers::NONE)).collect();
+    assert_eq!(forward, [Some(first), Some(last), Some(first)], "Tab enters the modal area and goes round it");
+    let back: Vec<Option<Id>> = (0..2).map(|_| tab_with(&mut frames, &mut show, Modifiers::SHIFT)).collect();
+    assert_eq!(back, [Some(last), Some(first)], "Shift+Tab goes round it the other way");
+    request(&frames.ctx, FocusTarget::Id(last));
+    frames.idle(2, &mut show);
+    assert_eq!(egui_focused(&frames.ctx), Some(last));
+    assert_eq!(tab_with(&mut frames, &mut show, Modifiers::NONE), Some(first), "Tab from the area's last button goes round to its first");
+}
+
 /// F6 lands on the app's own widget in a pane whose only content it is.
 #[trial]
 fn f6_lands_on_an_app_widget_in_a_pane() {
@@ -1683,6 +1716,65 @@ fn a_declared_edit_keeps_the_app_s_title() {
     assert_eq!(declared_retitled, undeclared_retitled, "and the app's new title");
 }
 
+/// A library command no state titles shows its set's label in the host's language, with the English label as the key,
+/// and follows the host to another language; its catalogue label stays English (#4004).
+#[trial]
+fn a_library_command_s_label_follows_the_host_s_language() {
+    use craft_host::{AppInfo, Host, InlineJobs};
+    let (i18n, problems) = craft_i18n::I18n::from_owned([("de".to_owned(), String::new(), "\tCut\tAusschneiden\n".to_owned())], &["de"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let i18n = Arc::new(i18n);
+    let german = i18n.from_code("de");
+    assert!(german.is_some(), "the catalog offers de");
+    let Some(german) = german else { return };
+    let english = Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).i18n(i18n).jobs(Arc::new(InlineJobs)).build());
+    let (_, mut show) = host_window();
+    let mut frames = Frames::new();
+    frames.host(Arc::new(english.with_lang(german)));
+    frames.idle(2, &mut show);
+    let translated = crate::runtime::commands::resolve(&frames.ctx, EditCommands::Cut);
+    frames.host(english);
+    frames.idle(2, &mut show);
+    let back = crate::runtime::commands::resolve(&frames.ctx, EditCommands::Cut);
+    assert!(translated.catalog_label.is_some(), "Cut is a library command");
+    let Some(catalog) = translated.catalog_label.as_deref() else { return };
+    assert_ne!(&*translated.label, catalog, "in German the label is the catalog's row for Cut");
+    assert_eq!(translated.catalog_label, back.catalog_label, "the catalogue label is the same in both languages");
+    assert_eq!(&*back.label, catalog, "back in English the label is the set's again");
+}
+
+/// A library command's label also takes the routes the shortcuts dialog reads: the catalog's `@id` row for the
+/// command's id, with no plain row for its English label, and the host's own command words (#4004).
+#[trial]
+fn a_library_command_s_label_reads_its_id_row_and_the_host_s_command_words() {
+    use craft_host::{AppInfo, Commands, Host, InlineJobs};
+    struct Words;
+    impl Commands for Words {
+        fn label(&self, id: &str, english: &str) -> String {
+            if id == craft_keymap::CommandRef::from(EditCommands::Cut).id { "Snip".to_owned() } else { english.to_owned() }
+        }
+    }
+    let id = craft_keymap::CommandRef::from(EditCommands::Cut).id;
+    let (i18n, problems) = craft_i18n::I18n::from_owned([("de".to_owned(), String::new(), format!("@id\t{id}\tAusschneiden\n"))], &["de"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let i18n = Arc::new(i18n);
+    let german = i18n.from_code("de");
+    assert!(german.is_some(), "the catalog offers de");
+    let Some(german) = german else { return };
+    let app = AppInfo { id: "trial", name: "Trial", version: "0" };
+    let by_id = Host::builder(app.clone()).i18n(i18n).jobs(Arc::new(InlineJobs)).build().with_lang(german);
+    let by_words = Host::builder(app).commands(Arc::new(Words)).jobs(Arc::new(InlineJobs)).build();
+    for (route, host) in [("the @id row", by_id), ("the host's command words", by_words)] {
+        let (_, mut show) = host_window();
+        let mut frames = Frames::new();
+        frames.host(Arc::new(host));
+        frames.idle(2, &mut show);
+        let resolved = crate::runtime::commands::resolve(&frames.ctx, EditCommands::Cut);
+        assert!(resolved.catalog_label.is_some(), "Cut is a library command");
+        assert_ne!(Some(&*resolved.label), resolved.catalog_label.as_deref(), "{route} translates Cut");
+    }
+}
+
 #[trial]
 fn a_host_canvas_reads_the_clipboard_of_its_edit_set_with_nothing_focused() {
     let edits = EditSet::NONE.with(EditCommand::Cut).with(EditCommand::Copy).with(EditCommand::Paste);
@@ -1826,6 +1918,9 @@ fn a_paste_with_no_text_is_the_paste_chord_and_reads_as_textless() {
     assert!(read.get(), "a paste with no text");
     frames.frame(Vec::new(), &mut show);
     assert!(!read.get(), "the pass after it");
+    // Only copied files on the clipboard: egui sends an empty paste.
+    frames.frame(vec![Event::Paste(String::new())], &mut show);
+    assert!(read.get(), "an empty paste has no text");
 }
 
 /// A pasted image is the same Paste as pasted text: in a window whose canvas does not take it, the app's Paste runs,
@@ -2019,6 +2114,40 @@ fn f6_inside_a_modal_dialog_keeps_the_focus_in_it() {
     frames.frame(Vec::new(), &mut show);
     focus_stop(&mut frames, &mut show, left);
     assert_eq!(pane_key(&mut frames, &mut show, Modifiers::NONE).0, Some(right), "with the dialog gone F6 moves panes again");
+}
+
+/// A focused shortcut recorder takes F6 and Shift+F6 as chords to record, as it takes a modified Escape: read as pane
+/// moves they would carry the focus out of it, so neither key could be assigned (storytold/wordcraft#10053). With an
+/// ordinary stop focused F6 still moves to the next pane.
+#[trial]
+fn a_focused_recorder_records_f6_instead_of_moving_panes() {
+    let recorder = named_id("recorder");
+    let recorded = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&recorded);
+    let mut show = move |ui: &mut Ui| {
+        show_panes(ui);
+        push_scope(ui.ctx(), named_id("recorder pane"), FocusPolicy::PANE, Some(Arc::from("Recorder")));
+        widget(ui, recorder);
+        register_stop(ui.ctx(), Stop::new(recorder, KeyUse::RECORDER));
+        pop_scope(ui.ctx());
+        sink.borrow_mut().extend(crate::runtime::keys::intents_of(ui.ctx(), Some(recorder), false).take_chords());
+    };
+    let mut frames = Frames::new();
+    frames.frame(Vec::new(), &mut show);
+    for mods in [Modifiers::NONE, Modifiers::SHIFT] {
+        focus_stop(&mut frames, &mut show, recorder);
+        take_output(&frames.ctx);
+        // Released, so the next press is no repeat.
+        frames.frame(vec![key_press(Key::F6, mods), key_release(Key::F6, mods)], &mut show);
+        frames.frame(Vec::new(), &mut show);
+        let said = take_output(&frames.ctx).announcements;
+        assert_eq!((egui_focused(&frames.ctx), said), (Some(recorder), Vec::new()), "the recorder keeps the focus with {mods:?}");
+    }
+    let f6 = |mods| craft_keymap::Chord::new(mods, craft_keymap::Key::F6);
+    assert_eq!(*recorded.borrow(), [f6(craft_keymap::Mods::NONE), f6(craft_keymap::Mods::SHIFT)], "it records both presses");
+
+    focus_stop(&mut frames, &mut show, named_id("left"));
+    assert_eq!(pane_key(&mut frames, &mut show, Modifiers::NONE).0, Some(named_id("right")), "off the recorder F6 moves panes");
 }
 
 /// The app command the routing trial presses, from the app's catalog so that no other trial's keymap binds its key.
