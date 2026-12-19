@@ -526,13 +526,20 @@ impl CanvasTool for SelectMaskCanvasTool<'_> {
         let stroke = |tool: SelectMaskTool, points: &[Point]| {
             let radius = (self.options.sizes.get(tool) / 2.0 * view.zoom) as f32;
             let points = screen(points);
-            for at in &points {
-                draw.fill(&PaintShape::Circle(*at, radius), ink);
-            }
             // A line, not a filled polygon: egui fades a line thinner than its feather (a small brush zoomed out)
             // instead of turning its edges inside out.
+            let mut banded = false;
             for band in trail_bands(&points) {
                 draw.stroke_path(band.to_vec(), craft_ui::primitives::DataWidth::points(2.0 * radius), ink);
+                banded = true;
+            }
+            // Below the feather the faded line already covers the samples and a full-strength disc would show as a
+            // darker dot on it; a stroke with no band still shows its disc.
+            if banded && 2.0 * radius < draw.feather_reach() {
+                return;
+            }
+            for at in &points {
+                draw.fill(&PaintShape::Circle(*at, radius), ink);
             }
         };
         // The released stroke stays until the preview shows it.
