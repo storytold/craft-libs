@@ -1094,8 +1094,13 @@ impl BodyHooks<'_> {
                     let screen = crate::contract::overlay::screen_for(&ctx, env, &overlay);
                     shown_placement(&ctx, id, save.as_ref(), &overlay, None, screen, &env.tokens)
                 });
-                // A layer the user sized takes that size, at its saved position or where its anchor places it.
-                placement.size.is_some()
+                // A layer the user sized takes that size, at its saved position or where its anchor places it. A
+                // resizable layer that opens at its default size (`Overlay::opening_size`) is shown at that size before
+                // any resize (`LayerHost`), so its body fills that size too instead of the room its anchor leaves.
+                let opens_sized = overlay_of(props).is_some_and(|overlay| {
+                    overlay.opens_at_size && overlay.size.is_some() && overlay.fit == crate::contract::overlay::OverlayFit::Resizable
+                });
+                placement.size.is_some() || opens_sized
             }
             _ => false,
         };
