@@ -1,6 +1,8 @@
 use craft_materialx::{Document, Resolved};
 use craft_mesh::Material as Mesh;
-use craft_pbr::{ConvertError, ReportItem, TextureInput, TextureSource, try_from_factored_materialx, try_from_materialx, try_from_mesh};
+use craft_pbr::{
+    ConvertError, ReportItem, TextureEncoding, TextureInput, TextureSource, try_from_factored_materialx, try_from_materialx, try_from_mesh,
+};
 
 fn document(shader: &str, inputs: &str, nodes: &str, material_inputs: &str) -> Document {
     let text = format!(
@@ -303,4 +305,98 @@ fn gltf_pbr_image_factors_keep_alpha_emission_and_explicit_ao_multiplication() {
     let ao = converted.surface.textures.iter().find(|binding| binding.input == TextureInput::Occlusion).unwrap();
     assert_eq!(ao.scale, 1.0);
     assert!(converted.surface.other_inputs.iter().any(|(name, values)| name == "occlusion" && values == &[0.25]));
+}
+
+/// A surface whose `input` is the float image `gray.png`, tagged sRGB, times the color3 `tint`.
+fn tinted_float_image(shader: &str, inputs: &str, input: &str, tint: &str) -> Result<craft_pbr::Conversion, ConvertError> {
+    let doc = document(
+        shader,
+        &format!(r#"{inputs}<input name="{input}" nodename="Tinted"/>"#),
+        &format!(
+            r#"<image name="Gray" type="float"><input name="file" value="gray.png" colorspace="srgb_texture"/></image>
+            <multiply name="Tinted" type="color3"><input name="in1" type="color3" {tint}/><input name="in2" nodename="Gray"/></multiply>"#
+        ),
+        "",
+    );
+    try_from_factored_materialx(&doc.read_material_with_factors(None).unwrap())
+}
+
+#[test]
+fn a_color_times_a_float_image_binds_the_first_channel_as_linear_data() {
+    let bound = |converted: &craft_pbr::Conversion| {
+        let [binding] = converted.surface.textures.as_slice() else { panic!("{:?}", converted.surface.textures) };
+        assert_eq!(binding.source, TextureSource::File("gray.png".into()));
+        // The image multiplies a color, so its own samples are never decoded as one.
+        assert_eq!(binding.encoding, TextureEncoding::Linear);
+        binding.input.clone()
+    };
+    let tint = r#"value="0.5,0.25,0.75""#;
+
+    let base = tinted_float_image("standard_surface", r#"<input name="base" type="float" value="0.5"/>"#, "base_color", tint).unwrap();
+    assert_eq!((bound(&base), base.surface.material.base_color()), (TextureInput::BaseColorFirst, [0.25, 0.125, 0.375]));
+
+    // 0.5 in sRGB is 0.21404 linear: the constant keeps its own color space.
+    let decoded =
+        tinted_float_image("standard_surface", r#"<input name="base" value="1"/>"#, "base_color", r#"value="0.5,0,1" colorspace="srgb_texture""#)
+            .unwrap();
+    let [r, g, b] = decoded.surface.material.base_color();
+    assert!((r - 0.21404).abs() < 1e-4 && g == 0.0 && (b - 1.0).abs() < 1e-6, "{r} {g} {b}");
+
+    let emission = tinted_float_image("gltf_pbr", r#"<input name="emissive_strength" value="2"/>"#, "emissive", tint).unwrap();
+    assert_eq!((bound(&emission), emission.surface.emissive), (TextureInput::EmissiveFirst, [1.0, 0.5, 1.5]));
+
+    let sheen = tinted_float_image("standard_surface", r#"<input name="sheen" value="0.5"/>"#, "sheen_color", tint).unwrap();
+    assert_eq!((bound(&sheen), sheen.surface.sheen.map(|s| s.color)), (TextureInput::SheenColorFirst, Some([0.25, 0.125, 0.375])));
+
+    // The luminance of a tint times one number is the luminance of the tint times that number.
+    let opacity = tinted_float_image("standard_surface", "", "opacity", r#"value="1,0.5,0""#).unwrap();
+    assert_eq!(bound(&opacity), TextureInput::Opacity);
+    assert!((opacity.surface.alpha - (0.2126 + 0.7152 * 0.5)).abs() < 1e-6, "{}", opacity.surface.alpha);
+
+    // A color input with no factor on the surface refuses the multiplier.
+    let kept = tinted_float_image("standard_surface", "", "specular_color", tint);
+    assert!(matches!(kept, Err(ConvertError::BadValue { ref input, .. }) if input == "specular_color"), "{kept:?}");
+}
+
+#[test]
+fn an_emission_image_multiplier_has_no_upper_bound() {
+    let emission = |values: &str, strength: &str| {
+        let doc = document(
+            "standard_surface",
+            &format!(r#"<input name="emission" value="{strength}"/><input name="emission_color" nodename="E"/>"#),
+            &format!(
+                r#"<image name="Glow" type="color3"><input name="file" value="glow.png"/></image>
+                <multiply name="E" type="color3"><input name="in1" nodename="Glow"/><input name="in2" type="color3" value="{values}"/></multiply>"#
+            ),
+            "",
+        );
+        try_from_factored_materialx(&doc.read_material_with_factors(None).unwrap())
+    };
+    let converted = emission("8,2,0.5", "0.5").unwrap();
+    assert_eq!(converted.surface.emissive, [4.0, 1.0, 0.25]);
+    assert_eq!(converted.surface.textures[0].input, TextureInput::Emissive);
+    // A negative multiplier, and a product past the largest finite number.
+    for (values, strength) in [("8,-2,0.5", "1"), ("1e38,0,0", "100")] {
+        let refused = emission(values, strength);
+        assert!(matches!(refused, Err(ConvertError::BadValue { ref input, .. }) if input == "emission_color"), "{refused:?}");
+    }
+}
+
+#[test]
+fn an_image_multiplier_over_one_is_refused_outside_emission() {
+    for (input, kind, values) in
+        [("base_color", "color3", "2,1,1"), ("sheen_color", "color3", "2,1,1"), ("metalness", "float", "2"), ("specular_roughness", "float", "2")]
+    {
+        let doc = document(
+            "standard_surface",
+            &format!(r#"<input name="sheen" value="1"/><input name="{input}" nodename="F"/>"#),
+            &format!(
+                r#"<image name="T" type="{kind}"><input name="file" value="t.png"/></image>
+                <multiply name="F" type="{kind}"><input name="in1" nodename="T"/><input name="in2" type="{kind}" value="{values}"/></multiply>"#
+            ),
+            "",
+        );
+        let refused = try_from_factored_materialx(&doc.read_material_with_factors(None).unwrap());
+        assert!(matches!(refused, Err(ConvertError::BadValue { input: ref named, .. }) if named == input), "{refused:?}");
+    }
 }

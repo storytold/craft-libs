@@ -121,7 +121,9 @@ It has no UI, does no file or network I/O and has no `unsafe` code.
   `Document::read_material_with_factors` result, retaining a supported image multiplier independently
   of its texture. The core or layer carries the multiplier when the shader has that factor; a scalar
   occlusion multiplier is retained as an other input rather than conflated with occlusion strength.
-  Each returns
+  A float image that a color multiplies binds as `BaseColorFirst`, `EmissiveFirst` or
+  `SheenColorFirst`, whose first channel multiplies each RGB factor, or as `Opacity`. An emission
+  color multiplier may be over 1. Each returns
   a `Conversion`: the `Surface` and a `ConversionReport` that lists what was kept without being
   shaded, what was approximated and how, what was dropped and why, and the MaterialX reader's
   warnings. No value is clamped: one that is not finite, is out of its range or has the wrong

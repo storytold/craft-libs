@@ -253,6 +253,12 @@ pub fn try_from_materialx(m: &StrictMaterial) -> Result<Conversion, ConvertError
 /// multiplier is retained in the core material or layer factor independently of the image.
 /// A scalar multiplier on an occlusion texture is kept among `other_inputs` alongside that
 /// texture, since multiplication is different from glTF's occlusion strength.
+///
+/// A float image that a color multiplies binds as [`TextureInput::BaseColorFirst`],
+/// [`TextureInput::EmissiveFirst`], [`TextureInput::SheenColorFirst`] or, for Standard Surface's
+/// `opacity`, [`TextureInput::Opacity`], and its samples are linear. A multiplier has the range
+/// [`try_from_materialx`] gives a constant on the same input, except that an emission color
+/// multiplier has no upper bound. An emission that is not finite is an error.
 pub fn try_from_factored_materialx(m: &FactoredMaterial) -> Result<Conversion, ConvertError> {
     convert(&m.material, &m.image_factors)
 }
@@ -300,7 +306,7 @@ fn convert(m: &StrictMaterial, factors: &[ImageFactor]) -> Result<Conversion, Co
                 if matches!(f.role, Role::AlphaMode | Role::AlphaCutoff) {
                     return Err(ConvertError::BadValue { input: name.clone(), reason: "cannot be a texture" });
                 }
-                let binding = image_binding(f, file, colorspace.as_deref(), *uv_tiling)?;
+                let mut binding = image_binding(f, file, colorspace.as_deref(), *uv_tiling)?;
                 let tangent = matches!(value, Resolved::NormalMap { .. });
                 let normal = matches!(f.role, Role::Normal) || (matches!(f.role, Role::CoatKept) && matches!(f.kind, Kind::Vector));
                 if normal && !tangent {
@@ -312,7 +318,12 @@ fn convert(m: &StrictMaterial, factors: &[ImageFactor]) -> Result<Conversion, Co
                     continue;
                 }
                 let factor = match image_factors.remove(name.as_str()) {
-                    Some(factor) => image_factor(f, factor, &mut others)?,
+                    Some(factor) => {
+                        if factor.scalar_image {
+                            bind_first_channel(f, &mut binding);
+                        }
+                        image_factor(f, factor, &mut others)?
+                    }
                     None => [1.0; 3],
                 };
                 textures.push((f.role, binding));
@@ -326,7 +337,7 @@ fn convert(m: &StrictMaterial, factors: &[ImageFactor]) -> Result<Conversion, Co
     let material = core(&inputs, &mut report)?;
     let clearcoat = clearcoat(&inputs);
     let sheen = sheen(&inputs, m.shader, &mut report);
-    let emissive = emission(&inputs, m.shader, &mut report);
+    let emissive = emission(&inputs, m.shader, &mut report)?;
     let (alpha, alpha_mode) = alpha(&inputs, m.shader, &mut report)?;
     let off = |role: Role| match role {
         Role::CoatWeight | Role::CoatRoughness | Role::CoatKept if clearcoat.is_none() => Some(COAT_OFF),
@@ -395,7 +406,9 @@ fn convert(m: &StrictMaterial, factors: &[ImageFactor]) -> Result<Conversion, Co
 /// Keep scalar AO multiplication separate from its texture binding so it cannot be confused with
 /// the different glTF occlusion-strength operation.
 fn image_factor(field: &Field, factor: &ImageFactor, others: &mut Vec<(Role, String, Vec<f32>)>) -> Result<[f32; 3], ConvertError> {
-    let values = checked_values(field, &factor.values, factor.colorspace.as_deref())?;
+    // The surface's emission has no upper bound, and neither does its multiplier.
+    let kind = if field.role == Role::EmissionColor { Kind::Color(f32::MAX) } else { field.kind };
+    let values = checked_values(&Field { kind, ..*field }, &factor.values, factor.colorspace.as_deref())?;
     let converted = match values.as_slice() {
         [value] => [*value; 3],
         [r, g, b] => [*r, *g, *b],
@@ -411,8 +424,9 @@ fn image_factor(field: &Field, factor: &ImageFactor, others: &mut Vec<(Role, Str
         | Role::SheenColor
         | Role::SheenRoughness => {}
         // The neutral surface's opacity factor is scalar. Unequal RGB multipliers must be
-        // applied per sample before luminance conversion, rather than approximated separately.
-        Role::Opacity if converted[0] == converted[1] && converted[1] == converted[2] => {}
+        // applied per sample before luminance conversion, rather than approximated separately. A
+        // float image scales the three channels alike, so the multiplier's luminance is exact.
+        Role::Opacity if factor.scalar_image || (converted[0] == converted[1] && converted[1] == converted[2]) => {}
         Role::Occlusion => others.push((field.role, factor.input.clone(), values)),
         _ => {
             return Err(ConvertError::BadValue {
@@ -422,6 +436,23 @@ fn image_factor(field: &Field, factor: &ImageFactor, others: &mut Vec<(Role, Str
         }
     }
     Ok(converted)
+}
+
+/// Makes the binding of a float image on the color field `f` read the first channel as data. The
+/// image multiplies a color there, so reading RGB or decoding a color space would change it.
+fn bind_first_channel(f: &Field, binding: &mut TextureBinding) {
+    if !matches!(f.kind, Kind::Color(_)) {
+        return;
+    }
+    binding.encoding = TextureEncoding::Linear;
+    binding.input = match f.role {
+        Role::BaseColor => TextureInput::BaseColorFirst,
+        Role::EmissionColor => TextureInput::EmissiveFirst,
+        Role::SheenColor => TextureInput::SheenColorFirst,
+        Role::Opacity => TextureInput::Opacity,
+        // `image_factor` refuses a multiplier on every other color input.
+        _ => return,
+    };
 }
 
 /// The source name of a texture for the report.
@@ -582,18 +613,24 @@ fn sheen(inputs: &Inputs, shader: Shader, report: &mut ConversionReport) -> Opti
     Some(Sheen { color, roughness: inputs.scalar(Role::SheenRoughness, 0.0) })
 }
 
-/// The emission color times its strength.
-fn emission(inputs: &Inputs, shader: Shader, report: &mut ConversionReport) -> [f32; 3] {
+/// The emission color times its strength, which must be finite.
+fn emission(inputs: &Inputs, shader: Shader, report: &mut ConversionReport) -> Result<[f32; 3], ConvertError> {
     let strength = inputs.scalar(Role::EmissionStrength, 1.0);
     let color = inputs.value(Role::EmissionColor).unwrap_or([0.0; 3]);
     let emissive = color.map(|c| c * strength);
+    if !emissive.iter().all(|c| c.is_finite()) {
+        return Err(ConvertError::BadValue {
+            input: inputs.name(Role::EmissionColor).into(),
+            reason: "times the emission strength is not a finite color",
+        });
+    }
     if shader == Shader::OpenPbr && emissive != [0.0; 3] {
         report.items.push(ReportItem::Approximated {
             input: inputs.name(Role::EmissionStrength).into(),
             how: "is in nits and multiplies the emission color",
         });
     }
-    emissive
+    Ok(emissive)
 }
 
 /// Alpha and its mode.
