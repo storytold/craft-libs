@@ -30,6 +30,8 @@ use std::sync::Arc;
 
 mod blob;
 mod cid;
+#[cfg(test)]
+mod fallback_query_tests;
 mod generated;
 mod glyph_simulator;
 pub(crate) mod outline;
@@ -607,6 +609,11 @@ pub struct FallbackFontQuery {
     pub is_bold: bool,
     /// Whether the font is small cap.
     pub is_small_cap: bool,
+    /// PdfCraft patch: whether this is a Type 0 font whose descendant is a `CIDFontType2`
+    /// (TrueType) CIDFont (ISO 32000-2 §9.7.4.1). Its CIDs then select glyphs of the font it
+    /// names by glyph id (through `/CIDToGIDMap`), so a resolver can tell it from a
+    /// `CIDFontType0` (CFF) font, whose CIDs select glyphs through the CFF program's charset.
+    pub is_cid_font_type2: bool,
     /// The character collection (registry/ordering) if this is a CID font.
     pub character_collection: Option<CharacterCollection>,
 }
@@ -705,6 +712,7 @@ impl Default for FallbackFontQuery {
             is_italic: false,
             is_bold: false,
             is_small_cap: false,
+            is_cid_font_type2: false,
             character_collection: None,
         }
     }
