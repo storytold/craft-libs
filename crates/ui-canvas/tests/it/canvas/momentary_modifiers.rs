@@ -55,11 +55,12 @@ enum Host {
     Absent,
 }
 
-/// What a rig shows: the fixture, the tool host it runs, the momentary set, the momentary tool the host ran in its last
-/// pass and the list's selection.
+/// What a rig shows: the fixture, the tool host it runs, the canvas that host ran for, the momentary set, the momentary
+/// tool the host ran in its last pass and the list's selection.
 struct Rig {
     fixture: Fixture,
     host: Rc<Cell<Host>>,
+    canvas: Rc<Cell<Option<egui::Id>>>,
     set: Rc<RefCell<Momentary>>,
     tool: Rc<Cell<Option<MomentaryTool>>>,
     selection: Rc<RefCell<Selection<usize>>>,
@@ -75,6 +76,8 @@ fn list_above_a_canvas() -> Rig {
 /// momentary keys on (`MomentaryKeys::PassedOn`).
 fn list_above(runs_set: bool) -> Rig {
     let host = Rc::new(Cell::new(if runs_set { Host::WithSet } else { Host::WithoutSet }));
+    let canvas_id = Rc::new(Cell::new(None));
+    let shown_canvas = Rc::clone(&canvas_id);
     let set = Rc::new(RefCell::new(Momentary::new(NavigationOptions::default())));
     let tool = Rc::new(Cell::new(None));
     let selection = Rc::new(RefCell::new(Selection::<usize>::single(0)));
@@ -104,6 +107,7 @@ fn list_above(runs_set: bool) -> Rig {
                     Host::WithoutSet => ToolHost::new(),
                     Host::Absent => return,
                 };
+                shown_canvas.set(Some(pass.id));
                 reply = Some(host.run(ui, &pass, &mut idle));
             }
         });
@@ -115,7 +119,7 @@ fn list_above(runs_set: bool) -> Rig {
     });
     fixture.os(Platform::Windows);
     fixture.settle();
-    Rig { fixture, host, set, tool, selection }
+    Rig { fixture, host, canvas: canvas_id, set, tool, selection }
 }
 
 /// The momentary tool that shows `cursor`, the host's cursor over the canvas: the Hand's hand, the Zoom's magnifier
@@ -943,6 +947,66 @@ fn a_key_pressed_after_the_app_fires_another_tool_is_not_the_hands() {
     let ids = press_f_after(&mut rig, vec![Event::ModifiersChanged(Modifiers::NONE)], Modifiers::NONE);
     assert_eq!(ids, Vec::<String>::new(), "Ctrl up, then F");
     rig.fixture.frame(vec![key_release(Key::Space, Modifiers::NONE)]).settle();
+}
+
+/// Ends the drag that Zoom In runs: the app cancels it between two frames when `cancel`, else the pointer lets go.
+fn end_drag(rig: &mut Rig, at: egui::Pos2, cancel: bool) {
+    assert_eq!(rig.tool.get(), Some(MomentaryTool::ZoomIn), "the drag keeps the Zoom it began with");
+    if cancel {
+        let canvas = rig.canvas.get().expect("the canvas ran its host");
+        let mut set = rig.set.borrow_mut();
+        let reply = ToolHost::new().momentary(&mut set).cancel(rig.fixture.ctx(), canvas, &mut Idle, CancelReason::HostChanged);
+        assert!(reply.cancelled, "the app ends the drag");
+    } else {
+        rig.fixture.frame(vec![pointer::release(at)]);
+    }
+}
+
+/// Once the app itself puts Rotate View in effect during a Ctrl+Space drag, F pressed in the first frame after the drag
+/// ends, as Ctrl goes up, does not run the `canvasHand` command, whether the pointer's release or the app ends the drag.
+#[trial]
+fn a_key_pressed_right_after_a_drag_the_app_fired_another_tool_in_is_not_the_hands() {
+    for cancel in [false, true] {
+        let (mut rig, at) = hand_keys_on_f();
+        let ctrl = held(Mods::CMD);
+        rig.fixture.hold(ctrl).frame(vec![key_press(Key::Space, ctrl)]).settle();
+        rig.fixture.frame_held(vec![pointer::press(at)]).frame(vec![pointer::moved(at + Vec2::splat(20.0))]);
+        rig.set.borrow_mut().fired(MomentaryCommands::RotateView, FirePhase::Press);
+        rig.fixture.frame(vec![pointer::moved(at + Vec2::splat(40.0))]);
+        end_drag(&mut rig, at, cancel);
+        rig.fixture.hold(Modifiers::NONE);
+        let ids = press_f_after(&mut rig, vec![Event::ModifiersChanged(Modifiers::NONE)], Modifiers::NONE);
+        assert_eq!(ids, Vec::<String>::new(), "Ctrl up, then F, the app ended the drag: {cancel}");
+        assert_eq!(rig.tool.get(), Some(MomentaryTool::RotateView), "the app's Rotate View is in effect after the drag");
+        rig.fixture.frame(vec![pointer::release(at), key_release(Key::Space, Modifiers::NONE)]).settle();
+    }
+}
+
+/// The modifiers changed during a drag count for a key pressed in the first frame after it: with Rotate View on
+/// Shift+Space, Ctrl let go and Shift added during a Ctrl+Space drag make the hold Rotate View, which an unbound Alt added
+/// in that frame keeps, so Shift+Alt+F does not run the `canvasHand` command.
+#[trial]
+fn a_key_pressed_right_after_a_drag_follows_the_modifiers_changed_in_it() {
+    for cancel in [false, true] {
+        let (mut rig, at) = hand_keys_on_f();
+        let parse = |key: &str| vec![Binding::parse(key).expect("the trial's key parses")];
+        let catalog = AppCatalog::new(Vec::new(), 2)
+            .expect("the catalog is valid")
+            .replace_defaults(HandKeys::Screen.id(), parse("Shift+Alt+F"))
+            .replace_defaults(MomentaryCommands::RotateView.id(), parse("Shift+Space"));
+        rig.fixture.commands(CommandInput::new().catalog(catalog)).settle();
+        let ctrl = held(Mods::CMD);
+        rig.fixture.hold(ctrl).frame(vec![key_press(Key::Space, ctrl)]).settle();
+        rig.fixture.frame_held(vec![pointer::press(at)]).frame(vec![pointer::moved(at + Vec2::splat(20.0))]);
+        rig.fixture.hold(Modifiers::SHIFT).frame(vec![pointer::moved(at + Vec2::splat(40.0))]);
+        end_drag(&mut rig, at, cancel);
+        let both = Modifiers::SHIFT | Modifiers::ALT;
+        rig.fixture.hold(both);
+        let ids = press_f_after(&mut rig, vec![Event::ModifiersChanged(both)], both);
+        assert_eq!(ids, Vec::<String>::new(), "Alt added, then Shift+Alt+F, the app ended the drag: {cancel}");
+        assert_eq!(rig.tool.get(), Some(MomentaryTool::RotateView), "Alt added keeps Rotate View");
+        rig.fixture.hold(Modifiers::NONE).frame(vec![pointer::release(at), key_release(Key::Space, Modifiers::NONE)]).settle();
+    }
 }
 
 /// A drag of the Hand that Ctrl up made of a held Ctrl+Space keeps the `canvasHand` keys when R, which holds Rotate View,
