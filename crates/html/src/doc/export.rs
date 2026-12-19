@@ -454,6 +454,33 @@ fn table_html(t: &FTable, out: &mut String, depth: usize, spaced: bool) {
     // rest in a `tbody`, so importing it again repeats the same rows whatever the cells' tags.
     // Without, its rows go bare and the header cells decide, as they did.
     let head = t.header_rows.map(|n| n.min(nrows));
+    // A browser ends a rowspan at its row group, so a head cell spanning into
+    // the body would leave the body rows a column short. It stops at the thead instead, and the
+    // first body row's covered cell under it carries the rest of the span, so every body cell
+    // keeps its column and the merge stays as far as row groups allow.
+    if let Some(n) = head.filter(|&n| n > 0 && n < nrows) {
+        for r in 0..n {
+            for ci in 0..t.rows.get(r).map_or(0, |row| row.len()) {
+                let Some(slot) = rowspans.get_mut(r).and_then(|row| row.get_mut(ci)) else { continue };
+                let rows_in_head = u32::try_from(n - r).unwrap_or(u32::MAX);
+                if *slot <= rows_in_head {
+                    continue;
+                }
+                let below = *slot - rows_in_head;
+                *slot = rows_in_head;
+                let g = grid_col(r, ci);
+                if let Some(down_ci) = cell_at_grid(n, g)
+                    && let Some(covered) = is_covered.get_mut(n).and_then(|row| row.get_mut(down_ci))
+                    && *covered
+                {
+                    *covered = false;
+                    if let Some(rest) = rowspans.get_mut(n).and_then(|row| row.get_mut(down_ci)) {
+                        *rest = below;
+                    }
+                }
+            }
+        }
+    }
     for (ri, row) in t.rows.iter().enumerate() {
         out.push_str(row_group_start(head, ri));
         out.push_str("<tr>");

@@ -2827,3 +2827,34 @@ fn exported_row_groups_keep_which_rows_repeat() {
     assert!(!out.contains("<thead") && !out.contains("<tbody"), "{out}");
     assert_eq!(repeats(&out), repeats(bare), "{out}");
 }
+
+/// A browser ends a rowspan at its row group, so a head cell spanning into the body must not
+/// leave the body rows a column short: read on its own, as a browser lays it out, the exported
+/// tbody keeps every body cell in its column, and the whole export imports back unchanged.
+#[test]
+fn a_head_cell_spanning_into_the_body_leaves_the_body_columns_in_place() {
+    let columns = |html: &str| -> Vec<(String, usize)> {
+        let flow = parse(html);
+        let Some(FBlock::Table(t)) = flow.blocks.iter().find(|b| matches!(b, FBlock::Table(_))) else { panic!("{html}: no table") };
+        let mut found = Vec::new();
+        for row in &t.rows {
+            let mut x = 0usize;
+            for c in row {
+                let text: String = c.blocks.iter().filter_map(|b| if let FBlock::Para(p) = b { Some(p.text()) } else { None }).collect();
+                if !text.is_empty() {
+                    found.push((text, x));
+                }
+                x += c.colspan.max(1) as usize;
+            }
+        }
+        found
+    };
+    let html = "<table><thead><tr><th rowspan=3>Side</th><th>Head</th></tr></thead>\
+        <tbody><tr><td>x</td></tr><tr><td>y</td></tr><tr><td>p</td><td>q</td></tr></tbody></table>";
+    let out = export_flow(&parse(html), "en");
+    assert_eq!(columns(&out), columns(html), "{out}");
+    let (Some(start), Some(end)) = (out.find("<tbody>"), out.find("</tbody>")) else { panic!("no tbody: {out}") };
+    let body = out.get(start..end).unwrap_or_default();
+    let body_cells: Vec<_> = columns(html).into_iter().filter(|(text, _)| ["x", "y", "p", "q"].contains(&text.as_str())).collect();
+    assert_eq!(columns(&format!("<table>{body}</tbody></table>")), body_cells, "{out}");
+}
