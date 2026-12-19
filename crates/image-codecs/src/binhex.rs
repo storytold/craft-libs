@@ -114,17 +114,21 @@ pub fn parse(text: &[u8], limits: &Limits) -> Result<BinHex, ParseError> {
 
 fn body(text: &[u8]) -> Result<&[u8], ParseError> {
     let mut rest = text;
-    if !rest.starts_with(b":") {
-        loop {
-            let end = rest.iter().position(|&b| matches!(b, b'\r' | b'\n')).ok_or(ParseError::Framing)?;
-            let line = &rest[..end];
-            rest = &rest[end + 1..];
-            if line.trim_ascii_end() == BANNER {
-                break;
+    let mut lines = text;
+    while let Some(end) = lines.iter().position(|&b| matches!(b, b'\r' | b'\n')) {
+        let line = &lines[..end];
+        lines = &lines[end + 1..];
+        if line.trim_ascii_end() == BANNER {
+            // A complete bare transfer before another attachment is ambiguous.
+            let preamble = &text[..text.len() - line.len() - 1 - lines.len()];
+            if preamble.strip_prefix(b":").is_some_and(|p| p.trim_ascii_end().ends_with(b":")) {
+                return Err(ParseError::Framing);
             }
-        }
-        while matches!(rest.first(), Some(b'\r' | b'\n')) {
-            rest = &rest[1..];
+            rest = lines;
+            while matches!(rest.first(), Some(b'\r' | b'\n')) {
+                rest = &rest[1..];
+            }
+            break;
         }
     }
     rest.trim_ascii_end().strip_prefix(b":").and_then(|s| s.strip_suffix(b":")).ok_or(ParseError::Framing)
