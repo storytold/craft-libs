@@ -205,6 +205,30 @@ impl<'a> Type3<'a> {
         width
     }
 
+    /// PdfCraft patch: the vertical extent of a glyph in glyph space (1000 units per em). It comes
+    /// from the `d1` bounding box of the glyph procedure, else from the `/FontBBox`. A `/FontBBox`
+    /// with no width still gives the height; a box with no height gives nothing.
+    pub(crate) fn glyph_bounds(&self, glyph_id: GlyphId) -> Option<Rect> {
+        let name = self.glyph_simulator.glyph_to_string(glyph_id)?;
+        let program = self.char_procs.get(&name)?;
+        let decoded = crate::context::decode_content(program)?;
+        let mut iter = TypedIter::new(decoded.as_ref());
+        let mut from_glyph = None;
+        while let Some(op) = iter.next() {
+            match op {
+                TypedInstruction::ShapeGlyph(d) => {
+                    from_glyph = Some(Rect::new(d.2.as_f64(), d.3.as_f64(), d.4.as_f64(), d.5.as_f64()));
+                    break;
+                }
+                TypedInstruction::ColorGlyph(_) => break,
+                _ => {}
+            }
+        }
+        let bounds = from_glyph.unwrap_or(self.font_bbox);
+        let r = (self.matrix * Affine::scale(UNITS_PER_EM as f64)).transform_rect_bbox(bounds.abs());
+        (r.y0.is_finite() && r.y1.is_finite() && r.height() > 0.0).then_some(r)
+    }
+
     pub(crate) fn char_code_to_unicode(&self, char_code: u32) -> Option<BfString> {
         // PdfCraft patch: upstream only consulted ToUnicode. Many Type3 fonts (e.g. TeX/dvips
         // bitmap fonts) have none; fall back to the /Encoding glyph names, then to printable
