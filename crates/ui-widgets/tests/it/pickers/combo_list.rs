@@ -202,6 +202,18 @@ fn tab_completes_the_first_match_of_a_filtered_list() {
     fixture.frame([down(), down(), tab].into_iter().flatten().collect()).settle();
     assert!(!list_open(&mut fixture), "Tab after the moves closes the list");
     assert_eq!(font(&mut fixture), second, "and completes the row the moves reached, not the first match");
+
+    // An Enter in the same input batch comes after the completion, so it submits the completed text.
+    let press = |key| [input::key_press(key, Modifiers::NONE), craft_ui::testing::focus::key_release(key, Modifiers::NONE)];
+    let mut fixture = typed("Ga");
+    fixture.frame([press(Key::Tab), press(Key::Enter)].into_iter().flatten().collect()).settle();
+    assert_eq!(font(&mut fixture), "Garamond", "Tab + Enter in one batch completes the first match");
+    let mut fixture = typed("G");
+    fixture.frame([press(Key::ArrowDown), press(Key::ArrowDown), press(Key::Tab), press(Key::Enter)].into_iter().flatten().collect()).settle();
+    assert_eq!(font(&mut fixture), second, "Down, Down, Tab + Enter in one batch completes the row the moves reached");
+    let mut fixture = typed("Ga");
+    fixture.frame(press(Key::Enter).into_iter().collect()).settle();
+    assert_eq!(font(&mut fixture), "Ga", "Enter alone submits the typed text");
 }
 
 /// A combo reused for a second object with the same text drops the first object's typed draft, or the option its
