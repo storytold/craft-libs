@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use craft_opc::{
     Compression, Error, LazyPackage, Limits, Oversized, Package, PackageOut, RT_BASE, RelsOut, SeekablePackage, ZipOut, compression_for,
-    declared_oversized, zip_entries,
+    declared_oversized, normalize, zip_entries,
 };
 
 const LIMITS: Limits = Limits::new(20_000, 256 << 20, 512 << 20);
@@ -411,8 +411,8 @@ fn an_entry_name_repeated_exactly_still_opens() {
 /// Central directory and end records a test package needs at most.
 const INDEX: u64 = 1 << 16;
 
-/// Read from a file, a package gives the parts, names and spellings the in-memory reader gives,
-/// legacy and traversal names included.
+/// Read from a file, a package gives the parts, names and spellings the in-memory readers give,
+/// on demand or all at once, for deflated and stored parts, legacy and traversal names included.
 #[test]
 fn a_seekable_package_reads_what_the_lazy_one_does() {
     let mut z = zip_of(&[
@@ -423,12 +423,19 @@ fn a_seekable_package_reads_what_the_lazy_one_does() {
     ]);
     rename_entries(&mut z, b"xdocProps/core.xml", b"/docProps/core.xml");
     rename_entries(&mut z, b"xx/evil.xml", b"../evil.xml");
+    let full = Package::open(&z, &LIMITS).unwrap();
     let mut lazy = LazyPackage::open(&z, &LIMITS).unwrap();
     let mut file = SeekablePackage::open(Cursor::new(&z), &LIMITS, INDEX).unwrap();
     assert_eq!(file.names(), lazy.names());
+    let mut stored: Vec<String> = full.names().map(normalize).collect();
+    stored.sort();
+    assert_eq!(file.names(), stored, "the same parts, by normalized name");
     for name in ["ppt/slides/slide1.xml", "/DOCPROPS/core.xml", "ppt/media/media1.mp4", "../evil.xml", "evil.xml", "nothing"] {
         assert_eq!(file.canonical(name), lazy.canonical(name), "{name}");
-        assert_eq!(file.read(name), lazy.read(name), "{name}");
+        assert_eq!(file.canonical(name).as_deref(), full.canonical(name), "{name}");
+        let read = file.read(name);
+        assert_eq!(read, lazy.read(name), "{name}");
+        assert_eq!(read, Ok(full.get(name).map(<[u8]>::to_vec)), "{name}");
     }
     assert_eq!(file.spent(), lazy.spent());
 }
