@@ -1699,6 +1699,43 @@ mod tests {
         assert!((area - whole).abs() < 1e-6, "{area} of {whole}");
     }
 
+    /// A closed ring of six curves, each of which crosses itself: six equal petals around a middle
+    /// area, whose outline winds the other way (vectorcraft#12847).
+    fn petals(turn: f64) -> PathData {
+        let anchors = (0..6)
+            .map(|k| {
+                let a = (60.0 * f64::from(k) + turn).to_radians();
+                let at = Point::new(100.0 * a.cos(), 100.0 * a.sin());
+                craft_geom::Anchor::smooth(at, at + kurbo::Vec2::new(-a.sin(), a.cos()) * 400.0)
+            })
+            .collect();
+        PathData::single(SubPath { anchors, closed: true })
+    }
+
+    /// A loop that one curve makes by crossing itself is a face of its own, whichever way it is
+    /// turned (vectorcraft#12847).
+    #[test]
+    fn the_loops_of_curves_that_cross_themselves_are_faces() {
+        for turn in [0.0, 7.0, 15.0, 30.0, 45.0] {
+            let path = petals(turn);
+            let signed = path.to_bezpath().area().abs();
+            let shapes = [Shape::new(path.clone(), FillRule::NonZero, 0)];
+            for faces in [regions(&shapes), crate::shape_builder(&shapes, false).regions] {
+                let mut areas: Vec<f64> = faces.iter().map(|f| crate::area(&f.path, FillRule::NonZero)).collect();
+                areas.sort_by(f64::total_cmp);
+                let [small @ .., large] = areas.as_slice() else { panic!("turned {turn}: no faces") };
+                assert_eq!(small.len() + 1, 7, "turned {turn}: {areas:?}");
+                let petal = small[0];
+                assert!(small.iter().all(|a| (a - petal).abs() < 0.1), "turned {turn}, equal petals: {areas:?}");
+                // The six petals count against the middle in the area of the whole outline.
+                let sides = [*large, 6.0 * petal];
+                assert!(((sides[0] - sides[1]).abs() - signed).abs() < 1.0, "turned {turn}: {areas:?} of {signed}");
+                let united = crate::area(&crate::unite_all(&[(&path, FillRule::NonZero)]), FillRule::NonZero);
+                assert!((united - sides[0] - sides[1]).abs() < 1.0, "turned {turn}: {united} united, {areas:?}");
+            }
+        }
+    }
+
     /// With the even-odd rule the pentagon is a pocket that nothing fills, and no edge runs inside
     /// a filled area: the filled areas are the regions, as [`regions`] gives them.
     #[test]

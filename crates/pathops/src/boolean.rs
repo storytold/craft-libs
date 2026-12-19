@@ -561,8 +561,8 @@ pub(crate) fn segs_to_subpath(segs: &[Seg], closed: bool) -> Option<SubPath> {
         return None;
     }
     // Like PathData::from_bezpath, keep both ends of a single cubic loop even though
-    // they coincide. A subpath with only one anchor has no segments.
-    let keep_ends = !closed || matches!(segs, [s] if !s.line && s.c.p0 == s.c.p3);
+    // they coincide, exactly or within rounding. A subpath with only one anchor has no segments.
+    let keep_ends = !closed || matches!(segs, [s] if !s.line);
     let n = segs.len();
     let mut anchors = Vec::with_capacity(n + 1);
     for i in 0..n {
@@ -684,19 +684,45 @@ fn exact_merge(run: &[Seg], tidy: &Tidy) -> Option<CubicBez> {
         if na.distance_sq.sqrt() > tol || nb.distance_sq.sqrt() > tol {
             continue;
         }
-        let on_curve = run.iter().all(|s| c.nearest(s.c.eval(0.5), 1e-12).distance_sq.sqrt() <= tol * 10.0);
-        if !on_curve || (na.t - nb.t).abs() < 1e-12 {
+        let middles: Vec<_> = run.iter().map(|s| c.nearest(s.c.eval(0.5), 1e-12)).collect();
+        if middles.iter().any(|m| m.distance_sq.sqrt() > tol * 10.0) {
             continue;
         }
-        let sub = if na.t < nb.t {
-            c.subsegment(na.t..nb.t)
+        let Some((ta, tb)) = run_ends(c, (a, na.t), (b, nb.t), &middles.iter().map(|m| m.t).collect::<Vec<_>>(), tol) else {
+            continue;
+        };
+        if (ta - tb).abs() < 1e-12 {
+            continue;
+        }
+        let sub = if ta < tb {
+            c.subsegment(ta..tb)
         } else {
-            let r = c.subsegment(nb.t..na.t);
+            let r = c.subsegment(tb..ta);
             CubicBez::new(r.p3, r.p2, r.p1, r.p0)
         };
         return Some(CubicBez::new(a, sub.p1, sub.p2, b));
     }
     None
+}
+
+/// Where on `c` a run of its pieces starts and ends, given the run's end points with the nearest
+/// parameters found for them, and those of its pieces' middles in order. A curve that crosses
+/// itself passes the crossing twice, so the nearest parameter there can be the other pass, and both
+/// ends of the loop get the same one (vectorcraft#12847): an end that isn't outside the middles is
+/// looked for again on its own side of them. `None` when it isn't there within `tol`.
+fn run_ends(c: &CubicBez, a: (Point, f64), b: (Point, f64), middles: &[f64], tol: f64) -> Option<(f64, f64)> {
+    use kurbo::{ParamCurve, ParamCurveNearest};
+    let (&first, &last) = (middles.first()?, middles.last()?);
+    let up = first < last || (first == last && a.1 < b.1);
+    let end = |(p, t): (Point, f64), middle: f64, before: bool| {
+        if (t < middle) == before && t != middle {
+            return Some(t);
+        }
+        let (lo, hi) = if before { (0.0, middle) } else { (middle, 1.0) };
+        let n = c.subsegment(lo..hi).nearest(p, 1e-12);
+        (n.distance_sq.sqrt() <= tol).then_some(lo + n.t * (hi - lo))
+    };
+    Some((end(a, first, up)?, end(b, last, !up)?))
 }
 
 /// Past this many candidates along x, a lookup in [`Tidy`] adds them to the count of scanned ones.
@@ -1288,6 +1314,46 @@ mod tests {
         on.line_to(out.p0);
         on.close_path();
         assert_eq!(tidy.repair(&on), on);
+    }
+
+    /// The loop of a curve that crosses itself, split in two, rejoins as the whole loop, both ways
+    /// round, though both of its ends are nearest to the same pass of the crossing.
+    #[test]
+    fn the_split_loop_of_a_curve_that_crosses_itself_rejoins() {
+        let c = CubicBez::new((0.0, 0.0), (300.0, 200.0), (-200.0, 200.0), (100.0, 0.0));
+        // The curve is symmetric about x = 50 and crosses itself there before and after its middle.
+        let t = {
+            let (mut lo, mut hi) = (0.0, 0.2);
+            for _ in 0..60 {
+                let mid = 0.5 * (lo + hi);
+                if c.eval(mid).x < 50.0 { lo = mid } else { hi = mid }
+            }
+            lo
+        };
+        let cross = c.eval(t);
+        assert!(cross.distance(c.eval(1.0 - t)) < 1e-9, "{cross:?}");
+        let tidy =
+            Tidy::keeping(DEFAULT_PRECISION, [&BezPath::from_vec(vec![kurbo::PathEl::MoveTo(c.p0), kurbo::PathEl::CurveTo(c.p1, c.p2, c.p3)])]);
+        let mut halves = [c.subsegment(t..0.4), c.subsegment(0.4..1.0 - t)];
+        (halves[0].p0, halves[1].p3) = (cross, cross);
+        let whole = c.subsegment(t..1.0 - t);
+        let turned = |c: CubicBez| CubicBez::new(c.p3, c.p2, c.p1, c.p0);
+        for (run, want) in [(halves, whole), ([turned(halves[1]), turned(halves[0])], turned(whole))] {
+            let got = exact_merge(&run.map(|c| Seg { c, line: false }), &tidy).expect("the pieces are on one curve");
+            for k in 0..=8 {
+                let k = f64::from(k) / 8.0;
+                assert!(got.eval(k).distance(want.eval(k)) < 1e-6, "{got:?}, not {want:?}");
+            }
+        }
+    }
+
+    /// A contour of one curve keeps its outline when its ends are a rounding error apart.
+    #[test]
+    fn a_one_curve_loop_with_ends_a_rounding_error_apart_stays() {
+        let c = CubicBez::new((0.0, 0.0), (100.0, 0.0), (0.0, 100.0), (0.0, f64::EPSILON));
+        let outline = BezPath::from_vec(vec![kurbo::PathEl::MoveTo(c.p0), kurbo::PathEl::CurveTo(c.p1, c.p2, c.p3), kurbo::PathEl::ClosePath]);
+        let sp = segs_to_subpath(&[Seg { c, line: false }], true).expect("a loop");
+        assert!((PathData::single(sp).to_bezpath().area() - outline.area()).abs() < 1e-9);
     }
 
     #[test]
