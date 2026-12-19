@@ -4294,7 +4294,7 @@ name = "craft-scanner"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "nix 0.31.3",
+ "nix 0.32.0",
  "roxmltree 0.21.2",
  "rustix 1.1.6",
  "socket2",
@@ -9224,7 +9224,6 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
- "memoffset",
 ]
 
 [[package]]
@@ -9237,6 +9236,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
