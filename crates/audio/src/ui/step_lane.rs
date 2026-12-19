@@ -114,6 +114,10 @@ pub struct StepLane<'a> {
     /// How a step looks.
     #[prop]
     face: StepFace,
+    /// Show a graph editor's tall recessed wells, with a bright cap on each bar.
+    #[style_key]
+    #[prop(flag)]
+    graph_wells: bool,
     /// The range a bar step's value runs over.
     #[prop]
     value_range: RangeInclusive<f64>,
@@ -126,6 +130,9 @@ pub struct StepLane<'a> {
 }
 
 impl<'a> StepLane<'a> {
+    /// Height of a graph editor in controls, for a host sizing a panel around the lane.
+    pub const GRAPH_ROWS: f32 = 3.0;
+
     /// A lane named `label` of `steps`.
     pub fn new(label: impl Into<Label>, steps: StepCells<'a>) -> Self {
         StepLane {
@@ -133,6 +140,7 @@ impl<'a> StepLane<'a> {
             steps,
             beats: BeatGroups::new(4, 16),
             face: StepFace::default(),
+            graph_wells: false,
             value_range: 0.0..=1.0,
             edit: None,
             live: Vec::new(),
@@ -526,17 +534,24 @@ impl Component for StepLane<'_> {
         }
     }
 
-    fn style(cx: &StyleCx<'_>, _: StepLaneStyleKey) -> StepLaneStyle {
+    fn style(cx: &StyleCx<'_>, key: StepLaneStyleKey) -> StepLaneStyle {
         let tokens = cx.tokens;
         let colors = &tokens.color;
+        let (height, off, on, edge) = if key.graph_wells {
+            let well = colors.surface.sunken;
+            let bar = over(colors.accent.solid.faded(Opacity::SPAN), well);
+            (Self::GRAPH_ROWS * cx.control().height, well, cx.color(bar), colors.line.border)
+        } else {
+            (cx.control().height, colors.surface.control, cx.tone(Tone::Accent), colors.line.control_edge)
+        };
         StepLaneStyle {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
             step_width: tokens.size.icon.sm,
             gap: tokens.space.gap.tight,
-            height: cx.control().height,
-            off: cx.color(colors.surface.control),
-            on: cx.tone(Tone::Accent),
+            height,
+            off: cx.color(off),
+            on,
             lit: cx.color(colors.accent.solid),
             mark: cx.color(colors.text.on_accent),
             alternate: cx.color(over(colors.accent.soft.faded(Opacity::SPAN), colors.surface.control)),
@@ -544,13 +559,13 @@ impl Component for StepLane<'_> {
             hover: cx.color(colors.state.hover),
             pressed: cx.color(colors.state.pressed),
             inset_edge: cx.color(colors.line.outline),
-            edge: cx.color(colors.line.control_edge),
+            edge: cx.color(edge),
             centre: cx.color(colors.text.muted),
             radius: UiTokens::corner(tokens.shape.radius.sm),
         }
     }
 
-    /// `n` steps and `n - 1` gaps wide, a control high; the host's row may give it more height, which the steps take.
+    /// `n` steps and `n - 1` gaps wide, a control high or a graph's height. The steps take any extra height.
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
         let count = self.len() as f32;
         let style = cx.style;
@@ -653,16 +668,23 @@ impl Component for StepLane<'_> {
                 let base = if signed { rect.center().y } else { rect.bottom() };
                 draw.fill(&PaintShape::Rect(Rect::from_two_pos(pos2(rect.left(), base), pos2(rect.right(), y)), CornerRadius::ZERO), style.on);
                 // The cap marks the value even where the bar has no height: the bottom, or the centre line.
-                draw.stroke(&PaintShape::Path(vec![pos2(rect.left(), y), pos2(rect.right(), y)]), StrokeWidth::Medium, style.on);
+                let cap = if self.graph_wells { style.lit } else { style.on };
+                draw.stroke(&PaintShape::Path(vec![pos2(rect.left(), y), pos2(rect.right(), y)]), StrokeWidth::Medium, cap);
             }
             if self.bars() == Some(true) {
                 draw.stroke(&PaintShape::Path(vec![rect.left_center(), rect.right_center()]), StrokeWidth::Thin, style.centre);
             }
-            if !inset && self.beats.shaded(n) {
+            if !inset && !self.graph_wells && self.beats.shaded(n) {
                 draw.fill(&face, style.stripe);
             }
             if cx.resolved.enabled && cx.part_if_declared(STEP.at(n as u64)).is_some_and(|part| part.hovered) {
-                draw.fill(&face, if pressing { style.pressed } else { style.hover });
+                let feedback = if pressing { style.pressed } else { style.hover };
+                // Opaque hover fills can hide the last step of a sweep or a graph bar.
+                if inset || self.graph_wells {
+                    draw.faded(Opacity::SPAN, |draw| draw.fill(&face, feedback));
+                } else {
+                    draw.fill(&face, feedback);
+                }
             }
             if inset && lit {
                 let line = pad.shrink2(vec2(style.gap.min(pad.width() / 4.0), 0.0));
