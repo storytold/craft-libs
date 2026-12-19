@@ -2,21 +2,25 @@
 
 use craft_behavior::{ColumnKey, DropOperation, EditEvent, Mixed, SelectionChange};
 use craft_keymap::Mods;
-use craft_ui::contract::{CollectionEvent, ContextMenuRequest, OpenChange, request_rename};
+use craft_ui::contract::{CollectionEvent, ContextMenuRequest, LeadSource, OpenChange, commit_rename, request_rename};
 use craft_ui::list::{ListRow, RowEvent, ThumbTarget, TrailingPart};
 use craft_ui::runtime::env::Label;
-use egui::Ui;
+use egui::{Rect, Ui};
 use std::sync::Arc;
 
 use super::super::Session;
 use super::super::context::PanelContext;
-use super::super::drag::{LayersDrag, drop_event, host_drop_place, part_drop_event};
+use super::super::drag::{LayersDrag, drop_event, host_drop_place, part_drop_event, reorderable};
 use super::super::events::{ActivateOn, LayerColumn, LayerSelect, LayerToggle, LayersEvent, MenuTarget};
-use super::super::menu::{OpenMenu, shared_label};
-use super::super::row::{EYE, FX_BADGE, FX_PART, LOCK_PART, NAME, OPTIONS_PART};
+use super::super::menu::{MenuAt, OpenMenu, shared_label};
+use super::super::row::{EYE, FX_BADGE, FX_PART, LOCK_PART, NAME, OPTIONS_PART, REMOVE_PART};
 use super::rows::{ToggleSweeps, thumb_click_replaces_select, thumb_part};
 use crate::ui::sweep::{SweepOut, sweep_events};
-use crate::ui::tree::{LayerRowKey, LayerTree};
+use crate::ui::tree::{LayerPart, LayerRowKey, LayerTree, SubRowGroup, sub_row_of};
+
+/// A thumbnail click the list reported: the row, the thumbnail, the modifiers held, the press count and the
+/// thumbnail's rect in the rows' layer space.
+type ThumbHit<K> = (LayerRowKey<K>, ThumbTarget, Mods, u32, Rect);
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn map_events<T: LayerTree>(
@@ -24,16 +28,20 @@ pub(super) fn map_events<T: LayerTree>(
     order: &[LayerRowKey<T::Id>],
     parent_of: &dyn Fn(&T::Id) -> Option<T::Id>,
     relaxed: bool,
+    filtered: bool,
     lock_name: &Label,
     session: &mut Session<T::Id>,
     list: Vec<CollectionEvent<LayerRowKey<T::Id>, RowEvent>>,
+    primary_click: bool,
     events: &mut Vec<LayersEvent<T::Id>>,
 ) {
     let tree = cx.tree;
-    let clicks: Vec<(LayerRowKey<T::Id>, ThumbTarget, Mods, u32)> = list
+    let clicks: Vec<ThumbHit<T::Id>> = list
         .iter()
         .filter_map(|event| match event {
-            CollectionEvent::Item(key, RowEvent::ThumbClicked { target, mods, clicks, .. }) => Some((key.clone(), *target, *mods, *clicks)),
+            CollectionEvent::Item(key, RowEvent::ThumbClicked { target, mods, clicks, rect, .. }) => {
+                Some((key.clone(), *target, *mods, *clicks, *rect))
+            }
             _ => None,
         })
         .collect();
@@ -49,10 +57,11 @@ pub(super) fn map_events<T: LayerTree>(
     let mut toggle_label: Arc<str> = Arc::from("");
     for event in list {
         match event {
-            CollectionEvent::Selection { change, mods, .. } => {
-                // A set made on an effects or Smart Filter row names that row; a toggle acts on its layer only.
-                let (row, set, mapped) = match change {
-                    SelectionChange::Set(keys) => (keys.last().cloned(), true, SelectionChange::Set(layers_of(&keys))),
+            CollectionEvent::Selection { change, by, mods } => {
+                // A set of one effects or Smart Filter row names that row; a set of several rows (Select All, a range)
+                // names none, so it selects layers only; a toggle acts on its layer only.
+                let (row, named, mapped) = match change {
+                    SelectionChange::Set(keys) => (keys.last().cloned(), keys.len() == 1, SelectionChange::Set(layers_of(&keys))),
                     SelectionChange::Toggle(key) => (Some(key.clone()), false, SelectionChange::Toggle(key.layer().clone())),
                     SelectionChange::Clear => (None, false, SelectionChange::Clear),
                     _ => continue,
@@ -64,17 +73,27 @@ pub(super) fn map_events<T: LayerTree>(
                     && let Some(at) = clicks.iter().enumerate().position(|(i, click)| click.0 == *row && !used[i])
                 {
                     used[at] = true;
+                    let (_, which, held, count, rect) = &clicks[at];
                     let info = tree.info(row.layer());
-                    let hit = thumb_part(row, &info, clicks[at].1);
-                    if clicks[at].3 < 2 && thumb_click_replaces_select(hit, clicks[at].2, &info) {
-                        events.push(LayersEvent::ThumbClick { layer: row.layer().clone(), part: hit, mods: clicks[at].2 });
+                    if row.is_layer() && info.is_mask_slot(*which) {
+                        session.menu = Some(slot_menu(row, *rect));
                         continue;
                     }
-                    part = Some(hit);
+                    part = thumb_part(row, &info, *which);
+                    if let Some(hit) = part
+                        && *count < 2
+                        && thumb_click_replaces_select(hit, *held, &info)
+                    {
+                        events.push(LayersEvent::ThumbClick { layer: row.layer().clone(), part: hit, mods: *held });
+                        continue;
+                    }
                 }
                 let mut select = LayerSelect::new(mapped, part);
                 select.mods = mods;
-                if set && let Some(row) = &row {
+                // A pick by the pointer in a frame the primary button went down or up in is a row click; a right-click,
+                // a marquee and an access action pick by the pointer too, without that button.
+                select.click = by == LeadSource::Pointer && primary_click;
+                if named && let Some(row) = &row {
                     select = select.on_row(row);
                 }
                 events.push(LayersEvent::Select(select));
@@ -85,7 +104,8 @@ pub(super) fn map_events<T: LayerTree>(
                 let on = clicks
                     .iter()
                     .find(|click| click.0 == row)
-                    .map_or(ActivateOn::Row, |click| ActivateOn::Thumbnail(thumb_part(&row, &tree.info(row.layer()), click.1)));
+                    .and_then(|click| thumb_part(&row, &tree.info(row.layer()), click.1))
+                    .map_or(ActivateOn::Row, ActivateOn::Thumbnail);
                 events.push(LayersEvent::Activate { row, on });
             }
             CollectionEvent::Open(change) => {
@@ -100,8 +120,7 @@ pub(super) fn map_events<T: LayerTree>(
             CollectionEvent::ContextMenu(request) => {
                 let layer = request.key.layer().clone();
                 let eye = request.column.as_ref() == Some(&EYE) && matches!(request.key, LayerRowKey::Layer(_));
-                let plain = request.column.as_ref().is_none_or(|column| *column == NAME)
-                    || matches!(request.key, LayerRowKey::Effects(..) | LayerRowKey::Filters(..));
+                let plain = request.column.as_ref().is_none_or(|column| *column == NAME) || request.key.sub_row().is_some();
                 let selected = cx.selection.layers.contains(&layer);
                 if eye {
                     let rows = if selected { cx.selection.layers.clone() } else { vec![layer.clone()] };
@@ -114,36 +133,40 @@ pub(super) fn map_events<T: LayerTree>(
                         session.anchor = Some(LayerRowKey::Layer(layer));
                     }
                     let on_selection = selected && cx.selection.layers.len() > 1;
-                    session.menu = Some(OpenMenu::Row(row_menu_target(tree, &request, on_selection)));
+                    let target = row_menu_target(tree, &request, on_selection);
+                    session.menu = Some(OpenMenu::Row { target, at: MenuAt::Point(request.at) });
                 }
             }
             CollectionEvent::EdgePressed { above: LayerRowKey::Layer(upper), .. } => {
                 let release = tree.info(&upper).clipped;
                 events.push(LayersEvent::ClipLine { upper, release });
             }
-            CollectionEvent::EmptyContextMenu { .. } => {
-                session.menu = Some(OpenMenu::Row(MenuTarget::new(None)));
+            CollectionEvent::EmptyContextMenu { at, .. } => {
+                session.menu = Some(OpenMenu::Row { target: MenuTarget::new(None), at: MenuAt::Point(at) });
             }
-            CollectionEvent::Reorder(edit) => events.extend(drop_event(edit, order, parent_of, relaxed)),
+            CollectionEvent::Reorder(edit) => events.extend(drop_event(edit, order, parent_of, &reorderable(tree), relaxed)),
             CollectionEvent::Dropped { at, op, payload, .. } => match payload.get::<LayersDrag<T::Id>>() {
                 Some(drag) => events.extend(part_drop_event(cx.list, drag, &at, op, Arc::from(cx.words.list.as_str()))),
                 // Only the host's payload type is taken besides the panel's own drag.
                 None => {
-                    if let Some((target, position)) = host_drop_place(order, parent_of, &at) {
+                    if let Some((target, position)) = host_drop_place(order, parent_of, filtered, &at) {
                         events.push(LayersEvent::host_drop(payload, target, position, op == DropOperation::Copy));
                     }
                 }
             },
             CollectionEvent::Delete(keys) => events.push(LayersEvent::Delete(keys)),
-            CollectionEvent::Toggle(edit) => toggle_events(edit, session.sweeps_for(cx.look), &mut toggle_label, events),
-            CollectionEvent::Rename(edit) => {
-                if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = edit
-                    && let LayerRowKey::Layer(id) = &after.key
+            CollectionEvent::Toggle(edit) => toggle_events(edit, session.sweeps_for(cx.look, cx.eye_alt), &mut toggle_label, events),
+            CollectionEvent::Rename(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => {
+                let current = match &after.key {
+                    LayerRowKey::Layer(id) => Some(tree.info(id).name),
+                    sub => sub_row_of(tree, sub).map(|row| row.label),
+                };
+                let text = after.name.trim();
+                if let Some(current) = current
+                    && !text.is_empty()
+                    && text != current
                 {
-                    let text = after.name.trim();
-                    if !text.is_empty() && text != tree.info(id).name {
-                        events.push(LayersEvent::Rename { layer: id.clone(), text: text.to_owned() });
-                    }
+                    events.push(LayersEvent::Rename { row: after.key.clone(), text: text.to_owned() });
                 }
             }
             CollectionEvent::Item(row, RowEvent::LinkToggled { thumb, linked, .. }) => {
@@ -153,46 +176,90 @@ pub(super) fn map_events<T: LayerTree>(
                 }
             }
             CollectionEvent::Item(row, RowEvent::Trailing { part, mods, clicks, source, .. }) => {
-                let layer = row.layer().clone();
-                match part {
-                    part if part == craft_ui::list::TrailingPart::new(LOCK_PART) => {
-                        let unlock = EditEvent::set(Mixed::Same(true), false, Arc::from(lock_name.as_str()), None);
-                        events.push(LayersEvent::Toggle(LayerToggle::new(vec![row], LayerColumn::Lock, unlock)));
-                    }
-                    part if part == craft_ui::list::TrailingPart::new(FX_PART) => {
-                        events.push(LayersEvent::FxOpen { open: !tree.effects_open(&layer), layer, all: mods.alt });
-                    }
-                    // The Blending Options open on a double click, as Photoshop's do, or on any non-pointer activation.
-                    part if part == craft_ui::list::TrailingPart::new(OPTIONS_PART)
-                        && (clicks == 2 || source != craft_ui::runtime::commands::FireSource::Pointer) =>
-                    {
-                        events.push(LayersEvent::Activate { row, on: ActivateOn::Options });
-                    }
-                    _ => {}
-                }
+                events.extend(trailing_event(tree, lock_name, row, part, mods, clicks, source));
             }
             _ => {}
         }
     }
+    thumb_clicks(tree, session, &clicks, &used, &activated, events);
+}
+
+/// The event of a click on the trailing part `part` of the row `row`, with the modifiers `mods` held, the press
+/// count `clicks` and the activation's `source`; `None` for a part that reports nothing.
+fn trailing_event<T: LayerTree>(
+    tree: &T,
+    lock_name: &Label,
+    row: LayerRowKey<T::Id>,
+    part: TrailingPart,
+    mods: Mods,
+    clicks: u32,
+    source: craft_ui::runtime::commands::FireSource,
+) -> Option<LayersEvent<T::Id>> {
+    let layer = row.layer().clone();
+    match part {
+        part if part == craft_ui::list::TrailingPart::new(LOCK_PART) => {
+            let unlock = EditEvent::set(Mixed::Same(true), false, Arc::from(lock_name.as_str()), None);
+            Some(LayersEvent::Toggle(LayerToggle::new(vec![row], LayerColumn::Lock, unlock)))
+        }
+        part if part == craft_ui::list::TrailingPart::new(FX_PART) => {
+            let open = tree.sub_rows_open(&layer, SubRowGroup::Effects);
+            Some(LayersEvent::FxOpen { open: !open, layer, all: mods.alt })
+        }
+        // The Blending Options open on a double click, as Photoshop's do, or on any non-pointer activation.
+        part if part == craft_ui::list::TrailingPart::new(OPTIONS_PART)
+            && (clicks == 2 || source != craft_ui::runtime::commands::FireSource::Pointer) =>
+        {
+            Some(LayersEvent::Activate { row, on: ActivateOn::Options })
+        }
+        // A sub-row's remove part deletes that row, whether or not Delete is on for the rows.
+        part if part == craft_ui::list::TrailingPart::new(REMOVE_PART) => Some(LayersEvent::Delete(vec![row])),
+        _ => None,
+    }
+}
+
+/// The events of the thumbnail clicks `clicks` after the list's other events: `used` marks the clicks a selection
+/// already took, and `activated` the rows the list activated.
+fn thumb_clicks<T: LayerTree>(
+    tree: &T,
+    session: &mut Session<T::Id>,
+    clicks: &[ThumbHit<T::Id>],
+    used: &[bool],
+    activated: &[LayerRowKey<T::Id>],
+    events: &mut Vec<LayersEvent<T::Id>>,
+) {
     // A thumbnail's double click activates it; any other click that selected nothing new still acts.
-    for (i, (row, target, mods, count)) in clicks.iter().enumerate() {
+    for (i, (row, target, mods, count, rect)) in clicks.iter().enumerate() {
         if (used[i] && *count != 2) || (*count < 2 && activated.contains(row)) {
             continue;
         }
         let info = tree.info(row.layer());
-        let part = thumb_part(row, &info, *target);
-        if *count == 2 {
-            events.push(LayersEvent::Activate { row: row.clone(), on: ActivateOn::Thumbnail(part) });
+        if row.is_layer() && info.is_mask_slot(*target) {
+            session.menu = Some(slot_menu(row, *rect));
             continue;
         }
-        events.push(if thumb_click_replaces_select(part, *mods, &info) {
-            LayersEvent::ThumbClick { layer: row.layer().clone(), part, mods: *mods }
-        } else {
-            let mut select = LayerSelect::new(SelectionChange::Set(vec![row.layer().clone()]), Some(part)).on_row(row);
-            select.mods = *mods;
-            LayersEvent::Select(select)
+        let part = thumb_part(row, &info, *target);
+        if *count == 2 {
+            events.push(LayersEvent::Activate { row: row.clone(), on: part.map_or(ActivateOn::Row, ActivateOn::Thumbnail) });
+            continue;
+        }
+        events.push(match part {
+            Some(part) if thumb_click_replaces_select(part, *mods, &info) => {
+                LayersEvent::ThumbClick { layer: row.layer().clone(), part, mods: *mods }
+            }
+            _ => {
+                let mut select = LayerSelect::new(SelectionChange::Set(vec![row.layer().clone()]), part).on_row(row).by_click();
+                select.mods = *mods;
+                LayersEvent::Select(select)
+            }
         });
     }
+}
+
+/// The row menu a click on the empty mask slot of the layer row `row` opens in place of a selection: the menu of the
+/// layer mask the slot adds, hung under the slot's rect `slot`, as the menu of a thumbnail is.
+fn slot_menu<Id: Clone>(row: &LayerRowKey<Id>, slot: Rect) -> OpenMenu<Id> {
+    let target = MenuTarget { part: Some(LayerPart::LayerMask), ..MenuTarget::new(Some(row.clone())) };
+    OpenMenu::Row { target, at: MenuAt::Slot(slot) }
 }
 
 /// The row menu's target for a right-click `request` on a row: the thumbnail it landed on opens the menu for what it
@@ -203,7 +270,7 @@ fn row_menu_target<T: LayerTree>(tree: &T, request: &ContextMenuRequest<LayerRow
     let layer_row = matches!(request.key, LayerRowKey::Layer(_));
     let which = request.part.and_then(ThumbTarget::of_part);
     let which = which.or_else(|| (layer_row && request.part == Some(ListRow::icon_part())).then_some(ThumbTarget::First));
-    let part = which.map(|which| thumb_part(&request.key, &tree.info(request.key.layer()), which));
+    let part = which.and_then(|which| thumb_part(&request.key, &tree.info(request.key.layer()), which));
     let on_effects_badge = layer_row && request.part == Some(TrailingPart::new(FX_BADGE).part());
     let on_disclosure = layer_row && request.part == Some(ListRow::disclosure_part());
     MenuTarget { row: Some(request.key.clone()), part, on_effects_badge, on_disclosure, on_selection }
@@ -265,7 +332,12 @@ fn toggle_events<Id: Clone + PartialEq>(
     sweep_events(sweeps.of(column), column, edit, label, events);
 }
 
-/// Opens the rename field of `layer`'s row in the list `list`.
-pub(in crate::ui::panel) fn start_rename<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ui: &Ui, list: egui::Id, layer: K) {
-    request_rename(ui.ctx(), list, &LayerRowKey::Layer(layer));
+/// Opens the rename field of the row `row` in the list `list`; the list drops a request for a row it does not show.
+pub(in crate::ui::panel) fn start_rename<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ui: &Ui, list: egui::Id, row: &LayerRowKey<K>) {
+    request_rename(ui.ctx(), list, row);
+}
+
+/// Ends the open rename in the list `list` with its typed name; nothing while no rename is open.
+pub(in crate::ui::panel) fn commit_typed_rename<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(ui: &Ui, list: egui::Id) {
+    commit_rename::<LayerRowKey<K>>(ui.ctx(), list);
 }

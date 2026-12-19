@@ -7,7 +7,9 @@ use craft_theme::Size;
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::buttons::Button;
 use craft_ui::choice::Checkbox;
-use craft_ui::contract::{Bind, CommandSet, Entry, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, Trigger};
+use craft_ui::contract::{
+    Bind, BodyCx, CommandSet, Entry, Gap, LiveRoom, MemoView, Props as _, Role, Scroll, Show as _, ShowContainer as _, Sizing, Trigger,
+};
 use craft_ui::dialog::Dialog;
 use craft_ui::display::Text;
 use craft_ui::layout_components::{Row, Stack};
@@ -1184,6 +1186,153 @@ fn a_memoized_options_bar_centres_its_button_in_the_slot() {
     }
 }
 
+/// The status bar of the live-room trial: a message, and a trailing group with the frame-time readout in a live room
+/// (`live`) or shown in the bar (`None`).
+fn timed_status_bar(ui: &mut Ui, live: Option<LiveRoom>, time: &str) {
+    let trailing = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+        Row::new().gap(Gap::Item).fit_rank(3).show(ui, |ui, _| match live {
+            Some(room) => {
+                let _ = room.reserve(ui, |ui| live_readout(ui, time));
+            }
+            None => {
+                let _ = MemoView::new("readout", [time.to_owned()], timed_readout).show(ui);
+            }
+        });
+        // A control after the room: screen readers read the readout before it, and it keeps its place on the line.
+        Row::new().gap(Gap::Item).fit_rank(1).show(ui, |ui, _| {
+            Button::new("Grid").show(ui);
+        });
+    };
+    let _ = Bar::new("Status", BarKind::Status).trailing(trailing).show(ui, |ui, _| {
+        Button::new("Zoom").show(ui);
+        Text::new("Ready").show(ui);
+    });
+}
+
+/// The frame-time readout of the live-room trial: the time and the frame rate, each as wide as its sample.
+fn timed_readout([time]: &mut [String; 1], ui: &mut Ui) {
+    Text::new(time.clone()).sample("UI 8888.8 ms").show(ui);
+    Text::new("60 fps").sample("8888 fps").show(ui);
+}
+
+/// The frame-time readout as the live room of the trial shows it, in a row of its own as the bar's row stands around it.
+fn live_readout(ui: &mut Ui, time: &str) {
+    Row::new().gap(Gap::Item).show(ui, |ui, _| {
+        let _ = MemoView::new("readout", [time.to_owned()], timed_readout).show(ui);
+    });
+}
+
+/// What screen readers see of `tree`, in reading order: each node's depth, role and name.
+fn seen_outline(tree: &craft_ui::testing::access::AccessTree) -> Vec<String> {
+    fn walk(tree: &craft_ui::testing::access::AccessTree, key: craft_ui::testing::access::NodeKey, depth: usize, out: &mut Vec<String>) {
+        for child in tree.seen_children_of(key) {
+            out.push(format!("{depth} {:?} {:?}", tree.role_of(child), tree.name_of(child)));
+            walk(tree, child, depth + 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(root) = tree.root_key() {
+        walk(tree, root, 0, &mut out);
+    }
+    out
+}
+
+/// A shell 700 points wide with the status bar of the live-room trials, before its first frame: the readout in a live
+/// room (`live`) or shown in the bar. Returns how many times the status slot ran and the time the readout shows with it.
+fn timed_shell(live: bool) -> (Fixture, Rc<Cell<usize>>, Rc<RefCell<String>>) {
+    let runs = Rc::new(Cell::new(0usize));
+    let time = Rc::new(RefCell::new(String::from("UI 4.2 ms")));
+    let (seen_runs, seen_time) = (Rc::clone(&runs), Rc::clone(&time));
+    let room = LiveRoom::new("status-timings");
+    let mut fixture = Fixture::new(move |ui| {
+        let (slot_runs, slot_time) = (Rc::clone(&seen_runs), Rc::clone(&seen_time));
+        AppShell::new(WindowKey::main())
+            .status(
+                true,
+                // The live variant's version holds still; the other bar runs every pass, as one with the time in it.
+                move |_| live.then_some(0),
+                move |ui, _, _: &mut ()| {
+                    if !in_audit_run(ui.ctx()) {
+                        slot_runs.set(slot_runs.get() + 1);
+                    }
+                    timed_status_bar(ui, live.then_some(room), &slot_time.borrow());
+                },
+            )
+            .body(|_, _, _| {})
+            .show(ui, &mut ());
+        if live {
+            let time = seen_time.borrow().clone();
+            room.show(ui, |ui| live_readout(ui, &time));
+        }
+    });
+    fixture.room(Vec2::new(700.0, 400.0));
+    (fixture, runs, time)
+}
+
+/// The passes of the next `frames` frames of `fixture`.
+fn frame_passes(fixture: &mut Fixture, frames: usize) -> Vec<usize> {
+    (0..frames).map(|_| fixture.frame(vec![]).passes()).collect()
+}
+
+/// A live room costs its window no pass that the same bar with the content in it does not run: from the first frame on,
+/// each frame runs as many passes, and a frame that changes only the content runs one.
+#[trial]
+fn a_live_room_adds_no_pass_to_a_frame() {
+    let (mut shown, _, _) = timed_shell(false);
+    let (mut live, _, live_time) = timed_shell(true);
+    assert_eq!(frame_passes(&mut live, 8), frame_passes(&mut shown, 8), "the passes of each frame from the first on");
+    let mut passes = Vec::new();
+    for frame in 0..30 {
+        *live_time.borrow_mut() = format!("UI {}.{} ms", 4 + frame % 3, frame % 10);
+        passes.extend(frame_passes(&mut live, 1));
+    }
+    assert_eq!(passes, vec![1; 30], "a frame with a new time runs one pass");
+}
+
+/// A status bar whose frame-time readout stands in a live room replays while only the readout changes: over 30 passes
+/// that change only the time, the status slot runs in none, and the readout shows each new time. The readout stands
+/// where the bar shows it, with the same text rects, and screen readers see the same nodes in the same order.
+#[trial]
+fn a_live_room_runs_alone_while_its_status_bar_replays() {
+    let make = |live: bool| {
+        let (mut fixture, runs, time) = timed_shell(live);
+        fixture.settle();
+        (fixture, runs, time)
+    };
+    let texts = |fixture: &Fixture| -> Vec<(String, Rect)> {
+        let mut texts: Vec<_> = fixture.texts().iter().map(|text| (text.text.clone(), text.rect)).collect();
+        texts.sort_by(|a, b| a.0.cmp(&b.0));
+        texts
+    };
+    let (mut shown, shown_runs, _) = make(false);
+    let (mut live, live_runs, live_time) = make(true);
+    shown.frame(vec![]);
+    live.frame(vec![]);
+    let (inline_texts, live_texts) = (texts(&shown), texts(&live));
+    assert_eq!(inline_texts.len(), live_texts.len(), "the same texts show: {inline_texts:?} and {live_texts:?}");
+    for ((text, at), (live_text, live_at)) in inline_texts.iter().zip(&live_texts) {
+        assert_eq!(text, live_text);
+        assert!(
+            (at.min - live_at.min).length() < 0.01 && (at.max - live_at.max).length() < 0.01,
+            "{text} stands at {at:?}, in the room at {live_at:?}"
+        );
+    }
+    assert_eq!(seen_outline(shown.tree()), seen_outline(live.tree()), "screen readers see the same nodes");
+    shown_runs.set(0);
+    live_runs.set(0);
+    for pass in 0..30 {
+        let time = format!("UI {}.{} ms", 4 + pass % 3, pass % 10);
+        *live_time.borrow_mut() = time.clone();
+        live.frame(vec![]);
+        assert!(live.texts().iter().any(|text| text.text == time), "pass {pass}: the room shows {time}");
+    }
+    assert_eq!(live_runs.get(), 0, "the status slot replays while only the readout changes");
+    for _ in 0..3 {
+        shown.frame(vec![]);
+    }
+    assert!(shown_runs.get() >= 3, "a status slot with no version runs every pass");
+}
+
 /// One frame with `events` of a window shell with a status bar that holds a button and a counter, and a body. Returns
 /// the status slot's rect, the button's rect, whether the button was clicked and the commands sent to the root window.
 fn status_frame(windows: &Windows, events: Vec<Event>) -> (Rect, Rect, bool, Vec<egui::ViewportCommand>) {
@@ -1253,4 +1402,37 @@ fn on_macos_a_drag_of_the_free_status_bar_moves_the_window() {
     let windows = framed(Frame::Integrated(Captions { family: CaptionFamily::Windows, layout }));
     let (free, _) = settle(&windows);
     assert!(!drag(&windows, free).0, "under an Integrated frame the status bar moves nothing");
+}
+
+#[trial]
+fn fixed_extent_slots_and_body_run_once_per_resize_frame() {
+    use craft_ui::bars::{Bar, BarKind};
+    use craft_ui::contract::ShowContainer as _;
+    let slot_runs = Rc::new(Cell::new(0usize));
+    let body_runs = Rc::new(Cell::new(0usize));
+    let (slot_seen, body_seen) = (Rc::clone(&slot_runs), Rc::clone(&body_runs));
+    let mut fixture = Fixture::new(move |ui| {
+        let (slot_seen, body_seen) = (Rc::clone(&slot_seen), Rc::clone(&body_seen));
+        AppShell::new(WindowKey::main())
+            .bottom(
+                Slot::new("bottom"),
+                |_| None,
+                move |ui, _, _: &mut ()| {
+                    slot_seen.set(slot_seen.get() + 1);
+                    Bar::new("Status", BarKind::Status).show(ui, |_, _| {});
+                },
+            )
+            .body(move |_, _, _| {
+                body_seen.set(body_seen.get() + 1);
+            })
+            .show(ui, &mut ());
+    });
+    fixture.room(Vec2::new(700.0, 400.0)).settle();
+    for width in [660.0, 620.0, 580.0] {
+        slot_runs.set(0);
+        body_runs.set(0);
+        fixture.room(Vec2::new(width, 400.0)).frame(vec![]);
+        assert_eq!(slot_runs.get(), 1, "fixed-extent bottom slot must run once on resize to {width}");
+        assert_eq!(body_runs.get(), 1, "fixed-extent body pane must run once on resize to {width}");
+    }
 }

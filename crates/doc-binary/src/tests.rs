@@ -10,6 +10,7 @@ use super::read;
 mod drawing;
 mod encrypted;
 mod metadata;
+mod paragraph_shading;
 mod section_page_numbers;
 mod word6;
 
@@ -274,9 +275,10 @@ fn marks_doc(mark: char, n: usize) -> Vec<u8> {
 /// until the machine runs out. A document exactly at the cap still opens.
 #[test]
 fn a_flood_of_paragraph_marks_is_refused() {
-    let at_cap = super::read_limited(&marks_doc('\r', 1000), None, 1000).expect("opens");
+    let lim = super::Limits { max_paragraphs: 1000, ..super::Limits::default() };
+    let at_cap = super::read_with_limits(&marks_doc('\r', 1000), None, lim).expect("opens");
     assert_eq!(at_cap.body.len(), 1000);
-    let over = super::read_limited(&marks_doc('\r', 1001), None, 1000);
+    let over = super::read_with_limits(&marks_doc('\r', 1001), None, lim);
     assert!(matches!(over, Err(crate::DocbinError::Limit(_))), "{over:?}");
 }
 
@@ -298,19 +300,21 @@ fn the_paragraph_cap_is_shared_by_the_body_and_a_footnote() {
             &[(2, &refs), (3, &txt)],
         )
     };
-    let at_cap = super::read_limited(&doc_of(600, 400), None, 1000).expect("opens");
+    let lim = super::Limits { max_paragraphs: 1000, ..super::Limits::default() };
+    let at_cap = super::read_with_limits(&doc_of(600, 400), None, lim).expect("opens");
     assert_eq!(at_cap.body.len(), 600);
     assert_eq!(at_cap.parts.len(), 1);
-    let over = super::read_limited(&doc_of(600, 401), None, 1000);
+    let over = super::read_with_limits(&doc_of(600, 401), None, lim);
     assert!(matches!(over, Err(crate::DocbinError::Limit(_))), "{over:?}");
-    let over = super::read_limited(&doc_of(601, 400), None, 1000);
+    let over = super::read_with_limits(&doc_of(601, 400), None, lim);
     assert!(matches!(over, Err(crate::DocbinError::Limit(_))), "{over:?}");
 }
 
 /// Cell marks are paragraph marks too: a never-closed row of them is refused the same way.
 #[test]
 fn a_flood_of_cell_marks_is_refused() {
-    let over = super::read_limited(&marks_doc('\u{7}', 5000), None, 1000);
+    let lim = super::Limits { max_paragraphs: 1000, ..super::Limits::default() };
+    let over = super::read_with_limits(&marks_doc('\u{7}', 5000), None, lim);
     assert!(matches!(over, Err(crate::DocbinError::Limit(_))), "{over:?}");
 }
 
@@ -318,7 +322,7 @@ fn a_flood_of_cell_marks_is_refused() {
 /// every story of the document).
 #[test]
 fn the_paragraph_budget_counts_down_and_notes_the_overrun() {
-    let budget = super::ParaBudget { left: std::cell::Cell::new(2), exceeded: std::cell::Cell::new(false) };
+    let budget = super::ParaBudget::new(2);
     assert!(budget.spend() && budget.spend());
     assert!(!budget.exceeded.get());
     assert!(!budget.spend());
@@ -333,6 +337,105 @@ fn the_paragraph_cap_leaves_room_and_a_paragraph_stays_small() {
     assert!(std::mem::size_of::<crate::table::ParaOut>() < 1000, "{}", std::mem::size_of::<crate::table::ParaOut>());
     let doc = read(&marks_doc('\r', 10)).expect("opens");
     assert_eq!(doc.body.len(), 10);
+}
+
+/// A document whose stream holds `0123456789END\r` once, with a main text of `body` pieces that
+/// all name the digits, then `END\r`; with `note > 0`, a footnote at CP 0 whose story is `note`
+/// more such pieces, then `END\r`.
+fn aliased_digits_doc(body: u32, note: u32) -> Vec<u8> {
+    let digits = (2 * TEXT_FC) | 0x4000_0000;
+    let end = (2 * (TEXT_FC + 10)) | 0x4000_0000;
+    let (mut cps, mut fcs) = (vec![0u32], Vec::new());
+    let mut story = |n: u32| {
+        for (len, fc) in std::iter::repeat_n((10, digits), n as usize).chain([(4, end)]) {
+            cps.push(cps.last().copied().unwrap_or(0) + len);
+            fcs.push(fc);
+        }
+    };
+    story(body);
+    if note > 0 {
+        story(note);
+    }
+    let mut plc: Vec<u8> = cps.iter().flat_map(|c| c.to_le_bytes()).collect();
+    for fc in &fcs {
+        plc.extend_from_slice(&[0, 0]);
+        plc.extend_from_slice(&fc.to_le_bytes());
+        plc.extend_from_slice(&0u16.to_le_bytes());
+    }
+    let mut table = vec![0u8; CLX_AT as usize];
+    table.push(0x02);
+    table.extend_from_slice(&(plc.len() as u32).to_le_bytes());
+    table.extend_from_slice(&plc);
+    let ccp_text = body * 10 + 4;
+    let mut pairs = vec![(33, CLX_AT, (plc.len() + 5) as u32)];
+    let ccp_ftn = if note > 0 { note * 10 + 4 } else { 0 };
+    if note > 0 {
+        let cps = |v: &[u32]| v.iter().flat_map(|c| c.to_le_bytes()).collect::<Vec<u8>>();
+        let mut refs = cps(&[0, 1]);
+        refs.extend_from_slice(&[0, 0]);
+        for (pair, bytes) in [(2, refs), (3, cps(&[0, ccp_ftn, ccp_ftn]))] {
+            pairs.push((pair, table.len() as u32, bytes.len() as u32));
+            table.extend_from_slice(&bytes);
+        }
+    }
+    let mut word = vec![0u8; TEXT_FC as usize];
+    word.extend_from_slice(b"0123456789END\r");
+    let fib = fib_bytes(&FibSpec { ccp_text, ccp_ftn, pairs, ..Default::default() });
+    word[..fib.len()].copy_from_slice(&fib);
+    cfb_file(&[("WordDocument", &word), ("0Table", &table)])
+}
+
+/// Exhausting the configurable character cap fails with [`super::DocbinError::Limit`] instead of
+/// returning truncated text, while a document exactly at the cap opens in full.
+#[test]
+fn character_cap_refuses_overrun_instead_of_truncating() {
+    let f = text_doc(&[Piece { compressed: true, text: "123456789\r".into() }], &[], 0);
+    let at_cap = super::read_with_limits(&f, None, super::Limits { max_chars: 10, ..super::Limits::default() }).expect("at cap opens");
+    assert_eq!(body_texts(&at_cap), ["123456789"]);
+    let over = super::read_with_limits(&f, None, super::Limits { max_chars: 9, ..super::Limits::default() });
+    assert!(matches!(over, Err(crate::DocbinError::Limit(_))), "{over:?}");
+}
+
+/// Text aliased past the stream-size character budget (twice the 1,550-byte stream: 3,100) is
+/// refused with [`super::DocbinError::Limit`] instead of returning the text cut short.
+#[test]
+fn text_repeated_past_the_character_budget_is_refused_not_cut() {
+    let over = read(&aliased_digits_doc(1000, 0));
+    assert!(matches!(&over, Err(crate::DocbinError::Limit(m)) if m.contains("repeats")), "{over:?}");
+    let doc = read(&aliased_digits_doc(300, 0)).expect("opens");
+    let body = body_texts(&doc);
+    assert_eq!(body.len(), 1);
+    assert_eq!(body[0].len(), 3003);
+    assert!(body[0].ends_with("789END"), "{:?}", &body[0][2990..]);
+}
+
+/// The character budget is shared across all stories: a body and a footnote that each fit alone
+/// but together exceed either the stream-aliasing budget or `Limits::max_chars` are refused.
+#[test]
+fn the_character_budget_is_shared_by_the_body_and_a_footnote() {
+    let doc = read(&aliased_digits_doc(200, 100)).expect("opens");
+    assert_eq!(doc.parts.len(), 1);
+    assert!(body_texts(&doc).first().is_some_and(|t| t.ends_with("END")));
+    let over = read(&aliased_digits_doc(200, 110));
+    assert!(matches!(&over, Err(crate::DocbinError::Limit(m)) if m.contains("repeats")), "{over:?}");
+    let over = read(&aliased_digits_doc(210, 100));
+    assert!(matches!(&over, Err(crate::DocbinError::Limit(m)) if m.contains("repeats")), "{over:?}");
+
+    // Same boundary under a small caller-configured `max_chars` (20 chars body + 10 chars note).
+    let cps = |v: &[u32]| v.iter().flat_map(|c| c.to_le_bytes()).collect::<Vec<u8>>();
+    let mut refs = cps(&[0, 1]);
+    refs.extend_from_slice(&[0, 0]);
+    let txt = cps(&[0, 10, 10]);
+    let small = text_doc_with(
+        &[Piece { compressed: true, text: format!("{}\r", "a".repeat(19)) }],
+        &[Piece { compressed: true, text: format!("{}\r", "b".repeat(9)) }],
+        FibSpec { ccp_ftn: 10, ..Default::default() },
+        &[(2, &refs), (3, &txt)],
+    );
+    let at_cap = super::read_with_limits(&small, None, super::Limits { max_chars: 30, ..super::Limits::default() }).expect("at cap opens");
+    assert_eq!(at_cap.parts.len(), 1);
+    let over = super::read_with_limits(&small, None, super::Limits { max_chars: 29, ..super::Limits::default() });
+    assert!(matches!(over, Err(crate::DocbinError::Limit(_))), "{over:?}");
 }
 
 #[test]
@@ -743,6 +846,104 @@ fn character_formatting_applied() {
     assert!(p.runs.get(2).is_some_and(|r| r.props.bold == Some(true)), "run 2 bold+red: {:?}", p.runs);
     assert!(p.runs.get(2).is_some_and(|r| matches!(r.props.color, Some(craft_wordmodel::props::TextColor::Rgb(_)))), "run 2 red");
     assert!(p.runs.first().is_some_and(|r| r.props.bold.is_none()));
+}
+
+/// storytold/wordcraft#7131: `sprmCBrc80` and `sprmCBrc` are one border around the run, as DOCX
+/// `w:bdr` is. Both the Word 97 (Brc80) and the newer (BrcOperand) storage forms are read.
+#[test]
+fn character_border_from_sprm_cbrc() {
+    use craft_wordmodel::props::BorderStyle as S;
+    for border_sprm in [
+        (0x6865u16, [8u8, 1, 0, 0].as_slice()),                // sprmCBrc80: Brc80, single, 1 pt
+        (0xCA72u16, [8u8, 0, 0, 0, 0, 8, 1, 0, 0].as_slice()), // sprmCBrc: cb + Brc
+    ] {
+        let (op, operand) = border_sprm;
+        let spec = RichSpec {
+            text: "boxed plain\r",
+            styles: vec![(1, 0x0FFF, "Normal", Vec::new(), Vec::new())],
+            fonts: vec!["Times New Roman"],
+            chpx_runs: vec![(0, grpprl(&[(op, operand)])), (6, Vec::new())],
+            papx_entries: vec![(0, 0, Vec::new())],
+        };
+        let doc = read(&rich_doc(&spec)).expect("opens");
+        let p = para0(&doc);
+        assert_eq!(p.text, "boxed plain");
+        let b = p.props_of_char(0).border.expect("the boxed run keeps its character border");
+        assert_eq!((b.style, b.width, b.space), (S::Single, 1.0, 0.0), "sprm {op:#06x}");
+        assert!(p.props_of_char(7).border.is_none(), "the plain run has no border");
+    }
+}
+
+/// A `[0,0,0,0]` `sprmCBrc80` is an explicit removal: the decoded no-border value stays on the
+/// run's props (resolution drops it there) instead of reading as absent and inheriting a style
+/// border.
+#[test]
+fn an_explicit_char_border_removal_is_kept_as_a_no_draw_border() {
+    for border_sprm in [
+        (0x6865u16, [0u8, 0, 0, 0].as_slice()),                // sprmCBrc80: Brc80, no border
+        (0xCA72u16, [8u8, 0, 0, 0, 0, 0, 0, 0, 0].as_slice()), // sprmCBrc: cb + Brc, no border
+    ] {
+        let (op, operand) = border_sprm;
+        let spec = RichSpec {
+            text: "plain boxed\r",
+            styles: vec![(1, 0x0FFF, "Normal", Vec::new(), Vec::new())],
+            fonts: vec!["Times New Roman"],
+            chpx_runs: vec![(0, grpprl(&[(op, operand)])), (5, Vec::new())],
+            papx_entries: vec![(0, 0, Vec::new())],
+        };
+        let doc = read(&rich_doc(&spec)).expect("opens");
+        let p = para0(&doc);
+        let b = p.props_of_char(0).border.expect("the removal run keeps its decoded border");
+        assert_eq!(b.style, craft_wordmodel::props::BorderStyle::None, "a no-draw border, not a drawn one (sprm {op:#06x})");
+        assert!(p.props_of_char(5).border.is_none(), "the untouched run has no border of its own");
+    }
+}
+
+/// A malformed character-border operand (a `sprmCBrc` whose cb is not 8) is ignored: a
+/// border already on the run stays.
+#[test]
+fn a_malformed_char_border_operand_leaves_the_run_border_alone() {
+    use craft_wordmodel::props::BorderStyle as S;
+    for bad in [
+        (0xCA72u16, [7u8, 0, 0, 0, 0, 8, 1, 0].as_slice()), // sprmCBrc, cb is not 8
+        (0xCA72u16, [3u8, 0, 0, 0].as_slice()),             // sprmCBrc, cb is not 8, too short
+    ] {
+        let (op, operand) = bad;
+        let spec = RichSpec {
+            text: "boxed plain\r",
+            styles: vec![(1, 0x0FFF, "Normal", Vec::new(), Vec::new())],
+            fonts: vec!["Times New Roman"],
+            chpx_runs: vec![(0, grpprl(&[(0x6865u16, [8u8, 1, 0, 0].as_slice()), (op, operand)])), (6, Vec::new())],
+            papx_entries: vec![(0, 0, Vec::new())],
+        };
+        let doc = read(&rich_doc(&spec)).expect("opens");
+        let p = para0(&doc);
+        let b = p.props_of_char(0).border.expect("the malformed operand leaves the border");
+        assert_eq!((b.style, b.width), (S::Single, 1.0), "sprm {op:#06x}");
+    }
+}
+
+/// sprmCIss is 0x2A48 with a one-byte operand: 1 superscript, 2 subscript, 0 baseline.
+#[test]
+fn vert_align_from_iss() {
+    let spec = RichSpec {
+        text: "super sub reset\r",
+        styles: vec![(1, 0x0FFF, "Normal", Vec::new(), Vec::new())],
+        fonts: vec!["Times New Roman"],
+        chpx_runs: vec![
+            (0, Vec::new()),
+            (6, grpprl(&[(0x2A48, &[0x01])])),  // superscript
+            (10, grpprl(&[(0x2A48, &[0x02])])), // subscript
+            (13, grpprl(&[(0x2A48, &[0x00])])), // back to baseline
+        ],
+        papx_entries: vec![(0, 0, Vec::new())],
+    };
+    let doc = read(&rich_doc(&spec)).expect("opens");
+    let p = para0(&doc);
+    let va = |i: usize| p.runs.get(i).and_then(|r| r.props.vert_align);
+    assert_eq!(va(1).as_ref().map(|v| matches!(v, craft_wordmodel::props::VertAlign::Superscript)), Some(true), "run 1 superscript: {:?}", p.runs);
+    assert_eq!(va(2).as_ref().map(|v| matches!(v, craft_wordmodel::props::VertAlign::Subscript)), Some(true), "run 2 subscript: {:?}", p.runs);
+    assert_eq!(va(3).as_ref().map(|v| matches!(v, craft_wordmodel::props::VertAlign::Baseline)), Some(true), "run 3 baseline: {:?}", p.runs);
 }
 
 #[test]
@@ -1741,7 +1942,7 @@ fn bookmarks_become_objects() {
     let ccp = text.chars().count() as u32;
     let spec = StructSpec {
         text,
-        extra_pairs: vec![(21, sttbf_bkmk(&["bm1"])), (22, plc(&[0, ccp], &[0, 0, 0, 0])), (23, plc(&[5, ccp], &[0, 0]))],
+        extra_pairs: vec![(21, sttbf_bkmk(&["bm1"])), (22, plc(&[0, ccp], &[0, 0, 0, 0])), (23, plc(&[5, ccp], &[]))],
         ..structured_spec(text, ccp)
     };
     let doc = read(&struct_doc(&spec)).expect("opens");
@@ -1758,6 +1959,168 @@ fn bookmarks_become_objects() {
         p0.objects
     );
     assert_eq!(p0.text, "\u{FFFC}Hello\u{FFFC} world");
+}
+
+/// The bookmark boundaries in `blocks`: `+name` for a start, `-name` for an end.
+fn bookmark_marks(blocks: &[std::sync::Arc<craft_wordmodel::Block>]) -> std::collections::BTreeSet<String> {
+    use craft_wordmodel::para::InlineObject;
+    blocks
+        .iter()
+        .filter_map(|b| b.as_para())
+        .flat_map(|p| &p.objects)
+        .filter_map(|o| match o {
+            InlineObject::BookmarkStart { name } => Some(format!("+{name}")),
+            InlineObject::BookmarkEnd { name } => Some(format!("-{name}")),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Bookmarks in a header and a footnote land in those parts (#1818): their CPs are in the whole
+/// document's CP space, past the main text. One ending at the footnote's last CP, which is also
+/// the header's first, does not put its end into the header: the footnote closes it at its end.
+#[test]
+fn bookmarks_in_headers_and_notes_land_in_their_parts() {
+    // CPs: main text 0..10, footnote subdocument 10..20, header subdocument 20..33.
+    let text = "See\u{2} here\r";
+    let ccp = text.chars().count() as u32;
+    let names = ["body", "note", "tail", "head"];
+    let (starts, ends) = ([5, 10, 14, 20], [9, 14, 20, 26]);
+    let limit = 34;
+    let spec = StructSpec {
+        text,
+        note_stories: vec!["Note body\r"],
+        header_stories: vec!["Header text\r\r"],
+        extra_pairs: vec![
+            (2, plc(&[3, ccp], &1u16.to_le_bytes())),
+            (3, plc(&[0, 10], &[])),
+            (21, sttbf_bkmk(&names)),
+            (22, plc(&[starts.as_slice(), &[limit]].concat(), &[0; 16])),
+            (23, plc(&[ends.as_slice(), &[limit]].concat(), &[])),
+        ],
+        ..structured_spec(text, ccp)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let body = bookmark_marks(&doc.body);
+    let header = bookmark_marks(&doc.parts.get(&doc.last_section.headers.default.expect("odd header part")).expect("header part").blocks);
+    let note = doc.parts.values().find(|p| p.kind == craft_wordmodel::PartKind::Footnote).expect("footnote part");
+    let note = bookmark_marks(&note.blocks);
+    let set = |m: &[&str]| m.iter().map(|s| s.to_string()).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(body, set(&["+body", "-body"]), "the main text keeps its own bookmark only");
+    assert_eq!(note, set(&["+note", "-note", "+tail", "-tail"]), "the footnote's bookmarks are read, and one ending at its last CP is closed there");
+    assert_eq!(header, set(&["+head", "-head"]), "the header's bookmark is read, and no end of the footnote's");
+}
+
+/// `Plcfbkl` holds CPs only, so the end table is read with no data bytes: the last bookmark,
+/// here the header's, is not lost.
+#[test]
+fn a_cp_only_bookmark_end_table_keeps_the_last_bookmark() {
+    // CPs: main text 0..4, header subdocument 4..17.
+    let text = "See\r";
+    let ccp = text.chars().count() as u32;
+    let spec = StructSpec {
+        text,
+        header_stories: vec!["Header text\r\r"],
+        extra_pairs: vec![(21, sttbf_bkmk(&["body", "head"])), (22, plc(&[0, 4, 18], &[0; 8])), (23, plc(&[3, 10, 18], &[]))],
+        ..structured_spec(text, ccp)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let header = &doc.parts.get(&doc.last_section.headers.default.expect("odd header part")).expect("header part").blocks;
+    let set = |m: &[&str]| m.iter().map(|s| s.to_string()).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(bookmark_marks(&doc.body), set(&["+body", "-body"]));
+    assert_eq!(bookmark_marks(header), set(&["+head", "-head"]));
+}
+
+/// A header bookmark that includes the story's last paragraph mark, or runs to the story's last
+/// CP, does not bring back the guard paragraph (#5922): its end moves into the paragraph before.
+#[test]
+fn header_bookmark_ending_at_the_guard_keeps_one_paragraph() {
+    for head_end in [26, 32, 33] {
+        let text = "See\u{2} here\r";
+        let ccp = text.chars().count() as u32;
+        let (starts, ends) = ([5, 10, 14, 20], [9, 14, 20, head_end]);
+        let spec = StructSpec {
+            text,
+            note_stories: vec!["Note body\r"],
+            header_stories: vec!["Header text\r\r"],
+            extra_pairs: vec![
+                (2, plc(&[3, ccp], &1u16.to_le_bytes())),
+                (3, plc(&[0, 10], &[])),
+                (21, sttbf_bkmk(&["body", "note", "tail", "head"])),
+                (22, plc(&[starts.as_slice(), &[34]].concat(), &[0; 16])),
+                (23, plc(&[ends.as_slice(), &[34]].concat(), &[])),
+            ],
+            ..structured_spec(text, ccp)
+        };
+        let doc = read(&struct_doc(&spec)).expect("opens");
+        let part = doc.parts.get(&doc.last_section.headers.default.expect("odd header part")).expect("header part");
+        let paras: Vec<_> = part.blocks.iter().filter_map(|b| b.as_para()).collect();
+        assert_eq!(paras.len(), 1, "end at {head_end}: no guard paragraph: {:?}", paras.iter().map(|p| &p.text).collect::<Vec<_>>());
+        let set = ["+head", "-head"].iter().map(|s| s.to_string()).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(bookmark_marks(&part.blocks), set, "end at {head_end}: the bookmark keeps both ends");
+    }
+}
+
+/// #3600 review: a header is walked once per section, so its bookmarks are copied again each
+/// time. The copies are paid from the work budget: once it is spent, later bookmarks are left
+/// out whole (no start without its end) and noted, and the walk goes on.
+#[test]
+fn bookmarks_past_the_work_budget_are_left_out_whole() {
+    use super::notes::Mark;
+    let marks: Vec<(u32, Mark)> = ["a", "b", "c"]
+        .iter()
+        .enumerate()
+        .flat_map(|(i, n)| [(2 * i as u32, Mark::Start(n.to_string())), (2 * i as u32 + 1, Mark::End(n.to_string()))])
+        .collect();
+    let pair = 2 * (std::mem::size_of::<super::InlineObject>() + 1) as u64;
+    let work = super::Work::new(pair);
+    let mut walk = super::MarkWalk::new(&marks, 0, &work);
+    let mut pb = super::ParaBuild::default();
+    walk.emit_through(u32::MAX, &mut pb);
+    let (mut starts, mut ends) = (Vec::new(), Vec::new());
+    for o in &pb.objects {
+        match o {
+            super::InlineObject::BookmarkStart { name } => starts.push(name.clone()),
+            super::InlineObject::BookmarkEnd { name } => ends.push(name.clone()),
+            _ => {}
+        }
+    }
+    assert!(!starts.is_empty(), "the budget paid for a bookmark");
+    assert!(starts.len() < marks.len() / 2, "bookmarks past the budget are left out: {starts:?}");
+    assert_eq!(starts, ends, "every bookmark kept has its end");
+    assert_eq!(work.dropped(), [super::Cost::Bookmark], "the left-out bookmarks are noted, to be logged");
+}
+
+/// #3600 review: a walk that stops right after a row-end mark (the character budget, or the
+/// story's end) closes its open bookmarks in the row's last cell, not in the empty row-end
+/// mark, which would then read as one more cell.
+#[test]
+fn an_open_bookmark_closes_in_the_cell_before_an_empty_row_end() {
+    use super::notes::Mark;
+    use super::table::{ParaOut, RowInfo};
+    let row = |ttp: bool| {
+        let mut r = RowInfo::default();
+        (r.in_table, r.cell_mark, r.ttp, r.edges) = (true, true, ttp, vec![0.0, 100.0]);
+        Some(Box::new(r))
+    };
+    let marks = [(0, Mark::Start("t".to_string()))];
+    let work = super::Work::new(10_000);
+    let mut walk = super::MarkWalk::new(&marks, 0, &work);
+    let mut cell = super::ParaBuild::default();
+    walk.emit_through(0, &mut cell);
+    cell.push('x', craft_wordmodel::props::CharProps::default());
+    let para = |text: String, objects| craft_wordmodel::para::Paragraph { text, objects, ..Default::default() };
+    let mut out = vec![
+        ParaOut { para: para(cell.text, cell.objects), end_cp: 2, row: row(false) },
+        ParaOut { para: para(String::new(), Vec::new()), end_cp: 3, row: row(true) },
+    ];
+    walk.close_open(&mut super::ParaBuild::default(), &mut out);
+    let blocks = super::table::assemble(out);
+    let table = blocks.iter().find_map(|b| b.as_table()).expect("the row is a table");
+    let cells: Vec<_> = table.rows.iter().flat_map(|r| &r.cells).collect();
+    assert_eq!(cells.len(), 1, "the row-end mark stays a terminator, not a second cell");
+    let ends = cells[0].blocks.iter().filter_map(|b| b.as_para()).flat_map(|p| &p.objects);
+    assert!(ends.into_iter().any(|o| matches!(o, super::InlineObject::BookmarkEnd { name } if name == "t")), "the bookmark's end is in the cell");
 }
 
 #[test]
@@ -1808,7 +2171,7 @@ fn extras_doc() -> Vec<u8> {
             (3, plc(&[0, 10], &[])),
             (21, sttbf_bkmk(&["bm"])),
             (22, plc(&[0, ccp], &[0, 0, 0, 0])),
-            (23, plc(&[4, ccp], &[0, 0])),
+            (23, plc(&[4, ccp], &[])),
         ],
         data_stream: [picf, png].concat(),
         chpx_runs: vec![(0, grpprl(&[(0x6A03, &0u32.to_le_bytes())]))],

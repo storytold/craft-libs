@@ -1,11 +1,18 @@
 //! Trials of the mask tint: what the host's `tint_opacity` and `edge_width` do to the tint.
 #![allow(clippy::panic, clippy::expect_used, reason = "trials assert by panicking")]
 
-use super::{EDGE_ALPHA, FILL_ALPHA, HoverMask, MaskLook, path_runs, tint};
+// The trials compile only with the suite (`#[trial]` is gated on it), so the names only they use are imported under
+// the same gate: a `testing` build without the suite has no use for them.
+use super::{EDGE_ALPHA, FILL_ALPHA, HoverMask, MaskLook};
+#[cfg(any(test, feature = "suite"))]
+use super::{path_runs, tint};
 use crate::primitives::Serials;
 use crate::testing::trial;
+#[cfg(any(test, feature = "suite"))]
 use craft_behavior::CanvasView;
-use craft_behavior::kurbo::{BezPath, Point, Rect};
+use craft_behavior::kurbo::Rect;
+#[cfg(any(test, feature = "suite"))]
+use craft_behavior::kurbo::{BezPath, Point};
 use egui::{Color32, ColorImage};
 
 /// The alpha a covered edge texel carries, as the image stores it.
