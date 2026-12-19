@@ -348,7 +348,7 @@ impl Component for TimecodeField<'_> {
         let (rate, min) = (self.format.rate, self.min);
         let codec = self.codec();
         let frames = rate.frame_at(min) as f64..=rate.frame_at(self.max.unwrap_or(Tick::MAX)) as f64;
-        let drag = ValueDrag::relative(1.0, frames).warp(true).hide_cursor(true).coarse(LARGE_STEPS);
+        let drag = ValueDrag::relative(1.0, frames).hold_pointer(true).coarse(LARGE_STEPS);
         let scrub =
             Scrub::new(drag, move |time: &Tick| rate.frame_at(*time) as f64, move |frames: f64| codec.clamp(rate.tick_of(frames.round() as i64)));
         Some(scrub.on_field().by_label())

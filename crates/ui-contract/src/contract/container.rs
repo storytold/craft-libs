@@ -483,7 +483,9 @@ pub enum HeaderRoom {
     #[default]
     Half,
     /// The whole padding above the row and again under it: a dialog's title row, whose close x then stands as far from
-    /// the top edge as from the end edge.
+    /// the top edge as from the end edge. Where the container's room is too short for its header, its footer, its end
+    /// region and a control row of its body (`size.control.md`), or the body's own height when shorter, as shown,
+    /// with this room, the header keeps `Half`'s room instead.
     Full,
 }
 
@@ -494,6 +496,12 @@ impl HeaderRoom {
             HeaderRoom::Half => HALF_ROOM,
             HeaderRoom::Full => 1.0,
         }
+    }
+
+    /// The share the header keeps where the container's room is too short for its whole share: [`HeaderRoom::Half`]'s,
+    /// or its own when that is less.
+    pub(crate) fn least_share(self) -> f32 {
+        self.share().min(HALF_ROOM)
     }
 }
 
@@ -852,6 +860,19 @@ pub enum ScrollIndicator {
     Overlay,
 }
 
+/// Room after a scrolling body's content.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PastEnd {
+    /// No room past the content.
+    #[default]
+    None,
+    /// Room past the content always, so the last `Lazy` child can start at the view's start.
+    Always,
+    /// Room past the content only while the body is scrolling.
+    WhenScrolling,
+}
+
 /// A scrolling body.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -866,13 +887,29 @@ pub struct Scroll {
     pub indicator: ScrollIndicator,
     /// Whether an overlay bar also shows while the pointer is away from the container.
     pub at_rest: bool,
+    /// Room after the content, part of the bounded extent.
+    pub past_end: PastEnd,
     /// The distance a vertical overlay bar keeps from the container's end edge, in points ([`Scroll::clear`]).
     pub clear: f32,
 }
 
 impl Scroll {
     const fn on(axes: ScrollAxes) -> Scroll {
-        Scroll { axes, anchor: ScrollAnchor::Start, notch: Notch::Lines(3.0), indicator: ScrollIndicator::Bar, at_rest: false, clear: 0.0 }
+        Scroll {
+            axes,
+            anchor: ScrollAnchor::Start,
+            notch: Notch::Lines(3.0),
+            indicator: ScrollIndicator::Bar,
+            at_rest: false,
+            past_end: PastEnd::None,
+            clear: 0.0,
+        }
+    }
+
+    /// Leaves room after the content, so the last `Lazy` child can start at the view's start.
+    pub const fn past_end(mut self, past_end: PastEnd) -> Scroll {
+        self.past_end = past_end;
+        self
     }
 
     /// Shows the overflow along y as scroll strips instead of a bar.
@@ -1121,6 +1158,9 @@ pub struct ContainerProps {
     pub least_width: Option<LeastWidth>,
     /// The most width of the content of a container sized from its content, from a size role; wider content is cut to it.
     pub most_width: Option<LeastWidth>,
+    /// The least width of the content in points, for a width that comes from content and no size role names (a column
+    /// that rows share). The wider of it and `least_width` holds.
+    pub least_points: f32,
     /// The least height of an unwrapped `Row` body's line: the line is at least this high, as if a child of more than
     /// one line this high stood in it, so the children that fill the line's height take at least it. Other layouts
     /// ignore it.
@@ -1146,6 +1186,9 @@ pub struct ContainerProps {
     /// The container's value is a gate that disables its content while off.
     #[doc(hidden)]
     pub gates: bool,
+    /// When set on a fixed-size container with finite `Given` axes, skips measuring children in `pass_extent`.
+    #[doc(hidden)]
+    pub fixed_extent: bool,
     /// The body is shown through this transform on its own egui layer.
     pub transform: Option<CanvasTransform>,
     /// Another theme definition, accent, mode, contrast or density for the container itself (its surface, header, rules,
@@ -1168,6 +1211,8 @@ pub struct ContainerProps {
     pub collection_body: bool,
     /// The labelled rows of the body share the widest label as one column.
     pub label_column: bool,
+    /// The labelled rows of a named body read the label column of the group around ([`joins_labels`](Self::joins_labels)).
+    pub joins_labels: bool,
     /// A lead slot before a beside label (`Container::lead`), for one icon-only control (an inspector's keyframe
     /// toggle). It hangs in the room before the row's start edge (an inspector's indent under a section's disclosure),
     /// so every label of a group keeps its column whether or not its field has a lead; the room is the caller's.
@@ -1213,6 +1258,7 @@ impl ContainerProps {
             && self.body_gap == other.body_gap
             && self.least_width == other.least_width
             && self.most_width == other.most_width
+            && self.least_points == other.least_points
             && self.least_height == other.least_height
             && self.wrap_width == other.wrap_width
             && self.child_size == other.child_size
@@ -1224,6 +1270,7 @@ impl ContainerProps {
             && self.collection_body == other.collection_body
             && self.labels == other.labels
             && self.bracket == other.bracket
+            && self.fixed_extent == other.fixed_extent
     }
 
     /// Props with every field at its default.
@@ -1253,6 +1300,7 @@ impl ContainerProps {
             body_gap: Gap::Row,
             least_width: None,
             most_width: None,
+            least_points: 0.0,
             least_height: None,
             wrap_width: None,
             edge_rule: false,
@@ -1262,6 +1310,7 @@ impl ContainerProps {
             scroll_owner: false,
             fallback_collection: None,
             gates: false,
+            fixed_extent: false,
             transform: None,
             theme: None,
             command_scope: None,
@@ -1272,6 +1321,7 @@ impl ContainerProps {
             outer_edit: false,
             collection_body: false,
             label_column: false,
+            joins_labels: false,
             lead: false,
             fit_rank: None,
             labels: None,
@@ -1283,6 +1333,13 @@ impl ContainerProps {
     /// Where the container lives.
     pub fn mount(mut self, mount: Mount) -> Self {
         self.mount = mount;
+        self
+    }
+
+    /// Marks the container as fixed to its outer extent so `pass_extent` skips measuring children.
+    #[doc(hidden)]
+    pub const fn fixed_extent(mut self) -> Self {
+        self.fixed_extent = true;
         self
     }
 
@@ -1442,6 +1499,12 @@ impl ContainerProps {
         self
     }
 
+    /// The least width of the content in points ([`least_points`](Self::least_points)).
+    pub const fn least_points(mut self, width: f32) -> Self {
+        self.least_points = width;
+        self
+    }
+
     /// The least height of an unwrapped `Row` body's line ([`least_height`](Self::least_height)).
     pub const fn least_height(mut self, least: LeastHeight) -> Self {
         self.least_height = Some(least);
@@ -1556,6 +1619,14 @@ impl ContainerProps {
     /// their lead column of marks and icons through it.
     pub const fn label_column(mut self, on: bool) -> Self {
         self.label_column = on;
+        self
+    }
+
+    /// The labelled rows of a container with a label of its own read the label column of the group around it, as the
+    /// rows of a plain stack or section do. With a label column of its own ([`label_column`](Self::label_column)) the
+    /// body keeps that column.
+    pub const fn joins_labels(mut self, on: bool) -> Self {
+        self.joins_labels = on;
         self
     }
 

@@ -54,6 +54,29 @@ pub(crate) fn read_capped(path: &Path, max: u64, expected: FileStamp) -> Result<
     Ok(bytes)
 }
 
+/// Face `index` of the font file (a single font or a collection) at `path` as a single font at index 0 of at most
+/// `max` bytes, read from only the face's table directory and tables, so a face of a collection hundreds of megabytes
+/// large costs the size of its own tables. The file is opened without waiting for a writer and must be a regular file;
+/// one that changes while it is read is an error. For a face the catalog lists, [`Catalog::load_single`] also handles
+/// suitcases and fonts added as bytes.
+///
+/// # Errors
+///
+/// When the file can't be opened or read, isn't a plain sfnt font or collection (a WOFF file, a suitcase), has no face
+/// `index`, its face's tables are larger than `max`, or it changes while it is read.
+pub fn read_single_face(path: &Path, index: u32, max: u64) -> Result<Vec<u8>, FontFileError> {
+    let file = scan::open_nonblocking(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(FontFileError::NotAFont);
+    }
+    let font = crate::single_face::read(&mut &file, meta.len(), index, max)?;
+    if FileStamp::of(&file.metadata()?) != FileStamp::of(&meta) {
+        return Err(std::io::Error::other("the font file changed while it was being loaded").into());
+    }
+    Ok(font)
+}
+
 /// Why a font file or font data wasn't added or loaded.
 #[derive(Debug, thiserror::Error)]
 pub enum FontFileError {
@@ -1300,6 +1323,19 @@ impl Catalog {
             return Ok(FontData { bytes: font.into(), index: 0 });
         }
         Ok(FontData { bytes: self.file_bytes(path, face)?, index: face.index })
+    }
+
+    /// `face` as a single font in bytes of its own, for a caller that keeps only a part of it (a subset). For a face of
+    /// a font file, only the face's table directory and tables are read, rebuilt as a font of their own at index 0, so
+    /// a face of a collection hundreds of megabytes large costs the size of its own tables, at most the 512 MiB
+    /// [`Catalog::load`] reads. The file is opened without waiting for a writer (a path that names a FIFO is not a font), and one that
+    /// changes while it is read is an error. A suitcase font's face and a face added as bytes are [`Catalog::load`]'s.
+    pub fn load_single(&self, face: &FaceInfo) -> Result<FontData, FontFileError> {
+        let Some(path) = face.path.as_deref().filter(|_| face.blob.is_none()) else { return self.load(face) };
+        if crate::suitcase::is_suitcase(path) {
+            return self.load(face);
+        }
+        Ok(FontData { bytes: read_single_face(path, face.index, MAX_LOAD)?.into(), index: 0 })
     }
 
     /// [`Catalog::load`] as [`FaceData`]: a face added with [`Catalog::add_static`] uses its static bytes, without

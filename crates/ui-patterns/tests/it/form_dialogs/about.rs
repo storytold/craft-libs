@@ -4,8 +4,8 @@
 use craft_ui::contract::{Bind, Role};
 use craft_ui::dialog::{DialogHost, StackDialog as _};
 use craft_ui::patterns::form_dialogs::{
-    AboutAppTab, AboutColumn, AboutDialog, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutTab, AboutWords, Contributor, Credits, HostedAbout,
-    ModelCredit,
+    AboutAppTab, AboutColumn, AboutDialog, AboutImage, AboutInfo, AboutLayout, AboutLicense, AboutLink, AboutTab, AboutWords, Contributor, Credits,
+    HostedAbout, ModelCredit,
 };
 use craft_ui::runtime::env::Env;
 use craft_ui::testing::{Fixture, access, trial};
@@ -15,6 +15,49 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
+
+/// WordCraft #5070's About case already follows the framework's focused-control ownership.
+#[trial]
+fn hosted_about_keeps_enter_with_a_focused_checkbox_and_closes_from_its_footer() {
+    use craft_ui::choice::Checkbox;
+    use craft_ui::contract::{Props as _, Show as _};
+    use egui::{Key, Modifiers};
+
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = host.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        shown.borrow_mut().run(ui);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0));
+    let mut checked = false;
+    let tab = AboutAppTab::new("details", "Details", move |ui| {
+        Checkbox::new(Bind::bound(&mut checked)).label("Keep details visible").show(ui);
+    });
+    let id = host.borrow_mut().open(HostedAbout::new(INFO.clone(), CREDITS.clone()).layout(AboutLayout::Listed).app_tab(tab).tab(AboutTab::App(0)));
+    fixture.idle(30);
+    let checkbox = fixture.by_role(Role::CHECK_BOX).first().copied().expect("the app tab's checkbox");
+    assert_eq!(access::name(fixture.tree(), checkbox.node), Some("Keep details visible"));
+    for _ in 0..8 {
+        if access::focused_key(fixture.tree()) == checkbox.node {
+            break;
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).idle(4);
+    }
+    assert_eq!(access::focused_key(fixture.tree()), checkbox.node);
+    fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(host.borrow().get_by_id::<HostedAbout>(id).is_some(), "Enter on the checkbox does not close About");
+    let close = fixture.by_label("Close").expect("the footer");
+    assert_eq!(fixture.tree().role_of(close.node), Some(Role::BUTTON), "the footer's Close is a button");
+    for _ in 0..8 {
+        if access::focused_key(fixture.tree()) == close.node {
+            break;
+        }
+        fixture.key(Key::Tab, Modifiers::NONE).idle(4);
+    }
+    assert_eq!(access::focused_key(fixture.tree()), close.node, "Tab reaches Close");
+    fixture.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(host.borrow().get_by_id::<HostedAbout>(id).is_none(), "Enter on Close still closes");
+}
 
 static INFO: LazyLock<AboutInfo> = LazyLock::new(|| AboutInfo::new("PhotoCraft", "An image editor.", "1.0"));
 static CREDITS: LazyLock<Credits> = LazyLock::new(|| {
@@ -111,6 +154,60 @@ fn the_listed_about_tab_stands_one_item_to_a_line_and_closes_with_close() {
     assert_eq!(links.borrow().as_slice(), ["https://example.org".to_owned()]);
 }
 
+const MARK: &[u8] =
+    br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" fill="#36c"/></svg>"##;
+
+// The branded layout stands the mark beside the name and version, the blurb above the built-with line, and the actions
+// as buttons from one edge; a click on an action reports its URL and the button is Close.
+#[trial]
+fn the_branded_about_groups_the_identity_and_wraps_its_actions_from_one_edge() {
+    let info = AboutInfo::new("PhotoCraft", "An image editor.", "1.0")
+        .mark(AboutImage::svg("PhotoCraft mark", MARK))
+        .community(AboutLink::new("Chat", "https://chat.example"))
+        .links([AboutLink::new("Website", "https://example.org"), AboutLink::new("Source", "https://example.org/source")])
+        .built_with("MIT");
+    let links = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&links);
+    let mut fixture = Fixture::new(move |ui| {
+        let shown = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Branded).show(ui);
+        seen.borrow_mut().extend(shown.link);
+    });
+    fixture.room(Vec2::new(1400.0, 1000.0)).idle(30);
+    assert!(fixture.by_label("OK").is_none(), "no OK button");
+    assert!(fixture.by_label("Close").is_some(), "Close closes the branded dialog");
+    let mark = fixture.by_label("PhotoCraft mark").expect("the mark shows").rect;
+    let [chat, website, source] = ["Chat", "Website", "Source"].map(|name| fixture.by_label(name).expect("every action shows").rect);
+    let painted = |text: &str| fixture.texts().iter().find(|painted| painted.text == text).map(|painted| painted.rect).expect("the text shows");
+    let (name, version, blurb, built_with) = (painted("PhotoCraft"), painted("Version 1.0"), painted("An image editor."), painted("MIT"));
+    assert!(mark.right() <= name.left() && mark.right() <= version.left(), "the mark stands beside the name and version: {mark:?}");
+    assert!(name.bottom() <= version.top(), "the version stands under the name");
+    assert!(version.bottom() <= blurb.top() && blurb.bottom() <= built_with.top(), "the blurb comes above the built-with line");
+    assert!(built_with.bottom() <= chat.top().min(website.top()).min(source.top()), "the actions come last");
+    assert!(chat.right() <= website.left() && website.right() <= source.left(), "the actions stand in a row, community first");
+    assert!((mark.left() - blurb.left()).abs() < 1.0 && (blurb.left() - chat.left()).abs() < 1.0, "the blocks start at one edge");
+
+    let website = fixture.by_label("Website").expect("the website action");
+    fixture.click(&website).idle(4);
+    assert_eq!(links.borrow().as_slice(), ["https://example.org".to_owned()], "a click on an action reports its URL");
+}
+
+// The branded actions wrap in their row: when they do not fit one line, the next line starts at the edge of the first.
+#[trial]
+fn the_branded_abouts_actions_wrap_to_the_edge_they_started_at() {
+    let names = ["Join the community chat", "Read the documentation website", "Browse the source code", "Report an issue", "Read the release notes"];
+    let info = AboutInfo::new("PhotoCraft", "An image editor.", "1.0")
+        .community(AboutLink::new(names[0], "https://chat.example"))
+        .links(names[1..].iter().map(|name| AboutLink::new(*name, "https://example.org")));
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = AboutDialog::new(&info, &CREDITS).layout(AboutLayout::Branded).show(ui);
+    });
+    fixture.room(Vec2::new(900.0, 1000.0)).idle(30);
+    let actions = names.map(|name| fixture.by_label(name).expect("every action shows").rect);
+    let first = actions[0];
+    let wrapped = actions.iter().find(|action| action.top() >= first.bottom()).expect("an action wraps to a later line");
+    assert!((wrapped.left() - first.left()).abs() < 1.0, "a wrapped action starts at the first one's edge: {wrapped:?} against {first:?}");
+}
+
 /// With `open_links` the dialog opens an activated link itself, and still reports it.
 #[trial]
 fn with_open_links_the_dialog_opens_a_link_and_reports_it() {
@@ -139,6 +236,7 @@ fn every_about_layout_lets_the_whole_version_line_be_selected_and_copied() {
     let layouts = [
         (AboutLayout::Centred, AboutColumn::Centred),
         (AboutLayout::Listed, AboutColumn::Centred),
+        (AboutLayout::Branded, AboutColumn::Centred),
         (AboutLayout::Column, AboutColumn::Centred),
         (AboutLayout::Column, AboutColumn::Start),
     ];
@@ -159,10 +257,17 @@ fn every_about_layout_lets_the_whole_version_line_be_selected_and_copied() {
 }
 
 // In every layout the tab strip stands apart from the first line of the About tab by more than the gap between two
-// lines of one block.
+// lines of one block: the version and the blurb, or in the branded layout, whose blurb is a block of its own, the name
+// and the version.
 #[trial]
 fn every_about_layout_sets_its_tabs_apart_from_the_content() {
-    for (layout, first) in [(AboutLayout::Centred, "An image editor."), (AboutLayout::Listed, "PhotoCraft"), (AboutLayout::Column, "PhotoCraft")] {
+    const BLURB: (&str, &str) = ("Version 1.0", "An image editor.");
+    for (layout, first, (above, below)) in [
+        (AboutLayout::Centred, "An image editor.", BLURB),
+        (AboutLayout::Listed, "PhotoCraft", BLURB),
+        (AboutLayout::Branded, "PhotoCraft", ("PhotoCraft", "Version 1.0")),
+        (AboutLayout::Column, "PhotoCraft", BLURB),
+    ] {
         let mut fixture = Fixture::new(move |ui| {
             let _ = AboutDialog::new(&INFO, &CREDITS).layout(layout).show(ui);
         });
@@ -173,9 +278,8 @@ fn every_about_layout_sets_its_tabs_apart_from_the_content() {
         };
         let line = painted(first).expect("the first line shows under the tabs");
         let gap = line.top() - tabs.bottom();
-        let row = painted("Version 1.0").expect("the version shows");
-        let blurb = painted("An image editor.").expect("the blurb shows");
-        let step = (row.top() - blurb.bottom()).abs().min((blurb.top() - row.bottom()).abs());
+        let (above, below) = (painted(above).expect("the first line of the block shows"), painted(below).expect("its second line shows"));
+        let step = (above.top() - below.bottom()).abs().min((below.top() - above.bottom()).abs());
         assert!(gap > step + 1.0, "{layout:?}: the tabs stand apart from the content: {gap} against {step}");
     }
 }

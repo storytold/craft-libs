@@ -1,9 +1,9 @@
 //! A picture that failed to load is asked for again only when its revision changes; inline renders keep to the
-//! pass's budget.
+//! pass's budget; a store reports to its ledger and makes room when asked.
 
 use craft_host::queue::Cancel;
 use craft_host::{InlineJobs, ManualJobs};
-use craft_ui::primitives::textures::{ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails};
+use craft_ui::primitives::textures::{TextureLedger, ThumbRender, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails};
 use craft_ui::primitives::{
     LoadFailure, LoadResult, LoadedPicture, LoaderOptions, Priority, Revision, TextureBudget, TextureLoader, TextureState, TextureStoreOptions,
 };
@@ -11,7 +11,7 @@ use craft_ui::testing::{Frames, trial};
 use egui::{Color32, ColorImage, Context};
 use std::any::Any;
 use std::cell::Cell;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 
 /// The frames the failed revision is asked for after its failure is stored.
@@ -367,6 +367,58 @@ fn a_superseded_pending_result_releases_its_own_revision_lease() {
     assert!(new_weak.upgrade().is_none());
 }
 
+/// An app's count of texture memory: what the store last reported, and whether the app asks for room.
+#[derive(Default)]
+struct Ledger {
+    held: AtomicUsize,
+    evict: AtomicBool,
+}
+
+impl TextureLedger for Ledger {
+    fn held(&self, bytes: usize) {
+        self.held.store(bytes, Ordering::Relaxed);
+    }
+
+    fn evict_requested(&self) -> bool {
+        self.evict.load(Ordering::Relaxed)
+    }
+}
+
+/// The app's ledger always holds what the store holds; while it asks for room, the store keeps only what the last
+/// frame showed, without making it again.
+#[trial]
+fn the_store_reports_held_bytes_to_its_ledger_and_drops_unseen_entries_when_asked() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let ledger = Arc::new(Ledger::default());
+    let options = ThumbnailOptions::new().lanes(1).jobs(Arc::new(ManualJobs::new())).ledger(ledger.clone());
+    let thumbnails = Thumbnails::in_context(&ctx, "ledger", options);
+    let source = LeasedThumb { revision: 1, lease: None, mode: RenderMode::Ready, runs: Arc::new(AtomicUsize::new(0)) };
+    let held = || ledger.held.load(Ordering::Relaxed);
+    let stored = || thumbnails.cache().statistics(&ctx);
+
+    let mut last = held();
+    for key in 1..=3 {
+        assert!(matches!(thumb_frame(&mut frames, &thumbnails, &source, key), TextureState::Ready(_)));
+        assert!(held() > last, "a put grows the ledger's count");
+        assert_eq!(held(), stored().bytes, "the ledger holds what the store holds");
+        last = held();
+    }
+    assert_eq!(stored().entries, 3, "without a request, nothing within the budget leaves");
+
+    ledger.evict.store(true, Ordering::Relaxed);
+    let runs = source.runs.load(Ordering::Relaxed);
+    assert!(matches!(thumb_frame(&mut frames, &thumbnails, &source, 3), TextureState::Ready(_)), "the picture the last frame showed stays");
+    assert_eq!(source.runs.load(Ordering::Relaxed), runs, "the kept picture is not made again");
+    assert_eq!(stored().entries, 1, "the pictures the last frame did not show leave");
+    assert!(held() < last, "the eviction shrinks the ledger's count");
+    assert_eq!(held(), stored().bytes, "the ledger holds what is left");
+
+    thumbnails.cache().forget(&ctx, &3);
+    assert_eq!(held(), stored().bytes, "a forget reports what is left");
+    assert_eq!(stored().entries, 0, "nothing is left after the last picture goes");
+}
+
 /// Stopping the queue releases both unpolled and upload-deferred results, but cached pictures keep their leases.
 #[trial]
 fn shutting_down_thumbnails_releases_result_leases_and_preserves_cached_leases() {
@@ -397,6 +449,51 @@ fn shutting_down_thumbnails_releases_result_leases_and_preserves_cached_leases()
             assert_eq!(weak.upgrade().is_some(), matches!(state, TextureState::Ready(_)), "only installed pictures keep a lease after shutdown");
         }
     }
+}
+
+/// A job that counts its run in `made` and makes a white picture.
+fn picture(made: &Arc<AtomicUsize>) -> impl FnOnce(&Cancel) -> LoadResult + Send + 'static {
+    let made = Arc::clone(made);
+    move |_| {
+        made.fetch_add(1, Ordering::Relaxed);
+        Ok(LoadedPicture::Image(ColorImage::filled([4, 4], Color32::WHITE)))
+    }
+}
+
+/// A job that panics is stored as a `Panicked` failure, not a key left loading, and the queue goes on: a picture asked
+/// for beside it in the same frame and a later revision of the panicked key are still made.
+#[trial]
+fn a_panicking_job_is_a_panicked_failure_and_later_jobs_still_run() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let (loader, jobs) = loader_with(&ctx, 1, 16);
+    let made = Arc::new(AtomicUsize::new(0));
+    let ask_both = |states: &Cell<(TextureState, TextureState)>| {
+        let panicking = loader.request(&ctx, &1, Revision::new(1), Priority::VISIBLE, || {
+            |_: &Cancel| -> LoadResult { std::panic::panic_any("a thumbnail job that panics") }
+        });
+        let beside = loader.request(&ctx, &2, Revision::new(1), Priority::VISIBLE, || picture(&made));
+        states.set((panicking, beside));
+    };
+
+    let states = Cell::new((TextureState::Missing, TextureState::Missing));
+    frame(&mut frames, || ask_both(&states));
+    jobs.run_all();
+    frame(&mut frames, || ask_both(&states));
+    let (panicked, beside) = states.into_inner();
+    assert!(
+        matches!(panicked, TextureState::Failed { failure: LoadFailure::Panicked, .. }),
+        "the panicking job's key shows a Panicked failure: {panicked:?}"
+    );
+    assert!(matches!(beside, TextureState::Ready(_)), "the picture asked for beside it is made: {beside:?}");
+
+    let later = Cell::new(TextureState::Missing);
+    frame(&mut frames, || later.set(loader.request(&ctx, &1, Revision::new(2), Priority::VISIBLE, || picture(&made))));
+    jobs.run_all();
+    frame(&mut frames, || later.set(loader.request(&ctx, &1, Revision::new(2), Priority::VISIBLE, || picture(&made))));
+    let later = later.into_inner();
+    assert!(matches!(later, TextureState::Ready(_)), "a later revision of the panicked key is made: {later:?}");
+    assert_eq!(made.load(Ordering::Relaxed), 2, "each working job ran once");
 }
 
 /// A mark in `ctx`'s memory that goes when the context is freed.

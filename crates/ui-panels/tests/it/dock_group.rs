@@ -149,6 +149,166 @@ fn a_titled_group_shows_the_panel_title_and_a_close_button_instead_of_tabs() {
     assert!(closed.get(), "it closes the shown panel");
 }
 
+#[trial]
+fn tab_follows_the_centered_headers_controls_in_reading_order() {
+    use craft_ui::runtime::env::Direction;
+    use egui::{Key, Modifiers};
+
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for menu_at_start in [false, true] {
+            let key = PanelKey::new(1);
+            let mut fixture = Fixture::new(move |ui| {
+                let panels = Titles::from_content(vec![PanelTitle::new(key, "Pages").closable(true)]);
+                DockGroup::new(1usize, panels, key)
+                    .centered_title()
+                    .closable()
+                    .menu(panel_rows)
+                    .menu_at_start(menu_at_start)
+                    .extra(|ui, _| {
+                        Button::new("Filter").show(ui);
+                    })
+                    .show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(400.0, 240.0)), |ui, _| {
+                        Button::new("Body action").show(ui);
+                    });
+            });
+            fixture.direction(direction).settle();
+
+            let order = if menu_at_start {
+                ["Panel Menu", "Filter", "Move tab group", "Close Pages", "Body action"]
+            } else {
+                ["Filter", "Move tab group", "Panel Menu", "Close Pages", "Body action"]
+            };
+            let stops = order.map(|name| fixture.by_label(name).unwrap_or_else(|| panic!("missing focus stop {name}")));
+            let reading_x = |rect: Rect| if direction.is_rtl() { -rect.center().x } else { rect.center().x };
+            assert!(stops[..4].windows(2).all(|pair| reading_x(pair[0].rect) < reading_x(pair[1].rect)));
+            for (name, stop) in order.iter().zip(&stops) {
+                fixture.key(Key::Tab, Modifiers::NONE).idle(1);
+                assert_eq!(fixture.tree().focused_key(), stop.node, "Tab should reach {name} ({direction:?}, menu at start: {menu_at_start})");
+            }
+            for (name, stop) in order[..4].iter().zip(&stops[..4]).rev() {
+                fixture.key(Key::Tab, Modifiers::SHIFT).idle(1);
+                assert_eq!(fixture.tree().focused_key(), stop.node, "Shift+Tab should reach {name} ({direction:?}, menu at start: {menu_at_start})");
+            }
+        }
+    }
+}
+
+#[trial]
+fn accesskit_reads_centered_header_parts_from_start_to_end() {
+    use craft_ui::contract::Role;
+    use craft_ui::runtime::env::Direction;
+
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        for menu_at_start in [false, true] {
+            let key = PanelKey::new(1);
+            let mut fixture = Fixture::new(move |ui| {
+                let panels = Titles::from_content(vec![PanelTitle::new(key, "Pages").closable(true)]);
+                DockGroup::new(1usize, panels, key).centered_title().closable().menu(panel_rows).menu_at_start(menu_at_start).show_at(
+                    ui,
+                    Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(400.0, 240.0)),
+                    |_, _| (),
+                );
+            });
+            fixture.direction(direction).settle();
+
+            let expected =
+                if menu_at_start { ["Panel Menu", "Move tab group", "Close Pages"] } else { ["Move tab group", "Panel Menu", "Close Pages"] };
+            let pane =
+                fixture.by_role(Role::TAB_PANEL).into_iter().find(|pane| fixture.tree().name_of(pane.node) == Some("Pages")).expect("the Pages pane");
+            let buttons = fixture.by_role(Role::BUTTON).into_iter().map(|button| button.node).collect::<Vec<_>>();
+            let tree = fixture.tree();
+            let names = tree
+                .seen_children_of(pane.node)
+                .into_iter()
+                .filter(|node| buttons.contains(node))
+                .filter_map(|node| tree.name_of(node))
+                .collect::<Vec<_>>();
+            assert_eq!(names, expected, "{direction:?}, menu at start: {menu_at_start}");
+        }
+    }
+}
+
+#[trial]
+fn a_centered_heading_moves_below_controls_when_its_title_alone_would_fit() {
+    use craft_ui::contract::Role;
+    use craft_ui::docking::PanelDocument;
+
+    let key = PanelKey::new(1);
+    for (remaining, below) in [(42.0, true), (180.0, false)] {
+        let mut fixture = Fixture::new(move |ui| {
+            let panels = Titles::from_content(vec![
+                PanelTitle::new(key, "Pages").closable(true).documents(vec![PanelDocument::new(1, "Review.pdf").shown(true)]).count(Some(12)),
+            ]);
+            DockGroup::new(1usize, panels, key)
+                .centered_title()
+                .closable()
+                .menu(panel_rows)
+                .extra(move |ui, _| {
+                    Button::new("Filter").show(ui);
+                    ui.add_space(ui.available_width() - remaining);
+                })
+                .show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(400.0, 240.0)), |ui, _| {
+                    Button::new("Body action").show(ui);
+                });
+        });
+        fixture.settle();
+
+        let label = |name| fixture.by_role(Role::LABEL).into_iter().find(|node| fixture.tree().name_of(node.node) == Some(name)).expect(name).rect;
+        let filter = fixture.by_label("Filter").expect("the host control").rect;
+        let body = fixture.by_label("Body action").expect("the panel body").rect;
+        for name in ["Pages", "Review.pdf", "12"] {
+            let text = label(name);
+            assert!(text.is_positive() && text.bottom() <= body.top(), "the header has room to show {name}");
+            assert_eq!(text.top() >= filter.bottom(), below, "{name} at {text:?}, Filter at {filter:?}, with {remaining}pt on the first line");
+            assert!(fixture.texts().iter().any(|run| run.text == name && !run.elided), "{name} is shown in full");
+        }
+        assert!(label("Pages").right() < label("Review.pdf").left() && label("Review.pdf").right() < label("12").left());
+    }
+}
+
+#[trial]
+fn a_centered_header_keeps_its_panel_name_when_host_controls_fill_the_line() {
+    use craft_ui::contract::Role;
+    use craft_ui::layout_components::Row;
+    use craft_ui::runtime::env::Direction;
+
+    const TITLE: &str = "Accessibility Checker";
+    let key = PanelKey::new(1);
+    let group = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(210.0, 240.0));
+    for direction in [Direction::Ltr, Direction::Rtl] {
+        let mut fixture = Fixture::new(move |ui| {
+            let panels = Titles::from_content(vec![PanelTitle::new(key, TITLE).closable(true)]);
+            DockGroup::new(1usize, panels, key)
+                .centered_title()
+                .closable()
+                .menu(panel_rows)
+                .extra(|ui, _| {
+                    Row::new().fill_width().show(ui, |ui, _| {
+                        Button::new("Filter").show(ui);
+                    });
+                })
+                .show_at(ui, group, |ui, _| {
+                    Button::new("Body action").show(ui);
+                });
+        });
+        fixture.direction(direction).settle();
+
+        let named = |role| {
+            fixture.by_role(role).into_iter().find(|node| fixture.tree().name_of(node.node) == Some(TITLE)).expect("the panel has its full name")
+        };
+        let pane = named(Role::TAB_PANEL).rect;
+        let title = named(Role::LABEL).rect;
+        assert!(title.is_positive() && pane.contains_rect(title), "the title has room inside the panel");
+        assert!(fixture.texts().iter().any(|run| run.text == TITLE && !run.elided), "the full name is visible on the second line");
+        for label in ["Filter", "Move tab group", "Panel Menu", "Close Accessibility Checker"] {
+            let control = fixture.by_label(label).expect(label).rect;
+            assert!(control.bottom() <= title.top(), "the title is below {label}");
+        }
+        let body = fixture.by_label("Body action").expect("the panel body is still available").rect;
+        assert!(title.bottom() <= body.top(), "the title is above the panel body");
+    }
+}
+
 // A floating window of a quick-action strip is a bare grip on top: no menu, float or close action, and no column
 // arrow, as production's floating toolbar is a rounded strip with grip dots.
 #[trial]
@@ -614,11 +774,11 @@ fn a_narrow_groups_drag_band_leaves_room_for_the_hosts_header_items() {
     }
 }
 
-// Underline tabs: as a group narrows, the drag band narrows to its least before any tab is cut, for one tab, one after a
-// host item, and several, and a cut name reaches up to the panel menu button. Plain tabs are still cut beside the whole
-// band.
+// Underline and Block tabs keep full titles until the drag band reaches its least. Check single tabs,
+// several tabs, and a host item. An Underline title that is cut reaches up to the panel menu button.
+// Plain tabs keep the original balance between the drag band and the available title width.
 #[trial]
-fn underline_tabs_keep_their_titles_until_the_drag_band_is_at_its_least() {
+fn dock_tab_titles_keep_their_room_until_the_drag_band_is_at_its_least() {
     use craft_behavior::IconId;
     use craft_theme::Size;
     use craft_ui::buttons::IconButton;
@@ -631,7 +791,7 @@ fn underline_tabs_keep_their_titles_until_the_drag_band_is_at_its_least() {
     let header = |width: f32, look: PanelTabLook, (density, direction): (Size, Direction), names: &'static [&'static str], host: bool| {
         let panels: Vec<PanelTitle> = names.iter().enumerate().map(|(at, name)| PanelTitle::new(PanelKey::new(at as u64 + 1), *name)).collect();
         let group_rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(width, 200.0));
-        let grip = Rc::new(Cell::new(0.0_f32));
+        let grip = Rc::new(Cell::new((0.0_f32, 0.0_f32)));
         let seen = Rc::clone(&grip);
         let mut fixture = Fixture::new(move |ui| {
             let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key);
@@ -641,7 +801,9 @@ fn underline_tabs_keep_their_titles_until_the_drag_band_is_at_its_least() {
                 }
             });
             let out = group.show_at(ui, group_rect, |_, _| ());
-            seen.set(out.output.grip.map_or(0.0, |(rect, _)| rect.width()));
+            let env = craft_ui::runtime::env::Env::of(ui);
+            let least = if look == PanelTabLook::Underline { env.tokens.space.gap.item } else { env.tokens.size.icon.lg };
+            seen.set((out.output.grip.map_or(0.0, |(rect, _)| rect.width()), least));
         });
         fixture.density(density).direction(direction).settle();
         let tabs = names.iter().map(|name| fixture.by_label(name).map(|node| node.rect).filter(|tab| tab.width() < width - 0.5)).collect::<Vec<_>>();
@@ -654,27 +816,30 @@ fn underline_tabs_keep_their_titles_until_the_drag_band_is_at_its_least() {
     };
     let (ltr, rtl) = ((Size::Compact, Direction::Ltr), (Size::Comfortable, Direction::Rtl));
     let (lone, several) = (&["Audio Meters"][..], &["Project", "Media Browser", "Effects"][..]);
+    let character = &["Character", "Paragraph"][..];
     for (look, names, host, at) in [
         (PanelTabLook::Underline, lone, false, ltr),
         (PanelTabLook::Underline, lone, true, rtl),
         (PanelTabLook::Underline, several, false, rtl),
+        (PanelTabLook::Block, character, false, ltr),
+        (PanelTabLook::Block, character, true, rtl),
         (PanelTabLook::Plain, several, false, ltr),
     ] {
         let case = format!("{look:?}, {names:?}, host item {host}, {at:?}");
-        let (whole, full, _) = header(500.0, look, at, names, host);
+        let (whole, (full, least), _) = header(500.0, look, at, names, host);
         assert!(whole.iter().all(Option::is_some), "a wide group shows every tab ({case})");
-        let (_, least, _) = header(40.0, look, at, names, host);
-        assert!(least < full - 0.5, "the band narrows in a 40 pt group ({case})");
-        // Per width: a tab is cut, the band is narrower than its whole width, the band is at its least.
+        let (_, (narrow, _), _) = header(40.0, look, at, names, host);
+        assert!(narrow <= least + 0.5 && narrow < full - 0.5, "the band narrows in a 40 pt group ({case})");
+        // Per width: a tab is cut, the band is narrower than its whole width, and the band's actual width.
         let steps: Vec<_> = (0..40)
             .map(|step| 80.0 + 8.0 * step as f32)
             .map(|width| {
-                let (tabs, grip, (room, menu)) = header(width, look, at, names, host);
+                let (tabs, (grip, _), (room, menu)) = header(width, look, at, names, host);
                 if look == PanelTabLook::Underline && names.len() == 1 && cut(&tabs, &whole) {
                     let (Some(room), Some(menu)) = (room, menu) else { panic!("the tab and the menu button show in {width} pt ({case})") };
                     assert!(room >= 0.0 && room < menu, "a cut name reaches up to the {menu} pt menu button, {room} pt away, in {width} pt ({case})");
                 }
-                (width, cut(&tabs, &whole), grip < full - 0.5, grip <= least + 0.5)
+                (width, cut(&tabs, &whole), grip < full - 0.5, grip)
             })
             .collect();
         assert!(steps.iter().any(|(_, cut, narrowed, _)| !cut && !narrowed), "a wide group keeps the whole band ({case})");
@@ -682,8 +847,8 @@ fn underline_tabs_keep_their_titles_until_the_drag_band_is_at_its_least() {
             assert!(steps.iter().any(|(_, cut, narrowed, _)| *cut && !narrowed), "plain tabs are cut beside the whole band ({case})");
             continue;
         }
-        for (width, cut, _, least) in &steps {
-            assert!(!cut || *least, "no tab is cut in {width} pt while the band can narrow ({case})");
+        for (width, cut, _, grip) in &steps {
+            assert!(!cut || *grip <= least + 0.5, "a tab is cut at {width} pt while the band can narrow from {grip} to {least} pt ({case})");
         }
         assert!(steps.iter().any(|(_, cut, narrowed, _)| !cut && *narrowed), "the band gives its room to whole titles ({case})");
     }
@@ -726,6 +891,27 @@ fn closable_panel_tabs_shrink_and_close_on_a_middle_click() {
     assert_eq!(picked.get(), None, "the middle click does not show the tab first");
 }
 
+// Closable panel tabs keep their first letters before any goes to the overflow menu: in ThemeCraft's 280 pt column
+// the inactive tabs give up their close buttons, and the shown tab keeps its whole name and its close button.
+#[trial]
+fn closable_panel_tabs_keep_their_first_letters_in_a_280_pt_column() {
+    use craft_theme::Size;
+    let names = ["Basics", "Roles", "Icons", "App icons"];
+    let panels: Vec<PanelTitle> =
+        names.iter().enumerate().map(|(at, name)| PanelTitle::new(PanelKey::new(at as u64 + 1), *name).closable(true)).collect();
+    let group_rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(280.0, 200.0));
+    let mut fixture = Fixture::new(move |ui| {
+        let _ = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).closable().show_at(ui, group_rect, |_, _| ());
+    });
+    fixture.density(Size::Compact).settle();
+    assert!(fixture.by_label("More tabs").is_none(), "no tab goes to the overflow menu while its first letters fit");
+    for name in names {
+        let tab = fixture.by_label(name).unwrap_or_else(|| panic!("the {name} tab stays in the strip"));
+        assert!(group_rect.contains_rect(tab.rect), "the {name} tab {:?} lies inside the group", tab.rect);
+    }
+    assert!(fixture.by_label("Close Basics").is_some(), "the shown tab keeps its close button");
+}
+
 // An AccessKit click on a closable tab's close button closes the tab, as a click on it does, though the tab row has
 // settled and replays its last run.
 #[trial]
@@ -746,4 +932,103 @@ fn an_access_click_on_a_settled_tabs_close_button_closes_it() {
     let Some(close) = fixture.by_label("Close Swatches") else { panic!("the Swatches tab shows a close button") };
     fixture.access(AccessActionKind::Click, &close).settle();
     assert_eq!(closed.get(), Some(key), "the access click closes the tab");
+}
+
+// A panel that hides its lone tab shows the host's header items and its body without it; with another panel in the group
+// its tab shows, as the two are told apart by it.
+#[trial]
+fn a_lone_panel_can_show_no_tab() {
+    let shown = |hide: bool, others: &'static [&'static str]| {
+        let mut panels = vec![PanelTitle::new(PanelKey::new(1), "Timeline").hide_lone_tab(hide)];
+        panels.extend(others.iter().enumerate().map(|(i, name)| PanelTitle::new(PanelKey::of(&(i + 2)), *name)));
+        let mut fixture = Fixture::new(move |ui| {
+            let group = DockGroup::new(1usize, Titles::from_content(panels.clone()), panels[0].key).extra(|ui, _| {
+                Button::new("Sequence 01").show(ui);
+            });
+            group.show_at(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(300.0, 200.0)), |ui, _| {
+                Button::new("Body button").show(ui);
+            });
+        });
+        fixture.settle();
+        assert!(fixture.by_label("Sequence 01").is_some() && fixture.by_label("Body button").is_some(), "the rest of the group shows");
+        let tree = fixture.tree();
+        let tab = fixture.by_role(craft_ui::contract::Role::TAB).into_iter().find(|tab| tree.name_of(tab.node) == Some("Timeline"));
+        (tab.is_some(), tab.is_some_and(|tab| fixture.tree().selected_of(tab.node) == Some(true)))
+    };
+    assert!(shown(false, &[]).1, "a lone panel shows its tab");
+    assert!(!shown(true, &[]).0, "the hidden Timeline tab is absent, not merely unselected");
+    assert!(shown(true, &["Project"]).1, "beside another panel it shows its tab");
+}
+
+/// A column's clip limits both drops and pointer lookup, and lifting it leaves the next column unrestricted.
+#[trial]
+fn scrolled_group_targets_stay_inside_the_column_view() {
+    use craft_behavior::DockSide;
+    use craft_ui::docking::{DockSpot, DockTargets};
+    use std::cell::RefCell;
+    let dock = egui::Id::unique("clipped column targets");
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&answers);
+    let tabs = tabs_of(&[1], &["Clipped"]);
+    let other = tabs_of(&[2], &["Unclipped"]);
+    let probes = [Pos2::new(50.0, 90.0), Pos2::new(50.0, 160.0), Pos2::new(50.0, 250.0), Pos2::new(300.0, 250.0)];
+    let mut fixture = Fixture::new(move |ui| {
+        *seen.borrow_mut() = probes
+            .iter()
+            .map(|at| (DockTargets::<usize>::resolve(ui.ctx(), dock, *at).is_some(), DockTargets::<usize>::panel_at(ui.ctx(), dock, *at)))
+            .collect();
+        DockTargets::<usize>::register_clip(ui.ctx(), dock, Some(Rect::from_min_max(Pos2::new(10.0, 120.0), Pos2::new(210.0, 200.0))));
+        let rect = Rect::from_min_size(Pos2::new(10.0, 60.0), Vec2::new(200.0, 240.0));
+        DockTargets::<usize>::register(ui.ctx(), dock, DockSpot::Edge(DockSide::Start), rect);
+        DockGroup::new(1usize, Titles::from_content(tabs.clone()), PanelKey::of(&1usize)).members(&[1usize]).dock(dock).show_at(ui, rect, |_, _| ());
+        // A second group lies wholly below the viewport.
+        DockGroup::new(3usize, Titles::from_content(tabs_of(&[3], &["Hidden"])), PanelKey::of(&3usize)).members(&[3usize]).dock(dock).show_at(
+            ui,
+            Rect::from_min_size(Pos2::new(10.0, 220.0), Vec2::new(200.0, 80.0)),
+            |_, _| (),
+        );
+        DockTargets::<usize>::register_clip(ui.ctx(), dock, None);
+        let rect = Rect::from_min_size(Pos2::new(240.0, 60.0), Vec2::new(200.0, 240.0));
+        DockTargets::<usize>::register(ui.ctx(), dock, DockSpot::Edge(DockSide::End), rect);
+        DockGroup::new(2usize, Titles::from_content(other.clone()), PanelKey::of(&2usize)).members(&[2usize]).dock(dock).show_at(ui, rect, |_, _| ());
+    });
+    fixture.room(Vec2::new(500.0, 400.0)).settle();
+    assert_eq!(*answers.borrow(), vec![(false, None), (true, Some(1)), (false, None), (true, Some(2))]);
+}
+
+/// Adjoining icon columns share a union only over shared height, and a clip limits where a column counts.
+#[trial]
+fn adjoining_icon_columns_merge_only_with_shared_height_inside_the_clip() {
+    use craft_ui::docking::DockTargets;
+    use std::cell::RefCell;
+    let dock = egui::Id::unique("adjoining icon columns");
+    let unit = egui::Style::default().spacing.interact_size.x;
+    let rect = |left, top, right, bottom| Rect::from_min_max(Pos2::new(left * unit, top * unit), Pos2::new(right * unit, bottom * unit));
+    let (first, second, below, across) = (rect(1.0, 1.0, 2.0, 4.0), rect(2.0, 1.0, 3.0, 4.0), rect(1.0, 4.0, 2.0, 6.0), rect(8.0, 1.0, 9.0, 4.0));
+    let (clipped, clip, outside) = (rect(4.0, 0.0, 5.0, 6.0), rect(4.0, 2.0, 5.0, 3.0), rect(4.0, 4.0, 5.0, 5.0));
+    let probes = [
+        first.center(),
+        second.center(),
+        below.center(),
+        across.center(),
+        clip.center(),
+        Pos2::new(clipped.center().x, first.top()),
+        outside.center(),
+    ];
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&answers);
+    let mut fixture = Fixture::new(move |ui| {
+        *seen.borrow_mut() = probes.iter().map(|at| DockTargets::<usize>::icons_at(ui.ctx(), dock, *at)).collect();
+        for column in [first, second, below, across] {
+            DockTargets::<usize>::register_icons(ui.ctx(), dock, column);
+        }
+        DockTargets::<usize>::register_clip(ui.ctx(), dock, Some(clip));
+        for column in [clipped, outside] {
+            DockTargets::<usize>::register_icons(ui.ctx(), dock, column);
+        }
+        DockTargets::<usize>::register_clip(ui.ctx(), dock, None);
+    });
+    fixture.room(Vec2::new(unit * 10.0, unit * 8.0)).settle();
+    let joined = first.union(second);
+    assert_eq!(*answers.borrow(), vec![Some(joined), Some(joined), Some(below), Some(across), Some(clip), None, None]);
 }

@@ -11,6 +11,10 @@
 //!
 //! [`check_time_bounds`] reports test code that bounds wall-clock time (`time-bound`); the `time-bounds` command
 //! checks the counts against the baseline in [`TIME_BOUNDS_BASELINE`].
+//!
+//! [`check_tests`] reports tests that pass on one system or by luck of timing, and tests that check nothing
+//! (`test/temp-path-text`, `test/sleep` and others); the `test-lint` command checks the counts against the baseline in
+//! [`TEST_LINT_BASELINE`].
 #![warn(missing_docs)]
 
 mod baseline;
@@ -20,6 +24,7 @@ mod contract;
 mod markers;
 mod report;
 mod rules;
+mod test_lint;
 mod time_bounds;
 
 // --- structure checks (layer map, exceptions, crate graph, clones): one `mod` and `pub use` line per concern ---
@@ -52,6 +57,10 @@ pub use markers::{Marked, analyze_with_markers};
 pub use report::{Finding, Report, Severity};
 use resolve::Parsed;
 pub use rules::{Analysis, RULES, analyze_source};
+pub use test_lint::{
+    COMMITTED_TEXT, CONTROL_CLICK, NO_ASSERTION, SLEEP, TEMP_PATH_TEXT, TEST_LINT_BASELINE, TEST_MARKER, THREAD_JOBS, analyze_tests, check_tests,
+    run_test_lint,
+};
 pub use time_bounds::{
     TIME_BOUND, TIME_BOUND_MARKER, TIME_BOUNDS_BASELINE, analyze_time_bounds, check_time_bounds, is_test_source, render_check, run_time_bounds,
 };
