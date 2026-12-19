@@ -123,6 +123,10 @@ pub(super) struct PanelContext<'a, T: LayerTree> {
     pub(super) hover_tint: Option<craft_ui::style::DataColor>,
     /// The host's tint over the selected rows' fill; `None` keeps the theme's selection fill.
     pub(super) selected_tint: Option<craft_ui::style::DataColor>,
+    /// The host's bar down the start edge of the selected rows; `None` shows none.
+    pub(super) selected_edge: Option<craft_ui::style::DataColor>,
+    /// The host's fill of a visible layer's eye cell; `None` leaves it unfilled.
+    pub(super) eye_fill: Option<craft_ui::style::DataColor>,
     /// Delete and Backspace in the rows are reported.
     pub(super) deletable: bool,
     /// The rows take keyboard focus from a pointer press.
