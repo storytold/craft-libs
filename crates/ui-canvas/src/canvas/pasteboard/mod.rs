@@ -81,7 +81,7 @@ pub enum PageBorder {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ArtboardEdge {
-    /// The active artboard's edge in `accent.solid`, the others in `line.border`, all at `stroke.thin`.
+    /// The active artboard's edge in `accent.indicator`, the others in `line.border`, all at `stroke.thin`.
     #[default]
     Accent,
     /// Colours that read against the paper rather than the chrome: the active artboard's edge black at `stroke.thin`,
@@ -398,7 +398,7 @@ impl Component for Pasteboard<'_> {
             turned_shadow: cx.color(Rgba(ink.to_srgba_unmultiplied())),
             shadow_offset: offset,
             outline: cx.color(color.line.border),
-            active_edge: cx.color(color.accent.solid),
+            active_edge: cx.color(color.accent.indicator),
             edge: tokens.stroke.thin,
             name: cx.color(color.text.muted),
             name_active: cx.color(color.text.normal),

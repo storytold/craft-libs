@@ -8,8 +8,35 @@
 
 use std::io::{Cursor, Read, Seek, Write};
 
+use std::collections::HashSet;
+
 use craft_zip::{Archive, Limits};
+use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
+
+/// Visitor methods that accept every JSON scalar and return `$value`.
+macro_rules! forward_scalars {
+    ($value:expr) => {
+        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+            Ok($value)
+        }
+        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+            Ok($value)
+        }
+        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+            Ok($value)
+        }
+        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+            Ok($value)
+        }
+        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+            Ok($value)
+        }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok($value)
+        }
+    };
+}
 
 const MAX_ENTRIES: u64 = 100_000;
 const JSON_LIMIT: u64 = 256 << 20;
@@ -72,6 +99,20 @@ pub struct Asset<'a> {
 pub struct Package {
     /// Parsed model JSON, after extracting legacy inline assets.
     pub document: Value,
+    /// Format version declared by metadata, or 1 when absent.
+    pub version: u64,
+    /// Embedded asset bytes keyed by decimal asset id.
+    pub assets: Vec<(String, Vec<u8>)>,
+    /// Proxy preview bytes (JPEG or PNG) keyed by decimal asset id, for ids the document lists.
+    pub proxies: Vec<(String, Vec<u8>)>,
+}
+
+/// A document's JSON bytes and embedded payloads returned by [`read_raw_with_limits`].
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RawPackage {
+    /// The document member's bytes, checked to be JSON as [`read`] parses it.
+    pub document: Vec<u8>,
     /// Format version declared by metadata, or 1 when absent.
     pub version: u64,
     /// Embedded asset bytes keyed by decimal asset id.
@@ -180,7 +221,9 @@ pub fn write(
 }
 
 /// Like [`fn@write`], streaming the archive into `out`. A writer that fails (for example to cancel
-/// a long save) stops the write at the next member or buffer and the error is returned.
+/// a long save) stops the write at the next member or buffer and the error is returned. Two
+/// embedded assets with one id (the text before its first `.`, as [`read`] keys them) are [`Error::Write`] before
+/// anything is written, as [`read`] refuses such a bundle.
 #[allow(clippy::too_many_arguments)]
 pub fn write_to<W: Write + Seek>(
     out: W,
@@ -193,6 +236,10 @@ pub fn write_to<W: Write + Seek>(
     spec: Spec<'_>,
 ) -> Result<(), Error> {
     use zip::CompressionMethod::{Deflated, Stored};
+    let mut ids = HashSet::new();
+    if let Some(asset) = assets.iter().filter(|asset| !asset.data.is_empty()).find(|asset| !ids.insert(asset_key(asset.id))) {
+        return Err(Error::Write(format!("more than one embedded asset has the id {}", asset_key(asset.id))));
+    }
     let mut zip = zip::ZipWriter::new(Latch { inner: out, failed: false });
     let mut add = |name: &str, data: &[u8], method: zip::CompressionMethod| -> Result<(), Error> {
         let options = zip::write::SimpleFileOptions::default()
@@ -204,15 +251,14 @@ pub fn write_to<W: Write + Seek>(
         zip.write_all(data).map_err(|e| Error::Write(format!("{name}: {e}")))
     };
     add(spec.mimetype_entry, spec.mimetype.as_bytes(), Stored)?;
-    let metadata = serde_json::json!({"format":spec.format_name, "version":version, "generator":generator});
-    add(spec.metadata_entry, &serde_json::to_vec(&metadata).map_err(write_err)?, Deflated)?;
+    add(spec.metadata_entry, &metadata(version, generator, spec)?, Deflated)?;
     if let Some(preview) = preview {
         add(spec.preview_entry, preview, Stored)?;
     }
     add(spec.document_entry, document, Deflated)?;
     for asset in assets.iter().filter(|asset| !asset.data.is_empty()) {
         let path = format!("{}/{}.{}", spec.assets_directory, asset.id, extension(asset.mime));
-        let method = if matches!(asset.mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp") { Stored } else { Deflated };
+        let method = if stored(asset.mime) { Stored } else { Deflated };
         add(&path, asset.data, method)?;
     }
     for proxy in proxies.iter().filter(|proxy| !proxy.data.is_empty()) {
@@ -222,10 +268,72 @@ pub fn write_to<W: Write + Seek>(
     zip.finish().map(drop).map_err(write_err)
 }
 
+/// Like [`fn@write`], refusing with [`Error::Write`] a bundle that [`read_with_limits`] and
+/// [`read_raw_with_limits`] would refuse within `limits`: metadata or a document over
+/// [`ReadLimits::json_bytes`], a compressed asset over [`ReadLimits::compressed_asset_bytes`] or
+/// more members than a reader opens, before anything is compressed; and members a reader reads
+/// (the metadata, the document and every embedded asset) that together pass the archive's size
+/// plus [`ReadLimits::expansion_bytes`], once the archive is written. The preview and proxy
+/// previews are not counted, since a reader leaves out a proxy it cannot read.
+#[allow(clippy::too_many_arguments)]
+pub fn write_within(
+    document: &[u8],
+    version: u32,
+    generator: &str,
+    preview: Option<&[u8]>,
+    assets: &[Asset<'_>],
+    proxies: &[Asset<'_>],
+    spec: Spec<'_>,
+    limits: ReadLimits,
+) -> Result<Vec<u8>, Error> {
+    let size = |data: &[u8]| u64::try_from(data.len()).unwrap_or(u64::MAX);
+    let over = |name: &str, bytes: u64, max: u64| Error::Write(format!("{name} is {bytes} bytes, over the {max}-byte limit"));
+    let metadata = metadata(version, generator, spec)?;
+    for (name, data) in [(spec.metadata_entry, metadata.as_slice()), (spec.document_entry, document)] {
+        if size(data) > limits.json_bytes {
+            return Err(over(name, size(data), limits.json_bytes));
+        }
+    }
+    let embedded: Vec<&Asset<'_>> = assets.iter().filter(|asset| !asset.data.is_empty()).collect();
+    if let Some(asset) = embedded.iter().find(|asset| !stored(asset.mime) && size(asset.data) > limits.compressed_asset_bytes) {
+        return Err(over(&format!("asset {}", asset.id), size(asset.data), limits.compressed_asset_bytes));
+    }
+    let members = 3 + usize::from(preview.is_some()) + embedded.len() + proxies.iter().filter(|proxy| !proxy.data.is_empty()).count();
+    if u64::try_from(members).unwrap_or(u64::MAX) > MAX_ENTRIES {
+        return Err(Error::Write(format!("{members} members, over the {MAX_ENTRIES}-member limit")));
+    }
+    let bytes = write(document, version, generator, preview, assets, proxies, spec)?;
+    let read = embedded.iter().fold(size(&metadata).saturating_add(size(document)), |sum, asset| sum.saturating_add(size(asset.data)));
+    let max = size(&bytes).saturating_add(limits.expansion_bytes);
+    if read > max {
+        return Err(Error::Write(format!("the members a reader reads are {read} bytes, over the {max}-byte limit for this archive")));
+    }
+    Ok(bytes)
+}
+
+/// The metadata entry's JSON.
+fn metadata(version: u32, generator: &str, spec: Spec<'_>) -> Result<Vec<u8>, Error> {
+    serde_json::to_vec(&serde_json::json!({"format":spec.format_name, "version":version, "generator":generator})).map_err(write_err)
+}
+
+/// Whether an asset of type `mime` is stored as it is rather than compressed: the image formats
+/// that are compressed already.
+fn stored(mime: &str) -> bool {
+    matches!(mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp")
+}
+
+/// The asset id an entry name under the assets directory, or an [`Asset::id`], stands for: the
+/// text before its first `.`, since the entry is `<id>.<extension>`.
+fn asset_key(name: &str) -> &str {
+    name.split_once('.').map_or(name, |(id, _)| id)
+}
+
 /// Read a ZIP bundle or legacy JSON document within bounded member sizes.
 ///
 /// Members under the configured assets directory whose id does not occur in the document's
 /// `assets` object are never decompressed. Unreferenced data cannot consume the caller's memory.
+/// An archive with duplicate member names, or with two members for one listed asset id (such as
+/// `7.png` and `7.jpg`), is refused.
 pub fn read(bytes: &[u8], supported_version: u32, spec: Spec<'_>) -> Result<Package, Error> {
     read_with_limits(bytes, supported_version, spec, ReadLimits::default())
 }
@@ -235,6 +343,42 @@ pub fn read_with_limits(bytes: &[u8], supported_version: u32, spec: Spec<'_>, li
     if !bytes.starts_with(b"PK") {
         return read_legacy(bytes, spec);
     }
+    let (document, version, assets, proxies) = read_zip(bytes, supported_version, spec, limits, |document| {
+        let document: Value = serde_json::from_slice(&document).map_err(|e| Error::NotBundle(e.to_string()))?;
+        let wanted = document.get("assets").and_then(Value::as_object).into_iter().flat_map(|assets| assets.keys().cloned()).collect();
+        Ok((document, wanted))
+    })?;
+    Ok(Package { document, version, assets, proxies })
+}
+
+/// Like [`read_with_limits`], but returns the document member's bytes for the caller to parse,
+/// so a large document is never held as a [`Value`]. The bytes are checked to be JSON that
+/// [`read`] accepts (nesting limit included) without building it. A legacy JSON document is read
+/// as [`read`] reads it and serialized again.
+pub fn read_raw_with_limits(bytes: &[u8], supported_version: u32, spec: Spec<'_>, limits: ReadLimits) -> Result<RawPackage, Error> {
+    if !bytes.starts_with(b"PK") {
+        let package = read_legacy(bytes, spec)?;
+        let document = serde_json::to_vec(&package.document).map_err(|e| Error::Read(e.to_string()))?;
+        return Ok(RawPackage { document, version: package.version, assets: package.assets, proxies: package.proxies });
+    }
+    let (document, version, assets, proxies) = read_zip(bytes, supported_version, spec, limits, |document| {
+        let AssetKeys(wanted) = serde_json::from_slice(&document).map_err(|e| Error::NotBundle(e.to_string()))?;
+        Ok((document, wanted))
+    })?;
+    Ok(RawPackage { document, version, assets, proxies })
+}
+
+type Entries = Vec<(String, Vec<u8>)>;
+
+/// Read a ZIP bundle: check its version, hand the document member's bytes to `parse`, which
+/// returns the document and the asset ids it lists, and read those assets and their proxies.
+fn read_zip<D>(
+    bytes: &[u8],
+    supported_version: u32,
+    spec: Spec<'_>,
+    limits: ReadLimits,
+    parse: impl FnOnce(Vec<u8>) -> Result<(D, HashSet<String>), Error>,
+) -> Result<(D, u64, Entries, Entries), Error> {
     let source_size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     let mut archive = Archive::open(bytes, Limits { max_entries: MAX_ENTRIES, max_total_bytes: source_size.saturating_add(limits.expansion_bytes) })
         .map_err(|e| Error::NotBundle(e.to_string()))?;
@@ -254,16 +398,20 @@ pub fn read_with_limits(bytes: &[u8], supported_version: u32, spec: Spec<'_>, li
         .read(spec.document_entry, limits.json_bytes)
         .map_err(|e| Error::Read(e.to_string()))?
         .ok_or_else(|| Error::NotBundle(format!("missing {}", spec.document_entry)))?;
-    let document: Value = serde_json::from_slice(&document_bytes).map_err(|e| Error::NotBundle(e.to_string()))?;
-    let wanted: std::collections::HashSet<String> =
-        document.get("assets").and_then(Value::as_object).into_iter().flat_map(|assets| assets.keys().cloned()).collect();
+    let (document, wanted) = parse(document_bytes)?;
     let prefix = format!("{}/", spec.assets_directory);
     let mut embedded = Vec::new();
+    let mut seen = HashSet::new();
     for path in archive.names().map(|name| name.into_owned()).collect::<Vec<_>>() {
         let Some(member) = path.strip_prefix(&prefix) else { continue };
-        let Some(id) = member.split('.').next() else { continue };
+        let id = asset_key(member);
         if !wanted.contains(id) || id.parse::<u64>().is_err() {
             continue;
+        }
+        // Members with different extensions can name the same asset; which one a reader took
+        // would depend on archive order.
+        if !seen.insert(id.to_owned()) {
+            return Err(Error::NotBundle(format!("the archive has more than one member for asset {id}")));
         }
         let stored = archive.is_stored(&path).unwrap_or(false);
         let limit = if stored { source_size } else { limits.compressed_asset_bytes };
@@ -273,12 +421,118 @@ pub fn read_with_limits(bytes: &[u8], supported_version: u32, spec: Spec<'_>, li
         }
     }
     let proxies = read_proxies(&mut archive, &wanted, spec);
-    Ok(Package { document, version, assets: embedded, proxies })
+    Ok((document, version, embedded, proxies))
+}
+
+/// The keys of a document's top-level `assets` object, read without building the document. It
+/// accepts exactly the JSON a [`Value`] accepts: every value is visited through `deserialize_any`,
+/// so numbers are range-checked and serde_json's nesting limit applies. As in a [`Value`], the last
+/// of repeated keys wins, and an `assets` that is not an object lists nothing.
+struct AssetKeys(HashSet<String>);
+
+impl<'de> Deserialize<'de> for AssetKeys {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Document;
+        impl<'de> Visitor<'de> for Document {
+            type Value = HashSet<String>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON value")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut wanted = HashSet::new();
+                while let Some(IsAssets(assets)) = map.next_key()? {
+                    if assets {
+                        wanted = map.next_value::<Keys>()?.0;
+                    } else {
+                        map.next_value::<Skip>()?;
+                    }
+                }
+                Ok(wanted)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                Skip.visit_seq(seq).map(|_| HashSet::new())
+            }
+            forward_scalars!(HashSet::new());
+        }
+        deserializer.deserialize_any(Document).map(AssetKeys)
+    }
+}
+
+/// The keys of an object; any other value lists none.
+struct Keys(HashSet<String>);
+
+impl<'de> Deserialize<'de> for Keys {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Object;
+        impl<'de> Visitor<'de> for Object {
+            type Value = HashSet<String>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON value")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut keys = HashSet::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    map.next_value::<Skip>()?;
+                    keys.insert(key);
+                }
+                Ok(keys)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                Skip.visit_seq(seq).map(|_| HashSet::new())
+            }
+            forward_scalars!(HashSet::new());
+        }
+        deserializer.deserialize_any(Object).map(Keys)
+    }
+}
+
+/// Whether an object key is `assets`.
+struct IsAssets(bool);
+
+impl<'de> Deserialize<'de> for IsAssets {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Key;
+        impl Visitor<'_> for Key {
+            type Value = bool;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a key")
+            }
+            fn visit_str<E: serde::de::Error>(self, key: &str) -> Result<bool, E> {
+                Ok(key == "assets")
+            }
+        }
+        deserializer.deserialize_str(Key).map(IsAssets)
+    }
+}
+
+/// Any JSON value, checked as a [`Value`] would check it and then dropped.
+struct Skip;
+
+impl<'de> Deserialize<'de> for Skip {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(Skip)
+    }
+}
+
+impl<'de> Visitor<'de> for Skip {
+    type Value = Skip;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a JSON value")
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Skip, A::Error> {
+        while map.next_entry::<Skip, Skip>()?.is_some() {}
+        Ok(Skip)
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Skip, A::Error> {
+        while seq.next_element::<Skip>()?.is_some() {}
+        Ok(Skip)
+    }
+    forward_scalars!(Skip);
 }
 
 /// Proxy previews for known asset ids. Only `<proxies>/<id>.jpg|png` is accepted; entries over
 /// [`PROXY_LIMIT`] or that fail to read are skipped.
-fn read_proxies(archive: &mut Archive<'_>, wanted: &std::collections::HashSet<String>, spec: Spec<'_>) -> Vec<(String, Vec<u8>)> {
+fn read_proxies(archive: &mut Archive<'_>, wanted: &HashSet<String>, spec: Spec<'_>) -> Vec<(String, Vec<u8>)> {
     let prefix = format!("{}/", spec.proxies_directory);
     let mut proxies = Vec::new();
     for path in archive.names().map(|name| name.into_owned()).collect::<Vec<_>>() {
@@ -498,6 +752,68 @@ mod tests {
     fn refuses_newer_versions() {
         let bytes = write(b"{}", 9, "future", None, &[], &[], SPEC).unwrap();
         assert_eq!(read(&bytes, 4, SPEC), Err(Error::TooNew(9)));
+    }
+
+    #[test]
+    fn raw_reads_accept_the_json_and_read_the_assets_that_parsed_reads_do() {
+        let deep = format!(r#"{{"x":{}{}}}"#, "[".repeat(200), "]".repeat(200));
+        let documents: [&[u8]; 8] = [
+            br#"{"assets":{"7":{}},"other":[1,-2,3.5,"s",null,true,{"assets":{"8":{}}}]}"#,
+            br#"{"assets":{"8":{}},"assets":{"7":{}}}"#,
+            br#"{"assets":[7]}"#,
+            br#"[{"assets":{"7":{}}}]"#,
+            br#"{"assets":{"7":{}},"n":1e400}"#,
+            br#"{"assets":{"7":{}}"#,
+            br#"{"assets":{"7":{}}} x"#,
+            deep.as_bytes(),
+        ];
+        let assets = [Asset { id: "7", mime: "image/png", data: &[1] }, Asset { id: "8", mime: "image/png", data: &[2] }];
+        for (i, document) in documents.into_iter().enumerate() {
+            let bytes = write(document, 1, "test", None, &assets, &[], SPEC).unwrap();
+            let parsed = read(&bytes, 1, SPEC);
+            let raw = read_raw_with_limits(&bytes, 1, SPEC, ReadLimits::default());
+            assert_eq!(parsed.is_ok(), raw.is_ok(), "case {i}: {parsed:?} {raw:?}");
+            if let (Ok(parsed), Ok(raw)) = (parsed, raw) {
+                assert_eq!((parsed.assets, raw.document.as_slice()), (raw.assets, document), "case {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn refuses_two_members_for_one_asset() {
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let entries: [(&str, &[u8]); 5] = [
+            (SPEC.mimetype_entry, SPEC.mimetype.as_bytes()),
+            (SPEC.metadata_entry, br#"{"version":4}"#),
+            (SPEC.document_entry, br#"{"assets":{"7":{}}}"#),
+            ("assets/7.png", &[1]),
+            ("assets/7.jpg", &[2]),
+        ];
+        for (name, data) in entries {
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(data).unwrap();
+        }
+        let bytes = zip.finish().unwrap().into_inner();
+        assert!(matches!(read(&bytes, 4, SPEC), Err(Error::NotBundle(_))));
+        assert!(matches!(read_raw_with_limits(&bytes, 4, SPEC, ReadLimits::default()), Err(Error::NotBundle(_))));
+    }
+
+    #[test]
+    fn refuses_to_write_two_assets_with_one_id_and_writes_nothing() {
+        let assets = [
+            Asset { id: "7", mime: "image/png", data: &[1] },
+            Asset { id: "8", mime: "image/png", data: &[] },
+            Asset { id: "8", mime: "image/png", data: &[3] },
+            Asset { id: "7", mime: "image/jpeg", data: &[2] },
+        ];
+        let mut out = Cursor::new(Vec::new());
+        assert!(matches!(write_to(&mut out, br#"{"assets":{"7":{}}}"#, 4, "test", None, &assets, &[], SPEC), Err(Error::Write(_))));
+        assert!(out.get_ref().is_empty());
+        // "7.1" is written as the member `7.1.png`, which a reader takes for asset 7.
+        let dotted = [Asset { id: "7", mime: "image/png", data: &[1] }, Asset { id: "7.1", mime: "image/png", data: &[2] }];
+        assert!(matches!(write(br#"{"assets":{"7":{}}}"#, 4, "test", None, &dotted, &[], SPEC), Err(Error::Write(_))));
+        let without_the_duplicate = write(br#"{"assets":{"7":{},"8":{}}}"#, 4, "test", None, &assets[..3], &[], SPEC).unwrap();
+        assert_eq!(read(&without_the_duplicate, 4, SPEC).unwrap().assets.len(), 2, "an empty asset doesn't take its id");
     }
 
     #[test]

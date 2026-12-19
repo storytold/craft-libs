@@ -1,9 +1,36 @@
-//! A path row keeps its Browse button whole: the text field takes only the room the button leaves.
+//! A path row keeps its Browse button whole: the text field takes only the room the button leaves. A picked-only path
+//! browses on a click and takes no typing.
 
 use craft_ui::contract::Bind;
-use craft_ui::patterns::form_dialogs::PathRow;
+use craft_ui::patterns::form_dialogs::{PathEntry, PathRow};
 use craft_ui::testing::{Fixture, trial};
-use egui::vec2;
+use egui::{Key, Modifiers, vec2};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+/// The path a picked-only row opens with.
+const OUTPUT: &str = "/exports/brick";
+
+/// Guards a picked-only path turning back into a typed one, or its field press doing nothing: a click on the field
+/// asks to browse, as production's output folder did, and typing leaves the path alone.
+#[trial]
+fn a_picked_only_path_browses_on_a_click_and_takes_no_typing() {
+    let path = Rc::new(RefCell::new(OUTPUT.to_owned()));
+    let browsed = Rc::new(Cell::new(false));
+    let (kept, asked) = (path.clone(), browsed.clone());
+    let mut fixture = Fixture::new(move |ui| {
+        let mut current = kept.borrow().clone();
+        let shown = PathRow::new("Output directory", Bind::bound(&mut current)).entry(PathEntry::Picked).show(ui);
+        *kept.borrow_mut() = current;
+        asked.set(asked.get() || shown.browse);
+    });
+    fixture.room(vec2(360.0, 120.0)).settle();
+    let field = fixture.by_label("Output directory").expect("the path field");
+    fixture.click(&field).settle();
+    assert!(browsed.get(), "a click on the path asks to browse");
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("typed").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(*path.borrow(), OUTPUT, "typing leaves a picked-only path alone");
+}
 
 /// The row alone in a column `width` wide, over a long path.
 fn row_in(width: f32) -> Fixture {
