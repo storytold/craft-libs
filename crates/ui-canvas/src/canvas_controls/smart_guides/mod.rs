@@ -326,7 +326,8 @@ pub(crate) fn paint_measures(
                 painter.painter.extend(arrowheads(&line, a, b, heads, style.end_head, ppp));
             } else if along != Vec2::ZERO {
                 let (tip_a, tip_b) = gap_arrow_tips(a, b, ppp);
-                painter.painter.extend(arrowheads(&line, tip_a, tip_b, [true; 2], style.head * std::f32::consts::FRAC_1_SQRT_2, ppp));
+                let reach = (style.head * std::f32::consts::FRAC_1_SQRT_2).min((tip_b - tip_a).length() / 2.0);
+                painter.painter.extend(arrowheads(&line, tip_a, tip_b, [true; 2], reach, ppp));
             }
             let text = measure.text(&rulers, numbers);
             let run = TextRun::spans(vec![Span::new(text.as_str()).tabular()]).role(TypeRole::Caption).size_scale(style.text_scale).color(ink);
@@ -348,6 +349,7 @@ const GAP_LABEL_HEIGHT: f32 = 19.0;
 /// Where the tips of an equal gap's arrowheads go for a gap from `a` to `b`: half a physical pixel inside each end, so
 /// the tips and the stroke's corners stay on the gap's own rows or columns and no arrow pixel lands on the objects. A gap
 /// shorter than a pixel gets less, a quarter of its length at most, so the tips stay apart and keep the gap's direction.
+/// The caller caps the heads' reach at half the distance between the tips, so the legs end inside the gap too.
 fn gap_arrow_tips(a: Pos2, b: Pos2, ppp: f32) -> (Pos2, Pos2) {
     let along = (b - a).normalized();
     let inset = (0.5 / ppp.max(f32::EPSILON)).min((b - a).length() / 4.0);
