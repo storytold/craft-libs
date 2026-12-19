@@ -2,7 +2,9 @@
 
 use super::panel::{FRAME_POINTS_PER_SECOND, MARK_IN_FRAME, MARK_OUT_FRAME, SLACK, fills_from};
 use craft_behavior::{EditEvent, MotionMode};
-use craft_timeline::ui::{DragEvent, RulerLook, TimelineRuler, TimelineView, WaveData, WaveGrip, WaveInk, WaveStroke, WaveTool, WaveformStrip};
+use craft_timeline::ui::{
+    DragEvent, RegionLook, RulerLook, TimelineRuler, TimelineView, WaveData, WaveGrip, WaveInk, WaveRegion, WaveStroke, WaveTool, WaveformStrip,
+};
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeRange, TimeView};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::runtime::drag::{self, DragPreview};
@@ -122,15 +124,28 @@ fn an_accent_waveform_paints_its_columns_in_another_ink_than_the_data_waveform()
 /// A selection over the middle of the waveform must leave its samples visible.
 #[trial]
 fn the_selection_tints_the_waveform_without_covering_it() {
+    assert_translucent_overlay(false);
+}
+
+#[trial]
+fn a_loop_band_leaves_the_waveform_visible_under_it() {
+    assert_translucent_overlay(true);
+}
+
+fn assert_translucent_overlay(band: bool) {
     let peaks = [(-0.8_f32, 0.8_f32); 40];
     let mut view = TimeView::new(Tick::ZERO, 20.0);
     let mut fixture = Fixture::new(move |ui| {
         TimelineView::new("Time", Bind::bound(&mut view), TimeFormat::timecode(FrameRate::FPS_30), Tick::from_seconds_f64(40.0)).strip().show(
             ui,
             |ui, _| {
-                WaveformStrip::new("Waveform", WaveData::buckets(&peaks, 1.0, Tick::ZERO))
-                    .selection(TimeRange::from_bounds(Tick::from_seconds_f64(5.0), Tick::from_seconds_f64(25.0)))
-                    .show(ui)
+                let range = TimeRange::from_bounds(Tick::from_seconds_f64(5.0), Tick::from_seconds_f64(25.0));
+                let strip = WaveformStrip::new("Waveform", WaveData::buckets(&peaks, 1.0, Tick::ZERO));
+                if band {
+                    strip.regions(&[WaveRegion::new(range, RegionLook::Band).caption("Loop")]).show(ui)
+                } else {
+                    strip.selection(range).show(ui)
+                }
             },
         );
     });
@@ -144,8 +159,8 @@ fn the_selection_tints_the_waveform_without_covering_it() {
             Shape::Rect(r) if r.rect.contains(wave.center()) && r.rect.width() > wave.width() / 2.0 && r.rect.width() < wave.width() => Some(r.fill),
             _ => None,
         })
-        .expect("the selected part of the waveform is shaded");
-    assert!(wash.a() > 0 && wash.a() < u8::MAX, "the selection must be translucent: {wash:?}");
+        .expect("part of the waveform is shaded");
+    assert!(wash.a() > 0 && wash.a() < u8::MAX, "the shading must be translucent: {wash:?}");
 }
 
 /// The horizontal segments `shapes` paint, as their x range and y.

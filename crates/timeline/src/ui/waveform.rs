@@ -736,7 +736,8 @@ impl<'a> WaveformStrip<'a> {
             let Some(span) = time_span(axis, rect, region.range.start, region.range.end()) else { continue };
             match region.look {
                 RegionLook::Band => {
-                    draw.fill(&PaintShape::Rect(span, CornerRadius::ZERO), cx.style.shade);
+                    // A loop may cover the entire strip. Keep the samples visible beneath its tint.
+                    draw.faded(Opacity::TINT, |draw| draw.fill(&PaintShape::Rect(span, CornerRadius::ZERO), cx.style.shade));
                     if let Some(caption) = &region.caption {
                         let text = cx.env.resolve(caption);
                         let run = TextRun::new(text.as_str()).role(cx.style.text.role).color(cx.style.ink);
