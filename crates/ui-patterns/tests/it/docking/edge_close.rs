@@ -245,6 +245,36 @@ fn a_hidden_panel_that_does_not_collapse_keeps_the_column_from_offering_to_colla
     assert!(!dock.open() && !dock.iconic(), "letting go closes the shown panel, as the hint said");
 }
 
+/// The host changes what the edge does as the pointer lets go: a column whose hint said it collapses to icons does not
+/// close instead, as letting go does nothing the hint did not say.
+#[trial]
+fn letting_go_does_only_what_the_hint_said() {
+    let mut dock = Dock::new(true, true);
+    let to = dock.hold_at_width(LEAST - WELL_PAST);
+    dock.fixture.idle(1);
+    assert!(dock.fixture.by_label(COLLAPSE_HINT).is_some(), "held well past, the column is about to collapse");
+    dock.set_rights(true, false);
+    dock.fixture.release_at(to).settle();
+    assert!(dock.kept_open(), "its panel neither closes nor collapses: {:?}", dock.column());
+}
+
+/// The host changes what the edge does while it is held well past: the column shows and announces the new hint, and
+/// letting go then does what it says.
+#[trial]
+fn a_held_column_announces_what_its_edge_does_when_the_host_changes_it() {
+    let mut dock = Dock::new(true, true);
+    let to = dock.hold_at_width(LEAST - WELL_PAST);
+    dock.fixture.idle(1);
+    assert!(dock.fixture.by_label(COLLAPSE_HINT).is_some(), "held well past, the column is about to collapse");
+    let _ = take_output(dock.fixture.ctx());
+    dock.set_rights(true, false);
+    dock.fixture.idle(1);
+    assert!(dock.faded(), "it shows the hint to close");
+    assert!(take_output(dock.fixture.ctx()).announcements.iter().any(|said| said == HINT), "the new hint is announced");
+    dock.fixture.release_at(to).settle();
+    assert!(!dock.open(), "letting go closes the panel, as the hint now says");
+}
+
 /// A drag a little past the least width, as one to the narrowest the column goes, never makes it about to close.
 #[trial]
 fn a_small_overshoot_keeps_the_column_open() {

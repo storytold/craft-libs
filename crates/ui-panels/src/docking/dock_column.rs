@@ -70,9 +70,10 @@ pub enum EdgeSnap {
     Collapse,
 }
 
-/// Whether the column is about to close, kept between passes while its inner edge is held well past its least width.
+/// What the column is about to do, as its hint announced it, kept between passes while its inner edge is held well past
+/// its least width.
 #[derive(Clone, Copy, Debug, Default)]
-struct AboutToClose(bool);
+struct AboutToClose(Option<EdgeSnap>);
 
 /// Where a column's bar is. A dock column and a floating window are both one column; the window's title row is the
 /// bar of the column it holds.
@@ -177,8 +178,8 @@ pub struct DockColumnOutput<P> {
     /// The width the user gave the column on its inner edge this pass.
     pub width: Option<f32>,
     /// The column's inner edge was let go well past the column's least width, or clicked, this pass: the host closes
-    /// the column's panels, or collapses it to icons, as the column's [`EdgeSnap`] says. Never set with
-    /// [`EdgeSnap::Off`].
+    /// the column's panels, or collapses it to icons, as the column's [`EdgeSnap`] says. A release is reported only
+    /// while the [`EdgeSnap`] is the one the hint announced. Never set with [`EdgeSnap::Off`].
     pub closed_by_edge: bool,
     /// The dividers drawn this pass: between each two open groups and on the inner edge, each with the rect of its
     /// handle and the id of the handle's accessibility node.
@@ -413,7 +414,10 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
     /// pass, and whether a release or a click closes it. A press that ended without a release, or no press, leaves it
     /// open.
     fn snap_edge(&mut self, cx: &mut Cx<'_, Self>, rect: Rect, edge: &Divider) {
-        let was = cx.memory::<AboutToClose>().0;
+        let announced = cx.memory::<AboutToClose>().0;
+        // Only what the hint announced is armed: where the host changed what the edge does, the column is armed afresh
+        // and announces it again, and a release before that closes nothing.
+        let was = announced == Some(self.edge_snap);
         self.about_to_close = match divider::pointer(cx, EDGE, 0, edge) {
             Some(Drag::Start(coord) | Drag::To(coord)) => self.drag_edge(rect, edge, coord, was),
             Some(Drag::Release) => {
@@ -428,8 +432,9 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
         if matches!(cx.part_activated(EDGE.at(0)), Some(FireSource::Pointer | FireSource::Access)) {
             self.closed_by_edge = true;
         }
-        if self.about_to_close != was {
-            cx.memory::<AboutToClose>().0 = self.about_to_close;
+        let now = self.about_to_close.then_some(self.edge_snap);
+        if now != announced {
+            cx.memory::<AboutToClose>().0 = now;
             // The hint's card is measured in the parts of the next pass.
             crate::runtime::frame::request_repaint(&cx.core.ctx);
             if self.about_to_close {
@@ -677,7 +682,7 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
                 let _ = divider::declare(cx, rect, EDGE, 0, &edge).sense(sense);
             }
             // The hint's card, while the edge holds the column about to close.
-            self.hint = (self.edge_snap != EdgeSnap::Off && cx.recall::<AboutToClose>().0).then(|| {
+            self.hint = (self.edge_snap != EdgeSnap::Off && cx.recall::<AboutToClose>().0.is_some()).then(|| {
                 let room = (rect.width() - 2.0 * cx.style.hint_inset).max(0.0);
                 let size = cx.child("hint", &mut Self::hint_card(self.hint_text(&cx.words::<DockWords>())), Proposal::Width(room));
                 Rect::from_center_size(rect.center(), size)
@@ -721,8 +726,8 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
                 self.snap_edge(cx, rect, &edge);
             } else {
                 // A column whose edge does not snap is not about to close, nor is it when its edge snaps again.
-                if cx.recall::<AboutToClose>().0 {
-                    cx.memory::<AboutToClose>().0 = false;
+                if cx.recall::<AboutToClose>().0.is_some() {
+                    cx.memory::<AboutToClose>().0 = None;
                 }
                 if let Some(coord) = divider::pointer(cx, EDGE, 0, &edge).and_then(Drag::coord) {
                     self.move_edge(rect, &edge, coord);
