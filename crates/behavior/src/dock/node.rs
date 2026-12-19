@@ -1,5 +1,13 @@
 //! The docked tree, its leaves and the floating windows.
 
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
 use emath::Rect;
 
 use crate::{flow::Axis, placement::Placement};
@@ -71,7 +79,7 @@ pub struct StackEntry<P> {
 /// newer feature. Every window writes its `id`; a window read without one, or with one an earlier window took, gets an
 /// id above every saved one.
 ///
-/// Equality ignores `id`: two windows with the same contents and place are the same layout.
+/// Equality ignores the native placement revision and `id`: two windows with the same contents and place are the same layout.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct Floating<P> {
@@ -83,17 +91,77 @@ pub struct Floating<P> {
     /// The window's groups, top to bottom, and its collapsed state. Its `width` is unused: the window's width is
     /// `rect`'s.
     pub column: Column<P>,
-    /// The window's expanded area in logical points, in the application's viewport. Saved as
-    /// `[x, y, width, height]`.
+    /// The window's expanded area in logical points: in the application's viewport, or, for a dock that keeps its
+    /// windows in the app window (`DockConfig::native_windows` off), from its float area's top-left corner, so one
+    /// layout shows alike in areas at different places. Saved as `[x, y, width, height]`.
     pub rect: Rect,
     /// Where the window is on the desktop while it is in its own OS window: the record app windows keep too, placed
     /// with [`place`](crate::placement::place).
     pub native: Option<Placement>,
+    /// Successful native placement actions, including a same-frame restore. Not saved or compared as layout.
+    pub(super) native_revision: u64,
+    /// Identity of this placement across clones, with the outstanding report from it.
+    pub(super) native_source: NativeSource,
     /// The edge of the float area, in reading order, the window keeps to, as the area decided it from where the strip
     /// of the collapsed column was dropped ([`Action::MoveFloating`](super::Action::MoveFloating),
     /// [`Target::Float`](super::Target::Float)): the collapsed column shows against that edge of `rect`. `None`: the edge nearer `rect`, which the area takes. Collapsing
     /// the column clears it, so the strip hangs from the edge the expanded window showed.
     pub edge: Option<DockEdge>,
+}
+
+/// The identity of a native placement and the receipt for a report based on it.
+#[derive(Clone, Debug, Default)]
+#[doc(hidden)]
+pub struct NativeSource {
+    id: u64,
+    receipts: Arc<Mutex<Receipts>>,
+}
+
+/// Outstanding receipts by window ID and the dock area that sent the report.
+type Receipts = HashMap<(u64, u64), Weak<AtomicBool>>;
+
+impl NativeSource {
+    /// Whether both values identify the same placement in the same workspace history.
+    pub fn same_as(&self, other: &Self) -> bool {
+        self.id == other.id && Arc::ptr_eq(&self.receipts, &other.receipts)
+    }
+
+    /// Starts watching for the host to supersede this placement, for a report from the dock area `dock`. Repeated
+    /// reports from one dock area share the receipt until accepted. Each dock area has its own receipt.
+    pub fn watch(&self, dock: u64) -> NativeReceipt {
+        let mut receipts = self.receipts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(accepted) = receipts.get(&(self.id, dock)).and_then(Weak::upgrade) {
+            return NativeReceipt(accepted);
+        }
+        receipts.retain(|_, receipt| receipt.strong_count() > 0);
+        let accepted = Arc::new(AtomicBool::new(false));
+        receipts.insert((self.id, dock), Arc::downgrade(&accepted));
+        NativeReceipt(accepted)
+    }
+
+    /// Accepts the outstanding reports on this placement from the dock area `dock`, or from every dock area for `None`.
+    pub(super) fn supersede(&self, dock: Option<u64>) {
+        let mut receipts = self.receipts.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        receipts.retain(|&(id, from), receipt| {
+            let superseded = id == self.id && dock.is_none_or(|dock| dock == from);
+            if superseded && let Some(accepted) = receipt.upgrade() {
+                accepted.store(true, Ordering::Relaxed);
+            }
+            !superseded
+        });
+    }
+}
+
+/// A receipt for a native placement report.
+#[derive(Clone, Debug)]
+#[doc(hidden)]
+pub struct NativeReceipt(Arc<AtomicBool>);
+
+impl NativeReceipt {
+    /// Whether the observed source placement was superseded by a workspace edit.
+    pub fn accepted(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
 }
 
 impl<P: PartialEq> PartialEq for Floating<P> {
@@ -131,7 +199,19 @@ impl<P> Floating<P> {
     /// from [`Layout::fresh_window_id`](super::Layout::fresh_window_id). The same id is the same window, and the same
     /// OS window, on every frame.
     pub fn new(id: u64, column: Column<P>, rect: Rect) -> Self {
-        Self { id, column, rect, native: None, edge: None }
+        Self { id, column, rect, native: None, native_revision: 0, native_source: NativeSource::default(), edge: None }
+    }
+
+    /// The revision of native placement actions applied to this window. Direct edits to [`Self::native`] do not
+    /// advance it. It is transient and does not affect layout equality or serialization.
+    pub fn native_revision(&self) -> u64 {
+        self.native_revision
+    }
+
+    /// Identifies this window's placement across workspace clones. A clone with another window ID has its own receipt.
+    #[doc(hidden)]
+    pub fn native_source(&self) -> NativeSource {
+        NativeSource { id: self.id, ..self.native_source.clone() }
     }
 
     /// The window `id` with one group.
@@ -356,7 +436,10 @@ pub(super) mod floating_serde {
             }
             let native = native.and_then(|native| native.repaired());
             let mut id = id;
-            Ok(columns.into_iter().map(|(column, rect)| (id.take(), Floating { id: 0, column, rect, native: native.clone(), edge })).collect())
+            Ok(columns
+                .into_iter()
+                .map(|(column, rect)| (id.take(), Floating { native: native.clone(), edge, ..Floating::new(0, column, rect) }))
+                .collect())
         }
     }
 

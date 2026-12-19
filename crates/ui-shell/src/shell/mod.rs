@@ -1,10 +1,15 @@
-//! `AppShell` and its presets, `TitleBar`, captions, `ToastHost`, `app::run` and the `embed` hooks.
+//! `AppShell` and its presets, `TitleBar`, captions, `ToastHost`, `app::run`, the `embed` hooks and `SuiteFollow`.
 
 #[cfg(feature = "app")]
 pub mod app;
 pub mod embed;
 pub mod title_bar;
 mod words;
+
+// Following the suite's appearance selection.
+mod suite;
+
+pub use suite::{Follows, SuiteFollow};
 
 // The caption record: the exclusive window parts a title bar registers.
 mod captions;

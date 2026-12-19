@@ -29,6 +29,7 @@ pub fn char_props(f: &Fmt) -> CharProps {
         size: f.size.filter(|s| s.is_finite() && *s >= 1.0 && *s <= 1638.0),
         font: if f.code { Some(MONO_FONT.to_string()) } else { f.font.as_deref().filter(|s| !s.is_empty()).map(str::to_string) },
         shading: f.background,
+        highlight: f.highlight,
         ..Default::default()
     }
     .with_extra(f)
@@ -194,8 +195,9 @@ fn para_props(p: &Para, list_num: Option<u32>) -> ParaProps {
         (out.drop_cap, out.drop_cap_distance) =
             (x.drop_cap.map(|l| l.min(10)), x.drop_cap_distance.filter(|d| d.is_finite()).map(|d| d.clamp(0.0, 1584.0)));
     }
-    if let Some(bg) = p.extra.as_ref().and_then(|x| x.shading) {
-        out.shading = Some(bg);
+    if let Some(extra) = &p.extra {
+        out.shading = extra.shading;
+        out.shading_auto = extra.shading_auto && extra.shading.is_none();
     }
     if let Some(x) = &p.extra {
         out.keep_lines = x.keep_lines.or(out.keep_lines);

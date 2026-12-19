@@ -30,7 +30,7 @@ use egui::Pos2;
 ///   other boards, the canvas centre), and the tool hands the host the lines the overlay reported for a board it moves
 ///   ([`overlay_snapped`](Self::overlay_snapped)). The host draws them with View > Show > Smart Guides on.
 ///
-/// Paint: the drag preview, a medium accent line.
+/// Paint: the drag preview, a medium line in the canvas line colour (`overlay.line`).
 #[derive(Debug, Default)]
 pub struct ArtboardTool {
     items: Vec<ArtboardItem>,
@@ -278,7 +278,7 @@ impl CanvasTool for ArtboardTool {
         let rect = if drag.run.is_some() { drawn_rect(drag.start, drag.at) } else { Rect::from_points(drag.start, drag.at) };
         if pointer_moved(drag) {
             let quad = space.view.quad(rect.abs()).to_vec();
-            draw.stroke(&PaintShape::Polygon(quad), StrokeWidth::Medium, style.color(style.tokens.color.accent.solid));
+            draw.stroke(&PaintShape::Polygon(quad), StrokeWidth::Medium, style.color(style.tokens.color.overlay.line));
         }
     }
 
