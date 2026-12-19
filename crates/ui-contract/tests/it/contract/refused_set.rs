@@ -39,6 +39,8 @@ enum Op {
     Commit,
     Cancel,
     CancelWithoutRestore,
+    /// Writes the binding directly, past the component's events; only a [`Setter`] runs it.
+    Write(u8),
 }
 
 /// Queues `ops` on `cx`, in order.
@@ -51,6 +53,7 @@ fn apply_ops(cx: &mut impl Edit<Value = u8>, ops: &[Op]) {
             Op::Commit => cx.commit(),
             Op::Cancel => cx.cancel(CancelReason::Escape),
             Op::CancelWithoutRestore => cx.cancel(CancelReason::HostChanged),
+            Op::Write(_) => panic!("only a `Setter` writes its binding directly"),
         }
     }
 }
@@ -82,7 +85,13 @@ impl Component for Setter<'_> {
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         self.began.set(cx.gesture_before());
-        apply_ops(cx, self.ops);
+        for op in self.ops {
+            if let Op::Write(to) = *op {
+                self.value.reborrow().write(cx, &EditEvent::set(Mixed::Mixed, to, "Write".into(), None));
+            } else {
+                apply_ops(cx, &[*op]);
+            }
+        }
     }
 
     fn paint(&mut self, _: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -457,6 +466,16 @@ fn a_gesture_canceled_back_to_an_empty_kept_value_leaves_nothing_stored() {
             assert_eq!(pass(&mut restarted, bind, &[]).painted, Some(None), "a new context over the same host reads no value");
         }
     }
+}
+
+/// A refused `set` on an empty kept value empties no slot: a value the component wrote to its binding directly in the same
+/// pass stays.
+#[trial]
+fn a_refused_set_keeps_a_value_written_directly_to_an_empty_kept_binding() {
+    let mut frames = Frames::new();
+    pass(&mut frames, Bind::kept, &[Op::Write(5), Op::Set(REFUSED)]);
+    let next = pass(&mut frames, Bind::kept, &[]);
+    assert_eq!(next.painted, Some(Some(5)), "the next pass reads the written value");
 }
 
 /// Another component that reads the saved value earlier in the pass shows it empty in the frame a cancel empties it. Edits

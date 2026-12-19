@@ -515,8 +515,8 @@ pub struct Cx<'a, C: Component> {
     pub(crate) applied: usize,
     /// The binding's check of the shown value or the refusal of a one-shot change.
     pub(crate) validity: Validity<ValueOf<C>>,
-    /// The value the last refused `Set` of this pass left shown; none once a later `Set`, or a `Commit` that changed the
-    /// value, landed.
+    /// The value under the last refused `Set` of this pass: the one the last `Set`, `Commit` or `Cancel` left, else the one
+    /// shown. None once a later `Set`, or a `Commit` that changed the value, landed.
     pub(crate) refused_set: Option<Mixed<ValueOf<C>>>,
     /// The shown value and mixed flag before the first edit queued since the last apply step.
     pub(crate) shown_before_edits: Option<(Option<Arc<ValueOf<C>>>, bool)>,

@@ -101,7 +101,7 @@ fn apply_binding<V: Value>(
     // a commit that changes nothing replace no refused `Set`; `refused_set` carries the refusal to the pass's other apply.
     let mut refusal = None;
     // The value the last `Set`, `Commit` or `Cancel` of this apply left, whatever was proposed since.
-    let mut settled = None;
+    let mut settled: Option<Mixed<V>> = None;
     let mut at = from;
     while at < state.events.len() {
         rebase(&mut state.events[at], effective.as_ref(), &mut begun);
@@ -119,7 +119,8 @@ fn apply_binding<V: Value>(
                 if let EditEvent::Set { before, .. } = state.events.remove(at) {
                     dropped_set = true;
                     refusal = Some(validity);
-                    *state.refused_set = Some(effective.get_or_insert(before).clone());
+                    let shown = &*effective.get_or_insert(before);
+                    *state.refused_set = Some(settled.as_ref().unwrap_or(shown).clone());
                 }
                 *state.applied = state.events.len();
                 continue;
@@ -149,7 +150,7 @@ fn apply_binding<V: Value>(
         if let Some(value) = event.landed() {
             landing = Some(value.clone());
             effective = Some(Mixed::Same(value.clone()));
-            if replaces_refusal(event, state.refused_set.as_ref(), settled.as_ref()) {
+            if replaces_refusal(event, state.refused_set.as_ref()) {
                 refusal = None;
                 *state.refused_set = None;
             }
@@ -214,8 +215,8 @@ fn apply_binding<V: Value>(
         }
         *state.shown = Some(Arc::new(value));
         *state.mixed = false;
-    } else if bind.is_kept() && matches!(effective, Some(Mixed::Mixed)) {
-        // The edits leave the kept value empty, and its slot may still hold a proposal an earlier pass stored.
+    } else if bind.is_kept() && matches!(settled, Some(Mixed::Mixed)) {
+        // A cancel left the kept value empty, and its slot may still hold a proposal an earlier pass stored.
         written |= bind.clear_kept(&mut *core.memory, core.id);
     }
     if let (Some(refusal), Some(before)) = (refusal, effective) {
@@ -239,16 +240,12 @@ fn apply_binding<V: Value>(
     ValueEdit { key, given, written, shown }
 }
 
-/// Whether the landed `event` replaces the refusal of a `Set` that left `refused_over` shown: an accepted `Set` does, and
-/// a `Commit` does unless its gesture began and ended at `refused_over` and the last edit that settled in the apply, if
-/// any, left that value too.
-fn replaces_refusal<V: Value>(event: &EditEvent<V>, refused_over: Option<&Mixed<V>>, settled: Option<&Mixed<V>>) -> bool {
+/// Whether the landed `event` replaces the refusal of a `Set` over the value `refused_over`: an accepted `Set` does, and a
+/// `Commit` does unless its gesture began and ended at that value.
+fn replaces_refusal<V: Value>(event: &EditEvent<V>, refused_over: Option<&Mixed<V>>) -> bool {
     match event {
         EditEvent::Set { .. } => true,
-        EditEvent::Commit { before, after, .. } => {
-            let ended_at_start = matches!(before, Mixed::Same(before) if before == after);
-            !ended_at_start || refused_over != Some(before) || settled.is_some_and(|settled| settled != before)
-        }
+        EditEvent::Commit { before, after, .. } => refused_over != Some(before) || !matches!(before, Mixed::Same(before) if before == after),
         _ => false,
     }
 }
