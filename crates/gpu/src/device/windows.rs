@@ -1,7 +1,7 @@
 //! Windows: the backends to initialize and the DirectX 12 shader compiler, applied before wgpu can initialize any
 //! driver.
 
-use egui_wgpu::wgpu::{Backends, DeviceType, Dx12Compiler};
+use egui_wgpu::wgpu::{Backends, DeviceType, Dx12Compiler, PowerPreference};
 
 /// What the start-up probe learned about one DirectX 12 adapter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,13 +73,58 @@ pub(crate) fn configure_compiler(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
     setup.instance_descriptor.backend_options.dx12.shader_compiler = compiler;
 }
 
-/// Sets the DirectX 12 shader compiler ([`dx12_compiler`]) and the backends ([`choose_backends`]) on `setup`.
+/// Parses a Windows `HKCU\Software\Microsoft\DirectX\UserGpuPreferences` value
+/// (e.g. `"GpuPreference=2;"` or `"SwapEffectUpgradeEnable=1;GpuPreference=1;"`):
+/// - `1` (Power saving) -> `Some(PowerPreference::LowPower)`
+/// - `2` (High performance) -> `Some(PowerPreference::HighPerformance)`
+/// - `0` (Let Windows decide) or absent/unknown -> `None`
+pub(crate) fn parse_user_gpu_preference(value: &str) -> Option<PowerPreference> {
+    for part in value.split(';') {
+        if let Some((key, val)) = part.trim().split_once('=')
+            && key.trim().eq_ignore_ascii_case("GpuPreference")
+        {
+            return match val.trim() {
+                "1" => Some(PowerPreference::LowPower),
+                "2" => Some(PowerPreference::HighPerformance),
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
+/// Reads the per-app Windows Graphics Settings preference for the current executable from
+/// `HKCU\Software\Microsoft\DirectX\UserGpuPreferences`.
+#[cfg(windows)]
+fn read_user_gpu_preference() -> Option<PowerPreference> {
+    let exe = std::env::current_exe().ok()?;
+    let exe_str = exe.to_str()?;
+    let key = windows_registry::CURRENT_USER.open(r"Software\Microsoft\DirectX\UserGpuPreferences").ok()?;
+    let value = key.get_string(exe_str).ok()?;
+    parse_user_gpu_preference(&value)
+}
+
+/// The power preference on Windows:
+/// 1. `WGPU_POWER_PREF` when explicitly set;
+/// 2. Windows per-app Graphics Settings (`UserGpuPreferences`: Power saving / High performance);
+/// 3. `PowerPreference::None` (`DXGI_GPU_PREFERENCE_UNSPECIFIED`), which selects the adapter
+///    driving the primary desktop display first (integrated GPU on hybrid laptops, discrete GPU on
+///    desktops whose monitor is connected to the discrete card).
+pub(crate) fn power_preference(env_override: Option<PowerPreference>, windows_pref: Option<PowerPreference>) -> PowerPreference {
+    env_override.or(windows_pref).unwrap_or(PowerPreference::None)
+}
+
+/// Sets the DirectX 12 shader compiler ([`dx12_compiler`]), the power preference
+/// ([`power_preference`]) and the backends ([`choose_backends`]) on `setup`.
 /// Without a `WGPU_BACKEND` override this first probes DirectX 12 with a short-lived instance of its own, which
 /// is dropped before eframe creates the real one.
 #[cfg(windows)]
 pub(crate) fn configure(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
     // First, so the probe's instance doesn't load a stray `dxcompiler.dll` either.
     configure_compiler(setup);
+    let pref = power_preference(PowerPreference::from_env(), read_user_gpu_preference());
+    log::info!("graphics: Windows power preference {pref:?}");
+    setup.power_preference = pref;
     let backends = match Backends::from_env() {
         Some(backends) => {
             log::info!("graphics: WGPU_BACKEND override, backends {backends:?}");
