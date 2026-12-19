@@ -38,6 +38,7 @@ pub enum DecodeStage {
 
 /// Where a conversion is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DecodeProgress {
     /// The stage reached.
     pub stage: DecodeStage,

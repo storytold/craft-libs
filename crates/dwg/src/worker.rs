@@ -258,6 +258,9 @@ impl Drop for KillOnUnwind<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() {
             let _ = self.0.kill();
+            // Reap it too: the unwind skips the normal wait, and a killed child that is
+            // never waited for stays a zombie on Unix, which still answers `kill -0`.
+            let _ = self.0.wait();
         }
     }
 }

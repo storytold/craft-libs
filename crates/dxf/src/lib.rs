@@ -315,7 +315,7 @@ const CANCEL_EVERY_PAIRS: usize = 32_768;
 #[non_exhaustive]
 pub enum CancellableParseError {
     /// The caller's cancel check said stop.
-    #[error("DXF parsing canceled")]
+    #[error("DXF parsing was cancelled")]
     Cancelled,
     /// The file could not be parsed.
     #[error(transparent)]
