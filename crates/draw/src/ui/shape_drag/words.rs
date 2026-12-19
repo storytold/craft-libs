@@ -34,6 +34,8 @@ craft_ui::words! {
         width: "createShape.width" = "Width";
         height: "createShape.height" = "Height";
         radius: "createShape.radius" = "Radius";
+        equilateral: "createShape.equilateral" = "Equilateral";
+        corner_radius: "createShape.cornerRadius" = "Corner Radius";
         top_left: "createShape.topLeft" = "Top Left";
         top_right: "createShape.topRight" = "Top Right";
         bottom_right: "createShape.bottomRight" = "Bottom Right";
