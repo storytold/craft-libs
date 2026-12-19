@@ -713,6 +713,10 @@ pub struct StripRow {
     /// How many leading strips stand fixed, before the scrolling rest.
     #[prop]
     fixed: usize,
+    /// Width of the scrolling strips in a uniform desk. A reveal leaves a strip already in
+    /// view where it stands, so choosing it does not scroll its neighbours away.
+    #[prop]
+    strip_width: Option<StripWidth>,
     key: Option<Arc<str>>,
     /// The id of the strip to scroll into view: a request, sent in the pass that asks for it.
     #[prop]
@@ -725,7 +729,7 @@ pub struct StripRow {
 impl StripRow {
     /// A row named `label`.
     pub fn new(label: impl Into<Label>) -> Self {
-        Self { label: label.into(), share: false, fixed: 0, key: None, reveal: None, routes: Vec::new() }
+        Self { label: label.into(), share: false, fixed: 0, strip_width: None, key: None, reveal: None, routes: Vec::new() }
     }
 
     /// Names the row for automation: with fixed strips its scroll container is `<key>.scroll`.
@@ -737,11 +741,11 @@ impl StripRow {
     /// Shows one strip per id in `ids`, each drawn by `strips` with its index; strip `i` is kept by `ids[i]`. The fixed
     /// strips are `ids[..fixed]`.
     pub fn show(self, ui: &mut Ui, ids: &[u64], mut strips: impl FnMut(&mut Ui, usize)) -> StripRowOutput {
-        let StripRow { label, share, fixed, key, reveal, routes } = self;
+        let StripRow { label, share, fixed, strip_width, key, reveal, routes } = self;
         let fixed = fixed.min(ids.len());
         let env = Env::of(ui);
-        // An unseen strip is a column of fields, so estimate its width by the field-width token until it runs.
-        let estimate = env.tokens.size.length.field.md;
+        // Free-width strips use the old column-of-fields estimate until they have run.
+        let estimate = strip_width.map_or(env.tokens.size.length.field.md, |width| width.role().points(&env.tokens));
         let rtl = env.view().direction().is_rtl();
         // The strips are as tall as the row's room: in a body scrolling along y, the view's height or the strips' need,
         // whichever is taller. With fixed strips the row also fills the width, which its scroll container takes.
@@ -786,7 +790,14 @@ impl StripRow {
                         let inner = built_apart(|| Row::new().gap(Gap::Tight).sizing(if share { Sizing::Fill } else { Sizing::FillHeight }));
                         inner.show(ui, |ui, _| {
                             for (index, id) in ids.iter().enumerate().skip(fixed) {
-                                placed[index] = run(ui, index, Lazy::new(id, estimate).reveal(reveal == Some(*id)));
+                                let requested = reveal == Some(*id);
+                                let in_view = requested && strip_width.is_some() && {
+                                    let clip = ui.clip_rect();
+                                    let start = ui.next_widget_position().x;
+                                    let end = if rtl { start - estimate } else { start + estimate };
+                                    clip.x_range().contains(start) && clip.x_range().contains(end)
+                                };
+                                placed[index] = run(ui, index, Lazy::new(id, estimate).reveal(requested && !in_view));
                             }
                         });
                     });
