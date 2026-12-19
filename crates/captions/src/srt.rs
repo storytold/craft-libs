@@ -82,7 +82,8 @@ pub fn parse(text: &str) -> Result<Document> {
             i += 1;
         }
         if end <= start {
-            doc.warnings.push(format!("cue at {} has end before start; skipped", format_clock(start, ',')));
+            let problem = if end == start { "ends when it starts" } else { "has end before start" };
+            doc.warnings.push(format!("cue at {} {problem}; skipped", format_clock(start, ',')));
             continue;
         }
         doc.cues.push(Cue { start, end, text: text_lines.join("\n"), ..Default::default() });
