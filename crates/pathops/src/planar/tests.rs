@@ -494,10 +494,15 @@ fn shape_builder_merges_adjacent_gap_closed_faces_without_keeping_bridges() {
         0,
     );
     let shapes = [outline, line((50.0, 0.0), (50.0, 100.0), 1)];
-    let arr = shape_builder_with_gap(&shapes, true, 6.0);
+    let (arr, report) = shape_builder_with_gap_report(&shapes, true, 6.0);
+    assert_eq!(arr, shape_builder_with_gap(&shapes, true, 6.0));
+    assert_eq!(try_shape_builder_with_gap_report(&shapes, true, 6.0), Ok((arr.clone(), report.clone())));
+    assert_eq!(report.gaps.len(), 1);
+    assert!(report.searched && !report.is_limited());
     assert_eq!(arr.regions.len(), 2);
     let faces: Vec<_> = arr.regions.iter().collect();
     let merged = crate::FaceMerger::with_gap(&shapes, 6.0).merge(&faces);
+    assert_eq!(crate::FaceMerger::with_gap_report(&shapes, &report).merge(&faces), merged);
     assert!((crate::area(&merged, FillRule::NonZero).abs() - 10000.0).abs() < 1e-6);
     assert_eq!(merged.subpaths.len(), 1, "the shared edge disappears");
     assert!(arr.lines.iter().chain(&arr.edges).all(|p| p.key < 2), "bridges are not art");
@@ -632,7 +637,10 @@ fn closed_gap_search_reports_its_limit_without_partial_results() {
     assert_eq!(loose_gaps.len(), 1);
     assert_eq!(try_live_paint_with_gaps(&shapes, 0.05), Err(TooManyPieces));
     assert_eq!(try_find_gaps(&shapes, 0.05), Err(TooManyPieces));
-    assert_eq!(find_gaps(&shapes, 0.05), loose_gaps);
+    let report = find_gaps_with_report(&shapes, 0.05);
+    assert_eq!(report.gaps, loose_gaps);
+    assert!(report.closed_limited && !report.loose_limited && report.is_limited());
+    assert_eq!(try_shape_builder_with_gap_report(&shapes, true, 0.05), Err(TooManyPieces));
 
     let mut bridged = shapes.clone();
     let [from, to] = loose_gaps[0];
@@ -644,6 +652,7 @@ fn closed_gap_search_reports_its_limit_without_partial_results() {
     assert!(!capped);
     assert!(!arr.lines.is_empty() && !arr.edges.is_empty());
     assert_eq!(arr, expected);
+    assert_eq!(shape_builder_with_gap_report(&shapes, true, 0.05), (expected, report));
 
     let (faces, edges, gaps) = live_paint_with_gaps(&shapes, 0.05);
     assert_eq!(gaps, loose_gaps);
@@ -881,7 +890,9 @@ fn gap_search_work_grows_by_the_same_amount_for_each_curve_through_a_gap_end() {
     assert!(closed_200 + 19_800 * (units + 1) < 1 << 20, "20,000 curves fit the closed-contour budget");
     assert_eq!(found, Err(TooManyPieces), "the loose-end search reports its limit");
     assert_eq!(try_find_gaps(&shapes, 0.05), Err(TooManyPieces));
-    assert_eq!(find_gaps(&shapes, 0.05), gaps, "the closed-contour gap alone");
+    let report = find_gaps_with_report(&shapes, 0.05);
+    assert_eq!(report.gaps, gaps, "the closed-contour gap alone");
+    assert!(!report.closed_limited && report.loose_limited && report.is_limited());
 }
 
 /// 2,048 open diamonds 2 pt apart, each drawn with a 0.5 pt gap at its top. With cells as wide as

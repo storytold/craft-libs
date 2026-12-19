@@ -390,7 +390,7 @@ pub struct RadialMenuStyle {
     highlight: Stateful<StyleColor>,
     /// An item's letter or icon, and the close cross; a disabled item's in its off state.
     ink: Stateful<StyleColor>,
-    /// The highlighted item's letter or icon, the text paired with the strong accent.
+    /// The highlighted item's letter or icon, the text paired with the accent fill.
     highlight_ink: Stateful<StyleColor>,
     /// The control height at the ambient size, the unit of the ring's sizes.
     control: f32,
@@ -414,7 +414,7 @@ fn ring_style(cx: &StyleCx<'_>) -> RadialMenuStyle {
             let (normal, off) = (cx.color(colors.text.normal), cx.color(colors.text.disabled));
             Stateful::new(normal).off(States::new(normal, normal, normal, off))
         },
-        highlight_ink: flat(colors.text.on_strong),
+        highlight_ink: flat(colors.text.on_accent_fill),
         control: cx.control().height,
     }
 }

@@ -250,8 +250,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
     /// selected rows' text on the clipboard in display order, one row per line; with nothing selected the command is
     /// inactive and is taken without a write, so it never reaches the commands around the collection. Select All of
     /// a multi-select collection selects every shown row that can be picked, in display order, as one change; rows in
-    /// a closed group are not shown and stay out of it. A focused text field in the rows declares both itself and takes
-    /// them first, since focus decides.
+    /// a closed group are not shown and stay out of it. The lead stays where it is when its row is in the selection:
+    /// `Set` takes its last key as the lead, so the lead's key goes last. A focused text field in the rows declares
+    /// both itself and takes them first, since focus decides.
     pub(super) fn edit_commands(&mut self, comp: &C, cx: &mut Cx<'_, C>, props: &CollectionProps, layout: &C::ItemLayout) {
         if props.copy_rows && cx.core.intents.take_exact(&Intent::Edit(EditCommand::Copy)) {
             let rows = self.placed().rows();
@@ -261,8 +262,11 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             }
         }
         if props.select_all && Self::select_mode(comp) == SelectMode::Multi && cx.core.intents.take_exact(&Intent::Edit(EditCommand::SelectAll)) {
-            let keys: Vec<C::Key> =
+            let mut keys: Vec<C::Key> =
                 (0..self.source.len()).filter(|&at| layout.shown(at) && self.pickable(at)).map(|at| self.source.key(at)).collect();
+            if let Some(held) = self.lead.key.as_ref().and_then(|lead| keys.iter().position(|key| key == lead)) {
+                keys[held..].rotate_left(1);
+            }
             self.change_by(SelectionChange::Set(keys), PickBy::Keys);
         }
     }

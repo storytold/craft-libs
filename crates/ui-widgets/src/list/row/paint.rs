@@ -4,7 +4,7 @@ use super::placement::{Placed, Sizes, StatusMeasure, action_link};
 use super::show::{LINK, STATUS_ACTION, TEXT_CELL, TOGGLE};
 use super::style::{ListRowStyle, RowForm, row_ink_of};
 use super::thumb::{RowThumb, ThumbPaint, ThumbTargetLook, target_at};
-use super::trailing::{TrailingFace, TrailingItem, cell_key, disabled_run, field_key, trailing_run};
+use super::trailing::{TrailingFace, TrailingItem, accent_run, cell_key, disabled_run, field_key, trailing_run};
 use super::{LabelUnderline, ListRow, ProgressLayout, RowRun, StripeLook, ThumbTarget};
 use crate::buttons::{IconButton, ToggleButton};
 use crate::choice::Checkbox;
@@ -21,8 +21,12 @@ use egui::{CornerRadius, Pos2, Rect, Vec2};
 impl ListRow<'_> {
     /// Whether the trailing part `key` shows: a `revealed` one only on a hovered or `selected` row, while it has focus,
     /// while the menu it opens is open, or while it is a toggle that is `on`. A part that does not show is neither
-    /// painted nor exposed.
+    /// painted nor exposed, and a part `parts` did not declare this pass never shows: a heading or a spacer declares
+    /// none, and a slot placed only at paint has no part to paint a face for.
     pub(super) fn part_shown(cx: &Cx<'_, Self>, key: PartRef, revealed: bool, on: bool, selected: bool, menu_open: bool) -> bool {
+        if cx.part_if_declared(key).is_none() {
+            return false;
+        }
         !revealed
             || on
             || cx.response.hovered()
@@ -41,8 +45,16 @@ impl ListRow<'_> {
             let Some(slot) = slot else { continue };
             let shape = Rect::from_center_size(slot.center(), side);
             match &mut trailing.item {
-                TrailingItem::Text { text, strong, .. } => {
-                    ui.draw().text(*slot, &trailing_run(text, *strong));
+                TrailingItem::Text { text, strong, short, accent, .. } => {
+                    if let Some(icon) = short.as_ref().filter(|_| placed.short) {
+                        let mut icon = icon.clone();
+                        let ink = if *accent { cx.style.accent_text } else { cx.resolve(&cx.style.trailing_icon.color) };
+                        icon.color.get_or_insert(ink);
+                        ui.draw().icon(shape, &icon);
+                    } else {
+                        let run = if *accent { accent_run(text, *strong).color(cx.style.accent_text) } else { trailing_run(text, *strong) };
+                        ui.draw().text(*slot, &run);
+                    }
                 }
                 TrailingItem::Icon { icon, .. } => {
                     let mut icon = icon.clone();
@@ -123,7 +135,7 @@ impl ListRow<'_> {
                                 let ground = Rgba::from(scx.surface(cx.env.surface()).fill);
                                 let row = over(row_fill, ground);
                                 let background = toggle.fill.map_or(row, |fill| over(Rgba::from(fill.0), row));
-                                scx.icon_ink_on(DataColor::new(scx.color(background).egui()))
+                                scx.ink_on(DataColor::new(scx.color(background).egui()))
                             })
                         };
                         let outline = PaintShape::Rect(Rect::from_center_size(cell.center(), Vec2::splat(icon)), CornerRadius::ZERO);

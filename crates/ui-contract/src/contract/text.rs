@@ -10,6 +10,7 @@ use super::{Component, Edit as _, EscapeEdit, Focus as _, Overlays as _, ValueOf
 use crate::primitives::text_adapter::{self as adapter, End, TextState};
 use crate::primitives::{TextKey, TextOptions, TextOutcome, TextRun, Wrap};
 use crate::runtime::access::text::{self as text_access, AccessSource, Splice};
+use crate::runtime::env::ScrubDrags;
 use crate::runtime::focus::{EditSet, KeepKeys, KeyUse};
 use crate::runtime::frame::{PerViewport, Stamped, Stored};
 use crate::runtime::keys;
@@ -17,8 +18,8 @@ use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::motion::Animate as _;
 use crate::runtime::text_budget::utf16_insert;
 use craft_behavior::{
-    CancelReason, Caret, Codec, EditCommand, EditEvent, EditRun, Ended, EscapeRule, Escaped, Gesture, Mixed, NotAValue, PartKey, PartRef, Typed,
-    TypingRun,
+    CancelReason, Caret, Codec, EditCommand, EditEvent, EditRun, Ended, EscapeRule, Escaped, Gesture, Mixed, NotAValue, PartKey, PartRef, PressPhase,
+    Typed, TypingRun,
 };
 use craft_keymap::Mods;
 use egui::{Rect, Ui};
@@ -826,16 +827,30 @@ fn prepare(
     let caret_visible = !focused || core.blink(state.caret_moved);
     let enabled = core.resolved.enabled && decl.options.enabled;
     let focusable = super::steps::takes_focus(core.resolved) && decl.options.enabled;
-    // A component that senses a drag on its root scrubs its value by it: the field takes the pointer only once it is
-    // in edit, a press that begins in edit stays the text's (a drag selects), and a click that enters it selects as
-    // focus does (`decl.caret`).
-    let scrubs = core.root_sense.contains(craft_behavior::Sense::DRAG) && !super::steps::scrub_press_blocked(core, core.press);
+    // A component that senses a drag on its root takes the press that enters the field: that press arms the wheel, and
+    // Escape cancels it. The field takes the pointer only once it is in edit, a press that begins in edit stays the
+    // text's (a drag selects), and a click that enters it selects as focus does (`decl.caret`).
+    let takes_press = core.root_sense.contains(craft_behavior::Sense::DRAG) && !super::steps::scrub_press_blocked(core, core.press);
+    // The drag of that press scrubs the value only when the host permits body scrubs; otherwise it selects text.
+    let scrubs = takes_press && core.env.get::<ScrubDrags>() == ScrubDrags::FieldAndLabel;
     let mut in_edit_before = false;
-    if scrubs {
+    let mut drag_select = None;
+    if takes_press {
         let before = core.memory.shown::<InEditBeforePress>(sub(id, "in_edit_before_press"));
+        if !before.0 && !scrubs {
+            drag_select = match core.press.phase {
+                PressPhase::Down { start, .. } | PressPhase::Held { start, .. } => Some((start, None)),
+                PressPhase::DragStart { start, pos, .. }
+                | PressPhase::Drag { start, pos, .. }
+                | PressPhase::Release { start, pos, click: false, .. } => Some((start, Some(pos))),
+                _ => None,
+            }
+            .filter(|(start, _)| start.button == craft_behavior::PointerButton::Primary)
+            .map(|(start, to)| (start.origin, to));
+        }
         if core.press.phase.is_drag() {
             // The root press focused the field; a press that travelled is a scrub, so the field is given back.
-            if !before.0 {
+            if !before.0 && scrubs {
                 crate::runtime::egui::focus::surrender(&ctx, widget);
                 focused = false;
             }
@@ -844,8 +859,14 @@ fn prepare(
         }
         in_edit_before = before.0;
     }
-    let pointer = !scrubs || in_edit_before || (focused && !core.press.phase.is_drag());
+    let pointer = !takes_press || in_edit_before || (focused && !(scrubs && core.press.phase.is_drag()));
     core.text_takes_pointer = pointer;
+    let over_text = || crate::runtime::pointer::frame_raw(&ctx).pos.is_some_and(|at| decl.rect.contains(at));
+    if takes_press && !scrubs && !pointer && enabled && core.response.hovered() && over_text() {
+        // A drag here selects text, so the pointer shows what it shows over a field in edit.
+        let cursor = crate::runtime::cursor::text_field_cursor(&crate::runtime::env::Env::of(ui));
+        crate::runtime::cursor::request(&ctx, cursor, craft_behavior::CursorPriority::Hover);
+    }
     let read_only = core.resolved.read_only || !enabled;
     // The tokens of the place the field is shown in, read only for an ink of its own or a disabled field.
     let place = (decl.options.ink.is_some() || !enabled).then(|| crate::runtime::env::Env::of(ui));
@@ -908,10 +929,19 @@ fn prepare(
         // A scrub that starts in this pass steps from the applied value, so a draft applies first (`commit_before_step`).
         || super::steps::scrub_drag_started(scrub, core);
     let caret_at =
-        (scrubs && arrived_before && !access_selected && !select_all).then(|| clicked_caret(&ctx, decl, frame.pos, core.visible)).flatten();
+        (takes_press && arrived_before && !access_selected && !select_all).then(|| clicked_caret(&ctx, decl, frame.pos, core.visible)).flatten();
     let by_pointer = by_pointer || caret_at.is_some();
-    if arrived_before && !access_selected {
+    // The press that may select keeps the line unscrolled, so the characters stay under the pointer.
+    let may_drag = drag_select.is_some() && !select_all;
+    if arrived_before && !access_selected && !(may_drag && arrive_under_press(&ctx, widget, decl, state)) {
         arrive(&ctx, widget, decl, state, by_pointer, select_all);
+    }
+    // The component's click ends here (`takes_press`): the text typed in the pass of its release replaces the selection.
+    if state.select_on_click && focused && takes_press && core.press.phase.is_click() {
+        let text = state.draft.as_deref().unwrap_or(current);
+        let len = if decl.options.select_name_on_focus { name_len(text) } else { text.chars().count() };
+        adapter::select(&ctx, widget, 0, len);
+        state.select_on_click = false;
     }
     let inline_underline = decl.options.inline && scrubs && !focused && (core.response.hovered() || core.press.phase.is_drag());
     let mut out = adapter::run(
@@ -939,6 +969,7 @@ fn prepare(
             keeps_selection: held || returns_here,
             press,
             caret_at,
+            drag_select,
             step_press,
             ink,
             intents: &mut core.intents,
@@ -1018,11 +1049,18 @@ fn prepare(
         crate::runtime::egui::repaint::request(&ctx);
     }
     // A select asked for in the pass that brings focus (`Cx::select_all_text`) is kept, as `select_on_focus` keeps it.
-    if out.focused && !left_for_part && !was_focused && !back_from_menu && !arrived_before {
+    if out.focused
+        && !left_for_part
+        && !was_focused
+        && !back_from_menu
+        && !arrived_before
+        && !(may_drag && arrive_under_press(&ctx, widget, decl, state))
+    {
         arrive(&ctx, widget, decl, state, by_pointer, select_all);
     }
     if state.select_on_click {
-        if out.clicked && out.focused {
+        // The component's click (`takes_press`) selects here when the focus arrived in this pass, after the typing above.
+        if (out.clicked || (takes_press && core.press.phase.is_click())) && out.focused {
             select_all_after_pointer(&ctx, state, widget, current, &mut out, decl.options.select_name_on_focus);
             state.select_on_click = false;
         } else if !out.focused || frame.buttons.is_empty() {
@@ -1087,6 +1125,20 @@ fn focus_by_press(ctx: &egui::Context) -> bool {
     crate::runtime::focus::focused_rec(ctx)
         .and_then(|rec| crate::runtime::focus::origin(ctx, &rec))
         .is_some_and(|origin| origin == crate::runtime::focus::FocusOrigin::Press)
+}
+
+/// Arrives on a part whose press went to its component and may still select by a drag (`AdapterIn::drag_select`), where
+/// the part selects its whole text on focus: the line stays at its start, as it showed before the press, and the release
+/// of a plain click selects the text (`TextState::select_on_click`). Returns whether it did.
+fn arrive_under_press(ctx: &egui::Context, widget: egui::Id, decl: &TextPart, state: &mut TextState) -> bool {
+    let options = &decl.options;
+    let selects_all = options.select_on_focus || matches!(decl.caret, Caret::All);
+    let applies = selects_all && options.caret.is_none() && !options.pointer_caret_on_focus && focus_by_press(ctx);
+    if applies {
+        adapter::select(ctx, widget, 0, 0);
+        state.select_on_click = true;
+    }
+    applies
 }
 
 /// Places the caret of the text part's widget `widget` as focus arrives on the part: where the codec puts it, or over

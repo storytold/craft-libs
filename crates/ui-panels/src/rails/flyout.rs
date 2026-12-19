@@ -478,8 +478,9 @@ impl<T: Value + 'static> Component for FlyoutButton<'_, T> {
         let any_enabled = laid.resolved.iter().flatten().any(|resolved| resolved.enabled);
         let eligible = self.double_click_opens && any_enabled;
         let double_open = cx.memory::<DoubleOpen>().opens(phase, plain, eligible);
-        let input = crate::runtime::pointer::press_state(&cx.ctx);
-        let down = input.buttons.contains(craft_behavior::Buttons::PRIMARY);
+        // Only a held double-click needs the buttons: the read runs the view again on every press in the window.
+        let down = cx.memory::<DoubleOpen>().click_opening
+            && crate::runtime::pointer::press_state(&cx.ctx).buttons.contains(craft_behavior::Buttons::PRIMARY);
         let now = crate::runtime::frame::clock(&cx.ctx);
         let click_opening = cx.memory::<DoubleOpen>().activates_as_click(phase, down, now, TOOL_HOLD);
         let alt = self.has_flyout() && cx.activation().is_some_and(|activation| !activation.by_key && activation.mods.alt);

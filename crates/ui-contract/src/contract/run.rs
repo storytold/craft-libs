@@ -31,8 +31,8 @@ use std::sync::Arc;
 mod typed;
 
 pub(crate) use typed::{
-    MemberNode, MemberPrep, MemberShown, measure_container, measure_face, measure_under, measured_extent, member_prepare, member_show, next_id,
-    paint_face, show_container, show_container_taking, show_items, show_leaf,
+    MemberNode, MemberPrep, MemberShown, container_slot, measure_container, measure_face, measure_under, measured_extent, member_prepare,
+    member_show, next_id, paint_face, show_container, show_container_taking, show_items, show_leaf,
 };
 
 /// Where a component is placed.
@@ -368,6 +368,14 @@ impl<C: Component> ShapeHooks<C> for LeafHooks {
             _ => size,
         }
     }
+}
+
+/// A measuring run's `CxCore`, which senses nothing.
+// Kept out of the recursive frame above it, so the response and the rest it is built from are off the stack while children run.
+#[inline(never)]
+fn measuring_core<'a>(at: &Measuring<'a, 'a>, stage: &'a mut MemoryStage) -> Box<CxCore<'a>> {
+    let response = steps::inert_response(at.ui, at.resolved.id);
+    blank_core(at.env.view(), at.resolved, stage, at.ui.ctx().clone(), at.env.ink, response, at.command.clone())
 }
 
 /// The run's `CxCore`, on the heap: a measuring run and a body recurse while their run's core is alive, so a core in
