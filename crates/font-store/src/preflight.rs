@@ -3,12 +3,15 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
+use skrifa::charmap::Charmap;
 use skrifa::raw::ps::cff::CffFontRef;
-use skrifa::raw::tables::cmap::{CmapSubtable, DefaultUvs, NonDefaultUvs, SequentialMapGroup, SubHeader};
+use skrifa::raw::tables::cmap::{Cmap, CmapSubtable, DefaultUvs, NonDefaultUvs, PlatformId, SequentialMapGroup, SubHeader};
 use skrifa::raw::tables::glyf::{CompositeGlyphFlags, Glyph};
+use skrifa::raw::tables::name::{Encoding, Name, NameRecord};
 use skrifa::raw::types::{BigEndian, Version16Dot16};
 use skrifa::raw::{FontData, FontRead, TableProvider, tables::compute_checksum};
-use skrifa::{FontRef, GlyphId, MetadataProvider, Tag, string::StringId};
+use skrifa::string::{LocalizedString, StringId};
+use skrifa::{FontRef, GlyphId, MetadataProvider, Tag};
 
 use crate::{MAX_FILE_BYTES, Woff2DecodeError, WoffDecodeError, decode_woff, decode_woff2};
 
@@ -88,14 +91,15 @@ pub struct FontInspection {
     /// English or first available typographic subfamily, falling back to the legacy subfamily.
     pub style: Option<String>,
     pub postscript_name: Option<String>,
-    /// A name was too long to compare reliably and was omitted.
+    /// A name was omitted, or replaced by one in another language or the legacy name, because it was too long to
+    /// compare reliably, damaged, or stored in an encoding the reader does not decode.
     pub names_partial: bool,
     pub units_per_em: u16,
     /// The text reader's nominal Unicode mappings, at most 131,072. Unmapped glyphs and variation
     /// sequences are outside this list. Symbol-only fonts have no Unicode mappings here.
     pub mappings: Vec<FontMapping>,
-    /// There was no supported Unicode map, an invalid scalar, or the mapping limit was reached.
-    /// Absence from a partial mapping list is inconclusive.
+    /// The font has no supported Unicode map, has a further Unicode map in an unsupported format, or maps
+    /// an invalid scalar, or the mapping limit was reached. Absence from a partial mapping list is inconclusive.
     pub coverage_partial: bool,
     /// Feature tags reported by the shared OpenType feature reader, sorted and deduplicated.
     pub layout_features: Vec<[u8; 4]>,
@@ -170,10 +174,14 @@ pub fn inspect_font(bytes: &[u8]) -> Result<FontInspection, FontPreflightError> 
     let hmtx = font.hmtx().map_err(|_| TableData(HMTX))?;
     let metrics = hmtx.h_metrics();
     let charmap = font.charmap();
-    let mut coverage_partial = !charmap.has_map() || charmap.is_symbol();
+    let cmap = font.cmap().map_err(|_| TableData(CMAP))?;
+    let mut coverage_partial = !charmap.has_map() || charmap.is_symbol() || has_unlisted_mappings(&cmap, &charmap);
     let mut mappings = Vec::new();
     if !charmap.is_symbol() {
-        for (index, (code, glyph)) in charmap.mappings().enumerate() {
+        // The iterator's limit leaves out the last scalar, U+10FFFF, so it is looked up on its own.
+        let last = u32::from(char::MAX);
+        let listed = charmap.mappings().take_while(|&(code, _)| code < last);
+        for (index, (code, glyph)) in listed.chain(charmap.map(last).map(|glyph| (last, glyph))).enumerate() {
             if index == MAX_INSPECTION_MAPPINGS {
                 coverage_partial = true;
                 break;
@@ -206,15 +214,96 @@ pub fn inspect_font(bytes: &[u8]) -> Result<FontInspection, FontPreflightError> 
     })
 }
 
+/// Whether a Unicode subtable holds mappings that [`skrifa::charmap::Charmap::mappings`] leaves out: the subtable has
+/// a format the text reader does not support, or the reader's own map goes past the last Unicode scalar.
+fn has_unlisted_mappings(cmap: &Cmap<'_>, charmap: &Charmap<'_>) -> bool {
+    // Encodings can share a subtable. Distinct ones have disjoint payloads, so each group is visited once.
+    let mut seen = BTreeSet::new();
+    cmap.encoding_records().iter().any(|record| {
+        let unicode = match record.platform_id() {
+            PlatformId::Unicode | PlatformId::ISO => true,
+            PlatformId::Windows => matches!(record.encoding_id(), 1 | 10),
+            _ => false,
+        };
+        if !unicode || !seen.insert(record.subtable_offset().to_u32()) {
+            return false;
+        }
+        // Groups are in order, and asking the map itself ignores a subtable the reader did not choose.
+        let maps_past_unicode =
+            |ends: &mut dyn Iterator<Item = u32>| ends.take_while(|&end| end > u32::from(char::MAX)).any(|end| charmap.map(end).is_some());
+        match record.subtable(cmap.offset_data()) {
+            // Format 4 stays within the basic plane, and format 14 has no nominal mappings.
+            Ok(CmapSubtable::Format4(_) | CmapSubtable::Format14(_)) => false,
+            Ok(CmapSubtable::Format12(table)) => maps_past_unicode(&mut table.groups().iter().rev().map(|group| group.end_char_code())),
+            Ok(CmapSubtable::Format13(table)) => maps_past_unicode(&mut table.groups().iter().rev().map(|group| group.end_char_code())),
+            _ => true,
+        }
+    })
+}
+
+/// Name `id` in the language order of skrifa's `english_or_first`: en-US, then en, then a string with no language,
+/// then the first one. Records in an encoding the reader cannot decode are passed over. `partial` is set when that
+/// leaves no name or one in another language, or when the name is damaged or too long to report.
 fn inspection_name(font: &FontRef<'_>, id: u16, partial: &mut bool) -> Option<String> {
-    let name = font.localized_strings(StringId::new(id)).english_or_first()?;
+    let table = font.name().ok()?;
+    // The record the language order picks, and the one it picks among those the reader can decode.
+    let mut preferred: Option<(u8, LocalizedString<'_>)> = None;
+    let mut best: Option<(u8, LocalizedString<'_>, &NameRecord)> = None;
+    let mut undecodable = false;
+    for record in table.name_record().iter().filter(|record| record.name_id() == StringId::new(id)) {
+        let string = LocalizedString::new(&table, record);
+        let rank = match string.language() {
+            Some("en-US") => 3,
+            Some("en") => 2,
+            None => 1,
+            Some(_) => 0,
+        };
+        // An empty string is blank in every encoding.
+        let readable = encoding(record) != Encoding::Unknown || record.length() == 0;
+        undecodable |= !readable;
+        if preferred.as_ref().is_none_or(|(best, _)| rank > *best) {
+            preferred = Some((rank, string.clone()));
+        }
+        if readable && best.as_ref().is_none_or(|(best, ..)| rank > *best) {
+            best = Some((rank, string, record));
+        }
+    }
+    let (_, preferred) = preferred?;
+    *partial |= best.as_ref().is_none_or(|(_, name, _)| !same_language(preferred.language(), name.language()));
+    let (_, name, record) = best?;
     let mut chars = name.chars();
     let text: String = chars.by_ref().take(MAX_INSPECTION_NAME).collect();
-    if chars.next().is_some() {
+    if chars.next().is_some() || is_malformed_utf16(&table, record) {
         *partial = true;
         return None;
     }
-    (!text.trim().is_empty()).then_some(text)
+    if text.trim().is_empty() {
+        *partial |= undecodable;
+        return None;
+    }
+    Some(text)
+}
+
+/// Whether two language tags are equal, or one is the other with more subtags: a Macintosh record says "ja" where a
+/// Windows record says "ja-JP".
+fn same_language(a: Option<&str>, b: Option<&str>) -> bool {
+    let (Some(a), Some(b)) = (a, b) else { return a == b };
+    a.split('-').zip(b.split('-')).all(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
+fn encoding(record: &NameRecord) -> Encoding {
+    Encoding::new(record.platform_id(), record.encoding_id())
+}
+
+/// Whether a UTF-16 name has an odd length or an unpaired surrogate. The reader drops the odd byte, and decodes the
+/// surrogate as U+FFFD, which a valid name can also hold.
+fn is_malformed_utf16(table: &Name<'_>, record: &NameRecord) -> bool {
+    if encoding(record) != Encoding::Utf16Be {
+        return false;
+    }
+    let start = record.string_offset().to_u32() as usize;
+    let string = table.string_data().read_array::<BigEndian<u16>>(start..start + usize::from(record.length()));
+    string.map_or(true, |units| char::decode_utf16(units.iter().map(|unit| unit.get())).any(|unit| unit.is_err()))
 }
 
 fn decode_font(bytes: &[u8]) -> Result<(FontBinaryFormat, Cow<'_, [u8]>), FontPreflightError> {
@@ -824,6 +913,108 @@ mod tests {
         assert_eq!(report.mappings.len(), MAX_INSPECTION_MAPPINGS);
         assert_eq!(report.mappings[0], FontMapping { character: '\u{10000}', glyph: 1, advance: 600 });
         assert!(report.coverage_partial);
+        Ok(())
+    }
+
+    /// A format 12 or 13 subtable, which have the same layout.
+    fn grouped_map(format: u16, groups: &[[u32; 3]]) -> Vec<u8> {
+        let count = groups.len() as u32;
+        let mut table = [format, 0].into_iter().flat_map(u16::to_be_bytes).collect::<Vec<_>>();
+        table.extend([16 + count * 12, 0, count].into_iter().chain(groups.iter().flatten().copied()).flat_map(u32::to_be_bytes));
+        table
+    }
+
+    /// A cmap table with one subtable for each platform and encoding.
+    fn cmap_with_encodings(subtables: &[([u16; 2], &[u8])]) -> Vec<u8> {
+        let mut cmap = [0, subtables.len() as u16].into_iter().flat_map(u16::to_be_bytes).collect::<Vec<_>>();
+        let mut offset = 4 + subtables.len() * 8;
+        for (encoding, subtable) in subtables {
+            cmap.extend(encoding.iter().flat_map(|value| value.to_be_bytes()));
+            cmap.extend((offset as u32).to_be_bytes());
+            offset += subtable.len();
+        }
+        cmap.extend(subtables.iter().flat_map(|(_, subtable)| subtable.iter().copied()));
+        cmap
+    }
+
+    #[test]
+    fn inspection_covers_the_last_scalar_and_reports_codes_past_it() -> Result<(), String> {
+        let font = standalone(Some(LOCATIONS))?;
+        let last = FontMapping { character: char::MAX, glyph: 1, advance: 600 };
+        for format in [12, 13] {
+            for (case, groups, mappings, partial) in [
+                ("last scalar", &[[0x10_ffff, 0x10_ffff, 1]][..], vec![last], false),
+                ("last scalar and an invalid code", &[[0x10_ffff, 0x11_0000, 1]], vec![last], true),
+                ("only invalid codes", &[[0x11_0000, 0x11_0000, 1]], vec![], true),
+                ("invalid code before an unmapped one", &[[0x11_0000, 0x11_0000, 1], [u32::MAX, u32::MAX, 0]], vec![], true),
+                ("unmapped invalid code", &[[0x10_ffff, 0x10_ffff, 1], [0x11_0000, 0x11_0000, 0]], vec![last], false),
+            ] {
+                let cmap = cmap_with_encodings(&[([3, 10], &grouped_map(format, groups))]);
+                let report = inspect_font(&with_table(&font, CMAP, &cmap)?).map_err(|error| error.to_string())?;
+                assert_eq!((report.mappings, report.coverage_partial), (mappings, partial), "format {format}, {case}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn inspection_reports_a_unicode_map_the_reader_passes_over() -> Result<(), String> {
+        let font = standalone(Some(LOCATIONS))?;
+        let basic: Vec<u8> = [4u16, 32, 0, 4, 4, 1, 0, 65, 0xffff, 0, 65, 0xffff, 0xffc0, 1, 0, 0].into_iter().flat_map(u16::to_be_bytes).collect();
+        // Format 10 maps U+1F600 to glyph 2. The reader uses the format 4 map instead.
+        let full = [0, 10, 0, 0, 0, 0, 0, 22, 0, 0, 0, 0, 0, 1, 0xf6, 0, 0, 0, 0, 1, 0, 2];
+        let mut roman = vec![0; 262];
+        roman[2..4].copy_from_slice(&262_u16.to_be_bytes());
+        for (case, subtables, partial) in [
+            ("unsupported Unicode map", [([3, 1], &basic[..]), ([3, 10], &full[..])], true),
+            ("map in another character set", [([1, 0], &roman[..]), ([3, 1], &basic[..])], false),
+        ] {
+            let report = inspect_font(&with_table(&font, CMAP, &cmap_with_encodings(&subtables))?).map_err(|error| error.to_string())?;
+            assert_eq!(report.mappings, vec![FontMapping { character: 'A', glyph: 1, advance: 600 }], "{case}");
+            assert_eq!(report.coverage_partial, partial, "{case}");
+        }
+        Ok(())
+    }
+
+    /// A name table from platform, encoding, language and name IDs with their stored strings.
+    fn name_table(records: &[([u16; 4], &[u8])]) -> Vec<u8> {
+        let count = records.len() as u16;
+        let mut table = [0, count, 6 + count * 12].into_iter().flat_map(u16::to_be_bytes).collect::<Vec<_>>();
+        let mut offset = 0;
+        for (ids, string) in records {
+            let length = string.len() as u16;
+            table.extend(ids.iter().copied().chain([length, offset]).flat_map(u16::to_be_bytes));
+            offset += length;
+        }
+        table.extend(records.iter().flat_map(|(_, string)| string.iter().copied()));
+        table
+    }
+
+    #[test]
+    fn inspection_reports_names_it_cannot_decode() -> Result<(), String> {
+        let font = standalone(Some(LOCATIONS))?;
+        const JAPANESE: u16 = 0x411;
+        const ENGLISH: u16 = 0x409;
+        let legacy: ([u16; 4], &[u8]) = ([1, 0, 0, 1], b"Legacy");
+        for (case, typographic, family, partial) in [
+            ("no typographic name", vec![], "Legacy", false),
+            ("blank name", vec![([3, 1, ENGLISH, 16], &b"\0 "[..])], "Legacy", false),
+            ("empty name in an unsupported encoding", vec![([3, 2, ENGLISH, 16], b"")], "Legacy", false),
+            ("only an unsupported encoding", vec![([3, 2, JAPANESE, 16], b"\x83\x65")], "Legacy", true),
+            ("blank name beside an unsupported one", vec![([3, 1, ENGLISH, 16], b"\0 "), ([3, 2, ENGLISH, 16], b"Te")], "Legacy", true),
+            ("UTF-16 cut within a code unit", vec![([3, 1, ENGLISH, 16], b"\0A\0")], "Legacy", true),
+            ("damaged name before a readable one", vec![([0, 3, 0, 16], b"\0A\0"), ([0, 4, 0, 16], b"\0B")], "Legacy", true),
+            ("unpaired surrogate", vec![([3, 1, ENGLISH, 16], b"\0A\xd8\0")], "Legacy", true),
+            ("stored replacement character", vec![([3, 1, ENGLISH, 16], b"\0A\xff\xfd")], "A\u{fffd}", false),
+            ("readable name in another language", vec![([1, 1, 11, 16], b"\x83\x65"), ([3, 1, 0x40c, 16], b"\0F")], "F", true),
+            ("same language in both encodings", vec![([1, 1, 11, 16], b"\x83\x65"), ([3, 1, JAPANESE, 16], b"\x30\xc6")], "\u{30c6}", false),
+            ("unsupported English name", vec![([3, 1, JAPANESE, 16], b"\x30\xc6"), ([3, 2, ENGLISH, 16], b"Te")], "\u{30c6}", true),
+            ("later English name", vec![([3, 1, JAPANESE, 16], b"\x30\xc6"), ([3, 10, ENGLISH, 16], b"\0T")], "T", false),
+        ] {
+            let records: Vec<_> = std::iter::once(legacy).chain(typographic).collect();
+            let report = inspect_font(&with_table(&font, NAME, &name_table(&records))?).map_err(|error| error.to_string())?;
+            assert_eq!((report.family.as_deref(), report.names_partial), (Some(family), partial), "{case}");
+        }
         Ok(())
     }
 
