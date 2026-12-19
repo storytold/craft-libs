@@ -534,7 +534,7 @@ impl<'a> ValueLine<'a> {
                 }
                 PressPhase::Release { start, click: true, .. } if !add_key => events.passed = Some((press.mods, start.origin)),
                 PressPhase::Release { start, click: true, .. } => {
-                    let at = axis.format.rate.snap_nearest(axis.tick_at(start.origin.x, self.band.left()));
+                    let at = self.added_at(axis, start.origin.x);
                     // At high zoom a click outside the handle can still snap to its frame.
                     // DeleteKey is only a valid inverse if this edit creates a new key.
                     if keys.binary_search_by_key(&at, |key| key.at).is_ok() {
@@ -552,6 +552,25 @@ impl<'a> ValueLine<'a> {
             }
         }
         events
+    }
+
+    /// The time a click on the line at `x` adds a key at: the nearest frame, kept on the line. A line end between two
+    /// frames (an audio clip edited on samples) would round a click within half a frame of it to the frame outside the
+    /// line, where the host does not draw the key: the key goes to the first or last frame inside the line instead, and
+    /// to the line's start where no frame lies inside it.
+    fn added_at(&self, axis: &TimeAxis, x: f32) -> Tick {
+        let rate = axis.format.rate;
+        let at = rate.snap_nearest(axis.tick_at(x, self.band.left()));
+        let (Some(&(first, _)), Some(&(last, _))) = (self.info.points.first(), self.info.points.last()) else { return at };
+        let lo = match rate.snap(first) {
+            on if on < first => rate.tick_of(rate.frame_at(first).saturating_add(1)),
+            on => on,
+        };
+        let hi = rate.snap(last);
+        if lo > hi {
+            return first;
+        }
+        at.max(lo).min(hi)
     }
 
     /// The times key `n` may move to: a frame after the key before it and a frame before the key after it, so it never
