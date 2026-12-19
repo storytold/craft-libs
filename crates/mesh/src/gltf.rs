@@ -1,5 +1,5 @@
-//! glTF 2.0, read (`.gltf` and `.glb`) and written (`.glb`), from the Khronos glTF 2.0
-//! specification.
+//! Read and write [glTF 2.0](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html)
+//! as separate files or a binary container.
 //!
 //! Read: the default scene's node hierarchy (matrix or translation/rotation/scale), triangle
 //! primitives (`TRIANGLES`, `TRIANGLE_STRIP`, `TRIANGLE_FAN`, indexed or not) with POSITION,
@@ -61,6 +61,10 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
+
+mod external;
+use external::ExternalFiles;
+pub use external::{GltfFiles, GltfSidecar, write_gltf, write_gltf_with_options};
 
 use crate::{
     AlphaMode, Animation, Camera, Channel, ChannelPath, Corner, Error, IDENTITY, Image, Interpolation, Light, LightKind, Limits, Material, Mesh,
@@ -1385,18 +1389,26 @@ fn mesh_extras(mesh: &Mesh) -> Option<Value> {
 
 /// The media type of encoded image bytes, for the formats glTF allows.
 fn sniff(bytes: &[u8]) -> &'static str {
+    image_format(bytes).map_or("image/png", |(mime, _)| mime)
+}
+
+/// The media type and file extension of a supported encoded image.
+fn image_format(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
     if bytes.starts_with(&[0xFF, 0xD8]) {
-        "image/jpeg"
+        Some(("image/jpeg", "jpg"))
     } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        "image/webp"
+        Some((WEBP_MIME, "webp"))
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some(("image/png", "png"))
     } else {
-        "image/png"
+        None
     }
 }
 
 /// `EXT_texture_webp`: core glTF has no WebP, so a texture of a WebP image names it only through
 /// the extension, which a file without another source then requires.
 const WEBP: &str = "EXT_texture_webp";
+const WEBP_MIME: &str = "image/webp";
 
 /// Images, samplers and textures as written: the scene's [`Scene::texture_variants`] first, in
 /// their order, then one texture per other image and wrap pair in use.
@@ -1749,6 +1761,16 @@ pub fn write_glb(scene: &Scene, limits: &Limits) -> Result<Vec<u8>> {
 
 /// Write a binary glTF scene with explicit sampler filtering options.
 pub fn write_glb_with_options(scene: &Scene, limits: &Limits, options: &GlbWriteOptions) -> Result<Vec<u8>> {
+    let (json, bin) = write_document(scene, limits, options, None)?;
+    glb_container(&json, &bin)
+}
+
+fn write_document(
+    scene: &Scene,
+    limits: &Limits,
+    options: &GlbWriteOptions,
+    mut external: Option<&mut ExternalFiles<'_, '_>>,
+) -> Result<(Vec<u8>, Vec<u8>)> {
     scene.validate()?;
     scene.instances(limits)?;
     check_finite(scene)?;
@@ -1775,34 +1797,13 @@ pub fn write_glb_with_options(scene: &Scene, limits: &Limits, options: &GlbWrite
         if !image.name.is_empty() {
             out.insert("name".into(), json!(image.name));
         }
-        let mime = match (&image.data, &image.uri) {
-            (Some(bytes), _) => {
-                let mime = image.mime_type.clone().unwrap_or_else(|| sniff(bytes).into());
-                out.insert("bufferView".into(), json!(w.view(bytes, None)?));
-                out.insert("mimeType".into(), json!(mime));
-                mime
-            }
-            (None, Some(uri)) => {
-                out.insert("uri".into(), json!(uri));
-                // The path's extension, without a query or fragment.
-                let path = uri.split(['?', '#']).next().unwrap_or("");
-                let webp = path.rsplit_once('.').is_some_and(|(_, e)| e.eq_ignore_ascii_case("webp"));
-                match image.mime_type.clone().filter(|m| !m.is_empty()) {
-                    // A URI without the format's extension keeps its media type for the next reader.
-                    Some(mime) => {
-                        out.insert("mimeType".into(), json!(mime));
-                        mime
-                    }
-                    None if webp => "image/webp".into(),
-                    None => String::new(),
-                }
-            }
-            (None, None) => {
-                textures.image_map.push(None);
-                continue;
-            }
+        let mime =
+            if let Some(files) = external.as_deref_mut() { files.image(image, &mut w, &mut out)? } else { container_image(image, &mut w, &mut out)? };
+        let Some(mime) = mime else {
+            textures.image_map.push(None);
+            continue;
         };
-        textures.webp.push(mime == "image/webp");
+        textures.webp.push(mime == WEBP_MIME);
         textures.image_map.push(Some(textures.images.len()));
         textures.images.push(Value::Object(out));
     }
@@ -1828,7 +1829,8 @@ pub fn write_glb_with_options(scene: &Scene, limits: &Limits, options: &GlbWrite
     let mut root = Map::new();
     root.insert("asset".into(), json!({ "version": "2.0", "generator": "craft-mesh" }));
     root.insert("scene".into(), json!(0));
-    root.insert("scenes".into(), json!([{ "nodes": scene.roots }]));
+    let default_scene = if external.is_some() && scene.roots.is_empty() { json!({}) } else { json!({ "nodes": scene.roots }) };
+    root.insert("scenes".into(), json!([default_scene]));
     // glTF does not allow empty arrays.
     let mut list = |key: &str, values: Vec<Value>| {
         if !values.is_empty() {
@@ -1876,8 +1878,39 @@ pub fn write_glb_with_options(scene: &Scene, limits: &Limits, options: &GlbWrite
         root.insert("extensionsRequired".into(), json!([WEBP]));
     }
     if !w.bin.is_empty() {
-        root.insert("buffers".into(), json!([{ "byteLength": w.bin.len() }]));
+        let mut buffer = json!({ "byteLength": w.bin.len() });
+        if let Some(files) = external {
+            buffer["uri"] = json!(files.buffer_uri()?);
+        }
+        root.insert("buffers".into(), json!([buffer]));
     }
     let json = serde_json::to_vec(&Value::Object(root)).map_err(|e| malformed(KIND, e))?;
-    glb_container(&json, &w.bin)
+    Ok((json, w.bin))
+}
+
+fn container_image(image: &Image, w: &mut Writer, out: &mut Map<String, Value>) -> Result<Option<String>> {
+    Ok(Some(match (&image.data, &image.uri) {
+        (Some(bytes), _) => {
+            let mime = image.mime_type.clone().unwrap_or_else(|| sniff(bytes).into());
+            out.insert("bufferView".into(), json!(w.view(bytes, None)?));
+            out.insert("mimeType".into(), json!(mime));
+            mime
+        }
+        (None, Some(uri)) => {
+            out.insert("uri".into(), json!(uri));
+            // The path's extension, without a query or fragment.
+            let path = uri.split(['?', '#']).next().unwrap_or("");
+            let webp = path.rsplit_once('.').is_some_and(|(_, e)| e.eq_ignore_ascii_case("webp"));
+            match image.mime_type.clone().filter(|m| !m.is_empty()) {
+                // A URI without the format's extension keeps its media type for the next reader.
+                Some(mime) => {
+                    out.insert("mimeType".into(), json!(mime));
+                    mime
+                }
+                None if webp => WEBP_MIME.into(),
+                None => String::new(),
+            }
+        }
+        (None, None) => return Ok(None),
+    }))
 }
