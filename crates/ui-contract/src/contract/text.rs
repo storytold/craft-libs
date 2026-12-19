@@ -18,8 +18,8 @@ use crate::runtime::memory::{MemoryStage, sub};
 use crate::runtime::motion::Animate as _;
 use crate::runtime::text_budget::utf16_insert;
 use craft_behavior::{
-    CancelReason, Caret, Codec, EditCommand, EditEvent, EditRun, Ended, EscapeRule, Escaped, Gesture, Mixed, NotAValue, PartKey, PartRef, Typed,
-    TypingRun,
+    CancelReason, Caret, Codec, EditCommand, EditEvent, EditRun, Ended, EscapeRule, Escaped, Gesture, Mixed, NotAValue, PartKey, PartRef, PressPhase,
+    Typed, TypingRun,
 };
 use craft_keymap::Mods;
 use egui::{Rect, Ui};
@@ -827,18 +827,27 @@ fn prepare(
     let caret_visible = !focused || core.blink(state.caret_moved);
     let enabled = core.resolved.enabled && decl.options.enabled;
     let focusable = super::steps::takes_focus(core.resolved) && decl.options.enabled;
-    // A root body drag scrubs only when the host permits body scrubs. Otherwise the text takes even the first drag;
-    // with body scrubs on, a press that begins in edit stays the text's (a drag selects), and a click that enters it
-    // selects as focus does (`decl.caret`).
-    let scrubs = core.root_sense.contains(craft_behavior::Sense::DRAG)
-        && core.env.get::<ScrubDrags>() == ScrubDrags::FieldAndLabel
-        && !super::steps::scrub_press_blocked(core, core.press);
+    // A component that senses a drag on its root takes the press that enters the field: that press arms the wheel, and
+    // Escape cancels it. The field takes the pointer only once it is in edit, a press that begins in edit stays the
+    // text's (a drag selects), and a click that enters it selects as focus does (`decl.caret`).
+    let takes_press = core.root_sense.contains(craft_behavior::Sense::DRAG) && !super::steps::scrub_press_blocked(core, core.press);
+    // The drag of that press scrubs the value only when the host permits body scrubs; otherwise it selects text.
+    let scrubs = takes_press && core.env.get::<ScrubDrags>() == ScrubDrags::FieldAndLabel;
     let mut in_edit_before = false;
-    if scrubs {
+    let mut drag_select = None;
+    if takes_press {
         let before = core.memory.shown::<InEditBeforePress>(sub(id, "in_edit_before_press"));
+        if !before.0 && !scrubs {
+            drag_select = match core.press.phase {
+                PressPhase::DragStart { start, pos, .. }
+                | PressPhase::Drag { start, pos, .. }
+                | PressPhase::Release { start, pos, click: false, .. } => Some((start.origin, pos)),
+                _ => None,
+            };
+        }
         if core.press.phase.is_drag() {
             // The root press focused the field; a press that travelled is a scrub, so the field is given back.
-            if !before.0 {
+            if !before.0 && scrubs {
                 crate::runtime::egui::focus::surrender(&ctx, widget);
                 focused = false;
             }
@@ -847,8 +856,14 @@ fn prepare(
         }
         in_edit_before = before.0;
     }
-    let pointer = !scrubs || in_edit_before || (focused && !core.press.phase.is_drag());
+    let pointer = !takes_press || in_edit_before || (focused && !(scrubs && core.press.phase.is_drag()));
     core.text_takes_pointer = pointer;
+    let over_text = || crate::runtime::pointer::frame_raw(&ctx).pos.is_some_and(|at| decl.rect.contains(at));
+    if takes_press && !scrubs && !pointer && enabled && core.response.hovered() && over_text() {
+        // A drag here selects text, so the pointer shows what it shows over a field in edit.
+        let cursor = crate::runtime::cursor::text_field_cursor(&crate::runtime::env::Env::of(ui));
+        crate::runtime::cursor::request(&ctx, cursor, craft_behavior::CursorPriority::Hover);
+    }
     let read_only = core.resolved.read_only || !enabled;
     // The tokens of the place the field is shown in, read only for an ink of its own or a disabled field.
     let place = (decl.options.ink.is_some() || !enabled).then(|| crate::runtime::env::Env::of(ui));
@@ -911,7 +926,7 @@ fn prepare(
         // A scrub that starts in this pass steps from the applied value, so a draft applies first (`commit_before_step`).
         || super::steps::scrub_drag_started(scrub, core);
     let caret_at =
-        (scrubs && arrived_before && !access_selected && !select_all).then(|| clicked_caret(&ctx, decl, frame.pos, core.visible)).flatten();
+        (takes_press && arrived_before && !access_selected && !select_all).then(|| clicked_caret(&ctx, decl, frame.pos, core.visible)).flatten();
     let by_pointer = by_pointer || caret_at.is_some();
     if arrived_before && !access_selected {
         arrive(&ctx, widget, decl, state, by_pointer, select_all);
@@ -942,6 +957,7 @@ fn prepare(
             keeps_selection: held || returns_here,
             press,
             caret_at,
+            drag_select,
             step_press,
             ink,
             intents: &mut core.intents,
@@ -1025,7 +1041,8 @@ fn prepare(
         arrive(&ctx, widget, decl, state, by_pointer, select_all);
     }
     if state.select_on_click {
-        if out.clicked && out.focused {
+        // The click that entered the field may be the component's (`takes_press`) rather than the widget's.
+        if (out.clicked || (takes_press && core.press.phase.is_click())) && out.focused {
             select_all_after_pointer(&ctx, state, widget, current, &mut out, decl.options.select_name_on_focus);
             state.select_on_click = false;
         } else if !out.focused || frame.buttons.is_empty() {
