@@ -44,6 +44,49 @@ fn known_formats_separate_build_disabled_and_unsupported_operations() {
     assert!(!Format::Psd.capabilities().file_sequence);
     assert!(Format::Raw.capabilities().file_sequence);
     assert!(Format::Raw.capabilities().multiple_frames);
+    let macpaint = Format::MacPaint.capabilities();
+    assert_eq!(macpaint.write, Availability::Unsupported);
+    #[cfg(feature = "raster-codecs")]
+    assert_eq!(macpaint.read, Availability::Available);
+    #[cfg(not(feature = "raster-codecs"))]
+    assert_eq!(macpaint.read, Availability::BuildDisabled);
+}
+
+#[cfg(feature = "raster-codecs")]
+#[test]
+fn complete_macpaint_pages_route_by_content_before_filename_hints() -> Result<(), Box<dyn std::error::Error>> {
+    let inputs: [&[u8]; 4] = [
+        include_bytes!("../../image-codecs/tests/fixtures/macpaint/literal.mac"),
+        include_bytes!("../../image-codecs/tests/fixtures/macpaint/macbinary-i.bin"),
+        include_bytes!("../../image-codecs/tests/fixtures/macpaint/macbinary-ii.bin"),
+        include_bytes!("../../image-codecs/tests/fixtures/macpaint/macbinary-iii.bin"),
+    ];
+    let mut collisions = Vec::new();
+    let mut dicom_pattern = inputs[0].to_vec();
+    dicom_pattern[128..132].copy_from_slice(b"DICM");
+    collisions.push(dicom_pattern);
+    for name in [b"xxftypavif", b"xxftypheic"] {
+        // MacBinary I has no checksum; codec tests also cover II/III checksums.
+        let mut bytes = inputs[1].to_vec();
+        bytes[1] = name.len() as u8;
+        bytes[2..65].fill(0);
+        bytes[2..2 + name.len()].copy_from_slice(name);
+        collisions.push(bytes);
+    }
+    for bytes in inputs.into_iter().chain(collisions.iter().map(Vec::as_slice)) {
+        for name in ["", "renamed.dat", "misnamed.png"] {
+            let format = super::detect(name, bytes).ok_or("complete MacPaint page is not identified")?;
+            assert_eq!(format, Format::MacPaint);
+            let codec = format.raster_codec().ok_or("identified page has no raster importer")?;
+            let page = craft_image_codecs::decode_as(codec, bytes)?;
+            assert_eq!((page.width(), page.height()), (576, 720));
+        }
+    }
+    // A version word and header alone must not override a filename or claim a page.
+    let header = &inputs[0][..512];
+    assert_eq!(super::detect("", header), None);
+    assert_eq!(super::detect("misnamed.png", header), Some(Format::Png));
+    Ok(())
 }
 
 #[test]

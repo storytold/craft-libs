@@ -1,0 +1,5 @@
+*.mac binary
+*.pntg binary
+*.bitmap binary
+*.bin binary
+*.json text eol=lf

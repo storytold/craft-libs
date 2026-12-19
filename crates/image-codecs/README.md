@@ -58,6 +58,7 @@ craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "<
 | Cineon | yes | yes | U16 (10-bit code values read and written exactly through U16) | Gray, RGB | no | no | no | no | no | no | no | built in |
 | DICOM | yes | **no** | U8, U16 | Gray, RGB | no | no | no | no | no | no | n/a | built in |
 | Amiga IFF (ILBM/PBM) | yes | yes (24-bit ILBM) | U8 | RGB, RGBA | yes (1-bit mask plane on write) | no | no | no | no | no | no | built in |
+| MacPaint (raw / MacBinary) | yes | no | U8 | Gray (one-bit source) | no | no | no | no | yes (72 ppi) | no | no | `macpaint` |
 | JPEG 2000 (`.jp2`, `.j2k`) | with feature `jp2` (default) | **no** | U8 | Gray, GrayA, RGB, RGBA, CMYK | yes | yes | no | no | no | no | no | `hayro-jpeg2000` |
 | Sun Raster (`.ras`) | with feature `sunraster` (incl. RLE and colour maps) | with feature `sunraster` (uncompressed) | U8 | Gray, RGB, RGBA | yes | no | no | no | no | no | no | `sunraster` (off by default) |
 | SGI (`.sgi`, `.rgb`, `.bw`) | with feature `sgi` | with feature `sgi` (RLE) | U8, U16 | Gray, Gray+A, RGB, RGBA | yes | no | no | no | no | no | no | `sgi` (off by default) |
@@ -84,6 +85,7 @@ retains the default codec set for existing facade consumers.
 | `exr` | OpenEXR, with deep data, Cryptomatte and `exr_stream` (the `exr` dependency) |
 | `fits` | FITS |
 | `iff` | Amiga IFF |
+| `macpaint` | Raw MacPaint data forks and MacBinary I/II/III |
 | `jp2` | JPEG 2000 decode (`hayro-jpeg2000`) |
 | `jpegls` | JPEG-LS |
 | `jxl-encode` | JPEG XL export (the `zune-jpegxl` dependency); decode is the separate `jxl` feature |
@@ -213,6 +215,27 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   Compressed transfer syntaxes, sequences over the pixel data and other photometric
   interpretations return `Unsupported`/`Malformed`. There is no DICOM writer
   (`ASYMMETRIC_EXCEPTIONS`).
+
+* **MacPaint (read-only).** Raw data forks and single-file MacBinary I/II/III
+  wrappers with file type `PNTG` decode to a 576 × 720 monochrome page at 72 ppi.
+  Each PackBits packet stays within its 72-byte scanline; literals, repeats and
+  no-op controls are supported. The 512-byte header's version, patterns and
+  reserved bytes do not change pixels. Decoding consumes 720 complete rows;
+  remaining nonpixel data is ignored. MacBinary fork lengths and alignment are
+  checked, including unused resource/comment sections, and II/III header CRCs
+  are verified. Missing declared fork bytes are errors even if pixels are complete.
+  Final transfer padding is optional. BinHex and AppleSingle are unsupported.
+  CRC-valid newer MacBinary writers are accepted when their minimum reader version
+  is supported. A header explicitly marked II/III with an invalid CRC is rejected
+  as damaged instead of falling back to legacy I.
+  Because raw files have no strong magic, automatic recognition requires a full
+  page with an evidenced version 0, 2 or 3 header, at most 53,072 bytes, and only
+  no-op controls after the rows. Explicit `decode_as` also accepts other header
+  versions, inefficient encodings and nonpixel tails. Validated `PNTG` wrappers
+  provide stronger identification and do not impose those raw sniff restrictions.
+  An ambiguous header resembling MacBinary is interpreted as a wrapper even with
+  explicit decoding; raw MacPaint has no signature that can resolve that ambiguity.
+  Short prefixes and filename extensions alone are not proof of MacPaint contents.
 
 * **Amiga IFF.** `FORM ... ILBM` stores interleaved 1–8 bitplanes;
   `FORM ... PBM ` stores 8-bit chunky palette indices with even-padded rows. Both support

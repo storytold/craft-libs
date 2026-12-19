@@ -33,6 +33,7 @@ mod jpeg_photoshop;
 #[cfg(feature = "jpegls")]
 mod jpegls_oracle;
 mod limits;
+mod macpaint;
 mod malformed;
 mod metadata;
 mod orientation;
