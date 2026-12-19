@@ -69,6 +69,16 @@ fn code_span(t: &str) -> String {
     format!("{ticks}{pad}{t}{pad}{ticks}")
 }
 
+/// What a piece of inline Markdown holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Holds {
+    Text,
+    /// A note's label, formatted and linked as the text around it.
+    Note,
+    /// Markdown that stands outside links and emphasis.
+    Raw,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Mark {
     Bold,
@@ -87,7 +97,7 @@ fn inlines_md_table(inlines: &[Inline]) -> String {
 
 fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
     // Split into (text, fmt) pieces with whitespace moved outside emphasis.
-    let mut pieces: Vec<(String, Fmt, Option<String>)> = Vec::new();
+    let mut pieces: Vec<(String, Fmt, Holds)> = Vec::new();
     let eq = craft_flow::equations_as_text(inlines);
     // Markdown keeps no ruby: its base text goes through the text path below.
     let inlines = craft_flow::ruby_as_text(&eq);
@@ -101,35 +111,36 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
                     let trail = &t[t.trim_end_matches([' ', '\t', '\n']).len()..];
                     let plain = Fmt { bold: false, italic: false, strike: false, ..f.clone() };
                     if !lead.is_empty() {
-                        pieces.push((lead.to_string(), plain.clone(), None));
+                        pieces.push((lead.to_string(), plain.clone(), Holds::Text));
                     }
                     if !core.is_empty() {
-                        pieces.push((core.to_string(), f.clone(), None));
+                        pieces.push((core.to_string(), f.clone(), Holds::Text));
                     }
                     if !trail.is_empty() && !core.is_empty() {
-                        pieces.push((trail.to_string(), plain, None));
+                        pieces.push((trail.to_string(), plain, Holds::Text));
                     }
                 } else {
-                    pieces.push((t.clone(), f.clone(), None));
+                    pieces.push((t.clone(), f.clone(), Holds::Text));
                 }
             }
             Inline::Image(img) => {
                 let name = format!("image.{}", img.ext);
-                pieces.push((String::new(), Fmt::default(), Some(format!("![{}]({})", escape(&img.alt), name))));
+                pieces.push((format!("![{}]({})", escape(&img.alt), name), Fmt::default(), Holds::Raw));
             }
             Inline::Anchor(a) => {
                 let safe: String = a.chars().filter(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':')).collect();
-                pieces.push((String::new(), Fmt::default(), Some(format!("<a id=\"{safe}\"></a>"))));
+                pieces.push((format!("<a id=\"{safe}\"></a>"), Fmt::default(), Holds::Raw));
             }
             Inline::Figure(alt) | Inline::Chart(craft_flow::Chart { alt, .. }) => {
-                pieces.push((String::new(), Fmt::default(), Some(format!("![{}]()", escape(alt)))))
+                pieces.push((format!("![{}]()", escape(alt)), Fmt::default(), Holds::Raw))
             }
             Inline::Equation { .. } => {}
             // ASK and SET show nothing (see `model::shows_nothing`).
             Inline::Field { instr, .. } if model::shows_nothing(instr) => {}
-            Inline::Field { result, fmt, .. } | Inline::Control { text: result, fmt, .. } => pieces.push((result.clone(), fmt.clone(), None)),
-            Inline::Note { .. }
-            | Inline::Comment { .. }
+            Inline::Field { result, fmt, .. } | Inline::Control { text: result, fmt, .. } => pieces.push((result.clone(), fmt.clone(), Holds::Text)),
+            // Its label, put in `custom` by `take_notes`.
+            Inline::Note { custom, fmt, .. } => pieces.push((note_label(custom), fmt.clone(), Holds::Note)),
+            Inline::Comment { .. }
             | Inline::CommentEnd(_)
             | Inline::Shape { .. }
             | Inline::Group { .. }
@@ -143,22 +154,24 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
     let mut out = String::new();
     let mut stack: Vec<Mark> = Vec::new();
     let mut link: Option<Arc<str>> = None;
+    let mut after_note = false;
     let close_all = |out: &mut String, stack: &mut Vec<Mark>| {
         while let Some(m) = stack.pop() {
             out.push_str(marker(m));
         }
     };
-    for (text, f, raw) in pieces {
+    for (text, f, holds) in pieces {
         // Links are the outermost construct; a script or other non-web target is plain text.
         let f_link = f.link.clone().filter(|l| craft_wordmodel::link::is_safe_href(l));
-        if f_link != link || raw.is_some() {
+        if f_link != link || holds == Holds::Raw {
             close_all(&mut out, &mut stack);
             if let Some(l) = &link {
                 out.push_str(&format!("]({})", link_target(l)));
             }
             link = None;
-            if let Some(r) = raw {
-                out.push_str(&r);
+            if holds == Holds::Raw {
+                after_note = false;
+                out.push_str(&text);
                 continue;
             }
             if let Some(l) = f_link {
@@ -168,11 +181,15 @@ fn inlines_md_impl(inlines: &[Inline], in_table: bool) -> String {
         }
         let want: Vec<Mark> =
             [(f.bold, Mark::Bold), (f.italic, Mark::Italic), (f.strike, Mark::Strike)].iter().filter(|x| x.0).map(|x| x.1).collect();
-        let body = if f.code {
+        let body = if holds == Holds::Note {
+            text
+        } else if f.code {
             if in_table { code_span(&text.replace('|', "\\|")) } else { code_span(&text) }
         } else {
             escape(&text).replace('\n', "\\\n").replace('\t', "    ")
         };
+        // Straight after a note's label these would make it a definition or a link.
+        let body = if std::mem::replace(&mut after_note, holds == Holds::Note) && body.starts_with([':', '(']) { format!("\\{body}") } else { body };
         // Close until the stack is a prefix of what we want.
         let mut close = String::new();
         while let Some(pos) = stack.iter().position(|m| !want.contains(m)) {
@@ -262,7 +279,11 @@ pub(super) fn table_md(t: &FTable, out: &mut Vec<String>) {
         for b in &c.blocks {
             match b {
                 FBlock::Para(p) => parts.push(inlines_md_table(&p.inlines).replace("\\\n", "<br>")),
-                FBlock::Table(inner) => parts.push(escape(&inner.rows.iter().flat_map(|r| r.iter().map(Cell::text)).collect::<Vec<_>>().join(" "))),
+                FBlock::Table(inner) => {
+                    let cells =
+                        inner.rows.iter().flatten().map(|c| if c.covered { escape(&c.text()) } else { escape(&c.text()) + &note_labels(&c.blocks) });
+                    parts.push(cells.collect::<Vec<_>>().join(" "));
+                }
             }
         }
         parts.join("<br>").replace('\n', " ")
@@ -306,9 +327,14 @@ pub(super) fn table_md(t: &FTable, out: &mut Vec<String>) {
 
 /// Markdown text of a document.
 pub fn export(doc: &Document) -> String {
-    let flow = model::from_doc(doc);
+    let mut flow = model::from_doc_with(doc, model::FlowOpts { notes: true, ..Default::default() });
+    let mut notes = Vec::new();
+    take_notes(&mut flow.blocks, &mut notes);
     let mut out: Vec<String> = Vec::new();
     write_blocks(&flow.blocks, &mut out);
+    for (n, blocks) in notes.iter().enumerate() {
+        write_note(&(n + 1).to_string(), blocks, &mut out);
+    }
     let mut s = out.join("\n");
     while s.ends_with("\n\n") {
         s.pop();
@@ -317,6 +343,55 @@ pub fn export(doc: &Document) -> String {
         s.push('\n');
     }
     s
+}
+
+/// Take the content of every footnote and endnote in `blocks`, in order, and leave each its number
+/// (from 1, both kinds in one sequence) as its label.
+fn take_notes(blocks: &mut [FBlock], notes: &mut Vec<Vec<FBlock>>) {
+    for block in blocks {
+        match block {
+            FBlock::Para(p) => {
+                for i in &mut p.inlines {
+                    if let Inline::Note { custom, blocks, .. } = i {
+                        notes.push(std::mem::take(blocks));
+                        *custom = notes.len().to_string();
+                    }
+                }
+            }
+            // A covered cell isn't written, so neither are its notes.
+            FBlock::Table(t) => t.rows.iter_mut().flatten().filter(|c| !c.covered).for_each(|c| take_notes(&mut c.blocks, notes)),
+        }
+    }
+}
+
+/// The labels of the notes in `blocks`, for text written without its inlines: a definition needs
+/// its reference, or it reads back as text.
+fn note_labels(blocks: &[FBlock]) -> String {
+    let mut labels = String::new();
+    for block in blocks {
+        match block {
+            FBlock::Para(p) => p.inlines.iter().for_each(|i| {
+                if let Inline::Note { custom, .. } = i {
+                    labels.push_str(&note_label(custom));
+                }
+            }),
+            FBlock::Table(t) => t.rows.iter().flatten().filter(|c| !c.covered).for_each(|c| labels.push_str(&note_labels(&c.blocks))),
+        }
+    }
+    labels
+}
+
+fn note_label(label: &str) -> String {
+    format!("[^{label}]")
+}
+
+/// A note's definition: what follows its first line is indented, so it reads back as the note's.
+fn write_note(label: &str, blocks: &[FBlock], out: &mut Vec<String>) {
+    let mut lines = Vec::new();
+    write_blocks(blocks, &mut lines);
+    let text = lines.join("\n").trim_end_matches('\n').replace('\n', "\n    ").replace("\n    \n", "\n\n");
+    out.push(format!("{}: {text}", note_label(label)).trim_end().to_string());
+    out.push(String::new());
 }
 
 /// A heading's text on one line, with a trailing run of '#' escaped so a reader does not take it
@@ -349,6 +424,7 @@ pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>) {
             }
             FBlock::Para(p) if p.kind == Kind::Code && p.list.is_none() => {
                 let mut lines = Vec::new();
+                let first = i;
                 while let Some(FBlock::Para(q)) = blocks.get(i) {
                     if q.kind != Kind::Code || q.list.is_some() {
                         break;
@@ -364,6 +440,12 @@ pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>) {
                 out.extend(lines);
                 out.push(fence);
                 out.push(String::new());
+                // A reference can't stand in code: the notes' follow it.
+                let labels = note_labels(blocks.get(first..i).unwrap_or_default());
+                if !labels.is_empty() {
+                    out.push(labels);
+                    out.push(String::new());
+                }
                 prev_list = false;
                 continue;
             }
@@ -398,7 +480,7 @@ pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>) {
                         }
                         prev_level = lv;
                         let body = if p.kind == Kind::Code {
-                            code_span(&p.text())
+                            code_span(&p.text()) + &note_labels(std::slice::from_ref(b))
                         } else {
                             let body = escape_lines(body).replace("\\\n", &format!("\\\n{cont}"));
                             // The bullet marker can turn a short run of hyphens into a rule.

@@ -1252,6 +1252,17 @@ Breaking (migrate as shown):
   `wasm32` a range whose sum overflows `usize` is reported as out of range instead of
   overflowing. The remaps rely on this check.
 
+### craft-markdown: footnotes
+
+- `[^label]` with its `[^label]: …` definition reads as a footnote, and `export` writes the footnotes and endnotes of a
+  document, which it left out before (storytold/wordcraft#3238). Syntax that makes no note stays text, as it was.
+- `^[text]`, a note written where it belongs, reads as a footnote too (storytold/designcraft#77). `export` writes it as
+  `[^1]` with a definition.
+- `craft_flow::Dropped::Picture` is reported when a Markdown picture names a file or web address, so an app can tell the
+  user that only its alternative text came in. craft-markdown re-exports `Dropped`.
+- Breaking: `Dropped` has the new variant and is `#[non_exhaustive]`, so later ones do not break callers again. No app
+  matches on it.
+
 ## v0.1.0 — 2026-10-12
 
 First coordinated Git release of craft-libs. Applications can pin a named baseline instead of
