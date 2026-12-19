@@ -54,6 +54,47 @@ structs, predefined and numeric entities.
 A foreign namespace that uses a recognised prefix cannot supply recognised properties. Its keys are
 `Q{hex-encoded namespace URI}local`. Merging keeps the original foreign XML.
 
+### Editing a language alternative
+
+The [public XMP data model](https://developer.adobe.com/xmp/docs/xmp-namespaces/xmp-data-types/#language-alternative)
+identifies each alternative with a unique `xml:lang` and gives `x-default` an
+explicit meaning. Updating that default need not overwrite any translation.
+
+`xmp_default_text` and `edit_xmp_default_text` address an existing `rdf:Alt` by an
+`XmpAltStep` path: a namespace URI/local-name `Field`, optionally followed by
+zero-based Bag/Seq `Item` and structure `Field` steps. This also addresses, for
+example, the title of one item in IPTC Extension's Artwork or Object structure.
+Prefix aliases and foreign properties with the same local name stay distinct.
+
+Reading returns only the explicit `x-default`, never a translation as a fallback.
+Writing `Some(text)` changes that default or inserts it first if absent. `None`
+removes only the default; `Some("")` keeps an empty default. Other languages are
+not synchronized. An unchanged value returns the original packet, and an edit
+keeps every byte outside its text/item span, including translations, qualifiers,
+comments, namespace declarations and packet padding. A qualified default with one
+simple `rdf:value` is supported, including attribute-form values and one nested
+`rdf:Description`. Attribute-form edits preserve the original quotes and replace
+only the value span. Other attribute-form structures are refused. Existing default
+ordering is preserved. The editor requires one document element and valid comments;
+packet processing instructions and XML whitespace outside that element survive.
+
+Duplicate properties or languages, missing paths, unsupported compound defaults
+and invalid XML are errors, leaving the caller's packet untouched. Creating a
+missing property/container remains the typed writer/merge caller's responsibility.
+These edits allow packets up to 8 MiB, replacement text up to 1 MiB, paths up to 32
+steps, 64 XML levels, 200,000 elements and 512 namespace declarations in scope.
+Namespace expansion has a separate 8 MiB budget. No existing reader or merge API
+changes its behavior or limits.
+
+These edit APIs receive an already-decoded Unicode `&str`, not arbitrary encoded
+file bytes. Changed packets support absent/UTF-8 declarations, plus ASCII-only
+source packets declaring US-ASCII or ISO-8859-1. New non-ASCII text in those two
+forms uses numeric character references, retaining the declaration and all other
+bytes. Other declared encodings (including UTF-16/UTF-32), or literal non-ASCII
+bytes under a supported non-UTF-8 declaration, require caller normalization to
+UTF-8 before editing. A byte-identical semantic no-op retains the original packet.
+Packet-level BOM handling is separate from literal U+FEFF in a text value.
+
 ## Limits
 
 XMP: 64 levels, 200 000 nodes, 512 namespace declarations in scope, 1 MiB of flattened keys and 8 MiB of opaque names per packet
