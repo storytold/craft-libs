@@ -1124,6 +1124,37 @@ fn a_read_only_row_shows_its_text_and_keeps_no_value() {
     assert!(!values.borrow().contains("make"), "the row keeps no value");
 }
 
+/// An unlisted mode keeps its stored value until a listed mode is actually chosen, even when
+/// the readable fallback already shows that listed mode's label.
+#[trial]
+fn a_blend_row_can_label_an_unlisted_mode_without_picking_it() {
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let shown = values.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let modes = vec![
+            (BlendKeyEntry::new("normal".to_owned(), BlendShortcut::Normal), "Normal".into()),
+            (BlendKeyEntry::new("multiply".to_owned(), BlendShortcut::Multiply), "Multiply".into()),
+        ];
+        let kind = ParamKind::blend_with_unlisted_label(modes, Some("historical-mode".into()), "Normal");
+        let params = vec![Param::new("mode", "Mode", kind)];
+        let _ = ParamRows::new("Effect", &params, Bind::bound(&mut *shown.borrow_mut())).show(ui);
+    });
+    fixture.room(Vec2::new(800.0, 600.0)).settle();
+    assert_eq!(values.borrow().text("mode"), Some("historical-mode"), "idle preserves the unlisted stored mode");
+    assert!(fixture.texts().iter().any(|run| run.text == "Normal"), "the readable fallback is shown");
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the blend field");
+    fixture.click(&field).settle();
+    let options = fixture.by_role(Role::LIST_BOX_OPTION);
+    assert_eq!(options.len(), 2, "the stored value adds no popup option");
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(values.borrow().text("mode"), Some("historical-mode"), "cancel preserves the stored mode");
+    let field = fixture.by_role(Role::COMBO_BOX).first().copied().expect("the blend field");
+    fixture.click(&field).settle();
+    let normal = fixture.by_label("Normal").expect("the actual Normal option");
+    fixture.click(&normal).settle();
+    assert_eq!(values.borrow().text("mode"), Some("normal"), "an explicit same-label pick repairs the stored mode");
+}
+
 /// The blend keys work inside the dialog's modal layer, on the first Blend row only: Shift+= steps to the next mode,
 /// Shift+Alt+M picks Multiply, and a second Blend row does not move.
 #[trial]
@@ -1193,7 +1224,7 @@ fn a_full_width_preview_fits_beside_its_name_field() {
     let choices = vec![
         Param::custom("preview", Label::Empty, |ui, _, _| {
             let render = || egui::ColorImage::filled([64, 64], Color32::BLACK);
-            Picture::new("Shape preview", 0, &render).extent(PictureSize::Sample(ThumbSize::Large)).checker(false).show(ui)
+            Picture::new("Shape preview", 0, render).extent(PictureSize::Sample(ThumbSize::Large)).checker(false).show(ui)
         })
         .full_width()
         .beside_next(),
@@ -2109,6 +2140,23 @@ fn a_disabled_row_shows_its_disabled_value_and_keeps_its_own() {
     assert_eq!(ink(&fixture), Some(craft_behavior::Mixed::Same(false)), "enabled, it shows its own value again");
 }
 
+#[trial]
+fn whole_popup_arrow_steps_stay_inside_whole_bounds_and_recover_from_fractional_values() {
+    for (whole, start, key, expected) in
+        [(true, 4.0, Key::ArrowUp, 4.0), (true, 4.8, Key::ArrowDown, 4.0), (true, 1.0, Key::ArrowDown, 1.0), (false, 4.79, Key::ArrowUp, 4.8)]
+    {
+        let row = Param::new("depth", "Depth", ParamKind::range(0.2, 4.8, start, SliderScale::Linear)).popup_slider();
+        let row = if whole { row.whole_only() } else { row };
+        let values = Rc::new(RefCell::new(DialogFields::from_pairs([("depth", FieldValue::Number(start))])));
+        let mut fixture = rows(vec![row], &values);
+        fixture.settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+        fixture.click(&field).settle();
+        fixture.key(key, Modifiers::NONE).settle();
+        assert_eq!(values.borrow().number("depth"), Some(expected), "{key:?} from {start}, whole={whole}");
+    }
+}
+
 // A length row reads typed text with the row's codec when it has one, as a plain number row does.
 #[trial]
 fn a_length_row_reads_with_its_codec() {
@@ -2205,6 +2253,108 @@ fn a_length_range_row_steps_and_snaps_its_field_by_the_set_step() {
         let typed = values.borrow().number("depth");
         assert!(typed.is_some_and(|points| (points - 144.0).abs() < 1e-6), "1.4 in snaps to 2 in, 144 pt, popup {popup}: {typed:?}");
     }
+}
+
+/// A whole-only popup row with lengths and no step of its own steps its field by one shown unit, not the length's
+/// fine step; a row that is not whole-only keeps the fine step.
+#[trial]
+fn a_whole_only_length_popup_row_steps_by_whole_shown_units() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
+    let up_from_two_inches = |whole: bool| {
+        let depth = Param::new("depth", "Depth", ParamKind::range(0.0, 720.0, 144.0, SliderScale::Linear)).length(lengths).popup_slider();
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("depth", FieldValue::Number(144.0));
+        let mut fixture = rows(vec![if whole { depth.whole_only() } else { depth }], &values);
+        fixture.room(Vec2::new(1280.0, 800.0)).settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        values.borrow().number("depth")
+    };
+    let whole = up_from_two_inches(true);
+    assert!(whole.is_some_and(|points| (points - 216.0).abs() < 1e-6), "2 in steps to 3 in, 216 pt: {whole:?}");
+    let fine = up_from_two_inches(false);
+    assert!(
+        fine.is_some_and(|points| (points - 144.0).abs() > 1e-6 && (points - 216.0).abs() > 1e-6),
+        "a row that is not whole-only steps finely: {fine:?}"
+    );
+}
+
+/// A whole-only popup length row keeps a set step only when it is whole in the shown unit: 36 pt is half an inch, so
+/// the field steps by one inch, while 144 pt is two inches and is kept.
+#[trial]
+fn a_whole_only_length_popup_row_ignores_a_step_that_is_a_fraction_of_the_shown_unit() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
+    let up_from_two_inches = |step: f64| {
+        let depth = Param::new("depth", "Depth", ParamKind::range(0.0, 720.0, 144.0, SliderScale::Linear))
+            .length(lengths)
+            .popup_slider()
+            .step(step)
+            .whole_only();
+        let values = Rc::new(RefCell::new(DialogFields::new()));
+        values.borrow_mut().set("depth", FieldValue::Number(144.0));
+        let mut fixture = rows(vec![depth], &values);
+        fixture.room(Vec2::new(1280.0, 800.0)).settle();
+        let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+        fixture.click(&field).settle();
+        fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+        values.borrow().number("depth")
+    };
+    let half = up_from_two_inches(36.0);
+    assert!(half.is_some_and(|points| (points - 216.0).abs() < 1e-6), "a half-inch step is ignored, 2 in to 3 in: {half:?}");
+    let two = up_from_two_inches(144.0);
+    assert!(two.is_some_and(|points| (points - 288.0).abs() < 1e-6), "a two-inch step is kept, 2 in to 4 in: {two:?}");
+}
+
+/// A whole-only length popup row judges its set step in the shown unit: half an inch stored is 36 pt shown, a whole
+/// step, so ArrowUp moves by it and not by one point.
+#[trial]
+fn a_whole_only_length_popup_row_keeps_a_step_that_is_whole_in_the_shown_unit() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Inches, UnitKind::Points, 72.0);
+    let depth =
+        Param::new("depth", "Depth", ParamKind::range(0.0, 10.0, 2.0, SliderScale::Linear)).length(lengths).popup_slider().step(0.5).whole_only();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    values.borrow_mut().set("depth", FieldValue::Number(2.0));
+    let mut fixture = rows(vec![depth], &values);
+    fixture.room(Vec2::new(1280.0, 800.0)).settle();
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+    fixture.click(&field).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let after = values.borrow().number("depth");
+    assert!(after.is_some_and(|inches| (inches - 2.5).abs() <= 1e-6), "the step is 0.5 in (36 pt), not 1 pt: {after:?}");
+}
+
+/// A converted step that is whole only up to rounding error still counts: 25.4 cm is 9.999999999999998 in.
+#[trial]
+fn a_whole_only_length_popup_step_survives_coarse_stored_decimals() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Inches, UnitKind::Points, 72.0);
+    let depth =
+        Param::new("depth", "Depth", ParamKind::range(0.0, 10.0, 0.0, SliderScale::Linear)).length(lengths).popup_slider().decimals(1).whole_only();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    values.borrow_mut().set("depth", FieldValue::Number(0.0));
+    let mut fixture = rows(vec![depth], &values);
+    fixture.room(Vec2::new(1280.0, 800.0)).settle();
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+    fixture.click(&field).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let shown = values.borrow().number("depth").expect("the stepped length") * 72.0;
+    assert!((shown - 1.0).abs() < 1e-9, "the step stored one point: {shown}");
+}
+
+#[trial]
+fn a_whole_only_length_popup_row_keeps_a_step_that_is_whole_up_to_rounding() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Centimetres, UnitKind::Inches, 72.0);
+    let depth =
+        Param::new("depth", "Depth", ParamKind::range(0.0, 1000.0, 0.0, SliderScale::Linear)).length(lengths).popup_slider().step(25.4).whole_only();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    values.borrow_mut().set("depth", FieldValue::Number(0.0));
+    let mut fixture = rows(vec![depth], &values);
+    fixture.room(Vec2::new(1280.0, 800.0)).settle();
+    let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the popup row's field");
+    fixture.click(&field).settle();
+    fixture.key(Key::ArrowUp, Modifiers::NONE).settle();
+    let after = values.borrow().number("depth");
+    assert!(after.is_some_and(|cm| (cm - 25.4).abs() <= 1e-6), "the step is 25.4 cm (10 in), not 1 in: {after:?}");
 }
 
 /// A row marked `beside_previous` stands on the line of the row before it, where an unmarked one stands below.
@@ -3023,4 +3173,21 @@ fn dialog_step_pages_leave_the_hosted_snap_typed_draft_pending() {
             assert_eq!(number(), Some(63.0), "Enter still commits the snap-typed draft");
         }
     }
+}
+#[trial]
+fn whole_popup_length_fallback_keeps_integer_storage() {
+    let lengths = craft_ui::runtime::env::LengthUnits::new(UnitKind::Inches, UnitKind::Pixels, 0.0);
+    let depth = Param::new("depth", "Depth", ParamKind::range(0.0, 10.0, 2.0, SliderScale::Linear))
+        .length(lengths)
+        .popup_slider()
+        .decimals(0)
+        .step(1.0)
+        .whole_only();
+    let values = Rc::new(RefCell::new(DialogFields::new()));
+    let mut fixture = rows(vec![depth], &values);
+    fixture.settle();
+    let field = fixture.by_label("Depth").expect("the length field");
+    fixture.click(&field).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("3").key(Key::Enter, Modifiers::NONE).settle();
+    assert_eq!(values.borrow().get("depth"), Some(&FieldValue::Int(3)));
 }

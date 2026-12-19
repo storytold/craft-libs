@@ -141,6 +141,8 @@ pub use craft_figma_rest as figma_rest;
 pub use craft_file_formats as file_formats;
 #[cfg(feature = "file-import")]
 pub use craft_file_import as file_import;
+#[cfg(feature = "fill-blend")]
+pub use craft_fill_blend as fill_blend;
 #[cfg(feature = "flags")]
 pub use craft_flags as flags;
 #[cfg(feature = "flow")]
@@ -149,6 +151,8 @@ pub use craft_flow as flow;
 pub use craft_font_catalog as font_catalog;
 #[cfg(feature = "font-features")]
 pub use craft_font_features as font_features;
+#[cfg(feature = "font-info")]
+pub use craft_font_info as font_info;
 #[cfg(feature = "font-manager")]
 pub use craft_font_manager as font_manager;
 #[cfg(feature = "font-os-windows")]
@@ -281,6 +285,8 @@ pub use craft_naming as naming;
 pub use craft_nest as nest;
 #[cfg(feature = "nightly")]
 pub use craft_nightly as nightly;
+#[cfg(feature = "objects")]
+pub use craft_objects as objects;
 #[cfg(feature = "odf")]
 pub use craft_odf as odf;
 #[cfg(feature = "ods")]
@@ -351,6 +357,8 @@ pub use craft_ps as ps;
 pub use craft_psd as psd;
 #[cfg(feature = "pst")]
 pub use craft_pst as pst;
+#[cfg(feature = "publish")]
+pub use craft_publish as publish;
 #[cfg(feature = "quit")]
 pub use craft_quit as quit;
 #[cfg(feature = "raster-codecs")]
@@ -422,6 +430,8 @@ pub use craft_texture as texture;
 #[cfg(feature = "tga")]
 pub use craft_tga as tga;
 pub use craft_theme as theme;
+#[cfg(feature = "theme-automation")]
+pub use craft_theme_automation as theme_automation;
 #[cfg(feature = "theme-editor")]
 pub use craft_theme_editor as theme_editor;
 #[cfg(feature = "theme-store")]

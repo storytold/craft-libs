@@ -33,8 +33,7 @@ pub use board::note_unfocused_keys_layer;
 pub(crate) use board::observe_fired;
 pub(crate) use board::publish as publish_for;
 pub(crate) use board::take as take_for_instance;
-pub use board::take_key_fired;
-pub(crate) use board::{app_runs_now, hold_runs_now, runs_now};
+pub(crate) use board::{app_runs_now, binds_now, hold_runs_now, runs_now, typing_keeps};
 pub(crate) use board::{
     begin, binds_scoped, edit_chords, end, install, note_focus, register_instance, set_input, take_declined, take_delivered, take_dimmed, take_fired,
     window_shortcuts,
@@ -46,6 +45,7 @@ pub use board::{bound_around, held_down, keymap_generation, publish_around, take
 pub use board::{chord_text_builds, keymap_builds};
 pub(crate) use board::{fire_bound, fire_resolved, resolve_bound, resolve_scoped};
 pub(crate) use board::{keymap_built, queued_for};
+pub use board::{take_key_fired, take_leading_key_fired};
 
 use crate::contract::{MemoKey, MemoProps, PlainData, Revision, Tracked};
 use crate::runtime::egui::areas::{self, LayerKey};
@@ -376,7 +376,8 @@ impl CommandState {
         self.flags
     }
 
-    pub(crate) fn title_ref(&self) -> Option<&Arc<str>> {
+    /// The title that replaces the command's label while the state is in force ("Undo Typing"), if any.
+    pub fn title_ref(&self) -> Option<&Arc<str>> {
         self.title.as_ref()
     }
 

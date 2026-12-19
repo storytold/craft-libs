@@ -20,6 +20,7 @@ mod placement;
 mod presses;
 mod regions;
 mod reorder;
+
 pub(crate) mod scroll;
 mod size;
 pub(crate) use size::EnvFacts;
@@ -152,6 +153,8 @@ pub(super) struct BodyHooks<'b> {
     end_fit: Option<f32>,
     end_unfit: Option<f32>,
     extent: Option<Vec2>,
+    /// Where the keyed children started in this run, when it laid the scrolled content out; recorded with `extent`.
+    child_starts: Option<scroll::ChildStarts>,
     /// The content extent a measuring run found that leaves another view than the one the run laid the content out
     /// for: the run lays it out again at that view.
     view_moves: Option<(f32, f32)>,
@@ -176,6 +179,10 @@ pub(super) struct BodyHooks<'b> {
     reports: Vec<PlacementChange>,
     /// The host gives the container a rect of its own size: a full window, an OS viewport or a layer the user sized.
     fixed: bool,
+    /// The container shows in an OS window of its own that takes its size from the container's content
+    /// (`mount::window_sized_by_content`). In the window it fills the window (`fixed`); its measuring runs size it from
+    /// its content in the room its fallback layer would have, so the size they find never follows the window's.
+    window_from_content: bool,
     /// The axes (horizontal, vertical) the container is given: it fills them, and its own container was given them
     /// too or it is shown at a rect. Along the others it sizes from its content.
     given: (bool, bool),
@@ -289,6 +296,7 @@ impl<'b> BodyHooks<'b> {
             end_fit: None,
             end_unfit: None,
             extent: None,
+            child_starts: None,
             view_moves: None,
             lane_overflows: None,
             view: None,
@@ -301,6 +309,7 @@ impl<'b> BodyHooks<'b> {
             pane_grip: None,
             reports: Vec::new(),
             fixed: false,
+            window_from_content: false,
             given: (false, false),
             takes_room: false,
             fixed_shortcut: false,

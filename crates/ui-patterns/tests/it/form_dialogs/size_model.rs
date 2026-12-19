@@ -157,6 +157,62 @@ fn resample_off() {
     assert!(fixed.resolution_changed());
 }
 
+/// PhotoCraft #14797: Image Size's checkbox turned off switches pixels and percent to the physical unit it is given, the
+/// pixels stay and the sides take input; a physical unit already shown, a Columns width or a kind that is not a
+/// physical length keep the unit; back on keeps it; `resampling(false)` alone keeps Pixels.
+#[trial]
+fn the_resample_checkbox_switches_pixels_and_percent_to_a_physical_unit() {
+    let off = |mut size: LinkedSize, physical: UnitKind| {
+        size.check_resampling(false, physical);
+        (size.unit(), size.width_unit(), size.is_editable(), pixels(&size))
+    };
+    let mut percent = document();
+    assert!(percent.set_unit(UnitKind::Percent));
+    assert_eq!(off(document(), UnitKind::Inches), (UnitKind::Inches, UnitKind::Inches, true, (1200, 800)), "Pixels to Inches");
+    assert_eq!(off(percent, UnitKind::Points), (UnitKind::Points, UnitKind::Points, true, (1200, 800)), "Percent to Points");
+    for kind in [UnitKind::Pixels, UnitKind::Percent, UnitKind::PixelsPerInch, UnitKind::Columns] {
+        assert_eq!(off(document(), kind).0, UnitKind::Pixels, "{kind:?} is not a physical length");
+    }
+    let mut shown = document();
+    assert!(shown.set_unit(UnitKind::Millimetres));
+    assert_eq!(off(shown, UnitKind::Inches).0, UnitKind::Millimetres, "a physical unit already shown stays");
+    let mut columns = document().column_size(COLUMNS);
+    assert!(columns.set_width_unit(UnitKind::Columns));
+    assert_eq!(off(columns, UnitKind::Inches), (UnitKind::Pixels, UnitKind::Columns, false, (1200, 800)), "Columns keeps the shared unit");
+
+    let mut back = document();
+    back.check_resampling(false, UnitKind::Centimetres);
+    back.check_resampling(true, UnitKind::Inches);
+    assert_eq!((back.unit(), back.is_resampling()), (UnitKind::Centimetres, true), "back on keeps the physical unit");
+
+    let mut plain = document();
+    plain.resampling(false);
+    assert_eq!((plain.unit(), plain.is_editable()), (UnitKind::Pixels, false), "resampling(false) alone keeps Pixels");
+}
+
+/// PhotoCraft #24996: a percentage typed into either side makes both sides that percentage of their opening size, as
+/// a recorded percentage replays, not the other side scaled from the typed side's rounded pixels. A pixel side still
+/// scales the other from its whole pixels.
+#[trial]
+fn a_typed_percentage_scales_both_sides_by_itself() {
+    // 1.5 % of 100 x 10000 is 1.5 x 150; 89 % of 11 x 50 is 9.79 x 44.5, a half pixel on the side not typed.
+    for (opening, percent, want) in [((100, 10_000), 1.5, (2, 150)), ((11, 50), 89.0, (10, 45))] {
+        for width in [true, false] {
+            let mut size = LinkedSize::new(PixelSize::new(opening.0, opening.1));
+            assert!(size.set_unit(UnitKind::Percent));
+            if width {
+                size.set_width(percent);
+            } else {
+                size.set_height(percent);
+            }
+            assert_eq!(pixels(&size), want, "{percent} % of {opening:?} typed into the {}", if width { "width" } else { "height" });
+        }
+    }
+    let mut size = LinkedSize::new(PixelSize::new(100, 10_000));
+    size.set_width(2.0);
+    assert_eq!(pixels(&size), (2, 200), "2 px keeps the opening ratio");
+}
+
 /// PhotoCraft #11722, #15451, #11721: the side typed last is reported, with the value as typed, while the size it made
 /// stands, so a recorded step can keep what the user asked for. A value in pixels or percent stands through a
 /// resolution change, which keeps the pixels; another side, another unit, Resample off or Reset ends it.
@@ -175,7 +231,8 @@ fn the_side_typed_last_stands_until_the_size_changes_otherwise() {
     // A percentage is reported as typed, not worked back from the rounded pixels.
     assert!(size.set_unit(UnitKind::Percent));
     size.set_width(33.3);
-    assert_eq!(pixels(&size), (400, 267));
+    // 33.3 % of each side, as a recorded percentage replays: 399.6 and 266.4 px (#24996).
+    assert_eq!(pixels(&size), (400, 266));
     assert_eq!(typed(&size), Some((true, 33.3, UnitKind::Percent)));
     assert!(size.set_unit(UnitKind::Pixels));
     assert_eq!(typed(&size), None, "shown in another unit, the field no longer holds what was typed");

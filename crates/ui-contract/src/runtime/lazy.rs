@@ -125,6 +125,14 @@ impl View {
         Vec2::new(if self.axes.0 { along } else { 0.0 }, if self.axes.1 { along } else { 0.0 })
     }
 
+    /// `rect` spanning the view across the axes the area does not scroll: a child no pass sized has no extent there
+    /// yet, so only its place along the scrolled axes decides whether it meets the view.
+    fn across(&self, rect: Rect) -> Rect {
+        let x = if self.axes.0 { rect.x_range() } else { self.rect.x_range() };
+        let y = if self.axes.1 { rect.y_range() } else { self.rect.y_range() };
+        Rect::from_x_y_ranges(x, y)
+    }
+
     /// The view moved by `offset`, with its area.
     fn moved(self, offset: Vec2) -> View {
         View { rect: self.rect.translate(offset), content: self.content.translate(offset), ..self }
@@ -157,6 +165,9 @@ pub(crate) struct Placed {
     pub(crate) first: Option<(Id, Vec2)>,
     /// The place of the child the area glides to, when the run reached it.
     pub(crate) reveal: Option<Vec2>,
+    /// The place of every child the run noted, run or not, in the order noted: what names the child holding the view's
+    /// start edge (`BodyCx::child_at_view_start`) and the last child's start (`PastEnd`).
+    pub(crate) starts: Arc<Vec<(Id, Vec2)>>,
     /// When the area is a bar's line, its rules and members in run order (`note_line`).
     pub(crate) line: Vec<LineItem>,
 }
@@ -218,7 +229,28 @@ impl Placed {
         if reveal == Some(id) {
             self.reveal = Some(at);
         }
+        // Shared with the area's record only after the run, so a push never copies the list.
+        Arc::make_mut(&mut self.starts).push((id, at));
     }
+
+    /// The axes the area scrolls along, as it had them when the run began.
+    pub(crate) fn axes(&self) -> (bool, bool) {
+        self.names.2
+    }
+}
+
+/// The id of the `Lazy` child whose key hashes to `key` (`lazy_key`) in the scroll area, or outside one the scope,
+/// `owner`.
+pub(crate) fn lazy_child(owner: Id, key: u64) -> Id {
+    crate::runtime::memory::sub(owner, ("lazy", key))
+}
+
+/// The hash a `Lazy` child's key names it by.
+pub(crate) fn lazy_key(key: impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher as _;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// What a child of a scroll area does this pass.
@@ -739,10 +771,13 @@ pub(crate) fn decide(
         let size = entry.sizes[kind].or(entry.sizes[1 - kind]).map_or(estimate, |measured| measured.size);
         let cached = entry.decided.filter(|(decided_in, _)| *decided_in == pass_nr && !recheck).map(|(_, skip)| skip);
         let skip = cached.unwrap_or_else(|| {
-            let shown = entry.sizes[1].or(entry.sizes[0]).map_or(estimate, |measured| measured.size);
+            let known = entry.sizes[1].or(entry.sizes[0]).map(|measured| measured.size);
+            let shown = known.unwrap_or(estimate);
             let focus = entry.focus.stop_ids().any(|stop| targets.contains(&Some(stop)));
             let remeasure = sizing && entry.measure_wrap_in.is_some_and(|requested| frame.saturating_sub(requested) <= 1);
-            !remeasure && !focus && !at(shown).into_iter().flatten().any(|rect| rect.intersects(view.rect))
+            // A child no pass sized has no extent across the scrolled axes yet: only its place along them decides.
+            let placed = |rect: Rect| if known.is_some() { rect } else { view.across(rect) };
+            !remeasure && !focus && !at(shown).into_iter().flatten().any(|rect| placed(rect).intersects(view.rect))
         });
         let centered = || {
             last_measurement(entry, pass_nr)
@@ -958,7 +993,8 @@ pub(crate) struct Replay {
 /// - it read no cross-layer scroll mapping and holds no deferred rule on another layer;
 /// - the shown life of no component it showed ended (`memory::ended_since`): a replay would show memory state that is
 ///   gone;
-/// - no framework input its run read outside its props has moved (`runtime::inputs`), the scroll view a nested `Lazy`
+/// - no framework input its run read outside its props has moved (`runtime::inputs`), no shared column it read has
+///   another width in this pass (`layout_memory::columns_moved`), the scroll view a nested `Lazy`
 ///   child of it decided by is the same (moved with it, `moved`), the viewport it read for whole scroll members is
 ///   unchanged, no command waits for a command scope instance of it, and no close waits for a layer it shows.
 pub(crate) fn settled(
@@ -1088,13 +1124,14 @@ pub(crate) fn settled(
 }
 
 /// Whether something a memoized view's run read outside its props moved since: a framework input it read has another
-/// generation, the scroll view a nested `Lazy` child decided by is another than the one it needs (`view`: the view it
+/// generation, a shared column it read has another width, the scroll view a nested `Lazy` child decided by is another than the one it needs (`view`: the view it
 /// needs and the view now, in a real run whose record replays only in that view; a measuring run lays the content out
 /// from offset zero, so its view is not the one the real run decided by), a command waits for one of its instances,
 /// or a close waits for a layer it shows.
 fn moved(ctx: &Context, settled: &Settled, view: Option<(Option<View>, Option<View>)>) -> bool {
     let facts = &settled.record.facts;
     inputs::moved(ctx, facts.inputs, &settled.seen)
+        || layout_memory::columns_moved(ctx, &facts.columns)
         || (facts.inputs.contains(Input::Scroll) && view.is_some_and(|(needs, now)| needs != now))
         || crate::runtime::commands::queued_for(ctx, &facts.instances)
         || crate::runtime::overlay::close_queued(ctx, &facts.layers)
@@ -1429,7 +1466,7 @@ pub(crate) fn placed(ctx: &Context, owner: Id) -> Placed {
 
 /// How far the offset an anchor gives may differ from the offset shown before the anchor moves it: less than half a
 /// pixel is the rounding of the starts it compares.
-const ANCHOR_SLACK: f32 = 0.5;
+pub(crate) const ANCHOR_SLACK: f32 = 0.5;
 
 /// The anchor rule, after the real run of a scroll area reported `placed`. `moved` is how far the offset moved since
 /// the anchor was named (a move takes the anchor's place in the view with it), `view` the view's size, and `room` how

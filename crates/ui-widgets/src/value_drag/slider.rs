@@ -18,7 +18,7 @@ use crate::text::number::{MOST_WHEEL_NOTCHES, ladder_steps, walk_notches};
 use craft_behavior::intent::{MoveMods, NavMove};
 use craft_behavior::nav::{StepResult, ValueAxes, WheelRule, step_value, wheel_notches};
 use craft_behavior::{Axis, Flow, HitLevel, HitPriority, Metrics, PartKey, PressPhase, Proposal, Sense, WheelPhase};
-use craft_theme::{KnobShape, Stateful};
+use craft_theme::{KnobShape, Rgba, Stateful};
 use egui::{Pos2, Rect, Vec2};
 use std::ops::RangeInclusive;
 
@@ -90,6 +90,19 @@ fn model_grid_landing(value: f64, step: f64, bounds: (f64, f64)) -> Option<f64> 
     Some(if landed.is_nan() { bounds.0 } else { landed.clamp(bounds.0, bounds.1) })
 }
 
+/// How much of a slider's track is filled.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub enum SliderFill {
+    /// No fill.
+    None,
+    /// From the start edge to the thumb.
+    #[default]
+    Start,
+    /// From a value to the thumb, with a mark at the value; from the bottom on a vertical track.
+    From(f64),
+}
+
 /// A slider over `range`.
 #[derive(crate::contract::Component, crate::contract::Props)]
 pub struct Slider<'a> {
@@ -116,9 +129,13 @@ pub struct Slider<'a> {
     #[style_key]
     #[prop]
     axis: craft_behavior::flow::Axis,
-    /// Whether the part of the track from the start edge to the thumb is filled.
+    /// Which part of the track is filled: none, from the start edge to the thumb, or from a value to the thumb.
     #[prop]
-    fill: bool,
+    fill: SliderFill,
+    /// The colour from data or channel that inks the fill, in place of the track's filled ink, for this slider over
+    /// the app's `TrackFill`. A disabled slider keeps the disabled fill.
+    #[prop]
+    hue: Option<crate::style::Hue>,
     /// The shape of the thumb.
     #[style_key]
     #[prop]
@@ -236,7 +253,8 @@ impl<'a> Slider<'a> {
             stepper: None,
             scale: SliderScale::Linear,
             axis: craft_behavior::flow::Axis::X,
-            fill: true,
+            fill: SliderFill::Start,
+            hue: None,
             thumb: SliderThumb::Round,
             hide_empty_thumb: false,
             wraps: false,
@@ -369,15 +387,15 @@ impl<'a> Slider<'a> {
         }
     }
 
+    /// The drawn thumb's extent along the track and across it.
+    fn thumb_extent(&self, style: &SliderStyle) -> (f32, f32) {
+        if self.axis == Axis::Y { (style.thumb.y, style.thumb.x) } else { (style.thumb.x, style.thumb.y) }
+    }
+
     /// The track in `rect` for a thumb of `style`, less the room of the mark labels.
     fn along(&self, rect: Rect, style: &SliderStyle, flow: Flow) -> Along {
-        Along {
-            area: self.active_marks().area(rect, &style.track, self.axis, flow.is_rtl()),
-            flow,
-            thumb: if self.axis == Axis::X { style.thumb.x } else { style.thumb.y },
-            across: if self.axis == Axis::X { style.thumb.y } else { style.thumb.x },
-            axis: self.axis,
-        }
+        let (thumb, across) = self.thumb_extent(style);
+        Along { area: self.active_marks().area(rect, &style.track, self.axis, flow.is_rtl()), flow, thumb, across, axis: self.axis }
     }
 
     /// Tells the host's release flag whether a primary press completed this pass.
@@ -438,7 +456,7 @@ impl Component for Slider<'_> {
             (track::knob(cx, shape), track::knob_size(cx, key.axis), shape)
         };
         let mut cap = knob.clone();
-        cap.off.pressed.fill = cx.color(cx.tokens.color.accent.solid).egui();
+        cap.off.pressed.fill = cx.color(cx.tokens.color.accent.indicator).egui();
         SliderStyle {
             // Where a row shrinks it, the track narrows down to a square of the control's height.
             metrics: Metrics::new()
@@ -454,7 +472,7 @@ impl Component for Slider<'_> {
             thumb,
             band: cx.tokens.size.ramp.bar,
             length,
-            trim: cx.color(cx.tokens.color.status.warn.fg),
+            trim: cx.color(cx.tokens.color.status.warn.text),
             cap,
         }
     }
@@ -543,11 +561,10 @@ impl Component for Slider<'_> {
         };
         let current = |cx: &Cx<'_, Self>| cx.value().copied().unwrap_or_else(|| scale.middle());
         // A mixed value has no thumb to grab, so a press anywhere jumps it to the pointer: a click sets that value.
-        let press_at = |cx: &Cx<'_, Self>, x: f32| match cx.value() {
-            Some(value) => pick.press(&[along.at(scale.position(*value))], x),
+        let press_at = |cx: &Cx<'_, Self>, point: Pos2| match cx.value() {
+            Some(value) => pick.press(&[along.at(scale.position(*value))], along.coord(point)),
             None => Some(Press::Jump(0)),
         };
-        let coordinate = |pos: Pos2| if self.axis == Axis::X { pos.x } else { pos.y };
         // Multi-clicks keep the legacy track path: reset wins on Down, and a later drag
         // can still begin from the reset value through the existing DragStart handling.
         let follow_track_on_down = !dead
@@ -563,7 +580,7 @@ impl Component for Slider<'_> {
                 let track = if self.axis == Axis::Y { travel.track.end..travel.track.start } else { travel.track.clone() };
                 let absolute = craft_behavior::ValueDrag::absolute(track, travel.units.clone()).axis(self.axis);
                 if matches!(press.phase, PressPhase::Down { .. })
-                    && let Some(position) = absolute.at(start.origin, rtl)
+                    && let Some(position) = absolute.at(start.origin, travel.rtl)
                 {
                     // Fine/coarse travel continues from this real snapped landing, not the value before the press.
                     *cx.memory::<Held>() = Held { from: scale.position(at(position)), press: Some(Press::Jump(0)) };
@@ -572,7 +589,7 @@ impl Component for Slider<'_> {
                 // The existing shared primitive owns Begin/update/commit and the cancelled-held-release latch.
                 cx.follow_press(TRACK, |pos| {
                     let next = if matches!(press.phase, PressPhase::Down { .. }) {
-                        absolute.at(pos, rtl)
+                        absolute.at(pos, travel.rtl)
                     } else {
                         held.press.and_then(|press_of| travel.value(press_of, held.from, &press, true))
                     };
@@ -587,7 +604,7 @@ impl Component for Slider<'_> {
             let press = cx.part(key).press;
             match press.phase {
                 PressPhase::DragStart { start, .. } => {
-                    let held = Held { from: scale.position(current(&*cx)), press: press_at(&*cx, coordinate(start.origin)) };
+                    let held = Held { from: scale.position(current(&*cx)), press: press_at(&*cx, start.origin) };
                     let next = held.press.and_then(|press_of| travel.value(press_of, held.from, &press, true));
                     *cx.memory::<Held>() = held;
                     cx.begin();
@@ -615,7 +632,7 @@ impl Component for Slider<'_> {
                         cx.commit();
                     } else if click
                         && start.clicks < 2
-                        && let Some(jump @ Press::Jump(_)) = press_at(&*cx, coordinate(start.origin))
+                        && let Some(jump @ Press::Jump(_)) = press_at(&*cx, start.origin)
                         && let Some(next) = travel.value(jump, 0.0, &press, false)
                     {
                         // A press on the track, or on a mixed slider, jumps to the pointer; a click on the thumb
@@ -795,27 +812,48 @@ impl Component for Slider<'_> {
             }
             None => false,
         };
+        let unfilled = cx.resolve(&style.track.unfilled);
+        // The hue is no style key (it has no `Eq` or `Hash`), so its ink is read here, against the groove it lies on.
+        let filled = match self.hue.filter(|_| cx.resolved.enabled) {
+            Some(hue) => ui.with_style(cx.resolved.variant, |scx| scx.hue_ink(hue, Rgba::from(unfilled.egui()))),
+            None => cx.resolve(&style.track.filled),
+        };
         let draw = ui.draw();
-        let at = along.at(scale.position(value.unwrap_or_else(|| scale.place(f64::NAN))));
-        let centre = if self.axis == Axis::X { Pos2::new(at, along.area.center().y) } else { Pos2::new(along.area.center().x, at) };
+        let position = scale.position(value.unwrap_or_else(|| scale.place(f64::NAN)));
+        let centre = along.centre(position);
         if !faced {
-            let reach = if self.axis == Axis::X { (centre.x - flow.start_x()).abs() } else { along.area.bottom() - centre.y };
-            let fill = value.filter(|_| self.fill).map(|_| Fill { color: cx.resolve(&style.track.filled), from: 0.0, to: reach });
-            track::paint(&draw, &style.track, along, cx.resolve(&style.track.unfilled), fill);
+            let reach = along.reach(position);
+            let span = match self.fill {
+                SliderFill::None => None,
+                SliderFill::Start => Some((0.0, reach)),
+                SliderFill::From(origin) => {
+                    let origin = along.reach(scale.position(scale.place(origin)));
+                    Some((origin.min(reach), origin.max(reach)))
+                }
+            };
+            let fill = value.and(span).map(|(from, to)| Fill { color: filled, from, to });
+            track::paint(&draw, &style.track, along, unfilled, fill);
         }
         let ink = MarkInk { marks: cx.resolve(&style.track.mark_color), labels: cx.resolve(&style.mark_text.color), role: style.mark_text.role };
         track::paint_marks(&draw, &style.track, self.active_marks(), &scale, along, cx.rect, &ink);
+        let thumb_cross = self.thumb_extent(style).1;
+        if let SliderFill::From(origin) = self.fill
+            && (scale.min..=scale.max).contains(&origin)
+        {
+            track::cross_line(&draw, along, along.at(scale.position(origin)), thumb_cross, ink.marks);
+        }
         if let Some(span) = self.trim {
-            track::paint_trim(&draw, span, &scale, along, style.thumb.y, style.trim);
+            track::paint_trim(&draw, span, &scale, along, thumb_cross, style.trim);
         }
         if self.hide_empty_thumb && value.is_none() {
             return;
         }
         // A press anywhere on the slider moves the thumb, so hovering anywhere on it lights the thumb.
         let running = cx.gesture().and_then(|_| cx.recall::<Held>().press);
-        let hovered = [Self::THUMB, TRACK].into_iter().find_map(|part| cx.hover_pos(part)).and_then(|at| {
-            along.pick(false).press(&[if self.axis == Axis::X { centre.x } else { centre.y }], if self.axis == Axis::X { at.x } else { at.y })
-        });
+        let hovered = [Self::THUMB, TRACK]
+            .into_iter()
+            .find_map(|part| cx.hover_pos(part))
+            .and_then(|at| along.pick(false).press(&[along.coord(centre)], along.coord(at)));
         let state = cx.core.part_state_lit(Self::THUMB.into(), track::lit(running, hovered, 0));
         let (knob, ring) = (state.resolve(&style.knob), state.resolve(&style.ring.color));
         match self.thumb {

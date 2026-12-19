@@ -14,6 +14,7 @@ use craft_behavior::canvas::zoom;
 use craft_behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft_behavior::{CanvasView, ZoomScheme};
 use egui::{Context, Id, Pos2, Rect, Vec2};
+use std::ops::RangeInclusive;
 
 /// One ease a tool asked for ([`ToolContext::ease_view`](super::ToolContext::ease_view)): no other ease on the same
 /// canvas has the same token, so the tool tells its own ease from one that replaced it toward the same view.
@@ -223,9 +224,10 @@ impl WheelZoomEase {
     /// The longest time one payment counts, in seconds, as egui caps its wheel's frame time.
     const LONGEST_STEP: f64 = 0.1;
 
-    /// Adds a notch's `factor` about `anchor` at the pass clock `now`. An ease that owed nothing starts one frame
-    /// (`frame_dt` seconds) back, so the notch's own pass pays its first part, as egui's wheel does.
-    pub(crate) fn feed(&mut self, factor: f64, anchor: Pos2, now: f64, frame_dt: f64) {
+    /// Adds a notch's `factor` about `anchor` at the pass clock `now`, keeping the owed factor within `limits`.
+    /// An ease that owed nothing starts one frame (`frame_dt` seconds) back, so the notch's own pass pays its first
+    /// part, as egui's wheel does.
+    pub(crate) fn feed(&mut self, factor: f64, anchor: Pos2, now: f64, frame_dt: f64, limits: RangeInclusive<f64>) {
         let log = factor.ln();
         if !log.is_finite() || log == 0.0 {
             return;
@@ -234,7 +236,7 @@ impl WheelZoomEase {
             let back = if frame_dt.is_finite() { frame_dt.clamp(0.0, Self::LONGEST_STEP) } else { 0.0 };
             self.paid_at = now - back;
         }
-        self.owed += log;
+        self.owed = (self.owed + log).min(limits.end().ln()).max(limits.start().ln());
         if !self.owed.is_finite() {
             self.owed = 0.0;
         }
@@ -259,6 +261,11 @@ impl WheelZoomEase {
     /// Whether zoom is still owed.
     pub(crate) fn owes(&self) -> bool {
         self.owed != 0.0
+    }
+
+    /// Takes the full factor still owed, or 1 if none is owed.
+    pub(crate) fn take_factor(&mut self) -> f64 {
+        std::mem::take(&mut self.owed).exp()
     }
 
     /// Drops what is owed when `stop`.
