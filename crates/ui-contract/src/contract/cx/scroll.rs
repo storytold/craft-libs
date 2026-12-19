@@ -1,7 +1,7 @@
 //! Scroll bar parts: their declarations, thumb geometry and the moves their results ask for.
 
 use crate::primitives::sensing::PartResults;
-use craft_behavior::{Axis, PartKey, PressPhase, ScrollSpan, ThumbEnd};
+use craft_behavior::{Axis, PartKey, PressPhase, PressStart, ScrollSpan, ThumbEnd};
 use egui::{Pos2, Rect, Vec2};
 use std::ops::Range;
 
@@ -85,11 +85,23 @@ pub(crate) fn scroll_moves(decls: &[ScrollDecl], results: &PartResults, held: Op
         let length = track_length(decl.track, decl.axis);
         let thumb = results.get(&(decl.key, Some(THUMB))).map(|result| result.press.phase);
         let track = results.get(&(decl.key, None)).map(|result| result.press.phase);
+        // A drag moves from the range held at its press by the pointer's whole movement since the press, so movement
+        // past an end that the clamp took comes back with the pointer; without a held range, from the current range by
+        // this pass's movement.
+        let dragged = |start: PressStart, pos: Pos2, delta: Vec2| match held.filter(|held| held.key == decl.key) {
+            Some(held) => {
+                let mut span = decl.span.clone();
+                span.visible = held.range.clone();
+                (span, along(pos - start.origin))
+            }
+            None => (decl.span.clone(), along(delta)),
+        };
         let end_move = decl.ends.and_then(|_| {
             [(THUMB_START, ThumbEnd::Start), (THUMB_END, ThumbEnd::End)].into_iter().find_map(|(index, end)| {
                 match results.get(&(decl.key, Some(index))).map(|result| result.press.phase) {
-                    Some(PressPhase::Drag { start, delta, .. }) if start.button == craft_behavior::PointerButton::Primary => {
-                        Some(craft_behavior::scroll::resize_end(&decl.span, length, end, along(delta)))
+                    Some(PressPhase::Drag { start, pos, delta, .. }) if start.button == craft_behavior::PointerButton::Primary => {
+                        let (span, moved) = dragged(start, pos, delta);
+                        Some(craft_behavior::scroll::resize_end(&span, length, end, moved))
                     }
                     Some(PressPhase::Cancel { .. }) => held.filter(|held| held.key == decl.key).map(|held| held.range.clone()),
                     _ => None,
@@ -97,8 +109,9 @@ pub(crate) fn scroll_moves(decls: &[ScrollDecl], results: &PartResults, held: Op
             })
         });
         let pressed = end_move.or_else(|| match (thumb, track) {
-            (Some(PressPhase::Drag { start, delta, .. }), _) if start.button == craft_behavior::PointerButton::Primary => {
-                Some(craft_behavior::scroll::drag(&decl.span, length, decl.min_thumb, along(delta)))
+            (Some(PressPhase::Drag { start, pos, delta, .. }), _) if start.button == craft_behavior::PointerButton::Primary => {
+                let (span, moved) = dragged(start, pos, delta);
+                Some(craft_behavior::scroll::drag(&span, length, decl.min_thumb, moved))
             }
             (Some(PressPhase::Cancel { .. }), _) => held.filter(|held| held.key == decl.key).map(|held| held.range.clone()),
             (_, Some(PressPhase::Down { start, .. })) if start.button == craft_behavior::PointerButton::Primary => {
