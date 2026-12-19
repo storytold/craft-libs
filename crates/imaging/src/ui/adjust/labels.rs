@@ -30,6 +30,9 @@ craft_ui::words! {
         /// The Curves panel's group name (AccessKit).
         curves: "adjust.curves" = "Curves";
 
+        /// Arms a host-owned adjustment gesture on the image.
+        on_image: "adjust.onImage" = "Adjust on image";
+
         // Point pickers (Levels, Curves).
         eyedroppers: "adjust.eyedroppers" = "Eyedroppers";
         set_black_point: "adjust.setBlackPoint" = "Set Black Point";
