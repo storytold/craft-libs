@@ -4189,6 +4189,7 @@ dependencies = [
 name = "craft-pptx"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "craft-drawingml",
  "craft-opc",
  "craft-xml",
