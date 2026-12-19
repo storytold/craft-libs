@@ -20,6 +20,8 @@ mod font_names;
 mod grayscale;
 #[cfg(any(test, windows))]
 mod image_tiles;
+#[cfg(any(target_os = "macos", test))]
+mod mac_custom_papers;
 /// Plan the two passes of manual two-sided printing and handle spooler replies.
 pub mod manual_duplex;
 /// Print as image: the pixel grid a printed region is drawn on.
@@ -41,6 +43,8 @@ pub(crate) mod ticket;
 #[cfg(windows)]
 pub(crate) mod windows;
 mod windows_paper;
+#[cfg(any(test, windows))]
+pub(crate) mod windows_route;
 #[cfg(any(test, windows))]
 pub(crate) mod xml;
 
@@ -104,6 +108,24 @@ pub struct PrinterPaper {
     pub width: f64,
     /// The height the driver lists, in points.
     pub height: f64,
+}
+
+/// The user's macOS Manage Custom Sizes entries, with dimensions in points. Missing, malformed
+/// or oversized preferences add nothing. This reads only the preferences file; it neither changes
+/// printer settings nor queries a device. Other platforms return no entries.
+/// At most 400 distinct name/size entries are returned, sorted by name, with names capped at
+/// 128 characters and positive, finite sides no greater than 200 inches (14,400 points).
+pub fn mac_custom_papers() -> Vec<PrinterPaper> {
+    #[cfg(target_os = "macos")]
+    {
+        let Some(folder) = std::env::var_os("HOME") else { return Vec::new() };
+        let path = std::path::PathBuf::from(folder).join("Library/Preferences/com.apple.print.custompapers.plist");
+        mac_custom_papers::read(&path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
 }
 
 /// One paper offered by a Windows queue, with an identity when the driver has a distinct named option.
@@ -173,6 +195,24 @@ pub enum OutputColor {
     Monochrome,
 }
 
+/// How a Windows job reaches the printer's driver. The route is chosen before anything is sent,
+/// and a job that fails on one route is not sent again on the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum WindowsRoute {
+    /// `Windows.Data.Pdf` draws each page with Direct2D into the XPS print API, as vectors.
+    #[default]
+    Xps,
+    /// Each page is drawn as a bitmap on a GDI printer DC, at most 300 dpi, and the job is
+    /// followed in the spooler until it reports the job printed or sent to the printer whole. The
+    /// route is for a printer whose driver does not
+    /// render XPS itself ([`xps_driver`] is `Some(false)`) and refuses jobs on the XPS route. A
+    /// job for a driver that renders XPS, or whose driver type can't be read, is refused before
+    /// anything is sent. The output is raster: text and vector art reach the printer as pixels, so
+    /// the route does not suit cutters, engravers or plotters, which follow vector paths.
+    GdiRaster,
+}
+
 /// The settings of one print job.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Job {
@@ -206,6 +246,8 @@ pub struct Job {
     /// poster features are removed from them. A job printed on a printer of another name than the
     /// one they were chosen for prints without them. Windows only; CUPS ignores them.
     pub driver_settings: Option<DriverSettings>,
+    /// How the job reaches the driver ([`WindowsRoute`]). Windows only; CUPS ignores it.
+    pub windows_route: WindowsRoute,
 }
 
 /// The settings a Windows printer driver's own dialog returned for one printer
@@ -307,6 +349,7 @@ impl Default for Job {
             title: "Craft".into(),
             options: Vec::new(),
             driver_settings: None,
+            windows_route: WindowsRoute::Xps,
         }
     }
 }

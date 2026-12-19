@@ -26,6 +26,9 @@ pub struct ActionsMenuFacts {
     pub waiting: bool,
     /// Allow Tool Recording is on.
     pub tool_recording: bool,
+    /// Delete is off while recording, steps included, as the host's
+    /// [`locks_delete_while_recording`](super::ActionsHost::locks_delete_while_recording) has it.
+    pub locks_delete_while_recording: bool,
 }
 
 impl ActionsMenuFacts {
@@ -55,6 +58,12 @@ impl ActionsMenuFacts {
     /// Allow Tool Recording is on.
     pub fn tool_recording(mut self, tool_recording: bool) -> Self {
         self.tool_recording = tool_recording;
+        self
+    }
+
+    /// Delete is off while recording, steps included.
+    pub fn locks_delete_while_recording(mut self, locked: bool) -> Self {
+        self.locks_delete_while_recording = locked;
         self
     }
 }
@@ -152,7 +161,8 @@ fn current_set(state: &ActionsPanelState, list: &ActionList) -> Option<String> {
 impl ActionsPanelCommands {
     /// The state of the command for the app's command input: New Action… and New Set… not while
     /// recording, Set Options… needs a current set, Play needs an action or a selected set, Batch…
-    /// a selected or first action, Delete follows the footer's Delete, Duplicate a deletable
+    /// a selected or first action, Delete a selection (while recording only a step, and none when
+    /// `facts` [lock it](ActionsMenuFacts::locks_delete_while_recording)), Duplicate a deletable
     /// selection or a set (not while recording), Record Again a selected step (not while
     /// recording), Insert Menu Item… and Insert Stop… a selected action or step, Insert Path the
     /// same with a path selected, Save an action or a selected set, Clear All an action or a set and
@@ -174,7 +184,8 @@ impl ActionsPanelCommands {
             ActionsPanelCommands::Play => state.enabled((any || set_selected) && !recording),
             ActionsPanelCommands::StopRecording => state.enabled(recording),
             ActionsPanelCommands::Delete => {
-                state.enabled(panel.selected.as_ref().is_some_and(|selected| delete_event(selected, recording).is_some()))
+                let locked = facts.locks_delete_while_recording;
+                state.enabled(panel.selected.as_ref().is_some_and(|selected| delete_event(selected, recording, locked).is_some()))
             }
             ActionsPanelCommands::InsertStop => state.enabled(on_row),
             ActionsPanelCommands::Batch => state.enabled(play_target(panel.selected.as_ref(), list).is_some()),
@@ -184,7 +195,7 @@ impl ActionsPanelCommands {
             ActionsPanelCommands::Reset | ActionsPanelCommands::Replace => state.enabled(library_idle),
             ActionsPanelCommands::ButtonMode => state.enabled(!recording).checked(panel.settings.button_mode),
             ActionsPanelCommands::Duplicate => {
-                let deletable = panel.selected.as_ref().is_some_and(|selected| delete_event(selected, false).is_some());
+                let deletable = panel.selected.as_ref().is_some_and(|selected| delete_event(selected, false, false).is_some());
                 state.enabled(!recording && (deletable || set_selected))
             }
             ActionsPanelCommands::RecordAgain => state.enabled(!recording && matches!(panel.selected, Some(ActionSelection::Step(..)))),
@@ -198,7 +209,7 @@ impl ActionsPanelCommands {
     /// Runs the command: Button Mode toggles it in `panel` and returns
     /// [`ActionsMenuAction::SettingsChanged`]; every other command returns its event (New Action…
     /// is [`ActionsEvent::NewAction`]; Play plays the selection as the footer's Play does; Delete
-    /// is refused during a recording as the footer's is). `None` when the command has nothing to
+    /// takes only a step during a recording, and nothing when `facts` lock it). `None` when the command has nothing to
     /// do in this state. `facts` is what [`state`](Self::state) was given.
     pub fn run(self, panel: &mut ActionsPanelState, list: &ActionList, facts: ActionsMenuFacts) -> Option<ActionsMenuAction> {
         let recording = facts.recording;
@@ -217,7 +228,7 @@ impl ActionsPanelCommands {
             }
             ActionsPanelCommands::StartRecording => ActionsEvent::BeginRecording { into: selected_action(selected, list) },
             ActionsPanelCommands::StopRecording => ActionsEvent::StopRecording,
-            ActionsPanelCommands::Delete => delete_event(selected?, recording)?,
+            ActionsPanelCommands::Delete => delete_event(selected?, recording, facts.locks_delete_while_recording)?,
             ActionsPanelCommands::InsertStop => selected_action(selected, list).map(|_| ActionsEvent::InsertStop)?,
             ActionsPanelCommands::Batch => ActionsEvent::Batch(play_target(selected, list)?.0),
             ActionsPanelCommands::Load => ActionsEvent::Load,
@@ -334,7 +345,8 @@ pub(super) fn show_menu(ui: &mut Ui, body: &Body<'_>, opener: &Response, session
     let playing = host.is_some_and(|host| host.playing());
     let idle = !recording && !playing;
     let hosted = host.is_some();
-    let deletable = |row: &ActionSelection| delete_event(row, recording).filter(|_| !playing);
+    // The row menus open on sets and actions only, which Delete never takes while recording.
+    let deletable = |row: &ActionSelection| delete_event(row, recording, false).filter(|_| !playing);
     let mut events = Vec::new();
     match session.menu.as_mut() {
         None => {}

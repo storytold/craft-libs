@@ -73,7 +73,7 @@ pub(crate) use header::HeaderFacts;
 #[doc(hidden)]
 pub use header::{RowToggle, put_toggle_names};
 pub use press::item_part_open;
-pub use request::{cancel_rename, rename_pending, request_rename};
+pub use request::{cancel_rename, commit_rename, rename_pending, request_rename};
 #[doc(hidden)]
 pub use request::{lead_position, lead_slack};
 
@@ -102,6 +102,7 @@ pub(super) struct Rows<K> {
     pub(super) view: Rect,
 }
 
+const SCROLL_X: craft_behavior::PartKey = craft_behavior::PartKey::new("items_scroll_x");
 const SCROLL: craft_behavior::PartKey = craft_behavior::PartKey::new("items_scroll");
 const SECTION: craft_behavior::PartKey = craft_behavior::PartKey::new("section");
 /// The band of the line between two rows that an edge press takes (`Collection::edge_press`).
@@ -245,6 +246,8 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     in_view: bool,
     /// The collection shows at most `max_rows` rows: its height is bounded by its rows, whatever its sizing.
     capped: bool,
+    /// The least height of a collection that fills along its rows: its header and `min_rows` rows, with its padding.
+    least_height: f32,
     /// The distance one wheel notch scrolls the rows, from `CollectionProps::notch`.
     notch: craft_behavior::WheelNotch,
     /// The axis the rows overflow along.
@@ -268,6 +271,12 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     /// The empty room before the first row, inside the scroll range (`CollectionProps::lead_room`): the rows' offset
     /// runs from minus it.
     lead_room: f32,
+    /// The ends of the scroll bar's thumb zoom the rows, so the bar always shows (`CollectionProps::bar_zooms`).
+    bar_zooms: bool,
+    /// Lane included in the measured height before the parent assigns a width.
+    measured_bar: f32,
+    /// Height reserved below the rows when table columns overflow.
+    horizontal_bar: f32,
     /// The offset follows the end of the rows while they change (`CollectionProps::scroll_anchor`).
     end_anchor: bool,
     /// Rows shorter than the view sit against its end (`CollectionProps::content_align`).
@@ -302,8 +311,8 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     drags: Drags<C::Key>,
     /// The row a key move brought to the lead in a collection without its own scroll: the page's scroll owner shows it.
     page_reveal: Option<usize>,
-    /// The row this pass scrolls into view, placed before the rows are built (`place_reveal`).
-    revealing: Option<usize>,
+    /// What this pass scrolls into view, placed before the rows are built (`place_reveal`).
+    revealing: Option<Revealing>,
     /// The row an AccessKit Scroll Into View brings into the collection's own view this pass: once placed, its visible
     /// piece goes to the scroll owner around the collection (`content`), as a scroll body passes a reveal on.
     reveal_around: Option<usize>,
@@ -314,6 +323,16 @@ pub(super) struct ItemsHooks<'s, 'r, C: Collection> {
     /// The item rows that declare their `ROW` part this pass: the hash of the row's key, the row and its rect in the
     /// rows' view.
     row_parts: Vec<(u64, usize, Rect)>,
+}
+
+/// What a pass scrolls into the collection's own view (`ItemsHooks::place_reveal`).
+#[derive(Clone, Copy, Debug)]
+enum Revealing {
+    /// The row at this index.
+    Row(usize),
+    /// A span of the body below the rows (`Collection::show_tail_body`) that a control in it asked to show: its top
+    /// and bottom, down from the body's top.
+    Tail(f32, f32),
 }
 
 /// The primary-ness, click count, position in the layout's coordinates and scroll offset of a press on a row.
@@ -351,6 +370,7 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             own_wheel: false,
             in_view: false,
             capped: false,
+            least_height: 0.0,
             notch: craft_behavior::WheelNotch::DEFAULT,
             overflow: Axis::Y,
             selection: C::Selection::default(),
@@ -366,6 +386,9 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
             offset_x: 0.0,
             offset_x_at_read: 0.0,
             lead_room: 0.0,
+            bar_zooms: false,
+            measured_bar: 0.0,
+            horizontal_bar: 0.0,
             end_anchor: false,
             end_align: false,
             from_end: None,
