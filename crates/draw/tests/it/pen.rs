@@ -1226,15 +1226,17 @@ fn the_delete_after_a_selected_removal_takes_back_the_last_anchor() {
 }
 
 // Deleting at two and one anchor keeps today's edges: one anchor left, the draft open, and the next removal
-// ends it as Removed with a cancel. The clicked first anchor of two is the selected one.
+// ends it as Removed with a cancel. The clicked anchor of two is the second one: since main's "close fresh
+// two-anchor Curvature Pen paths" (aea300bee10) a press on the first anchor of a two-anchor draft closes
+// the path instead of selecting it, so the selected one here is B.
 #[trial]
 fn the_curvature_delete_at_two_anchors_leaves_one_and_the_next_removal_ends_the_draft() {
     let mut pen = curvature_drawn(&CURVE5[..2]);
-    pen.click_doc(CURVE5[0].0, CURVE5[0].1);
+    pen.click_doc(CURVE5[1].0, CURVE5[1].1);
     pen.delete_key(egui::Key::Delete);
     let left = pen.draft();
     assert_eq!(left.knots.len(), 1, "one anchor is left");
-    assert_eq!(left.knots[0].anchor, doc(125.0, 75.0), "the kept one is the unselected B");
+    assert_eq!(left.knots[0].anchor, doc(50.0, 150.0), "the kept one is the unselected A");
     assert!(pen.log.iter().all(|event| !matches!(event, PenEvent::Finished(_))), "the draft stays open");
     pen.delete_key(egui::Key::Delete);
     assert_eq!(pen.log.last(), Some(&PenEvent::Finished(PenEnd::Removed)), "the only anchor's removal ends the draft");
