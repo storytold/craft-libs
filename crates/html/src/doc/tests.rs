@@ -2804,3 +2804,26 @@ fn the_thead_decides_which_rows_repeat() {
     assert_eq!(tag("<strong>Body"), "<th", "{out}");
     assert_eq!(tag(">Head"), "<td", "{out}");
 }
+
+/// A table whose row groups chose its repeating rows keeps that choice through export and
+/// import; one without row groups still exports none.
+#[test]
+fn exported_row_groups_keep_which_rows_repeat() {
+    let repeats = |html: &str| -> Vec<bool> {
+        let doc = import(html);
+        let Some(craft_wordmodel::Block::Table(t)) = doc.body.first().map(|b| &**b) else { panic!("{html}: no table") };
+        t.rows.iter().map(|r| r.props.header).collect()
+    };
+    for html in [
+        "<table><thead><tr><td>Head</td></tr></thead><tbody><tr><td>Body</td></tr></tbody></table>",
+        "<table><tbody><tr><th>Head cells</th></tr><tr><td>Body</td></tr></tbody></table>",
+        "<table><thead><tr><td>a</td></tr><tr><td>b</td></tr></thead></table>",
+    ] {
+        let out = export_flow(&parse(html), "en");
+        assert_eq!(repeats(&out), repeats(html), "{html}\n{out}");
+    }
+    let bare = "<table><tr><th>a</th></tr><tr><td>b</td></tr></table>";
+    let out = export_flow(&parse(bare), "en");
+    assert!(!out.contains("<thead") && !out.contains("<tbody"), "{out}");
+    assert_eq!(repeats(&out), repeats(bare), "{out}");
+}

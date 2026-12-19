@@ -450,7 +450,12 @@ fn table_html(t: &FTable, out: &mut String, depth: usize, spaced: bool) {
         }
     }
 
+    // A table that read its repeating rows from row groups writes them in a `thead` and the
+    // rest in a `tbody`, so importing it again repeats the same rows whatever the cells' tags.
+    // Without, its rows go bare and the header cells decide, as they did.
+    let head = t.header_rows.map(|n| n.min(nrows));
     for (ri, row) in t.rows.iter().enumerate() {
+        out.push_str(row_group_start(head, ri));
         out.push_str("<tr>");
         for (ci, c) in row.iter().enumerate() {
             if is_covered.get(ri).and_then(|r| r.get(ci)).copied().unwrap_or(false) {
@@ -507,7 +512,27 @@ fn table_html(t: &FTable, out: &mut String, depth: usize, spaced: bool) {
         }
         out.push_str("</tr>\n");
     }
+    out.push_str(row_group_end(head, nrows));
     out.push_str("</table>\n");
+}
+
+/// What opens before row `ri` of a table whose first `head` rows (of all of them) repeat.
+fn row_group_start(head: Option<usize>, ri: usize) -> &'static str {
+    match head {
+        Some(0) if ri == 0 => "<tbody>\n",
+        Some(_) if ri == 0 => "<thead>\n",
+        Some(n) if ri == n => "</thead>\n<tbody>\n",
+        _ => "",
+    }
+}
+
+/// What closes after the last of its `nrows` rows.
+fn row_group_end(head: Option<usize>, nrows: usize) -> &'static str {
+    match head {
+        Some(n) if n < nrows => "</tbody>\n",
+        Some(n) if n > 0 => "</thead>\n",
+        _ => "",
+    }
 }
 
 /// Append `blocks` as HTML. With `spaced`, plain paragraphs and headings write their own spacing
