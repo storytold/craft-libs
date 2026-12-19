@@ -18,7 +18,7 @@ use craft_theme::Srgba;
 use craft_ui::canvas::{canvas_snap, canvas_space};
 use craft_ui::contract::{
     Access, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, Focus as _, MeasureCx, Name, Outcome, PaintUi, PartsCx, Pointer as _,
-    Props, Remember as _, Role, WordSetCx as _,
+    Props, Remember as _, Role, Styled as _, WordSetCx as _,
 };
 use craft_ui::primitives::{Dashes, Marker, MarkerSize, PaintShape, StrokeWidth};
 use craft_ui::runtime::env::Label;
@@ -540,7 +540,7 @@ impl GradientOverlay<'_> {
                     let Some(t) = midpoint_location(&value.stops, i) else { continue };
                     let at = self.marker_at(start, end, t, true, style);
                     let diamond = PaintShape::Polygon(self.midpoint_shape(start, end, at, style));
-                    draw.fill(&diamond, style.line);
+                    draw.fill(&diamond, cx.resolve_part(MIDPOINT.at(i as u64), &style.handle.fill));
                     let (width, ink) = if keyboard_part == Some(LinePart::Midpoint(i)) {
                         (StrokeWidth::Medium, style.focus)
                     } else {
