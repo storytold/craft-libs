@@ -24,14 +24,15 @@ mod kinds;
 mod labels;
 pub(crate) mod levels_editor;
 pub(crate) mod levels_panel;
-#[cfg(test)]
-mod levels_output_triangle_fill_tests;
 pub(crate) mod mixers;
 pub(crate) mod panel;
 pub(crate) mod session;
 pub(crate) mod sliders;
 mod style;
 pub(crate) mod tone;
+
+#[cfg(test)]
+pub(crate) mod levels_output_triangle_fill_tests;
 
 pub use basic::{
     BrightnessContrast, BrightnessContrastEditor, ColorBalance, ColorBalanceEditor, ColorBalanceOutput, ColorBalanceTone, PhotoFilter,
