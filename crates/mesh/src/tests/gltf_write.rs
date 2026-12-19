@@ -481,6 +481,25 @@ fn rounding_in_an_authored_tangent_keeps_its_direction() {
 }
 
 #[test]
+fn authored_tangents_without_normals_roundtrip_for_editing() {
+    let mut scene = rig();
+    let mesh = &mut scene.meshes[0];
+    mesh.normals.clear();
+    mesh.morph_targets[0].normals.clear();
+    mesh.parts[0].has_tangents = true;
+    for corner in &mut mesh.parts[0].corners {
+        corner.normal = crate::NONE;
+    }
+    let tangent = [1.0, 0.0, 0.0, -1.0];
+    mesh.tangents = vec![tangent; 4];
+    let reopened = parse(&write_glb(&scene, &Limits::default()).unwrap()).unwrap();
+    reopened.validate().unwrap();
+    assert!(reopened.meshes[0].normals.is_empty());
+    assert!(reopened.meshes[0].parts[0].has_tangents);
+    assert_eq!(reopened.meshes[0].tangents, [tangent; 4]);
+}
+
+#[test]
 fn writing_a_written_file_again_gives_the_same_bytes() {
     let first = write_glb(&rig_with_extensions(), &Limits::default()).unwrap();
     let second = write_glb(&parse(&first).unwrap(), &Limits::default()).unwrap();

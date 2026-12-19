@@ -1223,6 +1223,8 @@ impl Writer {
             attrs.insert("NORMAL".into(), json!(self.floats(u.normals.iter().map(|n| n.map(|x| x as f32)), "VEC3", false)?));
         }
         if tangents {
+            // glTF clients ignore these frames if normals are absent, but they remain authored
+            // mesh data and must survive an export for further editing.
             let rows = u.corners.iter().map(|c| mesh.tangents.get(c.position as usize).copied().unwrap_or_default().map(|x| x as f32));
             if !rows.clone().all(|t| {
                 let length_squared: f32 = t[..3].iter().map(|x| x * x).sum();
