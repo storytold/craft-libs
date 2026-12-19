@@ -1,5 +1,5 @@
 //! Generic repeated-word and spacing checks, shared with the other languages proofed by their
-//! script, with Hindi messages, and vowel letters typed in parts ([`crate::vowel_letters`]). No
+//! script, with Hindi messages, and vowel letters typed in parts (`अ` + `ा` for `आ`). No
 //! Hindi-specific grammar or agreement rules are inferred.
 
 use crate::script_checks::Rules;
