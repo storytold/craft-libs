@@ -843,6 +843,23 @@ fn a_cmd_click_closes_a_polygonal_lasso_at_its_point() {
     assert_eq!(rig.tool().phase(), SelectPhase::Idle, "the outline is closed");
 }
 
+// The close badge under Cmd shows only where a Cmd-click closes: from two vertices on, not on a lone first vertex.
+#[trial]
+fn cmd_shows_the_close_badge_on_a_polygonal_lasso_only_from_two_vertices() {
+    use craft_behavior::CursorBadge;
+    let mut rig = rig("Polygonal Lasso", PolygonLassoTool::new(), Fake::empty());
+    focus(&mut rig);
+    click(&mut rig, (100.0, 100.0), NONE);
+    hold(&mut rig, Modifiers::COMMAND);
+    drag_to(&mut rig, (300.0, 100.0), Mods::CMD);
+    assert_ne!(pointer_badge(cursor_now(&mut rig)), Some(CursorBadge::Close), "one vertex: a Cmd-click only adds one");
+    hold(&mut rig, Modifiers::NONE);
+    click(&mut rig, (300.0, 100.0), NONE);
+    hold(&mut rig, Modifiers::COMMAND);
+    drag_to(&mut rig, (300.0, 300.0), Mods::CMD);
+    assert_eq!(pointer_badge(cursor_now(&mut rig)), Some(CursorBadge::Close), "two vertices: a Cmd-click closes");
+}
+
 // photocraft#18116: with no outline open, a plain New press inside the selection drags its outline as the Lasso's does
 // (a click is a zero move, which the app takes as Deselect) and shows the move cursor; Shift (Add) starts an outline
 // there, and so does any press once an outline is open.

@@ -139,7 +139,7 @@ impl CanvasTool for SelectToolPass<'_, PolygonLassoTool> {
         button == PointerButton::Primary || (button == PointerButton::Secondary && self.tool.draft.is_open())
     }
 
-    /// With an outline open, where a click closes it (near the first vertex) and while Cmd is held: the arrow with the
+    /// With an outline open, where a click closes it (near the first vertex) and while Cmd is held over two or more vertices: the arrow with the
     /// polygonal lasso icon and the close badge, also under the precise cursor. While Alt and the button draw a freehand
     /// segment of an outline begun without Alt, the Lasso's icon with the latched badge, as the reference application
     /// measured (photocraft#20371). Otherwise the lassos' shared cursor with the Polygonal Lasso's icon.
@@ -151,7 +151,7 @@ impl CanvasTool for SelectToolPass<'_, PolygonLassoTool> {
         if !freehand
             && tool.draft.is_open()
             && let Some(place) = Place::of(cx)
-            && (cx.mods.cmd
+            && ((cx.mods.cmd && tool.draft.points().len() >= 2)
                 || cx.pointer.is_some_and(|pointer| tool.draft.near_start(DraftPoint::new(place.doc(pointer.pos), cx.mods, place.zoom()))))
         {
             return PaintedCursor::pointer_tool_badged(PointerGlyph::Arrow, ToolIcon::PolygonalLasso.icon(), Some(CursorBadge::Close)).into();
