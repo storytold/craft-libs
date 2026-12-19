@@ -5,6 +5,12 @@ use super::*;
 fn exercise(d: &[u8]) {
     let data = d.to_vec();
     let _ = sniff(d);
+    if let Ok(v) = open_video_es(&data) {
+        let n = v.units.len();
+        for i in [0, n / 2, n.saturating_sub(1), n, usize::MAX] {
+            let _ = v.read_unit(&data, i);
+        }
+    }
     let Ok(f) = open(&data) else { return };
     for (s, st) in f.streams.iter().enumerate() {
         let _ = (st.kind(), st.pts_range(), st.codec.name());
@@ -57,13 +63,13 @@ fn ps_seed() -> Vec<u8> {
 
 #[test]
 fn hostile_input_never_panics() {
-    let mut seeds = vec![ts_seed(false), ts_seed(true), ps_seed(), super::opus_av1_mpeg4::seed()];
+    let mut seeds = vec![ts_seed(false), ts_seed(true), ps_seed(), super::opus_av1_mpeg4::seed(), super::video_es_file(false).0];
     seeds.push(work_tests::big_program_stream(false, 8).0);
     seeds.push(work_tests::big_program_stream(true, 8).0);
     // fewer rounds than FilmCraft's 40 000: tests here build without optimisation, and the two
     // large program streams cost a megabyte of window refill per unit read
     for (i, s) in seeds.iter().enumerate() {
-        craft_media_testkit::hostile::hammer(&format!("mpegts seed {i}"), s, if i < 4 { 4_000 } else { 150 }, exercise);
+        craft_media_testkit::hostile::hammer(&format!("mpegts seed {i}"), s, if i < 5 { 4_000 } else { 150 }, exercise);
     }
 }
 
