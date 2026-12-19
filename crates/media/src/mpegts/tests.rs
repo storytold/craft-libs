@@ -406,6 +406,68 @@ fn sniffing() {
     assert!(matches!(sniff(&ts), Some(Format::Ts { packet_size: 188, .. })));
 }
 
+/// Grey 71 is 0x47 in every byte of the pixels, so the sync byte repeats at every packet size.
+#[test]
+fn a_png_of_flat_grey_71_is_not_a_transport_stream() {
+    fn crc32(bytes: &[u8]) -> u32 {
+        !bytes.iter().fold(!0u32, |c, &b| (0..8).fold(c ^ u32::from(b), |c, _| if c & 1 == 1 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 }))
+    }
+    fn chunk(png: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        png.extend((data.len() as u32).to_be_bytes());
+        let body = [kind.as_slice(), data].concat();
+        png.extend(&body);
+        png.extend(crc32(&body).to_be_bytes());
+    }
+    let (w, h) = (64u32, 48u32);
+    // each row: filter type 0, then the RGB pixels
+    let raw: Vec<u8> = (0..h).flat_map(|_| std::iter::once(0).chain(std::iter::repeat_n(71, 3 * w as usize))).collect();
+    // a zlib stream of one stored deflate block
+    let mut z = vec![0x78, 0x01, 1];
+    z.extend((raw.len() as u16).to_le_bytes());
+    z.extend((!(raw.len() as u16)).to_le_bytes());
+    z.extend(&raw);
+    let (a, b) = raw.iter().fold((1u32, 0u32), |(a, b), &x| {
+        let a = (a + u32::from(x)) % 65521;
+        (a, (b + a) % 65521)
+    });
+    z.extend((b << 16 | a).to_be_bytes());
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    chunk(&mut png, b"IHDR", &[w.to_be_bytes().as_slice(), &h.to_be_bytes(), &[8, 2, 0, 0, 0]].concat());
+    chunk(&mut png, b"IDAT", &z);
+    chunk(&mut png, b"IEND", &[]);
+    assert_eq!(sniff(&png), None);
+}
+
+#[test]
+fn a_bmp_of_flat_grey_71_is_not_a_transport_stream() {
+    let (w, h) = (64u32, 48u32);
+    let pixels = 3 * w * h; // rows of 192 bytes need no padding
+    let mut bmp = b"BM".to_vec();
+    bmp.extend((54 + pixels).to_le_bytes());
+    bmp.extend([0; 4]);
+    bmp.extend(54u32.to_le_bytes());
+    bmp.extend(40u32.to_le_bytes()); // BITMAPINFOHEADER
+    bmp.extend(w.to_le_bytes());
+    bmp.extend(h.to_le_bytes());
+    bmp.extend(1u16.to_le_bytes());
+    bmp.extend(24u16.to_le_bytes());
+    bmp.extend([0; 24]); // uncompressed, no palette
+    bmp.resize(54 + pixels as usize, 71);
+    assert_eq!(sniff(&bmp), None);
+}
+
+/// A BMP is told by more than its two-byte "BM": a BDAV stream's first arrival timestamp can
+/// start with those bytes.
+#[test]
+fn a_bdav_stream_whose_first_bytes_read_bm_is_a_transport_stream() {
+    let mut m2ts = vec![0u8; 192 * 6];
+    for k in 0..6 {
+        m2ts[k * 192 + 4] = 0x47;
+    }
+    m2ts[..4].copy_from_slice(b"BM\x12\x34");
+    assert_eq!(sniff(&m2ts), Some(Format::Ts { packet_size: 192, sync_offset: 4 }));
+}
+
 #[test]
 fn truncation_and_mutation_never_panic() {
     let mut mux = TsMux::new(false);
