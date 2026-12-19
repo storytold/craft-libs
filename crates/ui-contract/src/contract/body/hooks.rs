@@ -1288,77 +1288,90 @@ impl BodyHooks<'_> {
         let (layer, rect) = self.begin_measure_run(at, pass.core_mut(), padding);
         let mut values = AppValues::default();
         pass.content_env(&mut values);
-        // A scrolling body's view (a bar that takes room, the strips) follows from its content's overflow. Vertical
-        // scroll bodies assume overflow first so long overflowing lists measure once; horizontal-only and overlay
-        // bodies assume zero inset so non-overflowing bars/ribbons run one sweep (overlay bars without strips never
-        // shrink the view, so no draft re-sweep is needed at all). When the overflow leaves another view (content that
-        // fits), the sweep is taken back and the content runs once more at that view. Content that overflows beside the
-        // vertical bar's lane by less than a view (`lane_overflows`) runs once more at the full width, and keeps that
-        // run when it fits there: wrapped text that the lane pushed onto another line shows no bar. A body that overflowed
-        // by less than a view in the last pass asks the full width first: content that overflows there too then runs once
-        // more, beside the lane, and content that fits there runs as if it had not asked.
         if let Some(scroll) = scroll_of(&self.props) {
-            let no_room_taken = scroll.has_overlay() && !scroll.has_strips();
-            let assume = if no_room_taken || !scroll.vertical_on() { 0.0 } else { crate::contract::MAX_EXTENT };
-            let asks = overflows_by_less_than_a_view(at.ui.ctx(), pass.core().id, scroll, self.last_extent.1);
-            (self.last_extent, self.view_moves, self.lane_overflows) = ((assume, assume), None, None);
-            if no_room_taken {
-                self.sweeps(pass, at, (layer, rect), &values);
-                (self.view_moves, self.lane_overflows) = (None, None);
-            } else {
-                let ctx = at.ui.ctx().clone();
-                let mut over = None;
-                if asks {
-                    self.last_extent = (0.0, 0.0);
-                    (over, _) = crate::contract::draft(
-                        &ctx,
-                        || {
-                            self.sweeps(pass, at, (layer, rect), &values);
-                            self.lane_overflows = None;
-                            self.view_moves.take()
-                        },
-                        |_| false,
-                    );
-                    self.last_extent = over.unwrap_or((assume, assume));
-                }
-                let (outcome, _) = crate::contract::draft(
-                    &ctx,
-                    || {
-                        self.sweeps(pass, at, (layer, rect), &values);
-                        (self.view_moves.take(), self.lane_overflows.take())
-                    },
-                    |(moves, lane)| moves.is_none() && (lane.is_none() || over.is_some()),
-                );
-                let overflow = match outcome {
-                    (Some(extent), _) => Some(extent),
-                    (None, Some((x, _))) if over.is_none() => {
-                        // Laid out as fitting along y, the content takes the full width; when it overflows there too, it
-                        // leaves the view with the lane and runs again beside it.
-                        self.last_extent = (x, 0.0);
-                        crate::contract::draft(
-                            &ctx,
-                            || {
-                                self.sweeps(pass, at, (layer, rect), &values);
-                                self.lane_overflows = None;
-                                self.view_moves.take()
-                            },
-                            Option::is_none,
-                        )
-                        .0
-                    }
-                    (None, _) => None,
-                };
-                if let Some(extent) = overflow {
-                    self.last_extent = extent;
-                    self.sweeps(pass, at, (layer, rect), &values);
-                    (self.view_moves, self.lane_overflows) = (None, None);
-                }
-            }
+            self.scrolled_sweeps(pass, at, (layer, rect), &values, scroll);
         } else {
             (self.last_extent, self.view_moves, self.lane_overflows) = ((0.0, 0.0), None, None);
             self.sweeps(pass, at, (layer, rect), &values);
         }
         self.end_measure_run(at, pass.core().id, key, content)
+    }
+
+    /// A scrolling body's view (a bar that takes room, the strips) follows from its content's overflow. Vertical
+    /// scroll bodies assume overflow first so long overflowing lists measure once; horizontal-only and overlay
+    /// bodies assume zero inset so non-overflowing bars/ribbons run one sweep (overlay bars without strips never
+    /// shrink the view, so no draft re-sweep is needed at all). When the overflow leaves another view (content that
+    /// fits), the sweep is taken back and the content runs once more at that view. Content that overflows beside the
+    /// vertical bar's lane by less than a view (`lane_overflows`) runs once more at the full width, and keeps that
+    /// run when it fits there: wrapped text that the lane pushed onto another line shows no bar. A body that overflowed
+    /// by less than a view in the last pass asks the full width first: content that overflows there too then runs once
+    /// more, beside the lane, and content that fits there runs as if it had not asked.
+    // Kept out of `measure_run`, whose frame is on the stack of every body: only a scrolling body holds these locals.
+    #[inline(never)]
+    fn scrolled_sweeps(
+        &mut self,
+        pass: &mut dyn ContainerPass<'_>,
+        at: &Measuring<'_, '_>,
+        (layer, rect): (areas::LayerKey, Rect),
+        values: &AppValues,
+        scroll: Scroll,
+    ) {
+        let no_room_taken = scroll.has_overlay() && !scroll.has_strips();
+        let assume = if no_room_taken || !scroll.vertical_on() { 0.0 } else { crate::contract::MAX_EXTENT };
+        let asks = overflows_by_less_than_a_view(at.ui.ctx(), pass.core().id, scroll, self.last_extent.1);
+        (self.last_extent, self.view_moves, self.lane_overflows) = ((assume, assume), None, None);
+        if no_room_taken {
+            self.sweeps(pass, at, (layer, rect), values);
+            (self.view_moves, self.lane_overflows) = (None, None);
+            return;
+        }
+        let ctx = at.ui.ctx().clone();
+        let mut over = None;
+        if asks {
+            self.last_extent = (0.0, 0.0);
+            (over, _) = crate::contract::draft(
+                &ctx,
+                || {
+                    self.sweeps(pass, at, (layer, rect), values);
+                    self.lane_overflows = None;
+                    self.view_moves.take()
+                },
+                |_| false,
+            );
+            self.last_extent = over.unwrap_or((assume, assume));
+        }
+        let (outcome, _) = crate::contract::draft(
+            &ctx,
+            || {
+                self.sweeps(pass, at, (layer, rect), values);
+                (self.view_moves.take(), self.lane_overflows.take())
+            },
+            |(moves, lane)| moves.is_none() && (lane.is_none() || over.is_some()),
+        );
+        let overflow = match outcome {
+            (Some(extent), _) => Some(extent),
+            (None, Some((x, _))) if over.is_none() => {
+                // Laid out as fitting along y, the content takes the full width; when it overflows there too, it
+                // leaves the view with the lane and runs again beside it.
+                self.last_extent = (x, 0.0);
+                crate::contract::draft(
+                    &ctx,
+                    || {
+                        self.sweeps(pass, at, (layer, rect), values);
+                        self.lane_overflows = None;
+                        self.view_moves.take()
+                    },
+                    Option::is_none,
+                )
+                .0
+            }
+            (None, _) => None,
+        };
+        if let Some(extent) = overflow {
+            self.last_extent = extent;
+            self.sweeps(pass, at, (layer, rect), values);
+            (self.view_moves, self.lane_overflows) = (None, None);
+        }
     }
 
     /// The measuring run's sweeps of the regions at the view it lays the content out for.
