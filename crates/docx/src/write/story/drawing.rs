@@ -227,7 +227,10 @@ impl Writer<'_> {
                     Some(del) => deleted_blocks(&part.blocks, del, 0),
                     None => part.blocks.clone(),
                 };
+                // A text box in a cell is a story of its own: the table style doesn't reach it.
+                let cell_chr = self.table_chr.take();
                 self.blocks(w, &blocks, rels, false, depth + 1);
+                self.table_chr = cell_chr;
             } else {
                 w.empty("w:p", &[]);
             }
