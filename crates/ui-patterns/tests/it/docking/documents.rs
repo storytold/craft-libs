@@ -50,6 +50,10 @@ struct Bed {
 
 /// One group of the Timeline and Effects, Effects shown, in a room `width` wide.
 fn bed(width: f32) -> Bed {
+    dock_bed(width, false)
+}
+
+fn dock_bed(width: f32, locked: bool) -> Bed {
     let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(Node::tabs(vec![TIMELINE, OTHER], 1)), Vec::new())))));
     let (events, actions): (Shared<DockEvent<u32>>, Shared<Action<u32>>) = Default::default();
     let (held, seen, taken, specs) = (Rc::clone(&workspace), Rc::clone(&events), Rc::clone(&actions), Tracked::new(Specs));
@@ -58,7 +62,11 @@ fn bed(width: f32) -> Bed {
     let mut fixture = Fixture::new(move |ui| {
         let mut workspace = held.borrow().clone();
         let config = DockConfig::default().tab_close_buttons(true);
-        let shown = DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut Panels, config).show(ui);
+        let shown = if locked {
+            DockArea::read_only("Dock", &workspace, &specs, &mut Panels, config).show(ui)
+        } else {
+            DockArea::new("Dock", Bind::bound(&mut workspace), &specs, &mut Panels, config).show(ui)
+        };
         seen.borrow_mut().extend(shown.events);
         taken.borrow_mut().extend(shown.actions);
         *reported.borrow_mut() = shown.sources;
@@ -86,6 +94,7 @@ fn a_panels_documents_are_tabs_after_the_panel_tabs_that_pick_and_close_through_
     let names: Vec<String> = tabs(&bed.fixture).into_iter().map(|(name, _)| name).collect();
     assert_eq!(names, ["Timeline", "Effects", "Comp 1", "Comp 2"], "the panel tabs, then the Timeline's documents");
 
+    assert!(bed.fixture.by_label("Close Comp 2").is_some());
     let second = tab(&bed.fixture, "Comp 2");
     bed.fixture.click(&second).settle();
     assert!(
@@ -105,6 +114,31 @@ fn a_panels_documents_are_tabs_after_the_panel_tabs_that_pick_and_close_through_
         bed.events.borrow()
     );
     assert_eq!(bed.workspace.borrow().layout(), &before, "the layout does not change");
+}
+
+/// Dragging a document's tab past its neighbour reports the move with its new place among the panel's documents; the
+/// dock leaves the order and the layout to the host, and no panel is moved.
+#[trial]
+fn a_document_tab_dragged_past_its_neighbour_reports_its_new_place() {
+    let mut bed = bed(600.0);
+    let (first, second) = (tab(&bed.fixture, "Comp 1"), tab(&bed.fixture, "Comp 2"));
+    let before = bed.workspace.borrow().layout().clone();
+    let by = Vec2::new(second.rect.right() - first.rect.center().x - 2.0, 0.0);
+    bed.fixture.drag(&first, by).settle();
+    let moved: Vec<(u64, usize)> = bed
+        .events
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            DockEvent::DocumentMoved { panel: TIMELINE, document, index } => Some((*document, *index)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(moved.len(), 1, "one move is reported: {:?}", bed.events.borrow());
+    assert_eq!(moved[0].0, 1, "it names the dragged document");
+    assert_eq!(moved[0].1, 1, "it lands after the other document: {moved:?}");
+    assert_eq!(bed.workspace.borrow().layout(), &before, "the panels stay where they were");
+    assert!(bed.actions.borrow().iter().all(|action| *action == Action::activate(TIMELINE)), "no panel moves: {:?}", bed.actions.borrow());
 }
 
 /// Each document tab is a gesture source of its own, named by its panel and document, where the tab shows.
@@ -160,4 +194,19 @@ fn a_tabs_swatch_comes_before_its_name_and_is_not_part_of_it() {
     assert!(with.rect.width() > without.rect.width(), "the tab with the swatch is wider: {with:?} {without:?}");
     let (with_text, without_text) = (label_left(with).expect("the first label shows"), label_left(without).expect("the second label shows"));
     assert!(with_text - with.rect.left() > without_text - without.rect.left(), "its label starts later in the tab");
+}
+
+#[trial]
+fn a_locked_dock_allows_picking_documents_but_neither_moving_nor_closing_them() {
+    let mut bed = dock_bed(600.0, true);
+    assert!(bed.fixture.by_label("Close Comp 2").is_none());
+    let second = tab(&bed.fixture, "Comp 2");
+    bed.fixture.click(&second).settle();
+    assert!(bed.events.borrow().contains(&DockEvent::DocumentPicked { panel: TIMELINE, document: 2 }));
+    let (first, second) = (tab(&bed.fixture, "Comp 1"), tab(&bed.fixture, "Comp 2"));
+    let by = Vec2::new(second.rect.right() - first.rect.center().x - 2.0, 0.0);
+    bed.fixture.drag(&first, by).settle();
+    let at = tab(&bed.fixture, "Comp 2").rect.center();
+    bed.fixture.frame(vec![moved(at)]).frame(vec![middle(at, true)]).frame(vec![middle(at, false)]).settle();
+    assert!(!bed.events.borrow().iter().any(|e| matches!(e, DockEvent::DocumentMoved { .. } | DockEvent::DocumentClosed { .. })));
 }
