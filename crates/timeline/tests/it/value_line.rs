@@ -36,6 +36,8 @@ struct Model {
     over: Option<(f64, f64)>,
     /// A third clip, without a line, listed after the second, over this time.
     next: Option<(f64, f64)>,
+    /// The host's words for the clip line's level, when it gives them.
+    text: Option<String>,
 }
 
 impl Model {
@@ -102,7 +104,13 @@ impl TimelineModel for Model {
     }
 
     fn clip_line(&self, clip: ClipId) -> Option<ValueLineInfo<'_>> {
-        (clip == ALPHA && !self.on_track).then(|| ValueLineInfo::new(&self.points, &self.keys, "timeline.clip.1.volume").name("Volume"))
+        (clip == ALPHA && !self.on_track).then(|| {
+            let line = ValueLineInfo::new(&self.points, &self.keys, "timeline.clip.1.volume").name("Volume");
+            match self.text.as_deref() {
+                Some(text) => line.text(text),
+                None => line,
+            }
+        })
     }
 
     fn track_line(&self, track: TrackId) -> Option<ValueLineInfo<'_>> {
@@ -132,6 +140,7 @@ fn panel_at(view: TimeView) -> (Fixture, Rc<RefCell<Model>>, Rc<RefCell<Seen>>) 
         height: None,
         over: None,
         next: None,
+        text: None,
     };
     model.redraw();
     let model = Rc::new(RefCell::new(model));
@@ -290,6 +299,30 @@ fn a_level_stands_at_one_height_on_a_tracks_line_and_a_clips() {
 /// A track's line takes a click anywhere in its band while keys are being added (the lane under the clips' name band,
 /// as a clip's line): the click adds one key at its own time and height, off the line and past the clip. While not
 /// adding, that click adds nothing.
+/// Regression: a line read its bare 0 to 1 position, so a Volume line at 0 dB read as "60%". The node reads the host's
+/// words for the level, follows them when they change, and a line that does not stand at one level reads no words.
+#[trial]
+fn a_value_line_reads_the_hosts_words_for_its_level() {
+    let (mut fixture, model, _) = panel();
+    let read = |fixture: &Fixture| {
+        let node = fixture.by_label("Volume").expect("the clip's line is shown").node;
+        fixture.tree().numeric_of(node).expect("the line has a numeric value")
+    };
+    for words in ["-6.0 dB", "-3.0 dB"] {
+        model.borrow_mut().text = Some(words.to_owned());
+        fixture.settle();
+        assert_eq!(read(&fixture).text.as_deref(), Some(words), "the line reads the host's words");
+    }
+    {
+        let mut model = model.borrow_mut();
+        model.keys[0].position = LEVEL / 2.0;
+        model.redraw();
+    }
+    fixture.settle();
+    let bent = read(&fixture);
+    assert!(bent.value.is_none() && bent.text.is_none(), "a line at no one level reads neither a position nor words: {bent:?}");
+}
+
 #[trial]
 fn adding_keys_a_click_anywhere_in_a_tracks_lane_adds_a_key_there() {
     let (mut fixture, model, seen) = panel();
