@@ -218,7 +218,7 @@ fn list_row_clamped_description_with_rail(ui: &mut Ui, _: &mut StoryData) -> Sto
 }
 
 /// Lamp toggle cells (`ToggleFace::Lamp`) in a leading column, as a list of plugins marks the ones it offers: lit on
-/// the row that is on, unlit on the row that is off and half lit on the mixed row.
+/// the row that is on, half lit on the mixed row and marked with a dash only when off and enabled.
 #[story(ListRow<'static>, covers = [], drive = Drive::Never)]
 fn toggle_cell_lamp(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     const OFFERED: ColumnKey = ColumnKey::new("offered");
@@ -237,13 +237,14 @@ fn toggle_cell_lamp(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
                 Rect::from_min_max(Pos2::new(2.0 * left + width - cell.max.x, cell.min.y), Pos2::new(2.0 * left + width - cell.min.x, cell.max.y));
         }
     }
-    let rows = [("Synth", ToggleState::On), ("Drums", ToggleState::Off), ("Bass", ToggleState::Mixed)];
+    let rows =
+        [("Synth", ToggleState::On, true), ("Drums", ToggleState::Off, true), ("Bass", ToggleState::Mixed, true), ("Lead", ToggleState::Off, false)];
     let count = rows.len();
     let mut shown = StoryOutput::default();
     // Each row spans the columns, as a collection shows its rows, and is as high as it measures across them.
-    for (at, (label, state)) in rows.into_iter().enumerate() {
+    for (at, (label, state, enabled)) in rows.into_iter().enumerate() {
         let position = SetPosition::new(at).of(count);
-        let mut row = ListRow::new(label).cells(&cells).toggle(ToggleCell::new(OFFERED, ToggleFace::Lamp, state, "Offer {row}"));
+        let mut row = ListRow::new(label).enabled(enabled).cells(&cells).toggle(ToggleCell::new(OFFERED, ToggleFace::Lamp, state, "Offer {row}"));
         let tall = measure_item(ui, &mut row, position, Proposal::Width(width)).y;
         let top = ui.cursor().min.y;
         let rect = Rect::from_x_y_ranges(left..=left + width, top..=top + tall);

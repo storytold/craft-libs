@@ -162,6 +162,7 @@ impl Component for ListRow<'_> {
 
             toggle_box: c(colors.line.control_edge),
             toggle_box_fill: c(colors.surface.sunken),
+            lamp_mark: crate::display::lamp::lamp_mark(cx, colors.surface.sunken),
             time: c(colors.accent.text),
             thumb_frame: c(colors.line.frame),
             separator: crate::display::divider::SeparatorRule::of(cx),

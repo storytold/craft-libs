@@ -53,6 +53,8 @@ pub struct ListRowStyle {
     pub(super) toggle_box: StyleColor,
     /// The inside of that box: `surface.sunken`, a little darker than the row.
     pub(super) toggle_box_fill: StyleColor,
+    /// The dash inside an enabled lamp toggle when off.
+    pub(super) lamp_mark: StyleColor,
     /// The ink of a lead column's time line ([`LeadColumn::time`](super::LeadColumn::time)): `accent.text`, as every
     /// time value reads.
     pub(super) time: StyleColor,

@@ -10,7 +10,7 @@ use crate::buttons::{IconButton, ToggleButton};
 use crate::choice::Checkbox;
 use crate::contract::{Bind, Cx, PaintUi, Pointer as _, Props as _, Role, Styled as _, item_part_open};
 use crate::controls::disclosure::Disclosure;
-use crate::display::lamp::lamp_face;
+use crate::display::lamp::lamp_face_unlit;
 use crate::list::toggle::{ToggleFace, ToggleState};
 use crate::notices::tone_icon;
 use crate::primitives::{ContentPainterCx, DocText, Draw, IconSpec, PaintShape, RectSide, RuleKind, Span, StrokeWidth, TextRun, Wrap};
@@ -626,7 +626,8 @@ fn toggle_lamp(draw: &Draw<'_>, cx: &Cx<'_, ListRow<'_>>, part: PartRef, face: R
         ToggleState::Off => 0.0,
     };
     let cell = cx.part_state(part);
-    lamp_face(draw, face, level, draw.role(|c| c.accent.solid), cell.t.hover, cell.t.press);
+    let mark = (cx.resolved.enabled && !cell.is_disabled() && state == ToggleState::Off).then_some(cx.style.lamp_mark);
+    lamp_face_unlit(draw, face, level, draw.role(|c| c.accent.solid), cx.style.toggle_box_fill, cell.t, mark);
 }
 
 /// The down-right clipping mark: a stem down from the top, then a leg toward the reading end with an arrowhead.

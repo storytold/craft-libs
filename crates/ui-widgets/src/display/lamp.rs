@@ -5,7 +5,7 @@ use crate::contract::{
 };
 use crate::primitives::{Draw, PaintShape, StrokeWidth};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, StyleColor, StyleCx};
+use crate::style::{ComponentStyle, RuleLook, RuleWidth, StateMix, StyleColor, StyleCx};
 use craft_behavior::{Metrics, Sense};
 use craft_theme::Stateful;
 use craft_theme::variant::Tone;
@@ -122,16 +122,19 @@ impl Component for Lamp {
 ///
 /// Every colour is a theme role or `tone` painted at an opacity, so each theme's own colours apply.
 pub(crate) fn lamp_face(draw: &Draw<'_>, rect: Rect, level: f32, tone: StyleColor, near: f32, press: f32) {
-    lamp_face_unlit(draw, rect, level, tone, draw.role(|c| c.surface.sunken), near, press);
+    lamp_face_unlit(draw, rect, level, tone, draw.role(|c| c.surface.sunken), StateMix::new(near, press, level), None);
 }
 
-/// [`lamp_face`] with `unlit` as the face's colour while it is off, in place of the well's: a switch's lamp, unlit in its
-/// tone's soft tint, so an off lamp still reads as a lamp of that tone.
-pub(crate) fn lamp_face_unlit(draw: &Draw<'_>, rect: Rect, level: f32, tone: StyleColor, unlit: StyleColor, near: f32, press: f32) {
+/// The short mark of an off switch. Its ink must stand out on the unlit face even when the theme keeps control rims quiet.
+pub(crate) fn lamp_mark(cx: &StyleCx<'_>, unlit: craft_theme::Rgba) -> StyleColor {
+    let minimum = craft_theme::non_text_contrast_min(cx.contrast());
+    cx.color(craft_theme::ensure_contrast(cx.tokens.color.line.control_edge, unlit, minimum))
+}
+
+/// [`lamp_face`] with a choice of unlit colour and an optional off mark for interactive lamps.
+pub(crate) fn lamp_face_unlit(draw: &Draw<'_>, rect: Rect, level: f32, tone: StyleColor, unlit: StyleColor, mix: StateMix, mark: Option<StyleColor>) {
     let side = rect.width().min(rect.height());
-    // The rim is `line.control_edge`, the edge a control's boundary is drawn in, which holds the non-text contrast on
-    // the panel.
-    let inset = draw.width(StrokeWidth::Medium) + press.clamp(0.0, 1.0) * draw.width(StrokeWidth::Hairline);
+    let inset = draw.width(StrokeWidth::Medium) + mix.press.clamp(0.0, 1.0) * draw.width(StrokeWidth::Hairline);
     let outer = Rect::from_center_size(rect.center(), Vec2::splat((side - 2.0 * inset).max(0.0)));
     if outer.width() <= 0.0 {
         return;
@@ -141,12 +144,21 @@ pub(crate) fn lamp_face_unlit(draw: &Draw<'_>, rect: Rect, level: f32, tone: Sty
     let corner = |rect: Rect| CornerRadius::same((rect.width() * CORNER_SHARE).round() as u8);
     let rim_shape = PaintShape::Rect(outer, corner(outer));
     draw.fill(&rim_shape, draw.role(|c| c.line.control_edge));
-    if near > 0.0 {
-        draw.faded(near, |draw| draw.fill(&rim_shape, draw.role(|c| c.text.normal)));
+    if mix.hover > 0.0 {
+        draw.faded(mix.hover, |draw| draw.fill(&rim_shape, draw.role(|c| c.text.normal)));
     }
     let face = PaintShape::Rect(inner, corner(inner));
     draw.fill(&face, unlit);
     let level = if level.is_nan() { 0.0 } else { level.clamp(0.0, 1.0) };
+    // The lit face fades in over the mark. The inset follows the press, and the rule snaps to physical pixels.
+    if let Some(ink) = mark
+        && level < 1.0
+        && inner.width() >= 4.0 * rim
+    {
+        let half = Vec2::new((inner.width() / 4.0).min(3.0 * rim), 0.0);
+        let dash = RuleLook { color: ink.egui(), width: RuleWidth::Points(rim) };
+        draw.rule_with(&dash, inner.center() - half, inner.center() + half);
+    }
     if level <= 0.0 {
         return;
     }

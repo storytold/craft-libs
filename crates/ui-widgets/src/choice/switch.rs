@@ -6,7 +6,7 @@ use crate::contract::{
     Animate as _, Bind, BindMut, Common, Component, Cx, Edit as _, EditResponse, MeasureCx, PaintUi, Pointer as _, Role, Styled as _, spec,
 };
 
-use crate::display::lamp::lamp_face_unlit;
+use crate::display::lamp::{lamp_face_unlit, lamp_mark};
 use crate::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceEdge, SurfaceKind, SurfaceLook, SurfaceStyle};
 use craft_behavior::{Flow, Metrics, Sense};
 use craft_theme::{Stateful, States};
@@ -43,6 +43,8 @@ pub struct SwitchStyle {
     lamp_tone: Stateful<StyleColor>,
     /// The lamp's face while off: the accent's soft tint, so an unlit lamp still reads as the accent's lamp.
     lamp_unlit: StyleColor,
+    /// The dash inside an enabled lamp when off.
+    lamp_mark: StyleColor,
 }
 
 /// How a switch is drawn.
@@ -129,6 +131,7 @@ impl Component for Switch<'_> {
             field_lamp: control.height,
             lamp_tone: cx.track_fill(cx.color(colors.accent.solid)),
             lamp_unlit: cx.color(colors.accent.soft),
+            lamp_mark: lamp_mark(cx, colors.accent.soft),
         }
     }
 
@@ -170,8 +173,8 @@ impl Component for Switch<'_> {
             } else {
                 Rect::from_center_size(cx.rect.center(), Vec2::splat(style.lamp_face))
             };
-            let mix = cx.state().t;
-            lamp_face_unlit(&ui.draw(), face, at, cx.resolve(&style.lamp_tone), style.lamp_unlit, mix.hover, mix.press);
+            let mark = (cx.resolved.enabled && !cx.mixed).then_some(style.lamp_mark);
+            lamp_face_unlit(&ui.draw(), face, at, cx.resolve(&style.lamp_tone), style.lamp_unlit, cx.state().t, mark);
             return;
         }
         let track = Rect::from_center_size(cx.rect.center(), Vec2::new(style.width, style.height));
