@@ -393,7 +393,7 @@ impl CropTool {
     /// a ratio refits the frame to [`CropSettings::ratio_value`] about its centre, and W x H x Resolution
     /// sets the frame to the size the fields name, centred on it (photocraft#16367: the typed size is
     /// the crop, and the view's zoom only changes how large that document size looks). The frame
-    /// converts at the document's resolution ([`CropSettings::frame_size`]); the Resolution field
+    /// converts at the document's resolution (`CropSettings::frame_size`); the Resolution field
     /// names only the commit's resample, so editing it never moves the frame. From the frame the
     /// field edit began with while `editing`, as one box step. Returns the frame's `Set` for the
     /// host's mirror, or `None` when nothing changed. In image mode the next pass turns the view

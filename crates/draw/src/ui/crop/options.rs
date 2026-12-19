@@ -307,7 +307,7 @@ impl CropSettings {
 
     /// The width-to-height ratio every frame gesture holds: the document's for
     /// [`CropRatio::Original`], the sides' for [`CropRatio::Sides`], the frame's own W : H of
-    /// [`frame_size`](Self::frame_size) for [`CropRatio::Size`] -- the drag's constraint always
+    /// `frame_size` for [`CropRatio::Size`] -- the drag's constraint always
     /// matches the geometry `refit` gives the frame, even when W and H were entered in different
     /// units and a typed Resolution names only the commit's resample (#3003 review round 2);
     /// `None` for a free ratio and for any ratio that is not a positive finite number.
