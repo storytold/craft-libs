@@ -160,10 +160,12 @@ fn combined_fork_limit_precedes_expansion_and_length_arithmetic_cannot_wrap() ->
 fn a_colon_in_the_mail_preamble_does_not_hide_the_transfer() -> Result<(), ParseError> {
     let text = armor(&escape(&raw(b"A", 0, b"photo", b"icon")));
     for eol in [b"\n".as_slice(), b"\r", b"\r\n"] {
-        let message = [b": note".as_slice(), eol, BANNER, eol, eol, &text].concat();
-        let file = parse(&message, &Limits::default())?;
-        assert_eq!(file.data_fork, b"photo");
-        assert_eq!(file.resource_fork, b"icon");
+        for prose in [b": note".as_slice(), b": note:", b":A:", b":ABCDEF:", b"::"] {
+            let message = [prose, eol, BANNER, eol, eol, &text].concat();
+            let file = parse(&message, &Limits::default())?;
+            assert_eq!(file.data_fork, b"photo");
+            assert_eq!(file.resource_fork, b"icon");
+        }
     }
     let ambiguous = [text.as_slice(), b"\n", BANNER, b"\n", &text].concat();
     assert!(parse(&ambiguous, &Limits::default()).is_err());

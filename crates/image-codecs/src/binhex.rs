@@ -75,22 +75,9 @@ pub enum ParseError {
 /// the image decoder's own limits when opening a recovered picture.
 pub fn parse(text: &[u8], limits: &Limits) -> Result<BinHex, ParseError> {
     let mut input = Reader::new(body(text)?);
-    // Length byte, up to 63 name bytes, then 19 fixed bytes before the CRC.
-    let mut header = [0; 83];
-    header[0] = input.byte()?;
+    let header = read_header(&mut input)?;
     let n = usize::from(header[0]);
-    if !(1..=63).contains(&n) {
-        return Err(ParseError::Header);
-    }
-    let header = &mut header[..20 + n];
-    for slot in &mut header[1..] {
-        *slot = input.byte()?;
-    }
-    input.verify(header, "header")?;
-    let (name, fields) = header[1..].split_at(n);
-    if fields[0] != 0 {
-        return Err(ParseError::Header);
-    }
+    let (name, fields) = header[1..20 + n].split_at(n);
     let four = |i: usize| [fields[i], fields[i + 1], fields[i + 2], fields[i + 3]];
     let data_len = u32::from_be_bytes(four(11));
     let resource_len = u32::from_be_bytes(four(15));
@@ -112,6 +99,24 @@ pub fn parse(text: &[u8], limits: &Limits) -> Result<BinHex, ParseError> {
     })
 }
 
+fn read_header(input: &mut Reader<'_>) -> Result<[u8; 83], ParseError> {
+    // Length byte, up to 63 name bytes, then 19 fixed bytes before the CRC.
+    let mut header = [0; 83];
+    header[0] = input.byte()?;
+    let n = usize::from(header[0]);
+    if !(1..=63).contains(&n) {
+        return Err(ParseError::Header);
+    }
+    for slot in &mut header[1..20 + n] {
+        *slot = input.byte()?;
+    }
+    input.verify(&header[..20 + n], "header")?;
+    if header[1 + n] != 0 {
+        return Err(ParseError::Header);
+    }
+    Ok(header)
+}
+
 fn body(text: &[u8]) -> Result<&[u8], ParseError> {
     let mut rest = text;
     let mut lines = text;
@@ -119,9 +124,13 @@ fn body(text: &[u8]) -> Result<&[u8], ParseError> {
         let line = &lines[..end];
         lines = &lines[end + 1..];
         if line.trim_ascii_end() == BANNER {
-            // A complete bare transfer before another attachment is ambiguous.
+            // Colons can surround ordinary prose. Reject a second transfer only
+            // if the first has a valid header, without allocating either fork.
             let preamble = &text[..text.len() - line.len() - 1 - lines.len()];
-            if preamble.strip_prefix(b":").is_some_and(|p| p.trim_ascii_end().ends_with(b":")) {
+            if let Some(first) = preamble.trim_ascii().strip_prefix(b":")
+                && let Some(end) = first.iter().position(|&b| b == b':')
+                && read_header(&mut Reader::new(&first[..end])).is_ok()
+            {
                 return Err(ParseError::Framing);
             }
             rest = lines;
