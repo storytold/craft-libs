@@ -365,6 +365,20 @@ pub enum MenuShortcutType {
     Label,
 }
 
+/// How a menu's headings ([`MenuItem::heading`], `Entry::heading`) read. An app sets it once at its root
+/// (`RootEnv::values`); it holds for every menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum MenuHeadingLook {
+    /// In the detail's look, as written ("Add effect").
+    #[default]
+    Caption,
+    /// In the detail's look, in capitals ("ADD EFFECT"), as a small overline over the rows it names: TextureCraft's.
+    /// The heading's accessible name stays as written.
+    Overline,
+}
+
 /// A row of a menu: a label, an optional icon, a check or radio mark, shortcut text and a detail line under the label.
 /// A row bound to a command takes its label, shortcut, enabled and checked state from the command and fires it as a
 /// menu row.
@@ -519,6 +533,12 @@ impl<'a> MenuItem<'a> {
     /// row: it senses nothing, takes no focus and no mnemonic, and its AccessKit node is a heading.
     pub fn heading(label: impl Into<Label>) -> Self {
         MenuItem { heading: true, ..MenuItem::new(label) }
+    }
+
+    /// The label as the row draws it: a heading in capitals under [`MenuHeadingLook::Overline`], else as written.
+    fn drawn_label(&self, resolved: &Resolved<'_>, env: &EnvView<'_>) -> String {
+        let text = Self::shown_label(resolved, env);
+        if self.heading && env.get::<MenuHeadingLook>() == MenuHeadingLook::Overline { craft_i18n::to_display_upper(&text) } else { text }
     }
 
     /// The look of the label: a heading's is the detail's.
@@ -753,7 +773,7 @@ impl Component for MenuItem<'_> {
             register_row(cx.ui.ctx(), &level, cx.id, &Self::marked_label(cx.resolved), self.mnemonic, cx.resolved.enabled);
         }
         let detail = self.detail_size(cx);
-        let text = Self::shown_label(cx.resolved, &cx.env);
+        let text = self.drawn_label(cx.resolved, &cx.env);
         let run = TextRun::new(text.as_str()).role(self.label_look(cx.style).role);
         let label = if text.is_empty() { Vec2::ZERO } else { cx.layout_at(&run, f32::INFINITY).size() };
         let metrics = &cx.style.metrics;
@@ -932,7 +952,7 @@ impl Component for MenuItem<'_> {
         let icons = cx.env.get::<MenuIcons>();
         let lead_column = self.lead_column(&cx.core.ctx, (side, gap), command, &level, &cx.env);
         let end = Self::end_column(&cx.env, (side, gap));
-        let text = Self::shown_label(cx.resolved, &cx.env);
+        let text = self.drawn_label(cx.resolved, &cx.env);
         let mark = self.mark(command, &level);
         let draw = ui.draw();
         let detail = self.detail.as_ref().map(|detail| cx.env.resolve(detail));
@@ -1021,6 +1041,10 @@ impl Component for MenuItem<'_> {
             }
             Some(Mark::Check(_)) => {
                 access.role(Role::MENU_ITEM_CHECK_BOX);
+            }
+            // The fill replaces the painted radio mark only. Keep the same choice and checked state for assistive technology.
+            None if self.entry.is_some() && level.values() => {
+                access.role(Role::MENU_ITEM_RADIO);
             }
             None => {}
         }
