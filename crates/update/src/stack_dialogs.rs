@@ -19,9 +19,11 @@ use craft_ui::runtime::focus::Initial;
 use craft_ui::runtime::words::CommonWords;
 use craft_ui::sections::{DialogRole, FooterButton};
 use craft_ui::style::{AppIconArt, TypeRole};
+use craft_ui::text::SelectableText;
 use egui::{Context, Ui};
 
 use crate::app::App;
+use crate::distribution::Distribution;
 use crate::release::{Release, safe_web_link};
 use crate::self_update;
 use crate::updater::Status;
@@ -44,6 +46,8 @@ craft_ui::words! {
         update_badge: "updateDialog.updateBadge" = "Update";
         /// The head's version line already names the running version, so the message names only the new one.
         available_message: template "updateDialog.availableWithFixes" = "{app} {version} is available with the latest features and bug fixes.";
+        /// The prompt and check dialog's sentence when a package manager updates this copy ([`mod@crate::distribution`]).
+        package_managed: template "updateDialog.packageManaged" = "{app} {version} is available. {app} was installed with {manager}, so it can't update itself.";
         update_and_restart: "updateDialog.updateAndRestart" = "Update and Restart";
         /// The prompt's and the check dialog's button once an update is ready and waits for the app to close.
         restart_to_update: "updateDialog.restartToUpdate" = "Restart to Update";
@@ -197,14 +201,23 @@ fn busy(ui: &mut Ui, label: &Label) {
     });
 }
 
+/// The body lines for a copy updated by a package manager: the translated sentence and the
+/// package manager's own hint, selectable so a user can copy a command.
+fn package_managed_body(ui: &mut Ui, words: &UpdateWords, app_name: &str, version: &str, distribution: &Distribution) {
+    let message = words.package_managed.fill(&[("app", app_name), ("version", version), ("manager", &distribution.manager)]);
+    Text::new(message).shade(Shade::Muted).show(ui);
+    SelectableText::new(distribution.hint.clone(), &distribution.hint).multiline().show(ui);
+}
+
 /// "Update available", on the startup queue at [`StartupStage::Update`](craft_ui::dialog::StartupStage::Update)
 /// so it never overlaps the GPU warning or recovery, or opened by a manual check that found a release. The user
 /// sees the app's icon and name, the developer, the new and running versions, the release notes link, and Update
 /// and Restart (Save and Update while the app holds work it can save first) / Download / Later in the platform
-/// order; while an install or that save runs the install buttons are disabled and a status line shows. Enter takes
-/// the default, Esc is Later. Update and Restart keeps the prompt open to show the install's progress
-/// ([`take_update_request`](UpdatePromptDialog::take_update_request)). Later and Esc stay available while the install
-/// or the save runs. Result: [`UpdateChoice`].
+/// order; while an install or that save runs the install buttons are disabled and a status line shows. For a copy
+/// updated by a package manager ([`mod@crate::distribution`]), the prompt shows the package manager's hint and offers
+/// only Later. Enter takes the default (or closes as Later when managed), Esc is Later. Update and Restart keeps
+/// the prompt open to show the install's progress ([`take_update_request`](UpdatePromptDialog::take_update_request)).
+/// Later and Esc stay available while the install or the save runs. Result: [`UpdateChoice`].
 #[derive(craft_ui::contract::Pattern)]
 pub struct UpdatePromptDialog {
     id: DialogId,
@@ -225,10 +238,14 @@ pub struct UpdatePromptDialog {
     icon: IconCell,
     /// The app the updater offers the release for: its icon and accent.
     app: Option<&'static App>,
+    /// A package manager updates this copy ([`mod@crate::distribution`]): the prompt shows its hint
+    /// and offers neither Download nor an update, whatever `self_updating`, `ready` or `offer_save` say.
+    distribution: Option<Distribution>,
 }
 
 impl UpdatePromptDialog {
-    /// A prompt for `release`; `self_updating` offers Update and Restart as the default.
+    /// A prompt for `release`; `self_updating` offers Update and Restart as the default. Takes
+    /// `distribution` from [`crate::distribution::distribution`].
     pub fn new(release: Release, running_version: impl Into<String>, self_updating: bool) -> Self {
         Self {
             id: dialog_id(PROMPT_KEY),
@@ -244,7 +261,15 @@ impl UpdatePromptDialog {
             requested: false,
             icon: IconCell::new(),
             app: None,
+            distribution: crate::distribution::distribution(),
         }
+    }
+
+    /// Sets the package manager that updates this copy ([`mod@crate::distribution`]), replacing the
+    /// value read from the environment in [`new`](UpdatePromptDialog::new). While set, the prompt
+    /// shows the package manager's hint and offers only Later.
+    pub fn set_distribution(&mut self, distribution: Option<Distribution>) {
+        self.distribution = distribution;
     }
 
     /// Shows `app`'s icon, developer and accent; the updater passes the app it was made for. Without it the
@@ -302,18 +327,13 @@ impl UpdatePromptDialog {
         &self.release
     }
 
-    /// Shows one pass. The choices are the footer buttons' meanings, in the order of the dialog's `picked`.
-    fn present(&mut self, ui: &mut Ui) -> (DialogOutput, Vec<UpdateChoice>) {
-        let env = Env::of(ui);
-        let words = env.words::<UpdateWords>();
-        let subject = Subject::of(&env, self.app);
-        let version = self.release.version_label();
-        let message = words.available_message.fill(&[("app", subject.name), ("version", &version)]);
-        let version_line = UpdateHeadLook::line(&env, &words).fill(&[("running", &self.running_version), ("version", &version)]);
-        let enabled = !self.installing && !self.saving;
+    /// The footer buttons and their choices, in the order of the dialog's `picked`.
+    fn footer_buttons(&self, words: &UpdateWords, enabled: bool) -> (Vec<FooterButton>, Vec<UpdateChoice>) {
         let mut choices = Vec::new();
         let mut buttons = Vec::new();
-        if self.self_updating || self.ready {
+        if self.distribution.is_some() {
+            // Nothing to download or install here: the package manager updates it.
+        } else if self.self_updating || self.ready {
             let label = if self.offer_save {
                 words.save_and_update.clone()
             } else if self.ready {
@@ -331,10 +351,23 @@ impl UpdatePromptDialog {
         }
         choices.push(UpdateChoice::Later);
         buttons.push(FooterButton::new(words.later.clone(), DialogRole::Cancel));
+        (buttons, choices)
+    }
+
+    /// Shows one pass. The choices are the footer buttons' meanings, in the order of the dialog's `picked`.
+    fn present(&mut self, ui: &mut Ui) -> (DialogOutput, Vec<UpdateChoice>) {
+        let env = Env::of(ui);
+        let words = env.words::<UpdateWords>();
+        let subject = Subject::of(&env, self.app);
+        let version = self.release.version_label();
+        let message = words.available_message.fill(&[("app", subject.name), ("version", &version)]);
+        let version_line = UpdateHeadLook::line(&env, &words).fill(&[("running", &self.running_version), ("version", &version)]);
+        let enabled = self.distribution.is_some() || (!self.installing && !self.saving);
+        let (buttons, choices) = self.footer_buttons(&words, enabled);
         // A blocked default button leaves the focus off the buttons: landing on another one would let Enter
         // answer with it.
         let initial = if enabled { Initial::Default } else { Initial::Keep };
-        let (status, release, icon) = (&self.status, &self.release, &self.icon);
+        let (status, release, icon, distribution) = (&self.status, &self.release, &self.icon, self.distribution.as_ref());
         let busy_label = if self.saving {
             Some(words.saving.clone())
         } else if self.installing {
@@ -352,13 +385,17 @@ impl UpdatePromptDialog {
         let shown = dialog.buttons(buttons).initial_focus(initial).close_on_enter(enabled).opened(Bind::bound(&mut self.open)).show(ui, |ui, _| {
             Stack::new().show(ui, |ui, _| {
                 subject.head(ui, &words, icon, &version_line, true);
-                if let Some(status) = status {
-                    Notice::new(Tone::Warn, status.clone()).show(ui);
-                }
-                match &busy_label {
-                    Some(label) => busy(ui, label),
-                    None => {
-                        Text::new(message.clone()).show(ui);
+                if let Some(distribution) = distribution {
+                    package_managed_body(ui, &words, subject.name, &version, distribution);
+                } else {
+                    if let Some(status) = status {
+                        Notice::new(Tone::Warn, status.clone()).show(ui);
+                    }
+                    match &busy_label {
+                        Some(label) => busy(ui, label),
+                        None => {
+                            Text::new(message.clone()).show(ui);
+                        }
                     }
                 }
                 if safe_web_link(&release.html_url) {
@@ -419,8 +456,10 @@ pub enum CheckChoice {
 /// available" state itself, with Update and Restart (the default), a Release Notes link and Check Again
 /// (while [`set_installing`](UpdateCheckDialog::set_installing) the install buttons are disabled
 /// and the progress line shows). Where the install can't update itself the dialog says so from
-/// the start and Download replaces Update and Restart. Enter takes the default; Esc and the
-/// close action close it. A host answers with [`set_choice`](UpdateCheckDialog::set_choice) and
+/// the start and Download replaces Update and Restart. For a copy updated by a package manager
+/// ([`mod@crate::distribution`]), the available state shows the package manager's hint and offers
+/// OK and Check Again instead of Update and Restart or Download. Enter takes the default; Esc and
+/// the close action close it. A host answers with [`set_choice`](UpdateCheckDialog::set_choice) and
 /// `DialogHost::confirm_by_id`. Result: [`CheckChoice`].
 #[derive(craft_ui::contract::Pattern)]
 pub struct UpdateCheckDialog {
@@ -453,10 +492,14 @@ pub struct UpdateCheckDialog {
     words: Option<Arc<UpdateWords>>,
     /// The updater's app: its icon and accent.
     app: Option<&'static App>,
+    /// A package manager updates this copy ([`mod@crate::distribution`]): an available release shows
+    /// its hint and offers OK and Check Again instead of Update and Restart or Download.
+    distribution: Option<Distribution>,
 }
 
 impl UpdateCheckDialog {
-    /// A dialog in the checking state for `running_version`.
+    /// A dialog in the checking state for `running_version`. Takes `distribution` from
+    /// [`crate::distribution::distribution`].
     pub fn new(running_version: impl Into<String>) -> Self {
         Self {
             id: dialog_id(CHECK_KEY),
@@ -476,7 +519,16 @@ impl UpdateCheckDialog {
             icon: IconCell::new(),
             words: None,
             app: None,
+            distribution: crate::distribution::distribution(),
         }
+    }
+
+    /// Sets the package manager that updates this copy ([`mod@crate::distribution`]), replacing the
+    /// value read from the environment in [`new`](UpdateCheckDialog::new). While set, an available
+    /// release shows the package manager's hint and offers OK and Check Again, with neither Update
+    /// and Restart nor Download.
+    pub fn set_distribution(&mut self, distribution: Option<Distribution>) {
+        self.distribution = distribution;
     }
 
     /// Shows `app`'s icon, developer and accent; `Updater::run` passes its app each pass. Without it the dialog
@@ -562,6 +614,9 @@ impl UpdateCheckDialog {
     /// The choices the current state offers with their roles, the default first.
     fn offered(&self, self_updating: bool) -> Vec<(CheckChoice, DialogRole)> {
         if self.shown_release().is_some() {
+            if self.distribution.is_some() {
+                return vec![(CheckChoice::Close, DialogRole::Accept), (CheckChoice::CheckAgain, DialogRole::Other)];
+            }
             let install = if self_updating { CheckChoice::Update } else { CheckChoice::Download };
             return vec![(install, DialogRole::Accept), (CheckChoice::CheckAgain, DialogRole::Other)];
         }
@@ -579,13 +634,15 @@ impl UpdateCheckDialog {
     fn answerable(&self, choice: CheckChoice) -> bool {
         !(self.installing
             && self.shown_release().is_some()
+            && self.distribution.is_none()
             && matches!(choice, CheckChoice::Update | CheckChoice::Download | CheckChoice::CheckAgain))
     }
 
-    /// A definitive answer for the displayed release. A host that opts in to self-update still needs
-    /// the file check when the worker's combined install-and-file answer is negative.
+    /// A definitive answer for the displayed release. A copy updated by a package manager never
+    /// installs updates itself; otherwise a host that opts in to self-update still needs the file
+    /// check when the worker's combined install-and-file answer is negative.
     fn known_eligibility(&self) -> Option<bool> {
-        if self.self_updating == Some(false) {
+        if self.distribution.is_some() || self.self_updating == Some(false) {
             return Some(false);
         }
         let (tag, installs) = self.known_install.as_ref()?;
@@ -595,6 +652,9 @@ impl UpdateCheckDialog {
         Some(*installs)
     }
 
+    /// Whether this copy can install the shown release itself. Skips host and file reads while a
+    /// package manager updates the copy, when the worker already answered, or when no release is
+    /// shown.
     fn can_update(&mut self, app: Option<&'static App>) -> bool {
         if let Some(installs) = self.known_eligibility() {
             return installs;
@@ -652,7 +712,8 @@ impl UpdateCheckDialog {
         let initial = if enter { Initial::Default } else { Initial::Keep };
         let notes = self.notes_url().map(str::to_owned);
         let version = self.shown_release().map(Release::version_label);
-        let (status, running, message, installing, icon) = (&self.status, &self.running_version, &self.message, self.installing, &self.icon);
+        let (status, running, message, installing, icon, distribution) =
+            (&self.status, &self.running_version, &self.message, self.installing, &self.icon, self.distribution.as_ref());
         let installing_label = words.installing.clone();
         // What the last update came to is a notice that leaves the app usable behind it.
         let dialog = Dialog::prompt(words.check_title.clone());
@@ -666,17 +727,21 @@ impl UpdateCheckDialog {
                 if let Some(version) = &version {
                     let version_line = UpdateHeadLook::line(&Env::of(ui), &words).fill(&[("running", running), ("version", version)]);
                     subject.head(ui, &words, icon, &version_line, true);
-                    if !self_updating {
-                        Notice::new(Tone::Warn, words.cannot_auto_update.clone()).show(ui);
-                    }
-                    if let Some(message) = message {
-                        Notice::new(Tone::Warn, message.clone()).show(ui);
-                    }
-                    if installing {
-                        busy(ui, &installing_label);
+                    if let Some(distribution) = distribution {
+                        package_managed_body(ui, &words, subject.name, version, distribution);
                     } else {
-                        let text = words.available_message.fill(&[("app", subject.name), ("version", version)]);
-                        Text::new(text).show(ui);
+                        if !self_updating {
+                            Notice::new(Tone::Warn, words.cannot_auto_update.clone()).show(ui);
+                        }
+                        if let Some(message) = message {
+                            Notice::new(Tone::Warn, message.clone()).show(ui);
+                        }
+                        if installing {
+                            busy(ui, &installing_label);
+                        } else {
+                            let text = words.available_message.fill(&[("app", subject.name), ("version", version)]);
+                            Text::new(text).show(ui);
+                        }
                     }
                     if let Some(url) = &notes {
                         Link::new(words.release_notes.clone()).url(url.clone()).show(ui);

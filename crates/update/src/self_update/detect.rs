@@ -49,8 +49,12 @@ pub(super) fn marker(paths: &Paths) -> PathBuf {
     paths.data.join("self-update.txt")
 }
 
-/// How this copy is installed, if it's one the app knows how to replace.
+/// How this copy is installed, if it's one the app knows how to replace. A copy a package
+/// manager updates ([`mod@crate::distribution`]) is never one, whatever else is detected.
 pub fn current(app: &App) -> Option<Install> {
+    if crate::distribution::distribution().is_some() {
+        return None;
+    }
     let exe = std::env::current_exe().ok()?;
     current_at(app, &exe, std::env::var_os(DEV_VAR).is_some())
 }
@@ -141,9 +145,13 @@ fn is_nextest_binary(root: &Path, exe: &Path) -> bool {
     })
 }
 
-/// Whether this installed copy can update itself. [`release_installs`] says whether a given
-/// release has a file to update it from.
+/// Whether this installed copy can update itself: never while a package manager updates it
+/// ([`mod@crate::distribution`]). [`release_installs`] says whether a given release has a file to
+/// update it from.
 pub fn is_self_updating(app: &App) -> bool {
+    if crate::distribution::distribution().is_some() {
+        return false;
+    }
     #[cfg(target_os = "macos")]
     if Platform::current().is_none() {
         return false;
