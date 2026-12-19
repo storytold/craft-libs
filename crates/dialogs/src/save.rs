@@ -408,12 +408,49 @@ impl<D: Clone + Eq + Hash + Send + 'static> SaveFlow<D> {
     /// thread of the watcher's, and [`FileWatch::known_stamp_only_as`] for [`Compare::StampOnly`].
     /// A watcher made with [`FileWatch::inline`] takes the digest on the caller's thread.
     pub fn written_id_stamped(&mut self, watch: &mut FileWatch<D>, id: WriteId, key: D, path: &Path, compare: Compare, stamp: Option<FileStamp>) {
+        self.record_stamped(watch, id, key, path, compare, (stamp, None));
+    }
+
+    /// [`written_id_stamped`](Self::written_id_stamped) with `written`: the file's stamp the app took
+    /// after writing it, and the [`content_digest`](craft_platform::watch::content_digest) of the
+    /// bytes it wrote. For [`Compare::Bytes`] the watcher records that digest
+    /// ([`FileWatch::known_as_digest`]) instead of reading the file, so another app that puts the
+    /// same bytes back before the app reports the write does not make the next Save ask.
+    /// [`Compare::StampOnly`] records the stamp alone, as
+    /// [`written_id_stamped`](Self::written_id_stamped) does. Without `written` nothing is known of
+    /// the file, as [`written_id_stamped`](Self::written_id_stamped) without a stamp.
+    pub fn written_id_stamped_digest(
+        &mut self,
+        watch: &mut FileWatch<D>,
+        id: WriteId,
+        key: D,
+        path: &Path,
+        compare: Compare,
+        written: Option<(FileStamp, [u8; 32])>,
+    ) {
+        let (stamp, digest) = written.map_or((None, None), |(stamp, digest)| (Some(stamp), Some(digest)));
+        self.record_stamped(watch, id, key, path, compare, (stamp, digest));
+    }
+
+    /// Records the write `id` with `version`'s stamp, and with its digest when the app gives the
+    /// digest of the bytes it wrote.
+    fn record_stamped(
+        &mut self,
+        watch: &mut FileWatch<D>,
+        id: WriteId,
+        key: D,
+        path: &Path,
+        compare: Compare,
+        version: (Option<FileStamp>, Option<[u8; 32]>),
+    ) {
+        let (stamp, digest) = version;
         let Some(finished) = self.finish_id(id) else { return };
         let compare = if finished.compare == Compare::StampOnly { Compare::StampOnly } else { compare };
-        match (finished.target, compare) {
-            (SaveTarget::Copy, _) => {}
-            (_, Compare::Bytes) => watch.known_as(key, path, stamp),
-            (_, Compare::StampOnly) => watch.known_stamp_only_as(key, path, stamp),
+        match (finished.target, compare, digest) {
+            (SaveTarget::Copy, _, _) => {}
+            (_, Compare::Bytes, Some(digest)) => watch.known_as_digest(key, path, stamp, digest),
+            (_, Compare::Bytes, None) => watch.known_as(key, path, stamp),
+            (_, Compare::StampOnly, _) => watch.known_stamp_only_as(key, path, stamp),
         }
     }
 

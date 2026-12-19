@@ -1,11 +1,13 @@
-//! Where focus goes when a dialog with no text field and no default stop opens.
+//! Where focus goes when a dialog opens: one with no text field and no default stop, and one with a field under the
+//! root's `DialogFocus`.
 
-use super::{control, focused, id};
+use super::{control, focused, id, tap};
 use craft_behavior::{Input, NavShape, Roving};
-use craft_ui::runtime::focus::{FocusPolicy, KeyUse};
+use craft_ui::runtime::env::RootEnv;
+use craft_ui::runtime::focus::{DialogFocus, FocusPolicy, Initial, KeyUse};
 use craft_ui::testing::focus::{Group, Stop, begin_body, end_body, pop_scope, push_scope, register_group, register_stop, widget};
 use craft_ui::testing::{Frames, trial};
-use egui::Ui;
+use egui::{Key, Modifiers, Ui};
 
 /// The stop a dialog with no field and no default stop focuses when it opens: `body` names its body's stops, `end`
 /// the stops after its body (an end region's and a footer's buttons). A name starting with "text" is read-only text
@@ -45,4 +47,45 @@ fn a_dialog_with_no_field_or_default_opens_on_its_first_reachable_body_stop() {
     assert_eq!(opens_on(&["text", "list"], &["close"]), Some(id("list")), "read-only text that Tab passes over does not");
     assert_eq!(opens_on(&["row child", "list"], &["close"]), Some(id("list")), "nor does a row's child, which Tab passes over");
     assert_eq!(opens_on(&[], &["action", "close"]), None, "with nothing in the body, no button after it takes the focus");
+}
+
+/// Shows a dialog with `initial` holding a button, a text field and a footer button under a root whose dialogs open as
+/// `dialog_focus` says; returns the frames, the dialog and the stop focused once it has opened.
+fn field_dialog(dialog_focus: DialogFocus, initial: Initial) -> (Frames, impl FnMut(&mut Ui), Option<egui::Id>) {
+    let mut frames = Frames::new();
+    let mut root = RootEnv::default();
+    root.dialog_focus = dialog_focus;
+    frames.root(root);
+    let show = move |ui: &mut Ui| {
+        push_scope(ui.ctx(), id("dialog"), FocusPolicy::DIALOG.initial(initial), None);
+        begin_body(ui.ctx());
+        control(ui, "browse");
+        widget(ui, id("name"));
+        register_stop(ui.ctx(), Stop::new(id("name"), KeyUse::of(Input::Text)).text());
+        end_body(ui.ctx());
+        control(ui, "ok");
+        pop_scope(ui.ctx());
+    };
+    let mut show = show;
+    frames.idle(3, &mut show);
+    let opened = focused(&frames.ctx);
+    (frames, show, opened)
+}
+
+/// Under `DialogFocus::Unfocused` a dialog with the default first focus opens with nothing focused, and the first Tab
+/// enters it at its first stop, so the keyboard still reaches every control. A dialog that asks for its field
+/// (`Initial::Field`) takes it whatever the root says, and the default root keeps the first-field focus.
+#[trial]
+fn an_unfocused_root_opens_dialogs_on_nothing_and_tab_enters_them() {
+    let (mut frames, mut show, opened) = field_dialog(DialogFocus::Unfocused, Initial::FirstField);
+    assert_eq!(opened, None, "the dialog opens with no stop focused");
+    tap(&mut frames, Key::Tab, Modifiers::NONE, &mut show);
+    assert_eq!(focused(&frames.ctx), Some(id("browse")), "the first Tab enters the dialog at its first stop");
+    tap(&mut frames, Key::Tab, Modifiers::NONE, &mut show);
+    assert_eq!(focused(&frames.ctx), Some(id("name")), "and the next reaches its field");
+
+    let (_, _, opened) = field_dialog(DialogFocus::Unfocused, Initial::Field);
+    assert_eq!(opened, Some(id("name")), "a dialog that asks for its field takes it under the unfocused root");
+    let (_, _, opened) = field_dialog(DialogFocus::FirstField, Initial::FirstField);
+    assert_eq!(opened, Some(id("name")), "the default root opens a dialog on its first field");
 }

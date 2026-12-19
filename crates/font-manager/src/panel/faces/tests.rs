@@ -1,0 +1,390 @@
+//! A face whose file is too large to draw whole is drawn from a cut of the file for its sample.
+
+use std::any::{Any, TypeId};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use craft_ui::fonts::{FaceBytes, FaceState, FontRef};
+use craft_ui::primitives::FacesCx;
+use craft_ui::testing::trial;
+use skrifa::MetadataProvider as _;
+
+use super::{Ask, Owner, UNCUT_FILE_MAX, WHOLE_FILE_MAX, WHOLE_LOADS_MAX, Way, WholeLoads, chosen_within, found, key, shown_within};
+use crate::craft_font_catalog::{Limits, Os};
+use crate::picker::rank::sample_choice;
+use crate::{Catalog, FontEnv, Source};
+
+/// A Thai and Latin face, read in place.
+const SARABUN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../font-subset/tests/data/sarabun/Sarabun-Regular.ttf");
+
+/// A face's load, as `document_face`'s job makes it.
+type Load = Box<dyn FnOnce() -> Option<FaceBytes>>;
+
+/// Document faces loaded on the caller's thread, by key: as they are first asked for, or, when `deferred`, once
+/// [`Loads::land`] runs the loads asked for since.
+#[derive(Default)]
+struct Loads {
+    faces: RefCell<HashMap<String, Option<FaceBytes>>>,
+    deferred: bool,
+    fail_then_rescan: RefCell<Option<Arc<Catalog>>>,
+    /// A catalog that completes a scan when a failed face is cleared for a retry, before the retry's job is made.
+    rescan_on_retry: RefCell<Option<Arc<Catalog>>>,
+    pending: RefCell<HashMap<String, Load>>,
+    kept: RefCell<HashMap<TypeId, Box<dyn Any>>>,
+}
+
+impl Loads {
+    fn deferred() -> Self {
+        Loads { deferred: true, ..Loads::default() }
+    }
+
+    /// Runs the loads asked for since the last call.
+    fn land(&self) {
+        let pending: Vec<_> = self.pending.borrow_mut().drain().collect();
+        for (key, load) in pending {
+            self.faces.borrow_mut().insert(key, load());
+        }
+    }
+}
+
+impl FacesCx for Loads {
+    fn document_face<L>(&self, key: &str, job: impl FnOnce() -> L) -> FaceState
+    where
+        L: FnOnce() -> Option<FaceBytes> + Send + 'static,
+    {
+        if let Some(catalog) = self.fail_then_rescan.borrow_mut().take() {
+            // The worker failed and a scan finished before this pass returned Loading.
+            drop(job());
+            self.faces.borrow_mut().insert(key.to_owned(), None);
+            catalog.rescan();
+            return FaceState::Loading;
+        }
+        if !self.faces.borrow().contains_key(key) {
+            if !self.deferred {
+                let face = job()();
+                self.faces.borrow_mut().insert(key.to_owned(), face);
+            } else if !self.pending.borrow().contains_key(key) {
+                let load: Load = Box::new(job());
+                self.pending.borrow_mut().insert(key.to_owned(), load);
+            }
+        }
+        match self.faces.borrow().get(key) {
+            Some(Some(_)) => FaceState::Ready(FontRef::named(key)),
+            Some(None) => FaceState::Unavailable,
+            None => FaceState::Loading,
+        }
+    }
+
+    fn retry_failed_document_face(&self, key: &str) {
+        let mut faces = self.faces.borrow_mut();
+        if matches!(faces.get(key), Some(None)) {
+            faces.remove(key);
+        }
+        if let Some(catalog) = self.rescan_on_retry.borrow_mut().take() {
+            catalog.rescan();
+        }
+    }
+
+    fn document_face_bytes(&self, key: &str) -> Option<FaceBytes> {
+        self.faces.borrow().get(key).cloned().flatten()
+    }
+
+    fn faces_state<S: Default + Send + 'static, R>(&self, f: impl FnOnce(&mut S) -> R) -> R {
+        let mut kept = self.kept.borrow_mut();
+        let state = kept.entry(TypeId::of::<S>()).or_insert_with(|| Box::new(S::default()));
+        match state.downcast_mut::<S>() {
+            Some(state) => f(state),
+            None => f(&mut S::default()),
+        }
+    }
+}
+
+/// `value`, after asserting it is there: the crate denies `expect`, and the test stops at the failed assertion.
+fn present<T>(value: Option<T>, what: &str) -> Option<T> {
+    assert!(value.is_some(), "{what}");
+    value
+}
+
+/// Whether `face` maps every character of `text`.
+fn maps(face: &FaceBytes, text: &str) -> bool {
+    let font = skrifa::FontRef::from_index(&face.bytes, face.index).ok();
+    present(font, "an sfnt").is_some_and(|font| text.chars().all(|c| font.charmap().map(c).is_some()))
+}
+
+#[trial]
+fn a_face_of_a_file_too_large_to_draw_whole_draws_each_sample_from_its_own_cut() {
+    assert!(each_sample_is_drawn_from_its_own_cut().is_some());
+}
+
+fn each_sample_is_drawn_from_its_own_cut() -> Option<()> {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let faces = catalog.add_file(Path::new(SARABUN), Source::Bundled, &Limits::default()).ok();
+    let faces = present(faces, "the test face")?;
+    let face = present(faces.first(), "a face")?;
+    let file = present(face.file_bytes, "the file's size")?;
+    let registry = Loads::default();
+    let drawn = |text: &str, whole_file_max: u64| {
+        let found = present(found(&registry, &catalog, Owner::Installed, face, text, whole_file_max, Ask::Draw), "a drawn face")?;
+        assert!(matches!(found.shown, FaceState::Ready(_)), "{text:?} is drawn");
+        present(registry.document_face_bytes(&found.key), "the drawn face's bytes")
+    };
+    let (thai, latin) = ("สวัสดีครับ", "Hamburg");
+    let (thai_cut, latin_cut) = (drawn(thai, file - 1)?, drawn(latin, file - 1)?);
+    assert!(maps(&thai_cut, thai) && maps(&latin_cut, latin), "each cut draws its sample");
+    assert!(!maps(&thai_cut, latin), "another text gets a cut of its own");
+    assert!(thai_cut.bytes.len() as u64 * 4 < file && latin_cut.bytes.len() as u64 * 4 < file, "the registry holds far less than the file");
+    assert_eq!(drawn(thai, file)?.bytes.len() as u64, file, "a file at the limit is drawn whole");
+    Some(())
+}
+
+#[trial]
+fn a_face_too_large_to_draw_whole_that_lacks_the_sample_shows_what_the_whole_face_would() {
+    assert!(lacking_the_sample_shows_what_the_whole_face_would().is_some());
+}
+
+fn lacking_the_sample_shows_what_the_whole_face_would() -> Option<()> {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let faces = catalog.add_file(Path::new(SARABUN), Source::Bundled, &Limits::default()).ok();
+    let faces = present(faces, "the test face")?;
+    let face = present(faces.first(), "a face")?;
+    let file = present(face.file_bytes, "the file's size")?;
+    let registry = Loads::default();
+    let (sample, shown) = ("漢字", face.family.as_str());
+    let chosen = |whole_file_max: u64| {
+        chosen_within(&registry, &catalog, Owner::Installed, face, (sample, shown), sample_choice(sample, shown), whole_file_max)
+    };
+    let whole = present(chosen(file), "the whole face's choice")?;
+    assert_eq!(whole, shown, "the whole face, lacking the sample, shows its name");
+    assert_eq!(chosen(file - 1).as_deref(), Some(shown), "a cut face shows what the whole face would");
+    Some(())
+}
+
+#[trial]
+fn where_there_are_no_cuts_a_file_too_large_to_draw_whole_with_cuts_is_still_drawn_whole() {
+    let between = (WHOLE_FILE_MAX + UNCUT_FILE_MAX) / 2;
+    assert_eq!(Way::of(Some(between), true, WHOLE_FILE_MAX), Way::Cut, "cut where cuts are made");
+    assert_eq!(Way::of(Some(between), false, WHOLE_FILE_MAX), Way::Whole, "drawn whole where they are not");
+    assert_eq!(Way::of(Some(UNCUT_FILE_MAX + 1), false, WHOLE_FILE_MAX), Way::Unavailable, "a larger file is not drawn there");
+}
+
+#[trial]
+fn a_face_too_large_to_draw_whole_keeps_drawing_from_its_last_cut_while_a_new_sample_loads() {
+    assert!(the_last_cut_stands_in().is_some());
+}
+
+fn the_last_cut_stands_in() -> Option<()> {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let faces = catalog.add_file(Path::new(SARABUN), Source::Bundled, &Limits::default()).ok();
+    let faces = present(faces, "the test face")?;
+    let face = present(faces.first(), "a face")?;
+    let cut = present(face.file_bytes, "the file's size")? - 1;
+    let registry = Loads::deferred();
+    let shown = |text: &str| {
+        let (shown, drawn) = shown_within(&registry, &catalog, Owner::Installed, face, text, cut);
+        let font = match shown {
+            FaceState::Ready(font) => Some(font),
+            _ => None,
+        };
+        (font, drawn.into_owned())
+    };
+    let (first, typed, erased) = ("Hamburg", "Hamburg สวัสดี", "Ham");
+    assert!(shown(first).0.is_none(), "with no cut ready yet, the sample waits");
+    registry.land();
+    let (first_font, drawn) = shown(first);
+    assert!(first_font.is_some() && drawn == first, "the first cut draws its sample");
+    let (font, drawn) = shown(typed);
+    assert!(font == first_font && drawn == first, "while the cut for a new character loads, the last cut draws the text it drew");
+    registry.land();
+    let (typed_font, drawn) = shown(typed);
+    assert!(typed_font.is_some() && typed_font != first_font && drawn == typed, "the new cut draws the new sample once it lands");
+    let (font, drawn) = shown(erased);
+    assert!(font == typed_font && drawn == erased, "a sample within the last cut's characters is drawn from it at once");
+    assert!(registry.pending.borrow().is_empty(), "and asks for no cut of its own");
+    Some(())
+}
+
+#[trial]
+fn a_queued_whole_preview_checks_the_replacement_at_the_limit_and_one_byte_over() {
+    assert!(a_queued_preview_checks_the_bytes_it_loads().is_some());
+}
+
+fn a_queued_preview_checks_the_bytes_it_loads() -> Option<()> {
+    let dir = present(tempfile::tempdir().ok(), "a private folder for the test face")?;
+    let path = dir.path().join("Sarabun-Regular.ttf");
+    present(std::fs::copy(SARABUN, &path).ok(), "the test face")?;
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let faces = present(catalog.add_file(&path, Source::Bundled, &Limits::default()).ok(), "the copied face")?;
+    let face = present(faces.first(), "a face")?;
+    // Queue both requests under the original catalog key, then replace the file before each load.
+    let at_limit = Loads::deferred();
+    let over = Loads::deferred();
+    let ask = |registry: &Loads| found(registry, &catalog, Owner::Installed, face, "Hamburg", UNCUT_FILE_MAX, Ask::Draw);
+    let queued = present(ask(&at_limit), "the queued preview")?;
+    assert!(matches!(queued.shown, FaceState::Loading));
+    assert_eq!(present(ask(&over), "the second request")?.key, queued.key);
+    for (registry, size) in [(&at_limit, UNCUT_FILE_MAX), (&over, UNCUT_FILE_MAX + 1)] {
+        let replacement = std::fs::copy(SARABUN, &path).and_then(|_| std::fs::OpenOptions::new().write(true).open(&path)?.set_len(size));
+        present(replacement.ok(), "the replacement face")?;
+        registry.land();
+    }
+    assert_eq!(at_limit.document_face_bytes(&queued.key).map(|b| b.bytes.len() as u64), Some(UNCUT_FILE_MAX));
+    assert!(matches!(ask(&over)?.shown, FaceState::Unavailable));
+    assert!(over.document_face_bytes(&queued.key).is_none());
+    // Restore the original and rescan, retaining the exact same indexed face and revision.
+    present(std::fs::copy(SARABUN, &path).ok(), "the restored face")?;
+    catalog.rescan();
+    let retry = present(ask(&over), "a retry after the rescan")?;
+    assert_eq!(retry.key, queued.key);
+    assert!(matches!(retry.shown, FaceState::Loading));
+    over.land();
+    assert!(matches!(ask(&over)?.shown, FaceState::Ready(_)));
+    assert!(over.document_face_bytes(&retry.key).is_some());
+    Some(())
+}
+
+#[trial]
+fn a_ready_whole_preview_keeps_its_key_across_unchanged_scans() {
+    assert!(a_ready_preview_survives_a_rescan().is_some());
+}
+
+fn a_ready_preview_survives_a_rescan() -> Option<()> {
+    let dir = present(tempfile::tempdir().ok(), "a private folder for the test face")?;
+    let path = dir.path().join("Sarabun-Regular.ttf");
+    present(std::fs::copy(SARABUN, &path).ok(), "the test face")?;
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let faces = present(catalog.add_file(&path, Source::Bundled, &Limits::default()).ok(), "the copied face")?;
+    let face = present(faces.first(), "a face")?;
+    let registry = Loads::deferred();
+    let ask = || found(&registry, &catalog, Owner::Installed, face, "Hamburg", UNCUT_FILE_MAX, Ask::Draw);
+    let first = present(ask(), "the preview")?;
+    registry.land();
+    assert!(matches!(ask()?.shown, FaceState::Ready(_)));
+    for _ in 0..2 {
+        catalog.rescan();
+        let again = present(ask(), "the preview after a rescan")?;
+        assert_eq!(again.key, first.key, "an unchanged scan keeps the ready key");
+        assert!(matches!(again.shown, FaceState::Ready(_)), "and the sample stays drawn");
+    }
+    assert!(registry.pending.borrow().is_empty(), "with no load asked for again");
+    Some(())
+}
+
+#[trial]
+fn a_scan_during_a_failed_whole_request_allows_a_retry_on_the_next_pass() {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let faces = catalog.add_file(Path::new(SARABUN), Source::Bundled, &Limits::default()).unwrap_or_default();
+    assert!(!faces.is_empty(), "missing test face");
+    let Some(face) = faces.first() else { return };
+    let registry = Loads { fail_then_rescan: RefCell::new(Some(Arc::clone(&catalog))), ..Loads::default() };
+    let ask = || found(&registry, &catalog, Owner::Installed, face, "Hamburg", UNCUT_FILE_MAX, Ask::Draw).map(|f| f.shown);
+    assert!(matches!(ask(), Some(FaceState::Loading)));
+    assert!(matches!(ask(), Some(FaceState::Ready(_))));
+}
+
+#[trial]
+fn abandoned_whole_previews_keep_a_bounded_number_of_retry_markers() {
+    assert!(abandoned_previews_are_bounded().is_some());
+}
+
+fn abandoned_previews_are_bounded() -> Option<()> {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let faces = catalog.add_file(Path::new(SARABUN), Source::Bundled, &Limits::default()).ok();
+    let face = present(present(faces, "the test face")?.first().cloned(), "a face")?;
+    let registry = Loads::deferred();
+    let ask = |face: &crate::FaceInfo| found(&registry, &catalog, Owner::Installed, face, "Hamburg", UNCUT_FILE_MAX, Ask::Draw);
+    let markers = || registry.faces_state(|loads: &mut WholeLoads| loads.asked.len());
+    let marked = |face: &crate::FaceInfo| registry.faces_state(|loads: &mut WholeLoads| loads.asked.contains_key(&key(Owner::Installed, face)));
+    // Distinct faces of files that are gone are asked for once while loading, then never again.
+    let dir = present(tempfile::tempdir().ok(), "a private folder for abandoned previews")?;
+    let gone = dir.path().join("gone");
+    let abandoned: Vec<_> = (0..WHOLE_LOADS_MAX + 44)
+        .map(|n| {
+            let mut missing = face.clone();
+            missing.path = Some(gone.join(format!("{n}.ttf")));
+            missing
+        })
+        .collect();
+    for face in &abandoned {
+        assert!(matches!(ask(face)?.shown, FaceState::Loading));
+    }
+    assert_eq!(markers(), WHOLE_LOADS_MAX, "abandoned previews keep at most the bound of markers");
+    let (first, last) = (present(abandoned.first(), "the first")?, present(abandoned.last(), "the last")?);
+    assert!(!marked(first) && marked(last), "the ones asked for longest ago go first");
+    // A ready preview drops its marker and keeps its key across a scan.
+    let ready = present(ask(&face), "the preview")?;
+    registry.land();
+    assert!(matches!(ask(&face)?.shown, FaceState::Ready(_)) && !marked(&face));
+    // The kept marker of a failed load (its file is gone) retries once a later scan completes; a dropped one
+    // retries only after a scan newer than any dropped marker's.
+    assert!(matches!(ask(last)?.shown, FaceState::Unavailable), "the same scan does not retry");
+    let second = present(abandoned.get(1), "the second")?;
+    assert!(!marked(second) && matches!(ask(second)?.shown, FaceState::Unavailable), "a dropped marker does not retry under its scan");
+    check_restored_preview(&registry, &catalog, &gone, first, last)?;
+    assert!(!marked(first), "a ready preview keeps no marker");
+    let again = present(ask(&face), "the preview after a rescan")?;
+    assert!(again.key == ready.key && matches!(again.shown, FaceState::Ready(_)), "the ready key is kept");
+    assert!(markers() <= WHOLE_LOADS_MAX);
+    Some(())
+}
+
+fn check_restored_preview(registry: &Loads, catalog: &Arc<Catalog>, gone: &Path, first: &crate::FaceInfo, last: &crate::FaceInfo) -> Option<()> {
+    let ask = |face: &crate::FaceInfo| found(registry, catalog, Owner::Installed, face, "Hamburg", UNCUT_FILE_MAX, Ask::Draw);
+    // A dropped marker's file is restored: the first visit after one rescan retries it under the same key.
+    let restored = present(first.path.clone(), "the first face's path")?;
+    present(std::fs::create_dir_all(gone).ok(), "the restored folder")?;
+    present(std::fs::copy(SARABUN, &restored).ok(), "the restored face")?;
+    catalog.rescan();
+    assert!(matches!(ask(last)?.shown, FaceState::Loading), "a later scan retries under the same key");
+    let retried = present(ask(first), "the restored preview")?;
+    assert!(matches!(retried.shown, FaceState::Loading), "the first visit after the rescan retries");
+    registry.land();
+    let shown = present(ask(first), "the restored preview, landed")?;
+    assert!(shown.key == retried.key && matches!(shown.shown, FaceState::Ready(_)), "and shows under the same key");
+    Some(())
+}
+
+#[trial]
+fn a_new_job_after_cancellation_waits_for_its_own_rescan() {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let faces = catalog.add_file(Path::new(SARABUN), Source::Bundled, &Limits::default()).unwrap_or_default();
+    let Some(mut face) = present(faces.first().cloned(), "a face") else { return };
+    let Some(dir) = present(tempfile::tempdir().ok(), "a private folder") else { return };
+    face.path = Some(dir.path().join("missing.ttf"));
+    let registry = Loads::deferred();
+    let ask = || found(&registry, &catalog, Owner::Installed, &face, "Hamburg", UNCUT_FILE_MAX, Ask::Draw).map(|f| f.shown);
+    assert!(matches!(ask(), Some(FaceState::Loading)));
+    registry.pending.borrow_mut().clear();
+    catalog.rescan();
+    assert!(matches!(ask(), Some(FaceState::Loading)));
+    registry.land();
+    assert!(matches!(ask(), Some(FaceState::Unavailable)), "the old scan cannot retry the new job");
+    assert!(registry.pending.borrow().is_empty());
+    catalog.rescan();
+    assert!(matches!(ask(), Some(FaceState::Loading)));
+}
+
+#[trial]
+fn a_scan_before_a_retried_job_is_made_cannot_retry_that_job_again() {
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
+    let faces = catalog.add_file(Path::new(SARABUN), Source::Bundled, &Limits::default()).unwrap_or_default();
+    let Some(mut face) = present(faces.first().cloned(), "a face") else { return };
+    let Some(dir) = present(tempfile::tempdir().ok(), "a private folder") else { return };
+    face.path = Some(dir.path().join("missing.ttf"));
+    let registry = Loads::deferred();
+    let ask = || found(&registry, &catalog, Owner::Installed, &face, "Hamburg", UNCUT_FILE_MAX, Ask::Draw).map(|f| f.shown);
+    assert!(matches!(ask(), Some(FaceState::Loading)));
+    registry.land();
+    catalog.rescan();
+    // The rescan qualifies the failure for a retry; another scan completes after the first ask of that pass and
+    // before the retry's job is made.
+    *registry.rescan_on_retry.borrow_mut() = Some(Arc::clone(&catalog));
+    assert!(matches!(ask(), Some(FaceState::Loading)), "a completed scan retries the failed load");
+    assert!(registry.rescan_on_retry.borrow().is_none(), "a scan completed before the retry's job");
+    registry.land();
+    assert!(matches!(ask(), Some(FaceState::Unavailable)), "a scan before the retry's job cannot retry it again");
+    assert!(registry.pending.borrow().is_empty());
+    catalog.rescan();
+    assert!(matches!(ask(), Some(FaceState::Loading)), "a later scan can");
+}

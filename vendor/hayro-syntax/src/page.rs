@@ -324,7 +324,16 @@ impl<'a> ContentReader<'a> {
                 continue;
             }
 
-            let incremental = stream.incremental();
+            // Craft patch: a stream that declares `/Length 0` with only whitespace before a whole
+            // `endstream` token adds no content, whatever its filters. An empty Flate stream never
+            // reaches a final block, but nothing of the page is missing. A stream whose decryption
+            // fails, or whose payload was recovered as empty under a larger or missing `/Length`
+            // or without a verified boundary, still reads as incomplete.
+            let incremental = if stream.is_declared_empty() {
+                Incremental::Plain
+            } else {
+                stream.incremental()
+            };
             let left = cap.saturating_sub(whole_used);
             if matches!(&incremental, Incremental::Whole) && left == 0 {
                 accepting_pieces = false;
@@ -1384,6 +1393,61 @@ mod content_reader_tests {
             let (_, incomplete) = read_content(page_pdf(&data, filter), 4096, 7);
             assert!(incomplete, "failed {filter} must not look like complete content");
         }
+    }
+
+    #[test]
+    fn empty_filtered_streams_add_no_content_and_are_complete() {
+        let (out, incomplete) = read_content(page_pdf(b"", "/Filter /FlateDecode"), 4096, 7);
+        assert!(out.is_empty());
+        assert!(!incomplete, "an empty Flate stream is no content, not cut content");
+
+        let first = stored_zlib(b"q");
+        let last = stored_zlib(b"Q");
+        let pdf = page_pdf_array(
+            &[
+                (first.as_slice(), "/Filter /FlateDecode"),
+                (b"", "/Filter /FlateDecode"),
+                (b"", "/Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 1 >>"),
+                (last.as_slice(), "/Filter /FlateDecode"),
+            ],
+            &[0, 1, 2, 3],
+        );
+        for piece in [1, 7, 4096] {
+            let (out, incomplete) = read_content(pdf.clone(), 4096, piece);
+            assert_eq!(out, b"q   Q ", "piece {piece}");
+            assert!(!incomplete, "piece {piece}");
+        }
+
+        // A `/Length` that promises bytes the file does not hold: the payload recovered between
+        // `stream` and `endstream` is empty, but content is missing.
+        let missing = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R >> endobj\n4 0 obj << /Filter /FlateDecode /Length 40 >> stream\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n";
+        let (out, incomplete) = read_content(missing.to_vec(), 4096, 7);
+        assert!(out.is_empty());
+        assert!(incomplete, "a payload recovered as empty is not a declared empty stream");
+
+        let fractional = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R >> endobj\n4 0 obj << /Filter /FlateDecode /Length 0.5 >> stream\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n";
+        let (out, incomplete) = read_content(fractional.to_vec(), 4096, 7);
+        assert!(out.is_empty());
+        assert!(incomplete, "a fractional length is not a declared empty stream");
+    }
+
+    #[test]
+    fn zero_length_flate_with_payload_and_no_endstream_is_incomplete() {
+        // Neither the declared boundary nor a later `endstream` can be verified, so parsing
+        // must use the last-resort declared length despite the payload following it.
+        let damaged = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R >> endobj\n4 0 obj << /Filter /FlateDecode /Length 0 >> stream\npayload\nendobj\ntrailer << /Root 1 0 R >>\n%%EOF\n";
+        let (out, incomplete) = read_content(damaged.to_vec(), 4096, 7);
+        assert!(out.is_empty());
+        assert!(incomplete, "an unverified zero-length stream must not look complete");
+    }
+
+    #[test]
+    fn zero_length_flate_with_comment_payload_is_incomplete() {
+        // Recovery can skip a comment to find `endstream`, but those bytes are data.
+        let damaged = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Contents 4 0 R >> endobj\n4 0 obj << /Filter /FlateDecode /Length 0 >> stream\n% payload\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n";
+        let (out, incomplete) = read_content(damaged.to_vec(), 4096, 7);
+        assert!(out.is_empty());
+        assert!(incomplete, "comment bytes must not certify an empty stream");
     }
 
     #[test]

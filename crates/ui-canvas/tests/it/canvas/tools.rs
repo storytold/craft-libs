@@ -18,18 +18,27 @@ use egui::{Event, Modifiers, Pos2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+#[path = "zoom_min_toggle_tests.rs"]
+pub(crate) mod zoom_min_toggle_tests;
+
 #[path = "../../../src/canvas/zoom_motion_scrub_shift_snap_tests.rs"]
 pub(crate) mod zoom_motion_scrub_shift_snap_tests;
+
+#[path = "../../../src/canvas/zoom_motion_scrub_slow_pass_tests.rs"]
+pub(crate) mod zoom_motion_scrub_slow_pass_tests;
+
+#[path = "../../../src/canvas/zoom_motion_scrub_start_tests.rs"]
+pub(crate) mod zoom_motion_scrub_start_tests;
 
 /// The document the rigs show.
 const DOCUMENT: Size = Size::new(1200.0, 900.0);
 
 /// The step of one pass, in seconds: the clock step `Fixture::frame` takes on its own.
-const FRAME: f64 = 1.0 / 60.0;
+pub(super) const FRAME: f64 = 1.0 / 60.0;
 
 /// A tool on a canvas whose view the rig keeps across frames as the host reports it, with the pans the host reported.
-struct Rig {
-    fixture: Fixture,
+pub(super) struct Rig {
+    pub(super) fixture: Fixture,
     view: Rc<Cell<Option<CanvasView>>>,
     pans: Rc<RefCell<Vec<(DocVec, bool)>>>,
     /// The readout the host reported in the last frame.
@@ -37,13 +46,25 @@ struct Rig {
 }
 
 impl Rig {
-    fn new<T: CanvasTool + 'static>(tool: T, start: impl Fn(egui::Rect) -> CanvasView + 'static) -> Self {
+    pub(super) fn new<T: CanvasTool + 'static>(tool: T, start: impl Fn(egui::Rect) -> CanvasView + 'static) -> Self {
         Self::scaled(tool, 1.0, NavigationOptions::default(), start)
     }
 
     /// A rig whose canvas shows at `ppp` pixels per point from its first frame, with the canvas's navigation options
     /// `navigation`.
     fn scaled<T: CanvasTool + 'static>(tool: T, ppp: f32, navigation: NavigationOptions, start: impl Fn(egui::Rect) -> CanvasView + 'static) -> Self {
+        Self::scaled_document(tool, ppp, navigation, DOCUMENT, ZoomScheme::PHOTOSHOP, start)
+    }
+
+    /// A rig on a `document` under the zoom `scheme`.
+    fn scaled_document<T: CanvasTool + 'static>(
+        tool: T,
+        ppp: f32,
+        navigation: NavigationOptions,
+        document: Size,
+        scheme: ZoomScheme,
+        start: impl Fn(egui::Rect) -> CanvasView + 'static,
+    ) -> Self {
         let tool = Rc::new(RefCell::new(tool));
         let view = Rc::new(Cell::new(None::<CanvasView>));
         let pans = Rc::new(RefCell::new(Vec::<(DocVec, bool)>::new()));
@@ -53,11 +74,19 @@ impl Rig {
             let room = ui.available_rect_before_wrap();
             let current = shown_view.get().unwrap_or_else(|| start(room));
             let mut reply = None;
-            let shown = Canvas::new("Document").document(ViewTarget::from(DOCUMENT)).navigation(navigation).view(current).show(ui, |ui, body| {
-                if let Some(pass) = tool_pass(&body.env) {
-                    reply = Some(ToolHost::new().run(ui, &pass, &mut *shown_tool.borrow_mut()));
-                }
-            });
+            let shown = with_env(
+                ui,
+                |scope| {
+                    scope.values.set(scheme);
+                },
+                |ui| {
+                    Canvas::new("Document").document(ViewTarget::from(document)).navigation(navigation).view(current).show(ui, |ui, body| {
+                        if let Some(pass) = tool_pass(&body.env) {
+                            reply = Some(ToolHost::new().run(ui, &pass, &mut *shown_tool.borrow_mut()));
+                        }
+                    })
+                },
+            );
             let reply = reply.unwrap_or_default();
             shown_readout.replace(reply.readout.clone());
             if let Some(pan) = reply.pan {
@@ -65,12 +94,12 @@ impl Rig {
             }
             shown_view.set(Some(reply.view.or(shown.output.view).unwrap_or(current)));
         });
-        fixture.ctx().set_pixels_per_point(ppp);
+        fixture.pixels_per_point(ppp);
         fixture.settle();
         Rig { fixture, view, pans, readout }
     }
 
-    fn view(&self) -> CanvasView {
+    pub(super) fn view(&self) -> CanvasView {
         self.view.get().expect("the rig has shown a frame")
     }
 
@@ -83,11 +112,11 @@ impl Rig {
         self.fixture.ctx().pixels_per_point()
     }
 
-    fn device(&self) -> f64 {
+    pub(super) fn device(&self) -> f64 {
         zoom::device(&self.view(), self.ppp())
     }
 
-    fn centre(&self) -> Pos2 {
+    pub(super) fn centre(&self) -> Pos2 {
         self.view().rect.center()
     }
 
@@ -99,13 +128,13 @@ impl Rig {
     }
 
     /// Hovers and presses at `at` in separate frames.
-    fn press(&mut self, at: Pos2) {
+    pub(super) fn press(&mut self, at: Pos2) {
         self.tick(FRAME, vec![pointer::moved(at)]);
         self.fixture.frame_held(vec![pointer::press(at)]);
     }
 
     /// Moves from `from` to `to` in `steps` frames of `dt` seconds.
-    fn drag_to(&mut self, from: Pos2, to: Pos2, steps: usize, dt: f64) {
+    pub(super) fn drag_to(&mut self, from: Pos2, to: Pos2, steps: usize, dt: f64) {
         for step in 1..=steps {
             let at = from + (to - from) * (step as f32 / steps as f32);
             self.tick(dt, vec![pointer::moved(at)]);
@@ -113,7 +142,7 @@ impl Rig {
     }
 
     /// Releases at `at` in a frame `dt` seconds on, then one idle frame of the same step.
-    fn release(&mut self, at: Pos2, dt: f64) {
+    pub(super) fn release(&mut self, at: Pos2, dt: f64) {
         self.tick(dt, vec![pointer::release(at)]);
         self.tick(dt, Vec::new());
     }
@@ -125,13 +154,13 @@ impl Rig {
 }
 
 /// `set` applied to the default navigation options.
-fn options(set: impl FnOnce(&mut NavigationOptions)) -> NavigationOptions {
+pub(super) fn options(set: impl FnOnce(&mut NavigationOptions)) -> NavigationOptions {
     let mut options = NavigationOptions::default();
     set(&mut options);
     options
 }
 
-fn plain(room: egui::Rect) -> CanvasView {
+pub(super) fn plain(room: egui::Rect) -> CanvasView {
     CanvasView::new(room, Point::new(600.0, 450.0), 2.0)
 }
 
@@ -418,7 +447,8 @@ fn a_hand_pan_reports_its_document_distance_and_its_scroll_all_choice() {
             rig.fixture.hold(Modifiers::SHIFT);
         }
         rig.press(c);
-        // Shift comes up during the drag; the choice made at the press holds through the drag and the glide.
+        // Shift comes up during the drag; the choice made at the press holds through the drag and the glide (with the
+        // option; a Shift press does not glide).
         rig.fixture.hold(Modifiers::NONE);
         let to = c + egui::vec2(120.0, 0.0);
         rig.drag_to(c, to, 8, FRAME);
@@ -429,7 +459,12 @@ fn a_hand_pan_reports_its_document_distance_and_its_scroll_all_choice() {
             rig.tick(FRAME, Vec::new());
         }
         let pans = rig.pans.borrow().clone();
-        assert!(pans.len() > dragged, "the flick glide reports pans too (shift {shift}, option {option})");
+        if shift {
+            // A Shift flick does not glide, as in the reference application (photocraft#16007).
+            assert_eq!(pans.len(), dragged, "a Shift flick does not glide (option {option})");
+        } else {
+            assert!(pans.len() > dragged, "the flick glide reports pans too (shift {shift}, option {option})");
+        }
         assert!(pans.iter().all(|(_, all)| *all == expected), "scroll all is {expected}: {pans:?}");
         // The pans are document distances: together they are how far the view centre moved, against the pointer.
         let sum = pans.iter().fold(DocVec::ZERO, |sum, (delta, _)| sum + *delta);
@@ -513,6 +548,50 @@ fn a_rotate_view_drag_follows_the_pointer_in_a_flipped_view_and_shift_steps_fift
     assert!((rotation - (rotation / 15.0).round() * 15.0).abs() < 1e-6, "Shift lands the angle on 15 degree steps, got {rotation}");
 }
 
+/// The button and the key often change between two frames: the release is judged by the modifiers its own event carried,
+/// not by the ones held when the pass runs.
+#[trial]
+fn a_rotate_view_release_steps_by_the_shift_its_button_event_carried() {
+    let steps = |rotation: f64| (rotation - (rotation / 15.0).round() * 15.0).abs() < 1e-6;
+    let up = |at: Pos2, modifiers: Modifiers| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers };
+    let start = || {
+        let rig = Rig::new(RotateViewTool::default(), |room| CanvasView::new(room, Point::new(600.0, 450.0), 0.5));
+        let c = rig.centre();
+        let turn = 37f32.to_radians();
+        (rig, c + egui::vec2(100.0, 0.0), c + egui::vec2(100.0 * turn.cos(), 100.0 * turn.sin()))
+    };
+
+    // Shift goes up after the button, in the same frame.
+    let (mut rig, from, to) = start();
+    rig.fixture.hold(Modifiers::SHIFT);
+    rig.press(from);
+    rig.drag_to(from, to, 6, FRAME);
+    rig.fixture.hold(Modifiers::NONE).frame(vec![up(to, Modifiers::SHIFT), Event::ModifiersChanged(Modifiers::NONE)]).idle(2);
+    let rotation = rig.view().rotation;
+    assert!(rotation != 0.0 && steps(rotation), "the release keeps the step of the Shift it carried, got {rotation}");
+
+    // The whole drag, the release and Shift going up arrive in one frame: the drag starts in that pass, and the press
+    // reports its release in the next one.
+    let (mut rig, from, to) = start();
+    rig.fixture.hold(Modifiers::SHIFT);
+    rig.press(from);
+    rig.fixture.hold(Modifiers::NONE).frame(vec![pointer::moved(to), up(to, Modifiers::SHIFT), Event::ModifiersChanged(Modifiers::NONE)]);
+    let rotation = rig.view().rotation;
+    assert!(rotation != 0.0 && steps(rotation), "the drag's start is stepped, got {rotation}");
+    rig.fixture.idle(2);
+    let rotation = rig.view().rotation;
+    assert!(rotation != 0.0 && steps(rotation), "the late release is stepped, got {rotation}");
+
+    // Shift goes down after the button came up: it is not the release's. The release names Alt, which does nothing to
+    // the drag, since the fixture gives a button event without modifiers the held ones.
+    let (mut rig, from, to) = start();
+    rig.press(from);
+    rig.drag_to(from, to, 6, FRAME);
+    rig.fixture.hold(Modifiers::SHIFT).frame(vec![up(to, Modifiers::ALT)]).idle(2);
+    let rotation = rig.view().rotation;
+    assert!(!steps(rotation), "a later Shift does not step the release, got {rotation}");
+}
+
 #[trial]
 fn a_flicked_hand_release_glides_and_stops_only_when_fast() {
     // Drags 8 passes of `step` points, waits `pause` seconds, releases; returns whether the view kept moving after the
@@ -582,7 +661,8 @@ fn a_held_zoom_press_zooms_about_its_point_at_a_frame_rate_independent_rate() {
     rig.press(at);
     rig.drag_to(at, at + egui::vec2(100.0, 0.0), 4, FRAME);
     rig.release(at + egui::vec2(100.0, 0.0), FRAME);
-    let scrub = ZoomDrag::scrub_zoom(device, 100.0, DOCUMENT, &ZoomScheme::PHOTOSHOP) / device;
+    // The first move, 25 points out, starts the scrub; the other 75 zoom.
+    let scrub = ZoomDrag::scrub_zoom(device, 75.0, DOCUMENT, &ZoomScheme::PHOTOSHOP) / device;
     assert!((rig.device() / device - scrub).abs() < 1e-3, "a drag within the delay scrubs: {} against {scrub}", rig.device() / device);
 }
 

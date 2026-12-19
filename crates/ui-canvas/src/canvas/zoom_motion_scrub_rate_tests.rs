@@ -1,4 +1,4 @@
-//! The Scrubby Zoom rate: about one doubling per 50 points past a short slow start (photocraft#17966).
+//! The Scrubby Zoom rate: about one doubling per 50 points past the scrub's start (photocraft#17966).
 
 use craft_behavior::kurbo::{Point, Size};
 use craft_behavior::{CanvasView, ZoomScheme};
@@ -34,9 +34,9 @@ fn a_scrub_from_one_hundred_percent_ends_within_the_reference_bands() {
         assert!(band.contains(&factor), "a {dx} point scrub from 100 % ends at {factor}");
         assert!(pinned, "a {dx} point scrub keeps the press point");
     }
-    // A short scrub still zooms, by less than the plain rate gives.
-    let (short, _) = scrub(1.0, Vec2::new(10.0, 0.0));
-    assert!(short > 1.0 && short < 2f64.powf(10.0 / f64::from(ZoomDrag::DOUBLING)), "a 10 point scrub zooms a little: {short}");
+    // The moves before the start zoom nothing, so a scrub lags the plain rate by the start move's offset.
+    let (long, _) = scrub(1.0, Vec2::new(100.0, 0.0));
+    assert!(long < 2f64.powf(100.0 / f64::from(ZoomDrag::DOUBLING)), "a 100 point scrub lags the plain rate: {long}");
 }
 
 #[trial]
