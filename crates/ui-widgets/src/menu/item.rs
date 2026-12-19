@@ -1042,6 +1042,10 @@ impl Component for MenuItem<'_> {
             Some(Mark::Check(_)) => {
                 access.role(Role::MENU_ITEM_CHECK_BOX);
             }
+            // The fill replaces the painted radio mark only. Keep the same choice and checked state for assistive technology.
+            None if self.entry.is_some() && level.values() => {
+                access.role(Role::MENU_ITEM_RADIO);
+            }
             None => {}
         }
         if self.submenu {
