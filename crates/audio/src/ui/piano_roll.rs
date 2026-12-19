@@ -19,12 +19,12 @@ use craft_ui::contract::{
     Access, Bind, Common, Component, Cx, Focus as _, GridPlace, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props,
     Remember as _, Role,
 };
-use craft_ui::primitives::{Draw, PaintShape, StrokeWidth};
+use craft_ui::primitives::{Draw, PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::commands::FireSource;
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{ActivateKeys, KeyUse, NudgeMods};
-use craft_ui::style::{ComponentStyle, StyleColor, StyleCx};
+use craft_ui::style::{ComponentStyle, RuleKind, StyleColor, StyleCx, TypeRole};
 use egui::{CornerRadius, Pos2, Rect, Response, Vec2, pos2};
 
 use super::piano_keys::{KeyEdge, PianoKeys, PitchRows, note_name};
@@ -73,6 +73,11 @@ pub struct PianoRollStyle {
     lane: f32,
     /// The least room of the grid.
     room: Vec2,
+    /// The minimum spacing of time divisions, as in the timeline.
+    grid_gap: f32,
+    /// The least room to print a pitch name and the inset from the note ends.
+    name_room: Vec2,
+    name_inset: f32,
     /// The radius of a stem's head.
     stem_radius: f32,
     /// The share a muted note, and a note at level 0 under level shading, is faded to.
@@ -89,6 +94,8 @@ pub struct PianoRollStyle {
     ghost: StyleColor,
     /// A note's fill and a stem's ink.
     note: StyleColor,
+    /// The pitch name on a note.
+    name_ink: StyleColor,
     /// The outline of a selected note, light against the note's fill.
     selected: StyleColor,
     /// The outline of a note that is not selected.
@@ -1163,6 +1170,23 @@ impl<'a> PianoRoll<'a> {
                 draw.stroke(&PaintShape::Path(vec![row.left_bottom(), row.right_bottom()]), StrokeWidth::Hairline, style.divider);
             }
         }
+        // The pitch bands cover the view's background. Draw its divisions over them from the ruler's
+        // time origin, after the key gutter, before the range shading and the notes.
+        if grid.is_positive()
+            && let Some(divisions) = time_divisions(&cx.env)
+        {
+            for line in divisions.lines(axis.visible, axis.view.points_per_second, style.grid_gap, f32::INFINITY) {
+                let x = axis.x_of(line.at, grid.left());
+                if x > grid.left() && x < grid.right() {
+                    let rule = |draw: &Draw<'_>| draw.rule(RuleKind::Grid, pos2(x, grid.top()), pos2(x, grid.bottom()));
+                    if line.level == 0 {
+                        rule(draw);
+                    } else {
+                        draw.faded(Opacity::DERIVED, rule);
+                    }
+                }
+            }
+        }
         if let Some(range) = self.range {
             let (start, end) = (axis.x_of(range.start, grid.left()), axis.x_of(range.end(), grid.left()));
             for outside in [
@@ -1176,7 +1200,8 @@ impl<'a> PianoRoll<'a> {
         }
         for ghost in self.ghosts {
             if let Some(rect) = layout.shown(ghost, axis) {
-                draw.fill(&PaintShape::Rect(rect, square), style.ghost);
+                // The ghost ink can follow the same accent as editable notes. Keep the grid visible through it.
+                draw.faded(style.dim, |draw| draw.fill(&PaintShape::Rect(rect, square), style.ghost));
             }
         }
         for note in self.notes {
@@ -1190,6 +1215,14 @@ impl<'a> PianoRoll<'a> {
                 draw.faded(share, |draw| draw.fill(&shape, fill));
             } else {
                 draw.fill(&shape, fill);
+            }
+            let room = rect.shrink2(Vec2::new(style.name_inset, 0.0));
+            if room.width() >= style.name_room.x && room.height() >= style.name_room.y {
+                let name = self.key_name(note.key);
+                let run = TextRun::new(name.as_str()).role(TypeRole::Caption).color(style.name_ink).elide();
+                draw.clipped(rect, |draw| {
+                    draw.text(room, &run);
+                });
             }
             if self.selection.contains(&note.id) {
                 draw.stroke(&shape, StrokeWidth::Medium, style.selected);
@@ -1401,6 +1434,9 @@ impl Component for PianoRoll<'_> {
             // The lane has no content of its own to take a height from.
             lane: plot.lane,
             room: Vec2::new(tokens.size.plot.width, tokens.size.plot.editor),
+            grid_gap: tokens.space.gap.inline,
+            name_room: Vec2::new(cx.text_width(TypeRole::Caption, "C#5"), tokens.typography.caption.size),
+            name_inset: tokens.space.gap.tight,
             stem_radius: tokens.size.handle.sm / 2.0,
             dim: Opacity::DISABLED,
             row: cx.color(tokens.color.surface.lane),
@@ -1409,6 +1445,7 @@ impl Component for PianoRoll<'_> {
             scrim: cx.color(tokens.color.surface.scrim),
             ghost: cx.color(tokens.color.overlay.ghost),
             note: cx.color(tokens.color.accent.solid),
+            name_ink: cx.color(tokens.color.text.on_accent),
             selected: cx.color(tokens.color.text.on_strong),
             outline: cx.color(tokens.color.line.outline),
             marquee: cx.color(tokens.color.overlay.marquee),

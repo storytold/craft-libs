@@ -267,6 +267,27 @@ fn one_gesture(edits: &[EditEvent<NoteEdit>], phase: GesturePhase) -> EditEvent<
     end
 }
 
+/// The pitch bands must leave the time divisions visible beside the key gutter. The note names
+/// belong on the notes as well as on the keys.
+#[trial]
+fn the_pitch_rows_show_a_named_note_between_the_beats_it_covers() {
+    let note = PianoNote::new(7, beats(2), beats(2), 60);
+    let roll = Roll::new(Setup { notes: vec![note], gutter: Some(55..=67), top: 63.0, own_rows: true, ..Setup::default() });
+    let note = roll.note(0);
+    let grid = roll.part(PartKey::new("grid"));
+    assert!(roll.fixture.texts().iter().any(|text| text.text == "C5" && note.contains(text.rect.center())), "pitch missing inside {note:?}");
+    // The note starts on a beat and ends at a bar. The host timeline's own lines start before the gutter.
+    for edge in [note.left(), note.right()] {
+        let division = roll.fixture.shape_bounds().iter().any(|line| {
+            line.width() < note.height()
+                && line.y_range().contains(grid.center().y)
+                && line.height() >= grid.height() - 1.0
+                && (line.center().x - edge).abs() <= 1.0
+        });
+        assert!(division, "no time division at {edge} in {grid:?}");
+    }
+}
+
 /// An end drag resizes the note to a snapped end and a body drag moves it to the row under the pointer, snapped, each
 /// one gesture, and Escape restores; the note's rect and the gutter's row for its key share one y range.
 #[trial]
