@@ -16,6 +16,7 @@ default = []
 mov-text = []
 
 [dependencies]
+craft-csv = { workspace = true }
 craft-timeline = { workspace = true }
 craft-xml = { workspace = true }
 thiserror = { workspace = true }
