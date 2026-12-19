@@ -306,9 +306,7 @@ mod tests {
             }
         };
         let palette = vec![[0, 0, 0], [120, 120, 120], [255, 255, 255]];
-        let img = Raster::from_fn(100, 80, |x, y| {
-            palette.get(label(x, y) as usize).map_or([0; 4], |&[r, g, b]| [r, g, b, 255])
-        });
+        let img = Raster::from_fn(100, 80, |x, y| palette.get(label(x, y) as usize).map_or([0; 4], |&[r, g, b]| [r, g, b, 255]));
         let labels = (0..80).flat_map(|y| (0..100).map(move |x| label(x, y))).collect::<Vec<_>>();
         let (_, boxes) = label_extents(&labels, &labels, 100, palette.len());
         let mut prepared = Prepared {
