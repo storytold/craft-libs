@@ -27,6 +27,8 @@ const PANEL_MINIMUM: Vec2 = Vec2::new(0.0, 80.0);
 
 /// The column width in the scrolling height trials.
 const SCROLLING_COLUMN_WIDTH: f32 = 200.0;
+/// The room height of the lone-open-group trial, below the saved height of its group.
+const LONE_GROUP_ROOM: f32 = 400.0;
 
 /// The available width in the card-column drop-region trial.
 const DROP_ROOM_WIDTH: f32 = 400.0;
@@ -133,6 +135,24 @@ fn scrolling_columns_preserve_saved_height_floors() {
             assert_eq!(plan.heights[saved_at], sizes.strip, "a minimized group ignores its saved height");
         }
     }
+}
+
+/// A lone open group counts only its minimum while scrolling: it fills the column, so its saved height must not
+/// keep it taller than the room.
+#[trial]
+fn lone_open_group_ignores_saved_height_floor() {
+    use crate::docking::{ColumnBar, stacked_height};
+    let sizes = DockSizes { strip: 20.0, least: 0.0, ..DockSizes::of(&egui::Context::default()) };
+    let spec = |_: &u8| PanelSpec::new("Panel").limits(crate::contract::SizeLimits::at_least(PANEL_MINIMUM));
+    let mut column = Column::new(vec![Group::new(vec![1], 0), Group::new(vec![2], 0)]);
+    column.groups[0].height = Some(540.0);
+    column.groups[1].height = Some(340.0);
+    column.groups[1].minimized = true;
+    let height = stacked_height(&column, &spec, &sizes);
+    assert!(height < LONE_GROUP_ROOM, "a lone open group with a saved height needs only its minimum: {height}");
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(SCROLLING_COLUMN_WIDTH, LONE_GROUP_ROOM));
+    let plan = super::column_plan(&column, &spec, rect, ColumnBar::Window, &sizes, true, |_, _| None);
+    assert!(plan.heights.iter().sum::<f32>() <= LONE_GROUP_ROOM + 0.01, "the groups fit the room: {:?}", plan.heights);
 }
 
 /// Partial drops into card columns use the scrolling fallback when only the card insets cause overflow.
