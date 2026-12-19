@@ -90,6 +90,33 @@ fn a_vertical_slider_rises_with_an_upward_drag_and_up_keys() {
     assert!(*value.borrow() < page);
 }
 
+/// Marks set closer than twice the snap distance, as a short fader's scale, leave room between them: a drag one point
+/// at a time from one mark toward its neighbour lands on values between the two, not only on the marks.
+#[trial]
+fn close_marks_leave_room_between_them_for_a_drag() {
+    const MARK_STEP: f64 = 5.0;
+    let value = Rc::new(RefCell::new(START));
+    let shown = value.clone();
+    let marks: Vec<f64> = (0..=20).map(|index| f64::from(index) * MARK_STEP).collect();
+    let mut fixture = Fixture::new(move |ui| {
+        Slider::new(Bind::bound(&mut *shown.borrow_mut()), 0.0..=100.0).marks(&marks).label("Opacity").show_at(ui, FIELD);
+    });
+    fixture.motion(MotionMode::Off).settle();
+    let from = FIELD.center();
+    fixture.frame(vec![pointer::moved(from)]);
+    fixture.frame(vec![pointer::press(from)]);
+    let mut landed = Vec::new();
+    for step in 1..=12 {
+        fixture.frame(vec![pointer::moved(from + Vec2::new(step as f32, 0.0))]);
+        landed.push(*value.borrow());
+    }
+    fixture.frame(vec![pointer::release(from + Vec2::new(12.0, 0.0))]);
+    let mut between: Vec<f64> = landed.iter().copied().filter(|landed| (START..=START + MARK_STEP).contains(landed)).collect();
+    between.sort_by(f64::total_cmp);
+    between.dedup();
+    assert!(between.len() > 2, "a drag between two neighbouring marks lands between them, not only on them: {landed:?}");
+}
+
 /// A field accepts a value beyond the slider's range, whose thumb stays at the end until dragged back.
 #[trial]
 fn a_typed_value_past_the_slider_range_is_kept_and_pins_the_thumb() {
