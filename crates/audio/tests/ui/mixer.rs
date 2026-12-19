@@ -703,6 +703,47 @@ fn a_desks_narrow_strips_hold_their_controls_and_stand_whole_beside_the_master()
     }
 }
 
+/// A fixed master followed by a short source name, a longer destination name and a third insert.
+/// The source's empty routing slot must leave it the same fader travel as its neighbours.
+#[trial]
+fn a_desks_turned_names_and_empty_source_keep_the_faders_level() {
+    let mut fixture = Fixture::new(|ui| {
+        Stack::new().fill().show(ui, |ui, _| {
+            StripRow::new("Mixer").fixed(1).show(ui, &[0, 1, 2, 3], |ui, index| {
+                let name = ["Master", "Kick", "Snare and clap", "Bass"][index];
+                ChannelStrip::new(name, name)
+                    .layout(StripLayout::Desk)
+                    .width(if index == 0 { StripWidth::MasterNarrow } else { StripWidth::Narrow })
+                    .name_turn(NameTurn::Upward)
+                    .switches(move |ui, _| {
+                        let _ =
+                            Switch::new(Bind::given(true)).look(SwitchLook::Lamp).label("Audible").automation_key(format!("mute.{index}")).show(ui);
+                    })
+                    .fader_meter(move |ui, _| {
+                        let _ = Fader::new("Volume", Bind::given(0.0), -60.0..=6.0).automation_key(format!("volume.{index}")).show(ui);
+                    })
+                    .routing(move |ui, _| {
+                        if index != 1 {
+                            let _ = Switch::new(Bind::given(true)).look(SwitchLook::Lamp).label("Send").show(ui);
+                        }
+                    })
+                    .show(ui);
+            });
+        });
+    });
+    fixture.room(Vec2::new(300.0, 400.0)).settle();
+    let control = |what: &str, index: usize| keyed(&fixture, &format!("{what}.{index}")).expect("the control shows");
+    let mute = control("mute", 0);
+    let source = control("volume", 1);
+    for index in 1..4 {
+        let switch = control("mute", index);
+        let fader = control("volume", index);
+        assert!((mute.top() - switch.top()).abs() <= 0.5, "the switches line up: {mute:?}, {switch:?}");
+        assert!((source.top() - fader.top()).abs() <= 0.5, "the faders start level: {source:?}, {fader:?}");
+        assert!((source.bottom() - fader.bottom()).abs() <= 0.5, "the faders end level: {source:?}, {fader:?}");
+    }
+}
+
 /// A one-shot forward reveal reaches a distant strip before a wheel has built it.
 #[trial]
 fn a_forward_reveal_reaches_the_last_unbuilt_mixer_strip() {

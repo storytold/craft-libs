@@ -260,7 +260,12 @@ impl<'a> ChannelStrip<'a> {
         let column = built_apart(|| {
             let column = Stack::new().label(column_label).sizing(sizing).surface(SurfaceKind::Raised).gap(Gap::Tight);
             match routing {
-                Some(routing) => column.footer(move |ui, cx| routing(ui, cx)),
+                // A source strip has no send to itself. Keep the routing line under it so selecting
+                // a different source cannot change the fader travel or the scale of its meters.
+                Some(routing) => column.footer(move |ui, _| {
+                    let line = Env::of(ui).tokens.size.control.md;
+                    built_apart(|| Row::new().fill_width().least_height(LeastHeight::Points(line)).gap(Gap::None)).show(ui, |ui, cx| routing(ui, cx));
+                }),
                 None => column,
             }
         });
@@ -573,9 +578,15 @@ impl Container for StripHead {}
 fn strip_name(ui: &mut Ui, name: &Label, turn: NameTurn, key: Option<&str>) {
     match turn {
         NameTurn::Upward => {
-            built_apart(|| Row::new().fill_width().align(RowAlign::Center).gap(Gap::None)).show(ui, |ui, _| {
-                StripName::new(name, turn, key).show(ui);
-            });
+            // A later, longer name can first come into view after earlier strips have been laid
+            // out. Reserve the turned line's full run even for a short name.
+            let length = Env::of(ui).tokens.size.length.strip_name;
+            built_apart(|| Row::new().fill_width().align(RowAlign::Center).gap(Gap::None).least_height(LeastHeight::Points(length))).show(
+                ui,
+                |ui, _| {
+                    StripName::new(name, turn, key).show(ui);
+                },
+            );
         }
         NameTurn::Level => {
             StripName::new(name, turn, key).show(ui);
