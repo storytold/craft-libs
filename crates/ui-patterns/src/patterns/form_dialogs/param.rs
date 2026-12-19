@@ -18,6 +18,7 @@ use craft_host::PickRequest;
 use craft_theme::Srgba;
 use egui::{Rect, Response, Ui};
 use std::fmt;
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -343,7 +344,8 @@ impl ParamKind {
         })
     }
 
-    /// Whether `value` is one this kind can hold (a remembered value must, or it is dropped).
+    /// Whether `value` fits this kind's own bounds. Use [`Param::accepts`] for a row's full acceptance policy,
+    /// including its optional independent numeric range.
     pub fn fits(&self, value: &FieldValue) -> bool {
         let number = |value: &FieldValue| match value {
             FieldValue::Number(n) => Some(*n),
@@ -622,6 +624,8 @@ pub(crate) struct RowOptions {
     /// The button after a read-only row's text, as its action id and label ([`Param::action`]).
     action: Option<(String, Label)>,
     range_decimals: Option<u32>,
+    /// Optional number-field bounds independent of a range row's physical slider track.
+    pub(crate) numeric_range: Option<RangeInclusive<f64>>,
     pub(crate) truncated_range_display: Option<usize>,
     /// The step of a range row's slider and field ([`Param::step`]).
     range_step: Option<f64>,
@@ -1765,6 +1769,25 @@ impl Param {
         self
     }
 
+    /// Bounds of a Range row's number field, independent of its slider's track bounds. These bounds also apply to
+    /// automation and remembered values. Without this opt-in the field keeps the track's bounds.
+    ///
+    /// Both bounds must be finite and contain the full slider track; otherwise the row is unchanged. Other kinds
+    /// are unchanged. Values beyond the track remain editable in the number field, while the slider's thumb rests
+    /// at its nearer end until the slider is edited.
+    #[must_use]
+    pub fn numeric_range(mut self, range: RangeInclusive<f64>) -> Self {
+        if let ParamKind::Range { min, max, .. } = &self.kind
+            && range.start().is_finite()
+            && range.end().is_finite()
+            && range.contains(min)
+            && range.contains(max)
+        {
+            self.options.get_or_insert_default().numeric_range = Some(range);
+        }
+        self
+    }
+
     /// Shows a Range row's slider in a linear popup opened from the number field.
     #[must_use]
     pub fn popup_slider(mut self) -> Self {
@@ -2073,23 +2096,29 @@ impl Param {
 
     /// [`range_value`](Self::range_value) at `places` instead of the row's decimals (`None` keeps every digit).
     pub(crate) fn range_value_at(&self, value: f64, places: Option<u32>) -> FieldValue {
-        let bounds = match self.kind {
+        let track_bounds = match self.kind {
             ParamKind::Range { min, max, .. } if self.options.as_deref().is_some_and(|option| option.arrow_step) => {
                 let (low, high) = (min.min(max), min.max(max));
                 (low <= high).then_some((low, high))
             }
             _ => None,
         };
+        let bounds =
+            self.options.as_deref().and_then(|option| option.numeric_range.as_ref()).map(|range| (*range.start(), *range.end())).or(track_bounds);
+        // Widening the editor must not round a fractional physical-track endpoint on a slider edit.
+        let is_endpoint = |value: f64| {
+            bounds.is_some_and(|(low, high)| value == low || value == high) || track_bounds.is_some_and(|(low, high)| value == low || value == high)
+        };
         let bound = |value: f64| bounds.map_or(value, |(low, high)| value.clamp(low, high));
         let value = bound(value);
-        let at_endpoint = bounds.is_some_and(|(low, high)| value == low || value == high);
+        let at_endpoint = is_endpoint(value);
         let value = places.filter(|_| !at_endpoint).map_or(value, |places| {
             let scale = 10f64.powi(places as i32);
             bound((value * scale).round() / scale)
         });
         if places == Some(0) {
             let whole = value as i64;
-            let at_endpoint = bounds.is_some_and(|(low, high)| value == low || value == high);
+            let at_endpoint = is_endpoint(value);
             if !at_endpoint || whole as f64 == value {
                 return FieldValue::Int(whole);
             }
@@ -2136,7 +2165,19 @@ impl Param {
     /// units, a Files row's companions, or a custom row's companion.
     pub fn accepts(&self, key: &str, value: &FieldValue) -> bool {
         if self.key == key {
-            return self.kind.fits(value) && self.option_allowed(value);
+            let fits = if matches!(self.kind, ParamKind::Range { .. })
+                && let Some(range) = self.options.as_deref().and_then(|options| options.numeric_range.as_ref())
+            {
+                let number = match value {
+                    FieldValue::Number(number) => Some(*number),
+                    FieldValue::Int(number) => Some(*number as f64),
+                    _ => None,
+                };
+                number.is_some_and(|number| number.is_finite() && range.contains(&number))
+            } else {
+                self.kind.fits(value)
+            };
+            return fits && self.option_allowed(value);
         }
         if self.picked_color_key() == Some(key) {
             return matches!(value, FieldValue::Color(_));
