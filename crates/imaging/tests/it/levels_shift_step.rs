@@ -2,16 +2,15 @@
 //! going to the next multiple first; the Levels dialog's fields keep stepping to the next multiple
 //! (storytold/photocraft#25720).
 
+use craft_imaging::ui::adjust::{AdjustContext, Levels, LevelsPanel, ToneChannels, ToneSpace};
+use craft_ui::contract::{Bind, Role};
+use craft_ui::testing::{Fixture, trial};
+use egui::{Key, Modifiers, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use craft_ui::contract::{Bind, Role, Show as _};
-use craft_ui::testing::{Fixture, trial};
-use egui::{Key, Modifiers, Vec2};
-
-use crate::ui::adjust::{AdjustContext, Levels, LevelsPanel, ToneChannels, ToneSpace};
-
 const UP: (Key, Modifiers) = (Key::ArrowUp, Modifiers::NONE);
+const PAGE_UP: (Key, Modifiers) = (Key::PageUp, Modifiers::NONE);
 const SHIFT_UP: (Key, Modifiers) = (Key::ArrowUp, Modifiers::SHIFT);
 const SHIFT_DOWN: (Key, Modifiers) = (Key::ArrowDown, Modifiers::SHIFT);
 
@@ -70,4 +69,11 @@ fn dialog_fields_still_step_to_the_next_multiple() {
     let start = Levels::new(3.0, 1.0, 203.0, 7.0, 207.0);
     let black = after(AdjustContext::dialog(true), start, "Input black", &[SHIFT_UP]).in_black;
     assert!(black > start.in_black && black % 10.0 == 0.0, "the dialog goes to the next multiple of ten: {black}");
+}
+
+#[trial]
+fn properties_page_keys_keep_stepping_to_the_next_multiple() {
+    let start = Levels::new(3.0, 1.0, 203.0, 7.0, 207.0);
+    let black = after(properties(), start, "Input black", &[PAGE_UP]).in_black;
+    assert!(black > start.in_black && black % 10.0 == 0.0, "Page Up goes to the next multiple of ten: {black}");
 }

@@ -4,10 +4,6 @@
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-#[cfg(all(test, feature = "screen-testing"))]
-#[path = "levels_shift_step_tests.rs"]
-mod levels_shift_step_tests;
-
 use std::sync::Arc;
 
 use craft_behavior::{EditEvent, EditEvents, Mixed};

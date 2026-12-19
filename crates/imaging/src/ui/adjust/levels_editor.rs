@@ -594,7 +594,7 @@ impl<'a> LevelsEditor<'a> {
             .commit_decimals(decimals_for_step(step))
             .keeps_rejected()
             .ltr_axis();
-        if self.steps_as_is { field.step_keeps_decimals() } else { field }
+        if self.steps_as_is { field.arrow_steps_keep_decimals() } else { field }
     }
 }
 
