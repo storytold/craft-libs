@@ -39,6 +39,7 @@ mod viewport;
 
 pub use band::{OnMoveBand, band_keeps_arrow, band_stands, follow_band};
 pub(crate) use band::{answered_by_platform, band_stands_in};
+pub(crate) use hit::band_double_at;
 pub use hit::{CaptionRegions, HitSink, ResizeEdge, WindowHit};
 pub(crate) use hit::{hit_sink_installed, note_exclusive};
 use hit::{publish_regions, replay_caption_events};
@@ -268,6 +269,8 @@ pub(crate) struct Record {
     last_inner_size: Option<Vec2>,
     /// The window procedure's hit test, once the platform layer installed it.
     sink: Option<HitSink>,
+    /// Where on a drag area the window procedure reported a double click for this pass (`hit::band_double_at`).
+    band_double: Option<Pos2>,
     /// The title the window was opened with, which finds its OS window.
     title: Option<String>,
     /// The OS window, once found.
