@@ -219,9 +219,15 @@ pub struct AngleDial<'a> {
     /// default.
     #[prop]
     range: RangeInclusive<f64>,
-    /// The step values snap to and one arrow key changes; the default is one degree.
+    /// The grid for snapping values and the default arrow step. Defaults to one degree.
     #[prop(quantity = "degrees")]
     step: f64,
+    /// Optional increment for keys, wheel notches and accessibility actions. A dial with a fine
+    /// value grid can take larger steps without making pointer or set-value input less precise.
+    /// Increments above one grid step round to a whole number of steps. The fine increment
+    /// in this mode moves at least one grid step.
+    #[prop(quantity = "degrees")]
+    key_step: Option<f64>,
     /// Where zero degrees sits and which way angles increase.
     #[prop]
     orientation: AngleOrientation,
@@ -276,6 +282,7 @@ impl<'a> AngleDial<'a> {
             value,
             range: DEFAULT_RANGE.0..=DEFAULT_RANGE.1,
             step: DEFAULT_STEP,
+            key_step: None,
             orientation: AngleOrientation::default(),
             wrap: None,
             drag: DialDrag::default(),
@@ -295,6 +302,13 @@ impl<'a> AngleDial<'a> {
 
     fn step_size(&self) -> f64 {
         if self.step.is_finite() && self.step > 0.0 { self.step } else { DEFAULT_STEP }
+    }
+
+    fn increment(&self) -> f64 {
+        let grid = self.step_size();
+        let Some(step) = self.key_step.filter(|step| step.is_finite() && *step > grid) else { return grid };
+        let rounded = (step / grid).round() * grid;
+        if rounded.is_finite() { rounded } else { grid }
     }
 
     fn wraps(&self) -> bool {
@@ -317,7 +331,9 @@ impl<'a> AngleDial<'a> {
         let target = value.unwrap_or(min) + delta;
         let span = max - min;
         let wrapped = if self.wraps() && !(min..=max).contains(&target) { wrap_value(target, min, span) } else { target };
-        self.snap(wrapped, if fine { self.step_size() / LARGE_STEPS } else { self.step_size() })
+        // Keep a separate increment on the value grid, including for fine steps.
+        let grid = self.step_size();
+        self.snap(wrapped, if fine && self.increment() <= grid { grid / LARGE_STEPS } else { grid })
     }
 
     /// Where `value` lies along the range, 0 at its start and 1 at its end: its place on a sweep.
@@ -366,8 +382,10 @@ impl<'a> AngleDial<'a> {
     /// The steps of one key or wheel notch from `value` (`None`: mixed, which steps from the range's start). The bounds
     /// are open so a step past an end reaches `stepped`, which wraps or stops.
     fn steps(&self, value: Option<f64>) -> ValueSteps {
-        let step = self.step_size();
-        ValueSteps::new(value.unwrap_or(self.bounds().0), f64::NEG_INFINITY, f64::INFINITY, step, step * LARGE_STEPS)
+        let step = self.increment();
+        let steps = ValueSteps::new(value.unwrap_or(self.bounds().0), f64::NEG_INFINITY, f64::INFINITY, step, step * LARGE_STEPS);
+        let grid = self.step_size();
+        if step > grid { steps.fine((steps.fine / grid).round().max(1.0) * grid) } else { steps }
     }
 
     /// The angle after an arrow, Page, Home or End key, or `None` for a key that does not change it. Right and Up raise
@@ -711,7 +729,7 @@ impl Component for AngleDial<'_> {
             Some(value) => Numeric::new(*value, min..=max),
             None => Numeric::empty(min..=max),
         };
-        access.numeric(numeric.step(self.step_size()).wraps(self.wraps()));
+        access.numeric(numeric.step(self.increment()).wraps(self.wraps()));
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {

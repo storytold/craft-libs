@@ -76,6 +76,24 @@ fn a_dial_wraps_round_a_turn_and_stops_at_the_ends_of_a_narrower_range() {
     }
 }
 
+#[trial]
+fn larger_keyboard_steps_preserve_a_dials_fine_grid_and_start_at_the_current_value() {
+    let mut dial = focused(|ui, data| {
+        AngleDial::new(data.bind("angle", 3.0)).label("Tuning").range(0.0..=2400.0).step(1.0).key_step(2.3).drag(DialDrag::Relative).show(ui).into()
+    });
+    let start = angle(&dial);
+    key(&mut dial, Key::ArrowUp, Modifiers::NONE);
+    let regular = angle(&dial) - start;
+    key(&mut dial, Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(angle(&dial), start, "the arrow round trip keeps an off-increment starting value");
+    key(&mut dial, Key::ArrowUp, Modifiers::ALT);
+    let fine = angle(&dial) - start;
+    assert!(fine >= 1.0 && fine < regular, "fine input must move by at least one grid step");
+    assert_eq!(fine.fract(), 0.0, "fine steps still land on a whole tuning unit");
+    let node = dial.by_label("Tuning").expect("the dial").node;
+    assert_eq!(dial.tree().numeric_of(node).and_then(|n| n.step), Some(regular));
+}
+
 /// A fixed angular Page step sent a normalized pan dial straight to its end. Relative dials use their own
 /// coarse step across different scales, while a pointing dial still pages by an octant.
 #[trial]
