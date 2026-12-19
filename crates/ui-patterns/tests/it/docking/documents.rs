@@ -94,6 +94,7 @@ fn a_panels_documents_are_tabs_after_the_panel_tabs_that_pick_and_close_through_
     let names: Vec<String> = tabs(&bed.fixture).into_iter().map(|(name, _)| name).collect();
     assert_eq!(names, ["Timeline", "Effects", "Comp 1", "Comp 2"], "the panel tabs, then the Timeline's documents");
 
+    assert!(bed.fixture.by_label("Close Comp 2").is_some());
     let second = tab(&bed.fixture, "Comp 2");
     bed.fixture.click(&second).settle();
     assert!(
@@ -198,6 +199,7 @@ fn a_tabs_swatch_comes_before_its_name_and_is_not_part_of_it() {
 #[trial]
 fn a_locked_dock_allows_picking_documents_but_neither_moving_nor_closing_them() {
     let mut bed = dock_bed(600.0, true);
+    assert!(bed.fixture.by_label("Close Comp 2").is_none());
     let second = tab(&bed.fixture, "Comp 2");
     bed.fixture.click(&second).settle();
     assert!(bed.events.borrow().contains(&DockEvent::DocumentPicked { panel: TIMELINE, document: 2 }));

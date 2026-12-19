@@ -2185,13 +2185,21 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
                             .iter()
                             .map(|panel| {
                                 let spec = scene.spec(panel);
+                                let closable = scene.permissions(panel).closable;
+                                let mut documents = spec.documents.clone();
+                                // The strip derives both its close button and middle-click permission from each document.
+                                if !closable {
+                                    for document in &mut documents {
+                                        document.closable = false;
+                                    }
+                                }
                                 PanelTitle::new(PanelKey::of(panel), spec.label.clone())
-                                    .closable(scene.permissions(panel).closable)
+                                    .closable(closable)
                                     .command(spec.command.clone())
                                     .count(spec.count)
                                     .caption(spec.caption.clone())
                                     .swatch(spec.swatch)
-                                    .documents(spec.documents.clone())
+                                    .documents(documents)
                                     .hide_lone_tab(spec.hide_lone_tab)
                             })
                             .collect(),
