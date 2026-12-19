@@ -35,7 +35,7 @@ const MINUS: Chord = Chord::new(Mods::NONE, Key::Minus);
 /// The keys that step the angle by one step while the dial has the focus: + (or =, its unshifted key) raises it, −
 /// lowers it.
 const SIGNS: [Chord; 3] = [Chord::new(Mods::NONE, Key::Plus), Chord::new(Mods::NONE, Key::Equals), MINUS];
-/// The grid Shift snaps the pointer to, and the step the Page keys take.
+/// The grid Shift snaps the pointer to and the Page step of a pointing dial.
 const OCTANT: f64 = 45.0;
 /// The range and the step of a dial that is given none a usable one.
 const DEFAULT_RANGE: (f64, f64) = (-180.0, 180.0);
@@ -351,13 +351,15 @@ impl<'a> AngleDial<'a> {
     }
 
     /// The angle after an arrow, Page, Home or End key, or `None` for a key that does not change it. Right and Up raise
-    /// the angle in either reading direction, because the dial is not mirrored. A Page key is 45 degrees. Home and End
-    /// go to the range's ends on a dial that does not wrap; on one that wraps they are none, since its ends are one
-    /// place on the circle.
+    /// the angle in either reading direction, because the dial is not mirrored. Page keys move a pointing dial by an
+    /// octant and a relative dial by the same large step as a Shift arrow. Home and End go to the range's ends on a
+    /// dial that does not wrap. A wrapping dial has both ends at the same place on the circle.
     fn key(&self, value: Option<f64>, mv: NavMove, mods: MoveMods, rtl: bool) -> Option<f64> {
         let raise = match mv {
-            NavMove::PageUp => return Some(self.stepped(value, OCTANT, false)),
-            NavMove::PageDown => return Some(self.stepped(value, -OCTANT, false)),
+            NavMove::PageUp | NavMove::PageDown => {
+                let page = if self.drag == DialDrag::Relative { self.steps(value).large } else { OCTANT };
+                return Some(self.stepped(value, if mv == NavMove::PageUp { page } else { -page }, false));
+            }
             NavMove::Start | NavMove::End if self.wraps() => return None,
             NavMove::Start => return Some(self.snap(self.bounds().0, self.step_size())),
             NavMove::End => return Some(self.snap(self.bounds().1, self.step_size())),

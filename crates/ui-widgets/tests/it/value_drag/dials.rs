@@ -76,6 +76,35 @@ fn a_dial_wraps_round_a_turn_and_stops_at_the_ends_of_a_narrower_range() {
     }
 }
 
+/// A fixed angular Page step sent a normalized pan dial straight to its end. Relative dials use their own
+/// coarse step across different scales, while a pointing dial still pages by an octant.
+#[trial]
+fn page_keys_follow_a_relative_dials_scale_and_a_pointing_dials_angle() {
+    for (name, min, max, step) in [("Pan", -1.0, 1.0, 0.01), ("MIDI", 0.0, 1.0, 1.0 / 127.0), ("Plugin", 0.0, 1000.0, 1.0)] {
+        let mut value = 0.0;
+        let mut fixture = Fixture::new(move |ui| {
+            AngleDial::new(Bind::bound(&mut value)).label(name).range(min..=max).step(step).drag(DialDrag::Relative).sweep(135.0).show(ui);
+        });
+        fixture.settle();
+        key(&mut fixture, Key::Tab, Modifiers::NONE);
+        let node = fixture.by_label(name).expect("the dial").node;
+        let read = |fixture: &Fixture| fixture.tree().numeric_of(node).and_then(|n| n.value).expect("the dial's value");
+        let start = read(&fixture);
+        key(&mut fixture, Key::PageUp, Modifiers::NONE);
+        let raised = read(&fixture);
+        assert!(raised > start + step && raised < max, "{name} should move several steps and leave room to turn further: {raised}");
+        key(&mut fixture, Key::PageDown, Modifiers::NONE);
+        assert_eq!(read(&fixture), start, "{name} pages back to its starting value");
+        key(&mut fixture, Key::ArrowUp, Modifiers::SHIFT);
+        assert_eq!(read(&fixture), raised, "{name} pages by its coarse step");
+    }
+
+    let mut dial = focused(quarter_end);
+    let quarter = angle(&dial);
+    key(&mut dial, Key::PageDown, Modifiers::NONE);
+    assert_eq!(angle(&dial), quarter / 2.0, "one Page step bisects a quarter turn");
+}
+
 /// A double click away from the centre resets a pointing dial: the first click points the needle, and the second is
 /// the pipeline's reset, which that click's release must not overwrite with the pointed angle. The suite's reset case
 /// clicks the centre, the dial's dead zone, where a release points nowhere and so never reaches that rule.
