@@ -103,6 +103,14 @@ pub fn tiles(full_w: usize, full_h: usize) -> Vec<PixelWindow> {
 /// The noise model of `tiles` of a frame (linear RGB at output scale, see [`tiles`]): the same
 /// measurement as for a whole image, with the samples of all tiles together.
 pub fn noise_of_tiles(tiles: &[Rgb32f]) -> JointNoise {
+    let samples = collect_tile_samples(tiles);
+    if samples.is_empty() {
+        return JointNoise { model: NrcNoise { alpha: [0.0; 3], beta: [1e-14; 3] }, ymax: [0.0; 3], tolerance: 1.0 };
+    }
+    noise_from_samples(samples)
+}
+
+fn collect_tile_samples(tiles: &[Rgb32f]) -> Vec<NoiseSample> {
     let stride = noise_sample_stride(tiles.iter().map(|tile| tile.width * tile.height).sum());
     let collect = |tile: &Rgb32f| {
         let mut samples = Vec::with_capacity((tile.width * tile.height).div_ceil(stride));
@@ -118,11 +126,7 @@ pub fn noise_of_tiles(tiles: &[Rgb32f]) -> JointNoise {
     };
     #[cfg(target_arch = "wasm32")]
     let batches: Vec<_> = tiles.iter().map(collect).collect();
-    let samples: Vec<_> = batches.into_iter().flatten().collect();
-    if samples.is_empty() {
-        return JointNoise { model: NrcNoise { alpha: [0.0; 3], beta: [1e-14; 3] }, ymax: [0.0; 3], tolerance: 1.0 };
-    }
-    noise_from_samples(samples)
+    batches.into_iter().flatten().collect()
 }
 
 /// Distance between the noise samples of a `len`-pixel plane (CPU and GPU take the same pixels).
@@ -1204,36 +1208,53 @@ mod tests {
 
     #[test]
     fn noise_of_tiles_matches_sequential_order_with_uneven_tiles_and_tied_bins() {
-        let shapes = [(40usize, 32usize), (40, 32), (19, 32), (40, 17), (19, 17)];
-        let tiles: Vec<Rgb32f> = shapes
-            .into_iter()
-            .enumerate()
-            .map(|(t, (w, h))| {
-                // Force many tied-luminance pixels across tiles whose chroma differs per tile so
-                // any permutation of tile collection order would change tied-bin order.
-                Rgb32f::from_fn(w, h, |x, y| {
-                    let level = ((x / 4 + y / 4) % 4) as f32 * 0.05 + 0.02;
-                    let chroma = (((x * 17 + y * 13 + t * 29) % 19) as f32 - 9.0) * 0.0005 * (t as f32 + 1.0);
-                    let r = (level + chroma).max(0.0);
-                    let b = (level - chroma).max(0.0);
-                    let g = ((level - 0.2627 * r - 0.0593 * b) / 0.6780).max(0.0);
-                    [r, g, b]
+        let assert_samples_and_model = |shapes: &[(usize, usize)], expect_non_unit_stride: bool| {
+            let tiles: Vec<Rgb32f> = shapes
+                .iter()
+                .enumerate()
+                .map(|(t, &(w, h))| {
+                    // Force tied-luminance pixels across tiles whose chroma differs per tile so
+                    // any permutation of tile collection order changes both sample order and ties.
+                    Rgb32f::from_fn(w, h, |x, y| {
+                        let level = ((x / 4 + y / 4) % 4) as f32 * 0.05 + 0.02;
+                        let chroma = (((x * 17 + y * 13 + t * 29) % 19) as f32 - 9.0) * 0.0005 * (t as f32 + 1.0);
+                        let r = (level + chroma).max(0.0);
+                        let b = (level - chroma).max(0.0);
+                        let g = ((level - 0.2627 * r - 0.0593 * b) / 0.6780).max(0.0);
+                        [r, g, b]
+                    })
                 })
-            })
-            .collect();
-        let got = noise_of_tiles(&tiles);
-        let transformed: Vec<Rgb32f> = tiles.iter().map(|t| t.map(yuv)).collect();
-        let stride = noise_sample_stride(transformed.iter().map(Rgb32f::len).sum());
-        let mut samples = Vec::new();
-        for t in &transformed {
-            push_samples(t, stride, &mut samples);
-        }
-        let want = fit_noise(samples);
-        for c in 0..3 {
-            assert_eq!(got.model.alpha[c].to_bits(), want.model.alpha[c].to_bits(), "alpha[{c}]");
-            assert_eq!(got.model.beta[c].to_bits(), want.model.beta[c].to_bits(), "beta[{c}]");
-            assert_eq!(got.ymax[c].to_bits(), want.ymax[c].to_bits(), "ymax[{c}]");
-        }
-        assert_eq!(got.tolerance.to_bits(), want.tolerance.to_bits());
+                .collect();
+            let transformed: Vec<Rgb32f> = tiles.iter().map(|t| t.map(yuv)).collect();
+            let stride = noise_sample_stride(transformed.iter().map(Rgb32f::len).sum());
+            if expect_non_unit_stride {
+                assert!(stride > 1, "expected non-unit stride, got {stride}");
+            }
+            let mut want_samples = Vec::new();
+            for t in &transformed {
+                push_samples(t, stride, &mut want_samples);
+            }
+            let got_samples = collect_tile_samples(&tiles);
+            assert_eq!(got_samples.len(), want_samples.len());
+            for (i, (g, w)) in got_samples.iter().zip(&want_samples).enumerate() {
+                assert_eq!(g.0.to_bits(), w.0.to_bits(), "sample {i} luminance mismatch");
+                for s in 0..3 {
+                    assert_eq!(g.1[s].map(f32::to_bits), w.1[s].map(f32::to_bits), "sample {i} scale {s} mismatch");
+                }
+            }
+            let got = noise_of_tiles(&tiles);
+            let want = fit_noise(want_samples);
+            for c in 0..3 {
+                assert_eq!(got.model.alpha[c].to_bits(), want.model.alpha[c].to_bits(), "alpha[{c}]");
+                assert_eq!(got.model.beta[c].to_bits(), want.model.beta[c].to_bits(), "beta[{c}]");
+                assert_eq!(got.ymax[c].to_bits(), want.ymax[c].to_bits(), "ymax[{c}]");
+            }
+            assert_eq!(got.tolerance.to_bits(), want.tolerance.to_bits());
+        };
+
+        // Unit stride with uneven final tiles and tied brightness bins.
+        assert_samples_and_model(&[(40, 32), (40, 32), (19, 32), (40, 17), (19, 17)], false);
+        // Non-unit stride (> NRC_SAMPLES total pixels) with uneven tiles.
+        assert_samples_and_model(&[(200, 160), (200, 160), (200, 160), (197, 160), (200, 137)], true);
     }
 }
