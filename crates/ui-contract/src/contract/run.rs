@@ -762,10 +762,10 @@ fn own_sense(e: &dyn ErasedPass<'_>, resolved: &Resolved, inert: bool, keeps: bo
         (false, false) if steps::takes_focus(resolved) => Sense::HOVER | e.comp_sense().intersection(Sense::FOCUS),
         (false, false) => Sense::HOVER | Sense::CLICK | Sense::KEEP_FOCUS,
     };
-    // A passive root's egui widget can show its tooltip. Give it a hover shape too, so a hint
-    // reader shown earlier can keep that hint while the pointer rests on it. Step 1 moved
-    // the tooltip out of the component's Common, so its own sense may see no tooltip.
-    if sense.is_empty() && resolved.tooltip.is_some() { Sense::HOVER } else { sense }
+    // Step 1 moved the tooltip out of Common. Keep passive leaves in the hover map so an
+    // earlier hint reader can still find them. A container like Field must keep sharing
+    // hover with its children or neither one will show the inherited tooltip.
+    if sense.is_empty() && resolved.tooltip.is_some() && e.shape() == ShapeKind::Leaf { Sense::HOVER } else { sense }
 }
 
 /// The widget that holds the component's text or editor and the keys it keeps, when it has either. `drafting` is
