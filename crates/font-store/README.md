@@ -75,6 +75,20 @@ Reading checks every entry: the version (a major version other than 1 is refused
 | `index.samples()`, `index.sample(script)` | Format 1.2: the default preview text of each script. When sources have one for the same script, the first source's wins. |
 | `index.sample_text(family, file)` | The file's preview text: its own `sample_text`, else the sample of its `sample_script`, else of the family's `sample_script`. |
 
+## Signed index records
+
+The index repository publishes a signed record for each change: `index-pin.json` names a commit and the sha256 of its `sources.json`, with `issued` (Unix seconds at signing) as its serial and `reader`, the index format a client needs. Its signature envelope `index-pin.json.sig` holds raw SLH-DSA-SHA2-128s (FIPS 205) signatures over the exact bytes, verified with RustCrypto `slh-dsa`. Formats: `docs/signing.md` in storytold/craft-font-index.
+
+| Call | What it does |
+|---|---|
+| `Trust::compiled()` | The compiled-in public keys (`assets/`): the CI key that signs routine records and the root key, held offline by the maintainers, that signs key lists and emergency records. |
+| `trust.verify_record(bytes, sig, keys, now)` | Checks the signature, then the record: this repository, 40-hex commit, 64-hex sha256, a `reader` with major 1 and minor at most `READER_MINOR`, and `issued` at most `MAX_AHEAD` (1 day) ahead of `now`. |
+| `trust.verify_key_list(bytes, sig)` | Checks a root-signed `index-keys.json`: its `serial`, `pin_floor` and the CI signers that replace the compiled-in ones. |
+| `SignedIndex::accept_record`, `accept_key_list` | The rollback rules: a record needs an `issued` above the floor (the bundled record's, the key list's `pin_floor` and the accepted record's); a key list needs a higher `serial`, and drops an accepted record its signers no longer cover. |
+| `FontStore::signed_index(&trust)`, `save_record`, `save_key_list` | The accepted record and key list in `indexes/`, each with its `.sig`, verified again on every read. Only a newer file replaces a saved one, under the store lock, so every app on the store folder shares them. |
+
+A signer is a set of keys; a file is signed by it when every one of its keys has a valid signature. The required keys come from the compiled-in keys or the accepted key list, never from the envelope, so taking a signature out can't weaken the check; signatures by an unknown algorithm or key are ignored. Every failure is a `SignedError` with a reason. Nothing here fetches: the records are passed in.
+
 ## Exact matches only
 
 | Call | Matches |
@@ -279,8 +293,8 @@ A crash leaves nothing the store loses track of:
 
 ## Web
 
-The index (`from_host_bytes` included), the lookups, `verify_font`, `verify_face` and `IndexPin` build for `wasm32-unknown-unknown`. The store folder and the HTTP client are native only; the web keeps fonts elsewhere.
+The index (`from_host_bytes` included), the lookups, `verify_font`, `verify_face`, `IndexPin` and the signed record checks build for `wasm32-unknown-unknown`. The store folder and the HTTP client are native only; the web keeps fonts elsewhere.
 
 ## Tests
 
-`cargo test -p craft-font-store --all-features`. The store tests run a small HTTP server on 127.0.0.1 that stands in for jsDelivr, raw GitHub and a user's host; no test uses the network. One ignored test fetches the pinned indexes and installs a Noto family over the network: `cargo test -p craft-font-store --all-features -- --ignored`.
+`cargo test -p craft-font-store --all-features`. The store tests run a small HTTP server on 127.0.0.1 that stands in for jsDelivr, raw GitHub and a user's host; no test uses the network. The signed-record tests (`tests/it/signed.rs`) verify signatures OpenSSL made: fixtures from `tests/it/signed/make-fixtures.sh` (signing in a debug build takes seconds per signature) and the cross-verification vector of storytold/craft-font-index in `tests/it/vectors/`. One ignored test fetches the pinned indexes and installs a Noto family over the network: `cargo test -p craft-font-store --all-features -- --ignored`.

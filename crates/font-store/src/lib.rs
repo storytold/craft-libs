@@ -19,7 +19,8 @@
 //! # }
 //! ```
 //!
-//! The index and its lookups, [`verify_font`], [`verify_face`] and [`IndexPin`] build on every target. The store,
+//! The index and its lookups, [`verify_font`], [`verify_face`], [`IndexPin`] and the signed index
+//! records ([`Trust`], [`SignedIndex`]) build on every target. The store,
 //! the HTTP client, the preview service's client ([`preview`]) and Language packs (the store's
 //! second item kind, `language-pack`: see [`FontStore::install_language_pack`]) are native only.
 
@@ -28,6 +29,7 @@ mod index;
 mod pin;
 mod preflight;
 mod service;
+mod signed;
 mod source;
 mod sources;
 mod verify;
@@ -50,6 +52,10 @@ pub use index::{
 pub use pin::{IndexPin, PINNED_INDEX};
 pub use preflight::{FontBinaryFormat, FontPreflight, FontPreflightError, preflight_font};
 pub use service::{Conflict, LegalText, PREVIEW_SERVICE_ENV, PreviewServiceSource, PreviewStore};
+pub use signed::{
+    Accepted, Algorithm, KEY_LIST, KeyList, MAX_AHEAD, MAX_ENVELOPE_BYTES, MAX_KEY_LIST_BYTES, MAX_RECORD_BYTES, PIN_RECORD, PublicKey, READER_MINOR,
+    SIGNATURE_SUFFIX, SignedError, SignedIndex, SignedRecord, Signer, Trust, Verified,
+};
 pub use sources::{SourceEntry, SourcesFile};
 pub use verify::{VerifyError, is_font, sha256_hex, verify_face, verify_font};
 pub use webfont::{Woff2BoundedDecodeError, Woff2DecodeError, WoffDecodeError, decode_woff, decode_woff2, decode_woff2_bounded};
