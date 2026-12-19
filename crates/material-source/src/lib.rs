@@ -190,6 +190,17 @@ impl<T: Transport> Client<T> {
         catalog(&data, offset)
     }
 
+    /// Resolve an exact asset ID for automation clients that do not hold a search result.
+    pub fn lookup(&self, id: &str, cancel: &AtomicBool) -> Result<Material, Error> {
+        if !valid_id(id) {
+            return Err(Error::Invalid);
+        }
+        let url = Url::parse(&format!("https://{API}/api/v3/assets?type=material&id={id}&limit=1&include=title,type,thumbnails,downloads"))
+            .map_err(|_| Error::Invalid)?;
+        let data = self.fetch(url, Purpose::Catalog, MAX_CATALOG, cancel)?;
+        catalog(&data, 0)?.materials.into_iter().find(|material| material.id == id).ok_or(Error::Invalid)
+    }
+
     pub fn preview(&self, material: &Material, cancel: &AtomicBool) -> Result<Option<Vec<u8>>, Error> {
         material.preview.as_ref().map(|url| self.fetch(url.clone(), Purpose::Preview, MAX_PREVIEW, cancel)).transpose()
     }
@@ -264,8 +275,12 @@ fn archive(id: &str, file: File) -> Option<Download> {
     Some(Download { resolution, encoding, size: file.size, url })
 }
 
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 80 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
 fn material(asset: Asset) -> Option<Material> {
-    if asset.kind != "material" || asset.id.is_empty() || asset.id.len() > 80 || !asset.id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+    if asset.kind != "material" || !valid_id(&asset.id) {
         return None;
     }
     let downloads: Vec<_> = asset.downloads.into_iter().filter_map(|file| archive(&asset.id, file)).take(6).collect();

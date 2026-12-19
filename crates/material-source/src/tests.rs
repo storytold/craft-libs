@@ -102,3 +102,13 @@ fn cancellation_and_wrong_archive_size_fail_before_installation() {
     assert!(matches!(client.download(download, &cancel), Err(Error::Limit)));
     assert!(matches!(client.download(download, &cancel), Err(Error::Invalid)));
 }
+
+#[test]
+fn lookup_requires_an_exact_material_id() {
+    let cancel = AtomicBool::new(false);
+    let client = Client::new(Fake::new(vec![ok(fixture()), ok(fixture())]));
+    assert!(matches!(client.lookup("Clay005&other=1", &cancel), Err(Error::Invalid)));
+    assert!(client.transport.requests.borrow().is_empty());
+    assert_eq!(client.lookup("Clay005", &cancel).unwrap().id(), "Clay005");
+    assert!(matches!(client.lookup("Clay006", &cancel), Err(Error::Invalid)));
+}
