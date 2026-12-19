@@ -415,7 +415,7 @@ fn authored_tangents_and_morph_offsets_survive_mixed_parts() {
     let mut scene = rig();
     let mesh = &mut scene.meshes[0];
     mesh.parts[0].has_tangents = true;
-    mesh.tangents = vec![[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, -1.0], [-1.0, 0.0, 0.0, 1.0], [0.0, -1.0, 0.0, -1.0]];
+    mesh.tangents = vec![[1.0, 0.0, 0.0, -1.0], [0.0, 1.0, 0.0, -1.0], [-1.0, 0.0, 0.0, -1.0], [0.0, -1.0, 0.0, -1.0]];
     mesh.morph_targets[0].tangents = vec![[0.0; 3], [0.25, 0.0, 0.0], [0.0; 3], [0.0, 0.5, 0.0]];
     mesh.parts.push(Part { material: Some(0), corners: mesh.parts[0].corners[..3].to_vec(), ..Part::default() });
     let glb = write_glb(&scene, &Limits::default()).unwrap();
@@ -450,6 +450,20 @@ fn authored_tangents_and_morph_offsets_survive_mixed_parts() {
             .collect::<Vec<_>>()
     };
     assert_eq!(frames(reopened), frames(original));
+}
+
+#[test]
+fn writer_refuses_invalid_authored_tangent_data() {
+    let mut scene = rig();
+    scene.meshes[0].parts[0].has_tangents = true;
+    scene.meshes[0].tangents = vec![[1.0, 0.0, 0.0, 0.0]; 4];
+    let limits = Limits::default();
+    assert!(matches!(write_glb(&scene, &limits), Err(Error::Malformed(_))));
+    scene.meshes[0].tangents.fill([f64::INFINITY, 0.0, 0.0, -1.0]);
+    assert!(matches!(write_glb(&scene, &limits), Err(Error::Malformed(_))));
+    scene.meshes[0].tangents.fill([1.0, 0.0, 0.0, -1.0]);
+    scene.meshes[0].morph_targets[0].tangents = vec![[f64::NAN, 0.0, 0.0]; 4];
+    assert!(matches!(write_glb(&scene, &limits), Err(Error::Malformed(_))));
 }
 
 #[test]
