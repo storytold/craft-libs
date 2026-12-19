@@ -60,7 +60,12 @@ impl Installs {
             if let Some(ps) = face.postscript_name.as_ref().filter(|ps| !ps.is_empty())
                 && (owner.is_some() || face.source != Source::Store)
             {
-                me.postscript.entry(ps.clone()).or_insert_with(|| owner.clone());
+                if owner.is_none() {
+                    // A font outside the store holds the name whatever else does: the refusal wins.
+                    me.postscript.insert(ps.clone(), None);
+                } else {
+                    me.postscript.entry(ps.clone()).or_insert_with(|| owner.clone());
+                }
             }
             let name = face.family.to_lowercase();
             match owner {
@@ -118,8 +123,13 @@ impl Installs {
     }
 
     /// What installing `family` would put beside: fonts outside the store first, as nothing can replace them, then
-    /// other sources' store families with its name or one of its PostScript names.
+    /// other sources' store families with its name or one of its PostScript names. Nothing, when `family` has store
+    /// faces of its own already.
     pub(crate) fn clash(&self, family: &Family) -> Option<Clash> {
+        // A family already in its own folder puts nothing new beside anything by gaining styles.
+        if self.own.contains_key(&lower(&family.source, &family.family)) {
+            return None;
+        }
         let holders: Vec<&Option<StoreKey>> =
             family.files.iter().flat_map(|f| f.postscript.iter()).filter_map(|ps| self.postscript.get(ps)).collect();
         if self.outside.contains_key(&family.family.to_lowercase()) || holders.iter().any(|h| h.is_none()) {

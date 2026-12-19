@@ -150,6 +150,11 @@ impl Jobs {
         self.running.values().find(|r| r.family.eq_ignore_ascii_case(family) && (source.is_empty() || r.source.is_empty() || r.source == source))
     }
 
+    /// The install, queued or running, of a family named `family` from a source other than `source`, if any.
+    pub fn installing_elsewhere(&self, source: &str, family: &str) -> Option<&Running> {
+        self.running.values().find(|r| r.kind == Kind::Install && !r.source.is_empty() && r.source != source && r.family.eq_ignore_ascii_case(family))
+    }
+
     /// Runs `request` through `installer`, then rescans `catalog` after an install or removal. An install also records
     /// the family's choice and copies it into the OS user font folder when that is the choice.
     pub fn start(&mut self, host: Option<&Arc<Host>>, installer: Arc<dyn Installer>, catalog: Arc<Catalog>, request: Request) {

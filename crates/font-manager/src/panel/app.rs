@@ -82,6 +82,7 @@ craft_ui::words! {
         replace_text: template "fontsPanel.replaceText" = "{family} is already installed from {installed}. Replace it with the {source} version?";
         replace: "fontsPanel.replace" = "Replace";
         same_name_title: template "fontsPanel.sameNameTitle" = "{family} can't be installed";
+        same_name_busy_text: template "fontsPanel.sameNameBusyText" = "{family} from {installed} is being installed. When that is done, you can replace it with the {source} version.";
         same_name_text: template "fontsPanel.sameNameText" = "A font installed outside the font store already has the name of {family} or of one of its styles, and the font store can't replace it. To install the {source} version, first remove that font with your system's font tools.";
     }
 }
@@ -245,6 +246,9 @@ pub(crate) enum SameName {
     Replace { install: Pending, others: Vec<StoreKey> },
     /// Fonts outside the store have it, which the store can't replace: nothing is installed.
     Outside(Pending),
+    /// Another source's family of the name is being installed, and can be replaced once that ends: nothing is
+    /// installed now. The string is the other install's source ID.
+    Busy(Pending, String),
 }
 
 /// The family the details sheet shows.
@@ -894,14 +898,22 @@ impl FontsPanel {
     /// Runs `pending` if downloads are allowed, or asks first. An install whose family's name, or one of its PostScript
     /// names, is installed already asks about that first ([`SameName`]).
     pub(crate) fn ask(&mut self, host: Option<&Arc<Host>>, pending: Pending) {
-        if matches!(pending, Pending::Install(..) | Pending::InstallFile(..))
-            && let Some(clash) = self.index().and_then(|index| self.installs.clash(index.families().get(pending.family())?))
-        {
-            self.same_name = Some(match clash {
-                Clash::Outside => SameName::Outside(pending),
-                Clash::Store(others) => SameName::Replace { install: pending, others },
-            });
-            return;
+        if matches!(pending, Pending::Install(..) | Pending::InstallFile(..)) {
+            let family = self.index().and_then(|index| index.families().get(pending.family()).cloned());
+            if let Some(family) = family {
+                // An install of another source's family of the name that hasn't ended isn't in `installs` yet.
+                if let Some(job) = self.jobs.installing_elsewhere(&family.source, &family.family) {
+                    self.same_name = Some(SameName::Busy(pending, job.source.clone()));
+                    return;
+                }
+                if let Some(clash) = self.installs.clash(&family) {
+                    self.same_name = Some(match clash {
+                        Clash::Outside => SameName::Outside(pending),
+                        Clash::Store(others) => SameName::Replace { install: pending, others },
+                    });
+                    return;
+                }
+            }
         }
         self.consent(host, pending);
     }
@@ -918,6 +930,9 @@ impl FontsPanel {
     /// Answers the question about a family of the same name: with `replace`, removes the other sources' families and
     /// installs, as one job (after the download consent, when downloads are off); otherwise installs nothing.
     pub(crate) fn answer_same_name(&mut self, host: Option<&Arc<Host>>, replace: bool) {
+        if !matches!(self.same_name, Some(SameName::Replace { .. })) {
+            return;
+        }
         let Some(SameName::Replace { install, others }) = self.same_name.take() else { return };
         if !replace {
             return;
@@ -1139,7 +1154,7 @@ impl FontsPanel {
     /// [`FontsCommand::KeepInstalled`]'s work.
     fn same_name_prompt(&mut self, ui: &mut Ui, env: &Env, words: &FontsPanelWords, host: Option<&Arc<Host>>) {
         let Some(question) = self.same_name.clone() else { return };
-        let (SameName::Replace { install: pending, .. } | SameName::Outside(pending)) = &question;
+        let (SameName::Replace { install: pending, .. } | SameName::Outside(pending) | SameName::Busy(pending, _)) = &question;
         let Some(family) = self.index().and_then(|index| index.families().get(pending.family()).cloned()) else {
             self.same_name = None;
             return;
@@ -1151,7 +1166,16 @@ impl FontsPanel {
         let mut open = true;
         let out = match &question {
             SameName::Replace { others, .. } => {
-                let installed = others.first().map(|key| self.source_name_of(&key.source)).unwrap_or_default();
+                // Everything Replace removes: a source's name for a family of this name, else "Family (Source)".
+                let mut named: Vec<String> = Vec::new();
+                for key in others {
+                    let source_name = self.source_name_of(&key.source);
+                    let entry = if key.family.eq_ignore_ascii_case(name) { source_name } else { format!("{} ({source_name})", key.family) };
+                    if !named.contains(&entry) {
+                        named.push(entry);
+                    }
+                }
+                let installed = named.join(", ");
                 let text = words.replace_text.fill(&[("family", name), ("installed", &installed), ("source", &source)]);
                 let answers =
                     [FooterButton::new(words.replace.clone(), DialogRole::Accept), FooterButton::new(common.cancel.clone(), DialogRole::Cancel)];
@@ -1160,8 +1184,14 @@ impl FontsPanel {
                     .opened(Bind::bound(&mut open))
                     .show(ui)
             }
-            SameName::Outside(_) => {
-                let text = words.same_name_text.fill(&[("family", name), ("source", &source)]);
+            SameName::Outside(_) | SameName::Busy(..) => {
+                let text = match &question {
+                    SameName::Busy(_, other) => {
+                        let installed = self.source_name_of(other);
+                        words.same_name_busy_text.fill(&[("family", name), ("installed", &installed), ("source", &source)])
+                    }
+                    _ => words.same_name_text.fill(&[("family", name), ("source", &source)]),
+                };
                 let answers = [FooterButton::new(common.ok.clone(), DialogRole::Accept)];
                 Prompt::new(Label::from(words.same_name_title.fill(&[("family", name)])), Label::from(text))
                     .answers(answers)
