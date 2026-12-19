@@ -60,16 +60,56 @@ fn alt_up_and_down_open_and_close_nothing_on_stacked_rows() {
     }
 }
 
-/// Off macOS Ctrl+Page Up and Page Down switch pages, except on a document canvas, where Cmd or Ctrl turns the page
-/// moves sideways on every platform.
+/// Off macOS Ctrl+Page Up and Page Down switch the pages of a tab strip; on a document canvas Cmd or Ctrl turns the
+/// page moves sideways on every platform.
 #[test]
-fn cmd_or_ctrl_page_keys_scroll_a_document_sideways_and_switch_pages_elsewhere() {
+fn cmd_or_ctrl_page_keys_scroll_a_document_sideways_and_switch_a_tab_strips_pages() {
     let document = KeyRole::new().nudge(true).document(true);
     for os in [Os::Mac, Os::Windows, Os::Linux] {
         let lead = matches!(intent(os, Key::PageDown, Mods::CMD, document), Some(Intent::Move(craft_behavior::NavMove::PageDown, mods)) if mods.lead);
         assert!(lead, "{os:?}: a page move with lead on a document");
     }
-    assert_eq!(intent(Os::Windows, Key::PageDown, Mods::CMD, KeyRole::new()), Some(Intent::switch_page(true)), "a tab strip's Ctrl+Page Down");
+    let tabs = KeyRole::new().pages(true);
+    assert_eq!(intent(Os::Windows, Key::PageDown, Mods::CMD, tabs), Some(Intent::switch_page(true)), "a tab strip's Ctrl+Page Down");
+    assert_eq!(intent(Os::Windows, Key::PageUp, Mods::CMD, tabs), Some(Intent::switch_page(false)), "a tab strip's Ctrl+Page Up");
+}
+
+/// The platform's page-switch chords belong to a collection of pages only. On a canvas, a list or a button nothing
+/// switches pages, so the app's shortcut on the same chord gets the press (Bring to Front on Cmd+Shift+]).
+#[test]
+fn page_switch_chords_are_the_apps_outside_a_collection_of_pages() {
+    let all_the_way = Mods { shift: true, ..Mods::CMD };
+    // Shift types the curly brackets on a US layout; a menu's key equivalent reports the plain ones.
+    let chords = [
+        (Os::Mac, Key::CloseBracket, all_the_way, true),
+        (Os::Mac, Key::CloseCurlyBracket, all_the_way, true),
+        (Os::Mac, Key::OpenBracket, all_the_way, false),
+        (Os::Mac, Key::OpenCurlyBracket, all_the_way, false),
+        (Os::Windows, Key::PageDown, Mods::CMD, true),
+        (Os::Linux, Key::PageUp, Mods::CMD, false),
+    ];
+    for (os, key, mods, forward) in chords {
+        assert_eq!(intent(os, key, mods, KeyRole::new().pages(true)), Some(Intent::switch_page(forward)), "{os:?} {key:?}: a tab strip");
+        assert_eq!(intent(os, key, mods, KeyRole::new()), None, "{os:?} {key:?}: a button");
+        assert_eq!(intent(os, key, mods, KeyRole::new().space(true).moves(true)), None, "{os:?} {key:?}: a list");
+    }
+    let canvas = KeyRole::new().nudge(true).document(true);
+    for key in [Key::CloseBracket, Key::CloseCurlyBracket, Key::OpenBracket, Key::OpenCurlyBracket] {
+        assert_eq!(intent(Os::Mac, key, all_the_way, canvas), None, "{key:?}: a document canvas");
+    }
+}
+
+/// A use of the same chord that a role declares comes before the page switch: the stacking keys of a reorderable tab
+/// strip, and the sideways page move of a collection of pages on a document canvas.
+#[test]
+fn a_stacking_reorder_and_a_documents_page_move_come_before_the_page_switch() {
+    use craft_behavior::{NavMove, ReorderKeys};
+    let tabs = KeyRole::new().pages(true);
+    let stacking = tabs.reorderable(Some(ReorderKeys::Stacking));
+    let all_the_way = Mods { shift: true, ..Mods::CMD };
+    assert_eq!(intent(Os::Mac, Key::CloseBracket, all_the_way, stacking), Some(Intent::move_item(true, true)));
+    let on_document = intent(Os::Windows, Key::PageDown, Mods::CMD, tabs.document(true));
+    assert!(matches!(on_document, Some(Intent::Move(NavMove::PageDown, mods)) if mods.lead), "{on_document:?}");
 }
 
 /// Cmd+Home and Cmd+End (Ctrl off macOS) are Start and End moves with lead on a document canvas on every platform;

@@ -489,6 +489,14 @@ even when the embedding binary disables defaults.
   by its bottom right corner and not by either edge. Keyboard Size mode still moves the edges
   (storytold/photocraft#19786).
 
+### craft-behavior: the page-switch keys belong to collections of pages
+
+- Cmd+Shift+] and Cmd+Shift+[ on macOS, and Ctrl+Page Down and Ctrl+Page Up elsewhere, switch pages only while a
+  collection of pages (`KeyRole::pages`, such as a tab strip) has the focus. Before, any focused control took them and
+  nothing happened; now they reach the app's shortcuts (storytold/vectorcraft#12844).
+- The keys a control does use are unchanged: Ctrl+Page Up and Ctrl+Page Down still scroll a document canvas sideways,
+  and a collection reordered by the stacking keys still moves its items on Cmd+Shift+] and Cmd+Shift+[.
+
 ### craft-behavior, craft-ui-widgets, craft-ui-patterns, craft-layers: number fields that refuse a typed letter
 
 - `NumberCodec::refuse_letters_but_units()` refuses a typed or pasted letter as `refuse_letters()` does, but keeps the
