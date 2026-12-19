@@ -48,7 +48,7 @@ fn turn_for(width: StripWidth) -> NameTurn {
 
 /// A desk strip numbered `number` with every desk region.
 fn desk_strip(ui: &mut Ui, number: &'static str, name: &'static str, width: StripWidth, selected: bool) -> egui::Response {
-    desk(number, name, width, selected).show(ui).response
+    desk(number, name, width, selected, true).show(ui).response
 }
 
 /// A small dial labelled `label` at `value` in -1..=1, as a desk strip's pan and the dial under it stand.
@@ -63,17 +63,18 @@ fn small_dial(ui: &mut Ui, label: &'static str, value: f64) {
 }
 
 /// The desk strip `desk_strip` shows, not yet shown.
-fn desk(number: &'static str, name: &'static str, width: StripWidth, selected: bool) -> ChannelStrip<'static> {
+fn desk(number: &'static str, name: &'static str, width: StripWidth, selected: bool, audible: bool) -> ChannelStrip<'static> {
     ChannelStrip::new(number, name)
         .layout(StripLayout::Desk)
         .width(width)
         .name_turn(turn_for(width))
         .selected(selected)
+        .audible(audible)
         .head(move |ui, _| {
             Text::new(number).show(ui);
         })
-        .switches(|ui, _| {
-            Switch::new(Bind::given(true)).look(SwitchLook::Lamp).label("Audible").show(ui);
+        .switches(move |ui, _| {
+            Switch::new(Bind::given(audible)).look(SwitchLook::Lamp).label("Audible").show(ui);
         })
         .pan(|ui, _| small_dial(ui, "Panning", 0.0))
         .value(|ui, _| {
@@ -222,7 +223,7 @@ fn channel_strip_desk_under_pan(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .show(ui, |ui, _| {
             StripRow::new("Mixer").fixed(1).show(ui, &[0, 1, 2], |ui, index| {
                 let (number, name, width) = [DESK[0], DESK[3], DESK[4]][index];
-                desk(number, name, width, false).under_pan(|ui, _| small_dial(ui, "Stereo width", 0.0)).show(ui);
+                desk(number, name, width, false, true).under_pan(|ui, _| small_dial(ui, "Stereo width", 0.0)).show(ui);
             });
         })
         .into()
@@ -237,6 +238,27 @@ fn channel_strip_desk_names(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
             StripRow::new("Mixer").show(ui, &[1, 2, 3], |ui, index| {
                 let (number, name, width) = NAMES[index];
                 desk_strip(ui, number, name, width, false);
+            });
+        })
+        .into()
+}
+
+/// The names follow their audible lamps across both orientations, including a selected silent strip.
+#[story(ChannelStrip<'static>, covers = [], drive = Drive::Never)]
+fn channel_strip_desk_audibility(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let strips = [
+        ("1", "Kick", StripWidth::Narrow, false),
+        ("2", "Snare", StripWidth::Narrow, true),
+        ("3", "Bass", StripWidth::Large, false),
+        ("4", "Voice", StripWidth::Large, true),
+    ];
+    Stack::new()
+        .fill()
+        .scroll(Scroll::both())
+        .show(ui, |ui, _| {
+            StripRow::new("Mixer").show(ui, &[1, 2, 3, 4], |ui, index| {
+                let Some(&(number, name, width, audible)) = strips.get(index) else { return };
+                desk(number, name, width, index == 0, audible).show(ui);
             });
         })
         .into()

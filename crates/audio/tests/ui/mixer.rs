@@ -945,6 +945,47 @@ fn a_turned_name_takes_a_line_of_width_and_stays_inside_its_head_section() {
     assert!(name.bottom() <= under.top() + 0.5, "a level name stands over the next section: {name:?} against {under:?}");
 }
 
+/// Solo can silence a strip while it stays selected. Either orientation must reflect that change in place.
+#[trial]
+fn inaudible_desk_names_change_ink_without_moving_the_select_target() {
+    for turn in [NameTurn::Upward, NameTurn::Level] {
+        let audible = Rc::new(Cell::new(true));
+        let state = Rc::clone(&audible);
+        let mut fixture = Fixture::new(move |ui| {
+            ChannelStrip::new("1", "Kick")
+                .layout(StripLayout::Desk)
+                .automation_key("mix")
+                .name_turn(turn)
+                .selected(true)
+                .audible(state.get())
+                .show(ui);
+        });
+        fixture.room(Vec2::new(400.0, 600.0)).settle();
+        let ink = |fixture: &mut Fixture| {
+            fixture
+                .frame_shapes()
+                .iter()
+                .find_map(|shape| match shape {
+                    Shape::Text(text) if text.galley.text() == "Kick" => {
+                        let color = text.galley.job.sections.first()?.format.color;
+                        Some(text.override_text_color.unwrap_or(if color == egui::Color32::PLACEHOLDER { text.fallback_color } else { color }))
+                    }
+                    _ => None,
+                })
+                .expect("the strip name is painted")
+        };
+        let normal = ink(&mut fixture);
+        let head = keyed(&fixture, "mix.select").expect("the head is a target");
+        audible.set(false);
+        fixture.frame(Vec::new()).settle();
+        assert_ne!(normal, ink(&mut fixture), "the name reflects a silenced channel");
+        assert_eq!(Some(head), keyed(&fixture, "mix.select"));
+        audible.set(true);
+        fixture.frame(Vec::new()).settle();
+        assert_eq!(normal, ink(&mut fixture), "the name returns to normal when audible");
+    }
+}
+
 /// Production selected a strip on a press anywhere in its head and renamed it on a double click; a head region or name
 /// that took the press, or a lost press count, would leave the host neither.
 #[trial]

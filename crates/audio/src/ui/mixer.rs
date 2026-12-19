@@ -9,14 +9,14 @@ use craft_ui::contract::{
     BodyCx, Common, Component, Container, ContainerProps, Cx, Gap, Input, Lazy, LeastHeight, LeastWidth, MeasureCx, NoValue, Outcome, PaintUi,
     Pattern, Pointer as _, Props, Role, Scroll, Show as _, ShowContainer as _, Sizing, scroll_position, scroll_revealing,
 };
-use craft_ui::display::{Divider, Elide, Text};
+use craft_ui::display::{Divider, Elide, Shade, Text};
 use craft_ui::layout::{RowAlign, SectionGroup};
 use craft_ui::layout_components::{Row, Stack};
 use craft_ui::primitives::{PaintShape, StrokeWidth, TextRun};
 use craft_ui::runtime::access::part_key;
 use craft_ui::runtime::env::{Env, Label, with_env};
 use craft_ui::style::{ComponentStyle, FocusLook, StyleColor, StyleCx, SurfaceKind};
-use egui::{CornerRadius, Rect, Response, Ui, Vec2, pos2};
+use egui::{Rect, Response, Ui, Vec2, pos2};
 
 use super::built_apart;
 
@@ -51,9 +51,13 @@ pub struct ChannelStrip<'a> {
     #[prop]
     layout: StripLayout,
     head: Option<Region<'a>>,
-    /// Whether the strip is the selected one: the framework selection fill stands behind the head section.
+    /// Whether the desk strip is selected. Its surface changes from head to footer.
     #[prop]
     selected: bool,
+    /// Whether this channel can be heard, accounting for mute and solo. An inaudible channel keeps its
+    /// controls active and shows its name in the theme's muted ink. Defaults to true.
+    #[prop]
+    audible: bool,
     /// The strip's width role.
     #[prop]
     width: StripWidth,
@@ -90,6 +94,7 @@ impl<'a> ChannelStrip<'a> {
             layout: StripLayout::default(),
             head: None,
             selected: false,
+            audible: true,
             width: StripWidth::default(),
             name_turn: NameTurn::default(),
             key: None,
@@ -196,6 +201,7 @@ impl<'a> ChannelStrip<'a> {
     fn console(&mut self, ui: &mut Ui, sizing: Sizing) {
         let name = self.name.clone();
         let label = self.label.clone();
+        let shade = if self.audible { Shade::Normal } else { Shade::Muted };
         let track = self.kind == StripKind::Track;
         let footer = |ui: &mut Ui, cx: &mut BodyCx<'_>| {
             if let Some(value) = self.value.as_mut() {
@@ -205,7 +211,7 @@ impl<'a> ChannelStrip<'a> {
             // The track's tag and its name are two words apart, as a bar's neighbouring items.
             built_apart(|| Row::new().fill_width().gap(Gap::Item)).show(ui, |ui, _| {
                 Text::new(label.clone()).show(ui);
-                Text::new(name.clone()).elide(Elide::End).tooltip(name.clone()).show(ui);
+                Text::new(name.clone()).shade(shade).elide(Elide::End).tooltip(name.clone()).show(ui);
             });
         };
         let column_label = self.label.clone();
@@ -248,6 +254,7 @@ impl<'a> ChannelStrip<'a> {
     /// and meter, over the routing. It has no inserts or mode region: a desk host keeps inserts in a panel of its own.
     /// `head` takes the head's output of the column's last run, the real one.
     fn desk(&mut self, ui: &mut Ui, sizing: Sizing, head: &mut Option<HeadOutput>) {
+        let audible = self.audible;
         let (name, selected, turn, key) = (self.name.clone(), self.selected, self.name_turn, self.key.clone());
         // The head says what a press on it does (L-196): the host's words, else that a click selects the strip.
         let head_hint = match self.head_hint.clone() {
@@ -279,7 +286,7 @@ impl<'a> ChannelStrip<'a> {
                     if let Some(region) = self.head.as_mut() {
                         region(ui, cx);
                     }
-                    strip_name(ui, &name, turn, key.as_deref());
+                    strip_name(ui, &name, turn, audible, key.as_deref());
                 });
                 *head = Some(shown.output);
             };
@@ -503,7 +510,7 @@ impl Outcome for HeadOutput {
     }
 }
 
-/// The style of the desk head: the selection fill behind a selected strip's head.
+/// The desk head shows its focus ring over the strip's own selection surface.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
 #[non_exhaustive]
 struct StripHeadStyle {
@@ -511,7 +518,6 @@ struct StripHeadStyle {
     metrics: Metrics,
     #[style(focus)]
     focus: FocusLook,
-    selected: StyleColor,
 }
 
 /// The desk head of a [`ChannelStrip`]: one select target over the host's head region and the strip's name, neither of
@@ -548,18 +554,11 @@ impl Component for StripHead {
     type Output = HeadOutput;
 
     fn style(cx: &StyleCx<'_>, _: StripHeadStyleKey) -> StripHeadStyle {
-        StripHeadStyle { metrics: Metrics::new(), focus: cx.focus_look(), selected: cx.color(cx.tokens.color.state.selected) }
+        StripHeadStyle { metrics: Metrics::new(), focus: cx.focus_look() }
     }
 
     fn sense(&self) -> Sense {
         Sense::CLICK | Sense::FOCUS
-    }
-
-    /// The selection fill, under the head's region and name.
-    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
-        if cx.resolved.selected == Some(true) {
-            ui.draw().fill(&PaintShape::Rect(cx.rect, CornerRadius::ZERO), cx.style.selected);
-        }
     }
 
     /// The head is a member of a roving group around its strip, as the strip's other controls are: in a mixer's
@@ -583,7 +582,7 @@ impl Component for StripHead {
 impl Container for StripHead {}
 
 /// Shows the strip's name in the desk head, turned as `turn` says: an upward name stands centred across the strip.
-fn strip_name(ui: &mut Ui, name: &Label, turn: NameTurn, key: Option<&str>) {
+fn strip_name(ui: &mut Ui, name: &Label, turn: NameTurn, audible: bool, key: Option<&str>) {
     match turn {
         NameTurn::Upward => {
             // A later, longer name can first come into view after earlier strips have been laid
@@ -592,12 +591,12 @@ fn strip_name(ui: &mut Ui, name: &Label, turn: NameTurn, key: Option<&str>) {
             built_apart(|| Row::new().fill_width().align(RowAlign::Center).gap(Gap::None).least_height(LeastHeight::Points(length))).show(
                 ui,
                 |ui, _| {
-                    StripName::new(name, turn, key).show(ui);
+                    StripName::new(name, turn, audible, key).show(ui);
                 },
             );
         }
         NameTurn::Level => {
-            StripName::new(name, turn, key).show(ui);
+            StripName::new(name, turn, audible, key).show(ui);
         }
     }
 }
@@ -609,6 +608,7 @@ struct StripNameStyle {
     #[style(metrics)]
     metrics: Metrics,
     most: f32,
+    muted: StyleColor,
 }
 
 /// The strip's name in the desk head, one line elided at its end with the full name as its tooltip: across the strip,
@@ -620,12 +620,13 @@ struct StripName {
     #[common]
     common: Common,
     turn: NameTurn,
+    audible: bool,
 }
 
 impl StripName {
     /// The part showing `name` turned as `turn` says, keyed `<key>.name` under the strip's key.
-    fn new(name: &Label, turn: NameTurn, key: Option<&str>) -> Self {
-        let part = StripName { common: Common::new(), turn }.label(name.clone()).tooltip(name.clone());
+    fn new(name: &Label, turn: NameTurn, audible: bool, key: Option<&str>) -> Self {
+        let part = StripName { common: Common::new(), turn, audible }.label(name.clone()).tooltip(name.clone());
         match key {
             Some(key) => part.automation_key(part_key(key, "name")),
             None => part,
@@ -648,7 +649,7 @@ impl Component for StripName {
     type Output = Response;
 
     fn style(cx: &StyleCx<'_>, _: StripNameStyleKey) -> StripNameStyle {
-        StripNameStyle { metrics: Metrics::new(), most: cx.tokens.size.length.strip_name }
+        StripNameStyle { metrics: Metrics::new(), most: cx.tokens.size.length.strip_name, muted: cx.color(cx.tokens.color.text.muted) }
     }
 
     /// A level name is a cut line across its room; an upward one is a line high across and its run's length, at most
@@ -686,16 +687,18 @@ impl Component for StripName {
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let draw = ui.draw();
         let rect = cx.content_rect;
+        let run = name_run(cx.resolved.label);
+        let run = if self.audible { run } else { run.color(cx.style.muted) };
         match self.turn {
             NameTurn::Upward => {
-                let layout = draw.layout(&name_run(cx.resolved.label).rotated(-FRAC_PI_2), rect.height());
+                let layout = draw.layout(&run.rotated(-FRAC_PI_2), rect.height());
                 // The run turns about its layout's top-left corner, so that corner stands at the rect's bottom start
                 // and the turned run rises inside the rect. The rect is one line wide, so its bottom left is its
                 // bottom start in either direction.
                 draw.galley(rect.left_bottom(), &layout);
             }
             NameTurn::Level => {
-                draw.text(rect, &name_run(cx.resolved.label));
+                draw.text(rect, &run);
             }
         }
     }
