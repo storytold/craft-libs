@@ -272,7 +272,8 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
         }
     }
 
-    if tables.is_some() && cursor != body.len() {
+    // ByteRun1 can end with no-op packets after the last full plane row.
+    if tables.is_some() && cursor != body.len() && (h.compression == 0 || body[cursor..].iter().any(|&b| b != 0x80)) {
         return Err(bad("trailing BODY data in CTBL picture"));
     }
     let mut out = Vec::new();
@@ -479,6 +480,30 @@ mod tests {
             let image = decode(&indexed_table(mode, &table, None), &Limits::default()).unwrap();
             assert_eq!(image.data(), [255, 0, 0, 0, 255, 0, 0, 0, 255, 17, 34, 51]);
         }
+    }
+
+    #[test]
+    fn ctbl_only_allows_trailing_noops_in_a_compressed_body() {
+        let read = |compression, body: &[u8]| {
+            let mut b = indexed_table(0x8000, &[0; 64], None);
+            b[30] = compression;
+            b.truncate(b.windows(4).position(|id| id == b"BODY").unwrap());
+            push_chunk(&mut b, b"BODY", body).unwrap();
+            let size = b.len() as u32 - 8;
+            b[4..8].copy_from_slice(&size.to_be_bytes());
+            decode(&b, &Limits::default())
+        };
+        let mut body = [0xff, 0].repeat(8);
+        let end = body.len();
+        body.extend([0x80, 0x80]);
+        for n in 1..=2 {
+            assert_eq!(read(1, &body[..end + n]).unwrap().data(), &[0; 12]);
+        }
+        body.push(0);
+        assert!(read(1, &body).is_err());
+        let mut raw = [0; 17];
+        raw[16] = 0x80;
+        assert!(read(0, &raw).is_err());
     }
 
     #[test]
