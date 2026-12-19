@@ -39,3 +39,19 @@ fn pattern_fill_automation_lists_sets_and_confirms_its_fields() {
     assert!(host.set_json_field(&ctx, id, "scale", json!(200)).is_err(), "a bitmap row is inactive in preset mode");
     assert_eq!(host.set_json_field(&ctx, id, "colors", json!({ "foreground": Srgba::WHITE, "background": Srgba::BLACK })), Ok(()));
 }
+
+/// The angle runs over a full turn each way: 270 is kept, and a value past -360..360 is held to the end.
+#[trial]
+fn pattern_fill_angle_accepts_a_full_turn_each_way() {
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let id = host.open(PatternFillDialog::new(PatternFillOptions::bitmap("bubbles"), swatches()));
+    assert_eq!(host.set_json_field(&ctx, id, "angle", json!(270)), Ok(()));
+    assert_eq!(fields(&host, id)["angle"], json!(270.0), "270 is not clamped to 180");
+    assert_eq!(host.set_json_field(&ctx, id, "angle", json!(-300.5)), Ok(()));
+    assert_eq!(fields(&host, id)["angle"], json!(-300.5));
+    assert_eq!(host.set_json_field(&ctx, id, "angle", json!(400)), Ok(()));
+    assert_eq!(fields(&host, id)["angle"], json!(360.0), "a value past the range is held to it");
+    assert_eq!(host.set_json_field(&ctx, id, "angle", json!(-400)), Ok(()));
+    assert_eq!(fields(&host, id)["angle"], json!(-360.0));
+}
