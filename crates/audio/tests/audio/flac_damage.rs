@@ -153,3 +153,14 @@ fn an_undeclared_length_bounds_the_silence() {
     assert_eq!(info.damaged, 0);
     assert_silent_in(&buf, 0..0);
 }
+
+/// Bytes after the last frame (an ID3v1 tag) are not audio, and the last frame is whole.
+#[test]
+fn a_tag_after_the_last_frame_is_not_damage() {
+    let mut bytes = flac();
+    bytes.extend_from_slice(b"TAG");
+    bytes.extend_from_slice(&[0x20; 125]);
+    let (info, buf) = decode(&bytes, Some("flac")).unwrap();
+    assert_eq!(info.damaged, 0);
+    assert_silent_in(&buf, 0..0);
+}
