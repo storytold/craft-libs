@@ -10,7 +10,10 @@ only after the group is ready. Neither program ships with this crate. `SaneJob::
 `scanimage` write its pages to a unique folder under the process temporary directory;
 `SaneJob::acquire_in` lets an app choose an existing parent directory, for example one with an
 independently enforced storage quota. The crate's limits apply to returned data: `scanimage` can
-write past them between checks.
+write past them between checks. The crate removes the folder when the scan ends, and the warning or
+error names it if that fails. A `craft-scan-` folder left that way, or by a process that ended
+first, remains under the chosen directory and may contain document files: the app deletes it, for
+example when it next starts.
 
 - `discovery`: browses the DNS-SD scanner and printer services (`_uscan`, `_uscans`, `_ipp`, `_ipps`) over mDNS
   and lists them alongside installed scanners and printer queues. Advertised UUIDs apply only on the

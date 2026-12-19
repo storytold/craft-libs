@@ -268,7 +268,9 @@ impl SaneJob {
 
     /// Create a unique scan folder under an existing directory chosen by the caller.
     /// `scanimage` writes its pages directly into it. The returned data limits do not
-    /// enforce a disk quota.
+    /// enforce a disk quota. The folder is removed when the scan ends, and the warning or
+    /// error names it if that fails. One left that way, or by a process that ended first,
+    /// may contain document files, and the app deletes it.
     pub fn acquire_in(self, spool_root: &Path, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent) + Sync) -> Result<SaneScan, ScanError> {
         self.acquire_with_in(spool_root, command, cancelled, report)
     }
@@ -480,6 +482,12 @@ impl SaneJob {
         if success && kind.is_none() && result.warning.is_none() {
             driver.drained();
         }
+        // The driver's group is stopped and reaped, or handed to the cleanup worker, before its folder is removed.
+        drop(pipe);
+        drop(driver);
+        if let Some(note) = remove_folder(folder) {
+            result.warn(note);
+        }
         if result.files.is_empty() {
             let message = result
                 .warning
@@ -488,6 +496,15 @@ impl SaneJob {
         }
         Ok(result)
     }
+}
+
+/// Remove a scan's folder. One that remains is named, without the directory above it, so the app can delete it: it
+/// may contain scanned documents.
+fn remove_folder(folder: tempfile::TempDir) -> Option<String> {
+    let name = folder.path().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    folder.close().err().map(|error| {
+        format!("Could not remove the scan folder {name} ({error}). Delete it from the chosen directory: it may contain scanned documents.")
+    })
 }
 
 /// The resolution a PNG page says it has (its `pHYs` chunk, in pixels per metre), in dots per inch on each axis.
@@ -1380,6 +1397,42 @@ mod tests {
         assert_eq!(scan.files.len(), 1);
         let ran_in = std::path::PathBuf::from(fs::read_to_string(&cwd_file).unwrap().trim());
         assert!(ran_in.starts_with(chosen.path().canonicalize().unwrap()), "the driver ran in {ran_in:?}");
+    }
+
+    #[test]
+    fn a_scan_folder_that_cannot_be_removed_is_named_in_the_result() {
+        // Root may remove a read-only folder's files, so only another user sees the removal fail.
+        if rustix::process::geteuid().is_root() {
+            eprintln!("skipped: running as root, removal cannot be made to fail");
+            return;
+        }
+        let chosen = tempfile::tempdir().unwrap();
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            r#"mkdir kept && touch kept/file && chmod 500 kept; printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png"#,
+        ]);
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: false,
+            source: Source::Glass,
+            deskew: Deskew::NotAsked,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: format!("sane-test-{}", line!()),
+        };
+        let scan = job.acquire_with_in(chosen.path(), once(cmd), || false, |_| {}).unwrap();
+        let left: Vec<_> = fs::read_dir(chosen.path()).unwrap().map(|entry| entry.unwrap().path()).collect();
+        // Let the chosen directory's own cleanup remove what the scan could not.
+        for folder in &left {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(folder.join("kept"), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        assert_eq!(scan.files.len(), 1, "the page is kept");
+        let [folder] = left.as_slice() else { panic!("one scan folder should remain, found {left:?}") };
+        let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(scan.warning.as_deref().is_some_and(|warning| warning.contains(&name)), "the warning names {name}: {:?}", scan.warning);
     }
 
     #[test]
