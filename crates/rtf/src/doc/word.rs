@@ -301,9 +301,15 @@ impl Reader {
                 self.defs.clear();
                 self.def_cur = CellDef::default();
                 self.row_header = false;
+                self.row_geometry = Default::default();
                 self.row_rtl = false;
             }
             "trhdr" => self.row_header = true,
+            "trleft" => self.row_geometry.left = pv,
+            "trgaph" => self.row_geometry.gap = pv,
+            "trpaddt" | "trpaddl" | "trpaddb" | "trpaddr" | "trpaddft" | "trpaddfl" | "trpaddfb" | "trpaddfr" => {
+                self.row_geometry.set_padding(w, pv);
+            }
             // RTF 1.9.1: `\taprtl`, the table's direction, and `\rtlrow`, the cells' right-to-left
             // precedence. `\ltrrow` is the default, which `\trowd` already set: it doesn't
             // undo a `\taprtl` in the same row.

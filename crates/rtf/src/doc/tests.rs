@@ -3234,3 +3234,60 @@ fn nosupersub_clears_an_exact_baseline_shift() {
     assert_eq!(props("Lowered").position, Some(-4.0), "{:?}", props("Lowered"));
     assert_eq!(props("Back").position, None, "{:?}", props("Back"));
 }
+
+// Synthetic input from the row placement example in storytold/wordcraft#2676.
+#[test]
+fn row_geometry_uses_the_first_border_and_each_rows_padding() {
+    let rtf = br"{\rtf1\ansi
+\trowd\trleft500\trgaph108\trpaddt200\trpaddft3\cellx2000\clvertalc\cellx9000 \pard\intbl a\cell b\cell\row
+\trowd\trleft500\trgaph300\cellx2000\clvertalb\cellx9000 \pard\intbl c\cell d\cell\row
+\trowd\cellx9000 \pard\intbl e\cell\row
+\pard after\par}";
+    let doc = import(rtf).unwrap();
+    let Some(craft_wordmodel::Block::Table(t)) = doc.body.first().map(|b| &**b) else { panic!("expected a table") };
+    assert_eq!(doc.settings.effective_compat_mode(), 11);
+    let flow = model::from_doc_with(&doc, model::FlowOpts { paras: true, ..Default::default() });
+    let Some(FBlock::Table(back)) = flow.blocks.first() else { panic!("expected a flow table") };
+    let props = back.extra.as_ref().unwrap();
+    assert_eq!(props.indent, t.props.indent);
+    assert_eq!(props.cell_margins, t.props.cell_margins);
+    assert_eq!(t.grid, [75.0, 350.0]);
+    assert_eq!(t.props.indent, Some(25.0 + 5.4));
+    assert_eq!(t.props.cell_margins, Some([10.0, 5.4, 0.0, 5.4]));
+    assert!(t.rows[0].cells.iter().all(|c| c.props.margins.is_none()));
+    assert!(t.rows[1].cells.iter().all(|c| c.props.margins == Some([0.0, 15.0, 0.0, 15.0])));
+    assert!(t.rows[2].cells.iter().all(|c| c.props.margins == Some([0.0; 4])));
+    assert_eq!(t.rows[1].cells[1].props.valign, Some(craft_wordmodel::props::VAlign::Bottom));
+}
+
+#[test]
+fn row_geometry_keeps_negative_edges_and_wide_differences() {
+    let doc = import(br"{\rtf1\ansi\trowd\trleft-900\cellx-400\cellx800 \pard\intbl a\cell b\cell\row}").unwrap();
+    let Some(craft_wordmodel::Block::Table(t)) = doc.body.first().map(|b| &**b) else { panic!("expected a table") };
+    assert_eq!(t.grid, [25.0, 60.0]);
+    let wide = import(br"{\rtf1\ansi\trowd\trleft-2147483647\cellx2147483647 \pard\intbl a\cell\row}").unwrap();
+    assert!(matches!(wide.body.first().map(|b| &**b), Some(craft_wordmodel::Block::Table(t)) if t.grid[0].is_finite()));
+}
+
+#[test]
+fn row_geometry_preserves_a_narrow_first_cell_and_the_outer_edges() {
+    let (widths, spans) = grid_of(br"{\rtf1\ansi\trowd\trleft500\cellx510\cellx2000\cellx6500 \pard\intbl a\cell b\cell c\cell\row}");
+    assert_eq!(spans[0], [1, 1, 1]);
+    assert!(widths[0] < widths[1]);
+    assert!((widths[0] + widths[1] - 75.0).abs() < 0.01);
+    assert_eq!(widths[2], 225.0);
+}
+
+#[test]
+fn row_geometry_counts_only_consecutive_header_rows() {
+    let f = parse(
+        br"{\rtf1\ansi
+\trowd\trhdr\cellx2400 \pard\intbl Top\cell\row
+\trowd\trhdr\cellx2400 \pard\intbl Heading\cell\row
+\trowd\cellx2400 \pard\intbl Body\cell\row
+\trowd\trhdr\cellx2400 \pard\intbl Later\cell\row}",
+    )
+    .unwrap();
+    let FBlock::Table(t) = &f.blocks[0] else { panic!("expected a table") };
+    assert_eq!(t.extra.as_ref().unwrap().header_rows, 2);
+}
