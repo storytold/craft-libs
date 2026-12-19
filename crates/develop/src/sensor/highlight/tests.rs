@@ -349,3 +349,53 @@ fn a_mask_marks_the_clipped_channels() {
     assert_eq!(reconstruct_masked(&mut plain, [1.0; 3], 0.99, [1.0; 3], &mask[1..]), 0);
     assert!(plain.data == base.data);
 }
+
+/// An odd-width final 32-px block (`w = 67`, 3-px tail) with a single mask-only clipped pixel
+/// must be reconstructed (never skipped by the 32-px cell check), and a scene with no unclipped
+/// rim pixels (`rims = None`) must still reconstruct the clipped pixel without altering others.
+#[test]
+fn odd_width_tail_mask_only_pixel_and_no_rim_control() {
+    let (w, h) = (67usize, 25usize);
+    let (wb, clip, white) = ([1.8, 1.0, 1.4], 0.99, [1.0, 1.0, 1.0]);
+    // Mask-only clipped pixel in the odd 3-px tail block (x = 66, values well below clip),
+    // surrounded by bright reliable warm unclipped sources.
+    let tail_idx = 13 * w + 66;
+    let base = Rgb32f::from_fn(w, h, |x, y| if x == 66 && y == 13 { [0.25, 0.55, 0.30] } else { [0.65, 0.55, 0.35] });
+    let mut mask = vec![0u8; w * h];
+    mask[tail_idx] = CLIPPED_R;
+    let mut img = base.clone();
+    assert_eq!(reconstruct_masked(&mut img, wb, clip, white, &mask), 1);
+    assert!(img.data[tail_idx][0] > base.data[tail_idx][0], "tail mask-only pixel was skipped: {:?}", img.data[tail_idx]);
+    assert_eq!(img.data[tail_idx][1].to_bits(), base.data[tail_idx][1].to_bits());
+    assert_eq!(img.data[tail_idx][2].to_bits(), base.data[tail_idx][2].to_bits());
+    for (i, (got, orig)) in img.data.iter().zip(&base.data).enumerate() {
+        if i != tail_idx {
+            assert_eq!(got.map(f32::to_bits), orig.map(f32::to_bits), "unclipped pixel {i} changed");
+        }
+    }
+
+    // No-rim control: all unclipped pixels are below SOURCE_LO (so both sources and rim_field are
+    // empty), with one value-clipped pixel in the odd tail block whose red channel must rebuild
+    // purely from the neutral endpoint (matching a full-block control and the exact neutral formula).
+    let (dark_wb, dark_clip) = ([1.0, 2.0, 2.0], 0.99);
+    let clipped_px = [1.0, 0.95, 0.95];
+    let dark_base = Rgb32f::from_fn(w, h, |x, y| if x == 66 && y == 13 { clipped_px } else { [0.05, 0.04, 0.03] });
+    let mut dark_img = dark_base.clone();
+    assert_eq!(reconstruct(&mut dark_img, dark_wb, dark_clip), 1);
+    // Expected pre-change/neutral endpoint for [1.0, 0.95, 0.95] with wb=[1, 2, 2], clip=0.99:
+    // no sources and no rims -> trust=0, neutral=[1/3,1/3,1/3], rebuild sets r = (1.9+1.9)/2 = 1.9,
+    // and white-fade moves brightness toward max_level = 2.0 * 0.99 = 1.98 while staying neutral.
+    let mut even_control = Rgb32f::from_fn(32, h, |x, y| if x == 10 && y == 13 { clipped_px } else { [0.05, 0.04, 0.03] });
+    assert_eq!(reconstruct(&mut even_control, dark_wb, dark_clip), 1);
+    let got_tail = dark_img.data[tail_idx];
+    let want_ctrl = even_control.get(10, 13);
+    assert_eq!(got_tail.map(f32::to_bits), want_ctrl.map(f32::to_bits), "odd tail no-rim differed from full-block control");
+    assert!(got_tail[0] > 1.89 && got_tail[0] <= 1.98 + 1e-5, "unexpected no-rim rebuilt red: {got_tail:?}");
+    assert!((got_tail[0] * dark_wb[0] - got_tail[1] * dark_wb[1]).abs() < 1e-5, "no-rim pixel not neutral: {got_tail:?}");
+    assert!((got_tail[2] * dark_wb[2] - got_tail[1] * dark_wb[1]).abs() < 1e-5, "no-rim pixel not neutral: {got_tail:?}");
+    for (i, (got, orig)) in dark_img.data.iter().zip(&dark_base.data).enumerate() {
+        if i != tail_idx {
+            assert_eq!(got.map(f32::to_bits), orig.map(f32::to_bits), "no-rim unclipped pixel {i} changed");
+        }
+    }
+}
