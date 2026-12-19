@@ -518,7 +518,7 @@ pub enum DocumentTabs {
 ///   [`grey_create_on_empty_saved`](NewDocumentDialog::grey_create_on_empty_saved) disables Create. With
 ///   [`DocumentTabs::Presets`] only the categories show, the first one open, and there is no Save Document Preset.
 /// - Pictures: a card that names a picture (`DocumentCard::picture`) shows it square from the store given to
-///   [`thumbnails`](NewDocumentDialog::thumbnails).
+///   [`thumbnails`](NewDocumentDialog::thumbnails), or as the app paints it ([`pictures`](NewDocumentDialog::pictures)).
 /// - Cards: a click or an arrow fills the details; Enter on a card or a double click creates. A built-in card turns with
 ///   the orientation control. Saved and recent cards restore every setting but the name. A Web or Mobile card turns
 ///   Artboards on; a card of another category turns it off again only when such a card turned it on.
@@ -610,7 +610,10 @@ pub struct NewDocumentDialog<'a, S: DocumentSettings = DocumentOptions> {
     /// The dialog's title, in place of the word `newDocument.title`.
     #[prop(into)]
     title: Option<Label>,
-    /// Paints a card's picture from the borrowed thumbnail store; see [`NewDocumentDialog::thumbnails`].
+    /// Paints the picture of each card that has one (`DocumentCard::picture`), given the picture's name: for pictures
+    /// the app draws itself rather than loads ([`thumbnails`](NewDocumentDialog::thumbnails) loads them). A card without
+    /// a picture keeps its `PresetCardLook`.
+    #[prop(boxed = "Fn(&str, &ContentPainterCx<'_>, Rect) + 'a")]
     pictures: Option<Box<PicturePainter<'a>>>,
     reset_saved_card: bool,
 }
@@ -646,12 +649,11 @@ impl<'a, S: DocumentSettings> NewDocumentDialog<'a, S> {
     /// Paints the picture of each card that has one (`DocumentCard::picture`) from `thumbnails`, which loads it from
     /// `source` under the key `key` maps the picture's name to. A card without a picture, or a dialog without
     /// thumbnails, keeps its `PresetCardLook`.
-    pub fn thumbnails<K: TextureKey>(mut self, thumbnails: &'a Thumbnails<K>, source: &'a dyn ThumbSource<K>, key: impl Fn(&str) -> K + 'a) -> Self {
-        self.pictures = Some(Box::new(move |picture: &str, cx: &ContentPainterCx<'_>, rect: Rect| {
+    pub fn thumbnails<K: TextureKey>(self, thumbnails: &'a Thumbnails<K>, source: &'a dyn ThumbSource<K>, key: impl Fn(&str) -> K + 'a) -> Self {
+        self.pictures(move |picture: &str, cx: &ContentPainterCx<'_>, rect: Rect| {
             // The card's tile has its own surface, so a picture the store does not paint needs no stand-in here.
             let _ = thumbnails.paint_cell(cx, rect, source, &key(picture), None);
-        }));
-        self
+        })
     }
 }
 

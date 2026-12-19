@@ -132,7 +132,7 @@ jobs:
       timeout-minutes: &timeout 120
       # Every leg runs its tests with nextest, and its doctests with cargo test (.config/nextest.toml).
       tools: &tools cargo-nextest@0.9.150
-      packages: mesa-vulkan-drivers libvulkan1
+      packages: mesa-vulkan-drivers libvulkan1 libdbus-1-dev
       craft-fonts-ref: &craft-fonts b076417b5880bd4154bd22f00695b1d28c6bea83
       linux-env: WGPU_BACKEND=vulkan
       # Test binaries without debug info or symbols: about a third of the size, and a panic still
@@ -268,6 +268,7 @@ jobs:
       # Its own dependency-cache entry: the calls in this file share one job id, so without a name
       # they would write the same key.
       cache-name: msrv
+      packages: libdbus-1-dev
       os: '["ubuntu-latest"]'
       toolchain: 1.95.0
       targets: ""

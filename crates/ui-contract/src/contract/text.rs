@@ -10,6 +10,7 @@ use super::{Component, Edit as _, EscapeEdit, Focus as _, Overlays as _, ValueOf
 use crate::primitives::text_adapter::{self as adapter, End, TextState};
 use crate::primitives::{TextKey, TextOptions, TextOutcome, TextRun, Wrap};
 use crate::runtime::access::text::{self as text_access, AccessSource, Splice};
+use crate::runtime::env::ScrubDrags;
 use crate::runtime::focus::{EditSet, KeepKeys, KeyUse};
 use crate::runtime::frame::{PerViewport, Stamped, Stored};
 use crate::runtime::keys;
@@ -826,10 +827,12 @@ fn prepare(
     let caret_visible = !focused || core.blink(state.caret_moved);
     let enabled = core.resolved.enabled && decl.options.enabled;
     let focusable = super::steps::takes_focus(core.resolved) && decl.options.enabled;
-    // A component that senses a drag on its root scrubs its value by it: the field takes the pointer only once it is
-    // in edit, a press that begins in edit stays the text's (a drag selects), and a click that enters it selects as
-    // focus does (`decl.caret`).
-    let scrubs = core.root_sense.contains(craft_behavior::Sense::DRAG) && !super::steps::scrub_press_blocked(core, core.press);
+    // A root body drag scrubs only when the host permits body scrubs. Otherwise the text takes even the first drag;
+    // with body scrubs on, a press that begins in edit stays the text's (a drag selects), and a click that enters it
+    // selects as focus does (`decl.caret`).
+    let scrubs = core.root_sense.contains(craft_behavior::Sense::DRAG)
+        && core.env.get::<ScrubDrags>() == ScrubDrags::FieldAndLabel
+        && !super::steps::scrub_press_blocked(core, core.press);
     let mut in_edit_before = false;
     if scrubs {
         let before = core.memory.shown::<InEditBeforePress>(sub(id, "in_edit_before_press"));
