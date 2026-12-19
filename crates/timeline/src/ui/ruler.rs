@@ -429,6 +429,11 @@ pub struct TimelineRuler<'a> {
     /// How the ruler looks.
     #[prop]
     look: RulerLook,
+    /// The earliest and latest times a scrub proposes for the playhead, both included: a host that keeps its playhead
+    /// inside a span (a monitor's clip, which stops on its last frame) gets no time it would change, so a scrub that
+    /// reaches past an end stops there and still follows the pointer back. `None` proposes any time.
+    #[prop]
+    scrub_limits: Option<(Tick, Tick)>,
     work: Option<DragEvent<TimeRange>>,
     in_out_drag: Option<DragEvent<InOutDrag>>,
     snapped: Option<Tick>,
@@ -469,6 +474,7 @@ impl<'a> TimelineRuler<'a> {
             range_keys: None,
             range_body_key: None,
             look: RulerLook::Timeline,
+            scrub_limits: None,
             work: None,
             in_out_drag: None,
             snapped: None,
@@ -963,7 +969,11 @@ impl Component for TimelineRuler<'_> {
                 let t = time_at(&axis, x, left);
                 let hit = self.targets(press.mods.shift, playhead, Moving::Playhead, &axis).and_then(|targets| nearest(&targets, t, tolerance));
                 self.snapped = hit;
-                cx.propose(hit.unwrap_or_else(|| rate.snap_nearest(t)));
+                // The playhead stands on frames, so a target between two frames takes it to the frame nearest to the
+                // target. A host that keeps its playhead on frames would move any other time, and the scrub would end
+                // there as a change of the value by the app.
+                let t = rate.snap_nearest(hit.unwrap_or(t));
+                cx.propose(self.scrub_limits.map_or(t, |(lo, hi)| t.clamp(lo, hi.max(lo))));
             }
             if matches!(press.phase, PressPhase::Release { .. }) {
                 cx.commit();
@@ -1013,7 +1023,8 @@ impl Component for TimelineRuler<'_> {
                     && start.button == PointerButton::Primary
                     && grab == RangeGrab::Move
                 {
-                    cx.set(rate.snap_nearest(time_at(&axis, pos.x, left)));
+                    let t = rate.snap_nearest(time_at(&axis, pos.x, left));
+                    cx.set(self.scrub_limits.map_or(t, |(lo, hi)| t.clamp(lo, hi.max(lo))));
                 }
                 if let Some((held, event)) = self.range_drag(cx, key, grab, range, &axis, Moving::InOut) {
                     self.in_out_drag = Some(in_out_event(held, event));

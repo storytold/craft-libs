@@ -191,7 +191,12 @@ impl Component for WaveformStrip<'_> {
             _ => None,
         };
         if let Some(x) = x {
-            cx.propose(axis.tick_at(x.clamp(cx.rect.left(), cx.rect.right()), cx.rect.left()).clamp(Tick::ZERO, axis.end));
+            // A whole frame, as the ruler scrubs to: a host that keeps its playhead on a frame would set a time between
+            // two frames right, and that reads as the host changing the value, which ends the gesture at the press.
+            let rate = axis.format.rate;
+            let time = axis.tick_at(x.clamp(cx.rect.left(), cx.rect.right()), cx.rect.left()).clamp(Tick::ZERO, axis.end);
+            let frame = rate.snap_nearest(time);
+            cx.propose(if frame > axis.end { rate.snap(axis.end) } else { frame });
         }
         if matches!(phase, PressPhase::Release { .. }) {
             cx.commit();
