@@ -291,6 +291,34 @@ fn a_double_click_toggles_a_node_without_moving_it_and_the_wheel_over_it_counts_
     assert_eq!(rig.values.get(), before, "the wheel moves nothing");
 }
 
+/// In a free wheel scope, hovering suffices and two sub-notch turns retain their distances.
+#[trial]
+fn a_hovered_node_reports_the_full_vertical_wheel_travel() {
+    use craft_ui::runtime::env::{WheelScope, with_env};
+    let travel = Rc::new(Cell::new(0.0_f32));
+    let seen = travel.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let plot = ResponsePlot::new("Response", PlotAxis::LogFrequency, -30.0..=30.0).nodes(vec![PlotNode::new(
+            "peak",
+            "Peak",
+            Bind::given(Mixed::each(PEAK)),
+        )]);
+        let out = with_env(ui, |env| env.wheel = Some(WheelScope::Free), |ui| plot.show(ui));
+        for node in out.nodes {
+            seen.set(seen.get() + node.wheel_points);
+        }
+    });
+    fixture.room(vec2(700.0, 400.0)).settle();
+    let at = fixture.by_label("Peak").expect("the node").center();
+    fixture.frame(vec![pointer::moved(at)]);
+    fixture.frame(vec![pointer::wheel(5.0)]);
+    let first = travel.get();
+    assert!(first > 0.0);
+    fixture.frame(vec![pointer::wheel(-10.0)]);
+    fixture.settle();
+    assert_eq!(travel.get(), -first, "twice the distance in reverse must count twice as much");
+}
+
 /// A drag with the width's modifier held scrubs the width and leaves the point: up raises the width from where it stood,
 /// the drag runs on as one width gesture that begins from the start and commits on release, and the point reports no
 /// move and its drag does not end.

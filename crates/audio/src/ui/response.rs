@@ -678,6 +678,9 @@ pub struct NodeOutput {
     pub edit: EditResponse<[Mixed<f64>; 2]>,
     /// The wheel notches over the node, up positive.
     pub wheel: i32,
+    /// Vertical wheel travel in points, up positive. A continuous adjustment can use the full
+    /// distance, including fractions of a notch, instead of counting discrete `wheel` steps.
+    pub wheel_points: f32,
     /// Whether the node was double-clicked. A double click proposes nothing; it is read from the press of the pass, so a
     /// pass that runs again within one frame does not report it twice.
     pub toggled: bool,
@@ -730,6 +733,7 @@ struct PlotHandle<'a> {
     /// The width's events this pass.
     width_events: craft_behavior::EditEvents<f64>,
     wheel: i32,
+    wheel_points: f32,
     toggled: bool,
 }
 
@@ -756,6 +760,7 @@ impl<'a> PlotHandle<'a> {
             width_travel: None,
             width_events: craft_behavior::EditEvents::new(),
             wheel: 0,
+            wheel_points: 0.0,
             toggled: false,
         }
         .label(label)
@@ -901,7 +906,8 @@ impl Component for PlotHandle<'_> {
         let press = cx.part(NODE).press;
         self.toggled = press.double_pressed();
         while let Some(wheel) = cx.take_wheel() {
-            self.wheel += notches(&wheel);
+            self.wheel = self.wheel.saturating_add(notches(&wheel));
+            self.wheel_points += wheel.scroll.y;
         }
         let now = cx.value().copied().unwrap_or(ALL_MIXED);
         // While the width's modifiers are held the drag scrubs the width and the point proposes nothing, so it stays
@@ -997,6 +1003,13 @@ impl Component for PlotHandle<'_> {
         let press = cx.part(NODE).press;
         let dragging = matches!(press.phase, PressPhase::DragStart { .. } | PressPhase::Drag { .. }) && cx.gesture().is_some();
         let width = self.width.as_ref().map(|_| EditResponse::lifted(cx.response.clone(), self.width_events, None));
-        NodeOutput { edit: cx.edit_response(), wheel: self.wheel, toggled: self.toggled, held: dragging.then_some(press.mods), width }
+        NodeOutput {
+            edit: cx.edit_response(),
+            wheel: self.wheel,
+            wheel_points: self.wheel_points,
+            toggled: self.toggled,
+            held: dragging.then_some(press.mods),
+            width,
+        }
     }
 }
