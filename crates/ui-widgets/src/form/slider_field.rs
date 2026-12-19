@@ -7,6 +7,7 @@ use crate::contract::{
     Access, Accessible as _, Bind, BindCheck, BindMut, Common, Component, Cx, Edit as _, EditResponse, FieldLayout, Focus as _, MeasureCx, Outcome,
     PaintUi, Props as _, Role, SideLabel, Sizing, Validity, WordSetCx as _,
 };
+use crate::primitives::TextRun;
 use crate::runtime::access::{FieldLabel, FieldLabelRole};
 use crate::runtime::env::{EnvView, Label, LengthUnits, UnitKind};
 use crate::runtime::focus::{FocusRequest, is_focused};
@@ -777,7 +778,21 @@ impl Component for SliderField<'_> {
         self.field_size = field;
         match self.layout {
             SliderFieldLayout::Inline => Vec2::new(slider.x + cx.style.inline_gap + field.x, slider.y.max(field.y)),
-            SliderFieldLayout::Stacked => Vec2::new(slider.x.max(cx.style.width), cx.style.row.max(field.y) + cx.gap() + slider.y),
+            SliderFieldLayout::Stacked => {
+                // At its least the line holds the caption and the number field, over a slider at its least. Offered
+                // less room than its usual width (a popover sized narrower than its rows), it takes that room down to
+                // its least, so the slider ends inside its container instead of past its edge.
+                let caption = cx.layout(&TextRun::new(cx.resolved.label)).size().x;
+                let least_slider = cx.child("least", &mut look.slider(&name, look.on_track(shown), None, None), Proposal::Min);
+                let least = (caption + cx.style.inline_gap + field.x).max(least_slider.x);
+                let ideal = slider.x.max(cx.style.width).max(least);
+                let width = match (cx.proposal, cx.room) {
+                    (Proposal::Min, _) => least,
+                    (_, Some(room)) if room.is_finite() => ideal.min(room).max(least),
+                    _ => ideal,
+                };
+                Vec2::new(width, cx.style.row.max(field.y) + cx.gap() + slider.y)
+            }
         }
     }
 
