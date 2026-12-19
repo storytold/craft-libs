@@ -97,16 +97,44 @@ fn a_marker_alone_cannot_displace_an_ordinary_bitmap() {
 }
 
 #[test]
-fn an_explicit_low_resolution_viewport_keeps_the_original_bitmap() {
+fn only_documented_high_resolution_viewports_select_recovery() {
     for compressed in [false, true] {
         let mut b = screen(&[control(0x14, 0), vec![1]], false, compressed);
         let mode = b.windows(4).position(|id| id == b"CAMG").unwrap() + 8;
-        for flags in [0u32, 4] {
+        for flags in [0u32, 4, 0x8020, 0x8024, 0x8400, 0x0002_9020, 0x0003_9000] {
             b[mode..mode + 4].copy_from_slice(&flags.to_be_bytes());
             let image = crate::decode(&b).unwrap();
             assert!(!crate::is_iff_hame(&b));
             assert_eq!(image.dimensions(), (402, 2));
             assert_eq!(&image.data()[..6], &[224, 0, 224, 0, 0, 224]);
+        }
+        for flags in [0x8000u32, 0x0001_9000, 0x0002_9000] {
+            b[mode..mode + 4].copy_from_slice(&flags.to_be_bytes());
+            assert!(crate::is_iff_hame(&b));
+            assert_eq!(crate::decode(&b).unwrap().dimensions(), (201, 1));
+        }
+    }
+}
+
+#[test]
+fn the_stored_bitmap_is_available_even_with_a_complete_trigger() {
+    for compressed in [false, true] {
+        let rows = [control(0x14, 0), vec![1]];
+        for n in 1..=2 {
+            let b = screen(&rows[..n], false, compressed);
+            assert!(crate::is_iff_hame(&b));
+            if n == 1 {
+                assert!(crate::decode(&b).is_err()); // No picture below the control line.
+            } else {
+                assert_eq!(crate::decode(&b).unwrap().dimensions(), (201, 1));
+            }
+            let mut opts = crate::DecodeOptions::default();
+            let image = crate::decode_iff_bitmap(&b, &opts).unwrap();
+            assert_eq!(image.dimensions(), (402, n as u32));
+            assert_eq!(&image.data()[..6], &[224, 0, 224, 0, 0, 224]);
+            opts.limits.max_alloc = 401 * 3;
+            assert!(matches!(crate::decode_iff_bitmap(&b, &opts), Err(CodecError::LimitExceeded(_))));
+            assert!(crate::decode_iff_bitmap(&b[..60], &crate::DecodeOptions::default()).is_err());
         }
     }
 }

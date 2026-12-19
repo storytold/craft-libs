@@ -20,6 +20,14 @@ editor when to suggest saving a new copy. It tests only the first
 control line. The ordinary IFF writer saves the recovered RGB values
 in a 24-plane bitmap. It cannot recreate a HAM-E screen.
 
+An ordinary bitmap can contain the exact same trigger. To open the
+stored screen regardless of the marker, call `decode_iff_bitmap(bytes,
+&DecodeOptions::default())`. For example, a 402 × 1 bitmap can match
+the trigger but have no picture below it. Automatic recovery reports an
+incomplete HAM-E picture. The explicit bitmap call returns all 402 screen
+pixels in their palette colors. It uses the same decoding limits and
+does not recover raw indices or change the file.
+
 ## Layout and interpretation
 
 - [Black Belt's technical announcement](https://groups.google.com/g/comp.sys.amiga/c/y0hUJpHRESo/m/Y2tawtsXaLwJ)
@@ -53,8 +61,13 @@ in a 24-plane bitmap. It cannot recreate a HAM-E screen.
 One HAM-E palette line needs 16 positions for the trigger and 384 for
 the colors. Even a matching trigger leaves a narrower bitmap, an odd
 width, a mask plane or a transparent color on the ordinary ILBM path.
-An explicit low-resolution viewport also keeps the original bitmap.
-This applies to both stored and ByteRun1-compressed rows.
+For an explicit display mode the reader recognizes the standard high
+resolution and interlaced high resolution keys for the default, NTSC
+and PAL monitors in [Amiga graphics/modeid.h](https://www.theflatnet.de/pub/cbm/amiga/amigadev.elowar.com/read/ADCD_2.1/Includes_and_Autodocs_3._guide/node0661.html).
+Super high resolution uses a different key and has no verified HAM-E
+sample here. It stays on the ordinary bitmap path, as do low resolution,
+dual playfield and unknown display modes. This applies to stored and
+ByteRun1-compressed rows.
 
 Multiple control lines require a high-resolution CAMG viewport to
 distinguish interlace from additional banks. In interlace, each bank

@@ -34,6 +34,12 @@ fn candidate(h: &Header) -> bool {
     !h.chunky && h.planes == 4 && h.masking == 0 && h.width >= 400 && h.width.is_multiple_of(2)
 }
 
+// The normal HIRES and HIRESLACE keys from graphics/modeid.h, with the
+// default, NTSC or PAL monitor. SUPER and dual playfield also set bit 15.
+fn supported_viewport(mode: u32) -> bool {
+    matches!(mode, 0x8000 | 0x8004 | 0x0001_9000 | 0x0001_9004 | 0x0002_9000 | 0x0002_9004)
+}
+
 pub(super) struct Screen {
     signals: [u8; 16],
     stride: usize,
@@ -56,10 +62,9 @@ impl Screen {
         if seen != u16::MAX || screen.marker(stored).is_none() {
             return None;
         }
-        // An absent CAMG can still describe a single palette line. An explicit
-        // low-resolution, HAM or EHB mode rules out a HAM-E screen.
+        // An absent CAMG can still describe a single palette line.
         if let Some(camg) = chunks(bytes).find(|c| &c.id == b"CAMG")
-            && be32(camg.data, 0)? & (0x8000 | 0x800 | 0x80) != 0x8000
+            && !supported_viewport(be32(camg.data, 0)?)
         {
             return None;
         }
@@ -90,7 +95,7 @@ impl Screen {
                 b"BODY" => body = true,
                 b"CAMG" => {
                     let mode = be32(chunk.data, 0).ok_or_else(|| bad("short HAM-E viewport"))?;
-                    if viewport.replace(mode).is_some() || mode & 0x8000 == 0 {
+                    if viewport.replace(mode).is_some() || !supported_viewport(mode) {
                         return Err(unsupported("HAM-E needs a single high-resolution viewport"));
                     }
                 }

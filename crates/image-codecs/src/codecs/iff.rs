@@ -143,6 +143,10 @@ fn unpack_byte_run1(src: &[u8], out: &mut [u8]) -> Result<usize, CodecError> {
 }
 
 pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
+    decode_with_hame(b, limits, true)
+}
+
+pub(crate) fn decode_with_hame(b: &[u8], limits: &Limits, recover_hame: bool) -> Result<Image, CodecError> {
     if !looks_like_iff(b) {
         return Err(bad("not an IFF/ILBM file (no FORM ... ILBM)"));
     }
@@ -184,7 +188,7 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     Limits::check_plausible(total_bytes as u64, body.len(), if h.compression == 0 { 1 } else { 128 })?;
     let mut stored = crate::options::alloc_zeroed::<u8>(total_bytes)?;
     read_rows(body, h.compression, plane_row, &mut stored)?;
-    if let Some(screen) = hame::Screen::recognize(b, &h, cmap, &stored) {
+    if recover_hame && let Some(screen) = hame::Screen::recognize(b, &h, cmap, &stored) {
         return screen.decode(b, &h, &stored, limits);
     }
 

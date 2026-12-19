@@ -231,6 +231,21 @@ pub fn decode_as_with(format: Format, bytes: &[u8], opts: &DecodeOptions) -> Res
     finish_format(format, bytes, img, opts)
 }
 
+/// Decode the stored IFF bitmap without interpreting a HAM-E marker.
+///
+/// Use this when ordinary ILBM pixels happen to match the entire trigger or
+/// to inspect the original screen, including its palette lines. The result
+/// contains the bitmap's displayed colors, not its raw indices. The usual
+/// IFF format restrictions and allocation limits still apply.
+#[cfg(feature = "iff")]
+pub fn decode_iff_bitmap(bytes: &[u8], opts: &DecodeOptions) -> Result<Image, CodecError> {
+    if WEB_LEAN {
+        return Err(left_out(Format::Iff));
+    }
+    let img = iff::decode_with_hame(bytes, &opts.limits, false)?;
+    finish_format(Format::Iff, bytes, img, opts)
+}
+
 /// Decode AVIF pixels and report their original AV1 bit depth (8, 10 or 12).
 /// The returned image may use a wider sample type, particularly for linear HDR.
 #[cfg(all(feature = "avif-decode", not(target_arch = "wasm32")))]

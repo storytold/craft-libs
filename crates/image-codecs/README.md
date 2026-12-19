@@ -223,6 +223,7 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   24-bitplane file, other bit depths and compressions return `CodecError::Unsupported`.
   [HAM-E](HAME.md) register and extended stills decode to RGB at one pixel per pair of
   screen positions. Use `is_iff_hame` to protect the original signal file after import.
+  Use `decode_iff_bitmap` to open the stored screen even when its pixels match the trigger.
   Writing produces a 24-bitplane ILBM, ByteRun1 compressed one plane row at a time, at most
   65535 × 65535 pixels. An image with alpha gets a mask plane (masking 1): alpha of 128 or more
   is opaque, and `AlphaBinarized` is raised when any pixel is not fully opaque. Gray is
