@@ -51,6 +51,9 @@ pub mod adpcm;
 #[cfg(any(feature = "alac-decode", feature = "alac-encode"))]
 pub mod alac;
 mod buffer;
+/// One-click cleanup: biquad de-hum, soft noise gate, de-esser, sidechain auto-ducking, and
+/// multi-microphone phase/level matching over [`AudioBuffer`]s.
+pub mod cleanup;
 #[cfg(feature = "dsd")]
 pub mod dsd;
 #[cfg(any(feature = "flac-decode", feature = "symphonia"))]
