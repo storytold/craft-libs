@@ -347,9 +347,13 @@ impl<'a> FormatText<'a> {
             }
 
             // A short number, its point unit and the preset arrow. Keep the swatch beside it as the panel grows.
+            // Four or more integer digits take another token step per extra digit, so the largest values in the
+            // size range (1295.5 in a compact panel) are not clipped under the unit (#8367).
             let widths = &env.tokens.size.length.number;
             let size_width = match character.size {
                 Some(size) if (0.0..100.0).contains(&size) && size.fract() == 0.0 => widths.sm,
+                Some(size) if size.abs() >= 10_000.0 => widths.md + 2.0 * (widths.md - widths.sm),
+                Some(size) if size.abs() >= 1_000.0 => widths.md + (widths.md - widths.sm),
                 _ => widths.md,
             };
             let columns = vec![craft_behavior::ColumnWidth::Fixed(size_width), craft_behavior::ColumnWidth::Content];
