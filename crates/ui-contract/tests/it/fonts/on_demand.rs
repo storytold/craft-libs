@@ -1,8 +1,9 @@
 //! On-demand faces: a candidate file is read once per install, at most `MAX_SCRIPT_READS` per script, and unreadable
 //! ones are skipped; a collection's covering face is chosen by coverage and a malformed face is skipped; a running
-//! lookup keeps its script waiting; registered faces are drawn at regular weight; the Han preference follows the UI
-//! language and then the OS locale; the deflated defaults are egui's default faces, led by Inter; the deflated egui
-//! definitions are those defaults without Inter; and an installed Ethiopic face (macOS Kefa III) is found.
+//! lookup keeps its script waiting; registered faces are drawn at regular weight; a CJK face keeps each family's
+//! rows, and served documents get its baseline copy; the Han preference follows the UI language and then the OS
+//! locale; the deflated defaults are egui's default faces, led by Inter; the deflated egui definitions are those
+//! defaults without Inter; and an installed Ethiopic face (macOS Kefa III) is found.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -10,14 +11,24 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use craft_i18n::Han;
 use craft_ui::fonts::{
-    FontCandidates, FontRef, I18nScripts, MAX_SCRIPT_READS, SEMIBOLD, SystemCandidates, SystemFonts, UiFonts, deflated_default_definitions,
-    deflated_egui_definitions, han_for_locale, set_weight,
+    CjkRows, FontCandidates, FontRef, I18nScripts, MAX_SCRIPT_READS, NoCandidates, OnDemandFonts, SEMIBOLD, SystemCandidates, SystemFonts, UiFonts,
+    deflated_default_definitions, deflated_egui_definitions, han_for_locale, load, set_weight,
 };
 use craft_ui::testing::{Frames, trial};
+use egui::epaint::text::FallbackAlign;
 use egui::{FontFamily, FontId};
+use skrifa::MetadataProvider as _;
+use write_fonts::FontBuilder;
+use write_fonts::tables::cmap::Cmap;
+use write_fonts::types::GlyphId;
+
+use super::face_run::until_in_face;
+use super::{ROW_PROBE_SIZE, row_and_baseline_in, row_and_ink};
 
 const ARABIC: &[u8] = include_bytes!("../../fonts/NotoSansArabic-test.ttf");
 const CJK: &[u8] = include_bytes!("../../fonts/NotoSansCJKsc-test.otf");
+/// A face whose ascent and descent differ from the app face's in proportion, as the monospace family's face.
+const SYMBOLS2: &[u8] = include_bytes!("../../fonts/NotoSansSymbols2-test.ttf");
 
 /// Candidate files per script, counting the character-map checks: one per readable file the loader read. `pending`
 /// stands for a running background lookup; `cover_all` makes every readable file map every character.
@@ -91,6 +102,17 @@ fn draws(frames: &Frames, c: char) -> bool {
     frames.ctx.fonts_mut(|f| f.has_glyph(&FontId::proportional(14.0), c))
 }
 
+fn renders(frames: &Frames, c: char) -> bool {
+    frames.ctx.fonts_mut(|f| {
+        let galley = f.layout_job(egui::text::LayoutJob::simple_singleline(c.to_string(), FontId::proportional(14.0), egui::Color32::WHITE));
+        galley
+            .rows
+            .iter()
+            .flat_map(|placed| &placed.row.glyphs)
+            .any(|glyph| glyph.chr == c && glyph.uv_rect.size.x > 0.0 && glyph.uv_rect.size.y > 0.0)
+    })
+}
+
 /// (path, face index) of the faces the loader registered.
 fn registered(frames: &Frames) -> Vec<(PathBuf, u32)> {
     craft_ui::fonts::on_demand_registered(&frames.ctx).into_iter().map(|(_, path, index)| (path, index)).collect()
@@ -98,8 +120,7 @@ fn registered(frames: &Frames) -> Vec<(PathBuf, u32)> {
 
 #[trial]
 fn a_candidate_is_read_once_per_install() {
-    // The loader keeps no blob of its own: a file is read once and handed to egui. What bounds its memory is that no
-    // file is read twice.
+    // A file is read once and its bytes are shared with egui.
     let missing = std::env::temp_dir().join("craft-on-demand-missing.ttf");
     let empty = write("empty.ttf", b"");
     let cjk = write("cjk.otf", CJK);
@@ -194,13 +215,13 @@ fn a_collection_face_is_chosen_by_coverage_and_a_malformed_one_is_skipped() {
 }
 
 /// `n` copies of the CJK test face under different names: readable, and none maps Arabic.
-fn non_covering(n: usize) -> Vec<PathBuf> {
-    (0..n).map(|i| write(&format!("other-{i}.otf"), CJK)).collect()
+fn non_covering(prefix: &str, n: usize) -> Vec<PathBuf> {
+    (0..n).map(|i| write(&format!("{prefix}-other-{i}.otf"), CJK)).collect()
 }
 
 #[trial]
 fn at_most_the_read_bound_of_candidates_is_read_per_script_and_symbols_read_none() {
-    let files = Files::new(vec![("Arab", non_covering(MAX_SCRIPT_READS + 4))]);
+    let files = Files::new(vec![("Arab", non_covering("read-bound", MAX_SCRIPT_READS + 4))]);
     let mut frames = Frames::new();
     install(&frames, &files);
 
@@ -295,6 +316,557 @@ fn an_on_demand_face_is_drawn_at_regular_weight() {
     let mut plain = egui::FontData::from_static(b"");
     assert!(!set_weight(&mut plain, 400));
     assert!(plain.tweak.coords.as_ref().is_empty());
+}
+
+/// An on-demand CJK face fits the rows of the app's face, as the stack's own CJK faces do: Han text lays out in a row
+/// as tall as Latin text, with its ink at the height of the Latin capitals, and fits the monospace family's rows in
+/// that family. A face for another script stays on the baseline and may grow the row, and with [`CjkRows::Grow`] the
+/// CJK face does too.
+#[trial]
+fn an_on_demand_cjk_face_keeps_the_app_faces_row() {
+    let cjk = write("row-cjk.otf", CJK);
+    let arabic = write("row-arabic.ttf", ARABIC);
+    let files = Files::new(vec![("Hani", vec![cjk]), ("Arab", vec![arabic])]);
+    let measure = |rows: CjkRows| {
+        let mut frames = Frames::new();
+        UiFonts::new(&I18nScripts)
+            .app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional()])
+            .app_face("mono", egui::FontData::from_static(SYMBOLS2), &[FontRef::monospace()])
+            .system_fonts(SystemFonts::Off)
+            .cjk_rows(rows)
+            .on_demand(Arc::clone(&files) as Arc<dyn FontCandidates>)
+            .install(&frames.ctx);
+        show(&mut frames, "H 中");
+        show(&mut frames, "ع");
+        assert!(draws(&frames, '中') && draws(&frames, 'ع'), "the loader registered both faces");
+        let align = |path_name: &str| {
+            let (name, ..) = registered_names(&frames).into_iter().find(|(_, path, _)| path.ends_with(path_name)).expect("the face is registered");
+            frames.ctx.fonts(|f| f.definitions().font_data.get(&name).map(|data| data.tweak.fallback_align)).expect("egui holds the face")
+        };
+        assert_eq!(align("row-arabic.ttf"), FallbackAlign::Baseline, "the Arabic face sits on the baseline and grows the row");
+        let (.., above) = row_and_baseline_in(&frames.ctx, "中", FontFamily::Proportional);
+        ((row_and_ink(&frames.ctx, "H"), row_and_ink(&frames.ctx, "中")), above, row_and_baseline_in(&frames.ctx, "中", FontFamily::Monospace))
+    };
+
+    let (((latin_row, latin_ink), (cjk_row, cjk_ink)), above, (mono_cjk_row, mono_row, mono_above)) = measure(CjkRows::Fit);
+    assert_eq!(cjk_row, latin_row, "Han text keeps the Latin row's height");
+    assert!((cjk_ink - latin_ink).abs() <= 0.1 * ROW_PROBE_SIZE, "Han ink at {cjk_ink}, Latin capitals at {latin_ink}, from the row's middle");
+    assert!(mono_cjk_row <= mono_row.ceil(), "monospace Han text keeps the monospace face's row height: {mono_cjk_row} against {mono_row}");
+    assert!((mono_above - above).abs() <= 0.75, "Han ink {mono_above} above the monospace baseline, {above} above the proportional one");
+
+    let (((latin_row, _), (cjk_row, _)), ..) = measure(CjkRows::Grow);
+    assert!(cjk_row > latin_row, "with Grow the CJK face's taller line grows the row: {cjk_row} against {latin_row}");
+}
+
+/// A document run uses the baseline copy of an on-demand CJK face even when it first seeds the interface chain.
+#[trial]
+fn a_served_document_uses_the_baseline_copy_of_an_on_demand_cjk_face() {
+    let cjk = write("document-cjk.otf", CJK);
+    let files = Files::new(vec![("Hani", vec![cjk])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+    assert_document_uses_baseline_copy(&mut frames);
+
+    // The normal fixture seeds the interface chain when it installs its default fonts.
+    let ctx = egui::Context::default();
+    ctx.set_fonts(deflated_default_definitions());
+    let mut frames = Frames::over(ctx);
+    OnDemandFonts::new(files.clone(), None).install(&frames.ctx);
+    show(&mut frames, "中");
+    let (name, ..) = registered_names(&frames).pop().expect("the interface fallback was registered before the document");
+    let ui_align = frames.ctx.fonts(|f| f.definitions().font_data[&name].tweak.fallback_align);
+    assert_eq!(ui_align, FallbackAlign::Center, "the UI uses the fitted copy before the document seeds its chain");
+    let checks = files.checks();
+    assert_document_uses_baseline_copy(&mut frames);
+    assert_eq!(files.checks(), checks, "the first document run uses the existing fallback without reading it again");
+}
+
+/// Reloading a non-leading face preserves the document baseline copy of a retained on-demand CJK fallback.
+#[trial]
+fn a_served_document_keeps_the_baseline_copy_after_reloading_definitions() {
+    let cjk = write("reloaded-document-cjk.otf", CJK);
+    let files = Files::new(vec![("Hani", vec![cjk])]);
+    let mut frames = Frames::new();
+    UiFonts::new(&I18nScripts)
+        .app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional()])
+        .app_face("secondary", egui::FontData::from_static(ARABIC), &[FontRef::proportional()])
+        .system_fonts(SystemFonts::Off)
+        .on_demand(files.clone())
+        .install(&frames.ctx);
+    show(&mut frames, "中");
+    let (name, ..) = registered_names(&frames).pop().expect("the CJK fallback was registered");
+    let mut definitions = frames.ctx.fonts(|fonts| fonts.definitions().clone());
+    let fitted = Arc::clone(&definitions.font_data[&name]);
+    assert_eq!(fitted.tweak.fallback_align, FallbackAlign::Center, "the UI uses the fitted copy");
+    Arc::make_mut(definitions.font_data.get_mut("secondary").expect("the non-leading face")).tweak.scale *= 0.75;
+    let checks = files.checks();
+    load(&frames.ctx, definitions);
+
+    assert_document_uses_baseline_copy(&mut frames);
+    frames.ctx.fonts(|fonts| {
+        assert!(Arc::ptr_eq(&fitted, &fonts.definitions().font_data[&name]), "the reload retained the fitted copy");
+    });
+    assert_eq!(files.checks(), checks, "the retained fallback was not read again");
+}
+
+/// Reloading a non-leading face keeps a queued CJK fallback on the document baseline.
+#[trial]
+fn a_served_document_uses_a_cjk_fallback_queued_before_reloading_definitions() {
+    let cjk = write("queued-document-cjk.otf", CJK);
+    let files = Files::new(vec![("Hani", vec![cjk])]);
+    let mut frames = Frames::new();
+    UiFonts::new(&I18nScripts)
+        .app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional()])
+        .app_face("secondary", egui::FontData::from_static(ARABIC), &[FontRef::proportional()])
+        .system_fonts(SystemFonts::Off)
+        .on_demand(files.clone())
+        .install(&frames.ctx);
+    frames.frame(vec![], |_| {});
+    frames.frame(vec![], |ui| {
+        ui.label("中");
+    });
+
+    let (name, ..) = registered_names(&frames).pop().expect("the CJK fallback was queued");
+    let mut definitions = frames.ctx.fonts(|fonts| fonts.definitions().clone());
+    assert!(!definitions.font_data.contains_key(&name), "the reload happens before the queued face is installed");
+    Arc::make_mut(definitions.font_data.get_mut("secondary").expect("the non-leading face")).tweak.scale *= 0.75;
+    let checks = files.checks();
+    load(&frames.ctx, definitions);
+
+    assert_document_uses_baseline_copy(&mut frames);
+    let ui_align = frames.ctx.fonts(|fonts| fonts.definitions().font_data[&name].tweak.fallback_align);
+    assert_eq!(ui_align, FallbackAlign::Center, "the UI still uses the fitted copy");
+    assert_eq!(files.checks(), checks, "the queued fallback was not read again");
+}
+
+/// Reloading definitions after a CJK fallback is installed drops its baseline copy from served documents.
+#[trial]
+fn a_served_document_drops_an_installed_cjk_fallback_on_reload() {
+    let cjk = write("dropped-document-cjk.otf", CJK);
+    let files = Files::new(vec![("Hani", vec![cjk])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+    let color = egui::Color32::WHITE;
+    let mut galley = None;
+    frames.frame(vec![], |ui| {
+        galley = Some(ui.painter().layout_no_wrap("中".to_owned(), FontId::proportional(14.0), color));
+    });
+    let replacement = frames.ctx.fonts(|fonts| fonts.definitions().clone());
+    let galley = galley.expect("the first frame laid out the missing glyph");
+    // Reuse the galley so the scan sees the missing glyph without any text layout in this pass.
+    // egui can then install the fallback immediately, while the loader still marks it as queued.
+    frames.frame(vec![], |ui| {
+        ui.painter().galley(ui.cursor().min, Arc::clone(&galley), color);
+    });
+    let (name, ..) = registered_names(&frames).pop().expect("the scan registered the CJK fallback");
+    let align = frames.ctx.fonts(|fonts| fonts.definitions().font_data[&name].tweak.fallback_align);
+    assert_eq!(align, FallbackAlign::Center, "egui installed the fitted fallback before the reload");
+    load(&frames.ctx, replacement);
+    OnDemandFonts::new(Arc::new(NoCandidates), None).install(&frames.ctx);
+
+    let run = until_in_face(&mut frames, "H", ROW_PROBE_SIZE, &Arc::default());
+    let font = &run.galley.job.sections.first().expect("the document run has a section").format.font_id;
+    assert!(!draws(&frames, '中'), "the replacement interface has no Han fallback");
+    assert!(!frames.ctx.fonts_mut(|fonts| fonts.has_glyph(font, '中')), "the document drops the removed interface fallback too");
+}
+
+fn assert_document_uses_baseline_copy(frames: &mut Frames) {
+    show(frames, "中");
+    assert!(draws(frames, '中'), "the interface draws Han with the on-demand face");
+
+    let run = until_in_face(frames, "中", ROW_PROBE_SIZE, &Arc::default());
+    let font = &run.galley.job.sections.first().expect("the document run has a section").format.font_id;
+    assert!(frames.ctx.fonts_mut(|f| f.has_glyph(font, '中')), "the document family draws Han through the interface fallback");
+    let glyph = &run.galley.rows.first().expect("the document run has a row").row.glyphs[0];
+    assert_eq!(glyph.font_face_align, FallbackAlign::Baseline, "the fallback glyph sits on the document face's baseline");
+}
+
+/// On-demand CJK copies stay on the baseline in families whose primary has no room below it.
+#[trial]
+fn an_on_demand_cjk_face_stays_visible_in_families_without_descent() {
+    let path = write("no-descent-cjk.otf", CJK);
+    let files = Files::new(vec![("Hani", vec![path])]);
+    let mut frames = Frames::new();
+    let named = FontRef::named("no-descent");
+    UiFonts::new(&I18nScripts)
+        .app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional()])
+        .app_face("no descent", primary_without_descent(), &[FontRef::monospace(), named.clone()])
+        .system_fonts(SystemFonts::Off)
+        .on_demand(files)
+        .install(&frames.ctx);
+    show(&mut frames, "中");
+    let (fitted, ..) = registered_names(&frames).pop().expect("the proportional copy was registered");
+    frames.ctx.fonts(|fonts| {
+        let definitions = fonts.definitions();
+        let mono = definitions.families[&FontFamily::Monospace].last().expect("the monospace fallback");
+        let named = definitions.families[&named.family()].last().expect("the named fallback");
+        assert_eq!(mono, named, "both families use the same unfitted copy");
+        assert_ne!(mono, &fitted, "the proportional family keeps its fitted copy");
+        let tweak = &definitions.font_data[mono].tweak;
+        assert_eq!(tweak.fallback_align, FallbackAlign::Baseline, "the unfitted copy sits on the baseline");
+        assert!(tweak.scale.is_finite() && tweak.scale > 0.0, "the unfitted copy stays visible");
+    });
+    frames.ctx.fonts_mut(|fonts| {
+        let mono = FontId::monospace(ROW_PROBE_SIZE);
+        let named = FontId::new(ROW_PROBE_SIZE, named.family());
+        assert!(fonts.has_glyph(&mono, '中') && fonts.has_glyph(&named, '中'), "both families draw Han with the shared fallback");
+    });
+}
+
+/// An on-demand CJK face fits the replacement rows when definitions change after layout.
+#[trial]
+fn an_on_demand_cjk_face_refits_when_definitions_change_after_layout() {
+    let cjk = write("refitted-cjk.otf", CJK);
+    let files = Files::new(vec![("Hani", vec![cjk])]);
+    let stack = |scale| {
+        let mut primary = egui_face("Ubuntu-Light");
+        primary.tweak.scale = scale;
+        UiFonts::new(&I18nScripts).app_face("ui", primary, &[FontRef::proportional()]).system_fonts(SystemFonts::Off).stack()
+    };
+    let old = stack(0.25);
+    let replacement = stack(0.5);
+    let mut frames = Frames::new();
+    old.install(&frames.ctx);
+    OnDemandFonts::new(files.clone(), None).install(&frames.ctx);
+    frames.frame(vec![], |_| {});
+
+    let mut definitions = Some(replacement.flat_definitions());
+    frames.frame(vec![], |ui| {
+        ui.label("中");
+        if let Some(definitions) = definitions.take() {
+            load(ui.ctx(), definitions);
+        }
+    });
+    show(&mut frames, "中");
+    let fitted = |frames: &Frames| {
+        let (name, ..) = registered_names(frames).pop().expect("the CJK face is registered");
+        frames.ctx.fonts(|fonts| fonts.definitions().font_data[&name].tweak.clone())
+    };
+
+    let mut reference = Frames::new();
+    replacement.install(&reference.ctx);
+    OnDemandFonts::new(files, None).install(&reference.ctx);
+    show(&mut reference, "中");
+    assert!(draws(&frames, '中'), "the replacement stack draws Han");
+    assert_eq!(fitted(&frames), fitted(&reference), "the fallback matches a fit made against the replacement stack from the start");
+}
+
+/// An installed CJK face fits new rows from its retained bytes after its source file is removed.
+#[trial]
+fn an_on_demand_cjk_face_refits_without_its_source_file() {
+    let cjk = write("removed-refit-cjk.ttc", &collection(&[ARABIC, CJK]));
+    let files = Files::new(vec![("Hani", vec![cjk.clone()])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+    show(&mut frames, "中");
+    assert!(draws(&frames, '中'), "the installed fallback draws Han");
+    let registration = registered_names(&frames).pop().expect("the CJK fallback is registered");
+    let (name, ..) = &registration;
+    let mut definitions = frames.ctx.fonts(|fonts| fonts.definitions().clone());
+    let original = Arc::clone(&definitions.font_data[name]);
+    let checks = files.checks();
+
+    Arc::make_mut(definitions.font_data.get_mut("ui").expect("the primary face")).tweak.scale *= 0.25;
+    std::fs::remove_file(&cjk).expect("remove the CJK candidate");
+    load(&frames.ctx, definitions);
+    show(&mut frames, "中");
+
+    assert!(draws(&frames, '中'), "the refitted fallback still draws Han");
+    assert_eq!(registered_names(&frames), std::slice::from_ref(&registration), "the refit keeps the name, path, and face index");
+    assert_eq!(files.checks(), checks, "the refit needs no candidate checks");
+    frames.ctx.fonts(|fonts| {
+        let refitted = &fonts.definitions().font_data[name];
+        assert!(refitted.tweak.scale < original.tweak.scale, "the smaller row shrinks the fallback");
+        assert!(Arc::ptr_eq(&refitted.font, &original.font), "the refit shares the installed font bytes");
+    });
+}
+
+/// A refitted CJK fallback stays ahead of a fallback registered later.
+#[trial]
+fn refitting_an_on_demand_cjk_face_preserves_fallback_order() {
+    let cjk = write("refit-order-cjk.otf", CJK);
+    let arabic = write("refit-order-arabic.ttf", ARABIC);
+    let files = Files::new(vec![("Hani", vec![cjk]), ("Arab", vec![arabic])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+    show(&mut frames, "中");
+    show(&mut frames, "ع");
+
+    let mut definitions = frames.ctx.fonts(|fonts| fonts.definitions().clone());
+    let families = definitions.families.clone();
+    let [(cjk, ..), (arabic, ..)]: [_; 2] = registered_names(&frames).try_into().expect("both fallbacks are registered");
+    assert!(families[&FontFamily::Proportional].ends_with(&[cjk.clone(), arabic]), "new fallbacks are appended in registration order");
+    let original_scale = definitions.font_data[&cjk].tweak.scale;
+    Arc::make_mut(definitions.font_data.get_mut("ui").expect("the primary face")).tweak.scale *= 0.25;
+    load(&frames.ctx, definitions);
+    show(&mut frames, "中 ع");
+
+    frames.ctx.fonts(|fonts| {
+        assert!(fonts.definitions().font_data[&cjk].tweak.scale < original_scale, "the CJK copy shrinks to fit the shorter primary row");
+        assert_eq!(fonts.definitions().families, families, "the refit preserves every family's fallback order");
+    });
+}
+
+/// An on-demand CJK copy promoted to family lead uses baseline metrics and stays stable across later passes.
+#[trial]
+fn an_on_demand_cjk_face_stops_refitting_when_it_leads() {
+    let cjk = write("promoted-cjk.otf", CJK);
+    let arabic = write("after-promoted-cjk.ttf", ARABIC);
+    let files = Files::new(vec![("Hani", vec![cjk]), ("Arab", vec![arabic])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+    show(&mut frames, "中");
+    show(&mut frames, "ع");
+
+    let [(cjk, ..), (arabic, ..)]: [_; 2] = registered_names(&frames).try_into().expect("both fallbacks are registered");
+    let mut definitions = frames.ctx.fonts(|fonts| fonts.definitions().clone());
+    let mut baseline = egui::FontData::from_static(CJK).tweak;
+    baseline.set_baseline_fallback(true);
+    assert_ne!(definitions.font_data[&cjk].tweak, baseline, "the original fallback fits the previous primary's rows");
+    definitions.families.insert(FontFamily::Proportional, vec![cjk, arabic.clone()]);
+    load(&frames.ctx, definitions);
+    frames.frame(vec![], |_| {});
+    frames.frame(vec![], |_| {});
+
+    let names = registered_names(&frames);
+    let promoted = frames.ctx.fonts(|fonts| fonts.definitions().clone());
+    let (lead, ..) = &names[0];
+    assert_eq!(promoted.families[&FontFamily::Proportional], [lead.clone(), arabic], "the promoted face stays ahead of the Arabic fallback");
+    assert_eq!(promoted.font_data[lead].tweak, baseline, "the promoted face uses its baseline metrics");
+    for _ in 0..3 {
+        frames.frame(vec![], |_| {});
+        // egui reports the preceding pass's requests.
+        let causes = frames.ctx.repaint_causes();
+        assert!(!causes.iter().any(|cause| cause.file.ends_with("fonts/on_demand.rs")), "the promoted copy stops requesting refit passes");
+        assert_eq!(registered_names(&frames), names, "later passes keep the same registrations");
+        frames.ctx.fonts(|fonts| {
+            let current = fonts.definitions();
+            assert_eq!(current.families, promoted.families, "later passes keep the same chains");
+            assert!(Arc::ptr_eq(&current.font_data[lead], &promoted.font_data[lead]), "later passes reuse the promoted copy");
+        });
+    }
+}
+
+/// Refitting an on-demand CJK face preserves the Arabic fallback and the candidate read counts of other scripts.
+#[trial]
+fn refitting_an_on_demand_cjk_face_keeps_the_arabic_fallback() {
+    let cjk = write("refit-with-arabic.otf", CJK);
+    let arabic = write("retained-arabic.ttf", ARABIC);
+    let devanagari = write("non-covering-devanagari.ttf", ARABIC);
+    let files = Files::new(vec![("Hani", vec![cjk.clone()]), ("Arab", vec![arabic.clone()]), ("Deva", vec![devanagari])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+    show(&mut frames, "中");
+    show(&mut frames, "ع");
+    // Exhaust both scripts by asking for glyphs their candidates lack.
+    show(&mut frames, "𠀀 अ");
+    let checks = files.checks();
+
+    let (name, ..) = registered_names(&frames).into_iter().find(|(_, path, _)| *path == arabic).expect("the Arabic fallback is registered");
+    let mut definitions = frames.ctx.fonts(|fonts| fonts.definitions().clone());
+    let original = Arc::clone(&definitions.font_data[&name]);
+    Arc::make_mut(definitions.font_data.get_mut("ui").expect("the primary face")).tweak.scale *= 0.5;
+    std::fs::remove_file(&arabic).expect("remove the Arabic candidate");
+    load(&frames.ctx, definitions);
+    show(&mut frames, "中 ع अ");
+
+    assert!(draws(&frames, '中') && draws(&frames, 'ع'), "the refitted CJK face and the retained Arabic face both draw");
+    assert!(registered(&frames).contains(&(cjk, 0)) && registered(&frames).contains(&(arabic, 0)), "both fallbacks are registered");
+    assert_eq!(files.checks(), checks, "refitting does not cause any candidates to be read again");
+    frames.ctx.fonts(|fonts| {
+        assert!(Arc::ptr_eq(&original, &fonts.definitions().font_data[&name]), "egui still holds the original Arabic face");
+    });
+}
+
+/// A CJK face queued by the previous loader is replaced by one that uses the new stack's row settings.
+#[trial]
+fn a_queued_cjk_face_uses_the_replacement_loaders_rows() {
+    let cjk = write("replaced-loader-cjk.otf", CJK);
+    let files = Files::new(vec![("Hani", vec![cjk])]);
+    let stack = |scale, rows| {
+        let mut primary = egui_face("Ubuntu-Light");
+        primary.tweak.scale = scale;
+        UiFonts::new(&I18nScripts)
+            .app_face("ui", primary, &[FontRef::proportional()])
+            .system_fonts(SystemFonts::Off)
+            .cjk_rows(rows)
+            .on_demand(files.clone())
+    };
+    for (previous, scale, rows) in [(CjkRows::Fit, 0.5, CjkRows::Fit), (CjkRows::Fit, 0.25, CjkRows::Grow), (CjkRows::Grow, 0.25, CjkRows::Fit)] {
+        let mut frames = Frames::new();
+        stack(0.25, previous).install(&frames.ctx);
+        frames.frame(vec![], |_| {});
+        frames.frame(vec![], |ui| {
+            ui.label("中");
+        });
+        let (name, ..) = registered_names(&frames).pop().expect("the old loader queued a CJK face");
+        assert!(!frames.ctx.fonts(|fonts| fonts.definitions().font_data.contains_key(&name)), "the old copy is still queued");
+
+        stack(scale, rows).install(&frames.ctx);
+        show(&mut frames, "中");
+        assert!(draws(&frames, '中'), "the replacement stack draws Han");
+        let mut reference = Frames::new();
+        stack(scale, rows).install(&reference.ctx);
+        show(&mut reference, "中");
+        let (row, ink) = row_and_ink(&frames.ctx, "中");
+        let (reference_row, reference_ink) = row_and_ink(&reference.ctx, "中");
+        assert_eq!(row, reference_row, "Han keeps the row height of a face loaded under the new stack from the start");
+        assert!((ink - reference_ink).abs() <= 0.75, "Han ink stays near the midpoint of a face loaded under the new stack from the start");
+    }
+}
+
+/// A later fallback gets a distinct slot when a replacement loader inherits slot one.
+#[trial]
+fn a_queued_cjk_face_keeps_its_slot_when_the_replacement_loader_adds_a_fallback() {
+    let cjk = write("queued-slot-cjk.otf", CJK);
+    let arabic = write("queued-slot-arabic.ttf", ARABIC);
+    let files = Files::new(vec![("Hani", vec![cjk.clone()]), ("Arab", vec![arabic.clone()])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+    show(&mut frames, "ع");
+    frames.frame(vec![], |ui| {
+        ui.label("中");
+    });
+    let [(first, ..), (queued, ..)]: [_; 2] = registered_names(&frames).try_into().expect("Arabic is installed and Han is queued");
+    assert_ne!(first, queued, "the queued fallback uses a later slot");
+    assert!(!frames.ctx.fonts(|fonts| fonts.definitions().font_data.contains_key(&queued)), "the CJK fallback is still queued");
+
+    install(&frames, &files);
+    show(&mut frames, "中");
+    assert_eq!(registered(&frames), [(cjk.clone(), 0)], "only the queued face carries over");
+    show(&mut frames, "ع");
+    assert_eq!(registered(&frames), [(cjk, 0), (arabic, 0)], "the new loader registers Arabic after the retained CJK face");
+    let [(retained, ..), (later, ..)]: [_; 2] = registered_names(&frames).try_into().expect("both fallbacks are registered");
+    assert_eq!(retained, queued, "the retained CJK face keeps its copy name");
+    assert_ne!(retained.split_whitespace().next(), later.split_whitespace().next(), "the later fallback uses a different slot");
+    assert!(draws(&frames, '中') && draws(&frames, 'ع'), "the two faces remain independently available");
+}
+
+/// An on-demand symbol face keeps its own metrics even if it maps a Han letter.
+#[trial]
+fn an_on_demand_symbol_face_that_maps_han_is_left_unfitted() {
+    let path = write("symbols-mapped-to-han.ttf", &remap_one_glyph(SYMBOLS2, '⏎', '中'));
+    let files = Files::new(vec![("Hani", vec![path])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+    show(&mut frames, "中");
+    assert!(draws(&frames, '中'), "the symbol face still provides the mapped Han glyph");
+    let (name, ..) = registered_names(&frames).pop().expect("the symbol face is registered");
+    let mut expected = egui::FontData::from_static(SYMBOLS2).tweak;
+    expected.set_baseline_fallback(true);
+    frames.ctx.fonts(|fonts| {
+        assert_eq!(fonts.definitions().font_data[&name].tweak, expected, "the symbol face keeps its own baseline metrics");
+    });
+}
+
+/// A CJK subset without any of the usual sample characters still scales its outlines to fit the row.
+#[trial]
+fn an_on_demand_cjk_subset_fits_its_mapped_glyph() {
+    assert_on_demand_subset_fits_row("subset-cjk.otf", '𠀀', "Hani");
+}
+
+/// A subset whose only character is supplementary kana still fits the row.
+#[trial]
+fn an_on_demand_supplementary_kana_subset_fits_its_mapped_glyph() {
+    assert_on_demand_subset_fits_row("subset-kana.otf", '\u{1B000}', "Kana");
+}
+
+/// A subset with only halfwidth katakana still fits the row.
+#[trial]
+fn an_on_demand_halfwidth_katakana_subset_fits_its_mapped_glyph() {
+    assert_on_demand_subset_fits_row("subset-halfwidth-katakana.otf", '\u{FF76}', "Kana");
+}
+
+/// A subset with only halfwidth Hangul still fits the row.
+#[trial]
+fn an_on_demand_halfwidth_hangul_subset_fits_its_mapped_glyph() {
+    assert_on_demand_subset_fits_row("subset-halfwidth-hangul.otf", '\u{FFA1}', "Hang");
+}
+
+/// A Latin fixture whose line metrics leave no room below the baseline.
+pub(super) fn primary_without_descent() -> egui::FontData {
+    let data = egui_face("Ubuntu-Light");
+    let font = skrifa::raw::FontRef::new(data.bytes()).expect("the Latin fixture's tables");
+    let mut builder = FontBuilder::new();
+    for record in font.table_directory().table_records() {
+        let tag = record.tag();
+        let bytes = font.table_data(tag).expect("the fixture's table").as_bytes();
+        let descent_and_gap = match &tag.to_be_bytes() {
+            b"hhea" => 6..10,
+            b"OS/2" => 70..74,
+            _ => {
+                builder.add_raw(tag, bytes);
+                continue;
+            }
+        };
+        let mut bytes = bytes.to_vec();
+        bytes[descent_and_gap].fill(0);
+        builder.add_raw(tag, bytes);
+    }
+    egui::FontData::from_owned(builder.build())
+}
+
+/// Copies a fixture's tables with a character map that exposes only one outline.
+pub(super) fn remap_one_glyph(bytes: &[u8], from: char, to: char) -> Vec<u8> {
+    let font = skrifa::FontRef::new(bytes).expect("the fixture parses");
+    let glyph = font.charmap().map(from).expect("the fixture maps the source glyph");
+    let cmap = Cmap::from_mappings([(to, GlyphId::new(glyph.to_u32()))]).expect("a map with one character");
+    let mut builder = FontBuilder::new();
+    builder.add_table(&cmap).expect("the subset's character map");
+    let fixture = skrifa::raw::FontRef::new(bytes).expect("the fixture's tables");
+    for record in fixture.table_directory().table_records() {
+        let tag = record.tag().to_be_bytes();
+        if &tag != b"cmap" {
+            let data = fixture.table_data(record.tag()).expect("the fixture's table");
+            builder.add_raw(write_fonts::types::Tag::new(&tag), data.as_bytes());
+        }
+    }
+    builder.build()
+}
+
+fn assert_on_demand_subset_fits_row(filename: &str, c: char, script: &'static str) {
+    let path = write(filename, &remap_one_glyph(CJK, '中', c));
+    let files = Files::new(vec![(script, vec![path])]);
+    let mut primary = egui_face("Ubuntu-Light");
+    primary.tweak.scale *= 0.5;
+    let mut frames = Frames::new();
+    UiFonts::new(&I18nScripts)
+        .app_face("ui", primary, &[FontRef::proportional()])
+        .system_fonts(SystemFonts::Off)
+        .on_demand(files)
+        .install(&frames.ctx);
+
+    let text = c.to_string();
+    show(&mut frames, &text);
+    assert!(draws(&frames, c), "the on-demand subset draws its character");
+    let (name, ..) = registered_names(&frames).pop().expect("the subset is registered");
+    let scale = frames.ctx.fonts(|f| f.definitions().font_data[&name].tweak.scale);
+    assert!(scale < 1.0, "the mapped glyph is scaled down to fit the shorter row: {scale}");
+    assert_eq!(row_and_ink(&frames.ctx, &text).0, row_and_ink(&frames.ctx, "H").0, "the subset keeps the Latin row's height");
+}
+
+/// The built-in monospace family and a named family called monospace each get their own fitted fallback.
+#[trial]
+fn a_named_monospace_family_gets_its_own_on_demand_cjk_face() {
+    let path = write("named-family-cjk.otf", CJK);
+    let files = Files::new(vec![("Hani", vec![path])]);
+    let named = FontRef::named("monospace");
+    let mut frames = Frames::new();
+    UiFonts::new(&I18nScripts)
+        .app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional(), named.clone()])
+        .app_face("mono", egui_face("Hack"), &[FontRef::monospace()])
+        .system_fonts(SystemFonts::Off)
+        .on_demand(files)
+        .install(&frames.ctx);
+
+    show(&mut frames, "中");
+    assert!(draws(&frames, '中'), "the loader registered the CJK face");
+    frames.ctx.fonts(|f| {
+        let defs = f.definitions();
+        let builtin = defs.families[&FontFamily::Monospace].last().expect("the built-in fallback");
+        let named = defs.families[&named.family()].last().expect("the named fallback");
+        assert_ne!(builtin, named, "egui can store the two families' fitted copies separately");
+    });
 }
 
 fn registered_names(frames: &Frames) -> Vec<(String, PathBuf, u32)> {
@@ -408,6 +980,281 @@ fn the_deflated_egui_definitions_are_the_defaults_without_inter() {
     }
     assert_eq!(egui.families.len(), defaults.families.len() - 1, "only the semibold family is missing");
     assert!(!egui.families.contains_key(&FontFamily::Name(SEMIBOLD.into())), "no semibold family");
+}
+
+#[trial]
+fn candidates_with_empty_outlines_are_skipped_for_the_next_usable_font() {
+    let ghost = super::synthetic_ttf("GhostArabic", &[('ع', false)], false);
+    assert_eq!(SystemCandidates.covers(&ghost, 'ع'), None, "mapped glyph without contours must not cover");
+    let ghost_path = write("ghost-arabic.ttf", &ghost);
+    let arabic_path = write("usable-arabic.ttf", ARABIC);
+    let files = Files::new(vec![("Arab", vec![ghost_path, arabic_path.clone()])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+
+    show(&mut frames, "ع");
+    assert!(draws(&frames, 'ع'));
+    assert_eq!(registered(&frames), [(arabic_path, 0)]);
+
+    // Collection regional lookup also skips a regional face whose glyph has no outline contours.
+    let ghost_jp = super::synthetic_ttf("Noto Sans CJK JP", &[('日', false)], false);
+    let usable_sc = super::synthetic_ttf("Noto Sans CJK SC", &[('日', true)], false);
+    let ttc = write("ghost-regional.ttc", &collection(&[&ghost_jp, &usable_sc]));
+    let files = Files::new(vec![("Hani", vec![ttc.clone()])]);
+    let mut frames = Frames::new();
+    UiFonts::new(&I18nScripts)
+        .app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional()])
+        .system_fonts(SystemFonts::Off)
+        .ui_language("ja")
+        .on_demand(Arc::clone(&files) as Arc<dyn FontCandidates>)
+        .install(&frames.ctx);
+
+    show(&mut frames, "日");
+    assert_eq!(registered(&frames), [(ttc, 1)], "regional face with empty outline is skipped for the next covering face");
+}
+
+#[trial]
+fn candidates_with_collapsed_outlines_are_skipped_for_the_next_usable_font() {
+    let collapsed = super::synthetic_collapsed_ttf("CollapsedArabic", 'ع');
+    let flat_horiz = super::synthetic_flat_ttf("FlatHorizArabic", 'ع', 500, 0);
+    let flat_vert = super::synthetic_flat_ttf("FlatVertArabic", 'ع', 0, 500);
+    assert_eq!(SystemCandidates.covers(&collapsed, 'ع'), None, "collapsed zero-length contour must not cover");
+    assert_eq!(SystemCandidates.covers(&flat_horiz, 'ع'), None, "zero-height contour must not cover");
+    assert_eq!(SystemCandidates.covers(&flat_vert, 'ع'), None, "zero-width contour must not cover");
+    let diagonal = super::synthetic_flat_ttf("DiagonalArabic", 'ع', 500, 500);
+    assert_eq!(SystemCandidates.covers(&diagonal, 'ع'), None, "a contour that retraces a diagonal has no area and must not cover");
+    let collapsed_path = write("collapsed-arabic.ttf", &collapsed);
+    let flat_horiz_path = write("flat-horiz-arabic.ttf", &flat_horiz);
+    let flat_vert_path = write("flat-vert-arabic.ttf", &flat_vert);
+    let arabic_path = write("usable-after-collapsed.ttf", ARABIC);
+    let files = Files::new(vec![("Arab", vec![collapsed_path, flat_horiz_path, flat_vert_path, arabic_path.clone()])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+
+    show(&mut frames, "ع");
+    assert!(draws(&frames, 'ع'));
+    assert!(renders(&frames, 'ع'));
+    assert_eq!(registered(&frames), [(arabic_path, 0)]);
+}
+
+#[trial]
+fn ideographic_space_requires_cmap_coverage_and_allows_zero_contours() {
+    let no_space = super::synthetic_ttf("NoSpace", &[('日', true)], false);
+    let with_space = super::synthetic_ttf("WithSpace", &[('\u{3000}', false), ('\u{200B}', false), ('\u{2060}', false), ('\u{FEFF}', false)], false);
+    assert_eq!(SystemCandidates.covers(&no_space, '\u{3000}'), None, "whitespace still requires a cmap entry");
+    assert_eq!(SystemCandidates.covers(&with_space, '\u{3000}'), Some(0), "mapped whitespace is allowed with zero contours");
+    for format_char in ['\u{200B}', '\u{2060}', '\u{FEFF}'] {
+        assert_eq!(SystemCandidates.covers(&no_space, format_char), None, "invisible format chars still require a cmap entry");
+        assert_eq!(SystemCandidates.covers(&with_space, format_char), Some(0), "mapped invisible format chars are allowed with zero contours");
+    }
+
+    let no_space_path = write("no-ideographic-space.ttf", &no_space);
+    let with_space_path = write("with-ideographic-space.ttf", &with_space);
+    let files = Files::new(vec![("Hani", vec![no_space_path, with_space_path.clone()])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+
+    show(&mut frames, "\u{3000}");
+    assert_eq!(registered(&frames), [(with_space_path, 0)]);
+
+    // Sample check (as used by fontconfig::fc_match) rejects a font if any sample character is a ghost glyph.
+    let partial_sample = super::synthetic_ttf("PartialSample", &[('图', true), ('层', false)], false);
+    let full_sample = super::synthetic_ttf("FullSample", &[('图', true), ('层', true)], false);
+    assert!(!"图层".chars().all(|c| SystemCandidates.covers(&partial_sample, c).is_some()));
+    assert!("图层".chars().all(|c| SystemCandidates.covers(&full_sample, c).is_some()));
+}
+
+#[trial]
+fn unregistered_sibling_faces_in_a_collection_are_selected_while_preserving_read_budget() {
+    let face0 = super::synthetic_ttf("Sibling0", &[('ب', true)], false);
+    let face1 = super::synthetic_ttf("Sibling1", &[('ع', true)], false);
+    let col = write("siblings.ttc", &collection(&[&face0, &face1]));
+    let third = write("sibling-third.ttf", &super::synthetic_ttf("Sibling2", &[('پ', true)], false));
+    let mut candidates = vec![col.clone()];
+    candidates.extend(non_covering("siblings", MAX_SCRIPT_READS - 3));
+    candidates.push(third.clone());
+    let files = Files::new(vec![("Arab", candidates)]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+
+    show(&mut frames, "ب");
+    assert!(draws(&frames, 'ب'));
+    assert_eq!(registered(&frames), [(col.clone(), 0)]);
+    assert_eq!(files.checks(), 1);
+
+    // A later request for the same script selects the unregistered sibling face (col, 1).
+    show(&mut frames, "ع");
+    assert!(draws(&frames, 'ع'));
+    assert_eq!(registered(&frames), [(col.clone(), 0), (col.clone(), 1)]);
+    assert_eq!(files.checks(), 2);
+
+    // Once all faces of `col` are registered, `col` is skipped without being read, and the read
+    // budget still reaches `third`.
+    show(&mut frames, "پ");
+    assert!(draws(&frames, 'پ'));
+    assert_eq!(registered(&frames), [(col.clone(), 0), (col, 1), (third, 0)]);
+    assert_eq!(files.checks(), MAX_SCRIPT_READS);
+}
+
+#[trial]
+fn rereading_a_partly_registered_collection_uses_up_no_read_budget() {
+    let face0 = super::synthetic_ttf("Partly0", &[('ب', true)], false);
+    let face1 = super::synthetic_ttf("Partly1", &[('ع', true)], false);
+    let col = write("partly.ttc", &collection(&[&face0, &face1]));
+    let last = write("partly-last.ttf", &super::synthetic_ttf("PartlyLast", &[('پ', true)], false));
+    let mut candidates = vec![col.clone()];
+    candidates.extend(non_covering("partly", MAX_SCRIPT_READS - 2));
+    candidates.push(last.clone());
+    let files = Files::new(vec![("Arab", candidates)]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+
+    show(&mut frames, "ب");
+    assert_eq!(registered(&frames), [(col.clone(), 0)]);
+
+    // `col` is read again for its unregistered face, which lacks 'پ'; that read must not take the
+    // place of the last candidate in the bound.
+    show(&mut frames, "پ");
+    assert!(draws(&frames, 'پ'));
+    assert_eq!(registered(&frames), [(col, 0), (last, 0)]);
+}
+
+#[trial]
+fn registered_path_index_pair_is_excluded_even_when_covers_repeats_it() {
+    let face0 = super::synthetic_ttf("Repeat0", &[('ب', true)], false);
+    let face1 = super::synthetic_ttf("Repeat1", &[('日', true)], false);
+    let col = write("repeat.ttc", &collection(&[&face0, &face1]));
+    let fallback = write("repeat-fallback.ttf", &super::synthetic_ttf("RepeatFallback", &[('ع', true)], false));
+    let files = Files::new(vec![("Arab", vec![col.clone(), fallback.clone()])]);
+    files.cover_all.store(true, Ordering::Relaxed);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+
+    // `cover_all` returns face 0 for `col`: `(col, 0)` is registered, which only draws `'ب'`.
+    show(&mut frames, "ب");
+    assert!(draws(&frames, 'ب'));
+    assert_eq!(registered(&frames), [(col.clone(), 0)]);
+
+    // On a later request for `'ع'`, `cover_all` still returns face 0 for `col`; `(col, 0)` is
+    // already registered so it is excluded instead of being registered twice, moving on to `fallback`.
+    show(&mut frames, "ع");
+    assert!(draws(&frames, 'ع'));
+    assert_eq!(registered(&frames), [(col, 0), (fallback, 0)]);
+}
+
+#[trial]
+fn shrunken_collection_still_loads_unregistered_face_below_new_count() {
+    let face0 = super::synthetic_ttf("Shrunk0", &[('ب', true)], false);
+    let face1 = super::synthetic_ttf("Shrunk1", &[('ع', true)], false);
+    let col = write("shrunk.ttc", &collection(&[&face0, &face1]));
+    let other = write("shrunk-other.ttf", &super::synthetic_ttf("ShrunkOther", &[('ب', true)], false));
+    let files = Files::new(vec![("Arab", vec![col.clone(), other.clone()])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+
+    show(&mut frames, "ع");
+    assert!(draws(&frames, 'ع'));
+    assert_eq!(registered(&frames), [(col.clone(), 1)]);
+
+    let shrunk = super::synthetic_ttf("ShrunkSingle", &[('پ', true)], false);
+    std::fs::write(&col, &shrunk).expect("overwrite shrunk collection");
+
+    show(&mut frames, "ب");
+    assert!(draws(&frames, 'ب'));
+    assert_eq!(registered(&frames), [(col.clone(), 1), (other.clone(), 0)]);
+
+    show(&mut frames, "پ");
+    assert!(draws(&frames, 'پ'));
+    assert_eq!(registered(&frames), [(col.clone(), 1), (other, 0), (col, 0)]);
+}
+
+#[trial]
+fn on_demand_coverage_matches_active_renderer_for_bitmap_color_and_outline_glyphs() {
+    let bitmap = super::synthetic_bitmap_ttf("BitmapCJK", '日');
+    let colr = super::synthetic_ttf("ColrCJK", &[('日', false)], true);
+    let colrv1_empty_layers = super::synthetic_colr_v1_ttf("ColrV1EmptyLayers", '日', super::ColrV1Kind::EmptyLayers);
+    let colrv1_empty_glyph = super::synthetic_colr_v1_ttf("ColrV1EmptyGlyph", '日', super::ColrV1Kind::EmptyGlyph);
+    let colrv1_drawable = super::synthetic_colr_v1_ttf("ColrV1Drawable", '日', super::ColrV1Kind::Drawable);
+    let svg_only = super::synthetic_svg_ttf("SvgCJK", '日', b"<svg/>");
+    let ghost = super::synthetic_ttf("GhostCJK", &[('日', false)], false);
+    let expected_color_or_bitmap = cfg!(feature = "color_fonts").then_some(0);
+
+    assert_eq!(SystemCandidates.covers(&bitmap, '日'), expected_color_or_bitmap);
+    assert_eq!(SystemCandidates.covers(&colr, '日'), expected_color_or_bitmap);
+    assert_eq!(SystemCandidates.covers(&colrv1_empty_layers, '日'), None, "empty COLRv1 layer list must not cover");
+    assert_eq!(SystemCandidates.covers(&colrv1_empty_glyph, '日'), None, "COLRv1 referencing empty glyph must not cover");
+    assert_eq!(SystemCandidates.covers(&colrv1_drawable, '日'), expected_color_or_bitmap);
+    assert_eq!(SystemCandidates.covers(&svg_only, '日'), None, "SVG-only glyphs are unsupported by the active renderer");
+    assert_eq!(SystemCandidates.covers(&ghost, '日'), None, "cmap-only ghost glyphs never cover");
+
+    // Collection and regional override respect the active renderer's bitmap support as well.
+    let outline_sc = super::synthetic_ttf("Noto Sans CJK SC", &[('日', true)], false);
+    let bitmap_jp = super::synthetic_bitmap_ttf("Noto Sans CJK JP", '日');
+    let ttc = write("renderer-regional.ttc", &collection(&[&outline_sc, &bitmap_jp]));
+    let files = Files::new(vec![("Hani", vec![ttc.clone()])]);
+    let mut frames = Frames::new();
+    UiFonts::new(&I18nScripts)
+        .app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional()])
+        .system_fonts(SystemFonts::Off)
+        .ui_language("ja")
+        .on_demand(Arc::clone(&files) as Arc<dyn FontCandidates>)
+        .install(&frames.ctx);
+
+    show(&mut frames, "日");
+    let expected_index = u32::from(cfg!(feature = "color_fonts"));
+    assert_eq!(registered(&frames), [(ttc, expected_index)]);
+}
+
+#[trial]
+fn variable_on_demand_candidates_and_regional_faces_are_checked_at_registration_weight() {
+    let collapsing = super::synthetic_variable_wght_ttf("VarCollapse", 'ع', 500, -500);
+    let expanding = super::synthetic_variable_wght_ttf("VarExpand", 'ع', 0, 500);
+    assert_eq!(SystemCandidates.covers(&collapsing, 'ع'), None, "outline collapsed at registration weight must not cover");
+    assert_eq!(SystemCandidates.covers(&expanding, 'ع'), Some(0), "outline drawable at registration weight must cover");
+
+    let collapse_path = write("var-collapse.ttf", &collapsing);
+    let expand_path = write("var-expand.ttf", &expanding);
+    let files = Files::new(vec![("Arab", vec![collapse_path, expand_path.clone()])]);
+    let mut frames = Frames::new();
+    install(&frames, &files);
+
+    show(&mut frames, "ع");
+    assert!(draws(&frames, 'ع'));
+    assert!(renders(&frames, 'ع'));
+    assert_eq!(registered(&frames), [(expand_path, 0)]);
+
+    // Regional lookup skips a regional face that collapses at weight 400.
+    let collapse_jp = super::synthetic_variable_wght_ttf("Noto Sans CJK JP", '日', 500, -500);
+    let usable_sc = super::synthetic_ttf("Noto Sans CJK SC", &[('日', true)], false);
+    let ttc_collapse = write("var-regional-collapse.ttc", &collection(&[&collapse_jp, &usable_sc]));
+    let files = Files::new(vec![("Hani", vec![ttc_collapse.clone()])]);
+    let mut frames = Frames::new();
+    UiFonts::new(&I18nScripts)
+        .app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional()])
+        .system_fonts(SystemFonts::Off)
+        .ui_language("ja")
+        .on_demand(Arc::clone(&files) as Arc<dyn FontCandidates>)
+        .install(&frames.ctx);
+
+    show(&mut frames, "日");
+    assert_eq!(registered(&frames), [(ttc_collapse, 1)], "collapsing regional face at weight 400 falls back to the covering face");
+
+    // Regional lookup selects a regional face that becomes drawable at weight 400.
+    let expand_jp = super::synthetic_variable_wght_ttf("Noto Sans CJK JP", '日', 0, 500);
+    let ttc_expand = write("var-regional-expand.ttc", &collection(&[&usable_sc, &expand_jp]));
+    let files = Files::new(vec![("Hani", vec![ttc_expand.clone()])]);
+    let mut frames = Frames::new();
+    UiFonts::new(&I18nScripts)
+        .app_face("ui", egui_face("Ubuntu-Light"), &[FontRef::proportional()])
+        .system_fonts(SystemFonts::Off)
+        .ui_language("ja")
+        .on_demand(Arc::clone(&files) as Arc<dyn FontCandidates>)
+        .install(&frames.ctx);
+
+    show(&mut frames, "日");
+    assert!(draws(&frames, '日'));
+    assert!(renders(&frames, '日'));
+    assert_eq!(registered(&frames), [(ttc_expand, 1)], "regional face drawable at weight 400 is selected");
 }
 
 /// A kept region still contributes missing glyphs to the on-demand font scan.
