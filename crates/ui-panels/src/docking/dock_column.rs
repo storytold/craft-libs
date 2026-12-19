@@ -719,8 +719,14 @@ impl<P: Value + Debug + Hash + 'static> Component for DockColumn<'_, P> {
             let edge = self.edge_divider(rect, &sizes);
             if self.edge_snap != EdgeSnap::Off {
                 self.snap_edge(cx, rect, &edge);
-            } else if let Some(coord) = divider::pointer(cx, EDGE, 0, &edge).and_then(Drag::coord) {
-                self.move_edge(rect, &edge, coord);
+            } else {
+                // A column whose edge does not snap is not about to close, nor is it when its edge snaps again.
+                if cx.recall::<AboutToClose>().0 {
+                    cx.memory::<AboutToClose>().0 = false;
+                }
+                if let Some(coord) = divider::pointer(cx, EDGE, 0, &edge).and_then(Drag::coord) {
+                    self.move_edge(rect, &edge, coord);
+                }
             }
             if let Some((_, coord)) = divider::keys(cx, EDGE, &[(0, edge)], sizes.step, sizes.jump) {
                 self.move_edge(rect, &edge, coord);

@@ -63,6 +63,8 @@ struct Dock {
     workspace: Rc<RefCell<Arc<Workspace<u32>>>>,
     columns: Reported<(u32, Rect)>,
     sources: Reported<DockSource<u32>>,
+    /// The panel's rights, which a trial can change between passes.
+    specs: Rc<RefCell<Tracked<Rights>>>,
 }
 
 impl Dock {
@@ -72,16 +74,23 @@ impl Dock {
         let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
         let (columns, sources): (Reported<(u32, Rect)>, Reported<DockSource<u32>>) = (Rc::default(), Rc::default());
         let (held, placed, drawn) = (Rc::clone(&workspace), Rc::clone(&columns), Rc::clone(&sources));
-        let specs = Tracked::new(Rights { drag_closes, collapses });
+        let specs = Rc::new(RefCell::new(Tracked::new(Rights { drag_closes, collapses })));
+        let rights = Rc::clone(&specs);
         let mut fixture = Fixture::new(move |ui| {
             let mut workspace = held.borrow().clone();
-            let out = DockArea::new("Edge dock", Bind::bound(&mut workspace), &specs, &mut Bodies, DockConfig::default()).show(ui);
+            let specs = rights.borrow();
+            let out = DockArea::new("Edge dock", Bind::bound(&mut workspace), &*specs, &mut Bodies, DockConfig::default()).show(ui);
             *held.borrow_mut() = workspace;
             *placed.borrow_mut() = out.columns;
             *drawn.borrow_mut() = out.sources;
         });
         fixture.room(Vec2::new(900.0, 500.0)).settle();
-        Dock { fixture, workspace, columns, sources }
+        Dock { fixture, workspace, columns, sources, specs }
+    }
+
+    /// Gives the panel the rights `drag_closes` and `collapses` from the next pass on, as a host that changes them.
+    fn set_rights(&self, drag_closes: bool, collapses: bool) {
+        self.specs.borrow_mut().edit(|rights| *rights = Rights { drag_closes, collapses });
     }
 
     /// The column's rect, while it shows expanded.
@@ -180,6 +189,22 @@ fn a_column_moved_back_out_and_let_go_in_one_pass_stays_open() {
     let back = dock.at_width(LEAST + 40.0);
     dock.fixture.frame(vec![pointer::moved(back), pointer::release(back)]).settle();
     assert!(dock.kept_open(), "let go back out, it stays open: {:?}", dock.column());
+}
+
+/// The host turns the gesture off while the edge is held well past, which takes the hint away, and on again as the
+/// pointer lets go there: the column was no longer about to close, so letting go closes nothing.
+#[trial]
+fn a_column_whose_gesture_went_off_while_held_does_not_close_when_it_comes_back() {
+    let mut dock = Dock::new(true, false);
+    let to = dock.hold_at_width(LEAST - WELL_PAST);
+    dock.fixture.idle(1);
+    assert!(dock.faded(), "held well past, the column is about to close");
+    dock.set_rights(false, false);
+    dock.fixture.idle(1);
+    assert!(!dock.faded(), "with the gesture off, the hint goes");
+    dock.set_rights(true, false);
+    dock.fixture.release_at(to).settle();
+    assert!(dock.open(), "letting go closes nothing the hint did not show");
 }
 
 /// A drag a little past the least width, as one to the narrowest the column goes, never makes it about to close.
