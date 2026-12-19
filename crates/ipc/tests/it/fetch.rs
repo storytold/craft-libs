@@ -2,8 +2,8 @@
 //! parallel connections, and a peer that goes away.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -45,11 +45,35 @@ impl Activate for NoActivate {
 /// hanging: no test passes or fails on how long something took.
 const HANG_GUARD: Duration = Duration::from_secs(20);
 
-/// Poll `check` until it holds, giving up after [`HANG_GUARD`].
+/// Expires once, [`HANG_GUARD`] after it is made. Dropping it ends its thread at once.
+struct Watchdog {
+    _cancel: mpsc::Sender<()>,
+    expired: Arc<AtomicBool>,
+}
+
+impl Watchdog {
+    fn new() -> Self {
+        let (cancel, receiver) = mpsc::channel();
+        let expired = Arc::new(AtomicBool::new(false));
+        let thread_expired = Arc::clone(&expired);
+        std::thread::spawn(move || {
+            if receiver.recv_timeout(HANG_GUARD) == Err(mpsc::RecvTimeoutError::Timeout) {
+                thread_expired.store(true, Ordering::Relaxed);
+            }
+        });
+        Self { _cancel: cancel, expired }
+    }
+
+    fn expired(&self) -> bool {
+        self.expired.load(Ordering::Relaxed)
+    }
+}
+
+/// Poll `check` until it holds, giving up once a [`Watchdog`] expires.
 fn until(what: &str, check: impl Fn() -> bool) {
-    let give_up = Instant::now() + HANG_GUARD;
+    let watchdog = Watchdog::new();
     while !check() {
-        assert!(Instant::now() < give_up, "{what}: never happened");
+        assert!(!watchdog.expired(), "{what}: never happened");
         std::thread::yield_now();
     }
 }
@@ -150,8 +174,22 @@ struct Fake {
     fail_time: Mutex<Option<f64>>,
 }
 
+// Each RGBA word identifies both its frame and its absolute word offset.
+// Reordering, repeating or omitting any 512-byte chunk changes the payload.
+fn large_pixels(frame: u8, len: usize) -> Vec<u8> {
+    let mut pixels = vec![0; len];
+    for (offset, word) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let pixel = ((offset as u32) << 8) | u32::from(frame);
+        *word = pixel.to_le_bytes();
+    }
+    pixels
+}
+
 impl FrameSource for Fake {
-    fn open(&self, _spec: &FrameSpec) -> Result<FrameLayout, LinkError> {
+    fn open(&self, spec: &FrameSpec) -> Result<FrameLayout, LinkError> {
+        if spec.link_id == "large" {
+            return Ok(FrameLayout { w: 1920, h: 1080, stride: 7680, len: 8294400 });
+        }
         Ok(FrameLayout { w: W, h: H, stride: STRIDE, len: u64::from(STRIDE * H) })
     }
 
@@ -167,17 +205,15 @@ impl FrameSource for Fake {
         if *self.fail_time.lock().unwrap() == Some(request.time_s) {
             return Err(LinkError::NotReady("comp is busy".into()));
         }
-        let mut pixels = vec![0u8; (STRIDE * H) as usize];
-        pixels[0] = request.time_s as u8;
-        Ok(RenderedFrame {
-            epoch: self.epoch.load(Ordering::SeqCst).max(request.epoch),
-            w: W,
-            h: H,
-            stride: STRIDE,
-            format: spec.format,
-            render_ms: 1.0,
-            pixels,
-        })
+        let FrameLayout { w, h, stride, len } = self.open(spec)?;
+        let pixels = if spec.link_id == "large" {
+            large_pixels(request.time_s as u8, len as usize)
+        } else {
+            let mut pixels = vec![0u8; len as usize];
+            pixels[0] = request.time_s as u8;
+            pixels
+        };
+        Ok(RenderedFrame { epoch: self.epoch.load(Ordering::SeqCst).max(request.epoch), w, h, stride, format: spec.format, render_ms: 1.0, pixels })
     }
 
     fn close(&self, _spec: &FrameSpec) {}
@@ -343,15 +379,21 @@ fn a_peer_that_goes_away_makes_the_fetcher_down_and_asks_return_at_once() {
     let fetcher = connect(&rig, 2);
     assert!(matches!(fetcher.fetch(key(1), 1.0, 1, WAIT), Fetched::Frame(_)));
     rig.server.take().unwrap().shutdown().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !fetcher.is_down() {
+    let ask = Duration::from_millis(50);
+    let watchdog = Watchdog::new();
+    loop {
         // A miss makes the workers touch the dead socket.
-        let _ = fetcher.fetch(key(100), 100.0, 1, Duration::from_millis(50));
-        assert!(Instant::now() < deadline, "the fetcher never noticed the peer is gone");
+        let _ = fetcher.fetch(key(100), 100.0, 1, ask);
+        if fetcher.is_down() {
+            break;
+        }
+        assert!(!watchdog.expired(), "the fetcher never noticed the peer is gone");
     }
+    drop(watchdog);
     // An ask that waited out its deadline would take the whole of it.
     let t0 = Instant::now();
     assert!(matches!(fetcher.fetch(key(200), 200.0, 1, 2 * HANG_GUARD), Fetched::Down));
+    // time-bound: allow(answering at once instead of after the whole 40 s wait is the subject)
     assert!(t0.elapsed() < HANG_GUARD, "a down fetcher answers without waiting for the deadline: {:?}", t0.elapsed());
     // Frames already in the cache still answer.
     assert!(matches!(fetcher.fetch(key(1), 1.0, 1, WAIT), Fetched::Frame(_)));
@@ -468,4 +510,19 @@ fn a_caller_waiting_on_a_dropped_ask_gets_failed_and_does_not_queue_it_again() {
     assert_eq!(fetcher.stats().skipped, u64::try_from(extra).unwrap());
     // A new ask for the dropped frame is a new ask, not a repeat of the failure.
     assert!(matches!(fetcher.fetch(key(1), 1.0, 1, Duration::ZERO), Fetched::TimedOut));
+}
+
+// A real preview exceeds the Windows named pipe buffer. Check two records so
+// a missing tail or bytes leaking into the next header cannot pass unnoticed.
+#[test]
+fn large_native_frames_arrive_intact_on_one_connection() {
+    let rig = boot();
+    let options = FetchOptions { connections: 1, io_timeout: HANG_GUARD, ..FetchOptions::default() };
+    let fetcher = FrameFetcher::connect(&rig.record, "large", FrameFormat::Rgba8Premul, 1.0, options).unwrap();
+    for frame in [7, 29] {
+        let reply = fetcher.fetch(key(frame), frame as f64, 1, HANG_GUARD);
+        let Fetched::Frame(picture) = reply else { panic!("large frame missing: {reply:?}") };
+        assert_eq!(picture.pixels.len() as u64, fetcher.layout().len);
+        assert!(picture.pixels.as_slice() == large_pixels(frame as u8, picture.pixels.len()).as_slice(), "wrong bytes for frame {frame}");
+    }
 }

@@ -20,6 +20,8 @@ pub use craft_ai_core as ai_core;
 pub use craft_android_res as android_res;
 #[cfg(feature = "anicraft-format")]
 pub use craft_anicraft_format as anicraft_format;
+#[cfg(feature = "asr")]
+pub use craft_asr as asr;
 #[cfg(feature = "assuan")]
 pub use craft_assuan as assuan;
 #[cfg(feature = "atomic")]
@@ -30,6 +32,8 @@ pub use craft_audio as audio;
 pub use craft_audio_dsp as audio_dsp;
 #[cfg(feature = "automation")]
 pub use craft_automation as automation;
+#[cfg(feature = "avid-media-composer")]
+pub use craft_avid_media_composer as avid_media_composer;
 pub use craft_behavior as behavior;
 #[cfg(feature = "ber")]
 pub use craft_ber as ber;
@@ -111,6 +115,8 @@ pub use craft_ease as ease;
 pub use craft_ecproj_format as ecproj_format;
 #[cfg(feature = "elf")]
 pub use craft_elf as elf;
+#[cfg(feature = "embroidery")]
+pub use craft_embroidery as embroidery;
 #[cfg(feature = "eps")]
 pub use craft_eps as eps;
 #[cfg(feature = "epub")]
@@ -135,12 +141,18 @@ pub use craft_figma_rest as figma_rest;
 pub use craft_file_formats as file_formats;
 #[cfg(feature = "file-import")]
 pub use craft_file_import as file_import;
+#[cfg(feature = "fill-blend")]
+pub use craft_fill_blend as fill_blend;
 #[cfg(feature = "flags")]
 pub use craft_flags as flags;
 #[cfg(feature = "flow")]
 pub use craft_flow as flow;
 #[cfg(feature = "font-catalog")]
 pub use craft_font_catalog as font_catalog;
+#[cfg(feature = "font-features")]
+pub use craft_font_features as font_features;
+#[cfg(feature = "font-info")]
+pub use craft_font_info as font_info;
 #[cfg(feature = "font-manager")]
 pub use craft_font_manager as font_manager;
 #[cfg(feature = "font-os-windows")]
@@ -201,6 +213,8 @@ pub use craft_image_codecs as image_codecs;
 pub use craft_imaging as imaging;
 #[cfg(feature = "indd")]
 pub use craft_indd as indd;
+#[cfg(feature = "insv")]
+pub use craft_insv as insv;
 #[cfg(feature = "ipc")]
 pub use craft_ipc as ipc;
 #[cfg(feature = "ipp")]
@@ -229,6 +243,8 @@ pub use craft_latex as latex;
 pub use craft_layers as layers;
 #[cfg(feature = "lottie")]
 pub use craft_lottie as lottie;
+#[cfg(feature = "machine")]
+pub use craft_machine as machine;
 #[cfg(feature = "macho")]
 pub use craft_macho as macho;
 #[cfg(feature = "markdown")]
@@ -237,6 +253,8 @@ pub use craft_markdown as markdown;
 pub use craft_material_graph as material_graph;
 #[cfg(feature = "material-graph-wgpu")]
 pub use craft_material_graph_wgpu as material_graph_wgpu;
+#[cfg(feature = "material-source")]
+pub use craft_material_source as material_source;
 #[cfg(feature = "materialx")]
 pub use craft_materialx as materialx;
 #[cfg(feature = "math")]
@@ -267,8 +285,14 @@ pub use craft_metafile as metafile;
 pub use craft_midi as midi;
 #[cfg(feature = "mime")]
 pub use craft_mime as mime;
+#[cfg(feature = "naming")]
+pub use craft_naming as naming;
+#[cfg(feature = "nest")]
+pub use craft_nest as nest;
 #[cfg(feature = "nightly")]
 pub use craft_nightly as nightly;
+#[cfg(feature = "objects")]
+pub use craft_objects as objects;
 #[cfg(feature = "odf")]
 pub use craft_odf as odf;
 #[cfg(feature = "ods")]
@@ -323,18 +347,24 @@ pub use craft_prc as prc;
 pub use craft_prepress as prepress;
 #[cfg(feature = "press-print")]
 pub use craft_press_print as press_print;
+#[cfg(feature = "preview-policy")]
+pub use craft_preview_policy as preview_policy;
 #[cfg(feature = "print")]
 pub use craft_print as print;
 #[cfg(feature = "proof")]
 pub use craft_proof as proof;
 #[cfg(feature = "proto")]
 pub use craft_proto as proto;
+#[cfg(feature = "prproj")]
+pub use craft_prproj as prproj;
 #[cfg(feature = "ps")]
 pub use craft_ps as ps;
 #[cfg(feature = "psd")]
 pub use craft_psd as psd;
 #[cfg(feature = "pst")]
 pub use craft_pst as pst;
+#[cfg(feature = "publish")]
+pub use craft_publish as publish;
 #[cfg(feature = "quit")]
 pub use craft_quit as quit;
 #[cfg(feature = "raster-codecs")]
@@ -406,6 +436,8 @@ pub use craft_texture as texture;
 #[cfg(feature = "tga")]
 pub use craft_tga as tga;
 pub use craft_theme as theme;
+#[cfg(feature = "theme-automation")]
+pub use craft_theme_automation as theme_automation;
 #[cfg(feature = "theme-editor")]
 pub use craft_theme_editor as theme_editor;
 #[cfg(feature = "theme-store")]

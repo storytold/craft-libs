@@ -654,6 +654,11 @@ pub(crate) fn owner_pass(ctx: &Context, owner: Id) -> Option<u64> {
     pass_state::with::<Registry, _>(ctx, |reg| reg.owners.get(&owner).map(|record| owner_stamp(reg, record).pass))
 }
 
+/// The viewport that last registered `owner`, until eviction.
+pub(crate) fn owner_viewport(ctx: &Context, owner: Id) -> Option<ViewportId> {
+    pass_state::with::<Registry, _>(ctx, |reg| reg.owners.get(&owner).map(|record| owner_stamp(reg, record).viewport))
+}
+
 /// Drops the evicted slots, outside every lock and hook, so a slot's `Drop` may touch the `Context`.
 pub(crate) fn dispose_evicted(ctx: &Context) {
     if QUEUED.load(Ordering::Acquire) == 0 {
@@ -989,6 +994,48 @@ pub trait StageAccess: sealed::Sealed {
     }
 }
 
+type ShownWrite = Box<dyn FnOnce(&Context) + Send>;
+
+#[derive(Default)]
+struct ShownWrites(Vec<ShownWrite>);
+
+impl Stored for ShownWrites {}
+
+pub(crate) fn apply_shown_writes(ctx: &Context, viewport: ViewportId, restarted: bool) {
+    if let Some(ShownWrites(writes)) = PerViewport::<ShownWrites>::with_existing(ctx, viewport, std::mem::take)
+        && !restarted
+        && pass::first_of_frame(ctx)
+    {
+        for write in writes {
+            write(ctx);
+        }
+    }
+}
+
+pub(crate) fn remember_when_shown<T: Slot + PartialEq>(
+    access: &mut impl StageAccess,
+    part: impl Hash + Debug,
+    value: T,
+    on_change: impl FnOnce(&Context) + Send + 'static,
+) {
+    face_guard(access.stage());
+    let id = sub(access.base(), ("mem", part));
+    if access.stage().is_peek() || *access.stage_mut().shown::<T>(id) == value {
+        return;
+    }
+    let stage = access.stage();
+    let owner = stage.owner();
+    let ctx = stage.ctx();
+    crate::runtime::replay::block(ctx);
+    let write = move |ctx: &Context| {
+        let mut stage = MemoryStage::open_after(ctx, id, owner);
+        *stage.shown::<T>(id) = value;
+        stage.write_back();
+        on_change(ctx);
+    };
+    PerViewport::<ShownWrites>::with(ctx, pass::current_viewport(ctx), |writes| writes.0.push(Box::new(write)));
+}
+
 impl<X: StageAccess> Remember for X {
     fn key(&self, part: impl Hash + Debug) -> Id {
         self.key_base().with(part)
@@ -1117,6 +1164,13 @@ impl<T: Clone + Send + Sync + 'static> Facts<T> {
         T: PartialEq + std::fmt::Debug + crate::runtime::Shift,
     {
         crate::runtime::replay::journal(ctx, || fact.clone(), |ctx, fact| Self::register(ctx, fact.clone()));
+        Self::register_unjournaled(ctx, fact);
+    }
+
+    /// Registers a fact whose caller already journals its registration.
+    /// The caller must preserve any condition that decides whether the
+    /// fact is registered when its journal entry replays.
+    pub(crate) fn register_unjournaled(ctx: &Context, fact: T) {
         Self::with_record(ctx, |record| record.this.push(fact));
     }
 
@@ -1195,6 +1249,20 @@ fn one_slot<const TIER: u8, T: Slot, R>(ctx: &Context, owner: Id, id: Id, f: imp
     }
     drop(replaced);
     out
+}
+
+/// Writes `value` as the shown slot of type `T` of the component `component`, from outside that component's pipeline:
+/// the one way a service hands a component a request its own pass reads. The service knows `component` from a
+/// registry the component filled as it showed (a dock's groups); the component reads the slot once with
+/// [`Remember::take`], in this pass when it has not run yet, else in the next, which this asks for. The slot goes with
+/// the component's other shown slots, so a request for a component that never shows again is evicted with it.
+pub fn hand_to<T: Slot>(ctx: &Context, component: Id, value: T) {
+    let mut stage = MemoryStage::new(ctx, component, component, false);
+    // The component did not show here, so the stage stamps no `Seen` for it.
+    stage.touched.get_mut().clear();
+    *stage.shown::<T>(component) = value;
+    stage.write_back();
+    crate::runtime::egui::repaint::request(ctx);
 }
 
 /// Records the slot `key` under `owner`, unless the registry records it there already: a retagging stage writes back

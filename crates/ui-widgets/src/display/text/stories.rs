@@ -2,9 +2,9 @@
 
 use super::{Elide, Shade, Text};
 use crate::contract::{Props as _, Show as _, ShowContainer as _};
-use crate::layout_components::{Grid, Row};
+use crate::layout_components::{Grid, Row, Stack};
 use crate::primitives::Span;
-use crate::style::TypeRole;
+use crate::style::{DataChannel, DataColor, Hue, TypeRole};
 use crate::testing::{Drive, StoryData, StoryOutput, story};
 use craft_behavior::ColumnWidth;
 use craft_theme::variant::Tone;
@@ -126,6 +126,21 @@ fn text_elide_places(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
         .into()
 }
 
+/// Words in a hue: a channel's colour, resolved per theme, and a colour from data.
+#[story(Text, covers = [], drive = Drive::Never)]
+fn text_hued(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Row::new()
+        .show(ui, |ui, _| {
+            Text::new("Red").role(TypeRole::Label).hue(Hue::from(DataChannel::Red)).id_salt("channel").show(ui);
+            Text::new("Label colour")
+                .role(TypeRole::Label)
+                .hue(Hue::from(DataColor::new(egui::Color32::from_rgb(64, 160, 96))))
+                .id_salt("data")
+                .show(ui);
+        })
+        .into()
+}
+
 /// Every content colour: the shades, the tones and the disabled colour. Text on a fill reads the host's ink.
 #[story(Text, covers = [], drive = Drive::Never)]
 fn text_contents(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
@@ -141,6 +156,16 @@ fn text_contents(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
                 Text::new(name).role(TypeRole::Label).tone(tone).id_salt(name).show(ui);
             }
             Text::new("Disabled").role(TypeRole::Label).enabled(false).id_salt("disabled").show(ui);
+        })
+        .into()
+}
+
+#[story(Text, covers = [], drive = Drive::Never)]
+fn text_grow_to(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    Stack::new()
+        .fill()
+        .show(ui, |ui, body| {
+            Text::styled(vec![Span::new("01:24:36").tabular()]).numeric(5076.0).grow_to(TypeRole::Display).show_at(ui, body.rect);
         })
         .into()
 }

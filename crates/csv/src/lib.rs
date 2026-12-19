@@ -299,7 +299,72 @@ fn scan_delimiter(sample: &str, delimiter: u8, quote: char) -> DelimiterScan {
 ///
 /// A record keeps at most `max_fields` fields; the rest are dropped as they are read, so a row
 /// of endless delimiters cannot allocate a string per field.
-pub fn parse_records(text: &str, delim: char, quote: char, max_fields: usize, mut on_record: impl FnMut(Vec<String>) -> bool) {
+pub fn parse_records(text: &str, delim: char, quote: char, max_fields: usize, on_record: impl FnMut(Vec<String>) -> bool) {
+    if max_fields > 0 && delim.is_ascii() && quote.is_ascii() && delim != quote && !matches!(delim, '\r' | '\n') && !matches!(quote, '\r' | '\n') {
+        parse_ascii_records(text, delim as u8, quote as u8, max_fields, on_record);
+    } else {
+        parse_char_records(text, delim, quote, max_fields, on_record);
+    }
+}
+
+fn parse_ascii_records(mut rest: &str, delim: u8, quote: u8, max_fields: usize, mut on_record: impl FnMut(Vec<String>) -> bool) {
+    while !rest.is_empty() {
+        let mut record = Vec::new();
+        loop {
+            let keep = record.len() < max_fields;
+            let mut field = String::new();
+            if rest.as_bytes().first() == Some(&quote) {
+                (field, rest) = quoted_ascii_field(&rest[1..], quote, keep);
+            }
+            // ASCII separators are always UTF-8 boundaries. Text after a closing quote is
+            // part of the same field up to its separator.
+            let end = memchr::memchr3(delim, b'\r', b'\n', rest.as_bytes()).unwrap_or(rest.len());
+            if keep {
+                if field.is_empty() {
+                    field = rest[..end].to_owned();
+                } else {
+                    field.push_str(&rest[..end]);
+                }
+                record.push(field);
+            }
+            rest = &rest[end..];
+            if rest.as_bytes().first() == Some(&delim) {
+                // Continue even at EOF so a trailing delimiter yields an empty field.
+                rest = &rest[1..];
+            } else {
+                rest = rest.strip_prefix("\r\n").or_else(|| rest.strip_prefix(['\r', '\n'])).unwrap_or(rest);
+                break;
+            }
+        }
+        if !on_record(record) {
+            return;
+        }
+    }
+}
+
+/// Reads the spans of an already-open quoted field, leaving any suffix for the record parser.
+fn quoted_ascii_field(mut rest: &str, quote: u8, keep: bool) -> (String, &str) {
+    let mut field = String::new();
+    while let Some(end) = memchr::memchr(quote, rest.as_bytes()) {
+        if keep {
+            field.push_str(&rest[..end]);
+        }
+        rest = &rest[end + 1..];
+        if rest.as_bytes().first() != Some(&quote) {
+            return (field, rest);
+        }
+        if keep {
+            field.push(char::from(quote));
+        }
+        rest = &rest[1..];
+    }
+    if keep {
+        field.push_str(rest);
+    }
+    (field, "")
+}
+
+fn parse_char_records(text: &str, delim: char, quote: char, max_fields: usize, mut on_record: impl FnMut(Vec<String>) -> bool) {
     let mut field = String::new();
     let mut record: Vec<String> = vec![];
     let mut in_q = false;
@@ -675,6 +740,13 @@ mod tests {
         assert_eq!(lens, vec![max, 2]);
         // An unterminated last row is capped the same way.
         assert_eq!(records(&",".repeat(max + extra), ',', '"', 9, max).iter().map(Vec::len).collect::<Vec<_>>(), [max]);
+    }
+
+    #[test]
+    fn span_parser_keeps_quoted_suffixes_and_scans_discarded_multiline_fields() {
+        let text = "é,\"漢\" end,\"skipped\r\n\"\"still\"\"\"\r\nnext,tail,";
+        assert_eq!(records(text, ',', '"', 9, 2), [["é", "漢 end"], ["next", "tail"]]);
+        assert_eq!(records(text, ',', '"', 9, 3), [["é", "漢 end", "skipped\r\n\"still\""], ["next", "tail", ""]]);
     }
 
     #[test]

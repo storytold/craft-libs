@@ -5,14 +5,14 @@ use craft_behavior::Axis;
 use craft_behavior::dock::{Action, Column, DockEdge, Floating, Group, Layout, Node, Permissions, SplitSize, Workspace};
 use craft_ui::contract::{Bind, BodyCx, Role, Show as _, ShowContainer as _, Tracked};
 use craft_ui::display::Text;
-use craft_ui::docking::{DockConfig, DockPanels, GroupDrag, IconicSizes, PanelSpec, PanelSpecs, request_actions};
+use craft_ui::docking::{DockConfig, DockPanels, GroupDrag, IconicSizes, PanelSpec, PanelSpecs, SourceKind, request_actions};
 use craft_ui::layout_components::Stack;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::drag::{self, DropMark};
 use craft_ui::testing::pointer::{moved, press, release, secondary};
 use craft_ui::testing::snapshot::layer_rects;
 use craft_ui::testing::{Fixture, trial};
-use egui::{Modifiers, Pos2, Rect, Ui, Vec2};
+use egui::{Modifiers, Pos2, Rect, Ui, UiBuilder, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -583,6 +583,19 @@ fn a_floating_windows_double_arrow_collapses_its_column_to_icons_and_expands_it(
     assert_eq!(in_window(&bed), 1, "the expanded window shows its group again");
 }
 
+/// A floating window shows its double arrow at the right end of its title row on either half of the area.
+#[trial]
+fn a_floating_windows_double_arrow_is_at_the_right_end_on_both_halves_of_the_area() {
+    // In the end half of the area, then in the start half.
+    for rect in [WINDOW_AT, WINDOW_AT.translate(Vec2::new(-110.0, 0.0))] {
+        let mut layout = with_window(None);
+        layout.floating[0].rect = rect;
+        let bed = bed(layout);
+        let arrow = button_rect(&bed, "Collapse column to icons").expect("the title row shows the double arrow");
+        assert!(arrow.center().x > rect.center().x, "window at {rect:?}: the double arrow is at the right end: {arrow:?}");
+    }
+}
+
 /// The window of `with_window` at `rect` with its column collapsed to icons, and no docked tree under it.
 fn collapsed_at(rect: Rect) -> Layout<usize> {
     let mut window = Floating::single(101, vec![WINDOW], 0, rect);
@@ -665,7 +678,7 @@ fn strip_window_for(bed: &Bed, panel: usize) -> Rect {
 }
 
 /// A point of a collapsed window's title band: the band's start, clear of the side grip (`size.handle.sm` deep) and
-/// of the double arrow at the end the window keeps to.
+/// of the double arrow at the row's end.
 fn strip_band(icon: Rect) -> Pos2 {
     Pos2::new(icon.left() + 10.0, window_title().y)
 }
@@ -922,4 +935,55 @@ fn a_floating_window_clears_the_top_inset_and_follows_it() {
     fixture.settle();
     let back = window_top(&fixture);
     assert!((back - free).abs() < 1.0, "the window goes back up when the notices close: {back}");
+}
+
+/// One workspace shown by two areas that keep their windows in the app window, side by side as a theme editor's two
+/// previews of one app: each shows the window at the same place in its own area, and moving it in one moves the other's
+/// copy alike, never against an edge.
+#[trial]
+fn one_workspace_in_two_areas_shows_its_window_alike_in_each() {
+    const AT: Rect = Rect { min: Pos2::new(40.0, 60.0), max: Pos2::new(240.0, 180.0) };
+    let halves = [Rect::from_min_size(Pos2::ZERO, Vec2::new(450.0, 600.0)), Rect::from_min_size(Pos2::new(450.0, 0.0), Vec2::new(450.0, 600.0))];
+    let layout = Layout::new(Some(Node::tabs(vec![DOCKED], 0)), vec![Floating::single(100, vec![WINDOW], 0, AT)]);
+    let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(layout))));
+    let grips: Rc<RefCell<[Option<Rect>; 2]>> = Rc::default();
+    let (held, seen) = (Rc::clone(&workspace), Rc::clone(&grips));
+    let specs = Tracked::new(FloatingSpecs);
+    let mut fixture = Fixture::new(move |ui| {
+        let mut shown = held.borrow().clone();
+        for (side, (half, label)) in halves.into_iter().zip(["Left dock", "Right dock"]).enumerate() {
+            let config = DockConfig::default().native_windows(false).title_bar_docks(false);
+            let out = ui
+                .scope_builder(UiBuilder::new().max_rect(half), |ui| {
+                    DockArea::new(label, Bind::bound(&mut shown), &specs, &mut Panels, config).show(ui)
+                })
+                .inner;
+            seen.borrow_mut()[side] = out.sources.iter().find(|source| source.kind == SourceKind::WindowGrip(WINDOW)).map(|source| source.rect);
+        }
+        *held.borrow_mut() = shown;
+    });
+    fixture.room(Vec2::new(900.0, 600.0)).settle();
+    let shown = |grips: &Rc<RefCell<[Option<Rect>; 2]>>| grips.borrow().map(|grip| grip.expect("each area shows the window"));
+    let near = |a: Vec2, b: Vec2| (a - b).length() <= SLACK;
+    let alike = |[left, right]: [Rect; 2], when: &str| {
+        assert!(near(right.min - left.min, halves[1].min - halves[0].min), "{when}: the window shows at one place in each area: {left:?}, {right:?}");
+        for (grip, half) in [(left, halves[0]), (right, halves[1])] {
+            assert!(
+                grip.left() > half.left() + SLACK && grip.right() < half.right() - SLACK && grip.top() > half.top() + SLACK,
+                "{when}: the window keeps clear of its area's edges: {grip:?} in {half:?}"
+            );
+        }
+    };
+    let before = shown(&grips);
+    alike(before, "as shown");
+
+    let by = Vec2::new(60.0, 40.0);
+    let from = Pos2::new(before[0].left() + 40.0, before[0].center().y);
+    press_and_move(&mut fixture, from, by);
+    fixture.frame(vec![release(from + by)]).settle();
+    let rect = workspace.borrow().layout().floating.first().expect("the window stays floating").rect;
+    assert!(near(rect.min - AT.min, by), "the layout keeps the move from the area's corner: {rect:?}");
+    let after = shown(&grips);
+    alike(after, "after the move");
+    assert!(near(after[0].min - before[0].min, by) && near(after[1].min - before[1].min, by), "both copies moved alike: {before:?} -> {after:?}");
 }
