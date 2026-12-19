@@ -580,8 +580,9 @@ impl CanvasTool for SelectMaskCanvasTool<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use craft_ui::testing::trial;
 
     /// Whether `at` lies in `shape` (a disc, or a convex polygon in either winding).
     fn covers(shape: &PaintShape, at: Pos2) -> bool {
@@ -602,7 +603,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[trial]
     fn a_fast_stroke_leaves_no_gap_between_distant_samples() {
         // Two pointer samples far apart, as a quick drag gives: every point along the line between them is painted.
         let (a, b, radius) = (Pos2::new(10.0, 20.0), Pos2::new(250.0, 140.0), 6.0);
@@ -617,7 +618,7 @@ mod tests {
         assert!(!shapes.iter().any(|s| covers(s, beside)), "painted beyond the brush");
     }
 
-    #[test]
+    #[trial]
     fn repeated_and_single_samples_paint_a_disc() {
         let at = Pos2::new(5.0, 5.0);
         for points in [vec![at], vec![at, at]] {

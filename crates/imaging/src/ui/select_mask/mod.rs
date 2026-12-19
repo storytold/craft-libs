@@ -45,7 +45,7 @@ pub(crate) mod panel;
 mod session;
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
-mod tools;
+pub(crate) mod tools;
 mod words;
 
 pub use bar::{SelectMaskBar, SelectMaskBarOutput};

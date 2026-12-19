@@ -1,6 +1,6 @@
 //! Select and Mask's tools, their options and the canvas tool.
 
-mod canvas;
+pub(crate) mod canvas;
 
 pub use canvas::{SelectMaskCanvas, SelectMaskCanvasTool};
 
