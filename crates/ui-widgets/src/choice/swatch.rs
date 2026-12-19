@@ -38,6 +38,13 @@ const SPECTRUM_STEPS: usize = 18;
 /// The clear colour: an empty well shows only the checkerboard behind it.
 const CLEAR: Srgba = Srgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
 
+craft_ui::words! {
+    struct SwatchKindWords {
+        global: "choice.swatchGlobal" = "Global";
+        spot: "choice.swatchSpot" = "Spot";
+    }
+}
+
 /// How square colour wells meet their background. Round and hexagonal swatches retain their own shape.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
 #[env(style)]
@@ -351,9 +358,9 @@ impl<E> crate::contract::ItemOutput<E> for SwatchOutput {
 /// option. `toggled` makes it a toggle chip, a toggle button: the filled well with the accent ring when on, the
 /// colour as a ring when off. The accent ring is `selected`, a checked radio or an on chip. `marks` draws the cell
 /// marks (`CellMarks`): a thin edge in the text colour just inside the outline for a cell that stands out from its row,
-/// such as the harmony colour among its variations, and the locked, web-safe, transparent, source and inverted marks;
-/// an inverted well's description says so. `stroke` shows the colour as a ring and `face` replaces the fill with a
-/// host painter; both are drawn on a square or round well. `shape` makes the well round, or a hexagon, a cell of a
+/// such as the harmony colour among its variations, and the locked, web-safe, transparent, source, global, spot and
+/// inverted marks. Global, spot and inverted wells have accessible descriptions. `stroke` shows the colour as a ring
+/// and `face` replaces the fill with a host painter; both are drawn on a square or round well. `shape` makes the well round, or a hexagon, a cell of a
 /// honeycomb. `caption` writes a short text at the top of the well and `bar` draws a channel's colour along its
 /// bottom: an export's channel wells. A lone square well widens to hold a caption wider than it, as at the large text
 /// size.
@@ -528,9 +535,26 @@ pub struct CellMarks {
     pub source: Option<Srgba>,
     /// A corner triangle at the top end corner in the contrasting ink.
     pub inverted: bool,
+    /// A contrasting triangle for a global colour, at the bottom end corner, or at the bottom start corner beside a
+    /// source-colour mark.
+    pub global: bool,
+    /// A global corner with a contrasting dot inside for a spot colour.
+    pub spot: bool,
 }
 
 impl CellMarks {
+    /// Sets the global colour mark.
+    #[must_use]
+    pub fn global(self, on: bool) -> Self {
+        Self { global: on, ..self }
+    }
+
+    /// Sets the spot colour mark, including its corner triangle.
+    #[must_use]
+    pub fn spot(self, on: bool) -> Self {
+        Self { spot: on, ..self }
+    }
+
     /// Sets the inverted mark.
     #[must_use]
     pub fn inverted(self, on: bool) -> Self {
@@ -802,6 +826,26 @@ impl<T: Value + 'static> Component for Swatch<T> {
         } else if self.cell || self.icon.is_some() {
             access.role(Role::LIST_BOX_OPTION);
         }
+        if self.marks.global || self.marks.spot || self.marks.inverted {
+            let kinds = cx.words::<SwatchKindWords>();
+            let words = cx.words::<ChoiceWords>();
+            let mut described = Vec::new();
+            if self.marks.spot {
+                described.push(kinds.spot.as_str());
+            } else if self.marks.global {
+                described.push(kinds.global.as_str());
+            }
+            if self.marks.inverted {
+                described.push(words.inverted.as_str());
+            }
+            let marks = described.join(", ");
+            // This description replaces the host's own on the node, so it starts with the host's words.
+            let host = cx.resolved.description.map(str::trim_end).filter(|host| !host.is_empty());
+            access.description(match host {
+                Some(host) => format!("{}. {marks}", host.strip_suffix('.').unwrap_or(host)),
+                None => marks,
+            });
+        }
         if self.icon.is_some() {
             return;
         }
@@ -825,9 +869,6 @@ impl<T: Value + 'static> Component for Swatch<T> {
                 access.value(cx.words::<ChoiceWords>().swatch_none.as_str());
             }
             SwatchFill::Spectrum | SwatchFill::Image(_) | SwatchFill::Neutral => {}
-        }
-        if self.marks.inverted {
-            access.description(cx.words::<ChoiceWords>().inverted.as_str());
         }
     }
 
@@ -920,7 +961,10 @@ impl Face<'_> {
             } else {
                 Rect::from_min_max(pos2(well.center().x, well.min.y), well.max)
             };
-            painter.checker_with(&Checker::new(), half, CornerRadius::ZERO);
+            match self.shape {
+                SwatchShape::Square | SwatchShape::Bar => painter.checker_with(&Checker::new(), half, CornerRadius::ZERO),
+                SwatchShape::Round | SwatchShape::Hexagon => painter.clipped(half, |painter| self.color_well(painter, well, Some(CLEAR))),
+            }
         }
         painter.with_draw(|draw| {
             self.paint_channel(draw, well);
@@ -938,33 +982,72 @@ impl Face<'_> {
         });
     }
 
+    /// The rect in `well` whose corners the corner marks sit at: the well itself, or for a round or hexagon well the
+    /// rect inscribed in its outline, as the corners of the well's own rect lie outside the shape.
+    fn mark_room(&self, well: Rect) -> Rect {
+        match self.shape {
+            SwatchShape::Square | SwatchShape::Bar => well,
+            SwatchShape::Round => well.shrink(well.width().min(well.height()) / 2.0 * (1.0 - std::f32::consts::FRAC_1_SQRT_2)),
+            // Two thirds of the hexagon's rect: its corners lie on the slanted edges.
+            SwatchShape::Hexagon => Rect::from_center_size(well.center(), well.size() * (2.0 / 3.0)),
+        }
+    }
+
     /// The cell marks that `Draw` paints, with the corner marks at the start-top, end-top and end-bottom corners of the
-    /// flow.
+    /// flow. A global or spot mark moves to the start-bottom corner where the source triangle has the end-bottom one.
     fn paint_marks(&self, draw: &Draw<'_>, well: Rect) {
-        let (marks, rtl, side, style) = (&self.marks, self.rtl, self.style.mark_size, self.style);
+        let (marks, rtl, style) = (&self.marks, self.rtl, self.style);
+        let room = self.mark_room(well);
+        let short = room.width().min(room.height());
+        let kind = marks.global || marks.spot;
+        let every_corner = kind && marks.source.is_some();
+        // A mark of at most half the room leaves the marks at the other corners clear.
+        let side = match self.shape {
+            SwatchShape::Square | SwatchShape::Bar if !every_corner => style.mark_size.min(short),
+            _ => style.mark_size.min(short / 2.0),
+        };
         if marks.edge {
             let inside = self.outline(well.shrink(draw.width(StrokeWidth::Thin)));
             draw.stroke(&inside, StrokeWidth::Thin, style.mark);
         }
         if marks.locked {
-            let x = if rtl { well.max.x - side } else { well.min.x };
-            let square = Rect::from_min_size(pos2(x, well.min.y), Vec2::splat(side));
+            let x = if rtl { room.max.x - side } else { room.min.x };
+            let square = Rect::from_min_size(pos2(x, room.min.y), Vec2::splat(side));
             draw.fill(&PaintShape::Rect(square, CornerRadius::ZERO), style.mark);
         }
         if marks.web_safe {
-            let (c, h) = (well.center(), side / 2.0);
+            let (c, h) = (well.center(), style.mark_size.min(well.width()).min(well.height()) / 2.0);
             let diamond = vec![pos2(c.x, c.y - h), pos2(c.x + h, c.y), pos2(c.x, c.y + h), pos2(c.x - h, c.y)];
             draw.stroke(&PaintShape::Polygon(diamond), StrokeWidth::Thin, style.mark);
         }
         if let Some(color) = marks.source {
-            let (x, step) = if rtl { (well.min.x, side) } else { (well.max.x, -side) };
-            let triangle = vec![pos2(x, well.max.y), pos2(x + step, well.max.y), pos2(x, well.max.y - side)];
+            let (x, step) = if rtl { (room.min.x, side) } else { (room.max.x, -side) };
+            let triangle = vec![pos2(x, room.max.y), pos2(x + step, room.max.y), pos2(x, room.max.y - side)];
             draw.data_fill(&PaintShape::Polygon(triangle), DataColor::new(Color32::from(color)));
+        }
+        if kind {
+            // Keep the mark inside the outline and scale it to small cells as well as palette wells.
+            let inner = well.shrink(draw.width(StrokeWidth::Thin));
+            let side = side.min(inner.width().min(inner.height()) * 0.3);
+            let inner = self.mark_room(inner);
+            if side > 0.0 {
+                let at_left = rtl != marks.source.is_some();
+                let (x, step) = if at_left { (inner.min.x, side) } else { (inner.max.x, -side) };
+                let y = inner.max.y;
+                let triangle = vec![pos2(x, y), pos2(x + step, y), pos2(x, y - side)];
+                let ink = style.contrast_ink(&self.shown_colors());
+                draw.data_fill(&PaintShape::Polygon(triangle), ink);
+                if marks.spot {
+                    let center = pos2(x + step * 0.3, y - side * 0.3);
+                    let dot = style.contrast_ink(&[Some(Srgba::from(ink.0))]);
+                    draw.data_fill(&PaintShape::Circle(center, side * 0.2), dot);
+                }
+            }
         }
         if marks.inverted {
             // The end-top corner: the one the locked square (start-top) and the source triangle (end-bottom) leave free.
-            let (x, step) = if rtl { (well.min.x, side) } else { (well.max.x, -side) };
-            let triangle = vec![pos2(x, well.min.y), pos2(x + step, well.min.y), pos2(x, well.min.y + side)];
+            let (x, step) = if rtl { (room.min.x, side) } else { (room.max.x, -side) };
+            let triangle = vec![pos2(x, room.min.y), pos2(x + step, room.min.y), pos2(x, room.min.y + side)];
             draw.data_fill(&PaintShape::Polygon(triangle), style.contrast_ink(&self.shown_colors()));
         }
     }
