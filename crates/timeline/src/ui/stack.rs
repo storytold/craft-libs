@@ -980,6 +980,16 @@ impl<'a> TrackStack<'a> {
         .label(label)
     }
 
+    /// A fixed-width header has no resize handle or divider inside the track name. Use
+    /// this when the host gives the header a fixed width and cannot apply column edits.
+    #[must_use]
+    pub fn fixed_header(mut self) -> Self {
+        for column in &mut self.items.columns {
+            column.resizable = false;
+        }
+        self
+    }
+
     /// The stack takes the height its rows need, up to the room, instead of all the room: a pane that sits above others.
     #[must_use]
     pub fn sized_to_rows(mut self) -> Self {
@@ -1447,7 +1457,7 @@ impl Component for TrackRow<'_> {
     fn style(cx: &StyleCx<'_>, _: TrackRowStyleKey) -> TrackRowStyle {
         let color = &cx.tokens.color;
         TrackRowStyle {
-            header_fill: cx.color(color.surface.panel),
+            header_fill: cx.color(if cx.env::<TimelineLook>() == TimelineLook::Music { color.surface.lane } else { color.surface.panel }),
             metrics: Metrics::new(),
             name: TextLook::new(NAME_ROLE, Stateful::new(cx.color(color.text.normal))),
             detail: cx.color(color.text.muted),

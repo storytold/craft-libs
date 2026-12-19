@@ -1227,7 +1227,12 @@ impl Component for TimelineView<'_> {
             snap_end: cx.tokens.size.handle.sm,
             tag_pad: cx.tokens.space.gap.tight,
             ghost: cx.tokens.size.drop.ghost,
-            well: cx.color(cx.tokens.color.surface.lane),
+            // A music timeline keeps the brighter lane colour for its track headers.
+            well: cx.color(if cx.env::<TimelineLook>() == TimelineLook::Music {
+                cx.tokens.color.surface.canvas
+            } else {
+                cx.tokens.color.surface.lane
+            }),
             drop_fill: cx.color(cx.tokens.color.accent.soft),
             drop_edge: cx.color(cx.tokens.color.accent.solid),
             end_room: end_room(cx.tokens),
