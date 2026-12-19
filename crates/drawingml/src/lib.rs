@@ -25,6 +25,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod chart;
+pub mod chart3d;
 pub mod color;
 pub mod custgeom;
 pub mod diagram;
