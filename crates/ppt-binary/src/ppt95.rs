@@ -714,7 +714,7 @@ fn convert_within(document: &Rec, app: &dyn Defaults, budget: usize) -> Presenta
         let (index, master_scheme) =
             by_id.get(&s.master_id).copied().unwrap_or((0, masters.first().and_then(|m| m.scheme).unwrap_or(DEFAULT_SCHEME)));
         let Some((kinds, first)) = layouts.get(index) else { continue };
-        let kind: Option<LayoutType> = s.layout.map(layout_kind);
+        let kind: Option<LayoutType> = s.layout.map(|g| layout_kind(g, &[0; 8]));
         let Some(layout) = kind.and_then(|k| kinds.iter().find(|(lk, _)| *lk == k).map(|(_, id)| *id)).or(*first) else { continue };
         // A slide following the master's scheme holds a copy of it; its own is used only when it
         // doesn't follow.
