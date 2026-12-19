@@ -1,0 +1,44 @@
+{
+  "author": "PhotoCraft historical image recovery project with OpenAI Codex assistance",
+  "license": "MIT OR Apache-2.0",
+  "origin": "Original geometric patterns and hand-authored byte streams in generate.py",
+  "specification": "https://wiki.amigaos.net/wiki/ANIM_IFF_CEL_Animations",
+  "revision": "6 June 2013",
+  "width": 16,
+  "height": 6,
+  "planes": 2,
+  "ticks_per_second": 60,
+  "display_ticks": [
+    0,
+    3,
+    9,
+    14
+  ],
+  "outputs": [
+    {
+      "file": "frames.idx",
+      "size": 384,
+      "sha256": "cf6d19c2cb97d614975d89f73e7058877c2b2db1ac148987e60d1809fd0bcacf"
+    },
+    {
+      "file": "palette.anim",
+      "size": 592,
+      "sha256": "d5077235d60f83af74d94ad0126f50010015bb4cc57f3a1e7e9c6dc1232ed4f6"
+    },
+    {
+      "file": "palette.rgb",
+      "size": 1152,
+      "sha256": "33d8f38b8241409b9f4ca7255e70e6ef11731751c86708509e48cc3ec2fbaccb"
+    },
+    {
+      "file": "fixed.anim",
+      "size": 572,
+      "sha256": "5af60540a8630842b9e4e1870e2a24e0789f81f52b0ee9718e3acad57075352a"
+    },
+    {
+      "file": "fixed.rgb",
+      "size": 1152,
+      "sha256": "2f8ecf18902a40702416b6c63515df66571a74f50ec96b74b525ae8de6c50a61"
+    }
+  ]
+}

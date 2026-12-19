@@ -17,6 +17,10 @@ use crate::format::{Format, looks_like_iff};
 use crate::image::{ChannelLayout, Image, SampleType};
 use crate::options::Limits;
 
+pub(crate) mod anim;
+#[cfg(test)]
+mod anim_tests;
+
 const F: Format = Format::Iff;
 
 fn bad(msg: impl std::fmt::Display) -> CodecError {

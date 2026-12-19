@@ -214,6 +214,21 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   interpretations return `Unsupported`/`Malformed`. There is no DICOM writer
   (`ASYMMETRIC_EXCEPTIONS`).
 
+* **Amiga ANIM-5.** With the `iff` feature, call `decode_iff_anim5` directly on a
+  `FORM ANIM` file. It returns full palette indices, RGB palettes, original ANHD
+  intervals and display times in 1/60 s ticks for all encoded frames. The first
+  frame must be an unmasked, indexed 1–8 plane ILBM with a palette, stored or
+  ByteRun1. Later frames use operation 5 with zero flags and interleave 0, 1 or 2.
+  Loop-back frames are preserved. A damaged or unsupported frame fails the sequence.
+  `initial_operation` distinguishes an absent first header from an explicit zero
+  or a method-5 label on a full bitmap. Optional CAMG and DPAN fields are
+  retained, including the declared frame count. Initial paint settings and
+  disabled CRNG/DRNG ranges are skipped. Active cycling is unsupported.
+  `display_tick` adds intervals since the preceding display, starting at zero.
+  For playback, `frame_holds()` instead assigns each interval to its own frame,
+  including the first and last, with a one-tick minimum. Neither interpretation
+  infers a loop. The API leaves still-image detection unchanged and does not write ANIM.
+
 * **Amiga IFF.** `FORM ... ILBM` stores interleaved 1–8 bitplanes;
   `FORM ... PBM ` stores 8-bit chunky palette indices with even-padded rows. Both support
   stored and ByteRun1 compression, a `CMAP` palette (grey ramp when absent, black for missing
