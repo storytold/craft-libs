@@ -19,6 +19,15 @@ The IFF writer creates an ordinary 24-plane bitmap and cannot reproduce the
 DCTV signal. The result is a digital approximation of the displayed picture.
 The adapter, television and capture settings can affect the actual colours.
 
+A single-field picture can open at a height that an ordinary IFF file
+cannot store. The reader removes one control line and repeats each picture
+line twice for display. For example, 32,769 stored lines become 65,536
+rows. The IFF bitmap header allows at most 65,535 rows. Save the full
+image as PNG to keep its dimensions. For an ordinary IFF copy of an
+unedited single-field image, keeping one row from each identical pair
+preserves every distinct line but halves the display height. Interlaced
+pictures use both fields, so do not discard their alternating rows.
+
 ## How the reconstruction works
 
 - Read the existing ILBM rows, either stored or ByteRun1 compressed. Each of
