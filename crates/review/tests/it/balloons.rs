@@ -536,3 +536,67 @@ fn a_double_click_across_a_re_sort_never_edits_another_thread() {
         );
     }
 }
+
+/// Swaps the anchors of the first two threads, so the second thread's card takes the first card's place.
+fn re_sort(shown: &Shown) {
+    let mut threads = shown.threads.borrow_mut();
+    let (first, second) = (threads[0].1, threads[1].1);
+    threads[0].1 = second;
+    threads[1].1 = first;
+}
+
+/// A selection in a card's comment belongs to that comment: when the cards re-sort so that another thread's card takes
+/// its place, Copy copies the selected part of the first comment or nothing, never text of the other.
+#[trial]
+fn copy_after_a_re_sort_never_copies_another_threads_text() {
+    let (first, second) = ("Check the figures in this table", "Use the brand colour here");
+    let threads = vec![(thread(1, first), 100.0), (thread(2, second), 400.0)];
+    let mut shown = Shown::new(threads, CommentsPanelState::default(), BalloonPlace::Column, room(), Direction::Ltr);
+    let body = painted(&shown, first);
+    shown.fixture.drag_at(body.left_center() + vec2(1.0, 0.0), vec2(body.width() / 2.0, 0.0));
+    re_sort(&shown);
+    shown.fixture.settle();
+    assert!(painted(&shown, second).contains(body.left_center() + vec2(1.0, 0.0)), "the second thread's text took the first's place");
+    shown.fixture.frame(vec![egui::Event::Copy]);
+    let copied = shown.fixture.copied().last().cloned().unwrap_or_default();
+    assert!(copied.is_empty() || first.starts_with(&copied), "Copy after the re-sort copied {copied:?}, which the selection in {first:?} never held");
+}
+
+/// A double click whose first click a layer over the card took, before the layer went, opens no editor: only one of
+/// its clicks reached the comment's text.
+#[trial]
+fn a_double_click_whose_first_click_a_layer_took_opens_no_editor() {
+    let text = "Check the figures in this table";
+    let mut shown = Shown::new(vec![(thread(1, text), 100.0)], selecting(1), BalloonPlace::Column, room(), Direction::Ltr);
+    let body = painted(&shown, text);
+    shown.cover.set(Some(body));
+    shown.fixture.settle();
+    shown.fixture.click_at(body.center());
+    assert_eq!(shown.covered_clicks.get(), 1, "the layer over the card took the first click");
+    shown.cover.set(None);
+    shown.fixture.frame(Vec::new());
+    shown.fixture.click_at(body.center()).settle();
+    assert_eq!(shown.covered_clicks.get(), 1, "the second click reached the card");
+    assert_eq!(shown.state.borrow().editing, None, "a double click only one of whose clicks reached the text opens no editor");
+}
+
+/// A double click on the comment's text, which may only select a word, keeps a draft open in an editor: it opens no
+/// editor in that draft's place.
+#[trial]
+fn a_double_click_on_a_cards_text_keeps_an_open_draft() {
+    let (text, reply) = ("Check the figures in this table", "Done in the second draft");
+    let mut comment = thread(1, text);
+    let mut answer = comment.messages[0].clone();
+    answer.text = reply.into();
+    comment.messages.push(answer);
+    let mut state = selecting(1);
+    state.edit(ThreadId(1), 1, "Done in the third draft");
+    let mut shown = Shown::new(vec![(comment, 100.0)], state, BalloonPlace::Column, room(), Direction::Ltr);
+    let at = painted(&shown, text).center();
+    shown.fixture.click_at(at).click_at(at).settle();
+    assert_eq!(
+        shown.state.borrow().editing,
+        Some((ThreadId(1), 1, "Done in the third draft".to_owned())),
+        "the reply's draft stays open in its editor"
+    );
+}

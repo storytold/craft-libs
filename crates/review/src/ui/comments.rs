@@ -864,7 +864,13 @@ pub(super) fn apply(event: CardEvent, state: &mut CommentsPanelState, edits: &mu
         CardEvent::Resolve { thread, resolved } => edits.push(CommentEdit::Resolve { thread, resolved }),
         // Index 0 deletes the whole thread.
         CardEvent::Delete { thread } => delete(state, edits, thread, 0),
-        CardEvent::Edit { thread, index, text } => state.edit(thread, index, text),
+        // A double click on a comment's text may only select a word, so it never drops a draft open in an editor:
+        // the menu's Edit still switches to another message.
+        CardEvent::Edit { thread, index, text } => {
+            if state.editing.is_none() {
+                state.edit(thread, index, text);
+            }
+        }
         CardEvent::EditText(text) => {
             if let Some((_, _, draft)) = state.editing.as_mut() {
                 *draft = text;

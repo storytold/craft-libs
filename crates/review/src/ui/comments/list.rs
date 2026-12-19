@@ -82,7 +82,8 @@ pub(crate) enum CardEvent {
     Resolve { thread: ThreadId, resolved: bool },
     /// The Delete button of a balloon card was pressed: the whole thread goes.
     Delete { thread: ThreadId },
-    /// A double click on the text of message `index` of `thread`, which reads `text`, asks to edit it.
+    /// A double click on the text of message `index` of `thread`, which reads `text`, asks to edit it. It opens the
+    /// editor only while no draft is open.
     Edit { thread: ThreadId, index: usize, text: String },
     /// The inline editor's text changed.
     EditText(String),

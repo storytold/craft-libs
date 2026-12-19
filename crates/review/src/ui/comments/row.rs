@@ -195,11 +195,12 @@ pub(crate) enum CardActions {
 #[derive(Clone, Copy, Default)]
 struct EditShown(Option<usize>);
 
-/// The thread a row showed at each of the last two primary presses on its comment's text, the later one last, or
-/// `None` for a press elsewhere. A row's id is its place in the list, so another thread can take that place between
-/// the presses of a double click; the double click edits only the thread that took both.
+/// Whether each of the last two primary releases ended a click that the comment's text took, the later one last. A
+/// click that a layer over the card or another card took counts as not taken, so a double click edits only when its
+/// text took both clicks. The balloons give each card an id from its thread, so this is the thread's record whatever
+/// place the card has in the list.
 #[derive(Clone, Copy, Default)]
-struct TextPresses([Option<ThreadId>; 2]);
+struct TextClicks([bool; 2]);
 
 /// A card or a heading of the card collection.
 #[derive(craft_ui::contract::Component, craft_ui::contract::Props)]
@@ -252,8 +253,6 @@ pub(crate) struct CommentRow<'r> {
     replies: Vec<(usize, Rect)>,
     /// Each selectable message text's index and its rect on the screen, from the parts step.
     bodies: Vec<(usize, Rect)>,
-    /// Both presses of the double click that ends this pass, if one does, landed on this card's comment.
-    text_pressed: bool,
     events: Vec<CardEvent>,
 }
 
@@ -284,7 +283,6 @@ impl<'r> CommentRow<'r> {
             mores: Vec::new(),
             replies: Vec::new(),
             bodies: Vec::new(),
-            text_pressed: false,
             events: Vec::new(),
         }
         .label(name)
@@ -1063,16 +1061,6 @@ impl Component for CommentRow<'_> {
         let shown = cx.memory::<EditShown>();
         self.focus_edit = editing.is_some() && shown.0 != editing;
         shown.0 = editing;
-        // Each primary press notes the thread whose comment text it landed on, so that a double click whose first
-        // press took another thread, before the list moved this one into its place, opens no editor here.
-        let thread = self.thread.map(|thread| thread.id);
-        let pressed = cx.ctx.input(|input| input.pointer.primary_pressed().then(|| input.pointer.press_origin()).flatten());
-        let presses = cx.memory::<TextPresses>();
-        if let Some(origin) = pressed {
-            let on_text = self.bodies.iter().any(|&(index, rect)| index == 0 && rect.contains(origin));
-            presses.0 = [presses.0[1], thread.filter(|_| on_text)];
-        }
-        self.text_pressed = thread.is_some() && presses.0 == [thread; 2];
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
@@ -1129,20 +1117,27 @@ impl Component for CommentRow<'_> {
 
     /// A click on a message's text, which the text takes for its selection, is the card's click, so it still selects
     /// the card. A double click on the comment's text edits it, as a double click on a card of the panel does, when the
-    /// card can be edited and its thread is open: only a click the text itself took counts, so a press that a layer
-    /// over the card owns opens no editor, and only when both presses landed on this thread's text, so a list that
-    /// moves another thread into the card's place during the double click opens none.
-    fn finish(mut self, cx: Cx<'_, Self>) -> RowOut {
+    /// card can be edited and its thread is open, and only when the text itself took both clicks: a click that a layer
+    /// over the card took, or that landed on another card before the list moved this one under the pointer, leaves the
+    /// double click no editor to open.
+    fn finish(mut self, mut cx: Cx<'_, Self>) -> RowOut {
         let mut response = cx.response.clone();
         if self.bodies.iter().any(|&(index, _)| cx.selection_click(BODY.at(index as u64)).is_some()) {
             response.flags.insert(egui::response::Flags::CLICKED);
         }
+        let took = self.bodies.iter().any(|&(index, _)| index == 0) && cx.selection_click(BODY.at(0)).is_some();
+        let (released, double) =
+            cx.ctx.input(|input| (input.pointer.primary_released(), input.pointer.button_double_clicked(egui::PointerButton::Primary)));
+        let clicks = cx.memory::<TextClicks>();
+        if released || took {
+            clicks.0 = [clicks.0[1], took];
+        }
+        let both = clicks.0 == [true; 2];
         let comment = self.thread.filter(|thread| self.editable && !thread.resolved).and_then(|thread| Some((thread.id, thread.messages.first()?)));
         if let Some((thread, message)) = comment
-            && self.bodies.iter().any(|&(index, _)| index == 0)
-            && self.text_pressed
-            && cx.selection_click(BODY.at(0)).is_some()
-            && cx.ctx.input(|input| input.pointer.button_double_clicked(egui::PointerButton::Primary))
+            && took
+            && both
+            && double
         {
             self.events.push(CardEvent::Edit { thread, index: 0, text: message.text.clone() });
         }

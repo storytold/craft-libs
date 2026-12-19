@@ -4,7 +4,7 @@
 use craft_behavior::{Input, Metrics, Proposal};
 use craft_pages::ui::PlacedPage;
 use craft_ui::contract::{
-    Common, Component, Cx, ItemOutput, Outcome, PaintUi, Pattern, Role, SetPosition, Show as _, clicked, measure_item, show_item,
+    Common, Component, Cx, ItemOutput, Outcome, PaintUi, Pattern, Role, SetPosition, Show as _, clicked, measure_keyed_item, show_keyed_item,
 };
 use craft_ui::primitives::{PaintShape, StrokeWidth};
 use craft_ui::runtime::env::{Env, Label};
@@ -234,7 +234,10 @@ impl<'a> CommentBalloons<'a> {
                     _ => anchor.y,
                 };
                 let (mut row, thread) = card(item, &words, &*state, now, read_only, reply_to_resolved);
-                let height = measure_item(ui, &mut row, SetPosition::new(at).of(count), Proposal::Width(width)).y;
+                // A card's id comes from its thread, so its focus, text selection and memory stay its own while the
+                // cards re-sort, and a card that takes its place gets none of them.
+                let key = thread.map_or(CardKey::Revision(index), |thread| CardKey::Thread(thread.id));
+                let height = measure_keyed_item(ui, &mut row, &key, SetPosition::new(at).of(count), Proposal::Width(width)).y;
                 while let Some(bottom) = placed
                     .iter()
                     .filter(|other| other.left() < x + width && x < other.right() && other.top() < top + height + gap && top < other.bottom() + gap)
@@ -250,15 +253,15 @@ impl<'a> CommentBalloons<'a> {
                 let (edge, attach) =
                     if rtl { (page.rect.left().max(rect.right()), rect.right()) } else { (page.rect.right().min(rect.left()), rect.left()) };
                 leaders.push(Leader { anchor, edge: Pos2::new(edge, anchor.y), card: Pos2::new(attach, anchor.y.clamp(rect.top(), rect.bottom())) });
-                rows.push((row, thread, rect));
+                rows.push((row, thread, key, rect));
             }
             // The leaders go first so the cards, shown after, sit above them for hits.
             let response = Leaders::new(leaders).show_at(ui, room);
             let mut events = Vec::new();
             let mut pressed = Vec::new();
             let mut cards = Vec::new();
-            for (at, (row, thread, rect)) in rows.into_iter().enumerate() {
-                let out = show_item(ui, rect, row, SetPosition::new(at).of(count));
+            for (at, (row, thread, key, rect)) in rows.into_iter().enumerate() {
+                let out = show_keyed_item(ui, rect, row, &key, SetPosition::new(at).of(count));
                 let (placed, hit) = (Outcome::response(&out).rect, clicked(Outcome::response(&out)));
                 events.extend(ItemOutput::<Vec<CardEvent>>::into_event(out).unwrap_or_default());
                 if let Some(thread) = thread {
@@ -283,6 +286,13 @@ impl<'a> CommentBalloons<'a> {
         }
         CommentBalloonsOutput { response, edits, cards }
     }
+}
+
+/// What a card's id comes from: its thread, or for a revision, which has no id, its place in the caller's list.
+#[derive(Clone, Copy, Hash)]
+enum CardKey {
+    Thread(ThreadId),
+    Revision(usize),
 }
 
 /// The card of `item` and, for a comment, its thread. A comment's card is the panel's row with the balloon buttons,
