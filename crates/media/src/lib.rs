@@ -18,6 +18,9 @@
 //!   level, layers, and what the base layer shows as), whichever container carries it.
 //! - `interleave` (no feature): a bounded interleaver that merges live streams' packets into
 //!   the time order muxers take.
+//! - `resumable_export` (native, not wasm): resumable segmented export with an atomic JSON
+//!   checkpoint and one live owner per checkpoint, so an interrupted export resumes at the exact
+//!   segment and presentation time (crash-safe on Unix; best effort after power loss on Windows).
 //! - `timing` (no feature): back-to-back audio packet start positions from coarse container
 //!   timestamps.
 //! - [`Container`] and [`CodecId`] (no feature): the identifiers the codec crates report a file's
@@ -49,6 +52,8 @@ pub mod mpegts;
 pub mod mxf;
 #[cfg(feature = "ogg")]
 pub mod ogg;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod resumable_export;
 pub mod source;
 pub mod timing;
 #[cfg(feature = "vmd")]
