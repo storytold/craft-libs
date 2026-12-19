@@ -406,3 +406,68 @@ pub fn xiph_lace(packets: &[Vec<u8>]) -> Option<Vec<u8>> {
     }
     Some(out)
 }
+
+/// The packets of Xiph lacing, as [`xiph_lace`] lays them out (Ogg, Matroska and MP4 codec
+/// headers): a count less one, the sizes of all but the last packet as runs of 255 ended by a
+/// smaller byte, then the packets. `None` for no data, or when the sizes run past it.
+pub fn xiph_unlace(data: &[u8]) -> Option<Vec<&[u8]>> {
+    let (&count, mut rest) = data.split_first()?;
+    let mut sizes = Vec::with_capacity(usize::from(count));
+    for _ in 0..count {
+        let mut size = 0usize;
+        loop {
+            let (&b, tail) = rest.split_first()?;
+            rest = tail;
+            size = size.checked_add(usize::from(b))?;
+            if b < 255 {
+                break;
+            }
+        }
+        sizes.push(size);
+    }
+    let mut packets = Vec::with_capacity(sizes.len() + 1);
+    for size in sizes {
+        let (packet, tail) = rest.split_at_checked(size)?;
+        packets.push(packet);
+        rest = tail;
+    }
+    packets.push(rest);
+    Some(packets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Unlacing gives back the packets laced, whatever their sizes, around the 255-byte steps of
+    /// the size runs included.
+    #[test]
+    fn xiph_unlace_inverts_xiph_lace() {
+        let sizes = [0, 1, 254, 255, 256, 509, 510, 511, 3000];
+        let packet = |n: usize, tag: u8| (0..n).map(|i| (i as u8).wrapping_mul(7) ^ tag).collect::<Vec<u8>>();
+        let mut cases: Vec<Vec<Vec<u8>>> = sizes.iter().map(|&n| vec![packet(n, 1)]).collect();
+        for &a in &sizes {
+            for &b in &sizes {
+                cases.push(vec![packet(a, 1), packet(b, 2), packet(30, 3)]);
+            }
+        }
+        cases.push((0..256).map(|i| packet(i % 300, i as u8)).collect());
+        for packets in cases {
+            let laced = xiph_lace(&packets).expect("at most 256 packets");
+            assert_eq!(xiph_unlace(&laced), Some(packets.iter().map(Vec::as_slice).collect()));
+        }
+    }
+
+    /// No data, a size run cut short and sizes longer than what follows are not packets.
+    #[test]
+    fn xiph_unlace_refuses_sizes_past_the_data() {
+        let laced = xiph_lace(&[vec![5; 300], vec![6; 4], vec![7; 2]]).expect("three packets");
+        assert_eq!(xiph_unlace(&[]), None);
+        // Cut inside the size runs, then inside the first two packets.
+        for end in (1..4).chain(4..4 + 304) {
+            assert_eq!(xiph_unlace(&laced[..end]), None, "cut at {end}");
+        }
+        // Cut inside the last packet: the last packet is whatever remains.
+        assert_eq!(xiph_unlace(&laced[..4 + 305]).map(|p| p.len()), Some(3));
+    }
+}

@@ -322,7 +322,7 @@ impl TrackDecoder {
             },
             #[cfg(feature = "vorbis-decode")]
             CodecId::Vorbis => {
-                let headers = xiph_unlace(&params.extradata)
+                let headers = craft_media::xiph_unlace(&params.extradata)
                     .filter(|h| h.len() == 3)
                     .ok_or_else(|| AudioError::Malformed("Vorbis track without its three header packets (extradata)".into()))?;
                 let [id, comment, setup] = [&headers[0], &headers[1], &headers[2]];
@@ -1133,35 +1133,6 @@ pub(crate) fn opus_layout(head: &opus::OpusHead) -> ChannelLayout {
 #[cfg(feature = "vorbis-decode")]
 fn vorbis_layout(channels: usize) -> (ChannelLayout, Option<&'static [usize]>) {
     (crate::vorbis::layout(crate::layout::count(channels)), crate::vorbis::wav_order(channels))
-}
-
-/// The packets of Xiph lacing (Ogg and Matroska codec headers): a count less one, the sizes of
-/// all but the last packet as runs of 255 ended by a smaller byte, then the packets. `None` when
-/// the sizes run past the data.
-#[cfg(feature = "vorbis-decode")]
-fn xiph_unlace(data: &[u8]) -> Option<Vec<&[u8]>> {
-    let (&count, mut rest) = data.split_first()?;
-    let mut sizes = Vec::with_capacity(usize::from(count));
-    for _ in 0..count {
-        let mut size = 0usize;
-        loop {
-            let (&b, tail) = rest.split_first()?;
-            rest = tail;
-            size = size.checked_add(usize::from(b))?;
-            if b < 255 {
-                break;
-            }
-        }
-        sizes.push(size);
-    }
-    let mut packets = Vec::with_capacity(sizes.len() + 1);
-    for size in sizes {
-        let (packet, tail) = rest.split_at_checked(size)?;
-        packets.push(packet);
-        rest = tail;
-    }
-    packets.push(rest);
-    Some(packets)
 }
 
 #[cfg(test)]

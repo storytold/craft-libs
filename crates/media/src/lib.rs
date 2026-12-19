@@ -57,7 +57,7 @@ pub mod vmd;
 #[cfg(not(target_arch = "wasm32"))]
 pub use file::{FileReader, MAX_OPEN_FILES};
 
-pub use id::{CodecId, CodecParams, Container, PcmFormat, xiph_lace};
+pub use id::{CodecId, CodecParams, Container, PcmFormat, xiph_lace, xiph_unlace};
 pub use source::{ByteSource, ReadSeekSource};
 
 #[cfg(test)]
