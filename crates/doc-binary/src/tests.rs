@@ -9,6 +9,7 @@ use super::read;
 
 mod drawing;
 mod encrypted;
+mod fkp;
 mod metadata;
 mod paragraph_shading;
 mod section_page_numbers;
