@@ -217,8 +217,8 @@ impl Drafts {
     /// The sessions of the drafts earlier runs left, read through `files`, the newest record of each document. Each
     /// record's key is adopted, so the session's next write replaces it; an older record of the same theme is removed,
     /// and so is a record no session comes from, with a note. A record that cannot be read now stays for the next run.
-    /// A theme file's record kept under the bare theme id that another window of the app has changed or moved since
-    /// this one read the settings item is left to that window.
+    /// A record that another window of the app has changed, moved or removed since this one read the settings item is
+    /// left to that window.
     pub fn restore(&mut self, files: &dyn Files) -> Vec<ThemeSession> {
         let mut restored: Vec<ThemeSession> = Vec::new();
         for left in self.store.leftovers(files) {

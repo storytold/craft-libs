@@ -23,7 +23,7 @@ pub(super) struct Leftover {
 enum Origin {
     #[cfg(not(target_arch = "wasm32"))]
     Recovery(RecoveryEntry),
-    Settings(String),
+    Settings(Held),
 }
 
 /// The record store behind [`Drafts`](super::Drafts).
@@ -67,7 +67,9 @@ impl Backend {
             Backend::Recovery(store) => {
                 let _ = store.discard(doc);
             }
-            Backend::Settings(settings) => settings.discard(doc),
+            Backend::Settings(settings) => {
+                let _ = settings.discard(doc);
+            }
             #[cfg(feature = "testing")]
             Backend::Probe(probe) => probe.discard(doc),
         }
@@ -122,7 +124,7 @@ impl Backend {
                 store.adopt(doc, entry);
                 true
             }
-            (Backend::Settings(settings), Origin::Settings(stored)) => settings.adopt(doc, stored, key),
+            (Backend::Settings(settings), Origin::Settings(left)) => settings.adopt(doc, left, key),
             #[cfg(feature = "testing")]
             (Backend::Probe(_), _) => true,
             #[cfg(not(target_arch = "wasm32"))]
@@ -136,7 +138,7 @@ impl Backend {
         match (self, &left.origin) {
             #[cfg(not(target_arch = "wasm32"))]
             (Backend::Recovery(store), Origin::Recovery(entry)) => store.remove(entry).is_ok(),
-            (Backend::Settings(settings), Origin::Settings(key)) => settings.remove(key),
+            (Backend::Settings(settings), Origin::Settings(left)) => settings.remove(left),
             #[cfg(feature = "testing")]
             (Backend::Probe(_), _) => true,
             #[cfg(not(target_arch = "wasm32"))]
@@ -167,17 +169,29 @@ impl Stored {
     }
 }
 
-impl DraftBox {
-    /// Moves the record under `from` to `to`. A record already under `to`, here or, by `kept`, in the item as another
-    /// window of the app has written it since, is newer, so it stays and the one under `from` is dropped.
-    fn relocate(&mut self, from: &str, to: &str, kept: bool) {
-        if let Some(record) = self.records.remove(from)
-            && !kept
-        {
-            self.records.entry(to.to_owned()).or_insert(record);
-        }
+/// A record of the settings item as this window read, moved or wrote it, and the key it is under.
+#[derive(Clone)]
+struct Held {
+    key: String,
+    stored: Stored,
+}
+
+impl Held {
+    /// Whether `current`, the item as it is kept now, still holds this record: no other window of the app has changed
+    /// or removed it.
+    fn unchanged_in(&self, current: &DraftBox) -> bool {
+        current.records.get(&self.key) == Some(&self.stored)
     }
 
+    /// Whether `current`, the item as it is kept now, holds another record under the key: one another window of the app
+    /// wrote there since. An item with no record under the key has none to keep, and a save over a cleared item writes
+    /// every record this window holds, so this window drops its record in both cases.
+    fn replaced_in(&self, current: &DraftBox) -> bool {
+        current.records.get(&self.key).is_some_and(|now| *now != self.stored)
+    }
+}
+
+impl DraftBox {
     /// The record under `key`, if any.
     fn at(&self, key: &str) -> Option<Stored> {
         self.records.get(key).cloned()
@@ -193,10 +207,21 @@ impl DraftBox {
 /// and its write.
 const ATTEMPTS: usize = 3;
 
-/// The item as it is kept in `dir` of `files` now.
-fn read_item(dir: &Path, files: &Arc<dyn SettingsFiles>) -> DraftBox {
+/// What a change says after [`ATTEMPTS`] reads of the item that another window of the app changed before the write.
+const KEPT_CHANGING: &str = "another window of the app kept changing the theme drafts";
+
+/// The item as it is kept in `dir` of `files` now; an error when it cannot be read or is damaged, which says nothing
+/// about the records it holds.
+fn read_item(dir: &Path, files: &Arc<dyn SettingsFiles>) -> io::Result<DraftBox> {
     let options = OpenOptions::new(Location::Dir(dir.to_path_buf())).files(Arc::clone(files));
-    SettingsStore::<DraftBox>::read(&options).0
+    let (item, report) = SettingsStore::<DraftBox>::read(&options);
+    if let Some(reason) = &report.read_only {
+        return Err(io::Error::other(reason.to_string()));
+    }
+    if report.damaged.is_some() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "the theme drafts are damaged"));
+    }
+    Ok(item)
 }
 
 /// The files the item is kept in, which check the records a change relies on just before the item is written: the
@@ -224,7 +249,8 @@ impl SettingsFiles for Guarded {
 
     fn write(&self, path: &Path, text: &str) -> io::Result<()> {
         let expect = lock(&self.expect).clone();
-        if !expect.is_empty() && !read_item(&self.dir, &self.files).holds_all(&expect) {
+        // An item that cannot be read here fails the write without counting as another window's change.
+        if !expect.is_empty() && !read_item(&self.dir, &self.files)?.holds_all(&expect) {
             self.raced.store(true, Ordering::SeqCst);
             return Err(io::Error::other("another window of the app changed the theme drafts"));
         }
@@ -273,8 +299,8 @@ impl Settings for DraftBox {
 /// for one replaces the earlier run's without the document ids of the two runs having to agree.
 pub(super) struct SettingsBox {
     store: Mutex<SettingsStore<DraftBox>>,
-    /// The key of the record each document of this run wrote or adopted.
-    keys: Mutex<HashMap<u64, String>>,
+    /// The record each document of this run wrote or adopted.
+    keys: Mutex<HashMap<u64, Held>>,
     /// The document whose record each key holds, for the keys this run wrote or adopted; a document's discard or move
     /// leaves the record another document wrote in place. Locked before `keys` and `store`.
     owners: Mutex<HashMap<String, Owner>>,
@@ -316,32 +342,40 @@ impl SettingsBox {
         Ok(SettingsBox { store: Mutex::new(store), keys: Mutex::default(), owners: Mutex::default(), dir, files, guard })
     }
 
-    /// The item as it is kept now, with what another window of the app wrote after this one read it.
-    fn current(&self) -> DraftBox {
+    /// The item as it is kept now, with what another window of the app wrote after this one read it; an error when it
+    /// cannot be read or is damaged.
+    fn current(&self) -> io::Result<DraftBox> {
         read_item(&self.dir, &self.files)
+    }
+
+    /// The item as it is kept now, or, when it cannot be read, as this window last read or wrote it: the check before
+    /// the write still compares it, and a damaged item is replaced by what this window holds.
+    fn current_or_read(&self) -> DraftBox {
+        self.current().unwrap_or_else(|_| lock(&self.store).get().clone())
     }
 
     /// The bare theme id of the theme file key `key` with the file's record under it, as an earlier version kept it,
     /// when no document of this run holds that id; none for a library theme's key, or when the id holds a library
     /// theme's record.
-    fn legacy_here(&self, owners: &HashMap<String, Owner>, key: &str) -> Option<(String, Stored)> {
+    fn legacy_here(&self, owners: &HashMap<String, Owner>, key: &str) -> Option<Held> {
         let (id, _) = key.split_once(':')?;
         if owners.contains_key(id) {
             return None;
         }
-        let here = lock(&self.store).get().records.get(id).cloned().filter(|stored| stored.holds(key))?;
-        Some((id.to_owned(), here))
+        let stored = lock(&self.store).get().at(id).filter(|stored| stored.holds(key))?;
+        Some(Held { key: id.to_owned(), stored })
     }
 
-    /// The id of [`legacy_here`](Self::legacy_here) when `current`, the item as it is kept now, holds the same record
+    /// The id of [`legacy_here`](Self::legacy_here) unless `current`, the item as it is kept now, holds another record
     /// under it.
-    fn legacy(legacy_here: Option<&(String, Stored)>, current: &DraftBox) -> Option<String> {
-        legacy_here.filter(|(id, here)| current.records.get(id) == Some(here)).map(|(id, _)| id.clone())
+    fn legacy(legacy_here: Option<&Held>, current: &DraftBox) -> Option<String> {
+        legacy_here.filter(|here| !here.replaced_in(current)).map(|here| here.key.clone())
     }
 
     /// Replaces the stored value and writes it, when the item as it is kept just before the write still holds the
     /// record `expect` gives under each of its keys, or none where it gives none. A write that is refused or fails
-    /// leaves the stored value as it was.
+    /// leaves the stored value as it was. A save that fails before its write (the backup, for one) does not reach the
+    /// check of the write, so the item is read again then.
     fn change(&self, expect: Vec<(String, Option<Stored>)>, change: impl FnOnce(&mut DraftBox)) -> Result<(), Refused> {
         let mut store = lock(&self.store);
         let before = store.get().clone();
@@ -349,51 +383,53 @@ impl SettingsBox {
         self.guard.raced.store(false, Ordering::SeqCst);
         *lock(&self.guard.expect) = expect;
         let flushed = store.flush();
-        lock(&self.guard.expect).clear();
+        // Empty once the store has moved a damaged item aside, which leaves nothing to compare with.
+        let expect = std::mem::take(&mut *lock(&self.guard.expect));
         flushed.map_err(|error| {
             store.set(before);
-            if self.guard.raced.swap(false, Ordering::SeqCst) { Refused::Raced } else { Refused::Failed(error.to_string()) }
+            let raced = self.guard.raced.swap(false, Ordering::SeqCst) || self.current().is_ok_and(|current| !current.holds_all(&expect));
+            if raced { Refused::Raced } else { Refused::Failed(error.to_string()) }
         })
     }
 
     /// Writes document `doc`'s record under `key`, and removes the record the document wrote or adopted under another
-    /// key while no other document has written there since. A record another document adopted under `key` and has not
-    /// moved to its own key yet moves there in the same write, and a record of the same theme file that an earlier
-    /// version left under the bare theme id, and no document of this run holds, is removed.
+    /// key while no other document, here or in another window of the app, has written there since. A record another
+    /// document adopted under `key` and has not moved to its own key yet moves there in the same write, unless another
+    /// window has changed it or written one there since, and a record of the same theme file that an earlier version
+    /// left under the bare theme id, and no document of this run holds, is removed.
     fn write(&self, doc: u64, key: &str, revision: u64, bytes: &[u8]) -> Result<(), String> {
         let record = String::from_utf8(bytes.to_vec()).map_err(|error| error.to_string())?;
         let mut owners = lock(&self.owners);
         let before = lock(&self.keys).get(&doc).cloned();
-        let moved = before.filter(|old| old != key && owners.get(old).is_none_or(|owner| owner.doc == doc));
-        let displaced = owners.get(key).filter(|owner| owner.doc != doc).and_then(|owner| Some((owner.doc, owner.moves_to.clone()?)));
+        let moved = before.filter(|old| old.key != key && owners.get(&old.key).is_none_or(|owner| owner.doc == doc));
+        let displaced = owners.get(key).filter(|owner| owner.doc != doc).and_then(|owner| {
+            let held = lock(&self.keys).get(&owner.doc).cloned()?;
+            Some((owner.doc, owner.moves_to.clone()?, held))
+        });
         let legacy_here = self.legacy_here(&owners, key);
-        let mut kept = false;
+        let mut moves = false;
         let mut written = false;
         for _ in 0..ATTEMPTS {
-            let current = if legacy_here.is_some() || displaced.is_some() { self.current() } else { DraftBox::default() };
-            let legacy = Self::legacy(legacy_here.as_ref(), &current);
-            kept = displaced.as_ref().is_some_and(|(_, to)| current.records.contains_key(to));
-            // The removal of the older record and the move of the other document's record rest on what the item held
-            // as it was read here.
-            let mut expect = Vec::new();
-            if let Some(id) = &legacy {
-                expect.push((id.clone(), current.at(id)));
-            }
-            if let Some((_, to)) = &displaced {
+            let relies = legacy_here.is_some() || displaced.is_some() || moved.is_some();
+            let current = if relies { self.current_or_read() } else { DraftBox::default() };
+            // The removal of this document's older records and the move of the other document's record rest on what the
+            // item held as it was read here.
+            let old = moved.as_ref().filter(|old| !old.replaced_in(&current)).map(|old| old.key.clone());
+            let removed: Vec<String> = old.into_iter().chain(Self::legacy(legacy_here.as_ref(), &current)).collect();
+            let mut expect: Vec<_> = removed.iter().map(|key| (key.clone(), current.at(key))).collect();
+            moves = false;
+            if let Some((_, to, held)) = &displaced {
+                moves = held.unchanged_in(&current) && !current.records.contains_key(to);
+                expect.push((key.to_owned(), current.at(key)));
                 expect.push((to.clone(), current.at(to)));
             }
             let record = record.clone();
             let changed = self.change(expect, |draft_box| {
-                if let Some(id) = &legacy {
-                    draft_box.records.remove(id);
-                }
-                if let Some((_, to)) = &displaced {
-                    draft_box.relocate(key, to, kept);
+                draft_box.records.retain(|key, _| !removed.contains(key));
+                if let Some((_, to, held)) = displaced.as_ref().filter(|_| moves) {
+                    draft_box.records.insert(to.clone(), held.stored.clone());
                 }
                 draft_box.records.insert(key.to_owned(), Stored { revision, record });
-                if let Some(old) = &moved {
-                    draft_box.records.remove(old);
-                }
             });
             match changed {
                 Ok(()) => {
@@ -405,99 +441,112 @@ impl SettingsBox {
             }
         }
         if !written {
-            return Err("another window of the app kept changing the theme drafts".to_owned());
+            return Err(KEPT_CHANGING.to_owned());
         }
         if let Some(old) = &moved {
-            owners.remove(old);
+            owners.remove(&old.key);
         }
         let mut keys = lock(&self.keys);
-        // The other document's record moved to its own key; when another window had written there, the record there is
-        // that window's, and the other document holds none.
-        if let Some((other, to)) = displaced {
-            if kept {
-                keys.remove(&other);
-            } else {
-                keys.insert(other, to.clone());
+        // The other document's record moved to its own key; when another window had changed it or written there, what the
+        // item holds is that window's, and the other document holds none.
+        if let Some((other, to, held)) = displaced {
+            if moves {
+                keys.insert(other, Held { key: to.clone(), stored: held.stored });
                 owners.insert(to, Owner::of(other));
+            } else {
+                keys.remove(&other);
             }
         }
         owners.insert(key.to_owned(), Owner::of(doc));
-        keys.insert(doc, key.to_owned());
+        // As the save merged it with what another window wrote under the key.
+        if let Some(stored) = lock(&self.store).get().at(key) {
+            keys.insert(doc, Held { key: key.to_owned(), stored });
+        }
         Ok(())
     }
 
-    fn discard(&self, doc: u64) {
+    /// Removes the record document `doc` wrote or adopted, and a theme file's older record under the bare theme id. A
+    /// record another window of the app has written there since stays: it holds that window's newer draft. When the
+    /// removal cannot be written, the document keeps its record, so a later discard removes it.
+    fn discard(&self, doc: u64) -> Result<(), String> {
         let mut owners = lock(&self.owners);
-        let Some(key) = lock(&self.keys).remove(&doc) else { return };
-        if owners.get(&key).is_some_and(|owner| owner.doc != doc) {
-            return;
+        let Some(held) = lock(&self.keys).get(&doc).cloned() else { return Ok(()) };
+        if owners.get(&held.key).is_some_and(|owner| owner.doc != doc) {
+            lock(&self.keys).remove(&doc);
+            return Ok(());
         }
-        owners.remove(&key);
-        let legacy_here = self.legacy_here(&owners, &key);
+        let legacy_here = self.legacy_here(&owners, &held.key);
         for _ in 0..ATTEMPTS {
-            let current = legacy_here.as_ref().map(|_| self.current()).unwrap_or_default();
-            let legacy = Self::legacy(legacy_here.as_ref(), &current);
-            let expect = legacy.iter().map(|id| (id.clone(), current.at(id))).collect();
-            let changed = self.change(expect, |draft_box| {
-                draft_box.records.remove(&key);
-                if let Some(id) = &legacy {
-                    draft_box.records.remove(id);
+            let current = self.current_or_read();
+            let own = (!held.replaced_in(&current)).then(|| held.key.clone());
+            let removed: Vec<String> = own.into_iter().chain(Self::legacy(legacy_here.as_ref(), &current)).collect();
+            let expect = removed.iter().map(|key| (key.clone(), current.at(key))).collect();
+            let changed =
+                if removed.is_empty() { Ok(()) } else { self.change(expect, |draft_box| draft_box.records.retain(|key, _| !removed.contains(key))) };
+            match changed {
+                Ok(()) => {
+                    owners.remove(&held.key);
+                    lock(&self.keys).remove(&doc);
+                    return Ok(());
                 }
-            });
-            if !matches!(changed, Err(Refused::Raced)) {
-                return;
+                Err(Refused::Raced) => {}
+                Err(Refused::Failed(error)) => return Err(error),
             }
         }
+        Err(KEPT_CHANGING.to_owned())
     }
 
-    /// Removes the record under `key` when the item still holds it as this window read it; a record another window of
-    /// the app wrote there since stays. False when the record is still there.
-    fn remove(&self, key: &str) -> bool {
-        let read = lock(&self.store).get().at(key);
-        self.change(vec![(key.to_owned(), read)], |draft_box| {
-            draft_box.records.remove(key);
+    /// Removes the record `left` when the item still holds it as this window read it; a record another window of the
+    /// app wrote there since stays. False when the record is still there.
+    fn remove(&self, left: &Held) -> bool {
+        self.change(vec![(left.key.clone(), Some(left.stored.clone()))], |draft_box| {
+            draft_box.records.remove(&left.key);
         })
         .is_ok()
     }
 
     /// The records, those of theme files (`<id>:<path>`) first: a theme file's record that an earlier version left under
-    /// the bare theme id beside a newer one under the file's key comes after it, and is dropped as its duplicate.
+    /// the bare theme id beside a newer one under the file's key comes after it, and is dropped as its duplicate. A
+    /// record another window of the app has changed or removed since this one read the item is left out: it is that
+    /// window's. An item that cannot be read now does not tell that, so every record is listed as it was read.
     fn leftovers(&self) -> Vec<Leftover> {
+        let current = self.current();
         let store = lock(&self.store);
-        let (files, themes): (Vec<_>, Vec<_>) = store.get().records.iter().partition(|(key, _)| key.contains(':'));
+        let records = store.get().records.iter();
+        let unchanged = records.filter(|(key, stored)| current.as_ref().map_or(true, |current| current.records.get(*key) == Some(*stored)));
+        let (files, themes): (Vec<_>, Vec<_>) = unchanged.partition(|(key, _)| key.contains(':'));
         files
             .into_iter()
             .chain(themes)
-            .map(|(key, stored)| Leftover { origin: Origin::Settings(key.clone()), bytes: Some(stored.record.clone().into_bytes()) })
+            .map(|(key, stored)| Leftover {
+                bytes: Some(stored.record.clone().into_bytes()),
+                origin: Origin::Settings(Held { key: key.clone(), stored: stored.clone() }),
+            })
             .collect()
     }
 
-    /// Adopts the record under `stored` for document `doc`, first moving it to `key` when that differs, so that the
-    /// write of another document under `stored` does not replace it. When the move cannot be written, the record stays
-    /// under `stored`, and the document's next write, or another document's write under `stored`, moves it. False, with
-    /// nothing changed, when another window of the app has changed the record under `stored` or written one under
-    /// `key` since this one read the item.
-    fn adopt(&self, doc: u64, stored: &str, key: &str) -> bool {
+    /// Adopts the record `left` for document `doc`, first moving it to `key` when it is under another, so that the
+    /// write of another document under that key does not replace it. When the move cannot be written, the record stays
+    /// where it is, and the document's next write, or another document's write under that key, moves it. False, with
+    /// nothing changed, when another window of the app has changed or removed the record or written one under `key`
+    /// since this one read `left`.
+    fn adopt(&self, doc: u64, left: &Held, key: &str) -> bool {
         let mut owners = lock(&self.owners);
-        let moved = if stored == key {
-            false
+        let (at, moves_to) = if left.key == key {
+            (key, None)
         } else {
-            let current = self.current();
-            let read = lock(&self.store).get().at(stored);
-            let expect = vec![(stored.to_owned(), read), (key.to_owned(), None)];
-            if !current.holds_all(&expect) {
-                return false;
-            }
-            // Checked once more just before the write: a change another window makes after the read above leaves the
-            // record to that window.
-            match self.change(expect, |draft_box| draft_box.relocate(stored, key, false)) {
-                Ok(()) => true,
+            let expect = vec![(left.key.clone(), Some(left.stored.clone())), (key.to_owned(), None)];
+            let changed = self.change(expect, |draft_box| {
+                draft_box.records.remove(&left.key);
+                draft_box.records.insert(key.to_owned(), left.stored.clone());
+            });
+            match changed {
+                Ok(()) => (key, None),
                 Err(Refused::Raced) => return false,
-                Err(Refused::Failed(_)) => false,
+                Err(Refused::Failed(_)) => (left.key.as_str(), Some(key.to_owned())),
             }
         };
-        let (at, moves_to) = if moved || stored == key { (key, None) } else { (stored, Some(key.to_owned())) };
-        lock(&self.keys).insert(doc, at.to_owned());
+        lock(&self.keys).insert(doc, Held { key: at.to_owned(), stored: left.stored.clone() });
         owners.insert(at.to_owned(), Owner { doc, moves_to });
         true
     }
