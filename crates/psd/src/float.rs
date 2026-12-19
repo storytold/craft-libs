@@ -8,21 +8,29 @@
 //!
 //! Sizes read from a file are untrusted. One image holds at most [`MAX_DECODE_PIXELS`], and a
 //! decode works out everything it will hold at once (the result, the CMYK black plane, the
-//! decoded planes, the mask) and refuses with [`PsdError::LimitExceeded`] before allocating
-//! when that is over its budget ([`DECODE_BUDGET`], or the limit passed to the `_within`
-//! functions). Came from EffectCraft's `effectcraft-psd`.
+//! plane being decoded with what its decoder holds, the mask) and refuses with
+//! [`PsdError::LimitExceeded`] before allocating when that is over its budget
+//! ([`DECODE_BUDGET`], or the limit passed to the `_within` functions). The planes of the merged
+//! image and the channels of a layer are decoded one at a time and their samples go straight
+//! into the result; only a ZIP merged image is inflated whole, because all its planes are one
+//! compressed stream, and that happens before the result is allocated. Came from EffectCraft's
+//! `effectcraft-psd`.
 
+use crate::compression::{Compression, PlaneLayout, PlaneStream, check_rle_expansion, inflate_buffer_len, read_rle_row_counts};
 use crate::error::{PsdError, Result};
 use crate::file::PsdFile;
-use crate::header::{ColorMode, row_bytes};
-use crate::layer::{CHANNEL_TRANSPARENCY, CHANNEL_USER_MASK, LayerMask, LayerRecord, Rect};
+use crate::header::{ColorMode, Version, row_bytes};
+use crate::image_data::ImageData;
+use crate::layer::{CHANNEL_TRANSPARENCY, CHANNEL_USER_MASK, ChannelData, LayerMask, LayerRecord, Rect};
 use crate::smart::{MAX_BAKE_PIXELS, SmartObject, size_for, square_to_quad};
+use std::borrow::Cow;
 
 /// The most pixels one decoded image (the composite, a layer or a mask) may have: 2^28, for
 /// example 16 384 × 16 384, 4 GiB as float RGBA.
 pub const MAX_DECODE_PIXELS: u64 = 1 << 28;
 
-/// What one decode may hold in memory at once: 4 GiB, 1 GiB where pointers are 32 bits wide.
+/// Budget for buffers that depend on the image: 4 GiB, or 1 GiB with 32-bit pointers.
+/// Fixed decoder state, such as the ZIP history window, is outside this budget.
 pub const DECODE_BUDGET: u64 = if cfg!(target_pointer_width = "32") { 1 << 30 } else { 4 << 30 };
 
 /// The bake's rasterising budget, in bounding-box pixels visited over all mesh triangles, as a
@@ -185,8 +193,85 @@ impl Placement {
     }
 }
 
+impl Placement {
+    /// Hands `f(output index, value)` every sample of the channel `raw` (`sw`×`sh`, row-major)
+    /// that lands in the output, so the samples go straight into their place without a plane of
+    /// floats for the whole channel.
+    fn for_each_sample_in(&self, depth: u16, raw: &[u8], mut f: impl FnMut(usize, f32)) {
+        let (ys, oy) = span(self.src.top, self.sh, self.out_rect.top, self.oh);
+        let (xs, ox) = span(self.src.left, self.sw, self.out_rect.left, self.ow);
+        let rowb = row_bytes(self.sw, depth);
+        for y in ys {
+            let Some(row) = raw.get(y * rowb..(y + 1) * rowb) else { break };
+            let base = (y as i64 - oy) as usize * self.ow;
+            for_each_sample(depth, row, self.sw, 1, |x, v| {
+                if xs.contains(&x) {
+                    f(base + (x as i64 - ox) as usize, v);
+                }
+            });
+        }
+    }
+}
+
+/// The decoded bytes of one layer channel (`w`×`h` samples): borrowed from the encoded data when
+/// the channel is uncompressed, decoded otherwise. An uncompressed channel left in the file's
+/// source reads only the bytes of its plane, however many bytes the channel says it holds.
+fn channel_bytes(c: &ChannelData, w: usize, h: usize, depth: u16, version: Version) -> Result<Cow<'_, [u8]>> {
+    if c.compression != Some(Compression::Raw) {
+        return c.decode(w, h, depth, version).map(Cow::Owned);
+    }
+    let total = PlaneLayout { planes: 1, width: w, height: h, depth, version }.decoded_len()?;
+    let short = |have: usize| PsdError::UnexpectedEof { offset: have, needed: total - have };
+    match &c.stored {
+        Some(s) if s.len < total as u64 => Err(short(s.len as usize)),
+        Some(s) => s.read_part(0, total as u64).map(Cow::Owned),
+        None => c.data.get(..total).map(Cow::Borrowed).ok_or_else(|| short(c.data.len())),
+    }
+}
+
+/// The bytes decoding layer channel `c` (`w`×`h` samples) holds besides its decoded bytes
+/// ([`channel_bytes`]): the stored compressed bytes when they are read from the file's source,
+/// and the PackBits row-count table or the ZIP inflater's buffer (or the 32-bit prediction row,
+/// which comes after it).
+fn channel_workspace(c: &ChannelData, w: usize, h: usize, depth: u16) -> u64 {
+    let plane = (row_bytes(w, depth) as u64).saturating_mul(h as u64);
+    let stream = if c.stored.is_some() && !matches!(c.compression, None | Some(Compression::Raw)) { c.encoded_len() } else { 0 };
+    let work = match c.compression {
+        Some(Compression::Rle) => (h as u64).saturating_mul(std::mem::size_of::<usize>() as u64),
+        Some(Compression::Zip) => inflate_buffer_len(plane),
+        Some(Compression::ZipPrediction) => inflate_buffer_len(plane).max(if depth == 32 { row_bytes(w, depth) as u64 } else { 0 }),
+        _ => 0,
+    };
+    stream.saturating_add(work)
+}
+
+/// The slot of the result layer channel `id` goes to (the CMYK black plate goes to the black
+/// plane, slot 0 there), or `None` for a channel the layer's pixels do not use.
+fn channel_slot(id: i16, color_channels: usize, cmyk: bool) -> Option<usize> {
+    match id {
+        CHANNEL_TRANSPARENCY => Some(3),
+        id if id >= 0 && (id as usize) < color_channels.min(3) => Some(id as usize),
+        3 if cmyk => Some(0),
+        _ => None,
+    }
+}
+
 fn size_of(r: Rect) -> Result<(usize, usize)> {
     if r.is_empty() { Ok((0, 0)) } else { r.size() }
+}
+
+/// Open the merged PackBits stream after checking the rows the float composite will read.
+fn merged_rle<'a>(encoded: &'a [u8], layout: PlaneLayout, want: usize) -> Result<PlaneStream<'a>> {
+    let (counts, rest) = read_rle_row_counts(encoded, layout.rows()?, layout.version)?;
+    let mut payload = rest.len();
+    for &count in counts.iter().take(want * layout.height) {
+        if count > payload {
+            return Err(PsdError::UnexpectedEof { offset: payload, needed: count - payload });
+        }
+        check_rle_expansion(count, layout.row_bytes())?;
+        payload -= count;
+    }
+    Ok(PlaneStream::Rle { counts, rest })
 }
 
 impl PsdFile {
@@ -197,8 +282,11 @@ impl PsdFile {
         self.composite_f32_within(DECODE_BUDGET)
     }
 
-    /// [`Self::composite_f32`] holding at most `limit` bytes at once: the result (16 bytes a
-    /// pixel), the CMYK black plane and the decoded planes of every channel.
+    /// [`Self::composite_f32`] with an image-buffer budget of `limit` bytes: the result (16 bytes a
+    /// pixel), the CMYK black plane and the plane being decoded, plus the PackBits row-count
+    /// table and the compressed stream when it is read whole from the file's source
+    /// ([`PsdFile::from_source`]). A ZIP image is inflated whole before the result is allocated:
+    /// its planes, then either the stream and the inflater's buffer or the result and black plane.
     pub fn composite_f32_within(&self, limit: u64) -> Result<FloatImage> {
         let h = &self.header;
         h.validate()?;
@@ -212,13 +300,26 @@ impl PsdFile {
         let plane = h.row_bytes().checked_mul(hh).ok_or(PsdError::LimitExceeded("plane size overflow"))?;
         let cmyk = h.color_mode == ColorMode::Cmyk && want > 3;
         let black_bytes = if cmyk { 4 * n as u64 } else { 0 };
-        within(limit, (16 * n as u64).saturating_add(black_bytes).saturating_add((plane as u64).saturating_mul(nch as u64)))?;
-        let all = self.decode_merged()?;
+        within(limit, self.merged_peak((16 * n as u64).saturating_add(black_bytes), plane as u64))?;
+        // The cap on decoding every plane at once applies before anything big is allocated.
+        let layout = ImageData::layout(h);
+        layout.decoded_len()?;
+        if self.image_data.compression == Compression::Raw {
+            let need = (want * plane) as u64;
+            let have = self.image_data.encoded_len();
+            if have < need {
+                return Err(PsdError::UnexpectedEof { offset: have as usize, needed: (need - have) as usize });
+            }
+        }
+        let encoded_rle = (self.image_data.compression == Compression::Rle).then(|| self.image_data.encoded()).transpose()?;
+        let rle = encoded_rle.as_deref().map(|encoded| merged_rle(encoded, layout, want)).transpose()?;
+        // A ZIP image is one compressed stream of all planes: it is inflated whole here, so the
+        // stream and the inflater's buffer are gone before the result is allocated.
+        let inflated = if self.merged_is_inflated() { Some(self.decode_merged()?) } else { None };
         // Opaque black until a channel says otherwise.
         let mut data = filled(n, [0.0f32, 0.0, 0.0, 1.0])?;
         let mut black = if cmyk { filled(n, 0.0f32)? } else { Vec::new() };
-        for c in 0..want {
-            let Some(raw) = all.get(c * plane..(c + 1) * plane) else { break };
+        self.for_each_merged_plane(want, plane, inflated.as_deref(), rle, |c, raw| {
             let slot = if c < cc.min(3) {
                 c
             } else if c == cc && alpha {
@@ -230,14 +331,14 @@ impl PsdFile {
                         *k = v;
                     }
                 });
-                continue;
+                return;
             };
             for_each_sample(h.depth, raw, w, hh, |i, v| {
                 if let Some(p) = data.get_mut(i) {
                     p[slot] = v;
                 }
             });
-        }
+        })?;
         // The samples are as stored (CMYK inverted, so white is no ink): the matte comes off them
         // the same way in every mode, the CMYK black plate included.
         let unmatte = alpha && matches!(h.color_mode, ColorMode::Rgb | ColorMode::Grayscale | ColorMode::Cmyk);
@@ -258,6 +359,80 @@ impl PsdFile {
         Ok(FloatImage { width: h.width, height: h.height, data })
     }
 
+    /// `true` when the merged image is inflated whole ([`Self::decode_merged`]) instead of read a
+    /// plane at a time: a ZIP image, whose planes are one compressed stream.
+    fn merged_is_inflated(&self) -> bool {
+        !matches!(self.image_data.compression, Compression::Raw | Compression::Rle)
+    }
+
+    /// The most bytes [`Self::composite_f32_within`] holds at once with `result` bytes of result
+    /// and black plane, for planes of `plane` bytes. Uncompressed and PackBits planes are decoded
+    /// one at a time next to the result, PackBits with its row-count table (every plane's rows)
+    /// and the compressed stream when it is read whole from the source. A ZIP image is inflated
+    /// whole before the result exists: its planes, next to either the stream (when read from the
+    /// source) and the inflater's buffer (or the 32-bit prediction row), or the result.
+    fn merged_peak(&self, result: u64, plane: u64) -> u64 {
+        let d = &self.image_data;
+        let h = &self.header;
+        let stream = if d.stored.is_some() && d.compression != Compression::Raw { d.encoded_len() } else { 0 };
+        match d.compression {
+            Compression::Zip | Compression::ZipPrediction => {
+                let all = plane.saturating_mul(u64::from(h.channels));
+                let row = if d.compression == Compression::ZipPrediction && h.depth == 32 { h.row_bytes() as u64 } else { 0 };
+                all.saturating_add(result.max(stream.saturating_add(inflate_buffer_len(all).max(row))))
+            }
+            Compression::Rle => {
+                let rows = u64::from(h.channels).saturating_mul(u64::from(h.height));
+                let counts = rows.saturating_mul(std::mem::size_of::<usize>() as u64);
+                result.saturating_add(plane).saturating_add(counts).saturating_add(stream)
+            }
+            _ => result.saturating_add(plane).saturating_add(stream),
+        }
+    }
+
+    /// Hands `f(c, bytes)` the bytes of plane `c` of the merged image for each of the first
+    /// `want` planes, in order. `inflated` is the whole decoded image when
+    /// [`Self::merged_is_inflated`] (a ZIP image, one compressed stream of all planes). An
+    /// uncompressed image lends its planes from the encoded data in memory, or reads them from
+    /// the source one at a time when it was left there, and a PackBits image unpacks one plane at
+    /// a time into one reused buffer, so at most one plane is decoded at once.
+    fn for_each_merged_plane(
+        &self,
+        want: usize,
+        plane: usize,
+        inflated: Option<&[u8]>,
+        rle: Option<PlaneStream<'_>>,
+        mut f: impl FnMut(usize, &[u8]),
+    ) -> Result<()> {
+        if let Some(all) = inflated {
+            for c in 0..want {
+                let Some(raw) = all.get(c * plane..(c + 1) * plane) else { break };
+                f(c, raw);
+            }
+            return Ok(());
+        }
+        if let Some(mut stream) = rle {
+            let mut unpacked = Vec::new();
+            unpacked.try_reserve_exact(plane).map_err(|_| PsdError::OutOfMemory("not enough memory for the decoded channel data"))?;
+            for c in 0..want {
+                unpacked.clear();
+                stream.next_rle_plane_into(c, self.header.row_bytes(), self.header.height as usize, false, &mut unpacked)?;
+                f(c, &unpacked);
+            }
+        } else if let Some(s) = &self.image_data.stored {
+            for c in 0..want {
+                let at = (c * plane) as u64;
+                f(c, s.read_part(at, plane as u64)?.as_slice());
+            }
+        } else {
+            let mut stream = PlaneStream::Raw { rest: &self.image_data.data };
+            for c in 0..want {
+                f(c, stream.next_raw_plane(plane)?);
+            }
+        }
+        Ok(())
+    }
+
     /// One layer's pixels with its raster mask applied to alpha. A solid colour fill layer
     /// without pixels is filled over the canvas (or over its mask's rectangle when the mask
     /// hides everything outside it). `canvas`: document-sized with the layer in place;
@@ -266,9 +441,11 @@ impl PsdFile {
         self.layer_f32_within(index, canvas, DECODE_BUDGET)
     }
 
-    /// [`Self::layer_f32`] holding at most `limit` bytes at once: the result (16 bytes a pixel),
-    /// then either the channel being decoded (its bytes and its samples as floats) with the CMYK
-    /// black plane, or the mask.
+    /// [`Self::layer_f32`] with an image-buffer budget of `limit` bytes: the result (16 bytes a pixel),
+    /// then either the CMYK black plane with the bytes of the channel being decoded and what its
+    /// decoder holds (the PackBits row-count table or the ZIP inflater's buffer, and the stored
+    /// compressed bytes when they are read from the file's source), or the mask with what its
+    /// decoder holds or its row of floats.
     pub fn layer_f32_within(&self, index: usize, canvas: bool, limit: u64) -> Result<FloatImage> {
         let l = self.layers().get(index).ok_or_else(|| PsdError::invalid(format!("no layer {index}")))?;
         let h = &self.header;
@@ -293,13 +470,19 @@ impl PsdFile {
         // The peak: the result, then either the CMYK black plane with the channel being decoded,
         // or the mask. Checked before anything is allocated.
         let plane = |w: usize, hh: usize| (row_bytes(w, h.depth) as u64).saturating_mul(hh as u64);
+        let cc = ToRgb::of(self).color_channels();
         let pixels_peak = if has_pixels {
-            plane(sw, sh).saturating_add(4 * (sw as u64) * (sh as u64)).saturating_add(if cmyk { 4 * n as u64 } else { 0 })
+            let used = l.channels.iter().filter(|c| channel_slot(c.id, cc, cmyk).is_some());
+            let work = used.map(|c| channel_workspace(c, sw, sh, h.depth)).max().unwrap_or(0);
+            plane(sw, sh).saturating_add(work).saturating_add(if cmyk { 4 * n as u64 } else { 0 })
         } else {
             0
         };
-        let mask_peak = match mask {
-            Some(m) if l.channel(CHANNEL_USER_MASK).is_some() => size_of(m.rect).map(|(mw, mh)| plane(mw, mh))?,
+        // The mask's decoder is done before its row of floats (4 bytes a sample) is allocated.
+        let mask_peak = match (mask, l.channel(CHANNEL_USER_MASK)) {
+            (Some(m), Some(c)) => {
+                size_of(m.rect).map(|(mw, mh)| plane(mw, mh).saturating_add(channel_workspace(c, mw, mh, h.depth).max(4 * mw as u64)))?
+            }
             _ => 0,
         };
         within(limit, (16 * n as u64).saturating_add(pixels_peak.max(mask_peak)))?;
@@ -335,33 +518,24 @@ impl PsdFile {
             for c in &l.channels {
                 // The fourth CMYK channel is the black plate, not a slot of the result.
                 let to_black = cmyk && c.id == 3;
-                let slot = match c.id {
-                    CHANNEL_TRANSPARENCY => 3,
-                    id if id >= 0 && (id as usize) < cc.min(3) => id as usize,
-                    _ if to_black => 0,
-                    _ => continue,
-                };
-                let raw = c.decode(place.sw, place.sh, h.depth, h.version)?;
+                let Some(slot) = channel_slot(c.id, cc, cmyk) else { continue };
+                let raw = channel_bytes(c, place.sw, place.sh, h.depth, h.version)?;
                 if to_black && black.is_empty() {
                     black = filled(out.len(), 0.0f32)?;
                 }
-                let mut plane = filled(place.sw * place.sh, 0.0f32)?;
-                for_each_sample(h.depth, &raw, place.sw, place.sh, |i, v| {
-                    if let Some(o) = plane.get_mut(i) {
-                        *o = v;
-                    }
-                });
-                drop(raw);
-                place.for_each(|d, s| {
-                    let Some(&v) = plane.get(s) else { return };
-                    if to_black {
+                if to_black {
+                    place.for_each_sample_in(h.depth, &raw, |d, v| {
                         if let Some(k) = black.get_mut(d) {
                             *k = v;
                         }
-                    } else if let Some(p) = out.get_mut(d) {
-                        p[slot] = v;
-                    }
-                });
+                    });
+                } else {
+                    place.for_each_sample_in(h.depth, &raw, |d, v| {
+                        if let Some(p) = out.get_mut(d) {
+                            p[slot] = v;
+                        }
+                    });
+                }
             }
         }
         place.for_each(|d, _| {
@@ -392,7 +566,7 @@ impl PsdFile {
         let mask = match l.channel(CHANNEL_USER_MASK) {
             Some(c) if mw > 0 && mh > 0 => {
                 pixel_count(mw, mh)?;
-                c.decode(mw, mh, h.depth, h.version)?
+                channel_bytes(c, mw, mh, h.depth, h.version)?
             }
             _ => {
                 scale(out, outside);
@@ -580,6 +754,9 @@ fn fill_triangle(
 }
 
 #[cfg(test)]
+mod reference_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::builder::{LayerSpec, MaskSpec, PixelData, PsdBuilder};
@@ -745,14 +922,17 @@ mod tests {
         b.push_layer(LayerSpec::new("l", 0, 0, 64, 64, PixelData::Rgba8(vec![9; 64 * 64 * 4])));
         let file = reopen(&b);
         let n = 64 * 64u64;
-        // The composite: the result, plus the decoded planes of every channel.
-        let peak = 16 * n + u64::from(file.header.channels) * n;
+        let count = std::mem::size_of::<usize>() as u64;
+        // The composite: the result, plus one plane and the row counts of every plane (the
+        // builder writes PackBits).
+        let peak = 16 * n + n + u64::from(file.header.channels) * 64 * count;
         assert!(file.composite_f32_within(peak).is_ok());
         assert!(matches!(file.composite_f32_within(peak - 1), Err(PsdError::LimitExceeded(_))));
-        // The layer: the result, plus one channel's bytes and its samples as floats.
-        assert!(file.layer_f32_within(0, true, 16 * n + 5 * n).is_ok());
-        assert!(matches!(file.layer_f32_within(0, true, 16 * n + 5 * n - 1), Err(PsdError::LimitExceeded(_))));
-        assert_eq!(file.layer_f32_within(0, true, 16 * n + 5 * n).unwrap(), file.layer_f32(0, true).unwrap());
+        // The layer: the result, plus one channel's bytes and its row counts.
+        let peak = 16 * n + n + 64 * count;
+        assert!(file.layer_f32_within(0, true, peak).is_ok());
+        assert!(matches!(file.layer_f32_within(0, true, peak - 1), Err(PsdError::LimitExceeded(_))));
+        assert_eq!(file.layer_f32_within(0, true, peak).unwrap(), file.layer_f32(0, true).unwrap());
     }
 
     fn so(quad: [[f64; 2]; 4], warp: Option<crate::smart::Warp>) -> SmartObject {
