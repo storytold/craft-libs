@@ -252,6 +252,13 @@ impl<'b> BodyHooks<'b> {
         self.given.1 && self.fixed_height && unwrapped_row(props) && !scroll_of(props).is_some_and(|scroll| scroll.vertical_on())
     }
 
+    /// Whether the container's body is a [`TopRow`](crate::layout::BodyLayout::TopRow) given a fixed height: its line
+    /// is as high as that height, so a child that fills its line (a bar) fills it, while every child keeps its place
+    /// at the top.
+    pub(super) fn tops_line(&self, props: &ContainerProps) -> bool {
+        self.given.1 && self.fixed_height && matches!(props.layout, crate::layout::BodyLayout::TopRow)
+    }
+
     /// The edges the container's padding tier applies to: `ContainerProps::pad_edges`, or the start and end edges where
     /// the container centres its line in its height.
     pub(super) fn pad_edges(&self, props: &ContainerProps) -> PadEdges {

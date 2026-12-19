@@ -29,7 +29,8 @@ pub enum BodyLayout {
         /// Where the block of children sits along the row.
         align: RowAlign,
     },
-    /// Children side by side from the reading start, each at the top of the row.
+    /// Children side by side from the reading start, each at the top of the row. Given a fixed height, the row's line
+    /// is that height: a child that fills its line (a bar) is as high as the row.
     TopRow,
     /// Children row-major over `columns`: a child in flow takes the next cell.
     #[non_exhaustive]
@@ -3022,6 +3023,11 @@ fn run_start_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, top: bool, mut body: imp
     let RowIn { id, shared, sizing, rtl, .. } = *at;
     let room = ui.available_rect_before_wrap();
     let line = (!top).then(|| on_line(id, row_line(&ctx, sizing, id, shared), shared));
+    // A top row given its height (`shared`) offers it as a settled line that places no child: a child that fills its
+    // line (a bar) is as high as the row, with its padding at the start and end only, as in a docked pane, and every
+    // child still stands at the top, so a taller child does not move the others.
+    let top_line =
+        shared.filter(|_| top).map(|band| RowLine { body: id, centre: Some(band / 2.0), height: Some(band), settled: true, places: false });
     let track_row = !sizing && layout_memory::measured(&ctx, sub(id, "row_deps")).is_none();
     if track_row {
         pass_state::with::<RowLines, _>(&ctx, |rows| rows.0.insert(id, LineTook::default()));
@@ -3030,7 +3036,7 @@ fn run_start_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, top: bool, mut body: imp
     let inner = run_sharing(ui, env, id, Axis::X, child::row_layout(rtl, false), |ui, sweep| {
         let row = sweep.derive_local(|scoped| {
             scoped.row_room = Some(room.width());
-            scoped.row_line = line;
+            scoped.row_line = line.or(top_line);
             if line.is_some() {
                 scoped.first_line = None;
             }

@@ -2006,8 +2006,16 @@ impl BodyHooks<'_> {
         let beside =
             if real { self.measured_sizes() } else { RegionSizes { header: self.header_size, footer: self.measured_footer, end: self.end_size } };
         let line = shared_line(props, beside);
-        // A row given its height sets its line at the middle of its band: the line is as high as the band.
-        plan.line = if self.centres_line(props) { Some(line.unwrap_or(0.0).max(plan.regions.body.height())) } else { line };
+        // A row given its height sets its line at the middle of its band: the line is as high as the band. A top row
+        // given its height offers its children a line as high as the band.
+        let band = plan.regions.body.height();
+        plan.line = if self.centres_line(props) {
+            Some(line.unwrap_or(0.0).max(band))
+        } else if self.tops_line(props) {
+            Some(band)
+        } else {
+            line
+        };
         plan.body_rect = plan.regions.body;
         if let Some(side) = props.label.as_ref() {
             let resolved = plan.resolved;

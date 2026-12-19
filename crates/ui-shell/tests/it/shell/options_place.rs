@@ -3,6 +3,7 @@
 
 use craft_i18n::Direction;
 use craft_ui::bars::{Bar, BarKind};
+use craft_ui::buttons::Button;
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
 use craft_ui::layout_components::Row;
@@ -17,6 +18,8 @@ use egui::{Event, Key, Modifiers, Pos2, Rect, pos2, vec2};
 struct Seen {
     grip: Rect,
     content: Rect,
+    /// The bar's push button, when it shows one.
+    control: Rect,
     body: Rect,
     options: Option<Rect>,
     clip: Rect,
@@ -31,6 +34,8 @@ struct Window {
     fixed_float: bool,
     wide_content: bool,
     padded_bar: bool,
+    /// Whether the bar shows a push button after its text.
+    control: bool,
     scale: f32,
 }
 
@@ -43,20 +48,23 @@ impl Window {
             fixed_float: false,
             wide_content: false,
             padded_bar: false,
+            control: false,
             scale: 1.0,
         }
     }
 
     fn pass(&mut self, events: Vec<Event>) -> Seen {
-        let Window { frames, place, bottom_dock, fixed_float, wide_content, padded_bar, scale } = self;
+        let Window { frames, place, bottom_dock, fixed_float, wide_content, padded_bar, control, scale } = self;
         let bottom_dock = *bottom_dock;
-        let mut seen = Seen { grip: Rect::NOTHING, content: Rect::NOTHING, body: Rect::NOTHING, options: None, clip: Rect::NOTHING };
+        let mut seen =
+            Seen { grip: Rect::NOTHING, content: Rect::NOTHING, control: Rect::NOTHING, body: Rect::NOTHING, options: None, clip: Rect::NOTHING };
         frames.frame(events, |ui| {
             if *scale != 1.0 {
                 ui.ctx().set_transform_layer(ui.layer_id(), TSTransform::from_scaling(*scale));
             }
             let mut grip = Rect::NOTHING;
             let mut content = Rect::NOTHING;
+            let mut button = Rect::NOTHING;
             let mut clip = Rect::NOTHING;
             let shell = AppShell::new(WindowKey::main());
             let shell = if *fixed_float { shell.fixed_floating_options_bar(160, 7, 18) } else { shell };
@@ -76,6 +84,9 @@ impl Window {
                                 "Options".into()
                             };
                             content = Text::new(contents).show(ui).rect;
+                            if *control {
+                                button = Button::new("Mode").show(ui).rect;
+                            }
                         };
                         if *padded_bar {
                             Bar::new("Options", BarKind::Options).show(ui, |ui, _| {
@@ -89,7 +100,7 @@ impl Window {
                 .body(|_, _, _| {})
                 .show(ui, &mut ());
             let options = out.regions.slots.iter().find(|(key, _)| *key == "options").map(|(_, rect)| *rect);
-            seen = Seen { grip, content, body: out.regions.body, options, clip };
+            seen = Seen { grip, content, control: button, body: out.regions.body, options, clip };
         });
         seen
     }
@@ -332,4 +343,26 @@ fn fixed_float_rtl_keeps_its_leading_grip_reachable() {
         assert!(window.place.floating && window.place != restored, "the visible strip can move the bar");
         assert!(dragged.content.intersect(dragged.clip).is_positive(), "the bar brought back into the window shows its controls");
     }
+}
+
+/// A fixed floating bar is as high as the docked slot: an options bar in it fills that height, as docked, so its
+/// controls show whole at their docked height and the drag strip spans it (photocraft#26186).
+#[trial]
+fn fixed_float_shows_a_bars_controls_whole_at_their_docked_height() {
+    let mut window = Window { fixed_float: true, bottom_dock: false, padded_bar: true, control: true, ..Window::new() };
+    window.frames.window(vec2(640.0, 400.0));
+    let docked = window.settle();
+    window.place = OptionsBarPlace::new(false, true, Some([80.0, 80.0]));
+    let floating = window.settle();
+    let (control, clip) = (floating.control, floating.clip);
+    assert!(
+        control.top() >= clip.top() - 0.5 && control.bottom() <= clip.bottom() + 0.5,
+        "the control sits inside the floating bar: {control:?} in {clip:?}"
+    );
+    assert!((control.height() - docked.control.height()).abs() < 0.5, "the control keeps its docked height");
+    assert!(
+        floating.grip.top() <= clip.top() + 0.5 && floating.grip.bottom() >= clip.bottom() - 0.5,
+        "the drag strip spans the bar: {:?} in {clip:?}",
+        floating.grip
+    );
 }
