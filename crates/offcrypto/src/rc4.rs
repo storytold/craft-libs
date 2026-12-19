@@ -144,8 +144,12 @@ impl Drop for Rc4 {
     }
 }
 
+/// `password` as UTF-16LE, cut to [`MAX_PASSWORD_CHARS`] units. Sized up front (a UTF-8 byte makes
+/// at most one unit) because growing would leave a copy of the password in freed memory.
 fn utf16le(password: &str) -> Zeroizing<Vec<u8>> {
-    Zeroizing::new(password.encode_utf16().take(MAX_PASSWORD_CHARS).flat_map(u16::to_le_bytes).collect())
+    let mut pw = Zeroizing::new(Vec::with_capacity(password.len().min(MAX_PASSWORD_CHARS).saturating_mul(2)));
+    pw.extend(password.encode_utf16().take(MAX_PASSWORD_CHARS).flat_map(u16::to_le_bytes));
+    pw
 }
 
 fn u16_at(d: &[u8], at: usize) -> Option<u16> {
