@@ -264,7 +264,8 @@ impl<'a> ChannelStrip<'a> {
                 // a different source cannot change the fader travel or the scale of its meters.
                 Some(routing) => column.footer(move |ui, _| {
                     let line = Env::of(ui).tokens.size.control.md;
-                    built_apart(|| Row::new().fill_width().least_height(LeastHeight::Points(line)).gap(Gap::None)).show(ui, |ui, cx| routing(ui, cx));
+                    built_apart(|| Row::new().fill_width().align(RowAlign::Center).least_height(LeastHeight::Points(line)).gap(Gap::None))
+                        .show(ui, |ui, cx| routing(ui, cx));
                 }),
                 None => column,
             }
@@ -280,15 +281,10 @@ impl<'a> ChannelStrip<'a> {
                 *head = Some(shown.output);
             };
             section(ui, "head", Some(&mut head_section));
-            if let Some(region) = self.switches.as_mut() {
-                let mut switches = |ui: &mut Ui, _: &mut BodyCx<'_>| {
-                    built_apart(|| Row::new().fill_width().align(RowAlign::Center)).show(ui, |ui, cx| region(ui, cx));
-                };
-                section(ui, "switches", Some(&mut switches));
-            }
-            section(ui, "pan", self.pan.as_deref_mut());
+            desk_control(ui, "switches", self.switches.as_mut(), None);
+            desk_control(ui, "pan", self.pan.as_mut(), None);
             // The second dial under the pan is the first region a short strip leaves out.
-            ranked_section(ui, "under_pan", self.under_pan.as_deref_mut(), Some(1));
+            desk_control(ui, "under_pan", self.under_pan.as_mut(), Some(1));
             // The value is a caption line over the fader: a button there (a peak that a press resets) stands as dense as a
             // rack's, so its number fits the narrowest strip.
             with_env(
@@ -296,7 +292,7 @@ impl<'a> ChannelStrip<'a> {
                 |overrides| {
                     overrides.values.set(ControlPlace::Rack);
                 },
-                |ui| section(ui, "value", self.value.as_deref_mut()),
+                |ui| desk_control(ui, "value", self.value.as_mut(), None),
             );
             fader_section(ui, self.fader_meter.as_deref_mut(), track);
         });
@@ -419,6 +415,15 @@ pub struct StripRowOutput {
 /// pan) keeps its room and the sections under it line up across the row. An absent region takes no room.
 fn section<F: FnMut(&mut Ui, &mut BodyCx<'_>) + ?Sized>(ui: &mut Ui, name: &'static str, region: Option<&mut F>) {
     ranked_section(ui, name, region, None);
+}
+
+/// The desk's lamp, dials and peak share a centre line even when the master is wider than the other strips.
+fn desk_control(ui: &mut Ui, name: &'static str, region: Option<&mut Region<'_>>, rank: Option<u8>) {
+    let Some(region) = region else { return };
+    let mut centred = |ui: &mut Ui, _: &mut BodyCx<'_>| {
+        built_apart(|| Row::new().fill_width().align(RowAlign::Center)).show(ui, |ui, cx| region(ui, cx));
+    };
+    ranked_section(ui, name, Some(&mut centred), rank);
 }
 
 /// Shows `region` as `section` does; with a `rank` the section leaves a strip too short for it, lowest rank first

@@ -699,6 +699,10 @@ fn a_desks_narrow_strips_hold_their_controls_and_stand_whole_beside_the_master()
             let control = keyed(&fixture, &format!("mixer.{index}.{what}")).unwrap_or_else(|| panic!("strip {index} shows its {what}"));
             let inside = control.left() + 0.5 >= strip.left() && control.right() <= strip.right() + 0.5;
             assert!(inside, "the {what} of strip {index} stands inside it: {control:?} in {strip:?}");
+            if matches!(what, "pan" | "peak") {
+                let offset = (control.center().x - strip.center().x).abs();
+                assert!(offset <= 1.0, "the {what} of strip {index} sits on its centre line: {control:?} in {strip:?}");
+            }
         }
     }
 }
