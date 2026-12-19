@@ -354,6 +354,7 @@ pub fn read_with_limits(bytes: &[u8], password: Option<&str>, limits: Limits) ->
         raw_styles: &raw_styles,
         sheet: &sheet,
         notes: &[],
+        own_note: None,
         marks: &marks,
         drawn: &[],
         sect_ends: &[],
@@ -413,22 +414,33 @@ pub fn read_with_limits(bytes: &[u8], password: Option<&str>, limits: Limits) ->
     }
 
     // Footnote and endnote stories: each text range becomes a part; the reference CPs then
-    // link to the part ids during the main walk.
+    // link to the part ids during the main walk. The part's id is taken before its story is
+    // walked, so the note's own reference mark at the start of its text (its number) refers
+    // to it.
     let mut note_links: Vec<(u32, NoteKind, u32)> = Vec::new();
-    for (cp, ab) in notes::parse_notes(&table, &fib, fib::pair::PLCF_FND_REF, fib::pair::PLCF_FND_TXT) {
-        let Some((a, b)) = story(ftn_base, fib.ccp.ftn, ab) else { continue };
-        let blocks = story_blocks(&ctx, a, b, &mut pics)?;
-        if !blocks.is_empty() && doc.parts.len() < MAX_PARTS {
-            let id = doc.add_part(PartKind::Footnote, blocks);
-            note_links.push((cp, NoteKind::Footnote, id));
+    let note_stories = notes::parse_notes(&table, &fib, fib::pair::PLCF_FND_REF, fib::pair::PLCF_FND_TXT)
+        .into_iter()
+        .map(|(cp, ab)| (cp, ab, NoteKind::Footnote, PartKind::Footnote, ftn_base, fib.ccp.ftn))
+        .chain(
+            notes::parse_notes(&table, &fib, fib::pair::PLCF_END_REF, fib::pair::PLCF_END_TXT)
+                .into_iter()
+                .map(|(cp, ab)| (cp, ab, NoteKind::Endnote, PartKind::Endnote, edn_base, fib.ccp.edn)),
+        );
+    for (cp, ab, note, part_kind, base, len) in note_stories {
+        let Some((a, b)) = story(base, len, ab) else { continue };
+        if doc.parts.len() >= MAX_PARTS {
+            continue;
         }
-    }
-    for (cp, ab) in notes::parse_notes(&table, &fib, fib::pair::PLCF_END_REF, fib::pair::PLCF_END_TXT) {
-        let Some((a, b)) = story(edn_base, fib.ccp.edn, ab) else { continue };
-        let blocks = story_blocks(&ctx, a, b, &mut pics)?;
-        if !blocks.is_empty() && doc.parts.len() < MAX_PARTS {
-            let id = doc.add_part(PartKind::Endnote, blocks);
-            note_links.push((cp, NoteKind::Endnote, id));
+        let Ok(id) = doc.try_add_part(part_kind, Default::default()) else { continue };
+        let blocks = story_blocks(&WalkCtx { own_note: Some((note, id)), ..ctx }, a, b, &mut pics)?;
+        match doc.parts.get_mut(&id) {
+            Some(part) if !blocks.is_empty() => {
+                part.blocks = blocks;
+                note_links.push((cp, note, id));
+            }
+            _ => {
+                doc.parts.remove(&id);
+            }
         }
     }
     // Sorted so the main walk finds each reference by binary search.
@@ -509,6 +521,7 @@ fn read_word6(comp: &craft_cfb::CompoundFile<'_>, word: &[u8], limits: Limits) -
         raw_styles: &content.styles,
         sheet: &sheet,
         notes: &[],
+        own_note: None,
         marks: &[],
         drawn: &[],
         sect_ends: &[],
@@ -595,6 +608,9 @@ struct WalkCtx<'a> {
     sheet: &'a StyleSheet,
     /// (reference CP in the main document, kind, part id) for notes.
     notes: &'a [(u32, NoteKind, u32)],
+    /// The note whose story this walk reads (kind, part id): the first 0x02 there is its own
+    /// reference mark, and later ones are dropped.
+    own_note: Option<(NoteKind, u32)>,
     /// Bookmark boundaries (CPs in the whole document, every story), sorted for a sequential walk.
     marks: &'a [(u32, notes::Mark)],
     /// Floating shapes and pictures by anchor CP (absolute), sorted.
@@ -838,6 +854,8 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
     // the end character, then emitted as one object (hyperlinks keep their result text).
     let mut field: Option<FieldBuild> = None;
     let mut fmt = FmtState::default();
+    // The note's own reference mark, until a 0x02 in its story has taken it.
+    let mut own_mark = ctx.own_note;
     while cp < cp_end {
         marks.emit_through(cp, &mut pb);
         let (c, units) = match ctx.pieces.char_at(ctx.word, cp) {
@@ -976,11 +994,15 @@ fn walk<'a>(ctx: &WalkCtx<'a>, cp_start: u32, cp_end: u32, pics: &mut media::Pic
                 }
             }
             '\u{2}' => {
-                // Footnote or endnote reference; custom symbols share the same character.
+                // Footnote or endnote reference; custom symbols share the same character. In a
+                // note's own story the first is the note's reference mark, which shows its
+                // number; further ones are dropped, as a story of nothing but 0x02 would
+                // otherwise make an object (about a hundred bytes) of each byte.
                 let at = ctx.notes.partition_point(|(c, _, _)| *c < cp);
-                if let Some((_, kind, id)) = ctx.notes.get(at).filter(|(c, _, _)| *c == cp) {
+                let found = ctx.notes.get(at).filter(|(c, _, _)| *c == cp).map(|(_, kind, id)| (*kind, *id));
+                if let Some((kind, id)) = found.or_else(|| own_mark.take()) {
                     pb.push('\u{FFFC}', anchor_props(ctx, cp));
-                    pb.objects.push(InlineObject::NoteRef { kind: *kind, id: *id, custom: String::new() });
+                    pb.objects.push(InlineObject::NoteRef { kind, id, custom: String::new() });
                 }
             }
             '\t' => push_formatted(&mut pb, cp, '\t', ctx, field.as_mut(), &mut fmt),

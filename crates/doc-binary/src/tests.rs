@@ -1891,6 +1891,75 @@ fn endnote_reference_links_story_part() {
 }
 
 #[test]
+fn note_story_number_refers_to_its_own_note() {
+    // A note's text starts with its own reference mark (0x02), which shows the note's number.
+    // It is not in the main text's reference table, so it was dropped and the note had no number.
+    let text = "See\u{2}\u{2}\r";
+    let ccp = text.chars().count() as u32;
+    let spec = StructSpec {
+        text,
+        note_stories: vec!["\u{2} Note body\r"],
+        endnote_stories: vec!["\u{2} End body\r"],
+        extra_pairs: vec![
+            (2, plc(&[3, ccp], &1u16.to_le_bytes())),
+            (3, plc(&[0, 12], &[])),
+            (46, plc(&[4, ccp], &1u16.to_le_bytes())),
+            (47, plc(&[0, 11], &[])),
+        ],
+        ..structured_spec(text, ccp)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let p0 = doc.body.first().and_then(|b| b.as_para()).expect("para");
+    let refs: Vec<_> = p0
+        .objects
+        .iter()
+        .filter_map(|o| match o {
+            craft_wordmodel::para::InlineObject::NoteRef { kind, id, .. } => Some((*kind, *id)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(refs.len(), 2, "body note refs: {:?}", p0.objects);
+    for (kind, id) in refs {
+        let part = doc.parts.get(&id).expect("note part");
+        let first = part.blocks.first().and_then(|b| b.as_para()).expect("note paragraph");
+        let own =
+            first.objects.iter().any(|o| matches!(o, craft_wordmodel::para::InlineObject::NoteRef { kind: k, id: i, .. } if *k == kind && *i == id));
+        assert!(own, "{kind:?} {id} has no reference to itself: {:?}", first.objects);
+    }
+}
+
+#[test]
+fn note_story_keeps_one_number_however_many_marks() {
+    // A hostile note story of thousands of 0x02: each became a reference object (some hundred
+    // bytes, against one character of budget). Only the first, the note's number, is kept.
+    let n = 5000usize;
+    let story: &'static str = Box::leak(format!("{} body\r", "\u{2}".repeat(n)).into_boxed_str());
+    let story_len = story.chars().count() as u32;
+    let text = "See\u{2}\r";
+    let ccp = text.chars().count() as u32;
+    let spec = StructSpec {
+        text,
+        note_stories: vec![story],
+        extra_pairs: vec![(2, plc(&[3, ccp], &1u16.to_le_bytes())), (3, plc(&[0, story_len], &[]))],
+        ..structured_spec(text, ccp)
+    };
+    let doc = read(&struct_doc(&spec)).expect("opens");
+    let (id, part) = doc.parts.iter().find(|(_, p)| p.kind == craft_wordmodel::PartKind::Footnote).expect("footnote part");
+    let refs: Vec<_> = part
+        .blocks
+        .iter()
+        .filter_map(|b| b.as_para())
+        .flat_map(|p| p.objects.iter())
+        .filter_map(|o| match o {
+            craft_wordmodel::para::InlineObject::NoteRef { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(refs.len(), 1, "reference objects in the note");
+    assert_eq!(refs.first(), Some(id), "the note's number refers to the note");
+}
+
+#[test]
 fn fields_and_hyperlinks() {
     // A HYPERLINK field (result kept as linked text) and a PAGE field (inline object).
     let text = "Go \u{13}HYPERLINK http://x\u{14}site\u{15} n\u{13}PAGE\u{14}3\u{15}.\r";
