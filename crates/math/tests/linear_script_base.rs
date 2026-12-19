@@ -54,12 +54,41 @@ fn an_invisible_delimiter_as_the_base_is_kept() {
 
 #[test]
 fn an_operator_as_the_base_prints_back_the_same() {
-    // A script after an operator reads as a pre-script, so an operator base is grouped: `〖⊗〗_i`.
-    for op in ["⊗", "×", "∗", "*", "<", "&", "#"] {
+    // A script after most operators reads as a pre-script, so an operator base is grouped: `〖⊗〗_i`.
+    // `#` doesn't start a pre-script, but grouping it reads back the same too.
+    for op in ["⊗", "×", "∗", "*", "<", "&", "@", "#", ",", ";"] {
         let n = vec![MNode::Script { kind: ScriptKind::Sub, base: a(op), sub: a("i"), sup: Vec::new() }];
         assert_eq!(parse_linear(&to_linear(&n)), n, "{op}: {}", to_linear(&n));
         let n = vec![sup(a(op), a("2"))];
         assert_eq!(parse_linear(&to_linear(&n)), n, "{op}: {}", to_linear(&n));
+    }
+}
+
+#[test]
+fn a_closer_as_the_base_is_not_grouped() {
+    // Inside `〖…〗` a closer would end the group early: `〖)〗^2` read back as an empty delimiter and a
+    // stray `〗`. A closer base is written bare, and a script after a stray closer is that closer's,
+    // not a pre-script with no base.
+    for c in [")", "]", "}", "〗", "┤"] {
+        let subscript = MNode::Script { kind: ScriptKind::Sub, base: a(c), sub: a("i"), sup: Vec::new() };
+        for n in [vec![sup(a(c), a("2"))], vec![subscript.clone()], vec![MNode::Run(MRun::new("a")), sup(a(c), a("2"))]] {
+            let linear = to_linear(&n);
+            assert!(!linear.contains('〖'), "{c}: {linear}");
+            assert_eq!(parse_linear(&linear), n, "{c}: {linear}");
+        }
+    }
+}
+
+#[test]
+fn a_fraction_bar_or_separator_as_the_base_keeps_its_script_without_brackets() {
+    // These don't read back as the character from any linear text (bare, `/^2` is a fraction over
+    // `^2`), but grouped the script stays on the base and no visible bracket appears.
+    for c in ["/", "⁄", "∕", "¦", "│"] {
+        let n = [sup(a(c), a("2"))];
+        let back = parse_linear(&to_linear(&n));
+        let [MNode::Script { kind: ScriptKind::Sup, base, sup: two, .. }] = &back[..] else { panic!("{c}: {back:?}") };
+        assert_eq!(two, &a("2"), "{c}");
+        assert!(!matches!(&base[..], [MNode::Delim { beg: Some(_), .. }]), "{c}: {base:?}");
     }
 }
 
@@ -78,4 +107,16 @@ fn invisible_brackets_before_a_space_stay_a_delimiter() {
     // Only `〗` right before `^`/`_` makes them a script base; after a space they are kept as typed.
     let n = parse_linear("〖a+b〗 ^2");
     assert!(matches!(&n[..], [MNode::Delim { beg: None, end: None, .. }, ..]), "{n:?}");
+}
+
+#[test]
+fn a_pre_script_after_an_item_stays_on_its_own_base() {
+    // A script right after an item is that item's, so a pre-script after anything but an operator
+    // is written after a space: `)_1^n▒Y` read back as a script on `)` and a bare `Y`.
+    for t in [") _1^n▒Y", "a _1^n▒Y", "(a) _1^n▒Y", "x^2 _1^n▒Y", "a/b _1^n▒Y", "+_1^n▒Y", "_1^n▒Y"] {
+        let n = parse_linear(t);
+        assert!(matches!(n.last(), Some(MNode::Script { kind: ScriptKind::Pre, .. })), "{t}: {n:?}");
+        let linear = to_linear(&n);
+        assert_eq!(parse_linear(&linear), n, "{t}: {linear}");
+    }
 }
