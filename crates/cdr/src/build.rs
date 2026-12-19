@@ -93,9 +93,11 @@ struct Ctx<'a, 'b> {
     /// The matrices the `trfd` chunks of clipped groups' objects hold, by chunk; `None` for one
     /// that can't be read.
     trfds: HashMap<*const Chunk, Option<Matrix>>,
-    /// The `txsm` chunks objects have named, by chunk: the text of one that parses, or why one was
-    /// refused (no layout of R81 reads it, or it is past the text the read may still take, which
-    /// only goes down).
+    /// The `txsm` chunks objects have named, by chunk: why one was refused (no layout of R81 reads
+    /// it, or it is past the text the read may still take, which only goes down), and the text of
+    /// one that parses only while a clipped group is open and all the kept text, with this one, fits MAX_TEXT_KEPT. Other
+    /// parsed text is not stored (see `texts_unkept`), and kept text that no longer fits what the
+    /// read may take is removed.
     texts: HashMap<*const Chunk, Result<Rc<text::Txsm>, text::Refused>>,
     /// What the read left out, counted.
     left_out: LeftOut,
