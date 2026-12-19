@@ -31,6 +31,9 @@ craft_ui::words! {
         triangle: "createShape.triangle" = "Create Triangle";
         polygon: "createShape.polygon" = "Create Polygon";
         star: "createShape.star" = "Create Star";
+        custom: "createShape.custom" = "Create Custom Shape";
+        preserve_proportions: "createShape.preserveProportions" = "Preserve Proportions";
+        bad_custom_size: template "createShape.badCustomSize" = "{field} must be between 0 and 3000 pixels";
         width: "createShape.width" = "Width";
         height: "createShape.height" = "Height";
         radius: "createShape.radius" = "Radius";

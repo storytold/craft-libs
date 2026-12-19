@@ -824,3 +824,192 @@ fn the_preview_of_a_thin_star_stays_near_the_star() {
     assert!(lines > 0, "the preview strokes the star");
     assert!(farthest <= 2.0 + 1e-3, "the preview reaches {farthest} line widths past the star");
 }
+
+/// Custom size is a requested box, independent of the preset's original bounds. Proportions use
+/// those native dimensions, including an empty answer, rather than the preceding edited box.
+#[trial]
+fn custom_click_size_preserves_the_native_aspect_and_can_answer_empty() {
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let options = CreateShapeOptions::initial(ShapeKind::Custom, Point::new(400.0, 300.0)).custom_size(200.0, 100.0);
+    let id = host.open(CreateShapeDialog::new(options));
+    for (field, value) in [("width", json!(200)), ("height", json!(100))] {
+        assert_eq!(host.set_json_field(&ctx, id, field, value), Ok(()));
+    }
+    let shape = confirm(&mut host, &ctx).expect("Custom has a click dialog");
+    assert_eq!(shape.geometry.bounds(), Rect::new(400.0, 300.0, 600.0, 400.0));
+    assert!(!shape.empty);
+
+    let id = host.open(CreateShapeDialog::new(options));
+    assert_eq!(host.set_json_field(&ctx, id, "preserveProportions", json!(true)), Ok(()));
+    assert_eq!(host.set_json_field(&ctx, id, "height", json!(80)), Ok(()));
+    assert_eq!((fields(&host, id)["width"].clone(), fields(&host, id)["height"].clone()), (json!(160.0), json!(80.0)));
+    assert_eq!(host.set_json_field(&ctx, id, "width", json!(200)), Ok(()));
+    assert_eq!(fields(&host, id)["height"], json!(100.0));
+    assert_eq!(host.set_json_field(&ctx, id, "fromCenter", json!(true)), Ok(()));
+    let shape = confirm(&mut host, &ctx).expect("centred Custom");
+    assert_eq!(shape.geometry.bounds(), Rect::new(300.0, 250.0, 500.0, 350.0));
+
+    let id = host.open(CreateShapeDialog::new(options));
+    assert_eq!(host.set_json_field(&ctx, id, "height", json!(0)), Ok(()));
+    let shape = confirm(&mut host, &ctx).expect("zero is a valid empty Custom answer");
+    assert!(shape.empty);
+    assert_eq!(shape.geometry.bounds().width(), 0.0);
+
+    let tall = CreateShapeOptions::initial(ShapeKind::Custom, Point::ZERO).custom_size(1.0, 2.0);
+    let id = host.open(CreateShapeDialog::new(tall));
+    assert_eq!(host.set_json_field(&ctx, id, "width", json!(3000)), Ok(()));
+    let shape = confirm(&mut host, &ctx).expect("both coupled dimensions remain bounded");
+    let bounds = shape.geometry.bounds();
+    assert!(bounds.width() < bounds.height());
+    assert!(bounds.width() <= 3000.0 && bounds.height() <= 3000.0);
+    assert!((bounds.height() / bounds.width() - 2.0).abs() < 0.001);
+}
+
+/// Only the Custom proportion toggle is recalled: every opening starts at 100 px wide and
+/// the caller's From Center; Cancel never replaces the accepted toggle.
+#[trial]
+fn custom_click_recalls_only_proportions_and_cancel_preserves_the_last_ok() {
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    let options = CreateShapeOptions::initial(ShapeKind::Custom, Point::ZERO).custom_size(200.0, 100.0);
+    let id = host.open(CreateShapeDialog::new(options));
+    assert_eq!(host.set_json_field(&ctx, id, "preserveProportions", json!(true)), Ok(()));
+    assert_eq!(host.set_json_field(&ctx, id, "width", json!(400)), Ok(()));
+    assert_eq!(host.set_json_field(&ctx, id, "fromCenter", json!(true)), Ok(()));
+    let _ = confirm(&mut host, &ctx);
+    let id = host.open(CreateShapeDialog::new(options));
+    // Setting any field recalls first, also before the first rendered pass.
+    assert_eq!(host.set_json_field(&ctx, id, "fromCenter", json!(false)), Ok(()));
+    assert_eq!((fields(&host, id)["width"].clone(), fields(&host, id)["height"].clone()), (json!(100.0), json!(50.0)));
+    assert_eq!(host.set_json_field(&ctx, id, "preserveProportions", json!(false)), Ok(()));
+    assert!(host.cancel::<CreateShapeDialog>(&ctx));
+    assert_eq!(host.take::<CreateShapeDialog>(), Some(DialogResult::Cancel));
+    host.open(CreateShapeDialog::new(options));
+    let shape = confirm(&mut host, &ctx).expect("accepted memory survives Cancel");
+    assert_eq!(shape.geometry.bounds(), Rect::new(0.0, 0.0, 100.0, 50.0));
+    assert!(!shape.from_center);
+}
+
+/// Custom keeps its own bounded pixel range without changing the other kinds' fields.
+#[trial]
+fn custom_click_bounds_are_local_and_automation_invalid_drafts_refuse_ok() {
+    let ctx = egui::Context::default();
+    let mut host = DialogHost::new();
+    for value in [-1.0, 3000.01] {
+        let id = open_create(&mut host, ShapeKind::Custom);
+        assert_eq!(host.set_json_field(&ctx, id, "width", json!(value)), Ok(()));
+        assert!(!host.confirm::<CreateShapeDialog>(&ctx));
+        assert!(host.cancel::<CreateShapeDialog>(&ctx));
+        let _ = host.take::<CreateShapeDialog>();
+    }
+    let id = open_create(&mut host, ShapeKind::Custom);
+    assert!(host.set_json_field(&ctx, id, "widthUnit", json!("inches")).is_err());
+    assert_eq!(host.set_json_field(&ctx, id, "width", json!(0.5)), Ok(()));
+    assert!(confirm(&mut host, &ctx).is_some(), "fractional Custom sizes stay valid");
+    let id = open_create(&mut host, ShapeKind::Ellipse);
+    assert!(host.set_json_field(&ctx, id, "preserveProportions", json!(true)).is_err());
+    assert_eq!(host.set_json_field(&ctx, id, "width", json!(4000)), Ok(()));
+    assert!(confirm(&mut host, &ctx).is_some(), "the ordinary range is unchanged");
+}
+
+/// Typed out-of-range Custom sizes use the normal one-shot range alert and clamp; the same
+/// field accepts zero, and Escape returns Cancel instead of a shape.
+#[trial]
+fn custom_click_typed_range_alert_and_escape_use_the_host_dialog_path() {
+    let host = Rc::new(RefCell::new(DialogHost::new()));
+    let shown = Rc::clone(&host);
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+    fixture.room(egui::Vec2::new(1200.0, 900.0));
+    open_create(&mut host.borrow_mut(), ShapeKind::Custom);
+    fixture.settle();
+    let width = fixture.by_role(Role::SPIN_BUTTON).into_iter().find(|field| fixture.tree().name_of(field.node) == Some("Width")).expect("Width");
+    fixture.click(&width).settle();
+    fixture.key(Key::A, Modifiers::COMMAND).type_text("999999");
+    fixture.key(Key::Tab, Modifiers::NONE).settle();
+    assert_eq!(host.borrow().get::<CreateShapeDialog>().expect("open").options().size.0, 3000.0);
+    assert!(host.borrow_mut().get_mut::<CreateShapeDialog>().and_then(CreateShapeDialog::take_range_alert).is_some());
+    assert!(host.borrow_mut().get_mut::<CreateShapeDialog>().and_then(CreateShapeDialog::take_range_alert).is_none());
+    fixture.key(Key::Escape, Modifiers::NONE).settle();
+    assert_eq!(host.borrow_mut().take::<CreateShapeDialog>(), Some(DialogResult::Cancel));
+}
+
+/// Invalid values in the public aspect field use the documented square fallback on either edit,
+/// rather than silently leaving the other dimension at an unrelated previous value.
+#[trial]
+fn custom_click_invalid_public_aspect_uses_a_square_when_proportions_are_enabled() {
+    for aspect in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -2.0] {
+        for axis in ["width", "height"] {
+            let ctx = egui::Context::default();
+            let mut host = DialogHost::new();
+            let mut options = CreateShapeOptions::initial(ShapeKind::Custom, Point::new(10.0, 20.0));
+            options.custom_aspect = aspect;
+            let id = host.open(CreateShapeDialog::new(options));
+            assert_eq!(host.set_json_field(&ctx, id, "preserveProportions", json!(true)), Ok(()));
+            assert_eq!(host.set_json_field(&ctx, id, axis, json!(200)), Ok(()));
+            let shape = confirm(&mut host, &ctx).expect("invalid aspect has a usable square fallback");
+            assert!(!shape.empty);
+            let bounds = shape.geometry.bounds();
+            assert_eq!(bounds.width(), bounds.height(), "{axis}, aspect {aspect}: the answer is square");
+            assert_eq!(bounds.width(), 200.0);
+        }
+    }
+}
+
+/// Coupling must preserve a positive partner even below a thousandth of a pixel, through the
+/// actual geometry answer; explicit zero remains the no-shape result on both edit axes.
+#[trial]
+fn custom_click_positive_sub_thousandth_partner_survives_confirmation() {
+    for (width, height, axis) in [(3.0, 1.0, "width"), (1.0, 3.0, "height")] {
+        let ctx = egui::Context::default();
+        let mut host = DialogHost::new();
+        let options = CreateShapeOptions::initial(ShapeKind::Custom, Point::new(10.0, 20.0)).custom_size(width, height);
+        let id = host.open(CreateShapeDialog::new(options));
+        assert_eq!(host.set_json_field(&ctx, id, "preserveProportions", json!(true)), Ok(()));
+        assert_eq!(host.set_json_field(&ctx, id, axis, json!(0.001)), Ok(()));
+        let shape = confirm(&mut host, &ctx).expect("a positive coupled shape is valid");
+        assert!(!shape.empty, "{axis}: coupling must not turn a positive edit into an empty answer");
+        let bounds = shape.geometry.bounds();
+        assert!(bounds.width() > 0.0 && bounds.height() > 0.0);
+        assert!(bounds.width().min(bounds.height()) < 0.001);
+        assert!((bounds.width() / bounds.height() - width / height).abs() < 1e-8, "the geometry keeps the native ratio");
+        assert!(bounds.width() <= 3000.0 && bounds.height() <= 3000.0);
+        let id = host.open(CreateShapeDialog::new(options));
+        assert_eq!(host.set_json_field(&ctx, id, axis, json!(0)), Ok(()));
+        let shape = confirm(&mut host, &ctx).expect("explicit zero remains valid");
+        assert!(shape.empty);
+        assert_eq!(shape.geometry.bounds().width(), 0.0);
+        assert_eq!(shape.geometry.bounds().height(), 0.0);
+    }
+}
+
+/// Coupling retains the computed pair even when the partner is displayed with fewer decimals;
+/// the same invariant holds when the other side reaches the size limit.
+#[trial]
+fn custom_click_coupled_geometry_keeps_native_ratio_independent_of_display_precision() {
+    for (width, height, axis, value) in
+        [(3.0, 1.0, "width", 0.002), (1.0, 3.0, "height", 0.002), (2.7, 1.0, "height", 2000.0), (1.0, 2.7, "width", 2000.0)]
+    {
+        let ctx = egui::Context::default();
+        let mut host = DialogHost::new();
+        let options = CreateShapeOptions::initial(ShapeKind::Custom, Point::ZERO).custom_size(width, height);
+        let id = host.open(CreateShapeDialog::new(options));
+        assert_eq!(host.set_json_field(&ctx, id, "preserveProportions", json!(true)), Ok(()));
+        assert_eq!(host.set_json_field(&ctx, id, axis, json!(value)), Ok(()));
+        let shape = confirm(&mut host, &ctx).expect("the bounded coupled pair confirms");
+        assert!(!shape.empty);
+        let bounds = shape.geometry.bounds();
+        assert!(bounds.width() > 0.0 && bounds.height() > 0.0);
+        assert!(
+            (bounds.width() / bounds.height() - width / height).abs() < 1e-12,
+            "{axis}, {value}: display precision must not change geometry proportions"
+        );
+        assert!(bounds.width() <= 3000.0 && bounds.height() <= 3000.0);
+        if value < 1.0 {
+            let edited = if axis == "width" { bounds.width() } else { bounds.height() };
+            assert_eq!(edited, value, "the entered side is preserved");
+        } else {
+            assert_eq!(bounds.width().max(bounds.height()), 3000.0, "the coupled pair stays within the cap");
+        }
+    }
+}
