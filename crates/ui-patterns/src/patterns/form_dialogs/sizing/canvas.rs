@@ -1,16 +1,19 @@
 //! `CanvasSize`: the Canvas Size dialog.
 
 use super::{CanvasExtension, Kit, LinkedSize, SizeForm, SizingOutput, set_size_json, show_form, size_json, size_valid};
-use crate::choice::Checkbox;
+use crate::choice::{Checkbox, Swatch};
 use crate::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use crate::dialog::{DialogId, DialogResult, DialogStack, FieldRefusal, HeldAnswer, HeldOk, StackDialog, dialog_id};
 use crate::display::Text;
 use crate::form::Field;
+use crate::layout_components::Row;
 use crate::pickers::{Anchor9, ReferencePoint, Select};
 use crate::runtime::env::{ColumnSize, Label, UnitKind};
 use crate::runtime::focus::Initial;
+use crate::runtime::requests::ColorRequest;
 use crate::sections::Section;
 use craft_behavior::PixelSize;
+use craft_theme::Srgba;
 use craft_theme::variant::Tone;
 use egui::Ui;
 use serde_json::json;
@@ -42,9 +45,43 @@ pub struct CanvasSizeValues {
     anchor: Anchor9,
     extension: CanvasExtension,
     has_background: bool,
+    extension_colors: [Srgba; 2],
+    color_request: Option<ColorRequest>,
 }
 
 impl CanvasSizeValues {
+    /// The host's foreground and background colours, used by the extension swatch and picker.
+    #[must_use]
+    pub fn extension_colors(mut self, foreground: Srgba, background: Srgba) -> Self {
+        self.extension_colors = [foreground, background];
+        self
+    }
+
+    /// Takes the extension swatch's colour request once. Cancelling the picker needs no answer.
+    pub fn take_color_request(&mut self) -> Option<ColorRequest> {
+        self.color_request.take()
+    }
+
+    /// Answers the extension picker. Named choices change to Other only when the picker is confirmed.
+    pub fn answer_color(&mut self, key: &str, color: Srgba) {
+        if key == "extension" && self.has_background {
+            self.extension = CanvasExtension::Other([color.r, color.g, color.b]);
+            self.color_request = None;
+        }
+    }
+
+    fn extension_color(&self) -> Srgba {
+        match self.extension {
+            CanvasExtension::Foreground => self.extension_colors[0],
+            CanvasExtension::Background => self.extension_colors[1],
+            CanvasExtension::White => Srgba::rgb(1.0, 1.0, 1.0),
+            CanvasExtension::Black => Srgba::rgb(0.0, 0.0, 0.0),
+            CanvasExtension::Gray => Srgba::from_rgb_array([128.0 / 255.0; 3]),
+            CanvasExtension::Other(rgb) => Srgba::from_rgb_array(rgb),
+            CanvasExtension::Transparent => Srgba::new(0.0, 0.0, 0.0, 0.0),
+        }
+    }
+
     /// The document's column size (the Units preference's column width and gutter): the Width row offers Columns,
     /// converted through it as in Image Size. Without one the row offers no Columns.
     #[must_use]
@@ -77,6 +114,8 @@ impl CanvasSizeValues {
             anchor: Anchor9::Centre,
             extension: CanvasExtension::Background,
             has_background: true,
+            extension_colors: [Srgba::rgb(0.0, 0.0, 0.0), Srgba::rgb(1.0, 1.0, 1.0)],
+            color_request: None,
         }
     }
 
@@ -214,11 +253,30 @@ impl<'a> CanvasSize<'a> {
                     });
                 });
                 Field::new(words.extension.clone()).id_salt("extension").enabled(has_background).show(ui, |ui, _| {
-                    let entries = CanvasExtension::entries(words, &state.extension, has_background);
-                    let picked = Select::new(words.extension.clone(), Bind::given(state.extension.clone()), &entries).show(ui);
-                    if let (true, Some(extension)) = (has_background, picked.value().cloned()) {
-                        state.extension = extension;
-                    }
+                    Row::new().show(ui, |ui, _| {
+                        let entries = CanvasExtension::entries(words, &state.extension, has_background);
+                        let shown = state.extension_color();
+                        let picked = Select::new(words.extension.clone(), Bind::given(state.extension.clone()), &entries)
+                            .unlisted_label(state.extension.label(words))
+                            .show(ui);
+                        let mut ask = false;
+                        // The Select owns proposals and their rollback. Persist either a named
+                        // choice or the Other command only when the list commits the choice.
+                        if let (true, Some(extension)) = (has_background, picked.events.committed().cloned()) {
+                            if matches!(extension, CanvasExtension::Other(_)) {
+                                ask = !matches!(state.extension, CanvasExtension::Other(_));
+                            } else {
+                                state.extension = extension;
+                            }
+                        }
+                        let color = state.extension_color();
+                        if Swatch::new(words.extension.clone(), color).id_salt("extensionColor").show(ui).clicked && has_background {
+                            ask = true;
+                        }
+                        if ask {
+                            state.color_request = Some(ColorRequest::new("extension", shown));
+                        }
+                    });
                 });
             },
             CanvasSizeValues::result,
@@ -389,6 +447,14 @@ impl StackDialog for HostedCanvasSize {
             _ => return Err(FieldRefusal::Unknown.message(field)),
         }
         Ok(())
+    }
+
+    fn take_color_request(&mut self) -> Option<ColorRequest> {
+        self.values.take_color_request()
+    }
+
+    fn answer_color(&mut self, key: &str, color: Srgba) {
+        self.values.answer_color(key, color);
     }
 
     fn id(&self) -> DialogId {
