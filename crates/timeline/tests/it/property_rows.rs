@@ -5,7 +5,9 @@ use std::rc::Rc;
 
 use craft_behavior::{ColumnKey, EditEvent, Selection, SelectionModel};
 use craft_timeline::ui::property_rows::{LANE, LIST};
-use craft_timeline::ui::{Cell, KeyframeId, KeyframeInterpolation, KeyframeMark, PropertyRowInfo, PropertyRows, RowEvent, RowKey, RowKind};
+use craft_timeline::ui::{
+    Cell, KeyframeId, KeyframeInterpolation, KeyframeMark, NavigatorState, PropertyRowInfo, PropertyRows, RowEvent, RowKey, RowKind,
+};
 use craft_timeline::{FrameRate, Tick, TimeFormat, TimeRange, TimeView};
 use craft_ui::contract::{Bind, CollectionEvent, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::menu::{Menu, MenuItem};
@@ -549,6 +551,39 @@ fn a_text_field_value_leaves_its_rows_name_showing() {
         field.rect,
         number.rect
     );
+}
+
+/// An animated property row's previous, add and next keyframe buttons stand as one group: in that order, each touching
+/// the next, and further from the row's reset button than from each other, without overlapping it.
+#[trial]
+fn a_rows_keyframe_buttons_stand_together_clear_of_its_reset() {
+    let mut fixture = Fixture::new(move |ui| {
+        let mut drag = Tick::ZERO;
+        let mut view = TimeView::new(Tick::ZERO, POINTS_PER_SECOND);
+        let navigator = NavigatorState::new(true, true, false);
+        let rows = vec![
+            PropertyRowInfo::new(RowKey::new(1), RowKind::property(Some(true), None, Some(navigator), true), "Scale".to_owned())
+                .automation_key("fx.motion.scale"),
+        ];
+        let selection = Selection::default();
+        let _ = PropertyRows::new("Rows", &rows, &selection, Bind::bound(&mut drag), Bind::bound(&mut view), format(), seconds(10.0))
+            .list_width(LIST_WIDTH)
+            .show(ui, |_, _, _| {});
+    });
+    fixture.room(ROOM).settle();
+    let rect = |key: &str| {
+        let keyed = fixture.tree().find_key(key);
+        let [node] = keyed.as_slice() else { panic!("{key} names one node, not {}", keyed.len()) };
+        fixture.target(*node).unwrap_or_else(|| panic!("{key} is on screen")).rect
+    };
+    let previous = rect("fx.motion.scale.prevKeyframe");
+    let add = rect("fx.motion.scale.addKeyframe");
+    let next = rect("fx.motion.scale.nextKeyframe");
+    let reset = rect("fx.motion.scale.reset");
+    assert!((add.left() - previous.right()).abs() < 0.5, "previous touches add: {previous:?} then {add:?}");
+    assert!((next.left() - add.right()).abs() < 0.5, "add touches next: {add:?} then {next:?}");
+    let apart = reset.left() - next.right();
+    assert!(apart > 0.5, "the group stands clear of reset: {next:?} then {reset:?}");
 }
 
 /// Where the value and the name of a "Scale" row start, in a list `list_width` wide that also shows a row named

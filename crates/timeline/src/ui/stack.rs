@@ -1404,7 +1404,8 @@ impl Component for TrackRow<'_> {
             }
         }
         if let (Some(lane), Some(axis)) = (self.cell(&LANE), time_axis(&cx.env)) {
-            self.lane.lane_paint(ui, lane, &axis, &style.clip, cx);
+            // A video editor's tracks stay ruled apart across their lanes, under the clips.
+            self.lane.lane_paint(ui, lane, &axis, &style.clip, video, cx);
         }
     }
 

@@ -21,7 +21,7 @@ use craft_ui::contract::{
     Access, Common, Component, ContentPainter, Cx, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _,
     Role, Styled as _,
 };
-use craft_ui::primitives::{ContentPainterCx, Draw, PaintShape, StrokeWidth, TextRun};
+use craft_ui::primitives::{ContentPainterCx, Draw, PaintShape, RectSide, RuleKind, StrokeWidth, TextRun};
 use craft_ui::runtime::edit::next_gesture_id;
 use craft_ui::runtime::env::{Label, WordSet as _};
 use craft_ui::style::{ComponentStyle, DataColor, Stateful, States, StyleColor, StyleCx, TypeRole};
@@ -1458,10 +1458,18 @@ impl<'a> ClipLane<'a> {
         }
     }
 
-    /// Paints the lane: the label tint, the selected gap, each clip with its content, the In/Out wash, the names, the
-    /// stripes of a locked track, the value lines, the transitions, and the brackets of the selected edit points and of
-    /// the edge under the pointer.
-    pub(super) fn lane_paint<C: ContentPainter>(&self, ui: &mut PaintUi<'_>, lane: Rect, axis: &TimeAxis, look: &ClipLook, cx: &Cx<'_, C>) {
+    /// Paints the lane: the label tint, the selected gap, the track's bottom rule when `ruled`, each clip with its
+    /// content, the In/Out wash, the names, the stripes of a locked track, the value lines, the transitions, and the
+    /// brackets of the selected edit points and of the edge under the pointer.
+    pub(super) fn lane_paint<C: ContentPainter>(
+        &self,
+        ui: &mut PaintUi<'_>,
+        lane: Rect,
+        axis: &TimeAxis,
+        look: &ClipLook,
+        ruled: bool,
+        cx: &Cx<'_, C>,
+    ) {
         let palette = label_palette(&cx.env);
         let label_fill = |label: MarkerColor| DataColor::new(palette.0[usize::from(label.0) % palette.0.len()]);
         let fill_of = |clip: &ClipInfo<'_>| match (self.fill, clip.label) {
@@ -1482,6 +1490,10 @@ impl<'a> ClipLane<'a> {
         }
         if let Some(gap) = self.gap.and_then(|range| geometry.span(range)) {
             ui.draw().fill(&PaintShape::Rect(gap, CornerRadius::ZERO), look.gap);
+        }
+        // A video editor's tracks stay ruled apart where no clip is: over the tint and the selected gap, under the clips.
+        if ruled {
+            ui.draw().edge_rule(RuleKind::Divider, lane, RectSide::Bottom);
         }
         let hairline = ui.content_painter(cx).stroke_width(StrokeWidth::Hairline);
         // A copy's ghost paints after the clips, over the ones it lands on.
@@ -1787,7 +1799,7 @@ impl Component for ClipLane<'_> {
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         if let Some(axis) = time_axis(&cx.env) {
-            self.lane_paint(ui, cx.rect, &axis, &cx.style.clip, cx);
+            self.lane_paint(ui, cx.rect, &axis, &cx.style.clip, false, cx);
         }
     }
 
