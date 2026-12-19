@@ -2711,6 +2711,7 @@ dependencies = [
  "acadrust",
  "craft-dxf",
  "log",
+ "sysinfo",
 ]
 
 [[package]]
