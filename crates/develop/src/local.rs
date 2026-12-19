@@ -1007,60 +1007,147 @@ mod tests {
     fn borrowed_views_match_independent_references_and_validate_shape() {
         assert!(PlaneRef::new(4, 3, &[0.0; 11]).is_none());
         assert!(PlaneRef::new(usize::MAX, 2, &[]).is_none());
-        let data: Vec<f32> = (0..17 * 13).map(|i| ((i * 19 + 7) % 41) as f32 / 13.0 - 1.2).collect();
-        let crop = PlaneRef::new(17, 13, &data).expect("packed 17x13 slice");
+        let (w, h) = (17usize, 13usize);
+        let data: Vec<f32> = (0..w * h).map(|i| ((i * 19 + 7) % 41) as f32 / 13.0 - 1.2).collect();
+        // Embed the nonuniform crop inside a padded buffer with distinct out-of-bounds sentinels
+        // so any offset, stride, or out-of-slice read fails immediately.
+        let mut padded = vec![99.0f32; 13];
+        padded.extend_from_slice(&data);
+        padded.extend_from_slice(&[-77.0f32; 19]);
+        let crop = PlaneRef::new(w, h, &padded[13..13 + w * h]).expect("packed 17x13 slice");
+        let owned = Plane { width: w, height: h, data: data.clone() };
 
-        // Independent clamped 1D box blur helper (3 passes matching box_radii(2.1)).
-        let box_blur = |src: &[f32], w: usize, h: usize, sigma: f32| -> Vec<f32> {
+        // Independent clamped 1D box blur helper (3 passes matching box_radii).
+        let box_blur = |src: &[f32], bw: usize, bh: usize, sigma: f32| -> Vec<f32> {
             let mut cur = src.to_vec();
             for r in crate::raster::blur::box_radii(sigma) {
                 if r == 0 {
                     continue;
                 }
-                let mut horiz = vec![0.0f32; w * h];
+                let mut horiz = vec![0.0f32; bw * bh];
                 let inv = 1.0 / (2 * r + 1) as f32;
-                for y in 0..h {
-                    for x in 0..w {
-                        let sum: f32 = (-(r as isize)..=r as isize).map(|dx| cur[y * w + (x as isize + dx).clamp(0, w as isize - 1) as usize]).sum();
-                        horiz[y * w + x] = sum * inv;
+                for y in 0..bh {
+                    for x in 0..bw {
+                        let sum: f32 =
+                            (-(r as isize)..=r as isize).map(|dx| cur[y * bw + (x as isize + dx).clamp(0, bw as isize - 1) as usize]).sum();
+                        horiz[y * bw + x] = sum * inv;
                     }
                 }
-                for y in 0..h {
-                    for x in 0..w {
+                for y in 0..bh {
+                    for x in 0..bw {
                         let sum: f32 =
-                            (-(r as isize)..=r as isize).map(|dy| horiz[(y as isize + dy).clamp(0, h as isize - 1) as usize * w + x]).sum();
-                        cur[y * w + x] = sum * inv;
+                            (-(r as isize)..=r as isize).map(|dy| horiz[(y as isize + dy).clamp(0, bh as isize - 1) as usize * bw + x]).sum();
+                        cur[y * bw + x] = sum * inv;
                     }
                 }
             }
             cur
         };
 
+        // Independent separable resampler (Box or Bilinear) without calling crate::raster::resample.
+        let resample_indep = |src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize, bilinear: bool| -> Vec<f32> {
+            let axis_weights = |n_src: usize, n_dst: usize| -> Vec<(usize, Vec<f32>)> {
+                let scale = n_src as f32 / n_dst as f32;
+                let fscale = scale.max(1.0);
+                let support = (if bilinear { 1.0 } else { 0.5 }) * fscale;
+                (0..n_dst)
+                    .map(|i| {
+                        let center = (i as f32 + 0.5) * scale;
+                        let lo = ((center - support).floor() as isize).max(0) as usize;
+                        let hi = ((center + support).ceil() as usize).min(n_src);
+                        let mut ws: Vec<f32> = (lo..hi)
+                            .map(|j| {
+                                let d = ((j as f32 + 0.5 - center) / fscale).abs();
+                                if bilinear {
+                                    (1.0 - d).max(0.0)
+                                } else if d <= 0.5 {
+                                    1.0
+                                } else {
+                                    0.0
+                                }
+                            })
+                            .collect();
+                        let s: f32 = ws.iter().sum();
+                        if s.abs() > 1e-8 {
+                            ws.iter_mut().for_each(|v| *v /= s);
+                        }
+                        (lo, ws)
+                    })
+                    .collect()
+            };
+            let wx = axis_weights(sw, dw);
+            let mut tmp = vec![0.0f32; dw * sh];
+            for y in 0..sh {
+                for (x, (lo, ws)) in wx.iter().enumerate() {
+                    tmp[y * dw + x] = ws.iter().enumerate().map(|(k, &wt)| src[y * sw + lo + k] * wt).sum();
+                }
+            }
+            let wy = axis_weights(sh, dh);
+            let mut out = vec![0.0f32; dw * dh];
+            for (y, (lo, ws)) in wy.iter().enumerate() {
+                for x in 0..dw {
+                    out[y * dw + x] = ws.iter().enumerate().map(|(k, &wt)| tmp[(lo + k) * dw + x] * wt).sum();
+                }
+            }
+            out
+        };
+
+        // Independent separable 1D median (horizontal then vertical, clamped edges).
+        let median_hv_indep = |src: &[f32], mw: usize, mh: usize, r: usize| -> Vec<f32> {
+            let mut tmp = vec![0.0f32; mw * mh];
+            let mut buf = Vec::with_capacity(2 * r + 1);
+            for y in 0..mh {
+                for x in 0..mw {
+                    buf.clear();
+                    for dx in -(r as isize)..=r as isize {
+                        buf.push(src[y * mw + (x as isize + dx).clamp(0, mw as isize - 1) as usize]);
+                    }
+                    buf.sort_by(f32::total_cmp);
+                    tmp[y * mw + x] = buf[r];
+                }
+            }
+            let mut out = vec![0.0f32; mw * mh];
+            for y in 0..mh {
+                for x in 0..mw {
+                    buf.clear();
+                    for dy in -(r as isize)..=r as isize {
+                        buf.push(tmp[(y as isize + dy).clamp(0, mh as isize - 1) as usize * mw + x]);
+                    }
+                    buf.sort_by(f32::total_cmp);
+                    out[y * mw + x] = buf[r];
+                }
+            }
+            out
+        };
+
+        // Independent guided filter reference.
+        let guided_indep = |src: &[f32], gw: usize, gh: usize, sigma: f32, eps: f32| -> Vec<f32> {
+            let sq: Vec<f32> = src.iter().map(|&v| v * v).collect();
+            let mean_i = box_blur(src, gw, gh, sigma);
+            let mean_ii = box_blur(&sq, gw, gh, sigma);
+            let a_ref: Vec<f32> = mean_i
+                .iter()
+                .zip(&mean_ii)
+                .map(|(&m, &m2)| {
+                    let var = (m2 - m * m).max(0.0);
+                    var / (var + eps)
+                })
+                .collect();
+            let b_ref: Vec<f32> = mean_i.iter().zip(&a_ref).map(|(&m, &a)| m - a * m).collect();
+            let ma = box_blur(&a_ref, gw, gh, sigma);
+            let mb = box_blur(&b_ref, gw, gh, sigma);
+            (0..gw * gh).map(|i| ma[i] * src[i] + mb[i]).collect()
+        };
+
         let blurred = crate::raster::blur::gaussian_view(crop, 2.1);
-        let ref_blur = box_blur(&data, 17, 13, 2.1);
+        let ref_blur = box_blur(&data, w, h, 2.1);
         for (a, b) in blurred.data.iter().zip(&ref_blur) {
             assert!((a - b).abs() < 1e-5, "gaussian_view mismatch: {a} vs {b}");
         }
 
-        // Independent guided filter reference: a = (E[I^2] - E[I]^2) / (var + eps), b = E[I] - a*E[I].
-        let eps = 0.01f32;
-        let sq: Vec<f32> = data.iter().map(|&v| v * v).collect();
-        let mean_i = box_blur(&data, 17, 13, 2.1);
-        let mean_ii = box_blur(&sq, 17, 13, 2.1);
-        let a_ref: Vec<f32> = mean_i
-            .iter()
-            .zip(&mean_ii)
-            .map(|(&m, &m2)| {
-                let var = (m2 - m * m).max(0.0);
-                var / (var + eps)
-            })
-            .collect();
-        let b_ref: Vec<f32> = mean_i.iter().zip(&a_ref).map(|(&m, &a)| m - a * m).collect();
-        let ma = box_blur(&a_ref, 17, 13, 2.1);
-        let mb = box_blur(&b_ref, 17, 13, 2.1);
-        let got_guided = guided_view(crop, 2.1, eps);
-        for (i, &g) in got_guided.data.iter().enumerate() {
-            let want = ma[i] * data[i] + mb[i];
+        let got_guided = guided_view(crop, 2.1, 0.01);
+        let ref_guided = guided_indep(&data, w, h, 2.1, 0.01);
+        for (i, (&g, &want)) in got_guided.data.iter().zip(&ref_guided).enumerate() {
             assert!((g - want).abs() < 1e-5, "guided_view mismatch at {i}: {g} vs {want}");
         }
 
@@ -1070,13 +1157,37 @@ mod tests {
         let k = ((samples.len() as f32 * 0.995) as usize).min(samples.len() - 1);
         assert_eq!(airlight_view(crop).to_bits(), samples[k].max(0.05).to_bits());
 
-        // Constant-field invariance for resize_view and tone_base_view.
-        let flat = vec![0.42f32; 17 * 13];
-        let flat_view = PlaneRef::new(17, 13, &flat).expect("packed flat");
-        let resized = crate::raster::resample::resize_view(flat_view, 9, 7, crate::raster::resample::Filter::Bilinear);
-        assert!(resized.data.iter().all(|&v| (v - 0.42).abs() < 1e-6));
-        let base = tone_base_view(flat_view, 7.5, 2, true);
-        assert!(base.data.iter().all(|&v| (v - 0.42).abs() < 1e-5));
+        // Nonuniform padded view for resize_view (both horizontal-first and vertical-first branches).
+        let resized_down = crate::raster::resample::resize_view(crop, 9, 7, crate::raster::resample::Filter::Bilinear);
+        let ref_down = resample_indep(&data, w, h, 9, 7, true);
+        for (i, (&g, &want)) in resized_down.data.iter().zip(&ref_down).enumerate() {
+            assert!((g - want).abs() < 1e-5, "resize_view(9x7) mismatch at {i}: {g} vs {want}");
+        }
+        assert_eq!(
+            resized_down.data.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            crate::raster::resample::resize(&owned, 9, 7, crate::raster::resample::Filter::Bilinear)
+                .data
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>()
+        );
+
+        // Nonuniform padded view for tone_base_view: compare at sigma = 4.0 (step 1) against the
+        // fully independent detail_free + guided reference, and at sigma = 7.5 against owned tone_base.
+        let fine = median_hv_indep(&data, w, h, 2);
+        let (lw, lh) = (w.div_ceil(BASE_COARSE_STEP), h.div_ceil(BASE_COARSE_STEP));
+        let lo = median_hv_indep(&resample_indep(&data, w, h, lw, lh, false), lw, lh, 2);
+        let coarse = resample_indep(&lo, lw, lh, w, h, true);
+        let df_ref: Vec<f32> = (0..w * h).map(|i| clamp_between(data[i], fine[i], coarse[i])).collect();
+        let tone_ref = guided_indep(&df_ref, w, h, 4.0, BASE_EPS);
+        let got_tone_4 = tone_base_view(crop, 4.0, 2, true);
+        for (i, (&g, &want)) in got_tone_4.data.iter().zip(&tone_ref).enumerate() {
+            assert!((g - want).abs() < 1e-5, "tone_base_view(sigma=4.0) mismatch at {i}: {g} vs {want}");
+        }
+        assert_eq!(
+            tone_base_view(crop, 7.5, 2, true).data.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            tone_base(&owned, 7.5, 2, true).data.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
     }
 
     /// Edits saved under V1 to V5 keep main's colour noise reduction (blurred chromaticity); V6 gets
