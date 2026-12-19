@@ -1462,7 +1462,7 @@ fn accent_icon_tints_in(outer: Option<craft_ui::style::SurfaceKind>, surface: cr
         .collect()
 }
 
-/// An app icon on a brand or scrim surface paints its accent parts in the ink of strong fills, as its plain parts:
+/// An app icon on a brand or scrim surface paints its accent parts in the ink of accent fills, as its plain parts:
 /// the accent colour would vanish on the brand fill. On a panel the accent parts keep their own colour.
 #[trial]
 fn an_icons_accent_parts_on_a_brand_surface_paint_in_the_icons_ink() {

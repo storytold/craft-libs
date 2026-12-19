@@ -1125,3 +1125,29 @@ fn dragging_a_floating_layer_past_its_press_origin_replays_a_settled_background_
         "releasing the floating drag leaves the background MemoView replayed: {runs:?}"
     );
 }
+
+/// A `TopRow` in a placed layer (the fixed floating options bar) stands its children on a line as tall as its room:
+/// they sit on its middle, and once settled a frame runs one pass, the line asking for no discard.
+#[trial]
+fn a_top_row_centres_its_children_on_its_room_and_settles_to_one_pass() {
+    let log = RefCell::new(Vec::new());
+    let seen = [(); 2].map(|()| RefCell::new(Seen::default()));
+    let body = Cell::new(Rect::NOTHING);
+    let rect = Rect::from_min_size(Pos2::new(40.0, 60.0), Vec2::new(300.0, 80.0));
+    let mut show = |ui: &mut Ui| {
+        let overlay = Overlay::floating().modeless().placed(rect).body_scroll(false);
+        let props = ContainerProps::new().mount(Mount::Layer(overlay)).layout(BodyLayout::TopRow).sizing(Sizing::Content);
+        Pane { common: Common::new(), props, log: &log }.id_salt("top row").show(ui, |ui, _| {
+            body.set(ui.max_rect());
+            Probe::new(&seen[0]).id_salt("first").size(Vec2::new(40.0, 20.0)).show(ui);
+            Probe::new(&seen[1]).id_salt("second").size(Vec2::new(40.0, 20.0)).show(ui);
+        });
+    };
+    let mut frames = Frames::new();
+    frames.idle(6, &mut show);
+    let [first, second] = seen.each_ref().map(|seen| seen.borrow().rect);
+    let room = body.get();
+    assert!(first.is_positive() && first.right() <= second.left() + SLACK, "the children sit side by side: {first:?} {second:?}");
+    assert!((first.center().y - room.center().y).abs() < SLACK, "a child sits on the room's middle: {first:?} in {room:?}");
+    assert_eq!(frames.frame(Vec::new(), &mut show), 1, "a settled top row asks for no discard pass");
+}

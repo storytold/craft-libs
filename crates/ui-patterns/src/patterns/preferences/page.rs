@@ -215,9 +215,9 @@ impl<'a> PreferencesPage<'a> {
             let mut out = BodyOut::default();
             out.rows.describe = descriptions;
             let listed: Vec<String>;
-            let scroll_list = spacious && layout == PreferencesLayout::Paged;
-            let spacious = scroll_list && ui.available_width() >= env.tokens.size.dialog.columns;
-            let look = Look { words: &words, units: &units, layout, spacious, scroll_list, key };
+            let responsive = spacious && layout == PreferencesLayout::Paged;
+            let spacious = responsive && ui.available_width() >= env.tokens.size.dialog.columns;
+            let look = Look { words: &words, units: &units, layout, spacious, responsive, key };
             let page = match layout {
                 PreferencesLayout::Paged | PreferencesLayout::Classic | PreferencesLayout::ClassicFooter => {
                     let collator = env.collator();
@@ -403,7 +403,7 @@ struct Look<'a> {
     units: &'a Units,
     layout: PreferencesLayout,
     spacious: bool,
-    scroll_list: bool,
+    responsive: bool,
     key: Option<&'a str>,
 }
 
@@ -458,7 +458,7 @@ fn show_body<H: PreferencesModel + ?Sized>(
     let in_column = look.spacious && slot.is_none();
     let search = |ui: &mut Ui, text: &mut String| {
         let mut field = TextField::search(words.search_label.clone(), Bind::bound(text)).keeps_on_escape().drives(driven);
-        if look.scroll_list {
+        if look.responsive {
             // Resizing moves the field between the page and the navigation column.
             field = field.id(list_id.with("search"));
         }
@@ -505,8 +505,6 @@ fn show_body<H: PreferencesModel + ?Sized>(
                 search(ui, &mut state.search);
             }
         });
-    } else if look.scroll_list {
-        sections = sections.scroll_list();
     } else if look.layout.framed() {
         sections = sections.framed();
     }

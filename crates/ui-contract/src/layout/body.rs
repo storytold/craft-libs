@@ -29,7 +29,8 @@ pub enum BodyLayout {
         /// Where the block of children sits along the row.
         align: RowAlign,
     },
-    /// Children side by side from the reading start, each at the top of the row.
+    /// Children side by side from the reading start, on one line as tall as the room the body is given: a child as tall
+    /// as the room starts at its top, a child that fills its line fills the room, and a shorter one sits on its middle.
     TopRow,
     /// Children row-major over `columns`: a child in flow takes the next cell.
     #[non_exhaustive]
@@ -757,9 +758,10 @@ enum MainFill {
 }
 
 /// The size the child `id` of `ui`'s body takes along `axis`: one fill rule for leaves, containers and the
-/// collection's fill width. On a bounded axis `Room(least)` gives `least.max(offered)` and `Share(s, least)` gives
-/// `least.max(s)`; on an axis the body scrolls or sizes from its content it is `measured` (`measured.max(share)` in a
-/// scrolled share); a fill child along y in a content-height row line takes `measured.max(line)`.
+/// collection's fill width and height. On a bounded axis `Room(least)` gives `least.max(offered)` and
+/// `Share(s, least)` gives `least.max(s)`; on an axis the body scrolls or sizes from its content it is `measured`
+/// (`measured.max(share)` in a scrolled share); a fill child along y in a content-height row line takes
+/// `measured.max(line)`.
 ///
 /// `given` is the caller's own fact: whether the child is given `axis` (a leaf where its body does not size from its
 /// content, a container given the axis or held across its column, a collection where it fills). `offered` is the room
@@ -2566,6 +2568,23 @@ fn run_grid<R>(
     let ctx = ui.ctx().clone();
     let rtl = env.direction.is_rtl();
     let layout = child::column_layout(rtl);
+    // The grid knows the control height of its scope: `Controls` and `Toggle` columns become fixed widths from it, as
+    // a table's columns do. Columns with neither are used as given.
+    let resolved: Cow<[ColumnWidth]> = if columns.iter().any(|width| matches!(width, ColumnWidth::Controls(_) | ColumnWidth::Toggle)) {
+        let control = env.control(env.size);
+        Cow::Owned(
+            (columns.iter())
+                .map(
+                    |&width| {
+                        if width == ColumnWidth::Toggle { ColumnWidth::Fixed(control.height + control.gap) } else { width.in_unit(control.height) }
+                    },
+                )
+                .collect(),
+        )
+    } else {
+        Cow::Borrowed(columns)
+    };
+    let columns = &resolved[..];
     // One sweep of the cells in `ui` over `columns`, with the cursor `make` given the flow of `ui`'s layout and the
     // column groups opened at `seed`; returns what the cursor measured, and from a measuring sweep the groups' widths
     // when they have to settle (`ColumnGroup::grid`).
@@ -2894,7 +2913,7 @@ pub(crate) fn run_body_measured<R>(
     let row = (sizing && matches!(layout, BodyLayout::Row { wrap: false, .. })).then_some(id);
     // Each sweep and the real run start the body's flow, and a bracketed row's reports, afresh.
     let (after_rule, bracket) = (env.after_rule, env.bracket == Some(id));
-    let body = |ui: &mut Ui| {
+    let mut body = |ui: &mut Ui| {
         open_sweep(&ctx, target, row, least);
         pass_state::with::<FlowStarts, _>(&ctx, |starts| starts.0.insert(id, after_rule));
         if bracket {
@@ -2903,6 +2922,8 @@ pub(crate) fn run_body_measured<R>(
         body(ui)
     };
     // Each layout runs in its own function, so a body nested in bodies keeps only its own layout's frame on the stack.
+    // They borrow `body`: passed by value, it has a copy in this frame for each layout of an unoptimized build.
+    let body = &mut body;
     let line = RowIn { id, gap, shared, sizing, rtl };
     let fits =
         matches!(layout, BodyLayout::Row { wrap: true, align: RowAlign::SpaceBetween }).then(|| one_line_spread(ui, env, sizing, id)).flatten();
@@ -2998,12 +3019,21 @@ fn run_spread_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, fits: Option<Vec2>, mut
     inner
 }
 
-/// An unwrapped `Row` placed from its start, whose children share and shrink to its room.
+/// The line of a `TopRow` given the room `room`: as tall as the room, its centre at the room's middle, settled from the
+/// start, so a child that fills its line fills the room and one-line children sit on its middle. `None` while the room
+/// has no height to give (a body measured for its content).
+fn room_line(body: Id, room: Rect) -> Option<RowLine> {
+    let height = room.height();
+    (height.is_finite() && height > 0.0).then_some(RowLine { body, centre: Some(height / 2.0), height: Some(height), settled: true, places: true })
+}
+
+/// An unwrapped `Row` placed from its start, whose children share and shrink to its room. A `TopRow` (`top`) stands its
+/// children on a line as tall as its room instead of the line they measure.
 fn run_start_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, top: bool, mut body: impl FnMut(&mut Ui) -> R) -> R {
     let ctx = ui.ctx().clone();
     let RowIn { id, shared, sizing, rtl, .. } = *at;
     let room = ui.available_rect_before_wrap();
-    let line = (!top).then(|| on_line(id, row_line(&ctx, sizing, id, shared), shared));
+    let line = if top { room_line(id, room) } else { Some(on_line(id, row_line(&ctx, sizing, id, shared), shared)) };
     let track_row = !sizing && layout_memory::measured(&ctx, sub(id, "row_deps")).is_none();
     if track_row {
         pass_state::with::<RowLines, _>(&ctx, |rows| rows.0.insert(id, LineTook::default()));
@@ -3021,7 +3051,10 @@ fn run_start_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, top: bool, mut body: imp
         let installed = Env::install_for(ui, row.clone());
         let inner = run_shrinking(ui, &row, id, &mut body);
         Env::restore(&ctx, installed);
-        if line.is_some() {
+        if top {
+            // A `TopRow` records no line of its own, only that it was measured, so its real runs stop asking for one.
+            found(&ctx, sizing, sub(id, "row_deps"), Vec2::ZERO, Vec2::ZERO);
+        } else {
             record_line(ui, sizing, id, shared, env.first_line);
         }
         row_height = ui.min_rect().height();
@@ -3033,7 +3066,7 @@ fn run_start_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, top: bool, mut body: imp
         let measured_line = on_line(id, own, shared);
         let measured_height = measured_line.height.unwrap_or(0.0);
         let line_changed = line.is_some_and(|line| {
-            line.settled
+            !top && line.settled
                 && ((measured_line.centre.unwrap_or(0.0) - line.centre.unwrap_or(0.0)).abs() > ONE_LINE_SLACK
                     || (measured_height - line.height.unwrap_or(0.0)).abs() > ONE_LINE_SLACK
                     || row_height > line.height.unwrap_or(0.0) + ONE_LINE_SLACK)
@@ -3136,6 +3169,10 @@ fn run_row<R>(ui: &mut Ui, env: &Env, at: &RowIn, (wrap, align): (bool, RowAlign
         };
         if lines {
             one_line = close_wraps(&ctx, sizing, id, room.size(), content);
+            // Its lines break at the width it is given: a label step measures it again where that width changes.
+            if sizing {
+                scope::record_control_wraps(&ctx);
+            }
             // A row that wrapped at the line length would take more of a column that settles wider.
             if sizing && wrap_at_line && one_line.is_none() {
                 report_line_break(&ctx);

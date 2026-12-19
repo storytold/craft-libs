@@ -1119,6 +1119,24 @@ fn each_open_of_a_dialog_has_its_own_serial() {
 }
 
 #[trial]
+fn a_queued_close_does_not_cancel_a_replacement_opening() {
+    let mut frames = Frames::new();
+    let mut host = DialogHost::new();
+    let id = host.open(Probe::<1>::new("picker"));
+    host.close_by_id(id);
+    assert_eq!(host.open(Probe::<1>::new("picker")), id);
+    let replacement = host.open_serial(id).unwrap();
+
+    run(&mut host, &mut frames);
+    assert_eq!(host.open_serial(id), Some(replacement));
+
+    host.close_by_id(id);
+    run(&mut host, &mut frames);
+    assert_eq!(host.open_serial(id), None);
+    assert_eq!(host.take_by_open_serial::<Probe<1>>(replacement), Some(DialogResult::Cancel));
+}
+
+#[trial]
 fn results_belong_to_the_opening_that_reported_them() {
     let frames = Frames::new();
     let mut host = DialogHost::new();
@@ -2233,6 +2251,40 @@ fn escape_in_a_closing_dialog_ends_a_bar_fields_typing_as_a_plain_fields() {
     fixture.key(egui::Key::A, Modifiers::COMMAND).type_text("7").settle();
     fixture.key(egui::Key::Escape, Modifiers::NONE).settle();
     assert_eq!(radius.get(), Some(2.0), "Escape drops the typing back to the value before it");
+}
+
+/// Escape while the button that pressed a number field is still down cancels that press and the wheel edit under it, and
+/// the dialog stays open, whatever the app lets a drag in the body do.
+#[trial]
+fn escape_under_a_fields_held_press_cancels_its_wheel_edit_and_keeps_the_dialog() {
+    use craft_ui::runtime::env::ScrubDrags;
+    use craft_ui::text::NumberField;
+    for policy in [ScrubDrags::FieldAndLabel, ScrubDrags::LabelOnly, ScrubDrags::Off] {
+        let radius = Rc::new(Cell::new(Some(1.0)));
+        let open = Rc::new(Cell::new(true));
+        let (held, shown) = (Rc::clone(&radius), Rc::clone(&open));
+        let mut fixture = Fixture::new(move |ui| {
+            let mut is_open = shown.get();
+            Dialog::new("Blur")
+                .opened(Bind::bound(&mut is_open))
+                .buttons([FooterButton::new("OK", DialogRole::Accept), FooterButton::new("Cancel", DialogRole::Cancel)])
+                .show(ui, |ui, _| {
+                    TextField::new("Name", Bind::bound(&mut String::from("Layer 1"))).show(ui);
+                    let mut value = held.get();
+                    NumberField::new("Radius", Bind::bound(&mut value)).show(ui);
+                    held.set(value);
+                });
+            shown.set(is_open);
+        });
+        fixture.root_value(policy).settle();
+        let at = fixture.by_label("Radius").expect("the number field").center();
+        fixture.frame(vec![pointer::moved(at), pointer::press(at)]).frame(vec![pointer::wheel_lines(1.0)]);
+        assert_eq!(radius.get(), Some(2.0), "{policy:?}: the wheel steps the pressed field");
+        fixture.key(egui::Key::Escape, Modifiers::NONE);
+        fixture.frame(vec![pointer::release(at)]).settle();
+        assert_eq!(radius.get(), Some(1.0), "{policy:?}: Escape puts the value back");
+        assert!(open.get(), "{policy:?}: the dialog stays open");
+    }
 }
 
 /// A field with the options bar's keys (`NumberKeys::Bar`) in a dialog that Escape closes keeps the focus after Enter, as
@@ -3375,7 +3427,12 @@ fn a_dialog_window_that_is_not_resizable_is_fixed_at_its_content_size() {
 #[trial]
 fn a_dialog_window_on_linux_has_one_title_row_that_moves_it_and_edges_only_when_resizable() {
     for resizable in [true, false] {
-        let windows = craft_ui_test_kit::windows::Windows::new();
+        // The rule is Linux's: the shell runs on Linux whatever the OS the trial runs on.
+        let shell = craft_host::target::ShellInfo::default().os(Os::Linux).caps(craft_host::target::Caps::native(Os::Linux));
+        let windows = craft_ui_test_kit::windows::Windows::with(craft_ui::runtime::InstallSpec::new(
+            shell,
+            Arc::new(craft_ui::testing::windows::FakeSystem::new()),
+        ));
         windows.child_info(window_at(Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(900.0, 700.0))));
         let first = options_window_frame(&windows, resizable);
         let (window, builder) =

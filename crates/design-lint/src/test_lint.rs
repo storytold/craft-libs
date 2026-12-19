@@ -1,0 +1,1795 @@
+//! The `test-lint` check: tests that pass on one system or by luck of timing, and tests that check nothing.
+//!
+//! Rules, each with its own id:
+//!
+//! - `test/temp-path-text`: an equality assertion between the text of a temporary folder's path
+//!   (`dir.path().display().to_string()`) and an entry of a JSON report (`folders["read_folder"]`). A program that
+//!   canonicalizes its folders reports `/private/var/..` on macOS and a `\\?\` path on Windows;
+//! - `test/committed-text`: an equality assertion between the whole text of a committed file and text that is not
+//!   computed from a committed file, when `.gitattributes` does not fix the file's line endings. A Windows checkout
+//!   gives the file CRLF. The file is named by `include_str!`, `include_bytes!`, or a read of a path built from
+//!   `CARGO_MANIFEST_DIR` and literals;
+//! - `test/thread-jobs`: `Host::builder(..)` without `.jobs(..)`, in a test that settles or idles a fixture and reads
+//!   `texture_id`, itself or through functions of its file. The default jobs run on threads, so a picture's job can
+//!   finish after the fixture stops;
+//! - `test/control-click`: a click while a test holds Control without Alt or Command, in a function that names no
+//!   operating system. On macOS a Control-click is a secondary click;
+//! - `test/no-assertion`: a test with no assertion, panic, `unwrap`, `expect` or `?` that calls no function of the
+//!   crate's test code or of a test kit that has one. Tests whose name, or whose file's name, says that they check for
+//!   panics (`hostile`, `panic`, `crash`, `overflow`) pass, and so do tests that only name types, which the compiler checks;
+//! - `test/sleep`: `thread::sleep` in the body of a test. A sleep in a loop that waits for a condition, in a closure
+//!   or in a helper function passes.
+//!
+//! Test code is what [`check_time_bounds`](crate::check_time_bounds) takes as test code.
+//!
+//! The marker `// <rule>: allow(<reason>)`, such as `// test/sleep: allow(the pause is what the test measures)`, covers
+//! the findings of that rule on its line, or on the next code line when it stands alone. Alone above a function in test
+//! code, it covers the whole function. `test/marker` reports a marker that has no reason or covers nothing.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs::File;
+use std::io::{BufRead as _, BufReader, Read as _};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::channel;
+
+use proc_macro2::{Span, TokenStream, TokenTree};
+use quote::ToTokens as _;
+use syn::punctuated::Punctuated;
+use syn::spanned::Spanned as _;
+use syn::visit::{self, Visit};
+use syn::{Attribute, BinOp, Block, Expr, ExprCall, ExprMethodCall, Item, Lit, Macro, Member, Pat, Signature, Token, Type, UseTree, Visibility};
+
+use crate::report::{Finding, Report};
+use crate::rules::{PARSE, is_test_attr};
+use crate::time_bounds::{
+    FileModules, FunctionLines, Marker, MarkerForm, Sources, apply_markers, bound_name, function_lines, is_test_harness, markers, normalize,
+    parse_finding, render_named_check, test_files,
+};
+use crate::{Baseline, Error};
+
+/// Rule id of a temporary folder's path compared as text with a path a program reports.
+pub const TEMP_PATH_TEXT: &str = "test/temp-path-text";
+/// Rule id of a committed text file compared with generated text when a checkout may change its line endings.
+pub const COMMITTED_TEXT: &str = "test/committed-text";
+/// Rule id of a fixture's host that runs its jobs on threads while the test reads the pictures they make.
+pub const THREAD_JOBS: &str = "test/thread-jobs";
+/// Rule id of a Control-click that does not consider macOS.
+pub const CONTROL_CLICK: &str = "test/control-click";
+/// Rule id of a test that checks nothing.
+pub const NO_ASSERTION: &str = "test/no-assertion";
+/// Rule id of a sleep in test code.
+pub const SLEEP: &str = "test/sleep";
+/// Rule id of a `// test/..: allow(<reason>)` marker that has no reason, is malformed, or covers nothing.
+pub const TEST_MARKER: &str = "test/marker";
+
+/// The baseline `craft-design-lint test-lint` reads by default, relative to the root.
+pub const TEST_LINT_BASELINE: &str = "design/test-lint.toml";
+
+const FORMS: [MarkerForm; 6] = [
+    MarkerForm { prefix: "test/temp-path-text: allow", rule: TEST_MARKER, covers: "test/temp-path-text finding" },
+    MarkerForm { prefix: "test/committed-text: allow", rule: TEST_MARKER, covers: "test/committed-text finding" },
+    MarkerForm { prefix: "test/thread-jobs: allow", rule: TEST_MARKER, covers: "test/thread-jobs finding" },
+    MarkerForm { prefix: "test/control-click: allow", rule: TEST_MARKER, covers: "test/control-click finding" },
+    MarkerForm { prefix: "test/no-assertion: allow", rule: TEST_MARKER, covers: "test/no-assertion finding" },
+    MarkerForm { prefix: "test/sleep: allow", rule: TEST_MARKER, covers: "test/sleep finding" },
+];
+/// The rule that each entry of [`FORMS`] exempts.
+const RULES: [&str; 6] = [TEMP_PATH_TEXT, COMMITTED_TEXT, THREAD_JOBS, CONTROL_CLICK, NO_ASSERTION, SLEEP];
+
+const USAGE: &str = "usage:
+  craft-design-lint test-lint [--root <dir>] [--baseline <path> | --write-baseline <path> | --all]
+      tests under <root>/crates that pass on one system or by luck of timing, or check nothing. Fails when a file has
+      more findings of a rule than its entry in the baseline (default <root>/design/test-lint.toml; none when that
+      file is missing). --write-baseline records the current counts; --all lists every site and does not fail.";
+
+const HEADER: &str = "# craft-design-lint test-lint baseline: findings in test code, counted per file and rule.\n\
+# `craft-design-lint test-lint` fails when a file's count of a rule rises above its entry here.\n\
+# When a fix removes a site, lower the count, and delete the file's table when it is empty.\n\
+# Do not raise a count: fix the new test, or exempt it with `// <rule>: allow(<reason>)`.\n\n";
+
+/// The `craft-design-lint test-lint` command; see the usage text.
+pub fn run_test_lint(args: &[String]) -> Result<ExitCode, Error> {
+    let mut root = PathBuf::from(".");
+    let (mut baseline, mut write, mut all) = (None, None, false);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--all" {
+            all = true;
+            continue;
+        }
+        let value = args.next().filter(|v| !v.starts_with("--")).map(PathBuf::from);
+        match (arg.as_str(), value) {
+            ("--root", Some(v)) => root = v,
+            ("--baseline", Some(v)) => baseline = Some(v),
+            ("--write-baseline", Some(v)) => write = Some(v),
+            _ => return Ok(usage()),
+        }
+    }
+    if usize::from(baseline.is_some()) + usize::from(write.is_some()) + usize::from(all) > 1 {
+        return Ok(usage());
+    }
+    let report = check_tests(&root)?;
+    if all {
+        for f in &report.findings {
+            println!("{f}");
+        }
+        let rules: Vec<String> = report.counts_by_rule().into_iter().map(|(rule, n)| format!("{rule} {n}")).collect();
+        println!("test-lint: {} findings ({}), {} files parsed", report.findings.len(), rules.join(", "), report.files);
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Some(path) = write {
+        if report.findings.iter().any(|f| f.rule == PARSE) {
+            report.findings.iter().filter(|f| f.rule == PARSE).for_each(|f| println!("{f}"));
+            eprintln!("test-lint: not writing a baseline while a file does not parse");
+            return Ok(ExitCode::from(1));
+        }
+        let counts = Baseline::from_report(&report);
+        std::fs::write(&path, counts.to_toml_with_header(HEADER)).map_err(|source| Error::Io { path: path.clone(), source })?;
+        println!("test-lint: wrote {} with {} findings", path.display(), counts.total());
+        return Ok(ExitCode::SUCCESS);
+    }
+    let path = baseline.clone().unwrap_or_else(|| root.join(TEST_LINT_BASELINE));
+    let counts = match Baseline::load(&path) {
+        Err(Error::Io { source, .. }) if baseline.is_none() && source.kind() == std::io::ErrorKind::NotFound => Baseline::default(),
+        loaded => loaded?,
+    };
+    let (text, code) = render_named_check("test-lint", &counts, &report, &path);
+    print!("{text}");
+    Ok(ExitCode::from(code))
+}
+
+fn usage() -> ExitCode {
+    eprintln!("{USAGE}");
+    ExitCode::from(2)
+}
+
+/// Checks every `.rs` file under `<root>/crates`, except those in `fixtures` folders, and returns the findings with
+/// paths relative to `root`. A file that does not parse is a `parse` finding.
+pub fn check_tests(root: &Path) -> Result<Report, Error> {
+    let Sources { texts, targets, mut report } = Sources::read(root)?;
+    report.files = texts.len();
+    let mut scans =
+        scan_files(&texts, &targets, &|path| may_convert(root, path), &mut report).map_err(|source| Error::Io { path: root.to_owned(), source })?;
+    let asserting = Asserting::of(scans.iter_mut().map(|scan| (scan.path.as_path(), std::mem::take(&mut scan.bodies))));
+    for scan in scans {
+        report.markers += scan.markers.iter().map(Vec::len).sum::<usize>();
+        let path = scan.path.clone();
+        report.findings.extend(scan.finish(&asserting).into_iter().map(|finding| Finding { path: path.clone(), ..finding }));
+    }
+    report.findings.sort_by(|a, b| (&a.path, a.line, a.column).cmp(&(&b.path, b.line, b.column)));
+    Ok(report)
+}
+
+/// Parses and scans `texts` on several threads, and adds a `parse` finding to `report` for each text that does not
+/// parse. A syntax tree cannot leave its thread, so each thread keeps the trees it parsed until the module
+/// declarations of every file have told which files are test code.
+fn scan_files(
+    texts: &[(PathBuf, String)],
+    targets: &HashMap<PathBuf, bool>,
+    converts: &(dyn Fn(&Path) -> bool + Sync),
+    report: &mut Report,
+) -> std::io::Result<Vec<FileScan>> {
+    /// Enough for a deeply nested expression in a debug build.
+    const STACK: usize = 64 * 1024 * 1024;
+    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(16);
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let mut workers = Vec::new();
+        for _ in 0..threads {
+            let (send_modules, modules) = channel::<Vec<(usize, Result<FileModules, Finding>)>>();
+            let (send_tests, tests) = channel::<Arc<HashSet<usize>>>();
+            let next = &next;
+            let worker = std::thread::Builder::new().stack_size(STACK).spawn_scoped(scope, move || {
+                let mut trees = Vec::new();
+                let mut modules = Vec::new();
+                while let Some((i, (path, src))) = Some(next.fetch_add(1, Ordering::Relaxed)).and_then(|i| Some((i, texts.get(i)?))) {
+                    modules.push((
+                        i,
+                        syn::parse_file(src)
+                            .map(|tree| {
+                                let modules = FileModules::of(path, &tree);
+                                trees.push((i, tree));
+                                modules
+                            })
+                            .map_err(|e| Finding { path: path.clone(), ..parse_finding(&e) }),
+                    ));
+                }
+                // Both channels fail only when another thread panicked, which `join` reports.
+                if send_modules.send(modules).is_err() {
+                    return Vec::new();
+                }
+                let Ok(tests) = tests.recv() else { return Vec::new() };
+                trees.iter().map(|(i, tree)| FileScan::of(&texts[*i].1, tree, tests.contains(i), &texts[*i].0, converts)).collect()
+            })?;
+            workers.push((worker, modules, send_tests));
+        }
+        let mut modules = Vec::new();
+        for (_, receive, _) in &workers {
+            for (i, parsed) in receive.recv().unwrap_or_default() {
+                match parsed {
+                    Ok(file) => modules.push((i, file)),
+                    Err(finding) => report.findings.push(finding),
+                }
+            }
+        }
+        modules.sort_by_key(|(i, _)| *i);
+        let files: Vec<_> = modules.iter().map(|(_, file)| file).collect();
+        let tests = modules.iter().zip(test_files(&files, targets)).filter(|(_, test)| *test).map(|((i, _), _)| *i).collect();
+        let tests = Arc::new(tests);
+        for (_, _, send) in &workers {
+            // A worker that panicked has no receiver; its `join` below reports it.
+            let _ = send.send(Arc::clone(&tests));
+        }
+        let mut scans = Vec::new();
+        for (worker, ..) in workers {
+            match worker.join() {
+                Ok(found) => scans.extend(found),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        Ok(scans)
+    })
+}
+
+/// The findings of one file's source at `path` (from the workspace root), with no path set. `test_file` makes the
+/// whole file test code. `converts` tells whether a checkout may change the line endings of the committed file at a
+/// path from the workspace root. Helpers of other files are unknown, so `test/no-assertion` counts only this file's.
+pub fn analyze_tests(src: &str, path: &Path, test_file: bool, converts: &dyn Fn(&Path) -> bool) -> Vec<Finding> {
+    match syn::parse_file(src) {
+        Ok(tree) => {
+            let mut scan = FileScan::of(src, &tree, test_file, path, converts);
+            let asserting = Asserting::of(std::iter::once((path, std::mem::take(&mut scan.bodies))));
+            scan.finish(&asserting)
+        }
+        Err(e) => vec![parse_finding(&e)],
+    }
+}
+
+struct Cx<'a> {
+    path: &'a Path,
+    converts: &'a dyn Fn(&Path) -> bool,
+}
+
+/// What one file holds, before the helpers of other files are known.
+struct FileScan {
+    path: PathBuf,
+    findings: Vec<Finding>,
+    /// The `test/no-assertion` finding of each test that asserts nothing itself, with the names it uses.
+    silent: Vec<(Finding, HashSet<String>)>,
+    /// The markers of each of [`FORMS`].
+    markers: [Vec<Marker>; 6],
+    functions: Vec<FunctionLines>,
+    /// The functions and macros of test code, by name.
+    bodies: Vec<(String, Body)>,
+}
+
+impl FileScan {
+    fn of(src: &str, tree: &syn::File, test_file: bool, path: &Path, converts: &dyn Fn(&Path) -> bool) -> Self {
+        let lines: Vec<&str> = src.lines().collect();
+        let test = usize::from(test_file || is_kit(path) || tree.attrs.iter().any(is_test_attr));
+        let facts = FileFacts::of(tree, src.contains("texture_id"));
+        let cx = Cx { path, converts };
+        let mut walk = Walk {
+            cx: &cx,
+            facts: &facts,
+            test,
+            system: usize::from(tree.attrs.iter().any(cfg_names_a_system)),
+            owner: None,
+            findings: Vec::new(),
+            silent: Vec::new(),
+            functions: Vec::new(),
+            bodies: Vec::new(),
+        };
+        walk.visit_file(tree);
+        let Walk { findings, silent, functions, bodies, .. } = walk;
+        let markers = FORMS.each_ref().map(|form| markers(form, src, &lines));
+        Self { path: path.to_owned(), findings, silent, markers, functions, bodies }
+    }
+
+    /// The findings after the markers, when `asserting` names the helpers that assert.
+    fn finish(self, asserting: &Asserting) -> Vec<Finding> {
+        let silent = self.silent.into_iter().filter(|(_, calls)| !calls.iter().any(|call| asserting.covers(&self.path, call)));
+        let mut findings: Vec<Finding> = self.findings.into_iter().chain(silent.map(|(finding, _)| finding)).collect();
+        findings.sort_by_key(|f| (f.line, f.column, f.rule));
+        findings.dedup_by_key(|f| (f.line, f.column, f.rule));
+        let mut out = Vec::new();
+        for ((form, rule), markers) in FORMS.iter().zip(RULES).zip(&self.markers) {
+            let of_rule = findings.iter().filter(|f| f.rule == rule).cloned().collect();
+            out.extend(apply_markers(form, markers, of_rule, &self.functions));
+        }
+        out.sort_by_key(|f| (f.line, f.column));
+        out
+    }
+}
+
+// --- what a file declares ---
+
+/// Facts of a whole file that the rules of one function need.
+struct FileFacts {
+    /// Struct fields whose type is a temporary folder of the `tempfile` crate.
+    temp_fields: HashSet<String>,
+    /// The names that the file's imports give `tempfile::TempDir` and `tempfile::tempdir`.
+    from_tempfile: HashSet<String>,
+    /// The names that the file's imports give `std::thread::sleep` and `std::thread`.
+    sleeps: HashSet<String>,
+    threads: HashSet<String>,
+    /// Where the calls start whose result gets `.jobs(..)`, on the call itself or on the local it is bound to.
+    with_jobs: HashSet<(usize, usize)>,
+    /// The functions whose every call in the file is one of `with_jobs`.
+    sets_jobs: HashSet<String>,
+    /// The functions with type parameters and an empty body, such as `fn send<T: Send>() {}`: a call checks its type
+    /// when it compiles.
+    type_checks: HashSet<String>,
+    /// The functions that run in a test of this file that settles or idles a fixture and reads the textures it paints.
+    picture_tests: HashSet<String>,
+}
+
+impl FileFacts {
+    /// `pictures` tells whether the file names `texture_id` at all.
+    fn of(tree: &syn::File, pictures: bool) -> Self {
+        #[derive(Default)]
+        struct Collect<'t> {
+            pictures: bool,
+            fields: Vec<(String, &'t Type)>,
+            from_tempfile: HashSet<String>,
+            sleeps: HashSet<String>,
+            threads: HashSet<String>,
+            type_checks: HashSet<String>,
+            /// Every function by name, with the identifiers of its body and whether it is a test.
+            functions: Vec<(String, HashSet<String>, bool)>,
+            calls: Vec<Call>,
+        }
+        impl<'ast> Visit<'ast> for Collect<'ast> {
+            fn visit_field(&mut self, field: &'ast syn::Field) {
+                if let Some(name) = &field.ident {
+                    self.fields.push((name.to_string(), &field.ty));
+                }
+            }
+            fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+                for (parent, name, local) in imports(&item.tree, "") {
+                    match (parent.as_str(), name.as_str()) {
+                        ("thread", "sleep") => _ = self.sleeps.insert(local),
+                        ("thread", "*") => _ = self.sleeps.insert("sleep".to_owned()),
+                        ("std", "thread") | ("thread", "self") => _ = self.threads.insert(local),
+                        ("tempfile", "TempDir" | "tempdir") => _ = self.from_tempfile.insert(local),
+                        ("tempfile", "*") => self.from_tempfile.extend(["TempDir".to_owned(), "tempdir".to_owned()]),
+                        _ => {}
+                    }
+                }
+            }
+            fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
+                if f.block.stmts.is_empty() && f.sig.generics.type_params().next().is_some() {
+                    self.type_checks.insert(f.sig.ident.to_string());
+                }
+                if self.pictures {
+                    self.calls.extend(calls(&f.block));
+                    self.functions.push((f.sig.ident.to_string(), Words::of(f.block.to_token_stream()).idents, is_test_fn(&f.attrs)));
+                }
+                visit::visit_item_fn(self, f);
+            }
+        }
+        let mut collect = Collect { pictures, ..Collect::default() };
+        collect.visit_file(tree);
+        let (mut with_jobs, mut sets_jobs, mut without) = (HashSet::new(), HashSet::new(), HashSet::new());
+        for (name, start, jobs) in collect.calls {
+            if jobs {
+                with_jobs.insert(start);
+                sets_jobs.insert(name);
+            } else {
+                without.insert(name);
+            }
+        }
+        sets_jobs.retain(|name| !without.contains(name));
+        let temp_fields = collect.fields.iter().filter(|(_, ty)| is_temp_type(ty, &collect.from_tempfile)).map(|(name, _)| name.clone()).collect();
+        Self {
+            picture_tests: picture_tests(&collect.functions),
+            temp_fields,
+            from_tempfile: collect.from_tempfile,
+            sleeps: collect.sleeps,
+            threads: collect.threads,
+            type_checks: collect.type_checks,
+            with_jobs,
+            sets_jobs,
+        }
+    }
+}
+
+/// What a `use` tree after the path segment `parent` imports: the segment before each name, the name (`*` for a glob)
+/// and the name it gets in the file.
+fn imports(tree: &UseTree, parent: &str) -> Vec<(String, String, String)> {
+    let import = |name: String, local: String| vec![(parent.to_owned(), name, local)];
+    match tree {
+        UseTree::Path(p) => imports(&p.tree, &p.ident.to_string()),
+        UseTree::Group(g) => g.items.iter().flat_map(|tree| imports(tree, parent)).collect(),
+        UseTree::Name(n) => import(n.ident.to_string(), n.ident.to_string()),
+        UseTree::Rename(r) => import(r.ident.to_string(), r.rename.to_string()),
+        UseTree::Glob(_) => import("*".to_owned(), "*".to_owned()),
+    }
+}
+
+/// A call's function, where it starts, and whether its result gets `.jobs(..)`.
+type Call = (String, (usize, usize), bool);
+
+/// The calls in a function's body, without those of nested functions.
+fn calls(block: &Block) -> Vec<Call> {
+    /// Where each local is bound and where a `.jobs(..)` is called on it, by the position after the `let` and of the use.
+    #[derive(Default)]
+    struct Locals {
+        bound: Vec<(String, (usize, usize))>,
+        jobs: Vec<(String, (usize, usize))>,
+        /// Where a `.build()` is called on it without `.jobs(..)` in the same chain.
+        plain: Vec<(String, (usize, usize))>,
+        /// The chains already read from their outermost call.
+        seen: HashSet<(usize, usize)>,
+        /// The chains whose result is assigned to the local they start from.
+        reassigned: HashSet<(usize, usize)>,
+    }
+    impl Locals {
+        /// Whether the local that the `let` ending at `end` binds gets jobs before another `let` takes its name, and
+        /// before any chain builds it without them.
+        fn get_jobs(&self, name: &str, end: (usize, usize)) -> bool {
+            let next = self.bound.iter().filter(|(other, at)| other == name && *at > end).map(|(_, at)| *at).min();
+            let used =
+                |uses: &[(String, (usize, usize))]| uses.iter().any(|(other, at)| other == name && *at > end && next.is_none_or(|next| *at < next));
+            used(&self.jobs) && !used(&self.plain)
+        }
+    }
+    impl<'ast> Visit<'ast> for Locals {
+        fn visit_item(&mut self, _: &'ast Item) {}
+        fn visit_local(&mut self, local: &'ast syn::Local) {
+            if let Some(name) = bound_name(&local.pat) {
+                self.bound.push((name, end_of(local.span())));
+            }
+            visit::visit_local(self, local);
+        }
+        fn visit_expr_assign(&mut self, e: &'ast syn::ExprAssign) {
+            if let (Expr::Path(to), Expr::Path(from)) = (&*e.left, chain_root(&e.right))
+                && to.path.get_ident() == from.path.get_ident()
+            {
+                let start = from.span().start();
+                self.reassigned.insert((start.line, start.column));
+            }
+            visit::visit_expr_assign(self, e);
+        }
+        fn visit_expr_method_call(&mut self, e: &'ast ExprMethodCall) {
+            if let Expr::Path(p) = chain_root(&e.receiver)
+                && let Some(name) = p.path.get_ident()
+            {
+                let start = (name.span().start().line, name.span().start().column);
+                if self.seen.insert(start) {
+                    let methods = chain_methods(e);
+                    let has = |name: &str| methods.iter().any(|method| method == name);
+                    // `builder = builder.jobs(..)` sets the jobs of every later use.
+                    let set = self.jobs.iter().any(|(other, at)| name == other && self.reassigned.contains(at));
+                    if has("jobs") {
+                        self.jobs.push((name.to_string(), start));
+                    } else if has("build") && !set {
+                        self.plain.push((name.to_string(), start));
+                    }
+                }
+            }
+            visit::visit_expr_method_call(self, e);
+        }
+        fn visit_macro(&mut self, mac: &'ast Macro) {
+            macro_args(mac).iter().for_each(|arg| Locals::visit_expr(self, arg));
+        }
+    }
+    struct Calls {
+        locals: Locals,
+        seen: HashSet<(usize, usize)>,
+        calls: Vec<Call>,
+    }
+    impl Calls {
+        fn add(&mut self, expr: &Expr, jobs: bool) {
+            let Expr::Call(call) = chain_root(expr) else { return };
+            let Expr::Path(path) = &*call.func else { return };
+            let start = call.span().start();
+            if let Some(name) = path.path.segments.last()
+                && self.seen.insert((start.line, start.column))
+            {
+                self.calls.push((name.ident.to_string(), (start.line, start.column), jobs || chain_has_jobs(expr)));
+            }
+        }
+    }
+    impl<'ast> Visit<'ast> for Calls {
+        fn visit_item(&mut self, _: &'ast Item) {}
+        fn visit_local(&mut self, local: &'ast syn::Local) {
+            if let (Some(name), Some(init)) = (bound_name(&local.pat), &local.init) {
+                self.add(&init.expr, self.locals.get_jobs(&name, end_of(local.span())));
+            }
+            visit::visit_local(self, local);
+        }
+        // The outermost expression of a chain comes first, and `seen` skips its inner ones.
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            self.add(expr, false);
+            visit::visit_expr(self, expr);
+        }
+        fn visit_macro(&mut self, mac: &'ast Macro) {
+            macro_args(mac).iter().for_each(|arg| Calls::visit_expr(self, arg));
+        }
+    }
+    let mut locals = Locals::default();
+    locals.visit_block(block);
+    let mut found = Calls { locals, seen: HashSet::new(), calls: Vec::new() };
+    found.visit_block(block);
+    found.calls
+}
+
+fn end_of(span: Span) -> (usize, usize) {
+    let end = span.end();
+    (end.line, end.column)
+}
+
+/// What a chain of method calls starts from.
+fn chain_root(mut expr: &Expr) -> &Expr {
+    while let Expr::MethodCall(m) = expr {
+        expr = &m.receiver;
+    }
+    expr
+}
+
+/// The methods of a chain, from its last call.
+fn chain_methods(mut e: &ExprMethodCall) -> Vec<String> {
+    let mut methods = vec![e.method.to_string()];
+    while let Expr::MethodCall(m) = &*e.receiver {
+        methods.push(m.method.to_string());
+        e = m;
+    }
+    methods
+}
+
+/// Whether a chain drops a CR at the end of a text: with all white space, or by name as in
+/// `trim_end_matches(['\r', '\n'])`.
+fn chain_trims(expr: &Expr) -> bool {
+    let mut at = peel(expr);
+    while let Expr::MethodCall(m) = at {
+        let method = m.method.to_string();
+        if method == "trim" || method == "trim_end" || (method.starts_with("trim") && m.args.to_token_stream().to_string().contains("\\r")) {
+            return true;
+        }
+        at = &m.receiver;
+    }
+    false
+}
+
+fn chain_has_jobs(mut expr: &Expr) -> bool {
+    while let Expr::MethodCall(m) = expr {
+        if m.method == "jobs" {
+            return true;
+        }
+        expr = &m.receiver;
+    }
+    false
+}
+
+/// The arguments of a macro that takes expressions, such as `assert_eq!`.
+fn macro_args(mac: &Macro) -> Vec<Expr> {
+    mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated).map(|args| args.into_iter().collect()).unwrap_or_default()
+}
+
+/// The names of the functions that a test uses, for each test that settles or idles a fixture and reads
+/// `texture_id`, itself or through the file's functions.
+fn picture_tests(functions: &[(String, HashSet<String>, bool)]) -> HashSet<String> {
+    let mut by_name: HashMap<&str, Vec<&HashSet<String>>> = HashMap::new();
+    for (name, idents, _) in functions {
+        by_name.entry(name).or_default().push(idents);
+    }
+    let reads = |idents: &HashSet<String>| idents.contains("texture_id");
+    let stops = |idents: &HashSet<String>| idents.contains("settle") || idents.contains("idle");
+    let mut out = HashSet::new();
+    if !functions.iter().any(|(_, idents, _)| reads(idents)) {
+        return out;
+    }
+    for (name, idents, _) in functions.iter().filter(|(_, _, test)| *test) {
+        let mut used = HashSet::from([name.as_str()]);
+        let (mut read, mut stopped) = (reads(idents), stops(idents));
+        let mut pending = vec![idents];
+        while let Some(idents) = pending.pop() {
+            for ident in idents {
+                let Some((&callee, bodies)) = by_name.get_key_value(ident.as_str()) else { continue };
+                if used.insert(callee) {
+                    for body in bodies {
+                        read |= reads(body);
+                        stopped |= stops(body);
+                        pending.push(body);
+                    }
+                }
+            }
+        }
+        if read && stopped {
+            out.extend(used.into_iter().map(str::to_owned));
+        }
+    }
+    out
+}
+
+fn is_temp_type(ty: &Type, imported: &HashSet<String>) -> bool {
+    match ty {
+        Type::Path(p) => is_tempfile(&p.path, imported),
+        Type::Reference(r) => is_temp_type(&r.elem, imported),
+        _ => false,
+    }
+}
+
+/// Whether a path names `TempDir` or `tempdir` of the `tempfile` crate, which keeps the path as the system gives it.
+/// craft-testkit's `TempDir` is canonical. `imported` holds the names that the file's imports give the two.
+fn is_tempfile(path: &syn::Path, imported: &HashSet<String>) -> bool {
+    let names: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+    match names.as_slice() {
+        [krate, name, ..] if krate == "tempfile" => name == "TempDir" || name == "tempdir",
+        [name, ..] => imported.contains(name),
+        [] => false,
+    }
+}
+
+/// The identifiers and string literals of a token stream, also inside macros.
+#[derive(Default)]
+struct Words {
+    idents: HashSet<String>,
+    strings: Vec<String>,
+}
+
+impl Words {
+    fn of(tokens: TokenStream) -> Self {
+        let mut words = Self::default();
+        words.add(tokens);
+        words
+    }
+
+    fn add(&mut self, tokens: TokenStream) {
+        for tree in tokens {
+            match tree {
+                TokenTree::Ident(i) => {
+                    self.idents.insert(i.to_string());
+                }
+                TokenTree::Literal(l) => {
+                    if let Lit::Str(s) = Lit::new(l) {
+                        self.strings.push(s.value());
+                    }
+                }
+                TokenTree::Group(g) => self.add(g.stream()),
+                TokenTree::Punct(_) => {}
+            }
+        }
+    }
+
+    fn has(&self, ident: &str) -> bool {
+        self.idents.contains(ident)
+    }
+
+    /// Whether the code names a system: `target_os = ..`, `Os::Mac`, `os_of`, `on_windows`.
+    fn names_a_system(&self) -> bool {
+        self.idents.iter().any(|ident| {
+            ident.split('_').any(|word| matches!(word.to_ascii_lowercase().as_str(), "os" | "mac" | "macos" | "windows" | "linux" | "platform"))
+        })
+    }
+}
+
+// --- which functions assert ---
+
+/// The functions and macros of test code that assert, by name: those of each crate, and those of the test kits that
+/// every crate uses.
+struct Asserting {
+    crates: BTreeMap<PathBuf, Helpers>,
+    kits: Helpers,
+}
+
+/// The functions and macros of a crate's test code, or of the test kits.
+#[derive(Default)]
+struct Helpers {
+    /// Whether the one that a file defines under a name asserts. A file's own definition comes before another file's.
+    files: HashMap<(PathBuf, String), bool>,
+    /// The names that assert in some file.
+    names: BTreeSet<String>,
+}
+
+/// What a function or macro does itself. A free function or a macro goes by its name, an associated function by
+/// `Type::name` and a method by `.name`, so `Dir::new` in a test kit says nothing about another type's `new`. A call
+/// through a module, such as `kit::same(..)`, is `::same`.
+#[derive(Clone, Default)]
+struct Body {
+    asserts: bool,
+    calls: HashSet<String>,
+}
+
+impl Asserting {
+    fn of<'a>(files: impl Iterator<Item = (&'a Path, Vec<(String, Body)>)>) -> Self {
+        let mut crates: BTreeMap<PathBuf, Vec<_>> = BTreeMap::new();
+        let mut kits = Vec::new();
+        for (path, bodies) in files {
+            let group = if is_kit(path) { &mut kits } else { crates.entry(crate_of(path)).or_default() };
+            group.extend(bodies.into_iter().map(|(name, body)| (path.to_owned(), name, body)));
+        }
+        let kits = Helpers::of(&kits, &BTreeSet::new());
+        let crates = crates.into_iter().map(|(name, bodies)| (name, Helpers::of(&bodies, &kits.names))).collect();
+        Self { crates, kits }
+    }
+
+    /// Whether the function or macro that the file at `path` calls by `name` asserts.
+    fn covers(&self, path: &Path, name: &str) -> bool {
+        let helpers = if is_kit(path) { Some(&self.kits) } else { self.crates.get(&crate_of(path)) };
+        // The files hold no name that starts with `::`, so a qualified call looks at every file.
+        let own = helpers.and_then(|helpers| helpers.files.get(&(path.to_owned(), name.to_owned())));
+        let name = name.strip_prefix("::").unwrap_or(name);
+        own.copied().unwrap_or_else(|| self.kits.names.contains(name) || helpers.is_some_and(|helpers| helpers.names.contains(name)))
+    }
+}
+
+impl Helpers {
+    /// Those of `bodies`, each with its file and name, that assert or call one that does, in `bodies` or in `known`.
+    fn of(bodies: &[(PathBuf, String, Body)], known: &BTreeSet<String>) -> Self {
+        let mut in_file: HashMap<(&Path, &str), Vec<usize>> = HashMap::new();
+        let mut in_crate: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, (path, name, _)) in bodies.iter().enumerate() {
+            in_file.entry((path, name)).or_default().push(i);
+            in_crate.entry(name).or_default().push(i);
+        }
+        let mut callers = vec![Vec::new(); bodies.len()];
+        let mut pending = Vec::new();
+        for (i, (path, _, body)) in bodies.iter().enumerate() {
+            let mut asserts = body.asserts;
+            for call in &body.calls {
+                let (call, own) = match call.strip_prefix("::") {
+                    Some(name) => (name, None),
+                    None => (call.as_str(), in_file.get(&(path.as_path(), call.as_str()))),
+                };
+                asserts |= own.is_none() && known.contains(call);
+                for &callee in own.or_else(|| in_crate.get(call)).into_iter().flatten() {
+                    callers[callee].push(i);
+                }
+            }
+            if asserts {
+                pending.push(i);
+            }
+        }
+        let mut asserts = vec![false; bodies.len()];
+        while let Some(i) = pending.pop() {
+            if !std::mem::replace(&mut asserts[i], true) {
+                pending.extend(&callers[i]);
+            }
+        }
+        let mut helpers = Self::default();
+        for ((path, name, _), asserts) in bodies.iter().zip(asserts) {
+            *helpers.files.entry((path.clone(), name.clone())).or_default() |= asserts;
+            if asserts {
+                helpers.names.insert(name.clone());
+            }
+        }
+        helpers
+    }
+}
+
+/// Whether the file at `path` belongs to a test kit: a crate whose name ends in `testkit` or `test-kit`, or a `testing`
+/// folder or module below `src/`.
+fn is_kit(path: &Path) -> bool {
+    path.components().nth(1).and_then(|c| c.as_os_str().to_str()).is_some_and(|name| name.ends_with("testkit") || name.ends_with("test-kit"))
+        || crate::is_testing_module(path)
+        || path.file_name().is_some_and(|name| name == "testing.rs")
+}
+
+/// The first two components of a path from the workspace root: `crates/<name>`.
+fn crate_of(path: &Path) -> PathBuf {
+    path.components().take(2).collect()
+}
+
+impl Body {
+    /// Notes a use of `name`, after the path segment `owner` if there is one.
+    fn name(&mut self, owner: Option<&str>, name: &str) {
+        self.asserts |= is_assertion(name);
+        self.calls.insert(match owner {
+            None | Some("self" | "super" | "crate") => name.to_owned(),
+            Some(owner) if owner.starts_with(char::is_uppercase) => format!("{owner}::{name}"),
+            // Another module's or crate's function, which the file's own one of that name is not.
+            Some(_) => format!("::{name}"),
+        });
+    }
+
+    fn method(&mut self, name: &str) {
+        self.asserts |= is_assertion(name);
+        self.calls.insert(format!(".{name}"));
+    }
+
+    /// Reads the names in a macro's arguments.
+    fn tokens(&mut self, tokens: TokenStream) {
+        let mut last = None;
+        let mut joined = String::new();
+        for tree in tokens {
+            match tree {
+                TokenTree::Ident(ident) => {
+                    let name = ident.to_string();
+                    match joined.as_str() {
+                        "." => self.method(&name),
+                        "::" => self.name(last.as_deref(), &name),
+                        _ => self.name(None, &name),
+                    }
+                    last = Some(name);
+                    joined.clear();
+                }
+                TokenTree::Punct(p) => {
+                    self.asserts |= p.as_char() == '?';
+                    joined.push(p.as_char());
+                }
+                TokenTree::Literal(_) => joined.clear(),
+                TokenTree::Group(g) => {
+                    self.tokens(g.stream());
+                    joined.clear();
+                }
+            }
+        }
+    }
+
+    /// Writes the calls to `Self::name` as calls to `owner::name`.
+    fn resolve_self(&mut self, owner: &str) {
+        self.calls = self.calls.drain().map(|call| call.strip_prefix("Self::").map(|name| format!("{owner}::{name}")).unwrap_or(call)).collect();
+    }
+}
+
+impl<'ast> Visit<'ast> for Body {
+    // A nested function counts only through a call; the walk over the file reads its body.
+    fn visit_item_fn(&mut self, _: &'ast syn::ItemFn) {}
+    fn visit_impl_item_fn(&mut self, _: &'ast syn::ImplItemFn) {}
+    // `let _ = helper;` names a function and calls nothing. Anywhere else, whatever takes a function can call it.
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        let named = matches!(&local.init, Some(init) if matches!(&*init.expr, Expr::Path(_)));
+        if !(named && matches!(local.pat, Pat::Wild(_))) {
+            visit::visit_local(self, local);
+        }
+    }
+    fn visit_path(&mut self, path: &'ast syn::Path) {
+        let mut names = path.segments.iter().rev().map(|segment| segment.ident.to_string());
+        if let Some(last) = names.next() {
+            self.name(names.next().as_deref(), &last);
+        }
+        visit::visit_path(self, path);
+    }
+    fn visit_expr_method_call(&mut self, e: &'ast ExprMethodCall) {
+        self.method(&e.method.to_string());
+        visit::visit_expr_method_call(self, e);
+    }
+    // `?` fails the test like an `unwrap`.
+    fn visit_expr_try(&mut self, e: &'ast syn::ExprTry) {
+        self.asserts = true;
+        visit::visit_expr_try(self, e);
+    }
+    fn visit_macro(&mut self, mac: &'ast Macro) {
+        self.visit_path(&mac.path);
+        self.tokens(mac.tokens.clone());
+    }
+}
+
+/// Whether a macro, method or function of this name fails the test on a wrong result.
+fn is_assertion(name: &str) -> bool {
+    const NAMES: [&str; 9] = ["panic", "unreachable", "todo", "unimplemented", "unwrap", "unwrap_err", "fail", "exit", "abort"];
+    NAMES.contains(&name) || name.split('_').any(|word| matches!(word, "assert" | "ensure" | "expect"))
+}
+
+// --- the walk ---
+
+struct Walk<'a> {
+    cx: &'a Cx<'a>,
+    facts: &'a FileFacts,
+    /// Test contexts around the current node; 0 outside test code.
+    test: usize,
+    /// Items around the current node that a `cfg` limits to some systems.
+    system: usize,
+    /// The type whose `impl` block the current node is directly in.
+    owner: Option<String>,
+    findings: Vec<Finding>,
+    silent: Vec<(Finding, HashSet<String>)>,
+    functions: Vec<FunctionLines>,
+    bodies: Vec<(String, Body)>,
+}
+
+impl<'ast> Visit<'ast> for Walk<'_> {
+    fn visit_item(&mut self, item: &'ast Item) {
+        let attrs = match item {
+            Item::Mod(i) => i.attrs.as_slice(),
+            Item::Impl(i) => &i.attrs,
+            Item::Macro(i) => &i.attrs,
+            _ => &[],
+        };
+        let (test, system) = (usize::from(attrs.iter().any(is_test_attr)), usize::from(attrs.iter().any(cfg_names_a_system)));
+        self.test += test;
+        self.system += system;
+        let owner = match item {
+            Item::Impl(i) => type_name(&i.self_ty),
+            _ => None,
+        };
+        let outer = std::mem::replace(&mut self.owner, owner);
+        visit::visit_item(self, item);
+        self.owner = outer;
+        self.test -= test;
+        self.system -= system;
+    }
+
+    fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
+        self.function(&f.attrs, &f.vis, &f.sig, f.span(), &f.block);
+        let test = usize::from(f.attrs.iter().any(is_test_attr));
+        self.test += test;
+        visit::visit_item_fn(self, f);
+        self.test -= test;
+    }
+
+    fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+        self.function(&f.attrs, &f.vis, &f.sig, f.span(), &f.block);
+        visit::visit_impl_item_fn(self, f);
+    }
+
+    fn visit_item_macro(&mut self, m: &'ast syn::ItemMacro) {
+        if let Some(name) = &m.ident {
+            let mut body = Body::default();
+            body.tokens(m.mac.tokens.clone());
+            self.bodies.push((name.to_string(), body));
+        }
+    }
+}
+
+/// The last segment of a type's path.
+fn type_name(ty: &Type) -> Option<String> {
+    match ty {
+        Type::Path(p) => p.path.segments.last().map(|s| s.ident.to_string()),
+        Type::Reference(r) => type_name(&r.elem),
+        _ => None,
+    }
+}
+
+/// Whether an attribute is a `cfg` that names a system, such as `#[cfg(not(target_os = "macos"))]`.
+fn cfg_names_a_system(attr: &Attribute) -> bool {
+    attr.path().is_ident("cfg") && Words::of(attr.meta.to_token_stream()).names_a_system()
+}
+
+/// `#[test]` and the attributes [`is_test_harness`] lists, and `#[trial]`, the test attribute of the UI test kit.
+fn is_test_fn(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|a| is_test_harness(a) || a.path().segments.last().is_some_and(|s| s.ident == "trial"))
+}
+
+impl Walk<'_> {
+    fn function(&mut self, attrs: &[Attribute], vis: &Visibility, sig: &Signature, span: Span, block: &Block) {
+        let is_test = is_test_fn(attrs);
+        if self.test == 0 && !is_test && !attrs.iter().any(is_test_attr) {
+            return;
+        }
+        self.functions.push(function_lines(attrs, vis, sig, span));
+        let mut rules = FunctionBody {
+            cx: self.cx,
+            facts: self.facts,
+            is_test,
+            shows_pictures: self.facts.picture_tests.contains(&sig.ident.to_string()),
+            jobs_set_later: self.facts.sets_jobs.contains(&sig.ident.to_string()),
+            with_jobs: self.facts.with_jobs.clone(),
+            locals: HashMap::new(),
+            held: HashSet::new(),
+            findings: Vec::new(),
+            waits: 0,
+            closures: 0,
+        };
+        rules.visit_block(block);
+        let mut findings = rules.findings;
+        if findings.iter().any(|f| f.rule == CONTROL_CLICK)
+            && (self.system > 0 || attrs.iter().any(cfg_names_a_system) || Words::of(block.to_token_stream()).names_a_system())
+        {
+            findings.retain(|f| f.rule != CONTROL_CLICK);
+        }
+        self.findings.extend(findings);
+        let mut body = Body::default();
+        body.visit_block(block);
+        if let Some(owner) = &self.owner {
+            body.resolve_self(owner);
+        }
+        // A test that panics on purpose, or that `#[ignore]` keeps from running.
+        let skipped = attrs.iter().any(|a| a.path().is_ident("should_panic") || a.path().is_ident("ignore"));
+        if is_test && !skipped && !body.asserts && !returns_result(sig, block) {
+            self.no_assertion(sig, block, &body);
+        }
+        let name = sig.ident.to_string();
+        let Some(owner) = &self.owner else {
+            self.bodies.push((name, body));
+            return;
+        };
+        if sig.receiver().is_some() {
+            self.bodies.push((format!(".{name}"), body.clone()));
+        }
+        self.bodies.push((format!("{owner}::{name}"), body));
+    }
+
+    fn no_assertion(&mut self, sig: &Signature, block: &Block, body: &Body) {
+        // A test named for it (`hostile_input_never_panics`) checks that the code returns at all.
+        let file = self.cx.path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
+        if checks_for_panics(&sig.ident.to_string()) || checks_for_panics(file) || only_checks_types(block, &self.facts.type_checks) {
+            return;
+        }
+        let found = finding(
+            NO_ASSERTION,
+            sig.ident.span(),
+            format!(
+                "test `{}` asserts nothing, so a wrong result passes; assert what the code returns or changes, or say in its \
+                 name that the code never panics",
+                sig.ident
+            ),
+        );
+        self.silent.push((found, body.calls.clone()));
+    }
+}
+
+/// Whether a test ends in the `Result` of a call, as in `validate()`, whose error fails the test. `Ok(())` cannot.
+fn returns_result(sig: &Signature, block: &Block) -> bool {
+    let syn::ReturnType::Type(_, ty) = &sig.output else { return false };
+    let Some(syn::Stmt::Expr(last, None)) = block.stmts.last() else { return false };
+    let ok = matches!(last, Expr::Call(c) if matches!(&*c.func, Expr::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Ok")));
+    type_name(ty).is_some_and(|name| name == "Result") && !ok
+}
+
+/// Whether the name of a test or of its file says that its tests look for panics.
+fn checks_for_panics(name: &str) -> bool {
+    const WORDS: [&str; 9] = ["hostile", "panic", "panics", "panicking", "crash", "crashes", "overflow", "overflows", "overflowing"];
+    name.split('_').any(|word| WORDS.contains(&word))
+}
+
+/// Whether a test runs nothing and makes the compiler check a type: it calls only `type_checks`, as in
+/// `send::<TrackDecoder>()`, gives a local a type, as in `let _: fn(&Path) -> File = open;`, or names a trait's item, as
+/// in `<Guard as NotSend<_>>::item`.
+fn only_checks_types(block: &Block, type_checks: &HashSet<String>) -> bool {
+    struct Finder<'a> {
+        type_checks: &'a HashSet<String>,
+        checks: bool,
+        runs_code: bool,
+    }
+    impl<'ast> Visit<'ast> for Finder<'_> {
+        fn visit_item(&mut self, _: &'ast Item) {}
+        fn visit_expr_call(&mut self, e: &'ast ExprCall) {
+            let checks = matches!(&*e.func, Expr::Path(p) if p.path.segments.last().is_some_and(|s| self.type_checks.contains(&s.ident.to_string())));
+            self.checks |= checks;
+            self.runs_code |= !checks;
+            visit::visit_expr_call(self, e);
+        }
+        fn visit_pat_type(&mut self, _: &'ast syn::PatType) {
+            self.checks = true;
+        }
+        fn visit_qself(&mut self, _: &'ast syn::QSelf) {
+            self.checks = true;
+        }
+        fn visit_expr_method_call(&mut self, _: &'ast ExprMethodCall) {
+            self.runs_code = true;
+        }
+        fn visit_macro(&mut self, _: &'ast Macro) {
+            self.runs_code = true;
+        }
+    }
+    let mut finder = Finder { type_checks, checks: false, runs_code: false };
+    finder.visit_block(block);
+    finder.checks && !finder.runs_code
+}
+
+fn finding(rule: &'static str, span: Span, message: String) -> Finding {
+    let (start, end) = (span.start(), span.end());
+    Finding::new(rule, start.line, start.column + 1, end.line, message)
+}
+
+/// The rules that read one function's body.
+struct FunctionBody<'a, 'ast> {
+    cx: &'a Cx<'a>,
+    facts: &'a FileFacts,
+    /// Whether the function is a test, not a helper of one.
+    is_test: bool,
+    /// Whether the function runs in a test that reads the pictures a fixture paints.
+    shows_pictures: bool,
+    /// Whether every call of the function in its file sets jobs on the builder it returns.
+    jobs_set_later: bool,
+    /// Where the calls start whose result gets jobs in this function.
+    with_jobs: HashSet<(usize, usize)>,
+    /// What each local was bound to last.
+    locals: HashMap<String, &'ast Expr>,
+    /// The fixtures that hold Control without a modifier that keeps the click primary on macOS.
+    held: HashSet<String>,
+    findings: Vec<Finding>,
+    /// Loops around the current node that wait for a condition.
+    waits: usize,
+    /// Closures around the current node.
+    closures: usize,
+}
+
+impl<'ast> Visit<'ast> for FunctionBody<'_, 'ast> {
+    // The walk over the file visits nested items.
+    fn visit_item(&mut self, _: &'ast Item) {}
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        visit::visit_local(self, local);
+        if let (Some(name), Some(init)) = (bound_name(&local.pat), &local.init) {
+            self.locals.insert(name, &init.expr);
+        }
+    }
+
+    // A fixture holds Control after branches when it does after any of them.
+    fn visit_expr_if(&mut self, e: &'ast syn::ExprIf) {
+        self.visit_expr(&e.cond);
+        let before = self.held.clone();
+        self.visit_block(&e.then_branch);
+        let then = std::mem::replace(&mut self.held, before);
+        if let Some((_, other)) = &e.else_branch {
+            self.visit_expr(other);
+            if matches!(&**other, Expr::Block(b) if diverges(&b.block)) {
+                self.held.clear();
+            }
+        }
+        if !diverges(&e.then_branch) {
+            self.held.extend(then);
+        }
+    }
+
+    fn visit_expr_match(&mut self, e: &'ast syn::ExprMatch) {
+        self.visit_expr(&e.expr);
+        let mut before = self.held.clone();
+        let mut after = HashSet::new();
+        for arm in &e.arms {
+            self.held.clone_from(&before);
+            if let Some((_, guard)) = &arm.guard {
+                self.visit_expr(guard);
+                // The next arm follows a guard that failed, or a pattern that did not match. `&&` and `||` can skip a
+                // part of the guard.
+                let guard = guard.to_token_stream().to_string();
+                if matches!(arm.pat, Pat::Wild(_)) && !guard.contains("&&") && !guard.contains("||") {
+                    before.clone_from(&self.held);
+                } else {
+                    before.extend(self.held.iter().cloned());
+                }
+            }
+            self.visit_expr(&arm.body);
+            let leaves = match &*arm.body {
+                Expr::Block(b) => diverges(&b.block),
+                body => is_jump(body),
+            };
+            if !leaves {
+                after.extend(self.held.drain());
+            }
+        }
+        self.held = after;
+    }
+
+    fn visit_expr_for_loop(&mut self, e: &'ast syn::ExprForLoop) {
+        if let Some(name) = bound_name(&e.pat) {
+            self.locals.insert(name, &e.expr);
+        }
+        let waits = usize::from(leaves(&e.body));
+        self.waits += waits;
+        visit::visit_expr_for_loop(self, e);
+        self.waits -= waits;
+    }
+
+    fn visit_expr_while(&mut self, e: &'ast syn::ExprWhile) {
+        let waits = usize::from(!counts(&e.cond, &stepped(&e.body)) || leaves(&e.body));
+        self.waits += waits;
+        visit::visit_expr_while(self, e);
+        self.waits -= waits;
+    }
+
+    fn visit_expr_loop(&mut self, e: &'ast syn::ExprLoop) {
+        let waits = usize::from(leaves(&e.body));
+        self.waits += waits;
+        visit::visit_expr_loop(self, e);
+        self.waits -= waits;
+    }
+
+    fn visit_expr_closure(&mut self, e: &'ast syn::ExprClosure) {
+        self.closures += 1;
+        visit::visit_expr_closure(self, e);
+        self.closures -= 1;
+    }
+
+    fn visit_expr_call(&mut self, e: &'ast ExprCall) {
+        self.host(e);
+        visit::visit_expr_call(self, e);
+        let Expr::Path(path) = &*e.func else { return };
+        let segments: Vec<String> = path.path.segments.iter().map(|s| s.ident.to_string()).collect();
+        let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
+        let Some(name) = segments.last() else { return };
+        self.pointer(name, None, e.args.iter(), e.span());
+        let sleeps = match segments.as_slice() {
+            [.., module, "sleep"] => *module == "thread" || self.facts.threads.contains(*module),
+            [name] => self.facts.sleeps.contains(*name),
+            _ => false,
+        };
+        // A closure or a helper that sleeps usually plays a slow peer.
+        if sleeps && self.is_test && self.waits == 0 && self.closures == 0 {
+            self.findings.push(finding(
+                SLEEP,
+                e.span(),
+                "a fixed sleep is too short on a busy runner and wasted time on a fast one; wait for a channel, a flag or \
+                 the state itself, or drive a controllable clock"
+                    .to_owned(),
+            ));
+        }
+    }
+
+    fn visit_expr_method_call(&mut self, e: &'ast ExprMethodCall) {
+        visit::visit_expr_method_call(self, e);
+        self.pointer(&e.method.to_string(), Some(&e.receiver), e.args.iter(), e.method.span());
+    }
+
+    fn visit_macro(&mut self, mac: &'ast Macro) {
+        let name = mac.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
+        let Ok(args) = mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) else { return };
+        let equal = match name.as_str() {
+            "assert_eq" | "debug_assert_eq" | "prop_assert_eq" => args.first().zip(args.get(1)),
+            "assert" | "debug_assert" | "prop_assert" => match args.first() {
+                Some(Expr::Binary(b)) if matches!(b.op, BinOp::Eq(_)) => Some((&*b.left, &*b.right)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((left, right)) = equal {
+            self.compared(left, right, mac.span());
+            self.compared(right, left, mac.span());
+        }
+        // The arguments run too. They live only as long as this call, and so does what their own locals are bound to.
+        let mut inner = FunctionBody {
+            with_jobs: self.with_jobs.clone(),
+            locals: self.locals.clone(),
+            held: std::mem::take(&mut self.held),
+            findings: Vec::new(),
+            ..*self
+        };
+        args.iter().for_each(|arg| inner.visit_expr(arg));
+        let FunctionBody { held, findings, .. } = inner;
+        self.held = held;
+        self.findings.extend(findings);
+    }
+}
+
+/// Whether a condition only compares the clock, as in `start.elapsed() < WAIT`, or one of the `stepped` counters, as in
+/// `n < 5`: a loop that it ends runs for a fixed time or count and waits for nothing.
+fn counts(cond: &Expr, stepped: &HashSet<String>) -> bool {
+    struct Calls {
+        clock: bool,
+        others: bool,
+    }
+    impl<'ast> Visit<'ast> for Calls {
+        fn visit_expr_call(&mut self, e: &'ast ExprCall) {
+            let now = matches!(&*e.func, Expr::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "now"));
+            self.clock |= now;
+            self.others |= !now;
+        }
+        fn visit_expr_method_call(&mut self, e: &'ast ExprMethodCall) {
+            self.clock |= e.method == "elapsed";
+            self.others |= e.method != "elapsed";
+        }
+        fn visit_macro(&mut self, _: &'ast Macro) {
+            self.others = true;
+        }
+    }
+    let Expr::Binary(b) = cond else { return false };
+    if !matches!(b.op, BinOp::Lt(_) | BinOp::Le(_) | BinOp::Gt(_) | BinOp::Ge(_) | BinOp::Eq(_) | BinOp::Ne(_)) {
+        return false;
+    }
+    let mut calls = Calls { clock: false, others: false };
+    calls.visit_expr(cond);
+    !calls.others && (calls.clock || Words::of(cond.to_token_stream()).idents.iter().any(|name| stepped.contains(name)))
+}
+
+/// Whether a branch ends in a jump, so nothing after it runs.
+fn diverges(block: &Block) -> bool {
+    match block.stmts.last() {
+        Some(syn::Stmt::Expr(last, _)) => is_jump(last),
+        Some(syn::Stmt::Macro(m)) => is_panic(&m.mac),
+        _ => false,
+    }
+}
+
+fn is_jump(expr: &Expr) -> bool {
+    match expr {
+        Expr::Return(_) | Expr::Break(_) | Expr::Continue(_) => true,
+        Expr::Macro(m) => is_panic(&m.mac),
+        _ => false,
+    }
+}
+
+fn is_panic(mac: &Macro) -> bool {
+    mac.path.segments.last().is_some_and(|s| s.ident == "panic" || s.ident == "unreachable")
+}
+
+/// The locals that a loop body moves by a fixed step, as in `n += 1`.
+fn stepped(body: &Block) -> HashSet<String> {
+    struct Steps(HashSet<String>);
+    impl<'ast> Visit<'ast> for Steps {
+        fn visit_expr_binary(&mut self, e: &'ast syn::ExprBinary) {
+            if matches!(e.op, BinOp::AddAssign(_) | BinOp::SubAssign(_))
+                && matches!(&*e.right, Expr::Lit(_))
+                && let Expr::Path(p) = &*e.left
+                && let Some(name) = p.path.get_ident()
+            {
+                self.0.insert(name.to_string());
+            }
+            visit::visit_expr_binary(self, e);
+        }
+    }
+    let mut steps = Steps(HashSet::new());
+    steps.visit_block(body);
+    steps.0
+}
+
+/// Whether a loop body can end its loop on a condition other than its count or the clock: a loop that waits for
+/// something does, one that repeats work does not.
+fn leaves(body: &Block) -> bool {
+    struct Finder {
+        stepped: HashSet<String>,
+        /// The labels of the loops inside the body around the current node.
+        inner: Vec<Option<String>>,
+        leaves: bool,
+    }
+    impl Finder {
+        fn inner_loop(&mut self, label: Option<&syn::Label>, body: &Block) {
+            self.inner.push(label.map(|label| label.name.ident.to_string()));
+            self.visit_block(body);
+            self.inner.pop();
+        }
+    }
+    impl<'ast> Visit<'ast> for Finder {
+        fn visit_expr_for_loop(&mut self, e: &'ast syn::ExprForLoop) {
+            self.visit_expr(&e.expr);
+            self.inner_loop(e.label.as_ref(), &e.body);
+        }
+        fn visit_expr_while(&mut self, e: &'ast syn::ExprWhile) {
+            self.visit_expr(&e.cond);
+            self.inner_loop(e.label.as_ref(), &e.body);
+        }
+        fn visit_expr_loop(&mut self, e: &'ast syn::ExprLoop) {
+            self.inner_loop(e.label.as_ref(), &e.body);
+        }
+        fn visit_expr_if(&mut self, e: &'ast syn::ExprIf) {
+            if !counts(&e.cond, &self.stepped) {
+                visit::visit_expr_if(self, e);
+            } else if let Some((_, other)) = &e.else_branch {
+                self.visit_expr(other);
+            }
+        }
+        fn visit_expr_break(&mut self, e: &'ast syn::ExprBreak) {
+            self.leaves |= match &e.label {
+                Some(label) => !self.inner.contains(&Some(label.ident.to_string())),
+                None => self.inner.is_empty(),
+            };
+        }
+        fn visit_expr_return(&mut self, _: &'ast syn::ExprReturn) {
+            self.leaves = true;
+        }
+        fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
+    }
+    let mut finder = Finder { stepped: stepped(body), inner: Vec::new(), leaves: false };
+    finder.visit_block(body);
+    finder.leaves
+}
+
+impl<'ast> FunctionBody<'_, 'ast> {
+    /// Follows `hold(..)` calls on each fixture and reports a click on one while it holds Control.
+    fn pointer(&mut self, name: &str, receiver: Option<&Expr>, args: impl Iterator<Item = &'ast Expr>, span: Span) {
+        let subject = |expr: &Expr| match peel(chain_root(expr)) {
+            root @ (Expr::Path(_) | Expr::Field(_)) => Some(root.to_token_stream().to_string()),
+            _ => None,
+        };
+        let args: Vec<&Expr> = args.collect();
+        let control = args.iter().any(|arg| self.holds_control(arg, 4));
+        // A chain on a new fixture has no name, and neither has a bare `hold(..)`.
+        let mut fixtures: Vec<String> = match receiver {
+            Some(receiver) => vec![subject(receiver).unwrap_or_default()],
+            None => args.iter().filter_map(|arg| subject(arg)).chain([String::new()]).collect(),
+        };
+        if name == "hold" {
+            // The fixture is the first of the arguments.
+            fixtures.truncate(1);
+            if control {
+                self.held.extend(fixtures);
+            } else {
+                fixtures.iter().for_each(|fixture| _ = self.held.remove(fixture));
+            }
+            return;
+        }
+        let clicks = name.split('_').any(|word| matches!(word, "click" | "clicks")) && !name.contains("secondary") && !name.contains("right");
+        if clicks && (control || fixtures.iter().any(|fixture| self.held.contains(fixture))) {
+            self.findings.push(finding(
+                CONTROL_CLICK,
+                span,
+                "a Control-click is a secondary click on macOS, so this does not click there; give the fixture a fixed \
+                 system, or expect what macOS does"
+                    .to_owned(),
+            ));
+        }
+    }
+
+    /// Whether an expression names modifiers that hold Control without Alt or Command. A local stands for what it was
+    /// bound to, and a list for any of its items.
+    fn holds_control(&self, expr: &Expr, depth: usize) -> bool {
+        let Some(depth) = depth.checked_sub(1) else { return false };
+        match expr {
+            Expr::Path(p) => match p.path.get_ident() {
+                Some(name) => self.locals.get(&name.to_string()).is_some_and(|init| self.holds_control(init, depth)),
+                None => p.path.segments.last().is_some_and(|s| s.ident == "CTRL"),
+            },
+            Expr::Array(a) => a.elems.iter().any(|e| self.holds_control(e, depth)),
+            Expr::Reference(r) => self.holds_control(&r.expr, depth),
+            Expr::Paren(p) => self.holds_control(&p.expr, depth),
+            Expr::Binary(b) if matches!(b.op, BinOp::BitOr(_)) => {
+                let words = Words::of(b.to_token_stream());
+                words.has("CTRL") && !["ALT", "COMMAND", "MAC_CMD"].iter().any(|other| words.has(other))
+            }
+            Expr::Struct(s) => {
+                let set = |name: &str| {
+                    s.fields.iter().any(|f| {
+                        matches!(&f.member, Member::Named(n) if n == name)
+                            && matches!(&f.expr, Expr::Lit(l) if matches!(&l.lit, Lit::Bool(b) if b.value))
+                    })
+                };
+                set("ctrl") && !set("alt") && !set("command") && !set("mac_cmd")
+            }
+            _ => false,
+        }
+    }
+
+    /// Reports `Host::builder(..)` when neither this function nor every use of the builder it returns sets jobs.
+    fn host(&mut self, call: &ExprCall) {
+        let Expr::Path(path) = &*call.func else { return };
+        let names: Vec<String> = path.path.segments.iter().map(|s| s.ident.to_string()).collect();
+        let start = call.span().start();
+        if !self.shows_pictures
+            || self.jobs_set_later
+            || self.with_jobs.contains(&(start.line, start.column))
+            || !matches!(names.as_slice(), [.., ty, new] if ty.ends_with("Host") && new == "builder")
+        {
+            return;
+        }
+        self.findings.push(finding(
+            THREAD_JOBS,
+            call.span(),
+            "this host runs its jobs on threads, so a picture can arrive after the fixture stops; add \
+             `.jobs(Arc::new(InlineJobs))`"
+                .to_owned(),
+        ));
+    }
+
+    /// The rules about an equality assertion; called once for each order of its operands.
+    fn compared(&mut self, left: &Expr, right: &Expr, span: Span) {
+        if self.temp_path_text(left) && self.reported_value(right) {
+            self.findings.push(finding(
+                TEMP_PATH_TEXT,
+                span,
+                "compares a temporary folder's path as text with the path a program reports, which can be canonical \
+                 (`/private/var/..` on macOS, `\\\\?\\` on Windows); canonicalize both sides and compare them as paths"
+                    .to_owned(),
+            ));
+        }
+        if let Some(path) = self.committed_file(left, 4)
+            && (self.cx.converts)(&path)
+            && !self.reads_converted_file(right, &mut HashSet::new())
+        {
+            self.findings.push(finding(
+                COMMITTED_TEXT,
+                span,
+                format!(
+                    "compares the committed file `{0}` with generated text, and a Windows checkout gives the file CRLF line \
+                     endings; add `{0} text eol=lf` to .gitattributes",
+                    path.to_string_lossy().replace('\\', "/")
+                ),
+            ));
+        }
+    }
+
+    /// What a local was bound to, or the expression itself.
+    fn resolve<'e>(&self, expr: &'e Expr) -> &'e Expr
+    where
+        'ast: 'e,
+    {
+        match expr {
+            Expr::Path(p) => p.path.get_ident().and_then(|name| self.locals.get(&name.to_string()).copied()).unwrap_or(expr),
+            _ => expr,
+        }
+    }
+
+    /// Whether an expression is the text of a temporary folder's path, or of a path under one, that nothing
+    /// canonicalized.
+    fn temp_path_text(&self, expr: &Expr) -> bool {
+        let mut at = self.resolve(peel(expr));
+        loop {
+            at = peel(at);
+            match at {
+                Expr::MethodCall(m) if matches!(m.method.to_string().as_str(), "display" | "to_string_lossy" | "to_str") => {
+                    return self.temp_path(&m.receiver, 6);
+                }
+                Expr::MethodCall(m)
+                    if matches!(
+                        m.method.to_string().as_str(),
+                        "to_string" | "into_owned" | "to_owned" | "unwrap" | "expect" | "as_ref" | "as_str"
+                    ) =>
+                {
+                    at = &m.receiver;
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    fn temp_path(&self, expr: &Expr, depth: usize) -> bool {
+        let Some(depth) = depth.checked_sub(1) else { return false };
+        match peel(expr) {
+            Expr::MethodCall(m) => match m.method.to_string().as_str() {
+                "path" if m.args.is_empty() => self.temp_dir(&m.receiver, depth),
+                "join" | "to_path_buf" | "as_path" | "clone" | "to_owned" => self.temp_path(&m.receiver, depth),
+                _ => false,
+            },
+            Expr::Call(c) => matches!(&*c.func, Expr::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "temp_dir")),
+            Expr::Path(p) => p.path.get_ident().and_then(|name| self.locals.get(&name.to_string())).is_some_and(|init| self.temp_path(init, depth)),
+            _ => false,
+        }
+    }
+
+    fn temp_dir(&self, expr: &Expr, depth: usize) -> bool {
+        let Some(depth) = depth.checked_sub(1) else { return false };
+        match peel(expr) {
+            Expr::Field(f) => matches!(&f.member, Member::Named(name) if self.facts.temp_fields.contains(&name.to_string())),
+            Expr::Path(p) => p.path.get_ident().and_then(|name| self.locals.get(&name.to_string())).is_some_and(|init| self.temp_dir(init, depth)),
+            Expr::MethodCall(m) if matches!(m.method.to_string().as_str(), "unwrap" | "expect") => self.temp_dir(&m.receiver, depth),
+            Expr::Try(t) => self.temp_dir(&t.expr, depth),
+            Expr::Call(c) => matches!(&*c.func, Expr::Path(p) if is_tempfile(&p.path, &self.facts.from_tempfile)),
+            _ => false,
+        }
+    }
+
+    /// Whether an expression reads an entry of a JSON value by name: `folders["read_folder"]`.
+    fn reported_value(&self, expr: &Expr) -> bool {
+        let mut at = self.resolve(peel(expr));
+        loop {
+            at = peel(at);
+            match at {
+                Expr::Index(i) => return matches!(&*i.index, Expr::Lit(l) if matches!(l.lit, Lit::Str(_))),
+                Expr::MethodCall(m) => at = &m.receiver,
+                _ => return false,
+            }
+        }
+    }
+
+    /// The path, from the workspace root, of the committed file whose whole text or bytes an expression holds.
+    fn committed_file(&self, expr: &Expr, depth: usize) -> Option<PathBuf> {
+        let depth = depth.checked_sub(1)?;
+        match peel(expr) {
+            Expr::Path(p) => self.committed_file(self.locals.get(&p.path.get_ident()?.to_string())?, depth),
+            Expr::MethodCall(m)
+                if matches!(
+                    m.method.to_string().as_str(),
+                    "unwrap" | "expect" | "unwrap_or_default" | "as_str" | "as_bytes" | "as_slice" | "to_string" | "to_owned" | "into_bytes"
+                ) =>
+            {
+                self.committed_file(&m.receiver, depth)
+            }
+            Expr::Macro(m) if m.mac.path.is_ident("include_str") || m.mac.path.is_ident("include_bytes") => match m.mac.parse_body().ok()? {
+                Expr::Lit(syn::ExprLit { lit: Lit::Str(path), .. }) => Some(normalize(&self.cx.path.parent()?.join(path.value()))),
+                path => self.manifest_path(&path, 6),
+            },
+            Expr::Call(c) => {
+                let Expr::Path(p) = &*c.func else { return None };
+                let name = &p.path.segments.last()?.ident;
+                let reads = name == "read_to_string" || (name == "read" && p.path.segments.len() > 1);
+                reads.then(|| self.manifest_path(c.args.first()?, 6)).flatten()
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether an expression holds or is computed from a committed file that a checkout converts too, so both sides
+    /// have the checkout's line endings. `seen` holds the locals already followed.
+    fn reads_converted_file(&self, expr: &Expr, seen: &mut HashSet<String>) -> bool {
+        struct Reads<'r, 'a, 'ast> {
+            body: &'r FunctionBody<'a, 'ast>,
+            seen: &'r mut HashSet<String>,
+            converted: bool,
+        }
+        impl Reads<'_, '_, '_> {
+            fn local(&mut self, name: String) {
+                if let Some(init) = self.body.locals.get(&name)
+                    && self.seen.insert(name)
+                {
+                    self.converted |= self.body.reads_converted_file(init, self.seen);
+                }
+            }
+        }
+        impl<'e> Visit<'e> for Reads<'_, '_, '_> {
+            fn visit_expr(&mut self, expr: &'e Expr) {
+                // `text.trim_end().to_owned() + "\n"` ends in LF whatever the checkout gave the file. A
+                // `trim_end_matches('\n')` keeps the CR.
+                if let Expr::Binary(b) = expr
+                    && matches!(b.op, BinOp::Add(_))
+                    && b.right.to_token_stream().to_string().contains("\\n")
+                    && chain_trims(&b.left)
+                {
+                    return;
+                }
+                // `text.replace("\r\n", "\n")` and `text.lines()` no longer have the checkout's line endings.
+                if let Expr::MethodCall(m) = expr
+                    && (matches!(m.method.to_string().as_str(), "lines" | "split_whitespace")
+                        || (m.method.to_string().starts_with("replace") && m.args.to_token_stream().to_string().contains("\\r")))
+                {
+                    return;
+                }
+                match self.body.committed_file(expr, 4) {
+                    Some(path) => self.converted |= (self.body.cx.converts)(&path),
+                    None => visit::visit_expr(self, expr),
+                }
+            }
+            fn visit_expr_path(&mut self, path: &'e syn::ExprPath) {
+                if let Some(name) = path.path.get_ident() {
+                    self.local(name.to_string());
+                }
+            }
+            // Which file a macro's arguments read is unknown, so it counts as a converted one.
+            fn visit_macro(&mut self, mac: &'e Macro) {
+                let words = Words::of(mac.tokens.clone());
+                self.converted |= words.has("include_str") || words.has("include_bytes");
+                words.idents.into_iter().for_each(|name| self.local(name));
+            }
+        }
+        let mut reads = Reads { body: self, seen, converted: false };
+        reads.visit_expr(expr);
+        reads.converted
+    }
+
+    /// The path, from the workspace root, that an expression builds from `CARGO_MANIFEST_DIR` and literals.
+    fn manifest_path(&self, expr: &Expr, depth: usize) -> Option<PathBuf> {
+        let depth = depth.checked_sub(1)?;
+        let crate_dir = crate_of(self.cx.path);
+        match peel(expr) {
+            Expr::Path(p) => self.manifest_path(self.locals.get(&p.path.get_ident()?.to_string())?, depth),
+            Expr::MethodCall(m) if m.method == "join" => {
+                let Expr::Lit(syn::ExprLit { lit: Lit::Str(part), .. }) = m.args.first()? else { return None };
+                Some(normalize(&self.manifest_path(&m.receiver, depth)?.join(part.value())))
+            }
+            Expr::Call(c) if c.args.len() == 1 => self.manifest_path(c.args.first()?, depth),
+            Expr::Macro(m) if m.mac.path.is_ident("env") => {
+                let literal: syn::LitStr = m.mac.parse_body().ok()?;
+                (literal.value() == "CARGO_MANIFEST_DIR").then_some(crate_dir)
+            }
+            Expr::Macro(m) if m.mac.path.is_ident("concat") => {
+                let parts = m.mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated).ok()?;
+                let mut parts = parts.iter();
+                self.manifest_path(parts.next()?, depth)?;
+                let mut rest = String::new();
+                for part in parts {
+                    let Expr::Lit(syn::ExprLit { lit: Lit::Str(text), .. }) = part else { return None };
+                    rest.push_str(&text.value());
+                }
+                Some(normalize(&crate_dir.join(rest.trim_start_matches('/'))))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// `expr` without references, dereferences, parentheses, `json!(..)` around one value, and slicing by `..`.
+fn peel(mut expr: &Expr) -> &Expr {
+    loop {
+        expr = match expr {
+            Expr::Reference(e) => &e.expr,
+            Expr::Paren(e) => &e.expr,
+            Expr::Group(e) => &e.expr,
+            Expr::Unary(e) if matches!(e.op, syn::UnOp::Deref(_)) => &e.expr,
+            _ => return expr,
+        };
+    }
+}
+
+// --- .gitattributes ---
+
+/// Whether a checkout may change the line endings of the file at `path` below `root`: it is text with line breaks, and
+/// no attribute fixes them.
+fn may_convert(root: &Path, path: &Path) -> bool {
+    !has_fixed_lines(root, path) && File::open(root.join(path)).and_then(has_text_lines).unwrap_or(false)
+}
+
+fn has_fixed_lines(root: &Path, path: &Path) -> bool {
+    // Git resolves the two attributes apart: a later `text=auto` keeps an earlier `eol=lf`.
+    let (mut binary, mut lf) = (false, false);
+    // Git reads the `.gitattributes` of the nearest folder last, so it wins.
+    let folders: Vec<&Path> = path.ancestors().skip(1).collect();
+    for folder in folders.into_iter().rev() {
+        let Ok(text) = std::fs::read_to_string(root.join(folder).join(".gitattributes")) else { continue };
+        let below = path.strip_prefix(folder).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        for line in text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')) {
+            // A pattern with spaces stands in quotes.
+            let parts = match line.strip_prefix('"') {
+                Some(quoted) => quoted.split_once('"'),
+                None => line.split_once(char::is_whitespace),
+            };
+            let Some((pattern, attributes)) = parts else { continue };
+            if !matches_pattern(pattern, &below) {
+                continue;
+            }
+            for attribute in attributes.split_whitespace() {
+                match attribute {
+                    "-text" | "binary" => binary = true,
+                    "text" | "!text" | "text=auto" => binary = false,
+                    "eol=lf" => lf = true,
+                    "eol=crlf" | "-eol" | "!eol" => lf = false,
+                    _ => {}
+                }
+            }
+        }
+    }
+    binary || lf
+}
+
+/// Whether a file has a line break and is text to Git, which looks for a NUL in the first 8,000 bytes. Reads no more
+/// than it needs.
+fn has_text_lines(file: File) -> std::io::Result<bool> {
+    let mut file = BufReader::new(file);
+    let mut head = Vec::new();
+    file.by_ref().take(8000).read_to_end(&mut head)?;
+    if head.contains(&0) {
+        return Ok(false);
+    }
+    if head.contains(&b'\n') {
+        return Ok(true);
+    }
+    loop {
+        let part = file.fill_buf()?;
+        if part.is_empty() || part.contains(&b'\n') {
+            return Ok(!part.is_empty());
+        }
+        let read = part.len();
+        file.consume(read);
+    }
+}
+
+/// Whether a `.gitattributes` pattern matches a path below its folder. A pattern without a `/` matches the file name.
+fn matches_pattern(pattern: &str, path: &str) -> bool {
+    if pattern.trim_start_matches('/').contains('/') || pattern.starts_with('/') {
+        let pattern: Vec<&str> = pattern.trim_start_matches('/').split('/').collect();
+        let path: Vec<&str> = path.split('/').collect();
+        return matches_folders(&pattern, &path);
+    }
+    matches_name(pattern.as_bytes(), path.rsplit('/').next().unwrap_or(path).as_bytes())
+}
+
+fn matches_folders(pattern: &[&str], path: &[&str]) -> bool {
+    match (pattern.split_first(), path.split_first()) {
+        (None, None) => true,
+        (Some((&"**", [])), Some(_)) => true,
+        (Some((&"**", rest)), _) => (0..=path.len()).any(|skip| matches_folders(rest, &path[skip..])),
+        (Some((first, rest)), Some((name, path))) => matches_name(first.as_bytes(), name.as_bytes()) && matches_folders(rest, path),
+        _ => false,
+    }
+}
+
+/// Whether a byte is in the class that starts after a `[`, such as `xy]`, `a-z]` or `!0-9]`, and the pattern after the
+/// class. `None` when nothing closes it.
+fn matches_class(class: &[u8], byte: u8) -> Option<(bool, &[u8])> {
+    let negated = matches!(class.first(), Some(b'!' | b'^'));
+    let class = &class[usize::from(negated)..];
+    // A `]` in the first place is a member.
+    let end = class.iter().skip(1).position(|&b| b == b']')? + 1;
+    let mut members = &class[..end];
+    let mut found = false;
+    while let Some((&low, rest)) = members.split_first() {
+        members = match rest {
+            [b'-', high, rest @ ..] => {
+                found |= (low..=*high).contains(&byte);
+                rest
+            }
+            _ => {
+                found |= low == byte;
+                rest
+            }
+        };
+    }
+    Some((found != negated, &class[end + 1..]))
+}
+
+fn matches_name(pattern: &[u8], name: &[u8]) -> bool {
+    match (pattern.split_first(), name.split_first()) {
+        (None, None) => true,
+        (Some((b'*', rest)), _) => (0..=name.len()).any(|skip| matches_name(rest, &name[skip..])),
+        (Some((b'?', rest)), Some((_, name))) => matches_name(rest, name),
+        (Some((b'[', class)), Some((n, name))) => match matches_class(class, *n) {
+            Some((matches, rest)) => matches && matches_name(rest, name),
+            None => *n == b'[' && matches_name(class, name),
+        },
+        (Some((p, rest)), Some((n, name))) => p == n && matches_name(rest, name),
+        _ => false,
+    }
+}

@@ -21,6 +21,8 @@ pub(crate) mod list_reveal;
 
 pub(crate) mod modal_wheel;
 
+pub(crate) mod momentary_modifiers;
+
 pub(crate) mod navigate;
 
 #[path = "../../../src/canvas/navigate/bar_scrubby_tooltip_tests.rs"]

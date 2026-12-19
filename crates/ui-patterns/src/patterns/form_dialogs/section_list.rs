@@ -8,7 +8,7 @@ use crate::contract::{
 use crate::display::Divider;
 use crate::layout_components::{Row, Stack};
 use crate::list::{List, ListRow};
-use crate::runtime::env::Label;
+use crate::runtime::env::{Env, Label};
 use crate::runtime::measure;
 use crate::runtime::memory::{Remember as _, with_session};
 use crate::style::SurfaceKind;
@@ -23,8 +23,8 @@ pub(crate) mod stories;
 type Extra<'a> = Box<dyn FnMut(&mut Ui) + 'a>;
 
 /// A single-select, click-activated list beside the body of the shown section. The body scrolls vertically without
-/// moving the list. The list takes its natural height by default. Framed lists and scrolling page navigation
-/// scroll independently when the rows exceed the available height.
+/// moving the list. Inside a vertically scrolling body, the list takes the full height of its rows. Elsewhere, the
+/// list scrolls independently when its rows exceed the available height and reveals the shown section when it changes.
 ///
 /// - Keys: the list's own (arrows move, Enter and click pick); a pick is reported in the pass of the pick only.
 /// - Body: the caller draws the shown section; the list is not inside the scrolled stack. The body starts at the top
@@ -40,7 +40,6 @@ pub struct SectionList<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     id: Option<egui::Id>,
     body_label: Option<Label>,
     search: Option<Extra<'a>>,
-    scroll_list: bool,
     foot: Option<Extra<'a>>,
     framed: bool,
 }
@@ -48,7 +47,7 @@ pub struct SectionList<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
 impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'a, K> {
     /// The list labelled `label` over the sections of `source`, with `shown` picked.
     pub fn new(label: impl Into<Label>, source: &'a dyn ItemSource<K>, shown: K) -> Self {
-        SectionList { label: label.into(), source, shown, id: None, body_label: None, search: None, scroll_list: false, foot: None, framed: false }
+        SectionList { label: label.into(), source, shown, id: None, body_label: None, search: None, foot: None, framed: false }
     }
 
     /// The list's id, for a search field that drives it (`TextField::drives`).
@@ -60,12 +59,6 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'a, K> {
     /// The accessible label of the body, the shown section's title.
     pub fn body_label(mut self, label: impl Into<Label>) -> Self {
         self.body_label = Some(label.into());
-        self
-    }
-
-    /// Give the list its own scroll when there is no outer scrolling page to reveal the last section.
-    pub(crate) fn scroll_list(mut self) -> Self {
-        self.scroll_list = true;
         self
     }
 
@@ -92,7 +85,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'a, K> {
     // PLAN: ty.X70 gives `body: impl FnOnce`; a container runs its body again for a measuring pass, so `body` and
     // `foot` are `FnMut`.
     pub fn show(self, ui: &mut Ui, mut row: impl FnMut(&K) -> ListRow<'static>, mut body: impl FnMut(&mut Ui)) -> Option<K> {
-        let SectionList { label, source, shown, id, body_label, mut search, scroll_list, mut foot, framed } = self;
+        let SectionList { label, source, shown, id, body_label, mut search, mut foot, framed } = self;
         let mut picked = None;
         let spacious = search.is_some();
         // A framed list stands apart from the body; an unframed one has the divider between them.
@@ -105,9 +98,12 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'a, K> {
             // A change of the shown section resets the body's scroll before the body is laid out. The last key is kept
             // for the session, as the scroll position is, so hiding and showing the same section does not reset it.
             // It is recorded before the reset, so reruns of this frame see the new key. A measuring run, in which
-            // `reset_scroll` does nothing, leaves it alone.
+            // `reset_scroll` does nothing, leaves it alone. The same change reveals the shown section's row when the
+            // list owns its scroll. Inside a vertically scrolling body, the list takes its rows' height and a reveal
+            // would scroll the enclosing body.
+            let mut changed = false;
             if !ui.is_sizing_pass() && !measure::active(ui.ctx()) {
-                let changed = with_session(ui.ctx(), cx.key("shown"), |last: &mut Option<K>| {
+                changed = with_session(ui.ctx(), cx.key("shown"), |last: &mut Option<K>| {
                     if last.as_ref() == Some(&shown) {
                         return false;
                     }
@@ -127,17 +123,13 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'a, K> {
                     .activate(ActivateOn::Click)
                     .allow_empty(false)
                     .header(false)
-                    .sizing(if spacious {
-                        Sizing::Fill
-                    } else if scroll_list {
-                        Sizing::FillHeight
-                    } else {
-                        Sizing::Content
-                    })
-                    .natural_height(!framed && !spacious && !scroll_list)
+                    .sizing(if spacious { Sizing::Fill } else { Sizing::Content })
                     .selection(Bind::given(Selection::single(shown.clone())));
                 if let Some(id) = id {
                     sections = sections.id(id);
+                }
+                if changed && !Env::of(ui).in_vertical_scroll() {
+                    sections = sections.reveal(shown.clone());
                 }
                 let listed = sections.show_items(ui, source, &mut |key, _| row(key));
                 for event in listed.events {
