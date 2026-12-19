@@ -37,9 +37,13 @@ fn css_font_name(name: &str) -> String {
     o
 }
 
-fn align_css(a: Option<Align>) -> Option<&'static str> {
+/// The CSS for a logical alignment of a paragraph that reads right to left when `rtl`. CSS `left`
+/// and `right` are physical, so the end edge of an RTL paragraph is `left`; the start edge is
+/// what a browser does anyway.
+fn align_css(a: Option<Align>, rtl: bool) -> Option<&'static str> {
     match a? {
         Align::Center => Some("text-align:center"),
+        Align::Right if rtl => Some("text-align:left"),
         Align::Right => Some("text-align:right"),
         Align::Justify | Align::Distribute => Some("text-align:justify"),
         Align::Left => None,
@@ -352,8 +356,9 @@ fn block_paragraph_spacing(p: &Para, depth: usize, spaced: bool) -> Option<Spaci
 
 /// A paragraph's ` style="…"` attribute: alignment, selected spacing, page break and shading.
 fn para_attrs(p: &Para, spacing: Option<&Spacing>) -> String {
+    let mut attrs = if p.rtl { " dir=\"rtl\"".to_string() } else { String::new() };
     let mut css: Vec<String> = Vec::new();
-    if let Some(a) = align_css(p.align) {
+    if let Some(a) = align_css(p.align, p.rtl) {
         css.push(a.to_string());
     }
     if let Some(spacing) = spacing {
@@ -367,7 +372,10 @@ fn para_attrs(p: &Para, spacing: Option<&Spacing>) -> String {
     } else if p.extra.as_ref().is_some_and(|x| x.shading_auto) {
         css.push("background-color:transparent".to_string());
     }
-    if css.is_empty() { String::new() } else { format!(" style=\"{}\"", css.join(";")) }
+    if !css.is_empty() {
+        attrs.push_str(&format!(" style=\"{}\"", css.join(";")));
+    }
+    attrs
 }
 
 /// A paragraph, heading or rule as HTML.
@@ -485,6 +493,7 @@ fn table_html(t: &FTable, out: &mut String, depth: usize, spaced: bool) {
                     if p.kind == Kind::Normal
                         && p.list.is_none()
                         && !p.page_break
+                        && !p.rtl
                         && (!spaced || spacing_css(&p.spacing).is_empty())
                         && p.extra.as_ref().and_then(|x| x.shading).is_none() =>
                 {
@@ -492,7 +501,7 @@ fn table_html(t: &FTable, out: &mut String, depth: usize, spaced: bool) {
                 }
                 _ => None,
             };
-            if let Some(a) = single.and_then(|p| align_css(p.align)) {
+            if let Some(a) = single.and_then(|p| align_css(p.align, p.rtl)) {
                 css.push(a.to_string());
             }
             out.push_str(&format!("<{tag}{attrs} style=\"{}\">", css.join(";")));
@@ -508,6 +517,13 @@ fn table_html(t: &FTable, out: &mut String, depth: usize, spaced: bool) {
         out.push_str("</tr>\n");
     }
     out.push_str("</table>\n");
+}
+
+struct ListLevel {
+    list: u32,
+    ordered: bool,
+    item_open: bool,
+    item_rtl: bool,
 }
 
 /// Append `blocks` as HTML. With `spaced`, plain paragraphs and headings write their own spacing
@@ -526,7 +542,7 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) 
                 // Nested lists from consecutive list paragraphs. The list id keeps adjacent
                 // independent lists (a changed numbering id in the source) from merging: even at
                 // the same level and of the same kind, a different id starts a new `<ol>`/`<ul>`.
-                let mut stack: Vec<(bool, u32, bool)> = Vec::new(); // (ordered, list id, li open)
+                let mut stack: Vec<ListLevel> = Vec::new();
                 while let Some(FBlock::Para(q)) = blocks.get(i) {
                     let Some(li) = q.list else {
                         // A list item's further paragraph, in its item (its sublists end first).
@@ -534,7 +550,7 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) 
                         while stack.len() > lv + 1 {
                             close_list(&mut stack, out);
                         }
-                        if stack.len() != lv + 1 || !stack.last().is_some_and(|s| s.2) {
+                        if stack.len() != lv + 1 || !stack.last().is_some_and(|s| s.item_open) {
                             break;
                         }
                         out.push_str(&para_html(q, None));
@@ -545,32 +561,36 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) 
                     while stack.len() > lv + 1 {
                         close_list(&mut stack, out);
                     }
-                    if stack.len() == lv + 1 && stack.last().is_some_and(|s| s.0 != li.ordered || s.1 != li.list) {
+                    if stack.len() == lv + 1 && stack.last().is_some_and(|s| s.ordered != li.ordered || s.list != li.list) {
                         close_list(&mut stack, out);
                     }
                     while stack.len() < lv + 1 {
                         if let Some(top) = stack.last_mut()
-                            && !top.2
+                            && !top.item_open
                         {
                             out.push_str("<li>");
-                            top.2 = true;
+                            top.item_open = true;
                         }
                         out.push_str(&match li.ordered {
                             true if li.start > 1 => format!("<ol start=\"{}\">", li.start),
                             true => "<ol>".into(),
                             false => "<ul>".into(),
                         });
-                        stack.push((li.ordered, li.list, false));
+                        let item_rtl = stack.last().is_some_and(|top| top.item_rtl);
+                        stack.push(ListLevel { ordered: li.ordered, list: li.list, item_open: false, item_rtl });
                     }
+                    let parent_rtl = stack.iter().rev().nth(1).is_some_and(|parent| parent.item_rtl);
                     if let Some(top) = stack.last_mut() {
-                        if top.2 {
+                        if top.item_open {
                             out.push_str("</li>\n");
                         }
-                        top.2 = true;
+                        top.item_open = true;
+                        top.item_rtl = q.rtl;
                     }
                     let body = inlines_html(&q.inlines);
                     let attrs = para_attrs(q, None);
-                    out.push_str(&format!("<li{attrs}>{body}"));
+                    let reset = if parent_rtl && !q.rtl { " dir=\"ltr\"" } else { "" };
+                    out.push_str(&format!("<li{reset}{attrs}>{body}"));
                     i += 1;
                 }
                 while !stack.is_empty() {
@@ -619,12 +639,12 @@ fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) 
     }
 }
 
-fn close_list(stack: &mut Vec<(bool, u32, bool)>, out: &mut String) {
-    if let Some((ordered, _, li_open)) = stack.pop() {
-        if li_open {
+fn close_list(stack: &mut Vec<ListLevel>, out: &mut String) {
+    if let Some(level) = stack.pop() {
+        if level.item_open {
             out.push_str("</li>");
         }
-        out.push_str(if ordered { "</ol>" } else { "</ul>" });
+        out.push_str(if level.ordered { "</ol>" } else { "</ul>" });
     }
 }
 
