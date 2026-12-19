@@ -82,11 +82,16 @@ pub struct SwatchMetrics {
 }
 
 impl SwatchMetrics {
+    /// The corners of a well under the theme: `shape.radius.sm`.
+    pub fn themed_radius(tokens: &UiTokens) -> CornerRadius {
+        UiTokens::corner(tokens.shape.radius.sm)
+    }
+
     /// The metrics at the control size of `cx`.
     pub fn of(cx: &StyleCx<'_>) -> SwatchMetrics {
         let tokens = cx.tokens;
         let radius = match cx.env::<SwatchCorners>() {
-            SwatchCorners::Themed => UiTokens::corner(tokens.shape.radius.sm),
+            SwatchCorners::Themed => SwatchMetrics::themed_radius(tokens),
             SwatchCorners::Square => CornerRadius::ZERO,
         };
         let side = cx.control().height;
@@ -124,9 +129,9 @@ pub struct SwatchStyle {
     /// The side of an icon cell's glyph: `size.icon.sm`, cut to the well.
     glyph: f32,
     /// The checkerboard behind a translucent colour: the colours of its corners and its other cells.
-    checker: [Rgba; 2],
+    checker: [StyleColor; 2],
     /// The mixed well's colour, which `inner_edge` contrasts with.
-    mixed_rgba: Rgba,
+    mixed: StyleColor,
     /// The size of a [`SwatchShape::Bar`] well: `size.stroke.heavy` wide, `size.icon.md` high.
     bar: Vec2,
     /// The colour of the channel bar along the well's bottom ([`Swatch::bar`]): the channel's `tokens.color.data`
@@ -157,11 +162,12 @@ impl SwatchStyle {
 
     /// Black or white, whichever at `alpha` has the greater least contrast against `colors` shown over the checker.
     fn contrast_base(&self, colors: &[Option<Srgba>], alpha: u8) -> Rgba {
+        let rgba = |color: StyleColor| Rgba(color.egui().to_srgba_unmultiplied());
         let shown: Vec<Rgba> = colors
             .iter()
             .flat_map(|color| {
-                let color = color.map_or(self.mixed_rgba, Srgba::to_rgba);
-                self.checker.map(|behind| over(color, behind))
+                let color = color.map_or(rgba(self.mixed), Srgba::to_rgba);
+                self.checker.map(|behind| over(color, rgba(behind)))
             })
             .collect();
         let ink = |base: Rgba| base.with_alpha(alpha);
@@ -687,7 +693,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
         let metrics = SwatchMetrics::of(cx);
         let clear = cx.color(Rgba::TRANSPARENT);
         let rest = cx.color(colors.line.control_edge);
-        let accent = cx.color(colors.accent.solid);
+        let accent = cx.color(colors.accent.indicator);
         SwatchStyle {
             metrics: Metrics::new(),
             focus: cx.focus_look(),
@@ -711,8 +717,8 @@ impl<T: Value + 'static> Component for Swatch<T> {
             mark: cx.color(colors.text.normal),
             mark_size: cx.tokens.size.icon.sm,
             glyph: cx.tokens.size.icon.sm,
-            checker: [colors.overlay.checker_light, colors.overlay.checker_dark],
-            mixed_rgba: colors.surface.sunken,
+            checker: [cx.color(colors.overlay.checker_light), cx.color(colors.overlay.checker_dark)],
+            mixed: cx.color(colors.surface.sunken),
             bar: Vec2::new(cx.tokens.stroke.heavy, cx.tokens.size.icon.md),
             channel_bar_color: key.bar.map(|channel| DataColor::new(crate::style::rgba_color(channel.token(&colors.data)))),
             channel_bar_height: cx.tokens.stroke.heavy,

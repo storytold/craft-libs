@@ -243,6 +243,8 @@ pub use craft_latex as latex;
 pub use craft_layers as layers;
 #[cfg(feature = "lottie")]
 pub use craft_lottie as lottie;
+#[cfg(feature = "machine")]
+pub use craft_machine as machine;
 #[cfg(feature = "macho")]
 pub use craft_macho as macho;
 #[cfg(feature = "markdown")]
@@ -285,6 +287,8 @@ pub use craft_naming as naming;
 pub use craft_nest as nest;
 #[cfg(feature = "nightly")]
 pub use craft_nightly as nightly;
+#[cfg(feature = "objects")]
+pub use craft_objects as objects;
 #[cfg(feature = "odf")]
 pub use craft_odf as odf;
 #[cfg(feature = "ods")]
@@ -355,6 +359,8 @@ pub use craft_ps as ps;
 pub use craft_psd as psd;
 #[cfg(feature = "pst")]
 pub use craft_pst as pst;
+#[cfg(feature = "publish")]
+pub use craft_publish as publish;
 #[cfg(feature = "quit")]
 pub use craft_quit as quit;
 #[cfg(feature = "raster-codecs")]
@@ -426,6 +432,8 @@ pub use craft_texture as texture;
 #[cfg(feature = "tga")]
 pub use craft_tga as tga;
 pub use craft_theme as theme;
+#[cfg(feature = "theme-automation")]
+pub use craft_theme_automation as theme_automation;
 #[cfg(feature = "theme-editor")]
 pub use craft_theme_editor as theme_editor;
 #[cfg(feature = "theme-store")]
