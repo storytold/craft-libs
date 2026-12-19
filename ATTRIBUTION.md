@@ -1,5 +1,14 @@
 # Attribution
 
+## Indexed CTBL controls
+
+The two-row `indexed_table` fixture in `crates/image-codecs/src/codecs/iff.rs`
+uses original bitplanes and hand-chosen colors. Created by the PhotoCraft
+recovery project with OpenAI Codex assistance under MIT OR Apache-2.0.
+The [ILBM registry](https://wiki.amigaos.net/wiki/ILBM_IFF_Interleaved_Bitmap#ILBM.CTBL.DYCP)
+describes the register words. Generated four-plane controls were compared
+to Netpbm as a separate process. No historical image is included.
+
 ## Vendored bzip2 decoder
 
 `vendor/bzip2-rs` contains the production Rust modules and licence texts of

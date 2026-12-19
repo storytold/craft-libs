@@ -140,11 +140,85 @@ fn unpack_byte_run1(src: &[u8], out: &mut [u8]) -> Result<usize, CodecError> {
     Ok(i)
 }
 
+// https://wiki.amigaos.net/wiki/ILBM_IFF_Interleaved_Bitmap#ILBM.CTBL.DYCP
+// Read only the complete table variant. Use the existing IFF iterator and
+// reject a damaged tail instead of reverting to a static palette.
+fn ctbl<'a>(b: &'a [u8], h: &Header) -> Result<Option<&'a [[u8; 32]]>, CodecError> {
+    let mut end = 12;
+    let mut table = None;
+    for c in chunks(b) {
+        end += 8 + c.data.len() + (c.data.len() & 1);
+        if &c.id == b"CTBL" && table.replace(c.data).is_some() {
+            return Err(bad("duplicate CTBL"));
+        }
+    }
+    let Some(data) = table else {
+        if b.get(end..).is_some_and(|tail| tail.starts_with(b"CTBL")) {
+            return Err(bad("truncated CTBL or CTBL outside FORM"));
+        }
+        return Ok(None);
+    };
+    if end != b.len() || be32(b, 4).map(|n| n as usize) != Some(end - 8) {
+        return Err(bad("inconsistent CTBL image length"));
+    }
+    if h.chunky || h.planes != 4 {
+        return Err(unsupported("CTBL requires 4-plane ILBM"));
+    }
+    if h.masking == 2 && h.transparent >= 1 << h.planes {
+        return Err(bad("CTBL transparent index exceeds plane depth"));
+    }
+    let (mut header, mut palette, mut body) = (false, false, false);
+    let mut mode = None;
+    for c in chunks(b) {
+        let seen = match &c.id {
+            b"BMHD" => &mut header,
+            b"CMAP" => &mut palette,
+            b"BODY" if !body => {
+                body = true;
+                continue;
+            }
+            b"BODY" => return Err(bad("multiple BODY chunks")),
+            b"CAMG" => {
+                if body || mode.is_some() || c.data.len() != 4 {
+                    return Err(bad("invalid CTBL viewport"));
+                }
+                mode = be32(c.data, 0);
+                continue;
+            }
+            b"CTBL" if body => return Err(bad("late CTBL")),
+            b"PCHG" | b"SHAM" | b"BEAM" | b"DYCP" | b"DEST" | b"CLUT" | b"DCOL" | b"XBMI" | b"CRNG" | b"DRNG" | b"CCRT" => {
+                return Err(unsupported("CTBL with another mapping or cycling"));
+            }
+            _ => continue,
+        };
+        if body || *seen {
+            return Err(bad("duplicate or late CTBL image property"));
+        }
+        *seen = true;
+    }
+    if mode.unwrap_or(0) & 0x400 != 0 {
+        return Err(unsupported("dual-playfield CTBL"));
+    }
+    let step = 1;
+    let (rows, tail) = data.as_chunks::<32>();
+    if !tail.is_empty() || rows.len() * step != h.height as usize || rows.iter().any(|row| row.iter().step_by(2).any(|red| red & 0xf0 != 0)) {
+        return Err(bad("CTBL requires complete 12-bit palettes for the whole picture"));
+    }
+    Ok(Some(rows))
+}
+
+fn register(row: &[u8; 32], index: usize) -> [u8; 3] {
+    let r = row[2 * index];
+    let gb = row[2 * index + 1];
+    [r * 17, (gb >> 4) * 17, (gb & 15) * 17]
+}
+
 pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     if !looks_like_iff(b) {
         return Err(bad("not an IFF/ILBM file (no FORM ... ILBM)"));
     }
     let h = parse_header(b, b.get(8..12) == Some(b"PBM "))?;
+    let tables = ctbl(b, &h)?;
     if let Some(camg) = chunks(b).find(|c| &c.id == b"CAMG") {
         let mode = be32(camg.data, 0).ok_or_else(|| bad("short CAMG chunk"))?;
         if mode & (0x80 | 0x800) != 0 {
@@ -198,18 +272,28 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
         }
     }
 
+    if tables.is_some() && cursor != body.len() {
+        return Err(bad("trailing BODY data in CTBL picture"));
+    }
     let mut out = Vec::new();
     out.try_reserve_exact(w.saturating_mul(hh).saturating_mul(layout.channels()))
         .map_err(|_| CodecError::LimitExceeded("cannot allocate the image".into()))?;
     let planes = usize::from(h.planes);
     for y in 0..hh {
+        let line = tables.map(|rows| &rows[y]);
         for x in 0..w {
             let index = if h.chunky {
                 usize::from(*stored.get(y * plane_row + x).ok_or_else(|| bad("PBM pixel outside BODY"))?)
             } else {
                 (0..planes).filter(|&p| bit_at(&stored, (y * rows_planes + p) * plane_row, x)).fold(0usize, |acc, p| acc | (1 << p))
             };
-            let c = if h.planes == DEEP_PLANES { [index as u8, (index >> 8) as u8, (index >> 16) as u8] } else { palette(index) };
+            let c = if let Some(row) = line {
+                register(row, index)
+            } else if h.planes == DEEP_PLANES {
+                [index as u8, (index >> 8) as u8, (index >> 16) as u8]
+            } else {
+                palette(index)
+            };
             out.extend_from_slice(&c);
             if h.masking != 0 {
                 let opaque =
@@ -366,6 +450,70 @@ mod tests {
         let size = (b.len() - 8) as u32;
         b[4..8].copy_from_slice(&size.to_be_bytes());
         b
+    }
+
+    fn indexed_table(mode: u32, table: &[u8], extra: Option<&[u8; 4]>) -> Vec<u8> {
+        // Indices 0 and 15 in both rows. CMAP is black everywhere.
+        let mut data = ilbm(2, 2, 4, &[[0; 3]; 16], 0, &[0x40, 0].repeat(8));
+        let at = data.windows(4).position(|tag| tag == b"BODY").unwrap();
+        let body = data.split_off(at);
+        push_chunk(&mut data, b"CAMG", &mode.to_be_bytes()).unwrap();
+        push_chunk(&mut data, b"CTBL", table).unwrap();
+        if let Some(id) = extra {
+            push_chunk(&mut data, id, &[0; 12]).unwrap();
+        }
+        data.extend(body);
+        let len = u32::try_from(data.len() - 8).unwrap();
+        data[4..8].copy_from_slice(&len.to_be_bytes());
+        data
+    }
+
+    #[test]
+    fn ctbl_reloads_all_registers_even_on_adjacent_laced_rows() {
+        let mut table = [0; 64];
+        table[0..2].copy_from_slice(&[0xf, 0]);
+        table[30..32].copy_from_slice(&[0, 0xf0]);
+        table[32..34].copy_from_slice(&[0, 0x0f]);
+        table[62..64].copy_from_slice(&[0x1, 0x23]);
+        for mode in [0x8000, 0x8004] {
+            let image = decode(&indexed_table(mode, &table, None), &Limits::default()).unwrap();
+            assert_eq!(image.data(), [255, 0, 0, 0, 255, 0, 0, 0, 255, 17, 34, 51]);
+        }
+    }
+
+    #[test]
+    fn ctbl_refuses_incomplete_tables_and_ambiguous_interpretations() {
+        let limits = Limits::default();
+        for tag in [b"CTBL", b"DYCP", b"SHAM", b"CRNG", b"PCHG", b"BEAM", b"CLUT"] {
+            assert!(decode(&indexed_table(0x8000, &[0; 64], Some(tag)), &limits).is_err());
+        }
+        for n in [0, 32, 63, 65, 96] {
+            assert!(decode(&indexed_table(0x8004, &[0; 96][..n], None), &limits).is_err());
+        }
+        assert!(decode(&indexed_table(0x8000, &[0x10; 64], None), &limits).is_err());
+        assert!(decode(&indexed_table(0x8400, &[0; 64], None), &limits).is_err());
+    }
+
+    #[test]
+    fn ctbl_rejects_damaged_boundaries_and_duplicate_properties() {
+        let file = indexed_table(0x8000, &[0; 64], None);
+        let check = |b: &[u8]| decode(b, &Limits::default());
+        check(&file).unwrap();
+        for end in 12..file.len() {
+            let mut short = file[..end].to_vec();
+            short[4..8].copy_from_slice(&((end - 8) as u32).to_be_bytes());
+            assert!(check(&short).is_err());
+        }
+        let mut truncated = file.clone();
+        truncated[4..8].copy_from_slice(&((file.len() - 9) as u32).to_be_bytes());
+        assert!(check(&truncated).is_err());
+        for id in [b"CAMG", b"CMAP", b"BMHD", b"DYCP"] {
+            let mut late = file.clone();
+            push_chunk(&mut late, id, &[0; 4]).unwrap();
+            let len = (late.len() - 8) as u32;
+            late[4..8].copy_from_slice(&len.to_be_bytes());
+            assert!(check(&late).is_err());
+        }
     }
 
     #[test]
