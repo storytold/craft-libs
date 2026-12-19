@@ -217,7 +217,7 @@ fn compression_bombs_are_refused() {
     assert_eq!(Archive::open(&write(&[r], false)).err(), Some(ZipError::Bomb("a.xml".into())));
     // One entry larger than an entry may be, at a believable ratio: refused before inflating.
     let mut r = Raw::new("big.dat", b"", true);
-    r.compressed = Some(vec![0; 300 << 10]);
+    r.compressed = Some(vec![0; 2 << 20]);
     r.size = Some(MAX_ENTRY as u64 + 1);
     let z = write(&[r], false);
     assert_eq!(error(&z), ZipError::TooLarge("big.dat".into()));
