@@ -245,13 +245,19 @@ fn glyph_metadata_uses_original_file_bytes() -> Result<(), Error> {
     let mut files = fixture();
     let limits = Limits { max_file_bytes: 512, ..Limits::default() };
     for value in ["a".repeat(240), ">".repeat(240)] {
-        files.insert("glyphs/A_.glif".into(), format!("<glyph format='2'><lib><dict><key>text</key><string>{value}</string></dict></lib></glyph>").into_bytes());
+        files.insert(
+            "glyphs/A_.glif".into(),
+            format!("<glyph format='2'><lib><dict><key>text</key><string>{value}</string></dict></lib></glyph>").into_bytes(),
+        );
         assert!(files.values().all(|file| file.len() <= limits.max_file_bytes));
         let source = package(&files, limits)?;
         assert_eq!(source.glyphs["A"].lib["text"].as_str(), Some(value.as_str()));
         assert_eq!(read_ufoz(&zip(&files, "Font")?, limits)?, source);
     }
-    files.insert("glyphs/A_.glif".into(), b"<glyph format='2'><lib><dict><key>text</key><string><![CDATA[a>&b]]>&lt;</string><key>empty</key><dict/></dict></lib></glyph>".to_vec());
+    files.insert(
+        "glyphs/A_.glif".into(),
+        b"<glyph format='2'><lib><dict><key>text</key><string><![CDATA[a>&b]]>&lt;</string><key>empty</key><dict/></dict></lib></glyph>".to_vec(),
+    );
     let source = package(&files, limits)?;
     assert_eq!(source.glyphs["A"].lib["text"].as_str(), Some("a>&b<"));
     assert_eq!(read_ufoz(&zip(&files, "Font")?, limits)?, source);
@@ -262,11 +268,19 @@ fn glyph_metadata_uses_original_file_bytes() -> Result<(), Error> {
 fn glyph_identifiers_follow_the_ufo_ascii_and_length_rules() -> Result<(), Error> {
     let mut files = fixture();
     for identifier in ["é".to_owned(), "x".repeat(101)] {
-        files.insert("glyphs/A_.glif".into(), format!("<glyph format='2'><outline><contour><point x='0' y='0' type='move' identifier='{identifier}'/></contour></outline></glyph>").into_bytes());
+        files.insert(
+            "glyphs/A_.glif".into(),
+            format!("<glyph format='2'><outline><contour><point x='0' y='0' type='move' identifier='{identifier}'/></contour></outline></glyph>")
+                .into_bytes(),
+        );
         assert!(matches!(package(&files, Limits::default()), Err(Error::Malformed(_))));
     }
     let identifier = "x".repeat(100);
-    files.insert("glyphs/A_.glif".into(), format!("<glyph format='2'><outline><contour><point x='0' y='0' type='move' identifier='{identifier}'/></contour></outline></glyph>").into_bytes());
+    files.insert(
+        "glyphs/A_.glif".into(),
+        format!("<glyph format='2'><outline><contour><point x='0' y='0' type='move' identifier='{identifier}'/></contour></outline></glyph>")
+            .into_bytes(),
+    );
     let source = package(&files, Limits::default())?;
     let OutlineElement::Contour(contour) = &source.glyphs["A"].outline[0] else { return Err(Error::Malformed("expected contour".into())) };
     assert_eq!(contour.points[0].identifier.as_deref(), Some(identifier.as_str()));

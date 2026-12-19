@@ -205,7 +205,11 @@ fn read_lib(el: &El, bytes: &[u8], options: &craft_xml::Options<'_>, limits: Lim
                 }
             }
             craft_xml::Event::End { name } => {
-                if depth == 3 && in_lib && name == "dict" && let Some(start) = start {
+                if depth == 3
+                    && in_lib
+                    && name == "dict"
+                    && let Some(start) = start
+                {
                     let dict = utf8.get(start..reader.span().end).ok_or_else(|| Error::Malformed("invalid GLIF lib range".into()))?;
                     return dictionary(parse_plist(dict, limits)?);
                 }
