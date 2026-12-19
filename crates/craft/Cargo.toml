@@ -720,6 +720,7 @@ markdown = ["dep:craft-markdown"]
 material-graph = ["dep:craft-material-graph"]
 
 material-graph-wgpu = ["dep:craft-material-graph-wgpu"]
+
 material-source = ["dep:craft-material-source"]
 material-source-net = ["material-source", "craft-material-source/net"]
 
