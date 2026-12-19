@@ -406,18 +406,33 @@ impl<'a> Tx<'a> {
 
     // ---- tagged blocks ----
 
-    /// Tagged blocks to the end; bytes that do not form a block are copied.
+    /// Tagged blocks to the end; bytes that do not form a block are copied unless they sit at
+    /// the top level and would form an invalid or misread block boundary.
     fn blocks(&mut self) -> Result<()> {
+        let mut last_data_end: Option<usize> = None;
         loop {
             let rest = self.r.peek_rest();
             if rest.len() < 12 || !is_sig(rest, self.from.is_little()) {
+                if self.depth == 0 && !self.same_order() && !rest.is_empty() {
+                    let safe = match last_data_end {
+                        Some(end) => super::trailing_safe_after(&self.out[end..], rest),
+                        None => super::trailing_parses_standalone(rest, self.version),
+                    };
+                    if !safe {
+                        self.warnings.push(format!("{} trailing bytes dropped: trailing bytes cannot follow preceding blocks cleanly", rest.len()));
+                        self.r.skip(rest.len())?;
+                        return Ok(());
+                    }
+                }
                 return self.rest();
             }
-            self.block()?;
+            if let Some(end) = self.block()? {
+                last_data_end = Some(end);
+            }
         }
     }
 
-    fn block(&mut self) -> Result<()> {
+    fn block(&mut self) -> Result<Option<usize>> {
         let before = self.out.len();
         // A `MIB8` / `46B8` marker in big-endian data: a block kept verbatim from a
         // little-endian file. Written back as it was into little-endian output (its `8BIM`
@@ -442,11 +457,15 @@ impl<'a> Tx<'a> {
             self.out.extend_from_slice(if long { &[0u8; 8] } else { &[0u8; 4] });
             self.patch_len(n, long, len)?;
             self.out.extend_from_slice(data);
+            let data_end = self.out.len();
             let rest = self.r.peek_rest();
-            let pad = (0..=3usize).find(|&k| k == rest.len() || (k < rest.len() && is_sig(&rest[k..], self.from.is_little()))).unwrap_or(0);
+            let pad = (0..=3usize).find(|&k| k == rest.len() || (k < rest.len() && is_sig(&rest[k..], self.from.is_little()))).unwrap_or_else(|| {
+                let default = TaggedBlock::default_padding(data.len(), 4);
+                if rest.get(..default).is_some_and(|p| p.iter().all(|&b| b == 0)) { default } else { 0 }
+            });
             let pad_bytes = self.r.bytes(pad)?;
-            self.out.extend_from_slice(pad_bytes);
-            return Ok(());
+            self.write_block_padding(pad_bytes);
+            return Ok(Some(data_end));
         }
         let sig_at = self.out.len();
         let sig = self.key()?;
@@ -461,7 +480,7 @@ impl<'a> Tx<'a> {
         let mut child = self.nested(data, self.depth + 1);
         let handled = if child.depth > MAX_DEPTH {
             Err(PsdError::LimitExceeded("tagged block nesting too deep"))
-        } else if data.is_empty() {
+        } else if data.is_empty() && !matches!(&key, b"Layr" | b"Lr16" | b"Lr32") {
             Ok(true)
         } else {
             child.block_body(&key)
@@ -475,18 +494,25 @@ impl<'a> Tx<'a> {
         }
         // Padding: the smallest k in 0..=3 after which the next block (or the end) starts.
         let rest = self.r.peek_rest();
-        let pad = (0..=3usize).find(|&k| k == rest.len() || (k < rest.len() && is_sig(&rest[k..], self.from.is_little()))).unwrap_or(0);
+        let pad = (0..=3usize).find(|&k| k == rest.len() || (k < rest.len() && is_sig(&rest[k..], self.from.is_little()))).unwrap_or_else(|| {
+            let default = TaggedBlock::default_padding(data.len(), 4);
+            if rest.get(..default).is_some_and(|p| p.iter().all(|&b| b == 0)) { default } else { 0 }
+        });
         let pad_bytes = self.r.bytes(pad)?;
-        match handled {
+        let data_end = match handled {
             Ok(true) => {
                 self.warnings.append(&mut child.warnings);
                 self.patch_len(len_at, long, (self.out.len() - data_at) as u64)?;
-                self.out.extend_from_slice(pad_bytes);
+                let end = self.out.len();
+                self.write_block_padding(pad_bytes);
+                Some(end)
             }
             Ok(false) if self.same_order() => {
                 self.patch_len(len_at, long, data.len() as u64)?;
                 self.out.extend_from_slice(data);
-                self.out.extend_from_slice(pad_bytes);
+                let end = self.out.len();
+                self.write_block_padding(pad_bytes);
+                Some(end)
             }
             // Little-endian in, big-endian model: keep the bytes as they are, marked.
             Ok(false) if self.from.is_little() => {
@@ -494,7 +520,9 @@ impl<'a> Tx<'a> {
                 self.out[sig_at..sig_at + 4].copy_from_slice(marker);
                 self.patch_len(len_at, long, data.len() as u64)?;
                 self.out.extend_from_slice(data);
-                self.out.extend_from_slice(pad_bytes);
+                let end = self.out.len();
+                self.write_block_padding(pad_bytes);
+                Some(end)
             }
             Ok(false) => {
                 self.out.truncate(before);
@@ -503,6 +531,7 @@ impl<'a> Tx<'a> {
                     String::from_utf8_lossy(&key),
                     data.len()
                 ));
+                None
             }
             Err(e) if self.same_order() => return Err(PsdError::invalid(format!("{} block: {e}", String::from_utf8_lossy(&key)))),
             Err(e) if self.from.is_little() => {
@@ -510,19 +539,32 @@ impl<'a> Tx<'a> {
                 self.out[sig_at..sig_at + 4].copy_from_slice(marker);
                 self.patch_len(len_at, long, data.len() as u64)?;
                 self.out.extend_from_slice(data);
-                self.out.extend_from_slice(pad_bytes);
+                let end = self.out.len();
+                self.write_block_padding(pad_bytes);
                 self.warnings.push(format!(
                     "{} block ({} bytes) kept as stored, in little-endian layout: {e}",
                     String::from_utf8_lossy(&key),
                     data.len()
                 ));
+                Some(end)
             }
             Err(e) => {
                 self.out.truncate(before);
                 self.warnings.push(format!("{} block ({} bytes) dropped: {e}", String::from_utf8_lossy(&key), data.len()));
+                None
             }
+        };
+        Ok(data_end)
+    }
+
+    fn write_block_padding(&mut self, pad_bytes: &[u8]) {
+        if self.same_order() {
+            self.out.extend_from_slice(pad_bytes);
+        } else {
+            // Non-zero inter-block padding cannot be allowed to fuse with a flipped block
+            // signature (`8BIM`/`MIB8`) on re-parse.
+            self.out.resize(self.out.len() + pad_bytes.len(), 0);
         }
-        Ok(())
     }
 
     /// Transcodes a block's data by key. `Ok(false)` for keys without a known layout.

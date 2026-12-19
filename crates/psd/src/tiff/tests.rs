@@ -891,10 +891,128 @@ fn unknown_blocks_from_a_little_endian_file_are_kept_with_their_byte_order() {
     let tail = &raw[raw.len() - 18 - 16..];
     assert!(again.windows(tail.len()).any(|x| x == tail), "foreign-order block restored verbatim");
     assert_eq!(ImageSourceData::from_bytes(&again).unwrap().0.global_blocks, back.global_blocks);
-    // The big-endian (PSD) model keeps the marker, so a PSD writer can tell it apart.
-    let (big, _) = back.to_bytes(ByteOrder::Big).unwrap();
-    assert!(big.windows(8).any(|x| x == b"MIB8Zzzz"));
-    assert_eq!(ImageSourceData::from_bytes(&big).unwrap().0.global_blocks, back.global_blocks);
+    // The model keeps the foreign-order marker so a PSD writer can strip it, while writing
+    // back as big-endian TIFF drops it with a warning so the output always parses again.
+    assert!(back.global_blocks.iter().any(|b| b.is_foreign_order() && &b.key == b"Zzzz"));
+    let (big, w) = back.to_bytes(ByteOrder::Big).unwrap();
+    assert_eq!(w.iter().filter(|w| w.starts_with("Zzzz block (6 bytes) dropped")).count(), 1, "{w:?}");
+    assert!(!big.windows(8).any(|x| x == b"MIB8Zzzz"));
+    let (reparsed, _) = ImageSourceData::from_bytes(&big).unwrap();
+    assert!(!reparsed.global_blocks.iter().any(|b| &b.key == b"Zzzz"));
+}
+
+#[test]
+fn dropping_a_foreign_layer_block_does_not_fuse_the_padding_before_it_with_the_next_signature() {
+    let mut d = sample_layers();
+    let blocks = vec![
+        TaggedBlock { signature: *b"8BIM", key: *b"nvrt", data: vec![], padding: Some(b"MIB".to_vec()), stored: None },
+        TaggedBlock { signature: *b"MIB8", key: *b"Zzzz", data: vec![1, 2, 3, 4], padding: None, stored: None },
+        TaggedBlock { signature: *b"8BIM", key: *b"lyid", data: 7u32.to_be_bytes().to_vec(), padding: None, stored: None },
+    ];
+    let info = d.layer_info.as_mut().expect("the sample has layers");
+    info.layers[0].blocks = blocks;
+    let (big, w) = d.to_bytes(ByteOrder::Big).unwrap();
+    assert_eq!(w.iter().filter(|w| w.starts_with("Zzzz block")).count(), 1, "{w:?}");
+    let (back, _) = ImageSourceData::from_bytes(&big).unwrap();
+    let layer = &back.layer_info.as_ref().expect("the layers survive").layers[0];
+    assert!(layer.blocks.iter().any(|b| &b.key == b"lyid" && b.data == 7u32.to_be_bytes()), "the layer id stays a block: {:?}", layer.blocks);
+}
+
+#[test]
+fn written_image_source_data_always_reparses_in_both_orders() {
+    // 1. Little-endian input with only an unknown block: big-endian output drops it cleanly.
+    let mut le_only_unknown = SIGNATURE.to_vec();
+    le_only_unknown.extend_from_slice(b"MIB8zzzZ");
+    le_only_unknown.extend_from_slice(&6u32.to_le_bytes());
+    le_only_unknown.extend_from_slice(&[9, 8, 7, 6, 5, 4, 0, 0]);
+
+    // 2. Big-endian input with only an unknown block + canonical pad + invalid trailing bytes.
+    let mut be_only_unknown_and_trailing = SIGNATURE.to_vec();
+    be_only_unknown_and_trailing.extend_from_slice(b"8BIMZzzz");
+    be_only_unknown_and_trailing.extend_from_slice(&1u32.to_be_bytes());
+    be_only_unknown_and_trailing.extend_from_slice(&[0x42, 0, 0, 0]);
+    be_only_unknown_and_trailing.extend_from_slice(b"ABCD");
+
+    // 3. Big-endian input with a Layr holding a raw unparseable mask + trailing empty Lr16.
+    let mut extra = Vec::new();
+    extra.put_u32(1);
+    extra.push(1);
+    extra.put_u32(0);
+    extra.extend_from_slice(&[0; 4]);
+    let mut layr = Vec::new();
+    layr.put_i16(1);
+    for v in [0i32, 0, 1, 1] {
+        layr.put_i32(v);
+    }
+    layr.put_u16(0);
+    layr.put(b"8BIMnorm");
+    layr.extend_from_slice(&[255, 0, 0, 0]);
+    layr.put_u32(extra.len() as u32);
+    layr.put(&extra);
+    let layr_pad = vec![0u8; TaggedBlock::default_padding(layr.len(), 4)];
+
+    let mut be_malformed_mask_then_empty_lr16 = SIGNATURE.to_vec();
+    be_malformed_mask_then_empty_lr16.extend_from_slice(b"8BIMLayr");
+    be_malformed_mask_then_empty_lr16.put_u32(layr.len() as u32);
+    be_malformed_mask_then_empty_lr16.put(&layr);
+    be_malformed_mask_then_empty_lr16.put(&layr_pad);
+    be_malformed_mask_then_empty_lr16.extend_from_slice(b"8BIMLr16");
+    be_malformed_mask_then_empty_lr16.put_u32(0);
+
+    // 4. Big-endian input with a Layr holding a raw unparseable mask + trailing bytes.
+    let mut be_malformed_mask_then_trailing = SIGNATURE.to_vec();
+    be_malformed_mask_then_trailing.extend_from_slice(b"8BIMLayr");
+    be_malformed_mask_then_trailing.put_u32(layr.len() as u32);
+    be_malformed_mask_then_trailing.put(&layr);
+    be_malformed_mask_then_trailing.put(&layr_pad);
+    be_malformed_mask_then_trailing.extend_from_slice(b"ABCD");
+
+    // 5. Little-endian input where dropping unknown blocks exposes trailing bytes containing
+    // an `MIB8` signature within the 4-byte lookahead window after a kept `8BIM` block.
+    let mut le_trailing_mib8_after_dropped_blocks = SIGNATURE.to_vec();
+    le_trailing_mib8_after_dropped_blocks.extend_from_slice(b"MIB8\x00M\x00\x00");
+    le_trailing_mib8_after_dropped_blocks.extend_from_slice(&0u32.to_le_bytes());
+    le_trailing_mib8_after_dropped_blocks.push(0);
+    le_trailing_mib8_after_dropped_blocks.extend_from_slice(b"MIB8\x00M\x00\x00");
+    le_trailing_mib8_after_dropped_blocks.extend_from_slice(&61u32.to_le_bytes());
+    le_trailing_mib8_after_dropped_blocks.resize(le_trailing_mib8_after_dropped_blocks.len() + 61 + 4, 0);
+    le_trailing_mib8_after_dropped_blocks.extend_from_slice(b"MIB8\x00\x01\x00\x00");
+    le_trailing_mib8_after_dropped_blocks.extend_from_slice(&4u32.to_le_bytes());
+    le_trailing_mib8_after_dropped_blocks.extend_from_slice(&[0; 4]);
+
+    // 6. Big-endian block with non-zero `MIB` padding followed by an `MIB8` block:
+    // signature reversal must not fuse `MIB` + `8BIM` into `MIB8BIM` on re-parse.
+    let mut be_nonzero_mib_pad_before_mib8_block = SIGNATURE.to_vec();
+    be_nonzero_mib_pad_before_mib8_block.extend_from_slice(b"8BIM\x00M\x00\x00");
+    be_nonzero_mib_pad_before_mib8_block.extend_from_slice(&0u32.to_be_bytes());
+    be_nonzero_mib_pad_before_mib8_block.extend_from_slice(b"MIB");
+    be_nonzero_mib_pad_before_mib8_block.extend_from_slice(b"MIB8\x00\x00\x00\x02");
+    be_nonzero_mib_pad_before_mib8_block.extend_from_slice(&0u32.to_be_bytes());
+    be_nonzero_mib_pad_before_mib8_block.extend_from_slice(&[0; 2]);
+
+    for raw in [
+        le_only_unknown,
+        be_only_unknown_and_trailing,
+        be_malformed_mask_then_empty_lr16,
+        be_malformed_mask_then_trailing,
+        le_trailing_mib8_after_dropped_blocks,
+        be_nonzero_mib_pad_before_mib8_block,
+    ] {
+        let (parsed, _) = ImageSourceData::from_bytes(&raw).unwrap();
+        for order in [ByteOrder::Big, ByteOrder::Little] {
+            let (out, _) = parsed.to_bytes(order).unwrap();
+            let (reparsed, _) = ImageSourceData::from_bytes(&out).unwrap();
+            let _ = reparsed.to_bytes(order).unwrap();
+        }
+    }
+
+    // 7. Little-endian Layr that fails transcoding must error instead of reading little-endian
+    // bytes as big-endian LayerInfo.
+    let mut le_bad_layr = SIGNATURE.to_vec();
+    le_bad_layr.extend_from_slice(b"MIB8ryaL");
+    le_bad_layr.extend_from_slice(&(layr.len() as u32).to_le_bytes());
+    le_bad_layr.extend_from_slice(&layr);
+    assert!(ImageSourceData::from_bytes(&le_bad_layr).is_err());
 }
 
 /// A PSB keeps `Mt16`/`Mt32`/`Mtrn`/`Alph` blocks of unknown layout verbatim, and their
