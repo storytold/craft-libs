@@ -689,7 +689,16 @@ fn follow_held_keys(
     in_gesture: bool,
 ) -> Option<Option<MomentaryCommands>> {
     for (command, event) in fired_momentary(ctx, canvas, around) {
-        momentary.fired_by(command, event.phase, event.source == FireSource::Key);
+        let key = event.source == FireSource::Key;
+        // One of two keys that hold the same command went up: the other one still holds it.
+        if key
+            && event.phase == FirePhase::Release
+            && momentary.key_held() == Some(command)
+            && commands::held_down(ctx, canvas, around, &command).is_some()
+        {
+            continue;
+        }
+        momentary.fired_by(command, event.phase, key);
     }
     release_when_up(ctx, canvas, around, down, momentary);
     commands::follow_held::<MomentaryCommands>(ctx, canvas, around, Some(held_runs));

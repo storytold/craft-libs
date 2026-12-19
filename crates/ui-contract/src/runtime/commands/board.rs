@@ -2421,6 +2421,25 @@ fn held_scopes_at(ctx: &Context, viewport: ViewportId, mods: craft_keymap::Mods)
     with(ctx, |board| board.held_scopes(None))
 }
 
+/// Once `up`, a held key that followed the modifiers, is released with `mods`, the latest other key that holds the same
+/// command there follows them in its place, as [`held_down`] names it. A key pressed later in the frame then finds the
+/// scope of what that key runs.
+fn pass_hold_on(ctx: &Context, up: &Held, mods: craft_keymap::Mods) {
+    let follower = with(ctx, |board| {
+        let follower = up.target.filter(|_| up.followed).and_then(|target| board.followers.get(&target))?;
+        (follower.holds)(&up.command).then(|| follower.clone())
+    });
+    let Some(Follower { at, around, follow, .. }) = follower else { return };
+    let runs = follow(ctx, at, &around, None, up.runs, mods);
+    with(ctx, |board| {
+        if let Some(held) = board.held.iter_mut().rev().find(|held| held.target == up.target && held.command == up.command) {
+            held.followed = true;
+            // A key pressed and let go during a drag has no answer of its own: the one before it keeps what the drag keeps.
+            held.runs = runs.or(held.runs);
+        }
+    });
+}
+
 /// Whether `key` holds down a momentary or tool command: its press fired one and its release has not come yet.
 pub(crate) fn holds_key(ctx: &Context, key: craft_keymap::Key) -> bool {
     with(ctx, |board| board.held.iter().any(|held| held.down.key == key))
@@ -2814,6 +2833,9 @@ pub(crate) fn begin(ctx: &Context) {
                 }
                 let held =
                     with(ctx, |board| key.and_then(|key| board.held.iter().position(|held| held.down.key == key)).map(|at| board.held.remove(at)));
+                if let Some(held) = &held {
+                    pass_hold_on(ctx, held, shortcut.input.mods);
+                }
                 fired.extend(held.map(|held| release_fired(held, shortcut.input.mods, time, Some(shortcut.place))));
             }
             FirePhase::Repeat => {
