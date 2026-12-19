@@ -12,6 +12,7 @@
 
 use crate::session::RestoredCompanion;
 use crate::{Companion, CompanionFile, CompanionSource, SessionKey, Sessions, ThemeSession, ThemeSource};
+use craft_host::time::Instant;
 use craft_host::{Files, Jobs};
 use craft_theme::format;
 use craft_theme_store::FileStamp;
@@ -21,7 +22,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
-use web_time::Instant;
 
 mod backend;
 #[cfg(feature = "testing")]
