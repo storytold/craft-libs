@@ -5,9 +5,11 @@ use craft_i18n::Direction;
 use craft_ui::bars::{Bar, BarKind};
 use craft_ui::contract::{Bind, Show as _, ShowContainer as _};
 use craft_ui::display::Text;
+use craft_ui::docking::DockGripMarks;
 use craft_ui::layout_components::Row;
 use craft_ui::runtime::env::{RootEnv, WindowKey};
 use craft_ui::shell::{AppShell, BarGrip, OptionsBarPlace};
+use craft_ui::style::StyleCx;
 use craft_ui::testing::pointer::{moved, press, release};
 use craft_ui::testing::{Frames, trial};
 use egui::emath::TSTransform;
@@ -48,10 +50,20 @@ impl Window {
     }
 
     fn pass(&mut self, events: Vec<Event>) -> Seen {
+        self.run(Some(events)).0
+    }
+
+    /// One frame with no events, and the shapes it painted.
+    fn painted(&mut self) -> (Seen, Vec<egui::Shape>) {
+        self.run(None)
+    }
+
+    /// One frame of `events`, or with none, keeping the shapes it painted.
+    fn run(&mut self, events: Option<Vec<Event>>) -> (Seen, Vec<egui::Shape>) {
         let Window { frames, place, bottom_dock, fixed_float, wide_content, padded_bar, scale } = self;
         let bottom_dock = *bottom_dock;
         let mut seen = Seen { grip: Rect::NOTHING, content: Rect::NOTHING, body: Rect::NOTHING, options: None, clip: Rect::NOTHING };
-        frames.frame(events, |ui| {
+        let show = |ui: &mut egui::Ui| {
             if *scale != 1.0 {
                 ui.ctx().set_transform_layer(ui.layer_id(), TSTransform::from_scaling(*scale));
             }
@@ -90,8 +102,15 @@ impl Window {
                 .show(ui, &mut ());
             let options = out.regions.slots.iter().find(|(key, _)| *key == "options").map(|(_, rect)| *rect);
             seen = Seen { grip, content, body: out.regions.body, options, clip };
-        });
-        seen
+        };
+        let shapes = match events {
+            Some(events) => {
+                frames.frame(events, show);
+                Vec::new()
+            }
+            None => frames.frame_shapes(show),
+        };
+        (seen, shapes)
     }
 
     fn settle(&mut self) -> Seen {
@@ -332,4 +351,73 @@ fn fixed_float_rtl_keeps_its_leading_grip_reachable() {
         assert!(window.place.floating && window.place != restored, "the visible strip can move the bar");
         assert!(dragged.content.intersect(dragged.clip).is_positive(), "the bar brought back into the window shows its controls");
     }
+}
+
+/// The quads of the one mesh in `shapes` that lies inside `grip`, and their colour: a grip's marks.
+fn grip_marks(shapes: &[egui::Shape], grip: Rect) -> Option<(Vec<Rect>, egui::Color32)> {
+    shapes.iter().find_map(|shape| {
+        let egui::Shape::Mesh(mesh) = shape else { return None };
+        let quads: Vec<Rect> = mesh.vertices.chunks(4).map(|quad| Rect::from_points(&quad.iter().map(|v| v.pos).collect::<Vec<_>>())).collect();
+        let inside = !quads.is_empty() && quads.iter().all(|quad| grip.expand(0.01).contains_rect(*quad));
+        inside.then(|| (quads, mesh.vertices.first().map_or(egui::Color32::TRANSPARENT, |v| v.color)))
+    })
+}
+
+/// A docked options bar's grip shows the dock grips' marks turned to lie across the bar (photocraft#16350): a column
+/// of level ticks stacked down the grip, evenly apart, centred in it, in the theme's `line.grip`; an app that hides the
+/// dock's grip marks hides these too, and the grip still drags.
+#[trial]
+fn a_docked_bar_grip_shows_a_column_of_level_ticks_unless_grip_marks_are_hidden() {
+    let mut window = Window::new();
+    window.settle();
+    let (docked, shapes) = window.painted();
+    let bar = docked.options.expect("the bar shows in the top slot");
+    assert!(bar.contains_rect(docked.grip), "the grip is in the docked bar: {:?} in {bar:?}", docked.grip);
+    let (ticks, ink) = grip_marks(&shapes, docked.grip).expect("the docked grip paints its marks");
+    assert!(ticks.len() > 1, "a run of marks, not one: {ticks:?}");
+    let first = ticks[0];
+    assert!(first.width() > first.height(), "each tick lies level, across the bar: {ticks:?}");
+    assert!(ticks.iter().all(|tick| (tick.size() - first.size()).length() < 0.01), "the ticks are one size: {ticks:?}");
+    let gap = ticks[1].top() - ticks[0].bottom();
+    assert!(
+        gap > 0.0 && ticks.windows(2).all(|w| (w[1].top() - w[0].bottom() - gap).abs() < 0.01 && (w[1].center().x - w[0].center().x).abs() < 0.01),
+        "the ticks stack down the grip, evenly apart, one above the next: {ticks:?}"
+    );
+    let run = ticks.iter().fold(Rect::NOTHING, |run, tick| run.union(*tick));
+    assert!(run.height() > run.width(), "the column runs across the bar: {run:?}");
+    assert!(
+        (run.center().x - docked.grip.center().x).abs() <= 0.5 && (run.center().y - docked.grip.center().y).abs() <= 0.5,
+        "the column is centred in the grip: {run:?} in {:?}",
+        docked.grip
+    );
+    let grip_ink = StyleCx::with_root(&window.frames.ctx, |cx| cx.tokens.color.line.grip);
+    let [r, g, b, a] = grip_ink.0;
+    assert_eq!(ink, egui::Color32::from_rgba_unmultiplied(r, g, b, a), "the ticks are in the theme's line.grip");
+
+    let mut hidden = Window::new();
+    let mut root = RootEnv::default();
+    root.values.set(DockGripMarks::Hidden);
+    hidden.frames.root(root);
+    hidden.settle();
+    let (shown, shapes) = hidden.painted();
+    assert!(grip_marks(&shapes, shown.grip).is_none(), "with the dock's grip marks hidden the grip paints no marks");
+    assert!(shown.grip.is_positive(), "the grip stays: {:?}", shown.grip);
+    let middle = shown.body.center();
+    hidden.hold(middle);
+    hidden.drop_at(middle);
+    assert!(hidden.place.floating, "the unmarked grip still drags the bar");
+}
+
+/// A docked grip is as tall as the column of marks it paints at a display scale whose one-point ticks and gaps round to
+/// two pixels each (150%), so none of the marks falls outside the grip, where its paint is clipped.
+#[trial]
+fn a_docked_bar_grip_holds_its_whole_column_of_ticks_at_a_fractional_display_scale() {
+    let mut window = Window::new();
+    window.frames.pixels_per_point(1.5);
+    window.settle();
+    let (docked, shapes) = window.painted();
+    let column = Rect::from_x_y_ranges(docked.grip.x_range(), f32::NEG_INFINITY..=f32::INFINITY);
+    let (ticks, _) = grip_marks(&shapes, column).expect("the docked grip paints its marks");
+    let run = ticks.iter().fold(Rect::NOTHING, |run, tick| run.union(*tick));
+    assert!(docked.grip.expand(0.01).contains_rect(run), "the grip holds its whole column of marks: {run:?} in {:?}", docked.grip);
 }

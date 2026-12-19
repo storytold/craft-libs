@@ -93,6 +93,23 @@ impl Rule {
         // The run leaves at least a physical pixel of the line free, so snapping, which moves a mark at most half a
         // pixel, keeps every mark between the ends.
         let count = ((length - 1.0 + gap) / (side + gap)).floor();
+        Self::run_of(look, from, to, count, gap, long, ppp)
+    }
+
+    /// `count` ticks of [`ticks`](Self::ticks) centred between `from` and `to`, for a run sized to hold them: a run
+    /// whose ends are far from the origin loses a little of its length to their rounding, and deriving the count from
+    /// that length would drop a mark.
+    pub(crate) fn counted_ticks(look: &RuleLook, from: Pos2, to: Pos2, count: u16, gap: f32, across: f32, pixels_per_point: f32) -> Vec<Shape> {
+        let ppp = pixels_per_point.max(f32::EPSILON);
+        let long = (across * ppp).round().max(1.0);
+        let gap = (gap * ppp).round().max(1.0);
+        Self::run_of(look, from, to, f32::from(count), gap, long, ppp)
+    }
+
+    /// `count` marks `gap` physical pixels apart and `long` across, centred between `from` and `to`.
+    fn run_of(look: &RuleLook, from: Pos2, to: Pos2, count: f32, gap: f32, long: f32, ppp: f32) -> Vec<Shape> {
+        let side = look.width.pixels(ppp);
+        let length = (to - from).length() * ppp;
         if !count.is_finite() || count < 1.0 {
             return Vec::new();
         }
