@@ -81,7 +81,7 @@ fn a_readout_reports_its_formatted_value_alongside_the_number() {
     let offset = 15.8;
     let reading = |value: f64| format!("{value:+.1} ms");
     let mut fixture = Fixture::new(move |ui| {
-        let out = NumberField::new("Offset", Bind::given(Some(offset))).face(NumberFace::Readout).format(&reading).show(ui);
+        let out = NumberField::new("Offset", Bind::given(Some(offset))).face(NumberFace::Readout).format(reading).show(ui);
         seen.set(out.response.id);
     });
     fixture.settle();
