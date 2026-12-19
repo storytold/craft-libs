@@ -1245,6 +1245,43 @@ Breaking (migrate as shown):
   `wasm32` a range whose sum overflows `usize` is reported as out of range instead of
   overflowing. The remaps rely on this check.
 
+### craft-scanner: document acquisition
+
+- Move the reusable part of PdfCraft's scanner work (storytold/pdfcraft#9274) into a shared crate.
+  Query capabilities before submitting a job. Acquire from a local eSCL address, an installed Windows
+  scanner or a Linux SANE driver. Apps choose the scanner, confirm the scan and build the document.
+- Linux, Android and macOS discovery checks the OS route and binds each TCP socket to the receiving
+  interface. Elsewhere use a known local address or an installed scanner where supported. TWAIN is
+  outside this extraction.
+- Retain completed transfers on cancellation and report partial results. Jobs sharing a device ID
+  share a lease and cooldown within one process. A separate app can still submit a job.
+- Keep discovery routes scoped to their link and host. Keep the capability peer through eSCL acquisition
+  and cleanup. Both documents and errors expose `check_before_retry()` when the job is unconfirmed.
+  The device stays reserved after cooldown until the caller independently checks and confirms it is idle.
+  Report the source after an uncertain feeder check and preserve transfer counts and feeder faults.
+- Keep the device reserved during pending Linux cleanup. On Windows, retry completed files after a stop
+  and tell the caller which temporary folder to check if cleanup is pending or fails.
+- Pass discovered hostname routes intact to the scanner client so it can check the destination.
+  Check the OS route before each discovered connection, including IPv6. Keep automatic source selection
+  and retries on one peer. Withhold the HTTPS hostname when the host also advertises loopback.
+  Windows retains the device and scan folder until the watcher confirms that the job ended. An unfinished
+  feeder job blocks glass fallback.
+- Report whether Windows confirmed cancellation, completed the scan, returned an error or
+  left the stop unconfirmed. Preserve that outcome with recovered pages and on failure.
+- Separate restricted scanner routes, retain shared manual reservations and check PDF framing at cancellation.
+  Publish expired discovery routes promptly, use child-only Linux interrupt masks and keep NetBSD browsing unsupported.
+- Keep eSCL endpoint reservations and complete framed PDFs during cancellation. Track both
+  address families and listen on both discovery sockets. Use Linux acquisition evidence for
+  hardware settings. Check Windows cropping support and recover the final list after status loss.
+- Keep numeric routes for UTF-8 scanner names, exclude departed links from follow-up queries
+  and report route verification timeouts. Preserve Windows stop outcomes after a status read fails.
+- Check Windows scan limits during transfer and at completion, including pending files.
+  Apps can select a spool directory with `WindowsJob::acquire_in`. Windows can continue
+  writing after cancellation, so the scan limits cannot enforce a disk quota.
+- Keep IPv4 discovery active alongside IPv6, validate service hosts and retry missed questions on
+  the correct links. Bound route checks by the transfer deadline and retain independent diagnostics.
+  A missing completed Linux feeder page blocks automatic glass fallback.
+
 ## v0.1.0 — 2026-10-12
 
 First coordinated Git release of craft-libs. Applications can pin a named baseline instead of

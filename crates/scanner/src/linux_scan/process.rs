@@ -1,0 +1,776 @@
+use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+use std::io::{self, Read};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+use crate::{ErrorKind, ScanError, guard::Lease};
+
+/// Reserve a waiter before starting either process. If a thread cannot be created,
+/// there is no child to abandon. A normal synchronous reap just drops the sender.
+struct Cleanup {
+    pid: Pid,
+    group: Pid,
+    reaped: bool,
+    pipe: Option<std::process::ChildStdin>,
+    lease: Option<Lease>,
+}
+
+/// Only the cleanup thread blocks these signals. Its child inherits the mask across exec,
+/// so even a stop sent immediately after spawn leaves the group leader alive. The driver
+/// is launched on the caller's thread and can still receive the graceful interrupt.
+fn start_anchor() -> io::Result<Child> {
+    use nix::sys::signal::{SigSet, Signal as Sig};
+
+    let mut blocked = SigSet::empty();
+    for signal in [Sig::SIGHUP, Sig::SIGINT, Sig::SIGQUIT, Sig::SIGTERM] {
+        blocked.add(signal);
+    }
+    blocked.thread_block()?;
+    Command::new("/bin/cat").process_group(0).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+}
+
+const CLEANUP_GRACE: Duration = Duration::from_millis(200);
+
+type Supervisor = (Child, std::sync::mpsc::Sender<Cleanup>);
+
+fn waiter() -> io::Result<Supervisor> {
+    let (send, receive) = std::sync::mpsc::channel::<Cleanup>();
+    let (ready, started) = std::sync::mpsc::sync_channel(0);
+    std::thread::Builder::new().name("scanner-reap".into()).spawn(move || {
+        if let Err(undelivered) = ready.send(start_anchor()) {
+            if let Ok(mut anchor) = undelivered.0 {
+                // wait closes the input pipe before reaping the child.
+                let _ = anchor.wait();
+            }
+            return;
+        }
+        if let Ok(job) = receive.recv() {
+            let wait = |id| while matches!(waitid(WaitId::Pid(id), WaitIdOptions::EXITED), Err(rustix::io::Errno::INTR)) {};
+            if !job.reaped {
+                wait(job.pid);
+            }
+            drop(job.pipe);
+            wait(job.group);
+            drop(job.lease);
+        }
+    })?;
+    let anchor = started.recv().map_err(|_| io::Error::other("The scanner cleanup worker stopped during startup."))??;
+    Ok((anchor, send))
+}
+
+pub(super) fn command() -> Command {
+    let mut c = Command::new("scanimage");
+    c.env("LC_ALL", "C").stdin(Stdio::null());
+    c
+}
+
+pub(super) fn launch_error(err: io::Error) -> ScanError {
+    if err.kind() == io::ErrorKind::NotFound {
+        ScanError::new(ErrorKind::NotInstalled, "Install scanimage (sane-utils or sane-backends) to use Linux scanner drivers.")
+    } else {
+        format!("Could not start scanimage: {err}").into()
+    }
+}
+
+pub(super) fn nonblocking(pipe: &impl std::os::fd::AsFd) -> io::Result<()> {
+    Ok(fcntl_setfl(pipe, fcntl_getfl(pipe)? | OFlags::NONBLOCK)?)
+}
+
+pub(super) fn chunk(pipe: &mut impl Read, buf: &mut [u8]) -> io::Result<Option<usize>> {
+    match pipe.read(buf) {
+        Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => Ok(None),
+        result => result.map(Some),
+    }
+}
+
+pub(super) struct DriverChild {
+    pid: Pid,
+    pub(super) stdout: Option<std::fs::File>,
+    pub(super) stderr: Option<std::fs::File>,
+    #[cfg(test)]
+    stdin: Option<std::process::ChildStdin>,
+}
+
+impl DriverChild {
+    fn spawn(cmd: &mut Command, group: Pid) -> io::Result<Self> {
+        use nix::sys::signal::{SigSet, Signal as Sig};
+        use std::os::fd::OwnedFd;
+        let mut mask = SigSet::thread_get_mask()?;
+        if mask.contains(Sig::SIGINT) {
+            // Unblocking on even a temporary host thread can deliver a pending
+            // process signal to that thread. Change the child's mask at exec.
+            mask.remove(Sig::SIGINT);
+            return Self::spawn_masked(cmd, group, mask);
+        }
+        let mut child = cmd.process_group(group.as_raw_nonzero().get()).spawn()?;
+        Ok(Self {
+            pid: Pid::from_child(&child),
+            stdout: child.stdout.take().map(|pipe| OwnedFd::from(pipe).into()),
+            stderr: child.stderr.take().map(|pipe| OwnedFd::from(pipe).into()),
+            #[cfg(test)]
+            stdin: child.stdin.take(),
+        })
+    }
+
+    fn spawn_masked(cmd: &Command, group: Pid, mask: nix::sys::signal::SigSet) -> io::Result<Self> {
+        use nix::spawn::{PosixSpawnAttr, PosixSpawnFileActions, PosixSpawnFlags as Flags, posix_spawnp};
+        use std::ffi::{CString, OsStr};
+        use std::os::fd::{AsRawFd, OwnedFd};
+        use std::os::unix::ffi::OsStrExt;
+
+        let mut attr = PosixSpawnAttr::init()?;
+        attr.set_pgroup(nix::unistd::Pid::from_raw(group.as_raw_nonzero().get()))?;
+        let mut reset = nix::sys::signal::SigSet::empty();
+        reset.add(nix::sys::signal::Signal::SIGINT);
+        attr.set_sigdefault(&reset)?;
+        attr.set_sigmask(&mask)?;
+        attr.set_flags(Flags::POSIX_SPAWN_SETPGROUP | Flags::POSIX_SPAWN_SETSIGMASK | Flags::POSIX_SPAWN_SETSIGDEF)?;
+        let mut actions = PosixSpawnFileActions::init()?;
+        let null = std::fs::OpenOptions::new().read(true).write(true).open("/dev/null")?;
+        let (out, out_write) = std::io::pipe()?;
+        let (err, err_write) = std::io::pipe()?;
+        let batch = cmd.get_current_dir();
+        let stdout = if batch.is_some() { null.as_raw_fd() } else { out_write.as_raw_fd() };
+        for (target, fd) in [(0, null.as_raw_fd()), (1, stdout), (2, err_write.as_raw_fd())] {
+            actions.add_dup2(fd, target)?;
+        }
+        let program = CString::new(cmd.get_program().as_bytes())?;
+        let mut args = vec![program.clone()];
+        for arg in cmd.get_args() {
+            // posix_spawnp has no portable chdir action. Give scanimage the
+            // absolute batch pattern, escaping literal percent signs in the path.
+            if let Some(dir) = batch
+                && arg == OsStr::new("--batch=page-%06d.png")
+            {
+                let mut pattern = b"--batch=".to_vec();
+                for &byte in std::path::absolute(dir)?.as_os_str().as_bytes() {
+                    if byte == b'%' {
+                        pattern.push(byte);
+                    }
+                    pattern.push(byte);
+                }
+                pattern.extend_from_slice(b"/page-%06d.png");
+                args.push(CString::new(pattern)?);
+            } else {
+                args.push(CString::new(arg.as_bytes())?);
+            }
+        }
+        let mut env = std::env::vars_os().collect::<std::collections::BTreeMap<_, _>>();
+        for (name, value) in cmd.get_envs() {
+            if let Some(value) = value {
+                env.insert(name.into(), value.into());
+            } else {
+                env.remove(name);
+            }
+        }
+        let vars = env
+            .into_iter()
+            .map(|(mut key, value)| {
+                key.push("=");
+                key.push(value);
+                CString::new(key.as_bytes())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let pid = posix_spawnp(&program, &actions, &attr, &args, &vars)?;
+        Ok(Self {
+            pid: Pid::from_raw(pid.as_raw()).ok_or_else(|| io::Error::other("Invalid scanner process ID."))?,
+            stdout: batch.is_none().then(|| OwnedFd::from(out).into()),
+            stderr: Some(OwnedFd::from(err).into()),
+            #[cfg(test)]
+            stdin: None,
+        })
+    }
+}
+
+/// A running driver in its own process group. If the work around it ends with it still running, as when a
+/// caller's callback panics, stop its process group. If cleanup is still pending after the grace period,
+/// the reserved worker keeps the lease until exit. Neither driver exit nor pipe closure ends the group: a
+/// helper it started may still hold them, or may have closed them and run on. So the group is killed unless the
+/// operation finished cleanly, its pipes at their end and the driver successful; a failed or stopped one has it
+/// killed too.
+///
+/// A separate group leader blocks stop signals and waits for the end of a private pipe.
+/// A group's number cannot be given to another process while one of its members lives, and the
+/// anchor lives until the last signal to the group, a kill, ends it, or until this closes its pipe once no signal is
+/// left to send. So a signal never reaches a group that reused the number, even on a host that ignores SIGCHLD, where
+/// the system reaps the driver the moment it exits. The driver's exit is seen without reaping it.
+pub(super) struct Driver<'a> {
+    cleanup: std::sync::mpsc::Sender<Cleanup>,
+    pub(super) lease: Option<&'a mut Option<Lease>>,
+    pub(super) child: DriverChild,
+    /// The driver's own process id.
+    pid: Pid,
+    group: Pid,
+    anchor: Child,
+    drained: bool,
+    /// The driver was reaped here, reaped by the system, or handed to the reserved worker.
+    reaped: bool,
+    /// The anchor was killed or released: the group's number is no longer held, and no signal goes to it.
+    ended: bool,
+}
+
+impl Driver<'_> {
+    /// Start `cmd` in a new process group that its anchor leads.
+    pub(super) fn spawn(cmd: &mut Command) -> Result<Self, ScanError> {
+        Self::spawn_with(cmd, waiter)
+    }
+
+    fn spawn_with(cmd: &mut Command, reserve: impl FnOnce() -> io::Result<Supervisor>) -> Result<Self, ScanError> {
+        let (mut anchor, cleanup) = reserve().map_err(|e| format!("Could not start the scan supervisor: {e}"))?;
+        let group = Pid::from_child(&anchor);
+        let child = match DriverChild::spawn(cmd, group) {
+            Ok(child) => child,
+            Err(e) => {
+                drop(anchor.stdin.take());
+                let _ = anchor.wait();
+                return Err(launch_error(e));
+            }
+        };
+        let pid = child.pid;
+        Ok(Self { child, pid, group, anchor, cleanup, lease: None, drained: false, reaped: false, ended: false })
+    }
+
+    /// The operation finished cleanly: every output pipe was read to its end and the driver succeeded, with no stop
+    /// asked of it, so its group is left alone. A failed or stopped operation is never marked so.
+    pub(super) fn drained(&mut self) {
+        self.drained = true;
+    }
+
+    /// How the driver ended, if it has, leaving it unreaped. A host that ignores SIGCHLD lets the system reap it first:
+    /// its status is lost (ECHILD), and the error says it has ended. The anchor still holds the group's number.
+    pub(super) fn exited(&mut self) -> io::Result<Option<ExitStatus>> {
+        if self.reaped {
+            return Ok(None);
+        }
+        let seen = waitid(WaitId::Pid(self.pid), WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT).map_err(|e| {
+            if e == rustix::io::Errno::CHILD {
+                self.reaped = true;
+            }
+            io::Error::from(e)
+        })?;
+        Ok(seen.map(|status| {
+            // The status `wait` would give: an exit code in the second byte, else the signal, with 0x80 for a core.
+            let raw = match (status.exit_status(), status.terminating_signal()) {
+                (Some(code), _) => (code & 0xff) << 8,
+                (None, Some(signal)) => signal | if status.dumped() { 0x80 } else { 0 },
+                (None, None) => 0,
+            };
+            ExitStatus::from_raw(raw)
+        }))
+    }
+
+    /// Send `signal` to the driver's group while its anchor holds the number. A kill ends the anchor too, so it is the
+    /// last signal the group gets.
+    pub(super) fn signal(&mut self, signal: Signal) -> io::Result<()> {
+        self.send(signal, kill_process_group)
+    }
+
+    fn send(&mut self, signal: Signal, deliver: impl FnOnce(Pid, Signal) -> rustix::io::Result<()>) -> io::Result<()> {
+        if self.ended {
+            return Ok(());
+        }
+        let sent = deliver(self.group, signal).map_err(|error| io::Error::other(format!("Could not stop the Linux scanner driver: {error}")));
+        if signal != Signal::KILL {
+            return sent;
+        }
+        self.ended = true;
+        if sent.is_err() {
+            self.hand_off()?;
+            return sent;
+        }
+        // Delivery does not guarantee exit: a driver in kernel I/O may still own the device.
+        // Leave the status available for acquisition to inspect on the synchronous path.
+        let deadline = Instant::now() + CLEANUP_GRACE;
+        while !self.reaped {
+            match self.exited() {
+                Ok(Some(_)) => break,
+                // The system reaped the child between delivery and observation. Acquisition
+                // cannot poll for a status that will never become available.
+                Err(error) if lost(&error) => return Err(error),
+                _ => {}
+            }
+            if Instant::now() >= deadline {
+                self.hand_off()?;
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "The driver is still stopping in the background."));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    }
+
+    fn hand_off(&mut self) -> io::Result<()> {
+        let job = Cleanup {
+            pid: self.pid,
+            group: self.group,
+            reaped: self.reaped,
+            pipe: self.anchor.stdin.take(),
+            lease: self.lease.as_deref_mut().and_then(Option::take),
+        };
+        // The reserved receiver waits for this one message for the lifetime of the sender.
+        if let Err(failed) = self.cleanup.send(job) {
+            self.anchor.stdin = failed.0.pipe;
+            if let Some(slot) = self.lease.as_deref_mut() {
+                *slot = failed.0.lease;
+            }
+            return Err(io::Error::other("The scanner cleanup worker stopped."));
+        }
+        self.reaped = true;
+        Ok(())
+    }
+
+    /// Reap the driver, then release its anchor and reap it: after this no signal goes to the group.
+    pub(super) fn reap(&mut self) {
+        if self.reaped && self.ended && self.anchor.stdin.is_none() {
+            return;
+        }
+        if !self.reaped {
+            while matches!(waitid(WaitId::Pid(self.pid), WaitIdOptions::EXITED), Err(rustix::io::Errno::INTR)) {}
+            self.reaped = true;
+        }
+        self.ended = true;
+        drop(self.anchor.stdin.take());
+        let deadline = Instant::now() + CLEANUP_GRACE;
+        while matches!(self.anchor.try_wait(), Ok(None)) {
+            if Instant::now() >= deadline {
+                let _ = self.hand_off();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+impl Drop for Driver<'_> {
+    fn drop(&mut self) {
+        let running = matches!(self.exited(), Ok(None));
+        // While a pipe is still open, a helper of the group may hold it.
+        if running || !self.drained {
+            let _ = self.signal(Signal::KILL);
+        }
+        self.reap();
+    }
+}
+
+/// Whether `error` says the system reaped the driver before it was seen to exit (ECHILD).
+fn lost(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(rustix::io::Errno::CHILD.raw_os_error())
+}
+
+/// The query's answer once both pipes were read to their end and the driver's end (`seen`) is known; `None` while it
+/// still runs. Only a driver seen to succeed gives its output (`data`); one that failed gives the last line of its
+/// error output (`tail`). A driver the system reaped first (ECHILD) has ended, but whether it succeeded is lost, and its
+/// output does not say: one that could not open the device may print nothing at all. That is an error too.
+fn outcome(seen: io::Result<Option<ExitStatus>>, data: &[u8], tail: &[u8]) -> Option<Result<String, ScanError>> {
+    let status = match seen {
+        Err(e) if lost(&e) => {
+            return Some(Err(
+                "Could not confirm that the Linux scanner driver succeeded: the system ended it before its result could be read.".into()
+            ));
+        }
+        Err(e) => return Some(Err(e.to_string().into())),
+        Ok(seen) => seen?,
+    };
+    if status.success() {
+        return Some(Ok(String::from_utf8_lossy(data).into_owned()));
+    }
+    let reason = String::from_utf8_lossy(tail);
+    let last = reason.lines().rev().map(str::trim).find(|s| !s.is_empty()).unwrap_or("The driver could not inspect the device.");
+    let kind = if busy(last) { ErrorKind::Busy } else { ErrorKind::Other };
+    Some(Err(ScanError::new(kind, format!("SANE: {last}"))))
+}
+
+/// Whether a scanimage diagnostic says another program holds the device: it could not open it because it is busy.
+/// scanimage exits with 1, its code for any failure, so only this message (in the C locale it runs in) says why.
+pub(super) fn busy(line: &str) -> bool {
+    line.starts_with("scanimage: open of device") && line.ends_with(": Device busy")
+}
+
+pub(super) const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Discovery and option inspection never feed paper. Drain both pipes while waiting for the driver.
+pub(super) fn query(args: &[String], cancelled: &dyn Fn() -> bool) -> Result<String, ScanError> {
+    query_command(command().args(args), cancelled, QUERY_TIMEOUT)
+}
+
+pub(super) fn query_command(cmd: &mut Command, cancelled: &dyn Fn() -> bool, timeout: Duration) -> Result<String, ScanError> {
+    query_with_lease(cmd, cancelled, timeout, &mut None)
+}
+
+pub(super) fn query_with_lease(
+    cmd: &mut Command,
+    cancelled: &dyn Fn() -> bool,
+    timeout: Duration,
+    lease: &mut Option<Lease>,
+) -> Result<String, ScanError> {
+    // Cancellation wins over a launch failure, such as scanimage not being installed.
+    if cancelled() {
+        return Err(ScanError::new(ErrorKind::Cancelled, "Scanner discovery cancelled."));
+    }
+    // From here on, a panic in `cancelled` still stops and reaps the driver as it unwinds.
+    let mut driver = Driver::spawn(cmd.stdout(Stdio::piped()).stderr(Stdio::piped()))?;
+    driver.lease = Some(lease);
+    let pipes = (driver.child.stdout.take(), driver.child.stderr.take());
+    let mut ended = false;
+    let result = (|| {
+        let mut stdout = pipes.0.ok_or("SANE stdout unavailable.")?;
+        let mut stderr = pipes.1.ok_or("SANE stderr unavailable.")?;
+        nonblocking(&stdout).and_then(|()| nonblocking(&stderr)).map_err(|e| e.to_string())?;
+        let deadline = Instant::now() + timeout;
+        let (mut data, mut tail) = (Vec::new(), Vec::new());
+        let (mut out_done, mut err_done) = (false, false);
+        let mut buf = [0u8; 4096];
+        loop {
+            if cancelled() {
+                return Err(ScanError::new(ErrorKind::Cancelled, "Scanner discovery cancelled."));
+            }
+            if Instant::now() >= deadline {
+                return Err(ScanError::new(ErrorKind::Offline, "The Linux scanner driver timed out."));
+            }
+            let mut advanced = false;
+            if !out_done && let Some(n) = chunk(&mut stdout, &mut buf).map_err(|e| e.to_string())? {
+                out_done = n == 0;
+                advanced = n > 0;
+                if data.len() + n > 512 * 1024 {
+                    return Err(ScanError::new(ErrorKind::Limit, "SANE returned too much device information."));
+                }
+                data.extend_from_slice(&buf[..n]);
+            }
+            if !err_done && let Some(n) = chunk(&mut stderr, &mut buf).map_err(|e| e.to_string())? {
+                err_done = n == 0;
+                advanced |= n > 0;
+                tail.drain(..(tail.len() + n).saturating_sub(8192));
+                tail.extend_from_slice(&buf[..n]);
+            }
+            if out_done
+                && err_done
+                && let Some(answer) = outcome(driver.exited(), &data, &tail)
+            {
+                ended = true;
+                return answer;
+            }
+            if !advanced {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    })();
+    if ended && result.is_ok() {
+        // Its pipes ended and it succeeded: its group is left alone.
+        driver.drained();
+    } else {
+        // Also when the driver itself has exited: what it started may still hold the pipes, or have closed them and
+        // run on after a failure.
+        if let Err(stop) = driver.signal(Signal::KILL) {
+            return match result {
+                Err(error) => Err(ScanError::new(error.kind(), format!("{error} {stop}"))),
+                Ok(_) => Err(stop.to_string().into()),
+            };
+        }
+    }
+    driver.reap();
+    result
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    fn run(script: &str, stop: bool, timeout: Duration) -> Result<String, ScanError> {
+        query_command(Command::new("/bin/sh").args(["-c", script]), &|| stop, timeout)
+    }
+    #[test]
+    fn noisy_stderr_preserves_output_and_the_final_error() {
+        let timeout = Duration::from_secs(4);
+        assert_eq!(run("head -c 600000 /dev/zero >&2; printf devices", false, timeout).unwrap(), "devices");
+        let reason = run("head -c 600000 /dev/zero >&2; printf '\\nfinal driver error\\n\\n' >&2; exit 1", false, timeout).unwrap_err();
+        assert_eq!(reason.message(), "SANE: final driver error");
+        assert_eq!(run("head -c 600000 /dev/zero", false, timeout).unwrap_err().kind(), ErrorKind::Limit);
+    }
+    #[test]
+    fn a_device_another_program_holds_is_busy_when_inspected_and_other_failures_are_not() {
+        let timeout = Duration::from_secs(4);
+        for (message, kind) in [
+            ("scanimage: open of device test:0 failed: Device busy", ErrorKind::Busy),
+            ("scanimage: open of device test:0 failed: Invalid argument", ErrorKind::Other),
+        ] {
+            let error = run(&format!("echo '{message}' >&2; exit 1"), false, timeout).expect_err(message);
+            assert_eq!(error.kind(), kind, "{message}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_driver_seen_to_exit_keeps_its_process_id_until_it_is_reaped() {
+        use std::os::unix::process::ExitStatusExt;
+        for (script, code, signal) in [("exit 3", Some(3), None), ("kill -9 $$", None, Some(9))] {
+            let mut driver = Driver::spawn(Command::new("/bin/sh").args(["-c", script])).unwrap();
+            let entry = std::path::Path::new("/proc").join(driver.pid.as_raw_nonzero().get().to_string());
+            let mut status = None;
+            for _ in 0..400 {
+                status = driver.exited().unwrap();
+                if status.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let status = status.expect("the driver exits");
+            assert_eq!((status.code(), status.signal()), (code, signal), "{script}");
+            // Seen but not reaped: the id, and so the group's, is still taken, and a signal to it reaches no other.
+            assert!(entry.exists(), "{script}: the driver was reaped as its exit was seen");
+            driver.signal(Signal::KILL).unwrap();
+            driver.reap();
+            assert!(!entry.exists(), "{script}: the driver was not reaped");
+        }
+    }
+
+    #[test]
+    fn a_driver_whose_result_the_system_took_is_not_a_successful_query() {
+        let reaped = io::Error::from(rustix::io::Errno::CHILD);
+        let answer = outcome(Err(reaped), b"", b"scanimage: open of device failed");
+        assert!(answer.as_ref().is_some_and(Result::is_err), "a driver of unknown result was read as a successful query: {answer:?}");
+        // A driver seen to succeed gives its output; one still running gives nothing yet.
+        assert_eq!(outcome(Ok(Some(ExitStatus::from_raw(0))), b"listing", b"").and_then(Result::ok).as_deref(), Some("listing"));
+        assert!(outcome(Ok(None), b"", b"").is_none());
+    }
+
+    #[test]
+    fn cleanup_start_failure_leaves_no_driver_to_reap() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("started");
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "echo started > started"]).current_dir(dir.path());
+        let result = Driver::spawn_with(&mut command, || Err(io::Error::other("no thread")));
+        assert!(result.is_err_and(|e| e.message().contains("no thread")));
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn masked_driver_keeps_batch_output_in_its_private_directory() {
+        std::thread::spawn(|| {
+            use nix::sys::signal::{SigSet, Signal as Sig};
+            let mut mask = SigSet::empty();
+            mask.add(Sig::SIGINT);
+            mask.thread_block().unwrap();
+            let dir = tempfile::Builder::new().prefix("batch%").tempdir().unwrap();
+            let mut cmd = Command::new("/bin/sh");
+            cmd.current_dir(dir.path()).env("CHECK_BATCH", "ok").args([
+                "-c",
+                r#"printf '%s' "$CHECK_BATCH" > "$(printf "${1#--batch=}" 1)""#,
+                "test",
+                "--batch=page-%06d.png",
+            ]);
+            let mut driver = Driver::spawn(&mut cmd).unwrap();
+            driver.reap();
+            assert_eq!(std::fs::read(dir.path().join("page-000001.png")).unwrap(), b"ok");
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn pending_interrupt_stays_in_the_host_when_the_driver_starts() {
+        // Keep the process-directed pending signal inside a disposable test process.
+        const CHILD: &str = "CRAFT_TEST_PENDING_SCAN_INTERRUPT";
+        use nix::sys::signal::{SigSet, Signal as Sig, kill};
+        if std::env::var_os(CHILD).is_none() {
+            std::thread::spawn(|| {
+                let mut signals = SigSet::empty();
+                signals.add(Sig::SIGINT);
+                signals.thread_block().unwrap();
+                let result = Command::new(std::env::current_exe().unwrap())
+                    .env(CHILD, "1")
+                    .args(["--exact", "linux_scan::process::tests::pending_interrupt_stays_in_the_host_when_the_driver_starts"])
+                    .output()
+                    .unwrap();
+                assert!(result.status.success(), "{result:?}");
+                assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+            })
+            .join()
+            .unwrap();
+            return;
+        }
+        let mask = SigSet::thread_get_mask().unwrap();
+        assert!(mask.contains(Sig::SIGINT));
+        kill(nix::unistd::getpid(), Sig::SIGINT).unwrap();
+        let output = query_command(Command::new("/bin/echo").arg("alive"), &|| false, Duration::from_secs(5)).unwrap();
+        assert_eq!(output.trim(), "alive");
+        assert_eq!(mask, SigSet::thread_get_mask().unwrap());
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let pending = status.lines().find_map(|line| line.strip_prefix("ShdPnd:")).unwrap();
+        assert_ne!(u64::from_str_radix(pending.trim(), 16).unwrap() & (1 << (Sig::SIGINT as u32 - 1)), 0);
+    }
+
+    #[test]
+    fn driver_can_receive_interrupts_even_when_the_caller_blocks_them() {
+        std::thread::spawn(|| {
+            use nix::sys::signal::{SigSet, Signal as Sig};
+            let mut interrupts = SigSet::empty();
+            interrupts.add(Sig::SIGINT);
+            interrupts.thread_block().unwrap();
+            let driver = Driver::spawn(Command::new("/bin/sleep").arg("10")).unwrap();
+            assert!(SigSet::thread_get_mask().unwrap().contains(Sig::SIGINT));
+            let status = std::fs::read_to_string(format!("/proc/{}/status", driver.pid.as_raw_nonzero().get())).unwrap();
+            let mask = status.lines().find_map(|line| line.strip_prefix("SigBlk:")).unwrap();
+            assert_eq!(u64::from_str_radix(mask.trim(), 16).unwrap() & (1 << (Sig::SIGINT as u32 - 1)), 0);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn a_graceful_stop_leaves_the_group_leader_waiting_for_its_pipe() {
+        let (mut anchor, _cleanup) = waiter().unwrap();
+        let interrupted = kill_process_group(Pid::from_child(&anchor), Signal::INT);
+        drop(anchor.stdin.take());
+        let status = anchor.wait().unwrap();
+        interrupted.unwrap();
+        assert!(status.success(), "the interrupt ended the supervisor before its pipe closed: {status}");
+    }
+
+    #[test]
+    fn a_delivered_kill_can_leave_the_driver_and_lease_pending() {
+        let key = "accepted-stop-pending";
+        let mut lease = Some(crate::guard::lease(key).unwrap());
+        let mut driver = Driver::spawn(Command::new("/bin/cat").stdin(Stdio::piped())).unwrap();
+        driver.lease = Some(&mut lease);
+        let input = driver.child.stdin.take();
+        let group = driver.group;
+        // Delivery succeeds, but the stand-in cannot exit until the test releases the input.
+        let result = driver.send(Signal::KILL, |_, _| Ok(()));
+        let handed_off = driver.anchor.stdin.is_none();
+        if !handed_off {
+            drop(input);
+            panic!("the pending driver was left with the caller");
+        }
+        assert!(result.is_err_and(|e| e.kind() == io::ErrorKind::TimedOut));
+        drop(driver);
+        assert!(lease.is_none());
+        assert!(crate::guard::lease(key).is_err_and(|e| e.kind() == ErrorKind::Busy));
+        drop(input);
+        assert!(!still_runs(&group.as_raw_nonzero().get().to_string()));
+    }
+
+    #[test]
+    fn a_denied_stop_hands_the_running_driver_to_a_reaper() {
+        let key = format!("denied-stop-{}", line!());
+        let mut lease = Some(crate::guard::lease(&key).unwrap());
+        let mut driver = Driver::spawn(Command::new("/bin/sh").args(["-c", "read -r line"]).stdin(Stdio::piped())).unwrap();
+        driver.lease = Some(&mut lease);
+        let input = driver.child.stdin.take();
+        let group = driver.group;
+        let denied = driver.send(Signal::KILL, |_, _| Err(rustix::io::Errno::PERM));
+        assert!(denied.is_err());
+        assert!(driver.anchor.stdin.is_none());
+        drop(driver);
+        drop(lease);
+        assert!(crate::guard::lease(&key).is_err_and(|e| e.kind() == ErrorKind::Busy));
+        assert!(rustix::process::test_kill_process_group(group).is_ok());
+        drop(input);
+        assert!(!still_runs(&group.as_raw_nonzero().get().to_string()));
+    }
+
+    #[test]
+    fn a_driver_reaped_during_stop_cannot_leave_acquisition_polling() {
+        let mut driver = Driver::spawn(&mut Command::new("/bin/true")).unwrap();
+        let pid = driver.pid;
+        let result = driver.send(Signal::KILL, |group, signal| {
+            kill_process_group(group, signal)?;
+            waitid(WaitId::Pid(pid), WaitIdOptions::EXITED)?;
+            Ok(())
+        });
+        assert!(result.is_err_and(|error| lost(&error)));
+    }
+
+    #[test]
+    fn a_driver_the_system_reaped_first_leaves_its_group_number_held_until_the_last_signal() {
+        use rustix::process::test_kill_process_group;
+        // A host that ignores SIGCHLD has the system reap the driver the moment it exits; here another wait reaps it
+        // first, as the system would.
+        let mut driver = Driver::spawn(Command::new("/bin/sh").args(["-c", "exit 0"])).unwrap();
+        let reaped = waitid(WaitId::Pid(driver.pid), WaitIdOptions::EXITED);
+        assert!(reaped.is_ok_and(|seen| seen.is_some()), "the stand-in for the system did not reap the driver");
+        let seen = driver.exited();
+        assert!(seen.as_ref().is_err_and(lost), "{seen:?}");
+        assert!(matches!(driver.exited(), Ok(None)), "a lost driver is waited for again");
+        // The group's number is still this driver's, so a stop sent now reaches no other process.
+        let group = driver.group;
+        assert!(test_kill_process_group(group).is_ok(), "the group's number was let go with the driver");
+        driver.signal(Signal::KILL).unwrap();
+        driver.reap();
+        assert!(test_kill_process_group(group).is_err(), "the group outlived its last signal");
+    }
+
+    /// Whether process `pid` still runs: present and not a zombie waiting to be reaped. Waits a bounded time for the
+    /// system to reap one whose parent is gone.
+    pub(in crate::linux_scan) fn still_runs(pid: &str) -> bool {
+        let stat = std::path::Path::new("/proc").join(pid).join("stat");
+        let running = || std::fs::read_to_string(&stat).is_ok_and(|s| s.rsplit(')').next().is_some_and(|rest| !rest.trim_start().starts_with('Z')));
+        for _ in 0..200 {
+            if !running() {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if let Some(helper) = pid.parse().ok().and_then(Pid::from_raw) {
+            // A failing test does not leave the helper behind.
+            let _ = rustix::process::kill_process(helper, Signal::KILL);
+        }
+        true
+    }
+
+    #[test]
+    fn a_failed_query_stops_a_helper_that_closed_its_pipes() {
+        let marks = tempfile::tempdir().unwrap();
+        let helper_pid = marks.path().join("helper.pid");
+        let mut cmd = Command::new("/bin/sh");
+        // The driver starts a helper in its group with its pipes closed, records it, and fails.
+        cmd.env("HELPER_PID", &helper_pid).args([
+            "-c",
+            r#"sleep 30 </dev/null >/dev/null 2>&1 & echo $! > "$HELPER_PID.part" && mv "$HELPER_PID.part" "$HELPER_PID"; echo "driver failed" >&2; exit 1"#,
+        ]);
+        let error = query_command(&mut cmd, &|| false, Duration::from_secs(10)).expect_err("the driver failed");
+        assert_eq!(error.message(), "SANE: driver failed");
+        let pid = std::fs::read_to_string(&helper_pid).expect("the helper started").trim().to_owned();
+        assert!(!still_runs(&pid), "helper {pid} still runs after its driver failed");
+    }
+
+    #[test]
+    fn cancellation_wins_over_a_missing_scanimage() {
+        let result = query_command(&mut Command::new("craft-scanner-test-no-such-program"), &|| true, Duration::from_secs(1));
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::Cancelled);
+    }
+
+    #[test]
+    fn a_panicking_cancel_check_leaves_no_query_driver_running() {
+        let marks = tempfile::tempdir().unwrap();
+        let pid_file = marks.path().join("driver.pid");
+        let mut cmd = Command::new("/bin/sh");
+        cmd.env("DRIVER_PID", &pid_file).args(["-c", "echo $$ > \"$DRIVER_PID.part\" && mv \"$DRIVER_PID.part\" \"$DRIVER_PID\"; exec sleep 60"]);
+        let calls = std::cell::Cell::new(0);
+        let cancelled = || {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                return false;
+            }
+            // Wait for the driver to say it runs (a handshake, capped), then fail as a host's callback might.
+            for _ in 0..500 {
+                if pid_file.exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("the host's cancel check failed");
+        };
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| query_command(&mut cmd, &cancelled, Duration::from_secs(30))));
+        assert!(unwound.is_err(), "the callback's panic reaches the caller");
+        let pid = std::fs::read_to_string(&pid_file).expect("the driver started").trim().to_owned();
+        // A process that was killed but not reaped still has its /proc entry.
+        assert!(!std::path::Path::new("/proc").join(&pid).exists(), "driver {pid} is still running or was not reaped");
+    }
+
+    #[test]
+    fn cancellation_and_timeout_reap_the_child_and_its_pipes() {
+        assert_eq!(run("exec sleep 10", true, Duration::from_secs(2)).unwrap_err().kind(), ErrorKind::Cancelled);
+        assert!(run("sleep 10 & exit 0", false, Duration::from_millis(100)).unwrap_err().message().contains("timed out"));
+        assert!(run("exec sleep 10", false, Duration::from_millis(50)).unwrap_err().message().contains("timed out"));
+    }
+}

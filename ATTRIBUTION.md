@@ -1,5 +1,16 @@
 # Attribution
 
+## Scanner acquisition
+
+The scanner originates in [PdfCraft's network-scan crate](https://github.com/storytold/pdfcraft/tree/f5dd690224a26786bbde196d8f03739c4460efca/crates/network-scan)
+under MIT OR Apache-2.0. The Windows scanner uses the apartment guards in
+[`michiu_window` 0.2.3](https://crates.io/crates/michiu_window/0.2.3) and its dependency
+[`michiu_guard` 0.2.3](https://crates.io/crates/michiu_guard/0.2.3), from
+[Michiu](https://github.com/eto0202/michiu). The additional lock entries for
+[`parking_lot` 0.13.0, `parking_lot_core` 0.10.0 and `lock_api` 0.5.0](https://github.com/Amanieu/parking_lot)
+and [`libc` 0.2.191](https://github.com/rust-lang/libc) are unmodified crates.io dependencies.
+All six use MIT OR Apache-2.0.
+
 ## Vendored bzip2 decoder
 
 `vendor/bzip2-rs` contains the production Rust modules and licence texts of

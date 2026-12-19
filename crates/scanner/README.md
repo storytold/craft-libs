@@ -1,0 +1,150 @@
+# craft-scanner
+
+Document acquisition from scanners: the [Mopria eSCL protocol](https://mopria.org/mopria-escl-specification)
+over the local network, installed Windows scanners through `Windows.Devices.Scanners`, and SANE drivers on Linux
+through the system's `scanimage`. Not available on wasm32.
+
+On Linux, install `scanimage` separately. The system's `/bin/cat` holds the driver's process group
+during cancellation by waiting on a private pipe. It receives no scanner data. The driver starts
+only after the group is ready. Neither program ships with this crate.
+
+- `discovery`: browses the DNS-SD scanner and printer services (`_uscan`, `_uscans`, `_ipp`, `_ipps`) over mDNS
+  and lists them alongside installed scanners and printer queues. Advertised UUIDs apply only on the
+  same link and host. Only an exact configured eSCL endpoint can join an installed scanner, and it does
+  not bring other advertised addresses with it. Discovery excludes loopback routes. Browsing never
+  contacts a scan service. Multicast discovery requires both route lookup and interface binding.
+  On Android the host must declare `android.permission.CHANGE_WIFI_MULTICAST_STATE` and hold a
+  [Wi-Fi MulticastLock](https://developer.android.com/reference/android/net/wifi/WifiManager.MulticastLock)
+  for the entire browse, releasing it afterward. Otherwise Wi-Fi can silently discard replies.
+  It is available on Linux, Android and macOS. On other platforms, including iOS, BSD and Windows,
+  `browse` reports `ErrorKind::Unsupported`. Use an installed scanner where available or pass
+  a known local eSCL address to `Scanner::new`.
+- `Scanner`: an eSCL client. `capabilities` reads the scanner's sources, colour modes, resolutions and scan areas
+  without starting a job; `acquire` and `acquire_with_progress` run one job with the caller's `Settings` and
+  return the received PDFs. `ScannerOptions` carries a private CA certificate for an `https` address, and what a
+  model's finished-job image count counts (`ImageCount`), when the app knows it. The capabilities
+  retain the supplying peer through confirmation and acquisition, including when an app reconstructs
+  the client. If peers conflict, refresh capabilities and confirm the settings again. To select a
+  replacement scanner, start with a new client. The hostname remains available for TLS.
+- `windows_scan` and `linux_scan`: the same capabilities, settings and progress events for installed drivers.
+  Windows uses the system scanner API. A driver available only through TWAIN is outside this crate.
+  A Windows scanner stores the device ID. Inspection, preparation and acquisition each open it on the
+  calling thread and release it before leaving that thread's apartment. Only acquisition submits a job.
+  `WindowsJob::acquire` creates a unique folder under the process temporary directory.
+  `WindowsJob::acquire_in` lets an app choose an existing parent directory, for example one
+  with an independently enforced storage quota. Keep it available until the driver stops.
+  The crate checks the spool during transfer and at completion. Its limits apply to returned
+  data. [Windows writes directly to the folder](https://learn.microsoft.com/en-us/uwp/api/windows.devices.scanners.imagescanner.scanfilestofolderasync)
+  and can exceed those limits between checks or keep writing after cancellation. Applications
+  that require a hard disk limit must enforce it separately for the process writing the files.
+  If Windows still owns the job or cleanup fails, the warning or error names the scan folder under
+  the selected directory. After the driver stops, delete that folder if it remains, including after
+  a restart. It may contain document files. A later scan retries failed deletions in the same process.
+  Read `WindowsScan::stop` for retained pages and `ScanError::stop_outcome` for a failed scan.
+  The Windows job may finish, fail or remain unconfirmed after a cancellation request.
+  Only `StopOutcome::Cancelled` confirms cancellation of the operation. It does not prove
+  the paper has stopped moving. Check the actual source before giving device guidance.
+  If Windows cannot confirm a stop, the watcher keeps the device and folder reserved. After ten
+  minutes it polls less often. An unreadable status can keep the reservation for the life of the process.
+
+## Testing discovery
+
+The default tests use synthetic routing replies and loopback sockets. On Linux or macOS with a
+connected non-loopback IPv4 subnet of prefix length 1 through 30, run
+`cargo test -p craft-scanner --features route-tests real_route_backend` to exercise the system
+lookup. The route query does not require a scanner or send it a packet.
+
+## Shared contract and maintenance
+
+PdfCraft is the first identified consumer. It supplies the picker, confirmation, PDF inspection and
+document assembly. This crate owns discovery, driver sessions, limits and the results of acquisition.
+Every caller needs to know which transfers finished before cancellation, whether the device can take
+another job and which settings the driver actually reported. Divergent rules can discard completed
+pages or send a second job while the first is stopping.
+
+Under [RFC-0010](https://github.com/storytold/craft-contrib/blob/main/rfcs/0010-shared-infrastructure-admission.md),
+the proposed basis for admission with one consumer is a common platform contract. The proposal is for
+the craft-libs maintainers to oversee compatibility, releases and security updates and review continued
+shared ownership at the first release after adoption if no second app has adopted it. The team assignment,
+milestone and admission exception await maintainer confirmation. No exception to workspace lints is needed.
+
+## Limits and network boundary
+
+- Routes using the same physical device ID through `with_device_id` share a lease and cooldown in this
+  process. Other processes, including another instance of the same app, can still submit a scan.
+- Inspect `check_before_retry()` on both `Acquisition` and `ScanError`. A returned `DeviceCheck`
+  means the previous submission or release is unconfirmed. Keep the documents that arrived.
+  The same device key remains blocked after cooldown (`ErrorKind::CheckRequired`). Only after
+  independently verifying that the scanner is idle, call `DeviceCheck::confirm_idle()`. This
+  acknowledges that job only. It sends no request and does not shorten the cooldown. The check
+  lives in this process, so apps that restart must preserve their own recovery state.
+
+- Pass each discovered address intact from `Device::addresses` or `Device::services` to `Scanner::new`
+  or `Scanner::with_options`. The local URL fragment identifies the receiving interface even on
+  numeric addresses. Before connecting, the client checks the OS route for the destination. Both
+  IPv4 and IPv6 must use that interface exclusively. Linux and Android query the kernel routing table.
+  macOS uses the system `/sbin/route` utility. A rejected route leaves other eligible addresses
+  available within the original deadline. The TCP socket is bound to the checked interface before
+  connecting. No discovered connection can proceed without that binding.
+- A non-ASCII mDNS target can supply screened numeric routes. Discovery omits its hostname URL
+  because URL normalization can change the name. HTTPS then requires a certificate for the address.
+- For HTTPS, each screened address normally has a route using the certificate hostname. If the host
+  advertises both a loopback address and a private address, discovery withholds the hostname and
+  offers the private address only as a numeric route. The certificate must then cover that address.
+  Before an address record arrives, only a private or link-local IPv4 address on the receiving
+  subnet qualifies. Route fragments stay out of HTTP requests.
+- Explicit addresses may resolve to loopback, link-local or private addresses (RFC 1918, IPv6 unique local).
+  Proxies are off, redirects are refused, and a job location must stay inside the scanner's scan service.
+- Capability XML is read up to 2 MiB, a document up to 128 MiB, a job up to 512 MiB and 512 documents.
+- A capability query never starts a job. Creating a job is never retried, since a timed-out request may
+  already be feeding paper. A feeder that jams after delivering documents keeps the complete transfers
+  and explains how the job ended in `warning`.
+- `with_pdf_inspector` lets the caller check each delivered PDF before it counts as complete. Scanners count a
+  finished job's images as pages or as documents. When `ScannerOptions::image_count` does not say which, a count
+  that one reading confirms and the other leaves a document short keeps the PDFs, with a `warning` that the
+  scan could not be confirmed complete. A count of pages needs the inspector's page counts; a count of
+  documents (`ImageCount::Documents`) is checked against the documents received, with or without it.
+- Linux pixel geometry needs a known coordinate scale. The umax_pp Astra 610 uses its
+  300-pixel-per-inch sensor grid independently of the output resolution. For `Paper::Full`, the maximum reported
+  dimensions are used when millimetre ranges or a known pixel scale are available. With no usable
+  geometry, the driver default applies and may cover less than the full bed.
+- Linux hardware-controlled settings are checked against the acquired pages. Missing or
+  inconsistent density gives an unknown resolution (zero) and a warning. A hardware-controlled
+  deskew switch without acquisition evidence yields `Deskew::Unconfirmed`. No second driver
+  session is opened to infer what happened during a scan.
+- Two discovered routes with different links or different pinned IPs have separate endpoint
+  reservations. A link-only route overlaps every pin on that link. A manual address without a
+  restriction overlaps every route with the same normalized service URL. Conflicting routes block
+  a retry without handing out another route's idle-check token. An explicit physical device ID
+  still excludes other jobs for that device across routes.
+- A configured device ID and its eSCL endpoint share the job reservation, idle check and
+  cooldown. A connection refusal before submission leaves both free.
+- A feeder can pull sheets slightly crooked. A SANE feeder scan
+  turns on the driver's own on/off deskew option when it lists one. Every result's `deskew` says whether the
+  pages were asked for straight. eSCL's scan request and `Windows.Devices.Scanners` have no such setting: their
+  feeder scans report `Deskew::Unavailable`, which an app should pass on to the user. This crate does not
+  straighten pages itself. `Settings::with_straightening(false)` turns the driver's straightening off, so the
+  pages arrive as fed. A SANE driver that keeps straightening on anyway reports `Deskew::StillOn`.
+- `Source::Auto`, offered when a scanner has a glass and a feeder, scans the feeder when it holds paper and
+  the glass otherwise, with the settings both accept. eSCL uses the same peer for the feeder status
+  check, submission and any glass retry. If a hostname cannot be reached to select a peer, the scan
+  stops. Once a peer is selected, a failed status request or missing feeder state selects the glass
+  even when paper is loaded, with a warning identifying the source.
+  Windows and SANE try the feeder first and turn to the glass only if it reports no paper before
+  any page arrives. `WindowsJob::acquire` holds the reservation internally. Glass fallback runs only
+  while it holds that reservation. If the feeder reports no paper and Windows does not confirm that
+  the feeder job stopped, the glass scan does not start and the scan returns `Busy`.
+  A jam or other fault is the scan's error. `Source::AutoDuplex`, offered when the feeder scans both sides, does the
+  same with a two-sided feeder scan. Its resolutions are those both sources take; for a scanner that advertises
+  very many resolution ranges, `Capabilities::resolutions_complete` says when that comparison hit its bound.
+
+Choosing a device, confirming a scan, building a PDF from the pages and every user-visible decision
+stay in each app. Acquisition errors use `ScanError`. Its `message()` gives an English explanation and
+its `kind()` identifies conditions such as `FeederEmpty`, `PaperJam`, `CoverOpen`, `Busy` or `Resting`.
+Windows enumeration returns the underlying Windows error.
+
+## Attribution
+
+Moved from PdfCraft `crates/network-scan` (package `pdfcraft-network-scan`) in
+[storytold/pdfcraft#9274](https://github.com/storytold/pdfcraft/pull/9274) at
+`f5dd690224a26786bbde196d8f03739c4460efca` (MIT OR Apache-2.0), written by LevyBytes.

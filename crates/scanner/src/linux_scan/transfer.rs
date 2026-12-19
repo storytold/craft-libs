@@ -1,0 +1,1372 @@
+use super::options;
+use super::process::{Driver, busy, chunk, command, nonblocking};
+use crate::{Deskew, ErrorKind, ScanError, ScanEvent, Source, guard};
+use rustix::process::Signal;
+use std::fs;
+use std::io::{self, Read};
+use std::path::Path;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+const PAGE_LIMIT: usize = 512;
+const PAGE_BYTES: u64 = 128 * 1024 * 1024;
+const JOB_BYTES: u64 = 512 * 1024 * 1024;
+/// How long scanimage has, after it is asked to stop, to cancel the job on the scanner and eject the sheet in the
+/// feeder before it is killed. A killed scanimage can leave the scanner's job open, so this is generous.
+const STOP_GRACE: Duration = Duration::from_secs(10);
+
+/// What a job's driver sets itself rather than through this crate's settings, so it may change between preparing the
+/// job and scanning: the resolution options it keeps (`dpi`), and its straightening switch (`deskew`), when present.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Hardware {
+    pub(super) dpi: Vec<&'static str>,
+    pub(super) deskew: Option<String>,
+}
+
+pub struct SaneJob {
+    pub(super) args: Vec<String>,
+    /// For [`Source::Auto`]: the glass job's arguments, what its driver said of deskew, and what it sets itself, run
+    /// and reported when the feeder has no documents.
+    pub(super) glass: Option<(Vec<String>, Deskew, Hardware)>,
+    pub(super) feeder: bool,
+    /// The source asked for; an automatic one keeps the glass's arguments in `glass`.
+    pub(super) source: Source,
+    /// Whether the driver was asked to straighten the feeder's pages.
+    pub(super) deskew: Deskew,
+    pub(super) dpi: u32,
+    /// What only the driver controls, checked against the returned pages: see [`confirmed`].
+    pub(super) hardware: Hardware,
+    pub(super) device: String,
+}
+
+#[non_exhaustive]
+pub struct SaneScan {
+    pub files: Vec<(String, Vec<u8>)>,
+    pub dpi: f64,
+    pub warning: Option<String>,
+    /// Whether the driver took its own deskew option for a feeder scan.
+    pub deskew: Deskew,
+    /// The source the pages came from: for an automatic source, the feeder (one side or both) or the glass it
+    /// turned to.
+    pub source: Source,
+}
+
+impl SaneScan {
+    fn warn(&mut self, message: String) {
+        self.warning = Some(match self.warning.take() {
+            Some(reason) => crate::error::joined(&reason, &message),
+            None => message,
+        });
+    }
+}
+
+#[derive(Default)]
+struct Log {
+    page: usize,
+    percent: Option<u8>,
+    completed: usize,
+    diagnostic: Option<String>,
+    empty: bool,
+    /// A page whose scan began but whose read ended with "no documents": a feeder failure, not an empty feeder.
+    misfed: Option<usize>,
+    /// The last diagnostic says the device could not be opened because it is busy.
+    busy: bool,
+}
+
+impl Log {
+    fn line(&mut self, line: &str, report: &impl Fn(ScanEvent)) {
+        let line = line.trim();
+        if let Some(page) = line.strip_prefix("Scanning page ").and_then(|s| s.parse::<usize>().ok()) {
+            self.page = page;
+            self.percent = None;
+            report(ScanEvent::SanePage { page, percent: None });
+        } else if let Some(value) = line.strip_prefix("Progress:").and_then(|s| s.trim().strip_suffix('%')).and_then(|s| s.parse::<f64>().ok()) {
+            if self.page > 0 && (0.0..=100.0).contains(&value) {
+                let percent = Some(value.floor() as u8);
+                if self.percent != percent {
+                    self.percent = percent;
+                    report(ScanEvent::SanePage { page: self.page, percent });
+                }
+            }
+        } else if let Some((n, status)) = line.strip_prefix("Scanned page ").and_then(|s| s.split_once(". (scanner status = ")) {
+            // scanimage can print this before the page's file is in place: `published` reports the count.
+            if let Ok(page) = n.parse::<usize>()
+                && page == self.completed + 1
+            {
+                match status {
+                    "0)" | "5)" => self.completed = page,
+                    "7)" => self.misfed = Some(page),
+                    _ => {}
+                }
+            }
+        } else if line.starts_with("scanimage:") {
+            if line.to_ascii_lowercase().contains("out of documents") {
+                self.empty = true;
+            } else if !line.contains("rounded value of") {
+                // Another program took the scanner after it was prepared: scanimage could not open it.
+                self.busy = busy(line);
+                self.diagnostic = Some(line.to_string());
+            }
+        }
+    }
+}
+
+// Progress overwrites the terminal line with CR; status records end in LF.
+fn progress_bytes(state: &mut Log, line: &mut Vec<u8>, bytes: &[u8], report: &impl Fn(ScanEvent)) {
+    for &b in bytes {
+        if matches!(b, b'\r' | b'\n') {
+            state.line(&String::from_utf8_lossy(line), report);
+            line.clear();
+        } else if line.len() < 2048 {
+            line.push(b);
+        }
+    }
+}
+
+fn too_large(folder: &Path) -> bool {
+    let mut size = 0u64;
+    fs::read_dir(folder).into_iter().flatten().filter_map(Result::ok).filter_map(|f| f.metadata().ok()).any(|m| {
+        size = size.saturating_add(m.len());
+        m.len() > PAGE_BYTES || size > JOB_BYTES
+    })
+}
+
+fn page_name(page: usize) -> String {
+    format!("page-{page:06}.png")
+}
+
+/// Whether a page's file is in place and whole. scanimage writes `<name>.part` and renames it when the
+/// page is done; the PNG signature and end chunk also cover versions that write the final name directly.
+fn published(path: &Path) -> bool {
+    use std::io::{Seek, SeekFrom};
+    let Ok(mut file) = fs::File::open(path) else { return false };
+    let mut head = [0; 8];
+    let mut tail = [0; 12];
+    file.read_exact(&mut head).is_ok()
+        && head == *b"\x89PNG\r\n\x1a\n"
+        && file.seek(SeekFrom::End(-12)).is_ok()
+        && file.read_exact(&mut tail).is_ok()
+        && tail == *b"\0\0\0\0IEND\xaeB\x60\x82"
+}
+
+/// Reports `ImagesScanned` for each further page whose file is in place, in order.
+fn count_published(folder: &Path, count: &mut usize, limit: usize, report: &impl Fn(ScanEvent)) {
+    while *count < limit && published(&folder.join(page_name(*count + 1))) {
+        *count += 1;
+        report(ScanEvent::ImagesScanned(*count as u32));
+    }
+}
+
+// A completed page can be renamed into place during forced cleanup.
+fn after_cleanup<T>(cleanup: impl FnOnce() -> T, folder: &Path, counted: &mut usize, limit: usize, report: &impl Fn(ScanEvent)) -> T {
+    let outcome = cleanup();
+    count_published(folder, counted, limit, report);
+    outcome
+}
+
+fn read_page(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, ScanError> {
+    let file = match fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string().into()),
+    };
+    let mut data = Vec::new();
+    file.take(limit + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
+    if data.len() as u64 > limit {
+        return Err(ScanError::new(ErrorKind::Limit, "The scan reached the data limit."));
+    }
+    if !data.starts_with(b"\x89PNG\r\n\x1a\n") || !data.ends_with(b"\0\0\0\0IEND\xaeB\x60\x82") {
+        return Err("The Linux scanner driver returned an incomplete page.".into());
+    }
+    Ok(Some(data))
+}
+
+/// Why a scan stopped when a page that arrived could not be read. The page shows the feeder was not empty before
+/// it, so its own failure, such as the data limit, replaces a feeder-empty status, and an automatic scan does not
+/// turn to the glass. Any other earlier reason stays.
+fn page_failure(stopped: Option<ErrorKind>, page: ErrorKind) -> ErrorKind {
+    match stopped {
+        None | Some(ErrorKind::FeederEmpty) => page,
+        Some(kind) => kind,
+    }
+}
+
+/// Read pages `1..=last` from the spool into `result`, at most the job's byte limit in all; a page past `completed`
+/// that is not there ends the scan. A cancel between pages, or once they are read, still keeps the pages the driver
+/// completed, reads none past them, and makes the scan a cancelled one rather than a clean one.
+fn collect(folder: &Path, last: usize, completed: usize, cancelled: &dyn Fn() -> bool, result: &mut SaneScan, kind: &mut Option<ErrorKind>) {
+    let mut remaining = JOB_BYTES;
+    // A cancel seen here is kept: the caller's check may answer yes only once. For the same reason, a cancel the
+    // supervision already recorded (`kind`) counts here without the check answering yes again.
+    let recorded = *kind == Some(ErrorKind::Cancelled);
+    let mut stopped = false;
+    for page in 1..=last {
+        if page > completed && (recorded || cancelled()) {
+            stopped = true;
+            break;
+        }
+        let name = page_name(page);
+        match read_page(&folder.join(&name), remaining.min(PAGE_BYTES)) {
+            Ok(Some(data)) => {
+                remaining -= data.len() as u64;
+                result.files.push((name, data));
+            }
+            Ok(None) if page > completed => break,
+            Err(e) => {
+                *kind = Some(page_failure(*kind, e.kind()));
+                result.warn(e.to_string());
+                break;
+            }
+            Ok(None) => {
+                *kind = Some(page_failure(*kind, ErrorKind::Other));
+                result.warn("A completed scan page was missing.".into());
+                break;
+            }
+        }
+    }
+    if (stopped || cancelled()) && *kind != Some(ErrorKind::Cancelled) {
+        // An empty feeder is no reason left once the scan is cancelled: it would send an automatic scan on to the
+        // glass. A failure the scanner reported (a jam, an open cover) stays the reason.
+        if matches!(*kind, None | Some(ErrorKind::FeederEmpty)) {
+            *kind = Some(ErrorKind::Cancelled);
+        }
+        result.warn("Scan cancelled.".into());
+    }
+}
+
+/// What a scanimage exit status says stopped the scan. scanimage exits with the SANE status that ended it; the
+/// codes are those of the SANE standard's status type (section 4.2.7).
+fn stopped_by(status: i32) -> Option<ErrorKind> {
+    Some(match status {
+        2 => ErrorKind::Cancelled,
+        3 => ErrorKind::Busy,
+        6 => ErrorKind::PaperJam,
+        7 => ErrorKind::FeederEmpty,
+        8 => ErrorKind::CoverOpen,
+        _ => return None,
+    })
+}
+
+fn stop_warning(previous: Option<String>, error: &io::Error, cleanup: io::Result<()>) -> String {
+    let reason = error.to_string();
+    let message = match previous {
+        Some(old) if old != reason => crate::error::joined(&old, &reason),
+        _ => reason,
+    };
+    match cleanup {
+        Ok(()) => message,
+        Err(stop) => crate::error::joined(&message, &stop.to_string()),
+    }
+}
+
+impl SaneJob {
+    pub fn acquire(self, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent) + Sync) -> Result<SaneScan, ScanError> {
+        self.acquire_with(command, cancelled, report)
+    }
+
+    fn acquire_with(
+        self,
+        mut command: impl FnMut() -> std::process::Command,
+        cancelled: impl Fn() -> bool,
+        report: impl Fn(ScanEvent) + Sync,
+    ) -> Result<SaneScan, ScanError> {
+        let cancelled = super::latched_cancel(cancelled);
+        if cancelled() {
+            return Err(ScanError::cancelled());
+        }
+        // Until a driver starts, the lease ends as unused: a scan cancelled before any attempt reached the scanner
+        // starts no rest. Once one starts, the feeder's included, it ends as a job does.
+        let mut lease = Some(guard::lease(&self.device)?.before_sending());
+        let SaneJob { args, glass, feeder, source, deskew, dpi, hardware, device } = self;
+        // scanimage says the feeder has no documents only once asked to scan it.
+        let result = crate::capabilities::feeder_then_glass(source, |chosen| {
+            if lease.is_none() {
+                return Err(ScanError::new(ErrorKind::Busy, "The scanner is still stopping."));
+            }
+            let (args, feeder, deskew, hardware) = match (&glass, chosen) {
+                (Some((glass, straightened, kept)), Source::Glass) => (glass.clone(), false, *straightened, kept.clone()),
+                _ => (args.clone(), feeder, deskew, hardware.clone()),
+            };
+            if cancelled() {
+                return Err(ScanError::cancelled());
+            }
+            let attempt = SaneJob { args, glass: None, feeder, source: chosen, deskew, dpi, hardware: hardware.clone(), device: device.clone() };
+            let scan = attempt.run_started(command(), &cancelled, &report, &mut lease)?;
+            Ok(confirmed(scan, &hardware, dpi, cancelled()))
+        });
+        if let Some(lease) = lease {
+            lease.ended(result.as_ref().is_ok_and(|scan| scan.warning.is_none()));
+        }
+        result
+    }
+
+    /// [`Self::run_started`] for a test that needs no word of the driver starting.
+    #[cfg(test)]
+    fn run(self, cmd: std::process::Command, cancelled: impl Fn() -> bool, report: impl Fn(ScanEvent) + Sync) -> Result<SaneScan, ScanError> {
+        self.run_started(cmd, cancelled, report, &mut None)
+    }
+
+    /// Run one attempt, marking the lease sent as soon as the driver starts.
+    fn run_started(
+        self,
+        mut cmd: std::process::Command,
+        cancelled: impl Fn() -> bool,
+        report: impl Fn(ScanEvent) + Sync,
+        lease: &mut Option<guard::Lease>,
+    ) -> Result<SaneScan, ScanError> {
+        // Every attempt, the glass after an empty feeder included, starts only if the scan is not cancelled by then.
+        if cancelled() {
+            return Err(ScanError::cancelled());
+        }
+        let folder = tempfile::Builder::new().prefix("craft-scan-").tempdir().map_err(|e| e.to_string())?;
+        let limit = if self.feeder { PAGE_LIMIT } else { 1 };
+        // From here on, any early end of `run`, a callback's panic included, stops and reaps the driver.
+        let mut driver = Driver::spawn(
+            cmd.current_dir(folder.path())
+                .args(&self.args)
+                .args(["--format=png", "--progress", "--batch=page-%06d.png"])
+                .arg(format!("--batch-count={limit}"))
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped()),
+        )?;
+        if let Some(active) = lease.as_mut() {
+            active.sent();
+        }
+        driver.lease = Some(lease);
+        report(ScanEvent::Scanning);
+        let mut pipe = driver.child.stderr.take().ok_or("Could not read scan progress.")?;
+        let mut warning = None;
+        // Why the scan stopped, for the error when no page arrived.
+        let mut kind = None;
+        let mut log = Log::default();
+        let mut line = Vec::new();
+        let mut buf = [0; 4096];
+        let mut counted = 0;
+        let supervision = (|| -> std::io::Result<_> {
+            nonblocking(&pipe)?;
+            let mut stopping = None;
+            let mut next_check = Instant::now();
+            let mut exited = None;
+            loop {
+                let n = chunk(&mut pipe, &mut buf)?;
+                if let Some(n) = n {
+                    progress_bytes(&mut log, &mut line, &buf[..n], &report);
+                }
+                count_published(folder.path(), &mut counted, limit, &report);
+                let now = Instant::now();
+                if exited.is_none()
+                    && let Some(status) = driver.exited()?
+                {
+                    exited = Some((status, now));
+                    continue; // Drain again after observing exit, including a final short write.
+                }
+                if let Some((status, at)) = exited {
+                    if cancelled() {
+                        return Err(io::Error::new(io::ErrorKind::Interrupted, "Scan cancelled."));
+                    }
+                    if n == Some(0) {
+                        return Ok(status);
+                    }
+                    if now.duration_since(at) > Duration::from_secs(2) {
+                        return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "The scanner progress pipe did not finish."));
+                    }
+                } else if let Some(sent) = stopping {
+                    if now.duration_since(sent) >= STOP_GRACE {
+                        driver.signal(Signal::KILL)?;
+                    }
+                } else {
+                    if cancelled() {
+                        warning = Some("Scan cancelled.".into());
+                        kind = Some(ErrorKind::Cancelled);
+                    } else if now >= next_check {
+                        next_check = now + Duration::from_millis(200);
+                        if too_large(folder.path()) {
+                            warning = Some("The scan reached the data limit.".into());
+                            kind = Some(ErrorKind::Limit);
+                        }
+                    }
+                    if warning.is_some() {
+                        driver.signal(Signal::INT)?;
+                        stopping = Some(now);
+                    }
+                }
+                if n.unwrap_or(0) == 0 {
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+            }
+        })();
+        log.line(&String::from_utf8_lossy(&line), &report);
+        count_published(folder.path(), &mut counted, limit, &report);
+        let recover_spool = supervision.is_err();
+        let (success, empty) = match supervision {
+            Ok(status) => {
+                // Status 7 means an empty feeder only when no page had begun; a page that began and then found no
+                // document is a feeder failure, so an automatic scan must not go on to the glass.
+                let empty = log.misfed.is_none() && (log.empty || status.code() == Some(7));
+                if let Some(page) = log.misfed
+                    && warning.is_none()
+                {
+                    warning = Some(format!("The feeder stopped during page {page}: the scanner reported no document."));
+                }
+                if kind.is_none() {
+                    kind = if empty {
+                        Some(ErrorKind::FeederEmpty)
+                    } else if log.misfed.is_some() {
+                        Some(ErrorKind::Other)
+                    } else {
+                        status.code().and_then(stopped_by).or_else(|| (log.busy && !status.success()).then_some(ErrorKind::Busy))
+                    };
+                }
+                if warning.is_none() && !empty {
+                    warning = log.diagnostic.or_else(|| (!status.success()).then(|| format!("The Linux scanner driver stopped ({status}).")));
+                }
+                (status.success(), empty)
+            }
+            Err(error) => {
+                let cleanup = after_cleanup(
+                    || {
+                        let result = driver.signal(Signal::KILL);
+                        driver.reap();
+                        result
+                    },
+                    folder.path(),
+                    &mut counted,
+                    limit,
+                    &report,
+                );
+                if kind.is_none() && error.kind() == io::ErrorKind::Interrupted {
+                    kind = Some(ErrorKind::Cancelled);
+                }
+                warning = Some(stop_warning(warning, &error, cleanup));
+                // Supervision failed, so the feeder's last word is not the end of the story: this is the
+                // supervision's error, never an empty feeder an automatic scan would answer with the glass.
+                (false, false)
+            }
+        };
+        let mut result = SaneScan { files: Vec::new(), dpi: f64::from(self.dpi), warning, deskew: self.deskew, source: self.source };
+        // A page whose file is in place is complete, whether or not its completion line was read before a cancel.
+        let secured = log.completed.max(counted);
+        let last = if !recover_spool && (result.warning.is_some() || !success) { secured.min(limit) } else { limit };
+        collect(folder.path(), last, secured, &cancelled, &mut result, &mut kind);
+        if result.files.len() == PAGE_LIMIT {
+            result.warn("The scan reached the page limit.".into());
+        }
+        // The pipe reached its end after the driver exited. Only a clean success, with nothing stopped, cancelled or
+        // warned of by the time its pages are collected, the page limit included, leaves the group alone: otherwise a
+        // helper may have closed its pipes and run on, so the driver's drop kills the group before it reaps the
+        // leader, the pages kept.
+        if success && kind.is_none() && result.warning.is_none() {
+            driver.drained();
+        }
+        if result.files.is_empty() {
+            let message = result
+                .warning
+                .unwrap_or_else(|| if empty { "The document feeder is empty.".into() } else { "The Linux scanner driver returned no pages.".into() });
+            return Err(ScanError::new(kind.unwrap_or(if empty { ErrorKind::FeederEmpty } else { ErrorKind::Other }), message));
+        }
+        Ok(result)
+    }
+}
+
+/// The resolution a PNG page says it has (its `pHYs` chunk, in pixels per metre), in dots per inch on each axis.
+fn png_dpi(png: &[u8]) -> Option<(f64, f64)> {
+    let mut rest = png.strip_prefix(b"\x89PNG\r\n\x1a\n")?;
+    while rest.len() >= 12 {
+        let length = u32::from_be_bytes(rest[..4].try_into().ok()?) as usize;
+        let kind = &rest[4..8];
+        let data = rest.get(8..8 + length)?;
+        match kind {
+            b"pHYs" if data.len() == 9 && data[8] == 1 => {
+                let axis = |at: usize| data.get(at..at + 4).and_then(|b| b.try_into().ok()).map(|b| f64::from(u32::from_be_bytes(b)) * 0.0254);
+                return axis(0).zip(axis(4));
+            }
+            // The density comes before the image data, if at all.
+            b"pHYs" | b"IDAT" | b"IEND" => return None,
+            _ => rest = rest.get(8 + length + 4..)?,
+        }
+    }
+    None
+}
+
+/// Only the files from this job describe its effective hardware resolution.
+/// A new driver process could report settings for a different scan.
+fn confirmed(mut scan: SaneScan, hardware: &Hardware, asked: u32, cancelled: bool) -> SaneScan {
+    if cancelled && scan.warning.as_deref() != Some(ScanError::cancelled().message()) {
+        scan.warn(ScanError::cancelled().message().to_owned());
+    }
+    if !hardware.dpi.is_empty() {
+        let one = (hardware.dpi.as_slice() == ["--resolution"])
+            .then(|| {
+                let mut pages = scan.files.iter().map(|(_, page)| png_dpi(page));
+                let (first, y) = pages.next()??;
+                ((first - y).abs() <= 0.5 && pages.all(|p| p.is_some_and(|(x, y)| (x - first).abs() <= 0.5 && (y - first).abs() <= 0.5)))
+                    .then_some(first)
+            })
+            .flatten();
+        match one {
+            Some(got) if (got - f64::from(asked)).abs() <= options::printed_error(got).max(0.5) => scan.dpi = f64::from(asked),
+            Some(got) => {
+                scan.dpi = got.round();
+                scan.warn(format!("The scanner's own resolution setting gave {} dpi, not the chosen {asked} dpi.", got.round()));
+            }
+            None => {
+                scan.dpi = 0.0;
+                scan.warn("The Linux scanner driver could not confirm the resolution the pages were scanned at.".into());
+            }
+        }
+    }
+    if hardware.deskew.is_some() {
+        scan.deskew = Deskew::Unconfirmed;
+        scan.warn("The Linux scanner driver could not confirm whether it straightened the pages.".into());
+    }
+    scan
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A job's command for a test that expects scanimage to run once.
+    fn once(cmd: std::process::Command) -> impl FnMut() -> std::process::Command {
+        let mut cmd = Some(cmd);
+        move || cmd.take().expect("the job runs scanimage once")
+    }
+    #[test]
+    fn inherited_stderr_drains_after_the_driver_exits() {
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: false,
+            source: Source::Glass,
+            deskew: Deskew::NotAsked,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: format!("sane-test-{}", line!()),
+        };
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", "(sleep 0.25; echo 'scanimage: feeder fault' >&2) & exit 0"]);
+        assert!(job.acquire_with(once(cmd), || false, |_| {}).err().unwrap().message().contains("feeder fault"));
+    }
+
+    #[test]
+    fn a_page_over_the_limit_is_the_reason_even_when_the_feeder_then_ran_out() {
+        // The driver delivered a page and then said the feeder was empty: the page's own failure is the scan's.
+        assert_eq!(page_failure(Some(ErrorKind::FeederEmpty), ErrorKind::Limit), ErrorKind::Limit);
+        assert_eq!(page_failure(None, ErrorKind::Limit), ErrorKind::Limit);
+        // A jam or a cancellation that stopped the driver stays the reason.
+        assert_eq!(page_failure(Some(ErrorKind::PaperJam), ErrorKind::Limit), ErrorKind::PaperJam);
+        assert_eq!(page_failure(Some(ErrorKind::Cancelled), ErrorKind::Other), ErrorKind::Cancelled);
+        // So an automatic scan keeps the feeder's error instead of scanning the glass.
+        let mut glass = false;
+        let result: Result<(), ScanError> = crate::capabilities::feeder_then_glass(Source::Auto, |chosen| {
+            glass |= chosen == Source::Glass;
+            Err(ScanError::new(page_failure(Some(ErrorKind::FeederEmpty), ErrorKind::Limit), "The scan reached the data limit."))
+        });
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::Limit);
+        assert!(!glass, "a page over the limit is not a reason to scan the glass");
+    }
+
+    #[test]
+    fn a_panicking_progress_callback_leaves_no_driver_running() {
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: false,
+            source: Source::Glass,
+            deskew: Deskew::NotAsked,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: format!("sane-test-{}", line!()),
+        };
+        let marks = tempfile::tempdir().unwrap();
+        let pid_file = marks.path().join("driver.pid");
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.env("DRIVER_PID", &pid_file).args(["-c", "echo $$ > \"$DRIVER_PID.part\" && mv \"$DRIVER_PID.part\" \"$DRIVER_PID\"; exec sleep 60"]);
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            job.acquire_with(
+                once(cmd),
+                || false,
+                |_| {
+                    // Wait for the driver to say it runs (a handshake, capped), then fail as a host's callback might.
+                    for _ in 0..500 {
+                        if pid_file.exists() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    panic!("the host's progress callback failed");
+                },
+            )
+        }));
+        assert!(unwound.is_err(), "the callback's panic reaches the caller");
+        let pid = fs::read_to_string(&pid_file).expect("the driver started").trim().to_owned();
+        // A process that was killed but not reaped still has its /proc entry.
+        assert!(!Path::new("/proc").join(&pid).exists(), "driver {pid} is still running or was not reaped");
+    }
+
+    #[test]
+    fn a_device_whose_job_failed_is_not_sent_another_at_once() {
+        let device = format!("sane-test-{}", line!());
+        let failing = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: false,
+            source: Source::Glass,
+            deskew: Deskew::NotAsked,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: device.clone(),
+        };
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", "echo 'scanimage: sane_start: Device busy' >&2; exit 1"]);
+        let first = failing.acquire_with(once(cmd), || false, |_| {});
+        assert!(first.as_ref().map_or(true, |scan| scan.warning.is_some()), "the first job must not end cleanly");
+        let marker = tempfile::tempdir().unwrap();
+        let marking = |path: &Path| {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            // The path goes in as data, not shell source, so any temporary folder name works.
+            cmd.env("STARTED", path).args(["-c", "touch \"$STARTED\""]);
+            cmd
+        };
+        // The marker's absence below means something only if the command leaves it when it runs.
+        let control = marker.path().join("control");
+        assert!(marking(&control).status().unwrap().success() && control.exists(), "the marker command does not work here");
+        let started = marker.path().join("started");
+        let second = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: false,
+            source: Source::Glass,
+            deskew: Deskew::NotAsked,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device,
+        };
+        let refused = second.acquire_with(once(marking(&started)), || false, |_| {}).err().expect("the second job is refused");
+        assert_eq!(refused.kind(), ErrorKind::Resting, "{refused}");
+        assert!(!started.exists(), "the second job reached the driver");
+    }
+
+    #[test]
+    fn a_driver_that_stops_before_any_page_says_why() {
+        for (status, kind) in
+            [(3, ErrorKind::Busy), (6, ErrorKind::PaperJam), (7, ErrorKind::FeederEmpty), (8, ErrorKind::CoverOpen), (9, ErrorKind::Other)]
+        {
+            let job = SaneJob {
+                args: vec![],
+                glass: None,
+                feeder: true,
+                source: Source::Feeder,
+                deskew: Deskew::Unavailable,
+                dpi: 300,
+                hardware: Hardware::default(),
+                device: format!("sane-test-{}-{status}", line!()),
+            };
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.arg("-c").arg(format!("echo 'scanimage: sane_start: the driver stopped' >&2; exit {status}"));
+            let error = job.acquire_with(once(cmd), || false, |_| {}).err().expect("no page arrived");
+            assert_eq!(error.kind(), kind, "exit {status}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_scanner_another_program_took_is_busy_and_other_failures_are_not() {
+        for (message, kind) in [
+            ("scanimage: open of device test:0 failed: Device busy", ErrorKind::Busy),
+            ("scanimage: open of device test:0 failed: Invalid argument", ErrorKind::Other),
+        ] {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.env("MESSAGE", message).args(["-c", r#"echo "$MESSAGE" >&2; exit 1"#]);
+            let job = SaneJob {
+                args: vec![],
+                glass: None,
+                feeder: false,
+                source: Source::Glass,
+                deskew: Deskew::NotAsked,
+                dpi: 300,
+                hardware: Hardware::default(),
+                device: format!("sane-test-{}-{kind:?}", line!()),
+            };
+            let Err(error) = job.acquire_with(once(cmd), || false, |_| {}) else { panic!("{message}: a scan was returned") };
+            assert_eq!(error.kind(), kind, "{message}: {error}");
+        }
+    }
+
+    #[test]
+    fn one_cancel_stays_latched_while_hardware_settings_are_unknown() {
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: true,
+            source: Source::Feeder,
+            deskew: Deskew::NotAsked,
+            dpi: 300,
+            hardware: Hardware { dpi: vec!["--resolution"], deskew: Some("--swdeskew".into()) },
+            device: format!("cancel-hardware-{}", line!()),
+        };
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", r"printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png"]);
+        let ready = std::sync::atomic::AtomicBool::new(false);
+        let seen = std::cell::Cell::new(false);
+        let scan = job
+            .acquire_with(
+                once(cmd),
+                || {
+                    if !ready.load(std::sync::atomic::Ordering::Acquire) {
+                        return false;
+                    }
+                    assert!(!seen.replace(true), "callback queried after cancellation");
+                    true
+                },
+                |event| {
+                    if matches!(event, ScanEvent::ImagesScanned(_)) {
+                        ready.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                },
+            )
+            .unwrap();
+        assert!(seen.get());
+        assert_eq!(scan.files.len(), 1);
+        assert_eq!(scan.dpi, 0.);
+        assert_eq!(scan.deskew, Deskew::Unconfirmed);
+        assert!(scan.warning.unwrap().contains("cancelled"));
+    }
+
+    #[test]
+    fn a_scan_cancelled_before_its_driver_starts_leaves_the_device_free() {
+        let device = format!("sane-test-{}", line!());
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: false,
+            source: Source::Glass,
+            deskew: Deskew::NotAsked,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: device.clone(),
+        };
+        // Not cancelled when the scan is asked for; cancelled by the time its one attempt would start the driver.
+        let asked = std::cell::Cell::new(0);
+        let cancelled = || {
+            asked.set(asked.get() + 1);
+            asked.get() > 1
+        };
+        let started = std::sync::atomic::AtomicBool::new(false);
+        let cmd = || {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.args(["-c", "exit 0"]);
+            cmd
+        };
+        let error = job.acquire_with(cmd, cancelled, |_| started.store(true, std::sync::atomic::Ordering::Release)).err().expect("a cancelled scan");
+        assert_eq!(error.kind(), ErrorKind::Cancelled, "{error}");
+        assert!(!started.load(std::sync::atomic::Ordering::Acquire), "the driver was started after the cancel");
+        let next = guard::lease(&device);
+        assert!(next.is_ok(), "a scan that never reached the scanner made it rest: {:?}", next.err());
+        next.unwrap().unused();
+    }
+
+    #[test]
+    fn an_attempt_cancelled_before_it_starts_launches_no_scan() {
+        // As the glass after an empty feeder would be, if the scan was cancelled between the two.
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", "exit 0"]);
+        let job = SaneJob {
+            args: vec!["--source=Flatbed".into()],
+            glass: None,
+            feeder: false,
+            source: Source::Glass,
+            deskew: Deskew::NotAsked,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: format!("sane-test-{}", line!()),
+        };
+        // `run` reports `Scanning` as soon as it has started the driver.
+        let started = std::sync::atomic::AtomicBool::new(false);
+        let Err(cancelled) = job.run(cmd, || true, |_| started.store(true, std::sync::atomic::Ordering::Release)) else {
+            panic!("a cancelled attempt returned a scan")
+        };
+        assert_eq!(cancelled.kind(), ErrorKind::Cancelled, "{cancelled}");
+        assert!(!started.load(std::sync::atomic::Ordering::Acquire), "the driver was started after the cancel");
+    }
+
+    #[test]
+    fn an_automatic_scan_takes_the_glass_only_when_the_feeder_has_no_documents() {
+        // The feeder's exit status (0: it delivers), the pages and runs that follow, the source asked for and the
+        // source the scan reports.
+        for (feeder_status, pages, runs, asked, scanned) in [
+            (7, 1, "--source=ADF\n--source=Flatbed\n", Source::Auto, Source::Glass),
+            (6, 0, "--source=ADF\n", Source::Auto, Source::Glass),
+            (0, 1, "--source=ADF\n", Source::AutoDuplex, Source::Duplex),
+        ] {
+            let marker = tempfile::tempdir().unwrap();
+            let log = marker.path().join("runs");
+            // The log's path goes in as data (`RUN_LOG`), not shell source, so any temporary folder name works.
+            let script = format!(
+                r#"echo "$1" >> "$RUN_LOG"
+                if [ "$1" = --source=ADF ] && [ {feeder_status} != 0 ]; then echo 'scanimage: sane_start: the feeder stopped' >&2; exit {feeder_status}; fi
+                printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png
+                echo 'Scanned page 1. (scanner status = 0)' >&2"#
+            );
+            let job = SaneJob {
+                args: vec!["--source=ADF".into()],
+                glass: Some((vec!["--source=Flatbed".into()], Deskew::StillOn, Hardware::default())),
+                feeder: true,
+                source: asked,
+                deskew: Deskew::Unavailable,
+                dpi: 300,
+                hardware: Hardware::default(),
+                device: format!("sane-test-{}-{feeder_status}", line!()),
+            };
+            let command = || {
+                let mut cmd = std::process::Command::new("/bin/sh");
+                cmd.env("RUN_LOG", &log).arg("-c").arg(&script).arg("scanimage");
+                cmd
+            };
+            let result = job.acquire_with(command, || false, |_| {});
+            assert_eq!(result.as_ref().map_or(0, |scan| scan.files.len()), pages, "feeder exit {feeder_status}");
+            match result {
+                Ok(scan) => {
+                    assert_eq!(scan.source, scanned, "feeder exit {feeder_status}");
+                    // Each source reports what its own driver said of deskew: here the glass's kept it on.
+                    let deskew = if scanned == Source::Glass { Deskew::StillOn } else { Deskew::Unavailable };
+                    assert_eq!(scan.deskew, deskew, "feeder exit {feeder_status}");
+                }
+                Err(e) => assert!(pages == 0 && e.kind() == ErrorKind::PaperJam, "a jam is the scan's error: {e}"),
+            }
+            assert_eq!(std::fs::read_to_string(&log).unwrap(), runs);
+        }
+    }
+
+    #[test]
+    fn an_automatic_scan_keeps_the_feeder_error_when_a_started_page_finds_no_document() {
+        let marker = tempfile::tempdir().unwrap();
+        let log = marker.path().join("runs");
+        // The feeder's page begins, then its read reports no documents and scanimage exits 7 without the page.
+        let script = r#"echo "$1" >> "$RUN_LOG"
+            if [ "$1" = --source=ADF ]; then
+                echo 'Scanning page 1' >&2
+                echo 'scanimage: sane_read: Document feeder out of documents' >&2
+                echo 'Scanned page 1. (scanner status = 7)' >&2
+                exit 7
+            fi
+            printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png
+            echo 'Scanned page 1. (scanner status = 0)' >&2"#;
+        let job = SaneJob {
+            args: vec!["--source=ADF".into()],
+            glass: Some((vec!["--source=Flatbed".into()], Deskew::StillOn, Hardware::default())),
+            feeder: true,
+            source: Source::Auto,
+            deskew: Deskew::Unavailable,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: format!("sane-test-{}", line!()),
+        };
+        let command = || {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.env("RUN_LOG", &log).arg("-c").arg(script).arg("scanimage");
+            cmd
+        };
+        let error = job.acquire_with(command, || false, |_| {}).err().expect("the feeder failed");
+        assert_ne!(error.kind(), ErrorKind::FeederEmpty, "{error}");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "--source=ADF\n", "the glass was scanned after a feeder failure");
+    }
+
+    #[test]
+    fn cancelling_after_driver_exit_keeps_the_completed_page() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let stop = AtomicBool::new(false);
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            r#"
+            printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png
+            echo 'Scanned page 1. (scanner status = 0)' >&2
+            (until [ ! -e /proc/$$ ] || grep -q ") Z " /proc/$$/stat 2>/dev/null; do sleep 0.01; done
+             echo 'Scanning page 2' >&2; exec sleep 8) &
+        "#,
+        ]);
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: true,
+            source: Source::Feeder,
+            deskew: Deskew::Unavailable,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: format!("sane-test-{}", line!()),
+        };
+        let scan = job
+            .acquire_with(
+                once(cmd),
+                || stop.load(Ordering::Acquire),
+                |event| {
+                    if matches!(event, ScanEvent::SanePage { page: 2, .. }) {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+            )
+            .unwrap();
+        assert_eq!(scan.files.len(), 1);
+        assert_eq!(scan.files[0].0, "page-000001.png");
+        assert_eq!(scan.warning.as_deref(), Some("Scan cancelled."));
+    }
+
+    #[test]
+    fn a_feeder_whose_progress_pipe_never_closes_is_not_an_empty_feeder() {
+        // The driver says the feeder is out of documents and exits 7, but a helper keeps its stderr open, so the
+        // progress pipe never ends. That supervision error is the answer; no glass scan follows it.
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", "echo 'scanimage: sane_start: Document feeder out of documents' >&2; (exec sleep 10) & exit 7"]);
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: true,
+            source: Source::Feeder,
+            deskew: Deskew::Unavailable,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: format!("sane-test-{}", line!()),
+        };
+        let Err(error) = job.run(cmd, || false, |_| {}) else { panic!("a scan with no pages was returned") };
+        assert_ne!(error.kind(), ErrorKind::FeederEmpty, "{error}");
+        assert!(error.message().contains("progress pipe"), "{error}");
+    }
+
+    #[test]
+    fn a_callback_panic_after_the_driver_exits_still_stops_the_helper_holding_its_pipe() {
+        let marks = tempfile::tempdir().unwrap();
+        let helper_pid = marks.path().join("helper.pid");
+        let mut cmd = std::process::Command::new("/bin/sh");
+        // The driver starts a helper that keeps its stderr, then exits. Once the driver has exited, the helper records its
+        // own process id and reports a second page; the host's callback fails on that report.
+        cmd.env("HELPER_PID", &helper_pid).args([
+            "-c",
+            r#"
+            (until [ ! -e /proc/$$ ] || grep -q ") Z " /proc/$$/stat 2>/dev/null; do sleep 0.01; done
+             exec /bin/sh -c 'echo $$ > "$HELPER_PID.part" && mv "$HELPER_PID.part" "$HELPER_PID"; echo "Scanning page 2" >&2; exec sleep 30') &
+        "#,
+        ]);
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: true,
+            source: Source::Feeder,
+            deskew: Deskew::Unavailable,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: format!("sane-test-{}", line!()),
+        };
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            job.acquire_with(
+                once(cmd),
+                || false,
+                |event| {
+                    if matches!(event, ScanEvent::SanePage { page: 2, .. }) {
+                        panic!("the host's progress callback failed");
+                    }
+                },
+            )
+        }));
+        assert!(unwound.is_err(), "the callback's panic reaches the caller");
+        let pid = fs::read_to_string(&helper_pid).expect("the helper started").trim().to_owned();
+        // The killed helper's parent is gone, so the system reaps it; wait for that, a bounded number of times.
+        let stat = Path::new("/proc").join(&pid).join("stat");
+        let running = || fs::read_to_string(&stat).is_ok_and(|s| s.rsplit(')').next().is_some_and(|rest| !rest.trim_start().starts_with('Z')));
+        for _ in 0..200 {
+            if !running() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let still = running();
+        if still && let Some(helper) = pid.parse().ok().and_then(rustix::process::Pid::from_raw) {
+            // A failing run does not leave the helper behind.
+            let _ = rustix::process::kill_process(helper, Signal::KILL);
+        }
+        assert!(!still, "helper {pid} still runs after its driver's job unwound");
+    }
+
+    /// A scan of one page whose PNG says `density` pixels per metre on both axes, or nothing of its density.
+    fn scanned(density: Option<u32>) -> SaneScan {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        if let Some(ppm) = density {
+            png.extend(9u32.to_be_bytes());
+            png.extend(b"pHYs");
+            png.extend(ppm.to_be_bytes());
+            png.extend(ppm.to_be_bytes());
+            png.extend([1, 0, 0, 0, 0]);
+        }
+        png.extend(0u32.to_be_bytes());
+        png.extend(b"IEND\xaeB\x60\x82");
+        SaneScan { files: vec![("page-000001.png".into(), png)], dpi: 300.0, warning: None, deskew: Deskew::NotAsked, source: Source::Glass }
+    }
+
+    #[test]
+    fn png_density_cannot_confirm_a_separate_y_axis() {
+        let hardware = Hardware { dpi: vec!["--resolution", "--y-resolution"], ..Hardware::default() };
+        let scan = confirmed(scanned(Some(11811)), &hardware, 300, false);
+        assert!(scan.dpi == 0.0 && scan.warning.is_some());
+    }
+
+    #[test]
+    fn supervision_and_cleanup_keep_the_original_stop_reason() {
+        for why in ["Scan cancelled.", "The scan reached the data limit."] {
+            let warning = stop_warning(Some(why.into()), &io::Error::other("lost pipe"), Err(io::Error::other("stop denied")));
+            assert!(warning.starts_with(why) && warning.contains("lost pipe") && warning.contains("stop denied"));
+        }
+    }
+
+    #[test]
+    fn cancelling_confirmation_keeps_the_page_and_says_why() {
+        let hardware = Hardware { dpi: vec!["--resolution"], ..Hardware::default() };
+        let scan = confirmed(scanned(None), &hardware, 300, true);
+        assert!(!scan.files.is_empty() && scan.warning.is_some_and(|w| w.contains(ScanError::cancelled().message())));
+    }
+
+    #[test]
+    fn a_resolution_the_device_changed_before_the_scan_is_reported_as_scanned() {
+        let hardware = Hardware { dpi: vec!["--resolution"], ..Hardware::default() };
+        // The pages say 600 dpi (23622 pixels per metre): that is what is reported, and said.
+        let scan = confirmed(scanned(Some(23622)), &hardware, 300, false);
+        assert!((scan.dpi - 600.0).abs() < 1.0, "the prepared resolution was reported for pages scanned at 600 dpi: {}", scan.dpi);
+        assert!(scan.warning.is_some_and(|w| w.contains("600 dpi")));
+        let mut mixed = scanned(Some(11811));
+        mixed.files.extend(scanned(Some(23622)).files);
+        let conflict = confirmed(mixed, &hardware, 300, false);
+        assert!(conflict.dpi == 0.0 && conflict.warning.is_some());
+        let unknown = confirmed(scanned(None), &hardware, 300, false);
+        assert!(unknown.dpi == 0.0 && unknown.warning.is_some(), "an unconfirmed resolution was reported: {}", unknown.dpi);
+        // Unchanged: as chosen, and nothing said.
+        let same = confirmed(scanned(Some(11811)), &hardware, 300, false);
+        assert!(same.dpi == 300.0 && same.warning.is_none(), "{} {:?}", same.dpi, same.warning);
+    }
+
+    #[test]
+    fn hardware_straightening_without_job_evidence_remains_unconfirmed() {
+        let hardware = Hardware { deskew: Some("--swdeskew".into()), ..Hardware::default() };
+        for prior in [Deskew::StillOn, Deskew::NotAsked, Deskew::Accepted] {
+            let mut scan = scanned(None);
+            scan.deskew = prior;
+            let actual = confirmed(scan, &hardware, 300, false);
+            assert_eq!(actual.deskew, Deskew::Unconfirmed);
+            assert!(actual.warning.is_some());
+        }
+    }
+
+    #[test]
+    fn a_scan_that_reaches_the_page_limit_stops_a_helper_that_closed_its_pipes() {
+        let marks = tempfile::tempdir().unwrap();
+        let helper_pid = marks.path().join("helper.pid");
+        let mut cmd = std::process::Command::new("/bin/sh");
+        // The driver delivers the most pages a scan keeps, starts a helper in its group with its pipes closed, and exits
+        // cleanly.
+        cmd.env("HELPER_PID", &helper_pid).args([
+            "-c",
+            r#"
+            i=1
+            while [ $i -le 512 ]; do
+                printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > "$(printf 'page-%06d.png' $i)"
+                echo "Scanned page $i. (scanner status = 0)" >&2
+                i=$((i + 1))
+            done
+            sleep 30 </dev/null >/dev/null 2>&1 & echo $! > "$HELPER_PID.part" && mv "$HELPER_PID.part" "$HELPER_PID"
+            exit 0
+        "#,
+        ]);
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: true,
+            source: Source::Feeder,
+            deskew: Deskew::Unavailable,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: format!("sane-test-{}", line!()),
+        };
+        let scan = job.run(cmd, || false, |_| {}).expect("the pages are kept");
+        assert!(scan.warning.is_some_and(|w| w.contains("page limit")), "the page limit went unsaid");
+        let pid = fs::read_to_string(&helper_pid).expect("the helper started").trim().to_owned();
+        assert!(!super::super::process::tests::still_runs(&pid), "helper {pid} still runs after a scan that reached the page limit");
+    }
+
+    #[test]
+    fn a_failed_scan_stops_a_helper_that_closed_its_pipes() {
+        let marks = tempfile::tempdir().unwrap();
+        let helper_pid = marks.path().join("helper.pid");
+        let mut cmd = std::process::Command::new("/bin/sh");
+        // The driver starts a helper in its group with its pipes closed, records it, and fails before a page.
+        cmd.env("HELPER_PID", &helper_pid)
+            .args(["-c", r#"sleep 30 </dev/null >/dev/null 2>&1 & echo $! > "$HELPER_PID.part" && mv "$HELPER_PID.part" "$HELPER_PID"; exit 1"#]);
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: true,
+            source: Source::Feeder,
+            deskew: Deskew::Unavailable,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: format!("sane-test-{}", line!()),
+        };
+        assert!(job.run(cmd, || false, |_| {}).is_err(), "a failed scan with no pages was returned");
+        let pid = fs::read_to_string(&helper_pid).expect("the helper started").trim().to_owned();
+        assert!(!super::super::process::tests::still_runs(&pid), "helper {pid} still runs after its driver failed");
+    }
+
+    #[test]
+    fn a_cancel_while_the_pages_are_collected_still_stops_a_helper_in_the_drivers_group() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let marks = tempfile::tempdir().unwrap();
+        let helper_pid = marks.path().join("helper.pid");
+        let stop = AtomicBool::new(false);
+        let mut cmd = std::process::Command::new("/bin/sh");
+        // The driver delivers a page, starts a helper in its group with its pipes closed, and exits cleanly. Its last
+        // progress line has no line end, so it is read only once supervision is over: the caller cancels on it, as the
+        // pages are collected.
+        cmd.env("HELPER_PID", &helper_pid).args([
+            "-c",
+            r#"
+            printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png
+            echo 'Scanned page 1. (scanner status = 0)' >&2
+            sleep 30 </dev/null >/dev/null 2>&1 & echo $! > "$HELPER_PID.part" && mv "$HELPER_PID.part" "$HELPER_PID"
+            printf 'Scanning page 2' >&2
+            exit 0
+        "#,
+        ]);
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: true,
+            source: Source::Feeder,
+            deskew: Deskew::Unavailable,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: format!("sane-test-{}", line!()),
+        };
+        let scan = job
+            .acquire_with(
+                once(cmd),
+                || stop.load(Ordering::Acquire),
+                |event| {
+                    if matches!(event, ScanEvent::SanePage { page: 2, .. }) {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+            )
+            .expect("the completed page is kept");
+        assert_eq!(scan.files.len(), 1);
+        assert_eq!(scan.warning.as_deref(), Some("Scan cancelled."));
+        let pid = fs::read_to_string(&helper_pid).expect("the helper started").trim().to_owned();
+        assert!(!super::super::process::tests::still_runs(&pid), "helper {pid} still runs after a cancelled scan");
+    }
+
+    #[test]
+    fn a_second_warning_follows_the_first_as_its_own_sentence() {
+        for first in ["Scan cancelled.", "Scan cancelled"] {
+            let mut scan =
+                SaneScan { files: Vec::new(), dpi: 300.0, warning: Some(first.into()), deskew: Deskew::Unavailable, source: Source::Feeder };
+            scan.warn("The driver kept straightening on.".into());
+            let warning = scan.warning.unwrap_or_default();
+            assert!(warning.contains("cancelled. The driver"), "the two warnings are not joined by one period: {warning}");
+        }
+    }
+
+    #[test]
+    fn a_cancel_while_the_pages_are_collected_keeps_them_but_is_not_a_clean_scan() {
+        let spool = tempfile::tempdir().unwrap();
+        for page in 1..=3 {
+            fs::write(spool.path().join(page_name(page)), b"\x89PNG\r\n\x1a\n\0\0\0\0IEND\xaeB\x60\x82").unwrap();
+        }
+        let scan = || SaneScan { files: Vec::new(), dpi: 300.0, warning: None, deskew: Deskew::Unavailable, source: Source::Feeder };
+        // The driver finished cleanly with two pages counted, and supervision saw no cancel; the caller cancels
+        // after that, as the pages are collected.
+        let (mut result, mut kind) = (scan(), None);
+        collect(spool.path(), PAGE_LIMIT, 2, &|| true, &mut result, &mut kind);
+        assert_eq!(result.files.len(), 2, "the completed pages are kept, and none past them is read");
+        assert_eq!(kind, Some(ErrorKind::Cancelled));
+        assert!(result.warning.as_deref().is_some_and(|w| w.contains("cancelled")), "a cancelled scan was returned as clean");
+        // A cancel check that answers yes once, as one that consumes a notification does, is not lost.
+        let asked = std::cell::Cell::new(0);
+        let once = || {
+            asked.set(asked.get() + 1);
+            asked.get() == 1
+        };
+        let (mut result, mut kind) = (scan(), None);
+        collect(spool.path(), PAGE_LIMIT, 2, &once, &mut result, &mut kind);
+        assert_eq!((result.files.len(), kind), (2, Some(ErrorKind::Cancelled)), "{:?}", result.warning);
+        // Without a cancel, every page in place is read and the scan stays clean.
+        let (mut result, mut kind) = (scan(), None);
+        collect(spool.path(), PAGE_LIMIT, 2, &|| false, &mut result, &mut kind);
+        assert_eq!(result.files.len(), 3);
+        assert!(result.warning.is_none() && kind.is_none());
+    }
+
+    #[test]
+    fn cleanup_publications_survive_a_cancelled_collection() {
+        let spool = tempfile::tempdir().unwrap();
+        let mut count = 0;
+        after_cleanup(
+            || fs::write(spool.path().join(page_name(1)), b"\x89PNG\r\n\x1a\n\0\0\0\0IEND\xaeB\x60\x82").unwrap(),
+            spool.path(),
+            &mut count,
+            PAGE_LIMIT,
+            &|_| {},
+        );
+        let mut scan =
+            SaneScan { files: vec![], dpi: 300., warning: Some("Scan cancelled.".into()), deskew: Deskew::Unavailable, source: Source::Feeder };
+        let mut kind = Some(ErrorKind::Cancelled);
+        collect(spool.path(), PAGE_LIMIT, count, &|| true, &mut scan, &mut kind);
+        assert_eq!(scan.files.len(), 1);
+        assert_eq!(kind, Some(ErrorKind::Cancelled));
+    }
+
+    #[test]
+    fn a_cancel_supervision_recorded_still_bounds_the_pages_collected() {
+        // Two pages are in the spool, but the progress log confirms only page 1. The caller's one cancel was spent
+        // during supervision, after the driver exited, so the check now answers no.
+        let spool = tempfile::tempdir().unwrap();
+        for page in 1..=2 {
+            fs::write(spool.path().join(page_name(page)), b"\x89PNG\r\n\x1a\n\0\0\0\0IEND\xaeB\x60\x82").unwrap();
+        }
+        let mut result =
+            SaneScan { files: Vec::new(), dpi: 300.0, warning: Some("Scan cancelled.".into()), deskew: Deskew::Unavailable, source: Source::Feeder };
+        let mut kind = Some(ErrorKind::Cancelled);
+        collect(spool.path(), PAGE_LIMIT, 1, &|| false, &mut result, &mut kind);
+        assert_eq!(result.files.len(), 1, "a page past the driver's count was read after the cancel");
+        assert_eq!(kind, Some(ErrorKind::Cancelled));
+    }
+
+    #[test]
+    fn missing_completed_page_prevents_glass_fallback() {
+        let spool = tempfile::tempdir().unwrap();
+        for (completed, expected) in [(0, ErrorKind::FeederEmpty), (1, ErrorKind::Other)] {
+            let mut result = SaneScan { files: Vec::new(), dpi: 300.0, warning: None, deskew: Deskew::Unavailable, source: Source::Feeder };
+            let mut kind = Some(ErrorKind::FeederEmpty);
+            collect(spool.path(), 1, completed, &|| false, &mut result, &mut kind);
+            assert_eq!(kind, Some(expected));
+            assert_eq!(result.warning.is_some(), completed > 0);
+        }
+    }
+
+    #[test]
+    fn a_cancel_seen_in_collection_turns_an_empty_feeder_into_a_cancel() {
+        // The feeder exited empty (status 7) and supervision saw no cancel; the caller's one cancel arrives as the
+        // pages are collected. The scan is cancelled, so no glass scan follows; a jam stays the reason.
+        let spool = tempfile::tempdir().unwrap();
+        for (before, after) in [(ErrorKind::FeederEmpty, ErrorKind::Cancelled), (ErrorKind::PaperJam, ErrorKind::PaperJam)] {
+            let mut result = SaneScan { files: Vec::new(), dpi: 300.0, warning: None, deskew: Deskew::Unavailable, source: Source::Feeder };
+            let mut kind = Some(before);
+            collect(spool.path(), 1, 0, &|| true, &mut result, &mut kind);
+            assert_eq!(kind, Some(after), "{before:?}");
+            assert!(result.warning.as_deref().is_some_and(|w| w.contains("cancelled")), "{before:?}: {:?}", result.warning);
+        }
+    }
+
+    #[test]
+    fn a_cancel_after_a_page_is_published_keeps_it_though_its_completion_line_was_not_read() {
+        // The driver puts page 1 in place but has not printed its completion line; the caller cancels on seeing it.
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            r#"
+            echo 'Scanning page 1' >&2
+            printf '\211PNG\r\n\032\n\000\000\000\000IEND\256B\140\202' > page-000001.png
+            exec sleep 30
+        "#,
+        ]);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: true,
+            source: Source::Feeder,
+            deskew: Deskew::Unavailable,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: format!("sane-test-{}", line!()),
+        };
+        let scan = job
+            .run(
+                cmd,
+                || cancel.load(std::sync::atomic::Ordering::Acquire),
+                |event| {
+                    if matches!(event, ScanEvent::ImagesScanned(1)) {
+                        cancel.store(true, std::sync::atomic::Ordering::Release);
+                    }
+                },
+            )
+            .expect("the published page is kept");
+        assert_eq!(scan.files.len(), 1);
+        assert!(scan.warning.as_deref().is_some_and(|w| w.contains("cancelled")), "{:?}", scan.warning);
+    }
+
+    #[test]
+    fn a_page_counts_as_scanned_only_once_its_file_is_in_place() {
+        // As scanimage can: "Scanned page 1" is printed before the page's file is renamed into place.
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            r#"
+            echo 'Scanning page 1' >&2
+            printf '\211PNG\r\n\032\n' > page-000001.png.part
+            echo 'Scanned page 1. (scanner status = 5)' >&2
+            sleep 0.3
+            echo 'Scanning page 2' >&2
+            printf '\000\000\000\000IEND\256B\140\202' >> page-000001.png.part
+            mv page-000001.png.part page-000001.png
+            echo 'scanimage: sane_start: Document feeder out of documents' >&2
+            exit 7
+        "#,
+        ]);
+        let events = std::sync::Mutex::new(Vec::new());
+        let job = SaneJob {
+            args: vec![],
+            glass: None,
+            feeder: true,
+            source: Source::Feeder,
+            deskew: Deskew::Unavailable,
+            dpi: 300,
+            hardware: Hardware::default(),
+            device: format!("sane-test-{}", line!()),
+        };
+        let scan = job.acquire_with(once(cmd), || false, |event| events.lock().unwrap().push(event)).unwrap();
+        assert_eq!(scan.files.len(), 1);
+        // When the page counts against the pipe's "Scanning page 2" depends on timing; publication itself is
+        // checked step by step in `a_page_in_its_part_file_or_cut_short_is_not_counted_until_published`.
+        let events = events.into_inner().unwrap();
+        assert_eq!(events.iter().filter(|e| matches!(e, ScanEvent::ImagesScanned(_))).collect::<Vec<_>>(), [&ScanEvent::ImagesScanned(1)]);
+    }
+
+    #[test]
+    fn a_page_in_its_part_file_or_cut_short_is_not_counted_until_published() {
+        let folder = tempfile::tempdir().unwrap();
+        let (head, end) = (&b"\x89PNG\r\n\x1a\n"[..], &b"\0\0\0\0IEND\xaeB\x60\x82"[..]);
+        let events = std::sync::Mutex::new(Vec::new());
+        let report = |event| events.lock().unwrap().push(event);
+        let mut counted = 0;
+        let mut check = |step: &str, expected: usize| {
+            count_published(folder.path(), &mut counted, 10, &report);
+            assert_eq!(counted, expected, "{step}");
+        };
+        let part = folder.path().join("page-000001.png.part");
+        let page = folder.path().join("page-000001.png");
+        fs::write(&part, [head, end].concat()).unwrap();
+        check("a whole page still in its .part file", 0);
+        fs::write(&page, head).unwrap();
+        check("a page under its final name, cut short", 0);
+        fs::rename(&part, &page).unwrap();
+        check("the page renamed into place", 1);
+        check("the same page seen again", 1);
+        assert_eq!(events.into_inner().unwrap(), [ScanEvent::ImagesScanned(1)]);
+    }
+
+    #[test]
+    fn progress_is_per_page_and_an_interrupted_page_is_not_complete() {
+        let input=b"Scanning page 1\nProgress: 22.7%\rProgress: 100.0%\rScanned page 1. (scanner status = 5)\nScanning page 2\nProgress: 12.4%\rscanimage: sane_read: Operation was canceled\n";
+        let events = std::cell::RefCell::new(Vec::new());
+        let mut log = Log::default();
+        progress_bytes(&mut log, &mut Vec::new(), input, &|event| events.borrow_mut().push(event));
+        assert_eq!(log.completed, 1);
+        assert!(events.borrow().contains(&ScanEvent::SanePage { page: 2, percent: Some(12) }));
+        assert!(log.diagnostic.unwrap().contains("canceled"));
+    }
+}

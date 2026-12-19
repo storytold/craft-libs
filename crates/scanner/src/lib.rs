@@ -1,0 +1,27 @@
+//! Document acquisition through platform scanner drivers and the [Mopria eSCL protocol](https://mopria.org/mopria-escl-specification).
+//! A capability query never starts a job. The caller chooses the source and confirms acquisition separately.
+//!
+//! The acquisition guard works within one process. Routes that use the same physical device ID with
+//! [`Scanner::with_device_id`] or its driver equivalents share a lease and a cooldown after a failed or
+//! cancelled job. Check [`Acquisition::check_before_retry`] and [`ScanError::check_before_retry`]
+//! for an unconfirmed job before retrying. Another process can still submit a job
+//! to that scanner.
+
+#![cfg(not(target_arch = "wasm32"))]
+
+mod capabilities;
+mod client;
+pub mod discovery;
+mod error;
+mod guard;
+#[cfg(target_os = "linux")]
+pub mod linux_scan;
+#[cfg(windows)]
+pub mod windows_scan;
+
+pub use capabilities::{Capabilities, Colour, Deskew, Paper, Settings, Source};
+pub use client::{Acquisition, ImageCount, InspectPdf, ScanEvent, Scanner, ScannerOptions};
+pub use error::{DeviceCheck, ErrorKind, ScanError, StopOutcome};
+
+#[cfg(test)]
+mod tests;
