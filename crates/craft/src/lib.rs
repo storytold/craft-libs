@@ -81,6 +81,8 @@ pub use craft_dds as dds;
 pub use craft_deckcraft_format as deckcraft_format;
 #[cfg(feature = "designcraft-format")]
 pub use craft_designcraft_format as designcraft_format;
+#[cfg(feature = "deskew")]
+pub use craft_deskew as deskew;
 #[cfg(feature = "develop")]
 pub use craft_develop as develop;
 #[cfg(feature = "develop-model")]
