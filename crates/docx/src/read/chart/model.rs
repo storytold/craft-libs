@@ -98,6 +98,25 @@ pub(super) enum Pos {
     Bottom,
 }
 
+/// Where a perpendicular axis crosses this one.
+#[derive(Clone, Copy, Default)]
+pub(super) enum Crossing {
+    #[default]
+    Automatic,
+    Min,
+    Max,
+    At(f64),
+}
+
+/// Placement of visible tick labels along the perpendicular axis.
+#[derive(Clone, Copy, Default)]
+pub(super) enum TickLabelPosition {
+    #[default]
+    NextTo,
+    High,
+    Low,
+}
+
 /// One value axis (or category axis) as the file states it.
 #[derive(Default)]
 pub(crate) struct Axis {
@@ -108,6 +127,9 @@ pub(crate) struct Axis {
     pub(super) mid: bool,
     pub(crate) min: Option<f64>,
     pub(crate) max: Option<f64>,
+    /// A value axis with `c:orientation val="maxMin"` puts its high end first.
+    pub(super) reversed: bool,
+    pub(super) crossing: Crossing,
     /// Number format of the tick labels, when not linked to the source data.
     pub(crate) fmt: Option<String>,
     /// The axis title, when the file gives it one.
@@ -118,6 +140,7 @@ pub(crate) struct Axis {
     /// Tick labels, as `c:tickLblPos` says (`none` hides them; a file that says nothing shows
     /// them, as Word does).
     pub(crate) labels: bool,
+    pub(super) tick_label_position: TickLabelPosition,
 }
 
 /// The shape of a series' point markers (`ST_MarkerStyle`, ECMA-376 §21.2.3.28).
