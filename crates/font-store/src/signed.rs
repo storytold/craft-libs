@@ -535,15 +535,13 @@ impl SignedIndex {
     /// record, fetched again) changes nothing.
     pub fn accept_record(&mut self, trust: &Trust, bytes: &[u8], signature: &[u8], now: u64) -> Result<Accepted, SignedError> {
         let value = trust.verify_record(bytes, signature, self.keys.as_ref().map(|k| &k.value), now)?;
-        if self.record.as_ref().is_some_and(|r| r.bytes == bytes) {
-            return Ok(Accepted::Unchanged);
-        }
+        // The accepted record again has an `issued` at the floor, or below a floor raised since.
         let floor = self.floor(trust);
-        if value.issued == floor {
-            return Ok(Accepted::Unchanged);
-        }
         if value.issued < floor {
             return Err(SignedError::Rollback { issued: value.issued, floor });
+        }
+        if value.issued == floor {
+            return Ok(Accepted::Unchanged);
         }
         self.record = Some(Verified { value, bytes: bytes.to_vec(), signature: signature.to_vec() });
         Ok(Accepted::Newer)

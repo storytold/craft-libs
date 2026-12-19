@@ -7,7 +7,8 @@
 //! manifest.json        what is installed
 //! os-fonts.json        the ledger of copies in the OS user font folder
 //! indexes/             the last indexes fetched: sources.json, one file per source; the accepted
-//!                      signed record and key list (index-pin.json, index-keys.json, each with .sig)
+//!                      signed record and key list, each with its signature (index-pin.json.saved,
+//!                      index-keys.json.saved)
 //! previews/            preview subsets from the preview service (WOFF2), a cache of at most 50 MB
 //! <family dir>/        google/fonts' folder name, or <source>/<family>: the fonts and the licence
 //! language-packs/      installed Language packs, one folder per locale (`crate::language_packs`)

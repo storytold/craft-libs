@@ -143,6 +143,11 @@ fn a_record_must_be_newer_than_the_floor() {
     assert!(matches!(fresh.accept_record(&bundled, RECORD_100.bytes, RECORD_100.sig, NOW), Err(SignedError::Rollback { .. })));
     assert_eq!(fresh.accept_record(&bundled, RECORD_200.bytes, RECORD_200.sig, NOW), Ok(Accepted::Unchanged), "the bundled record again");
     assert!(fresh.record().is_none());
+
+    // The accepted record again, after the floor rose past it.
+    let mut index = SignedIndex::default();
+    index.accept_record(&trust, RECORD_100.bytes, RECORD_100.sig, NOW).expect("above floor 0");
+    assert!(matches!(index.accept_record(&bundled, RECORD_100.bytes, RECORD_100.sig, NOW), Err(SignedError::Rollback { .. })));
 }
 
 #[test]
@@ -165,11 +170,15 @@ fn a_root_signed_key_list_retires_a_ci_key() {
     assert_eq!(index.accept_record(&trust, RECORD_300.bytes, RECORD_300.sig, NOW), Ok(Accepted::Newer), "ci-b is listed");
 }
 
+fn temp_store(name: &str) -> (std::path::PathBuf, FontStore) {
+    let dir = std::env::temp_dir().join(format!("craft-font-store-signed-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    (dir.clone(), FontStore::new(dir, Caller::User))
+}
+
 #[test]
 fn the_store_saves_the_newest_and_checks_it_again_on_every_read() {
-    let dir = std::env::temp_dir().join(format!("craft-font-store-signed-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    let store = FontStore::new(dir.clone(), Caller::User);
+    let (dir, store) = temp_store("read");
     let trust = trust();
 
     assert_eq!(store.save_record(&trust, RECORD_200.bytes, RECORD_200.sig, NOW).expect("saved"), Accepted::Newer);
@@ -180,20 +189,44 @@ fn the_store_saves_the_newest_and_checks_it_again_on_every_read() {
     assert_eq!(index.record().map(|r| r.value.issued), Some(BASE + 200));
     assert!(problems.is_empty());
 
-    // A key list that leaves the saved record's signers out removes it, on disk too.
-    store.save_key_list(&trust, KEY_LIST.bytes, KEY_LIST.sig).expect("saved");
-    let (index, _) = store.signed_index(&trust);
-    assert_eq!(index.record().map(|r| r.value.issued), Some(BASE + 200), "ci-b signed it as well, so it stays");
-    store.save_record(&trust, RECORD_300.bytes, RECORD_300.sig, NOW).expect("saved");
-
-    // A saved file changed on disk is dropped with its reason, not trusted.
-    let saved = dir.join("indexes").join("index-pin.json");
-    let text = std::fs::read_to_string(&saved).expect("the saved record");
-    std::fs::write(&saved, text.replace("1766150300", "1766190000")).expect("written");
+    // A saved file changed on disk, or one that can't be read, is dropped with its reason.
+    let saved = dir.join("indexes").join("index-pin.json.saved");
+    let original = std::fs::read_to_string(&saved).expect("the saved record");
+    std::fs::write(&saved, original.replacen("1766150200", "1766190000", 1)).expect("written");
     let (index, problems) = store.signed_index(&trust);
     assert!(index.record().is_none());
     assert_eq!(problems, [SignedError::NotSigned]);
-    assert_eq!(index.floor(&trust), BASE + 150);
+    std::fs::write(&saved, "{").expect("written");
+    let (index, problems) = store.signed_index(&trust);
+    assert!(index.record().is_none());
+    assert!(matches!(problems[..], [SignedError::Unreadable(_)]), "{problems:?}");
+    std::fs::write(&saved, &original).expect("written");
+
+    // A key list that still trusts the saved record (ci-b signed it as well) keeps it.
+    store.save_key_list(&trust, KEY_LIST.bytes, KEY_LIST.sig).expect("saved");
+    assert_eq!(store.signed_index(&trust).0.record().map(|r| r.value.issued), Some(BASE + 200));
+    assert_eq!(store.save_record(&trust, RECORD_300.bytes, RECORD_300.sig, NOW).expect("saved"), Accepted::Newer);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_key_list_removes_the_record_it_retires_on_disk_also_on_a_retry() {
+    let (dir, store) = temp_store("retire");
+    let trust = trust();
+    store.save_record(&trust, RECORD_100.bytes, RECORD_100.sig, NOW).expect("ci-a is trusted");
+    let saved = dir.join("indexes").join("index-pin.json.saved");
+    let retired = std::fs::read(&saved).expect("the saved record");
+
+    assert_eq!(store.save_key_list(&trust, KEY_LIST.bytes, KEY_LIST.sig).expect("saved"), Accepted::Newer);
+    assert!(!saved.exists());
+    // As if the removal had failed: the list is saved, the retired record still there.
+    std::fs::write(&saved, &retired).expect("written");
+    assert_eq!(store.save_key_list(&trust, KEY_LIST.bytes, KEY_LIST.sig).expect("saved"), Accepted::Unchanged);
+    assert!(!saved.exists(), "the retry removes it");
+    let (index, problems) = store.signed_index(&trust);
+    assert_eq!((index.key_list().map(|k| k.value.serial), index.floor(&trust)), (Some(2), BASE + 150));
+    assert!(problems.is_empty());
 
     let _ = std::fs::remove_dir_all(dir);
 }
