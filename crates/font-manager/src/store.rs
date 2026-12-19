@@ -15,7 +15,7 @@ use std::sync::{Condvar, Mutex};
 use craft_font_catalog::Catalog;
 pub use craft_font_store::PreviewStore;
 #[cfg(not(target_arch = "wasm32"))]
-use craft_font_store::{Cancel, Client, Face, FontFile, FontStore, Network, PINNED_INDEX};
+use craft_font_store::{Cancel, Client, Face, FontFile, FontStore, Network, Trust};
 pub use craft_font_store::{Conflict, LegalText, PREVIEW_SERVICE_ENV, PreviewServiceSource, UserSource};
 
 use crate::index::{Family, Index};
@@ -362,11 +362,11 @@ impl Installer for SuiteStore {
     }
 
     fn indexes(&self) -> Result<Index, StoreError> {
-        Ok(self.store.offline_indexes())
+        Ok(self.store.current_indexes(&Trust::compiled()))
     }
 
     fn fetch_indexes(&self) -> Result<Index, StoreError> {
-        self.store.fetch_indexes(&PINNED_INDEX, &Cancel::new()).map_err(err)
+        self.store.refresh_indexes(&Trust::compiled(), &Cancel::new()).map_err(err)
     }
 
     fn user_sources(&self) -> Vec<UserSource> {

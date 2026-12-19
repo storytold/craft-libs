@@ -14,11 +14,16 @@ default = []
 bundled-index = []
 
 [dependencies]
+base64 = "0.22"
 brotli-decompressor = "5"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# The public keys of the signed index records: SubjectPublicKeyInfo PEM and DER.
+pkcs8 = { version = "0.11", default-features = false, features = ["alloc", "pem"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.10"
+# Signed index records: SLH-DSA-SHA2-128s (FIPS 205) verification.
+slh-dsa = "0.2"
 skrifa = { version = "0.47", default-features = false, features = ["std"] }
 thiserror = { workspace = true }
 wuff = { version = "0.2.9", default-features = false }
