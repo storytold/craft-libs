@@ -421,7 +421,8 @@ impl Format {
 }
 
 /// Resolve a name and file bytes to a format. Strong signatures take precedence over
-/// extension hints. Only format-specific bounded probes and extension tables live here.
+/// extension hints, and those over a PDF header that comes after other bytes. Only
+/// format-specific bounded probes and extension tables live here.
 pub fn detect(name: &str, bytes: &[u8]) -> Option<Format> {
     // Container identifiers are stronger than generic ZIP signatures and filenames. The shared
     // readers own their bounded, format-specific directory/mimetype probes.
@@ -450,12 +451,7 @@ pub fn detect(name: &str, bytes: &[u8]) -> Option<Format> {
         return Some(Format::Indd);
     }
     if let Some(found) = craft_eps::sniff(bytes) {
-        return Some(match (found.kind, found.illustrator) {
-            (_, true) => Format::Illustrator,
-            (craft_eps::Kind::Pdf, _) => Format::Pdf,
-            (craft_eps::Kind::Eps, _) => Format::Eps,
-            (craft_eps::Kind::PostScript, _) => Format::PostScript,
-        });
+        return Some(postscript_family(found));
     }
     if bytes.starts_with(b"8BPS") {
         return Some(Format::Psd);
@@ -521,7 +517,59 @@ pub fn detect(name: &str, bytes: &[u8]) -> Option<Format> {
     if dxf_ascii_prefix(head) || head.starts_with(b"AutoCAD Binary DXF\r\n\x1a\0") {
         return Some(Format::Dxf);
     }
-    None
+    // Last: a PDF header after other bytes is the weakest evidence here.
+    craft_eps::sniff(bytes.get(pdf_offset(bytes)?..)?).map(postscript_family)
+}
+
+/// The format of an EPS, PostScript or PDF file: an Illustrator file is one of these too.
+fn postscript_family(found: craft_eps::Sniffed) -> Format {
+    match (found.kind, found.illustrator) {
+        (_, true) => Format::Illustrator,
+        (craft_eps::Kind::Pdf, _) => Format::Pdf,
+        (craft_eps::Kind::Eps, _) => Format::Eps,
+        (craft_eps::Kind::PostScript, _) => Format::PostScript,
+    }
+}
+
+/// Bytes of a file's start in which [`pdf_offset`] looks for a PDF's `%PDF-` header. Readers
+/// differ in how far they look: this is the detector's limit, and that of `craft-pdf`'s `cos`
+/// reader.
+pub const PDF_HEADER_WINDOW: usize = 1024;
+
+/// Where the PDF starts in a PDF file, or in a PDF-based Illustrator file: 0, or further in when
+/// a mail or download tool wrote a byte-order mark or lines of its own before the `%PDF-`
+/// header. PDF readers open such a file, and count its offsets from the header or from the
+/// file's start.
+///
+/// A header after other bytes counts only when it starts a line: the first `%PDF-` of the file,
+/// whole within the first [`PDF_HEADER_WINDOW`] bytes, followed by a version (`1.7`), and right
+/// after a line ending or after nothing but a byte-order mark, white space and NUL bytes. That
+/// is narrower than what a PDF reader accepts once it is told the file is a PDF: text that
+/// mentions the header mid-line is not a PDF file. `None` too for a file that starts as
+/// PostScript, EPS, a ZIP or a tar, which can store a PDF first. Other signatures are not looked at:
+/// [`detect`] says what a file is, and takes one for a PDF by a late header only when nothing
+/// else, its name included, says more.
+pub fn pdf_offset(bytes: &[u8]) -> Option<usize> {
+    const HEADER: &[u8] = b"%PDF-";
+    const BOM: &[u8] = b"\xef\xbb\xbf";
+    if bytes.starts_with(HEADER) {
+        return Some(0);
+    }
+    if bytes.starts_with(b"%!") || bytes.starts_with(&craft_eps::DOS_MAGIC) {
+        return None;
+    }
+    // The first one, as `craft-pdf`'s `cos` reader takes it: a later one is not the file's header.
+    let at = bytes.get(..PDF_HEADER_WINDOW).unwrap_or(bytes).windows(HEADER.len()).position(|w| w == HEADER)?;
+    // An archive's first file can be a PDF with a line of its own before its header: a ZIP's
+    // start and a tar's `ustar` before the header mean the header is that file's.
+    if bytes.starts_with(b"PK\x03\x04") || (at >= 262 && bytes.get(257..262) == Some(b"ustar")) {
+        return None;
+    }
+    let (before, rest) = bytes.split_at_checked(at)?;
+    let version = matches!(rest.get(HEADER.len()..HEADER.len() + 3), Some([major, b'.', minor]) if major.is_ascii_digit() && minor.is_ascii_digit());
+    let starts_line =
+        matches!(before.last(), Some(b'\n' | b'\r')) || before.strip_prefix(BOM).unwrap_or(before).iter().all(|b| b.is_ascii_whitespace() || *b == 0);
+    (version && starts_line).then_some(at)
 }
 
 #[cfg(test)]

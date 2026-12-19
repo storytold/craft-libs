@@ -57,6 +57,45 @@ fn bounded_probes_prefer_signatures_and_resolve_extensions() {
     assert_eq!(super::detect("unknown", b""), None);
 }
 
+#[test]
+fn a_pdf_header_line_after_other_bytes_makes_a_pdf_when_nothing_else_says_more() {
+    let pdf: &[u8] = b"%PDF-1.7\n1 0 obj<</Type/Catalog>>endobj\n";
+    let after = |start: &[u8]| [start, pdf].concat();
+    let found = |start: &[u8]| (super::detect("", &after(start)), super::pdf_offset(&after(start)));
+    assert_eq!(found(b""), (Some(Format::Pdf), Some(0)));
+    // What mail and download tools leave before the header: PDF readers skip it.
+    assert_eq!(found(b"\xef\xbb\xbfjunk\n"), (Some(Format::Pdf), Some(8)));
+    assert_eq!(found(b"HTTP/1.1 200 OK\r\n\r\n"), (Some(Format::Pdf), Some(19)));
+    assert_eq!(found(b"\xef\xbb\xbf \0"), (Some(Format::Pdf), Some(5)));
+    assert_eq!(super::detect("", b"\n%PDF-1.7\n<</AIPrivateData1 3 0 R>>\n"), Some(Format::Illustrator));
+    assert_eq!(found(&[b' '; super::PDF_HEADER_WINDOW - 5]).1, Some(super::PDF_HEADER_WINDOW - 5));
+    assert_eq!(found(&[b' '; super::PDF_HEADER_WINDOW - 4]), (None, None), "the header is not whole within the window");
+    // Text that mentions the header mid-line, or without a version, is not a PDF.
+    assert_eq!(found(b"A PDF file starts with "), (None, None));
+    assert_eq!(super::detect("", b"find(b\"\n%PDF-\")"), None);
+    // Nor is a ZIP or tar that stores a PDF first, even one with a line before its own header.
+    assert_eq!(found(b"PK\x03\x04\x14\0\0\0\0\0\0\0\0\0\0\0\0\0\x29\0\0\0\x29\0\0\0\x05\0\0\0a.pdf\n"), (None, None));
+    let mut tar = b"a.pdf".to_vec();
+    tar.resize(512, 0);
+    tar[257..262].copy_from_slice(b"ustar");
+    tar.push(b'\n');
+    assert_eq!(found(&tar), (None, None));
+    // A PDF's own bytes where a tar keeps `ustar` do not make it a tar.
+    let mut body = b"\n%PDF-1.7\n%".to_vec();
+    body.resize(257, b' ');
+    body.extend_from_slice(b"ustar\n");
+    assert_eq!(super::pdf_offset(&body), Some(1));
+    // Another format's signature and a file name say more than a late header line.
+    assert_eq!(super::detect("", &after(b"\x89PNG\r\n\x1a\n")), Some(Format::Png));
+    assert_eq!(super::detect("", &after(b"<svg xmlns=\"http://www.w3.org/2000/svg\"><!--\n")), Some(Format::Svg));
+    assert_eq!(super::detect("notes.txt", &after(b"A PDF file starts with this line:\n")), Some(Format::PlainText));
+    // PostScript and EPS by their first bytes are not PDF files, whatever line follows.
+    assert_eq!(super::pdf_offset(&after(b"%!PS-Adobe-3.0\n")), None);
+    assert_eq!(super::pdf_offset(&after(&[&craft_eps::DOS_MAGIC[..], &[0; 26], b"%!PS-Adobe-3.0 EPSF-3.0\n"].concat())), None);
+    // A mention before the header line makes the file's first `%PDF-` something else than its header.
+    assert_eq!(found(b"X-Note: %PDF-1.4 attached\n"), (None, None));
+}
+
 #[cfg(feature = "raster-codecs")]
 #[test]
 fn heif_signature_identifies_still_images_not_other_iso_bmff_formats() {
