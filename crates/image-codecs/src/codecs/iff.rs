@@ -4,12 +4,14 @@
 //!
 //! Read: 1–8 bitplanes with a palette (or a gray ramp when there is none) with masking 0/1/2, and
 //! 24-bitplane "deep" ILBMs (8 planes each of red, green and blue, least significant bit first,
-//! no palette) with masking 0/1, both stored (0) and ByteRun1/PackBits (1) compressed. Anything
-//! else is a clear `Unsupported`/`Malformed` error, never a panic.
+//! no palette) with masking 0/1, both stored (0) and ByteRun1/PackBits (1) compressed.
+//! A DCTV control line selects composite colour reconstruction for a 2–4 plane ILBM.
 //!
 //! Write: a 24-bitplane ILBM, ByteRun1 compressed one plane row at a time, with a mask plane
 //! (masking 1) when the image has alpha. The mask plane is one bit per pixel: alpha of 128 or
 //! more is opaque.
+
+pub(crate) mod dctv;
 
 use crate::error::CodecError;
 use crate::fidelity::Plan;
@@ -181,21 +183,9 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     }
     Limits::check_plausible(total_bytes as u64, body.len(), if h.compression == 0 { 1 } else { 128 })?;
     let mut stored = crate::options::alloc_zeroed::<u8>(total_bytes)?;
-    let mut cursor = 0usize;
-    for row in stored.chunks_mut(plane_row.max(1)).take(total_rows) {
-        match h.compression {
-            0 => {
-                let src =
-                    body.get(cursor..cursor.checked_add(plane_row).ok_or_else(|| bad("BODY overflow"))?).ok_or_else(|| bad("truncated BODY data"))?;
-                let n = row.len().min(src.len());
-                row[..n].copy_from_slice(&src[..n]);
-                cursor += plane_row;
-            }
-            _ => {
-                let tail = body.get(cursor..).ok_or_else(|| bad("truncated BODY data"))?;
-                cursor += unpack_byte_run1(tail, row)?;
-            }
-        }
+    read_rows(body, h.compression, plane_row, &mut stored)?;
+    if let Some(signal) = dctv::Signal::recognize(&h, cmap, &stored) {
+        return signal.decode(b, &h, limits);
     }
 
     let mut out = Vec::new();
@@ -207,7 +197,7 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
             let index = if h.chunky {
                 usize::from(*stored.get(y * plane_row + x).ok_or_else(|| bad("PBM pixel outside BODY"))?)
             } else {
-                (0..planes).filter(|&p| bit_at(&stored, (y * rows_planes + p) * plane_row, x)).fold(0usize, |acc, p| acc | (1 << p))
+                planar_index(&stored, y * rows_planes * plane_row, plane_row, planes, x)
             };
             let c = if h.planes == DEEP_PLANES { [index as u8, (index >> 8) as u8, (index >> 16) as u8] } else { palette(index) };
             out.extend_from_slice(&c);
@@ -219,6 +209,23 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
         }
     }
     Image::from_u8(h.width, h.height, layout, out)
+}
+
+/// Read whole plane rows, also used to recognize a DCTV control line without decoding the picture.
+fn read_rows(mut body: &[u8], compression: u8, plane_row: usize, out: &mut [u8]) -> Result<(), CodecError> {
+    if compression == 0 {
+        out.copy_from_slice(body.get(..out.len()).ok_or_else(|| bad("truncated BODY data"))?);
+    } else {
+        for row in out.chunks_exact_mut(plane_row) {
+            let used = unpack_byte_run1(body, row)?;
+            body = body.get(used..).ok_or_else(|| bad("truncated BODY data"))?;
+        }
+    }
+    Ok(())
+}
+
+fn planar_index(stored: &[u8], base: usize, plane_row: usize, planes: usize, x: usize) -> usize {
+    (0..planes).filter(|&p| bit_at(stored, base + p * plane_row, x)).fold(0usize, |acc, p| acc | (1 << p))
 }
 
 /// The bit for pixel `x` of a stored plane row at `base` (bits run MSB-first).
@@ -327,6 +334,8 @@ pub(crate) fn encode(src: &Image, plan: Plan) -> Result<Vec<u8>, CodecError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod dctv_tests;
 
     /// A `FORM ILBM` with a `BMHD`, `CMAP` and `BODY`. `planes` plane rows per row,
     /// `compression` 0 (stored) or 1 (ByteRun1), MSB-first.
