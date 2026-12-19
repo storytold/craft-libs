@@ -369,8 +369,20 @@ impl Prepared<'_> {
         self.params.method == Method::Overlapping && self.params.fills && !self.params.strokes
     }
 
-    /// The pixel count of the largest layer's box (at least 1).
+    /// The largest mask allocation in pixels (at least 1).
     fn largest(&self) -> usize {
+        // An overlapping layer's mask spans its own pixels and those of every
+        // retained layer above it. The bottom layer's extent bounds all the
+        // others, including the masks restricted to an area in a stacked trace.
+        if self.params.method == Method::Overlapping {
+            let mut extent: Option<PixelBox> = None;
+            for (&b, &excluded) in self.boxes.iter().zip(&self.left_out) {
+                if !excluded && let Some(b) = b {
+                    extent = Some(extent.map_or(b, |e| (e.0.min(b.0), e.1.min(b.1), e.2.max(b.2), e.3.max(b.3))));
+                }
+            }
+            return extent.map_or(1, |b| (b.2 - b.0) * (b.3 - b.1)).max(1);
+        }
         self.boxes.iter().flatten().map(|b| (b.2 - b.0) * (b.3 - b.1)).max().unwrap_or(1).max(1)
     }
 
