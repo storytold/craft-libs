@@ -282,6 +282,14 @@ impl<T: 'static> Pending<T> {
 /// macOS and Linux, a helper process per job on Windows, the browser's print dialog on wasm.
 struct SystemBackend;
 
+/// Checks the job's finishing, then hands its pages to the browser with `print`. The browser's
+/// dialog takes no finishing, but a job no printer could be asked for is refused as elsewhere.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn print_in_browser(job: &Job, print: impl FnOnce() -> Result<(), String>) -> Result<String, crate::Error> {
+    job.finishing.check()?;
+    print().map(|()| String::new()).map_err(crate::Error::Spool)
+}
+
 impl SpoolBackend for SystemBackend {
     fn printers(&self) -> Option<Vec<crate::Printer>> {
         #[cfg(not(target_arch = "wasm32"))]
@@ -306,10 +314,7 @@ impl SpoolBackend for SystemBackend {
             Pending {
                 // The browser's dialog takes the job at once; there is nothing left to cancel.
                 cancel: Box::new(|| false),
-                run: Box::new(move || {
-                    let _ = job;
-                    crate::browser::print_pdf(&pdf).map(|()| String::new()).map_err(crate::Error::Spool)
-                }),
+                run: Box::new(move || print_in_browser(&job, || crate::browser::print_pdf(&pdf))),
                 waits_after_cancel: false,
             }
         }

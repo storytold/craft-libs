@@ -15,7 +15,7 @@ use craft_host::ManualJobs;
 use craft_ui::testing::trial;
 
 use crate::spool::isolated::{self, CANCELLED, Request, Submission};
-use crate::spool::{Pending, Spool, SpoolBackend};
+use crate::spool::{Pending, Spool, SpoolBackend, print_in_browser};
 use crate::submission::{Failure, JobId, NativeStatus, Receipt};
 use crate::{DriverSettings, Duplex, Job, Scaling};
 
@@ -557,10 +557,34 @@ fn job_options_survive_the_process_boundary() {
         scaling: Scaling::ShrinkToFit,
         title: "A document".into(),
         options: vec![("media".into(), "iso_a4_210x297mm".into())],
+        finishing: crate::Finishing {
+            staple: Some(crate::Staple::DualTop),
+            punch: Some(crate::Punch { edge: crate::Edge::Right, holes: Some(3) }),
+            output_bin: Some("Stacker_1".into()),
+        },
         driver_settings: Some(DriverSettings::new("Office λ", dev_mode)),
         windows_route: crate::WindowsRoute::GdiRaster,
     };
     assert_eq!(across(&expected), Ok(expected));
+    use crate::{Edge, Staple};
+    let staples = [
+        Staple::TopLeft,
+        Staple::TopRight,
+        Staple::BottomLeft,
+        Staple::BottomRight,
+        Staple::DualLeft,
+        Staple::DualRight,
+        Staple::DualTop,
+        Staple::DualBottom,
+        Staple::Saddle,
+    ];
+    for staple in staples.map(Some).into_iter().chain([None]) {
+        for punch in [Edge::Left, Edge::Top, Edge::Right, Edge::Bottom].map(|edge| Some(crate::Punch { edge, holes: None })).into_iter().chain([None])
+        {
+            let job = Job { finishing: crate::Finishing { staple, punch, output_bin: None }, ..job() };
+            assert_eq!(across(&job), Ok(job.clone()), "{staple:?} {punch:?}");
+        }
+    }
     for duplex in [None, Some(Duplex::Off), Some(Duplex::LongEdge), Some(Duplex::ShortEdge)] {
         for scaling in [Scaling::Exact, Scaling::ShrinkToFit] {
             let job = Job { duplex, scaling, ..job() };
@@ -573,4 +597,25 @@ fn job_options_survive_the_process_boundary() {
         let request: Request = serde_json::from_value(wire).unwrap();
         assert!(request.job().is_err(), "{hex:?}");
     }
+}
+
+/// The browser's print dialog never opens for a job whose finishing no printer could be asked for.
+#[trial]
+fn the_browser_dialog_stays_closed_for_finishing_that_cannot_be_asked_for() {
+    let opened = std::cell::Cell::new(false);
+    let print = |finishing| {
+        opened.set(false);
+        let result = print_in_browser(&Job { finishing, ..Job::default() }, || {
+            opened.set(true);
+            Ok(())
+        });
+        (result.is_ok(), opened.get())
+    };
+    let holes = |holes| crate::Finishing { punch: Some(crate::Punch { edge: crate::Edge::Left, holes: Some(holes) }), ..Default::default() };
+    let bin = |name: &str| crate::Finishing { output_bin: Some(name.into()), ..Default::default() };
+    assert_eq!(print(holes(5)), (false, false));
+    assert_eq!(print(bin("tray 1")), (false, false));
+    assert_eq!(print(holes(2)), (true, true));
+    assert_eq!(print(bin("tray-1")), (true, true));
+    assert_eq!(print(crate::Finishing::default()), (true, true));
 }
