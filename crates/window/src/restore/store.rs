@@ -190,6 +190,11 @@ impl Store {
         self.windows.keys().map(String::as_str)
     }
 
+    /// Counts the changes made to the store; a different value means a different content to write.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Whether something changed since the last successful write.
     pub fn is_dirty(&self) -> bool {
         self.generation != self.saved
