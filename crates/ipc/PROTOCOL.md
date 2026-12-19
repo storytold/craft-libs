@@ -134,9 +134,11 @@ did not survive the hand-off.
 |---|---|---|
 | `otio-json` | `data`: OTIO JSON string | Video: a nested sequence (above). |
 | `image-doc` | `asset`: moniker (section 9), `path`: absolute path of the producer document or image file | Stills, vectors and other single images. `result_path` is the last-known flattened image. `place`, `source` and `format` in the reply stay as above. `rate_num`, `rate_den` and `duration_ticks` are absent from `format` in the reply. |
+| `spreadsheet-doc` | `path`: absolute path of the workbook file, optional `asset`: moniker (section 9), optional `sheet` and `range`: non-empty selector strings | Spreadsheets and linked tables (such as `.xlsx`, `.xls`, `.ods`, `.csv`, or an extracted temporary workbook). `asset` is optional so standalone workbooks without a producer document UUID can open. `sheet` and `range` are opaque to `craft-ipc` and validated by the receiving app. |
 
 An unknown `format` gets `payload_invalid`. A new `format` value is additive and needs no protocol
-bump. The server checks the shape of `payload` with `craft_ipc::payload::OpenPayload` before it
+bump (see section 8 for mixed-version rollout). The server checks the shape of `payload` with
+`craft_ipc::payload::OpenPayload` before it
 forwards `link.open` to the app. A missing `payload`, a `payload` that is not an object, a missing or
 unknown `format`, a missing field, a relative `path` or a bad `asset` moniker gets `payload_invalid`
 and the app never sees the request. `params` that is not an object stays `bad_params`. The server
@@ -187,7 +189,7 @@ or the asset has no result file yet), `bad_params` (not a moniker), `io_error`.
 
 ### `asset.describe` (producer or hub)
 `{"asset":"craft://..."}` -> `{"asset","name","kind","epoch","w","h","hash","thumb_path","modified_ms"}`.
-`kind` is `still`, `vector`, `sequence` or `comp`. `w`, `h`, `hash` and `thumb_path` are `null` when
+`kind` is `still`, `vector`, `sequence`, `comp`, `workbook`, `sheet` or `table`. `w`, `h`, `hash` and `thumb_path` are `null` when
 unknown. `thumb_path` is an absolute path of a PNG, at most 512 px on the long side, that the
 producer keeps in a per-document sidecar. A hub browses assets with this call and never opens the
 document. Errors as `link.resolve`.
@@ -241,6 +243,18 @@ Existing methods keep their current string `error` field.
 - `protocol` is an integer. A server serves any client version in `[min, max]`. New methods and new
   optional fields do not bump the version. Removing or changing the meaning of a field does.
 - Method names are never reused with a different meaning.
+- **Mixed-version rollout for new payload formats and asset kinds** (such as `spreadsheet-doc` and
+  `AssetKind` values `workbook`, `sheet`, `table`): an updated reader still accepts all older
+  payloads and `LinkRecord` values, so receivers can upgrade first with no wire-format break (at
+  the Rust source level, `craft_ipc::payload::OpenPayload` and `craft_ipc::record::AssetKind` are
+  closed enums, so callers with exhaustive `match` arms without a wildcard `_ =>` must add arms for
+  the new variants when bumping `craft-ipc`). An older consumer running an earlier `craft-ipc` will
+  reject `link.open` with `payload_invalid` for `spreadsheet-doc` and will fail to deserialize a
+  `LinkRecord` whose closed `asset.kind` enum (`schemas/link-record.schema.json` /
+  `craft_ipc::record::AssetKind`) contains `workbook`, `sheet` or `table`. Before any producer
+  starts emitting these values, upgrade receiving apps first, or guard emission in the first app
+  adoption PR with a supported-receiver check (for example via `link.hello` `caps` / `app_version`
+  or the target's instance record `caps`) or a fallback to an existing format / `AssetKind`.
 
 ## 9. Asset identity: the moniker
 
@@ -254,7 +268,7 @@ craft://<app>/<doc>/<kind>/<id>
 |---|---|
 | `app` | Same pattern as the instance record `app`: `^[a-z][a-z0-9-]{1,31}$`. The app that owns the document. |
 | `doc` | The document id, a UUID in 8-4-4-4-12 hex form. Parsers accept either hex case and keep the text as written. |
-| `kind` | `^[a-z][a-z0-9-]{0,31}$`. Known values: `comp`, `image`, `vector`, `sequence`, `layer`. An unknown value is valid and is kept. |
+| `kind` | `^[a-z][a-z0-9-]{0,31}$`. Known values: `comp`, `image`, `vector`, `sequence`, `layer`, `workbook`, `sheet`, `table`. An unknown value is valid and is kept. |
 | `id` | Non-empty, at most 512 bytes after decoding, valid UTF-8. Characters other than `A-Z a-z 0-9 - . _ ~` are percent-encoded as `%XX` (uppercase hex) by the formatter. The parser accepts either hex case. A raw `/`, `?`, `#` or `%` not followed by two hex digits is invalid. |
 
 The `asset.moniker` pattern in `schemas/link-record.schema.json` states the same `id` rules, so a

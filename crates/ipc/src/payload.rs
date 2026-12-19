@@ -20,6 +20,9 @@ pub enum OpenPayload {
     OtioJson { data: String },
     /// A still or vector: the producer document path and the asset moniker.
     ImageDoc { path: String, asset: Moniker },
+    /// A spreadsheet workbook or range: absolute workbook path, optional durable moniker,
+    /// and optional sheet/range selectors interpreted by the receiving app.
+    SpreadsheetDoc { path: String, asset: Option<Moniker>, sheet: Option<String>, range: Option<String> },
 }
 
 impl OpenPayload {
@@ -43,6 +46,16 @@ impl OpenPayload {
                 check_peer_path(&path, "payload.path")?;
                 let asset = Moniker::parse(&text_field(obj, "asset")?).map_err(|err| LinkError::PayloadInvalid(format!("payload.asset: {err}")))?;
                 Ok(Self::ImageDoc { path, asset })
+            }
+            "spreadsheet-doc" => {
+                let path = text_field(obj, "path")?;
+                check_peer_path(&path, "payload.path")?;
+                let asset = optional_text_field(obj, "asset")?
+                    .map(|raw| Moniker::parse(&raw).map_err(|err| LinkError::PayloadInvalid(format!("payload.asset: {err}"))))
+                    .transpose()?;
+                let sheet = optional_text_field(obj, "sheet")?;
+                let range = optional_text_field(obj, "range")?;
+                Ok(Self::SpreadsheetDoc { path, asset, sheet, range })
             }
             other => Err(LinkError::PayloadInvalid(format!("payload.format {other:?} is not supported"))),
         }
@@ -195,6 +208,14 @@ fn text_field(obj: &serde_json::Map<String, Value>, key: &str) -> Result<String,
     }
 }
 
+fn optional_text_field(obj: &serde_json::Map<String, Value>, key: &str) -> Result<Option<String>, LinkError> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) if !text.is_empty() => Ok(Some(text.clone())),
+        _ => Err(LinkError::PayloadInvalid(format!("payload.{key} must be a non-empty string"))),
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -275,6 +296,41 @@ mod tests {
         assert_eq!(asset.to_string(), ASSET);
     }
 
+    #[test]
+    fn parses_spreadsheet_doc() {
+        let expected = absolute("/tmp/schedule.xlsx");
+        let sheet_asset = "craft://gridcraft/550e8400-e29b-41d4-a716-446655440000/workbook/main";
+        let got = OpenPayload::from_value(&json!({
+            "format": "spreadsheet-doc",
+            "path": expected,
+            "asset": sheet_asset,
+            "sheet": "BOM",
+            "range": "A1:F20"
+        }))
+        .unwrap();
+        let OpenPayload::SpreadsheetDoc { path, asset, sheet, range } = got else {
+            panic!("wrong variant");
+        };
+        assert_eq!(path, expected);
+        assert_eq!(asset.as_ref().map(ToString::to_string).as_deref(), Some(sheet_asset));
+        assert_eq!(sheet.as_deref(), Some("BOM"));
+        assert_eq!(range.as_deref(), Some("A1:F20"));
+
+        // Standalone workbooks and extracted embedded tables may omit optional fields or pass null.
+        let minimal = OpenPayload::from_value(&json!({"format": "spreadsheet-doc", "path": expected})).unwrap();
+        assert_eq!(minimal, OpenPayload::SpreadsheetDoc { path: expected.clone(), asset: None, sheet: None, range: None });
+
+        let nulls = OpenPayload::from_value(&json!({
+            "format": "spreadsheet-doc",
+            "path": expected,
+            "asset": null,
+            "sheet": null,
+            "range": null
+        }))
+        .unwrap();
+        assert_eq!(nulls, minimal);
+    }
+
     fn payload_with(url: &str) -> Value {
         json!({"format": "otio-json", "data": otio_with(url)})
     }
@@ -293,6 +349,10 @@ mod tests {
         }
         let err = OpenPayload::from_value(&json!({"format": "image-doc", "path": absolute("/tmp/../etc/x.png"), "asset": ASSET})).unwrap_err();
         assert!(matches!(err, LinkError::PayloadInvalid(_)), "{err:?}");
+        for bad in [absolute("/tmp/../etc/book.xlsx"), absolute("/tmp/a\u{0}b.xlsx")] {
+            let err = OpenPayload::from_value(&json!({"format": "spreadsheet-doc", "path": bad})).unwrap_err();
+            assert!(matches!(err, LinkError::PayloadInvalid(_)), "{bad:?}: {err:?}");
+        }
         // A relative target is the app's business, `..` or not.
         assert!(OpenPayload::from_value(&payload_with("clips/../a.mov")).is_ok());
     }
@@ -391,6 +451,15 @@ mod tests {
             json!({"format": "image-doc", "path": "rel.png", "asset": ASSET}),
             json!({"format": "image-doc", "path": "/a.png", "asset": "craft://bad"}),
             json!({"format": "image-doc", "asset": ASSET}),
+            json!({"format": "spreadsheet-doc"}),
+            json!({"format": "spreadsheet-doc", "path": "rel.xlsx"}),
+            json!({"format": "spreadsheet-doc", "path": absolute("/tmp/book.xlsx"), "asset": "craft://bad"}),
+            json!({"format": "spreadsheet-doc", "path": absolute("/tmp/book.xlsx"), "asset": ""}),
+            json!({"format": "spreadsheet-doc", "path": absolute("/tmp/book.xlsx"), "asset": 42}),
+            json!({"format": "spreadsheet-doc", "path": absolute("/tmp/book.xlsx"), "sheet": ""}),
+            json!({"format": "spreadsheet-doc", "path": absolute("/tmp/book.xlsx"), "sheet": 1}),
+            json!({"format": "spreadsheet-doc", "path": absolute("/tmp/book.xlsx"), "range": ""}),
+            json!({"format": "spreadsheet-doc", "path": absolute("/tmp/book.xlsx"), "range": ["A1"]}),
             json!({"format": "svg", "data": "x"}),
         ] {
             let err = OpenPayload::from_value(&bad).unwrap_err();
