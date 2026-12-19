@@ -2,8 +2,8 @@
 //! body and the properties dialog's list of tabs.
 
 use crate::contract::{
-    ActivateOn, Bind, CollectionEvent, Gap, Pad, Props as _, RowHeight, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
-    Sizing, reset_scroll,
+    ActivateOn, Bind, BodyCx, CollectionEvent, Gap, Pad, Props as _, RowHeight, Scroll, SelectMode, Show as _, ShowCollection as _,
+    ShowContainer as _, Sizing, reset_scroll,
 };
 use crate::display::Divider;
 use crate::layout_components::{Row, Stack};
@@ -77,62 +77,21 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'a, K> {
     /// Shows the list with a row per section from `row` and `body` beside it; the section picked this pass.
     // PLAN: ty.X70 gives `body: impl FnOnce`; a container runs its body again for a measuring pass, so `body` and
     // `foot` are `FnMut`.
-    pub fn show(self, ui: &mut Ui, mut row: impl FnMut(&K) -> ListRow<'static>, mut body: impl FnMut(&mut Ui)) -> Option<K> {
-        let SectionList { label, source, shown, id, body_label, mut foot, framed } = self;
+    pub fn show(mut self, ui: &mut Ui, mut row: impl FnMut(&K) -> ListRow<'static>, mut body: impl FnMut(&mut Ui)) -> Option<K> {
+        let mut foot = self.foot.take();
         let mut picked = None;
         // A framed list stands apart from the body; an unframed one has the divider between them.
         let mut columns = Row::new().fill();
-        if framed {
+        if self.framed {
             columns = columns.gap(Gap::Section);
         }
         columns.show(ui, |ui, cx| {
-            let body_id = cx.key("body");
-            // A change of the shown section resets the body's scroll before the body is laid out. The last key is kept
-            // for the session, as the scroll position is, so hiding and showing the same section does not reset it.
-            // It is recorded before the reset, so reruns of this frame see the new key. A measuring run, in which
-            // `reset_scroll` does nothing, leaves it alone. The same change reveals the shown section's row when the
-            // list owns its scroll. Inside a vertically scrolling body, the list takes its rows' height and a reveal
-            // would scroll the enclosing body.
-            let mut changed = false;
-            if !ui.is_sizing_pass() && !measure::active(ui.ctx()) {
-                changed = with_session(ui.ctx(), cx.key("shown"), |last: &mut Option<K>| {
-                    if last.as_ref() == Some(&shown) {
-                        return false;
-                    }
-                    *last = Some(shown.clone());
-                    true
-                });
-                if changed {
-                    reset_scroll(ui.ctx(), body_id);
-                }
-            }
             let mut list = |ui: &mut Ui| {
-                // A list of sections to go to, as a tree's rows, takes the tree row height (`size.row.tree`, which
-                // follows `size.row.item` unless the app sets it).
-                let mut sections = List::<K>::new(label.clone())
-                    .row_height(RowHeight::Tree)
-                    .select(SelectMode::Single)
-                    .activate(ActivateOn::Click)
-                    .allow_empty(false)
-                    .header(false)
-                    .sizing(Sizing::Content)
-                    .selection(Bind::given(Selection::single(shown.clone())));
-                if let Some(id) = id {
-                    sections = sections.id(id);
-                }
-                if changed && !Env::of(ui).in_vertical_scroll() {
-                    sections = sections.reveal(shown.clone());
-                }
-                let listed = sections.show_items(ui, source, &mut |key, _| row(key));
-                for event in listed.events {
-                    if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
-                        && let Some(key) = keys.into_iter().last()
-                    {
-                        picked = Some(key);
-                    }
+                if let Some(key) = self.show_rows(ui, cx, Sizing::Content, &mut row) {
+                    picked = Some(key);
                 }
             };
-            if framed {
+            if self.framed {
                 Stack::new().surface(SurfaceKind::Frame).pad(Pad::Tight).sizing(Sizing::FillHeight).show(ui, |ui, _| {
                     list(ui);
                     if let Some(foot) = foot.as_mut() {
@@ -151,12 +110,69 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> SectionList<'a, K> {
                 }
                 Divider::vertical().show(ui);
             }
-            let mut shown_body = Stack::new().id(body_id).fill().scroll(Scroll::vertical());
-            if let Some(label) = &body_label {
-                shown_body = shown_body.label(label.clone());
-            }
-            shown_body.show(ui, |ui, _| body(ui));
+
+            section_body(cx, self.body_label.clone()).show(ui, |ui, _| body(ui));
         });
         picked
+    }
+
+    /// Draw the list inside the caller's column, after any search field has filtered its source.
+    /// Both halves use the enclosing row's context so a section change resets the corresponding body.
+    pub(crate) fn show_rows(&self, ui: &mut Ui, cx: &BodyCx<'_>, sizing: Sizing, mut row: impl FnMut(&K) -> ListRow<'static>) -> Option<K> {
+        let mut picked = None;
+        let body_id = cx.key("body");
+        // A change of the shown section resets the body's scroll before the body is laid out. The last key is kept
+        // for the session, as the scroll position is, so hiding and showing the same section does not reset it.
+        // It is recorded before the reset, so reruns of this frame see the new key. A measuring run, in which
+        // `reset_scroll` does nothing, leaves it alone. The same change reveals the shown section's row when the
+        // list owns its scroll. Inside a vertically scrolling body, the list takes its rows' height and a reveal
+        // would scroll the enclosing body.
+        let mut changed = false;
+        if !ui.is_sizing_pass() && !measure::active(ui.ctx()) {
+            changed = with_session(ui.ctx(), cx.key("shown"), |last: &mut Option<K>| {
+                if last.as_ref() == Some(&self.shown) {
+                    return false;
+                }
+                *last = Some(self.shown.clone());
+                true
+            });
+            if changed {
+                reset_scroll(ui.ctx(), body_id);
+            }
+        }
+        // A list of sections to go to, as a tree's rows, takes the tree row height (`size.row.tree`, which
+        // follows `size.row.item` unless the app sets it).
+        let mut sections = List::<K>::new(self.label.clone())
+            .row_height(RowHeight::Tree)
+            .select(SelectMode::Single)
+            .activate(ActivateOn::Click)
+            .allow_empty(false)
+            .header(false)
+            .sizing(sizing)
+            .selection(Bind::given(Selection::single(self.shown.clone())));
+        if let Some(id) = self.id {
+            sections = sections.id(id);
+        }
+        if changed && !Env::of(ui).in_vertical_scroll() {
+            sections = sections.reveal(self.shown.clone());
+        }
+        let listed = sections.show_items(ui, self.source, &mut |key, _| row(key));
+        for event in listed.events {
+            if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
+                && let Some(key) = keys.into_iter().last()
+            {
+                picked = Some(key);
+            }
+        }
+        picked
+    }
+}
+
+/// The area that scrolls independently of the navigation list, keyed to its selection.
+pub(crate) fn section_body(cx: &BodyCx<'_>, label: Option<Label>) -> Stack<'static> {
+    let body = Stack::new().id(cx.key("body")).fill().scroll(Scroll::vertical());
+    match label {
+        Some(label) => body.label(label),
+        None => body,
     }
 }
