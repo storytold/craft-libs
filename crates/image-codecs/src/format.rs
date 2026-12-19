@@ -41,7 +41,7 @@ pub enum Format {
     Cineon,
     /// DICOM single-frame images (uncompressed): read-only.
     Dicom,
-    /// Amiga IFF/ILBM (`FORM ... ILBM`): planar bitplanes with a palette or 24-bit RGB.
+    /// Amiga IFF bitmaps. Reads ILBM, chunky PBM and contiguous indexed ACBM. Writes ILBM.
     Iff,
     /// JPEG 2000 (JP2 container or raw J2K codestream): read-only; see [`ASYMMETRIC_EXCEPTIONS`].
     Jp2,
@@ -642,9 +642,9 @@ pub(crate) fn is_cineon(b: &[u8]) -> bool {
     b.get(..4) == Some(&[0x80, 0x2A, 0x5F, 0xD7])
 }
 
-/// `FORM` + a bitmap type (`ILBM` interleaved, `PBM ` chunky) at offset 8.
+/// `FORM` + a bitmap type (`ILBM` interleaved, `ACBM` contiguous, `PBM ` chunky) at offset 8.
 pub(crate) fn looks_like_iff(b: &[u8]) -> bool {
-    b.get(0..4) == Some(b"FORM") && matches!(b.get(8..12), Some(b"ILBM" | b"PBM "))
+    b.get(0..4) == Some(b"FORM") && matches!(b.get(8..12), Some(b"ILBM" | b"ACBM" | b"PBM "))
 }
 
 /// The major brand and complete compatible brands in a leading ISO-BMFF `ftyp` box.

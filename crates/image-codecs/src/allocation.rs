@@ -13,6 +13,8 @@ pub fn probe_allocation_size(bytes: &[u8]) -> Result<(u32, u32), CodecError> {
         Format::Jpeg => jpeg_bounds(bytes)?,
         Format::Gif => gif_bounds(bytes)?,
         Format::WebP => webp_bounds(bytes)?,
+        #[cfg(feature = "iff")]
+        Format::Iff if bytes.get(8..12) == Some(b"ACBM") => crate::codecs::iff::acbm_dimensions(bytes)?,
         _ => {
             if let Some(info) = crate::inspect_raster(bytes)? {
                 (info.width, info.height)

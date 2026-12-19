@@ -57,7 +57,7 @@ craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "<
 | DPX | yes | yes | U8, U16 (10/12-bit code values read and written exactly through U16) | Gray, RGB, RGBA | yes | no | no | no | no | DPX header fields only (creator, project, copyright, creation time, transfer, colorimetric, frame position, frame rate, time code) | no | built in |
 | Cineon | yes | yes | U16 (10-bit code values read and written exactly through U16) | Gray, RGB | no | no | no | no | no | no | no | built in |
 | DICOM | yes | **no** | U8, U16 | Gray, RGB | no | no | no | no | no | no | n/a | built in |
-| Amiga IFF (ILBM/PBM) | yes | yes (24-bit ILBM) | U8 | RGB, RGBA | yes (1-bit mask plane on write) | no | no | no | no | no | no | built in |
+| Amiga IFF (ILBM/PBM/ACBM) | yes | yes (24-bit ILBM) | U8 | RGB, RGBA | yes (1-bit mask plane on write) | no | no | no | no | no | no | built in |
 | JPEG 2000 (`.jp2`, `.j2k`) | with feature `jp2` (default) | **no** | U8 | Gray, GrayA, RGB, RGBA, CMYK | yes | yes | no | no | no | no | no | `hayro-jpeg2000` |
 | Sun Raster (`.ras`) | with feature `sunraster` (incl. RLE and colour maps) | with feature `sunraster` (uncompressed) | U8 | Gray, RGB, RGBA | yes | no | no | no | no | no | no | `sunraster` (off by default) |
 | SGI (`.sgi`, `.rgb`, `.bw`) | with feature `sgi` | with feature `sgi` (RLE) | U8, U16 | Gray, Gray+A, RGB, RGBA | yes | no | no | no | no | no | no | `sgi` (off by default) |
@@ -221,6 +221,12 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   24-bitplane RGB ("deep" ILBM: 8 planes each of red, green and blue, least significant bit
   first, no palette). HAM/EHB viewport modes, PBM mask planes, a transparent color in a
   24-bitplane file, other bit depths and compressions return `CodecError::Unsupported`.
+  The reader can recover a screen saved on an Amiga disk by a BASIC program.
+  An ACBM picture groups all rows of each bitplane together in an ABIT
+  block. Combining these layers of bits gives the color number for each
+  pixel, including any transparent color. Reading covers uncompressed
+  indexed pictures with 1–8 planes, without a separate mask, custom
+  mapping or scanline palettes. The writer produces ILBM only.
   Writing produces a 24-bitplane ILBM, ByteRun1 compressed one plane row at a time, at most
   65535 × 65535 pixels. An image with alpha gets a mask plane (masking 1): alpha of 128 or more
   is opaque, and `AlphaBinarized` is raised when any pixel is not fully opaque. Gray is

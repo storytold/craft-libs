@@ -140,9 +140,62 @@ fn unpack_byte_run1(src: &[u8], out: &mut [u8]) -> Result<usize, CodecError> {
     Ok(i)
 }
 
+/// ACBM has one stored raster. Read its bounds without allocating planes or
+/// applying the decoder's limits before the caller can check its own budget.
+pub(crate) fn acbm_dimensions(b: &[u8]) -> Result<(u32, u32), CodecError> {
+    let h = parse_header(b, false)?;
+    Ok((h.width, h.height))
+}
+
+/// Carolyn Scheppner, [ACBM](https://wiki.amigaos.net/wiki/ACBM_IFF_Amiga_Continuous_Bitmap)
+/// (1986). Reuse the ILBM header, palette and bit reader. ABIT stores whole planes.
+fn acbm_planes<'a>(b: &'a [u8], h: &Header) -> Result<&'a [u8], CodecError> {
+    if h.compression != 0 || h.planes > 8 || h.masking == 1 {
+        return Err(unsupported("ACBM requires stored indexed planes without a mask plane"));
+    }
+    if h.masking == 2 && h.transparent >= 1 << h.planes {
+        return Err(bad("ACBM transparent index exceeds plane depth"));
+    }
+    let (mut header, mut palette, mut mode) = (false, false, false);
+    let mut planes = None;
+    let mut end = 12;
+    for chunk in chunks(b) {
+        end += 8 + chunk.data.len() + (chunk.data.len() & 1);
+        let seen = match &chunk.id {
+            b"BMHD" => &mut header,
+            b"CMAP" => &mut palette,
+            b"CAMG" => {
+                if chunk.data.len() != 4 || be32(chunk.data, 0).is_none_or(|m| m & 0x400 != 0) {
+                    return Err(unsupported("invalid or dual-playfield ACBM viewport"));
+                }
+                &mut mode
+            }
+            b"ABIT" => {
+                if planes.replace(chunk.data).is_some() {
+                    return Err(bad("multiple ABIT chunks"));
+                }
+                continue;
+            }
+            b"BODY" => return Err(bad("ACBM requires ABIT instead of BODY")),
+            b"PCHG" | b"CTBL" | b"SHAM" | b"DYCP" | b"BEAM" | b"DEST" | b"CLUT" | b"DCOL" | b"XBMI" => {
+                return Err(unsupported("custom ACBM mapping"));
+            }
+            _ => continue,
+        };
+        if planes.is_some() || *seen {
+            return Err(bad("duplicate or late ACBM property"));
+        }
+        *seen = true;
+    }
+    if end != b.len() || be32(b, 4).map(|n| n as usize) != Some(end - 8) {
+        return Err(bad("inconsistent ACBM length"));
+    }
+    planes.ok_or_else(|| bad("missing ABIT chunk"))
+}
+
 pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     if !looks_like_iff(b) {
-        return Err(bad("not an IFF/ILBM file (no FORM ... ILBM)"));
+        return Err(bad("expected FORM ILBM, PBM or ACBM"));
     }
     let h = parse_header(b, b.get(8..12) == Some(b"PBM "))?;
     if let Some(camg) = chunks(b).find(|c| &c.id == b"CAMG") {
@@ -166,7 +219,9 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
         }
     };
 
-    let body = chunks(b).find(|c| &c.id == b"BODY").map(|c| c.data).ok_or_else(|| bad("no BODY chunk"))?;
+    let contiguous = b.get(8..12) == Some(b"ACBM");
+    let body =
+        if contiguous { acbm_planes(b, &h)? } else { chunks(b).find(|c| &c.id == b"BODY").map(|c| c.data).ok_or_else(|| bad("no BODY chunk"))? };
     let (w, hh) = (h.width as usize, h.height as usize);
     // Each plane row is stored as a whole number of 16-bit words.
     let plane_row = if h.chunky { w.div_ceil(2) * 2 } else { w.div_ceil(16) * 2 };
@@ -178,6 +233,9 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     let total_bytes = total_rows.checked_mul(plane_row).ok_or_else(|| CodecError::LimitExceeded("bitmap too large".into()))?;
     if total_bytes as u64 > limits.max_alloc {
         return Err(CodecError::LimitExceeded("bitmap storage exceeds max_alloc".into()));
+    }
+    if contiguous && total_bytes != body.len() {
+        return Err(bad("ABIT size does not match the contiguous bitplanes"));
     }
     Limits::check_plausible(total_bytes as u64, body.len(), if h.compression == 0 { 1 } else { 128 })?;
     let mut stored = crate::options::alloc_zeroed::<u8>(total_bytes)?;
@@ -203,11 +261,15 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
         .map_err(|_| CodecError::LimitExceeded("cannot allocate the image".into()))?;
     let planes = usize::from(h.planes);
     for y in 0..hh {
+        let offset = |p: usize| {
+            let row = if contiguous { p * hh + y } else { y * rows_planes + p };
+            row * plane_row
+        };
         for x in 0..w {
             let index = if h.chunky {
                 usize::from(*stored.get(y * plane_row + x).ok_or_else(|| bad("PBM pixel outside BODY"))?)
             } else {
-                (0..planes).filter(|&p| bit_at(&stored, (y * rows_planes + p) * plane_row, x)).fold(0usize, |acc, p| acc | (1 << p))
+                (0..planes).filter(|&p| bit_at(&stored, offset(p), x)).fold(0usize, |acc, p| acc | (1 << p))
             };
             let c = if h.planes == DEEP_PLANES { [index as u8, (index >> 8) as u8, (index >> 16) as u8] } else { palette(index) };
             out.extend_from_slice(&c);
@@ -366,6 +428,93 @@ mod tests {
         let size = (b.len() - 8) as u32;
         b[4..8].copy_from_slice(&size.to_be_bytes());
         b
+    }
+
+    fn contiguous_image(bytes: &[u8]) -> Vec<u8> {
+        let mut image = ilbm(2, 2, 2, &[[0, 0, 0], [255, 0, 0], [255, 0, 0], [0, 0, 255]], 0, bytes);
+        image[8..12].copy_from_slice(b"ACBM");
+        let at = image.windows(4).position(|tag| tag == b"BODY").unwrap();
+        image[at..at + 4].copy_from_slice(b"ABIT");
+        image[29] = 2; // masking by transparent index
+        image[33] = 2;
+        image
+    }
+
+    #[test]
+    fn acbm_reads_all_rows_of_each_plane_and_keys_by_index() {
+        // Whole plane zero, then whole plane one. Indices 1,2 / 0,3.
+        let b = contiguous_image(&[0x80, 0, 0x40, 0, 0x40, 0, 0x40, 0]);
+        assert!(looks_like_iff(&b));
+        let image = decode(&b, &Limits::default()).unwrap();
+        assert_eq!(image.data(), [255, 0, 0, 255, 255, 0, 0, 0, 0, 0, 0, 255, 0, 0, 255, 255]);
+        // Distinguish plane-major from row-major even if the palette contains twins.
+        let second = contiguous_image(&[0x80, 0, 0, 0, 0xc0, 0, 0, 0]);
+        let image = decode(&second, &Limits::default()).unwrap();
+        assert_eq!(image.data(), [0, 0, 255, 255, 255, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn acbm_allocation_probe_reads_only_the_header_and_preserves_oversized_extents() {
+        let mut b = contiguous_image(&[0; 8]);
+        assert_eq!(crate::probe_allocation_size(&b).unwrap(), crate::decode(&b).unwrap().dimensions());
+        b.truncate(40); // End of BMHD, before CMAP and ABIT.
+        b[20..22].copy_from_slice(&60_000u16.to_be_bytes());
+        b[22..24].copy_from_slice(&50_000u16.to_be_bytes());
+        assert_eq!(crate::probe_allocation_size(&b).unwrap(), (60_000, 50_000));
+        assert!(crate::decode(&b).is_err());
+        b[20..22].fill(0);
+        assert!(crate::probe_allocation_size(&b).is_err());
+        assert!(crate::probe_allocation_size(&b[..39]).is_err());
+    }
+
+    #[test]
+    fn acbm_refuses_wrong_payload_mode_size_and_form_boundaries() {
+        let limits = Limits::default();
+        for n in [0, 7, 9, 10] {
+            assert!(decode(&contiguous_image(&[0; 10][..n]), &limits).is_err());
+        }
+        let good = contiguous_image(&[0; 8]);
+        for n in 0..good.len() {
+            assert!(decode(&good[..n], &limits).is_err());
+        }
+        for (at, byte) in [(29, 1), (30, 1), (33, 4)] {
+            let mut bad = good.clone();
+            bad[at] = byte;
+            assert!(decode(&bad, &limits).is_err());
+        }
+        let mut missing = good.clone();
+        let at = missing.len() - 16;
+        missing[at..at + 4].copy_from_slice(b"BODY");
+        assert!(decode(&missing, &limits).is_err());
+        for tag in [b"ABIT", b"BODY"] {
+            let mut extra = good.clone();
+            push_chunk(&mut extra, tag, &[0; 8]).unwrap();
+            let len = u32::try_from(extra.len() - 8).unwrap();
+            extra[4..8].copy_from_slice(&len.to_be_bytes());
+            assert!(decode(&extra, &limits).is_err());
+        }
+    }
+
+    #[test]
+    fn acbm_rejects_damaged_boundaries_and_duplicate_properties() {
+        let file = contiguous_image(&[0; 8]);
+        let check = |b: &[u8]| decode(b, &Limits::default());
+        check(&file).unwrap();
+        for end in 12..file.len() {
+            let mut short = file[..end].to_vec();
+            short[4..8].copy_from_slice(&((end - 8) as u32).to_be_bytes());
+            assert!(check(&short).is_err());
+        }
+        let mut truncated = file.clone();
+        truncated[4..8].copy_from_slice(&((file.len() - 9) as u32).to_be_bytes());
+        assert!(check(&truncated).is_err());
+        for id in [b"CAMG", b"CMAP", b"BMHD", b"DYCP"] {
+            let mut late = file.clone();
+            push_chunk(&mut late, id, &[0; 4]).unwrap();
+            let len = (late.len() - 8) as u32;
+            late[4..8].copy_from_slice(&len.to_be_bytes());
+            assert!(check(&late).is_err());
+        }
     }
 
     #[test]
