@@ -60,6 +60,13 @@ struct TableB {
     col_widths: Vec<Option<f32>>,
     /// Pending `<colgroup>`: `(span, width, has_child_cols)`.
     pending_colgroup: Option<(usize, Option<f32>, bool)>,
+    /// The source opened a row group (`thead`, `tbody`, `tfoot`) of its own.
+    explicit_groups: bool,
+    /// The open row group is a `thead`.
+    in_head: bool,
+    /// The rows of its first `thead`, the one that repeats (CSS 2.2 §17.2: a later one is a
+    /// body group).
+    head: Option<std::ops::Range<usize>>,
 }
 
 impl TableB {
@@ -68,6 +75,9 @@ impl TableB {
             self.rows.push(row);
         }
         let end = self.rows.len().min(craft_wordmodel::table::MAX_ROWS);
+        if std::mem::take(&mut self.in_head) && self.head.is_none() {
+            self.head = Some(self.group_start.min(end)..end);
+        }
         if let Some(rows) = self.rows.get_mut(self.group_start..end) {
             let mut remaining = 0u32;
             for row in rows.iter_mut().rev() {
@@ -923,6 +933,14 @@ impl<'r> Builder<'r> {
         if e.kind != ElKind::Inline {
             self.flush();
         }
+        // The head group ends with its thead, however the thead closes (an ancestor's end
+        // tag pops it too).
+        if e.name == "thead"
+            && self.stack.iter().rfind(|element| element.name == "table").is_some_and(|element| element.kind == ElKind::Table)
+            && let Some(table) = self.tables.last_mut()
+        {
+            table.finish_row_group();
+        }
         match e.kind {
             ElKind::Cell => {
                 self.flush();
@@ -949,11 +967,28 @@ impl<'r> Builder<'r> {
                     // Keep at most MAX_ROWS rows (the model drops the rest anyway): bounds the
                     // O(rows × rowspan) work of `insert_covered` on a table of millions of `<tr>`.
                     let rows: Vec<_> = t.rows.into_iter().take(craft_wordmodel::table::MAX_ROWS).collect();
-                    let mut ft = FTable { rows, widths: Vec::new(), borderless, extra: None, kept: None, wrap: None };
+                    let mut ft = FTable { rows, widths: Vec::new(), borderless, extra: None, kept: None, wrap: None, header_rows: None };
                     let col_widths = &t.col_widths;
                     if !ft.rows.is_empty() {
                         ft.insert_covered();
-                        ft.rows.retain(|r| !r.is_empty());
+                        // The rows of its first `thead` repeat when they lead the table, whatever
+                        // their cells' tags; a table without row groups of its own goes by its
+                        // header cells.
+                        let head = t.head.take().unwrap_or_default();
+                        let (mut index, mut leading, mut header_rows) = (0, true, 0);
+                        ft.rows.retain(|r| {
+                            let in_head = head.contains(&index);
+                            index += 1;
+                            if r.is_empty() {
+                                return false;
+                            }
+                            leading &= in_head;
+                            header_rows += usize::from(leading);
+                            true
+                        });
+                        if t.explicit_groups {
+                            ft.header_rows = Some(header_rows);
+                        }
                     }
                     if !ft.rows.is_empty() {
                         if col_widths.iter().any(Option::is_some) && ft.cols() <= MAX_TABLE_COLS {
@@ -1050,6 +1085,16 @@ impl<'r> Builder<'r> {
         // A table flattened at the nesting limit does not own the containing table's rows.
         if owns_rows && let Some(table) = self.tables.last_mut() {
             table.finish_row_group();
+        }
+    }
+
+    /// A row group starts in the open table (after the one before it has finished).
+    fn open_row_group(&mut self, head: bool) {
+        // A table flattened at the nesting limit does not own the containing table's rows.
+        let owns_rows = self.stack.iter().rfind(|element| element.name == "table").is_some_and(|element| element.kind == ElKind::Table);
+        if owns_rows && let Some(table) = self.tables.last_mut() {
+            table.explicit_groups = true;
+            table.in_head = head;
         }
     }
 
@@ -1300,6 +1345,9 @@ impl<'r> Builder<'r> {
         let is_table_part = matches!(name, "tr" | "td" | "th");
         let in_table = self.tables.len() < model::MAX_DEPTH;
         self.close_implicitly(name, is_table_part);
+        if is_row_group(name) {
+            self.open_row_group(name == "thead");
+        }
         if name == "a"
             && !self.in_head()
             && let Some(id) = attr(attrs, "id").or_else(|| attr(attrs, "name")).filter(|s| !s.is_empty())
@@ -1335,6 +1383,9 @@ impl<'r> Builder<'r> {
                 bordered: declares_border(attrs, &css, true),
                 col_widths: Vec::new(),
                 pending_colgroup: None,
+                explicit_groups: false,
+                in_head: false,
+                head: None,
             }),
             ElKind::Tr => {
                 if let Some(t) = self.tables.last_mut() {

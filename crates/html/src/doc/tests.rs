@@ -2771,3 +2771,59 @@ fn a_start_override_sets_the_ol_start() {
     assert_eq!(html.matches("<ol").count(), 2, "{html}");
     assert!(html.contains("<ol start=\"5\">"), "{html}");
 }
+
+/// wordcraft#7811: the rows of a table's `thead` repeat on each page whatever their cells' tags;
+/// a body row of header cells does not, and its cells stay header cells.
+#[test]
+fn the_thead_decides_which_rows_repeat() {
+    let repeats = |html: &str| -> Vec<bool> {
+        let doc = import(html);
+        let Some(craft_wordmodel::Block::Table(t)) = doc.body.first().map(|b| &**b) else { panic!("{html}: no table") };
+        t.rows.iter().map(|r| r.props.header).collect()
+    };
+    let html = "<table><thead><tr><td>Head</td><td>Row</td></tr></thead>\
+                <tbody><tr><th>Body</th><th>Headers</th></tr><tr><th>Row header</th><td>data</td></tr></tbody></table>";
+    assert_eq!(repeats(html), [true, false, false], "{html}");
+    // Only the first thead is the table's header group, and only rows at its top repeat.
+    assert_eq!(repeats("<table><thead><tr><td>a</thead><thead><tr><td>b</thead><tbody><tr><td>c</tbody></table>"), [true, false, false]);
+    assert_eq!(repeats("<table><tbody><tr><td>a</tbody><thead><tr><td>b</thead></table>"), [false, false]);
+    // The head group ends when its thead closes, however it closes.
+    assert_eq!(repeats("<table><thead><tr><td>a<tbody><tr><td>b</table>"), [true, false]);
+    let popped = "<table><div><thead><tr><td>a</td></tr></div><tr><td>b</td></tr></table>";
+    assert_eq!(repeats(popped), [true, false], "{popped}");
+    // A table without row groups of its own still goes by its header cells.
+    assert_eq!(repeats("<table><tr><th>a<th>b<tr><td>c<td>d</table>"), [true, false]);
+
+    // The body row's header cells keep their tag and their bold.
+    let flow = parse(html);
+    let rows = cell_paras(&flow);
+    assert!(all_bold(&rows[1][0][0]), "{:?}", rows[1][0]);
+    assert!(!any_bold(&rows[0][0][0]), "{:?}", rows[0][0]);
+    let out = export_flow(&flow, "en");
+    let tag = |text: &str| out.split(text).next().and_then(|before| before.rfind("<t")).and_then(|at| out.get(at..at + 3)).unwrap_or_default();
+    assert_eq!(tag("<strong>Body"), "<th", "{out}");
+    assert_eq!(tag(">Head"), "<td", "{out}");
+}
+
+/// A table whose row groups chose its repeating rows keeps that choice through export and
+/// import; one without row groups still exports none.
+#[test]
+fn exported_row_groups_keep_which_rows_repeat() {
+    let repeats = |html: &str| -> Vec<bool> {
+        let doc = import(html);
+        let Some(craft_wordmodel::Block::Table(t)) = doc.body.first().map(|b| &**b) else { panic!("{html}: no table") };
+        t.rows.iter().map(|r| r.props.header).collect()
+    };
+    for html in [
+        "<table><thead><tr><td>Head</td></tr></thead><tbody><tr><td>Body</td></tr></tbody></table>",
+        "<table><tbody><tr><th>Head cells</th></tr><tr><td>Body</td></tr></tbody></table>",
+        "<table><thead><tr><td>a</td></tr><tr><td>b</td></tr></thead></table>",
+    ] {
+        let out = export_flow(&parse(html), "en");
+        assert_eq!(repeats(&out), repeats(html), "{html}\n{out}");
+    }
+    let bare = "<table><tr><th>a</th></tr><tr><td>b</td></tr></table>";
+    let out = export_flow(&parse(bare), "en");
+    assert!(!out.contains("<thead") && !out.contains("<tbody"), "{out}");
+    assert_eq!(repeats(&out), repeats(bare), "{out}");
+}
