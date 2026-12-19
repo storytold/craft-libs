@@ -90,6 +90,15 @@ fn a_long_paste_keeps_its_leading_number() {
 }
 
 #[trial]
+fn a_leading_number_longer_than_the_read_limit_keeps_the_value() {
+    // Cut at the read limit, this number would read as 3, a wrong value inside the range.
+    let (mut fixture, shown) = posterize(4.0, false);
+    let pasted = format!("{}30abc", "0".repeat(63));
+    type_and_enter(&mut fixture, &pasted);
+    assert_eq!(levels(&shown), 4.0);
+}
+
+#[trial]
 fn shift_arrows_add_ten_to_the_levels_as_they_are_and_stop_at_the_limits() {
     let (mut fixture, shown) = posterize(7.0, false);
     let target = field(&fixture);

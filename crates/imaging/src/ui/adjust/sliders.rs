@@ -112,8 +112,9 @@ impl AdjustField {
 
     /// Typed text that starts with a number and goes on with text that is not part of it commits as that number, held
     /// in the range: "3abc" is 3. Text that the field reads whole reads as before, and text with no leading number
-    /// ("abc") is refused, or commits as [`unreadable_as`](Self::unreadable_as) where that is set. A leading number is
-    /// read only from the text's first 64 characters, so a long paste costs no more to read than a short one.
+    /// ("abc") is refused, or commits as [`unreadable_as`](Self::unreadable_as) where that is set. Text that runs on for
+    /// more than 64 characters before its first letter that no number takes has no leading number, so a long paste
+    /// costs no more to read than a short one and a long number is never read cut short.
     #[must_use]
     pub fn reads_leading_number(mut self) -> Self {
         self.leading_number = true;
@@ -248,11 +249,23 @@ impl AdjustField {
 /// take.
 const LEADING_NUMBER_CHARS: usize = 64;
 
-/// The number at the start of `text` that `reader` reads: that of its longest leading part, of at most
-/// [`LEADING_NUMBER_CHARS`] characters, that `reader` takes whole, or `None` where no such part is a number.
+/// The number at the start of `text` that `reader` reads: that of its longest leading part that `reader` takes whole,
+/// or `None` where no such part is a number. Every such part ends before the first character `reader` never reads
+/// ([`ends_reading`]), so only the text before it is tried. Where that text is longer than [`LEADING_NUMBER_CHARS`]
+/// there is no number: a cut inside it could split one (63 zeros and "30abc" would read as 3).
 fn leading_number(reader: &Reader, text: &str) -> Option<f64> {
-    let head = text.char_indices().nth(LEADING_NUMBER_CHARS).map_or(text, |(at, _)| &text[..at]);
+    let head = match text.char_indices().take(LEADING_NUMBER_CHARS + 1).find(|&(_, c)| ends_reading(reader, c)) {
+        Some((at, _)) => &text[..at],
+        None if text.chars().nth(LEADING_NUMBER_CHARS).is_some() => return None,
+        None => text,
+    };
     head.char_indices().rev().map(|(at, c)| at + c.len_utf8()).find_map(|end| reader.read(&head[..end], None).ok().filter(|x| x.is_finite()))
+}
+
+/// Whether `reader` never reads `c`: a letter that is neither a product sign (`x`, `X`) nor in one of its unit
+/// spellings. Digits, marks, signs, operators, brackets and spaces can all be read, so none of them ends the reading.
+fn ends_reading(reader: &Reader, c: char) -> bool {
+    c.is_alphabetic() && !matches!(c, 'x' | 'X') && !reader.spells_unit_with(c)
 }
 
 /// The places after the decimal mark a range bound is written with: those of the shortest decimal that reads back as
