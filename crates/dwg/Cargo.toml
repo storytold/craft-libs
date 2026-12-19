@@ -18,8 +18,10 @@ craft-dxf = { workspace = true }
 log = { workspace = true }
 
 [features]
-# Requests only the tests send (a worker that stalls, the worker's process id). Off in every build
-# that is not this crate's own tests: nothing in the worker or in a caller can reach them.
+# Requests only the tests send (a worker that stalls, the worker's process id). Off in a build that
+# uses craft-libs as a dependency. A workspace build that includes this crate's own tests
+# (`cargo test --workspace`, `--all-targets`) turns it on for the crate in that build, because Cargo
+# unifies features across the build; nothing outside such a build can reach the requests.
 test-hooks = []
 
 [dev-dependencies]

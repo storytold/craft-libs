@@ -463,7 +463,9 @@ fn call_watched(header: &[u8], payload: &[u8], reply_limit: u64, doing: &str, mu
         _ => Err(stopped()),
     };
     if let Some(w) = watch {
-        // The worker has ended, so everything it reported is in. A reply that came with a cancel is not wanted.
+        // The worker has ended. What the stderr thread has read so far is in the mark; it may still be
+        // reading the worker's last lines, so a failed or cancelled call can show an earlier stage than the
+        // worker reached. A reply that came with a cancel is not wanted.
         w.poll(furthest.load(Ordering::Relaxed));
         if matches!(reply, Ok(Ok(_))) {
             w.poll(mark(DecodeStage::Writing, 0));
