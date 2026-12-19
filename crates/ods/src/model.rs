@@ -47,7 +47,8 @@ pub struct Cell {
     /// `office:currency`.
     pub currency: Option<String>,
     /// The displayed text: the cell's paragraphs joined with line feeds, white space collapsed
-    /// as ODF says, `text:s`, `text:tab` and `text:line-break` expanded. Annotations are left out.
+    /// as ODF says (as written with [`Options::keep_white_space`](crate::Options::keep_white_space)),
+    /// `text:s`, `text:tab` and `text:line-break` expanded. Annotations are left out.
     pub text: String,
     /// Paragraphs (`text:p`, `text:h`) the cell has.
     pub paragraphs: usize,

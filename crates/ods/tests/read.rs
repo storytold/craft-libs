@@ -84,6 +84,86 @@ fn text_keeps_paragraphs_runs_entities_spaces_tabs_and_breaks() {
     assert_eq!(shown(&wb.sheets[0], CellRef::new(0, 0)), text("one two three four  \n  five"));
 }
 
+/// `text:p` around `body`.
+fn para(body: &str) -> String {
+    format!("<text:p>{body}</text:p>")
+}
+/// An empty ODF text element such as `tab` or `line-break`, and `n` spaces.
+fn element(name: &str) -> String {
+    format!("<text:{name}/>")
+}
+fn spaces(n: usize) -> String {
+    format!(r#"<text:s text:c="{n}"/>"#)
+}
+
+/// One cell per case: what the cell's text is by ODF 1.3 section 6.1.2 (the default), and what
+/// it is when the caller asks for the text as written.
+#[test]
+fn keep_white_space_gives_the_text_as_written_where_the_default_collapses_it() {
+    let span = |inner: &str| format!(r#"<text:span text:style-name="T1">{inner}</text:span>"#);
+    let cases: Vec<(String, &str, &str)> = vec![
+        (para("Item 1 "), "Item 1", "Item 1 "),
+        (para("  Item 2"), "Item 2", "  Item 2"),
+        (para("Item   3"), "Item 3", "Item   3"),
+        (para("Item\t4"), "Item 4", "Item\t4"),
+        (para("Item\n5"), "Item 5", "Item\n5"),
+        (para(" "), "", " "),
+        (para("One ") + &para(" Two"), "One\nTwo", "One \n Two"),
+        (para(&format!("x {} z", span(" y "))), "x y z", "x  y  z"),
+        // The elements ODF has for spaces, tabs and line feeds mean the same either way.
+        (para(&format!("Item{}6", spaces(3))), "Item   6", "Item   6"),
+        (para(&format!("Item{}7{}8", element("tab"), element("line-break"))), "Item\t7\n8", "Item\t7\n8"),
+        (para(&format!("{}Item 9{}", spaces(2), spaces(1))), "  Item 9 ", "  Item 9 "),
+    ];
+    let keep = Options { keep_white_space: true, ..Options::default() };
+    for (markup, collapsed, as_written) in &cases {
+        let bytes = row(&format!(r#"<table:table-cell office:value-type="string">{markup}</table:table-cell>"#));
+        let text_of =
+            |options: &Options| read(&bytes, options).unwrap().sheets[0].cells.get(&CellRef::new(0, 0)).map(|c| c.text.clone()).unwrap_or_default();
+        assert_eq!(text_of(&Options::default()), *collapsed, "{markup}");
+        assert_eq!(text_of(&keep), *as_written, "{markup}");
+    }
+}
+
+/// The option changes the displayed text only: a number is the same number, and the paragraph
+/// count and the cell's other fields do not move.
+#[test]
+fn keep_white_space_leaves_values_and_the_other_fields_alone() {
+    let bytes = row(&format!(
+        r#"<table:table-cell office:value-type="float" office:value="12.5" table:style-name="ce1" table:formula="of:=A1">{}{}</table:table-cell>"#,
+        para(" 12.5 "),
+        para("")
+    ));
+    let default = read(&bytes, &Options::default()).unwrap();
+    let kept = read(&bytes, &Options { keep_white_space: true, ..Options::default() }).unwrap();
+    let (a, b) = (&default.sheets[0].cells[&CellRef::new(0, 0)], &kept.sheets[0].cells[&CellRef::new(0, 0)]);
+    assert_eq!(a.value(), Some(Value::Number(12.5)));
+    assert_eq!((a.value(), a.paragraphs, &a.formula, &a.style), (b.value(), b.paragraphs, &b.formula, &b.style));
+    assert_ne!(a.text, b.text);
+}
+
+/// A string cell without `office:string-value` has its text for a value, so the option reaches it.
+#[test]
+fn keep_white_space_reaches_the_value_of_a_text_only_string_cell() {
+    let bytes = row(&format!(r#"<table:table-cell office:value-type="string">{}</table:table-cell>"#, para(" Item ")));
+    let value_of = |options: &Options| read(&bytes, options).unwrap().sheets[0].cells[&CellRef::new(0, 0)].value();
+    assert_eq!(value_of(&Options::default()), Some(Value::text("Item")));
+    assert_eq!(value_of(&Options { keep_white_space: true, ..Options::default() }), Some(Value::text(" Item ")));
+}
+
+/// Spaces kept as written count against the one-cell and the whole-document text limits, as
+/// the text they would collapse to does not.
+#[test]
+fn keep_white_space_counts_every_space_against_the_text_limits() {
+    let padded = row(&format!(r#"<table:table-cell office:value-type="string"><text:p>a{}b</text:p></table:table-cell>"#, " ".repeat(64)));
+    let small = Options { max_cell_text: 16, ..Options::default() };
+    assert!(read(&padded, &small).is_ok());
+    assert!(matches!(read(&padded, &Options { keep_white_space: true, ..small }), Err(Error::TooLarge(_))));
+    let whole = Options { max_text: 16, ..Options::default() };
+    assert!(read(&padded, &whole).is_ok());
+    assert!(matches!(read(&padded, &Options { keep_white_space: true, ..whole }), Err(Error::TooLarge(_))));
+}
+
 #[test]
 fn repeats_merges_names_and_an_empty_tail_stay_sparse() {
     let wb = open(&ods(r#"
