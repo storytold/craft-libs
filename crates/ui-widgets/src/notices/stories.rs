@@ -1,8 +1,8 @@
 //! Stories of the notices family.
 
 use super::{
-    Notice, NoticeAction, NoticeCenter, NoticeIcon, NoticeLayout, PostedNotice, SaveResult, SettingsLoad, SettingsNoticeState, SettingsNotices,
-    ToastStack,
+    Notice, NoticeAction, NoticeCenter, NoticeIcon, NoticeLayout, PassingToast, PostedNotice, SaveResult, SettingsLoad, SettingsNoticeState,
+    SettingsNotices, ToastStack,
 };
 use crate::buttons::Button;
 use crate::contract::{Politeness, Show as _, clicked};
@@ -209,6 +209,28 @@ fn notice_center_keyed(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
     let area = stage(ui);
     ToastStack::show(ui, &window, area);
     NoticeCenter::new().window(window).show(ui).into()
+}
+
+/// The toasts of an app that sets `PassingToast::Compact` at its root: small cards in the panel's colours. The one that
+/// stays keeps its close glyph.
+#[story(NoticeCenter, covers = [], drive = Drive::Never)]
+fn notice_center_compact(ui: &mut Ui, _: &mut StoryData) -> StoryOutput {
+    let ctx = ui.ctx().clone();
+    let window = WindowKey::new("notice-center-compact-story");
+    let center = NoticeCenter::new().window(window.clone());
+    if toast::cards(&ctx, &window).is_empty() {
+        center.enqueue(PostedNotice::new("Saved robot.tcraft"));
+        center.enqueue(PostedNotice::new("Couldn't save the document").tone(Tone::Bad).sticky());
+    }
+    let look = |overrides: &mut crate::runtime::env::Overrides| {
+        overrides.values.set(PassingToast::Compact);
+    };
+    crate::runtime::env::with_env(ui, look, |ui| {
+        let output = center.show(ui);
+        let area = stage(ui);
+        ToastStack::show(ui, &window, area);
+        output.into()
+    })
 }
 
 /// A notice with a title, a message, its own action and Don't Show Again in the bottom corner of the story's stage. It

@@ -14,5 +14,5 @@ pub use center::{NoticeCenter, NoticeCenterOutput, NoticeEnd, NoticeId, PostedNo
 pub(crate) use notice::tone_icon;
 pub use notice::{CentredActions, EmptyStateLook, Notice, NoticeAction, NoticeCardLook, NoticeIcon, NoticeLayout, NoticeOutput, NoticeStyle};
 pub use settings::{SaveResult, SettingsLoad, SettingsNoticeState, SettingsNotices, SettingsNoticesOutput, SettingsStatus};
-pub use toasts::ToastStack;
+pub use toasts::{PassingToast, ToastStack};
 pub use words::NoticeWords;

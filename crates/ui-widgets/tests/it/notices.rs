@@ -5,7 +5,7 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::tooltip::DELAY;
 use craft_ui::contract::{CommandSet, Politeness, Props as _, Show as _, ShowContainer as _};
 use craft_ui::layout_components::Stack;
-use craft_ui::notices::{Notice, NoticeAction, NoticeCenter, NoticeEnd, NoticeId, NoticeLayout, PostedNotice, ToastStack};
+use craft_ui::notices::{Notice, NoticeAction, NoticeCenter, NoticeEnd, NoticeId, NoticeLayout, PassingToast, PostedNotice, ToastStack};
 use craft_ui::runtime::commands::{CommandState, Commands as _};
 use craft_ui::runtime::env::WindowKey;
 use craft_ui::runtime::memory::set_saved_value;
@@ -868,4 +868,39 @@ fn a_window_card_spaces_its_title_and_actions_and_frames_its_buttons_as_fields()
     let surface = surface.expect("the action has a surface");
     assert!(surface.border.is_some(), "the field's edge frames the action");
     assert_ne!(Some(surface.fill.off.rest), standard_fill, "the field's well, not the push face, fills the action");
+}
+
+/// The close buttons of a window's one toast under `look`, and the toast's card; `sticky` gives it no timeout
+fn passing_toast(look: PassingToast, sticky: bool) -> (usize, Rect, Vec2) {
+    const ROOM: Vec2 = Vec2::new(800.0, 600.0);
+    const TEXT: &str = "Saved robot.tcraft";
+    let center = NoticeCenter::new();
+    let mut fixture = Fixture::new(move |ui| {
+        center.clone().show(ui);
+        ToastStack::show(ui, &WindowKey::main(), ui.max_rect());
+    });
+    fixture.root_value(look).room(ROOM).motion(craft_behavior::MotionMode::Off).settle();
+
+    let notice = PostedNotice::new(TEXT).action("Show");
+    let _ = NoticeCenter::new().post(fixture.ctx(), &if sticky { notice.sticky() } else { notice }, &[]);
+    fixture.settle();
+    assert!(fixture.by_label("Show").is_some(), "{look:?} keeps the toast's action");
+    let text = fixture.texts().iter().find(|run| run.text == TEXT).map(|run| run.rect).expect("the toast shows its text");
+    // Every button but the action, which a look may draw as a link
+    let buttons = fixture.by_role(craft_ui::contract::Role::BUTTON);
+    let closes = buttons.iter().filter(|button| fixture.tree().name_of(button.node) != Some("Show")).count();
+    (closes, text, ROOM)
+}
+
+/// A compact toast that leaves by itself has no close button; one that stays keeps it, and the default look always has it
+#[trial]
+fn a_compact_toast_has_a_close_button_only_while_it_stays() {
+    let (close, text, room) = passing_toast(PassingToast::Compact, false);
+    assert_eq!(close, 0, "a passing toast leaves by its timeout");
+    assert!(text.center().x > room.x / 2.0 && text.center().y > room.y / 2.0, "it stands in the bottom end corner: {text:?}");
+
+    assert_eq!(passing_toast(PassingToast::Compact, true).0, 1, "a toast with no timeout can be closed");
+    let (close, standard, _) = passing_toast(PassingToast::Inverse, false);
+    assert_eq!(close, 1, "the default look keeps its close button");
+    assert!(text.width() > standard.width(), "a compact toast is its text alone, a step larger: {text:?} beside {standard:?}");
 }

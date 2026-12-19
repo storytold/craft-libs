@@ -133,6 +133,12 @@ Opt-in looks for an app whose accent stays on edges and tints. Every default sta
 - `Overrides::text_size`: the text-size step of a scope.
 - TextureCraft's disabled text stands halfway between the text and the panel.
 
+### craft-ui: a compact passing toast
+
+- `PassingToast::Compact`, an opt-in look: a passing toast is a small card in the panel's colours, edged in its tone, with
+  its text alone, a text step larger. It leaves by its timeout. A toast with no timeout or with progress keeps its
+  close glyph, and a decision card is unchanged.
+
 ### craft-audio: check a WAV file from its header alone
 
 - `wav_range::probe_header(source)` reads a RIFF/WAVE header without loading sample data: the file header, chunk headers
