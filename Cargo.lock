@@ -2995,6 +2995,7 @@ dependencies = [
  "cap-primitives",
  "craft-atomic",
  "craft-font-catalog",
+ "craft-font-info",
  "craft-font-os-windows",
  "craft-zip",
  "flate2",
