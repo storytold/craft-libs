@@ -834,6 +834,8 @@ Breaking (migrate as shown):
   apartment is kept.
 - Report WIA's reason when Windows refuses to open a scanner. A device still finishing a cancelled job
   now fails as `Busy`, which a caller can retry, instead of `Other`.
+- Report Windows' own error code beside the kind: `ScanError::windows_code` and `WindowsScan::windows_code`.
+  Windows can report a failure as an unspecified error with nothing scanned.
 
 ## v0.1.0 — 2026-10-12
 

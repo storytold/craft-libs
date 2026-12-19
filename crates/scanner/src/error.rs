@@ -86,11 +86,25 @@ pub struct ScanError {
     message: String,
     check: Option<DeviceCheck>,
     stop: Option<(crate::Source, StopOutcome)>,
+    windows_code: Option<i32>,
 }
 
 impl ScanError {
     pub(crate) fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
-        Self { kind, message: message.into(), check: None, stop: None }
+        Self { kind, message: message.into(), check: None, stop: None, windows_code: None }
+    }
+
+    /// Windows' own error code (an HRESULT) when Windows reported the failure, such as `0x80004005` for an unspecified
+    /// error. It is kept as Windows gave it, beside the kind this crate chose, so an app can show it, log it or decide
+    /// to retry: Windows can report a failure as an unspecified error with nothing scanned.
+    pub fn windows_code(&self) -> Option<i32> {
+        self.windows_code
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn with_windows_code(mut self, code: Option<i32>) -> Self {
+        self.windows_code = code;
+        self
     }
 
     /// Actual source and stop outcome when a Windows scan ended without usable files.

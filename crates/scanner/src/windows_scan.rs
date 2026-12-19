@@ -76,7 +76,7 @@ fn storage_folder(path: &Path, cancelled: &dyn Fn() -> bool) -> Result<StorageFo
     if cancelled() {
         return Err(ScanError::cancelled());
     }
-    let op = StorageFolder::GetFolderFromPathAsync(&HSTRING::from(path.as_os_str())).map_err(|e| e.to_string())?;
+    let op = StorageFolder::GetFolderFromPathAsync(&HSTRING::from(path.as_os_str())).map_err(|e| describe(&e))?;
     let deadline = Instant::now() + START_WAIT;
     await_start(
         || op.Status(),
@@ -90,7 +90,7 @@ fn storage_folder(path: &Path, cancelled: &dyn Fn() -> bool) -> Result<StorageFo
         },
         Duration::from_millis(40),
     )?;
-    op.GetResults().map_err(|e| ScanError::from(e.to_string()))
+    op.GetResults().map_err(|e| describe(&e))
 }
 
 pub fn installed() -> windows::core::Result<Vec<(String, String)>> {
@@ -316,6 +316,9 @@ pub struct WindowsScan {
     pub source: Source,
     /// The outcome of a stop requested during acquisition, even when pages survived.
     pub stop: Option<StopOutcome>,
+    /// Windows' error code (an HRESULT) for the failure the warning reports, when Windows gave one, even when pages
+    /// survived. See [`ScanError::windows_code`].
+    pub windows_code: Option<i32>,
     /// The kind of the first failure, which a scan with no file reports.
     failure: Option<ErrorKind>,
 }
@@ -1001,6 +1004,9 @@ impl WindowsScan {
     }
 
     fn fail(&mut self, error: &ScanError) {
+        if self.failure.is_none() {
+            self.windows_code = error.windows_code();
+        }
         self.failure.get_or_insert(error.kind());
         self.warn(error.message());
     }
@@ -1042,6 +1048,7 @@ impl WindowsScan {
     /// The scan failed with `error`, keeping what `recovery` saved; a recovery that failed is said too.
     fn failed_with(&mut self, error: &ScanError, recovery: Result<(), ScanError>) {
         self.failure = Some(error.kind());
+        self.windows_code = error.windows_code();
         self.warning = Some(match recovery {
             Ok(()) => error.to_string(),
             Err(detail) => crate::error::joined(error.message(), detail.message()),
@@ -1070,7 +1077,9 @@ impl WindowsScan {
     fn finish(self) -> Result<Self, ScanError> {
         if self.files.is_empty() {
             let message = self.warning.unwrap_or_else(|| "Windows returned no scanned files. Check the selected source and the feeder.".into());
-            Err(ScanError::new(self.failure.unwrap_or(ErrorKind::Other), message).with_stop(self.source, self.stop))
+            Err(ScanError::new(self.failure.unwrap_or(ErrorKind::Other), message)
+                .with_stop(self.source, self.stop)
+                .with_windows_code(self.windows_code))
         } else {
             Ok(self)
         }
@@ -1192,9 +1201,9 @@ fn describe(error: &windows::core::Error) -> ScanError {
         WIA_ERROR_MULTI_FEED => (ErrorKind::DoubleFeed, "Two sheets fed at once. Load the pages again and scan."),
         WIA_ERROR_COVER_OPEN => (ErrorKind::CoverOpen, "A cover or door on the scanner is open. Close it and scan again."),
         WIA_ERROR_OFFLINE => (ErrorKind::Offline, "The scanner is not connected or is turned off."),
-        _ => return ScanError::from(error.to_string()),
+        _ => return ScanError::from(error.to_string()).with_windows_code(Some(error.code().0)),
     };
-    ScanError::new(kind, text)
+    ScanError::new(kind, text).with_windows_code(Some(error.code().0))
 }
 
 /// A job Windows did not confirm as stopped: its spool folder and the device's lease, held until Windows reports the
@@ -1588,6 +1597,7 @@ impl OpenDevice {
             source: settings.source,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         let job = submit(cancelled, lease, || self.device.ScanFilesToFolderAsync(source, &storage).map_err(|e| ScanError::from(e.to_string())))?;
@@ -1714,6 +1724,7 @@ impl OpenDevice {
                     source: settings.source,
                     warning: None,
                     stop: None,
+                    windows_code: None,
                     failure: None,
                 };
                 hand_over(&mut abandoned, folder.hand_over(), lease, release_on_completion, watch);
@@ -1966,6 +1977,7 @@ mod tests {
             source,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         let mut feeder = scan(Source::Feeder);
@@ -2105,6 +2117,7 @@ mod tests {
             source: Source::Feeder,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         let key = format!("windows-test-{}", line!());
@@ -2272,6 +2285,7 @@ mod tests {
                 source: Source::Feeder,
                 warning: None,
                 stop: None,
+                windows_code: None,
                 failure: None,
             };
             let report = |event: ScanEvent| assert!(matches!(event, ScanEvent::Scanning), "the host's progress callback failed");
@@ -2637,6 +2651,7 @@ mod tests {
             source: Source::Feeder,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         let key = format!("windows-test-{}", line!());
@@ -2674,6 +2689,7 @@ mod tests {
             source: Source::Feeder,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         let offline = windows::core::Error::from(windows::Win32::Devices::ImageAcquisition::WIA_ERROR_OFFLINE);
@@ -2779,6 +2795,7 @@ mod tests {
             source: Source::Feeder,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         // A volume without hard links, and a driver that removes its file once cancelled.
@@ -2810,6 +2827,7 @@ mod tests {
             source: Source::Feeder,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         // As a driver may once cancelled: its completed file goes.
@@ -2835,6 +2853,7 @@ mod tests {
             source: Source::Feeder,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         // A volume without hard links, and a driver that removes its completed file once stopped while the device
@@ -2868,6 +2887,7 @@ mod tests {
             source: Source::Feeder,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         // A volume without hard links, and a driver that removes its completed file once stopped while the device
@@ -2909,8 +2929,22 @@ mod tests {
             source: Source::Feeder,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         }
+    }
+
+    #[test]
+    fn the_windows_code_comes_from_the_failure_whose_kind_the_scan_reports() {
+        // The first failure decides the scan's kind; a later one only adds to the warning. Its code must come with it,
+        // so kind and code describe one failure.
+        let first = describe(&windows::core::Error::from(windows::Win32::Foundation::E_FAIL));
+        let later = describe(&windows::core::Error::from(windows::Win32::Devices::ImageAcquisition::WIA_ERROR_BUSY));
+        let mut scan = feeder_scan();
+        scan.fail(&first);
+        scan.fail(&later);
+        let Err(failed) = scan.finish() else { panic!("a scan with no page succeeded") };
+        assert_eq!((failed.kind(), failed.windows_code()), (first.kind(), first.windows_code()));
     }
 
     #[test]
@@ -3144,6 +3178,7 @@ mod tests {
             source: Source::Feeder,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         let detail = || Err(ScanError::new(ErrorKind::Limit, "The scan reached the data limit."));
@@ -3167,6 +3202,7 @@ mod tests {
             source: Source::Glass,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         assert!(read_files([Err("final list unavailable".into())], &root, &mut scan).is_err());
@@ -3195,6 +3231,7 @@ mod tests {
             source: Source::Feeder,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         fs::write(root.join("page-2.png"), [2]).unwrap();
@@ -3225,6 +3262,7 @@ mod tests {
             source: Source::Feeder,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         held.read(&mut scan).expect("the held bytes are read");
@@ -3265,6 +3303,7 @@ mod tests {
                 source: Source::Feeder,
                 warning: None,
                 stop: None,
+                windows_code: None,
                 failure: None,
             };
             held.read(&mut scan).expect("the held bytes are read");
@@ -3288,6 +3327,7 @@ mod tests {
             source: Source::Glass,
             warning: None,
             stop: None,
+            windows_code: None,
             failure: None,
         };
         let mut only = scan(Vec::new());

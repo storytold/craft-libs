@@ -31,6 +31,9 @@ only after the group is ready. Neither program ships with this crate.
   A Windows scanner stores the device ID. Inspection, preparation and acquisition each open it on the
   calling thread. A thread outside any apartment joins the process's multithreaded apartment; a
   caller's own apartment is kept. This works on 32-bit and 64-bit Windows. Only acquisition submits a job.
+  A failure Windows reported carries its code in `ScanError::windows_code` (and `WindowsScan::windows_code`
+  when pages survived). Windows can report a failure as an unspecified error (`0x80004005`) with nothing
+  scanned: ask the user to check the sheets and offer a retry rather than treating it as final.
   `WindowsJob::acquire` creates a unique folder under the process temporary directory.
   `WindowsJob::acquire_in` lets an app choose an existing parent directory, for example one
   with an independently enforced storage quota. Keep it available until the driver stops.
