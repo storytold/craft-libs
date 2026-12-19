@@ -1,0 +1,73 @@
+# craft-ai-vlm
+
+Shared vision-language recognition for the Craft apps: bounded image bytes in, text or JSON
+out. One recognizer protocol serves table OCR, handwriting mathematics and captions; the app
+owns the UI, the model panel and the worker thread.
+
+```rust
+use craft_ai_vlm::{FakeRecognizer, Recognizer, TABLE_PROMPT, VisionRequest};
+
+let recognizer = FakeRecognizer::new(r#"{"headerDetected":true,"rows":[["Item","Qty"],["Pens","4"]]}"#);
+let image = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+let answer = recognizer.recognize(&VisionRequest {
+    image: &image,
+    media_type: "image/png",
+    prompt: TABLE_PROMPT,
+})?;
+assert!(answer.contains("Pens"));
+# Ok::<(), craft_ai_vlm::VlmError>(())
+```
+
+## What is here
+
+- `Recognizer` — `name`, `is_local`, and `recognize(image, media_type, prompt) -> String`.
+  Implementations validate before they allocate, encode or send. `FakeRecognizer` is
+  deterministic and scripted for tests.
+- `VisionRequest` — at most 16 MiB of PNG, JPEG or WebP. The declared media type must match the
+  bytes' magic; mismatches, empty prompts and prompts over 16 Ki characters are refused before a
+  backend sees them.
+- `OpenAiVision` — an OpenAI-compatible `/chat/completions` endpoint with the image as a
+  `data:` URL. It covers OpenAI, Azure, Ollama, LM Studio and llama.cpp's server, and uses an
+  injectable `HttpClient` so tests never touch a socket. Replies over 4 MiB, empty answers and
+  completions cut off at `max_tokens` are refused.
+- `LocalVlm` (feature `local`) — the local Qwen3-VL GGUF path. A pinned manifest
+  (`qwen3_vl_2b()`), a model folder, a re-hashing installed-state check before every request,
+  and a loopback-only llama.cpp server adapter. It never spawns the server or downloads at
+  startup; `server_command(port)` shows the command a model panel can run.
+- `ModelManifest`, `Consent`, `download` — the `crates/asr` policy: pinned sizes and SHA-256,
+  safe portable file names, HTTPS on the model host only, a disclosure pinned to the accepted
+  manifest, and a download loop that refuses without consent, writes a temporary file, bounds
+  the body, verifies size and digest, then renames. No weights are committed.
+- `TABLE_PROMPT` asks for one JSON object (`headerDetected`, rectangular `rows`); `MATH_PROMPT`
+  asks for one LaTeX expression. Both instruct "no prose, no markdown".
+
+## Model policy
+
+The shipped manifest is `Qwen/Qwen3-VL-2B-Instruct-GGUF` at revision
+`52d6c8ffea26cc873ac5ad116f8631268d7eb503`: the 1,107,409,952-byte Q4_K_M language model and
+its 445,053,216-byte Q8_0 vision projector, Apache-2.0. Digests were read from that pinned
+revision. The user accepts the disclosure before any download, or places verified files in
+`<model root>/qwen3-vl-2b-instruct-q4-k-m`.
+
+llama.cpp's `llama-server` loads the pair and exposes the OpenAI chat shape on loopback:
+
+```text
+llama-server -m Qwen3VL-2B-Instruct-Q4_K_M.gguf --mmproj mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf --host 127.0.0.1 --port 8080
+```
+
+The app decides when (and whether) to run that process. `LocalVlm` refuses a non-loopback
+endpoint, and reports a missing or corrupt model as an error naming the folder before sending a
+request.
+
+## Features
+
+- Default: `http`, the OpenAI-compatible transport and its ureq client.
+- `local`: the Qwen3-VL GGUF policy and loopback server adapter (implies `http`).
+- `download`: the verified HTTPS download transport for model files (implies `http`).
+- No feature downloads, loads a model, probes the network or reads the filesystem at startup.
+
+## Limits
+
+All input is hostile: images, prompts, endpoints, manifests, sidecars and model files are
+bounded and checked; functions return errors instead of panicking. A local model is only as
+accurate as its runtime and prompt — the adapter does not retry, invent cells or repair LaTeX.
