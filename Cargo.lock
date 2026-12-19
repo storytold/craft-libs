@@ -3692,6 +3692,7 @@ dependencies = [
 name = "craft-mesh"
 version = "0.1.0"
 dependencies = [
+ "craft-color",
  "craft-opc",
  "craft-testkit",
  "craft-xml",
@@ -4311,6 +4312,7 @@ dependencies = [
 name = "craft-psd"
 version = "0.1.0"
 dependencies = [
+ "craft-color",
  "craft-psd",
  "craft-testkit",
  "encoding_rs",
