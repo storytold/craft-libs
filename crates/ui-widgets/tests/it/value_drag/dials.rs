@@ -5,7 +5,7 @@
 use craft_behavior::Mixed;
 use craft_ui::contract::{Bind, ContainerProps, EditResponse, Props as _, Show as _, ShowContainer as _};
 use craft_ui::testing::{EditKind, Fixture, Story, StoryData, StoryOutput, trial};
-use craft_ui::value_drag::{AngleDial, DialDrag, PointDrag, PointMark, PointPicker, PointPickerLeast};
+use craft_ui::value_drag::{AngleDial, DialDrag, DialDragModifiers, DialTravel, PointDrag, PointMark, PointPicker, PointPickerLeast};
 use craft_ui_test_kit::body::Slab;
 use egui::{Key, Modifiers, Ui, Vec2};
 
@@ -274,6 +274,23 @@ fn a_relative_dial_ignores_the_press_and_follows_the_drag() {
     let degrees = shown(relative_dial);
     let node = degrees.by_label("Angle").expect("the dial").node;
     assert!(degrees.tree().value_of(node).is_some_and(|value| value.contains('°')));
+}
+
+#[trial]
+fn shift_fine_scales_only_the_relative_dial_travel_made_while_shift_is_down() {
+    let mut fixture = shown(relative_dial);
+    fixture.root_value(DialTravel::Fixed(140)).root_value(DialDragModifiers::ShiftFine).settle();
+    let at = fixture.by_label("Angle").expect("the dial").rect.center();
+    let motion = Vec2::new(0.0, -14.0);
+    fixture.drag_hold_at(at, motion);
+    let ordinary = angle(&fixture);
+    assert!(ordinary > 0.0);
+    let end = at + motion * 2.0;
+    fixture.hold(Modifiers::SHIFT).frame(vec![craft_ui::testing::pointer::moved(end)]);
+    let reached = angle(&fixture);
+    assert_eq!((reached - ordinary) * 10.0, ordinary, "the same motion with Shift adds a tenth as much");
+    fixture.hold(Modifiers::NONE).release_at(end);
+    assert_eq!(angle(&fixture), reached, "releasing Shift must not undo fine positioning");
 }
 
 /// A relative dial whose host counts the plain clicks it reports, as a send that connects on a click does.

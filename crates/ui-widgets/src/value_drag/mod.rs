@@ -9,7 +9,7 @@ pub(crate) mod track;
 mod words;
 
 pub use crate::runtime::keys::{ScalarKeyPolicy, ScalarKeyTrigger};
-pub use angle_dial::{AngleDial, AngleDialStyle, AngleOrientation, DialDrag, DialFill, DialLook, DialSize, DialTravel};
+pub use angle_dial::{AngleDial, AngleDialStyle, AngleOrientation, DialDrag, DialDragModifiers, DialFill, DialLook, DialSize, DialTravel};
 pub use craft_behavior::{DragModifier, DragModifiers};
 pub use point_picker::{Backdrop, PointDrag, PointMark, PointPicker, PointPickerLeast, PointPickerStyle, PointPickerWords, SamePoint};
 pub use range_slider::{RangeSlider, RangeSliderForm, RangeSliderStyle};

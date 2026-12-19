@@ -15,7 +15,8 @@ use craft_behavior::NavShape;
 use craft_behavior::geometry::crop::snap_angle;
 use craft_behavior::nav::{LARGE_STEPS, StepResult, ValueAxes, ValueSteps, snap_to_step, step_value};
 use craft_behavior::{
-    Axis, HitShape, Metrics, MoveMods, NavMove, PartKey, PressPhase, Sense, ValueDrag, Wheel, decimals_for_step, wheel_step, wrap_value,
+    Axis, DragModifier, DragModifiers, DragSegments, HitShape, Metrics, MoveMods, NavMove, PartKey, PressPhase, Sense, ValueDrag, Wheel,
+    decimals_for_step, wheel_step, wrap_value,
 };
 use craft_keymap::{Chord, Key, Mods};
 use craft_theme::{Stateful, States};
@@ -127,6 +128,25 @@ pub enum DialTravel {
     /// A drag of this many points goes over the whole range, whatever the density: an app whose users know its knobs'
     /// rate keeps it. A rate of drag, not a size the dial draws.
     Fixed(u16),
+}
+
+/// Pointer sensitivity keys for [relative dials](DialDrag::Relative). Set in the app's environment or a local scope.
+/// Pointing dials, keys and wheel steps keep their own modifiers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, EnvValue, MemoProps)]
+#[non_exhaustive]
+pub enum DialDragModifiers {
+    /// Alt for fine travel and Shift for coarse travel.
+    #[default]
+    Standard,
+    /// Shift for fine travel. No coarse modifier.
+    ShiftFine,
+}
+
+#[derive(Clone, Default)]
+struct RelativeDrag {
+    start: f64,
+    x: DragSegments,
+    y: DragSegments,
 }
 
 /// Where the lit value arc of a swept [`AngleDial`] starts.
@@ -580,16 +600,32 @@ impl Component for AngleDial<'_> {
         let at = |pos: Pos2| pointing.at(pos, shown, self.shift_snap && press.mods.shift).map(|value| self.snap(value, self.step_size()));
         if self.drag == DialDrag::Relative {
             if let PressPhase::DragStart { .. } = press.phase {
-                *cx.memory::<f64>() = shown.unwrap_or(self.bounds().0);
+                *cx.memory::<RelativeDrag>() = RelativeDrag { start: shown.unwrap_or(self.bounds().0), ..Default::default() };
                 cx.begin();
             }
             // Each pass applies only its own press phase; a click has no drag gesture.
             if matches!(press.phase, PressPhase::DragStart { .. } | PressPhase::Drag { .. } | PressPhase::Release { .. }) && cx.gesture().is_some() {
-                let start = *cx.memory::<f64>();
                 let (min, max) = self.bounds();
                 let rate = (max - min) / f64::from(cx.style.travel.max(1.0));
-                let drag = ValueDrag::relative(rate, f64::NEG_INFINITY..=f64::INFINITY).coarse(LARGE_STEPS);
-                if let (Some(x), Some(y)) = (drag.value(start, &press, false), drag.axis(Axis::Y).value(start, &press, false)) {
+                let drag = ValueDrag::relative(rate, f64::NEG_INFINITY..=f64::INFINITY);
+                let modifiers = cx.env.get::<DialDragModifiers>();
+                let state = cx.memory::<RelativeDrag>();
+                let start = state.start;
+                let travel = match modifiers {
+                    DialDragModifiers::Standard => {
+                        let drag = drag.coarse(LARGE_STEPS);
+                        (drag.value(start, &press, false), drag.axis(Axis::Y).value(start, &press, false))
+                    }
+                    DialDragModifiers::ShiftFine => {
+                        // Pressing or releasing Shift partway through a turn keeps the travel already made.
+                        let drag = drag.modifiers(DragModifiers::new(Some(DragModifier::Shift), None));
+                        (
+                            drag.value_segmented(start, &press, false, &mut state.x),
+                            drag.axis(Axis::Y).value_segmented(start, &press, false, &mut state.y),
+                        )
+                    }
+                };
+                if let (Some(x), Some(y)) = travel {
                     cx.propose(self.snap(x + y - start, self.step_size()));
                 }
                 if matches!(press.phase, PressPhase::Release { .. }) {
