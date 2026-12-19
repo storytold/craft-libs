@@ -147,6 +147,12 @@ fn base(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, nv: Option<&El>) -> Shape {
         s.click = c.child(Local("hlinkClick")).and_then(|h| dml::hyperlink(&mut Src(imp, part), h));
         s.hover = c.child(Local("hlinkHover")).and_then(|h| dml::hyperlink(&mut Src(imp, part), h));
         s.decorative = c.find(Local("decorative")).and_then(|d| d.attr_local("val").and_then(value::to_bool)).unwrap_or(false);
+        if let Some(ext) = c.child(Local("extLst")) {
+            let kept = super::kept_exts(part, ext, Some(crate::DECORATIVE_EXT_URI));
+            if !kept.is_empty() {
+                s.raw_ext = Some(kept);
+            }
+        }
     }
     if let Some(nv) = nv {
         for e in nv.elements() {
@@ -501,7 +507,7 @@ fn frame(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, depth: usize) -> S
         })
         .collect::<Option<Vec<_>>>()
         .unwrap_or_default();
-    s.kind = ShapeKind::Opaque { xml: part.keep(e), preview, label, parts };
+    s.kind = ShapeKind::Opaque { xml: part.keep_inner(e), preview, label, parts };
     s
 }
 

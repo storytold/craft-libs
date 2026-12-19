@@ -765,6 +765,44 @@ fn read_aux_master(imp: &mut Imp, part: &Part, doc: &Doc, m: &mut Master) {
     if let Some(cm) = doc.root.child(Local("clrMap")) {
         m.color_map = color_map(cm);
     }
+    m.raw_ext = read_part_raw_ext(part, &doc.root);
+}
+
+/// Kept `<ext>` children of an `<extLst>` (skipping any with relationship references or an
+/// excluded URI), each serialized with the namespace declarations it needs.
+pub(super) fn kept_exts(part: &Part, ext_lst: &El, skip_uri: Option<&str>) -> String {
+    ext_lst
+        .children(Local("ext"))
+        .filter(|e| e.attr_local("uri").is_some_and(|u| skip_uri != Some(u)) && !has_rel_refs(e))
+        .map(|e| part.keep_inner(e))
+        .collect()
+}
+
+/// Extension lists kept for round-trip on a slide, layout or master part: the part root's
+/// `<p:extLst>`, `<p:cSld><p:extLst>` (where PowerPoint stores `p14:creationId`), and the shape
+/// tree root group's `<p:nvGrpSpPr><p:cNvPr><a:extLst>` (where PowerPoint stores its
+/// `a16:creationId`). Stored in the existing `raw_ext` field so downstream models need no change.
+fn read_part_raw_ext(part: &Part, root: &El) -> Option<String> {
+    let mut out = root.child(Local("extLst")).map(|ext| kept_exts(part, ext, None)).unwrap_or_default();
+    if let Some(csld) = root.child(Local("cSld")) {
+        if let Some(ext) = csld.child(Local("extLst")) {
+            let kept = kept_exts(part, ext, None);
+            if !kept.is_empty() {
+                out.push_str("<p:cSld>");
+                out.push_str(&kept);
+                out.push_str("</p:cSld>");
+            }
+        }
+        if let Some(ext) = csld.path(&[Local("spTree"), Local("nvGrpSpPr"), Local("cNvPr"), Local("extLst")]) {
+            let kept = kept_exts(part, ext, None);
+            if !kept.is_empty() {
+                out.push_str("<p:nvGrpSpPr>");
+                out.push_str(&kept);
+                out.push_str("</p:nvGrpSpPr>");
+            }
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// Reads the part's own theme into the master, if it has one.
@@ -1157,9 +1195,7 @@ fn read_master(imp: &mut Imp, path: &str, doc: &Doc, docs: &HashMap<String, Doc>
             ..Default::default()
         });
     }
-    if let Some(ext) = root.child(Local("extLst")).filter(|e| !has_rel_refs(e)) {
-        m.raw_ext = Some(ext.elements().map(|e| part.keep(e)).collect());
-    }
+    m.raw_ext = read_part_raw_ext(&part, root);
     m
 }
 
@@ -1181,9 +1217,7 @@ fn read_layout(imp: &mut Imp, part: &Part, doc: &Doc) -> Layout {
         }
     }
     l.color_map = color_map_override(root);
-    if let Some(ext) = root.child(Local("extLst")).filter(|e| !has_rel_refs(e)) {
-        l.raw_ext = Some(ext.elements().map(|e| part.keep(e)).collect());
-    }
+    l.raw_ext = read_part_raw_ext(part, root);
     l
 }
 
@@ -1222,9 +1256,7 @@ fn read_slide(imp: &mut Imp, part: &Part, doc: &Doc, id: SlideId, layout: Layout
         s.animations = timing::animations(imp, part, &ctx, t, &s.shapes);
         timing::media_settings(t, &ctx, &mut s.shapes);
     }
-    if let Some(ext) = root.child(Local("extLst")).filter(|e| !has_rel_refs(e)) {
-        s.raw_ext = Some(ext.elements().map(|e| part.keep(e)).collect());
-    }
+    s.raw_ext = read_part_raw_ext(part, root);
     imp.slide_shape_ids = ctx.used;
     s
 }
