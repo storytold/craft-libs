@@ -81,6 +81,14 @@ pub struct StopRec {
     pub(crate) group_position: bool,
 }
 
+/// The stop of `stops` that focus lands on when nothing names one of them (a scope's opening focus, a request for a
+/// component with no stop of its own, a click on a label): the first that takes an opening focus
+/// (`Stop::takes_opening_focus`), else the first, so text that is all `stops` hold stays within reach.
+fn preferred_stop<'a>(mut stops: impl Iterator<Item = &'a StopRec> + Clone) -> Option<&'a StopRec> {
+    let first = stops.clone().next();
+    stops.find(|rec| rec.stop.takes_opening_focus()).or(first)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ScopeRec {
     pub(crate) policy: FocusPolicy,
@@ -778,7 +786,7 @@ pub(crate) fn first_stop_inside(ctx: &Context, id: Id, from: usize, prefer: Opti
             return None;
         }
         let stops = state.stops.get(from..)?;
-        prefer.and_then(|child| stops.iter().find(|rec| rec.stop.id == child)).or_else(|| stops.first()).map(target_of)
+        prefer.and_then(|child| stops.iter().find(|rec| rec.stop.id == child)).or_else(|| preferred_stop(stops.iter())).map(target_of)
     })
 }
 
@@ -788,7 +796,7 @@ pub(crate) fn first_stop_inside(ctx: &Context, id: Id, from: usize, prefer: Opti
 pub(crate) fn first_stop_in(ctx: &Context, range: std::ops::Range<usize>) -> Option<FocusTarget> {
     with(ctx, |state| {
         let stops = state.stops.get(range.start..range.end.min(state.stops.len()))?;
-        stops.iter().find(|rec| !rec.stop.press_only && !rec.stop.selection).map(target_of)
+        stops.iter().find(|rec| rec.stop.takes_opening_focus()).map(target_of)
     })
 }
 
@@ -1160,7 +1168,7 @@ pub fn request_first_in<R>(ctx: &Context, content: impl FnOnce() -> R) -> (R, bo
     let out = content();
     let to = stop_count(ctx);
     let first = with(ctx, |state| {
-        let mut reached = state.stops.get(from..to)?.iter().filter(|rec| !rec.stop.press_only && !rec.stop.text && !rec.stop.selection);
+        let mut reached = state.stops.get(from..to)?.iter().filter(|rec| rec.stop.takes_opening_focus() && !rec.stop.text);
         let first = reached.clone().next();
         reached.find(|rec| rec.stop.default).or(first).map(target_of)
     });
@@ -1214,7 +1222,7 @@ pub(crate) fn take_request(ctx: &Context, id: Id, request: FocusRequest) {
     }
     let acts = with(ctx, |state| {
         let own = state.stops.iter().find(|rec| rec.stop.key() == (id, None));
-        let Some(rec) = own.or_else(|| state.stops.iter().find(|rec| rec.stop.id == id)).cloned() else { return Vec::new() };
+        let Some(rec) = own.or_else(|| preferred_stop(state.stops.iter().filter(|rec| rec.stop.id == id))).cloned() else { return Vec::new() };
         state.entered = true;
         state.focus_stop(rec)
     });

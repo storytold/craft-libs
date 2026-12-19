@@ -163,8 +163,9 @@ impl SelectablePart<'_> {
     /// press elsewhere leave it. Focused, it takes Select All and Copy as a pressed part does, and a Copy with nothing
     /// selected copies its whole text, since a part reached by Tab shows no caret to say where a selection would
     /// start. Its key focus is reported on the component's node, which names it. Off by default: Tab passes over a
-    /// selection part, and only a press focuses it. It never takes the focus a dialog or a flyout opens with, nor the
-    /// focus `focus::request_first_in` moves into a region, so its typing keys hold none of the app's shortcuts.
+    /// selection part, and only a press focuses it. The focus a dialog or a flyout opens with, F6 and
+    /// `focus::request_first_in` pass over it to the first control, so its typing keys hold none of the app's
+    /// shortcuts; a flyout that holds only text opens on it, which Tab could not reach otherwise.
     pub fn tab_stop(self) -> Self {
         self.decl.tab_stop = true;
         self

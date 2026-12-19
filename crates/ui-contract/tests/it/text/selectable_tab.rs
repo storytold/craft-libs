@@ -2,15 +2,21 @@
 //! around it, its component's node reports the focus, and Select All then Copy copy its text. Without the opt-in Tab
 //! passes over it.
 
+use craft_behavior::overlay::{Align, Side};
 use craft_behavior::{PartKey, Sense};
-use craft_ui::contract::{Access, Common, Component, Cx, Focus as _, Input, MeasureCx, PaintUi, PartsCx, Props as _, Role, Show as _};
+use craft_ui::contract::overlay::{Anchor, Place as Placement};
+use craft_ui::contract::{
+    Access, Common, Component, ContainerProps, Cx, Focus as _, Input, MeasureCx, Mount, Overlay, PaintUi, PartsCx, Props as _, Role, Show as _,
+    ShowContainer as _, Sizing,
+};
 use craft_ui::primitives::TextRun;
-use craft_ui::runtime::focus::{FocusPolicy, request_first_in};
+use craft_ui::runtime::focus::{FocusPolicy, Initial, request_first_in};
 use craft_ui::style::StyleCx;
 use craft_ui::testing::focus::{begin_body, end_body, named_id, pop_scope, push_scope};
 use craft_ui::testing::{Fixture, trial};
+use craft_ui_test_kit::body::Slab;
 use craft_ui_test_kit::contract::{PlainStyle, Probe, Seen};
-use egui::{Event, Id, Key, Modifiers, Rect, Response, Vec2};
+use egui::{Event, Id, Key, Modifiers, Pos2, Rect, Response, Vec2};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -414,4 +420,74 @@ fn a_regions_first_stop_passes_over_a_tab_stops_text() {
     });
     fixture.settle();
     assert_eq!(first.get(), Some(craft_ui::runtime::focus::FocusTarget::Id(after.get())), "the region's first stop is the control");
+}
+
+/// A scope that opens on its first stop (`initial`) with a Tab stop's text before a control, and the control's id.
+fn opened_with(initial: Initial) -> (Fixture, Rc<Cell<Id>>) {
+    let after = Rc::new(Cell::new(Id::NULL));
+    let seen = after.clone();
+    let probe = Rc::new(RefCell::new(Seen::default()));
+    let mut fixture = Fixture::new(move |ui| {
+        push_scope(ui.ctx(), named_id("flyout"), FocusPolicy::POPUP.initial(initial), None);
+        Quote { common: Common::new(), tab_stop: true }.label("Comment").show(ui);
+        seen.set(Probe::new(&probe).label("After").id_salt("after").show(ui).id);
+        pop_scope(ui.ctx());
+    });
+    fixture.settle();
+    (fixture, after)
+}
+
+/// A scope that opens on its first stop (`Initial::First`) opens on the first control, not on a Tab stop's text
+/// before it.
+#[trial]
+fn a_scope_opening_on_its_first_stop_passes_over_a_tab_stops_text() {
+    let (fixture, after) = opened_with(Initial::First);
+    assert_eq!(stop(&fixture), Some((after.get(), None)), "focus lands on the control after the text");
+}
+
+/// A scope that opens on its default stop (`Initial::Default`) and has none opens on its first control, not on a Tab
+/// stop's text before it.
+#[trial]
+fn a_scope_opening_on_its_default_stop_passes_over_a_tab_stops_text() {
+    let (fixture, after) = opened_with(Initial::Default);
+    assert_eq!(stop(&fixture), Some((after.get(), None)), "focus lands on the control after the text");
+}
+
+/// A popover below a spot near the window's corner.
+fn popover() -> Slab {
+    let below = Placement::anchored(Anchor::Rect(Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::splat(40.0))), Side::Below, Align::Start);
+    Slab::new(ContainerProps::new().mount(Mount::Layer(Overlay::popover().place(below))).sizing(Sizing::Content))
+}
+
+/// A popover opens on its first control, not on a Tab stop's text before it, so a Copy right after it opens does not
+/// copy text the user never reached.
+#[trial]
+fn a_popover_opens_on_its_first_control_not_a_tab_stops_text() {
+    let after = Rc::new(Cell::new(Id::NULL));
+    let seen = after.clone();
+    let probe = Rc::new(RefCell::new(Seen::default()));
+    let mut fixture = Fixture::new(move |ui| {
+        popover().id_salt("flyout").show(ui, |ui, _| {
+            Quote { common: Common::new(), tab_stop: true }.label("Comment").show(ui);
+            seen.set(Probe::new(&probe).label("After").id_salt("after").show(ui).id);
+        });
+    });
+    fixture.settle();
+    assert_eq!(stop(&fixture), Some((after.get(), None)), "focus lands on the control after the text");
+    fixture.frame(vec![Event::Copy]);
+    assert!(!fixture.copied().iter().any(|copied| copied == QUOTE), "Copy takes none of the text");
+}
+
+/// A popover that holds only a Tab stop's text opens on the text: opened on nothing, Tab would not reach it.
+#[trial]
+fn a_popover_holding_only_a_tab_stops_text_opens_on_it() {
+    let id = Rc::new(Cell::new(Id::NULL));
+    let seen = id.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        popover().id_salt("flyout").show(ui, |ui, _| {
+            seen.set(Quote { common: Common::new(), tab_stop: true }.label("Comment").show(ui).id);
+        });
+    });
+    fixture.settle();
+    assert_eq!(stop(&fixture), Some((id.get(), Some(TEXT.into()))), "focus lands on the text");
 }
