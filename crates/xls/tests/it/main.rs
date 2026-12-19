@@ -3,6 +3,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod hyperlink;
 mod objects;
 mod read;
 mod styles;
