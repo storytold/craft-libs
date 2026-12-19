@@ -519,7 +519,7 @@ impl WindowSystem for ListingWindows {
     }
 
     fn app_active(&self) -> Option<bool> {
-        SystemWindows.app_active()
+        self.inner.app_active()
     }
 
     /// The monitors of the last listing that succeeded, listed again once [`RELIST_AFTER`] has passed since the last
@@ -925,7 +925,7 @@ mod tests {
         /// Every read but the listing itself reaches the app's own system: a self-hosted app's key state and sampled
         /// pointer are its own, not the platform's.
         #[test]
-        fn a_listing_over_a_system_reads_that_systems_keys_and_sampled_pointer() {
+        fn a_listing_over_a_system_reads_that_systems_keys_pointer_and_activity() {
             let inner = Arc::new(FakeSystem::new());
             inner.set_keys_held(Some(&["Space"]));
             inner.set_pointer(Some([11.0, 22.0]));
@@ -933,6 +933,8 @@ mod tests {
             assert_eq!(system.key_held("Space"), Some(true), "the app system's held key, not the platform's");
             assert_eq!(system.key_held("Control"), Some(false), "and its key that is up");
             assert_eq!(system.desktop_pointer_sample().and_then(|sample| sample.points), Some([11.0, 22.0]), "and its sampled pointer");
+            inner.set_app_active(Some(false));
+            assert_eq!(system.app_active(), Some(false), "and whether the app is active");
         }
 
         /// Placement's many calls a frame share one listing, and a display added since shows up in the first listing
