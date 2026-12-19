@@ -1,5 +1,15 @@
 # Attribution
 
+## ILBM scanline palette controls
+
+The historical image recovery project, with OpenAI Codex assistance,
+created the PCHG tests in `crates/image-codecs/src/codecs/iff.rs` under
+MIT OR Apache-2.0. The Rust tests generate small indexed strips, two kinds
+of palette records, masks and intentionally malformed variants in memory
+from the PCHG.guide specification in Sebastiano Vigna's
+[PCHGLib14.lha](https://vigna.di.unimi.it/amiga/PCHGLib14.lha).
+No third-party images or archive files are included.
+
 ## Vendored bzip2 decoder
 
 `vendor/bzip2-rs` contains the production Rust modules and licence texts of
