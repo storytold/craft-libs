@@ -92,7 +92,7 @@ def classify(maker, camera, ext_field):
     if e == "CRW":
         # CIFF-era bodies decode (craft-libs crates/crw/clean-room/02-crw-format.md): EOS D30/D60/10D/300D and
         # the CIFF PowerShots; the pre-CIFF compacts (PowerShot 600, A5, A50, Pro70) and the
-        # unprobed Pro90 IS stay preview. The G5 is preview by evidence (entropy anomaly).
+        # unprobed Pro90 IS stay preview.
         if CRW_DECODED.search(camera):
             return "unverified", "CRW", "CRW decoder (CIFF; selector 0-2 tables)"
         return "preview", "CRW", "pre-CIFF CRW is not decoded"
