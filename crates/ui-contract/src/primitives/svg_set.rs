@@ -2,6 +2,9 @@
 
 use craft_svg::tree::draw::{self as svg_draw, tiny_skia};
 use egui::{Color32, ColorImage};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use super::svg_tree;
@@ -366,21 +369,95 @@ pub(crate) enum Entry {
     Pack { key: u64, icon: u32 },
 }
 
+/// The longest name, in bytes, whose lookup [`RESOLVED`] keeps.
+const MAX_CACHED_NAME_BYTES: usize = 64;
+
 /// The icon called `name` under `icons`: the library pack first, then the built-in catalog, then the registered app
 /// sets.
+///
+/// Each thread caches successful catalog and app set lookups of names up to [`MAX_CACHED_NAME_BYTES`]. A hit skips the
+/// name searches and the registry lock that name resolution takes; painting an app icon still reads the registry for its
+/// stroke width, fill and runs. The library pack is searched first on every call and is not cached, since each `icons`
+/// may carry a different pack. Longer names bypass the cache, and misses are searched again. Cached entries survive
+/// registration because catalog positions and app set/icon pairs are stable, and registration refuses names that already
+/// resolve.
 pub(crate) fn lookup(name: &str, icons: &Icons) -> Option<Entry> {
     if let Some(pack) = &icons.pack
         && let Some(icon) = pack.find(name)
     {
         return Some(Entry::Pack { key: pack.key, icon: icon as u32 });
     }
+    if name.len() > MAX_CACHED_NAME_BYTES {
+        return search(name).map(|(_, entry)| entry);
+    }
+    // While the thread's map is torn down or already borrowed, the lookup searches without it.
+    let cached = RESOLVED.try_with(|resolved| {
+        let mut resolved = resolved.try_borrow_mut().ok()?;
+        if let Some(entry) = resolved.get(name) {
+            return Some(Some(*entry));
+        }
+        let found = search(name);
+        if let Some((known, entry)) = found {
+            resolved.insert(known, entry);
+        }
+        Some(found.map(|(_, entry)| entry))
+    });
+    match cached {
+        Ok(Some(entry)) => entry,
+        Ok(None) | Err(_) => search(name).map(|(_, entry)| entry),
+    }
+}
+
+/// The icon called `name`, found by searching the catalog and then the registered app sets, with the catalog's or the
+/// registry index's copy of the name (the copy the first set to register the name supplied).
+fn search(name: &str) -> Option<(&'static str, Entry)> {
+    #[cfg(feature = "suite")]
+    crate::testing::icon_trials::count_name_search();
     if let Some(index) = find(name) {
-        return Some(Entry::Catalog(index));
+        return Some((NAMES[index], Entry::Catalog(index)));
     }
     let registry = APPS.read().unwrap_or_else(PoisonError::into_inner);
     let at = registry.index.binary_search_by(|named| named.name.cmp(name)).ok()?;
     let (set, icon) = registry.resolve(at)?;
-    Some(Entry::App { set, icon })
+    Some((registry.index[at].name, Entry::App { set, icon }))
+}
+
+/// Resolved entries keyed by the catalog's or the registry index's copy of each name.
+type ResolvedNames = HashMap<&'static str, Entry, BuildHasherDefault<Fnv>>;
+
+thread_local! {
+    /// The entries one thread resolves.
+    static RESOLVED: RefCell<ResolvedNames> = RefCell::new(HashMap::default());
+}
+
+/// Runs `work` while borrowing this thread's name cache to exercise the lookup fallback in tests.
+#[cfg(feature = "suite")]
+pub(crate) fn with_name_cache_borrowed_for_test(work: impl FnOnce()) {
+    RESOLVED.with(|resolved| {
+        let _borrow = resolved.borrow();
+        work();
+    });
+}
+
+/// FNV-1a over the bytes hashed: icon names are short, so it costs less than the default hasher.
+struct Fnv(u64);
+
+impl Default for Fnv {
+    fn default() -> Self {
+        Fnv(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Hasher for Fnv {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
 }
 
 /// The name, document and own stroke width of an app icon.
