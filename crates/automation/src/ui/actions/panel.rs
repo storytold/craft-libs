@@ -95,8 +95,8 @@ pub enum ActionSelection {
 /// What the panel keeps between passes. The app holds it beside the [`ActionList`]; only
 /// `settings` is persisted.
 ///
-/// The panel remaps `selected` itself when it reports a [`Reorder`](ActionsEvent::Reorder)
-/// that moves a row, since it owns the selection. After a [`Delete`](ActionsEvent::Delete) the
+/// The panel remaps `selected` and `expanded` itself when it reports a [`Reorder`](ActionsEvent::Reorder)
+/// that moves a row, since it owns them. After a [`Delete`](ActionsEvent::Delete) the
 /// app clears `selected` (the panel cannot tell which rows the delete removed).
 #[derive(Clone, Debug, Default, PartialEq, Eq, craft_ui::contract::MemoProps, craft_ui::contract::PlainData)]
 #[non_exhaustive]
@@ -106,7 +106,9 @@ pub struct ActionsPanelState {
     /// The selected row (one at most).
     pub selected: Option<ActionSelection>,
     /// The expanded actions, by [`expand_key`](Self::expand_key): the name for the first action of
-    /// a name, so expansion survives moves.
+    /// a name, so expansion survives moves. The panel moves the keys along when it reports a
+    /// [`Reorder`](ActionsEvent::Reorder); before deleting an action the app calls
+    /// [`remove_expanded`](Self::remove_expanded).
     pub expanded: BTreeSet<String>,
     /// The sets a shift-click selected, from the current set to the clicked one, in the set order; empty when there is
     /// no range.
@@ -115,13 +117,51 @@ pub struct ActionsPanelState {
 
 impl ActionsPanelState {
     /// The key of the action at `index` in [`expanded`](Self::expanded): its name for the first
-    /// action of that name in the list, the name and its count for each later one (`Foo`, then
-    /// `Foo` U+001F `2` …), so two actions that share a name open and close on their own. `None`
-    /// past the list.
+    /// action of that name in the list, so two actions that share a name open and close on their
+    /// own. Each later one, and a name holding U+001F, is U+001F, its count, U+001F and the name
+    /// (`Foo`, then U+001F `2` U+001F `Foo` …): no name is such a key. `None` past the list.
     pub fn expand_key(list: &ActionList, index: usize) -> Option<String> {
-        let name = &list.action(index)?.name;
-        let earlier = list.actions()[..index].iter().filter(|action| &action.name == name).count();
-        Some(if earlier == 0 { name.clone() } else { format!("{name}\u{1f}{}", earlier + 1) })
+        let names: Vec<&str> = list.actions().iter().map(|action| action.name.as_str()).collect();
+        key_in(&names, index)
+    }
+
+    /// Moves the expansion along with the action at `from` going to `to` (an index after the
+    /// removal, as [`ActionList::move_action`]); `list` is the list before the move.
+    pub fn move_expanded(&mut self, list: &ActionList, from: usize, to: usize) {
+        self.follow(list, |rows| {
+            if from < rows.len() && to < rows.len() {
+                let row = rows.remove(from);
+                rows.insert(to, row);
+            }
+        });
+    }
+
+    /// Forgets the expansion of the action at `index` and keeps the others' when it is deleted;
+    /// `list` is the list before the delete.
+    pub fn remove_expanded(&mut self, list: &ActionList, index: usize) {
+        self.follow(list, |rows| {
+            if index < rows.len() {
+                rows.remove(index);
+            }
+        });
+    }
+
+    /// Rekeys [`expanded`](Self::expanded) after `edit` reorders or removes the rows of `list`
+    /// (each a name and whether it is expanded), so a namesake's count follows its action.
+    pub(super) fn follow(&mut self, list: &ActionList, edit: impl FnOnce(&mut Vec<(&str, bool)>)) {
+        let names: Vec<&str> = list.actions().iter().map(|action| action.name.as_str()).collect();
+        let mut rows = Vec::with_capacity(names.len());
+        for (index, name) in names.iter().enumerate() {
+            let key = key_in(&names, index);
+            rows.push((*name, key.is_some_and(|key| self.expanded.remove(&key))));
+        }
+        edit(&mut rows);
+        let after: Vec<&str> = rows.iter().map(|(name, _)| *name).collect();
+        for (index, (_, open)) in rows.iter().enumerate() {
+            if let Some(key) = key_in(&after, index).filter(|_| *open) {
+                self.expanded.insert(key);
+            }
+        }
     }
 
     /// Whether the action at `index` is expanded.
@@ -139,6 +179,13 @@ impl ActionsPanelState {
             }
         }
     }
+}
+
+/// [`ActionsPanelState::expand_key`] of the row at `index` of a list with these action names.
+fn key_in(names: &[&str], index: usize) -> Option<String> {
+    let name = *names.get(index)?;
+    let earlier = names[..index].iter().filter(|other| **other == name).count();
+    Some(if earlier == 0 && !name.contains('\u{1f}') { name.to_owned() } else { format!("\u{1f}{}\u{1f}{name}", earlier + 1) })
 }
 
 /// Which step cells the rows show.
