@@ -7,9 +7,64 @@ use serde_json::{Value, json};
 use crate::content::{Contents, text_result};
 use crate::schema::{check_arguments, check_prompt_arguments};
 
-/// The newest protocol revision we speak; offered when the client asks for one we don't know.
+/// The newest legacy protocol revision we speak; offered when the client asks for one we don't know.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 pub const SUPPORTED_VERSIONS: &[&str] = &[PROTOCOL_VERSION, "2025-03-26", "2024-11-05"];
+/// The modern protocol revision served by `server/discover` and per-request `_meta` envelopes.
+pub const MODERN_PROTOCOL_VERSION: &str = "2026-07-28";
+
+const PROTOCOL_VERSION_META: &str = "io.modelcontextprotocol/protocolVersion";
+const CLIENT_CAPABILITIES_META: &str = "io.modelcontextprotocol/clientCapabilities";
+const SERVER_INFO_META: &str = "io.modelcontextprotocol/serverInfo";
+/// Results whose 2026-07-28 encoding carries cache hints.
+const CACHEABLE_RESULTS: &[&str] = &["tools/list", "prompts/list", "resources/list", "resources/templates/list", "resources/read", "server/discover"];
+
+/// Whether a request carries the modern 2026-07-28 `_meta` envelope.
+pub fn is_modern_request(params: &Value) -> bool {
+    params
+        .get("_meta")
+        .and_then(|meta| meta.get(PROTOCOL_VERSION_META))
+        .and_then(Value::as_str)
+        .is_some_and(|version| version == MODERN_PROTOCOL_VERSION)
+}
+
+/// Add the 2026-07-28 result fields (`resultType`, cache hints on cacheable methods and
+/// `serverInfo` metadata) to a successful result.
+pub fn modern_result(info: Info, method: &str, mut result: Value) -> Value {
+    let Some(object) = result.as_object_mut() else { return result };
+    object.insert("resultType".into(), json!("complete"));
+    if CACHEABLE_RESULTS.contains(&method) {
+        object.insert("ttlMs".into(), json!(0));
+        object.insert("cacheScope".into(), json!("private"));
+    }
+    let server_info = json!({
+        "name": info.name,
+        "title": info.title,
+        "version": info.version,
+    });
+    match object.get_mut("_meta") {
+        Some(Value::Object(meta)) => {
+            meta.insert(SERVER_INFO_META.into(), server_info);
+        }
+        _ => {
+            object.insert("_meta".into(), json!({ SERVER_INFO_META: server_info }));
+        }
+    }
+    result
+}
+
+/// The 2026-07-28 reply to `server/discover`.
+pub fn discover_result(info: Info, capabilities: Value, instructions: String) -> Value {
+    modern_result(
+        info,
+        "server/discover",
+        json!({
+            "supportedVersions": [MODERN_PROTOCOL_VERSION],
+            "capabilities": capabilities,
+            "instructions": instructions,
+        }),
+    )
+}
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -17,6 +72,7 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 const INTERNAL_ERROR: i64 = -32603;
 const RESOURCE_NOT_FOUND: i64 = -32002;
+const UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
 
 /// Most messages in one JSON-RPC batch.
 const MAX_BATCH: usize = 1000;
@@ -113,6 +169,56 @@ pub struct Server<T: Tools> {
 
 fn error(id: Value, code: i64, message: impl Into<String>) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message.into()}})
+}
+
+fn error_with_data(id: Value, code: i64, message: impl Into<String>, data: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message.into(), "data": data}})
+}
+
+/// Validate the 2026-07-28 `_meta` envelope before dispatch. Legacy requests without a modern
+/// protocol-version marker continue unchanged.
+fn validate_request_metadata(method: &str, params: &Value) -> Result<(), (i64, String, Option<Value>)> {
+    let meta = params.get("_meta");
+    let version = match meta.and_then(|meta| meta.get(PROTOCOL_VERSION_META)) {
+        None => None,
+        Some(Value::String(version)) => Some(version.as_str()),
+        Some(_) => {
+            return Err((
+                INVALID_PARAMS,
+                format!("Invalid _meta envelope for protocol revision {MODERN_PROTOCOL_VERSION}: {PROTOCOL_VERSION_META}: expected string"),
+                Some(json!({"envelope": {"key": PROTOCOL_VERSION_META, "problem": "expected string"}})),
+            ));
+        }
+    };
+    if method == "server/discover" && version != Some(MODERN_PROTOCOL_VERSION) {
+        return Err(match version {
+            Some(requested) => (
+                UNSUPPORTED_PROTOCOL_VERSION,
+                format!("Unsupported protocol version: {requested}"),
+                Some(json!({"supported": [MODERN_PROTOCOL_VERSION], "requested": requested})),
+            ),
+            None => (
+                UNSUPPORTED_PROTOCOL_VERSION,
+                "Unsupported protocol version: the request did not name a protocol version".into(),
+                Some(json!({"supported": [MODERN_PROTOCOL_VERSION]})),
+            ),
+        });
+    }
+    if let Some(requested) = version.filter(|version| *version != MODERN_PROTOCOL_VERSION) {
+        return Err((
+            UNSUPPORTED_PROTOCOL_VERSION,
+            format!("Unsupported protocol version: {requested}"),
+            Some(json!({"supported": [MODERN_PROTOCOL_VERSION], "requested": requested})),
+        ));
+    }
+    if version == Some(MODERN_PROTOCOL_VERSION) && !meta.and_then(|meta| meta.get(CLIENT_CAPABILITIES_META)).is_some_and(Value::is_object) {
+        return Err((
+            INVALID_PARAMS,
+            format!("Invalid _meta envelope for protocol revision {MODERN_PROTOCOL_VERSION}: {CLIENT_CAPABILITIES_META}: missing"),
+            Some(json!({"envelope": {"key": CLIENT_CAPABILITIES_META, "problem": "missing"}})),
+        ));
+    }
+    Ok(())
 }
 
 /// One message read from a newline-delimited stream by [`read_message`].
@@ -257,7 +363,15 @@ impl<T: Tools> Server<T> {
         if self.options.strict_request_ids && !(id.is_string() || id.is_number()) {
             return Some(error(Value::Null, INVALID_REQUEST, "`id` must be a string or number"));
         }
+        if let Err((code, message, data)) = validate_request_metadata(method, &params) {
+            return Some(match data {
+                Some(data) => error_with_data(id, code, message, data),
+                None => error(id, code, message),
+            });
+        }
         Some(match self.request(method, &params) {
+            Ok(r) if method == "server/discover" => response(id, r),
+            Ok(r) if is_modern_request(&params) => response(id, modern_result(self.info, method, r)),
             Ok(r) => response(id, r),
             Err((code, m)) => error(id, code, m),
         })
@@ -265,6 +379,7 @@ impl<T: Tools> Server<T> {
 
     fn request(&mut self, method: &str, params: &Value) -> Result<Value, (i64, String)> {
         match method {
+            "server/discover" => Ok(discover_result(self.info, self.capabilities(), self.tools.instructions())),
             "initialize" => {
                 let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL_VERSION);
                 let version = if SUPPORTED_VERSIONS.contains(&asked) { asked } else { PROTOCOL_VERSION };
@@ -298,11 +413,9 @@ impl<T: Tools> Server<T> {
             "prompts/list" => Ok(json!({"prompts": self.tools.prompts()})),
             "resources/read" => {
                 let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
-                let contents = self
-                    .tools
-                    .read_resource(uri)
-                    .ok_or_else(|| (RESOURCE_NOT_FOUND, format!("unknown resource `{uri}`")))?
-                    .map_err(|e| (INTERNAL_ERROR, e))?;
+                let missing = if is_modern_request(params) { INVALID_PARAMS } else { RESOURCE_NOT_FOUND };
+                let contents =
+                    self.tools.read_resource(uri).ok_or_else(|| (missing, format!("unknown resource `{uri}`")))?.map_err(|e| (INTERNAL_ERROR, e))?;
                 Ok(json!({"contents": [contents.block(uri)]}))
             }
             "prompts/get" if !self.tools.prompts().is_empty() => {

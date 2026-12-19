@@ -1,8 +1,8 @@
 use serde_json::{Value, json};
 
 use crate::{
-    Contents, Effect, Info, Options, PROTOCOL_VERSION, Reference, SUPPORTED_VERSIONS, Server, Tools, check_arguments, object, string, text_result,
-    tool,
+    Contents, Effect, Info, MODERN_PROTOCOL_VERSION, Options, PROTOCOL_VERSION, Reference, SUPPORTED_VERSIONS, Server, Tools, check_arguments,
+    object, string, text_result, tool,
 };
 
 /// One app's tools: `echo` and `level`, nothing behind them (no engine, no design). `log` records
@@ -235,6 +235,99 @@ fn an_unknown_protocol_version_gets_ours() {
     assert_eq!(version(&mut s, json!({"protocolVersion": 7})), json!(PROTOCOL_VERSION));
     assert_eq!(version(&mut s, json!({})), json!(PROTOCOL_VERSION));
     assert!(!s.is_initialized(), "initialized only by the client's notification");
+}
+
+/// A 2026-07-28 client discovers versions and gets result metadata on modern requests, while
+/// legacy requests keep the 2025-era shape.
+#[test]
+fn modern_discovery_and_results_keep_legacy_requests_unchanged() {
+    let meta = json!({
+        "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSION,
+        "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    let request = |id: u64, method: &str, params: Value| json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+    let (s, replies) = serve(&[
+        request(1, "server/discover", json!({"_meta": meta})),
+        request(2, "tools/list", json!({"_meta": meta})),
+        request(3, "tools/call", json!({"name": "echo", "arguments": {"text": "hi"}, "_meta": meta})),
+        request(4, "resources/read", json!({"uri": "x://y", "_meta": meta})),
+        request(5, "initialize", json!({"protocolVersion": PROTOCOL_VERSION})),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        request(6, "tools/list", json!({})),
+    ]);
+    let discover = &replies[0]["result"];
+    assert!(discover["supportedVersions"].as_array().unwrap().contains(&json!(MODERN_PROTOCOL_VERSION)));
+    assert_eq!(discover["capabilities"], json!({"tools": {"listChanged": false}}));
+    assert_eq!(discover["instructions"], "Echo test tools.");
+    assert_eq!(discover["resultType"], "complete");
+    assert_eq!(discover["ttlMs"], 0);
+    assert_eq!(discover["cacheScope"], "private");
+    assert_eq!(discover["_meta"]["io.modelcontextprotocol/serverInfo"], json!({"name": "echo", "title": "Echo", "version": "1.0.0"}));
+
+    let tools = &replies[1]["result"];
+    assert_eq!(tools["resultType"], "complete");
+    assert_eq!(tools["ttlMs"], 0);
+    assert_eq!(tools["cacheScope"], "private");
+    assert_eq!(tools["tools"][0]["name"], "echo");
+
+    let call = &replies[2]["result"];
+    assert_eq!(call["resultType"], "complete");
+    assert_eq!(call["content"][0]["text"], "hi");
+    assert!(call.get("ttlMs").is_none());
+    assert!(call.get("cacheScope").is_none());
+
+    assert_eq!(replies[3]["error"]["code"], -32602, "missing resources are invalid params for modern clients");
+    assert_eq!(replies[4]["result"]["protocolVersion"], PROTOCOL_VERSION);
+    let legacy = &replies[5]["result"];
+    assert!(legacy.get("resultType").is_none());
+    assert!(legacy.get("ttlMs").is_none());
+    assert!(legacy.get("cacheScope").is_none());
+    assert!(legacy.get("_meta").is_none());
+    assert!(s.is_initialized());
+}
+
+/// Modern requests validate their declared protocol version and client capabilities before dispatch.
+#[test]
+fn modern_requests_validate_protocol_version_and_client_capabilities() {
+    let request = |id: u64, method: &str, meta: Value| json!({"jsonrpc": "2.0", "id": id, "method": method, "params": {"_meta": meta, "name": "echo", "arguments": {"text": "hi"}}});
+    let unsupported = json!({
+        "io.modelcontextprotocol/protocolVersion": "1900-01-01",
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    let missing_capabilities = json!({
+        "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSION,
+    });
+    let modern = json!({
+        "io.modelcontextprotocol/protocolVersion": MODERN_PROTOCOL_VERSION,
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    let non_string = json!({
+        "io.modelcontextprotocol/protocolVersion": 7,
+        "io.modelcontextprotocol/clientCapabilities": {},
+    });
+    let (mut s, replies) = serve(&[
+        request(1, "server/discover", unsupported.clone()),
+        request(2, "tools/list", unsupported),
+        request(3, "server/discover", missing_capabilities.clone()),
+        request(4, "tools/list", missing_capabilities),
+        request(5, "tools/list", modern),
+        request(6, "tools/call", non_string.clone()),
+        request(7, "server/discover", non_string),
+        json!({"jsonrpc": "2.0", "id": 8, "method": "server/discover", "params": {}}),
+    ]);
+    assert_eq!(replies[0]["error"]["code"], -32022);
+    assert_eq!(replies[0]["error"]["data"], json!({"supported": [MODERN_PROTOCOL_VERSION], "requested": "1900-01-01"}));
+    assert_eq!(replies[1]["error"]["code"], -32022);
+    assert_eq!(replies[2]["error"]["code"], -32602);
+    assert_eq!(replies[3]["error"]["code"], -32602);
+    assert!(replies[4]["result"].get("resultType").is_some());
+    assert_eq!(replies[5]["error"]["code"], -32602);
+    assert_eq!(replies[5]["error"]["data"]["envelope"]["key"], "io.modelcontextprotocol/protocolVersion");
+    assert_eq!(replies[6]["error"]["code"], -32602);
+    assert_eq!(replies[7]["error"]["code"], -32022);
+    assert_eq!(replies[7]["error"]["data"], json!({"supported": [MODERN_PROTOCOL_VERSION]}));
+    assert!(s.tools().calls.is_empty(), "rejected requests must not dispatch tools");
 }
 
 /// `arguments: null` is no arguments; a value outside a property's `enum` is refused before the
