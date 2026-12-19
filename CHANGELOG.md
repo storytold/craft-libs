@@ -4,6 +4,25 @@ All crates share the workspace version. See [the versioning policy](docs/version
 
 ## Unreleased
 
+### craft-stencilcraft-format, craft-stencilcraft-document: the newest format version is written only when the content needs it
+
+- New `NEWEST_FORMAT_VERSION` (3). The readers (`File::read`, `read_from`, `read_typed`, `read_typed_from`) now
+  accept `FORMAT_VERSION` (2) up to `NEWEST_FORMAT_VERSION`; anything else is still refused with `Error::Version`,
+  whose `supported` is now the newest version and whose message names the range. `File::to_json_pretty` still
+  writes version 2, and the new `File::to_json_pretty_at(version)` writes any version in the range.
+- `Document::required_format_version` names the lowest version that holds a document, and `Document::save_json`
+  writes it. A document that uses only what version 2 has saves exactly as before, byte for byte. One that holds a
+  turned image, a strategy override, Fill or Raster settings, or an image as a member of an operation saves as
+  version 3, so a build that reads only version 2 refuses the file by its header instead of ignoring those fields
+  and saving the shorter document over it. Saving a document whose newer content was removed goes back to version 2.
+- The features of the newer versions are a table (`FEATURES` in `craft-stencilcraft-document`) with a `*_SINCE`
+  constant per feature (`TURNED_IMAGE_SINCE`, `STRATEGY_SINCE`, `IMAGE_MEMBER_SINCE`); `Document::newer_format_features`
+  lists the ones a document uses. `Document::save_json_at(version)` writes a chosen version and refuses one below what
+  the content needs, naming it; it never drops content to fit. A field added to the document types without a row does
+  not compile.
+- Observable: `DocError::FormatVersion`'s `expected` is now the newest version (3) and its message reads "this build
+  reads versions 2 to 3". Builds that still pin an older craft-libs refuse a version 3 file with their own message.
+
 ### craft-objects: the Craft-to-Craft clipboard payload, version 1.0
 
 - A crate for the `application/x-craft-objects-v1` payload: groups (with clip, isolate and knockout), paths with
@@ -13,7 +32,9 @@ All crates share the workspace version. See [the versioning policy](docs/version
   direction, and cells row by row with row and column spans, covered positions and a frameless story each, drawn with
   shared cell formats (fills, a stroke per edge, insets, vertical alignment). `Payload::explode_tables` and
   `Table::explode` turn tables into filled rectangles, border paths and area text frames for apps without tables; a
-  table in a clip shape becomes a filled rectangle of its bounds, its clip region.
+  table in a clip shape becomes a filled rectangle of its bounds, its clip region. A cell's line fits when its baseline
+  is inside the cell less its insets, with its descenders allowed into the bottom inset, and the exploded text frames
+  have a bottom inset of 0 so that apps whose area frames keep the whole descent inside show the same lines.
 - Tables in the text flow: a paragraph whose text is U+FFFC names a table with `table`, and the story's layout places
   it there, with the paragraph's alignment, indents and space before and after. The table node is in `nodes` but not in
   `roots` (`Payload::inline_tables` in Rust) and has no transform. `encode` and `decode` refuse an inline table that is
@@ -162,6 +183,15 @@ All crates share the workspace version. See [the versioning policy](docs/version
   made with `craft-font-subset` (HarfBuzz, compiled from C++), which craft-font-manager builds only with its new
   `subset` feature (facade: `font-manager-subset`); `ui` does not turn it on. On the web and in builds without
   `subset`, faces of files up to 48 MiB are drawn whole and larger ones are not drawn (storytold/craft-libs#9484).
+  A sample whose face can't be drawn, in the panel's cards and style rows and in the picker's rows and preview, shows
+  "Unavailable" in its band and carries it as its accessible description; the picker's preview also announces "Preview
+  of {family} unavailable" once while its list is open. A sample's band is at least a caption line high.
+  On the picker's selected row the sample and its "Unavailable" note are drawn in the selected row's text color
+  (`text.on_selected`, or `text.on_accent` under `ChosenOption::Accent`) instead of `text.normal`. With
+  `samples_on_white` on, they stay black on the white paper, which a host face row's sample now also gets.
+  A picker row with a sample is at least the caption line high (`typography.caption.line_height`), so the
+  "Unavailable" note is not clipped in sizes whose caption line is taller than the row. Rows that already hold the
+  caption line keep their height.
 - A face's registry key carries its file's revision, so a font file saved again is drawn from its new contents once
   the catalog has read it again.
 - New `Catalog::load_single`: a face as a single font in bytes of its own. For a face of a file it reads only the

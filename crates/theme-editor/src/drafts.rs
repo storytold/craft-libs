@@ -14,14 +14,16 @@ use craft_host::{Files, Jobs};
 use craft_theme::format;
 use craft_theme_store::FileStamp;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 use web_time::Instant;
 
 mod backend;
+#[cfg(feature = "testing")]
+pub mod testing;
 use backend::{Backend, SettingsBox};
 use craft_platform::autosave::{Autosave, AutosaveDoc};
 use craft_settings::SettingsFiles;
@@ -151,11 +153,15 @@ pub struct Drafts {
     store: Arc<Backend>,
     timer: Autosave,
     docs: BTreeMap<SessionKey, u64>,
-    /// Per document, a count `discard` bumps; a write job started under an older count is stale and writes nothing.
-    generations: BTreeMap<u64, Arc<AtomicU64>>,
+    /// Per document, the order of the changes to its record.
+    lanes: BTreeMap<u64, Arc<Lane>>,
     sent: Sender<Written>,
     written: Receiver<Written>,
-    /// What the last failed write said, for the host to show once.
+    /// The revision of the last write job of each document.
+    started: BTreeMap<u64, u64>,
+    /// The documents whose last removal failed, or was left to a write that was running.
+    unremoved: BTreeSet<u64>,
+    /// What the last failed write or removal said, for the host to show once.
     note: Option<String>,
 }
 
@@ -184,9 +190,11 @@ impl Drafts {
             store: Arc::new(store),
             timer: Autosave::new(Some(INTERVAL)),
             docs: BTreeMap::new(),
-            generations: BTreeMap::new(),
+            lanes: BTreeMap::new(),
             sent,
             written,
+            started: BTreeMap::new(),
+            unremoved: BTreeSet::new(),
             note: None,
         }
     }
@@ -195,14 +203,47 @@ impl Drafts {
     fn doc(&mut self, key: SessionKey) -> u64 {
         let next = self.docs.len() as u64 + 1;
         let doc = *self.docs.entry(key).or_insert(next);
-        self.generations.entry(doc).or_default();
+        self.lanes.entry(doc).or_default();
         doc
     }
 
-    /// Marks the writes of `doc` that are already running as stale.
-    fn invalidate(&self, doc: u64) {
-        if let Some(generation) = self.generations.get(&doc) {
-            generation.fetch_add(1, Ordering::SeqCst);
+    /// The lane of `doc`.
+    fn lane(&mut self, doc: u64) -> Arc<Lane> {
+        Arc::clone(self.lanes.entry(doc).or_default())
+    }
+
+    /// Removes the record of `doc` without waiting: a write of it that is running removes it as it finishes, and one
+    /// that has not started writes nothing. It takes the place of an earlier removal that failed.
+    fn remove(&mut self, doc: u64) {
+        if self.lane(doc).remove(&self.store, doc) {
+            self.unremoved.remove(&doc);
+            self.timer.discarded(doc, Ok(()));
+        } else {
+            // The running write does not wake the host when its removal fails, so the timer makes the removal again.
+            self.unremoved.insert(doc);
+            self.timer.discarded(doc, Err(String::new()));
+        }
+    }
+
+    /// Reads how the write jobs and the removals went: the timer makes a removal that failed again at its next interval.
+    fn collect(&mut self) {
+        // The failures are taken before the writes are read and noted after: a write reports before the removal left to
+        // it runs, so the write before each failure taken is read here, and none clears a failure read earlier.
+        let failed: Vec<(u64, String)> = self.lanes.iter().filter_map(|(&doc, lane)| Some((doc, lane.failed().take()?))).collect();
+        self.store.collecting();
+        while let Ok(written) = self.written.try_recv() {
+            if written.result.is_ok() {
+                // The written record replaced the one a failed removal left.
+                self.unremoved.remove(&written.doc);
+            }
+            if let Some(note) = self.timer.finished(written.doc, written.revision, written.result) {
+                self.note = Some(note);
+            }
+        }
+        for (doc, error) in failed {
+            self.note = Some(format!("A theme draft could not be removed: {error}"));
+            self.unremoved.insert(doc);
+            self.timer.discarded(doc, Err(error));
         }
     }
 
@@ -233,20 +274,21 @@ impl Drafts {
     /// Writes the drafts the timer says are due, on `jobs`, and discards the records of drafts that turned clean.
     /// Returns when the next write is due, for the host's `tick`.
     pub fn tick(&mut self, now: Instant, sessions: &Sessions, jobs: &dyn Jobs) -> Option<Instant> {
-        while let Ok(written) = self.written.try_recv() {
-            if let Some(note) = self.timer.finished(written.doc, written.revision, written.result) {
-                self.note = Some(note);
-            }
-        }
+        self.collect();
         let editable: Vec<&ThemeSession> = sessions.iter().filter(|session| !session.is_read_only()).collect();
         let docs: Vec<AutosaveDoc> = editable
             .iter()
             .map(|session| AutosaveDoc { id: self.doc(session.key()), revision: session.revision(), dirty: session.is_dirty() })
             .collect();
+        // The timer drops a removal to make again while the draft is dirty; it is asked for again once the edit is undone.
+        for &doc in &self.unremoved {
+            if !docs.iter().any(|d| d.id == doc && d.dirty) {
+                self.timer.discarded(doc, Err(String::new()));
+            }
+        }
         let due = self.timer.due(now, docs.iter().copied());
         for doc in due.discard {
-            self.invalidate(doc);
-            self.store.discard(doc);
+            self.remove(doc);
         }
         for doc in due.save {
             let Some((session, revision)) = editable.iter().zip(&docs).find(|(_, d)| d.id == doc).map(|(session, d)| (*session, d.revision)) else {
@@ -261,48 +303,176 @@ impl Drafts {
             };
             let name = session.id().as_str().to_owned();
             let (store, sent) = (Arc::clone(&self.store), self.sent.clone());
-            let generation = Arc::clone(self.generations.entry(doc).or_default());
-            let started = generation.load(Ordering::SeqCst);
+            let lane = self.lane(doc);
+            let started = lane.generation.load(Ordering::SeqCst);
+            self.started.insert(doc, revision);
             jobs.spawn(
                 "theme-draft",
                 Box::new(move || {
-                    if generation.load(Ordering::SeqCst) != started {
+                    let held = lane.hold(&store, doc);
+                    if lane.generation.load(Ordering::SeqCst) != started {
+                        lane.let_go(held, &store, doc);
                         return;
                     }
                     let result = store.write(doc, &name, revision, &bytes);
+                    // Sent before letting go, so a flush that waited for this write reads it.
                     let _ = sent.send(Written { doc, revision, result });
+                    lane.let_go(held, &store, doc);
                 }),
             );
         }
+        self.collect();
         self.timer.deadline()
     }
 
     /// Writes the record of every editable session with changes now, on this thread: what the app does as it quits, so
-    /// the edits of the last interval are kept too. A write already running for such a session writes nothing.
+    /// the edits of the last interval are kept too. A write of such a session that is running finishes first, and one
+    /// that has not started writes nothing. The records of clean editable sessions are removed, a removal that failed
+    /// before is made again, and a removal left to a write that is running is made before this returns. After a write
+    /// that fails here, `tick` writes the draft again.
     pub fn flush(&mut self, sessions: &Sessions) {
-        for session in sessions.iter().filter(|session| !session.is_read_only() && session.is_dirty()) {
-            let doc = self.doc(session.key());
-            self.invalidate(doc);
+        self.collect();
+        let editable: Vec<&ThemeSession> = sessions.iter().filter(|session| !session.is_read_only()).collect();
+        let (dirty, clean): (Vec<&ThemeSession>, Vec<&ThemeSession>) = editable.into_iter().partition(|session| session.is_dirty());
+        // A clean session has no draft to keep: its record goes, as at the next tick.
+        for session in clean {
+            if let Some(&doc) = self.docs.get(&session.key()) {
+                self.timer.forget(doc);
+                self.remove(doc);
+            }
+        }
+        let docs: Vec<u64> = dirty.iter().map(|session| self.doc(session.key())).collect();
+        for &doc in &docs {
+            self.lane(doc).generation.fetch_add(1, Ordering::SeqCst);
+        }
+        for (&doc, lane) in &self.lanes {
+            // A lane someone holds may be making a removal that has already cleared its flag.
+            if docs.contains(&doc) || lane.removal.load(Ordering::SeqCst) || lane.record.try_lock().is_err() {
+                let held = lane.hold(&self.store, doc);
+                lane.let_go(held, &self.store, doc);
+            }
+        }
+        // The writes that were running have ended. A removal that failed is made once more; a dirty session's write
+        // replaces the record its failed removal left.
+        self.collect();
+        let again: Vec<u64> = self.unremoved.iter().copied().filter(|doc| !docs.contains(doc)).collect();
+        for doc in again {
+            self.remove(doc);
+            let lane = self.lane(doc);
+            let held = lane.hold(&self.store, doc);
+            lane.let_go(held, &self.store, doc);
+        }
+        for (session, doc) in dirty.into_iter().zip(docs) {
+            let lane = self.lane(doc);
+            let held = lane.hold(&self.store, doc);
             let (revision, name) = (session.revision(), session.id().as_str().to_owned());
-            match record_bytes(session).and_then(|bytes| self.store.write(doc, &name, revision, &bytes)) {
-                Ok(()) => self.timer.mark_autosaved(doc, revision),
-                Err(error) => self.note = Some(error),
+            let result = record_bytes(session).and_then(|bytes| self.store.write(doc, &name, revision, &bytes));
+            lane.let_go(held, &self.store, doc);
+            match result {
+                Ok(()) => {
+                    self.unremoved.remove(&doc);
+                    self.timer.mark_autosaved(doc, revision);
+                }
+                Err(error) => {
+                    // The write job this flush replaced writes nothing and reports nothing: its write ends here, so
+                    // the timer writes the draft again.
+                    if let Some(&started) = self.started.get(&doc) {
+                        let _ = self.timer.finished(doc, started, Err(error.clone()));
+                    }
+                    self.note = Some(error);
+                }
+            }
+        }
+        self.collect();
+    }
+
+    /// Removes the record of the session of `key`, whose draft was saved or dropped, without waiting: a write of it
+    /// that is running removes the record as it finishes, and one that has not started writes nothing.
+    pub fn discard(&mut self, key: impl Into<SessionKey>) {
+        if let Some(&doc) = self.docs.get(&key.into()) {
+            self.timer.forget(doc);
+            self.remove(doc);
+        }
+    }
+
+    /// What the last failed write or removal said, once.
+    pub fn take_note(&mut self) -> Option<String> {
+        self.note.take()
+    }
+}
+
+/// The order of the changes to one document's record. A write holds `record` from its generation check to its end, so a
+/// flush waits for it and writes last. A discard does not wait: it asks for a removal, which whoever holds `record`
+/// makes before letting go, and which the discard makes itself when nobody holds it.
+#[derive(Default)]
+struct Lane {
+    /// Bumped by a discard or a flush; a write job started under an older value writes nothing.
+    generation: AtomicU64,
+    /// A removal asked for and not made yet.
+    removal: AtomicBool,
+    /// Held while the record is written or removed.
+    record: Mutex<()>,
+    /// What the last removal said when it failed.
+    failed: Mutex<Option<String>>,
+}
+
+impl Lane {
+    /// Holds the record, after the change of it that is running, and makes a removal asked for before.
+    fn hold(&self, store: &Backend, doc: u64) -> MutexGuard<'_, ()> {
+        let held = match self.record.try_lock() {
+            Ok(held) => held,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                store.waiting(doc);
+                self.record.lock().unwrap_or_else(PoisonError::into_inner)
+            }
+        };
+        self.removed(store, doc);
+        held
+    }
+
+    /// Lets go of the record, making a removal asked for while it was held, also one asked for as it was let go.
+    fn let_go(&self, held: MutexGuard<'_, ()>, store: &Backend, doc: u64) {
+        let mut held = Some(held);
+        while let Some(guard) = held.take() {
+            self.removed(store, doc);
+            drop(guard);
+            // Pairs with the fence in `remove`: a removal asked for while the record was held is seen here.
+            fence(Ordering::SeqCst);
+            if self.removal.load(Ordering::SeqCst) {
+                held = self.record.try_lock().ok();
             }
         }
     }
 
-    /// Removes the record of the session of `key`, whose draft was saved or dropped.
-    pub fn discard(&mut self, key: impl Into<SessionKey>) {
-        if let Some(&doc) = self.docs.get(&key.into()) {
-            self.timer.forget(doc);
-            self.invalidate(doc);
-            self.store.discard(doc);
+    /// Removes the record now, or, while a change of it is running, leaves the removal to that change; a write that has
+    /// not started writes nothing. Returns whether the removal was made here, also one that failed.
+    fn remove(&self, store: &Backend, doc: u64) -> bool {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.removal.store(true, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        let held = match self.record.try_lock() {
+            Ok(held) => held,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                store.deferred(doc);
+                return false;
+            }
+        };
+        self.let_go(held, store, doc);
+        true
+    }
+
+    /// Makes the removal asked for, if any, and keeps what it said when it failed.
+    fn removed(&self, store: &Backend, doc: u64) {
+        if self.removal.swap(false, Ordering::SeqCst) {
+            *self.failed() = store.discard(doc).err();
         }
     }
 
-    /// What the last failed write said, once.
-    pub fn take_note(&mut self) -> Option<String> {
-        self.note.take()
+    /// What the last removal said, when it failed and [`Drafts`] has not read it yet.
+    fn failed(&self) -> MutexGuard<'_, Option<String>> {
+        self.failed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
