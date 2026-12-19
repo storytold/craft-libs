@@ -311,6 +311,16 @@ impl PartialEq for NumberCodec {
     }
 }
 
+/// Keep the configured zoom precision, adding places only when a positive fractional zoom would
+/// otherwise round to zero. A whole-percent display keeps its explicit precision.
+pub fn zoom_display_decimals(value: f64, decimals: usize) -> usize {
+    if decimals == 0 || !value.is_finite() || value <= 0.0 {
+        return decimals;
+    }
+    let zero_limit = 0.5 * 10f64.powi(-i32::try_from(decimals).unwrap_or(i32::MAX));
+    if value < zero_limit { decimals.max((-value.log10()).ceil() as usize) } else { decimals }
+}
+
 /// The decimal places a step needs to be written exactly: 2 for 0.25, 3 for 0.001, 0 for a whole step. A step with
 /// no finite decimal form within `MAX_STEP_DECIMALS` places gets that many.
 pub fn decimals_for_step(step: f64) -> usize {
@@ -695,7 +705,7 @@ impl Codec for NumberCodec {
             return if self.plus && number > 0.0 { format!("+{shown}") } else { shown };
         }
         let truncate = self.truncate_display.filter(|_| number.is_finite());
-        let places = truncate.unwrap_or(self.decimals);
+        let places = truncate.unwrap_or_else(|| if self.zoom { zoom_display_decimals(*number, self.decimals) } else { self.decimals });
         let written = if truncate.is_some() {
             // Cut the shortest decimal spelling so binary scaling cannot turn 0.29 into 0.28.
             let plain = number.to_string();

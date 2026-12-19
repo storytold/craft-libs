@@ -4,6 +4,7 @@ use super::NumberField;
 use super::words::TextWords;
 use crate::contract::{Bind, NoValue, Outcome, Props as _, Show as _};
 use crate::runtime::env::{Env, Label, UnitKind};
+use craft_behavior::codec::zoom_display_decimals;
 use craft_behavior::kurbo::Size;
 use craft_behavior::{CanvasView, EditEvents, ZoomScheme};
 use egui::{Rect, Response, Ui};
@@ -11,7 +12,7 @@ use egui::{Rect, Response, Ui};
 #[cfg(feature = "suite")]
 pub(crate) mod stories;
 
-/// The decimals the zoom range's ends are written with in the message, as the field shows a zoom.
+/// The normal decimals the zoom range's ends are written with in the message.
 const MESSAGE_DECIMALS: usize = 2;
 
 /// A zoom field: a `NumberField` over the view's zoom in percent on its [`ZoomScale`] (device pixels unless set),
@@ -296,8 +297,8 @@ impl InvalidZoom {
     /// 0.25% and 12,800.00% is required. Closest value inserted.", or "A number between ..." when [`InvalidZoom::number`]).
     pub fn message(&self, env: &Env) -> String {
         let format = env.format();
-        let low = format.percent(self.low / 100.0, MESSAGE_DECIMALS);
-        let high = format.percent(self.high / 100.0, MESSAGE_DECIMALS);
+        let low = format.percent(self.low / 100.0, zoom_display_decimals(self.low, MESSAGE_DECIMALS));
+        let high = format.percent(self.high / 100.0, zoom_display_decimals(self.high, MESSAGE_DECIMALS));
         let words = env.words::<TextWords>();
         let template = if self.number { &words.range_number } else { &words.range_integer };
         template.fill(&[("low", low.as_str()), ("high", high.as_str())])
