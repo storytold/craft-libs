@@ -107,6 +107,11 @@ impl HeldInput {
         self.events = events;
     }
 
+    /// Holds `events` for the next frame behind the events held already: they arrive after them.
+    pub(crate) fn hold_behind(&mut self, events: impl IntoIterator<Item = Arrived>) {
+        self.events.extend(events);
+    }
+
     /// The modal holds the interactions a preceding frame deferred, but the app must still see releases.
     pub(crate) fn keep_under_external_modal(&mut self) {
         self.events.retain(|event| kept_under_external_modal(&event.event));
@@ -119,6 +124,13 @@ impl HeldInput {
                 arrived.at = Some(now);
             }
         }
+    }
+
+    /// Whether a primary release at `at` waits for the next frame.
+    pub(crate) fn holds_release_at(&self, at: egui::Pos2) -> bool {
+        self.events.iter().any(
+            |arrived| matches!(arrived.event, Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } if pos == at),
+        )
     }
 
     /// Whether events wait for the next frame.
@@ -1214,6 +1226,13 @@ pub(crate) fn key_release(ctx: &Context, viewport: ViewportId, physical: Key, ty
     let modifiers = ctx.input_for(viewport, |state| state.modifiers);
     let event = Event::Key { key: typed.unwrap_or(physical), physical_key: Some(physical), pressed: false, repeat: false, modifiers };
     Arrived { event, at: None, reported: None, physical_pointer: false, injected_step: None }
+}
+
+/// A synthesized pointer button record: a replay of a tap that stands as a physical pointer, and carries no
+/// injected step.
+pub(crate) fn synthetic_pointer_button(pressed: bool, pos: Pos2, button: egui::PointerButton, modifiers: egui::Modifiers) -> Arrived {
+    let event = Event::PointerButton { pos, button, pressed, modifiers };
+    Arrived { event, at: None, reported: None, physical_pointer: true, injected_step: None }
 }
 
 /// Follows the buttons and the pointer through `events`: `down` ends as the buttons held and `last` as the last
