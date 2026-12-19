@@ -844,3 +844,68 @@ fn the_ticket_asks_the_driver_for_no_scaling() {
         assert!(xml.contains(no_scaling), "{scaling:?}: {xml}");
     }
 }
+
+/// 10 × 15 cm in points.
+const PHOTO: (f64, f64) = (283.464_566_929, 425.196_850_394);
+
+/// storytold/photocraft#23986: the driver's dialog opened on the driver's default paper (or the
+/// earlier settings' paper, which is dropped), not the paper the app's layout holds. The paper to
+/// open on is a ticket of its own: a custom size in micrometres, portrait, and its orientation.
+#[trial]
+fn the_driver_dialog_opens_on_the_given_paper() {
+    let portrait = dialog_paper_xml(crate::DialogPaper::new(PHOTO.0, PHOTO.1, false), true).unwrap();
+    assert_eq!(
+        schema_names(&portrait),
+        ["psk:PageMediaSize", "psk:PageMediaSizeMediaSizeWidth", "psk:PageMediaSizeMediaSizeHeight", "psk:PageOrientation"]
+    );
+    for value in ["psk:CustomMediaSize", ">100000<", ">150000<", "psk:Portrait"] {
+        assert!(portrait.contains(value), "missing {value}: {portrait}");
+    }
+    // Given either way round, the size is written portrait and the orientation says landscape.
+    let landscape = dialog_paper_xml(crate::DialogPaper::new(PHOTO.1, PHOTO.0, true), true).unwrap();
+    assert_eq!(landscape, portrait.replace("psk:Portrait", "psk:Landscape"));
+    // With the driver's own option for the size, only the orientation.
+    let orientation = dialog_paper_xml(crate::DialogPaper::new(595.28, 841.89, true), false).unwrap();
+    assert_eq!(schema_names(&orientation), ["psk:PageOrientation"]);
+    assert!(orientation.contains("psk:Landscape"));
+    for (w, h) in [(f64::NAN, 400.0), (0.0, 400.0), (-1.0, 400.0), (300.0, f64::INFINITY), (300.0, 20_000.0)] {
+        assert_eq!(dialog_paper_xml(crate::DialogPaper::new(w, h, false), true), None, "{w} × {h}");
+    }
+}
+
+/// CodeRabbit on #9077: Windows can merge a paper and put another in its place while reporting
+/// success (`S_PT_CONFLICT_RESOLVED`). The seed counts as on the paper only when the merged
+/// ticket holds its size, either way round, and its orientation; a driver default that scales
+/// doesn't matter for the dialog.
+#[trial]
+fn a_seed_the_driver_moved_to_another_paper_is_not_on_the_paper_asked_for() {
+    let photo = crate::DialogPaper::new(PHOTO.0, PHOTO.1, false);
+    assert!(!seed_is_on(&validated_partial(Some(210_000), Some(297_000)), photo), "Windows put A4 in place of 10 x 15 cm");
+    let on_photo = validated_partial(Some(100_000), Some(150_000));
+    assert!(seed_is_on(&on_photo, photo));
+    assert!(seed_is_on(&on_photo, crate::DialogPaper::new(PHOTO.1, PHOTO.0, false)), "either way round");
+    assert!(!seed_is_on(&on_photo, crate::DialogPaper::new(PHOTO.0, PHOTO.1, true)), "the orientation was not kept");
+    // The custom size through the parameters it sets, as the seed merges it.
+    assert!(seed_is_on(&dialog_paper_xml(photo, true).unwrap(), photo));
+    assert!(!seed_is_on(&dialog_paper_xml(photo, false).unwrap(), photo), "no paper at all");
+    let scaled = on_photo.replace("psk:None", "psk:FitApplicationContentToPageImageableArea");
+    assert!(seed_is_on(&scaled, photo), "scaling is the job's to check, not the dialog's");
+    assert!(!seed_is_on("not a ticket", photo));
+    assert!(!seed_is_on(&on_photo, crate::DialogPaper::new(f64::NAN, 400.0, false)));
+}
+
+/// The paper to open on is merged last, over the job's options and its earlier settings, and
+/// neither of those names a paper or an orientation the driver could keep over it.
+#[trial]
+fn the_dialog_paper_wins_over_earlier_settings_and_the_drivers_default() {
+    assert_eq!(seed_layers(Some("earlier"), "options", vec!["media", "orientation"]), ["earlier", "options", "media", "orientation"]);
+    assert_eq!(seed_layers(None, "options", vec!["paper"]), ["options", "paper"]);
+    assert_eq!(seed_layers(None, "options", Vec::new()), ["options"]);
+    let job = Job::default();
+    // The earlier settings were chosen on a landscape custom paper; that paper is not theirs to keep.
+    let earlier = driver_settings_xml(&converted_settings(), &job).unwrap();
+    let options = dialog_xml(&job, Grey::Monochrome).unwrap();
+    for xml in [&earlier, &options] {
+        assert!(!schema_names(xml).iter().any(|n| n.starts_with("psk:PageMediaSize") || n == "psk:PageOrientation"), "{xml}");
+    }
+}
