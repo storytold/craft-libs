@@ -1259,6 +1259,7 @@ impl<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static> PresetBrowser<'_,
                 }),
                 empty: empty_text.clone(),
                 no_match: no_match.clone(),
+                footed: has_footer,
                 mark: mark.clone(),
                 sent: Outbox::new(&mut sent),
             };
@@ -1422,6 +1423,9 @@ struct ListProps<'p, 'a, K: 'static> {
     host: Option<Host<'p, 'a, K>>,
     empty: Option<Label>,
     no_match: Option<Label>,
+    /// A footer shares the browser's room: the empty message then shows inside the list, which keeps to the room the
+    /// footer leaves, instead of as a notice as tall as its wrapped text.
+    footed: bool,
     mark: Option<PresetMark>,
     sent: Outbox<'p, ListRun<K>>,
 }
@@ -1547,8 +1551,9 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
         }
     };
 
-    // An empty browser with a body after it shows its message as the list's empty state, so the body follows it. A
-    // group search that matches nothing leaves the presets blank, with no message.
+    // An empty browser with a body after it or a footer under it shows its message as the list's empty state, so the
+    // body follows it and the message keeps above the footer. A group search that matches nothing leaves the presets
+    // blank, with no message.
     let nothing = shown.is_empty() && actions.is_empty();
     let blank = nothing && !query.is_empty() && props.group_search;
     let message = || {
@@ -1558,7 +1563,7 @@ fn list_view<K: Clone + Eq + Hash + Send + Sync + MemoProps + 'static>(props: &m
             props.no_match.clone().unwrap_or_else(|| words.no_match.clone())
         }
     };
-    let (response, map, pass) = if nothing && !blank && after.is_none() {
+    let (response, map, pass) = if nothing && !blank && after.is_none() && !props.footed {
         let response = Notice::new(Tone::Neutral, message()).layout(NoticeLayout::Centred).show(ui).response;
         (response, Rc::new(RowMap { rows, displayed: Vec::new() }), Pass { seen: Vec::new(), grid: Vec::new() })
     } else if view == PresetView::Grid && (!nothing || blank) {

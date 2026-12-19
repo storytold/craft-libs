@@ -403,3 +403,62 @@ fn the_panel_menus_delete_follows_the_lock_while_recording() {
     assert!(C::Delete.state(&panel, &list, idle).is_enabled(), "the lock applies only while recording");
     assert_eq!(C::Delete.run(&mut panel, &list, idle), event);
 }
+
+/// Two actions that share a name (in two sets) open on their own: opening the second shows its steps only (#26172).
+#[trial]
+fn same_named_actions_expand_on_their_own() {
+    let mut shown = app(list_of(vec![action("Twin", Some("C"), &["a"]), action("Twin", Some("D"), &["b"])]));
+    let list = shown.list.clone();
+    shown.state.set_expanded(&list, 1, true);
+    assert!(shown.state.is_expanded(&list, 1) && !shown.state.is_expanded(&list, 0));
+    let (fixture, _) = rig(shown);
+    assert!(fixture.by_label("Run b").is_some(), "the second Twin shows its step");
+    assert!(fixture.by_label("Run a").is_none(), "the first Twin stays closed");
+}
+
+/// No action name is the key of another action's expansion, not even one spelled like a namesake's key (#26172).
+#[trial]
+fn an_action_name_never_shares_a_namesakes_expansion() {
+    let names = ["Twin\u{1f}2", "\u{1f}2\u{1f}Twin"];
+    let mut actions = vec![action("Twin", None, &["a"]), action("Twin", None, &["b"])];
+    actions.extend(names.iter().map(|name| action(name, None, &["c"])));
+    let list = list_of(actions);
+    let mut state = ActionsPanelState::default();
+    state.set_expanded(&list, 1, true);
+    assert!(!state.is_expanded(&list, 2) && !state.is_expanded(&list, 3), "only the second Twin opens");
+}
+
+/// Expansion stays with the action when a drag moves it past a namesake, and when an earlier namesake is deleted
+/// (#26172).
+#[trial]
+fn a_namesakes_expansion_follows_it_through_moves_and_deletes() {
+    let mut shown = app(list_of(vec![action("Twin", None, &["a"]), action("Twin", None, &["b"]), action("End", None, &["c"])]));
+    let list = shown.list.clone();
+    shown.state.set_expanded(&list, 0, true);
+    let (mut fixture, shared) = rig(shown);
+    let (from, to) = (node(&fixture, "Twin").center(), at(&node(&fixture, "End"), 0.9));
+    drag_to(&mut fixture, from, to);
+    assert_eq!(moves(&take(&shared)), [(ActionSelection::Action(0), ActionPlace::action(2, None))]);
+    let mut shown = shared.borrow_mut();
+    shown.list.move_action(0, 2).unwrap();
+    let list = shown.list.clone();
+    assert!(shown.state.is_expanded(&list, 2) && !shown.state.is_expanded(&list, 0), "the moved Twin stays open, the other closed");
+
+    shown.state.remove_expanded(&list, 0);
+    shown.list.delete_action(0).unwrap();
+    let list = shown.list.clone();
+    assert!(shown.state.is_expanded(&list, 1), "the open Twin stays open when the closed one goes");
+}
+
+/// Renaming an action keeps every action's expansion: its namesake's count moves with the rename (#26172).
+#[trial]
+fn a_rename_keeps_the_namesakes_expansion() {
+    let mut list = list_of(vec![action("Twin", None, &["a"]), action("Twin", None, &["b"])]);
+    let mut state = ActionsPanelState::default();
+    state.set_expanded(&list, 1, true);
+    for (index, name) in [(0, "Other"), (1, " Other ")] {
+        state.rename_expanded(&list.clone(), index, name);
+        list.rename(index, name, |_, _, _| {}).unwrap();
+        assert!(state.is_expanded(&list, 1) && !state.is_expanded(&list, 0), "the second action stays open after renaming {index}");
+    }
+}
