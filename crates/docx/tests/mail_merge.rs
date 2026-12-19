@@ -334,8 +334,8 @@ fn strict_mail_merge_settings_keep_consistent_namespaces_through_two_saves() {
         for _ in 0..2 {
             let saved = craft_docx::write(&doc).unwrap();
             let settings = part(&saved, "word/settings.xml");
-            // An aliased root takes the existing generated-part fallback, which is Transitional.
-            let (expected_w, expected_r) = if aliases { (W, R) } else { (SW, SR) };
+            // The merged part keeps Strict namespace identities, whether or not the source uses aliases.
+            let (expected_w, expected_r) = (SW, SR);
             let mut reader = quick_xml::NsReader::from_str(&settings);
             let mut merge_count = 0;
             let mut references = Vec::new();

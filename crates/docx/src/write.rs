@@ -2,7 +2,7 @@
 
 mod bidi;
 mod embed;
-mod font_table;
+pub(crate) mod font_table;
 mod glossary;
 mod mail_merge;
 pub(crate) use mail_merge::keep_rels as mail_merge_rels;

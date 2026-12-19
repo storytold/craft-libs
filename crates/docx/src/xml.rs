@@ -75,6 +75,18 @@ const OTHER_NAMESPACES: &[(&str, &str)] = &[
     ("vt", "http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"),
 ];
 
+/// The element as a part's XML: the element with the namespace declarations its names need.
+pub fn part_xml(root: &El) -> String {
+    let xml = root.to_xml();
+    let Some(rest) = xml.get(1 + root.name.len()..) else { return xml };
+    let mut s = format!("<{}", root.name);
+    for (p, u) in NAMESPACES {
+        s.push_str(&format!(" xmlns:{p}=\"{}\"", u));
+    }
+    s.push_str(rest);
+    s
+}
+
 /// ISO/IEC 29500 Strict namespaces map onto the transitional prefixes.
 const STRICT: &[(&str, &str)] = &[
     ("w", "http://purl.oclc.org/ooxml/wordprocessingml/main"),
