@@ -10,6 +10,8 @@ rust-version.workspace = true
 [features]
 # Opt-in OS route integration check. Requires a connected, non-loopback IPv4 subnet.
 route-tests = []
+# Opt-in TWAIN check against a real driver and scanner on Windows (src/twain/hardware_tests.rs).
+twain-hardware-tests = []
 
 # Not `workspace = true`: the workspace forbids `unsafe`, and `forbid` can't be lifted for one
 # crate. A classic TWAIN driver is reached only through the TWAIN manager's DSM_Entry and the

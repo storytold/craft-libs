@@ -1265,5 +1265,7 @@ fn page_dpi(reported: f64, own_window: bool, asked: u32) -> f64 {
     }
 }
 
+#[cfg(all(test, feature = "twain-hardware-tests"))]
+mod hardware_tests;
 #[cfg(test)]
 mod tests;

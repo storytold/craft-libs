@@ -56,6 +56,16 @@ connected non-loopback IPv4 subnet of prefix length 1 through 30, run
 `cargo test -p craft-scanner --features route-tests real_route_backend` to exercise the system
 lookup. The route query does not require a scanner or send it a packet.
 
+## Testing a TWAIN scanner
+
+The default tests use scripted drivers and a stand-in TWAIN manager. On Windows with a TWAIN driver
+and its scanner, load two or more sheets in the feeder and run
+`cargo test -p craft-scanner --features twain-hardware-tests a_real_twain_driver -- --nocapture`
+with `CRAFT_TWAIN_DEVICE` set to part of the driver's product name. Build for the driver's width;
+a 32-bit driver needs `--target i686-pc-windows-msvc`. The test plants a crash marker and checks
+that nothing loads, then lists, opens, scans the glass, cancels a feeder scan after its first page
+and scans again once the device has rested.
+
 ## Shared contract and maintenance
 
 PdfCraft is the first identified consumer. It supplies the picker, confirmation, PDF inspection and
