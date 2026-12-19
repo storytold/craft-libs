@@ -217,7 +217,8 @@ pub struct TransitionSpanEvents {
 }
 
 /// The one span part for [`ClipLane`] and [`TransitionLane`], drawn below the row's top inset: end
-/// zones resize, the middle slides, and the cut with its zone rolls the cut inside [`TransitionInfo::roll`].
+/// zones resize, the middle slides, and the cut with its zone rolls the cut inside [`TransitionInfo::roll`]. In a clip
+/// lane the end of a one-sided fade on its clip's edge is left to the clip, whose edge a press there trims.
 pub struct TransitionSpans<'a> {
     transitions: &'a [TransitionInfo],
     snap: Option<&'a SnapTargets>,
@@ -349,6 +350,18 @@ impl<'a> TransitionSpans<'a> {
         }
     }
 
+    /// The part of `rect`, a transition's span with end zones `zone` wide, that is the transition's own in a clip lane.
+    /// A fade from or to nothing ends on its clip's edge, which it cannot leave: there the press is the clip's, which
+    /// trims, and the fade goes along.
+    fn own(&self, info: &TransitionInfo, mut rect: Rect, zone: f32) -> Rect {
+        match info.ends {
+            TransitionEnds::NoOutgoing if !self.lane => rect.min.x += zone,
+            TransitionEnds::NoIncoming if !self.lane => rect.max.x -= zone,
+            _ => {}
+        }
+        rect
+    }
+
     /// Registers the spans' parts in `row`.
     pub fn parts<C: Component>(&self, row: Rect, axis: &TimeAxis, look: &ClipLook, cx: &mut PartsCx<'_, C>) {
         for info in self.transitions.iter().filter(|info| !info.copy) {
@@ -361,7 +374,7 @@ impl<'a> TransitionSpans<'a> {
                 (TRANSITION_IN, Rect::from_min_max(rect.min, pos2(rect.left() + zone, rect.bottom())), CursorIcon::ResizeColumn),
                 (TRANSITION_OUT, Rect::from_min_max(pos2(rect.right() - zone, rect.top()), rect.max), CursorIcon::ResizeColumn),
             ] {
-                let area = area.intersect(row);
+                let area = area.intersect(row).intersect(self.own(info, rect, zone));
                 if area.is_positive() {
                     cx.part(self.part(key, info.id), area)
                         .sense(sense)
@@ -414,7 +427,7 @@ impl<'a> TransitionSpans<'a> {
                 (TRANSITION_OUT, ".out", Rect::from_min_max(pos2(rect.right() - zone, rect.top()), rect.max)),
                 (TRANSITION_CUT, ".cut", if info.ends == TransitionEnds::Both { cut } else { Rect::NOTHING }),
             ] {
-                if !area.intersect(row).is_positive() {
+                if !area.intersect(row).intersect(self.own(info, rect, zone)).is_positive() {
                     continue;
                 }
                 let node = access.node(self.part(part, info.id), Role::BUTTON);
