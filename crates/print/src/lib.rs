@@ -24,6 +24,9 @@ mod image_tiles;
 mod mac_custom_papers;
 /// Plan the two passes of manual two-sided printing and handle spooler replies.
 pub mod manual_duplex;
+/// PostScript jobs for printers whose driver takes PostScript (`PSCRIPT5.DLL`, or a queue with a
+/// PPD): [`postscript::is_postscript`], [`postscript::prefetch`] and [`postscript::submit`].
+pub mod postscript;
 /// Print as image: the pixel grid a printed region is drawn on.
 pub mod raster;
 pub mod spool;
