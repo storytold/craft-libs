@@ -99,6 +99,15 @@ impl Snap {
         (Point::new(self.rounded(at.x), self.rounded(at.y)), lines)
     }
 
+    /// The lines a constrained point still reaches after a tool has moved it away from
+    /// the snapped pointer. Recheck target spans and draw them up to the final point.
+    pub fn aligned_point(&self, point: Point, mods: Mods, gesture: GestureSnap) -> Vec<SnapLine> {
+        if self.reach(mods, gesture.reads_suspend_key).is_none() {
+            return Vec::new();
+        }
+        self.targets.snap_point_of(point, ALIGNED, gesture.kinds).1
+    }
+
     /// The offset that moves `rect` onto a snap target, with the lines to draw; zero when snapping is off.
     pub fn rect(&self, rect: craft_behavior::kurbo::Rect, mods: Mods) -> (Vec2, Vec<SnapLine>) {
         self.rect_of(rect, mods, craft_behavior::geometry::SnapKinds::ALL)
