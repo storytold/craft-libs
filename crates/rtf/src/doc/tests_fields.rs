@@ -234,6 +234,152 @@ fn empty_page_fields_keep_insertion_and_deletion_marks() {
     }
 }
 
+/// The export keeps a field's instruction beside its cached result, so a reader can update the
+/// number; writing only the result turned a field into its cached text (#7129). The field sits
+/// in the body: the export does not write headers and footers yet (a separate gap).
+#[test]
+fn export_writes_a_fields_instruction_with_its_result() {
+    let doc = import(br"{\rtf1\ansi\pard {\field{\*\fldinst{ PAGE }}{\fldrslt{2}}}\par}").unwrap();
+    let rtf = export(&doc);
+    assert!(rtf.contains("\\fldinst"), "the field's instruction is written: {rtf}");
+    assert!(rtf.contains("\\fldinst{PAGE}"), "the instruction survives: {rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let f = fields_of(&back.body);
+    assert!(f.iter().any(|(_, fs)| fs.iter().any(|(i, r, _)| i.trim() == "PAGE" && r.trim() == "2")), "the field round trips as a field: {f:?}");
+}
+
+/// A locked field exports with its lock: a reader keeps the cached result instead of updating
+/// it.
+#[test]
+fn export_keeps_a_fields_lock() {
+    let doc = import(br"{\rtf1\ansi\pard {\field\fldlock{\*\fldinst{NUMPAGES}}{\fldrslt{4}}}\par}").unwrap();
+    let rtf = export(&doc);
+    assert!(rtf.contains("\\fldlock"), "the lock is written: {rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    assert_eq!(fields_of(&back.body)[0].1, [("NUMPAGES".to_string(), "4".to_string(), true)], "the lock round trips: {:?}", fields_of(&back.body));
+}
+
+/// An empty inserted field keeps its insertion mark and formatting through export and import: the
+/// controls go on the field group, because an empty cached result has no run to carry them.
+#[test]
+fn an_empty_inserted_field_keeps_its_mark_and_formatting_through_a_save() {
+    let d = import(br"{\rtf1\ansi{\*\revtbl{Unknown;}{Ann;}}\pard {\revised\revauth1\b{\field{\*\fldinst PAGE}{\fldrslt }}}\par}").unwrap();
+    let p = d.body[0].as_para().unwrap();
+    assert!(p.props_at(0).ins.is_some() && p.props_at(0).bold == Some(true), "the imported field carries its mark: {:#?}", p.runs);
+    let rtf = export(&d);
+    let back = import(rtf.as_bytes()).unwrap();
+    let f = fields_of(&back.body);
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0].1, [("PAGE".to_string(), String::new(), false)], "the field round trips: {f:?}");
+    let p = back.body[0].as_para().unwrap();
+    let props = p.props_at(0);
+    assert!(props.ins.is_some(), "the insertion mark survives: {props:?}");
+    assert_eq!(props.bold, Some(true), "the bold formatting survives: {props:?}");
+}
+
+/// An empty field whose bold and font come only from a custom character style keeps them: the
+/// field group resolves the style before its controls are written, as an empty result never
+/// reaches the run path where `with_char_style` otherwise applies. The revision mark stays too.
+#[test]
+fn an_empty_field_keeps_a_custom_character_styles_formatting() {
+    use craft_wordmodel::props::CharProps;
+    use craft_wordmodel::styles::{Style, StyleKind};
+    use craft_wordmodel::{Revision, RevisionKind};
+    let mut doc = craft_wordmodel::Document::new();
+    let mut styles = (*doc.styles).clone();
+    styles.upsert(Style {
+        id: "Emphasis".into(),
+        name: "Emphasis".into(),
+        kind: StyleKind::Character,
+        chr: CharProps { bold: Some(true), font: Some("Georgia".into()), ..Default::default() },
+        ..Default::default()
+    });
+    doc.styles = std::sync::Arc::new(styles);
+    doc.revisions = vec![Revision::new(RevisionKind::Insert, "Ann", "2025-01-02T08:05:00Z")];
+    let props = CharProps { style: Some("Emphasis".into()), ins: Some(0), ..Default::default() };
+    let mut p = craft_wordmodel::Paragraph::new();
+    p.push_object(
+        InlineObject::Field { instr: "PAGE".into(), result: String::new(), locked: false, dirty: false, form: String::new(), code: false },
+        &props,
+    );
+    doc.body = vec![craft_wordmodel::para_block(p)];
+    let rtf = export(&doc);
+    assert!(rtf.contains("\\b\\f1"), "the style's bold and font are written on the field: {rtf}");
+    assert!(rtf.contains("\\revised\\revauth1"), "the insertion mark is kept: {rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let f = fields_of(&back.body);
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0].1, [("PAGE".to_string(), String::new(), false)], "the field round trips: {f:?}");
+    let p = back.body[0].as_para().unwrap();
+    let props = p.props_at(0);
+    assert!(props.ins.is_some(), "the insertion mark survives: {props:?}");
+    assert_eq!(props.bold, Some(true), "the style's bold survives: {props:?}");
+    assert_eq!(props.font.as_deref(), Some("Georgia"), "the style's font survives: {props:?}");
+}
+
+/// A HYPERLINK field with an unsafe target exports as its cached result text, not a clickable
+/// field — the same check the run path applies to links. The content before and after the field
+/// survives: an unsafe field is flattened in place, not the rest of the paragraph.
+#[test]
+fn a_hyperlink_field_with_an_unsafe_target_writes_its_result_as_text() {
+    let mut p = craft_wordmodel::Paragraph::with_text("before ", Default::default());
+    p.push_object(
+        craft_wordmodel::para::InlineObject::Field {
+            instr: r#"HYPERLINK "file://host/share/secret""#.into(),
+            result: "cached".into(),
+            locked: false,
+            dirty: false,
+            form: String::new(),
+            code: false,
+        },
+        &Default::default(),
+    );
+    p.push_text(" after", &Default::default());
+    let mut doc = craft_wordmodel::Document::new();
+    doc.body = vec![std::sync::Arc::new(craft_wordmodel::Block::Para(p))];
+    let rtf = export(&doc);
+    assert!(!rtf.contains("fldinst"), "no clickable field is written: {rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let f = fields_of(&back.body);
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert!(f[0].1.is_empty(), "no field comes back: {f:?}");
+    let text = f[0].0.as_str();
+    assert_eq!(text, "before cached after", "the prefix, cached result and trailing text all survive in order: {rtf}");
+    assert_eq!((text.matches("before ").count(), text.matches("cached").count(), text.matches(" after").count()), (1, 1, 1), "{text:?}");
+}
+
+/// A control character inside the instruction cannot hide the `HYPERLINK` from the target check:
+/// `esc` drops NUL, so an unnormalized check would write the live unsafe field after all. The
+/// cached result is flattened in place and the paragraph content around it survives.
+#[test]
+fn a_control_character_cannot_split_a_hyperlink_instruction() {
+    let mut p = craft_wordmodel::Paragraph::with_text("before ", Default::default());
+    p.push_object(
+        craft_wordmodel::para::InlineObject::Field {
+            instr: "HYPER\u{0000}LINK \"file://host/share/secret\"".into(),
+            result: "cached".into(),
+            locked: false,
+            dirty: false,
+            form: String::new(),
+            code: false,
+        },
+        &Default::default(),
+    );
+    p.push_text(" after", &Default::default());
+    let mut doc = craft_wordmodel::Document::new();
+    doc.body = vec![std::sync::Arc::new(craft_wordmodel::Block::Para(p))];
+    let rtf = export(&doc);
+    assert!(!rtf.contains("fldinst"), "no clickable field is written: {rtf}");
+    assert!(!rtf.contains("file://"), "the unsafe target is not written: {rtf}");
+    let back = import(rtf.as_bytes()).unwrap();
+    let f = fields_of(&back.body);
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert!(f[0].1.is_empty(), "no field comes back: {f:?}");
+    let text = f[0].0.as_str();
+    assert_eq!(text, "before cached after", "the prefix, cached result and trailing text all survive in order: {rtf}");
+    assert_eq!((text.matches("before ").count(), text.matches("cached").count(), text.matches(" after").count()), (1, 1, 1), "{text:?}");
+}
+
 /// A field opened in hidden text stays out even when a `\plain` inside its group clears
 /// the hidden state before the close.
 #[test]
