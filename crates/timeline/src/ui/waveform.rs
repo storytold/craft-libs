@@ -979,9 +979,11 @@ impl Component for WaveformStrip<'_> {
                 WaveInk::Accent => c.accent.solid,
             }),
             head: playhead_color(cx),
-            // A video editor's (`TimelineLook::Video`) centre line is a quiet guide in the controls' edge grey, as
-            // FilmCraft's production drew it; elsewhere it is in the label's faint ink.
-            centre: cx.color(if cx.env::<TimelineLook>() == TimelineLook::Video { c.line.control_edge } else { c.text.faint }),
+            // Keep the guide behind low-level audio in music and video editors.
+            centre: cx.color(match cx.env::<TimelineLook>() {
+                TimelineLook::Video | TimelineLook::Music => c.line.control_edge,
+                TimelineLook::Standard => c.text.faint,
+            }),
             label_gap: cx.tokens.space.gap.item,
             text: TextLook::new(TypeRole::Caption, Stateful::new(cx.color(c.text.faint))),
             ink,

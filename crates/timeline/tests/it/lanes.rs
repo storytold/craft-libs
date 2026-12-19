@@ -695,7 +695,7 @@ fn the_laying_tools_place_and_take_clips_one_gesture_a_press() {
         let clips = [clip(1, "First", 1.0, 2.0), clip(2, "Second", 3.0, 4.0)];
         let view = Bind::given(TimeView::new(Tick::ZERO, 80.0));
         TimelineView::new("Timeline", view, format(), seconds(10.0)).strip().show(ui, |ui, _| {
-            let out = ClipLane::new(&clips).tool(chosen.get()).show(ui);
+            let out = ClipLane::new(&clips).tool(chosen.get()).backdrop_cursor(craft_behavior::CursorIcon::Crosshair).show(ui);
             captured.borrow_mut().push((out.events, out.edit.is_some()));
         });
     });
@@ -714,6 +714,14 @@ fn the_laying_tools_place_and_take_clips_one_gesture_a_press() {
     };
 
     let gap = pos2((first.right() + second.left()) / 2.0, first.center().y);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(gap)]);
+    assert_eq!(fixture.cursor_icon(), egui::CursorIcon::Crosshair, "Draw shows its pointer in the gap");
+    fixture.frame(vec![craft_ui::testing::pointer::moved(first.center())]);
+    assert_ne!(fixture.cursor_icon(), egui::CursorIcon::Crosshair, "the gap pointer stops at the clip");
+    tool.set(TimelineTool::Hand);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(gap)]);
+    assert_eq!(fixture.cursor_icon(), egui::CursorIcon::Grab, "Hand keeps its own pointer");
+
     let drawn: Vec<_> = run(&mut fixture, TimelineTool::Draw, &|fixture| {
         fixture.click_at(gap).settle();
     })

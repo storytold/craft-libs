@@ -13,8 +13,8 @@ use std::sync::Arc;
 pub(crate) mod stories;
 
 use craft_behavior::{
-    Axis, CursorIcon, CursorPriority, EditEvent, GestureId, HitLevel, HitPriority, MarqueeMode, MarqueeSelect, Metrics, Mixed, PartKey, PartRef,
-    PointerButton, PressCancel, PressPhase, PressState, SelectionChange, Sense,
+    Axis, Cursor, CursorIcon, CursorPriority, EditEvent, GestureId, HitLevel, HitPriority, MarqueeMode, MarqueeSelect, Metrics, Mixed, PartKey,
+    PartRef, PointerButton, PressCancel, PressPhase, PressState, SelectionChange, Sense,
 };
 use craft_theme::{Opacity, Variant};
 use craft_ui::contract::{
@@ -427,8 +427,9 @@ impl ClipFace {
     fn paint_background(&self, draw: &Draw<'_>, body: Rect, look: &ClipLook, music: bool, show_name: bool) {
         let block = PaintShape::Rect(body, CornerRadius::ZERO);
         if music {
-            draw.fill(&block, look.separator);
-            draw.faded(Opacity::TINT, |draw| draw.data_fill(&block, self.fill));
+            let (base, tint) = look.preview;
+            draw.fill(&block, base);
+            draw.faded(tint, |draw| draw.data_fill(&block, self.fill));
             if show_name {
                 draw.data_fill(&PaintShape::Rect(self.name_band.intersect(body), CornerRadius::ZERO), self.fill);
             }
@@ -520,6 +521,8 @@ pub struct ClipLook {
     pub(super) outline: StyleColor,
     /// The line at a clip's start.
     separator: StyleColor,
+    /// The surface and label opacity under a music clip's notes, waveform or automation curve.
+    preview: (StyleColor, f32),
     /// The stripes of a locked track.
     hatch: StyleColor,
     /// The shade over a video editor's locked caption lane, at `Opacity::SPAN`: its captions stay readable under it.
@@ -568,6 +571,8 @@ pub struct ClipLook {
     scale_ink: StyleColor,
     /// The rules of a level scale across the time area, and the edge between its gutter and the time area.
     scale_rule: StyleColor,
+    /// Leave a readable title beside the arrow on short music clips.
+    music: bool,
     /// The app's timeline look is [`TimelineLook::Video`]: a selected clip outlined thick, its name in the band at its
     /// top, a locked track striped over its whole lane. Else the outline is medium, the name stands a pad in from the
     /// clip's top in the rest of its height, and the stripes cover the clips alone.
@@ -590,6 +595,17 @@ pub enum LockedClips {
 }
 
 impl ClipLook {
+    /// The preview and the contrast calculation for its curve must use the same background.
+    pub(super) fn music_preview(cx: &StyleCx<'_>) -> (craft_theme::Rgba, f32) {
+        let surface = &cx.tokens.color.surface;
+        if cx.contrast() == craft_theme::Contrast::High {
+            (surface.canvas, Opacity::TINT)
+        } else {
+            // A preview carries more of the label than a header wash, under its solid title.
+            (surface.sunken, 2.0 * Opacity::TINT)
+        }
+    }
+
     /// The look the tokens give.
     pub fn of(cx: &StyleCx<'_>) -> Self {
         let tokens = cx.tokens;
@@ -597,6 +613,8 @@ impl ClipLook {
         let control = cx.control();
         let caption_line = tokens.typography.get(TypeRole::Caption).line_height;
         let video = cx.env::<TimelineLook>() == TimelineLook::Video;
+        let music = cx.env::<TimelineLook>() == TimelineLook::Music && cx.contrast() == craft_theme::Contrast::Standard;
+        let (base, tint) = Self::music_preview(cx);
         ClipLook {
             name_band: caption_line + 2.0 * tokens.space.gap.tight,
             ripple: cx.color(tokens.color.status.bad.solid),
@@ -611,8 +629,15 @@ impl ClipLook {
             scale_ink: cx.color(tokens.color.text.faint),
             scale_rule: cx.color(tokens.color.line.mark),
             // A video editor's is as light as the name: the accent would vanish on a clip of the accent's own hue.
-            outline: cx.color(if video { tokens.color.text.on_strong } else { tokens.color.accent.solid }),
-            separator: cx.color(tokens.color.surface.canvas),
+            outline: cx.color(if video {
+                tokens.color.text.on_strong
+            } else if music {
+                tokens.color.text.normal
+            } else {
+                tokens.color.accent.solid
+            }),
+            separator: cx.color(if music { tokens.color.line.border } else { tokens.color.surface.canvas }),
+            preview: (cx.color(base), tint),
             hatch: cx.color(tokens.color.text.faint),
             locked_shade: cx.color(tokens.color.surface.scrim),
             name: {
@@ -633,6 +658,7 @@ impl ClipLook {
             bracket_inset: control.pad_x / 2.0,
             hatch_step: control.height * HATCH_STEP_SHARE,
             menu_arrow: tokens.size.icon.sm,
+            music: cx.env::<TimelineLook>() == TimelineLook::Music,
             video,
             locked_picks: cx.env::<LockedClips>() == LockedClips::Pickable,
         }
@@ -1088,6 +1114,10 @@ pub struct ClipLane<'a> {
     #[prop]
     track: Option<TrackId>,
     tool: TimelineTool,
+    /// The pointer over empty space on an editable, unlocked lane. Hand and Zoom keep their own cursors,
+    /// as do the clips and their handles.
+    #[prop(into)]
+    backdrop_cursor: Option<Cursor>,
     /// Premiere's Trim setting "Allow Selection tool to choose Roll and Ripple trims without modifier key".
     #[prop]
     no_modifier_trims: bool,
@@ -1245,6 +1275,7 @@ impl<'a> ClipLane<'a> {
             copies,
             track: None,
             tool: TimelineTool::Selection,
+            backdrop_cursor: None,
             no_modifier_trims: false,
             snap: None,
             locked: false,
@@ -1360,6 +1391,7 @@ impl<'a> ClipLane<'a> {
             name_band: look.name_band,
             least_picture: look.zones.edge,
             glyph: look.lines.glyph(),
+            title_room: if look.music && self.fill == ClipFill::Label { look.name_band } else { 0.0 },
             arrow: self.menu_live(look).then_some(look.menu_arrow),
             pad: look.pad,
             gain_reach: self.gain_reach,
@@ -1443,6 +1475,8 @@ impl<'a> ClipLane<'a> {
                 .pointer_only("the clips' own keys and the selection commands pick without the pointer");
             if let Some(cursor) = self.tool.body_cursor(false).filter(|_| matches!(self.tool, TimelineTool::Hand | TimelineTool::Zoom)) {
                 backdrop.cursor(cursor);
+            } else if let Some(cursor) = &self.backdrop_cursor {
+                backdrop.cursor(cursor.clone());
             }
         }
         let trims = self.tool.trims(&look.zones);
@@ -2219,7 +2253,7 @@ impl<'a> ClipLane<'a> {
     /// stripes of a locked track, the value lines, the transitions, and the brackets of the selected edit points and of
     /// the edge under the pointer.
     pub(super) fn lane_paint<C: ContentPainter>(&self, ui: &mut PaintUi<'_>, lane: Rect, axis: &TimeAxis, look: &ClipLook, cx: &Cx<'_, C>) {
-        let music = cx.env.get::<TimelineLook>() == TimelineLook::Music && self.fill == ClipFill::Label;
+        let music = look.music && self.fill == ClipFill::Label;
         let palette = label_palette(&cx.env);
         let label_fill = |label: MarkerColor| DataColor::new(palette.0[usize::from(label.0) % palette.0.len()]);
         // A clip's own colour wins over its label in a label-filled lane, as a marker's does (`ui/markers.rs`).
@@ -2720,6 +2754,8 @@ struct Lane<'a> {
     glyph: f32,
     /// The side of the menu arrow in a clip's name band; `None` when the clips carry none.
     arrow: Option<f32>,
+    /// Minimum name space to keep beside an optional arrow.
+    title_room: f32,
     /// The room between the clip's end and its menu arrow.
     pad: f32,
     /// [`ClipLane::gain_reach`].
@@ -2834,7 +2870,7 @@ impl Lane<'_> {
 
     /// The menu arrow's square in `clip`'s name band, at the band's end edge a pad in from the clip's end in view: for
     /// a lane whose clips carry it, on a body that [`splits`](Self::splits) (its band is shown) and is wide enough
-    /// for the arrow with a pad on each side; `None` on a clip too narrow for it.
+    /// for the title reserve and arrow with a pad on each side; `None` on a clip too narrow for it.
     fn menu_arrow(&self, clip: &ClipInfo<'_>) -> Option<Rect> {
         let side = self.arrow?;
         if !self.splits(self.whole(clip).height()) {
@@ -2843,7 +2879,7 @@ impl Lane<'_> {
         let body = self.body(clip)?;
         let band = Rect::from_min_max(body.min, pos2(body.right(), (body.top() + self.name_band).min(body.bottom())));
         let side = side.min(band.height());
-        if !(side > 0.0 && body.width() >= side + 2.0 * self.pad) {
+        if !(side > 0.0 && body.width() >= self.title_room + side + 2.0 * self.pad) {
             return None;
         }
         let end = band.right() - self.pad;

@@ -239,7 +239,8 @@ impl ValueLineLook {
         let colors = &cx.tokens.color;
         // An inactive clip's data fill is the disabled colour in place of its label.
         let tint = fill.map_or(colors.state.disabled_fill, |fill| Rgba::from(fill.0));
-        let body = over(tint.faded(Opacity::TINT), colors.surface.canvas);
+        let (base, opacity) = super::clips::ClipLook::music_preview(cx);
+        let body = over(tint.faded(opacity), base);
         let ink = |color| cx.color(ensure_contrast(color, body, non_text_contrast_min(cx.contrast())));
         let line = ink(colors.text.normal);
         let hot = ink(colors.accent.solid);

@@ -243,7 +243,7 @@ fn a_fade_left_off_the_snap_targets_ends_where_it_is_dropped() {
 /// The title and menu share the music clip's header above the note preview.
 #[trial]
 fn a_music_clip_keeps_its_title_beside_its_menu() {
-    let clips = [clip(1, "Chords", 1.0, 4.0)];
+    let clips = [clip(1, "Chords", 1.0, 4.0), clip(2, "Hat", 5.0, 5.4)];
     let mut fixture = Fixture::new(move |ui| {
         with_env(
             ui,
@@ -259,6 +259,8 @@ fn a_music_clip_keeps_its_title_beside_its_menu() {
         );
     });
     fixture.room(ROOM).settle();
+    assert!(fixture.texts().iter().any(|run| run.text == "Hat"), "a short take keeps its name instead of just an arrow");
+    assert!(keyed(&fixture, "timeline.clip.2.menu").is_none());
     let title = fixture.texts().iter().find(|run| run.text == "Chords").expect("the clip has a title").rect;
     let arrow = keyed(&fixture, "timeline.clip.1.menu").expect("the clip has a menu").rect;
     assert!(arrow.y_range().contains(title.center().y) && title.right() <= arrow.left(), "the title {title:?} should sit beside the menu {arrow:?}");

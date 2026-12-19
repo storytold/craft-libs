@@ -1220,6 +1220,8 @@ pub struct TrackRowStyle {
     metrics: Metrics,
     /// The header cells' fill. The lane cell has none: the time area's well and its divisions show through it.
     header_fill: StyleColor,
+    /// A music header shows the panel through a narrow gap between neutral lane faces.
+    lane_face: Option<(StyleColor, f32, CornerRadius)>,
     /// The track name.
     #[style(text)]
     name: TextLook,
@@ -1458,6 +1460,8 @@ impl Component for TrackRow<'_> {
         let color = &cx.tokens.color;
         TrackRowStyle {
             header_fill: cx.color(if cx.env::<TimelineLook>() == TimelineLook::Music { color.surface.lane } else { color.surface.panel }),
+            lane_face: (cx.env::<TimelineLook>() == TimelineLook::Music && cx.contrast() == craft_theme::Contrast::Standard)
+                .then(|| (cx.color(color.surface.panel), cx.tokens.space.gap.tight, UiTokens::corner(cx.tokens.shape.radius.surface))),
             metrics: Metrics::new(),
             name: TextLook::new(NAME_ROLE, Stateful::new(cx.color(color.text.normal))),
             detail: cx.color(color.text.muted),
@@ -1617,6 +1621,8 @@ impl Component for TrackRow<'_> {
         for (at, action, _) in self.action_cells() {
             let node = access.node(ACTION.at(at), Role::BUTTON);
             node.name = Name::Text(action.label.to_owned());
+            // A two-state action reports off as well as on. Plain commands carry no state.
+            node.selected = action.on;
             node.automation_key(action.id.0);
         }
         if let (Some(lane), Some(axis)) = (self.cell(&LANE), time_axis(&cx.env)) {
@@ -1744,16 +1750,34 @@ impl Component for TrackRow<'_> {
         let style = cx.style;
         let draw = ui.draw();
         let headers = self.headers();
-        draw.fill(&PaintShape::Rect(headers, CornerRadius::ZERO), style.header_fill);
-        if let Some(tint) = track_tint(self.track, &label_palette(&cx.env)) {
-            draw.data_fill(&PaintShape::Rect(headers, CornerRadius::ZERO), DataColor::new(tint.gamma_multiply(Opacity::TINT)));
-            if let Some(strip) = self.colour_strip(cx) {
-                draw.data_fill(&PaintShape::Rect(strip, CornerRadius::ZERO), DataColor::new(tint));
+        let tint = track_tint(self.track, &label_palette(&cx.env));
+        if let Some((panel, gap, radius)) = style.lane_face {
+            // Separate adjacent tracks without outlining every control. The full strip remains a hit target.
+            draw.fill(&PaintShape::Rect(headers, CornerRadius::ZERO), panel);
+            draw.fill(&PaintShape::Rect(headers.shrink(gap), radius), style.header_fill);
+        } else {
+            draw.fill(&PaintShape::Rect(headers, CornerRadius::ZERO), style.header_fill);
+            if let Some(tint) = tint {
+                draw.data_fill(&PaintShape::Rect(headers, CornerRadius::ZERO), DataColor::new(tint.gamma_multiply(Opacity::TINT)));
             }
-        } else if let Some(strip) = self.colour_strip(cx).filter(|_| cx.part(LABEL).hovered) {
-            draw.fill(&PaintShape::Rect(strip, CornerRadius::ZERO), style.hover);
         }
-        draw.edge_rule(RuleKind::Divider, headers, RectSide::Bottom);
+        if let Some(strip) = self.colour_strip(cx) {
+            let shape = match style.lane_face {
+                Some((_, gap, radius)) => {
+                    let band = craft_behavior::Flow::new(strip, cx.flow.is_rtl()).take_end(strip.width() * 0.5).0;
+                    PaintShape::Rect(band.shrink2(Vec2::new(0.0, (gap * 2.0).min(band.height() * 0.25))), radius)
+                }
+                None => PaintShape::Rect(strip, CornerRadius::ZERO),
+            };
+            if let Some(tint) = tint {
+                draw.data_fill(&shape, DataColor::new(tint));
+            } else if cx.part(LABEL).hovered {
+                draw.fill(&shape, style.hover);
+            }
+        }
+        if style.lane_face.is_none() {
+            draw.edge_rule(RuleKind::Divider, headers, RectSide::Bottom);
+        }
         let labelled = cx.env.get::<HeaderLayout>() == HeaderLayout::LabelTarget;
         self.paint_name(ui, cx, labelled);
         self.paint_switches(ui, cx, labelled);
