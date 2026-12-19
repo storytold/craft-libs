@@ -22,6 +22,11 @@ craft_ui::words! {
         two_steps: "dockColumn.twoSteps" = "Show in two columns";
         /// The double arrow of a stepped column at more than one step, which narrows it to one.
         one_step: "dockColumn.oneStep" = "Show in one column";
+        /// The hint over a dock column whose inner edge is held well past its least width: letting go closes it.
+        let_go_to_close: "dockColumn.letGoToClose" = "Let go to close the panel";
+        /// The hint over a dock column whose inner edge is held well past its least width, for a column whose panels
+        /// collapse to icons: letting go collapses it.
+        let_go_to_collapse: "dockColumn.letGoToCollapse" = "Let go to collapse the column to icons";
         move_window: "floatingGroup.move" = "Move panel window";
         close_window: "floatingGroup.close" = "Close panel window";
         /// The tooltip and accessible name of the panel-menu button.
