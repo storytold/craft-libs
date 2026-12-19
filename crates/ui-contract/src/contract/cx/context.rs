@@ -518,6 +518,8 @@ pub struct Cx<'a, C: Component> {
     /// The value under the last refused `Set` of this pass: the one the last `Set`, `Commit` or `Cancel` left, else the one
     /// shown. None once a later `Set`, or a `Commit` that changed the value, landed.
     pub(crate) refused_set: Option<Mixed<ValueOf<C>>>,
+    /// The value the last applied `Set`, `Commit` or `Cancel` of this pass left, whatever was proposed since.
+    pub(crate) settled: Option<Mixed<ValueOf<C>>>,
     /// The shown value and mixed flag before the first edit queued since the last apply step.
     pub(crate) shown_before_edits: Option<(Option<Arc<ValueOf<C>>>, bool)>,
 }

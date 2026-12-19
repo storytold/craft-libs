@@ -61,6 +61,7 @@ pub(super) fn apply_of<V: Value>(s: &mut StepsOf<'_, '_, V>) -> ValueEdit {
         mixed: &mut *s.vals.mixed,
         validity: &mut *s.validity,
         refused_set: &mut *s.refused_set,
+        settled: &mut *s.settled,
         shown_before_edits: &mut *s.vals.shown_before_edits,
     };
     apply_binding(bind, &mut *s.vals.core, state, from, shown_before)
@@ -74,6 +75,7 @@ struct BindingState<'a, V> {
     mixed: &'a mut bool,
     validity: &'a mut Validity<V>,
     refused_set: &'a mut Option<Mixed<V>>,
+    settled: &'a mut Option<Mixed<V>>,
     shown_before_edits: &'a mut Option<(Option<Arc<V>>, bool)>,
 }
 
@@ -100,8 +102,8 @@ fn apply_binding<V: Value>(
     // `effective` again, and the refusal is its validity for the pass, so the app learns of it. A proposal, a cancel and
     // a commit that changes nothing replace no refused `Set`; `refused_set` carries the refusal to the pass's other apply.
     let mut refusal = None;
-    // The value the last `Set`, `Commit` or `Cancel` of this apply left, whatever was proposed since.
-    let mut settled: Option<Mixed<V>> = None;
+    // A cancel of this apply left the value mixed or empty.
+    let mut emptied = false;
     let mut at = from;
     while at < state.events.len() {
         rebase(&mut state.events[at], effective.as_ref(), &mut begun);
@@ -120,7 +122,7 @@ fn apply_binding<V: Value>(
                     dropped_set = true;
                     refusal = Some(validity);
                     let shown = &*effective.get_or_insert(before);
-                    *state.refused_set = Some(settled.as_ref().unwrap_or(shown).clone());
+                    *state.refused_set = Some(state.settled.as_ref().unwrap_or(shown).clone());
                 }
                 *state.applied = state.events.len();
                 continue;
@@ -156,11 +158,11 @@ fn apply_binding<V: Value>(
             }
         } else if let EditEvent::Cancel { before: Some(Mixed::Mixed), .. } = event {
             // A cancel back to a mixed value, which `rebase` may have set, or to an empty kept value.
-            (landing, effective) = (None, Some(Mixed::Mixed));
+            (landing, effective, emptied) = (None, Some(Mixed::Mixed), true);
             *state.shown = None;
             *state.mixed = !bind.is_kept();
         }
-        settle(event, effective.as_ref(), state.refused_set, &mut settled);
+        settle(event, effective.as_ref(), state.refused_set, state.settled);
         at += 1;
     }
     // The given value of the pass a gesture began in, for step 4's host-change comparison next pass.
@@ -215,7 +217,7 @@ fn apply_binding<V: Value>(
         }
         *state.shown = Some(Arc::new(value));
         *state.mixed = false;
-    } else if bind.is_kept() && matches!(settled, Some(Mixed::Mixed)) {
+    } else if bind.is_kept() && emptied {
         // A cancel left the kept value empty, and its slot may still hold a proposal an earlier pass stored.
         written |= bind.clear_kept(&mut *core.memory, core.id);
     }

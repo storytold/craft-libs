@@ -1,7 +1,7 @@
 //! A one-shot change the binding's check refuses: it reaches nothing, and the component shows the value before it again
 //! in the same pass.
 
-use craft_behavior::{CancelReason, EditEvent, Mixed, Proposal};
+use craft_behavior::{CancelReason, EditEvent, GestureId, Mixed, Proposal};
 use craft_host::{AppInfo, Host};
 use craft_ui::contract::{
     Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Edit, EditResponse, PaintUi, Props as _, Role, Show as _, ShowContainer as _,
@@ -41,6 +41,8 @@ enum Op {
     CancelWithoutRestore,
     /// Writes the binding directly, past the component's events; only a [`Setter`] runs it.
     Write(u8),
+    /// Writes a cancel back to no value to the binding directly; only a [`Setter`] runs it.
+    WriteCancel,
 }
 
 /// Queues `ops` on `cx`, in order.
@@ -53,7 +55,7 @@ fn apply_ops(cx: &mut impl Edit<Value = u8>, ops: &[Op]) {
             Op::Commit => cx.commit(),
             Op::Cancel => cx.cancel(CancelReason::Escape),
             Op::CancelWithoutRestore => cx.cancel(CancelReason::HostChanged),
-            Op::Write(_) => panic!("only a `Setter` writes its binding directly"),
+            Op::Write(_) | Op::WriteCancel => panic!("only a `Setter` writes its binding directly"),
         }
     }
 }
@@ -86,11 +88,15 @@ impl Component for Setter<'_> {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         self.began.set(cx.gesture_before());
         for op in self.ops {
-            if let Op::Write(to) = *op {
-                self.value.reborrow().write(cx, &EditEvent::set(Mixed::Mixed, to, "Write".into(), None));
-            } else {
-                apply_ops(cx, &[*op]);
-            }
+            let event = match *op {
+                Op::Write(to) => EditEvent::set(Mixed::Mixed, to, "Write".into(), None),
+                Op::WriteCancel => EditEvent::cancel(GestureId::new(1), CancelReason::Escape, Some(Mixed::Mixed)),
+                _ => {
+                    apply_ops(cx, &[*op]);
+                    continue;
+                }
+            };
+            self.value.reborrow().write(cx, &event);
         }
     }
 
@@ -478,6 +484,18 @@ fn a_refused_set_keeps_a_value_written_directly_to_an_empty_kept_binding() {
     assert_eq!(next.painted, Some(Some(5)), "the next pass reads the written value");
 }
 
+/// A cancel back to no value that the component writes to its kept or saved binding directly empties the slot, as a cancel
+/// of its own gesture does.
+#[trial]
+fn a_cancel_written_directly_to_a_kept_binding_empties_it() {
+    for bind in [Bind::kept as fn() -> Bind<'static, u8>, || Bind::kept().saved(SAVED)] {
+        let mut frames = Frames::new();
+        pass(&mut frames, bind, &[Op::Write(5)]);
+        assert_eq!(pass(&mut frames, bind, &[Op::WriteCancel]).painted, Some(Some(5)), "the pass reads the value before its update");
+        assert_eq!(pass(&mut frames, bind, &[]).painted, Some(None), "the next pass reads no stored value");
+    }
+}
+
 /// Another component that reads the saved value earlier in the pass shows it empty in the frame a cancel empties it. Edits
 /// after the cancel that land the stored value again change nothing, so they ask for no rerun.
 #[trial]
@@ -565,13 +583,15 @@ fn a_gesture_after_a_refused_set_begins_from_the_value_before_it() {
     assert_eq!(next.began, Some(Mixed::Same(1)), "the gesture's start is the value before the refused set");
 }
 
-/// A leaf whose update sets a value the check refuses and whose paint adopts a child's proposal, which settles at
+/// A leaf that runs `ops` in its update and whose paint adopts the edits of a child that runs `child_ops`, which settle at
 /// step 15.
 #[derive(Component)]
 struct AdoptingSetter<'a> {
     #[common]
     common: Common,
     value: Bind<'a, u8>,
+    ops: &'a [Op],
+    child_ops: &'a [Op],
 }
 
 impl Component for AdoptingSetter<'_> {
@@ -588,12 +608,12 @@ impl Component for AdoptingSetter<'_> {
     }
 
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
-        cx.set(REFUSED);
+        apply_ops(cx, self.ops);
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let (painted, began) = (Cell::new(None), Cell::new(None));
-        let child = Setter { common: Common::new(), value: Bind::given(1u8), ops: &[Op::Propose(5)], painted: &painted, began: &began };
+        let child = Setter { common: Common::new(), value: Bind::given(1u8), ops: self.child_ops, painted: &painted, began: &began };
         let child = ui.child("setter", cx.rect, child);
         cx.adopt(&child, &1, |value, shown| *shown = *value);
     }
@@ -603,15 +623,34 @@ impl Component for AdoptingSetter<'_> {
     }
 }
 
+/// Shows an [`AdoptingSetter`] over a given 1 for one frame.
+fn adopting_pass(frames: &mut Frames, ops: &[Op], child_ops: &[Op]) -> EditResponse<u8> {
+    let mut out = None;
+    frames.frame(vec![], |ui| {
+        out = Some(AdoptingSetter { common: Common::new(), value: Bind::given(1u8).check(refuse_high), ops, child_ops }.show(ui));
+    });
+    let Some(out) = out else { panic!("the frame showed the parent") };
+    out
+}
+
+/// A child's refused `set` and unchanged commit, adopted at step 15, keep the refusal unless a `set` of the component's
+/// own update changed the value the commit lands over.
+#[trial]
+fn an_adopted_commit_over_a_value_the_update_set_clears_the_refusal() {
+    for (ops, refused) in [(&[Op::Set(3), Op::Propose(1)][..], false), (&[Op::Propose(1)][..], true)] {
+        let mut frames = Frames::new();
+        adopting_pass(&mut frames, &[Op::Begin], &[Op::Begin]);
+        let out = adopting_pass(&mut frames, ops, &[Op::Set(REFUSED), Op::Commit]);
+        assert_eq!(out.events.committed(), Some(&1), "the adopted commit lands the gesture's start");
+        assert_eq!(out.shown, Some(Mixed::Same(Arc::new(1))), "the response shows the committed value");
+        assert_eq!(matches!(out.validity, Validity::Refuse(_)), refused, "only a commit that changed the value replaces the refusal");
+    }
+}
+
 /// A child's proposal adopted after the component's own refused `set` lands, and the refusal stays for the pass.
 #[trial]
 fn an_adopted_proposal_keeps_the_parents_refusal() {
-    let mut frames = Frames::new();
-    let mut out = None;
-    frames.frame(vec![], |ui| {
-        out = Some(AdoptingSetter { common: Common::new(), value: Bind::given(1u8).check(refuse_high) }.show(ui));
-    });
-    let Some(out) = out else { panic!("the frame showed the parent") };
+    let out = adopting_pass(&mut Frames::new(), &[Op::Set(REFUSED)], &[Op::Propose(5)]);
     assert!(out.events.iter().any(|event| matches!(event, EditEvent::Update { value: 5, .. })), "the adopted proposal reaches the app");
     assert_eq!(out.shown, Some(Mixed::Same(Arc::new(5))), "settle shows the adopted proposal");
     assert!(matches!(out.validity, Validity::Refuse(_)), "the parent still reports its refused set");

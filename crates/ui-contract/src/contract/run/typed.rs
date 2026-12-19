@@ -115,6 +115,7 @@ impl<'c, 'h, C: Component> Typed<'c, 'h, C> {
             applied,
             validity: Validity::Ok,
             refused_set: None,
+            settled: None,
             shown_before_edits: None,
         }
     }
@@ -768,6 +769,7 @@ pub(crate) fn measured_extent<C: Component>(
         applied: 0,
         validity: Validity::Ok,
         refused_set: None,
+        settled: None,
         shown_before_edits: None,
     };
     let ctx = at.ui.ctx();
@@ -826,6 +828,7 @@ pub(crate) fn paint_face<C: Show>(
         applied: 0,
         validity: Validity::Ok,
         refused_set: None,
+        settled: None,
         shown_before_edits: None,
     };
     // A face shows its own inputs as `steps::state` reads them for a component: a checked check box takes the on
@@ -1039,6 +1042,7 @@ pub(crate) fn member_show<C: Show>(
         applied: 0,
         validity: Validity::Ok,
         refused_set: None,
+        settled: None,
         shown_before_edits: None,
     };
     let flags = part_state.flags | steps::value_flags(&item, &cx);

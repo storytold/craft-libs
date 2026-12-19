@@ -576,8 +576,8 @@ impl<T: Value> BindMut<'_, T> {
 
     /// Writes `event` as the pipeline's apply step does: the check may replace the value (`Fix`) or refuse it
     /// (nothing is written). A write-through source takes the event under its policy; a kept binding stores the
-    /// value the event leaves under the base id of `cx`; a given binding never writes, so the caller reports the
-    /// event. Returns whether the value changed.
+    /// value the event leaves under the base id of `cx`, and a cancel back to `Mixed` empties it; a given binding never
+    /// writes, so the caller reports the event. Returns whether the value changed.
     pub fn write(&mut self, cx: &mut impl StageAccess, event: &EditEvent<T>) -> bool {
         let mut event = event.clone();
         if !matches!(self.checked(&mut event), Checked::Keep) {
@@ -586,8 +586,10 @@ impl<T: Value> BindMut<'_, T> {
         match self.source {
             SourceMut::Given(_) => false,
             SourceMut::Kept => {
-                let Some(value) = event.landed() else { return false };
                 let id = cx.base();
+                let Some(value) = event.landed() else {
+                    return matches!(event, EditEvent::Cancel { before: Some(Mixed::Mixed), .. }) && self.clear_kept(cx.stage_mut(), id);
+                };
                 if self.kept(cx.stage_mut(), id, &None).is_some_and(|held| *held == *value) {
                     return false;
                 }

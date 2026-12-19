@@ -80,6 +80,7 @@ pub(crate) struct StepsOf<'r, 'a, V> {
     pub(crate) applied: &'r mut usize,
     pub(crate) validity: &'r mut Validity<V>,
     pub(crate) refused_set: &'r mut Option<Mixed<V>>,
+    pub(crate) settled: &'r mut Option<Mixed<V>>,
     pub(crate) comp: &'r mut dyn Bound<V>,
     scrub: Option<Scrub<V>>,
 }
@@ -98,6 +99,7 @@ impl<'a, C: Component> Cx<'a, C> {
             applied: &mut self.applied,
             validity: &mut self.validity,
             refused_set: &mut self.refused_set,
+            settled: &mut self.settled,
             comp,
             scrub: None,
         }
