@@ -187,11 +187,12 @@ impl<T: Value + 'static> Component for Radio<T> {
 
     fn style(cx: &StyleCx<'_>, _: RadioStyleKey<T>) -> RadioStyle {
         let control = cx.control();
+        let side = cx.env::<super::ChoiceLook>().side(cx, control.icon);
         RadioStyle {
             metrics: Metrics::new().min_size(Vec2::new(0.0, control.height)),
             focus: cx.focus_look(),
-            icon: control.icon,
-            well: super::indicator(cx, CornerRadius::from(control.icon / 2.0)),
+            icon: side,
+            well: super::indicator(cx, CornerRadius::from(side / 2.0)),
             dot: super::mark(cx),
         }
     }

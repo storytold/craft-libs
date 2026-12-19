@@ -105,3 +105,47 @@ fn checkbox_well(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     );
     output
 }
+
+/// The check boxes of a property sheet (`ChoiceLook::Button`): a smaller box filled as a button, checked or not, with the
+/// mark in the normal ink.
+#[story(Checkbox<'static>, covers = [], drive = Drive::Never, group = "Looks", title = "Button")]
+fn checkbox_button_fill(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut output = StoryOutput::default();
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(ChoiceLook::Button);
+        },
+        |ui| {
+            Stack::new().show(ui, |ui, _| {
+                output = Checkbox::new(data.bind("checked", true)).label("Checked").show(ui).into();
+                Checkbox::new(data.bind("unchecked", false)).label("Unchecked").show(ui);
+                Checkbox::new(data.bind_mixed("mixed", Mixed::Mixed)).label("Mixed").show(ui);
+                Checkbox::new(data.bind("disabled", true)).label("Disabled (checked)").enabled(false).show(ui);
+            })
+        },
+    );
+    output
+}
+
+/// The check boxes of a dialog's long list (`ChoiceLook::Outline`): a smaller outlined box, filled in its outline's ink
+/// while checked.
+#[story(Checkbox<'static>, covers = [], drive = Drive::Never, group = "Looks", title = "Outline")]
+fn checkbox_outline(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let mut output = StoryOutput::default();
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(ChoiceLook::Outline);
+        },
+        |ui| {
+            Stack::new().show(ui, |ui, _| {
+                output = Checkbox::new(data.bind("checked", true)).label("Checked").show(ui).into();
+                Checkbox::new(data.bind("unchecked", false)).label("Unchecked").show(ui);
+                Checkbox::new(data.bind_mixed("mixed", Mixed::Mixed)).label("Mixed").show(ui);
+                Checkbox::new(data.bind("disabled", true)).label("Disabled (checked)").enabled(false).show(ui);
+            })
+        },
+    );
+    output
+}
