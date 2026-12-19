@@ -198,7 +198,7 @@ pub fn inspect_font(bytes: &[u8]) -> Result<FontInspection, FontPreflightError> 
             mappings.push(FontMapping { character, glyph, advance });
         }
     }
-    let layout = craft_font_info::read(&sfnt, 0).map_err(|_| Directory)?;
+    let layout = craft_font_info::read_layout_tags(&sfnt, 0).map_err(|_| Directory)?;
     Ok(FontInspection {
         preflight,
         sfnt_format,
@@ -209,8 +209,8 @@ pub fn inspect_font(bytes: &[u8]) -> Result<FontInspection, FontPreflightError> 
         units_per_em,
         mappings,
         coverage_partial,
-        layout_features: layout.features.into_iter().map(|feature| feature.tag).collect(),
-        layout_features_partial: layout.features_partial,
+        layout_features: layout.tags,
+        layout_features_partial: layout.partial,
     })
 }
 
@@ -885,6 +885,11 @@ mod tests {
         let good = inspect_font(&with_table(&bytes, gpos, &layout)?).map_err(|error| error.to_string())?;
         assert_eq!(good.layout_features, vec![*b"kern"]);
         assert!(!good.layout_features_partial);
+        let both = with_table(&bytes, gpos, &layout)?;
+        layout[14..18].copy_from_slice(b"liga");
+        let both = inspect_font(&with_table(&both, Tag::new(b"GSUB"), &layout)?).map_err(|error| error.to_string())?;
+        assert_eq!(both.layout_features, vec![*b"kern", *b"liga"]);
+        assert!(!both.layout_features_partial);
         let damaged = inspect_font(&with_table(&bytes, gpos, &[0])?).map_err(|error| error.to_string())?;
         assert!(damaged.layout_features.is_empty());
         assert!(damaged.layout_features_partial, "unreadable layout cannot claim complete feature coverage");
