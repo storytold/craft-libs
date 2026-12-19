@@ -397,6 +397,11 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
     /// it.
     fn drag_edge(&mut self, rect: Rect, divider: &Divider, coord: f32, was: bool) -> bool {
         self.move_edge(rect, divider, coord);
+        self.past_snap(rect, divider, coord, was)
+    }
+
+    /// Whether the inner edge at the coordinate `coord` holds the column about to close ([`Self::drag_edge`]).
+    fn past_snap(&self, rect: Rect, divider: &Divider, coord: f32, was: bool) -> bool {
         // The divider's travel is in coordinates: the least width is at whichever end of it gives the narrower column.
         let least = Divider::column_width(rect, self.edge, divider.lo).min(Divider::column_width(rect, self.edge, divider.hi));
         let wanted = Divider::column_width(rect, self.edge, coord);
@@ -412,7 +417,9 @@ impl<'a, P: Value + Hash + Debug + 'static> DockColumn<'a, P> {
         self.about_to_close = match divider::pointer(cx, EDGE, 0, edge) {
             Some(Drag::Start(coord) | Drag::To(coord)) => self.drag_edge(rect, edge, coord, was),
             Some(Drag::Release) => {
-                self.closed_by_edge = was;
+                // The pointer can move back out and let go in one pass: where it let go decides, not the last drag.
+                let at = divider::released_at(cx, EDGE, 0, edge);
+                self.closed_by_edge = was && at.is_none_or(|coord| self.past_snap(rect, edge, coord, was));
                 false
             }
             None => false,

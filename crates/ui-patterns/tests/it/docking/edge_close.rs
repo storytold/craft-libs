@@ -169,6 +169,19 @@ fn a_column_dragged_past_and_back_out_stays_open() {
     assert!(dock.kept_open(), "it stays open at least its least width: {:?}", dock.column());
 }
 
+/// Held well past, then moved back out and let go in one pass, the column stays open: where the pointer lets go
+/// decides, not where the last drag left it.
+#[trial]
+fn a_column_moved_back_out_and_let_go_in_one_pass_stays_open() {
+    let mut dock = Dock::new(true, false);
+    dock.hold_at_width(LEAST - WELL_PAST);
+    dock.fixture.idle(1);
+    assert!(dock.faded(), "held well past, the column is about to close");
+    let back = dock.at_width(LEAST + 40.0);
+    dock.fixture.frame(vec![pointer::moved(back), pointer::release(back)]).settle();
+    assert!(dock.kept_open(), "let go back out, it stays open: {:?}", dock.column());
+}
+
 /// A drag a little past the least width, as one to the narrowest the column goes, never makes it about to close.
 #[trial]
 fn a_small_overshoot_keeps_the_column_open() {

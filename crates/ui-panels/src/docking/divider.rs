@@ -163,6 +163,17 @@ pub fn pointer<C: Component>(cx: &Cx<'_, C>, key: PartKey, index: u64, divider: 
     drag(cx.part(key.at(index)).press.phase, cx.rect, cx.flow.is_rtl(), divider)
 }
 
+/// Where along `divider`'s axis, in reading order, the primary press on the divider `key.at(index)` was let go this
+/// pass: the release's own position, which a pointer that moved and let go in one pass has not reported as a drag.
+pub(crate) fn released_at<C: Component>(cx: &Cx<'_, C>, key: PartKey, index: u64, divider: &Divider) -> Option<f32> {
+    match cx.part(key.at(index)).press.phase {
+        PressPhase::Release { start, pos, .. } if start.button != PointerButton::Secondary => {
+            Some(if divider.axis == Axis::X { logical_x(cx.rect, cx.flow.is_rtl(), pos.x) } else { pos.y })
+        }
+        _ => None,
+    }
+}
+
 /// What the press phase of a divider's part says the pointer did to `divider`, for a container `rect` that is
 /// mirrored for right-to-left. A body reads the phase from `BodyCx::part_press`. A secondary press moves nothing: a
 /// divider that senses `Sense::CONTEXT_CLICK` takes it only so it does not reach the pane under it.
