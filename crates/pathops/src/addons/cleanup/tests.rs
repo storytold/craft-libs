@@ -248,6 +248,9 @@ fn nearly_closed_paths_close() {
     assert!(!apart.closed);
     let mut two = line(&[(0.0, 0.0), (0.0, 0.0)], false);
     assert!(!close_nearly_closed(&mut two, 0.01), "two anchors make no shape");
+    let mut there_and_back = line(&[(0.0, 0.0), (10.0, 0.0), (0.0, 0.0)], false);
+    assert!(!close_nearly_closed(&mut there_and_back, 0.01), "closing would leave two anchors");
+    assert!(!there_and_back.closed && there_and_back.anchors.len() == 3);
 }
 
 #[test]
@@ -397,7 +400,7 @@ fn rejoin_sorting_every_pair(pieces: &[SubPath], gap: f64) -> Vec<Rejoined> {
                 let Some(others) = grid.get(&(cx.saturating_add(dx), cy.saturating_add(dy))) else { continue };
                 for &b in others.iter().filter(|&&b| b > a) {
                     let (eb, pb, ob) = ends[b];
-                    if ea.0 == eb.0 && pieces[ea.0].anchors.len() < 3 {
+                    if ea.0 == eb.0 && pieces[ea.0].anchors.len() < 4 {
                         continue;
                     }
                     let d = pa.distance(pb);
@@ -518,6 +521,24 @@ fn rejoin_welds_pieces_within_the_gap() {
     assert_eq!(rejoin(&pieces, 1.0)[0].members, [0, 1, 2, 3]);
     // Nothing within the gap: nothing joins.
     assert!(rejoin(&pieces[2..], 0.5).is_empty());
+}
+
+#[test]
+fn rejoin_never_closes_a_loop_into_fewer_than_three_anchors() {
+    // Back and forth along one line: closing would leave two anchors and no area.
+    let there_and_back = [line(&[(0.0, 0.0), (10.0, 0.0), (0.0, 0.0)], false)];
+    let two_pieces = [line(&[(0.0, 0.0), (10.0, 0.0)], false), line(&[(10.0, 0.0), (0.0, 0.0)], false)];
+    let two_pieces_apart = [line(&[(0.0, 0.0), (10.0, 0.0)], false), line(&[(0.0, 0.0), (10.0, 0.0)], false)];
+    for pieces in [&there_and_back[..], &two_pieces[..], &two_pieces_apart[..]] {
+        for joined in rejoin(pieces, 0.1) {
+            assert!(!joined.path.closed || joined.path.anchors.len() >= 3, "{joined:?} for {pieces:?}");
+        }
+    }
+    // A piece of four anchors whose ends meet still closes, into three.
+    let triangle = [line(&[(0.0, 0.0), (10.0, 0.0), (0.0, 10.0), (0.0, 0.0)], false)];
+    let out = rejoin(&triangle, 0.1);
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert!(out[0].path.closed && out[0].path.anchors.len() == 3, "{out:?}");
 }
 
 #[test]
