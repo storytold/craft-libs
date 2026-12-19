@@ -1,6 +1,6 @@
 use craft_materialx::{Document, Resolved};
 use craft_mesh::Material as Mesh;
-use craft_pbr::{ConvertError, ReportItem, TextureInput, TextureSource, try_from_materialx, try_from_mesh};
+use craft_pbr::{ConvertError, ReportItem, TextureInput, TextureSource, try_from_factored_materialx, try_from_materialx, try_from_mesh};
 
 fn document(shader: &str, inputs: &str, nodes: &str, material_inputs: &str) -> Document {
     let text = format!(
@@ -249,4 +249,56 @@ fn images_without_literal_file_values_report_the_skipped_texture() {
             assert!(converted.report.items.iter().any(|item| matches!(item, ReportItem::Warning(message) if message.contains("file"))));
         }
     }
+}
+
+#[test]
+fn standard_surface_image_factors_preserve_base_weight_and_scalar_pbr_inputs() {
+    let doc = document(
+        "standard_surface",
+        r#"<input name="base" type="float" value="0.5"/><input name="base_color" nodename="C"/>
+        <input name="metalness" nodename="M"/><input name="specular_roughness" nodename="R"/>"#,
+        r#"<tiledimage name="Base" type="color3"><input name="file" value="albedo.png" colorspace="srgb_texture"/><input name="uvtiling" type="vector2" value="2,3"/></tiledimage>
+        <multiply name="C" type="color3"><input name="in1" nodename="Base"/><input name="in2" type="color3" value="0.5,0.25,0.75" colorspace="lin_rec709"/></multiply>
+        <image name="Metal" type="float"><input name="file" value="metal.png"/></image>
+        <multiply name="M" type="float"><input name="in1" type="float" value="0.75"/><input name="in2" nodename="Metal"/></multiply>
+        <image name="Rough" type="float"><input name="file" value="roughness.png"/></image>
+        <multiply name="R" type="float"><input name="in1" nodename="Rough"/><input name="in2" type="float" value="0.25"/></multiply>"#,
+        "",
+    );
+    let factored = doc.read_material_with_factors(None).unwrap();
+    let converted = try_from_factored_materialx(&factored).unwrap();
+    assert_eq!(converted.surface.material.base_color(), [0.25, 0.125, 0.375]);
+    assert_eq!(converted.surface.material.metallic(), 0.75);
+    assert_eq!(converted.surface.material.roughness(), 0.25);
+    for (input, file) in [(TextureInput::BaseColor, "albedo.png"), (TextureInput::Metallic, "metal.png"), (TextureInput::Roughness, "roughness.png")]
+    {
+        let binding = converted.surface.textures.iter().find(|binding| binding.input == input).unwrap();
+        assert_eq!(binding.source, TextureSource::File(file.into()));
+        if input == TextureInput::BaseColor {
+            assert_eq!(binding.transform.as_ref().map(|t| t.scale), Some([2.0, 3.0]));
+        }
+    }
+}
+
+#[test]
+fn gltf_pbr_image_factors_keep_alpha_emission_and_explicit_ao_multiplication() {
+    let doc = document(
+        "gltf_pbr",
+        r#"<input name="alpha_mode" type="integer" value="2"/><input name="alpha" nodename="A"/>
+        <input name="emissive_strength" type="float" value="0.5"/><input name="emissive" nodename="E"/>
+        <input name="occlusion" nodename="O"/>"#,
+        r#"<image name="Alpha" type="float"><input name="file" value="alpha.png"/></image>
+        <multiply name="A" type="float"><input name="in1" nodename="Alpha"/><input name="in2" type="float" value="0.5"/></multiply>
+        <image name="Emission" type="color3"><input name="file" value="emit.png"/></image>
+        <multiply name="E" type="color3"><input name="in1" nodename="Emission"/><input name="in2" type="color3" value="0.25,0.5,0.75"/></multiply>
+        <image name="AO" type="float"><input name="file" value="ao.png"/></image>
+        <multiply name="O" type="float"><input name="in1" nodename="AO"/><input name="in2" type="float" value="0.25"/></multiply>"#,
+        "",
+    );
+    let converted = try_from_factored_materialx(&doc.read_material_with_factors(None).unwrap()).unwrap();
+    assert_eq!(converted.surface.alpha, 0.5);
+    assert_eq!(converted.surface.emissive, [0.125, 0.25, 0.375]);
+    let ao = converted.surface.textures.iter().find(|binding| binding.input == TextureInput::Occlusion).unwrap();
+    assert_eq!(ao.scale, 1.0);
+    assert!(converted.surface.other_inputs.iter().any(|(name, values)| name == "occlusion" && values == &[0.25]));
 }

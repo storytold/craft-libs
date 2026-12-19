@@ -1,9 +1,9 @@
 //! The conversion from a `craft_materialx::StrictMaterial`: an OpenPBR Surface, Standard Surface
 //! or glTF PBR shader with its resolved inputs.
 
-use craft_materialx::{Resolved, Shader, StrictMaterial};
+use craft_materialx::{FactoredMaterial, ImageFactor, Resolved, Shader, StrictMaterial};
 use craft_texture::srgb_to_linear;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::surface::{
     AlphaMode, Clearcoat, Conversion, ConversionReport, ConvertError, FINITE, NON_NEGATIVE, ReportItem, Sheen, Surface, TextureBinding,
@@ -154,7 +154,7 @@ enum Got {
     Missing,
     /// Checked values, linear for a color.
     Constant(Vec<f32>),
-    Texture,
+    Texture([f32; 3]),
 }
 
 /// The table of the material's shader and what each field holds.
@@ -174,7 +174,7 @@ impl Inputs {
         let (f, got) = self.find(role)?;
         Some(match got {
             Got::Missing => f.default,
-            Got::Texture => [1.0; 3],
+            Got::Texture(factor) => *factor,
             Got::Constant(v) if v.len() == 1 => [v[0]; 3],
             Got::Constant(v) => [v.first().copied().unwrap_or(0.0), v.get(1).copied().unwrap_or(0.0), v.get(2).copied().unwrap_or(0.0)],
         })
@@ -185,7 +185,7 @@ impl Inputs {
     }
 
     fn textured(&self, role: Role) -> bool {
-        self.find(role).is_some_and(|(_, g)| *g == Got::Texture)
+        self.find(role).is_some_and(|(_, g)| matches!(g, Got::Texture(_)))
     }
 
     fn name(&self, role: Role) -> &'static str {
@@ -246,6 +246,28 @@ impl Inputs {
 /// `alpha_mode` other than 0, 1 or 2 is an error, and so is a texture on `alpha_mode` or
 /// `alpha_cutoff`, a UV tiling that is not two positive numbers, or an input named twice.
 pub fn try_from_materialx(m: &StrictMaterial) -> Result<Conversion, ConvertError> {
+    convert(m, &[])
+}
+
+/// Convert a strict MaterialX surface that also preserves supported image multipliers. The
+/// multiplier is retained in the core material or layer factor independently of the image.
+/// A scalar multiplier on an occlusion texture is kept among `other_inputs` alongside that
+/// texture, since multiplication is different from glTF's occlusion strength.
+pub fn try_from_factored_materialx(m: &FactoredMaterial) -> Result<Conversion, ConvertError> {
+    convert(&m.material, &m.image_factors)
+}
+
+fn convert(m: &StrictMaterial, factors: &[ImageFactor]) -> Result<Conversion, ConvertError> {
+    let mut image_factors = HashMap::new();
+    for factor in factors {
+        if image_factors.insert(factor.input.as_str(), factor).is_some() {
+            return Err(ConvertError::Duplicate(factor.input.clone()));
+        }
+        if !m.inputs.iter().any(|(name, value)| name == &factor.input && matches!(value, Resolved::Image { .. })) {
+            return Err(ConvertError::BadValue { input: factor.input.clone(), reason: "an image multiplier requires an image input" });
+        }
+    }
+
     let table = match m.shader {
         Shader::OpenPbr => OPEN_PBR,
         Shader::StandardSurface => STANDARD_SURFACE,
@@ -289,10 +311,17 @@ pub fn try_from_materialx(m: &StrictMaterial) -> Result<Conversion, ConvertError
                     report.items.push(ReportItem::Dropped { input: name.clone(), why: "a normalmap image is not supported on this input" });
                     continue;
                 }
+                let factor = match image_factors.remove(name.as_str()) {
+                    Some(factor) => image_factor(f, factor, &mut others)?,
+                    None => [1.0; 3],
+                };
                 textures.push((f.role, binding));
-                inputs.got[idx] = Got::Texture;
+                inputs.got[idx] = Got::Texture(factor);
             }
         }
+    }
+    if let Some((&input, _)) = image_factors.iter().next() {
+        return Err(ConvertError::BadValue { input: input.to_owned(), reason: "the image multiplier is on an unsupported shader input" });
     }
     let material = core(&inputs, &mut report)?;
     let clearcoat = clearcoat(&inputs);
@@ -360,6 +389,39 @@ pub fn try_from_materialx(m: &StrictMaterial) -> Result<Conversion, ConvertError
         other_inputs,
     };
     Ok(Conversion { surface, report })
+}
+
+/// Convert a factored image exactly where the neutral PBR surface has a corresponding factor.
+/// Keep scalar AO multiplication separate from its texture binding so it cannot be confused with
+/// the different glTF occlusion-strength operation.
+fn image_factor(field: &Field, factor: &ImageFactor, others: &mut Vec<(Role, String, Vec<f32>)>) -> Result<[f32; 3], ConvertError> {
+    let values = checked_values(field, &factor.values, factor.colorspace.as_deref())?;
+    let converted = match values.as_slice() {
+        [value] => [*value; 3],
+        [r, g, b] => [*r, *g, *b],
+        _ => return Err(ConvertError::BadValue { input: factor.input.clone(), reason: "invalid image multiplier" }),
+    };
+    match field.role {
+        Role::BaseColor
+        | Role::Metallic
+        | Role::Roughness
+        | Role::EmissionColor
+        | Role::CoatWeight
+        | Role::CoatRoughness
+        | Role::SheenColor
+        | Role::SheenRoughness => {}
+        // The neutral surface's opacity factor is scalar. Unequal RGB multipliers must be
+        // applied per sample before luminance conversion, rather than approximated separately.
+        Role::Opacity if converted[0] == converted[1] && converted[1] == converted[2] => {}
+        Role::Occlusion => others.push((field.role, factor.input.clone(), values)),
+        _ => {
+            return Err(ConvertError::BadValue {
+                input: factor.input.clone(),
+                reason: "the image multiplier cannot be represented by this shader input",
+            });
+        }
+    }
+    Ok(converted)
 }
 
 /// The source name of a texture for the report.
@@ -476,7 +538,7 @@ fn core(inputs: &Inputs, report: &mut ConversionReport) -> Result<Material, Conv
             .push(ReportItem::Approximated { input: inputs.name(Role::Ior).into(), how: "is a texture; the default index of refraction was used" });
     }
     let ior = match inputs.find(Role::Ior) {
-        Some((f, Got::Texture)) => f64::from(f.default[0]),
+        Some((f, Got::Texture(_))) => f64::from(f.default[0]),
         _ => f64::from(inputs.scalar(Role::Ior, 1.5)),
     };
     // The reflectance relative to 0.04, which is 1 within rounding at the default IOR of 1.5.
