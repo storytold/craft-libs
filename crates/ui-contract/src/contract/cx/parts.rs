@@ -4,7 +4,7 @@ use super::measure::MeasureCx;
 use super::scroll::{ScrollDecl, THUMB, THUMB_END, THUMB_START, thumb_covers_centre};
 use crate::contract::{Component, Tooltip};
 use crate::primitives::sensing::PartDecl;
-use crate::runtime::focus::FocusShape;
+use crate::runtime::focus::{ActivateKeys, FocusShape};
 use crate::runtime::memory::{MemoryStage, Slot};
 use craft_behavior::{Axis, Cursor, CursorIcon, Flow, HitLevel, HitPriority, HitShape, KeyRole, PartKey, PartRef, Roving, ScrollSpan, Sense};
 use craft_keymap::Mods;
@@ -75,6 +75,8 @@ pub(crate) type PartKeys = smallvec::SmallVec<[(PartKey, Option<u64>); 2]>;
 pub(crate) struct PartExtras {
     pub focusable: bool,
     pub key_role: Option<KeyRole>,
+    /// The focus stop takes keys as a button does, not as its component does (`PartBuilder::button_keys`).
+    pub button_keys: bool,
     pub focus_shape: Option<FocusShape>,
     pub drag_cursor: Option<CursorIcon>,
     pub tooltip: Option<Tooltip>,
@@ -89,6 +91,8 @@ pub(crate) struct PartExtras {
     pub default_stop: bool,
     pub nudges: bool,
     pub deletes: bool,
+    /// The keys that activate the part's stop, in place of its component's `KeyUse::activate`.
+    pub activate: Option<ActivateKeys>,
     pub toggles: Option<crate::contract::overlay::ToggleDecl>,
     /// A header part at the end edge: its stop registers after the header's children.
     pub after_header: bool,
@@ -150,6 +154,14 @@ impl PartBuilder<'_> {
         self
     }
 
+    /// The part's focus stop takes keys as a button does: Enter and Space activate it, whatever keys its component
+    /// takes. A chevron that is a stop of its own beside a text field opens its popup with them, where the field's
+    /// own stop commits its text on Enter.
+    pub fn button_keys(self) -> Self {
+        self.declared.button_keys = true;
+        self
+    }
+
     /// Overrides the component's key role for this focus stop. The part's [`deletes`](Self::deletes) and
     /// [`nudges`](Self::nudges) declarations still apply.
     pub fn key_role(self, role: KeyRole) -> Self {
@@ -190,6 +202,15 @@ impl PartBuilder<'_> {
     /// that declares it does; by default every focused part of a component that acts on Delete (`KeyUse::deletes`) does.
     pub fn deletes(self) -> Self {
         self.declared.deletes = true;
+        self
+    }
+
+    /// The keys that activate the part while it is the focused part, in place of its component's
+    /// (`KeyUse::activate`): a component whose parts differ in what Enter does (a thumb row where only some thumbs
+    /// open an editor) declares Enter on those parts only, so Enter on the others still reaches the host's default
+    /// button.
+    pub fn activates(self, keys: ActivateKeys) -> Self {
+        self.declared.activate = Some(keys);
         self
     }
 

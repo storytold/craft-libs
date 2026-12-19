@@ -151,6 +151,8 @@ pub use craft_flow as flow;
 pub use craft_font_catalog as font_catalog;
 #[cfg(feature = "font-features")]
 pub use craft_font_features as font_features;
+#[cfg(feature = "font-info")]
+pub use craft_font_info as font_info;
 #[cfg(feature = "font-manager")]
 pub use craft_font_manager as font_manager;
 #[cfg(feature = "font-os-windows")]
@@ -243,12 +245,16 @@ pub use craft_latex as latex;
 pub use craft_layers as layers;
 #[cfg(feature = "lottie")]
 pub use craft_lottie as lottie;
+#[cfg(feature = "machine")]
+pub use craft_machine as machine;
 #[cfg(feature = "macho")]
 pub use craft_macho as macho;
 #[cfg(feature = "markdown")]
 pub use craft_markdown as markdown;
 #[cfg(feature = "material-graph")]
 pub use craft_material_graph as material_graph;
+#[cfg(feature = "material-source")]
+pub use craft_material_source as material_source;
 #[cfg(feature = "materialx")]
 pub use craft_materialx as materialx;
 #[cfg(feature = "math")]
@@ -285,6 +291,8 @@ pub use craft_naming as naming;
 pub use craft_nest as nest;
 #[cfg(feature = "nightly")]
 pub use craft_nightly as nightly;
+#[cfg(feature = "objects")]
+pub use craft_objects as objects;
 #[cfg(feature = "odf")]
 pub use craft_odf as odf;
 #[cfg(feature = "ods")]
@@ -355,6 +363,8 @@ pub use craft_ps as ps;
 pub use craft_psd as psd;
 #[cfg(feature = "pst")]
 pub use craft_pst as pst;
+#[cfg(feature = "publish")]
+pub use craft_publish as publish;
 #[cfg(feature = "quit")]
 pub use craft_quit as quit;
 #[cfg(feature = "raster-codecs")]
@@ -426,6 +436,8 @@ pub use craft_texture as texture;
 #[cfg(feature = "tga")]
 pub use craft_tga as tga;
 pub use craft_theme as theme;
+#[cfg(feature = "theme-automation")]
+pub use craft_theme_automation as theme_automation;
 #[cfg(feature = "theme-editor")]
 pub use craft_theme_editor as theme_editor;
 #[cfg(feature = "theme-store")]

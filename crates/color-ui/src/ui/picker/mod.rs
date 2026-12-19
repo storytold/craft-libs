@@ -114,6 +114,17 @@ pub enum ScreenPickGesture {
     },
 }
 
+/// The space the Compact picker's channel rows show and edit in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ShownSpace {
+    /// The encoded values, as the colour is held.
+    #[default]
+    Encoded,
+    /// The linear triplet; the bound colour stays encoded.
+    Linear,
+}
+
 /// Input a field of the picker held to its range and replaced with the closest value, which the host reports with the
 /// reference image editor's "Closest value inserted" alert ([`ColorPickerDialog::take_range_alert`](super::ColorPickerDialog::take_range_alert)).
 #[derive(Clone, Debug, PartialEq)]
@@ -144,6 +155,10 @@ pub struct ColorPickerOutput {
     pub held: Option<HeldInput>,
     /// The compare block's current half was activated this pass.
     pub restored: bool,
+    /// The space the user switched to this pass.
+    pub space: Option<ShownSpace>,
+    /// The model the user switched to this pass.
+    pub model: Option<&'static str>,
 }
 
 impl Outcome for ColorPickerOutput {
@@ -192,6 +207,20 @@ craft_ui::words! {
         sample_screen: "colorPicker.sampleScreen" = "Sample color from the screen";
         /// The channel rows' group name.
         channels: "colorPicker.channels" = "Channels";
+        /// The space choice's accessible name.
+        space: "colorPicker.space" = "Space";
+        /// The encoded space's name.
+        srgb: "colorPicker.srgb" = "sRGB";
+        /// The linear space's name.
+        linear: "colorPicker.linear" = "Linear";
+        /// The working-values line's name.
+        working_space: "colorPicker.workingSpace" = "Working values";
+        /// The "More" menu's name.
+        more: "colorPicker.more" = "More";
+        /// The menu entry that copies the RGB values.
+        copy_rgb: "colorPicker.copyRgb" = "Copy RGB values";
+        /// The menu entry that copies the hex colour.
+        copy_hex: "colorPicker.copyHex" = "Copy hex color";
         /// Opens the system colour panel.
         choose_color: "colorPicker.chooseColor" = "Choose Color…";
         /// A channel row's units cell's accessible name; `{channel}` is the row's name.
@@ -242,6 +271,8 @@ struct Collected {
     restored: bool,
     screen_pick: Option<ScreenPickGesture>,
     model_pick: Option<&'static str>,
+    /// The space the space choice picked.
+    space_pick: Option<ShownSpace>,
     /// The mode the "Field shows" group picked.
     mode_pick: Option<AreaMode>,
     /// The Only Web Colors check box was set to this.
@@ -301,6 +332,9 @@ struct Pass<'a> {
     mode: AreaMode,
     /// The model of the Compact rows.
     model: Option<&'static str>,
+    /// The space the host holds, when it binds one: the Compact layout then shows the space choice and the
+    /// working-values line. The rows convert through `rules.space`.
+    space: Option<ShownSpace>,
     /// Only Web Colors, as the host or the picker holds it.
     web: bool,
     /// The compare block's current half: the host's colour, or the colour at the first show.
@@ -437,6 +471,13 @@ pub struct ColorPicker<'a> {
     /// The Compact rows' model, held by the host; kept per picker without it.
     #[prop]
     shown_model: Option<Bind<'a, Option<&'static str>>>,
+    /// Compact: the space the channel rows show, held by the host. When bound, a space choice and a working-values
+    /// line show; `Linear` edits the linear triplet while the bound colour stays encoded.
+    #[prop]
+    space: Option<Bind<'a, ShownSpace>>,
+    /// Compact: a "More" menu at the hex row's end with "Copy RGB values" and "Copy hex color".
+    #[prop]
+    copy: bool,
     /// Focuses Lab lightness on the first show of a full picker that has a Lab model.
     #[prop]
     focus_lab_lightness: bool,
@@ -475,6 +516,8 @@ impl<'a> ColorPicker<'a> {
             constrain: None,
             sampled: None,
             shown_model: None,
+            space: None,
+            copy: false,
             focus_lab_lightness: false,
             lab_values_as_shown: false,
         }
@@ -548,6 +591,8 @@ impl<'a> ColorPicker<'a> {
             constrain,
             sampled,
             mut shown_model,
+            mut space,
+            copy,
             system_panel,
             hosted_panel,
             focus_lab_lightness,
@@ -582,6 +627,7 @@ impl<'a> ColorPicker<'a> {
             dynamic_tracks,
             eyedropper,
             eyedropper_busy,
+            copy,
             hex_notations,
             keeps_incomplete_hex,
             incomplete_hex_note,
@@ -599,6 +645,7 @@ impl<'a> ColorPicker<'a> {
             mode: mode.as_mut().map(|held| held.reborrow()),
             web: web_colors.as_mut().map(|held| held.reborrow()),
             shown_model: shown_model.as_mut().map(|held| held.reborrow()),
+            space: space.as_mut().map(|held| held.reborrow()),
             focus_lab_lightness,
             lab_values_as_shown,
             constrain,
@@ -615,9 +662,25 @@ impl<'a> ColorPicker<'a> {
             stack = stack.automation_key(key);
         }
         let shown = stack.show(ui, |ui, body| run.show(ui, body));
-        let (events, screen_pick, choose, held, restored) = shown.inner.unwrap_or_default();
-        ColorPickerOutput { response: shown.output, events, screen_pick, choose, held, restored }
+        let Got { events, screen_pick, choose, held, restored, space, model } = shown.inner.unwrap_or_default();
+        ColorPickerOutput { response: shown.output, events, screen_pick, choose, held, restored, space, model }
     }
+}
+
+/// What one pass of the body reports to the output.
+#[derive(Default)]
+struct Got {
+    events: EditEvents<PickedColor>,
+    screen_pick: Option<ScreenPickGesture>,
+    /// The Choose Color press.
+    choose: bool,
+    /// Input a field committed held to its range.
+    held: Option<HeldInput>,
+    restored: bool,
+    /// The space the user switched to in this pass; a given binding does not show it to the host otherwise.
+    space: Option<ShownSpace>,
+    /// The model the user switched to in this pass.
+    model: Option<&'static str>,
 }
 
 /// One pass of the picker: its body settles the rules, shows the children and applies each child's output to the
@@ -634,6 +697,8 @@ struct Run<'s, 'a> {
     web: Option<BindMut<'s, bool>>,
     /// The host's model of the Compact rows; without it `Memo.model` holds it.
     shown_model: Option<BindMut<'s, Option<&'static str>>>,
+    /// The host's space of the Compact rows; without it the rows show the encoded colour.
+    space: Option<BindMut<'s, ShownSpace>>,
     focus_lab_lightness: bool,
     lab_values_as_shown: bool,
     constrain: Option<ColorConstraint<'a>>,
@@ -677,8 +742,14 @@ impl<'a> Run<'_, 'a> {
         }
     }
 
-    fn show(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>) -> (EditEvents<PickedColor>, Option<ScreenPickGesture>, bool, Option<HeldInput>, bool) {
+    fn show(&mut self, ui: &mut Ui, body: &mut BodyCx<'_>) -> Got {
         let memo = body.memory::<Memo>().clone();
+        // Only the Compact rows show a space; the Full layout's fields stay encoded whatever the host binds.
+        let space = match self.space.as_ref() {
+            Some(held) if !self.full => Some(held.read(&mut *body).and_then(|held| held.same().copied()).unwrap_or_default()),
+            _ => None,
+        };
+        let shown_space = space.unwrap_or_default();
         let held_mode = self.mode.as_ref().and_then(|held| held.read(&mut *body)).and_then(|held| held.same().copied());
         let mut mode = held_mode.unwrap_or(memo.mode);
         let held_web = match self.web.as_ref() {
@@ -687,7 +758,7 @@ impl<'a> Run<'_, 'a> {
         };
         let exact_rgb =
             self.models.iter().copied().find(|model| model.id() == "rgb" && model.channel_precision() == craft_theme::ChannelPrecision::Float32);
-        let rules = Rules { web: held_web, constrain: self.constrain.clone(), exact_rgb };
+        let rules = Rules { web: held_web, constrain: self.constrain.clone(), exact_rgb, space: shown_space };
 
         // The Full layout shows a mode its models offer.
         if self.full {
@@ -742,6 +813,7 @@ impl<'a> Run<'_, 'a> {
             rules: rules.clone(),
             mode,
             model,
+            space,
             web: held_web,
             compare,
             initial_focus,
@@ -790,7 +862,7 @@ impl<'a> Run<'_, 'a> {
                 None => body.memory::<Memo>().web = on,
             }
             if on {
-                let snapped_rules = Rules { web: true, constrain: self.constrain.clone(), exact_rgb };
+                let snapped_rules = Rules { web: true, constrain: self.constrain.clone(), exact_rgb, space: shown_space };
                 let snapped = snapped_rules.apply(self.latest.color);
                 if !snapped_rules.same(snapped, self.latest.color) {
                     let next = self.latest.with_color(snapped, &snapped_rules);
@@ -807,7 +879,22 @@ impl<'a> Run<'_, 'a> {
                 None => body.memory::<Memo>().model = Some(next),
             }
         }
-        (std::mem::take(&mut self.events), got.screen_pick, got.choose, got.held, got.restored)
+        // A given binding never writes (`BindMut::write`), so a switch is also reported on the output; only a switch
+        // made in this pass, so a host that applies it does not see it again.
+        let space_switch = got.space_pick.filter(|next| *next != shown_space);
+        if let (Some(next), Some(held)) = (space_switch, self.space.as_mut()) {
+            let event = EditEvent::set(Mixed::Same(shown_space), next, Arc::from("Color space"), None);
+            let _ = held.write(&mut *body, &event);
+        }
+        Got {
+            events: std::mem::take(&mut self.events),
+            screen_pick: got.screen_pick,
+            choose: got.choose,
+            held: got.held,
+            restored: got.restored,
+            space: space_switch,
+            model: got.model_pick.filter(|next| Some(*next) != model),
+        }
     }
 
     /// Lands `event`, an edit of the colour: a gesture's end takes the colour it began from, the binding takes the
@@ -878,7 +965,7 @@ pub(crate) mod tests {
 
     #[trial]
     fn a_close_host_color_in_a_different_rgb8_bucket_does_not_reuse_the_picker_color() {
-        let rules = Rules { web: false, constrain: None, exact_rgb: None };
+        let rules = Rules { web: false, constrain: None, exact_rgb: None, space: ShownSpace::Encoded };
         let original = Srgba::rgb(0.50004, 0.25, 0.8);
         let rounded_trip = Srgba::rgb(0.50005, 0.25, 0.8);
         let host_changed = Srgba::rgb(0.49996, 0.25, 0.8);
@@ -890,7 +977,7 @@ pub(crate) mod tests {
     #[trial]
     fn host_echo_signals_respect_channel_tolerance_and_exact_rgb() {
         let float_rgb = craft_theme::FloatRgbModel::raw();
-        let ordinary = Rules { web: false, constrain: None, exact_rgb: None };
+        let ordinary = Rules { web: false, constrain: None, exact_rgb: None, space: ShownSpace::Encoded };
         let exact = Rules { exact_rgb: Some(&float_rgb), ..ordinary.clone() };
         let original = Srgba::rgb(0.50004, 0.50004, 0.50004).with_alpha(0.50004);
         for channel in 0..4 {

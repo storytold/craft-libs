@@ -1,10 +1,12 @@
 //! [`SettingsFiles`]: the file access a [`SettingsStore`](crate::SettingsStore) goes through, so an
 //! app can route its settings elsewhere (PhotoCraft's `Services` file closures, browser storage).
 
-#[cfg(target_arch = "wasm32")]
+mod items;
 mod local_storage;
 
+pub use items::Items;
 #[cfg(target_arch = "wasm32")]
+pub use items::LocalStorage;
 pub use local_storage::LocalStorageFiles;
 
 use std::any::Any;

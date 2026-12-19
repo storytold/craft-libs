@@ -466,9 +466,24 @@ fn ensure_menu<'b>(bar: &'b mut MenuBar, role: MenuRole, english: &'static str, 
     &mut bar.menus[at]
 }
 
-/// Tidy every menu and drop the ones the moves emptied, unless `keep_empty`.
+/// Tidy every menu and drop the ones the moves emptied, unless `keep_empty`. The
+/// [`ItemRole::ShowAllMenuItems`] item of a menu or submenu goes back to its end, after a separator,
+/// past the items the moves put there (Preferences, Exit, About, the open documents, Next Theme).
 fn finish(bar: &mut MenuBar, keep_empty: impl Fn(&Menu) -> bool) {
+    fn show_all_last(nodes: &mut Vec<Node>) {
+        let show_all = |n: &Node| matches!(n, Node::Item(it) if it.role == Some(ItemRole::ShowAllMenuItems));
+        if let Some(at) = nodes.iter().position(show_all) {
+            let row = nodes.remove(at);
+            nodes.extend([Node::Separator, row]);
+        }
+        for node in nodes {
+            if let Node::Submenu { children, .. } = node {
+                show_all_last(children);
+            }
+        }
+    }
     for m in &mut bar.menus {
+        show_all_last(&mut m.children);
         tidy(&mut m.children);
     }
     bar.menus.retain(|m| !m.children.is_empty() || keep_empty(m));

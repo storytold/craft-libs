@@ -1164,7 +1164,7 @@ impl<'p> Pass<'p> {
             ParamKind::OptionalNumber { min, max, initial, decimals, .. } => self.optional(ui, line, *min..=*max, *initial, *decimals),
             ParamKind::ReadOnlyText { text } => self.read_only_text(ui, line, text),
             ParamKind::Custom(_) => self.custom(ui, line),
-            ParamKind::Blend { modes, .. } => self.blend(ui, line, modes),
+            ParamKind::Blend { modes, unlisted_label, .. } => self.blend(ui, line, modes, unlisted_label.as_ref()),
             ParamKind::Pattern { .. } => self.pattern(ui, line),
             ParamKind::Files { folder_mode, request, open_files } => self.files(ui, line, *folder_mode, request, open_files),
             ParamKind::Section => {}
@@ -1266,11 +1266,18 @@ impl<'p> Pass<'p> {
 
     fn popup_range(&mut self, ui: &mut Ui, line: &Line<'_>, range: RangeInclusive<f64>, value: f64, places: Option<u32>, set_step: Option<f64>) {
         // Match the ordinary range row's number field precision when the caller sets no step.
-        let default_step = if range.end() - range.start() <= 10.0 { 0.01 } else { 1.0 };
-        let step = set_step.unwrap_or(default_step);
         let option = line.param.option();
+        // A whole-only row never steps by a fraction: without a whole step of its own it steps by one.
+        let whole = option.whole_only();
+        let default_step = if range.end() - range.start() <= 10.0 && !whole { 0.01 } else { 1.0 };
         let lengths = option.length();
         let length_scale = lengths.and_then(|lengths| self.units.length_scale(lengths));
+        // A converted whole shown unit may need more decimals in storage (one point is 1/72 inch).
+        // Keep the field's whole shown value intact rather than rounding it a second time in the stored unit.
+        let places = if whole && length_scale.is_some() && lengths.is_some_and(|lengths| lengths.stored != lengths.shown) { None } else { places };
+        // A length row's set step is in the stored unit, so it is judged below in the shown unit; any other row's is judged here.
+        let set_step = set_step.filter(|step| lengths.is_some() || !whole || is_whole_step(*step));
+        let step = set_step.unwrap_or(default_step);
         let fallback = lengths.is_some() && length_scale.is_none();
         let kind = lengths.map(|lengths| if fallback { lengths.stored } else { lengths.shown }).or(line.param.unit);
         let symbol: Option<Label> =
@@ -1282,14 +1289,24 @@ impl<'p> Pass<'p> {
         line.show(ui, |ui| {
             Row::new().show(ui, |ui, _| {
                 let bind = line.bind(Some(value), default);
+                // Whether the field snaps the popup slider to a set step: a length row's step counts only if it survived.
+                let mut snaps = set_step.is_some();
                 let mut field = match lengths {
                     // A length field keeps the shown unit's decimals and, without a set step, its step; a set step is
                     // in the stored unit and is converted for the field. Only a regular step snaps typed values.
                     Some(lengths) => {
                         let field = NumberField::length(line.name.clone(), bind, lengths);
-                        match set_step {
-                            Some(step) => field.step(step * length_scale.unwrap_or(1.0)).snap_typed(typed.is_none()),
-                            None => field,
+                        // A whole-only row keeps a set step only when it is whole in the shown unit.
+                        let shown_step = set_step
+                            .map(|step| step * length_scale.unwrap_or(1.0))
+                            .and_then(|step| if whole { whole_shown_step(step) } else { Some(step) });
+                        // The slider snaps only to a set step that survived conversion to the shown unit.
+                        snaps = shown_step.is_some();
+                        match shown_step {
+                            Some(step) => field.step(step).snap_typed(typed.is_none()),
+                            // A whole-only length row without a whole shown step of its own steps by one shown unit.
+                            None if whole => field.step(1.0),
+                            _ => field,
                         }
                     }
                     None => NumberField::new(line.name.clone(), bind).commit_decimals(typed.unwrap_or_else(|| decimals_for_step(step))),
@@ -1298,8 +1315,11 @@ impl<'p> Pass<'p> {
                 .popup_slider(range.clone())
                 .popup_slider_place(if option.popup_slider_under_thumb { PopupSliderPlace::UnderThumb } else { PopupSliderPlace::FieldAligned })
                 .popup_slider_close_on_enter(option.popup_slider_close_on_enter)
-                .snap_popup_slider(set_step.is_some())
+                .snap_popup_slider(snaps)
                 .scrub_by_label();
+                if whole {
+                    field = field.whole_only(true);
+                }
                 if let Some(places) = option.truncated_range_display {
                     field = field.truncate_display(places);
                 } else if let Some(places) = row_places(ui, places, kind, Some(step)).or(typed_display).filter(|_| lengths.is_none()) {
@@ -1350,9 +1370,11 @@ impl<'p> Pass<'p> {
                 }
                 self.alert(shown.out_of_range);
                 self.unparsed |= shown.edit.unparsed;
-                self.note(&shown.edit.events, |v| v.map(|v| line.param.range_value(v)));
+                // A whole shown value keeps the precision the stored unit needs, so the row's decimals do not round it again.
+                let stored = |v: f64| line.param.range_value_at(v, places);
+                self.note(&shown.edit.events, |v| v.map(stored));
                 if let Some(value) = shown.edit.value().copied().flatten() {
-                    self.work.set(line.key, line.param.range_value(value));
+                    self.work.set(line.key, stored(value));
                 }
             });
         });
@@ -1605,7 +1627,7 @@ impl<'p> Pass<'p> {
     }
 
     /// A select of blend modes. The separators between the mode groups come from the entries' keys, not from the caller.
-    fn blend(&mut self, ui: &mut Ui, line: &Line<'_>, modes: &[(BlendKeyEntry<String>, Label)]) {
+    fn blend(&mut self, ui: &mut Ui, line: &Line<'_>, modes: &[(BlendKeyEntry<String>, Label)], unlisted_label: Option<&Label>) {
         let value = self.work.text(line.key).map(str::to_owned).or_else(|| line.param.kind.default_value().and_then(text_of)).unwrap_or_default();
         let keys = blend_key_entries(modes);
         let entries: Vec<Entry<String>> =
@@ -1620,6 +1642,9 @@ impl<'p> Pass<'p> {
                 .collect();
         line.show(ui, |ui| {
             let mut select = Select::new(line.name.clone(), line.bind(value.clone(), None), &entries);
+            if let Some(label) = unlisted_label {
+                select = select.unlisted_label(label.clone());
+            }
             if let Some(key) = &line.automation_key {
                 select = select.automation_key(key.clone());
             }
@@ -2490,4 +2515,18 @@ fn random_in(state: &mut u64, lo: i64, hi: i64) -> i64 {
     let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
     let span = (i128::from(hi) - i128::from(lo) + 1) as u128;
     (i128::from(lo) + (u128::from(z) % span) as i128) as i64
+}
+
+/// A converted step that is whole in the shown unit up to rounding error (25.4 cm is 9.999999999999998 in), rounded to
+/// that whole number; a step that really is a fraction, or is below one, is `None`. Converting costs a few ulps, so a
+/// relative margin of 1e-12 accepts that error while still rejecting real fractions.
+fn whole_shown_step(step: f64) -> Option<f64> {
+    let rounded = step.round();
+    let near = step.is_finite() && (step - rounded).abs() <= 1e-12 * step.abs().max(1.0);
+    (near && is_whole_step(rounded)).then_some(rounded)
+}
+
+/// A step a whole-only row may keep: a finite whole number of at least one.
+fn is_whole_step(step: f64) -> bool {
+    step.is_finite() && step >= 1.0 && step.fract() == 0.0
 }

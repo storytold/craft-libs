@@ -63,6 +63,11 @@ impl Title {
         self
     }
 
+    /// The title's text, without the unsaved mark.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
     /// The text shown: the title, followed by its mark while the document has unsaved changes.
     pub fn shown(&self, words: &ShellWords) -> String {
         let template = match (self.unsaved, self.mark) {

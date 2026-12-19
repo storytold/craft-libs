@@ -459,9 +459,12 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
         // Keep explicit pinch provenance: frame.zoom also contains the modifier wheel's exponential factor.
         (pinched, factor.is_finite() && factor > 0.0 && factor != 1.0)
     });
-    let (zoom_lines, zoom_fine, scroll_fine) = input::zoom_wheel_lines(ctx);
+    let (zoom_lines, zoom_points, zoom_fine, scroll_fine) = input::zoom_wheel_lines(ctx);
     let now = crate::runtime::frame::clock(ctx);
     let focused = focus::focused_stop(ctx).map(|(owner, _)| owner);
+    // A drag-and-drop session wheels what it is carried over, not the component its press began on. A press released
+    // in the pass before its wheel holds none of it: that wheel goes by position, as in the passes after.
+    let captured = pointer::primary_press_owner(ctx).filter(|_| !crate::runtime::drag::running(ctx) && !input::release_before_wheel(ctx));
     // A field its dialog focused on opening, which no press, key or request has moved since, was not the user's
     // choice: outside it the wheel goes by position, as with `pointer_scoped_field_wheel`.
     let field_by_pointer = pointer_scoped_field_wheel || (wheel_in.is_some() && focus::focus_came_with_open(ctx));
@@ -567,8 +570,8 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                 held_zoom: 1.0,
             });
             let (unit, phase, mods, source) = (read.unit, read.phase, read.mods, read.source);
-            let (touch_zoom, touch_rotation, touch_pan) =
-                frame.multi_touch.map_or((1.0, 0.0, Vec2::ZERO), |touch| (touch.zoom, touch.rotation, touch.translation));
+            let (touch_zoom, touch_rotation, touch_pan, touch_fingers) =
+                frame.multi_touch.map_or((1.0, 0.0, Vec2::ZERO, 0), |touch| (touch.zoom, touch.rotation, touch.translation, touch.fingers));
             // The pass's own pinch steps and zoom-modifier wheel deltas; the fingers' factor is `touch_zoom` alone.
             let (mut scroll, mut zoom) = (read.scroll, frame.zoom);
             // A device's end reaches the gesture's owner even when it moves nothing.
@@ -599,8 +602,8 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                 let by_position = by_position || outside_field;
                 // A point over a modal admits its own wheel takers, not a canvas below the modal.
                 // A point over a layer admits the takers of that layer, not those of a floating panel or the canvas
-                // below it. The focused field and the owner of the running gesture keep the wheel wherever the
-                // pointer is, as the split has it.
+                // below it. The captured press's owner, the focused field and the owner of the running gesture keep the
+                // wheel wherever the pointer is, as the split has it.
                 let layer_of = |taker: &WheelTaker<Id>| state.last_layers.get(&taker.owner).copied().flatten();
                 let eligible: Vec<_> = state
                     .last
@@ -609,7 +612,10 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                     .filter(|taker| modal_family.as_ref().is_none_or(|family| layer_of(taker).is_some_and(|layer| family.contains(&layer))))
                     .filter(|taker| {
                         under.as_ref().is_none_or(|under| {
-                            under.holds(layer_of(taker)) || running_owner == Some(taker.owner) || (taker.field && focused == Some(taker.owner))
+                            under.holds(layer_of(taker))
+                                || captured == Some(taker.owner)
+                                || running_owner == Some(taker.owner)
+                                || (taker.field && focused == Some(taker.owner))
                         })
                     })
                     .map(|mut taker| {
@@ -629,25 +635,28 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
                         && (!taker.gated || focused == Some(taker.owner) || armed == Some(taker.owner))
                 });
                 // The zoom's wheel lines go with it: in the zone that wheel scrolls.
-                let mut zoom_lines = zoom_lines;
+                let (mut zoom_lines, mut zoom_points) = (zoom_lines, zoom_points);
                 if read.held != Vec2::ZERO && in_zone {
                     scroll += read.held;
                     zoom /= read.held_zoom;
                     zoom_lines = Vec2::ZERO;
+                    zoom_points = Vec2::ZERO;
                 }
                 let share = Wheel::new(scroll, mods, unit, phase)
                     .source(source)
                     .zoom(zoom)
                     .pinch_zoom(pinch_zoom)
                     .zoom_lines(zoom_lines)
+                    .zoom_points(zoom_points)
                     .zoom_fine(zoom_fine)
                     .scroll_fine(scroll_fine)
                     .touch_zoom(touch_zoom)
                     .rotation(frame.rotation)
                     .touch_rotation(touch_rotation)
                     .touch_pan(touch_pan)
+                    .touch_fingers(touch_fingers)
                     .at(at);
-                let focus = WheelFocus::new(focused).app_field(app_field).by_position(by_position);
+                let focus = WheelFocus::new(focused).app_field(app_field).by_position(by_position).captured(captured);
                 let (previous_owner, held, modal, claimed) = (state.gesture.owner, state.held, state.modal, state.claim);
                 let shares = split(&eligible, at, share, focus, state.armed, &mut state.gesture, now);
                 // A momentum run resumes its swipe only on the swipe's owner; any split drops the ended swipe.
