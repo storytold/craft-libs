@@ -308,7 +308,8 @@ fn restore(s: &Placement, monitors: &[Monitor], home: &Monitor, primary: &Monito
     // opens at.
     let on_saved = s.monitor.as_ref() == Some(&target.key);
     let raised = fit(size, [MAX_POINTS; 2], d.min);
-    let opens_at = if on_saved { s.scale } else { target.safe_scale() };
+    // The monitor's current scale, also when the user changed it since the window was saved.
+    let opens_at = target.safe_scale();
     let across = saved_pos.filter(|_| visible).and_then(|p| room_across(monitors, p, raised, opens_at, d.screen_room));
     let fitted = match across {
         Some(room) => fit(raised, room, d.min),
@@ -510,6 +511,10 @@ mod tests {
             for scale in [0.5, 1.0, 2.0] {
                 for thin in [1.0, 8.0, 16.0, 17.0, 32.0] {
                     let mut monitors = side_by_side();
+                    // Both displays are at the scale the window was saved at, so it is the same desktop.
+                    for monitor in &mut monitors {
+                        monitor.scale = scale;
+                    }
                     let (pos, size) = if vertical {
                         for monitor in &mut monitors {
                             monitor.pos_px.swap(0, 1);
@@ -572,6 +577,17 @@ mod tests {
         let p = place(Some(&s), &dense, Some(0), &defaults());
         assert_eq!(p.scale, 2.0);
         assert!(in_work_area(&p, &dense[0]), "{p:?}");
+    }
+
+    #[test]
+    fn a_window_saved_across_two_monitors_is_fitted_after_their_scale_grew() {
+        let [main, _] = side_by_side();
+        let s = saved([0, 25], [3968.0, 1100.0], 1.0, &main);
+        // The same displays, now at scale 1.5: the window would be 5952 px wide on a 3968 px desktop.
+        let grown = [mon("Main", [0, 0], [2048, 1152], 1.5), mon("Side", [2048, 0], [1920, 1200], 1.5)];
+        let p = place(Some(&s), &grown, Some(0), &defaults());
+        assert_eq!((p.scale, p.monitor.as_ref()), (1.5, Some(&main.key)));
+        assert!(p.normal.size[0] < 3968.0 && in_work_area(&p, &grown[0]), "{p:?}");
     }
 
     #[test]
