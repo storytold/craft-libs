@@ -166,40 +166,41 @@ impl Part {
     pub fn keep_inner(&self, el: &El) -> String {
         keep_with(el, &[&self.ns, &self.inner_ns], Some(&self.ns_budget))
     }
-    /// Serialize an optional `<ext>` element using its exact ancestor namespace scope (innermost
-    /// first, including default namespaces) before falling back to root/inner declarations, using
-    /// a dedicated budget. Returns `None` if budget exhaustion leaves any prefix unbound.
-    pub fn keep_ext(&self, el: &El, ancestors: &[&El]) -> Option<String> {
-        let mut scope = Vec::new();
-        for a in ancestors {
-            scope.extend(xmlx::ns_decls(a));
-        }
-        let xml = keep_with(el, &[&scope, &self.ns, &self.inner_ns], Some(&self.ext_ns_budget));
-        let parsed = crate::package::parse(xml.as_bytes()).ok()?;
-        prefixes_bound(&parsed.root).then_some(xml)
+    /// Nearest declarations first. Even a declaration too large to copy shadows outer
+    /// ones, so never offer `keep_with` a cheaper substitute for the same prefix.
+    fn ext_scope<'a>(&'a self, ancestors: &[&'a El]) -> Vec<&'a [(String, String)]> {
+        let mut seen = HashSet::new();
+        ancestors
+            .iter()
+            .flat_map(|a| &a.attrs)
+            .chain(&self.ns)
+            .chain(&self.inner_ns)
+            .filter(|(k, _)| (k == "xmlns" || k.starts_with("xmlns:")) && seen.insert(k))
+            .map(std::slice::from_ref)
+            .collect()
     }
 }
 
-/// Whether every prefixed element and attribute name in `el` is bound by an `xmlns:*` attribute on
-/// itself or an ancestor inside `el`.
-fn prefixes_bound(el: &El) -> bool {
-    fn rec<'a>(e: &'a El, bound: &mut Vec<&'a str>, depth: usize) -> bool {
+/// An unprefixed element needs the inherited default until a local `xmlns` shadows it.
+/// Unprefixed attributes never use the default namespace.
+fn namespaces_bound(el: &El, inherited_default: bool) -> bool {
+    fn rec<'a>(e: &'a El, bound: &mut Vec<&'a str>, inherited_default: bool, depth: usize) -> bool {
         if depth > xmlx::MAX_DEPTH {
             return false;
         }
-        let n = bound.len();
-        for (k, _) in &e.attrs {
-            if let Some(p) = k.strip_prefix("xmlns:") {
-                bound.push(p);
-            }
+        let inherited_default = inherited_default && !e.has_attr("xmlns");
+        if inherited_default && e.prefix().is_empty() {
+            return false;
         }
+        let n = bound.len();
+        bound.extend(e.ns_decls().map(|(prefix, _)| prefix));
         let ok = |q: &str, bound: &[&str]| q.split_once(':').is_none_or(|(p, _)| p == "xml" || p == "xmlns" || bound.contains(&p));
         let self_ok = ok(&e.name, bound) && e.attrs.iter().all(|(k, _)| ok(k, bound));
-        let kids_ok = self_ok && e.elements().all(|c| rec(c, bound, depth + 1));
+        let kids_ok = self_ok && e.elements().all(|c| rec(c, bound, inherited_default, depth + 1));
         bound.truncate(n);
         kids_ok
     }
-    rec(el, &mut Vec::new(), 0)
+    rec(el, &mut Vec::new(), inherited_default, 0)
 }
 
 /// The part being read, as the DrawingML readers see it.
@@ -796,7 +797,7 @@ fn read_aux_master(imp: &mut Imp, part: &Part, doc: &Doc, m: &mut Master) {
     if let Some(csld) = doc.root.child(Local("cSld")) {
         m.background = background(imp, part, csld);
         if let Some(tree) = csld.child(Local("spTree")) {
-            m.shapes = shapes::sp_tree(imp, part, &mut ctx, tree, 0);
+            m.shapes = shapes::sp_tree(imp, part, &mut ctx, tree, &[csld], 0);
         }
     }
     if let Some(cm) = doc.root.child(Local("clrMap")) {
@@ -808,10 +809,21 @@ fn read_aux_master(imp: &mut Imp, part: &Part, doc: &Doc, m: &mut Master) {
 /// Kept `<ext>` children of an `<extLst>` (skipping any with relationship references or an
 /// excluded URI), each serialized with its effective ancestor namespace bindings.
 pub(super) fn kept_exts(part: &Part, ancestors: &[&El], ext_lst: &El, skip_uri: Option<&str>) -> String {
+    let inherited_default = ancestors.iter().any(|a| a.has_attr("xmlns")) || part.ns.iter().any(|(k, _)| k == "xmlns");
+    let mut scope = None;
     ext_lst
         .children(Local("ext"))
         .filter(|e| e.attr_local("uri").is_some_and(|u| skip_uri != Some(u)) && !has_rel_refs(e))
-        .filter_map(|e| part.keep_ext(e, ancestors))
+        .filter_map(|e| {
+            // With no bytes left, only self-contained extensions can survive.
+            if part.ext_ns_budget.get() == 0 {
+                return namespaces_bound(e, inherited_default).then(|| e.to_xml());
+            }
+            let decls = scope.get_or_insert_with(|| part.ext_scope(ancestors));
+            let xml = keep_with(e, decls, Some(&part.ext_ns_budget));
+            let kept = xmlx::parse(xml.as_bytes()).ok()?;
+            namespaces_bound(&kept, inherited_default).then_some(xml)
+        })
         .collect()
 }
 
@@ -1186,7 +1198,7 @@ fn read_master(imp: &mut Imp, path: &str, doc: &Doc, docs: &HashMap<String, Doc>
         m.background = background(imp, &part, csld);
         if let Some(tree) = csld.child(Local("spTree")) {
             let mut ctx = shapes::IdCtx::default();
-            m.shapes = shapes::sp_tree(imp, &part, &mut ctx, tree, 0);
+            m.shapes = shapes::sp_tree(imp, &part, &mut ctx, tree, &[csld], 0);
         }
     }
     if m.name.is_empty() {
@@ -1254,7 +1266,7 @@ fn read_layout(imp: &mut Imp, part: &Part, doc: &Doc) -> Layout {
         l.background = background(imp, part, csld);
         if let Some(tree) = csld.child(Local("spTree")) {
             let mut ctx = shapes::IdCtx::default();
-            l.shapes = shapes::sp_tree(imp, part, &mut ctx, tree, 0);
+            l.shapes = shapes::sp_tree(imp, part, &mut ctx, tree, &[csld], 0);
         }
     }
     l.color_map = color_map_override(root);
@@ -1283,10 +1295,10 @@ fn read_slide(imp: &mut Imp, part: &Part, doc: &Doc, id: SlideId, layout: Layout
         s.tags = tags(imp, part, csld);
         s.background = background(imp, part, csld);
         if let Some(tree) = csld.child(Local("spTree")) {
-            s.shapes = shapes::sp_tree(imp, part, &mut ctx, tree, 0);
+            s.shapes = shapes::sp_tree(imp, part, &mut ctx, tree, &[csld], 0);
         }
         if let Some(c) = csld.child(Local("controls")) {
-            let pics = shapes::controls(imp, part, &mut ctx, c);
+            let pics = shapes::controls(imp, part, &mut ctx, csld, c);
             s.shapes.extend(pics);
         }
     }
@@ -1454,4 +1466,91 @@ fn header_footer(p: &Presentation) -> HeaderFooter {
         }
     }
     hf
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Plain;
+    use craft_opc::{PackageOut, RelsOut};
+
+    #[test]
+    fn extension_requires_its_inherited_default_namespace() {
+        let pkg = Package::open(&PackageOut::default().finish().unwrap()).unwrap();
+        let doc = crate::package::parse(
+            br#"<p:sld xmlns:p="P" xmlns="outer" xmlns:x="X">
+            <p:extLst xmlns="http://schemas.microsoft.com/office/powerpoint/2010/main" xmlns:x="urn:inner">
+                <p:ext xmlns:p="P" uri="inherited"><other xmlns="local"/><p:wrap><creationId val="7"/></p:wrap></p:ext>
+                <p:ext xmlns:p="P" uri="prefixed"><p:wrap x:key="1"/></p:ext>
+                <p:ext xmlns:p="P" uri="local"><p:wrap xmlns="local"><creationId val="8"/></p:wrap></p:ext>
+            </p:extLst></p:sld>"#,
+        )
+        .unwrap();
+        let part = Part::new(&pkg, "slide.xml", &doc);
+        let list = doc.root.child(Local("extLst")).unwrap();
+        let kept = || {
+            let xml = kept_exts(&part, &[list], list, None);
+            xmlx::parse(format!("<root>{xml}</root>").as_bytes()).unwrap()
+        };
+        let all = kept();
+        let mut exts = all.children(Local("ext"));
+        assert_eq!(exts.next().unwrap().attr("xmlns"), list.attr("xmlns"));
+        assert_eq!(exts.next().unwrap().attr("xmlns:x"), list.attr("xmlns:x"));
+        // Neither a missing binding nor a cheaper outer binding is a valid substitute.
+        for budget in [0, "xmlns".len() + "outer".len()] {
+            part.ext_ns_budget.set(budget);
+            let remaining = kept();
+            let uris: Vec<_> = remaining.elements().map(|e| e.attr("uri").unwrap()).collect();
+            assert_eq!(uris, ["local"]);
+            assert_eq!(remaining.path(&[Local("ext"), Local("wrap")]).unwrap().attr("xmlns"), Some("local"));
+        }
+    }
+
+    #[test]
+    fn creation_ids_use_the_enclosing_group_and_alternate_content_scope() {
+        let mut out = PackageOut::default();
+        let mut rels = RelsOut::default();
+        let model = rels.add("model3d", "model.glb", false);
+        let missing = rels.add("model3d", "missing.glb", false);
+        out.rels("slide.xml", &rels);
+        out.binary("model.glb", "model/gltf-binary", vec![1]);
+        let a16 = "http://schemas.microsoft.com/office/drawing/2014/main";
+        let ext = r#"<p:cNvPr><a:extLst><a:ext uri="id"><x:creationId id="abc" c:key="1" t:key="2"/></a:ext></a:extLst></p:cNvPr>"#;
+        let xml = format!(
+            r#"<p:sld xmlns:p="P" xmlns:a="A" xmlns:mc="MC" xmlns:r="R" xmlns:c="root" xmlns:t="root">
+                <p:cSld xmlns:c="slide"><p:spTree xmlns:t="tree">
+                    <p:grpSp xmlns:x="{a16}"><p:grpSp>
+                        <mc:AlternateContent><mc:Choice Requires="a16">
+                            <p:sp><p:nvSpPr>{ext}</p:nvSpPr></p:sp>
+                        </mc:Choice></mc:AlternateContent>
+                        <mc:AlternateContent xmlns:c="wrapper"><mc:Choice xmlns:t="choice">
+                            <p:grpSp xmlns:x="nested"><p:contentPart r:id="{model}"><p:nvContentPartPr>{ext}</p:nvContentPartPr></p:contentPart></p:grpSp>
+                        </mc:Choice></mc:AlternateContent>
+                    </p:grpSp></p:grpSp>
+                    <p:grpSp xmlns:x="second">
+                        <mc:AlternateContent><mc:Choice xmlns:x="unused"><p:contentPart r:id="{missing}"/></mc:Choice>
+                            <mc:Fallback xmlns:t="fallback"><p:pic><p:nvPicPr>{ext}</p:nvPicPr></p:pic></mc:Fallback>
+                        </mc:AlternateContent>
+                    </p:grpSp>
+                </p:spTree></p:cSld>
+            </p:sld>"#
+        );
+        out.raw("slide.xml", xml.into_bytes());
+        let pkg = Package::open(&out.finish().unwrap()).unwrap();
+        let doc = load(&pkg, "slide.xml").unwrap();
+        let part = Part::new(&pkg, "slide.xml", &doc);
+        let mut imp = Imp::new(&pkg, &Plain, 1, chart::MAX_PRESENTATION_CHART_POINTS);
+        let slide = read_slide(&mut imp, &part, &doc, SlideId(1), LayoutId(1));
+        let nested = slide.shapes[0].children()[0].children();
+        let fallback = &slide.shapes[1].children()[0];
+        for (shape, ns, c, t) in
+            [(&nested[0], a16, "slide", "tree"), (&nested[1], "nested", "wrapper", "choice"), (fallback, "second", "slide", "fallback")]
+        {
+            let kept = xmlx::parse(shape.raw_ext.as_deref().expect("missing creation ID extension").as_bytes()).unwrap();
+            assert_eq!(kept.child(Local("creationId")).unwrap().attr("id"), Some("abc"));
+            assert_eq!(kept.attr("xmlns:x"), Some(ns));
+            assert_eq!(kept.attr("xmlns:c"), Some(c));
+            assert_eq!(kept.attr("xmlns:t"), Some(t));
+        }
+    }
 }
