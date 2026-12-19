@@ -1115,7 +1115,11 @@ impl<'a> ValueLine<'a> {
             let view = draw.clip_rect().right();
             let end = if self.band.right() < view { self.band.right() } else { view - look.bar };
             let at = pos2(end - look.pad - layout.size().x, self.band.top() + look.pad);
-            draw.galley(at, &layout);
+            // In a shallow lane even a flat trace would strike through the caption. Leave the
+            // name on the accessibility node and show it on the track once it fits above centre.
+            if at.y + layout.size().y < self.band.center().y && at.x >= self.band.left() {
+                draw.galley(at, &layout);
+            }
         }
         for (bend, rect) in self.shown_bends(axis, look) {
             let color = cx.resolve_part(self.bend_part(bend.segment), key_look);
