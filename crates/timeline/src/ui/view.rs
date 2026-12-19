@@ -241,11 +241,20 @@ const BAR_THUMB: PartKey = PartKey::new("barThumb");
 #[derive(Clone, Copy, Debug, Default)]
 struct Anim {
     anchor: Option<(Tick, f32)>,
+    /// The keyboard step's target view and requested playhead x. The view may have clamped at zero.
+    keyboard_zoom: Option<(TimeView, f32)>,
     /// The zoom the view last showed with no ease running, in points per second.
     settled: Option<f64>,
     follow: Follow,
     /// The playhead last seen, with the scope it belonged to.
     seen: Option<(u64, Tick)>,
+}
+
+impl Anim {
+    fn clear_zoom(&mut self) {
+        self.anchor = None;
+        self.keyboard_zoom = None;
+    }
 }
 
 /// The style of the view: its scroll bar.
@@ -608,7 +617,7 @@ impl<'a> TimelineView<'a> {
             Some(origin) => Self::fit_from(origin, self.end, width, room),
             None => TimeView::fit(TimeRange::new(Tick::ZERO, self.end.max(Tick::from_seconds_f64(1.0))), width, width * margin),
         };
-        self.anim.anchor = None;
+        self.anim.clear_zoom();
     }
 
     /// The view a strip fitted from `origin` ([`fit_origin`](Self::fit_origin)) keeps over `origin..end` in `width`
@@ -664,7 +673,7 @@ impl<'a> TimelineView<'a> {
         let step = craft_behavior::frame_step(elapsed) as f32;
         if step > 0.0 {
             next.scroll_by(toward * reach * AUTO_SCROLL_REACHES_PER_SECOND * step, self.end, area.width());
-            self.anim.anchor = None;
+            self.anim.clear_zoom();
         }
     }
 
@@ -689,6 +698,7 @@ impl<'a> TimelineView<'a> {
     fn move_playhead(&mut self, to: Tick, label: &str) {
         let to = to.max(Tick::ZERO);
         if to != self.playhead {
+            self.anim.keyboard_zoom = None;
             let before = Mixed::Same(self.playhead);
             self.playhead_edit = Some(EditEvent::set(before, to, Arc::from(label), None));
         }
@@ -736,11 +746,19 @@ impl<'a> TimelineView<'a> {
     }
 
     /// `view` zoomed by `factor` about `anchor`, which stays under the same x while the zoom eases.
-    fn zoom(&mut self, view: &mut TimeView, factor: f64, anchor: Tick, width: f32) {
-        let x = ((anchor - view.start).seconds() * view.points_per_second) as f32;
-        let x = if (0.0..=width).contains(&x) { x } else { width / 2.0 };
-        view.zoom_about_within(factor, anchor, width, self.end);
+    fn zoom(&mut self, view: &mut TimeView, factor: f64, anchor: Tick, x: f32, width: f32) {
+        view.zoom_about_x_within(factor, anchor, x, width, self.end);
         self.anim.anchor = Some((anchor, x));
+    }
+
+    fn keyboard_zoom(&mut self, view: &mut TimeView, factor: f64, width: f32) {
+        let x = self
+            .anim
+            .keyboard_zoom
+            .filter(|(target, x)| *target == *view && (0.0..=width).contains(x))
+            .map_or_else(|| view.zoom_anchor_x(self.playhead, width), |(_, x)| x);
+        self.zoom(view, factor, self.playhead, x, width);
+        self.anim.keyboard_zoom = Some((*view, x));
     }
 
     /// Reads this pass's wheel into `next`.
@@ -749,7 +767,9 @@ impl<'a> TimelineView<'a> {
         if pinched || ((wheel.zooms || wheel.mods.alt) && wheel.scroll.y != 0.0) {
             let factor = if pinched { f64::from(wheel.zoom) } else { wheel_zoom_factor(wheel.scroll.y) };
             if factor.is_finite() {
-                self.zoom(next, factor, at, width);
+                self.anim.keyboard_zoom = None;
+                let x = next.zoom_anchor_x(at, width);
+                self.zoom(next, factor, at, x, width);
             }
             return;
         }
@@ -766,7 +786,7 @@ impl<'a> TimelineView<'a> {
         };
         if let Some(points) = sideways {
             next.scroll_by(-points, self.end, width);
-            self.anim.anchor = None;
+            self.anim.clear_zoom();
         }
     }
 
@@ -811,8 +831,8 @@ impl<'a> TimelineView<'a> {
         }
         while let Some((command, _)) = cx.take_command::<TimeCommand>() {
             match command {
-                TimeCommand::ZoomIn => self.zoom(next, KEY_ZOOM, self.playhead, width),
-                TimeCommand::ZoomOut => self.zoom(next, 1.0 / KEY_ZOOM, self.playhead, width),
+                TimeCommand::ZoomIn => self.keyboard_zoom(next, KEY_ZOOM, width),
+                TimeCommand::ZoomOut => self.keyboard_zoom(next, 1.0 / KEY_ZOOM, width),
                 TimeCommand::Fit => {
                     self.fit_all(next, (width - cx.style.fit_gutter).max(0.0), cx.style.end_room, cx.style.fit_margin);
                     self.fit_asked = true;
@@ -899,6 +919,10 @@ impl Component for TimelineView<'_> {
     fn update(&mut self, cx: &mut Cx<'_, Self>) {
         self.anim = *cx.memory::<Anim>();
         let Some(target) = cx.value().copied() else { return };
+        // The host can pan or replace the bound view outside this component.
+        if self.anim.seen != Some((self.playhead_scope, self.playhead)) || self.anim.keyboard_zoom.is_some_and(|(previous, _)| previous != target) {
+            self.anim.keyboard_zoom = None;
+        }
         // A view shown at its bound zoom has settled there; an ease that starts later keeps this zoom as its start.
         let shown = self.shown(cx).points_per_second;
         if shown == target.points_per_second && shown.is_finite() && shown > 0.0 {
@@ -907,6 +931,7 @@ impl Component for TimelineView<'_> {
         let width = self.width(cx.rect);
         let valid = target.points_per_second > 0.0 && target.points_per_second.is_finite() && width > 0.0;
         if !valid {
+            cx.memory::<Anim>().keyboard_zoom = self.anim.keyboard_zoom;
             return;
         }
         if self.press_view == PressView::Held {
@@ -951,7 +976,7 @@ impl Component for TimelineView<'_> {
                     next.points_per_second = (f64::from(width) / seconds).clamp(floor, TimeView::MAX_ZOOM);
                 }
                 next.start = Tick::from_seconds_f64(range.start.max(0.0));
-                self.anim.anchor = None;
+                self.anim.clear_zoom();
             }
         }
         let area = Rect::from_x_y_ranges(span.left()..=span.right(), cx.rect.y_range());
@@ -975,7 +1000,7 @@ impl Component for TimelineView<'_> {
         }
         if let Some(start) = moved {
             next.start = start;
-            self.anim.anchor = None;
+            self.anim.clear_zoom();
         }
         self.anim.seen = Some((self.playhead_scope, self.playhead));
         // The earliest start is never after zero and the latest never before it, so the bounds stay in order.
