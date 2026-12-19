@@ -9,6 +9,7 @@ use craft_behavior::{Buttons, PointerButton, PointerEvent, PointerKind, PointerS
 use craft_host::target::Os;
 use craft_keymap::{KeyInput, Mods};
 use egui::{Context, Event, Id, ImeEvent, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, TouchPhase, Vec2, ViewportId};
+use smallvec::SmallVec;
 use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
@@ -924,8 +925,8 @@ pub(crate) struct WheelRead {
 /// The events of a pass that `pass_held_mods` reads.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HeldSpan {
-    /// Every event on the side, and the modifiers held at its end: at the release for the side before it, and otherwise
-    /// at the pass's end.
+    /// Every event on the side, and the modifiers held at its end: at the release for the side before it, at the
+    /// device's end for a turn it closes, and otherwise at the pass's end.
     Pass(WheelSide),
     /// `Pass` from the side's first wheel, zoom, rotation or touch onward.
     FromWheel(WheelSide),
@@ -957,7 +958,11 @@ pub(crate) enum WheelSide {
     BeforeRelease,
     /// The events after the release; none when the pass has none.
     AfterRelease,
-    /// The events of the pass from this position on: those after a device's end that leads a side (`leading_end`).
+    /// The events from the first position up to the second, the last of them a device's end (`turn_spans`).
+    ToEnd(usize, usize),
+    /// The events after a device's end from this position up to the release; to the pass's end when the pass has none.
+    ToRelease(usize),
+    /// The events after a device's end from this position up to the pass's end.
     From(usize),
 }
 
@@ -972,9 +977,16 @@ impl WheelSide {
             WheelSide::Whole => 0..events.len(),
             WheelSide::BeforeRelease => 0..release(),
             WheelSide::AfterRelease => release()..events.len(),
-            WheelSide::From(at) => at.min(events.len())..events.len(),
+            WheelSide::ToEnd(from, to) => from..to,
+            WheelSide::ToRelease(from) => from..release(),
+            WheelSide::From(from) => from..events.len(),
         }
     }
+}
+
+/// Whether `event` moves a wheel turn: a wheel event, a pinch step or a rotation.
+fn turns_wheel(event: &Event) -> bool {
+    matches!(event, Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_))
 }
 
 /// The Ctrl+wheel events the running pass's hook folded into pinch steps, as its readers match them with the pass.
@@ -1021,41 +1033,40 @@ pub(crate) fn wheel_around_release(ctx: &Context) -> Option<(bool, bool)> {
     ctx.input(|input| {
         let all = input.raw.events.as_slice();
         let after = WheelSide::AfterRelease.range(all);
-        let turns = |events: &[Event]| events.iter().any(|event| matches!(event, Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_)));
+        let turns = |events: &[Event]| events.iter().any(turns_wheel);
         (!after.is_empty()).then(|| (turns(&all[..after.start]), turns(&all[after])))
     })
 }
 
-/// The device's end or cancel that the events on `side` of the pass start with, when it moves nothing and more wheel,
-/// zoom or rotation events follow it there, with the side those events are on. `side` runs to the end of the pass.
-pub(crate) fn leading_end(ctx: &Context, side: WheelSide) -> Option<(WheelRead, WheelSide)> {
-    let os = crate::runtime::windows::os_of(ctx);
+/// The turns that the events on `side` of the pass make, in order. A device's end or cancel closes its turn when more
+/// wheel, zoom or rotation events follow it on the side, and those begin the next one. A second end that moves nothing
+/// belongs to the turn of the first. `side` is `Whole`, `BeforeRelease` or `AfterRelease`, and is the only turn when no
+/// end divides it.
+pub(crate) fn turn_spans(ctx: &Context, side: WheelSide) -> SmallVec<[WheelSide; 2]> {
     ctx.input(|input| {
         let all = input.raw.events.as_slice();
         let range = side.range(all);
-        let mut turns = all
-            .iter()
-            .enumerate()
-            .skip(range.start)
-            .filter(|(_, event)| matches!(event, Event::MouseWheel { .. } | Event::Zoom(_) | Event::Rotate(_)));
-        let (at, Event::MouseWheel { delta, modifiers, phase, source, .. }) = turns.next()? else { return None };
-        let phase = match phase {
-            TouchPhase::End if *delta == Vec2::ZERO => WheelPhase::End,
-            TouchPhase::Cancel if *delta == Vec2::ZERO => WheelPhase::Cancel,
-            _ => return None,
-        };
-        turns.next()?;
-        let read = WheelRead {
-            scroll: Vec2::ZERO,
-            line_speed: 1.0,
-            unit: WheelUnit::Point,
-            phase,
-            mods: Mods::from_egui(modifiers, os),
-            source: wheel_source(*source),
-            held: Vec2::ZERO,
-            held_zoom: 1.0,
-        };
-        Some((read, WheelSide::From(at + 1)))
+        let (mut from, mut ended) = (range.start, None);
+        let mut spans = SmallVec::new();
+        for (at, event) in all.iter().enumerate().take(range.end).skip(range.start).filter(|(_, event)| turns_wheel(event)) {
+            let end = match event {
+                Event::MouseWheel { phase: TouchPhase::End | TouchPhase::Cancel, delta, .. } => Some(*delta),
+                _ => None,
+            };
+            if let Some(to) = ended
+                && end != Some(Vec2::ZERO)
+            {
+                spans.push(WheelSide::ToEnd(from, to));
+                from = to;
+            }
+            ended = end.map(|_| at + 1);
+        }
+        spans.push(match side {
+            side if spans.is_empty() => side,
+            WheelSide::BeforeRelease => WheelSide::ToRelease(from),
+            _ => WheelSide::From(from),
+        });
+        spans
     })
 }
 
@@ -1118,10 +1129,11 @@ pub(crate) fn pass_held_mods(ctx: &Context, span: HeldSpan) -> Mods {
         // The release's own modifiers are those held as the side before it ends.
         let on_side = |side: WheelSide| {
             let range = side.range(all);
-            if side == WheelSide::BeforeRelease {
-                (range.start..(range.end + 1).min(all.len()), folded(side))
-            } else {
-                (range, input.modifiers | folded(side))
+            match side {
+                WheelSide::BeforeRelease | WheelSide::ToRelease(_) => (range.start..(range.end + 1).min(all.len()), folded(side)),
+                // A device's end carries the modifiers held as it came.
+                WheelSide::ToEnd(..) => (range, folded(side)),
+                WheelSide::Whole | WheelSide::AfterRelease | WheelSide::From(_) => (range, input.modifiers | folded(side)),
             }
         };
         let (events, mut held) = match span {

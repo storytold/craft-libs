@@ -2,7 +2,7 @@
 
 use craft_behavior::nav::WheelCarry;
 use craft_behavior::overlay::{Align, Side};
-use craft_behavior::{GESTURE_GAP, Sense, Wheel, WheelNotch, WheelPhase, WheelTaker, WheelUnit};
+use craft_behavior::{GESTURE_GAP, Sense, Wheel, WheelNotch, WheelPhase, WheelSource, WheelTaker, WheelUnit};
 use craft_host::target::Os;
 use craft_keymap::Mods;
 use craft_ui::contract::overlay::{Anchor, Place};
@@ -548,6 +548,138 @@ fn a_turn_after_the_end_of_a_swipe_in_one_pass_reads_nothing_of_it() {
     let panel = after(false, Event::Zoom(1.5));
     assert_eq!(panel.iter().map(|share| share.zoom).collect::<Vec<_>>(), [1.5], "the pinch reaches the panel");
     assert_ne!(panel[0].phase, WheelPhase::End, "the pinch does not end with the swipe: {panel:?}");
+}
+
+/// A swipe that moves and ends is a turn apart from the mouse wheel that follows it in the pass: a value control that
+/// takes no trackpad motion steps by the mouse wheel alone, with a release in the pass and without one.
+#[trial]
+fn a_mouse_wheel_after_a_whole_swipe_in_one_pass_is_a_turn_of_its_own() {
+    for released in [true, false] {
+        let mut press = HeldPress::new(false);
+        press.value_panel.set(true);
+        press.press_and_move(HeldPress::BESIDE);
+        let mut events = vec![
+            swipe(-10.0, TouchPhase::Move, MouseWheelSource::Trackpad),
+            swipe(0.0, TouchPhase::End, MouseWheelSource::Trackpad),
+            swipe(-7.0, TouchPhase::Move, MouseWheelSource::Wheel),
+        ];
+        let release = pointer::release(HeldPress::BESIDE);
+        if released {
+            events.insert(0, release);
+        } else {
+            press.turn(vec![release]);
+        }
+        let (held, panel) = press.turn(events);
+        assert_eq!((scrolls(&held), scrolls(&panel)), (vec![], vec![-7.0]), "release in the pass {released}");
+    }
+}
+
+/// The end of a swipe closes the gesture of a held press too, before its release and without one: the mouse wheel after
+/// it in the pass begins another, which is no swipe.
+#[trial]
+fn a_mouse_wheel_after_the_end_of_a_swipe_begins_another_gesture_of_the_held_press() {
+    for released in [true, false] {
+        for value in [true, false] {
+            let mut press = HeldPress::new(value);
+            press.press_and_move(HeldPress::BESIDE);
+            let (held, _) = press.turn(vec![swipe(-10.0, TouchPhase::Start, MouseWheelSource::Unknown)]);
+            assert_eq!(scrolls(&held), [-10.0], "CONTROL: the held press takes the swipe over the panel");
+            let mut events = vec![swipe(0.0, TouchPhase::End, MouseWheelSource::Trackpad), swipe(-7.0, TouchPhase::Move, MouseWheelSource::Wheel)];
+            if released {
+                events.push(pointer::release(HeldPress::BESIDE));
+            }
+            let (held, panel) = press.turn(events);
+            let read: Vec<_> = held.iter().map(|share| (share.scroll.y, share.gathered.y, share.phase, share.source)).collect();
+            assert_eq!(read, [(-7.0, -7.0, WheelPhase::Start, WheelSource::Wheel)], "release in the pass {released}, value {value}");
+            assert!(panel.is_empty(), "release in the pass {released}, value {value}: the press keeps it: {panel:?}");
+        }
+    }
+}
+
+/// The end of a swipe reads the modifiers held as it came, when another turn follows it too: an Alt key its own event
+/// misses, as on Windows, and no Shift pressed after it.
+#[trial]
+fn the_end_of_a_swipe_before_another_turn_reads_the_modifiers_held_at_it() {
+    let alt = Event::Key { key: Key::AltLeft, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    for released in [true, false] {
+        let mut press = HeldPress::new(false);
+        press.press_and_move(HeldPress::BESIDE);
+        press.turn(vec![swipe(-10.0, TouchPhase::Start, MouseWheelSource::Trackpad)]);
+        let mut events = vec![
+            alt.clone(),
+            swipe(0.0, TouchPhase::End, MouseWheelSource::Trackpad),
+            Event::ModifiersChanged(Modifiers::SHIFT),
+            swipe(-7.0, TouchPhase::Move, MouseWheelSource::Wheel),
+        ];
+        let release = pointer::release(HeldPress::BESIDE);
+        if released {
+            events.insert(0, release);
+        } else {
+            press.turn(vec![release]);
+        }
+        let (held, panel) = press.turn(events);
+        assert_eq!(held.iter().map(|share| share.phase).collect::<Vec<_>>(), [WheelPhase::End], "CONTROL: the swipe ends: {held:?}");
+        assert!(held[0].mods.alt, "release in the pass {released}: Alt was down at the end: {held:?}");
+        assert!(!held[0].held.shift, "release in the pass {released}: Shift came after the end: {held:?}");
+        assert!(panel[0].held.shift, "release in the pass {released}: Shift was held for the mouse wheel: {panel:?}");
+    }
+}
+
+/// Two swipes of one view in a pass are one share of it, which gathers the motion of both and is claimed whole, also
+/// when the mouse wheel stepped a value control between them.
+#[trial]
+fn two_swipes_around_a_step_of_another_control_in_one_pass_are_one_share() {
+    let (view, control) = (Id::unique("two_swipes_view"), Id::unique("two_swipes_control"));
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let shares = Rc::clone(&seen);
+    let mut fixture = Fixture::new(move |ui| {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0));
+        register(ui.ctx(), WheelTaker::new(view, rect).vertical(true));
+        register(ui.ctx(), WheelTaker::new(control, rect).vertical(true).value(true));
+        let share = take_share(ui.ctx(), view);
+        if share.is_some() {
+            let token = craft_ui::runtime::wheel::claim_token(ui.ctx(), view).expect("the view's share can be claimed");
+            assert!(craft_ui::runtime::wheel::claim(ui.ctx(), view, token, Vec2::ZERO), "the view claims its share");
+        }
+        shares.borrow_mut().push((share, take_share(ui.ctx(), control)));
+    });
+    fixture.settle();
+    fixture.frame(vec![pointer::moved(Pos2::new(100.0, 100.0))]);
+    let turn = |fixture: &mut Fixture, events: Vec<Event>| -> (Vec<Wheel>, Vec<Wheel>) {
+        seen.borrow_mut().clear();
+        fixture.frame(events);
+        (seen.borrow().iter().filter_map(|share| share.0).collect(), seen.borrow().iter().filter_map(|share| share.1).collect())
+    };
+    let (swiped, stepped) = turn(
+        &mut fixture,
+        vec![
+            swipe(-10.0, TouchPhase::Move, MouseWheelSource::Trackpad),
+            swipe(0.0, TouchPhase::End, MouseWheelSource::Trackpad),
+            swipe(-7.0, TouchPhase::Move, MouseWheelSource::Wheel),
+            swipe(0.0, TouchPhase::End, MouseWheelSource::Wheel),
+            swipe(-3.0, TouchPhase::Move, MouseWheelSource::Trackpad),
+        ],
+    );
+    assert_eq!((scrolls(&swiped), scrolls(&stepped)), (vec![-13.0], vec![-7.0]), "CONTROL: each takes its own motion");
+    assert_eq!(swiped[0].gathered.y, -13.0, "the view gathers both swipes: {swiped:?}");
+    let (swiped, _) = turn(&mut fixture, vec![swipe(-1.0, TouchPhase::Move, MouseWheelSource::Trackpad)]);
+    assert_eq!((scrolls(&swiped), swiped[0].claimed_gathered.y), (vec![-1.0], -13.0), "the claim counts both swipes: {swiped:?}");
+}
+
+/// The end that waits for the next pass gathered as much as the step before it, at any wheel speed.
+#[trial]
+fn the_end_after_a_step_of_lines_and_points_gathered_what_the_step_did() {
+    let mut press = HeldPress::new(true);
+    press.press_and_move(HeldPress::ON);
+    let (one, _) = press.turn(vec![pointer::wheel_lines(-1.0)]);
+    let notch = one[0].scroll.y;
+    press.fixture.root(RootEnv::default().wheel_speed(WheelSpeed::new(3.0, 1.0)));
+    press.press_and_move(HeldPress::ON);
+    let end = swipe(notch, TouchPhase::End, MouseWheelSource::Unknown);
+    let (step, _) = press.turn(vec![pointer::wheel_lines(-1.0), pointer::release(HeldPress::ON), end]);
+    assert_eq!(step[0].gathered.y, notch * 2.0, "CONTROL: the step is two notches: {step:?}");
+    let (end, _) = press.turn(Vec::new());
+    assert_eq!((end[0].phase, end[0].gathered.y), (WheelPhase::End, notch * 2.0), "the end: {end:?}");
 }
 
 /// Two value controls that each read the motion of a device's end in one pass both hear their end in the next.

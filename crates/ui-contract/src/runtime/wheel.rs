@@ -62,8 +62,9 @@ pub(crate) struct State {
     claim: Claim,
     /// The owner, token and motion of the running gesture's last share, which a claim in the same pass takes.
     last_share: Option<(Id, ClaimToken, Vec2, Vec2)>,
-    /// `last_share` of a gesture that ended later in the pass, until a momentum run of the same owner goes on with it.
-    left_share: Option<(Id, ClaimToken, Vec2, Vec2)>,
+    /// `last_share` of each gesture that ended later in the pass, until the same owner's next share goes on with it: one
+    /// for each owner.
+    left_shares: SmallVec<[(Id, ClaimToken, Vec2, Vec2); 1]>,
     /// This pass's claim of the last share, with the motion it spent; it joins `claim` when the next share gathers.
     pending: Option<(Vec2, Vec2, Vec2)>,
     /// Each registered owner remains here until it reads the cancellation of its claimed motion.
@@ -105,7 +106,7 @@ impl Default for State {
             modal_last: f64::NEG_INFINITY,
             claim: Claim::default(),
             last_share: None,
-            left_share: None,
+            left_shares: SmallVec::new(),
             pending: None,
             cancellations: IdMap::default(),
             device_ended: None,
@@ -210,14 +211,14 @@ pub fn claim(ctx: &Context, id: Id, token: ClaimToken, spent: Vec2) -> bool {
     let Some(running) = crate::runtime::frame::running(ctx) else { return false };
     PerViewport::<State>::with(ctx, running.viewport, |state| {
         // An end that waits for the next pass carries the claim of the share before it.
-        let share = [state.last_share, state.left_share].into_iter().flatten().find(|(owner, shared, ..)| *owner == id && *shared == token);
+        let share = state.last_share.iter().chain(&state.left_shares).copied().find(|(owner, shared, ..)| *owner == id && *shared == token);
         if let Some((_, _, scroll, zoom_lines)) = share
             && let Some(late) = state.late_ends.iter_mut().find(|late| late.token == Some(token))
         {
             late.claim.with(scroll, zoom_lines, spent).give(&mut late.share);
         }
         // Of a gesture that ended later in the pass, no other share follows that could carry the claim.
-        if state.left_share.is_some_and(|(owner, left, ..)| owner == id && left == token) {
+        if state.left_shares.iter().any(|(owner, left, ..)| *owner == id && *left == token) {
             state.cancellations.insert(id, ());
             state.eases.remove(&id);
             return true;
@@ -356,9 +357,9 @@ impl State {
         // A turn that went on under a modal until just now goes on under it after the modal closes.
         self.modal = swipe.is_some_and(|ended| ended.modal) || now - self.modal_last < GESTURE_GAP;
         self.clear_claim(swipe.map_or(Claim::default(), |ended| ended.claim));
-        if swipe.is_some() {
+        if let Some(ended) = swipe {
             // The swipe ended earlier in the pass goes on: its share and the run's are one to claim.
-            self.last_share = self.left_share.take();
+            self.last_share = self.take_left(ended.owner);
         } else {
             // A mark from a share of the gesture before does not reach the one that begins.
             self.recipients.clear();
@@ -370,8 +371,14 @@ impl State {
     /// gesture before stays its owner's to claim.
     fn clear_claim(&mut self, claim: Claim) {
         self.claim = claim;
-        self.left_share = self.last_share.take().or(self.left_share);
+        self.left_shares.extend(self.last_share.take());
         self.pending = None;
+    }
+
+    /// Takes the share of a gesture of `owner` that ended earlier in the pass.
+    fn take_left(&mut self, owner: Id) -> Option<(Id, ClaimToken, Vec2, Vec2)> {
+        let at = self.left_shares.iter().position(|(left, ..)| *left == owner)?;
+        Some(self.left_shares.remove(at))
     }
 
     /// Notes `mods` as held during the running gesture. A key tapped between the gesture's wheel events counts as held for
@@ -386,7 +393,7 @@ impl State {
 
     /// The token of this pass's share of a gesture `id` owns or owned.
     fn token_of(&self, id: Id) -> Option<ClaimToken> {
-        [self.last_share, self.left_share].into_iter().flatten().find(|(owner, ..)| *owner == id).map(|share| share.1)
+        self.last_share.iter().chain(&self.left_shares).find(|(owner, ..)| *owner == id).map(|share| share.1)
     }
 
     /// Adds this pass's claim, if any, to the running gesture's claims.
@@ -394,7 +401,8 @@ impl State {
         if let Some((scroll, zoom_lines, spent)) = self.pending.take() {
             self.claim = self.claim.with(scroll, zoom_lines, spent);
         }
-        (self.last_share, self.left_share) = (None, None);
+        self.last_share = None;
+        self.left_shares.clear();
     }
 
     /// Adds `share`, in its owner's points, to the gesture it belongs to and gives it the gesture's gathered scroll,
@@ -411,10 +419,11 @@ impl State {
         if self.gesture.owner == Some(owner) {
             self.claim.give(share);
             if self.last_share.is_none()
-                && let Some((_, _, scroll, zoom_lines)) = self.left_share.filter(|(left, ..)| *left == owner)
+                && let Some(left) = self.take_left(owner)
             {
                 // The gesture begins in a share with the motion of one that ended earlier in the pass, so it gathers both.
-                self.last_share = self.left_share.take();
+                let (_, _, scroll, zoom_lines) = left;
+                self.last_share = Some(left);
                 self.gathered += scroll;
                 self.zoom_gathered += zoom_lines;
             }
@@ -633,6 +642,10 @@ impl State {
                     *scroll += read;
                 }
             }
+            // The end that waits gathered what the share before it did.
+            if let Some(late) = self.late_ends.iter_mut().find(|late| late.owner == owner) {
+                (late.share.gathered, late.share.zoom_gathered) = (joined.gathered, joined.zoom_gathered);
+            }
             self.shares[at].1 = joined;
         } else {
             self.shares.push((owner, share));
@@ -722,10 +735,12 @@ fn scroll_owner_inside(takers: &[WheelTaker<Id>], owner: Id, at: Pos2, dy: f32) 
 }
 
 /// The wheel, pinch, rotation and touch input of a pass that is split at once: all of it, or what came on one side of
-/// the release that ends a held press.
+/// the release that ends a held press, divided at each device's end that more input follows.
 struct Turn {
     /// The side of the release it came on, or the whole pass.
     side: WheelSide,
+    /// Its events: all of its side's, or those of one turn of it.
+    span: WheelSide,
     /// The component whose held press takes it, wherever the pointer is.
     captured: Option<Id>,
     read: input::WheelRead,
@@ -733,9 +748,9 @@ struct Turn {
     share: Wheel,
     /// Its last wheel event ended the device's gesture.
     device_end: bool,
-    /// The modifiers held at any point from its first event to its side's end: those of a gesture it begins.
+    /// The modifiers held at any point from its first wheel event to its span's end: those of a gesture it begins.
     held: Mods,
-    /// The modifiers held at any point of its side of the pass: those of a gesture it goes on with.
+    /// The modifiers held at any point of its span: those of a gesture it goes on with.
     passed: Mods,
 }
 
@@ -782,10 +797,10 @@ fn motionless(share: &Wheel) -> Wheel {
 
 /// The pass's turns. A held press takes what came before its release, wherever the pointer is; what came after goes by
 /// position, as in the passes after. A drag-and-drop session wheels what it is carried over, not the component its press
-/// began on. A swipe's end that comes ahead of other motion is a turn of its own, so it still ends the swipe.
+/// began on. A device's end closes its turn, so it still ends the swipe when other input follows it.
 fn turns(ctx: &Context, frame: &PointerFrame) -> SmallVec<[Turn; 3]> {
-    let turn = |side, captured, touch: Option<MultiTouch>| {
-        let wheel_in = input::wheel_read_on(ctx, side, 1.0, 1.0);
+    let turn = |side, span, captured, touch: Option<MultiTouch>| {
+        let wheel_in = input::wheel_read_on(ctx, span, 1.0, 1.0);
         // A pinch or a rotation carries no modifiers: those held as its side ends are its own.
         let release = frame.releases.iter().find(|release| side == WheelSide::BeforeRelease && release.button == PointerButton::Primary);
         let mods = release.map_or(frame.mods, |release| release.mods);
@@ -800,15 +815,15 @@ fn turns(ctx: &Context, frame: &PointerFrame) -> SmallVec<[Turn; 3]> {
             held_zoom: 1.0,
         });
         // The turn's own pinch steps and zoom-modifier wheel deltas; the fingers' factor is `touch_zoom` alone.
-        let (zoom, rotation) = input::zoom_and_rotation(ctx, side);
-        let (zoom_lines, zoom_points, zoom_fine, scroll_fine) = input::zoom_wheel_lines(ctx, side);
+        let (zoom, rotation) = input::zoom_and_rotation(ctx, span);
+        let (zoom_lines, zoom_points, zoom_fine, scroll_fine) = input::zoom_wheel_lines(ctx, span);
         let (touch_zoom, touch_rotation, touch_pan, touch_fingers) =
             touch.map_or((1.0, 0.0, Vec2::ZERO, 0), |touch| (touch.zoom, touch.rotation, touch.translation, touch.fingers));
         let share = Wheel::new(read.scroll, read.mods, read.unit, read.phase)
             .source(read.source)
             .zoom(zoom)
             // Explicit pinch provenance: `zoom` also contains the modifier wheel's exponential factor.
-            .pinch_zoom(input::pinch_steps(ctx, side).1)
+            .pinch_zoom(input::pinch_steps(ctx, span).1)
             .zoom_lines(zoom_lines)
             .zoom_points(zoom_points)
             .zoom_fine(zoom_fine)
@@ -819,37 +834,29 @@ fn turns(ctx: &Context, frame: &PointerFrame) -> SmallVec<[Turn; 3]> {
             .touch_pan(touch_pan)
             .touch_fingers(touch_fingers);
         let device_end = wheel_in.is_some() && matches!(read.phase, WheelPhase::End | WheelPhase::Cancel);
-        let held = input::pass_held_mods(ctx, HeldSpan::FromWheel(side));
-        Turn { side, captured, read, share, device_end, held, passed: input::pass_held_mods(ctx, HeldSpan::Pass(side)) }
+        let held = input::pass_held_mods(ctx, HeldSpan::FromWheel(span));
+        Turn { side, span, captured, read, share, device_end, held, passed: input::pass_held_mods(ctx, HeldSpan::Pass(span)) }
     };
     let captured = pointer::primary_press_owner(ctx).filter(|_| !crate::runtime::drag::running(ctx));
-    let released = captured.and_then(|_| input::wheel_around_release(ctx));
     let mut turns: SmallVec<[Turn; 3]> = SmallVec::new();
-    if matches!(released, Some((true, _))) {
-        turns.push(turn(WheelSide::BeforeRelease, captured, frame.multi_touch));
+    let mut add = |side, captured, touch: Option<MultiTouch>| {
+        let spans = input::turn_spans(ctx, side);
+        // The fingers' motion is not divided: the side's last turn has it.
+        let last = spans.len() - 1;
+        turns.extend(spans.into_iter().enumerate().map(|(at, span)| turn(side, span, captured, touch.filter(|_| at == last))));
+    };
+    match captured.and_then(|_| input::wheel_around_release(ctx)) {
+        Some((true, after)) => {
+            // The fingers' motion is the whole pass's: the press, held as they moved, keeps it.
+            add(WheelSide::BeforeRelease, captured, frame.multi_touch);
+            if after {
+                add(WheelSide::AfterRelease, None, None);
+            }
+        }
+        Some((false, true)) => add(WheelSide::AfterRelease, None, frame.multi_touch),
+        Some((false, false)) => add(WheelSide::Whole, None, frame.multi_touch),
+        None => add(WheelSide::Whole, captured, frame.multi_touch),
     }
-    let (side, touch) = match released {
-        Some((true, false)) => return turns,
-        // The fingers' motion is the whole pass's: the press, held as they moved, keeps it.
-        Some((true, true)) => (WheelSide::AfterRelease, None),
-        Some((false, true)) => (WheelSide::AfterRelease, frame.multi_touch),
-        Some((false, false)) => (WheelSide::Whole, frame.multi_touch),
-        None if captured.is_some() => {
-            turns.push(turn(WheelSide::Whole, captured, frame.multi_touch));
-            return turns;
-        }
-        None => (WheelSide::Whole, frame.multi_touch),
-    };
-    let side = match input::leading_end(ctx, side) {
-        Some((read, rest)) => {
-            let share = Wheel::new(read.scroll, read.mods, read.unit, read.phase).source(read.source);
-            let passed = input::pass_held_mods(ctx, HeldSpan::Pass(side));
-            turns.push(Turn { side, captured: None, read, share, device_end: true, held: passed, passed });
-            rest
-        }
-        None => side,
-    };
-    turns.push(turn(side, None, touch));
     turns
 }
 
@@ -888,7 +895,8 @@ fn join(first: Wheel, next: Wheel, owns: bool, notch: Vec2, value: bool) -> Whee
     share.touch_rotation += first.touch_rotation;
     share.touch_pan += first.touch_pan;
     share.touch_fingers = share.touch_fingers.max(first.touch_fingers);
-    if first.source.fingers() && !share.source.fingers() {
+    // A device's end that moves nothing says nothing of the motion after it.
+    if !still(&first) && first.source.fingers() && !share.source.fingers() {
         share.source = first.source;
     }
     let ended = matches!(first.phase, WheelPhase::End | WheelPhase::Cancel);
@@ -952,10 +960,13 @@ pub(crate) fn begin(ctx: &Context, pointer_scoped_field_wheel: bool) {
         || frame.as_ref().is_some_and(|frame| frame.multi_touch.is_some() || frame.zoom != 1.0 || frame.rotation != 0.0);
     let under = hover.filter(|_| wheel_like).and_then(|at| crate::runtime::overlay::layer_under(ctx, at));
     let turns = frame.as_ref().filter(|_| wheel_like).map(|frame| turns(ctx, frame)).unwrap_or_default();
-    // The modifiers the gesture running as the pass starts was held with: those up to the release that splits the pass.
-    let divided = turns.first().is_some_and(|turn| turn.side != WheelSide::Whole);
-    let running_side = if divided { WheelSide::BeforeRelease } else { WheelSide::Whole };
-    let pass_mods = input::pass_held_mods(ctx, HeldSpan::Pass(running_side));
+    // The modifiers the gesture running as the pass starts was held with: those of the first turn, which goes on with it,
+    // or those up to the release before that turn.
+    let running_span = turns.first().map_or(WheelSide::Whole, |turn| match turn.side {
+        WheelSide::AfterRelease => WheelSide::BeforeRelease,
+        _ => turn.span,
+    });
+    let pass_mods = input::pass_held_mods(ctx, HeldSpan::Pass(running_span));
     // With no turn after the release, what is held after it counts for the gesture that goes on.
     let mods_after = turns
         .last()
@@ -1104,7 +1115,7 @@ pub(crate) fn reset_scroll_owner(ctx: &Context, id: Id) {
             state.gesture.end(f64::INFINITY);
             state.clear_claim(Claim::default());
         }
-        state.left_share = state.left_share.filter(|(owner, ..)| *owner != id);
+        state.left_shares.retain(|(owner, ..)| *owner != id);
         state.late_ends.retain(|late| late.owner != id);
     });
 }
