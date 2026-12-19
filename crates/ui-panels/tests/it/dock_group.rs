@@ -145,8 +145,38 @@ fn a_titled_group_shows_the_panel_title_and_a_close_button_instead_of_tabs() {
     assert!(title.rect.left() > 10.0, "the title clears the panel edge");
     assert!(fixture.by_label("Pages").is_none(), "no tab for the other panel");
     let Some(close) = fixture.by_label("Close Accessibility Checker") else { panic!("a close button shows") };
+    // The close button sits at the end edge, inset as the title is at the start.
+    let (start, end) = (title.rect.left() - 10.0, 310.0 - close.rect.right());
+    assert!((end - start).abs() <= 6.0, "the close button's inset {end} matches the title's {start}");
     fixture.click(&close).settle();
     assert!(closed.get(), "it closes the shown panel");
+}
+
+#[trial]
+fn a_titled_close_closes_only_the_shown_document() {
+    use craft_ui::docking::PanelDocument;
+
+    let key = PanelKey::new(1);
+    let closed = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&closed);
+    let mut fixture = Fixture::new(move |ui| {
+        let documents = vec![PanelDocument::new(1, "First.pdf"), PanelDocument::new(2, "Review.pdf").closable(true).shown(true)];
+        let panels = Titles::from_content(vec![PanelTitle::new(key, "Pages").closable(true).documents(documents)]);
+        let out = DockGroup::new(1usize, panels, key).titled().closable().show_at(
+            ui,
+            Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(400.0, 240.0)),
+            |_, _| (),
+        );
+        assert!(out.output.closed.is_empty());
+        if !out.output.closed_documents.is_empty() {
+            assert_eq!(out.output.closed_documents, [(key, 2)]);
+            seen.set(true);
+        }
+    });
+    fixture.settle();
+    let close = fixture.by_label("Close Pages").expect("the title has a close button");
+    fixture.click(&close).settle();
+    assert!(closed.get());
 }
 
 #[trial]
