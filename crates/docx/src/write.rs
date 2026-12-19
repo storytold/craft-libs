@@ -199,6 +199,9 @@ pub(crate) struct Writer<'d> {
     pub(crate) eq_number: u32,
     /// Media key → file name under `word/media/`.
     media_files: BTreeMap<String, String>,
+    /// Media key → the bytes written for it where they are not the stored ones: a WebP picture,
+    /// written as PNG ([`parts::webp_as_png`]).
+    media_bytes: BTreeMap<String, Vec<u8>>,
     bookmarks: HashMap<String, u32>,
     /// The `w:id`s revisions, move ranges and bookmarks are given (see [`AnnotationIds`]).
     ids: AnnotationIds,
@@ -315,6 +318,10 @@ impl Writer<'_> {
                 let stem = if stem.is_empty() { "image" } else { stem };
                 format!("{stem}.{}", sniff(bytes))
             };
+            if let Some(png) = parts::webp_as_png(bytes) {
+                base = format!("{}.png", base.rsplit_once('.').map_or(base.as_str(), |(stem, _)| stem));
+                self.media_bytes.insert(key.clone(), png);
+            }
             let (stem, ext) = base.rsplit_once('.').map(|(s, e)| (s.to_string(), e.to_string())).unwrap_or((base.clone(), "bin".into()));
             let mut i = 1;
             while used.contains(&base.to_ascii_lowercase()) {
