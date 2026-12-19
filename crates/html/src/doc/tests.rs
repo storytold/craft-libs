@@ -2498,6 +2498,40 @@ fn full_html_preserves_direct_left_paragraph_indent() {
     assert_eq!(inset.props.indent_left, Some(48.0));
 }
 
+/// The start and end indents of each paragraph an HTML fragment imports to, by text.
+fn indents(html: &str) -> Vec<(String, f32, f32)> {
+    import(html)
+        .body
+        .iter()
+        .filter_map(|b| match &**b {
+            craft_wordmodel::Block::Para(p) => Some((p.plain_text(), p.props.indent_left.unwrap_or(0.0), p.props.indent_right.unwrap_or(0.0))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A definition starts in from its term, nested definitions further in, and a margin the
+/// definition states replaces the default (wordcraft#7807).
+#[test]
+fn a_definition_is_indented_from_its_term() {
+    let [(_, term, _), (_, def, _)] = indents("<dl><dt>a<dd>b</dl>")[..] else { panic!("expected a term and a definition") };
+    assert!(def > term, "the definition starts {def}pt in, its term {term}pt");
+    assert_eq!(term, 0.0, "the term stays where it was");
+
+    let nested = indents("<dl><dd><dl><dd>c</dl></dl>");
+    let inner = nested.iter().find(|(t, ..)| t == "c").map(|&(_, start, _)| start).expect("the nested definition");
+    assert!(inner > def, "a nested definition ({inner}pt) starts in from a single one ({def}pt)");
+
+    let [(_, own, _)] = indents(r#"<dl><dd style="margin-left:48pt">d</dl>"#)[..] else { panic!("expected one definition") };
+    assert_eq!(own, 48.0, "the margin the definition states replaces the default");
+
+    let [(_, rtl_term, rtl_term_end), (_, rtl_def, rtl_def_end)] = indents(r#"<dl dir="rtl"><dt>a<dd>b</dl>"#)[..] else {
+        panic!("expected a term and a definition");
+    };
+    assert!(rtl_def > rtl_term, "a right-to-left definition is indented on its start side");
+    assert_eq!(rtl_def_end, rtl_term_end, "and not on its end side");
+}
+
 /// Quotes, list items and code keep the fragment's plain markup, while a paragraph between them
 /// still writes its spacing.
 #[test]
