@@ -1521,7 +1521,8 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
                 // dropping the draft below ends the run without putting back the value from before it.
                 cx.commit();
             }
-            let plain_arrow = self.arrow_steps_keep_decimals && !mods.lead && !mods.fine;
+            // On macOS a Ctrl arrow arrives plain, so the key itself is read, as for `bar_ctrl`.
+            let plain_arrow = self.arrow_steps_keep_decimals && !mods.lead && !mods.fine && !cx.modifiers().ctrl;
             let as_is = (bar || self.dialog_step_keys || plain_arrow) && vertical;
             let stepped = self.step_by(cx, notches, scale, from_typed && invalid && empty, as_is);
             if from_typed {
