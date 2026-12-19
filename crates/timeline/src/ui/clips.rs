@@ -16,7 +16,7 @@ use craft_behavior::{
     Axis, CursorIcon, CursorPriority, EditEvent, GestureId, HitLevel, HitPriority, MarqueeMode, MarqueeSelect, Metrics, Mixed, PartKey, PartRef,
     PointerButton, PressCancel, PressPhase, PressState, SelectionChange, Sense,
 };
-use craft_theme::Opacity;
+use craft_theme::{Opacity, Variant};
 use craft_ui::contract::{
     Access, Common, Component, ContentPainter, Cx, MeasureCx, Name, NoValue, Outcome, PaintUi, PartsCx, Pointer as _, Props as _, Remember as _,
     Role, Styled as _, WordSetCx as _,
@@ -401,6 +401,23 @@ pub struct ClipFace {
     /// through them (the gain square's centre is the gain's height, the fade-in square's start edge and the fade-out
     /// square's end edge are where the fades end). The lane paints the squares themselves.
     pub handles: Option<[Rect; 3]>,
+}
+
+impl ClipFace {
+    /// In a music lane only the title carries the full label colour. Paint an opaque canvas
+    /// beneath the tinted preview so neither the grid nor earlier clips show through it.
+    fn paint_background(&self, draw: &Draw<'_>, body: Rect, look: &ClipLook, music: bool, show_name: bool) {
+        let block = PaintShape::Rect(body, CornerRadius::ZERO);
+        if music {
+            draw.fill(&block, look.separator);
+            draw.faded(Opacity::TINT, |draw| draw.data_fill(&block, self.fill));
+            if show_name {
+                draw.data_fill(&PaintShape::Rect(self.name_band.intersect(body), CornerRadius::ZERO), self.fill);
+            }
+        } else {
+            draw.data_fill(&block, self.fill);
+        }
+    }
 }
 
 /// What a drag of a clip's gain or fade handle reports, in [`ClipLaneEvents::handle`].
@@ -2183,6 +2200,7 @@ impl<'a> ClipLane<'a> {
     /// stripes of a locked track, the value lines, the transitions, and the brackets of the selected edit points and of
     /// the edge under the pointer.
     pub(super) fn lane_paint<C: ContentPainter>(&self, ui: &mut PaintUi<'_>, lane: Rect, axis: &TimeAxis, look: &ClipLook, cx: &Cx<'_, C>) {
+        let music = cx.env.get::<TimelineLook>() == TimelineLook::Music && self.fill == ClipFill::Label;
         let palette = label_palette(&cx.env);
         let label_fill = |label: MarkerColor| DataColor::new(palette.0[usize::from(label.0) % palette.0.len()]);
         // A clip's own colour wins over its label in a label-filled lane, as a marker's does (`ui/markers.rs`).
@@ -2234,13 +2252,13 @@ impl<'a> ClipLane<'a> {
                 on_top.covered_by(clip.range, |_, _, line: &ValueLine<'_>| line.paint(ui, axis, &look.lines, cx));
                 // A ghost shares its clip's id, so it paints in no part's state: the clip's hover is not its own.
                 let face_draw = if *ghost { ui.draw() } else { ui.draw_part(CLIP.at(clip.id.0)) };
-                face_draw.data_fill(&PaintShape::Rect(*body, CornerRadius::ZERO), fill_of(clip));
+                let show_name = !music || face.name_band.bottom() <= face.picture.top() || self.content.is_none();
+                face.paint_background(&face_draw, *body, look, music, show_name);
                 if let Some(content) = &self.content {
                     (content.0)(&ui.content_painter(cx), face, *body, clip);
                 }
-                // A video editor's name stands in the clip's name band, from the part of the clip in view; the standard
-                // one a pad in from the clip's top, in the rest of its height.
-                let room = if look.video {
+                // Keep the name and its menu in the same band, even when the clip starts outside the view.
+                let room = if look.video || music {
                     let band = face.name_band;
                     Rect::from_min_max(pos2(body.left() + look.pad, band.top()), pos2(body.right() - look.pad, band.bottom()))
                 } else {
@@ -2252,8 +2270,11 @@ impl<'a> ClipLane<'a> {
                     Some(arrow) => Rect::from_min_max(room.min, pos2(room.right().min(arrow.left()), room.bottom())),
                     None => room,
                 };
-                if room.width() > 0.0 {
-                    let name_color = if self.output_off && self.fill == ClipFill::Caption {
+                let band_ink = (music && show_name && clip.enabled).then(|| ui.with_style(Variant::SECONDARY, |style| style.ink_on(face.fill)));
+                if show_name && room.width() > 0.0 {
+                    let name_color = if let Some(ink) = band_ink {
+                        ink
+                    } else if self.output_off && self.fill == ClipFill::Caption {
                         cx.resolve(&Stateful::new(name_look.off.disabled))
                     } else if *ghost {
                         cx.resolve(name_look)
@@ -2266,7 +2287,8 @@ impl<'a> ClipLane<'a> {
                 }
                 if let Some(arrow) = arrow {
                     let part = CLIP_MENU.at(clip.id.0);
-                    let icon = DisclosureGlyph::dropdown_of(cx.env.get::<DropdownArrow>()).color(cx.resolve_part(part, name_look));
+                    let ink = band_ink.unwrap_or_else(|| cx.resolve_part(part, name_look));
+                    let icon = DisclosureGlyph::dropdown_of(cx.env.get::<DropdownArrow>()).color(ink);
                     ui.draw_part(part).icon(arrow, &icon);
                 }
                 // The handle squares, in the value lines' key look; the host's painter drew the ramps through them.
@@ -2276,7 +2298,9 @@ impl<'a> ClipLane<'a> {
                         draw.fill(&PaintShape::Rect(rect, CornerRadius::ZERO), color);
                     }
                 }
-                if geometry.axis.x_of(clip.range.start, lane.left()) >= lane.left() {
+                if music {
+                    draw.stroke(&PaintShape::Rect(*body, CornerRadius::ZERO), StrokeWidth::Hairline, look.separator);
+                } else if geometry.axis.x_of(clip.range.start, lane.left()) >= lane.left() {
                     draw.stroke(&PaintShape::Path(vec![body.left_top(), body.left_bottom()]), StrokeWidth::Hairline, look.separator);
                 }
                 if let Some(line) = face_lines[i] {

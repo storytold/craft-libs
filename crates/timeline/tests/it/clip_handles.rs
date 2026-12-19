@@ -4,9 +4,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use craft_behavior::{EditEvent, Mixed};
-use craft_timeline::ui::{ClipHandleEdit, ClipLane, ClipMenu, ContextTarget, FadeSnap, TimelineTool, TimelineView};
+use craft_timeline::ui::{ClipHandleEdit, ClipLane, ClipMenu, ContextTarget, FadeSnap, TimelineLook, TimelineTool, TimelineView};
 use craft_timeline::{ClipEdge, ClipHandles, ClipId, ClipInfo, FrameRate, SnapTargets, Tick, TimeFormat, TimeRange, TimeView, TrackId};
 use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft_ui::runtime::env::with_env;
 use craft_ui::testing::{Fixture, Target, trial};
 use egui::{Key, Modifiers, Pos2, Rect, vec2};
 
@@ -237,6 +238,30 @@ fn a_fade_left_off_the_snap_targets_ends_where_it_is_dropped() {
     let on_target = target - seconds(1.0);
     assert_eq!(committed(FadeSnap::Targets), on_target, "by default the fade's end snaps onto the target");
     assert!(committed(FadeSnap::Frames) > on_target, "left off the targets, the fade's end stays past the target: dropped there");
+}
+
+/// The title and menu share the music clip's header above the note preview.
+#[trial]
+fn a_music_clip_keeps_its_title_beside_its_menu() {
+    let clips = [clip(1, "Chords", 1.0, 4.0)];
+    let mut fixture = Fixture::new(move |ui| {
+        with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(TimelineLook::Music);
+            },
+            |ui| {
+                let view = Bind::given(TimeView::new(Tick::ZERO, POINTS_PER_SECOND));
+                TimelineView::new("Timeline", view, TimeFormat::timecode(FrameRate::FPS_24), seconds(10.0))
+                    .plain()
+                    .show(ui, |ui, _| ClipLane::new(&clips).panel_key(Some("timeline")).clip_menu(ClipMenu::NameBand).sizing(Sizing::Fill).show(ui));
+            },
+        );
+    });
+    fixture.room(ROOM).settle();
+    let title = fixture.texts().iter().find(|run| run.text == "Chords").expect("the clip has a title").rect;
+    let arrow = keyed(&fixture, "timeline.clip.1.menu").expect("the clip has a menu").rect;
+    assert!(arrow.y_range().contains(title.center().y) && title.right() <= arrow.left(), "the title {title:?} should sit beside the menu {arrow:?}");
 }
 
 /// Under `ClipMenu::NameBand` a click, Enter or Space on a clip's menu arrow asks for that clip's menu at the arrow's

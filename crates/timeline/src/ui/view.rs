@@ -264,6 +264,9 @@ pub enum TimelineLook {
     /// striped over its whole lane, the video pane's rows against the divider with a track's room above them, and the
     /// panel's timecode as inline text in a padded column with the marker and wrench toolbar glyphs.
     Video,
+    /// A music arrangement uses the standard controls, with track dividers and label-coloured title bands above
+    /// tinted note or waveform previews. A compact clip without room for a separate band shows its preview alone.
+    Music,
 }
 
 /// The time area's zoom commands: the keyboard path of the wheel and the bar's zoom. A key reaches the timeline that

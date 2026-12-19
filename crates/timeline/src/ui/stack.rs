@@ -1779,6 +1779,9 @@ impl Component for TrackRow<'_> {
             }
         }
         if let (Some(lane), Some(axis)) = (self.cell(&LANE), time_axis(&cx.env)) {
+            if cx.env.get::<TimelineLook>() == TimelineLook::Music {
+                ui.draw().edge_rule(RuleKind::Divider, lane, RectSide::Bottom);
+            }
             self.lane.lane_paint(ui, lane, &axis, &style.clip, cx);
             // The cell cursor rings its cell over the clips, in the focus ring every component draws.
             if let (Some(at), Some(divisions)) = (self.cursor, time_divisions(&cx.env))
