@@ -799,3 +799,11 @@ ef8864bb42bf244f0295d1c5a403b27e3d139695 (colors/gruvbox.vim), under the MIT Lic
 Pavel Pertsev. The upstream repository ships no LICENSE file; its README ("MIT/X11") and package.json
 ("license": "MIT") declare the licence, and licenses/gruvbox/LICENSE.txt holds the standard MIT text
 with that author's name and no year, since upstream gives none.
+
+The disc image writers and readers in crates/udf (craft-udf) are ported from:
+- DiscCraft, crates/udf (disccraft-udf: src/desc.rs, udf250.rs, iso9660.rs, image.rs, tree.rs,
+  rom.rs, read.rs and their tests), revision d010580.
+  https://github.com/mOqOm/DiscCraft
+  Copyright (c) 2026 the DiscCraft contributors.
+  Licensed MIT OR Apache-2.0. The format code is clean-room work from ECMA-167, OSTA UDF 1.02 and
+  2.50 and ECMA-119; crates/udf/README.md lists the editions.
