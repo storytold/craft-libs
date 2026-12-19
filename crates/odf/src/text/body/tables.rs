@@ -166,6 +166,6 @@ impl TableB {
             || extra.width_pct.is_some()
             || extra.heights.iter().any(Option::is_some)
             || extra.keep_rows.contains(&true);
-        FTable { rows, widths, borderless, extra: kept.then(|| Box::new(extra)), kept: None, wrap: None }
+        FTable { rows, widths, borderless, extra: kept.then(|| Box::new(extra)), kept: None, wrap: None, header_rows: None }
     }
 }

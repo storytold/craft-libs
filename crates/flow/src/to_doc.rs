@@ -916,7 +916,10 @@ impl<'a> Builder<'a> {
         }
         for (ri, r) in rows {
             let mut row = craft_wordmodel::Row { props: RowProps::default(), cells: Vec::new(), controls: Default::default() };
-            row.props.header = !r.is_empty() && r.iter().all(|c| c.header);
+            row.props.header = match t.header_rows {
+                Some(n) => ri < n,
+                None => !r.is_empty() && r.iter().all(|c| c.header),
+            };
             if let Some(&Some((h, exact))) = t.extra.as_ref().and_then(|x| x.heights.get(ri))
                 && h.is_finite()
                 && h > 0.0

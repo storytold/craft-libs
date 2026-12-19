@@ -505,7 +505,7 @@ fn a_paragraph_that_ends_in_spaces_stays_apart_on_the_way_back() {
 
 #[test]
 fn exported_tables_size_their_columns() {
-    let mut t = FTable { rows: Vec::new(), widths: vec![100.0, 200.0], borderless: false, extra: None, kept: None, wrap: None };
+    let mut t = FTable { rows: Vec::new(), widths: vec![100.0, 200.0], borderless: false, extra: None, kept: None, wrap: None, header_rows: None };
     let cell = |s: &str| Cell {
         blocks: vec![FBlock::Para({
             let mut p = Para::default();
@@ -540,7 +540,7 @@ fn urls_preserve_tildes() {
 
 #[test]
 fn exported_borderless_tables_omit_rules() {
-    let mut t = FTable { rows: Vec::new(), widths: vec![100.0, 200.0], borderless: true, extra: None, kept: None, wrap: None };
+    let mut t = FTable { rows: Vec::new(), widths: vec![100.0, 200.0], borderless: true, extra: None, kept: None, wrap: None, header_rows: None };
     let cell = |s: &str| Cell {
         blocks: vec![FBlock::Para({
             let mut p = Para::default();
