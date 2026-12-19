@@ -320,20 +320,26 @@ impl TempoMap {
 
     /// Ticks → samples (exact for constant-tempo segments).
     pub fn tick_to_samples(&self, tick: i64, sr: SampleRate) -> Samples {
+        self.ticks_f_to_samples(tick as f64, sr)
+    }
+
+    /// Fractional ticks → samples. Clips can keep sub-tick positions across a tempo change
+    /// instead of rounding each one to the tick grid.
+    pub fn ticks_f_to_samples(&self, tick: f64, sr: SampleRate) -> Samples {
         to_samples(self.tick_to_samples_f(tick, sr))
     }
 
-    fn tick_to_samples_f(&self, tick: i64, sr: SampleRate) -> f64 {
+    fn tick_to_samples_f(&self, tick: f64, sr: SampleRate) -> f64 {
         // Tempo events after the first that start before `tick` (the segments it has passed).
         let passed = self.tempos.get(1..).map_or(0, |rest| {
             rest.partition_point(|e| {
                 #[cfg(test)]
                 tests::PROBES.with(|n| n.set(n.get() + 1));
-                e.tick < tick
+                (e.tick as f64) < tick
             })
         });
         let (seg_tick, bpm, elapsed) = self.segment(passed);
-        elapsed * Self::samples_per_elapsed(sr) + (tick - seg_tick) as f64 * Self::samples_per_tick(bpm, sr)
+        elapsed * Self::samples_per_elapsed(sr) + (tick - seg_tick as f64) * Self::samples_per_tick(bpm, sr)
     }
 
     /// Samples → ticks (fractional).
@@ -536,6 +542,18 @@ mod tests {
         // Bar 1 at 120 = 96000 samples; bar 2 at 60 = 192000 samples.
         assert_eq!(m.tick_to_samples(TICKS_PER_QUARTER * 8, sr), 96_000 + 192_000);
         assert_eq!(m.samples_to_ticks(96_000 + 192_000, sr), TICKS_PER_QUARTER * 8);
+    }
+
+    #[test]
+    fn fractional_ticks_are_not_quantised() {
+        let mut m = TempoMap::default();
+        let sr = SampleRate::HZ_48000;
+        m.set_tempo(TICKS_PER_QUARTER * 4, 60.0).unwrap();
+        let tick = TICKS_PER_QUARTER as f64 * 4.0 + 0.5;
+        let s = m.ticks_f_to_samples(tick, sr);
+        assert!(s > m.tick_to_samples(TICKS_PER_QUARTER * 4, sr));
+        assert!(s < m.tick_to_samples(TICKS_PER_QUARTER * 4 + 1, sr));
+        assert!((m.samples_to_ticks_f(s, sr) - tick).abs() < 0.05);
     }
 
     #[test]
