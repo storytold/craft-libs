@@ -996,6 +996,59 @@ fn the_hand_stays_until_every_key_that_holds_it_is_up() {
     }
 }
 
+/// `hand_keys_on_f` with the Hand on Space and H, and Zoom In on Ctrl+Space and Ctrl+H, both held down in that order.
+fn zoom_held_by_two_keys() -> (Rig, egui::Pos2) {
+    let (mut rig, at) = hand_keys_on_f();
+    let parse = |keys: &[&str]| keys.iter().map(|key| Binding::parse(key).expect("the trial's key parses")).collect::<Vec<_>>();
+    let catalog = AppCatalog::new(Vec::new(), 2)
+        .expect("the catalog is valid")
+        .replace_defaults(HandKeys::Screen.id(), parse(&["F"]))
+        .replace_defaults(MomentaryCommands::Hand.id(), parse(&["Space", "H"]))
+        .replace_defaults(MomentaryCommands::ZoomIn.id(), parse(&["Cmd+Space", "Cmd+H"]));
+    rig.fixture.commands(CommandInput::new().catalog(catalog)).settle();
+    let ctrl = held(Mods::CMD);
+    for key in [Key::Space, Key::H] {
+        rig.fixture.hold(ctrl).frame(vec![key_press(key, ctrl)]).settle();
+        assert_eq!(rig.tool.get(), Some(MomentaryTool::ZoomIn), "{key:?} holds Zoom In");
+    }
+    (rig, at)
+}
+
+/// With Ctrl+Space and Ctrl+H both holding Zoom In, F pressed in the frame that lets go of H and then Ctrl runs the
+/// `canvasHand` command: Space, the key still down, holds the Hand by then. During a drag of Zoom In it does not.
+#[trial]
+fn a_key_pressed_as_one_of_two_holds_goes_up_follows_the_other() {
+    for drag in [false, true] {
+        let (mut rig, at) = zoom_held_by_two_keys();
+        if drag {
+            rig.fixture.frame_held(vec![pointer::press(at)]).frame(vec![pointer::moved(at + Vec2::splat(20.0))]);
+        }
+        rig.fixture.hold(Modifiers::NONE);
+        let before = vec![key_release(Key::H, held(Mods::CMD)), Event::ModifiersChanged(Modifiers::NONE)];
+        let ids = press_f_after(&mut rig, before, Modifiers::NONE);
+        let (runs, tool) = if drag { (vec![], MomentaryTool::ZoomIn) } else { (vec![HandKeys::Screen.id()], MomentaryTool::Hand) };
+        assert_eq!(ids, runs, "H and Ctrl up, then F, during a drag: {drag}");
+        assert_eq!(rig.tool.get(), Some(tool), "Space is still down, during a drag: {drag}");
+        rig.fixture.frame(vec![pointer::release(at), key_release(Key::Space, Modifiers::NONE)]).settle();
+        assert_eq!(press_f_after(&mut rig, Vec::new(), Modifiers::NONE), Vec::<String>::new(), "F with both keys up");
+    }
+}
+
+/// A drag of the Hand that Ctrl up made of a held Zoom In keeps the `canvasHand` keys when one of the two keys that hold
+/// it goes up during the drag.
+#[trial]
+fn a_drag_keeps_the_hands_keys_when_one_of_two_holds_goes_up() {
+    let (mut rig, at) = zoom_held_by_two_keys();
+    rig.fixture.hold(Modifiers::NONE).settle();
+    assert_eq!(rig.tool.get(), Some(MomentaryTool::Hand), "Ctrl up is the Hand");
+    rig.fixture.frame_held(vec![pointer::press(at)]).frame(vec![pointer::moved(at + Vec2::splat(20.0))]);
+    let ids = press_f_after(&mut rig, vec![key_release(Key::H, Modifiers::NONE)], Modifiers::NONE);
+    assert_eq!(ids, [HandKeys::Screen.id()], "H up, then F in one frame during the drag");
+    assert_eq!(press_f_after(&mut rig, Vec::new(), Modifiers::NONE), [HandKeys::Screen.id()], "F later in the drag");
+    rig.fixture.frame(vec![pointer::release(at), key_release(Key::Space, Modifiers::NONE)]).settle();
+    assert_eq!(rig.tool.get(), None, "both keys up");
+}
+
 /// A Rotate View that the app itself puts in effect over a held Space stays when Space goes up, until the app ends it.
 #[trial]
 fn a_tool_the_app_fired_outlasts_the_release_of_a_held_key() {
