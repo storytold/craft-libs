@@ -17,6 +17,21 @@ impl Crossings {
     pub(super) fn get(&self, slot: usize) -> u32 {
         self.0.binary_search_by_key(&slot, |(s, _)| *s).map_or(0, |i| self.0.get(i).map_or(0, |(_, c)| *c))
     }
+
+    /// Whether an edge with these crossings on one side and `other` on the other side can bound a
+    /// region that one of `shapes` (all closed) fills: the winding of a non-zero shape changes
+    /// across it, or an even-odd shape's does by an odd number.
+    pub(super) fn bounds_fill(&self, other: &Self, shapes: &[Shape]) -> bool {
+        self.0.iter().chain(&other.0).any(|&(slot, _)| {
+            let i = slot / 2;
+            let winding = |c: &Self| i64::from(c.get(2 * i)) - i64::from(c.get(2 * i + 1));
+            let change = winding(self) - winding(other);
+            match shapes.get(i).map(|s| s.rule) {
+                Some(FillRule::EvenOdd) => change % 2 != 0,
+                _ => change != 0,
+            }
+        })
+    }
 }
 
 impl std::ops::Add for Crossings {

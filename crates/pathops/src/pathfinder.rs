@@ -609,15 +609,17 @@ pub(crate) fn undivided_regions(shapes: &[Shape], precision: f64, max_edges: usi
     Some(regions_of(&a))
 }
 
-/// Does an edge of `arr` have the same shapes filling both its sides, as where a non-zero filled
-/// path crosses itself? Its faces, split only where the coverage changes, run across such an edge.
-/// An edge two subpaths run along in opposite directions, so that the winding is the same on both
-/// its sides, doesn't count: the planar map drops it too.
+/// Does an edge of `arr` have the same shapes filling both its sides and a different winding of a
+/// non-zero filled one, as where its path crosses itself? The faces of `arr`, split only where the
+/// coverage changes, run across such an edge. An edge where two subpaths lie on top of each other
+/// doesn't count when it makes no difference to any fill: the winding is the same on both its
+/// sides, or differs by an even number in an even-odd path.
 fn own_edges_inside(arr: &Arrangement) -> bool {
+    let non_zero = |(i, _): &(usize, i32)| arr.rules.get(*i) == Some(&FillRule::NonZero);
     arr.top.segment_indices().any(|s| {
         let h = s.first_half();
         let (a, b) = (arr.top.winding_clockwise(h), arr.top.winding_counter_clockwise(h));
-        a != b && arr.covered(a).next().is_some() && arr.covered(a).eq(arr.covered(b))
+        a != b && arr.covered(a).eq(arr.covered(b)) && !a.iter().filter(non_zero).eq(b.iter().filter(non_zero))
     })
 }
 
@@ -1897,6 +1899,53 @@ mod tests {
         assert_eq!(faces.len(), 6);
         assert_eq!(faces.iter().filter(|f| f.sources.is_empty()).count(), 1, "the pentagon");
         assert_eq!(undivided_regions(&star, DEFAULT_PRECISION, 1), None, "more pieces than the limit");
+    }
+
+    /// Two subpaths on top of each other change nothing about an even-odd fill, though the winding
+    /// differs by two across them: they bound no region. A non-zero path's do.
+    #[test]
+    fn coincident_subpaths_of_an_even_odd_path_bound_no_region() {
+        let squares = |rule, inner: usize| {
+            let mut path = rect(0.0, 0.0, 100.0, 100.0);
+            path.subpaths.extend((0..inner).flat_map(|_| rect(30.0, 30.0, 70.0, 70.0).subpaths));
+            [Shape::new(path, rule, 0)]
+        };
+        let areas = |shapes: &[Shape]| {
+            let mut areas: Vec<f64> =
+                crate::shape_builder(shapes, false).regions.iter().map(|r| crate::area(&r.path, FillRule::NonZero).round()).collect();
+            areas.sort_by(f64::total_cmp);
+            areas
+        };
+        assert_eq!(areas(&squares(FillRule::EvenOdd, 2)), [10_000.0]);
+        assert_eq!(areas(&squares(FillRule::EvenOdd, 3)), [1_600.0, 8_400.0], "an odd number of them cuts a hole");
+        assert_eq!(areas(&squares(FillRule::NonZero, 2)), [1_600.0, 8_400.0]);
+        assert!(!FaceMerger::new(&squares(FillRule::EvenOdd, 2)).divided);
+        assert!(FaceMerger::new(&squares(FillRule::NonZero, 2)).divided);
+    }
+
+    /// A path has the same regions whether or not another path in the selection crosses itself: the
+    /// star's own edges divide the star and not the square, whose two inner outlines cancel out.
+    #[test]
+    fn a_path_that_crosses_itself_does_not_divide_another_path() {
+        let inner = [(1030.0, 30.0), (1070.0, 30.0), (1070.0, 70.0), (1030.0, 70.0)].map(Point::from);
+        let mut back = inner;
+        back.reverse();
+        for (rule, second) in [(FillRule::EvenOdd, inner), (FillRule::EvenOdd, back), (FillRule::NonZero, back)] {
+            let mut path = rect(1000.0, 0.0, 1100.0, 100.0);
+            path.subpaths.extend([inner, second].map(|p| SubPath::polyline(&p, true)));
+            let alone = [Shape::new(path, rule, 0)];
+            assert_eq!(crate::shape_builder(&alone, false).regions.len(), 1, "{rule:?}");
+            let shapes = [alone[0].clone(), crossing_star(FillRule::NonZero)];
+            let built = crate::shape_builder(&shapes, true);
+            assert_eq!(built.edges.len(), 12, "{rule:?}: the inner outline is still an edge");
+            let (squares, star): (Vec<&Region>, Vec<&Region>) = built.regions.iter().partition(|r| r.sources == [0]);
+            assert_eq!((squares.len(), star.len()), (1, 6), "{rule:?}");
+            let merger = FaceMerger::new(&shapes);
+            let merged = |faces: &[&Region]| crate::area(&merger.merge(faces), FillRule::NonZero);
+            assert!((merged(&squares) - 1e4).abs() < 1e-6, "{rule:?}: {}", merged(&squares));
+            let both = [squares[0], star[0]];
+            assert!((merged(&both) - 1e4 - merged(&star[..1])).abs() < 1e-6, "{rule:?}: {}", merged(&both));
+        }
     }
 
     #[test]

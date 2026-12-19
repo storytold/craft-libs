@@ -1,5 +1,5 @@
 use super::index::RectIndex;
-use super::map::build;
+use super::map::{build, filled_faces};
 use super::*;
 
 /// Most segments the Shape Builder sweeps into its planar map (open paths as edges, the gaps closed
@@ -59,9 +59,9 @@ pub fn has_open_path(shapes: &[Shape]) -> bool {
 ///
 /// Closed paths bound regions with their filled areas, as in [`regions`](crate::regions), and the
 /// gaps they enclose that nothing fills are regions too (empty `sources`), such as the middle of
-/// four circles that touch (#1691). Where a path crosses itself or its subpaths overlap, its own
-/// outline bounds regions too: a five-pointed star drawn in one stroke has six
-/// (vectorcraft#12847). Open paths (the caller closes the ones whose fill should count)
+/// four circles that touch (#1691). Where a non-zero path crosses itself or its subpaths overlap,
+/// its own outline bounds regions too, wherever its winding changes: a five-pointed star drawn in
+/// one stroke has six (vectorcraft#12847). Open paths (the caller closes the ones whose fill should count)
 /// are cutting edges: a line across a shape splits it, lines around an area enclose a region
 /// nothing fills, and each path with no closed subpath comes back cut wherever another path meets
 /// it, as pieces keyed by its index in `shapes`. Outlines are cut the same way. With more than
@@ -180,14 +180,19 @@ fn builder_from_gaps(shapes: &[Shape], edges: bool, gaps: &[[Point; 2]], precisi
     let (lines, outline): (Vec<Shape>, Vec<Shape>) = pieces.into_iter().partition(|e| is_line(e.key));
     // The bridges split filled faces too: a near-tangent circle inside a larger
     // one divides its annulus even though the larger circle fills that space.
-    let filled = if has_open || bridged { None } else { crate::pathfinder::undivided_regions(shapes, precision, SHAPE_BUILDER_MAX_MAP_EDGES) };
+    let filled = if has_open || bridged {
+        None
+    } else {
+        // Where an outline crosses itself its edges run through filled areas too.
+        crate::pathfinder::undivided_regions(shapes, precision, SHAPE_BUILDER_MAX_MAP_EDGES).or_else(|| filled_faces(&inputs, precision))
+    };
     let regions = match filled {
-        // The filled areas from their arrangement, whose faces merge exactly, then the gaps.
+        // The filled areas, then the gaps.
         Some(mut regions) => {
             regions.extend(faces.into_iter().filter(|f| f.sources.is_empty()));
             regions
         }
-        // Edges run through filled areas: a path across one, or where an outline crosses itself.
+        // Open paths and bridges cut the filled areas.
         None => faces,
     };
     let arrangement = BuilderArrangement {
