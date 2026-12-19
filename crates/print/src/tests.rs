@@ -669,9 +669,11 @@ fn each_scaling_reaches_cups_as_exactly_these_options() {
     for (apple, auto) in [(false, ""), (true, " -o AP_D_InputSlot=")] {
         assert_eq!(args(Scaling::Exact, apple), format!("-n 1 -t Craft -o collate=true -o fit-to-page=false -o print-scaling=none{auto}"));
         assert_eq!(args(Scaling::ShrinkToFit, apple), format!("-n 1 -t Craft -o collate=true -o print-scaling=auto-fit{auto}"));
+        // Actual size is shrink-to-fit on CUPS.
+        assert_eq!(args(Scaling::ActualSize, apple), args(Scaling::ShrinkToFit, apple));
     }
     // A job asks for one scaling only: CUPS keeps the last of a repeated option.
-    for scaling in [Scaling::Exact, Scaling::ShrinkToFit] {
+    for scaling in [Scaling::Exact, Scaling::ShrinkToFit, Scaling::ActualSize] {
         assert_eq!(lp_args(&Job { scaling, ..Job::default() }).iter().filter(|a| a.starts_with("print-scaling=")).count(), 1);
     }
 }
