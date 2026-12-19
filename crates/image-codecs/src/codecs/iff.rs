@@ -140,10 +140,15 @@ fn unpack_byte_run1(src: &[u8], out: &mut [u8]) -> Result<usize, CodecError> {
     Ok(i)
 }
 
+struct SlicedHam<'a> {
+    rows: &'a [[u8; 32]],
+    step: usize,
+}
+
 // https://fileformats.org/image/retro/lbm/ilbm/chunks/#sham and the Amiga ILBM HAM specification, Appendix F.
 // Read only the complete table variant. Use the existing IFF iterator and
 // reject a damaged tail instead of reverting to a static palette.
-fn sham<'a>(b: &'a [u8], h: &Header) -> Result<Option<&'a [[u8; 32]]>, CodecError> {
+fn sham<'a>(b: &'a [u8], h: &Header) -> Result<Option<SlicedHam<'a>>, CodecError> {
     let mut end = 12;
     let mut table = None;
     for c in chunks(b) {
@@ -203,10 +208,12 @@ fn sham<'a>(b: &'a [u8], h: &Header) -> Result<Option<&'a [[u8; 32]]>, CodecErro
     let data = &data[2..];
     let step = if mode & 4 != 0 { 2 } else { 1 };
     let (rows, tail) = data.as_chunks::<32>();
-    if !tail.is_empty() || rows.len() * step != h.height as usize || rows.iter().any(|row| row.iter().step_by(2).any(|red| red & 0xf0 != 0)) {
+    // An odd final interlaced line still needs its own complete palette.
+    let expected = (h.height as usize).div_ceil(step);
+    if !tail.is_empty() || rows.len() != expected || rows.iter().any(|row| row.iter().step_by(2).any(|red| red & 0xf0 != 0)) {
         return Err(bad("SHAM requires complete 12-bit palettes for the whole picture"));
     }
-    Ok(Some(rows))
+    Ok(Some(SlicedHam { rows, step }))
 }
 
 fn register(row: &[u8; 32], index: usize) -> [u8; 3] {
@@ -274,7 +281,8 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
         }
     }
 
-    if tables.is_some() && cursor != body.len() {
+    // ByteRun1 can end with no-op packets after the last full plane row.
+    if tables.is_some() && cursor != body.len() && (h.compression == 0 || body[cursor..].iter().any(|&b| b != 0x80)) {
         return Err(bad("trailing BODY data in SHAM picture"));
     }
     let mut out = Vec::new();
@@ -282,7 +290,7 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
         .map_err(|_| CodecError::LimitExceeded("cannot allocate the image".into()))?;
     let planes = usize::from(h.planes);
     for y in 0..hh {
-        let slice = tables.map(|rows| &rows[y / (hh / rows.len())]);
+        let slice = tables.as_ref().map(|t| &t.rows[y / t.step]);
         let mut held = slice.map_or([0; 3], |row| register(row, 0));
         for x in 0..w {
             let index = if h.chunky {
@@ -489,6 +497,52 @@ mod tests {
         assert_eq!(image.data(), [first, second].concat());
         let paired = decode(&sliced_image(0x804, &tables[..34]), &Limits::default()).unwrap();
         assert_eq!(paired.data(), [first, first].concat());
+    }
+
+    #[test]
+    fn sham_only_allows_trailing_noops_in_a_compressed_body() {
+        let read = |compression, body: &[u8]| {
+            let mut b = sliced_image(0x800, &[0; 66]);
+            b[30] = compression;
+            b.truncate(b.windows(4).position(|id| id == b"BODY").unwrap());
+            push_chunk(&mut b, b"BODY", body).unwrap();
+            let size = b.len() as u32 - 8;
+            b[4..8].copy_from_slice(&size.to_be_bytes());
+            decode(&b, &Limits::default())
+        };
+        let mut body = [0xff, 0].repeat(12);
+        let end = body.len();
+        body.extend([0x80, 0x80]);
+        for n in 1..=2 {
+            assert_eq!(read(1, &body[..end + n]).unwrap().data(), &[0; 12]);
+        }
+        body.push(0);
+        assert!(read(1, &body).is_err());
+        let mut raw = [0; 25];
+        raw[24] = 0x80;
+        assert!(read(0, &raw).is_err());
+    }
+
+    #[test]
+    fn sliced_ham_uses_the_last_palette_for_an_unpaired_interlaced_line() {
+        let mut tables = [0; 66];
+        tables[2] = 1;
+        tables[34] = 7;
+        let read = |table: &[u8]| {
+            let mut b = sliced_image(0x804, table);
+            let pos = b.windows(4).position(|id| id == b"BODY").unwrap();
+            b[22..24].copy_from_slice(&3u16.to_be_bytes());
+            b[pos + 4..pos + 8].copy_from_slice(&36u32.to_be_bytes());
+            b.extend([0; 12]); // Third line selects register zero twice.
+            let size = b.len() as u32 - 8;
+            b[4..8].copy_from_slice(&size.to_be_bytes());
+            decode(&b, &Limits::default())
+        };
+        let image = read(&tables).unwrap();
+        assert_eq!(&image.data()[..6], &image.data()[6..12]);
+        assert_eq!(&image.data()[12..], &[119, 0, 0, 119, 0, 0]);
+        assert!(read(&tables[..34]).is_err());
+        assert!(read(&[0; 98]).is_err());
     }
 
     #[test]

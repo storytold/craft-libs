@@ -225,7 +225,8 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   images a pixel can select a color or replace one component of the
   previous color. For example, a sunset can start each line with a
   different red. A version-zero SHAM table supplies 16 colors per line
-  or per pair of interlaced lines. The reader renders six-plane HAM
+  or per pair of interlaced lines. An unpaired final line in an interlaced
+  picture uses the last full palette. The reader renders six-plane HAM
   with complete tables to RGB or RGBA. It expands four-bit values by
   repeating each digit. Other HAM, mixed mappings and cycling alongside
   SHAM are unsupported. Writing does not preserve these instructions.
