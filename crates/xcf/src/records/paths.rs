@@ -834,7 +834,7 @@ mod tests {
     }
 
     // The public PROP_PATHS table uses 0 for anchors and 1 for handles.
-    fn documented_legacy(version: u32, closed: bool) -> Vec<u8> {
+    pub(super) fn documented_legacy(version: u32, closed: bool) -> Vec<u8> {
         let mut bytes = legacy_bytes(version, closed);
         let point_bytes = if closed { 36 } else { 24 };
         let start = bytes.len() - point_bytes;

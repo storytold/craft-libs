@@ -4,7 +4,11 @@ use crate::tests::W;
 
 // Original synthetic wire records from the public XCF layouts, not producer assets.
 fn cubic(w: &mut W) {
-    for value in [1, 0, 2, 3] {
+    stroke_frame(w, 1);
+}
+
+fn stroke_frame(w: &mut W, kind: u32) {
+    for value in [kind, 0, 2, 3] {
         w.u32(value);
     }
     for (kind, x, y) in [(1, -2.0f32, 3.0f32), (0, 4.0, 5.0), (1, 6.0, 7.0)] {
@@ -40,13 +44,17 @@ fn historical(kind: u32, label: &str) -> Vec<u8> {
 }
 
 fn standalone(label: &str) -> Vec<u8> {
+    standalone_with_kind(label, 1)
+}
+
+fn standalone_with_kind(label: &str, kind: u32) -> Vec<u8> {
     let mut payload = W { out: Vec::new(), wide: false };
     payload.prop_u32(20, 11);
     payload.prop(43, &[]);
     payload.end();
     payload.u32(1);
     payload.u32(1);
-    cubic(&mut payload);
+    stroke_frame(&mut payload, kind);
     let mut w = W { out: Vec::new(), wide: false };
     w.string(label);
     w.u32(payload.out.len() as u32);
@@ -345,6 +353,61 @@ fn standalone_pointers_cannot_target_previous_data_or_their_own_slot() {
             assert_eq!(paths.records.len(), usize::from(second));
             assert_eq!(paths.stopped, Some(Diagnostic { offset: slot, ordinal: usize::from(second), reason: StopReason::Malformed }));
         }
+    }
+}
+
+#[test]
+fn legacy_path_work_charges_the_point_table_once() {
+    let payload = super::super::tests::documented_legacy(3, true);
+    // Two property headers, the outer property scan, then the path reader
+    // and its two name checks. Re-reading handles costs no extra point bytes.
+    let work = 16 + 2 * payload.len() + 2 * "old".len();
+    let (bytes, _, _) = file(11, &[(23, payload)], 0);
+    let xcf = Xcf::parse(&bytes).unwrap();
+    for allowance in [work - 1, work] {
+        let mut budget = Budget::new(allowance, 1 << 20);
+        let scan = xcf.paths(Limits::default(), &mut budget, &|| true).unwrap();
+        if allowance == work {
+            assert_eq!(scan.stopped, None);
+            assert_eq!(budget.work_remaining(), 0);
+            assert_eq!(scan.records[0].strokes[0].knots.len(), 1);
+        } else {
+            assert_eq!(scan.stopped.unwrap().reason, StopReason::WorkLimit);
+            assert!(scan.records.is_empty());
+        }
+    }
+}
+
+#[test]
+fn standalone_path_work_charges_parsed_and_skipped_geometry_once() {
+    for kind in [1, 99] {
+        let (mut bytes, table, source) = file(18, &[], 1);
+        bytes.truncate(source);
+        bytes.extend(standalone_with_kind("Path", kind));
+        let xcf = Xcf::parse(&bytes).unwrap();
+
+        // Image PROP_END, one wide pointer, then each path byte once. The
+        // name also has two validation scans excluding its NUL terminator.
+        let through_path = 8 + 8 + (bytes.len() - source) + 2 * "Path".len();
+        let mut short = Budget::new(through_path - 1, 1 << 20);
+        let scan = xcf.paths(Limits::default(), &mut short, &|| true).unwrap();
+        assert_eq!(scan.stopped, Some(Diagnostic { offset: source, ordinal: 0, reason: StopReason::WorkLimit }));
+        assert!(scan.records.is_empty());
+
+        let mut exact = Budget::new(through_path, 1 << 20);
+        let scan = xcf.paths(Limits::default(), &mut exact, &|| true).unwrap();
+        assert_eq!(scan.stopped, Some(Diagnostic { offset: table + 8, ordinal: 1, reason: StopReason::WorkLimit }));
+        assert_eq!(exact.work_remaining(), 0);
+        assert_eq!(scan.records.len(), 1);
+        let stroke = &scan.records[0].strokes[0];
+        assert_eq!(stroke.kind, kind);
+        assert_eq!(stroke.knots.len(), usize::from(kind == 1));
+
+        let mut full = Budget::new(through_path + 8, 1 << 20); // Include the terminating pointer.
+        let scan = xcf.paths(Limits::default(), &mut full, &|| true).unwrap();
+        assert_eq!(scan.stopped, None);
+        assert_eq!(scan.records.len(), 1);
+        assert_eq!(full.work_remaining(), 0);
     }
 }
 
