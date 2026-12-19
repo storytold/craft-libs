@@ -731,6 +731,204 @@ mod tests {
         assert!(decode_rows(&src[..w * h / 4 - 1], w, h, 1, 14, &t).is_err(), "a strip too short for the image is corrupt in any mode");
     }
 
+    /// The sparse header plan of a compressed NEF keeps the start of the strip that holds the
+    /// [`crate::nef::MASK_ROWS`] rows the header probe decodes and skips the rest: probing what it
+    /// loaded (the skipped bytes zero, then 0xFF) gives the whole file's description.
+    #[test]
+    fn the_sparse_plan_keeps_the_rows_the_header_probe_decodes() {
+        use crate::nef::MASK_ROWS;
+        use crate::sparse::{HeaderPlan, tests::run};
+        let (w, h) = (160usize, MASK_ROWS * 24);
+        let mut img = image(w, h, 16383, 3);
+        for row in img.chunks_mut(w) {
+            row[w - 8..].fill(0);
+        }
+        let t = lossless(14);
+        let mut table = vec![0x46, 0x30];
+        for s in t.seeds.iter().flatten() {
+            table.extend_from_slice(&(*s as u16).to_be_bytes());
+        }
+        table.resize(46, 0);
+        let src = encode(&img, w, &LOSSLESS_14, t.seeds);
+        let file = nef_file(src, w as u32, h as u32, 14, table, ByteOrder::Big);
+        let whole = crate::probe_info(&file).unwrap();
+        assert_eq!(whole.active_area, crate::Rect::new(0, 0, w - 8, h));
+        for fill in [0, 0xff] {
+            let (plan, buf, loaded) = run(&file, 4096, fill);
+            assert_eq!(plan, HeaderPlan::Ready);
+            assert!(loaded.total() * 2 < file.len() as u64, "read {} of {}", loaded.total(), file.len());
+            assert_eq!(crate::probe_info(&buf).unwrap(), whole, "fill {fill:#x}");
+        }
+    }
+
+    /// The header probe reads the top rows of every tile across a tiled NEF, so the sparse plan
+    /// does not spend one prefix on the first tile and leave the next one a hole: what it calls
+    /// ready describes the file as the whole file does.
+    #[test]
+    fn a_tiled_nef_is_not_described_from_its_first_tile_alone() {
+        use crate::sparse::{HeaderPlan, tests::run};
+        use craft_tiff::tags::{self as t, photometric};
+        use craft_tiff::{IfdBuilder, ImageData, TiffWriter, Value};
+        let (w, h, tw) = (1600u32, 1024u32, 800u32);
+        let tile: Vec<u8> = std::iter::repeat_n(1000u16.to_be_bytes(), (tw * h) as usize).flatten().collect();
+        let mut raw = IfdBuilder::new();
+        raw.set(t::NEW_SUBFILE_TYPE, Value::Long(vec![0]));
+        raw.set(t::IMAGE_WIDTH, Value::Long(vec![w]));
+        raw.set(t::IMAGE_LENGTH, Value::Long(vec![h]));
+        raw.set(t::BITS_PER_SAMPLE, Value::Short(vec![16]));
+        raw.set(t::COMPRESSION, Value::Short(vec![t::compression::NONE]));
+        raw.set(t::PHOTOMETRIC, Value::Short(vec![photometric::CFA]));
+        raw.set(t::CFA_REPEAT_PATTERN_DIM, Value::Short(vec![2, 2]));
+        raw.set(t::CFA_PATTERN_EP, Value::Byte(vec![0, 1, 1, 2]));
+        raw.set_image(ImageData::Tiles { tile_width: tw, tile_height: h, tiles: vec![tile.clone(), tile] });
+        let mut ifd0 = IfdBuilder::new();
+        ifd0.set(t::MAKE, Value::Ascii("NIKON CORPORATION".into()));
+        ifd0.set(t::MODEL, Value::Ascii("NIKON TEST".into()));
+        ifd0.add_sub_ifd(raw);
+        let file = TiffWriter::new(ByteOrder::Big, false).write(&[ifd0]).unwrap();
+        let whole = crate::probe_info(&file).unwrap();
+        for fill in [0, 0xff] {
+            let (plan, buf, _) = run(&file, 4096, fill);
+            if plan == HeaderPlan::Ready {
+                assert_eq!(crate::probe_info(&buf).unwrap(), whole, "fill {fill:#x}");
+            }
+        }
+    }
+
+    /// An uncompressed NEF in several strips, the first padded past its rows: the strips holding the probed
+    /// rows are kept whole, so the plan does not read the second strip's rows from the first one's padding.
+    #[test]
+    fn a_padded_strip_does_not_hide_the_next_strips_probed_rows() {
+        use crate::sparse::{HeaderPlan, tests::run};
+        use craft_tiff::tags::{self as t, photometric};
+        use craft_tiff::{IfdBuilder, ImageData, TiffWriter, Value};
+        let (w, h, rps) = (1600usize, 1024usize, 64usize);
+        let strips: Vec<Vec<u8>> = (0..h / rps)
+            .map(|i| {
+                let mut strip: Vec<u8> = (0..rps * w).flat_map(|k| if i == 0 && k % w >= w - 8 { 0u16 } else { 1000u16 }.to_be_bytes()).collect();
+                if i == 0 {
+                    strip.resize(strip.len() * 5, 0);
+                }
+                strip
+            })
+            .collect();
+        let mut raw = IfdBuilder::new();
+        raw.set(t::NEW_SUBFILE_TYPE, Value::Long(vec![0]));
+        raw.set(t::IMAGE_WIDTH, Value::Long(vec![w as u32]));
+        raw.set(t::IMAGE_LENGTH, Value::Long(vec![h as u32]));
+        raw.set(t::BITS_PER_SAMPLE, Value::Short(vec![16]));
+        raw.set(t::COMPRESSION, Value::Short(vec![t::compression::NONE]));
+        raw.set(t::PHOTOMETRIC, Value::Short(vec![photometric::CFA]));
+        raw.set(t::CFA_REPEAT_PATTERN_DIM, Value::Short(vec![2, 2]));
+        raw.set(t::CFA_PATTERN_EP, Value::Byte(vec![0, 1, 1, 2]));
+        raw.set_image(ImageData::Strips { rows_per_strip: rps as u32, strips });
+        let mut ifd0 = IfdBuilder::new();
+        ifd0.set(t::MAKE, Value::Ascii("NIKON CORPORATION".into()));
+        ifd0.set(t::MODEL, Value::Ascii("NIKON TEST".into()));
+        ifd0.add_sub_ifd(raw);
+        let file = TiffWriter::new(ByteOrder::Big, false).write(&[ifd0]).unwrap();
+        let whole = crate::probe_info(&file).unwrap();
+        assert_eq!(whole.active_area.width, w, "the second strip's rows keep the right columns");
+        for fill in [0, 0xff] {
+            let (plan, buf, _) = run(&file, 4096, fill);
+            assert_eq!(plan, HeaderPlan::Ready);
+            assert_eq!(crate::probe_info(&buf).unwrap(), whole, "fill {fill:#x}");
+        }
+    }
+
+    /// A big-endian NEF whose raw image is `strips` of `rps` rows each, `w` × `h` 16-bit CFA samples, labelled `compression`.
+    fn nef_in_strips(w: usize, h: usize, rps: usize, compression: u16, strips: Vec<Vec<u8>>) -> Vec<u8> {
+        nef_in_strips_with(w, h, rps, compression, strips, &[])
+    }
+
+    /// [`nef_in_strips`] with `extra` tags on the raw image.
+    fn nef_in_strips_with(w: usize, h: usize, rps: usize, compression: u16, strips: Vec<Vec<u8>>, extra: &[(u16, craft_tiff::Value)]) -> Vec<u8> {
+        use craft_tiff::tags::{self as t, photometric};
+        use craft_tiff::{IfdBuilder, ImageData, TiffWriter, Value};
+        let mut raw = IfdBuilder::new();
+        raw.set(t::NEW_SUBFILE_TYPE, Value::Long(vec![0]));
+        raw.set(t::IMAGE_WIDTH, Value::Long(vec![w as u32]));
+        raw.set(t::IMAGE_LENGTH, Value::Long(vec![h as u32]));
+        raw.set(t::BITS_PER_SAMPLE, Value::Short(vec![16]));
+        raw.set(t::COMPRESSION, Value::Short(vec![compression]));
+        raw.set(t::PHOTOMETRIC, Value::Short(vec![photometric::CFA]));
+        raw.set(t::CFA_REPEAT_PATTERN_DIM, Value::Short(vec![2, 2]));
+        raw.set(t::CFA_PATTERN_EP, Value::Byte(vec![0, 1, 1, 2]));
+        for (tag, value) in extra {
+            raw.set(*tag, value.clone());
+        }
+        raw.set_image(ImageData::Strips { rows_per_strip: rps as u32, strips });
+        let mut ifd0 = IfdBuilder::new();
+        ifd0.set(t::MAKE, Value::Ascii("NIKON CORPORATION".into()));
+        ifd0.set(t::MODEL, Value::Ascii("NIKON TEST".into()));
+        ifd0.add_sub_ifd(raw);
+        TiffWriter::new(ByteOrder::Big, false).write(&[ifd0]).unwrap()
+    }
+
+    /// The Nikon decoder reads a compressed image's strips as one bit stream, whatever rows each strip says it
+    /// holds: such a NEF in several strips is read whole rather than planned strip by strip.
+    #[test]
+    fn a_nikon_compressed_nef_in_several_strips_is_read_whole() {
+        use crate::sparse::{HeaderPlan, tests::run};
+        let (w, h, rps) = (160usize, 3072usize, 64usize);
+        let strips = (0..h / rps).map(|i| vec![i as u8; if i < 3 { 100 } else { 20_000 }]).collect();
+        let file = nef_in_strips(w, h, rps, craft_tiff::tags::compression::NIKON, strips);
+        let (plan, _, _) = run(&file, 4096, 0);
+        assert!(matches!(plan, HeaderPlan::Whole(_)), "{plan:?}");
+    }
+
+    /// The prefix bound holds for uncompressed and Nikon data only: a NEF coded otherwise (a lossless JPEG, whose
+    /// segments before the frame can push what the probe reads past any prefix) is read whole.
+    #[test]
+    fn a_nef_coded_otherwise_is_read_whole() {
+        use crate::sparse::{HeaderPlan, tests::run};
+        let file = nef_in_strips(1600, 192, 192, 7, vec![vec![0; 600_000]]);
+        let (plan, _, _) = run(&file, 4096, 0);
+        assert!(matches!(plan, HeaderPlan::Whole(_)), "{plan:?}");
+    }
+
+    /// In separate sample planes the probe's shorter image takes its planes from other strips than the full
+    /// image does, so such a NEF is read whole.
+    #[test]
+    fn a_nef_in_separate_sample_planes_is_read_whole() {
+        use crate::sparse::{HeaderPlan, tests::run};
+        use craft_tiff::{Value, tags as t};
+        let (w, h, rps) = (1602usize, 1024usize, 128usize);
+        let strips = vec![vec![0u8; rps * w * 2]; 3 * h / rps];
+        let extra = [
+            (t::SAMPLES_PER_PIXEL, Value::Short(vec![3])),
+            (t::PLANAR_CONFIGURATION, Value::Short(vec![2])),
+            (t::BITS_PER_SAMPLE, Value::Short(vec![16, 16, 16])),
+        ];
+        let file = nef_in_strips_with(w, h, rps, t::compression::NONE, strips, &extra);
+        let info = crate::nef::raw_ifd(&craft_tiff::Tiff::parse(&file).unwrap()).unwrap().image().unwrap();
+        assert_eq!((info.planar, info.samples_per_pixel), (2, 3));
+        let (plan, _, _) = run(&file, 4096, 0);
+        assert!(matches!(plan, HeaderPlan::Whole(_)), "{plan:?}");
+    }
+
+    /// Strips that all point at one payload: a later strip's hole would cover the rows the probe reads from the
+    /// first, so the NEF is read whole and its probe sees what the whole file gives.
+    #[test]
+    fn strips_sharing_the_probed_rows_are_not_skipped() {
+        use crate::sparse::{HeaderPlan, tests::run};
+        let (w, h, rps) = (1600usize, 1024usize, 64usize);
+        let strip: Vec<u8> = (0..rps * w).flat_map(|k| if k % w >= w - 8 { 0u16 } else { 1000u16 }.to_be_bytes()).collect();
+        let mut file = nef_in_strips(w, h, rps, craft_tiff::tags::compression::NONE, vec![strip; h / rps]);
+        // point every strip at the first one's bytes
+        let tiff = craft_tiff::Tiff::parse(&file).unwrap();
+        let raw = crate::nef::raw_ifd(&tiff).unwrap();
+        let offsets: Vec<u32> = raw.u64s(craft_tiff::tags::STRIP_OFFSETS).unwrap().into_iter().map(|o| o as u32).collect();
+        let table: Vec<u8> = offsets.iter().flat_map(|o| o.to_be_bytes()).collect();
+        let at = file.windows(table.len()).position(|win| win == table.as_slice()).expect("the strip offsets table");
+        let shared: Vec<u8> = offsets.iter().flat_map(|_| offsets[0].to_be_bytes()).collect();
+        file[at..at + shared.len()].copy_from_slice(&shared);
+        let whole = crate::probe_info(&file).unwrap();
+        assert_eq!(whole.active_area.width, w - 8);
+        let (plan, _, _) = run(&file, 4096, 0);
+        assert!(matches!(plan, HeaderPlan::Whole(_)), "{plan:?}");
+    }
+
     /// A long run of the largest difference drove a predictor past i32: a panic in builds with overflow checks,
     /// wrapped values otherwise (storytold/lightcraft#1515). Both the row and the column predictors now stop with an error.
     #[test]
