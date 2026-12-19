@@ -256,16 +256,18 @@ fn standard_surface_image_factors_preserve_base_weight_and_scalar_pbr_inputs() {
     let doc = document(
         "standard_surface",
         r#"<input name="base" type="float" value="0.5"/><input name="base_color" nodename="C"/>
-        <input name="metalness" nodename="M"/><input name="specular_roughness" nodename="R"/>"#,
+        <input name="metalness" nodename="MetalFactor"/><input name="specular_roughness" nodename="R"/>"#,
         r#"<tiledimage name="Base" type="color3"><input name="file" value="albedo.png" colorspace="srgb_texture"/><input name="uvtiling" type="vector2" value="2,3"/></tiledimage>
         <multiply name="C" type="color3"><input name="in1" nodename="Base"/><input name="in2" type="color3" value="0.5,0.25,0.75" colorspace="lin_rec709"/></multiply>
         <image name="Metal" type="float"><input name="file" value="metal.png"/></image>
-        <multiply name="M" type="float"><input name="in1" type="float" value="0.75"/><input name="in2" nodename="Metal"/></multiply>
+        <multiply name="MetalFactor" type="float"><input name="in1" type="float" value="0.75"/><input name="in2" nodename="Metal"/></multiply>
         <image name="Rough" type="float"><input name="file" value="roughness.png"/></image>
         <multiply name="R" type="float"><input name="in1" nodename="Rough"/><input name="in2" type="float" value="0.25"/></multiply>"#,
         "",
     );
     let factored = doc.read_material_with_factors(None).unwrap();
+    assert!(factored.material.warnings.is_empty(), "{:?}", factored.material.warnings);
+    assert_eq!(factored.image_factors.len(), 3);
     let converted = try_from_factored_materialx(&factored).unwrap();
     assert_eq!(converted.surface.material.base_color(), [0.25, 0.125, 0.375]);
     assert_eq!(converted.surface.material.metallic(), 0.75);
