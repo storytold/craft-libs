@@ -3,11 +3,13 @@
 //! - [`Transcriber`]: the trait every speech recogniser implements. It takes mono 16 kHz samples
 //!   and returns a [`Transcript`] whose words carry media-time bounds (`Tick`s; one 16 kHz sample
 //!   is exactly 15 876 000 ticks).
-//! - [`models`]: the catalogue of downloadable Whisper models (source URL pinned to a revision,
-//!   SHA-256, size, licence) and where they live in a models folder. Weights are **never**
-//!   bundled or committed.
+//! - [`models`]: the catalogue of downloadable Whisper and Parakeet models (source URL pinned to
+//!   a revision, SHA-256, size, licence) and where they live in a models folder. Weights are
+//!   **never** bundled or committed.
 //! - `whisper` (feature `candle`): Whisper inference in pure Rust on candle, with timestamp
 //!   decoding, language detection and word-level timestamps from cross-attention alignment (DTW).
+//! - `parakeet` (feature `candle`): NVIDIA Parakeet TDT inference in pure Rust on candle, whose
+//!   duration decoder times every token natively.
 //! - [`diarize`]: speaker labelling by clustering per-chunk MFCC statistics (classical, no model).
 //! - [`mel`]: the log-mel front end shared by Whisper and diarization.
 //! - [`vad`]: energy-based tightening of word bounds (keeps pauses out of words).
@@ -20,6 +22,10 @@
 pub mod diarize;
 pub mod mel;
 pub mod models;
+#[cfg(feature = "candle")]
+pub mod parakeet;
+#[cfg(feature = "candle")]
+mod safetensors;
 pub mod transcript;
 pub mod vad;
 #[cfg(feature = "candle")]
@@ -74,7 +80,8 @@ pub struct Options {
     /// ISO 639-1 language code; `None` = detect from the first 30 s.
     pub language: Option<String>,
     /// Label speakers ([`diarize`]); otherwise words carry no speaker (`None`). Applies to the
-    /// Whisper transcriber; [`FixedTranscriber`] ignores `Options` and keeps the speakers it was given.
+    /// Whisper and Parakeet transcribers; [`FixedTranscriber`] ignores `Options` and keeps the
+    /// speakers it was given.
     pub diarize: bool,
     /// Upper bound for the number of speakers found.
     pub max_speakers: usize,
@@ -124,10 +131,14 @@ impl Transcriber for FixedTranscriber {
 /// Load the transcriber for catalogue model `id` from `models_dir` (feature `candle`).
 pub fn load(models_dir: &std::path::Path, id: &str) -> Result<std::sync::Arc<dyn Transcriber>, SpeechError> {
     let m = models::find(id).ok_or_else(|| SpeechError::UnknownModel(id.into()))?;
-    // `Whisper::load` checks each file as it reads it, so the files are read once.
+    // Each engine verifies every file as it reads it, so the files are read once.
     #[cfg(feature = "candle")]
     {
-        Ok(std::sync::Arc::new(whisper::Whisper::load(&models::model_dir(models_dir, m), m.id)?))
+        let dir = models::model_dir(models_dir, m);
+        Ok(match m.engine {
+            models::Engine::Whisper => std::sync::Arc::new(whisper::Whisper::load(&dir, m.id)?),
+            models::Engine::Parakeet => std::sync::Arc::new(parakeet::Parakeet::load(&dir, m.id)?),
+        })
     }
     #[cfg(not(feature = "candle"))]
     {

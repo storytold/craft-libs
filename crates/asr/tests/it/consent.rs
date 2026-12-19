@@ -92,3 +92,17 @@ fn changing_the_manifest_after_consent_refuses_the_download() {
     assert!(matches!(download_with(&consent, &edited, &dir.path().join("model"), &transport, &mut |_, _| {}), Err(DownloadError::ConsentRequired)));
     assert_eq!(transport.calls.get(), 0);
 }
+
+#[test]
+fn parakeet_manifest_discloses_cc_by_4_and_gates_consent() {
+    let manifest = craft_asr::parakeet_tdt_v3();
+    let disclosure = craft_asr::Disclosure::from_manifest(&manifest).expect("disclosure");
+    assert_eq!(disclosure.id, craft_asr::PARAKEET_TDT_V3_ID);
+    assert_eq!(disclosure.license, "CC-BY-4.0");
+    assert_eq!(disclosure.files.len(), 3);
+
+    let mut consent = Consent::new();
+    assert!(!consent.permits(&manifest));
+    consent.accept(&manifest).expect("accept");
+    assert!(consent.permits(&manifest));
+}
