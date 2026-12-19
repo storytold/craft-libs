@@ -310,20 +310,29 @@ pub fn run_around(piece: &SubPath, stops: &[Point], at: Point, tol: f64) -> Opti
     // The stops by x, so that each segment measures only the stops within its bounds.
     let mut by_x: Vec<Point> = stops.iter().copied().filter(|s| s.x.is_finite() && s.y.is_finite()).collect();
     by_x.sort_by(|a, b| a.x.total_cmp(&b.x));
+    // A folded piece can pass the same stop on many segments. Its distance to the whole piece
+    // stays the same throughout this walk, so measure each reached stop only once.
+    let mut nearest_distances = vec![None; by_x.len()];
     // The parameters of the stops within `tol` of segment `j` whose nearest point on the whole
     // piece lies on it (a ring's segments repeat past either end, `len` apart).
-    let on = |j: isize| -> Vec<f64> {
+    let mut on = |j: isize| -> Vec<f64> {
         use kurbo::ParamCurveNearest;
         let seg = piece.segment(j.rem_euclid(n as isize) as usize);
         let b = kurbo::Shape::bounding_box(&seg).inflate(tol, tol);
-        let near = by_x.get(by_x.partition_point(|s| s.x < b.x0)..).unwrap_or_default();
+        let first = by_x.partition_point(|s| s.x < b.x0);
+        let near = by_x.get(first..).unwrap_or_default();
         near.iter()
-            .take_while(|s| s.x <= b.x1)
-            .filter(|s| s.y >= b.y0 && s.y <= b.y1)
-            .filter_map(|s| {
+            .enumerate()
+            .take_while(|(_, s)| s.x <= b.x1)
+            .filter(|(_, s)| s.y >= b.y0 && s.y <= b.y1)
+            .filter_map(|(offset, s)| {
                 let m = seg.nearest(*s, 1e-9);
                 let d = m.distance_sq.sqrt();
-                (d <= tol && nearest_u(piece, *s).is_some_and(|(_, nearest)| d <= nearest + 1e-9)).then_some(j as f64 + m.t)
+                (d <= tol
+                    && nearest_distances[first + offset]
+                        .get_or_insert_with(|| nearest_u(piece, *s).map(|(_, distance)| distance))
+                        .is_some_and(|distance| d <= distance + 1e-9))
+                .then_some(j as f64 + m.t)
             })
             .collect()
     };
