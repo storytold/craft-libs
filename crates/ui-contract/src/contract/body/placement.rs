@@ -205,8 +205,7 @@ fn resting_placement(
             let size = if fit_saved {
                 let room = float.room_in(region, (region.size() - Vec2::splat(2.0 * tokens.space.inset.screen)).max(Vec2::ZERO));
                 // A minimum raised since the size was saved (a wider section) raises it too, as far as the room allows.
-                let least = overlay.size_limits.min.min(room);
-                saved_size.max(least).min(overlay.size_limits.max.unwrap_or(Vec2::INFINITY)).min(room)
+                overlay.size_limits.clamp(saved_size).min(room)
             } else {
                 saved_size
             };
@@ -225,8 +224,7 @@ fn resting_placement(
     };
     // A float placed by its top share has only the room below that top, so its default size is held to it as well.
     let room = float.room_in(region, (screen.size() - Vec2::splat(2.0 * tokens.space.inset.screen)).max(Vec2::ZERO));
-    let least = overlay.size_limits.min.min(room);
-    let size = default.max(least).min(overlay.size_limits.max.unwrap_or(Vec2::INFINITY)).min(room);
+    let size = overlay.size_limits.clamp(default).min(room);
     // The saved position is the layer's top left; the float's is where its corner sits.
     let pos = placement.pos.map(Pos2::from).unwrap_or_else(|| float.top_left_in(region, size));
     let pos = overlay.drag_bounds.keep(Rect::from_min_size(pos, size), region, tokens).min;

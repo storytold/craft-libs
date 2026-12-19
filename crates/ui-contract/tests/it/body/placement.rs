@@ -8,7 +8,7 @@ use craft_theme::{Contrast, Mode};
 use craft_ui::contract::overlay::{Anchor, DragBounds, FloatPlace, OverlayFit, Place, PlacementChange, PlacementKind, ResizeEdges};
 use craft_ui::contract::{
     BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, HeaderRegion, MemoProps, MemoView, Mount, Overlay, Props as _, Role, Scroll,
-    Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    Show as _, ShowCollection as _, ShowContainer as _, SizeLimits, Sizing,
 };
 use craft_ui::layout::BodyLayout;
 use craft_ui::runtime::commands::{self, CommandSet, FireSource, WindowCommand};
@@ -701,10 +701,11 @@ fn keyboard_size_on_a_fitted_saved_float_starts_at_its_displayed_size() {
 /// minimum, held to the room, and the remembered size comes back once the minimum drops again.
 #[trial]
 fn a_fitted_saved_float_rests_at_a_minimum_raised_past_its_saved_size() {
-    let (shown, log, seen, min) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()), Cell::new(Vec2::ZERO));
+    let (shown, log, seen, limits) =
+        (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()), Cell::new(SizeLimits::default()));
     let mut show = |ui: &mut Ui| {
         let overlay =
-            Overlay::floating().movable(true).resizable(true).fit(OverlayFit::Resizable).fit_saved_layer_size_to_room(true).min_size(min.get());
+            Overlay::floating().movable(true).resizable(true).fit(OverlayFit::Resizable).fit_saved_layer_size_to_room(true).size_limits(limits.get());
         let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content);
         let out = Pane { common: Common::new(), props, log: &log }.id_salt("raised-min").show(ui, |ui, _| {
             Probe::new(&seen).size(BODY).show(ui);
@@ -721,22 +722,38 @@ fn a_fitted_saved_float_rests_at_a_minimum_raised_past_its_saved_size() {
     assert!(remembered.width() > opened.width() + 100.0, "the user gives the layer a size of its own: {opened:?} -> {remembered:?}");
 
     let wider = remembered.width() + 150.0;
-    min.set(Vec2::new(wider, 0.0));
+    limits.set(SizeLimits::at_least(Vec2::new(wider, 0.0)));
     frames.idle(3, &mut show);
     let raised = shown.get();
-    assert!(raised.width() >= wider - SLACK, "the layer rests at the raised minimum width {wider}: {remembered:?} -> {raised:?}");
+    assert!((raised.width() - wider).abs() < SLACK, "the layer rests at the raised minimum width {wider}: {remembered:?} -> {raised:?}");
     assert!((raised.height() - remembered.height()).abs() < SLACK, "a raised minimum width keeps the saved height: {raised:?}");
 
-    min.set(Vec2::ZERO);
+    limits.set(SizeLimits::default());
     frames.idle(3, &mut show);
     assert!(near(shown.get(), remembered), "the remembered size comes back once the minimum drops: {:?} vs {remembered:?}", shown.get());
 
-    let window = frames.ctx.content_rect();
-    min.set(Vec2::new(window.width() * 2.0, 0.0));
+    limits.set(SizeLimits { min: Vec2::new(wider, 0.0), max: Some(Vec2::new(wider - 100.0, SizeLimits::BOUND)) });
+    frames.idle(3, &mut show);
+    let conflicting = shown.get();
+    assert!((conflicting.width() - wider).abs() < SLACK, "the minimum wins over a smaller maximum, as a resize keeps it: {conflicting:?}");
+
+    let room = craft_ui::contract::overlay::layer_room(&frames.ctx);
+    limits.set(SizeLimits::at_least(Vec2::new(room.width() * 2.0, 0.0)));
     frames.idle(3, &mut show);
     let held = shown.get();
-    assert!(held.width() > remembered.width() + SLACK, "a minimum wider than the room still raises the layer: {held:?}");
-    assert!(window.contains_rect(held.shrink(SLACK)), "a minimum wider than the room is held to it: {held:?} in {window:?}");
+    assert!(held.width() > raised.width() + SLACK, "a minimum wider than the room still raises the layer: {held:?}");
+    assert!(room.contains_rect(held.shrink(SLACK)), "a minimum wider than the room is held to it: {held:?} in {room:?}");
+
+    limits.set(SizeLimits::at_least(Vec2::new(wider, 0.0)));
+    frames.idle(3, &mut show);
+    let raised = shown.get();
+    pointer::drag(&mut frames, raised.right_bottom() - Vec2::splat(1.0), Vec2::new(40.0, 0.0), &mut show);
+    frames.idle(3, &mut show);
+    let grown = shown.get();
+    assert!(
+        (grown.width() - (raised.width() + 40.0)).abs() < SLACK,
+        "a grip resize starts from the raised width the layer shows: {raised:?} -> {grown:?}"
+    );
 }
 
 /// The rect the layers of the bounds trial are kept inside, and an anchor at its bottom end corner.
@@ -922,6 +939,30 @@ fn a_resizable_float_placed_by_its_top_share_holds_its_default_size_to_the_room_
     assert!(rect.is_positive(), "the layer shows: {rect:?}");
     assert!((rect.top() - top).abs() < SLACK, "the top is 20% of the bounds' height down, at {top}: {rect:?}");
     assert!(rect.bottom() <= BOUNDS.bottom() + SLACK, "the layer stays inside {BOUNDS:?}: {rect:?}");
+}
+
+/// A resizable float's default size under a minimum above its maximum opens at the minimum, the size a resize of it
+/// keeps to.
+#[trial]
+fn a_resizable_float_default_size_takes_a_minimum_above_its_maximum() {
+    let least = Vec2::new(BODY.x * 3.0, BODY.y * 2.0);
+    let (shown, log, seen) = (Cell::new(Rect::NOTHING), RefCell::new(Vec::new()), RefCell::new(Seen::default()));
+    let mut show = |ui: &mut Ui| {
+        let overlay = Overlay::floating()
+            .fit(OverlayFit::Resizable)
+            .size(Vec2::new(BODY.x * 2.0, BODY.y * 2.0))
+            .size_limits(SizeLimits::new(least, Vec2::new(BODY.x * 2.0, SizeLimits::BOUND)));
+        let props = ContainerProps::new().mount(Mount::Layer(overlay)).sizing(Sizing::Content);
+        let out = Pane { common: Common::new(), props, log: &log }.id_salt("conflicting-limits").show(ui, |ui, _| {
+            Probe::new(&seen).size(BODY).show(ui);
+        });
+        shown.set(out.output.rect);
+    };
+    let mut frames = Frames::new();
+    frames.window(Vec2::new(1200.0, 900.0));
+    frames.idle(4, &mut show);
+    let rect = shown.get();
+    assert!((rect.width() - least.x).abs() < SLACK, "the minimum wins over the smaller maximum: {rect:?} vs {least:?}");
 }
 
 /// A layer anchored `Parent` hangs from the placed panel of the layer whose body opened it, not from its own cursor.
