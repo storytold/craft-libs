@@ -4,7 +4,7 @@
 
 use craft_behavior::ColumnKey;
 use craft_theme::TextSize;
-use craft_ui::contract::{ContainerProps, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
+use craft_ui::contract::{ContainerProps, Lazy, PastEnd, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
 use craft_ui::layout::ambient_width;
 use craft_ui::runtime::env::{Direction, RootEnv, with_env};
 use craft_ui::testing::layout::Block;
@@ -158,6 +158,61 @@ fn content_that_keeps_overflowing_by_less_than_a_view_is_measured_twice() {
         sweeps.extend(shown.sweeps.into_iter().filter(|sweeps| *sweeps > 0));
     }
     assert_eq!(sweeps, [3, 2, 2, 2, 2, 2], "the first pass, then the full width and the lane, once each");
+}
+
+/// The sweeps of each pass, by frame, of a body that overflows by less than a view while its last child grows by a
+/// point a frame and the wheel scrolls it by `steps`, and the offset the content is placed at in each frame.
+fn sweeps_while_scrolled(past_end: PastEnd, steps: &[f32]) -> Vec<(Vec<usize>, f32)> {
+    let (sweeps, start) = (RefCell::new(vec![0_usize]), Cell::new(f32::NAN));
+    let mut frames = Frames::new();
+    frames.pixels_per_point(1.0);
+    let mut frame = |events, last: f32| {
+        let passes = frames.frame(events, |ui| {
+            let props = ContainerProps::new().sizing(Sizing::Fill).scroll(Scroll::vertical().past_end(past_end));
+            Slab::new(props).id_salt("scrolled").show_at(ui, AT, |ui, _| {
+                let measuring = is_measuring(ui.ctx());
+                if !measuring {
+                    start.set(ui.max_rect().min.y);
+                }
+                for (key, height) in [50.0, 20.0, last].into_iter().enumerate() {
+                    Lazy::new(key, height).show(ui, |ui| {
+                        let room = ui.available_width();
+                        Block::new(Vec2::new(room, height)).show(ui);
+                    });
+                }
+                if measuring {
+                    *sweeps.borrow_mut().last_mut().unwrap() += 1;
+                } else {
+                    sweeps.borrow_mut().push(0);
+                }
+            });
+        });
+        let mut counted = sweeps.replace(vec![0]);
+        assert_eq!(counted.pop(), Some(0), "no sweep follows the last real run");
+        assert_eq!(counted.len(), passes, "a real run a pass");
+        (counted, AT.min.y - start.get())
+    };
+    frame(vec![pointer::moved(AT.center())], 60.0);
+    for _ in 0..4 {
+        frame(vec![], 60.0);
+    }
+    steps.iter().enumerate().map(|(at, step)| frame(vec![pointer::wheel(-step)], 61.0 + at as f32)).collect()
+}
+
+/// A body that scrolls between two pixels while its content changes is measured as it is at a whole pixel: in as many
+/// passes, and at the full width and beside the bar once each. The room past the end is part of the extent that orders
+/// the sweeps, so it must not follow the rounding of the offset.
+#[trial]
+fn a_body_scrolled_between_pixels_is_measured_as_at_a_whole_pixel() {
+    for past_end in [PastEnd::None, PastEnd::Always] {
+        let whole = sweeps_while_scrolled(past_end, &[10.0, 2.0, -2.0, 2.0, -2.0]);
+        let between = sweeps_while_scrolled(past_end, &[10.4, 1.1, -1.1, 1.1, -1.1]);
+        assert_eq!(between, whole, "{past_end:?}: the sweeps of each pass and the place of the content");
+        assert_eq!(between.iter().map(|(_, at)| *at).collect::<Vec<_>>(), [10.0, 12.0, 10.0, 12.0, 10.0], "{past_end:?}");
+        for (sweeps, _) in &between {
+            assert_eq!(sweeps.iter().copied().filter(|sweeps| *sweeps > 0).collect::<Vec<_>>(), [2], "{past_end:?}: one pass measures, {sweeps:?}");
+        }
+    }
 }
 
 /// The view a measuring run starts from never decides where it ends. Wrapping content grows and shrinks a line at a time
