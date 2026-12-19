@@ -648,7 +648,7 @@ impl<'a, K: Value + Eq + Hash + MemoProps + 'static> PresetPicker<'a, K> {
                     let overlay = if resizable.is_some() { overlay } else { overlay.fit(crate::contract::Overlay::dropdown().fit) };
                     let overlay = match (centered_size, overlay.place.clone()) {
                         (Some(size), Place::Anchored { anchor, .. }) => {
-                            overlay.place(Place::anchored(anchor, Side::Below, Align::Start)).opening_size(size)
+                            overlay.place(Place::anchored(anchor, Side::Below, Align::Center)).opening_size(size).movable(resizable.is_some())
                         }
                         _ => overlay,
                     };

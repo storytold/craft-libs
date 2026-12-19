@@ -360,6 +360,10 @@ impl BodyHooks<'_> {
 
     fn extent_in(&mut self, props: &ContainerProps, ui: &Ui, env: &Env, at: ShowAt, id: Id, scx: &StyleCx<'_>) -> Vec2 {
         self.room = self.mount_room(props, (ui, env), id, at, scx.tokens);
+        if self.room.x.is_nan() {
+            let width = ui.available_rect_before_wrap().width();
+            self.room.x = if width.is_finite() { width.max(0.0) } else { crate::contract::MAX_EXTENT };
+        }
         self.given = self.given_axes(props, env, at, None);
         self.fixed_height = self.fixed_height(props, at);
         self.scroll_room = self.passes_scroll_room(props, (ui, env), at);

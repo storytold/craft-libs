@@ -572,7 +572,9 @@ impl BodyHooks<'_> {
         let mut slot = PlacementSlot::new(&mut *core.memory, id, self.save.as_ref(), overlay);
         let current = slot.read();
         // An opted-in fitting float starts from the host's displayed size; a move still leaves the remembered size unchanged below.
-        let shown = if overlay.fit_saved_layer_size_to_room && overlay.fit == OverlayFit::Resizable && matches!(&overlay.place, Place::Float(_)) {
+        let shown = if (overlay.fit_saved_layer_size_to_room && overlay.fit == OverlayFit::Resizable && matches!(&overlay.place, Place::Float(_)))
+            || (grip.is_some() && overlay.movable && matches!(&overlay.place, Place::Anchored { .. }))
+        {
             rect
         } else {
             Rect::from_min_size(rect.min, current.rect_over(rect).size())
