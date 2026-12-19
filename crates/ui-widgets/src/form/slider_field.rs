@@ -785,7 +785,7 @@ impl Component for SliderField<'_> {
                 let caption = cx.layout(&TextRun::new(cx.resolved.label)).size().x;
                 let least_slider = cx.child("least", &mut look.slider(&name, look.on_track(shown), None, None), Proposal::Min);
                 let least = (caption + cx.style.inline_gap + field.x).max(least_slider.x);
-                let ideal = slider.x.max(cx.style.width);
+                let ideal = slider.x.max(cx.style.width).max(least);
                 let width = match (cx.proposal, cx.room) {
                     (Proposal::Min, _) => least,
                     (_, Some(room)) if room.is_finite() => ideal.min(room).max(least),
