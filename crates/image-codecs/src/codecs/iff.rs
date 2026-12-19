@@ -140,14 +140,97 @@ fn unpack_byte_run1(src: &[u8], out: &mut [u8]) -> Result<usize, CodecError> {
     Ok(i)
 }
 
+struct SlicedHam<'a> {
+    rows: &'a [[u8; 32]],
+    step: usize,
+}
+
+// https://fileformats.org/image/retro/lbm/ilbm/chunks/#sham and the Amiga ILBM HAM specification, Appendix F.
+// Read only the complete table variant. Use the existing IFF iterator and
+// reject a damaged tail instead of reverting to a static palette.
+fn sham<'a>(b: &'a [u8], h: &Header) -> Result<Option<SlicedHam<'a>>, CodecError> {
+    let mut end = 12;
+    let mut table = None;
+    for c in chunks(b) {
+        end += 8 + c.data.len() + (c.data.len() & 1);
+        if &c.id == b"SHAM" && table.replace(c.data).is_some() {
+            return Err(bad("duplicate SHAM"));
+        }
+    }
+    let Some(data) = table else {
+        if b.get(end..).is_some_and(|tail| tail.starts_with(b"SHAM")) {
+            return Err(bad("truncated SHAM or SHAM outside FORM"));
+        }
+        return Ok(None);
+    };
+    if end != b.len() || be32(b, 4).map(|n| n as usize) != Some(end - 8) {
+        return Err(bad("inconsistent SHAM image length"));
+    }
+    if h.chunky || h.planes != 6 {
+        return Err(unsupported("SHAM requires 6-plane ILBM"));
+    }
+    if h.masking == 2 && h.transparent >= 1 << h.planes {
+        return Err(bad("SHAM transparent index exceeds plane depth"));
+    }
+    let (mut header, mut palette, mut body) = (false, false, false);
+    let mut mode = None;
+    for c in chunks(b) {
+        let seen = match &c.id {
+            b"BMHD" => &mut header,
+            b"CMAP" => &mut palette,
+            b"BODY" if !body => {
+                body = true;
+                continue;
+            }
+            b"BODY" => return Err(bad("multiple BODY chunks")),
+            b"CAMG" => {
+                if body || mode.is_some() || c.data.len() != 4 {
+                    return Err(bad("invalid SHAM viewport"));
+                }
+                mode = be32(c.data, 0);
+                continue;
+            }
+            b"SHAM" if body => return Err(bad("late SHAM")),
+            b"PCHG" | b"CTBL" | b"BEAM" | b"DYCP" | b"DEST" | b"CLUT" | b"DCOL" | b"XBMI" | b"CRNG" | b"DRNG" | b"CCRT" => {
+                return Err(unsupported("SHAM with another mapping or cycling"));
+            }
+            _ => continue,
+        };
+        if body || *seen {
+            return Err(bad("duplicate or late SHAM image property"));
+        }
+        *seen = true;
+    }
+    let mode = mode.unwrap_or(0);
+    if mode & (0x800 | 0x400 | 0x80) != 0x800 || be16(data, 0) != Some(0) {
+        return Err(unsupported("expected version-zero sliced HAM6"));
+    }
+    let data = &data[2..];
+    let step = if mode & 4 != 0 { 2 } else { 1 };
+    let (rows, tail) = data.as_chunks::<32>();
+    // An odd final interlaced line still needs its own complete palette.
+    let expected = (h.height as usize).div_ceil(step);
+    if !tail.is_empty() || rows.len() != expected || rows.iter().any(|row| row.iter().step_by(2).any(|red| red & 0xf0 != 0)) {
+        return Err(bad("SHAM requires complete 12-bit palettes for the whole picture"));
+    }
+    Ok(Some(SlicedHam { rows, step }))
+}
+
+fn register(row: &[u8; 32], index: usize) -> [u8; 3] {
+    let r = row[2 * index];
+    let gb = row[2 * index + 1];
+    [r * 17, (gb >> 4) * 17, (gb & 15) * 17]
+}
+
 pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
     if !looks_like_iff(b) {
         return Err(bad("not an IFF/ILBM file (no FORM ... ILBM)"));
     }
     let h = parse_header(b, b.get(8..12) == Some(b"PBM "))?;
+    let tables = sham(b, &h)?;
     if let Some(camg) = chunks(b).find(|c| &c.id == b"CAMG") {
         let mode = be32(camg.data, 0).ok_or_else(|| bad("short CAMG chunk"))?;
-        if mode & (0x80 | 0x800) != 0 {
+        if tables.is_none() && mode & (0x80 | 0x800) != 0 {
             return Err(unsupported("EHB and HAM viewport modes"));
         }
     }
@@ -198,18 +281,38 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
         }
     }
 
+    // ByteRun1 can end with no-op packets after the last full plane row.
+    if tables.is_some() && cursor != body.len() && (h.compression == 0 || body[cursor..].iter().any(|&b| b != 0x80)) {
+        return Err(bad("trailing BODY data in SHAM picture"));
+    }
     let mut out = Vec::new();
     out.try_reserve_exact(w.saturating_mul(hh).saturating_mul(layout.channels()))
         .map_err(|_| CodecError::LimitExceeded("cannot allocate the image".into()))?;
     let planes = usize::from(h.planes);
     for y in 0..hh {
+        let slice = tables.as_ref().map(|t| &t.rows[y / t.step]);
+        let mut held = slice.map_or([0; 3], |row| register(row, 0));
         for x in 0..w {
             let index = if h.chunky {
                 usize::from(*stored.get(y * plane_row + x).ok_or_else(|| bad("PBM pixel outside BODY"))?)
             } else {
                 (0..planes).filter(|&p| bit_at(&stored, (y * rows_planes + p) * plane_row, x)).fold(0usize, |acc, p| acc | (1 << p))
             };
-            let c = if h.planes == DEEP_PLANES { [index as u8, (index >> 8) as u8, (index >> 16) as u8] } else { palette(index) };
+            let c = if let Some(row) = slice {
+                // A hidden pixel still affects the next HAM command.
+                let value = ((index & 15) as u8) * 17;
+                match index >> 4 {
+                    0 => held = register(row, index),
+                    1 => held[2] = value,
+                    2 => held[0] = value,
+                    _ => held[1] = value,
+                }
+                held
+            } else if h.planes == DEEP_PLANES {
+                [index as u8, (index >> 8) as u8, (index >> 16) as u8]
+            } else {
+                palette(index)
+            };
             out.extend_from_slice(&c);
             if h.masking != 0 {
                 let opaque =
@@ -366,6 +469,118 @@ mod tests {
         let size = (b.len() - 8) as u32;
         b[4..8].copy_from_slice(&size.to_be_bytes());
         b
+    }
+
+    fn sliced_image(mode: u32, tables: &[u8]) -> Vec<u8> {
+        // Each row modifies blue on the first pixel, then selects register
+        // one on the second. Both rows use codes 0x1a and 1.
+        let rows = [0x40, 0, 0x80, 0, 0, 0, 0x80, 0, 0x80, 0, 0, 0].repeat(2);
+        let mut data = ilbm(2, 2, 6, &[[0; 3]; 16], 0, &rows);
+        let at = data.windows(4).position(|tag| tag == b"BODY").unwrap();
+        let body = data.split_off(at);
+        push_chunk(&mut data, b"CAMG", &mode.to_be_bytes()).unwrap();
+        push_chunk(&mut data, b"SHAM", tables).unwrap();
+        data.extend(body);
+        let len = u32::try_from(data.len() - 8).unwrap();
+        data[4..8].copy_from_slice(&len.to_be_bytes());
+        data
+    }
+
+    #[test]
+    fn sliced_ham_reloads_register_zero_and_direct_colors_before_each_line_or_pair() {
+        let mut tables = [0; 66];
+        tables[2..6].copy_from_slice(&[1, 0x23, 4, 0x56]);
+        tables[34..38].copy_from_slice(&[7, 0x89, 0x0a, 0xbc]);
+        let first = [17, 34, 170, 68, 85, 102];
+        let second = [119, 136, 170, 170, 187, 204];
+        let image = decode(&sliced_image(0x800, &tables), &Limits::default()).unwrap();
+        assert_eq!(image.data(), [first, second].concat());
+        let paired = decode(&sliced_image(0x804, &tables[..34]), &Limits::default()).unwrap();
+        assert_eq!(paired.data(), [first, first].concat());
+    }
+
+    #[test]
+    fn sham_only_allows_trailing_noops_in_a_compressed_body() {
+        let read = |compression, body: &[u8]| {
+            let mut b = sliced_image(0x800, &[0; 66]);
+            b[30] = compression;
+            b.truncate(b.windows(4).position(|id| id == b"BODY").unwrap());
+            push_chunk(&mut b, b"BODY", body).unwrap();
+            let size = b.len() as u32 - 8;
+            b[4..8].copy_from_slice(&size.to_be_bytes());
+            decode(&b, &Limits::default())
+        };
+        let mut body = [0xff, 0].repeat(12);
+        let end = body.len();
+        body.extend([0x80, 0x80]);
+        for n in 1..=2 {
+            assert_eq!(read(1, &body[..end + n]).unwrap().data(), &[0; 12]);
+        }
+        body.push(0);
+        assert!(read(1, &body).is_err());
+        let mut raw = [0; 25];
+        raw[24] = 0x80;
+        assert!(read(0, &raw).is_err());
+    }
+
+    #[test]
+    fn sliced_ham_uses_the_last_palette_for_an_unpaired_interlaced_line() {
+        let mut tables = [0; 66];
+        tables[2] = 1;
+        tables[34] = 7;
+        let read = |table: &[u8]| {
+            let mut b = sliced_image(0x804, table);
+            let pos = b.windows(4).position(|id| id == b"BODY").unwrap();
+            b[22..24].copy_from_slice(&3u16.to_be_bytes());
+            b[pos + 4..pos + 8].copy_from_slice(&36u32.to_be_bytes());
+            b.extend([0; 12]); // Third line selects register zero twice.
+            let size = b.len() as u32 - 8;
+            b[4..8].copy_from_slice(&size.to_be_bytes());
+            decode(&b, &Limits::default())
+        };
+        let image = read(&tables).unwrap();
+        assert_eq!(&image.data()[..6], &image.data()[6..12]);
+        assert_eq!(&image.data()[12..], &[119, 0, 0, 119, 0, 0]);
+        assert!(read(&tables[..34]).is_err());
+        assert!(read(&[0; 98]).is_err());
+    }
+
+    #[test]
+    fn sliced_ham_refuses_ambiguous_modes_lengths_and_registers() {
+        let check = |mode, bytes: &[u8]| decode(&sliced_image(mode, bytes), &Limits::default());
+        for mode in [0, 0x80, 0x804, 0xc00] {
+            assert!(check(mode, &[0; 66]).is_err());
+        }
+        for len in [0, 1, 2, 33, 34, 65, 67, 98] {
+            assert!(check(0x800, &vec![0; len]).is_err());
+        }
+        for at in [1, 64] {
+            let mut invalid = [0; 66];
+            invalid[at] = 0x10;
+            assert!(check(0x800, &invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn sham_rejects_damaged_boundaries_and_duplicate_properties() {
+        let file = sliced_image(0x800, &[0; 66]);
+        let check = |b: &[u8]| decode(b, &Limits::default());
+        check(&file).unwrap();
+        for end in 12..file.len() {
+            let mut short = file[..end].to_vec();
+            short[4..8].copy_from_slice(&((end - 8) as u32).to_be_bytes());
+            assert!(check(&short).is_err());
+        }
+        let mut truncated = file.clone();
+        truncated[4..8].copy_from_slice(&((file.len() - 9) as u32).to_be_bytes());
+        assert!(check(&truncated).is_err());
+        for id in [b"CAMG", b"CMAP", b"BMHD", b"DYCP"] {
+            let mut late = file.clone();
+            push_chunk(&mut late, id, &[0; 4]).unwrap();
+            let len = (late.len() - 8) as u32;
+            late[4..8].copy_from_slice(&len.to_be_bytes());
+            assert!(check(&late).is_err());
+        }
     }
 
     #[test]

@@ -219,8 +219,17 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   stored and ByteRun1 compression, a `CMAP` palette (grey ramp when absent, black for missing
   entries), and transparent-color masking. ILBM also supports a separate mask plane and
   24-bitplane RGB ("deep" ILBM: 8 planes each of red, green and blue, least significant bit
-  first, no palette). HAM/EHB viewport modes, PBM mask planes, a transparent color in a
+  first, no palette). Except for Sliced HAM below, HAM/EHB viewport modes, PBM mask planes, a transparent color in a
   24-bitplane file, other bit depths and compressions return `CodecError::Unsupported`.
+  The reader can recover Sliced HAM pictures from Amiga disks. In these
+  images a pixel can select a color or replace one component of the
+  previous color. For example, a sunset can start each line with a
+  different red. A version-zero SHAM table supplies 16 colors per line
+  or per pair of interlaced lines. An unpaired final line in an interlaced
+  picture uses the last full palette. The reader renders six-plane HAM
+  with complete tables to RGB or RGBA. It expands four-bit values by
+  repeating each digit. Other HAM, mixed mappings and cycling alongside
+  SHAM are unsupported. Writing does not preserve these instructions.
   Writing produces a 24-bitplane ILBM, ByteRun1 compressed one plane row at a time, at most
   65535 × 65535 pixels. An image with alpha gets a mask plane (masking 1): alpha of 128 or more
   is opaque, and `AlphaBinarized` is raised when any pixel is not fully opaque. Gray is
