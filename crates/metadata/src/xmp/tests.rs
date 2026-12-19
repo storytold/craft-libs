@@ -21,6 +21,8 @@ fn full() -> Metadata {
         // roundtrip fixture must leave this empty or `roundtrip_all_fields` can't round-trip it.
         regions: Vec::new(),
         focus: None,
+        capture_sequence: None,
+        shutter: None,
         fuji_recipe: None,
         make: Some("Maker & Sons".into()),
         model: Some("X <1>".into()),
