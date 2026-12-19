@@ -22,7 +22,7 @@ use craft_figma_rest::ext::VectorNetwork;
 use kurbo::{Affine, Point, Rect};
 use serde_json::{Map, Value, json};
 
-use crate::kiwi::Kv;
+use crate::kiwi::{Kv, Schema};
 use crate::network;
 
 mod component;
@@ -124,8 +124,26 @@ pub struct Mapped {
 }
 
 /// The REST API file JSON for message `msg` (decoded with its file's schema), named `name`.
+///
+/// The message's schema isn't known here, so it is taken to be a current one: a padding side the
+/// file leaves out is 0. [`to_rest_with_schema`] tells older schemas apart.
 pub fn to_rest<'a>(msg: &'a Kv<'a>, name: &str, options: &Options<'a>) -> Mapped {
+    map(Mapper::new(msg, options), name)
+}
+
+/// [`to_rest`] for a message decoded with `schema`: a file whose schema has no right or bottom
+/// auto-layout padding (`stackPaddingRight`, `stackPaddingBottom`; older files give only
+/// `stackHorizontalPadding` and `stackVerticalPadding`, each for both opposite sides) gets those
+/// sides from the opposite ones, where a schema that has them reads an absent side as 0.
+pub fn to_rest_with_schema<'a>(msg: &'a Kv<'a>, schema: &Schema, name: &str, options: &Options<'a>) -> Mapped {
     let mut m = Mapper::new(msg, options);
+    let stores = |field: &str| schema.find("NodeChange").and_then(|i| schema.defs.get(i)).is_some_and(|d| d.fields.iter().any(|f| f.name == field));
+    m.right_padding_stored = stores("stackPaddingRight");
+    m.bottom_padding_stored = stores("stackPaddingBottom");
+    map(m, name)
+}
+
+fn map<'a>(mut m: Mapper<'a>, name: &str) -> Mapped {
     let _canon = VarCanon::install(&m);
     let doc = m.document();
     // Large values are moved in, never passed through `json!`, which serialises its arguments:
@@ -457,6 +475,10 @@ struct Mapper<'a> {
     /// Region paint elements (paints and gradient stops) read so far: one budget for the whole
     /// file, since layers with region paints don't share their network.
     region_paint_elements: usize,
+    /// Whether the file's schema has `stackPaddingRight` and `stackPaddingBottom`: an absent side
+    /// is 0 then, else it is the opposite side's padding.
+    right_padding_stored: bool,
+    bottom_padding_stored: bool,
 }
 
 impl<'a> Mapper<'a> {
@@ -540,6 +562,8 @@ impl<'a> Mapper<'a> {
             networks: Vec::new(),
             network_ids: HashMap::new(),
             region_paint_elements: 0,
+            right_padding_stored: true,
+            bottom_padding_stored: true,
         }
     }
 

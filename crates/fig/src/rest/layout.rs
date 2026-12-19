@@ -16,8 +16,12 @@ impl<'a> Mapper<'a> {
         let (h, vert) = (v.len("stackHorizontalPadding").unwrap_or(0.0), v.len("stackVerticalPadding").unwrap_or(0.0));
         o.insert("paddingLeft".into(), json!(h));
         o.insert("paddingTop".into(), json!(vert));
-        o.insert("paddingRight".into(), json!(v.len("stackPaddingRight").unwrap_or(h)));
-        o.insert("paddingBottom".into(), json!(v.len("stackPaddingBottom").unwrap_or(vert)));
+        // A side the file leaves out is the field's zero default, not a copy of left or top, when
+        // its schema has the field; an older schema has one value for both opposite sides.
+        let right = v.len("stackPaddingRight").unwrap_or(if self.right_padding_stored { 0.0 } else { h });
+        let bottom = v.len("stackPaddingBottom").unwrap_or(if self.bottom_padding_stored { 0.0 } else { vert });
+        o.insert("paddingRight".into(), json!(right));
+        o.insert("paddingBottom".into(), json!(bottom));
         let main = match v.str("stackPrimaryAlignItems").or_else(|| v.str("stackJustify")) {
             Some("CENTER") => "CENTER",
             Some("MAX") => "MAX",
