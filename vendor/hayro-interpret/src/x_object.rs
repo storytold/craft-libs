@@ -1288,7 +1288,24 @@ fn decode_raster(
     let mut matte_alpha = None;
 
     let mut rgb_moved = false;
-    let image_data = if ctx.bits_per_component == 8
+    let image_data = if ctx.bits_per_component == 1
+        && ctx.color_space.is_device_gray()
+        && obj.transfer_function.is_none()
+        && !obj.has_mask()
+        && (is_default_decode || is_inverted_default_decode)
+        && let Some(rows) = complete_bilevel_rows(&ctx.decoded.data, ctx.width, height)
+    {
+        // Craft patch: complete, unmasked DeviceGray rows already have the two output levels.
+        // Keep one decoded byte per pixel instead of expanding to components and then RGB.
+        Some(ImageData::Luma(LumaData {
+            data: unpack_bilevel_gray(rows, ctx.width, height, is_inverted_default_decode)?,
+            width: ctx.width,
+            height,
+            interpolate: obj.interpolate,
+            one_bit,
+            scale_factors: ctx.scale_factors,
+        }))
+    } else if ctx.bits_per_component == 8
         && !matte_in_source
         && ctx.color_space.supports_u8()
         && obj.transfer_function.is_none()
@@ -1511,6 +1528,33 @@ fn decode_raster(
     }
 
     Some(DecodedRaster { image, alpha })
+}
+
+/// The complete one-bit rows, if present. Short sample streams still take the general decoder's
+/// padding path.
+fn complete_bilevel_rows(data: &[u8], width: u32, height: u32) -> Option<&[u8]> {
+    let width = usize::try_from(width).ok()?;
+    let height = usize::try_from(height).ok()?;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    data.get(..width.div_ceil(8).checked_mul(height)?)
+}
+
+/// Expand complete one-bit gray rows, ignoring each row's padding bits.
+fn unpack_bilevel_gray(rows: &[u8], width: u32, height: u32, inverted: bool) -> Option<Vec<u8>> {
+    let width = usize::try_from(width).ok()?;
+    let height = usize::try_from(height).ok()?;
+    let stride = width.div_ceil(8);
+    let mut gray = Vec::new();
+    gray.try_reserve_exact(width.checked_mul(height)?).ok()?;
+    let invert = u8::from(inverted);
+    for row in rows.chunks_exact(stride) {
+        for col in 0..width {
+            gray.push((((row[col / 8] >> (7 - col % 8)) & 1) ^ invert) * 255);
+        }
+    }
+    Some(gray)
 }
 
 /// Craft patch (flatten): the image's samples in its own space's inks (see
