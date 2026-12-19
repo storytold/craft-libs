@@ -246,6 +246,41 @@ fn a_bound_page_key_runs_its_command_and_an_unbound_one_pages_the_canvas() {
     assert_eq!(page(&mut fixture, Key::PageUp), (Vec::new(), true), "focused: the unbound Page Up scrolls");
 }
 
+const BRING_TO_FRONT: &str = "canvasTrial.bringToFront";
+const SEND_TO_BACK: &str = "canvasTrial.sendToBack";
+
+/// On macOS Cmd+Shift+] and Cmd+Shift+[ run the commands the app binds to them while the canvas has the focus, whether
+/// the press arrives as `}` (the window's key press) or as `]` (a menu's key equivalent).
+#[trial]
+fn cmd_shift_bracket_runs_its_command_while_the_canvas_has_the_focus_on_macos() {
+    let mut fixture = Fixture::new(|ui| {
+        let view = CanvasView::new(ui.available_rect_before_wrap(), Point::new(2000.0, 2000.0), 1.0);
+        Canvas::new("Document").document(Size::new(4000.0, 4000.0)).view(view).show(ui, |_, _| {});
+    });
+    fixture.os(Platform::Mac);
+    let command = |id: &'static str, label: &'static str, chord: &str| {
+        CommandDef::new(id, label, Scope::app()).with_default(Binding::parse(chord).expect("the trial's chord parses"))
+    };
+    let commands = vec![command(BRING_TO_FRONT, "Bring to Front", "Cmd+Shift+]"), command(SEND_TO_BACK, "Send to Back", "Cmd+Shift+[")];
+    let catalog = AppCatalog::new(commands, 1).expect("the catalog is valid");
+    fixture.commands(CommandInput::new().catalog(catalog));
+    fixture.settle();
+    let canvas = fixture.by_role(Role::CANVAS)[0];
+    fixture.click(&canvas);
+    assert!(fixture.focused().is_some(), "the click focuses the canvas");
+    for (key, runs) in [
+        (Key::CloseCurlyBracket, BRING_TO_FRONT),
+        (Key::CloseBracket, BRING_TO_FRONT),
+        (Key::OpenCurlyBracket, SEND_TO_BACK),
+        (Key::OpenBracket, SEND_TO_BACK),
+    ] {
+        frame::take_output(fixture.ctx());
+        fixture.key(key, Modifiers::COMMAND | Modifiers::SHIFT).settle();
+        let fired: Vec<String> = frame::take_output(fixture.ctx()).fired.into_iter().map(|fired| fired.command.id).collect();
+        assert_eq!(fired, [runs], "{key:?}");
+    }
+}
+
 #[trial]
 fn cmd_or_ctrl_with_page_down_on_a_focused_canvas_control_scrolls_the_canvas_sideways() {
     let view = Rc::new(Cell::new(CanvasView::new(egui::Rect::ZERO, Point::new(2000.0, 2000.0), 1.0)));
