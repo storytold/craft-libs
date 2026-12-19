@@ -52,6 +52,7 @@ fn full() -> Metadata {
         copyright_url: Some("https://example.com/licence?a=1&b=2".into()),
         credit: Some("Studio <X> & Co".into()),
         title: Some("Tïtle".into()),
+        headline: Some("Harbour & <Dawn>".into()),
         caption: Some("Line one\nline two".into()),
         alt_text: Some("A tree by the sea".into()),
         extended_description: Some("Long <description>".into()),
@@ -81,6 +82,20 @@ fn roundtrip_all_fields() {
     assert!((g.latitude - 48.858222).abs() < 1e-6 && (g.longitude + 2.2945).abs() < 1e-6, "{g:?}");
     got.gps = m.gps;
     assert_eq!(got, m);
+}
+
+#[test]
+fn headline_reads_first_non_empty_photoshop_value_and_ignores_foreign_namespace() {
+    let repeated = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ps="http://ns.adobe.com/photoshop/1.0/">
+        <rdf:Description ps:Headline="   "/>
+        <rdf:Description><ps:Headline>  Morning Boats  </ps:Headline></rdf:Description>
+    </rdf:RDF>"#;
+    assert_eq!(parse_xmp(repeated).unwrap().metadata.headline.as_deref(), Some("Morning Boats"));
+
+    let foreign = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+        <rdf:Description xmlns:photoshop="https://example.org/vendor/" photoshop:Headline="Impostor"/>
+    </rdf:RDF>"#;
+    assert_eq!(parse_xmp(foreign).unwrap().metadata.headline, None);
 }
 
 #[test]

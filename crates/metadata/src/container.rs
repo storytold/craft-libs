@@ -653,7 +653,54 @@ mod tests {
         assert_eq!(m.title.as_deref(), Some("Sunset"));
         assert_eq!(m.rating, Some(4)); // XMP overrides EXIF rating 3
         assert_eq!(m.keywords, vec!["alpha".to_string(), "beta".to_string()]); // from IPTC
+        assert_eq!(m.headline.as_deref(), Some("A headline"));
         assert_eq!(m.caption.as_deref(), Some("A caption"));
+    }
+
+    #[test]
+    fn jpeg_xmp_headline_update_preserves_iptc_and_reads_updated_xmp() {
+        let iim = crate::iptc::tests::sample_iim();
+        let mut ps = b"Photoshop 3.0\0".to_vec();
+        ps.extend_from_slice(b"8BIM\x04\x04\0\0");
+        ps.extend_from_slice(&(iim.len() as u32).to_be_bytes());
+        ps.extend_from_slice(&iim);
+        let app13 = seg(0xed, &ps);
+
+        let build_jpeg = |xmp_packet: &str| {
+            let mut jpeg = vec![0xff, 0xd8];
+            let mut app1 = XMP_SIG.to_vec();
+            app1.extend_from_slice(xmp_packet.as_bytes());
+            jpeg.extend_from_slice(&seg(0xe1, &app1));
+            jpeg.extend_from_slice(&app13);
+            jpeg.extend_from_slice(&[0xff, 0xda, 0, 2, 1, 2, 3, 0xff, 0xd9]);
+            jpeg
+        };
+
+        let existing_xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmlns:ps="http://ns.adobe.com/photoshop/1.0/"
+    dc:title="Sunset"
+    ps:Headline="Initial XMP headline"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+        let original = build_jpeg(existing_xmp);
+        let original_embedded = jpeg_segments(&original);
+        assert_eq!(original_embedded.iptc.as_deref().map(crate::parse_iptc).and_then(|m| m.headline).as_deref(), Some("A headline"));
+        assert_eq!(crate::extract(&original).headline.as_deref(), Some("Initial XMP headline"));
+
+        let fresh_xmp = crate::write_xmp(&crate::Metadata { headline: Some("Updated XMP headline".into()), ..Default::default() });
+        let rules = crate::MergeRules { owned: &["photoshop:Headline"], ..Default::default() };
+        let merged_xmp = crate::merge_xmp(existing_xmp, &fresh_xmp, rules).unwrap();
+        let updated = build_jpeg(&merged_xmp);
+
+        let updated_embedded = jpeg_segments(&updated);
+        assert_eq!(updated_embedded.iptc, original_embedded.iptc);
+        assert_eq!(updated_embedded.iptc.as_deref().map(crate::parse_iptc).and_then(|m| m.headline).as_deref(), Some("A headline"));
+        let extracted = crate::extract(&updated);
+        assert_eq!(extracted.headline.as_deref(), Some("Updated XMP headline"));
+        assert_eq!(extracted.title.as_deref(), Some("Sunset"));
     }
 
     fn jpeg_with_orientation(exif_orientation: Option<crate::Orientation>, xmp_orientation: &str) -> Vec<u8> {

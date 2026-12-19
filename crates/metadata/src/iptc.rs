@@ -74,7 +74,7 @@ fn parse_created(date: Option<&str>, time: Option<&str>) -> Option<DateTime> {
     DateTime::parse_iso(&iso)
 }
 
-/// Parse an IIM stream into the fields [`Metadata`] carries (title, keywords, artist, credit, copyright, caption,
+/// Parse an IIM stream into the fields [`Metadata`] carries (title, keywords, artist, headline, credit, copyright, caption,
 /// creation date/time).
 pub fn parse_iptc(b: &[u8]) -> Metadata {
     let mut m = Metadata::default();
@@ -110,6 +110,7 @@ pub fn parse_iptc(b: &[u8]) -> Metadata {
                 }
             }
             (2, 80) => m.artist = Some(decode(data, utf8)).filter(|s| !s.is_empty()),
+            (2, 105) => m.headline = Some(decode(data, utf8)).filter(|s| !s.is_empty()),
             (2, 110) => m.credit = Some(decode(data, utf8)).filter(|s| !s.is_empty()),
             (2, 116) => m.copyright = Some(decode(data, utf8)).filter(|s| !s.is_empty()),
             (2, 120) => m.caption = Some(decode(data, utf8)).filter(|s| !s.is_empty()),
@@ -154,6 +155,7 @@ pub(crate) mod tests {
         ds(&mut v, 2, 25, b"beta");
         ds(&mut v, 2, 25, b"alpha");
         ds(&mut v, 2, 80, b"Photographer");
+        ds(&mut v, 2, 105, b"A headline");
         ds(&mut v, 2, 110, b"Agency");
         ds(&mut v, 2, 116, b"CC0");
         ds(&mut v, 2, 120, b"A caption");
@@ -168,10 +170,49 @@ pub(crate) mod tests {
         assert_eq!(m.title.as_deref(), Some("Tïtle"));
         assert_eq!(m.keywords, vec!["alpha".to_string(), "beta".to_string()]);
         assert_eq!(m.artist.as_deref(), Some("Photographer"));
+        assert_eq!(m.headline.as_deref(), Some("A headline"));
         assert_eq!(m.copyright.as_deref(), Some("CC0"));
         assert_eq!(m.credit.as_deref(), Some("Agency"));
         assert_eq!(m.caption.as_deref(), Some("A caption"));
         assert_eq!(m.capture_time.unwrap().to_iso(), "2021-03-04T10:11:12+01:00");
+    }
+
+    #[test]
+    fn headline_decodes_latin1_utf8_extended_and_ignores_malformed_bounds() {
+        let mut plain = Vec::new();
+        ds(&mut plain, 2, 105, b"News headline");
+        assert_eq!(parse_iptc(&plain).headline.as_deref(), Some("News headline"));
+
+        // Latin-1 fallback when 1:90 UTF-8 marker is absent, trimming trailing NUL.
+        let mut latin1 = Vec::new();
+        ds(&mut latin1, 2, 105, b"Caf\xe9 Headline\0");
+        assert_eq!(parse_iptc(&latin1).headline.as_deref(), Some("Café Headline"));
+
+        // Declared UTF-8 via 1:90 replaces invalid sequences rather than Latin-1 decoding.
+        let mut declared_utf8 = Vec::new();
+        ds(&mut declared_utf8, 1, 90, b"\x1b%G");
+        ds(&mut declared_utf8, 2, 105, b"Caf\xff\0");
+        assert_eq!(parse_iptc(&declared_utf8).headline.as_deref(), Some("Caf\u{fffd}"));
+
+        // Extended-length dataset (size bit 15 set, 2-byte length).
+        let mut ext = vec![0x1c, 2, 105, 0x80, 0x02, 0x00, 0x04];
+        ext.extend_from_slice(b"News");
+        assert_eq!(parse_iptc(&ext).headline.as_deref(), Some("News"));
+
+        // Whitespace-only or NUL-only values map to None.
+        let mut blank = Vec::new();
+        ds(&mut blank, 2, 105, b" \t\0");
+        assert_eq!(parse_iptc(&blank).headline, None);
+
+        // Malformed or out-of-bounds length fields degrade safely to None.
+        for hostile in [
+            &[0x1c, 2, 105, 0x80, 0x00][..],
+            &[0x1c, 2, 105, 0x80, 0x05, 0, 0, 0, 0, 1],
+            &[0x1c, 2, 105, 0x80, 0x04, 0xff, 0xff, 0xff, 0xff],
+            &[0x1c, 2, 105, 0x00, 0x10, b'a', b'b'],
+        ] {
+            assert_eq!(parse_iptc(hostile).headline, None);
+        }
     }
 
     fn capture_time(time: Option<&[u8]>) -> Metadata {
