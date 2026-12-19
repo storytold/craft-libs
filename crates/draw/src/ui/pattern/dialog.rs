@@ -94,9 +94,9 @@ impl StackDialog for PatternFillDialog {
         }))
     }
 
-    /// Sets a field as the editor's row does: `pattern` takes one of the swatches, `scale` and `angle` are held to
-    /// their ranges. The bitmap rows (`scale`, `angle`, `link`, `phase`) refuse as inactive in preset mode, and
-    /// `colors` in bitmap mode.
+    /// Sets a field as the editor's row does: `pattern` takes one of the swatches, `scale` is rounded to a whole
+    /// percent, and `scale` and `angle` are held to their ranges. The bitmap rows (`scale`, `angle`, `link`, `phase`)
+    /// refuse as inactive in preset mode, and `colors` in bitmap mode.
     fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
         let rejects = || FieldRefusal::Rejects(&value).message(field);
         let preset = self.current.colors.is_some();
@@ -111,7 +111,8 @@ impl StackDialog for PatternFillDialog {
                 options.pattern = pattern.to_owned();
             }
             "scale" => {
-                options.scale = value.as_f64().ok_or_else(rejects)?.clamp(*PatternFillOptions::SCALE.start(), *PatternFillOptions::SCALE.end())
+                let scale = value.as_f64().ok_or_else(rejects)?.round();
+                options.scale = scale.clamp(*PatternFillOptions::SCALE.start(), *PatternFillOptions::SCALE.end());
             }
             "angle" => options.angle = value.as_f64().ok_or_else(rejects)?.clamp(*ANGLE_RANGE.start(), *ANGLE_RANGE.end()),
             "link" => options.link = value.as_bool().ok_or_else(rejects)?,
