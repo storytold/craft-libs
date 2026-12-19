@@ -22,6 +22,8 @@ const ARROW_DEPTH: f32 = 0.35;
 /// The disclosure triangle's base and depth, as shares of the glyph rect's side.
 const TRIANGLE_BASE: f32 = 0.52;
 const TRIANGLE_DEPTH: f32 = 0.31;
+/// The size of an arrow that stands alone at a header's end ([`DisclosurePart::Arrow`]) beside one at its title.
+const LONE_ARROW_SCALE: f32 = 1.25;
 
 /// Which arrow a [`DisclosureGlyph`] draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, crate::contract::MemoProps)]
@@ -219,6 +221,33 @@ pub struct DisclosureStyle {
     glyph: IconLook,
     /// The side of the square the disclosure measures ([`Disclosure::side`]).
     side: f32,
+    /// How far a lone arrow hangs below the middle of its header.
+    hang: f32,
+}
+
+/// Which arrow a [`Disclosure`] draws. An app sets it for the panels that want it (`with_env`) or once at its root.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum DisclosureLook {
+    /// The filled triangle.
+    #[default]
+    Triangle,
+    /// The fine stroked chevron a dropdown has, down while open.
+    Chevron,
+}
+
+/// What a [`Disclosure`] is of the control it belongs to, for a header that draws its arrow away from its title.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::contract::MemoProps)]
+#[non_exhaustive]
+pub enum DisclosurePart {
+    /// The arrow and the button in one.
+    #[default]
+    Whole,
+    /// The button alone, which shows no arrow.
+    Button,
+    /// The arrow alone: a click on it toggles, and the keyboard and the access tree reach the button instead.
+    Arrow,
 }
 
 /// How a [`Disclosure`] turns between closed and open.
@@ -256,12 +285,15 @@ pub struct Disclosure<'a> {
     /// How the glyph turns between closed and open.
     #[prop]
     turn: DisclosureTurn,
+    /// Whether this is the arrow, the button or both.
+    #[prop]
+    part: DisclosurePart,
 }
 
 impl<'a> Disclosure<'a> {
     /// A disclosure of `open`.
     pub fn new(open: Bind<'a, bool>) -> Self {
-        Disclosure { common: Common::new(), open, node: true, turn: DisclosureTurn::default() }
+        Disclosure { common: Common::new(), open, node: true, turn: DisclosureTurn::default(), part: DisclosurePart::default() }
     }
 
     /// The side of the square a disclosure measures under `control`, for a composite that lays out room for its face
@@ -281,16 +313,24 @@ impl Component for Disclosure<'_> {
 
     fn style(cx: &StyleCx<'_>, _: DisclosureStyleKey) -> DisclosureStyle {
         let side = Self::side(cx.control());
-        let metrics = Metrics::new().min_size(Vec2::splat(side));
-        DisclosureStyle { metrics, focus: cx.focus_look(), glyph: IconLook::new(side, cx.quiet_ink()), side }
+        let mut ink = cx.quiet_ink();
+        if cx.env::<DisclosureLook>() == DisclosureLook::Chevron {
+            // The chevron says less than the title it belongs to
+            let colors = &cx.tokens.color;
+            ink.off.rest = cx.color(craft_theme::dim_ink(colors.text.faint, colors.surface.panel, cx.contrast()));
+        }
+        let metrics = Metrics::new().min_size(Vec2::new(0.0, side));
+        DisclosureStyle { metrics, focus: cx.focus_look(), glyph: IconLook::new(side, ink), side, hang: cx.tokens.stroke.thin / 2.0 }
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        Vec2::splat(cx.style.side)
+        // An arrow alone is as narrow as its chevron, so the chevron stands at the header's very end
+        let width = if self.part == DisclosurePart::Arrow { cx.tokens.size.icon.sm } else { cx.style.side };
+        Vec2::new(width, cx.style.side)
     }
 
     fn sense(&self) -> Sense {
-        Sense::CLICK | Sense::FOCUS
+        if self.part == DisclosurePart::Arrow { Sense::CLICK } else { Sense::CLICK | Sense::FOCUS }
     }
 
     fn bind(&mut self) -> Option<BindMut<'_, bool>> {
@@ -305,15 +345,30 @@ impl Component for Disclosure<'_> {
     }
 
     fn access(&self, access: &mut crate::contract::Access, cx: &Cx<'_, Self>) {
-        if !self.node {
+        if !self.node || self.part == DisclosurePart::Arrow {
             access.role(Role::None);
         }
         access.expanded(cx.value().copied().unwrap_or(false));
     }
 
     fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+        if self.part == DisclosurePart::Button {
+            return;
+        }
+
         let open = cx.anim_bool("open", cx.value().copied().unwrap_or(false), spec::OPEN_RISE);
-        let rect = Rect::from_center_size(cx.rect.center(), Vec2::splat(cx.style.glyph.side));
+        let scale = if self.part == DisclosurePart::Arrow { LONE_ARROW_SCALE } else { 1.0 };
+        // A lone arrow hangs half a hairline low, level with the small letters of the title across the header
+        let low = if self.part == DisclosurePart::Arrow { cx.style.hang } else { 0.0 };
+        let rect = Rect::from_center_size(cx.rect.center() + Vec2::new(0.0, low), Vec2::splat(cx.style.glyph.side * scale));
+        if cx.env.get::<DisclosureLook>() == DisclosureLook::Chevron {
+            let glyph = DisclosureGlyph { open, ..DisclosureGlyph::dropdown_form() };
+            let points = glyph.turned(self.turn).path(rect, cx.env.direction());
+            let ink = cx.resolve(&cx.style.glyph.color);
+            ui.draw().stroke_path(points, StrokeWidth::Thin, ink);
+            return;
+        }
+
         let points = DisclosureGlyph::new(open).turned(self.turn).path(rect, cx.env.direction());
         ui.draw().fill(&PaintShape::Polygon(points), cx.resolve(&cx.style.glyph.color));
     }

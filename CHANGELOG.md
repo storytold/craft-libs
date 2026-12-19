@@ -120,6 +120,16 @@ All crates share the workspace version. See [the versioning policy](docs/version
 - `PageList::select_all(false)` leaves Select All to the app's commands, as `CollectionProps::select_all` does for any
   collection: an app whose Select All selects the art outside the artboard tool sets it from its tool.
 
+### craft-ui: property sheet looks
+
+Opt-in looks for a property sheet. Every default stays as it was.
+
+- `HeaderStrength::{Sheet, Capitals, CapitalsRow, Plain}` and `Section::ruled_header`: a section on a deep band across the
+  panel with its chevron at the end edge, two headings in capitals and a plain one. `BandFill::Deep` paints the band, as
+  far past the rows as `BandReach` says.
+- `DisclosureLook::Chevron` draws a `Disclosure` as a dropdown's arrow. `Disclosure::part` splits it into its button and
+  its arrow, for a header that shows them apart.
+
 ### craft-audio: check a WAV file from its header alone
 
 - `wav_range::probe_header(source)` reads a RIFF/WAVE header without loading sample data: the file header, chunk headers

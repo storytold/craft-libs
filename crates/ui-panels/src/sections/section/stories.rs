@@ -56,6 +56,29 @@ fn section_band(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
     shown.output.into()
 }
 
+/// A property sheet: its page heading in capitals, and a section on a band across the panel with its chevron at the end.
+#[story(Section<'static>, covers = [], drive = Drive::Never)]
+fn section_sheet(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let shown = Section::fixed("Brush").strength(HeaderStrength::Capitals).show(ui, |ui, _| {
+        Section::new("Size").strength(HeaderStrength::Sheet).open(data.bind("open", true)).show(ui, |ui, _| body(ui));
+    });
+    shown.output.into()
+}
+
+/// A settings popup's page: a ruled heading in capitals over a plain group that folds by a chevron.
+#[story(Section<'static>, covers = [], drive = Drive::Never)]
+fn section_settings_page(ui: &mut Ui, data: &mut StoryData) -> StoryOutput {
+    let look = |overrides: &mut crate::runtime::env::Overrides| {
+        overrides.values.set(crate::controls::disclosure::DisclosureLook::Chevron);
+    };
+    let shown = Section::fixed("Display").strength(HeaderStrength::CapitalsRow).ruled_header().show(ui, |ui, _| {
+        with_env(ui, look, |ui| {
+            Section::new("Post effects").strength(HeaderStrength::Plain).open(data.bind("open", true)).show(ui, |ui, _| body(ui));
+        });
+    });
+    shown.output.into()
+}
+
 /// Sub-sections one level under their section: Pattern and Size sit under Parameters, their rules, titles and bodies
 /// a child inset in from its own.
 #[story(Section<'static>, covers = [], drive = Drive::Never)]

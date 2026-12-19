@@ -4,9 +4,9 @@ use super::inherit::{BodyScope, register_instances};
 use super::open::open_now;
 use super::placement::{Placement, measure_layer, overlay_of, shown_placement};
 use super::regions::{
-    LabelColumns, LabelsFound, PartSlots, RegionFrame, RegionSizes, Regions, RuleBands, end_full_height, footer_in_body, footer_in_end,
-    footer_rule_under, gap_of, header_gap_of, header_room_of, keeps_header_room, label_extra_of, least_of, most_of, pad_of, paint_bracket,
-    paint_edge_rule, paint_rules, rect_of, shared_labels, shared_line,
+    LabelColumns, LabelsFound, PartSlots, RegionFrame, RegionSizes, Regions, RuleBands, end_full_height, folded_gap_of, footer_in_body,
+    footer_in_end, footer_rule_under, gap_of, header_gap_of, header_room_of, keeps_header_room, label_extra_of, least_of, most_of, pad_of,
+    paint_bracket, paint_edge_rule, paint_rules, rect_of, shared_labels, shared_line,
 };
 use super::reorder::REORDER_BAND;
 use super::scroll::{
@@ -22,7 +22,9 @@ use crate::contract::cx::{BodyCx, BodyOwner, RegionShare};
 use crate::contract::label::{self, LabelIn};
 use crate::contract::overlay::{Anchor, Place};
 use crate::contract::run::{Measuring, ShapeHooks, ShowAt};
-use crate::contract::{Container, ContainerProps, Cx, DragBand, Gap, Internal, Mount, PartsCx, Resolved, Scroll, SetPosition, Sizing, ValueOf};
+use crate::contract::{
+    BandFill, BandReach, Container, ContainerProps, Cx, DragBand, Gap, Internal, Mount, PartsCx, Resolved, Scroll, SetPosition, Sizing, ValueOf,
+};
 use crate::layout::{self};
 use crate::primitives::SurfaceSlot;
 use crate::runtime::access::scope;
@@ -41,7 +43,7 @@ use craft_behavior::layout_memory::measure_tolerance;
 use craft_behavior::{CancelRule, CursorIcon, EditEvent, KeyRole, Mixed, ReorderKeys, Roving, ScrollPos, ScrollSpan, WheelRoom, WheelTaker};
 use craft_theme::variant::Tone;
 use egui::layers::ShapeIdx;
-use egui::{Context, CornerRadius, Id, Pos2, Rect, Shape, Ui, UiBuilder, Vec2};
+use egui::{Color32, Context, CornerRadius, Id, Pos2, Rect, Shape, Ui, UiBuilder, Vec2};
 use std::any::Any;
 use std::sync::Arc;
 
@@ -1040,6 +1042,7 @@ impl BodyHooks<'_> {
         self.region_gap = gap_of(&env.tokens, Gap::Tight);
         self.end_gap = gap_of(&env.tokens, props.end.map_or(Gap::Tight, |end| end.gap));
         self.header_gap = header_gap_of(props, &env.tokens);
+        self.folded_gap = folded_gap_of(props, &env.tokens);
         // The padding edges are the ones the last extent or measuring run set (`given`, `fixed_height`), which the real
         // run's frame keeps too.
         self.header_room = header_room_of(props, self.pads(props, &env.tokens).y);
@@ -2607,14 +2610,38 @@ impl BodyHooks<'_> {
         if let Some(kind) = props.surface {
             plan.surface_slot.paint(&env.tokens, kind, plan.rect, env.direction);
         }
-        if let Some(fill) = props.header.and_then(|header| header.fill).and_then(|fill| band_color(&env.tokens, fill)) {
+        let band = props.header.and_then(|header| header.fill);
+        if let Some(fill) = band.and_then(|fill| band_color(&env.tokens, fill)) {
             let style = surface_style(&env.tokens, props.surface.unwrap_or(SurfaceKind::Panel));
             let radius = CornerRadius { sw: 0, se: 0, ..style.radius };
-            ui.painter().set(plan.band_slot, Shape::rect_filled(plan.regions.header, radius, fill));
+            if band == Some(BandFill::Deep) {
+                paint_deep_band(ui, env, plan.band_slot, plan.regions.header, fill);
+            } else {
+                ui.painter().set(plan.band_slot, Shape::rect_filled(plan.regions.header, radius, fill));
+            }
         }
         paint_rules(ui, env, &plan.regions);
         paint_edge_rule(ui, props, env, plan.rect);
     }
+}
+
+/// Fills `slot` with a `BandFill::Deep` band behind `header`: as far past it on both sides as the scope's [`BandReach`]
+/// says, between two hairlines. Only the band's own clip widens, over the hairlines too, so the container's content still
+/// ends at its sides.
+fn paint_deep_band(ui: &Ui, env: &Env, slot: ShapeIdx, header: Rect, fill: Color32) {
+    let side = Vec2::new(env.get::<BandReach>().of(&env.tokens), 0.0);
+    // Half a hairline up, where the title's letters stand in the middle of it
+    let band = header.expand2(side).translate(Vec2::new(0.0, -env.tokens.stroke.thin / 2.0));
+    let line = egui::Stroke::new(env.tokens.stroke.thin, crate::style::rgba_color(env.tokens.color.line.divider));
+    let shapes = vec![
+        Shape::rect_filled(band.union(header.expand2(side)), CornerRadius::ZERO, fill),
+        Shape::hline(band.x_range(), band.top(), line),
+        Shape::hline(band.x_range(), band.bottom(), line),
+    ];
+    // `Painter::with_clip_rect` only narrows
+    let mut painter = ui.painter().clone();
+    painter.set_clip_rect(ui.clip_rect().expand2(side + Vec2::new(0.0, line.width)));
+    painter.set(slot, Shape::Vec(shapes));
 }
 
 /// The invisible sizing-pass `Ui` a measuring sweep of container `id` lays its regions out in.
@@ -2683,6 +2710,7 @@ impl BodyHooks<'_> {
         self.region_gap = gap_of(&at.env.tokens, Gap::Tight);
         self.end_gap = gap_of(&at.env.tokens, props.end.map_or(Gap::Tight, |end| end.gap));
         self.header_gap = header_gap_of(&props, &at.env.tokens);
+        self.folded_gap = folded_gap_of(&props, &at.env.tokens);
         let start = layout::flow_start(at.ui.ctx(), at.env);
         self.after_rule = start == Some(true);
         self.rules = RuleBands::of(&props, at.env, crate::runtime::egui::scale::pixels_per_point(at.ui.ctx()), start);

@@ -221,6 +221,18 @@ pub enum TrackPress {
     OnPress,
 }
 
+/// How a slider's round knob is drawn. An app sets it once at its root (`RootEnv::values`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, crate::runtime::env::EnvValue, crate::contract::MemoProps)]
+#[env(style)]
+#[non_exhaustive]
+pub enum KnobLook {
+    /// The theme's knob surface.
+    #[default]
+    Solid,
+    /// A hollow ring: the panel's fill inside an outline in the normal ink.
+    Ring,
+}
+
 /// The shape of a slider's thumb.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -453,7 +465,8 @@ impl Component for Slider<'_> {
             (track::knob(cx, KnobShape::Tab), track::tab_size(cx, key.axis), KnobShape::Tab)
         } else {
             let shape = cx.tokens.shape.knob;
-            (track::knob(cx, shape), track::knob_size(cx, key.axis), shape)
+            let knob = if cx.env::<KnobLook>() == KnobLook::Ring { track::ring(cx) } else { track::knob(cx, shape) };
+            (knob, track::knob_size(cx, key.axis), shape)
         };
         let mut cap = knob.clone();
         cap.off.pressed.fill = cx.color(cx.tokens.color.accent.indicator).egui();
@@ -464,7 +477,7 @@ impl Component for Slider<'_> {
                 .least_width(control.height),
             focus: cx.focus_look(),
             mark_text: track::mark_text(cx),
-            track: cx.track(),
+            track: if cx.env::<KnobLook>() == KnobLook::Ring { track::fine(cx) } else { cx.track() },
             space: MarkSpace::new(cx),
             knob,
             shape,

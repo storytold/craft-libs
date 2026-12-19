@@ -190,6 +190,13 @@ pub(super) fn header_gap_of(props: &ContainerProps, tokens: &UiTokens) -> f32 {
     props.header.and_then(|header| header.gap).map_or(0.0, |gap| gap_of(tokens, gap))
 }
 
+/// The space `props`' stacked header leaves under it while the body is folded away: a row's gap under a
+/// `BandFill::Deep` band, so two folded bands stand clear of each other, and none under any other header.
+pub(super) fn folded_gap_of(props: &ContainerProps, tokens: &UiTokens) -> f32 {
+    let deep = props.header.and_then(|header| header.fill) == Some(BandFill::Deep);
+    if deep { tokens.space.gap.row } else { 0.0 }
+}
+
 impl Gap {
     /// The gap in points, in the tokens `ui` shows with: for a host that decides how many children fit in a row.
     pub fn points(self, ui: &Ui) -> f32 {
@@ -498,12 +505,13 @@ impl<'b> BodyHooks<'b> {
     }
 
     /// The space a stacked header `header_h` high adds under it: the room before its rule and the rule's band, then
-    /// `HeaderRegion::gap` while the body shows, scaled by its presence, less what the header rose into the padding
+    /// `HeaderRegion::gap` while the body shows, scaled by its presence (from `folded_gap_of`), less what the header rose into the padding
     /// above it (`HeaderPlace::rise`), which the body rises by too, and with the room under the row its measured size
     /// leaves out (`HeaderPlace::give`).
     pub(super) fn header_space(&self, header_h: f32) -> f32 {
         let room = &self.header_room;
-        self.rules.under_lead + self.rules.under + if header_h > 0.0 { self.header_gap * self.presence.t - room.rise + room.give } else { 0.0 }
+        let gap = egui::lerp(self.folded_gap..=self.header_gap, self.presence.t);
+        self.rules.under_lead + self.rules.under + if header_h > 0.0 { gap - room.rise + room.give } else { 0.0 }
     }
 
     /// How far a header `header_h` high rises into the padding above it (`HeaderPlace::rise`), and the room under its

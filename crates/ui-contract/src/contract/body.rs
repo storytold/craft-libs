@@ -76,6 +76,8 @@ pub(super) struct BodyHooks<'b> {
     end_gap: f32,
     /// The space between a stacked header and the body (`HeaderRegion::gap`), zero without one.
     header_gap: f32,
+    /// The space under a stacked header while the body is folded away: zero but for a deep band.
+    folded_gap: f32,
     /// Where a ruled stacked header stands against the padding (`HeaderRoom`), nothing for any other.
     header_room: regions::HeaderPlace,
     /// The room a header that gave up part of its room (`HeaderPlace::short`) freed for a body that scrolls, beyond the
@@ -253,6 +255,7 @@ impl<'b> BodyHooks<'b> {
             region_gap: 0.0,
             end_gap: 0.0,
             header_gap: 0.0,
+            folded_gap: 0.0,
             header_room: regions::HeaderPlace::default(),
             header_freed: 0.0,
             header_view_capped: false,
