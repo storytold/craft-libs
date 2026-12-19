@@ -380,7 +380,7 @@ impl Answer<'_> {
 
     /// Answers each target and property pair of a `MULTIPLE` request in `requestor`'s `property`; a pair that is not
     /// answered gets no property. The list is read as `ATOM_PAIR` or `ATOM`, which some requestors use, and written
-    /// back under the type it came in.
+    /// back under the type it came in. A list [`pair_list`] refuses is not answered at all.
     fn write_multiple(&mut self, requestor: u32, property: u32) -> bool {
         let Names { multiple, atom_pair, .. } = *self.names;
         let Some(reply) =
@@ -392,9 +392,7 @@ impl Answer<'_> {
         if list_type != atom_pair && list_type != u32::from(AtomEnum::ATOM) {
             return false;
         }
-        let Some(values) = reply.value32() else { return false };
-        let mut pairs: Vec<u32> = values.collect();
-        pairs.truncate(pairs.len().min(MAX_PAIRS * 2) & !1);
+        let Some(mut pairs) = reply.value32().and_then(|values| pair_list(values, reply.bytes_after)) else { return false };
         for pair in pairs.as_chunks_mut::<2>().0 {
             // Neither a list inside itself nor a pair with no property.
             if pair[0] == multiple || pair[1] == x11rb::NONE || !self.write(requestor, pair[1], pair[0]) {
@@ -403,4 +401,12 @@ impl Answer<'_> {
         }
         self.conn.change_property32(PropMode::REPLACE, requestor, property, list_type, &pairs).map(drop).is_ok()
     }
+}
+
+/// The atoms of a `MULTIPLE` request's list, read `MAX_PAIRS` pairs at most; `bytes_after` is what the property holds
+/// past the read. `None` when the list holds an odd number of atoms or more than `MAX_PAIRS` pairs: the whole request is
+/// refused rather than a part of it answered (ICCCM 2.6.2: the property holds target and property pairs).
+pub(super) fn pair_list(values: impl Iterator<Item = u32>, bytes_after: u32) -> Option<Vec<u32>> {
+    let pairs: Vec<u32> = values.take(MAX_PAIRS * 2 + 1).collect();
+    (bytes_after == 0 && pairs.len() <= MAX_PAIRS * 2 && pairs.len().is_multiple_of(2)).then_some(pairs)
 }

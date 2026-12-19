@@ -22,6 +22,11 @@ struct Rig {
 
 /// The list over `rows(document)`, starting in document 0.
 fn rig(rows: fn(u32) -> Vec<PageListRow>) -> Rig {
+    rig_selecting(rows, true)
+}
+
+/// The list over `rows(document)`, starting in document 0, with Cmd/Ctrl+A picking every row when `select_all` is on.
+fn rig_selecting(rows: fn(u32) -> Vec<PageListRow>, select_all: bool) -> Rig {
     let seen: Seen = Rc::default();
     let document = Rc::new(Cell::new(0_u32));
     let picked = Rc::new(RefCell::new(Selection::single(0_usize)));
@@ -29,7 +34,7 @@ fn rig(rows: fn(u32) -> Vec<PageListRow>) -> Rig {
     let mut fixture = Fixture::new(move |ui| {
         let rows = rows(shown.get());
         let mut picked = choice.borrow_mut();
-        let out = PageList::new("Artboards", &rows, &mut picked, 0).document(shown.get()).show(ui);
+        let out = PageList::new("Artboards", &rows, &mut picked, 0).document(shown.get()).select_all(select_all).show(ui);
         sink.borrow_mut().extend(out.events);
     });
     fixture.room(PANEL);
@@ -86,6 +91,30 @@ fn a_rename_left_open_does_not_carry_over_to_another_document() {
     rig.fixture.idle(2);
     let back = renames(&rig.seen);
     assert!(back.iter().all(|(_, name)| !name.contains('Y')), "a rename back in the first document has nothing typed in the second: {back:?}");
+}
+
+/// Cmd/Ctrl+A with the rows focused picks every row by default. With `select_all` off it is the app's Select All:
+/// the list picks no rows and reports no selection, so the app decides what it selects, and the arrow keys still
+/// move the active row.
+#[trial]
+fn select_all_off_leaves_cmd_a_with_the_app() {
+    let selections = |on: bool| {
+        let mut rig = rig_selecting(two_rows, on);
+        let back = rig.fixture.by_label("Back").expect("the second row shows");
+        rig.fixture.click(&back);
+        rig.fixture.idle(2);
+        rig.seen.borrow_mut().clear();
+        rig.fixture.key(Key::A, Modifiers::COMMAND);
+        rig.fixture.idle(2);
+        let events = std::mem::take(&mut *rig.seen.borrow_mut());
+        rig.fixture.key(Key::ArrowUp, Modifiers::NONE);
+        rig.fixture.idle(2);
+        let after = std::mem::take(&mut *rig.seen.borrow_mut());
+        assert!(after.iter().any(|event| matches!(event, PageListEvent::Go(0))), "CONTROL: the rows have the keys: {after:?}");
+        events.into_iter().filter(|event| matches!(event, PageListEvent::Selection(_))).count()
+    };
+    assert_eq!(selections(true), 1, "CONTROL: by default Cmd/Ctrl+A picks every row");
+    assert_eq!(selections(false), 0, "with select_all off Cmd/Ctrl+A picks no rows");
 }
 
 /// A list scrolled down in one document shows another document's list from its own position, the top.

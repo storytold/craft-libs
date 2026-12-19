@@ -141,6 +141,8 @@ pub struct SwatchStyle {
     channel_bar_height: f32,
     /// How far the channel bar keeps from the well's sides and bottom, and the caption from its top: `space.pad.chip`.
     channel_bar_inset: f32,
+    /// The least a square well leaves at each side of its caption, the width of its outline: `stroke.thin`.
+    caption_clear: f32,
     /// The side of a dot's round well (`size.icon.sm`), centred in its cell; zero for every other swatch.
     dot: f32,
 }
@@ -353,7 +355,8 @@ impl<E> crate::contract::ItemOutput<E> for SwatchOutput {
 /// an inverted well's description says so. `stroke` shows the colour as a ring and `face` replaces the fill with a
 /// host painter; both are drawn on a square or round well. `shape` makes the well round, or a hexagon, a cell of a
 /// honeycomb. `caption` writes a short text at the top of the well and `bar` draws a channel's colour along its
-/// bottom: an export's channel wells.
+/// bottom: an export's channel wells. A lone square well widens to hold a caption wider than it, as at the large text
+/// size.
 #[derive(crate::contract::Component, crate::contract::Props)]
 #[component(
     content_painter,
@@ -723,6 +726,7 @@ impl<T: Value + 'static> Component for Swatch<T> {
             channel_bar_color: key.bar.map(|channel| DataColor::new(crate::style::rgba_color(channel.token(&colors.data)))),
             channel_bar_height: cx.tokens.stroke.heavy,
             channel_bar_inset: cx.tokens.space.pad.chip,
+            caption_clear: cx.tokens.stroke.thin,
             dot: if key.dot { cx.tokens.size.icon.sm } else { 0.0 },
         }
     }
@@ -732,11 +736,19 @@ impl<T: Value + 'static> Component for Swatch<T> {
             return cx.style.bar;
         }
         let side = cx.style.side;
-        // Only a lone square well widens; a round or hexagon well and a dot's cell keep their shape. A well that fills
-        // its width (`Sizing::FillWidth`) measures this size too: the size step widens it where the body around gives
-        // it the width, and a body sizing from its content (a popover's) keeps it at this size.
-        let width = if self.shape == SwatchShape::Square && !self.dot { cx.style.width } else { side };
-        Vec2::new(width, side)
+        // Only a lone square well widens; a round or hexagon well, a table's cell and a dot's cell keep their shape. A
+        // well that fills its width (`Sizing::FillWidth`) measures this size too: the size step widens it where the
+        // body around gives it the width, and a body sizing from its content (a popover's) keeps it at this size.
+        if self.shape != SwatchShape::Square || self.cell || self.dot {
+            return Vec2::splat(side);
+        }
+        // Text grows with the text size and a control height does not, so a long caption widens its well.
+        let caption = self
+            .caption
+            .as_ref()
+            .filter(|caption| !caption.as_str().is_empty())
+            .map_or(0.0, |caption| cx.layout(&TextRun::new(caption.as_str()).role(TypeRole::Caption)).size().x + 2.0 * cx.style.caption_clear);
+        Vec2::new(cx.style.width.max(caption), side)
     }
 
     fn sense(&self) -> Sense {

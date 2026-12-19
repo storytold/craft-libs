@@ -4913,3 +4913,26 @@ fn flowing_rows_follow_the_row_cap_and_sections_keep_one_column() {
     assert!(sectioned[0].width() > 300.0 && sectioned[1].top() > sectioned[0].top(), "one column across the width: {:?}", sectioned[0]);
     assert!(sectioned.iter().all(|rect| rect.left() == sectioned[0].left()), "no row moves to a second column");
 }
+
+/// A heading in a list with a row menu takes no menu button: hovered at the end where a row's button shows, it paints
+/// none and exposes none, as it declares none.
+#[trial]
+fn a_heading_in_a_list_with_a_row_menu_shows_no_menu_button() {
+    const ROWS: [&str; 3] = ["Built-in", "Studio Light", "Studio Dark"];
+    let mut fixture = Fixture::new(|ui| {
+        let keys = [0_usize, 1, 2];
+        let source = keyed(&keys, |key: &usize| *key).with_text(|key| std::borrow::Cow::Borrowed(ROWS[*key]));
+        let list = List::new("Themes").row_menu();
+        list.show_items(ui, &source, &mut |key, _| match key {
+            0 => ListRow::new(ROWS[0]).caption_head(),
+            _ => ListRow::new(ROWS[*key]),
+        });
+    });
+    fixture.room(Vec2::new(300.0, 200.0));
+    fixture.settle();
+    let heading = fixture.by_label(ROWS[0]).expect("the heading shows").rect;
+    let end = heading.right_center() - Vec2::new(12.0, 0.0);
+    fixture.frame(vec![craft_ui::testing::pointer::moved(end)]);
+    assert!(fixture.by_label(&format!("More ({})", ROWS[0])).is_none(), "a hovered heading exposes no menu button");
+    assert_eq!(drawn_at(&fixture.frame_shapes(), end), 0, "a hovered heading paints no menu button");
+}

@@ -325,15 +325,27 @@ pub(crate) fn unnoted<R>(ctx: &Context, f: impl FnOnce() -> R) -> R {
     if !recording(ctx) {
         return f();
     }
-    open_in_pass(ctx);
-    let out = f();
-    OPEN.with(|open| open.set(open.get().saturating_sub(1)));
-    pass_state::with::<Recorder, _>(ctx, |recorder| {
-        if let Some(open) = recorder.open.pop() {
-            recorder.journal.truncate(open.from);
+    /// Takes the records opened since off the stack and their notes out of the journal, by a panic too: a view that
+    /// catches a panic of the content closes its own record.
+    struct Restore<'a> {
+        ctx: &'a Context,
+        open: usize,
+        records: usize,
+        journal: usize,
+    }
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            OPEN.with(|open| open.set(self.open));
+            pass_state::with::<Recorder, _>(self.ctx, |recorder| {
+                recorder.open.truncate(self.records);
+                recorder.journal.truncate(self.journal);
+            });
         }
-    });
-    out
+    }
+    let (records, journal) = pass_state::with::<Recorder, _>(ctx, |recorder| (recorder.open.len(), recorder.journal.len()));
+    let _restore = Restore { ctx, open: OPEN.with(std::cell::Cell::get), records, journal };
+    open_in_pass(ctx);
+    f()
 }
 
 fn push(ctx: &Context, open: Open) {

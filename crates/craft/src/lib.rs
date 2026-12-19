@@ -243,12 +243,16 @@ pub use craft_latex as latex;
 pub use craft_layers as layers;
 #[cfg(feature = "lottie")]
 pub use craft_lottie as lottie;
+#[cfg(feature = "machine")]
+pub use craft_machine as machine;
 #[cfg(feature = "macho")]
 pub use craft_macho as macho;
 #[cfg(feature = "markdown")]
 pub use craft_markdown as markdown;
 #[cfg(feature = "material-graph")]
 pub use craft_material_graph as material_graph;
+#[cfg(feature = "material-source")]
+pub use craft_material_source as material_source;
 #[cfg(feature = "materialx")]
 pub use craft_materialx as materialx;
 #[cfg(feature = "math")]

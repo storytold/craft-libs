@@ -141,6 +141,103 @@ fn a_view_that_read_the_size_first_follows_the_first_measure() {
     assert_eq!(frame(true), vec2(40.0, 12.0), "and keeps the size");
 }
 
+/// The room of the one-pass trial.
+fn growing_room() -> LiveRoom {
+    LiveRoom::new("one-pass trial room")
+}
+
+thread_local! {
+    /// The width of the one-pass trial's content.
+    static WIDTH: Cell<f32> = const { Cell::new(40.0) };
+    /// The room the view of the one-pass trial took in its last run.
+    static TOOK: Cell<Vec2> = const { Cell::new(Vec2::ZERO) };
+    /// The size the reader of the one-pass trial saw in its last run.
+    static READ: Cell<Vec2> = const { Cell::new(Vec2::ZERO) };
+}
+
+/// The one-pass trial's content: a block of the trial's width.
+fn growing_block(ui: &mut Ui) {
+    Block::new(vec2(WIDTH.get(), 12.0)).show(ui);
+}
+
+/// A memoized view that leaves the one-pass trial's room.
+fn leave_growing_room(_: &mut (), ui: &mut Ui) {
+    TOOK.set(growing_room().reserve(ui, growing_block).size());
+}
+
+/// A memoized view that reads the size of the one-pass trial's room.
+fn read_growing_size(_: &mut (), ui: &mut Ui) {
+    READ.set(growing_room().size(ui.ctx()));
+}
+
+/// In a window whose frames have no discard pass, a size the content took after the views ran reaches them in the next
+/// frame: the reader that ran before the first measure and the view that keeps the room each run again then.
+#[trial]
+fn a_window_without_discard_passes_follows_the_content_in_the_next_frame() {
+    let mut frames = Frames::new();
+    frames.ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+    let mut frame = |shown: bool| {
+        frames.frame(vec![], |ui| {
+            in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(200.0, 200.0)), |ui| {
+                MemoView::new("one-pass reader", (), read_growing_size).show(ui);
+                if shown {
+                    MemoView::new("one-pass trial", (), leave_growing_room).show(ui);
+                }
+            });
+            if shown {
+                growing_room().show(ui, growing_block);
+            }
+        });
+    };
+    for _ in 0..6 {
+        frame(false);
+    }
+    assert_eq!(READ.get(), Vec2::ZERO, "no content ran yet");
+    frame(true);
+    frame(true);
+    assert_eq!(READ.get(), vec2(40.0, 12.0), "the reader follows the first measure");
+    for _ in 0..6 {
+        frame(true);
+    }
+    WIDTH.set(70.0);
+    frame(true);
+    frame(true);
+    assert_eq!((TOOK.get(), READ.get()), (vec2(70.0, 12.0), vec2(70.0, 12.0)), "the view and the reader follow the wider content");
+}
+
+/// A memoized view that reads the early-reader trial's room and catches a panic of another room's content.
+fn catch_content_panic(_: &mut (), ui: &mut Ui) {
+    SEEN.set(read_room().size(ui.ctx()));
+    let reserved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        LiveRoom::new("panicking trial room").reserve(ui, |_| -> () { panic!("the content panics") })
+    }));
+    assert!(reserved.is_err(), "the content's panic reaches the view");
+}
+
+/// A view that catches a panic of its room's content keeps its own record: it still runs when a value it read changes.
+#[trial]
+fn a_caught_content_panic_leaves_the_views_record_whole() {
+    let mut frames = Frames::new();
+    let mut frame = |shown: bool| {
+        frames.frame(vec![], |ui| {
+            in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(200.0, 200.0)), |ui| {
+                MemoView::new("panicking trial", (), catch_content_panic).show(ui);
+                if shown {
+                    MemoView::new("early reader trial", (), leave_read_room).show(ui);
+                }
+            });
+            if shown {
+                read_room().show(ui, fixed_block);
+            }
+        });
+        SEEN.get()
+    };
+    for _ in 0..6 {
+        assert_eq!(frame(false), Vec2::ZERO, "no content ran yet");
+    }
+    assert_eq!(frame(true), vec2(40.0, 12.0), "the view runs when the size it read changes");
+}
+
 /// Content that takes the width of its room follows the room as the view around it narrows: it does not keep the width
 /// it took in the wider room.
 #[trial]

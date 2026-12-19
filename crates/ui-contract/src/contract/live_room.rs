@@ -119,7 +119,7 @@ impl LiveRoom {
             memory::put(&ctx, key.with("size"), took);
             // A view that read the size before this measure has none of it: it runs again in the frame's discard pass.
             if memory::take::<()>(&ctx, key.with("read early")).is_some() && took != Vec2::ZERO {
-                crate::runtime::lazy::note_edit(&ctx, BindKey::Kept(key));
+                crate::runtime::lazy::note_late_edit(&ctx, BindKey::Kept(key));
                 sizing::request_discard(&ctx, Rerun::Layout);
                 // The next frame, when this one has no discard pass left.
                 ctx.request_repaint();
@@ -241,7 +241,7 @@ impl LiveRoom {
                 memory::put(&ctx, key.with("first"), first);
             }
             memory::put(&ctx, key.with("size"), took);
-            crate::runtime::lazy::note_edit(&ctx, BindKey::Kept(key));
+            crate::runtime::lazy::note_late_edit(&ctx, BindKey::Kept(key));
             sizing::request_discard(&ctx, Rerun::Layout);
             // The next frame, when this one has no discard pass left.
             ctx.request_repaint();
