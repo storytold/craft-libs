@@ -28,6 +28,9 @@ fn pack() -> Result<(), Box<dyn std::error::Error>> {
         if name == "collation" {
             declarations.push_str("#[cfg(any(test, feature = \"collate\"))]\n");
         }
+        if name == "dates" {
+            declarations.push_str("#[cfg(any(test, feature = \"dates\"))]\n");
+        }
         declarations.push_str(&format!(
             "const {}: (&[u8], usize) = (include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{name}.br\")), {});\n",
             name.to_ascii_uppercase(),

@@ -15,6 +15,7 @@ pub(crate) fn numbers() -> Result<BlobDataProvider, DataError> {
     BlobDataProvider::try_new_from_static_blob(include_bytes!("../data/numbers.postcard"))
 }
 
+#[cfg(feature = "dates")]
 pub(crate) fn dates() -> Result<BlobDataProvider, DataError> {
     #[cfg(target_arch = "wasm32")]
     {

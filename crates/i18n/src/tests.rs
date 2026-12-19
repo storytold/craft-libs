@@ -7,7 +7,7 @@ use unicode_bidi::{BidiClass, bidi_class};
 impl I18n {
     /// The embedded locales parsed so far, by code.
     fn parsed(&self) -> Vec<&str> {
-        let mut codes: Vec<&str> = self.locales.iter().skip(2).filter(|l| l.parsed.get().is_some()).map(|l| l.code.as_str()).collect();
+        let mut codes: Vec<&str> = self.locales.iter().skip(RESERVED).filter(|l| l.parsed.get().is_some()).map(|l| l.code.as_str()).collect();
         codes.sort_unstable();
         codes
     }
@@ -412,7 +412,7 @@ fn standalone_wasm_locale_defaults() {
     let target = craft_testkit::TempDir::new("standalone-locale").unwrap();
     let status = std::process::Command::new(env!("CARGO"))
         .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .args(["build", "--locked", "-p", "craft-i18n", "--no-default-features", "--example", "standalone_locale"])
+        .args(["build", "--locked", "-p", "craft-i18n", "--no-default-features", "--features", "dates,local-time", "--example", "standalone_locale"])
         .args(["--target", "wasm32-unknown-unknown", "--target-dir"])
         .arg(target.path())
         .env("CARGO_PROFILE_DEV_DEBUG", "0")
