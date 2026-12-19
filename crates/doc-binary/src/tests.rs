@@ -1910,6 +1910,37 @@ fn fields_and_hyperlinks() {
     assert_eq!(result, "3");
 }
 
+/// A table of contents as Word saves it (wordcraft#10541): a `TOC` field whose result holds one
+/// entry per paragraph, each with a nested `PAGEREF` field, the first also wrapped in a
+/// `HYPERLINK` field. The codes stay hidden and each entry stays a paragraph of its own.
+#[test]
+fn a_table_of_contents_keeps_its_entries_as_paragraphs() {
+    use craft_wordmodel::para::InlineObject;
+    let text = concat!(
+        "Contents\r",
+        "\u{13} TOC \\o \"1-3\" \\h \\z \\u \u{14}",
+        "\u{13} HYPERLINK \\l \"_Toc1\" \u{14}1 Introduction\t\u{13} PAGEREF _Toc1 \\h \u{14}1\u{15}\u{15}\r",
+        "2 Usage\t\u{13} PAGEREF _Toc2 \\h \u{14}2\u{15}\r",
+        "\u{15}\r",
+        "Body\r",
+    );
+    let doc = read(&text_doc(&[Piece { compressed: false, text: text.into() }], &[], 0)).expect("opens");
+    let plain = doc.plain_text(craft_wordmodel::StoryRef::Body);
+    for code in ["TOC", "PAGEREF", "_Toc", "HYPERLINK"] {
+        assert!(!plain.contains(code), "field code {code:?} shows as text: {plain:?}");
+    }
+    let lines: Vec<&str> = plain.split('\n').collect();
+    let intro = lines.iter().position(|l| *l == "1 Introduction\t1");
+    let usage = lines.iter().position(|l| *l == "2 Usage\t2");
+    assert!(intro.is_some_and(|i| usage.is_some_and(|u| u > i)), "entries are not paragraphs of their own: {lines:?}");
+    // The TOC stays a field around its entries, and the first entry keeps its link.
+    let objects: Vec<&InlineObject> = doc.body.iter().filter_map(|b| b.as_para()).flat_map(|p| p.objects.iter()).collect();
+    assert!(objects.iter().any(|o| matches!(o, InlineObject::FieldStart { instr, .. } if instr.starts_with("TOC"))), "{objects:?}");
+    assert!(objects.iter().any(|o| matches!(o, InlineObject::FieldEnd)), "{objects:?}");
+    let first = doc.body.iter().filter_map(|b| b.as_para()).find(|p| p.text.contains("Introduction")).expect("first entry");
+    assert!(first.runs.iter().any(|r| r.props.link.as_deref() == Some("#_Toc1")), "{:?}", first.runs);
+}
+
 #[test]
 fn hyperlink_target_sublocation_and_quotes() {
     assert_eq!(super::hyperlink_target(r#"HYPERLINK "http://example.com" \l "heading""#), Some("http://example.com#heading".into()));
@@ -3258,6 +3289,7 @@ fn a_long_hyperlink_over_a_long_result_is_one_linked_run() {
         depth: 1,
         instr: format!("HYPERLINK \"http://{target}\""),
         sep: Some(result),
+        hide_from: None,
         anchor: craft_wordmodel::props::CharProps::default(),
     };
     let work = super::Work::new(u64::MAX);
@@ -3277,6 +3309,7 @@ fn hyperlink_target_copies_are_charged_to_the_work_budget() {
         depth: 1,
         instr: format!("HYPERLINK \"{}\"", "u".repeat(100)),
         sep: Some(result),
+        hide_from: None,
         anchor: craft_wordmodel::props::CharProps::default(),
     };
     let mut pb = super::ParaBuild::default();
@@ -3417,7 +3450,7 @@ fn field_results_keep_their_text_and_runs() {
     {
         result.push(c, p);
     }
-    let f = super::FieldBuild { depth: 1, instr: "HYPERLINK \"http://x\"".into(), sep: Some(result), anchor: CharProps::default() };
+    let f = super::FieldBuild { depth: 1, instr: "HYPERLINK \"http://x\"".into(), sep: Some(result), hide_from: None, anchor: CharProps::default() };
     let mut pb = super::ParaBuild::default();
     super::finish_field(&mut pb, f, &super::Work::new(u64::MAX));
     assert_eq!(pb.text, "a\u{e9}\u{20ac}bc");
