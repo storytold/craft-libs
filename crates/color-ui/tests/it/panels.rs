@@ -1989,6 +1989,7 @@ fn a_host_zoom_range_lets_swatches_draw_smaller_than_the_default_floor() {
     };
     let small = TileZoom::bounded(0.25, 5.0, 1.0 / 12.0, 1.0 / 3.0);
     assert!(width(0.25, Some(small)) < width(1.0 / 3.0, Some(small)), "a range that reaches 0.25 draws smaller swatches at 0.25");
+    assert_eq!(width(0.1, Some(small)), width(0.25, Some(small)), "a zoom below the host's floor draws at the floor");
     assert_eq!(width(0.25, None), width(1.0 / 3.0, None), "the default range keeps its floor of a third");
 }
 

@@ -82,9 +82,10 @@ type PayloadAdder<'a> = Box<dyn for<'b> Fn(PresetBrowser<'b, SwatchKey>) -> Pres
 /// - The browser's options [`thumb`](SwatchesPanel::thumb), [`tools`](SwatchesPanel::tools), [`band`](SwatchesPanel::band),
 ///   [`drop_zone`](SwatchesPanel::drop_zone), [`footer`](SwatchesPanel::footer), [`reveal`](SwatchesPanel::reveal),
 ///   [`search`](SwatchesPanel::search), [`row_icons`](SwatchesPanel::row_icons), [`takes_drop`](SwatchesPanel::takes_drop),
-///   [`row_items`](SwatchesPanel::row_items), [`columns`](SwatchesPanel::columns) and
-///   [`thumb_range`](SwatchesPanel::thumb_range) pass through; the events they cause come out in
+///   [`row_items`](SwatchesPanel::row_items) and [`columns`](SwatchesPanel::columns) pass through; the events they cause come out in
 ///   [`SwatchesPanelOutput::events`].
+/// - [`thumb_range`](SwatchesPanel::thumb_range) sets the zoom range the browser keeps the swatch size in; a zoom
+///   change is written to the state's `browser.zoom` and reports no event.
 /// - [`document`](SwatchesPanel::document) keeps the browser's own state (an open rename field, the scroll position)
 ///   per document, so a host that shows one panel for several documents does not carry it from one to another.
 /// - It fills the room it is given, and its browser scrolls the swatches: show it outside a body that scrolls. In a
@@ -323,6 +324,7 @@ impl<'a> SwatchesPanel<'a> {
     /// The zoom range of the swatches, as `PresetBrowser::thumb_range` takes it: the browser clamps the state's zoom
     /// to it each pass, and the footer's slider and buttons stay inside it. The default runs from a third of the card
     /// thumbnail to five times it, so a host whose views use a smaller swatch passes a range that reaches it.
+    /// [`SwatchesState::default`] starts at a third; a host with another starting size sets `browser.zoom` itself.
     pub fn thumb_range(mut self, range: TileZoom) -> Self {
         self.thumb_range = range;
         self
