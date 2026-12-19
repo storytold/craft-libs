@@ -1,6 +1,6 @@
 //! Separable resampling with precomputed filter weights.
 
-use super::{Image, par_rows};
+use super::{Image, ImageRef, par_rows};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Filter {
@@ -119,18 +119,23 @@ impl Pixel for [f32; 4] {
 /// that intermediate would be far larger: widening a tall, narrow strip kept every source row at
 /// the new width, gigabytes from a small source).
 pub fn resize<T: Pixel>(img: &Image<T>, w: usize, h: usize, filter: Filter) -> Image<T> {
+    resize_view(img.as_view(), w, h, filter)
+}
+
+/// Borrowed-input variant of [`resize`].
+pub fn resize_view<T: Pixel>(img: ImageRef<'_, T>, w: usize, h: usize, filter: Filter) -> Image<T> {
     let (w, h) = (w.max(1), h.max(1));
     if img.width == w && img.height == h {
-        return img.clone();
+        return img.into_image();
     }
     if w.saturating_mul(img.height) > img.width.saturating_mul(h).saturating_mul(4) {
-        return horizontal(&vertical(img, h, filter), w, filter);
+        return horizontal(vertical(img, h, filter).as_view(), w, filter);
     }
-    vertical(&horizontal(img, w, filter), h, filter)
+    vertical(horizontal(img, w, filter).as_view(), h, filter)
 }
 
 /// Each row resampled to `w` wide.
-fn horizontal<T: Pixel>(img: &Image<T>, w: usize, filter: Filter) -> Image<T> {
+fn horizontal<T: Pixel>(img: ImageRef<'_, T>, w: usize, filter: Filter) -> Image<T> {
     let wx = weights(img.width, w, filter);
     let mut tmp = Image::<T>::new(w, img.height);
     par_rows(&mut tmp.data, w, |y, row| {
@@ -148,7 +153,7 @@ fn horizontal<T: Pixel>(img: &Image<T>, w: usize, filter: Filter) -> Image<T> {
 }
 
 /// Each column resampled to `h` tall.
-fn vertical<T: Pixel>(img: &Image<T>, h: usize, filter: Filter) -> Image<T> {
+fn vertical<T: Pixel>(img: ImageRef<'_, T>, h: usize, filter: Filter) -> Image<T> {
     let w = img.width;
     let wy = weights(img.height, h, filter);
     let mut out = Image::<T>::new(w, h);
