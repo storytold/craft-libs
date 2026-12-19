@@ -7,8 +7,8 @@ use craft_behavior::nav::NavShape;
 use craft_behavior::{
     CancelReason, EditEvent, GestureId, Metrics, Mixed, NavMove, PartKey, PartRef, PointerButton, PressPhase, Roving, Sense, lead_step,
 };
-use craft_theme::Flags;
 use craft_theme::variant::Tone;
+use craft_theme::{Flags, Opacity, over};
 use craft_ui::contract::{
     Access, Common, Component, Cx, Focus as _, Input, MeasureCx, Name, NoValue, Numeric, Outcome, PaintUi, PartsCx, Pointer as _, Props,
     Remember as _, Role, SetPosition, WordSetCx as _,
@@ -64,6 +64,12 @@ pub struct StepLaneStyle {
     /// A lit step and a bar. The app's two lit shades, `STEP_A_ON` and `STEP_B_ON`, are this accent without and with
     /// `stripe`, so every theme gives them.
     on: StyleColor,
+    /// The inset face uses the same ink on every lit step, with a stroke for the on state.
+    lit: StyleColor,
+    mark: StyleColor,
+    /// The ground of an unlit inset step on alternate beats.
+    alternate: StyleColor,
+    inset_edge: StyleColor,
     /// Laid over the steps of every second beat of a bar.
     stripe: StyleColor,
     /// Laid over the step under the pointer.
@@ -384,6 +390,8 @@ pub enum StepFace {
     /// Lit when on.
     #[default]
     Toggles,
+    /// Inset toggle faces with alternating beat groups and a mark on each lit step. The whole step takes a press.
+    InsetToggles,
     /// Bars filled from the bottom.
     Bars,
     /// Bars filled from the centre line.
@@ -529,9 +537,13 @@ impl Component for StepLane<'_> {
             height: cx.control().height,
             off: cx.color(colors.surface.control),
             on: cx.tone(Tone::Accent),
+            lit: cx.color(colors.accent.solid),
+            mark: cx.color(colors.text.on_accent),
+            alternate: cx.color(over(colors.accent.soft.faded(Opacity::SPAN), colors.surface.control)),
             stripe: cx.color(colors.state.stripe),
             hover: cx.color(colors.state.hover),
             pressed: cx.color(colors.state.pressed),
+            inset_edge: cx.color(colors.line.outline),
             edge: cx.color(colors.line.control_edge),
             centre: cx.color(colors.text.muted),
             radius: UiTokens::corner(tokens.shape.radius.sm),
@@ -623,9 +635,19 @@ impl Component for StepLane<'_> {
             if !rect.intersects(clip) {
                 continue;
             }
-            let face = PaintShape::Rect(rect, style.radius);
             let value = self.shown(n);
-            draw.fill(&face, if value == Some(StepValue::On(true)) { style.on } else { style.off });
+            let inset = self.face == StepFace::InsetToggles && self.bars().is_none();
+            let lit = value == Some(StepValue::On(true));
+            // Only the paint is inset. Sensing, keyboard focus and the accessibility tree keep the full cell.
+            let pad = if inset { rect.shrink2(vec2(0.0, style.gap.min(rect.height() / 4.0))) } else { rect };
+            let face = PaintShape::Rect(pad, style.radius);
+            let fill = match (inset, lit) {
+                (true, true) => style.lit,
+                (true, false) if self.beats.shaded(n) => style.alternate,
+                (false, true) => style.on,
+                _ => style.off,
+            };
+            draw.fill(&face, fill);
             if let (Some(signed), Some(StepValue::Value(value))) = (self.bars(), value) {
                 let y = rect.bottom() - self.share_of(value) * rect.height();
                 let base = if signed { rect.center().y } else { rect.bottom() };
@@ -636,13 +658,18 @@ impl Component for StepLane<'_> {
             if self.bars() == Some(true) {
                 draw.stroke(&PaintShape::Path(vec![rect.left_center(), rect.right_center()]), StrokeWidth::Thin, style.centre);
             }
-            if self.beats.shaded(n) {
+            if !inset && self.beats.shaded(n) {
                 draw.fill(&face, style.stripe);
             }
             if cx.resolved.enabled && cx.part_if_declared(STEP.at(n as u64)).is_some_and(|part| part.hovered) {
                 draw.fill(&face, if pressing { style.pressed } else { style.hover });
             }
-            draw.stroke(&face, StrokeWidth::Thin, style.edge);
+            if inset && lit {
+                let line = pad.shrink2(vec2(style.gap.min(pad.width() / 4.0), 0.0));
+                draw.stroke(&PaintShape::Path(vec![line.left_center(), line.right_center()]), StrokeWidth::Thin, style.mark);
+            } else {
+                draw.stroke(&face, StrokeWidth::Thin, if inset { style.inset_edge } else { style.edge });
+            }
         }
     }
 

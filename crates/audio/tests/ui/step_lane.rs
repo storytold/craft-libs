@@ -121,6 +121,31 @@ fn updates(events: &[EditEvent<StepEdit>]) -> Vec<Vec<(usize, StepValue)>> {
         .collect()
 }
 
+/// Inset toggles leave space between the painted rows while keeping the whole cell available to a sweep.
+#[trial]
+fn an_inset_step_groups_the_beats_and_still_takes_a_press_outside_its_paint() {
+    let mut lane = Lane::new(vec![false; 8], StepFace::InsetToggles);
+    let (first, next_beat) = (lane.rect(0), lane.rect(4));
+    let shapes = lane.fixture.frame_shapes();
+    let face = |target: Rect| {
+        shapes
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Rect(r) if r.fill.a() > 0 && target.contains_rect(r.rect) && r.rect.contains(target.center()) => Some((r.rect, r.fill)),
+                _ => None,
+            })
+            .expect("the inset step face")
+    };
+    let (pad, fill) = face(first);
+    assert_ne!(fill, face(next_beat).1, "the second beat is distinct from the first");
+    assert!(first.top() < pad.top() && first.bottom() > pad.bottom());
+    let at = pos2(first.center().x, (first.top() + pad.top()) / 2.0);
+    lane.fixture.frame(vec![pointer::moved(at)]);
+    lane.fixture.frame(vec![pointer::press(at)]);
+    lane.fixture.frame(vec![pointer::release(at)]);
+    assert!(lane.steps.borrow()[0], "the gap above the paint still belongs to the step");
+}
+
 /// A press that jumps over several steps in one pass reports each step it crossed and changed once, as one gesture; a
 /// pass run again in that frame adds nothing; a step already on is not reported; a secondary sweep switches steps off.
 #[trial]
