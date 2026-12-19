@@ -1530,7 +1530,7 @@ fn run_around_a_folded_piece_measures_the_same_stop_only_once() {
     assert_eq!(ends(&run), (Point::from(pts[0]), stop));
     assert_eq!(run.segment_count(), n);
     let work = work_done() - started;
-    assert_eq!(work, 2 * n, "one nearest-point search for the hover and one for the stop");
+    assert_eq!(work, 2 * n as u64, "one nearest-point search for the hover and one for the stop");
 }
 
 /// Proptest shrank a failure of `pieces_cut_out_of_their_inputs` to this input with linesweeper
