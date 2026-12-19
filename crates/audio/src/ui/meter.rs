@@ -782,6 +782,10 @@ impl Component for MeterBridge<'_> {
             if let Some(peak) = channel.peak {
                 meter = meter.peak(peak);
             }
+            // Each bar is a separate access node and hover target inside the bridge.
+            if let Some(tip) = cx.resolved.tooltip {
+                meter = meter.tooltip(tip.clone());
+            }
             meter.in_well = true;
             if let Some(key) = cx.resolved.automation_key {
                 meter = meter.automation_key(craft_ui::runtime::access::part_key(key, &format!("channel.{name}")));

@@ -656,3 +656,16 @@ fn disabled_video_keeps_the_original_shading() {
     let top = bars[31];
     assert_eq!(bars[0], top.lerp_to_gamma(shadow.get(), 0.28).lerp_to_gamma(top, 1. / 32.));
 }
+
+#[trial]
+fn the_meter_bridge_hint_reaches_each_channel() {
+    let mut fixture = Fixture::new(|ui| {
+        bridge(2).tooltip("Output level in dB").show_at(ui, Rect::from_min_size(pos2(20.0, 20.0), vec2(220.0, 400.0)));
+    });
+    fixture.room(vec2(300.0, 450.0)).settle();
+    let tree = fixture.tree();
+    for key in ["meters.channel.L", "meters.channel.R"] {
+        let node = tree.find_key(key).first().copied().expect("channel meter");
+        assert!(tree.hinted(node), "{key} should have the bridge hint");
+    }
+}
