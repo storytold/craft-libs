@@ -151,6 +151,24 @@ impl SelectMaskCanvas {
     }
 }
 
+/// The brush stroke through `points` (screen points) at `radius`: a disc at each point and a band of the disc's width
+/// along each segment between them, the area a disc swept along the path covers, as the stroke the edit paints
+/// does (#26233: discs alone left gaps where the pointer moved fast).
+fn trail_shapes(points: &[Pos2], radius: f32) -> Vec<PaintShape> {
+    let discs = points.iter().map(|at| PaintShape::Circle(*at, radius));
+    let bands = points.windows(2).filter_map(|pair| {
+        let (a, b) = (*pair.first()?, *pair.get(1)?);
+        let along = b - a;
+        let length = along.length();
+        if !(length > 0.0 && length.is_finite()) {
+            return None;
+        }
+        let side = egui::vec2(-along.y, along.x) * (radius / length);
+        Some(PaintShape::Polygon(vec![a + side, b + side, b - side, a - side]))
+    });
+    discs.chain(bands).collect()
+}
+
 /// An edit or a Refine Edge Brush stroke, built from a gesture.
 #[derive(Clone, Debug)]
 enum Built {
@@ -514,8 +532,8 @@ impl CanvasTool for SelectMaskCanvasTool<'_> {
         let screen = |points: &[Point]| points.iter().map(|p| view.to_screen(*p)).collect::<Vec<Pos2>>();
         let stroke = |tool: SelectMaskTool, points: &[Point]| {
             let radius = (self.options.sizes.get(tool) / 2.0 * view.zoom) as f32;
-            for at in screen(points) {
-                draw.fill(&PaintShape::Circle(at, radius), ink);
+            for shape in trail_shapes(&screen(points), radius) {
+                draw.fill(&shape, ink);
             }
         };
         // The released stroke stays until the preview shows it.
@@ -557,6 +575,55 @@ impl CanvasTool for SelectMaskCanvasTool<'_> {
             SelectMaskTool::PolygonalLasso => ToolPath::Command("the Select Area... command"),
             SelectMaskTool::Hand => ToolPath::Command("the scroll keys and the scroll bars"),
             SelectMaskTool::Zoom => ToolPath::Command("the Zoom In, Zoom Out and Fit commands"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether `at` lies in `shape` (a disc, or a convex polygon in either winding).
+    fn covers(shape: &PaintShape, at: Pos2) -> bool {
+        match shape {
+            PaintShape::Circle(c, r) => (at - *c).length() <= *r,
+            PaintShape::Polygon(corners) => {
+                let sides: Vec<f32> = corners
+                    .iter()
+                    .zip(corners.iter().cycle().skip(1))
+                    .map(|(p, q)| {
+                        let (e, v) = (*q - *p, at - *p);
+                        e.x * v.y - e.y * v.x
+                    })
+                    .collect();
+                sides.iter().all(|s| *s >= -1e-3) || sides.iter().all(|s| *s <= 1e-3)
+            }
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn a_fast_stroke_leaves_no_gap_between_distant_samples() {
+        // Two pointer samples far apart, as a quick drag gives: every point along the line between them is painted.
+        let (a, b, radius) = (Pos2::new(10.0, 20.0), Pos2::new(250.0, 140.0), 6.0);
+        let shapes = trail_shapes(&[a, b], radius);
+        for i in 0..=100 {
+            let at = a + (b - a) * (i as f32 / 100.0);
+            assert!(shapes.iter().any(|s| covers(s, at)), "unpainted gap at {at:?}");
+        }
+        // The band is no wider than the brush: a point beyond the radius beside the line stays clear.
+        let normal = egui::vec2(-(b - a).y, (b - a).x).normalized();
+        let beside = a + (b - a) * 0.5 + normal * (radius * 1.5);
+        assert!(!shapes.iter().any(|s| covers(s, beside)), "painted beyond the brush");
+    }
+
+    #[test]
+    fn repeated_and_single_samples_paint_a_disc() {
+        let at = Pos2::new(5.0, 5.0);
+        for points in [vec![at], vec![at, at]] {
+            let shapes = trail_shapes(&points, 3.0);
+            assert!(shapes.iter().any(|s| covers(s, at)));
+            assert!(shapes.iter().all(|s| matches!(s, PaintShape::Circle(..))), "no band for a zero-length segment");
         }
     }
 }
