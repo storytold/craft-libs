@@ -47,6 +47,8 @@ block (CRW), the capture time. A metadata reader reads the rest from the same by
 ## Formats
 
 One module and one Cargo feature per maker or container family. All are on by default.
+The `headerless` feature decodes [verified CHDK sensor layouts](docs/headerless.md).
+A size match alone never identifies a dump.
 
 | Feature | Format | Status |
 |---|---|---|

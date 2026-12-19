@@ -186,5 +186,6 @@ fn format_label(format: RawFormat) -> &'static str {
         RawFormat::Erf => "erf",
         RawFormat::Mef => "mef",
         RawFormat::OtherTiff => "other_tiff",
+        RawFormat::Headerless => "headerless",
     }
 }
