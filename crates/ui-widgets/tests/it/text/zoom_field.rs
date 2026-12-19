@@ -440,6 +440,19 @@ fn rail_width_zoom_shows_its_whole_value() {
     }
 }
 
+#[trial]
+fn a_positive_tiny_zoom_is_visible_in_the_fractional_zoom_field() {
+    let mut fixture = Fixture::new(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(140.0, 30.0), egui::Sense::hover());
+        let canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+        let view = CanvasView::new(canvas, Point::new(1000.0, 750.0), 0.000004);
+        ZoomField::new(ZOOM, Some(view), Size::new(1e9, 1e9)).show_at(ui, rect);
+    });
+    fixture.settle();
+    let text = fixture.texts().iter().find(|run| run.text == "0.0004" || run.text == "0,0004").expect("positive zoom must be displayed");
+    assert!(!text.elided && text.clip.contains_rect(text.rect), "{text:?}");
+}
+
 /// A zoom field follows the env's zoom precision as the print preview's row does: whole under `Whole`, with its
 /// fraction under the default.
 #[trial]
