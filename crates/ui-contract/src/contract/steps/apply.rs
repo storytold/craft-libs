@@ -73,7 +73,7 @@ struct BindingState<'a, V> {
     shown: &'a mut Option<Arc<V>>,
     mixed: &'a mut bool,
     validity: &'a mut Validity<V>,
-    refused_set: &'a mut bool,
+    refused_set: &'a mut Option<Mixed<V>>,
     shown_before_edits: &'a mut Option<(Option<Arc<V>>, bool)>,
 }
 
@@ -97,12 +97,14 @@ fn apply_binding<V: Value>(
     // its gesture proposed a value.
     let mut begun = None;
     // The check's refusal of a `Set` of this apply that no later `Set` or `Commit` replaced: the component shows
-    // `effective` again, and the refusal is its validity for the pass, so the app learns of it. A proposal and a cancel
-    // replace no refused `Set`; `refused_set` carries the refusal to the pass's other apply.
+    // `effective` again, and the refusal is its validity for the pass, so the app learns of it. A proposal, a cancel and
+    // a commit that changes nothing replace no refused `Set`; `refused_set` carries the refusal to the pass's other apply.
     let mut refusal = None;
+    // The value the last `Set`, `Commit` or `Cancel` of this apply left, whatever was proposed since.
+    let mut settled = None;
     let mut at = from;
     while at < state.events.len() {
-        let held_commit = rebase(&mut state.events[at], effective.as_ref(), &mut begun);
+        rebase(&mut state.events[at], effective.as_ref(), &mut begun);
         match bind.checked(&mut state.events[at]) {
             Checked::Keep => {}
             Checked::Cancel => {
@@ -117,8 +119,7 @@ fn apply_binding<V: Value>(
                 if let EditEvent::Set { before, .. } = state.events.remove(at) {
                     dropped_set = true;
                     refusal = Some(validity);
-                    *state.refused_set = true;
-                    effective.get_or_insert(before);
+                    *state.refused_set = Some(effective.get_or_insert(before).clone());
                 }
                 *state.applied = state.events.len();
                 continue;
@@ -148,11 +149,9 @@ fn apply_binding<V: Value>(
         if let Some(value) = event.landed() {
             landing = Some(value.clone());
             effective = Some(Mixed::Same(value.clone()));
-            // A commit with no proposal holds the value the gesture began with and leaves the refusal standing.
-            let unchanged_commit = held_commit && matches!(event, EditEvent::Commit { before: Mixed::Same(before), .. } if before == value);
-            if matches!(event, EditEvent::Set { .. } | EditEvent::Commit { .. }) && !unchanged_commit {
+            if replaces_refusal(event, state.refused_set.as_ref(), settled.as_ref()) {
                 refusal = None;
-                *state.refused_set = false;
+                *state.refused_set = None;
             }
         } else if let EditEvent::Cancel { before: Some(Mixed::Mixed), .. } = event {
             // A cancel back to a mixed value, which `rebase` may have set, or to an empty kept value.
@@ -160,6 +159,7 @@ fn apply_binding<V: Value>(
             *state.shown = None;
             *state.mixed = !bind.is_kept();
         }
+        settle(event, effective.as_ref(), state.refused_set, &mut settled);
         at += 1;
     }
     // The given value of the pass a gesture began in, for step 4's host-change comparison next pass.
@@ -214,6 +214,9 @@ fn apply_binding<V: Value>(
         }
         *state.shown = Some(Arc::new(value));
         *state.mixed = false;
+    } else if bind.is_kept() && matches!(effective, Some(Mixed::Mixed)) {
+        // The edits leave the kept value empty, and its slot may still hold a proposal an earlier pass stored.
+        written |= bind.clear_kept(&mut *core.memory, core.id);
     }
     if let (Some(refusal), Some(before)) = (refusal, effective) {
         // A kept value is never mixed: a `Mixed` before is a kept binding that held nothing yet.
@@ -222,7 +225,7 @@ fn apply_binding<V: Value>(
             Mixed::Mixed => (None, !bind.is_kept()),
         };
         *state.validity = refusal;
-    } else if !*state.refused_set
+    } else if state.refused_set.is_none()
         && let Some(value) = state.shown.as_deref()
     {
         *state.validity = bind.validity(value);
@@ -236,10 +239,36 @@ fn apply_binding<V: Value>(
     ValueEdit { key, given, written, shown }
 }
 
+/// Whether the landed `event` replaces the refusal of a `Set` that left `refused_over` shown: an accepted `Set` does, and
+/// a `Commit` does unless its gesture began and ended at `refused_over` and the last edit that settled in the apply, if
+/// any, left that value too.
+fn replaces_refusal<V: Value>(event: &EditEvent<V>, refused_over: Option<&Mixed<V>>, settled: Option<&Mixed<V>>) -> bool {
+    match event {
+        EditEvent::Set { .. } => true,
+        EditEvent::Commit { before, after, .. } => {
+            let ended_at_start = matches!(before, Mixed::Same(before) if before == after);
+            !ended_at_start || refused_over != Some(before) || settled.is_some_and(|settled| settled != before)
+        }
+        _ => false,
+    }
+}
+
+/// Notes in `settled` the value a `Set`, `Commit` or `Cancel` left. A cancel leaves a refusal standing over the value it
+/// restored.
+fn settle<V: Value>(event: &EditEvent<V>, effective: Option<&Mixed<V>>, refused_over: &mut Option<Mixed<V>>, settled: &mut Option<Mixed<V>>) {
+    if matches!(event, EditEvent::Begin { .. } | EditEvent::Update { .. } | EditEvent::Cancel { before: None, .. }) {
+        return;
+    }
+    *settled = effective.cloned();
+    if let (EditEvent::Cancel { before: Some(before), .. }, Some(refused_over)) = (event, refused_over) {
+        refused_over.clone_from(before);
+    }
+}
+
 /// Starts a `Set` or `Begin` from `effective`, the value the earlier events of the apply left. Tracks the rebased
-/// `Begin` and any proposal in `begun`, so its `Commit` or `Cancel` starts from the same value. Returns whether a
-/// commit with no proposal was rebased to hold the value the gesture began with.
-fn rebase<V: Value>(event: &mut EditEvent<V>, effective: Option<&Mixed<V>>, begun: &mut Option<(GestureId, Mixed<V>, bool)>) -> bool {
+/// `Begin` and any proposal in `begun`, so its `Commit` or `Cancel` starts from the same value, and a commit with no
+/// proposal holds it.
+fn rebase<V: Value>(event: &mut EditEvent<V>, effective: Option<&Mixed<V>>, begun: &mut Option<(GestureId, Mixed<V>, bool)>) {
     match event {
         EditEvent::Set { before, .. } => {
             if let Some(effective) = effective {
@@ -266,10 +295,7 @@ fn rebase<V: Value>(event: &mut EditEvent<V>, effective: Option<&Mixed<V>>, begu
                 before.clone_from(began);
                 if !*proposed {
                     match began {
-                        Mixed::Same(value) => {
-                            after.clone_from(value);
-                            return true;
-                        }
+                        Mixed::Same(value) => after.clone_from(value),
                         Mixed::Mixed => *event = EditEvent::cancel(*id, CancelReason::Dismissed, Some(Mixed::Mixed)),
                     }
                 }
@@ -284,7 +310,6 @@ fn rebase<V: Value>(event: &mut EditEvent<V>, effective: Option<&Mixed<V>>, begu
         }
         _ => {}
     }
-    false
 }
 
 /// The rerun an edit asks for, so every value shown is current in the frame it changes: a written value another

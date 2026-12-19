@@ -12,7 +12,7 @@ use crate::runtime::focus::{self};
 use crate::runtime::keys::Intents;
 use crate::runtime::memory::{MemoryStage, StageAccess, sealed};
 use crate::style::{Ink, StateSet};
-use craft_behavior::{Cursor, CursorPriority, EditEvent, Flow, PartKey, PartRef, PressCancel, PressState, Sense};
+use craft_behavior::{Cursor, CursorPriority, EditEvent, Flow, Mixed, PartKey, PartRef, PressCancel, PressState, Sense};
 use craft_keymap::Chord;
 use egui::{Context, Id, Rect, Response};
 use std::any::Any;
@@ -515,8 +515,9 @@ pub struct Cx<'a, C: Component> {
     pub(crate) applied: usize,
     /// The binding's check of the shown value or the refusal of a one-shot change.
     pub(crate) validity: Validity<ValueOf<C>>,
-    /// A `Set` was refused this pass and no later `Set` or `Commit` landed.
-    pub(crate) refused_set: bool,
+    /// The value the last refused `Set` of this pass left shown; none once a later `Set`, or a `Commit` that changed the
+    /// value, landed.
+    pub(crate) refused_set: Option<Mixed<ValueOf<C>>>,
     /// The shown value and mixed flag before the first edit queued since the last apply step.
     pub(crate) shown_before_edits: Option<(Option<Arc<ValueOf<C>>>, bool)>,
 }

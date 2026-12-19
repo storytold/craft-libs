@@ -2,11 +2,13 @@
 //! in the same pass.
 
 use craft_behavior::{CancelReason, EditEvent, Mixed, Proposal};
+use craft_host::{AppInfo, Host};
 use craft_ui::contract::{
     Bind, BindMut, Common, Component, Container, ContainerProps, Cx, Edit, EditResponse, PaintUi, Props as _, Role, Show as _, ShowContainer as _,
     Validity,
 };
 use craft_ui::runtime::env::Message;
+use craft_ui::runtime::memory::SaveKey;
 use craft_ui::style::StyleCx;
 use craft_ui::testing::{Frames, trial};
 use craft_ui_test_kit::contract::PlainStyle;
@@ -157,6 +159,68 @@ fn a_commit_without_a_proposal_after_a_refused_set_holds_the_original_value() {
     assert!(matches!(committed.out.validity, Validity::Refuse(_)), "the response keeps the set's refusal");
     assert!(!committed.out.events.iter().any(|event| matches!(event, EditEvent::Cancel { reason: CancelReason::Refused, .. })));
     assert_eq!(sets(&committed), vec![(Mixed::Same(1), 1)], "the response reports the unchanged commit");
+}
+
+/// A gesture begun before a refused `set`, in the same pass or an earlier one, and committed without a proposal holds the
+/// original value and keeps the refusal.
+#[trial]
+fn a_commit_without_a_proposal_of_a_gesture_begun_before_a_refused_set_keeps_the_refusal() {
+    let mut frames = Frames::new();
+    let mut value = 1u8;
+    let same_pass = bound_pass(&mut frames, &mut value, &[Op::Begin, Op::Set(REFUSED), Op::Commit]);
+    assert_eq!(value, 1, "the binding keeps its value");
+    assert_eq!(same_pass.painted, Some(Some(1)), "paint shows the held value");
+    assert!(matches!(same_pass.out.validity, Validity::Refuse(_)), "the unchanged commit keeps the set's refusal");
+    let mut frames = Frames::new();
+    bound_pass(&mut frames, &mut value, &[Op::Begin]);
+    let later_pass = bound_pass(&mut frames, &mut value, &[Op::Set(REFUSED), Op::Commit]);
+    assert_eq!(value, 1, "the binding keeps its value");
+    assert_eq!(later_pass.painted, Some(Some(1)), "paint shows the held value");
+    assert!(matches!(later_pass.out.validity, Validity::Refuse(_)), "the unchanged commit keeps the set's refusal");
+}
+
+/// After a refused `set` inside a gesture that is then canceled, a second gesture committed without a proposal changes
+/// nothing from the value the cancel restored, so the refusal stays.
+#[trial]
+fn an_unchanged_commit_after_a_cancel_keeps_the_refusal() {
+    let mut frames = Frames::new();
+    let mut value = 1u8;
+    let ops = [Op::Propose(2), Op::Set(REFUSED), Op::Cancel, Op::Begin, Op::Commit];
+    let committed = bound_pass(&mut frames, &mut value, &ops);
+    assert_eq!(value, 1, "the binding holds the restored value");
+    assert_eq!(committed.painted, Some(Some(1)), "paint shows the restored value");
+    assert!(matches!(committed.out.validity, Validity::Refuse(_)), "the unchanged commit keeps the set's refusal");
+}
+
+/// A commit without a proposal that lands the gesture's start over a value a `set` of the same pass changed replaces
+/// the refusal of a later refused `set`.
+#[trial]
+fn a_commit_that_changes_the_value_after_a_refused_set_clears_the_refusal() {
+    let mut frames = Frames::new();
+    let mut value = 1u8;
+    let committed = bound_pass(&mut frames, &mut value, &[Op::Begin, Op::Set(3), Op::Set(REFUSED), Op::Commit]);
+    assert_eq!(value, 1, "the commit lands the gesture's start");
+    assert_eq!(committed.painted, Some(Some(1)), "paint shows the committed value");
+    assert!(matches!(committed.out.validity, Validity::Ok), "the commit changed the value, so its check replaces the refusal");
+}
+
+/// A gesture that proposes and commits its start over a value an earlier `set` of the pass changed replaces the refusal of
+/// a later refused `set`, whether the proposal comes before or after it.
+#[trial]
+fn a_proposal_back_to_the_start_that_commits_over_a_changed_value_clears_the_refusal() {
+    for ops in [
+        &[Op::Begin, Op::Set(3), Op::Set(REFUSED), Op::Propose(1), Op::Commit][..],
+        &[Op::Begin, Op::Set(3), Op::Propose(1), Op::Set(REFUSED), Op::Commit],
+    ] {
+        let mut value = 1u8;
+        let bound = bound_pass(&mut Frames::new(), &mut value, ops);
+        assert_eq!(value, 1, "the commit lands the gesture's start");
+        let given = pass(&mut Frames::new(), || Bind::given(1u8), ops);
+        for committed in [bound, given] {
+            assert_eq!(committed.painted, Some(Some(1)), "paint shows the committed value");
+            assert!(matches!(committed.out.validity, Validity::Ok), "the commit changed the value, so its check replaces the refusal");
+        }
+    }
 }
 
 /// A gesture that proposes the same refused value as the preceding `set` is refused too.
@@ -365,6 +429,69 @@ fn a_refused_edit_leaves_an_empty_kept_value_empty() {
         let refused = pass(&mut frames, Bind::kept, ops);
         assert_eq!(refused.painted, Some(None), "paint shows no value");
         assert_eq!(refused.out.shown, None, "the response reports no value rather than a mixed one");
+    }
+}
+
+const SAVED: SaveKey = SaveKey::new("craft_tests.refused_set_saved");
+
+/// On a kept or saved value with nothing stored, a gesture whose proposals earlier frames stored and that is canceled, or
+/// whose commit the check refuses, empties the slot: later frames show no value, in session memory, the saved tier and
+/// the host's settings.
+#[trial]
+fn a_gesture_canceled_back_to_an_empty_kept_value_leaves_nothing_stored() {
+    for bind in [Bind::kept as fn() -> Bind<'static, u8>, || Bind::kept().saved(SAVED)] {
+        for (proposed, end) in [(5, Op::Cancel), (REFUSED, Op::Commit)] {
+            let host = Arc::new(Host::builder(AppInfo { id: "trial", name: "Trial", version: "0" }).build());
+            let mut frames = Frames::new();
+            frames.host(host.clone());
+            pass(&mut frames, bind, &[Op::Propose(proposed)]);
+            let running = pass(&mut frames, bind, &[]);
+            assert_eq!(running.painted, Some(Some(proposed)), "the proposal shows while the gesture runs");
+            let ended = pass(&mut frames, bind, &[end]);
+            assert_eq!(ended.painted, Some(None), "the pass that ends the gesture shows no value");
+            let next = pass(&mut frames, bind, &[]);
+            assert_eq!(next.painted, Some(None), "the next pass reads no stored value");
+            assert_eq!(next.out.shown, None, "the response reports no value");
+            let mut restarted = Frames::new();
+            restarted.host(host);
+            assert_eq!(pass(&mut restarted, bind, &[]).painted, Some(None), "a new context over the same host reads no value");
+        }
+    }
+}
+
+/// Another component that reads the saved value earlier in the pass shows it empty in the frame a cancel empties it. Edits
+/// after the cancel that land the stored value again change nothing, so they ask for no rerun.
+#[trial]
+fn a_cancel_that_empties_a_saved_value_reruns_its_readers_only_when_it_stays_empty() {
+    let emptied = (&[Op::Cancel][..], None, true);
+    let restored = (&[Op::Cancel, Op::Set(REFUSED), Op::Set(5)][..], Some(5), false);
+    for (ops, read, reruns) in [emptied, restored] {
+        let mut frames = Frames::new();
+        let mut last = None;
+        let mut discarded = false;
+        for ops in [&[Op::Propose(5)][..], ops] {
+            discarded = false;
+            // A rerun pass queues no second edit.
+            let mut ops = Some(ops);
+            frames.frame(vec![], |ui| {
+                let (painted, began) = (Cell::new(None), Cell::new(None));
+                let setter = |ops| Setter {
+                    common: Common::new(),
+                    value: Bind::kept().saved(SAVED).check(refuse_high),
+                    ops,
+                    painted: &painted,
+                    began: &began,
+                };
+                setter(&[]).id_salt("reader").show(ui);
+                last = painted.take();
+                setter(ops.take().unwrap_or(&[])).id_salt("setter").show(ui);
+                discarded |= ui
+                    .ctx()
+                    .output(|output| output.request_discard_reasons.iter().any(|cause| &*cause.reason == "craft_ui: an edit changed the value"));
+            });
+        }
+        assert_eq!(last, Some(read), "the reader shows the value the edits left");
+        assert_eq!(discarded, reruns, "only a changed stored value reruns the pass");
     }
 }
 

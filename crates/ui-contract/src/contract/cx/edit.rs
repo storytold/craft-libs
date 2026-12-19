@@ -76,8 +76,8 @@ pub trait Edit {
     fn value(&self) -> Option<&Self::Value>;
 
     /// What the binding's check says about the shown value. From the apply step on, a refused `Set` supplies the
-    /// validity for the pass until a later accepted `Set` or `Commit` lands. A later proposal can change the shown
-    /// value while the refusal stays.
+    /// validity for the pass until a later accepted `Set` or `Commit` lands. A `Commit` that changes nothing leaves the
+    /// refusal, and a later proposal can change the shown value while the refusal stays.
     fn validity(&self) -> Validity<Self::Value>;
 
     /// Where this pass's gesture stands.
@@ -103,7 +103,8 @@ pub trait Edit {
     /// A one-shot change outside a gesture. It does nothing on a read-only or disabled component. Otherwise,
     /// [`value`](Self::value) shows `v` at once. If the binding's check refuses the `Set`, the apply step restores the
     /// prior value. [`validity`](Self::validity) reports the refusal for the pass until a later accepted `Set` or
-    /// `Commit` lands. A later proposal can change the shown value while the refusal stays.
+    /// `Commit` lands. A `Commit` that changes nothing leaves the refusal, and a later proposal can change the shown
+    /// value while the refusal stays.
     fn set(&mut self, v: Self::Value);
 
     /// Opens a gesture.

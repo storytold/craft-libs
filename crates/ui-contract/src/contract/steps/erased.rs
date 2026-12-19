@@ -5,7 +5,7 @@
 use super::apply::ValueEdit;
 use crate::contract::cx::{CxCore, ValueCx, gesture_key};
 use crate::contract::{BindMut, Component, Cx, Scrub, Validity, ValueOf};
-use craft_behavior::{CancelReason, Gesture, GesturePhase, PartRef, PressState, Value, ValueDrag};
+use craft_behavior::{CancelReason, Gesture, GesturePhase, Mixed, PartRef, PressState, Value, ValueDrag};
 
 /// What a component lends the value steps of its value type: its binding and its scrub.
 pub(crate) trait Bound<V> {
@@ -79,7 +79,7 @@ pub(crate) struct StepsOf<'r, 'a, V> {
     pub(crate) vals: ValueCx<'r, 'a, V>,
     pub(crate) applied: &'r mut usize,
     pub(crate) validity: &'r mut Validity<V>,
-    pub(crate) refused_set: &'r mut bool,
+    pub(crate) refused_set: &'r mut Option<Mixed<V>>,
     pub(crate) comp: &'r mut dyn Bound<V>,
     scrub: Option<Scrub<V>>,
 }

@@ -99,11 +99,13 @@ struct SaveSpec<T> {
     /// Reads the saved value, reusing the held copy when it is equal.
     load: fn(&mut MemoryStage, &SaveKey, &Held<T>) -> Option<Arc<T>>,
     store: fn(&mut MemoryStage, &SaveKey, T),
+    /// Empties the saved value. Returns whether one was stored.
+    clear: fn(&mut MemoryStage, &SaveKey) -> bool,
 }
 
 impl<T> Clone for SaveSpec<T> {
     fn clone(&self) -> Self {
-        SaveSpec { key: self.key.clone(), load: self.load, store: self.store }
+        SaveSpec { key: self.key.clone(), load: self.load, store: self.store, clear: self.clear }
     }
 }
 
@@ -231,6 +233,7 @@ impl<'a, T: Value> Bind<'a, T> {
             key,
             load: |stage, key, held| stage.saved::<Option<T>>(key).as_ref().map(|value| reuse_arc(held, value)),
             store: |stage, key, value| *stage.saved::<Option<T>>(key) = Some(value),
+            clear: |stage, key| stage.saved::<Option<T>>(key).take().is_some(),
         });
         self
     }
@@ -525,6 +528,14 @@ impl<T: Value> BindMut<'_, T> {
         }
     }
 
+    /// Empties the slot `keep` stores to, so a kept binding holds nothing again. Returns whether a value was stored.
+    pub(crate) fn clear_kept(&self, stage: &mut MemoryStage, id: Id) -> bool {
+        match self.save {
+            Some(save) => (save.clear)(stage, &save.key),
+            None => stage.session::<Option<T>>(id).take().is_some(),
+        }
+    }
+
     /// What the binding does with one event of the pass: the check may replace a value or refuse a commit or a
     /// one-shot change.
     pub(crate) fn checked(&self, event: &mut EditEvent<T>) -> Checked<T> {
@@ -665,7 +676,8 @@ pub struct EditResponse<T> {
     /// value refuses to until the text parses or is abandoned.
     pub unparsed: bool,
     /// What the binding's check says about the shown value. A refused `Set` supplies the validity for the pass until
-    /// a later accepted `Set` or `Commit` lands. A later proposal can change the shown value while the refusal stays.
+    /// a later accepted `Set` or `Commit` lands. A `Commit` that changes nothing leaves the refusal, and a later
+    /// proposal can change the shown value while the refusal stays.
     pub validity: Validity<T>,
     /// The value the component showed after the pass, with the pass's edits applied; `None` for a component with
     /// no value to show. A composite reads a child's new state here in the pass it changes. The value is shared with
