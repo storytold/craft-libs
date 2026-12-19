@@ -56,7 +56,7 @@ fn the_input_methods_characters_after_the_caret_are_deleted() {
 fn a_character_range_wider_than_the_text_deletes_what_there_is() {
     let (mut fixture, text) = field("ab", 0);
     fixture.frame(vec![Event::Ime(ImeEvent::DeleteSurrounding { before_chars: 5, after_chars: 0 })]).settle();
-    assert_eq!(*text.borrow(), "", "five characters asked of two bytes before the caret");
+    assert_eq!(*text.borrow(), "", "five characters asked of two characters before the caret");
     let (mut fixture, text) = field("ab", 2);
     fixture.frame(vec![Event::Ime(ImeEvent::DeleteSurrounding { before_chars: 0, after_chars: 5 })]).settle();
     assert_eq!(*text.borrow(), "", "and five asked after it");

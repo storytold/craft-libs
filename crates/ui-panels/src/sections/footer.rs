@@ -1,7 +1,7 @@
 //! `FooterBar` (16.4): the container that fills a container's footer region.
 
 use super::words::SectionWords;
-use crate::buttons::{Button, IconButton, PopupMark};
+use crate::buttons::{Button, DefaultRing, IconButton, PopupMark};
 use crate::contract::{
     Access, BodyCx, BodyLayout, Common, Component, Container, ContainerProps, Cx, DropMark, DropOperation, DropTarget, LeastWidth, NoValue, Outcome,
     Pad, PaintUi, Pointer as _, PopupKind, Props as _, Role, RowAlign, Show as _, ShowContainer as _, Sizing, TooltipSpec, WordSetCx as _,
@@ -61,7 +61,9 @@ pub struct FooterBar {
     #[style_key]
     spaced: bool,
     /// Whether an Enter that the focused part left untaken, pressed with the focus inside the open layer, activates the
-    /// default button (the first enabled `Accept` one) like a click on it.
+    /// default button (the first enabled `Accept` one) like a click on it. The default button shows the default ring
+    /// (`DefaultRing::Always`) while the focused part leaves Enter to it, so a theme that sets `line.default_edge` shows
+    /// which button Enter presses.
     #[prop(name = "enter_activates")]
     enter: bool,
     /// The members stand in a column, each as wide as the widest.
@@ -764,6 +766,13 @@ fn enter_reaches_footer(ctx: &Context) -> bool {
     })
 }
 
+/// Whether the focused stop sits inside the focus scope the footer being shown sits in and takes Enter itself
+/// (`KeyUse::takes_enter`: a push button, a field that submits), so Enter presses no default button of the footer.
+fn enter_taken_by_focus(ctx: &Context) -> bool {
+    focus::open_scope(ctx).is_some_and(|scope| focus::focus_in_scope(ctx, scope) == Some(true))
+        && focus::focused_rec(ctx).is_some_and(|rec| rec.stop.keys.takes_enter())
+}
+
 /// The seconds the enclosing footer has been shown in the focused window, which its buttons read to know whether they
 /// are armed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, crate::contract::MemoProps)]
@@ -936,8 +945,9 @@ impl FooterBar {
         self
     }
 
-    /// A footer bar of dialog buttons, in the order of the platform's dialog convention, each at least
-    /// `size.dialog.button` wide (`size.dialog.side_button` in a column). Buttons that do not fit beside each other in
+    /// A footer bar of dialog buttons, in the order of the platform's dialog convention, each as wide as the widest and
+    /// at least `size.dialog.button` wide (in a column, the column's width and at least `size.dialog.side_button`), so
+    /// a long label or translation widens every button, not just its own. Buttons that do not fit beside each other in
     /// the bar continue on a new line. Show it with `show_footer`.
     pub fn buttons(buttons: impl IntoIterator<Item = FooterButton>) -> Self {
         let buttons: Vec<FooterButton> = buttons.into_iter().collect();
@@ -963,7 +973,7 @@ impl FooterBar {
         let content = std::mem::take(&mut self.content);
         let action_key = self.automation_key_ref().map(str::to_owned);
         let owner_key = self.owner_key.clone();
-        let (enter, column, start) = (self.enter, self.column, self.start);
+        let (enter, column, start, one_line) = (self.enter, self.column, self.start, self.one_line);
         let all_start = matches!(&content, Content::Actions(actions) if start >= actions.len());
         if !self.one_line && !matches!(content, Content::Body) && ((leading.is_none() && start == 0) || all_start) {
             // Actions or buttons that do not fit beside each other continue on a new line inside the bar, after any
@@ -989,7 +999,7 @@ impl FooterBar {
                 self.props.layout = self.props.layout.clone().align(RowAlign::Start);
             } else if start == 0 && leading.is_none() {
                 // Actions that `at_start(0)` leaves all in the end group stay at the end edge.
-                self.props.layout = self.props.layout.clone().align(RowAlign::End);
+                self.props.layout = self.props.layout.clone().align(RowAlign::EndEachLine);
             }
         }
         let mut led = None;
@@ -1039,6 +1049,7 @@ impl FooterBar {
                 let armed_for = Env::of(&*ui).get::<ArmedFor>().0;
                 let (default_at, focus_at) = enter_and_focus(buttons, armed_for);
                 let holds_enter = buttons.iter().any(|button| button.focus_without_enter);
+                let taken = enter_taken_by_focus(&ctx);
                 let least = if column { LeastWidth::DialogSideButton } else { LeastWidth::DialogButton };
                 let look = Env::of(ui).get::<DialogButtonLook>();
                 let footer_look = Env::of(ui).get::<DialogFooterLook>();
@@ -1049,6 +1060,7 @@ impl FooterBar {
                     let mut order = button_order(buttons, &roles, os == Os::Windows, column, footer_look);
                     // Stable: the buttons that stand last keep their order after the rest.
                     order.sort_by_key(|&at| column && buttons[at].last);
+                    let mut widgets: Vec<(usize, Button<'static>)> = Vec::with_capacity(order.len());
                     for at in order {
                         let button = &buttons[at];
                         let variant = match button.role {
@@ -1089,9 +1101,44 @@ impl FooterBar {
                         if focus_at == Some(at) {
                             widget = widget.default_stop();
                         }
+                        // The ring marks the button Enter presses now: a focused button that takes Enter shows it itself.
+                        let ring = if holds_enter {
+                            DefaultRing::Never
+                        } else if enter && default_at == Some(at) && !taken {
+                            DefaultRing::Always
+                        } else {
+                            DefaultRing::WhileFocused
+                        };
+                        widget = widget.default_ring(ring);
                         if let Some(base) = base {
                             widget = widget.id(member_id(base, at));
                         }
+                        widgets.push((at, widget));
+                    }
+                    if !column && !one_line && widgets.len() > 1 {
+                        // Every button in a row is as wide as the widest: each keeps room for the widest one's label, as
+                        // the scope's words show it, so a long translation widens all of them. A column's buttons fill
+                        // the column instead, and side buttons standing in a row in a short window (`one_line`) keep their
+                        // own widths so that the row fits where it can. The measure is a run of its own (`measure::run`):
+                        // it joins no kept transcript of the body around the footer, so a real run does not check it
+                        // against what the button, shown with the widest one's room, answered there.
+                        let widest = crate::runtime::measure::run(ui.ctx(), || {
+                            widgets.iter_mut().map(|(at, widget)| (*at, widget.measure_in(ui, Proposal::Ideal).x)).fold(
+                                None,
+                                |widest: Option<(usize, f32)>, (at, width)| match widest {
+                                    Some((_, most)) if most >= width => widest,
+                                    _ => Some((at, width)),
+                                },
+                            )
+                        });
+                        if let Some((widest, _)) = widest {
+                            let room = buttons[widest].label.resolved(&Env::of(ui).words);
+                            widgets = widgets.into_iter().map(|(at, widget)| (at, widget.room_for(room.clone()))).collect();
+                        }
+                    }
+                    for (at, widget) in widgets {
+                        let button = &buttons[at];
+                        let live = button.live(armed_for);
                         let clicked = crate::contract::clicked(&widget.show(ui));
                         if live && clicked {
                             shown.picked = Some(at);
@@ -1317,6 +1364,7 @@ fn run_leading<R>(ui: &mut Ui, bar: &mut BodyCx<'_>, end: EndGroup<'_>, leading:
 /// the real run, as wide as the line leaves past the group's width last pass: a bar its dialog sizes from its content gives a filling
 /// row no more than its own width, so without it the group and the leading controls would stand together at one edge.
 fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, held_apart: bool, mut body: impl FnMut(&mut Ui)) {
+    let align = if held_apart { RowAlign::End } else { RowAlign::EndEachLine };
     match end {
         EndGroup::Probe(ran_past, _) => {
             let room = ui.max_rect();
@@ -1336,7 +1384,7 @@ fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, held_apart: 
             // row, a column down the bar's end; below the leading controls it takes fewer lines.
             let unbounded = Proposal::Width(crate::contract::MAX_EXTENT);
             let line = Row::new().id(bar.id.with("footer.end_line")).measure_in(ui, unbounded, |ui, _| body(ui));
-            Row::new().fill_width().align(RowAlign::End).wrap(true).show(ui, |ui, _| {
+            Row::new().fill_width().align(align).wrap(true).show(ui, |ui, _| {
                 body(ui);
                 let rect = ui.min_rect();
                 let past = rect.left() < room.left() - 0.5 || rect.right() > room.right() + 0.5;
@@ -1356,7 +1404,7 @@ fn show_end_group(ui: &mut Ui, bar: &BodyCx<'_>, end: EndGroup<'_>, held_apart: 
                     let _ = crate::layout::place_in_flow(ui, Vec2::new(apart, 0.0));
                 }
             }
-            let shown = Row::new().fill_width().align(RowAlign::End).wrap(wraps).show(ui, |ui, _| body(ui));
+            let shown = Row::new().fill_width().align(align).wrap(wraps).show(ui, |ui, _| body(ui));
             if held_apart && !ui.is_sizing_pass() {
                 let width = shown.output.rect.width();
                 crate::runtime::memory::with_session(ui.ctx(), width_id, |held: &mut f32| *held = width);

@@ -174,7 +174,7 @@ fn selected_text(frames: &mut Frames) -> impl FnMut(&mut egui::Ui) + use<> {
 
 /// ⌘ on a Mac keyboard, with ⇧ when `shift`: the modifiers egui reports for a key equivalent.
 fn mac_cmd(shift: bool) -> Modifiers {
-    Modifiers { shift, mac_cmd: true, command: true, ..Modifiers::NONE }
+    Mods { shift, ..Mods::CMD }.to_egui(craft_keymap::Platform::Mac)
 }
 
 fn key(key: Key, pressed: bool, modifiers: Modifiers) -> egui::Event {
@@ -344,6 +344,32 @@ fn a_key_equivalent_pressed_twice_fires_twice() {
         let mut held = Vec::new();
         through_in(&mut menu, &mut frames, vec![egui::Event::ModifiersChanged(Modifiers::NONE)], |ui| held = craft_ui::runtime::keys::held(ui.ctx()));
         assert!(!held.contains(&craft_keymap::Key::Z), "Z is not held after ⌘Z number {n}");
+    }
+}
+
+#[trial]
+fn a_repeated_key_equivalent_reaches_egui_with_one_release() {
+    let mut frames = Frames::new();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let mut menu = NativeMenu::new(Box::new(Fake { events: events.clone(), ..Default::default() }));
+    let cmd = mac_cmd(false);
+    let undo = chord("Cmd+Z");
+
+    for delivered in [false, true] {
+        // egui reads a press as a repeat only while it holds the key, so Z is held before the repeat arrives.
+        through(&mut menu, &mut frames, vec![key(Key::Z, true, cmd)]);
+        let release = key(Key::Z, false, if delivered { Modifiers::COMMAND } else { cmd });
+        let input = if delivered { vec![release.clone()] } else { vec![] };
+        events.borrow_mut().push(Event::Repeat(undo));
+        let seen = through(&mut menu, &mut frames, input);
+        assert!(
+            matches!(
+                seen.as_slice(),
+                [egui::Event::Key { key: Key::Z, pressed: true, repeat: true, modifiers, .. }, up]
+                    if *modifiers == cmd && up == &release
+            ),
+            "expected one repeat press and one release (delivered: {delivered}), saw {seen:?}"
+        );
     }
 }
 
@@ -657,6 +683,22 @@ fn apply_state_with_no_change_keeps_the_revision() {
     let moved = model.revision();
     apply_state(&mut model, |command| ItemState::default().enabled(*command != cmd("file.new")));
     assert_eq!(model.revision(), moved, "and the same changed state again does not");
+}
+
+/// A state's title replaces the item's label while it is given, and the model's label comes back when it goes.
+#[trial]
+fn a_state_title_replaces_the_label_and_going_away_restores_it() {
+    let mut model = Tracked::new(sample(false, true));
+    let label_of = |model: &Tracked<MenuBar>| model.items().into_iter().find(|it| it.command == cmd("file.new")).map(|it| it.label.clone());
+    let first = label_of(&model).expect("the sample has File > New");
+    let titled = |command: &CommandRef| ItemState::default().title((*command == cmd("file.new")).then(|| "New Theme".to_owned()));
+    apply_state(&mut model, titled);
+    assert_eq!(label_of(&model).as_deref(), Some("New Theme"));
+    let moved = model.revision();
+    apply_state(&mut model, titled);
+    assert_eq!(model.revision(), moved, "the same title writes nothing");
+    apply_state(&mut model, |_| ItemState::default());
+    assert_eq!(label_of(&model), Some(first), "no title restores the model's label");
 }
 
 /// A frame's bool checked state sets a check item and leaves a mixed mark as the model gave it: the dash is the

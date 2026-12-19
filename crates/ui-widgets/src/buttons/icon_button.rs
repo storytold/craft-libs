@@ -7,7 +7,7 @@ use crate::controls::disclosure::{DisclosureGlyph, DropdownArrow};
 use crate::primitives::{Draw, IconSpec, PaintShape, StrokeWidth};
 use crate::runtime::commands::{CommandRef, ResolvedCommand};
 use crate::runtime::env::Label;
-use crate::style::{ComponentStyle, FocusLook, IconLook, StyleColor, StyleCx, SurfaceLook};
+use crate::style::{ComponentStyle, FocusLook, IconLook, StyleColor, StyleCx, SurfaceLook, UiTokens};
 use craft_behavior::{Metrics, PointerButton, PressPhase, Sense};
 use craft_i18n::Direction;
 use craft_theme::{
@@ -22,7 +22,7 @@ const OVER_PICTURE: Variant = Variant::Custom(OVER_PICTURE_LOOK);
 
 fn over_picture_look(tokens: &craft_theme::Tokens) -> craft_theme::VariantLook {
     let fill = tokens.color.surface.scrim;
-    let ink = tokens.color.text.on_strong;
+    let ink = tokens.color.text.on_picture;
     craft_theme::VariantLook::new(craft_theme::States::new(fill, fill, fill, fill), craft_theme::States::new(ink, ink, ink, ink))
         .radius(craft_theme::RadiusStep::Full)
 }
@@ -41,7 +41,7 @@ pub(crate) struct MarkerStyle {
 impl MarkerStyle {
     /// The marker look from the tokens.
     pub(crate) fn of(cx: &StyleCx<'_>) -> MarkerStyle {
-        MarkerStyle { side: cx.tokens.size.handle.sm, color: cx.color(cx.tokens.color.accent.solid), edge: cx.color(cx.tokens.color.line.mark) }
+        MarkerStyle { side: cx.tokens.size.handle.sm, color: cx.color(cx.tokens.color.accent.indicator), edge: cx.color(cx.tokens.color.line.mark) }
     }
 }
 
@@ -50,6 +50,13 @@ pub(crate) fn paint_marker(draw: &Draw<'_>, center: Pos2, style: &MarkerStyle) {
     let dot = PaintShape::Circle(center, style.side / 2.0);
     draw.fill(&dot, style.color);
     draw.stroke(&dot, StrokeWidth::Thin, style.edge);
+}
+
+/// Paints the marker dot of an icon: inside `glyph`, at its bottom end corner.
+pub(crate) fn paint_marker_on(draw: &Draw<'_>, glyph: egui::Rect, rtl: bool, style: &MarkerStyle) {
+    let radius = style.side / 2.0;
+    let x = if rtl { glyph.left() + radius } else { glyph.right() - radius };
+    paint_marker(draw, Pos2::new(x, glyph.bottom() - radius), style);
 }
 
 /// The style of an icon button.
@@ -123,6 +130,18 @@ impl PopupMark {
     }
 }
 
+/// The shape an icon button's fill takes under the pointer and while pressed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum IconButtonShape {
+    /// A square with the control corners.
+    #[default]
+    Square,
+    /// Fully rounded corners: a circle on a square button, such as a title row's bare close x, and a capsule on a wider
+    /// one.
+    Round,
+}
+
 /// How an icon button's pointer press affects the focused control.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -154,6 +173,10 @@ pub struct IconButton<'a> {
     /// The focus policy for a pointer press.
     #[prop]
     press_focus: PressFocus,
+    /// The shape of the fill.
+    #[style_key]
+    #[prop]
+    shape: IconButtonShape,
     /// The kind of popup the button opens: AccessKit reports it, and [`popup_mark`](Self::popup_mark) shows it.
     #[prop(into)]
     popup: Option<PopupKind>,
@@ -172,7 +195,7 @@ pub struct IconButton<'a> {
 }
 
 impl<'a> IconButton<'a> {
-    /// Round scrim fill at full radius with an on-strong glyph in every state.
+    /// Round scrim fill at full radius with an `text.on_picture` glyph in every state.
     pub const OVER_PICTURE: Variant = OVER_PICTURE;
 
     /// An icon button showing `icon`; `label` it with the accessible name.
@@ -182,6 +205,7 @@ impl<'a> IconButton<'a> {
             icon: icon.into(),
             focusable: true,
             press_focus: PressFocus::Standard,
+            shape: IconButtonShape::Square,
             popup: None,
             popup_mark: PopupMark::None,
             expanded: None,
@@ -219,7 +243,7 @@ impl Component for IconButton<'_> {
     type Style = IconButtonStyle;
     type Output = ButtonOutput;
 
-    fn style(cx: &StyleCx<'_>, _: IconButtonStyleKey) -> IconButtonStyle {
+    fn style(cx: &StyleCx<'_>, key: IconButtonStyleKey) -> IconButtonStyle {
         // PLAN: assumed face::icon_face preserves RadiusStep::Full (widgets-w2)
         let cx = &super::over_picture(cx);
         let face = face::icon_face(cx);
@@ -238,6 +262,9 @@ impl Component for IconButton<'_> {
             let (ink, fill) = super::button::side_menu_ink(cx);
             glyph.color = ink;
             surface.fill = fill;
+        }
+        if key.shape == IconButtonShape::Round {
+            surface = surface.radius(UiTokens::corner(craft_theme::Radius::Full.px()));
         }
         let group_mark_ink = glyph.color.on.as_ref().map_or(glyph.color.off.rest, |ink| ink.rest);
         let group_mark_on = States::new(group_mark_ink, group_mark_ink, group_mark_ink, group_mark_ink);
@@ -348,9 +375,7 @@ impl Component for IconButton<'_> {
         }
         if cx.command.as_ref().is_some_and(|command| IconButton::shows_marker(command)) {
             let marker = MarkerStyle { side: cx.style.marker, color: cx.style.marker_color, edge: cx.style.marker_edge };
-            let radius = marker.side / 2.0;
-            let x = if rtl { glyph.left() + radius } else { glyph.right() - radius };
-            paint_marker(&draw, Pos2::new(x, glyph.bottom() - radius), &marker);
+            paint_marker_on(&draw, glyph, rtl, &marker);
         }
     }
 
@@ -361,7 +386,9 @@ impl Component for IconButton<'_> {
         if self.choice.is_some() {
             access.role(Role::COMBO_BOX);
         }
-        let shown = || self.choice.is_some().then(|| crate::contract::overlay::opened_from(&cx.ctx, cx.response.id));
+        // Every opener reports its popup's open state the one way the overlay keeps it; an explicit `expanded` wins.
+        let opens = self.popup.is_some() || self.choice.is_some();
+        let shown = || opens.then(|| crate::contract::overlay::opened_from(&cx.ctx, cx.response.id));
         if let Some(open) = self.expanded.or_else(shown) {
             access.expanded(open);
         }
