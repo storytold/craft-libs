@@ -21,7 +21,7 @@ use craft_ui::primitives::IconSpec;
 use craft_ui::runtime::env::{Count, Env};
 use egui::{AsIdSalt, IdSalt, Response, Ui};
 
-use super::library::{HostThumb, RowIndex, find_swatch, keep_live, panel_source};
+use super::library::{GroupView, HostThumb, RowIndex, find_swatch, keep_live, panel_source};
 use super::menu::event_edits;
 use super::{SWATCH_ZOOM, SwatchAt, SwatchEdit, SwatchKey, SwatchesFileOutput, SwatchesState, SwatchesWords};
 use crate::palette::{SwatchGroup, SwatchNote, SwatchReport};
@@ -41,8 +41,12 @@ pub struct SwatchesPanelOutput {
     pub edits: Vec<SwatchEdit>,
     /// The browser events the panel does not turn into `used` or `edits`, in the order they happened: `Activate`,
     /// `Menu`, `DropAt`, `Dropped` and `Reorder`. `Reorder` is also in `edits`; a host runs one of the two.
+    /// With [`SwatchesPanel::folder_navigation`], a folder click is forwarded as `Select` and reorder positions
+    /// count the full library, including hidden rows.
     /// When enabled by [`SwatchesPanel::report_invalid_renames`], rejected inline renames appear here as `Rename`.
     pub events: Vec<PresetEvent<SwatchKey>>,
+    /// The target and command of each host row that ran this pass, in pass order.
+    pub menu: Vec<(SwatchKey, String)>,
 }
 
 impl Outcome for SwatchesPanelOutput {
@@ -109,6 +113,7 @@ pub struct SwatchesPanel<'a> {
     host_version: Option<u64>,
     document: Option<IdSalt>,
     select_groups: bool,
+    group_view: GroupView<'a>,
     bulk_reorder_at: Option<usize>,
     columns: u16,
 }
@@ -120,6 +125,7 @@ struct Settled {
     used: Option<(SwatchAt, Option<Srgba>, bool)>,
     edits: Vec<SwatchEdit>,
     events: Vec<PresetEvent<SwatchKey>>,
+    menu: Vec<(SwatchKey, String)>,
 }
 
 impl<'a> SwatchesPanel<'a> {
@@ -148,6 +154,7 @@ impl<'a> SwatchesPanel<'a> {
             host_version: None,
             document: None,
             select_groups: false,
+            group_view: GroupView::Inline,
             bulk_reorder_at: None,
             columns: 0,
         }
@@ -261,7 +268,8 @@ impl<'a> SwatchesPanel<'a> {
         self
     }
 
-    /// The host's rows of the row menu for a swatch; the standard rows give way to them.
+    /// The host's rows of the row menu for a swatch, in place of the standard rows; each row run comes out in
+    /// [`SwatchesPanelOutput::menu`] with its target, and as `PresetEvent::Menu` in [`SwatchesPanelOutput::events`].
     pub fn row_items(mut self, items: impl Fn(&SwatchKey) -> Vec<Entry<String>> + 'a) -> Self {
         self.row_items = Some(Box::new(items));
         self
@@ -286,6 +294,14 @@ impl<'a> SwatchesPanel<'a> {
     /// Lets panel interactions select group rows alongside swatches in both views. Off by default.
     pub fn select_groups(mut self, enabled: bool) -> Self {
         self.select_groups = enabled;
+        self
+    }
+
+    /// Shows each named group as a folder to open, or only the swatches in `open_group` when given. A folder pick
+    /// reports `PresetEvent::Select` (click) or `PresetEvent::Activate` (Enter) with the group's key. The host
+    /// owns navigation and the button to go back.
+    pub fn folder_navigation(mut self, open_group: Option<&'a str>) -> Self {
+        self.group_view = open_group.map_or(GroupView::Folders, GroupView::Contents);
         self
     }
 
@@ -333,6 +349,7 @@ impl<'a> SwatchesPanel<'a> {
             host_version,
             document,
             select_groups,
+            group_view,
             bulk_reorder_at,
             columns,
         } = self;
@@ -350,9 +367,9 @@ impl<'a> SwatchesPanel<'a> {
             None => BTreeMap::new(),
         };
         // Built once: the body can run more than once a pass, and the host's painter is moved into the source.
-        let source = panel_source(groups, cmyk, icons, thumb);
+        let source = panel_source(groups, cmyk, icons, thumb, group_view, true);
         // Events look names up in this index, which reads the rows at the first lookup.
-        let rows = RowIndex::new(groups);
+        let rows = RowIndex::new(groups).group_view(group_view);
         let mut shown = Stack::new().fill().show(ui, |ui, cx| {
             let before_state = held_state.read(cx)?;
             let mut st = before_state.clone();
@@ -360,7 +377,7 @@ impl<'a> SwatchesPanel<'a> {
             let footer_options = match &footer {
                 Some(host) => host.clone(),
                 None => {
-                    let mut options = PresetFooterOptions::new().can_delete(!st.selection.items.is_empty());
+                    let mut options = PresetFooterOptions::new().can_delete(st.selection.items.iter().any(|key| rows.in_view(key)));
                     if let Some(icon) = &new_icon {
                         options = options.new_icon(icon.clone());
                     }
@@ -416,15 +433,28 @@ impl<'a> SwatchesPanel<'a> {
             let mut used = None;
             let mut edits = Vec::new();
             let mut events = Vec::new();
+            let mut menu = Vec::new();
+            let activated_folder = (group_view == GroupView::Folders)
+                .then(|| {
+                    out.events.iter().find_map(|event| match event {
+                        PresetEvent::Activate { key: SwatchKey::Group(name), .. } => Some(name.clone()),
+                        _ => None,
+                    })
+                })
+                .flatten();
             let deleting_groups: BTreeSet<_> = out
                 .events
                 .iter()
                 .filter_map(|event| match event {
-                    PresetEvent::Delete(key @ SwatchKey::Group(_)) => rows.group_of(key),
+                    PresetEvent::Delete(key @ SwatchKey::Group(_)) if rows.in_view(key) => rows.group_of(key),
                     _ => None,
                 })
                 .collect();
             for event in out.events {
+                let event = match event {
+                    PresetEvent::Reorder(reorder) => PresetEvent::Reorder(reorder.map(|edit| rows.library_reorder(edit))),
+                    event => event,
+                };
                 if !deleting_groups.is_empty()
                     && let PresetEvent::Delete(key @ SwatchKey::Swatch(_)) = &event
                     && rows.group_of(key).is_some_and(|group| deleting_groups.contains(&group))
@@ -437,14 +467,20 @@ impl<'a> SwatchesPanel<'a> {
                 {
                     used = Some((at, entry.color().map(|color| color.to_srgb(cmyk)), mods.alt || mods.cmd || mods.ctrl));
                 }
-                let forwarded = matches!(
-                    event,
-                    PresetEvent::Activate { .. }
-                        | PresetEvent::Menu { .. }
-                        | PresetEvent::DropAt { .. }
-                        | PresetEvent::Dropped { .. }
-                        | PresetEvent::Reorder { .. }
-                )
+                if let PresetEvent::Menu { target, command, .. } = &event {
+                    menu.push((target.clone(), command.clone()));
+                }
+                let folder_pick = group_view == GroupView::Folders
+                    && matches!(&event, PresetEvent::Select { key: SwatchKey::Group(name), .. } if activated_folder.as_ref() != Some(name));
+                let forwarded = (folder_pick
+                    || matches!(
+                        event,
+                        PresetEvent::Activate { .. }
+                            | PresetEvent::Menu { .. }
+                            | PresetEvent::DropAt { .. }
+                            | PresetEvent::Dropped { .. }
+                            | PresetEvent::Reorder { .. }
+                    ))
                 .then(|| event.clone());
                 // The browser has discarded empty and unchanged names. Keep a live target's attempt for diagnostics
                 // if translating it into an edit fails. Validation and its selection updates still run in one place.
@@ -457,23 +493,23 @@ impl<'a> SwatchesPanel<'a> {
                 edits.extend(resolved);
                 events.extend(forwarded);
             }
-            Some(Settled { before_state, st, used, edits, events })
+            Some(Settled { before_state, st, used, edits, events, menu })
         });
         // Once per pass, after the real run: the rename request and the edited state are stored, the edits reported.
-        let (used, edits, events) = shown
+        let (used, edits, events, menu) = shown
             .settle(|cx, settled| {
-                let Settled { before_state, mut st, used, edits, events } = settled.take()?;
+                let Settled { before_state, mut st, used, edits, events, menu } = settled.take()?;
                 if let Some(key) = st.rename.take() {
                     PresetBrowser::request_rename(&ctx, browser_id, &key);
                 }
                 if st != before_state {
                     held_state.write(cx, &before_state, st, words.title.as_str());
                 }
-                Some((used, edits, events))
+                Some((used, edits, events, menu))
             })
             .flatten()
             .unwrap_or_default();
-        SwatchesPanelOutput { response: shown.output, used, edits, events }
+        SwatchesPanelOutput { response: shown.output, used, edits, events, menu }
     }
 
     /// Carries out the host's answer to a file request of the panel menu: Import and Replace read the file into an

@@ -168,7 +168,7 @@ fn an_over_picture_bars_track_fills_in_the_accent() {
             }
         }
     }
-    let [r, g, b, a] = tokens(Mode::Light, Contrast::Standard).color.accent.solid.0;
+    let [r, g, b, a] = tokens(Mode::Light, Contrast::Standard).color.accent.indicator.0;
     let accent = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
     for over_picture in [false, true] {
         let mut fixture = Fixture::new(move |ui| {

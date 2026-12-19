@@ -79,6 +79,59 @@ fn alpha_is_kept_exactly_and_metadata_travels() {
     assert_eq!(decode(&bytes).unwrap().layout(), ChannelLayout::Rgb);
 }
 
+/// The `ALPH` chunk's header byte and payload.
+fn alph(bytes: &[u8]) -> (u8, &[u8]) {
+    let mut at = 12;
+    while at + 8 <= bytes.len() {
+        let size = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
+        if &bytes[at..at + 4] == b"ALPH" {
+            return (bytes[at + 8], &bytes[at + 9..at + 8 + size]);
+        }
+        at += 8 + size + size % 2;
+    }
+    panic!("no ALPH chunk");
+}
+
+#[test]
+fn alpha_plane_is_compressed_and_comes_back_exactly() {
+    for (w, h) in [(1u32, 1u32), (17, 9), (200, 150)] {
+        let base = synth(w, h, ChannelLayout::Rgba, SampleType::U8, 11, 0.02);
+        let mut rng = Rng::new(u64::from(w));
+        // A soft gradient, a hard-edged disc with a few levels, and pure noise.
+        let planes: [(&str, Vec<u8>); 3] = [
+            ("gradient", (0..w * h).map(|i| ((i % w + i / w) * 255 / (w + h)) as u8).collect()),
+            (
+                "disc",
+                (0..w * h)
+                    .map(|i| if (i % w).abs_diff(w / 2).pow(2) + (i / w).abs_diff(h / 2).pow(2) < w * h / 8 { 255 } else { (i % 3 * 60) as u8 })
+                    .collect(),
+            ),
+            ("noise", rng.bytes((w * h) as usize)),
+        ];
+        for (what, plane) in planes {
+            let mut data = base.data().to_vec();
+            for (px, &a) in data.as_chunks_mut::<4>().0.iter_mut().zip(&plane) {
+                px[3] = a;
+            }
+            if plane.iter().all(|&a| a == 255) {
+                continue;
+            }
+            let img = Image::from_u8(w, h, ChannelLayout::Rgba, data).unwrap();
+            let bytes = encode(&img, Format::WebP, &lossy(80)).unwrap();
+            let back = decode(&bytes).unwrap_or_else(|e| panic!("{w}x{h} {what}: {e}"));
+            let alpha_back: Vec<u8> = back.data().iter().skip(3).step_by(4).copied().collect();
+            assert!(alpha_back == plane, "{w}x{h} {what}: alpha differs");
+            let (header, payload) = alph(&bytes);
+            assert!(header == 0 || header == 1, "{w}x{h} {what}: header {header:#x}");
+            assert!(payload.len() <= plane.len(), "{w}x{h} {what}: never larger than raw");
+            if w >= 200 && what != "noise" {
+                assert_eq!(header, 1, "{w}x{h} {what}: compressed");
+                assert!(payload.len() * 4 < plane.len(), "{w}x{h} {what}: {} bytes of {}", payload.len(), plane.len());
+            }
+        }
+    }
+}
+
 #[test]
 fn gray_and_odd_sizes_and_tiny_images() {
     for (w, h) in [(1, 1), (2, 3), (17, 9), (33, 1), (1, 47), (16, 16), (31, 15)] {

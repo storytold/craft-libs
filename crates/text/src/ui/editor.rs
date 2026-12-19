@@ -398,6 +398,12 @@ pub trait TextEditorHost {
         None
     }
 
+    /// The next stop for a paragraph key, with `extend` set when the move extends the selection.
+    /// By default, this uses the host's existing paragraph caret rule. `None` falls back to a line move.
+    fn paragraph_caret_stop(&mut self, offset: usize, forward: bool, _extend: bool) -> Option<usize> {
+        self.caret_stop(offset, CaretStop::Paragraph, forward)
+    }
+
     /// Delete by word (Ctrl+Backspace and Ctrl+Delete, Alt on the Mac) with the app's own rules, and return the
     /// selection after it. `None` (the default): the selection goes, or without one the text to the next
     /// [`word_boundary`].
@@ -863,9 +869,12 @@ impl Component for TextEditor<'_> {
         if self.returns_focus { Self::FOCUS_SCOPE } else { FocusPolicy::NONE }
     }
 
-    /// The canvas editor of a host without Tab keys types Tab, and Shift+Tab moves the focus out of it.
+    /// The canvas editor of a host without Tab keys types Tab, and Shift+Tab moves the focus out of it. A lone Alt in the
+    /// canvas editor does nothing (`KeyUse::quiet_alt`): Alt is a modifier of its own keys, so a tap of it refuses
+    /// nothing and plays no alert. A form field's lone Alt still alerts, as in the other fields that hold drafts.
     fn keys(&self) -> KeyUse {
-        if self.mode.takes_tab() && !self.host_tabs { Self::KEYS.with_shift_tab_leaves() } else { Self::KEYS }
+        let keys = if self.mode == EditorMode::Canvas { Self::KEYS.with_quiet_alt() } else { Self::KEYS };
+        if self.mode.takes_tab() && !self.host_tabs { keys.with_shift_tab_leaves() } else { keys }
     }
 
     fn style(cx: &StyleCx<'_>, _: TextEditorStyleKey) -> TextEditorStyle {
@@ -880,7 +889,7 @@ impl Component for TextEditor<'_> {
             }),
             caret: cx.color(overlay.caret),
             halo: cx.color(overlay.halo),
-            underline: cx.color(cx.tokens.color.accent.solid),
+            underline: cx.color(cx.tokens.color.accent.indicator),
         }
     }
 
