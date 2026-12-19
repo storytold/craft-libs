@@ -352,8 +352,10 @@ fn core_breaks_patterns(pats: &Patterns, core: &[char]) -> (Vec<usize>, Source) 
 pub fn installed_run_breaks(run: &str, lang: ProofLang) -> Option<Vec<usize>> {
     use unicode_normalization::char::is_combining_mark;
 
+    // A joiner inside an Indic conjunct is part of the word, as in [`word_breaks_in`].
+    let indic = crate::indic::Script::of(lang.built_in()).is_some();
     let mut chars = run.chars();
-    if !chars.next()?.is_alphabetic() || !chars.all(|c| c.is_alphabetic() || is_combining_mark(c)) {
+    if !chars.next()?.is_alphabetic() || !chars.all(|c| c.is_alphabetic() || is_combining_mark(c) || (indic && crate::indic::is_joiner(c))) {
         return None;
     }
     let patterns = crate::packs::hyphenation(lang)?;

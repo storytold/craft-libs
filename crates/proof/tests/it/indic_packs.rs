@@ -33,7 +33,7 @@ fn installed_indic_packs_keep_the_akshara_breaks() {
 
     let lim = Limits::default();
     let cases = [
-        (ProofLang::Gu, "gu", "પુસ્તક", "્1 પ ુ સ ત ક ગ જ ર ા ી \\hyphenation{ગુજ-રાતી}"),
+        (ProofLang::Gu, "gu", "પુસ્તક", "્1 પ ુ સ ત ક ગ જ ર ા ી \\hyphenation{ગુજ-રાતી પુસ્\u{200D}તક}"),
         (ProofLang::Hi, "hi", "विद्यार्थी", "्1 व ि द य ा र थ ी"),
         (ProofLang::from_tag(Some("ta")), "ta", "அக்ஷரம்", "்1 அ க ஷ ர ம"),
     ];
@@ -52,4 +52,7 @@ fn installed_indic_packs_keep_the_akshara_breaks() {
     // The exception word, not the rules (`ગુ-જ-રા-તી`).
     assert_eq!(word_breaks_in("ગુજરાતી", ProofLang::Gu), (vec![3], Source::Dictionary));
     assert_eq!(installed_run_breaks("ગુજરાતી", ProofLang::Gu), Some(vec![3]));
+    // Also with a joiner in its conjunct (here: no break at all), through both entry points.
+    assert_eq!(word_breaks_in("પુસ્\u{200D}તક", ProofLang::Gu), (vec![], Source::Dictionary));
+    assert_eq!(installed_run_breaks("પુસ્\u{200D}તક", ProofLang::Gu), Some(vec![]));
 }
