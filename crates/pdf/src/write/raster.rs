@@ -154,8 +154,7 @@ pub fn write_pages_with_vector_content(
     selection_font: &SelectionFont,
     xmp: Option<&str>,
 ) -> Option<Vec<u8>> {
-    let encoded: Option<Vec<String>> = vectors.iter().map(encode_vector_content).collect();
-    encoded.map(|content| write_pages(pages, &content, selection_font, xmp))
+    write_pages_with_vector_content_and_alpha(pages, &[], vectors, selection_font, xmp)
 }
 
 fn finite(values: &[f64]) -> Option<()> {
@@ -480,16 +479,21 @@ fn marks_ops(m: Marks, (x, y, w, h): (f64, f64, f64, f64)) -> String {
 }
 
 /// An image XObject dictionary and its Flate-compressed samples, as one object body.
-fn image_object(width: u32, height: u32, colour_space: &str, data: &[u8]) -> Vec<u8> {
+fn image_object(width: u32, height: u32, colour_space: &str, data: &[u8], soft_mask: Option<usize>) -> Vec<u8> {
     let z = deflate(data);
+    let mask = soft_mask.map(|object| format!(" /SMask {object} 0 R")).unwrap_or_default();
     let mut body = format!(
-        "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {colour_space} /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>\nstream\n",
+        "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace {colour_space} /BitsPerComponent 8 /Filter /FlateDecode /Length {}{mask} >>\nstream\n",
         z.len()
     )
     .into_bytes();
     body.extend_from_slice(&z);
     body.extend_from_slice(b"\nendstream");
     body
+}
+
+fn soft_mask_object(width: u32, height: u32, alpha: &[u8]) -> Vec<u8> {
+    image_object(width, height, "/DeviceGray", alpha, None)
 }
 
 /// A PDF with one page per entry; `vectors[i]` (when present) is drawn over page `i`, after its
@@ -501,8 +505,54 @@ fn image_object(width: u32, height: u32, colour_space: &str, data: &[u8]) -> Vec
 /// plate; then the shared font, ICC profile, overprint ExtGState and XMP metadata stream, each
 /// only when present, the selection font's three objects, and last the page-label tree.
 pub fn write_pages(pages: &[Page], vectors: &[String], selection_font: &SelectionFont, xmp: Option<&str>) -> Vec<u8> {
+    write_pages_internal(pages, &[], vectors, selection_font, xmp).unwrap_or_default()
+}
+
+/// Serialize typed vector content with optional straight 8-bit alpha planes, one per page.
+/// `alpha[i]` applies to `pages[i].image`; missing entries and all-opaque planes omit the soft
+/// mask. Invalid alpha dimensions, excess planes, or a plane without an image return `None`.
+pub fn write_pages_with_vector_content_and_alpha(
+    pages: &[Page],
+    alpha: &[Option<&[u8]>],
+    vectors: &[VectorContent],
+    selection_font: &SelectionFont,
+    xmp: Option<&str>,
+) -> Option<Vec<u8>> {
+    let encoded: Option<Vec<String>> = vectors.iter().map(encode_vector_content).collect();
+    write_pages_internal(pages, alpha, encoded.as_deref()?, selection_font, xmp)
+}
+
+/// Serialize pages with optional straight 8-bit alpha planes, one per page. `alpha[i]` applies
+/// to `pages[i].image`; missing entries and all-opaque planes omit the PDF soft mask. A supplied
+/// plane must contain exactly `width * height` bytes for that page's image. Invalid dimensions,
+/// excess planes, or a plane without an image return `None`.
+fn write_pages_internal(
+    pages: &[Page],
+    alpha: &[Option<&[u8]>],
+    vectors: &[String],
+    selection_font: &SelectionFont,
+    xmp: Option<&str>,
+) -> Option<Vec<u8>> {
+    if alpha.len() > pages.len() {
+        return None;
+    }
+    let masks: Option<Vec<Option<&[u8]>>> = pages
+        .iter()
+        .enumerate()
+        .map(|(index, page)| {
+            let plane = alpha.get(index).copied().flatten();
+            let Some(plane) = plane else { return Some(None) };
+            let image = page.image.as_ref()?;
+            let pixels = (image.width as usize).checked_mul(image.height as usize)?;
+            if image.width == 0 || image.height == 0 || plane.len() != pixels {
+                return None;
+            }
+            Some(plane.iter().any(|value| *value != 255).then_some(plane))
+        })
+        .collect();
+    let masks = masks?;
     if pages.is_empty() {
-        return Vec::new();
+        return Some(Vec::new());
     }
     let mut out: Vec<u8> = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n".to_vec();
     let mut offsets: Vec<usize> = Vec::new();
@@ -527,15 +577,18 @@ pub fn write_pages(pages: &[Page], vectors: &[String], selection_font: &Selectio
         page: usize,
         contents: usize,
         image: Option<usize>,
+        soft_mask: Option<usize>,
         plates: Vec<usize>,
     }
     // Field initialisers run in this order.
     let page_objects: Vec<PageObjects> = pages
         .iter()
-        .map(|p| PageObjects {
+        .enumerate()
+        .map(|(index, p)| PageObjects {
             page: take(true).unwrap_or_default(),
             contents: take(true).unwrap_or_default(),
             image: take(p.image.is_some()),
+            soft_mask: take(masks.get(index).is_some_and(Option::is_some)),
             plates: p.plates.iter().filter_map(|_| take(true)).collect(),
         })
         .collect();
@@ -613,7 +666,10 @@ pub fn write_pages(pages: &[Page], vectors: &[String], selection_font: &Selectio
                 Some(o) if img.icc.is_some() => format!("[/ICCBased {o} 0 R]"),
                 _ => device.to_string(),
             };
-            obj(&mut out, &image_object(img.width, img.height, &cs, &img.data));
+            obj(&mut out, &image_object(img.width, img.height, &cs, &img.data, objects.soft_mask));
+            if let (Some(_mask_object), Some(mask)) = (objects.soft_mask, masks.get(i).copied().flatten()) {
+                obj(&mut out, &soft_mask_object(img.width, img.height, mask));
+            }
         }
         for p in &page.plates {
             // A tint transform from the colorant's density to its alternate: 0 → paper, 1 → `cmyk`
@@ -625,7 +681,7 @@ pub fn write_pages(pages: &[Page], vectors: &[String], selection_font: &Selectio
             // or colour-key mask would let plain viewers show every plate, but Illustrator reports
             // an explicit image mask as an unknown imaging construct, and Quartz draws nothing for a
             // colour-key-masked Separation image.)
-            obj(&mut out, &image_object(p.width, p.height, &cs, &p.data));
+            obj(&mut out, &image_object(p.width, p.height, &cs, &p.data, None));
         }
     }
     obj(&mut out, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
@@ -676,5 +732,93 @@ pub fn write_pages(pages: &[Page], vectors: &[String], selection_font: &Selectio
         out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
     }
     out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len() + 1).as_bytes());
-    out
+    Some(out)
+}
+
+#[cfg(test)]
+mod alpha_tests {
+    use super::*;
+    use std::io::Read as _;
+
+    fn pdf_object(pdf: &[u8], number: usize) -> &[u8] {
+        let marker = format!("{number} 0 obj\n");
+        let start = pdf.windows(marker.len()).position(|window| window == marker.as_bytes()).unwrap() + marker.len();
+        let end = pdf[start..].windows(7).position(|window| window == b"\nendobj").unwrap() + start;
+        &pdf[start..end]
+    }
+
+    fn decoded_stream(object: &[u8]) -> Vec<u8> {
+        let start = object.windows(7).position(|window| window == b"stream\n").unwrap() + 7;
+        let end = object[start..].windows(10).position(|window| window == b"\nendstream").unwrap() + start;
+        let mut decoded = Vec::new();
+        flate2::read::ZlibDecoder::new(&object[start..end]).read_to_end(&mut decoded).unwrap();
+        decoded
+    }
+
+    #[test]
+    fn alpha_soft_mask_is_referenced_and_neighboring_page_stays_opaque() {
+        let pages = [
+            Page {
+                paper: (100.0, 100.0),
+                rect: (0.0, 0.0, 10.0, 10.0),
+                image: Some(Image { width: 2, height: 1, channels: 3, data: vec![10, 20, 30, 40, 50, 60], icc: None }),
+                ..Default::default()
+            },
+            Page {
+                paper: (100.0, 100.0),
+                rect: (0.0, 0.0, 10.0, 10.0),
+                image: Some(Image { width: 1, height: 1, channels: 1, data: vec![90], icc: None }),
+                ..Default::default()
+            },
+        ];
+        let pdf = write_pages_with_vector_content_and_alpha(&pages, &[Some(&[0, 128]), None], &[], &SelectionFont::default(), None).unwrap();
+        let color = pdf_object(&pdf, 5);
+        assert!(String::from_utf8_lossy(color).contains("/SMask 6 0 R"));
+        assert!(String::from_utf8_lossy(color).contains("/ColorSpace /DeviceRGB"));
+        assert_eq!(decoded_stream(color), pages[0].image.as_ref().unwrap().data);
+        let mask = pdf_object(&pdf, 6);
+        assert!(String::from_utf8_lossy(mask).contains("/ColorSpace /DeviceGray"));
+        assert_eq!(decoded_stream(mask), [0, 128]);
+        assert!(!String::from_utf8_lossy(pdf_object(&pdf, 9)).contains("/SMask"));
+        assert_eq!(decoded_stream(pdf_object(&pdf, 9)), [90]);
+    }
+
+    #[test]
+    fn opaque_alpha_is_omitted_and_invalid_alpha_is_rejected() {
+        let page = Page {
+            paper: (100.0, 100.0),
+            rect: (0.0, 0.0, 10.0, 10.0),
+            image: Some(Image { width: 1, height: 1, channels: 4, data: vec![1, 2, 3, 4], icc: None }),
+            ..Default::default()
+        };
+        let opaque =
+            write_pages_with_vector_content_and_alpha(std::slice::from_ref(&page), &[Some(&[255])], &[], &SelectionFont::default(), None).unwrap();
+        let legacy = write_pages(std::slice::from_ref(&page), &[], &SelectionFont::default(), None);
+        assert_eq!(opaque, legacy);
+        assert!(!String::from_utf8_lossy(pdf_object(&opaque, 5)).contains("/SMask"));
+        assert!(write_pages_with_vector_content_and_alpha(std::slice::from_ref(&page), &[Some(&[])], &[], &SelectionFont::default(), None).is_none());
+        assert!(write_pages_with_vector_content_and_alpha(&[page], &[Some(&[1]), None], &[], &SelectionFont::default(), None).is_none());
+        assert!(write_pages_with_vector_content_and_alpha(&[Page::default()], &[Some(&[1])], &[], &SelectionFont::default(), None).is_none());
+        let zero_size = Page { image: Some(Image { width: 0, height: 1, channels: 1, data: Vec::new(), icc: None }), ..Default::default() };
+        assert!(write_pages_with_vector_content_and_alpha(&[zero_size], &[Some(&[])], &[], &SelectionFont::default(), None).is_none());
+    }
+
+    #[test]
+    fn typed_vector_entry_point_keeps_vector_encoding_and_rejects_invalid_commands() {
+        let page = Page { image: Some(Image { width: 1, height: 1, channels: 1, data: vec![90], icc: None }), ..Default::default() };
+        let vectors = [VectorContent {
+            operations: vec![ContentOp::Path(ContentPath {
+                elements: vec![PathElement::MoveTo([1.0, 2.0]), PathElement::LineTo([3.0, 4.0])],
+                fill: Some((DeviceColor::Gray(0.5), ContentFillRule::NonZero)),
+                stroke: None,
+            })],
+        }];
+        let pdf = write_pages_with_vector_content_and_alpha(std::slice::from_ref(&page), &[Some(&[128])], &vectors, &SelectionFont::default(), None)
+            .unwrap();
+        let contents = String::from_utf8(decoded_stream(pdf_object(&pdf, 4))).unwrap();
+        assert!(contents.contains("1 2 m"));
+        assert!(contents.contains("0.5 g"));
+        let invalid = [VectorContent { operations: vec![ContentOp::Concat([f64::NAN, 0.0, 0.0, 1.0, 0.0, 0.0])] }];
+        assert!(write_pages_with_vector_content_and_alpha(&[page], &[Some(&[128])], &invalid, &SelectionFont::default(), None).is_none());
+    }
 }
