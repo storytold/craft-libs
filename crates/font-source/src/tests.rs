@@ -297,6 +297,133 @@ fn accepts_cyclic_quadratic_contours_and_curve_control_variations() -> Result<()
     Ok(())
 }
 
+fn utf16(text: &str, big_endian: bool, mark: bool) -> Vec<u8> {
+    mark.then_some('\u{feff}')
+        .into_iter()
+        .chain(text.chars())
+        .collect::<String>()
+        .encode_utf16()
+        .flat_map(|unit| if big_endian { unit.to_be_bytes() } else { unit.to_le_bytes() })
+        .collect()
+}
+
+#[test]
+fn utf16_glyphs_are_decoded_strictly() -> Result<(), Error> {
+    let mut files = fixture();
+    for (big_endian, mark) in [(false, true), (true, true), (false, false), (true, false)] {
+        let valid = utf16("<glyph format='2'><note>x\u{1d400}\u{fffd}</note></glyph>", big_endian, mark);
+        files.insert("glyphs/A_.glif".into(), valid.clone());
+        assert_eq!(package(&files, Limits::default())?.glyphs["A"].note.as_deref(), Some("x\u{1d400}\u{fffd}"));
+
+        // Replace the first half of the surrogate pair, then the second, with the letter beside it.
+        let letter = if big_endian { [0, b'x'] } else { [b'x', 0] };
+        let pair = valid.as_chunks::<2>().0.iter().position(|unit| *unit == letter).map(|unit| unit * 2 + 2);
+        let pair = pair.ok_or_else(|| Error::Malformed("no note in the fixture".into()))?;
+        let mut invalid = Vec::new();
+        for half in [pair, pair + 2] {
+            let mut bytes = valid.clone();
+            bytes[half..half + 2].copy_from_slice(&letter);
+            invalid.push(bytes);
+        }
+        let mut odd = valid;
+        odd.push(0);
+        invalid.push(odd);
+        for bytes in invalid {
+            files.insert("glyphs/A_.glif".into(), bytes);
+            assert!(matches!(package(&files, Limits::default()), Err(Error::Malformed(_))), "big endian {big_endian}, mark {mark}");
+            assert!(matches!(read_ufoz(&zip(&files, "Font")?, Limits::default()), Err(Error::Malformed(_))));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn file_limit_counts_stored_bytes_of_utf16_property_lists() -> Result<(), Error> {
+    let limits = Limits { max_file_bytes: 600, ..Limits::default() };
+    let value = "漢".repeat(200);
+    let dict = format!("<dict><key>text</key><string>{value}</string></dict>");
+    let mut files = fixture();
+    files.insert("glyphs/A_.glif".into(), utf16(&format!("<glyph format='2'><lib>{dict}</lib></glyph>"), false, true));
+    files.insert("lib.plist".into(), utf16(&dict, true, true));
+    assert!(files.values().all(|file| file.len() <= limits.max_file_bytes));
+    assert!(dict.len() > limits.max_file_bytes);
+    let source = package(&files, limits)?;
+    assert_eq!(source.glyphs["A"].lib["text"].as_str(), Some(value.as_str()));
+    assert_eq!(source.lib["text"].as_str(), Some(value.as_str()));
+    assert_eq!(read_ufoz(&zip(&files, "Font")?, limits)?, source);
+
+    let long = format!("<dict><key>text</key><string>{}</string></dict>", "漢".repeat(300));
+    files.insert("lib.plist".into(), utf16(&long, true, true));
+    assert!(matches!(package(&files, limits), Err(Error::Limit("file or total bytes"))));
+    Ok(())
+}
+
+#[test]
+fn rejects_archive_directories_that_differ_only_in_case() -> Result<(), Error> {
+    for (entries, directories) in [
+        (&["Font/data/a", "Font/DATA/b"][..], &[][..]),
+        (&["Font/data/a", "Font/data-x", "Font/data.x/a", "Font/Data/b"], &[]),
+        (&["Font/data/x/a", "Font/data/X/b"], &[]),
+        (&["Font/data/σ/a", "Font/data/ς/b"], &[]),
+        (&["Font/DATA/b"], &["Font/data/"]),
+        (&["Font/DATA/x/b"], &["Font/data/"]),
+        (&["Font/data/x/b"], &["Font/data/", "Font/DATA/y/"]),
+        (&[], &["Font/data/", "Font/DATA/"]),
+    ] {
+        let mut writer = craft_zip::Writer::new();
+        for (name, bytes) in fixture() {
+            writer.add(&format!("Font/{name}"), &bytes, craft_zip::Compression::Stored)?;
+        }
+        for name in entries {
+            writer.add(name, b"x", craft_zip::Compression::Stored)?;
+        }
+        for name in directories {
+            writer.add_directory(name)?;
+        }
+        let result = read_ufoz(&writer.finish()?, Limits::default());
+        assert!(matches!(result, Err(Error::Malformed(_))), "{entries:?} {directories:?}: {result:?}");
+    }
+    // One spelling for each directory is accepted, with or without its own entry.
+    let mut writer = craft_zip::Writer::new();
+    for (name, bytes) in fixture() {
+        writer.add(&format!("Font/{name}"), &bytes, craft_zip::Compression::Stored)?;
+    }
+    for name in ["Font/Data/a/one", "Font/Data/B/two", "Font/Data-a/Three", "Font/data.a/three"] {
+        writer.add(name, b"x", craft_zip::Compression::Stored)?;
+    }
+    writer.add_directory("Font/")?;
+    writer.add_directory("Font/Data/")?;
+    assert_eq!(read_ufoz(&writer.finish()?, Limits::default())?, package(&fixture(), Limits::default())?);
+    Ok(())
+}
+
+#[test]
+fn a_minor_format_version_must_be_a_non_negative_integer() {
+    for (minor, valid) in [
+        ("", true),
+        ("<key>formatVersionMinor</key><integer>0</integer>", true),
+        ("<key>formatVersionMinor</key><integer>-1</integer>", false),
+        ("<key>formatVersionMinor</key><real>0.5</real>", false),
+        ("<key>formatVersionMinor</key><string>0</string>", false),
+    ] {
+        let mut files = fixture();
+        files.insert("metainfo.plist".into(), plist(&format!("<dict><key>formatVersion</key><integer>3</integer>{minor}</dict>")));
+        let result = package(&files, Limits::default());
+        assert!(if valid { result.is_ok() } else { matches!(result, Err(Error::Malformed(_))) }, "{minor}");
+    }
+}
+
+#[test]
+fn reads_a_glyph_file_whose_name_windows_reserves() -> Result<(), Error> {
+    let mut files = fixture();
+    files.insert("glyphs/contents.plist".into(), plist("<dict><key>A</key><string>CON.glif</string></dict>"));
+    files.insert("glyphs/CON.glif".into(), b"<glyph format='2'><advance width='500'/></glyph>".to_vec());
+    let source = package(&files, Limits::default())?;
+    assert_eq!(source.glyphs["A"].width, 500.0);
+    assert_eq!(read_ufoz(&zip(&files, "Font")?, Limits::default())?, source);
+    Ok(())
+}
+
 #[test]
 fn enforces_read_and_expansion_budgets() -> Result<(), Error> {
     let files = fixture();

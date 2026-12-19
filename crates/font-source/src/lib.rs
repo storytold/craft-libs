@@ -24,7 +24,8 @@ pub struct Limits {
     pub max_archive_bytes: usize,
     /// Entries declared in a ZIP directory.
     pub max_archive_entries: u64,
-    /// Decoded bytes of one source file.
+    /// Bytes of one source file after decompression. The text of a UTF-16 file can take up to half
+    /// as many bytes again once it is converted to UTF-8.
     pub max_file_bytes: usize,
     /// Total bytes of source files read by one import.
     pub max_total_bytes: usize,
@@ -143,31 +144,27 @@ pub fn read_ufoz(bytes: &[u8], limits: Limits) -> Result<FontSource, Error> {
             return Err(Error::Malformed("UFO files must share one enclosing directory".into()));
         }
         root.get_or_insert_with(|| top.to_owned());
-        let key = fold_name(name);
-        let file = (!is_dir).then(|| (name.to_owned(), index));
-        if entries.insert(key, file).is_some() {
+        let file = (!is_dir).then_some(index);
+        if entries.insert(archive_key(name), (name.to_owned(), file)).is_some() {
             return Err(Error::Malformed("ambiguous archive entry spelling".into()));
         }
     }
-    for (name, file) in &entries {
-        if file.is_none() {
-            continue;
-        }
-        let prefix = format!("{name}/");
-        if entries
-            .range::<str, _>((std::ops::Bound::Included(prefix.as_str()), std::ops::Bound::Unbounded))
-            .next()
-            .is_some_and(|(child, _)| child.starts_with(&prefix))
-        {
+    // The key order puts everything inside a directory next to each other, after the directory's own
+    // entry, so comparing neighbors finds every conflict in time linear in the length of the names.
+    for ((before_key, (before, file)), (key, (name, _))) in entries.iter().zip(entries.iter().skip(1)) {
+        if file.is_some() && key.strip_prefix(before_key.as_str()).is_some_and(|rest| rest.starts_with('\0')) {
             return Err(Error::Malformed("archive file is also a directory".into()));
+        }
+        let shared = before_key.split('\0').zip(key.split('\0')).take_while(|(before, part)| before == part).count();
+        if before.split('/').zip(name.split('/')).take(shared).any(|(before, part)| before != part) {
+            return Err(Error::Malformed("ambiguous archive directory spelling".into()));
         }
     }
     let root = root.ok_or_else(|| Error::Malformed("empty UFO archive".into()))?;
     read_package(
         |name, max| {
             let name = format!("{root}/{name}");
-            let key = fold_name(&name);
-            let Some((_, index)) = entries.get(&key).and_then(Option::as_ref).filter(|(stored, _)| stored == &name) else {
+            let Some((_, Some(index))) = entries.get(&archive_key(&name)).filter(|(stored, _)| stored == &name) else {
                 return Ok(None);
             };
             archive.read_index(*index, max as u64).map_err(Error::from)
@@ -178,13 +175,17 @@ pub fn read_ufoz(bytes: &[u8], limits: Limits) -> Result<FontSource, Error> {
 
 /// Read package-relative files supplied by the caller. Each requested name consists of validated
 /// components, and `max` is the remaining per-file and total byte allowance. A file-system caller
-/// must confine reads to regular files inside the selected package. The same callback works for
-/// a browser directory upload or an in-memory collection of files.
+/// must confine reads to regular files inside the selected package. UFO 3 allows glyph filenames
+/// that an operating system reserves, such as `CON.glif` on Windows, so they reach the callback too.
+/// The same callback works for a browser directory upload or an in-memory collection of files.
 pub fn read_package(read: impl FnMut(&str, usize) -> Result<Option<Vec<u8>>, Error>, limits: Limits) -> Result<FontSource, Error> {
     let mut files = Files { read, limits, remaining: limits.max_total_bytes };
     let meta = files.required_dict("metainfo.plist")?;
     if meta.get("formatVersion").and_then(Value::as_int) != Some(3) {
         return Err(Error::Unsupported("only UFO 3 sources are supported".into()));
+    }
+    if meta.get("formatVersionMinor").is_some_and(|minor| minor.as_int().is_none_or(|minor| minor < 0)) {
+        return Err(Error::Malformed("formatVersionMinor must be a non-negative integer".into()));
     }
     let layers = files.required("layercontents.plist")?;
     let (default_layer, other_layers) = default_layer(&parse_plist(&layers, limits)?, limits)?;
@@ -258,8 +259,11 @@ impl<F: FnMut(&str, usize) -> Result<Option<Vec<u8>>, Error>> Files<F> {
     }
 }
 
+/// Parse a property list from a file that was already checked against `max_file_bytes`. UTF-16 text
+/// grows by at most half when it is converted to UTF-8, so the converted text has its own allowance.
 fn parse_plist(bytes: &[u8], limits: Limits) -> Result<Value, Error> {
-    let plist = craft_plist::Limits { max_input_bytes: limits.max_file_bytes, max_expanded_bytes: limits.max_file_bytes, ..Default::default() };
+    let max = limits.max_file_bytes.saturating_add(limits.max_file_bytes / 2);
+    let plist = craft_plist::Limits { max_input_bytes: max, max_expanded_bytes: max, ..Default::default() };
     Ok(craft_plist::parse_xml_with_limits(bytes, plist)?)
 }
 
@@ -287,6 +291,12 @@ fn text_name(name: &str, limits: Limits) -> Result<(), Error> {
 /// UFO filenames are case insensitive, without changing the spelling used to read source files.
 fn fold_name(name: &str) -> String {
     if name.is_ascii() { name.to_ascii_lowercase() } else { caseless::default_case_fold_str(name) }
+}
+
+/// The case-folded form of an archive path. A NUL, which no path component contains, separates the
+/// components, so the contents of `a` sort before `a-b` and directly after `a` itself.
+fn archive_key(name: &str) -> String {
+    fold_name(name).replace('/', "\0")
 }
 
 fn component(name: &str, limits: Limits) -> Result<(), Error> {

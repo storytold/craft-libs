@@ -1,5 +1,6 @@
 //! Editable GLIF 2 records, retaining outline order and source coordinates.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use craft_plist::Value;
@@ -98,6 +99,7 @@ pub(super) fn read(bytes: &[u8], limits: Limits, budget: &mut Budget) -> Result<
         ..Default::default()
     }
     .with_limits(xml);
+    validate_utf16(bytes)?;
     let root = options.parse(bytes)?;
     if root.name != "glyph" || root.attr("format") != Some("2") || root.attr("formatMinor").is_some_and(|minor| minor != "0") {
         return Err(Error::Unsupported("only GLIF 2.0 glyphs are supported".into()));
@@ -158,6 +160,21 @@ pub(super) fn read(bytes: &[u8], limits: Limits, budget: &mut Budget) -> Result<
     }
     glyph.omitted = omitted.into_iter().collect();
     Ok(glyph)
+}
+
+/// Refuse UTF-16 that the XML reader would repair: it replaces an unpaired surrogate and drops an
+/// odd last byte. `to_utf8` returns new text for UTF-16 only; the parser checks other input as UTF-8.
+fn validate_utf16(bytes: &[u8]) -> Result<(), Error> {
+    if let Cow::Owned(_) = craft_xml::to_utf8(bytes) {
+        // Without a byte-order mark, the zero byte of the first character comes first.
+        let big_endian = matches!(bytes, [0xFE, 0xFF, ..] | [0, ..]);
+        let (pairs, rest) = bytes.as_chunks::<2>();
+        let units = pairs.iter().map(|pair| if big_endian { u16::from_be_bytes(*pair) } else { u16::from_le_bytes(*pair) });
+        if !rest.is_empty() || char::decode_utf16(units).any(|character| character.is_err()) {
+            return Err(Error::Malformed("invalid UTF-16 in GLIF".into()));
+        }
+    }
+    Ok(())
 }
 
 fn read_outline(el: &El, limits: Limits, budget: &mut Budget) -> Result<Vec<OutlineElement>, Error> {
