@@ -37,6 +37,9 @@
 //! is still readable. [`write_v12`] and [`write_v6`] produce files in the same layouts (used by
 //! the tests and fuzz seeds; exporting brushes reuses them).
 
+mod source;
+pub use source::{AbrVisitEvent, AbrVisitLimits, AbrVisitSummary, visit_source};
+
 use crate::compression::{Compression, PlaneLayout, decode_planes, encode_planes};
 use crate::descriptor::{Descriptor, Value, VersionedDescriptor};
 use crate::error::{PsdError, Result};
@@ -214,6 +217,44 @@ fn read_sample_body(r: &mut Rd, id: String, budget: &mut Budget) -> Result<AbrSa
     Ok(AbrSample { id, width: w, height: h, depth, data })
 }
 
+fn parse_samp_entry(body: &[u8], subversion: u16, budget: &mut Budget) -> Result<AbrSample> {
+    let mut b = Rd::new(body);
+    let n = b.u8()? as usize;
+    let id = String::from_utf8_lossy(b.take(n)?).to_string();
+    b.skip(if subversion == 1 { 10 } else { 264 })?;
+    read_sample_body(&mut b, id, budget)
+}
+
+fn parse_legacy_brush(ty: u16, version: u16, body: &[u8], budget: &mut Budget) -> Result<Option<LegacyBrush>> {
+    let mut b = Rd::new(body);
+    match ty {
+        1 => {
+            let _misc = b.u32()?;
+            let spacing = b.u16()?;
+            let diameter = b.u16()?;
+            let roundness = b.u16()?;
+            let angle = b.u16()? as i16;
+            let hardness = b.u16()?;
+            Ok(Some(LegacyBrush {
+                name: String::new(),
+                spacing,
+                anti_alias: true,
+                tip: LegacyTip::Computed { diameter, hardness, angle, roundness },
+            }))
+        }
+        2 => {
+            let _misc = b.u32()?;
+            let spacing = b.u16()?;
+            let name = if version == 2 { read_ucs2(&mut b)? } else { String::new() };
+            let anti_alias = b.u8()? != 0;
+            b.skip(8)?;
+            let sample = read_sample_body(&mut b, String::new(), budget)?;
+            Ok(Some(LegacyBrush { name, spacing, anti_alias, tip: LegacyTip::Sampled(sample) }))
+        }
+        _ => Ok(None),
+    }
+}
+
 fn read_ucs2(r: &mut Rd) -> Result<String> {
     let n = r.u32()? as usize;
     if n > 4096 {
@@ -240,38 +281,12 @@ fn parse_v12(r: &mut Rd, version: u16, out: &mut AbrFile) -> Result<()> {
                 break;
             }
         };
-        let mut b = Rd::new(body);
-        let parsed = (|| -> Result<Option<LegacyBrush>> {
-            match ty {
-                1 => {
-                    let _misc = b.u32()?;
-                    let spacing = b.u16()?;
-                    let diameter = b.u16()?;
-                    let roundness = b.u16()?;
-                    let angle = b.u16()? as i16;
-                    let hardness = b.u16()?;
-                    Ok(Some(LegacyBrush {
-                        name: String::new(),
-                        spacing,
-                        anti_alias: true,
-                        tip: LegacyTip::Computed { diameter, hardness, angle, roundness },
-                    }))
-                }
-                2 => {
-                    let _misc = b.u32()?;
-                    let spacing = b.u16()?;
-                    let name = if version == 2 { read_ucs2(&mut b)? } else { String::new() };
-                    let anti_alias = b.u8()? != 0;
-                    b.skip(8)?; // short bounds (superseded by the 32-bit bounds)
-                    let s = read_sample_body(&mut b, String::new(), &mut budget)?;
-                    Ok(Some(LegacyBrush { name, spacing, anti_alias, tip: LegacyTip::Sampled(s) }))
-                }
-                other => {
-                    out.warnings.push(format!("brush {}: unknown brush type {other} skipped", i + 1));
-                    Ok(None)
-                }
-            }
-        })();
+        let parsed = if ty == 1 || ty == 2 {
+            parse_legacy_brush(ty, version, body, &mut budget)
+        } else {
+            out.warnings.push(format!("brush {}: unknown brush type {ty} skipped", i + 1));
+            Ok(None)
+        };
         match parsed {
             Ok(Some(lb)) => out.legacy.push(lb),
             Ok(None) => {}
@@ -301,13 +316,7 @@ fn read_samp(data: &[u8], subversion: u16, out: &mut AbrFile, budget: &mut Budge
                 break;
             }
         };
-        let mut b = Rd::new(body);
-        let parsed = (|| -> Result<AbrSample> {
-            let n = b.u8()? as usize;
-            let id = String::from_utf8_lossy(b.take(n)?).to_string();
-            b.skip(if subversion == 1 { 10 } else { 264 })?;
-            read_sample_body(&mut b, id, budget)
-        })();
+        let parsed = parse_samp_entry(body, subversion, budget);
         match parsed {
             Ok(s) => out.samples.push(s),
             Err(PsdError::LimitExceeded(m)) if m.contains("MAX_TOTAL_BYTES") => return Err(PsdError::LimitExceeded(m)),
