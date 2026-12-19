@@ -1419,6 +1419,33 @@ fn a_track_select_drag_snaps_to_targets_like_a_selection_move() {
     assert_eq!(secs(10.0) + delta, secs(20.0), "Backward with snapping: the group's first edge lands on the playhead it neared");
 }
 
+/// A Track Select drag's delta is limited by every picked clip's start, across lanes: snapping the pressed
+/// lane's first edge to a target the group cannot reach without moving another lane's clip before the
+/// sequence start lands the group at that clip's limit instead.
+#[trial]
+fn a_track_select_drag_stops_at_every_picked_clips_start() {
+    let committed_delta = |panel: &Panel| {
+        panel.clip_events().into_iter().rev().find_map(|event| match event {
+            EditEvent::Commit { after: ClipEdit::Move { delta, .. }, .. } => Some(delta),
+            _ => None,
+        })
+    };
+    let mut panel = panel();
+    panel.set(|sequence| {
+        sequence.clips = vec![(ClipId(3), V1, span(8.0, 12.0)), (ClipId(6), A1, span(0.2, 10.0))];
+        sequence.playhead = secs(7.6);
+        sequence.snap = true;
+        sequence.tool = TimelineTool::TrackSelectForward;
+    });
+    // Forward from 8.5 s picks both clips. A short drag left puts the pressed lane's first edge (8 s)
+    // within reach of the playhead at 7.6 s, but landing there would move the A1 clip (from 0.2 s) before
+    // the sequence start, so the group stops at its limit instead.
+    let on_v1 = panel.at(V1, 8.5);
+    panel.fixture.drag_at(on_v1, Vec2::new(-6.0, 0.0));
+    let delta = committed_delta(&panel).expect("the drag commits a move");
+    assert_eq!(delta + secs(0.2), Tick::ZERO, "the group stops at the earliest picked start on any lane");
+}
+
 /// A middle drag pans whatever the tool: the time by its horizontal part and the pane it began in by its vertical
 /// part, the content following the pointer; the other pane stays and no clip edit is made.
 #[trial]
