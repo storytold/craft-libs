@@ -243,6 +243,28 @@ fn newly_read_geometry_cannot_replay_an_unkeyed_run() {
     }
 }
 
+/// A scope that lays words over the inherited ones may open in a measuring run, which reads the words the real run
+/// reads.
+#[trial]
+fn a_measuring_run_reads_the_words_a_scope_overlays() {
+    use craft_ui::runtime::env::{Word, WordRows, WordsOverride};
+    use craft_ui::testing::measuring_run;
+
+    const SAVE: Word = Word::plain("Save");
+    fn shown(ui: &mut egui::Ui) -> Option<String> {
+        with_env(
+            ui,
+            |scope| scope.words = Some(WordsOverride::Overlay(WordRows::new().row(SAVE, "Sichern"))),
+            |ui| Env::of(ui).words.translated_label(SAVE).map(|label| label.to_string()),
+        )
+    }
+    Frames::new().frame(vec![], |ui| {
+        let ctx = ui.ctx().clone();
+        assert_eq!(measuring_run(&ctx, || shown(ui)).as_deref(), Some("Sichern"));
+        assert_eq!(shown(ui).as_deref(), Some("Sichern"));
+    });
+}
+
 /// A measuring replay must pass absent reads to its new outer record too.
 #[trial]
 fn measuring_replay_retains_absent_geometry_reads() {

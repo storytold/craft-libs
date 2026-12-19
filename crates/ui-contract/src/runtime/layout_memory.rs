@@ -2585,6 +2585,7 @@ pub(crate) mod guard {
         ("runtime::env::host_words::HostWords", "host words: cache"),
         ("runtime::env::host_words::host_format::System", "host number format: cache"),
         ("runtime::env::host_words::host_dates::System", "host dates: cache"),
+        ("runtime::env::host_words::overlaid_words::Overlays", "overlaid words: cache keyed by the inherited words and the rows over them"),
         ("fonts::stack::install::State", "installed fonts: cache"),
         ("primitives::textures::Loaded", "textures: cache"),
         (
