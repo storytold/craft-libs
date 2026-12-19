@@ -147,12 +147,6 @@ impl Reader {
         self.decimal
     }
 
-    /// Whether `c` is unconditionally a decimal mark for this reader: the locale's mark, or ASCII `.` when `.` is not
-    /// used for digit grouping (so numpad `.` works in space-grouped comma locales such as French).
-    fn is_decimal(&self, c: char) -> bool {
-        c == self.decimal || (c == '.' && self.group != Some('.'))
-    }
-
     /// Whether `c` is a character of one of the registered unit spellings, in either case, so typed text can name a
     /// unit ("12 cm" when `cm` is registered).
     pub fn spells_unit_with(&self, c: char) -> bool {
@@ -167,8 +161,12 @@ impl Reader {
     /// The value of `text` and the tag of the unit its last quantity named (`None` for a bare number or an untagged
     /// unit).
     pub fn read_tagged(&self, text: &str, start: Option<f64>) -> Result<(f64, Option<u32>), NotAValue> {
+        self.read_tagged_with(text, start, false)
+    }
+
+    fn read_tagged_with(&self, text: &str, start: Option<f64>, strict: bool) -> Result<(f64, Option<u32>), NotAValue> {
         let chars = self.squeeze(text)?;
-        let mut parse = Parse { reader: self, chars: &chars, at: 0, tag: None, depth: 0 };
+        let mut parse = Parse { reader: self, chars: &chars, at: 0, tag: None, depth: 0, strict };
         let value = match (chars.first(), start) {
             (Some('+'), Some(start)) if !self.leading_plus_absolute => parse.expr_from(start)?,
             (Some('*' | '/' | '×' | '÷'), Some(start)) => parse.expr_from(start)?,
@@ -219,7 +217,7 @@ impl Reader {
             _ => None,
         };
         let Some((before, after)) = other.and_then(|mark| text.split_once(mark)) else {
-            return self.read_tagged(text, start).map_err(|_| StrictReadError::Invalid);
+            return self.read_tagged_with(text, start, true).map_err(|_| StrictReadError::Invalid);
         };
         if after.trim_start().chars().next().and_then(digit).is_none() {
             return Err(StrictReadError::Invalid);
@@ -227,7 +225,7 @@ impl Reader {
 
         let chars = self.squeeze(before).map_err(|_| StrictReadError::Invalid)?;
         let signed = matches!(chars.first(), Some('+' | '-'));
-        let mut parse = Parse { reader: self, chars: &chars, at: usize::from(signed), tag: None, depth: 0 };
+        let mut parse = Parse { reader: self, chars: &chars, at: usize::from(signed), tag: None, depth: 0, strict: true };
         let number = parse.number().map_err(|_| StrictReadError::Invalid)?;
         let sign = if chars.first() == Some(&'-') { -1.0 } else { 1.0 };
         let value = sign * number * self.bare;
@@ -246,7 +244,7 @@ impl Reader {
     pub fn share(&self, text: &str) -> Option<f64> {
         let chars = self.squeeze(text).ok()?;
         let number = chars.strip_suffix(&['%'])?;
-        let mut parse = Parse { reader: self, chars: number, at: 0, tag: None, depth: 0 };
+        let mut parse = Parse { reader: self, chars: number, at: 0, tag: None, depth: 0, strict: false };
         let value = parse.number().ok()?;
         (parse.at == number.len()).then_some(value / 100.0)
     }
@@ -289,6 +287,8 @@ struct Parse<'a> {
     /// The tag of the unit the last quantity named.
     tag: Option<u32>,
     depth: usize,
+    /// Strict decimal mode: only the reader's configured decimal mark acts as a decimal separator (no ASCII `.` alias).
+    strict: bool,
 }
 
 fn three_digits_after(chars: &[char], at: usize) -> bool {
@@ -298,6 +298,13 @@ fn three_digits_after(chars: &[char], at: usize) -> bool {
 impl Parse<'_> {
     fn peek(&self) -> Option<char> {
         self.chars.get(self.at).copied()
+    }
+
+    /// Whether `c` is unconditionally a decimal mark on this parse: the locale's mark, or ASCII `.` on a lenient
+    /// parse when `.` is not used for digit grouping (so numpad `.` works in space-grouped comma locales such as
+    /// French while strict parsing keeps the locale's mark only).
+    fn is_decimal(&self, c: char) -> bool {
+        c == self.reader.decimal || (!self.strict && c == '.' && self.reader.group != Some('.'))
     }
 
     fn expr(&mut self) -> Result<Amount, NotAValue> {
@@ -403,7 +410,7 @@ impl Parse<'_> {
                 self.at += len;
                 self.tag = unit.tag;
                 match unit.rest {
-                    Some(rest) if self.peek().is_some_and(|c| digit(c).is_some() || c == reader.decimal || c == '.') => {
+                    Some(rest) if self.peek().is_some_and(|c| digit(c).is_some() || c == reader.decimal || (!self.strict && c == '.')) => {
                         let remainder = self.number()?;
                         if remainder == 0.0 {
                             Ok(Amount::Measure { number, factor: unit.factor })
@@ -429,14 +436,14 @@ impl Parse<'_> {
                     return Err(NotAValue);
                 }
                 text.push(d.ascii());
-            } else if self.reader.is_decimal(c) && !seen_decimal {
+            } else if self.is_decimal(c) && !seen_decimal {
                 seen_decimal = true;
                 text.push('.');
             } else if Some(c) == self.reader.group && !seen_decimal {
                 let after = &self.chars[self.at + 1..];
                 let digits = after.iter().take_while(|c| digit(**c).is_some()).count();
-                let only_mark = after.get(digits).is_none_or(|&next| next != c && !self.reader.is_decimal(next));
-                if ((text == "0" && matches!(c, '.' | ',')) || (text.is_empty() && c == '.')) && digits > 0 && only_mark {
+                let only_mark = after.get(digits).is_none_or(|&next| next != c && !self.is_decimal(next));
+                if ((text == "0" && matches!(c, '.' | ',')) || (!self.strict && text.is_empty() && c == '.')) && digits > 0 && only_mark {
                     seen_decimal = true;
                     text.push('.');
                 } else if text.is_empty() || digits != 3 {
@@ -818,11 +825,15 @@ mod tests {
             assert_eq!(english.read(bad, None), Err(NotAValue), "english bad: {bad:?}");
         }
 
-        // Arabic-Indic decimal locales accept `.` alongside `٫`.
+        // Arabic-Indic decimal locales accept `.` alongside `٫` on lenient reads, while strict reads keep `٫` only.
         let arabic = Reader::new().decimal('\u{066b}').group('\u{066c}');
-        for (text, want) in [(".25", 0.25), ("0.25", 0.25), ("١٬٢٣٤.٥", 1234.5)] {
+        for (text, want) in [(".25", 0.25), ("0.25", 0.25), ("١٬٢٣٤.٥", 1234.5), ("2 x .5", 1.0)] {
             assert_eq!(arabic.read(text, None), Ok(want), "arabic: {text:?}");
         }
         assert_eq!(arabic.read("١٢٫٥.٣", None), Err(NotAValue));
+        for bad in [".25", "0.25", "12.5"] {
+            assert_eq!(arabic.read_tagged_strict(bad, None), Err(StrictReadError::Invalid), "arabic strict: {bad:?}");
+        }
+        assert_eq!(arabic.read_tagged_strict("0\u{066b}25", None), Ok((0.25, None)));
     }
 }
