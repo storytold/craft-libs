@@ -21,7 +21,7 @@ reads = [
 test = false
 
 [features]
-suite = ["screen-testing", "subset", "craft-ui/suite"]
+suite = ["screen-testing", "subset", "craft-ui/suite", "dep:tempfile"]
 default = []
 # `FontsPanel`: the whole interface as one egui panel (it builds for the web too), with the picker, the Glyphs panel, the axis sliders and the
 # Missing Fonts dialog.
@@ -33,6 +33,8 @@ subset = ["ui", "dep:craft-font-subset"]
 screen-testing = ["ui", "craft-ui/testing", "dep:epaint_default_fonts", "egui/default_fonts"]
 
 [dependencies]
+# Isolated font replacement fixtures in the suite.
+tempfile = { version = "3", optional = true, default-features = false }
 craft-font-catalog = { workspace = true }
 craft-font-info = { workspace = true }
 craft-i18n = { workspace = true }

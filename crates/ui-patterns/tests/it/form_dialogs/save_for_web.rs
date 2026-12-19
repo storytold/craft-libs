@@ -997,13 +997,16 @@ fn choosing_a_four_up_variant_applies_its_settings_and_keeps_the_slices() {
         fixture.advance(1.0).click_at(point).advance(1.0).settle();
     };
     let quality = current(&host).quality;
+    // On macOS a Control-click is a secondary click, which picks no slice, so the user slice stays selected.
+    let mac = craft_ui::runtime::windows::os_of(fixture.ctx()) == craft_host::target::Os::Mac;
     for mods in [Modifiers::CTRL, Modifiers::COMMAND, Modifiers::ALT] {
         click_variant(&mut fixture, 50.0);
         render(&mut fixture);
         fixture.hold(mods);
         click_variant(&mut fixture, 150.0);
         fixture.hold(Modifiers::NONE);
-        assert_eq!(current(&host).slices, WebSlices::Selected(vec![2]), "a modified click selects the generated slice");
+        let picked = if mac && mods == Modifiers::CTRL { 1 } else { 2 };
+        assert_eq!(current(&host).slices, WebSlices::Selected(vec![picked]), "a modified click ({mods:?}) selects the generated slice");
         assert_eq!(current(&host).quality, quality, "a modified click preserves the encode settings");
         render(&mut fixture);
     }

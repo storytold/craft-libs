@@ -74,21 +74,31 @@ pub fn shape_builder(shapes: &[Shape], edges: bool) -> BuilderArrangement {
 /// Most distance (document units) a Shape Builder gap may span.
 pub const SHAPE_BUILDER_MAX_GAP: f64 = 72.0;
 
+/// Gap detection is skipped when the full Shape Builder map cannot use the bridges.
+fn gap_distance(shapes: &[Shape], gap: f64) -> Option<f64> {
+    (gap.is_finite()
+        && gap > 0.0
+        && shapes.iter().flat_map(|s| &s.path.subpaths).map(|sp| sp.segment_count()).sum::<usize>() <= SHAPE_BUILDER_MAX_SEGMENTS)
+        .then(|| gap.min(SHAPE_BUILDER_MAX_GAP))
+}
+
+fn gap_report(shapes: &[Shape], gap: f64) -> GapSearchReport {
+    gap_distance(shapes, gap).map(|gap| find_gaps_with_report(shapes, gap)).unwrap_or_default()
+}
+
 /// Original inputs and the shared detector's temporary, unfilled bridges. Keep the originals'
 /// order and keys so only their split pieces can be returned as art.
-pub(crate) fn gap_inputs(shapes: &[Shape], gap: f64) -> Vec<Shape> {
+pub(crate) fn inputs_with_gaps(shapes: &[Shape], gaps: &[[Point; 2]]) -> Vec<Shape> {
     let mut closed = shapes.to_vec();
-    if gap.is_finite()
-        && gap > 0.0
-        && shapes.iter().flat_map(|s| &s.path.subpaths).map(|sp| sp.segment_count()).sum::<usize>() <= SHAPE_BUILDER_MAX_SEGMENTS
-    {
-        let gaps = find_gaps(shapes, gap.min(SHAPE_BUILDER_MAX_GAP));
-        if !gaps.is_empty() {
-            let path = PathData::new(gaps.iter().map(|g| SubPath::polyline(g, false)).collect());
-            closed.push(Shape::new(path, FillRule::NonZero, u64::MAX));
-        }
+    if !gaps.is_empty() {
+        let path = PathData::new(gaps.iter().map(|g| SubPath::polyline(g, false)).collect());
+        closed.push(Shape::new(path, FillRule::NonZero, u64::MAX));
     }
     closed
+}
+
+pub(crate) fn gap_inputs(shapes: &[Shape], gap: f64) -> Vec<Shape> {
+    inputs_with_gaps(shapes, &gap_report(shapes, gap).gaps)
 }
 
 /// [`shape_builder`] with Gap Detection: loose ends and near approaches between
@@ -99,6 +109,25 @@ pub(crate) fn gap_inputs(shapes: &[Shape], gap: f64) -> Vec<Shape> {
 /// only loose-end gaps are used.
 pub fn shape_builder_with_gap(shapes: &[Shape], edges: bool, gap: f64) -> BuilderArrangement {
     builder(shapes, edges, gap, DEFAULT_PRECISION)
+}
+
+/// The arrangement and the bridges and limits of the exact gap search used to build it.
+/// A skipped gap search has an empty report. The planar map retains its normal fallback.
+pub fn shape_builder_with_gap_report(shapes: &[Shape], edges: bool, gap: f64) -> (BuilderArrangement, GapSearchReport) {
+    let report = gap_report(shapes, gap);
+    let arrangement = builder_from_gaps(shapes, edges, &report.gaps, DEFAULT_PRECISION, true).0;
+    (arrangement, report)
+}
+
+/// [`shape_builder_with_gap_report`], failing before building the map if either gap search
+/// exceeds its work budget. The planar map retains its normal fallback and segment cap.
+pub fn try_shape_builder_with_gap_report(shapes: &[Shape], edges: bool, gap: f64) -> Result<(BuilderArrangement, GapSearchReport), TooManyPieces> {
+    let report = match gap_distance(shapes, gap) {
+        Some(gap) => GapSearchReport { searched: true, gaps: try_find_gaps(shapes, gap)?, ..Default::default() },
+        None => GapSearchReport::default(),
+    };
+    let arrangement = builder_from_gaps(shapes, edges, &report.gaps, DEFAULT_PRECISION, true).0;
+    Ok((arrangement, report))
 }
 
 /// [`shape_builder_with_gap`] refitting its results to `precision` (Pathfinder Options › Precision).
@@ -112,13 +141,17 @@ pub(crate) fn builder(shapes: &[Shape], edges: bool, gap: f64, precision: f64) -
 /// The regions are then the filled areas', or, without `fallback`, there are none and the filled
 /// areas are not swept.
 pub(crate) fn builder_capped(shapes: &[Shape], edges: bool, gap: f64, precision: f64, fallback: bool) -> (BuilderArrangement, bool) {
+    builder_from_gaps(shapes, edges, &gap_report(shapes, gap).gaps, precision, fallback)
+}
+
+fn builder_from_gaps(shapes: &[Shape], edges: bool, gaps: &[[Point; 2]], precision: f64, fallback: bool) -> (BuilderArrangement, bool) {
     let has_open = has_open_path(shapes);
     let segments: usize = shapes.iter().flat_map(|s| &s.path.subpaths).map(|sp| sp.segment_count()).sum();
     let mut capped = segments > SHAPE_BUILDER_MAX_SEGMENTS;
     let inputs = if capped {
         vec![]
     } else {
-        let mut inputs = gap_inputs(shapes, gap);
+        let mut inputs = inputs_with_gaps(shapes, gaps);
         for (i, s) in inputs.iter_mut().take(shapes.len()).enumerate() {
             s.key = i as u64;
         }
@@ -277,20 +310,29 @@ pub fn run_around(piece: &SubPath, stops: &[Point], at: Point, tol: f64) -> Opti
     // The stops by x, so that each segment measures only the stops within its bounds.
     let mut by_x: Vec<Point> = stops.iter().copied().filter(|s| s.x.is_finite() && s.y.is_finite()).collect();
     by_x.sort_by(|a, b| a.x.total_cmp(&b.x));
+    // A folded piece can pass the same stop on many segments. Its distance to the whole piece
+    // stays the same throughout this walk, so measure each reached stop only once.
+    let mut nearest_distances = vec![None; by_x.len()];
     // The parameters of the stops within `tol` of segment `j` whose nearest point on the whole
     // piece lies on it (a ring's segments repeat past either end, `len` apart).
-    let on = |j: isize| -> Vec<f64> {
+    let mut on = |j: isize| -> Vec<f64> {
         use kurbo::ParamCurveNearest;
         let seg = piece.segment(j.rem_euclid(n as isize) as usize);
         let b = kurbo::Shape::bounding_box(&seg).inflate(tol, tol);
-        let near = by_x.get(by_x.partition_point(|s| s.x < b.x0)..).unwrap_or_default();
+        let first = by_x.partition_point(|s| s.x < b.x0);
+        let near = by_x.get(first..).unwrap_or_default();
         near.iter()
-            .take_while(|s| s.x <= b.x1)
-            .filter(|s| s.y >= b.y0 && s.y <= b.y1)
-            .filter_map(|s| {
+            .enumerate()
+            .take_while(|(_, s)| s.x <= b.x1)
+            .filter(|(_, s)| s.y >= b.y0 && s.y <= b.y1)
+            .filter_map(|(offset, s)| {
                 let m = seg.nearest(*s, 1e-9);
                 let d = m.distance_sq.sqrt();
-                (d <= tol && nearest_u(piece, *s).is_some_and(|(_, nearest)| d <= nearest + 1e-9)).then_some(j as f64 + m.t)
+                (d <= tol
+                    && nearest_distances[first + offset]
+                        .get_or_insert_with(|| nearest_u(piece, *s).map(|(_, distance)| distance))
+                        .is_some_and(|distance| d <= distance + 1e-9))
+                .then_some(j as f64 + m.t)
             })
             .collect()
     };
