@@ -1924,6 +1924,7 @@ dependencies = [
  "craft-macho",
  "craft-markdown",
  "craft-material-graph",
+ "craft-material-source",
  "craft-materialx",
  "craft-math",
  "craft-mcmat",
@@ -3568,6 +3569,18 @@ dependencies = [
  "craft-testkit",
  "libm",
  "rayon",
+]
+
+[[package]]
+name = "craft-material-source"
+version = "0.1.0"
+dependencies = [
+ "craft-http-url",
+ "form_urlencoded",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "ureq",
 ]
 
 [[package]]
