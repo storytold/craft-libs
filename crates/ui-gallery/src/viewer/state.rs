@@ -1,5 +1,5 @@
 //! The viewer's state: the root values the stories are shown under, the component tree, the story each component
-//! shows and the dock layout.
+//! shows, the dock layout of each workspace and the theme workspace.
 
 use super::appearance::VariantAxis;
 use super::catalog::Catalog;
@@ -9,8 +9,10 @@ use super::picks::Cells;
 use super::settings::GallerySettings;
 use super::tree::{self, TreeKey};
 use crate::chrome::GallerySpecs;
+use crate::mock::MockState;
 use craft_behavior::Selection;
 use craft_behavior::dock::Workspace as Dock;
+use craft_theme_editor::ThemeWorkspace;
 use craft_ui::contract::{Level, Tracked};
 use craft_ui::display::InspectLayers;
 use craft_ui::list::OpenSet;
@@ -47,11 +49,37 @@ pub struct Browser {
     pub tree_seen: Tracked<Option<Option<&'static str>>>,
 }
 
+/// What the dock shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Workspace {
+    /// The component tree, the overview and component tabs, the stories and the target story's panels.
+    #[default]
+    Components,
+    /// The theme workspace: the preview, and the tokens, contrast problems and app sizes of the chosen theme.
+    Theme,
+}
+
+/// What the theme workspace's preview shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Preview {
+    /// A mock application.
+    #[default]
+    App,
+    /// The Controls level's overview.
+    Components,
+}
+
 /// The viewer: the options bar's values and the browser.
 #[non_exhaustive]
 pub struct Viewer {
     /// The root values the window and every story run under, with the chosen theme.
     pub env: RootEnv,
+    /// What the dock shows.
+    pub workspace: Workspace,
+    /// What the theme workspace's preview shows.
+    pub preview: Preview,
     /// The Variants view of the target story, over the front centre tab, while one is open.
     pub variants: Option<VariantAxis>,
     /// The centre tab the Variants view is open in.
@@ -60,12 +88,20 @@ pub struct Viewer {
     pub more_open: bool,
     /// What the panels browse.
     pub browser: Browser,
-    /// The dock layout.
+    /// What the theme panels share.
+    pub themes: ThemeWorkspace,
+    /// The components workspace's dock layout.
     pub dock: Arc<Dock<PanelId>>,
-    /// The panel specs the dock shows.
+    /// The theme workspace's dock layout.
+    pub theme_dock: Arc<Dock<PanelId>>,
+    /// The panel specs both docks show.
     pub specs: Tracked<GallerySpecs>,
+    /// The mock application the theme workspace's App preview shows.
+    pub mock: MockState,
     /// The drawings the inspector shows over the selected card's stories.
     pub inspect_layers: Tracked<InspectLayers>,
+    /// The revision of the theme workspace's app layer that `env.sizes` holds; none before the first sync.
+    sizes_synced: Option<u64>,
 }
 
 impl Viewer {
@@ -85,21 +121,29 @@ impl Viewer {
         };
         let mut viewer = Viewer {
             env: RootEnv::default(),
+            workspace: Workspace::default(),
+            preview: Preview::default(),
             variants: None,
             variants_tab: None,
             more_open: false,
             browser,
-            dock: Arc::new(layout::default_layout()),
+            themes: ThemeWorkspace::new(),
+            dock: Arc::new(layout::default_components()),
+            theme_dock: Arc::new(layout::default_theme()),
             specs: Tracked::new(GallerySpecs),
+            mock: MockState::default(),
             inspect_layers: Tracked::new(InspectLayers::default()),
+            sizes_synced: None,
         };
         viewer.restore(settings);
         viewer
     }
 
-    /// Takes the state `settings` saved, keeping the catalog and the cells.
+    /// Takes the state `settings` saved, keeping the catalog, the cells and the theme workspace.
     pub fn restore(&mut self, settings: &GallerySettings) {
         settings.restore_env(&mut self.env);
+        self.workspace = settings.workspace();
+        self.preview = settings.preview();
         let browser = &mut self.browser;
         browser.filter.edit(|filter| filter.clone_from(&settings.filter));
         let mut open = OpenSet::new();
@@ -114,7 +158,17 @@ impl Viewer {
         *browser.tree_seen = Some(browser.selected_type());
         browser.level.edit(|level| level.clone_from(&settings.level));
         *browser.story_of = settings.story_of(&browser.catalog);
-        Arc::make_mut(&mut self.dock).replace(layout::load(&settings.dock, &browser.catalog));
+        Arc::make_mut(&mut self.dock).replace(layout::load(&settings.dock, Workspace::Components, &browser.catalog));
+        Arc::make_mut(&mut self.theme_dock).replace(layout::load(&settings.theme_dock, Workspace::Theme, &browser.catalog));
+    }
+
+    /// Makes the root's app sizes the theme workspace's app layer, when the layer was edited since the last sync.
+    pub fn sync_sizes(&mut self) {
+        let revision = self.themes.sizes_revision();
+        if self.sizes_synced != Some(revision) {
+            self.env.sizes = Arc::new(self.themes.sizes().clone());
+            self.sizes_synced = Some(revision);
+        }
     }
 
     /// The registered name of the selected component.
@@ -128,20 +182,31 @@ impl Viewer {
         Level::ALL.into_iter().filter(|level| browser.open.is_open(&TreeKey::Level(*level))).map(tree::slug).collect()
     }
 
+    /// The dock layout of the shown workspace.
+    pub fn dock_mut(&mut self) -> &mut Dock<PanelId> {
+        match self.workspace {
+            Workspace::Components => Arc::make_mut(&mut self.dock),
+            Workspace::Theme => Arc::make_mut(&mut self.theme_dock),
+        }
+    }
+
     /// Opens the tab of the component registered as `type_name` beside the Overview and shows it.
     pub fn open_component(&mut self, type_name: &str) {
         let _ = Arc::make_mut(&mut self.dock)
             .set_visible(PanelId::component(type_name), true, Some(PanelId::Overview), false, |panel| panel.permissions());
     }
 
-    /// Puts the panels back at their default places. The open component tabs are documents and stay.
+    /// Puts the shown workspace's panels back at their default places. The open component tabs are documents and stay.
     pub fn reset_layout(&mut self) {
+        let workspace = self.workspace;
         let tabs = layout::open_tabs(&self.dock);
-        Arc::make_mut(&mut self.dock).replace(layout::default_layout());
-        for tab in tabs {
-            self.open_component(&tab);
+        self.dock_mut().replace(layout::default_for(workspace));
+        if workspace == Workspace::Components {
+            for tab in tabs {
+                self.open_component(&tab);
+            }
+            let _ = Arc::make_mut(&mut self.dock).set_visible(PanelId::Overview, true, None, false, |panel| panel.permissions());
         }
-        let _ = Arc::make_mut(&mut self.dock).set_visible(PanelId::Overview, true, None, false, |panel| panel.permissions());
     }
 
     /// Runs `command`.

@@ -11,9 +11,7 @@ use craft_ui::display::Badge;
 use craft_ui::primitives::{HAlign, IconSpec, PaintShape, StrokeWidth, SubmitKey, TextRun, Wrap};
 use craft_ui::runtime::env::{EnvView, Label};
 use craft_ui::runtime::focus::{self, FocusTarget};
-use craft_ui::style::{
-    ComponentStyle, DataColor, Flags, Ink, State, StateMix, StateSet, Stateful, StyleColor, StyleCx, SurfaceKind, SurfaceStyle, TypeRole, UiTokens,
-};
+use craft_ui::style::{ComponentStyle, DataColor, Flags, Ink, State, StateMix, StateSet, Stateful, StyleColor, StyleCx, TypeRole, UiTokens};
 use craft_ui::text::TextField;
 use egui::{Color32, CornerRadius, Pos2, Rect, Vec2, vec2};
 
@@ -33,8 +31,10 @@ pub(crate) struct CommentRowStyle {
     muted: StyleColor,
     highlight: StyleColor,
     bar: StyleColor,
-    /// The surface of a balloon card: the raised surface with square corners.
-    card: SurfaceStyle,
+    /// The surface of a balloon card.
+    card: StyleColor,
+    /// The border of a balloon card.
+    border: StyleColor,
     avatar: StyleColor,
     avatar_ink: StyleColor,
     /// The author's face on an inline card, and its initials.
@@ -934,12 +934,13 @@ impl Component for CommentRow<'_> {
             normal: cx.ink(Ink::OnPanel),
             muted: cx.color(color.text.muted),
             highlight: cx.color(color.surface.raised),
-            bar: cx.color(color.accent.indicator),
-            card: SurfaceStyle { radius: CornerRadius::ZERO, ..cx.surface(SurfaceKind::Raised) },
+            bar: cx.color(color.accent.solid),
+            card: cx.color(color.surface.raised),
+            border: cx.color(color.line.border),
             avatar: cx.color(color.line.border),
             avatar_ink: cx.color(color.text.normal),
-            face: cx.color(color.accent.fill),
-            face_ink: cx.color(color.text.on_accent_fill),
+            face: cx.color(color.accent.strong),
+            face_ink: cx.color(color.text.on_strong),
             tile: Stateful::new(cx.color(color.surface.chrome)).when(Flags::SELECTED, cx.color(color.state.selected)),
             corners: UiTokens::corner(cx.tokens.shape.radius.surface),
             thread_line: cx.color(color.line.divider),
@@ -1000,7 +1001,9 @@ impl Component for CommentRow<'_> {
         let rtl = cx.env.direction().is_rtl();
         // A balloon card sits over the page, so it carries its own surface and border.
         if self.actions == CardActions::Buttons {
-            ui.draw().surface_styled(rect, &st.card);
+            let shape = PaintShape::Rect(rect, CornerRadius::ZERO);
+            ui.draw().fill(&shape, st.card);
+            ui.draw().stroke(&shape, StrokeWidth::Thin, st.border);
         }
         // An inline card is a chrome-filled tile above the gap to the next card; the selected one takes the selection
         // fill, outlined in the accent.

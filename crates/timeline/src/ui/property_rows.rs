@@ -1044,10 +1044,10 @@ impl Component for RowItem<'_> {
         RowItemStyle {
             metrics: Metrics::new(),
             name: TextLook::new(NAME_ROLE, Stateful::new(cx.color(color.text.normal))),
-            icon: cx.color(color.accent.indicator),
+            icon: cx.color(color.accent.solid),
             icon_side: cx.tokens.size.icon.sm,
             selected: cx.color(color.accent.soft),
-            accent: cx.color(color.accent.indicator),
+            accent: cx.color(color.accent.solid),
             rule: cx.tokens.stroke.thin,
         }
     }

@@ -7,5 +7,4 @@ mod egui_rules;
 mod markers;
 mod rules;
 mod structure;
-mod test_lint;
 mod time_bounds;

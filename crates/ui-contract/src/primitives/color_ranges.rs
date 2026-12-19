@@ -22,13 +22,13 @@ pub enum RangeInk {
     Muted,
     /// `accent.text`.
     Accent,
-    /// `status.good.text`.
+    /// `status.good.fg`.
     Good,
-    /// `status.warn.text`.
+    /// `status.warn.fg`.
     Warn,
-    /// `status.bad.text`.
+    /// `status.bad.fg`.
     Bad,
-    /// `status.info.text`.
+    /// `status.info.fg`.
     Info,
 }
 

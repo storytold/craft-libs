@@ -246,22 +246,7 @@ impl DecodedImageCache {
         sink: &WarningSinkFn,
         f: impl FnOnce(&WarningSinkFn) -> Option<T>,
     ) -> Option<T> {
-        self.get_or_insert_with_retryable_failure(key, budget, size_of, sink, |sink, _| f(sink))
-    }
-
-    /// A decode may mark a transient resource failure, which must be retried on a later request.
-    pub(crate) fn get_or_insert_with_retryable_failure<T: Clone + Send + Sync + 'static>(
-        &self,
-        key: Option<DecodedImageKey>,
-        budget: usize,
-        size_of: impl FnOnce(&T) -> usize,
-        sink: &WarningSinkFn,
-        f: impl FnOnce(&WarningSinkFn, &mut bool) -> Option<T>,
-    ) -> Option<T> {
-        let mut retryable_failure = false;
-        let Some(key) = key else {
-            return f(sink, &mut retryable_failure);
-        };
+        let Some(key) = key else { return f(sink) };
         // Fast path: a hit clones the pixels without decoding, and a kept failure reports its
         // warnings again without decoding.
         let hit = match self.inner.lock() {
@@ -271,7 +256,7 @@ impl DecodedImageCache {
                 None => None,
             },
             // A thread panicked while holding the lock: decode without the cache.
-            Err(_) => return f(sink, &mut retryable_failure),
+            Err(_) => return f(sink),
         };
         match hit {
             Some(Ok(hit)) => return Some(hit),
@@ -292,7 +277,7 @@ impl DecodedImageCache {
                 sink(warning);
             })
         };
-        let val = f(&recording, &mut retryable_failure);
+        let val = f(&recording);
         let reported = reported.load(Ordering::Relaxed);
         let Ok(mut locked) = self.inner.lock() else {
             return val;
@@ -314,12 +299,9 @@ impl DecodedImageCache {
         let truncated = reported & warning_bit(InterpreterWarning::ContentTruncated) != 0;
         let size = match &val {
             Some(v) => size_of(v),
-            // Do not keep failures caused by transient resource shortages, the page's JBIG2
-            // allowance or a JBIG2 decode's work, which may be part of the page's allowance.
-            None if retryable_failure
-                || hayro_syntax::page_jbig2_work_spent()
-                || (truncated && !stream_limited()) =>
-            {
+            // A failure the page's JBIG2 allowance may have caused isn't the image's to keep, nor
+            // one a JBIG2 decode's work did, which may be the page's too.
+            None if hayro_syntax::page_jbig2_work_spent() || (truncated && !stream_limited()) => {
                 return None;
             }
             None => FAILED_DECODE_BYTES,

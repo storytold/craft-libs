@@ -1,1 +1,0 @@
-Palette swatches distinguish global colours with a corner triangle and spot colours with a dotted triangle, and shared swatches provide translated accessible descriptions of these kinds alongside any inverted mark.

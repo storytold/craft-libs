@@ -33,7 +33,7 @@ impl ConnectorLook {
     pub(crate) fn of(cx: &StyleCx<'_>) -> Self {
         let tokens = cx.tokens;
         ConnectorLook {
-            line: cx.color(tokens.color.overlay.line),
+            line: cx.color(tokens.color.accent.solid),
             fill: cx.color(tokens.color.overlay.handle_fill),
             attach: tokens.size.handle.sm,
             attach_active: tokens.size.handle.md,

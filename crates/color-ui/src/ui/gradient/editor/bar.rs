@@ -725,9 +725,9 @@ impl<P: Clone + Send + Sync + 'static> Component for GradientBar<'_, P> {
             tear_off: cx.control().height * TEAR_OFF_SHARE,
             edge: Stateful::new(rest).off(States::new(rest, rest, rest, disabled)),
             hovered: cx.color(colors.text.normal),
-            selected: cx.color(colors.accent.indicator),
+            selected: cx.color(colors.accent.solid),
             ramp_edge: Stateful::new(ramp_rest).off(States::new(ramp_rest, ramp_rest, ramp_rest, ramp_disabled)),
-            drop: cx.color(colors.accent.indicator),
+            drop: cx.color(colors.accent.solid),
         }
     }
 

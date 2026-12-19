@@ -17,12 +17,16 @@ use craft_testkit::skip::skip;
 /// Set to `1` where the weights and speech samples are provided, so their absence fails the test.
 const REQUIRED_VAR: &str = "CRAFT_ASR_SPEECH_REQUIRED";
 
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
 fn model_dir(id: &str) -> Option<PathBuf> {
     let m = models::find(id)?;
     let mut roots: Vec<PathBuf> = std::env::var_os("CRAFT_ASR_MODELS_DIR").map(PathBuf::from).into_iter().collect();
-    roots.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/models"));
+    roots.push(repo().join("target/models"));
     // worktrees: the main checkout's target
-    if let Ok(main) = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR"))
+    if let Ok(main) = std::fs::canonicalize(repo())
         && let Some(p) = main.ancestors().find(|p| p.join(".git").is_dir())
     {
         roots.push(p.join("target/models"));
@@ -31,8 +35,8 @@ fn model_dir(id: &str) -> Option<PathBuf> {
 }
 
 fn samples() -> Vec<(PathBuf, String)> {
-    let mut roots = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/speech")];
-    if let Ok(main) = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR"))
+    let mut roots = vec![repo().join("target/fixtures/speech")];
+    if let Ok(main) = std::fs::canonicalize(repo())
         && let Some(p) = main.ancestors().find(|p| p.join(".git").is_dir())
     {
         roots.push(p.join("target/fixtures/speech"));

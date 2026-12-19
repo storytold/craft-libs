@@ -9,7 +9,7 @@ use craft_theme::ColorToken;
 use egui::{Pos2, Rect, Vec2};
 
 /// The key of a node.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, crate::contract::MemoProps, crate::contract::PlainData)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct NodeId(pub u32);
 

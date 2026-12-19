@@ -106,18 +106,7 @@ impl<'c, 'h, C: Component> Typed<'c, 'h, C> {
         // A cancel step 4 raised over a document that moved is reported, not applied: the app's value stays. One that
         // carries the value the gesture began with restores it at step 11.
         let applied = if events.iter().any(|event| matches!(event, EditEvent::Cancel { before: Some(_), .. })) { 0 } else { events.len() };
-        Cx {
-            core,
-            style,
-            shown: self.shown.take(),
-            mixed: self.mixed,
-            events,
-            applied,
-            validity: Validity::Ok,
-            refused_set: None,
-            settled: None,
-            shown_before_edits: None,
-        }
+        Cx { core, style, shown: self.shown.take(), mixed: self.mixed, events, applied, validity: Validity::Ok }
     }
 
     /// Step 17's `finish`: the component leaves `Typed` only now, after its children ran.
@@ -603,14 +592,6 @@ pub(crate) fn show_leaf<C: Component + Meta<Shape = crate::contract::shape::Leaf
     typed.output()
 }
 
-/// The slot of a container's show, on the heap: the container's body shows its children while the slot holds it, so a
-/// slot in the show's frame would sit on the stack once per nesting level.
-// Kept out of the recursive frame: the container moves through this function's frame, not the show's.
-#[inline(never)]
-pub(crate) fn container_slot<C: Container>(comp: C) -> Box<Option<C>> {
-    Box::new(Some(comp))
-}
-
 /// Shows a container at `rect` and takes the rect's room in the flow of `ui`, through the one helper that moves a
 /// parent's flow past a rect, so a sibling shown after it lies past it. An inert container leaves the flow as it was,
 /// unless it is the collection item its scope shows.
@@ -766,19 +747,9 @@ pub(crate) fn measured_extent<C: Component>(
     style: &C::Style,
     shown: Option<Arc<ValueOf<C>>>,
 ) -> (Vec2, Option<Arc<ValueOf<C>>>) {
-    let mut core = super::measuring_core(at, stage);
-    let mut cx = Cx::<C> {
-        core: &mut core,
-        style,
-        shown,
-        mixed: at.mixed,
-        events: Vec::new(),
-        applied: 0,
-        validity: Validity::Ok,
-        refused_set: None,
-        settled: None,
-        shown_before_edits: None,
-    };
+    let response = steps::inert_response(at.ui, at.resolved.id);
+    let mut core = blank_core(at.env.view(), at.resolved, stage, at.ui.ctx().clone(), at.env.ink, response, at.command.clone());
+    let mut cx = Cx::<C> { core: &mut core, style, shown, mixed: at.mixed, events: Vec::new(), applied: 0, validity: Validity::Ok };
     let ctx = at.ui.ctx();
     let extent = reads::measuring(ctx, at.resolved.id, || steps::measuring(ctx, || hooks.measured_extent(comp, at, &mut cx)));
     (extent, cx.shown.take())
@@ -826,18 +797,7 @@ pub(crate) fn paint_face<C: Show>(
     core.content_rect = flow.inset(face.padding(rect, &style));
     core.flow = flow;
     core.visible = rect;
-    let cx = Cx::<C> {
-        core: &mut core,
-        style: &style,
-        shown,
-        mixed,
-        events: Vec::new(),
-        applied: 0,
-        validity: Validity::Ok,
-        refused_set: None,
-        settled: None,
-        shown_before_edits: None,
-    };
+    let cx = Cx::<C> { core: &mut core, style: &style, shown, mixed, events: Vec::new(), applied: 0, validity: Validity::Ok };
     // A face shows its own inputs as `steps::state` reads them for a component: a checked check box takes the on
     // look, a selected face the selected one.
     let flags = part_state.flags | source.flags | steps::value_flags(&face, &cx);
@@ -1040,18 +1000,7 @@ pub(crate) fn member_show<C: Show>(
     core.member_of = Some(node.owner);
     core.node = node.reported;
     core.intents = crate::runtime::keys::intents_of(&ctx, Some(id), rtl);
-    let mut cx = Cx::<C> {
-        core: &mut core,
-        style: &style,
-        shown,
-        mixed,
-        events: Vec::new(),
-        applied: 0,
-        validity: Validity::Ok,
-        refused_set: None,
-        settled: None,
-        shown_before_edits: None,
-    };
+    let mut cx = Cx::<C> { core: &mut core, style: &style, shown, mixed, events: Vec::new(), applied: 0, validity: Validity::Ok };
     let flags = part_state.flags | steps::value_flags(&item, &cx);
     let on = f32::from(u8::from(flags.intersects(Flags::ON)));
     let state = StateSet::new(part_state.state, flags, crate::style::StateMix::new(part_state.t.hover, part_state.t.press, on));

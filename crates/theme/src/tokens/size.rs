@@ -5,7 +5,7 @@ use crate::theme::EdgeSeed;
 use crate::color::Rgba;
 
 /// Corner radii in logical pixels.
-#[derive(Clone, Copy, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RadiusSet {
     /// Small parts: half of `control`, rounded; resolved after a theme's own shape applies, so it
     /// is not in a size set file.
@@ -31,18 +31,13 @@ pub enum Edge {
     /// No edge effect.
     #[default]
     Flat,
-    /// A bevel of two rings, each `width` wide, drawn in four tones as Windows draws its 3D edges. Which tone goes
-    /// on which ring and side depends on the surface kind (raised, window, sunken, pressed, etched).
+    /// A two-tone bevel: `light` on the lit sides, `dark` on the shaded ones.
     Bevel {
-        /// The brightest tone (Windows' 3DHILIGHT).
+        /// The lit edge colour.
         light: Rgba,
-        /// The tone between the face and `light` (Windows' 3DLIGHT).
-        midlight: Rgba,
-        /// The tone between the face and `dark` (Windows' 3DSHADOW).
-        shadow: Rgba,
-        /// The darkest tone (Windows' 3DDKSHADOW).
+        /// The shaded edge colour.
         dark: Rgba,
-        /// The width of each ring in logical pixels.
+        /// Line width in logical pixels.
         width: f32,
     },
 }
@@ -58,7 +53,7 @@ impl Edge {
 }
 
 /// The shape of the knob a value track's thumb is drawn as (a slider's, a range slider's).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, craft_ui_macros::PlainData)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum KnobShape {
     /// A round knob as wide as it is tall.
     #[default]
@@ -68,7 +63,7 @@ pub enum KnobShape {
 }
 
 /// The shape of a colour well that stands on its own: the wells of a foreground and background pair.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, craft_ui_macros::PlainData)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WellShape {
     /// A square with the small corner radius.
     #[default]

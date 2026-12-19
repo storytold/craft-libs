@@ -61,9 +61,7 @@ fn decimals(v: f32, places: usize) -> String {
 fn edge(e: Edge) -> String {
     match e {
         Edge::Flat => "flat".to_owned(),
-        Edge::Bevel { light, midlight, shadow, dark, width } => {
-            format!("bevel {} {} {} {} {}", hex(light), hex(midlight), hex(shadow), hex(dark), len(width))
-        }
+        Edge::Bevel { light, dark, width } => format!("bevel {} {} {}", hex(light), hex(dark), len(width)),
     }
 }
 

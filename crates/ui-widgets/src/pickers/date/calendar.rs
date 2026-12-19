@@ -713,7 +713,7 @@ impl Component for Calendar {
                     clear,
                 ))
             },
-            today: cx.color(colors.accent.indicator),
+            today: cx.color(colors.accent.solid),
             radius: UiTokens::corner(cx.tokens.shape.radius.control),
             cell,
             gap,

@@ -5,6 +5,3 @@ mod derived;
 mod hostile;
 mod operations;
 mod round_trip;
-
-mod strategy;
-mod version;
