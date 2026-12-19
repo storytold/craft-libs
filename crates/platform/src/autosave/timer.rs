@@ -43,8 +43,8 @@ pub fn deserialize_minutes<'de, D: serde::Deserializer<'de>>(deserializer: D) ->
     }
 }
 
-/// The status text of a failed autosave (an error in the status bar; no notice, the next
-/// interval tries again). `{error}`: the write error. Catalog id `autosave.failed`.
+/// Status bar text for a failed autosave. `{error}` is the write error. Catalog id `autosave.failed`.
+/// See [`Autosave::finished`] for retries.
 pub const AUTOSAVE_FAILED: &str = "Autosave failed: {error}";
 
 /// A document as the timer sees it.
@@ -75,7 +75,13 @@ pub struct AutosaveDue {
 /// is due. The app writes them (on a job) and reports each with [`finished`](Self::finished).
 /// A document that turns clean without a save comes back in [`AutosaveDue::discard`]; saving or
 /// closing a document is [`forget`](Self::forget) (and the app discards its copy).
-/// With autosave off (`set_interval(None)`) nothing is ever due.
+/// Turning autosave off (`set_interval(None)`) stops writes and retries. Newly clean or closed
+/// documents can still appear in [`AutosaveDue::discard`].
+///
+/// If the clock never advances, the app must schedule each pass independently, including
+/// retries after failed writes and discards.
+/// On each scheduled wake, call [`autosave_now`](Self::autosave_now) before [`due`](Self::due)
+/// with the current documents, even if none remain open.
 #[derive(Debug)]
 pub struct Autosave {
     interval: Option<Duration>,
@@ -114,9 +120,9 @@ impl Autosave {
         }
     }
 
-    /// Makes the next [`due`](Self::due) call autosave every dirty document that has no autosave
-    /// in flight, whatever the interval says (tests, and an app's "autosave now"). It does not
-    /// change a revision already autosaved, and does nothing with autosave off.
+    /// With autosave enabled, makes the next [`due`](Self::due) process saves and retry failed
+    /// discards without waiting for the interval. It skips revisions already autosaved and
+    /// documents with a write in flight.
     pub fn autosave_now(&mut self) {
         self.due_now = true;
     }
@@ -178,8 +184,9 @@ impl Autosave {
         doc.dirty && self.saved.get(&doc.id) != Some(&doc.revision) && !self.in_flight.contains_key(&doc.id)
     }
 
-    /// An autosave ended. On success `revision` is remembered; on failure the status text
-    /// ([`AUTOSAVE_FAILED`] filled in) comes back for the status bar.
+    /// A successful write records `revision`. A failure returns [`AUTOSAVE_FAILED`] with
+    /// the error filled in for the status bar. The next interval or forced pass
+    /// ([`autosave_now`](Self::autosave_now)) retries the current revision if it still needs saving.
     pub fn finished(&mut self, id: u64, revision: u64, result: Result<(), String>) -> Option<String> {
         // A result for a document that was forgotten meanwhile, or for a revision other than the
         // one in flight (an older job after `forget` and a new `due`), is ignored.
@@ -206,8 +213,9 @@ impl Autosave {
         self.in_flight.remove(&id);
     }
 
-    /// Reports that discarding the recovery copy of document `id` ended with `result`. A failed discard comes back at
-    /// the next interval unless the document is dirty by then.
+    /// Reports the result of removing the recovery copy of document `id`. A failed discard
+    /// comes back at the next interval or forced pass ([`autosave_now`](Self::autosave_now))
+    /// unless the document is dirty again.
     pub fn discarded(&mut self, id: u64, result: Result<(), String>) {
         if result.is_err() {
             self.retry_discard.insert(id);
@@ -216,10 +224,12 @@ impl Autosave {
         }
     }
 
-    /// When the next interval ends, for `request_repaint_after`; `None` while nothing is left to
-    /// autosave (as of the last [`due`](Self::due), or a failed [`finished`](Self::finished)), so
-    /// an idle window can sleep. The clock keeps running: an edit wakes the window, and its `due`
-    /// call brings the deadline back.
+    /// The next scheduled interval end for `request_repaint_after`. Returns `None` while no
+    /// write or discard retry is pending, so an idle window can sleep. An edit wakes the
+    /// window and its [`due`](Self::due) call brings the deadline back.
+    ///
+    /// If the clock stands still, waking at this deadline and passing the same instant to
+    /// [`due`](Self::due) won't retry failed work. Schedule a forced pass as described on [`Autosave`].
     pub fn deadline(&self) -> Option<Instant> {
         self.next.filter(|_| self.pending || !self.retry_discard.is_empty())
     }
