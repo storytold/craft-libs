@@ -1228,6 +1228,13 @@ pub(crate) fn key_release(ctx: &Context, viewport: ViewportId, physical: Key, ty
     Arrived { event, at: None, reported: None, physical_pointer: false, injected_step: None }
 }
 
+/// A synthesized pointer button record: a replay of a tap that stands as a physical pointer, and carries no
+/// injected step.
+pub(crate) fn synthetic_pointer_button(pressed: bool, pos: Pos2, button: egui::PointerButton, modifiers: egui::Modifiers) -> Arrived {
+    let event = Event::PointerButton { pos, button, pressed, modifiers };
+    Arrived { event, at: None, reported: None, physical_pointer: true, injected_step: None }
+}
+
 /// Follows the buttons and the pointer through `events`: `down` ends as the buttons held and `last` as the last
 /// position any pointer event named.
 pub(crate) fn follow_buttons(events: &[Event], down: &mut Vec<egui::PointerButton>, last: &mut Option<Pos2>) {
