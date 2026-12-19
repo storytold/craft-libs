@@ -152,6 +152,40 @@ fn a_content_sized_picker_asks_for_its_columns() {
     assert!(third > first + 1.0, "without columns the content-sized picker is one cell wide");
 }
 
+/// A keyword search that leaves one wide cell should not reserve the other columns at that width.
+#[trial]
+fn a_content_sized_picker_can_drop_empty_columns_after_a_search() {
+    use craft_ui::tile_grid::GlyphLayout;
+
+    let width = |query: &'static str| {
+        let mut fixture = Fixture::new(move |ui| {
+            let name = "Wide instrument name";
+            let groups = [IconPickerGroup::new(
+                "",
+                vec![
+                    IconPickerItem::new(1u8, name).glyph(name).glyph_layout(GlyphLayout::Wide).keywords(vec!["Maker".into()]),
+                    IconPickerItem::new(2u8, "Pad").glyph("Pad").glyph_layout(GlyphLayout::Wide),
+                    IconPickerItem::new(3u8, "Bass").glyph("Bass").glyph_layout(GlyphLayout::Wide),
+                ],
+            )];
+            Row::new().show(ui, |ui, _| {
+                IconPicker::new("Plugins", Bind::given(None), &groups)
+                    .search(IconPickerSearch::None)
+                    .query(Bind::given(query.to_owned()))
+                    .columns(3)
+                    .fit_columns()
+                    .show(ui);
+            });
+        });
+        fixture.in_room(Room::Dialog).settle();
+        let cell = fixture.by_label("Wide instrument name").expect("the vendor's tile remains").rect;
+        let grid = fixture.by_label("Plugins").expect("the picker grid").rect;
+        assert!(grid.contains_rect(cell));
+        grid.width()
+    };
+    assert!(width("Maker") < width(""));
+}
+
 /// Escape with a query typed in the search field of a picker in a popover: the default field clears the query and the
 /// popover stays; a field that keeps its query hands the same Escape on, and the popover closes.
 #[trial]

@@ -164,6 +164,10 @@ pub struct IconPicker<'a, K: Clone + Eq + Hash + Send + Sync + 'static> {
     /// rows): its width holds this many cells. 0 asks for one cell, and the room offered decides the rest.
     #[prop]
     columns: usize,
+    /// In a content-sized picker, ask for no more columns than the number of matching cells.
+    /// A lone wide result then takes its own width, without empty copies beside it.
+    #[prop(flag)]
+    fit_columns: bool,
     /// How the chosen cell shows: a ring round its picture (the default), or the selection fill across the cell
     /// ([`PictureEdge::Fill`]).
     #[prop]
@@ -246,7 +250,7 @@ type PickerBodyOptions<'a> = (
     bool,
     Option<u16>,
     bool,
-    usize,
+    (usize, bool),
     PictureEdge,
     Option<&'a Arc<str>>,
     Option<&'a Tooltip>,
@@ -267,6 +271,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
             max_rows: None,
             large_previews: false,
             columns: 0,
+            fit_columns: false,
             picture_edge: PictureEdge::default(),
             query: Bind::kept(),
             key: None,
@@ -288,6 +293,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
             max_rows,
             large_previews,
             columns,
+            fit_columns,
             picture_edge,
             mut query,
             key,
@@ -309,7 +315,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
                     natural_height,
                     max_rows,
                     large_previews,
-                    columns,
+                    (columns, fit_columns),
                     picture_edge,
                     key.as_ref(),
                     tooltip.as_ref(),
@@ -328,7 +334,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
         value: &mut Bind<'a, Option<K>>,
         query: &mut Bind<'a, String>,
         groups: &[IconPickerGroup<K>],
-        (group_display, empty, search, search_label, natural_height, max_rows, large_previews, columns, picture_edge, key, tooltip): PickerBodyOptions<'_>,
+        (group_display, empty, search, search_label, natural_height, max_rows, large_previews, (columns, fit_columns), picture_edge, key, tooltip): PickerBodyOptions<'_>,
     ) -> IconPickerOutput<K> {
         let env = Env::of(ui);
         let words = env.words::<PickerWords>();
@@ -408,6 +414,7 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + 'static> IconPicker<'a, K> {
         };
         let selection =
             held.as_ref().and_then(|held| items.iter().position(|item| item.key == *held)).map_or_else(Selection::default, Selection::single);
+        let columns = if fit_columns { columns.min(items.len()) } else { columns };
         let source = Cells { items };
         // The grid keeps the height of the tallest set it has shown at this width, so a category with fewer icons, or a
         // search, does not shrink the picker and the dialog around it. Not where `max_rows` caps the grid: that picker

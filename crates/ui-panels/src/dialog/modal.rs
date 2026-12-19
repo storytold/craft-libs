@@ -3,7 +3,7 @@
 
 use super::frame::{self, DialogOutput, FOOTER, FooterCx, FooterFn, FooterHooks, HEADER, REGION_GAP, SIDE_BUTTONS};
 use crate::contract::Remember as _;
-use crate::contract::overlay::{DragBounds, FloatPlace, OverlayFit, Place, UnfocusedEscape};
+use crate::contract::overlay::{DragBounds, FloatPlace, Outside, OverlayFit, Place, UnfocusedEscape};
 use crate::contract::{
     Bind, BindMut, BodyCx, Common, Component, Container, ContainerProps, Cx, DragBand, FooterPlace, FooterRegion, Gap, HeaderRegion, Mount, Overlay,
     Pad, Props as _, Role, SaveKey, Show as _, ShowContainer as _,
@@ -497,7 +497,10 @@ impl Dialog<'_> {
     fn keep_window_draggable(&self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         // A dialog in its own OS window covers no title bar of the window below.
-        let covers_window = matches!(&self.props.mount, Mount::Layer(overlay) if overlay.rank.is_modal());
+        // An absorbing backdrop owns presses over the window's title bar too. A drag strip would count
+        // as a child of the dialog and turn that part of the backdrop into an inside press.
+        let covers_window =
+            matches!(&self.props.mount, Mount::Layer(overlay) if overlay.rank.is_modal() && overlay.dismiss.outside != Outside::Absorb);
         let Some(dialog) = overlay::drawing_parent(&ctx).filter(|dialog| covers_window && on_top(&ctx, *dialog)) else { return };
         let Some(entry) = overlay::entry(&ctx, dialog) else { return };
         for (at, strip) in covered_strips(&ctx, WindowHost::of(&ctx).current(), entry.rect).into_iter().enumerate() {
