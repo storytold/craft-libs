@@ -321,6 +321,10 @@ fn found<'t>(
                     shown = again;
                 }
             }
+            // A view that shows the failure may replay: this ask retries it whenever the view runs.
+            if matches!(shown, Shown::Unavailable) {
+                at.settle_failed_document_face(&whole);
+            }
             Some(Found { key: whole, shown, text: Cow::Borrowed(text), cut: false })
         }
         Drawn::Cut(cut) => Some(found_cut(at, catalog, face, &whole, (text, &cut), ask)),
@@ -363,6 +367,10 @@ fn found_cut<'t>(at: &impl FacesCx, catalog: &Arc<Catalog>, face: &FaceInfo, who
             }
         }
         _ => {}
+    }
+    // A cut that failed stays failed, so a view that shows it may replay.
+    if matches!(shown, Shown::Unavailable) {
+        at.settle_failed_document_face(&key);
     }
     Found { key, shown, text: Cow::Borrowed(text), cut: true }
 }

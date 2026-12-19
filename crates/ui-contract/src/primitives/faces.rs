@@ -18,6 +18,11 @@ pub trait FacesCx {
     /// failures need no action. A loading or ready face must remain registered.
     fn retry_failed_document_face(&self, _key: &str) {}
 
+    /// Let a view that shows the failed face `key` replay: the caller retries it itself (with
+    /// `retry_failed_document_face`) whenever its view runs, so the failure need not rerun the view in every pass.
+    /// Until then a failed face reruns the views that ask for it. Ends with the next retry.
+    fn settle_failed_document_face(&self, _key: &str) {}
+
     /// The bytes of the face `document_face` registered under `key`, once it is ready: for reading its tables without
     /// loading the file again.
     fn document_face_bytes(&self, key: &str) -> Option<FaceBytes>;
@@ -40,6 +45,10 @@ impl FacesCx for ContentPainterCx<'_> {
 
     fn retry_failed_document_face(&self, key: &str) {
         DocumentFaces::retry_failed(self.painter.ctx(), key)
+    }
+
+    fn settle_failed_document_face(&self, key: &str) {
+        DocumentFaces::settle_failed(self.painter.ctx(), key)
     }
 
     fn document_face_bytes(&self, key: &str) -> Option<FaceBytes> {
