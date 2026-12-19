@@ -1,3 +1,5 @@
+use craft_wordmodel::numbering::{Counters, Numbering};
+
 use super::blocks::thematic_break;
 use super::inlines::{is_punct, within};
 use super::{Align, Arc, Cell, Document, FBlock, FTable, Fmt, Inline, Kind, model};
@@ -306,9 +308,9 @@ pub(super) fn table_md(t: &FTable, out: &mut Vec<String>) {
 
 /// Markdown text of a document.
 pub fn export(doc: &Document) -> String {
-    let flow = model::from_doc(doc);
+    let flow = model::from_doc_with(doc, model::FlowOpts { numbering: true, ..Default::default() });
     let mut out: Vec<String> = Vec::new();
-    write_blocks(&flow.blocks, &mut out);
+    write_blocks(&flow.blocks, &mut out, Some(&doc.numbering));
     let mut s = out.join("\n");
     while s.ends_with("\n\n") {
         s.pop();
@@ -331,15 +333,49 @@ fn heading_text(body: &str) -> String {
     s
 }
 
-pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>) {
+#[derive(Clone, Copy)]
+struct ListNumber {
+    group: u32,
+    value: u32,
+}
+
+/// The numeric value of each source list item, using the same counter as DOCX display.
+/// The writer also needs the next item's value to place separators before nested lists.
+fn source_list_numbers(blocks: &[FBlock], numbering: &Numbering) -> Vec<Option<ListNumber>> {
+    let mut counters = Counters::default();
+    blocks
+        .iter()
+        .map(|block| {
+            let FBlock::Para(para) = block else { return None };
+            let number = para.list.and_then(|li| {
+                let group = numbering.abstract_of(li.num)?.id;
+                counters.next_label(numbering, li.num, li.level)?;
+                let value = counters.values(numbering, li.num)?[usize::from(li.level.min(8))];
+                li.ordered.then_some(ListNumber { group, value })
+            });
+            if para.section.is_some() {
+                counters.section_break(numbering);
+            }
+            number
+        })
+        .collect()
+}
+
+pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>, numbering: Option<&Numbering>) {
+    let numbers = numbering.map_or_else(Vec::new, |numbering| source_list_numbers(blocks, numbering));
+    let number_at = |index: usize| numbers.get(index).copied().flatten();
     let mut i = 0;
     let mut counters = [0u32; 9];
+    let mut previous_numbers: [Option<ListNumber>; 9] = [None; 9];
+    let mut previous_ordered = [false; 9];
+    let mut delimiters = ['.'; 9];
     let mut prev_list = false;
     // How far each level's last item's text is indented (where its further paragraphs go), and
     // the level of the last item.
     let mut conts = [0usize; 9];
     let mut prev_level = 0usize;
     let mut prev_top_ordered = false;
+    let mut prev_quoted = false;
     while let Some(b) = blocks.get(i) {
         match b {
             FBlock::Table(t) => {
@@ -374,25 +410,55 @@ pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>) {
                 match p.list {
                     Some(li) => {
                         let lv = li.level.min(8) as usize;
-                        if !prev_list || (lv == 0 && prev_top_ordered != li.ordered) {
+                        let quoted = p.kind == Kind::Quote;
+                        if !prev_list || quoted != prev_quoted || (lv == 0 && prev_top_ordered != li.ordered) {
                             counters = [0; 9];
+                            previous_numbers = [None; 9];
+                            previous_ordered = [false; 9];
+                            delimiters = ['.'; 9];
                         }
+                        prev_quoted = quoted;
+                        let number = number_at(i);
+                        let previous = previous_numbers[lv];
+                        let separates = previous
+                            .zip(number)
+                            .is_some_and(|(previous, current)| previous.group != current.group || previous.value.saturating_add(1) != current.value);
+                        if separates {
+                            // Different ordered delimiters separate adjacent lists in CommonMark.
+                            // A blank line alone leaves them in one list.
+                            delimiters[lv] = if delimiters[lv] == '.' { ')' } else { '.' };
+                        }
+                        previous_numbers[lv] = number;
                         if lv == 0 {
                             prev_top_ordered = li.ordered;
                         }
-                        let n = counters.get_mut(lv).map(|c| {
-                            if *c == 0 {
-                                *c = li.start.saturating_sub(1);
-                            }
-                            *c = c.saturating_add(1);
-                            *c
-                        });
-                        for d in counters.iter_mut().skip(lv + 1) {
-                            *d = 0;
-                        }
-                        let marker = if li.ordered { format!("{}.", n.unwrap_or(1)) } else { "-".to_string() };
-                        let pad = " ".repeat(4 * lv);
-                        let cont = " ".repeat(4 * lv + marker.len() + 1);
+                        let n = number
+                            .map_or_else(|| if counters[lv] == 0 { li.start.max(1) } else { counters[lv].saturating_add(1) }, |number| number.value);
+                        let starts_list = separates || !previous_ordered[lv];
+                        previous_ordered[lv] = li.ordered;
+                        previous_ordered[lv + 1..].fill(false);
+                        counters[lv] = n;
+                        counters[lv + 1..].fill(0);
+                        previous_numbers[lv + 1..].fill(None);
+                        delimiters[lv + 1..].fill('.');
+                        let marker = if li.ordered {
+                            // CommonMark allows at most nine digits. A continuing item's marker
+                            // value is ignored by readers. An oversized start has no exact spelling.
+                            const MAX_MARKER: u32 = 999_999_999;
+                            let rendered = if n <= MAX_MARKER {
+                                n
+                            } else if starts_list {
+                                MAX_MARKER
+                            } else {
+                                1
+                            };
+                            format!("{rendered}{}", delimiters[lv])
+                        } else {
+                            "-".to_string()
+                        };
+                        let indent = (4 * lv).max(lv.checked_sub(1).map_or(0, |parent| conts[parent]));
+                        let pad = " ".repeat(indent);
+                        let cont = " ".repeat(indent + marker.len() + 1);
                         if let Some(c) = conts.get_mut(lv) {
                             *c = cont.len();
                         }
@@ -417,7 +483,8 @@ pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>) {
                         };
                         if let Some(next) = next_list {
                             // Only a list starting at 1 can interrupt its parent's paragraph.
-                            if usize::from(next.level.min(8)) > lv && next.ordered && next.start > 1 && !body.trim().is_empty() {
+                            let start = number_at(i + 1).map_or(next.start, |number| number.value);
+                            if usize::from(next.level.min(8)) > lv && next.ordered && start != 1 && !body.trim().is_empty() {
                                 out.push(if quoted(p.kind) { ">".to_string() } else { String::new() });
                             }
                         } else {
@@ -430,9 +497,10 @@ pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>) {
                         let lv = in_item.unwrap_or_default();
                         prev_level = lv;
                         // A sublist after it is a new one.
-                        for d in counters.iter_mut().skip(lv + 1) {
-                            *d = 0;
-                        }
+                        counters[lv + 1..].fill(0);
+                        previous_ordered[lv + 1..].fill(false);
+                        previous_numbers[lv + 1..].fill(None);
+                        delimiters[lv + 1..].fill('.');
                         let pad = " ".repeat(conts.get(lv).copied().unwrap_or(0));
                         let text = match p.kind {
                             Kind::Heading(n) => format!("{} {}", "#".repeat(n.clamp(1, 6) as usize), heading_text(&body)),

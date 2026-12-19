@@ -138,13 +138,27 @@ fn take_definitions(lines: &mut Vec<String>) -> Refs {
     refs
 }
 
+/// State shared by all block parsers for one document.
+struct ParseState {
+    table_cells: std::cell::Cell<usize>,
+    next_list: std::cell::Cell<u32>,
+}
+
+impl ParseState {
+    fn list_id(&self) -> u32 {
+        let id = self.next_list.get();
+        self.next_list.set(id.saturating_add(1));
+        id
+    }
+}
+
 /// Parse Markdown text into the flow model.
 pub fn parse(text: &str) -> model::Flow {
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     let mut lines: Vec<String> = text.split('\n').map(|l| expand_tabs(l.trim_end_matches('\r'))).collect();
     let refs = take_definitions(&mut lines);
-    let budget = std::cell::Cell::new(super::MAX_TABLE_CELLS);
-    let mut blocks = parse_blocks(&lines, 0, 0, &refs, &budget);
+    let state = ParseState { table_cells: std::cell::Cell::new(super::MAX_TABLE_CELLS), next_list: std::cell::Cell::new(1) };
+    let mut blocks = parse_blocks(&lines, 0, None, &refs, &state);
     // A leading "Title" from front matter isn't supported; a first-level heading stays a heading.
     if blocks.is_empty() {
         blocks.push(FBlock::Para(Para::default()));
@@ -411,9 +425,9 @@ fn code_para(line: &str) -> FBlock {
     FBlock::Para(p)
 }
 
-/// Parse block structure. `level` is the list nesting level for lists found here.
-/// `budget`: the table cells the document may still make ([`super::MAX_TABLE_CELLS`]).
-fn parse_blocks(lines: &[String], depth: usize, level: u8, refs: &Refs, budget: &std::cell::Cell<usize>) -> Vec<FBlock> {
+/// Parse block structure within the given list item, if any.
+fn parse_blocks(lines: &[String], depth: usize, parent: Option<ListInfo>, refs: &Refs, state: &ParseState) -> Vec<FBlock> {
+    let mut independent_sublist = false;
     let mut out = Vec::new();
     let mut para: Vec<String> = Vec::new();
     let mut i = 0;
@@ -487,7 +501,7 @@ fn parse_blocks(lines: &[String], depth: usize, level: u8, refs: &Refs, budget: 
         }
         if t.starts_with('>') {
             flush_para(&mut para, &mut out, depth, refs);
-            parse_quote(lines, &mut i, depth, level, refs, budget, &mut out);
+            parse_quote(lines, &mut i, depth, parent, refs, state, &mut out);
             continue;
         }
         if para.is_empty()
@@ -504,10 +518,10 @@ fn parse_blocks(lines: &[String], depth: usize, level: u8, refs: &Refs, budget: 
                 // The document keeps no more columns or rows than this, nor cells past its budget,
                 // so those aren't built; their lines are still the table's.
                 let cols = aligns.len();
-                let fits = |rows: usize| rows < MAX_ROWS && budget.get() >= cols;
+                let fits = |rows: usize| rows < MAX_ROWS && state.table_cells.get() >= cols;
                 let mut cut = head_width > cols;
                 if fits(0) {
-                    budget.set(budget.get() - cols);
+                    state.table_cells.set(state.table_cells.get() - cols);
                     table.rows.push(head.iter().zip(&aligns).map(|(s, a)| cell(s, true, *a)).collect());
                 } else {
                     cut = true;
@@ -518,7 +532,7 @@ fn parse_blocks(lines: &[String], depth: usize, level: u8, refs: &Refs, budget: 
                         break;
                     }
                     if !table.rows.is_empty() && fits(table.rows.len()) {
-                        budget.set(budget.get() - cols);
+                        state.table_cells.set(state.table_cells.get() - cols);
                         let (mut cells, _) = split_row(l, cols);
                         cells.resize(cols, String::new());
                         table.rows.push(cells.iter().zip(&aligns).map(|(s, a)| cell(s, false, *a)).collect());
@@ -532,6 +546,7 @@ fn parse_blocks(lines: &[String], depth: usize, level: u8, refs: &Refs, budget: 
                 }
                 if !table.rows.is_empty() {
                     out.push(FBlock::Table(table));
+                    independent_sublist = true;
                 }
                 continue;
             }
@@ -540,7 +555,12 @@ fn parse_blocks(lines: &[String], depth: usize, level: u8, refs: &Refs, budget: 
             && (para.is_empty() || ((!m.ordered || m.start == 1) && !is_blank(t.get(m.len..).unwrap_or(""))))
         {
             flush_para(&mut para, &mut out, depth, refs);
-            i = parse_list(lines, i, depth, level, &mut out, refs, budget);
+            // The first sublist can share its parent's outline. Another list in the
+            // same item starts a new run, even if it uses the same marker after prose.
+            // Tables also break the model's list run.
+            let parent = parent.map(|item| (item, independent_sublist));
+            i = parse_list(lines, i, depth, parent, &mut out, refs, state);
+            independent_sublist = true;
             continue;
         }
         para.push(line.clone());
@@ -568,7 +588,7 @@ fn parse_indented_code(lines: &[String], i: &mut usize, out: &mut Vec<FBlock>) {
     out.extend(code.into_iter().map(code_para));
 }
 
-fn parse_quote(lines: &[String], i: &mut usize, depth: usize, level: u8, refs: &Refs, budget: &std::cell::Cell<usize>, out: &mut Vec<FBlock>) {
+fn parse_quote(lines: &[String], i: &mut usize, depth: usize, parent: Option<ListInfo>, refs: &Refs, state: &ParseState, out: &mut Vec<FBlock>) {
     let mut inner = Vec::new();
     while let Some(line) = lines.get(*i) {
         let trimmed = line.trim_start_matches([' ', '\t']);
@@ -588,7 +608,7 @@ fn parse_quote(lines: &[String], i: &mut usize, depth: usize, level: u8, refs: &
         out.push(FBlock::Para(p));
         return;
     }
-    for mut block in parse_blocks(&inner, depth + 1, level, refs, budget) {
+    for mut block in parse_blocks(&inner, depth + 1, parent, refs, state) {
         if let FBlock::Para(p) = &mut block
             && p.kind == Kind::Normal
         {
@@ -639,8 +659,24 @@ fn marker_space(ind: usize, marker_len: usize, after: &str) -> (usize, usize) {
 }
 
 /// Parse a list starting at `lines[i]`; returns the index after it.
-fn parse_list(lines: &[String], mut i: usize, depth: usize, level: u8, out: &mut Vec<FBlock>, refs: &Refs, budget: &std::cell::Cell<usize>) -> usize {
+fn parse_list(
+    lines: &[String],
+    mut i: usize,
+    depth: usize,
+    parent: Option<(ListInfo, bool)>,
+    out: &mut Vec<FBlock>,
+    refs: &Refs,
+    state: &ParseState,
+) -> usize {
     let Some(first) = lines.get(i).and_then(|l| list_marker(l.trim_start_matches([' ', '\t']))) else { return i + 1 };
+    // The first nested run uses the parent's outline. An independent run carries its own
+    // numbering as well as the enclosing list's identity.
+    let level = parent.map_or(0, |(item, _)| item.level.saturating_add(1).min(8));
+    let (list, parent_list) = match parent {
+        Some((item, true)) => (state.list_id(), (level > item.level).then_some(item.list)),
+        Some((item, false)) => (item.list, None),
+        None => (state.list_id(), None),
+    };
     while let Some(line) = lines.get(i) {
         let ind = indent(line);
         if ind >= 4 {
@@ -680,13 +716,13 @@ fn parse_list(lines: &[String], mut i: usize, depth: usize, level: u8, out: &mut
         while item.len() > 1 && item.last().is_some_and(String::is_empty) {
             item.pop();
         }
-        let li = ListInfo { ordered: first.ordered, level: level.min(8), start: first.start, ..Default::default() };
+        let li = ListInfo { ordered: first.ordered, level, start: first.start, list, parent_list, ..Default::default() };
         let inner = if depth >= MAX_NEST {
             let mut p = Para::default();
             p.push_text(&item.join(" "), &Fmt::default());
             vec![FBlock::Para(p)]
         } else {
-            parse_blocks(&item, depth + 1, level.saturating_add(1).min(8), refs, budget)
+            parse_blocks(&item, depth + 1, Some(li), refs, state)
         };
         let mut placed = false;
         if inner.is_empty() {

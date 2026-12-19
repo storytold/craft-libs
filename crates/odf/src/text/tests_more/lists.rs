@@ -338,6 +338,146 @@ fn a_further_paragraph_written_from_the_model_stays_in_its_item() {
     );
 }
 
+#[test]
+fn restarted_nested_lists_stay_in_their_parent_on_odf_model_round_trip() {
+    for (marker, gap, start, bullet) in [("1)", "", 1, false), ("8)", "\n", 8, false), ("-", "", 1, true)] {
+        let source = format!("1. One\n    1. a\n{gap}    {marker} c\n2. Two\n");
+        let doc = craft_markdown::import(&source);
+        let check_model = |doc: &Document| {
+            let rows: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).collect();
+            assert_eq!(rows.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), ["One", "a", "c", "Two"]);
+            let nums: Vec<_> = rows.iter().map(|p| p.props.numbering.unwrap()).collect();
+            assert_eq!(nums.iter().map(|n| n.level).collect::<Vec<_>>(), [0, 1, 1, 0]);
+            assert_eq!(nums[0].num, nums[1].num);
+            assert_eq!(nums[0].num, nums[3].num);
+            assert_ne!(nums[1].num, nums[2].num);
+            let edge = rows[2].props.list_parent.unwrap();
+            assert_eq!((edge.list, edge.parent), (nums[2].num, nums[0].num));
+            let second = doc.numbering.level(nums[2].num, 1).unwrap();
+            assert_eq!((second.start, second.format == NumFormat::Bullet), (start, bullet));
+        };
+        check_model(&doc);
+
+        let mut editable = doc;
+        for _ in 0..2 {
+            let bytes = crate::text::tests::export_model(&editable).unwrap();
+            let xml = crate::text::tests::content_of(&bytes);
+            assert_eq!(xml.matches("<text:list xml:id").count(), 1, "{xml}");
+            let body = xml.split_once("One</text:p>").unwrap().1;
+            assert!(body.starts_with("<text:list><text:list-item>"), "{xml}");
+            assert!(body.contains("a</text:p></text:list-item></text:list><text:list text:style-name="), "{xml}");
+            let tail = body
+                .split_once("c</text:p></text:list-item></text:list></text:list-item><text:list-item>")
+                .unwrap_or_else(|| panic!("One must own both nested runs: {xml}"))
+                .1;
+            assert!(tail.contains(">Two</text:p></text:list-item></text:list>"), "{xml}");
+            editable = import(&bytes).unwrap();
+            check_model(&editable);
+        }
+    }
+}
+
+#[test]
+fn a_restarted_inherited_nested_list_keeps_its_enclosing_lists() {
+    let styles = format!(
+        "{}{}",
+        number("Root", "1", "", ".", ""),
+        r#"<text:list-style style:name="Child">
+            <text:list-level-style-number text:level="2" style:num-format="1"/>
+            <text:list-level-style-number text:level="3" style:num-format="1"/>
+        </text:list-style>"#
+    );
+    let body = r#"<text:list text:style-name="Root"><text:list-item><text:p>Root one</text:p>
+        <text:list text:style-name="Child"><text:list-item><text:p>Child one</text:p>
+            <text:list><text:list-item><text:p>Before restart</text:p></text:list-item>
+                <text:list-item text:start-value="8"><text:p>After restart</text:p></text:list-item></text:list>
+        </text:list-item><text:list-item><text:p>Child two</text:p></text:list-item></text:list>
+    </text:list-item><text:list-item><text:p>Root two</text:p></text:list-item></text:list>"#;
+    let check_model = |doc: &Document| {
+        let rows: Vec<_> = doc.body.iter().filter_map(|b| b.as_para()).collect();
+        assert_eq!(
+            rows.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(),
+            ["Root one", "Child one", "Before restart", "After restart", "Child two", "Root two"]
+        );
+        let [root, child, before, restarted, next_child, next_root]: [_; 6] =
+            rows.iter().map(|p| p.props.numbering.unwrap()).collect::<Vec<_>>().try_into().unwrap();
+        assert_eq!([root.level, child.level, before.level, restarted.level, next_child.level, next_root.level], [0, 1, 2, 2, 1, 0]);
+        assert_ne!(root.num, child.num);
+        assert_eq!(before.num, child.num);
+        assert_ne!(restarted.num, child.num);
+        assert_ne!(restarted.num, root.num);
+        assert_eq!(next_child.num, child.num);
+        assert_eq!(next_root.num, root.num);
+        let edge = rows[3].props.list_parent.unwrap();
+        assert_eq!((edge.list, edge.parent), (restarted.num, child.num));
+        assert_eq!(doc.numbering.level(before.num, before.level).unwrap().start, 1);
+        assert_eq!(doc.numbering.level(restarted.num, restarted.level).unwrap().start, 8);
+    };
+    let imported = doc(&styles, body);
+    check_model(&imported);
+    let bytes = crate::text::tests::export_model(&imported).unwrap();
+    check_model(&import(&bytes).unwrap());
+}
+
+#[test]
+fn leading_header_stays_with_the_first_item_of_its_styled_nested_list() {
+    let styles = format!(
+        "{}{}",
+        number("Root", "1", "", ".", ""),
+        r#"<text:list-style style:name="Child">
+            <text:list-level-style-number text:level="2" style:num-format="1" text:start-value="4"/>
+        </text:list-style>"#
+    );
+    let body = r#"<text:list text:style-name="Root"><text:list-item><text:p>Root one</text:p>
+        <text:list text:style-name="Child"><text:list-header><text:p>Header one</text:p><text:p>Header two</text:p></text:list-header>
+            <text:list-item><text:p>Nested item</text:p><text:p>Continuation</text:p></text:list-item>
+        </text:list></text:list-item><text:list-item><text:p>Root two</text:p></text:list-item></text:list>"#;
+    let imported = doc(&styles, body);
+    // Force regeneration instead of writing the input list's kept XML.
+    let bytes = crate::text::tests::export_model(&imported).unwrap();
+    let xml = crate::text::tests::content_of(&bytes);
+    let body = xml.split_once("Root one</text:p>").unwrap().1;
+    let (list, header) = body.split_once("<text:list-header>").unwrap();
+    assert!(list.starts_with("<text:list text:style-name="), "{xml}");
+    let (header, item) = header.split_once("</text:list-header>").unwrap();
+    assert!(header.contains("Header one</text:p>") && header.contains("Header two</text:p>"), "{xml}");
+    assert!(item.starts_with("<text:list-item>"), "{xml}");
+    assert!(item.contains("Nested item</text:p><text:p"), "{xml}");
+    assert!(item.contains("Continuation</text:p></text:list-item></text:list></text:list-item><text:list-item>"), "{xml}");
+
+    let reopened = import(&bytes).unwrap();
+    let rows: Vec<_> = reopened.body.iter().filter_map(|b| b.as_para()).collect();
+    assert_eq!(
+        rows.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(),
+        ["Root one", "Header one", "Header two", "Nested item", "Continuation", "Root two"]
+    );
+    for index in [1, 2, 4] {
+        assert!(rows[index].props.numbering.is_none());
+        assert_eq!(rows[index].props.list_item, Some(1));
+    }
+    let root = rows[0].props.numbering.unwrap();
+    let nested = rows[3].props.numbering.unwrap();
+    assert_ne!(nested.num, root.num);
+    assert_eq!(rows[5].props.numbering, Some(root));
+    assert_eq!(reopened.numbering.level(nested.num, nested.level).unwrap().start, 4);
+}
+
+#[test]
+fn a_deeper_list_without_an_enclosing_id_stays_separate_in_odf() {
+    use craft_wordmodel::Block;
+    use std::sync::Arc;
+
+    let mut doc = craft_markdown::import("1. One\n    1. a\n2. Two\n\n1) Other\n");
+    let Block::Para(other) = Arc::make_mut(doc.body.last_mut().unwrap()) else { panic!("expected a paragraph") };
+    other.props.numbering.as_mut().unwrap().level = 1;
+
+    let bytes = crate::text::tests::export_model(&doc).unwrap();
+    let xml = crate::text::tests::content_of(&bytes);
+    assert_eq!(xml.matches("<text:list xml:id").count(), 2, "{xml}");
+    let after_first = xml.split_once("Two</text:p></text:list-item></text:list>").unwrap().1;
+    assert!(after_first.contains(">Other</text:p>"), "{xml}");
+}
+
 /// A list item's further paragraph opening or closing a section kept as read ends the list there,
 /// as an item doing so does: the section opens before it, or closes after it, not somewhere past.
 #[test]
