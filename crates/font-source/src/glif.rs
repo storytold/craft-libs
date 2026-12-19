@@ -91,14 +91,14 @@ pub(super) fn read(bytes: &[u8], limits: Limits, budget: &mut Budget) -> Result<
         max_attrs: 32,
         max_attrs_total: 500_000,
     };
-    let root = craft_xml::Options {
+    let options = craft_xml::Options {
         strict: true,
         unknown_entity: craft_xml::UnknownEntity::Error,
         doctype: craft_xml::Doctype::Reject,
         ..Default::default()
     }
-    .with_limits(xml)
-    .parse(bytes)?;
+    .with_limits(xml);
+    let root = options.parse(bytes)?;
     if root.name != "glyph" || root.attr("format") != Some("2") || root.attr("formatMinor").is_some_and(|minor| minor != "0") {
         return Err(Error::Unsupported("only GLIF 2.0 glyphs are supported".into()));
     }
@@ -147,7 +147,7 @@ pub(super) fn read(bytes: &[u8], limits: Limits, budget: &mut Budget) -> Result<
                 }
                 glyph.note = Some(el.text().into_owned());
             }
-            "lib" => glyph.lib = read_lib(el, limits)?,
+            "lib" => glyph.lib = read_lib(el, bytes, &options, limits)?,
             // These are optional drawing aids. Don't imply that their data was imported.
             "guideline" | "image" => {
                 ensure_leaf(el)?;
@@ -178,17 +178,43 @@ fn read_outline(el: &El, limits: Limits, budget: &mut Budget) -> Result<Vec<Outl
     Ok(outline)
 }
 
-fn read_lib(el: &El, limits: Limits) -> Result<BTreeMap<String, Value>, Error> {
+fn read_lib(el: &El, bytes: &[u8], options: &craft_xml::Options<'_>, limits: Limits) -> Result<BTreeMap<String, Value>, Error> {
     ensure_blank_text(el)?;
     let mut children = elements(el);
-    let Some(dict) = children.next().filter(|child| child.name == "dict") else {
+    if !children.next().is_some_and(|child| child.name == "dict") {
         return Err(Error::Malformed("GLIF lib must contain a dictionary".into()));
-    };
+    }
     if children.next().is_some() {
         return Err(Error::Malformed("GLIF lib must contain one dictionary".into()));
     }
-    let plist = format!("<plist version='1.0'>{}</plist>", dict.to_xml());
-    dictionary(parse_plist(plist.as_bytes(), limits)?)
+    // The tree was checked against the original file limit. Parse its dictionary directly from
+    // the validated XML, keeping literal text at its original size instead of escaping it again.
+    let utf8 = craft_xml::to_utf8(bytes);
+    let mut reader = options.events(&utf8);
+    let mut depth = 0;
+    let mut in_lib = false;
+    let mut start = None;
+    while let Some(event) = reader.next()? {
+        match event {
+            craft_xml::Event::Start { name, .. } => {
+                depth += 1;
+                if depth == 2 {
+                    in_lib = name == "lib";
+                } else if depth == 3 && in_lib && name == "dict" {
+                    start = Some(reader.span().start);
+                }
+            }
+            craft_xml::Event::End { name } => {
+                if depth == 3 && in_lib && name == "dict" && let Some(start) = start {
+                    let dict = utf8.get(start..reader.span().end).ok_or_else(|| Error::Malformed("invalid GLIF lib range".into()))?;
+                    return dictionary(parse_plist(dict, limits)?);
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    Err(Error::Malformed("GLIF lib dictionary has no source range".into()))
 }
 
 fn elements(el: &El) -> impl Iterator<Item = &El> {
@@ -224,6 +250,9 @@ fn validate_attributes(root: &El, limits: Limits) -> Result<(), Error> {
         }
         if let Some(id) = el.attr("identifier") {
             text_name(id, limits)?;
+            if id.len() > 100 || !id.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) {
+                return Err(Error::Malformed("invalid GLIF object identifier".into()));
+            }
             if !identifiers.insert(id) {
                 return Err(Error::Malformed("repeated glyph identifier".into()));
             }

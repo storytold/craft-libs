@@ -1,5 +1,12 @@
 # Attribution
 
+## UFO filename comparison
+
+`craft-font-source` uses the unmodified [`caseless` 0.2.2](https://crates.io/crates/caseless/0.2.2)
+dependency by Simon Sapin, licensed MIT, including its Unicode 16.0 case-folding tables
+(Unicode, Inc., Unicode-3.0). The [source and licence](https://github.com/unicode-rs/rust-caseless/tree/f77d542c5439252f75d8da2f0cb4a13d3a13c5ea)
+and Unicode [terms of use](https://www.unicode.org/terms_of_use.html) accompany it.
+
 ## Vendored bzip2 decoder
 
 `vendor/bzip2-rs` contains the production Rust modules and licence texts of

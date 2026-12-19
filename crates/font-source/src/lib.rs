@@ -117,22 +117,23 @@ pub fn read_ufoz(bytes: &[u8], limits: Limits) -> Result<FontSource, Error> {
     if archive.has_duplicate_names() || archive.has_traversal_component() || archive.has_overlapping_files()? {
         return Err(Error::Malformed("ambiguous archive entries".into()));
     }
-    // The shared ZIP reader omits invalid UTF-8 names. Reject them before examining the root.
+    // Reject names that the shared ZIP reader cannot decode or validate before examining the root.
     if archive.names().count() != archive.len() {
         return Err(Error::Malformed("invalid archive entry name".into()));
     }
     let mut root = None;
-    let mut names = BTreeSet::new();
-    let mut regular = BTreeSet::new();
+    // One case-folded index detects ambiguous on-disk spellings and lets reads use the original
+    // filename and entry index, including names decoded from a legacy ZIP encoding.
+    let mut entries = BTreeMap::new();
     for index in 0..archive.len() {
         let name = archive.entry_name(index)?.ok_or_else(|| Error::Malformed("invalid archive entry name".into()))?;
         if archive.entry_is_symlink(index)? != Some(false) {
             return Err(Error::Malformed("symbolic link in UFO archive".into()));
         }
-        let name = name.strip_suffix('/').unwrap_or(&name);
         if name.len() > limits.max_path_bytes {
             return Err(Error::Limit("archive path bytes"));
         }
+        let name = name.strip_suffix('/').unwrap_or(&name);
         for part in name.split('/') {
             component(part, limits)?;
         }
@@ -142,21 +143,37 @@ pub fn read_ufoz(bytes: &[u8], limits: Limits) -> Result<FontSource, Error> {
             return Err(Error::Malformed("UFO files must share one enclosing directory".into()));
         }
         root.get_or_insert_with(|| top.to_owned());
-        let name = name.to_lowercase();
-        if !names.insert(name.clone()) {
+        let key = fold_name(name);
+        let file = (!is_dir).then(|| (name.to_owned(), index));
+        if entries.insert(key, file).is_some() {
             return Err(Error::Malformed("ambiguous archive entry spelling".into()));
         }
-        if !is_dir {
-            regular.insert(name);
-        }
     }
-    for name in &names {
-        if name.match_indices('/').any(|(at, _)| regular.contains(&name[..at])) {
+    for (name, file) in &entries {
+        if file.is_none() {
+            continue;
+        }
+        let prefix = format!("{name}/");
+        if entries
+            .range::<str, _>((std::ops::Bound::Included(prefix.as_str()), std::ops::Bound::Unbounded))
+            .next()
+            .is_some_and(|(child, _)| child.starts_with(&prefix))
+        {
             return Err(Error::Malformed("archive file is also a directory".into()));
         }
     }
     let root = root.ok_or_else(|| Error::Malformed("empty UFO archive".into()))?;
-    read_package(|name, max| archive.read(&format!("{root}/{name}"), max as u64).map_err(Error::from), limits)
+    read_package(
+        |name, max| {
+            let name = format!("{root}/{name}");
+            let key = fold_name(&name);
+            let Some((_, index)) = entries.get(&key).and_then(Option::as_ref).filter(|(stored, _)| stored == &name) else {
+                return Ok(None);
+            };
+            archive.read_index(*index, max as u64).map_err(Error::from)
+        },
+        limits,
+    )
 }
 
 /// Read package-relative files supplied by the caller. Each requested name consists of validated
@@ -180,7 +197,7 @@ pub fn read_package(read: impl FnMut(&str, usize) -> Result<Option<Vec<u8>>, Err
         text_name(name, limits)?;
         let file = file.as_str().ok_or_else(|| Error::Malformed("glyph filename must be a string".into()))?;
         component(file, limits)?;
-        if !file.to_lowercase().ends_with(".glif") || !filenames.insert(file.to_lowercase()) {
+        if file.rsplit_once('.').is_none_or(|(_, ext)| !ext.eq_ignore_ascii_case("glif")) || !filenames.insert(fold_name(file)) {
             return Err(Error::Malformed("invalid or repeated glyph filename".into()));
         }
     }
@@ -267,6 +284,11 @@ fn text_name(name: &str, limits: Limits) -> Result<(), Error> {
     Ok(())
 }
 
+/// UFO filenames are case insensitive, without changing the spelling used to read source files.
+fn fold_name(name: &str) -> String {
+    if name.is_ascii() { name.to_ascii_lowercase() } else { caseless::default_case_fold_str(name) }
+}
+
 fn component(name: &str, limits: Limits) -> Result<(), Error> {
     text_name(name, limits)?;
     if matches!(name, "." | "..") || name.contains(['/', '\\', ':']) || name.ends_with(['.', ' ']) {
@@ -296,7 +318,7 @@ fn default_layer(value: &Value, limits: Limits) -> Result<(String, Vec<String>),
         let directory = directory.as_str().ok_or_else(|| Error::Malformed("layer directory must be a string".into()))?;
         text_name(name, limits)?;
         component(directory, limits)?;
-        if !names.insert(name) || !directories.insert(directory.to_lowercase()) {
+        if !names.insert(name) || !directories.insert(fold_name(directory)) {
             return Err(Error::Malformed("duplicate layer name or directory".into()));
         }
         if directory == "glyphs" {

@@ -83,6 +83,7 @@ fn rejects_escaped_contents_paths_and_duplicate_casefolded_file_names() {
     ] {
         let mut files = fixture();
         files.insert("glyphs/contents.plist".into(), plist(contents));
+        files.insert("glyphs/a_.GLIF".into(), b"<glyph format='2'/>".to_vec());
         let mut reads = Vec::new();
         let result = read_package(
             |name, _| {
@@ -91,9 +92,91 @@ fn rejects_escaped_contents_paths_and_duplicate_casefolded_file_names() {
             },
             Limits::default(),
         );
-        assert!(result.is_err());
+        assert!(matches!(result, Err(Error::Malformed(_))));
         assert!(!reads.iter().any(|name| name.contains("..")));
+        assert!(!reads.iter().any(|name| name.to_ascii_lowercase().ends_with(".glif")));
     }
+}
+
+#[test]
+fn rejects_unicode_case_fold_collisions_in_each_name_scope() -> Result<(), Error> {
+    let mut files = fixture();
+    files.insert("glyphs/contents.plist".into(), plist("<dict><key>A</key><string>σ.glif</string><key>B</key><string>ς.glif</string></dict>"));
+    for name in ["glyphs/σ.glif", "glyphs/ς.glif"] {
+        files.insert(name.into(), b"<glyph format='2'/>".to_vec());
+    }
+    let mut reads = Vec::new();
+    let result = read_package(
+        |name, _| {
+            reads.push(name.to_owned());
+            Ok(files.get(name).cloned())
+        },
+        Limits::default(),
+    );
+    assert!(matches!(result, Err(Error::Malformed(_))));
+    assert!(!reads.iter().any(|name| name.ends_with(".glif")));
+
+    let mut files = fixture();
+    files.insert("layercontents.plist".into(), plist("<array><array><string>public.default</string><string>glyphs</string></array><array><string>One</string><string>glyphs.σ</string></array><array><string>Two</string><string>glyphs.ς</string></array></array>"));
+    assert!(matches!(package(&files, Limits::default()), Err(Error::Malformed(_))));
+
+    let mut files = fixture();
+    files.insert("data/σ".into(), b"one".to_vec());
+    files.insert("data/ς".into(), b"two".to_vec());
+    assert!(matches!(read_ufoz(&zip(&files, "Font")?, Limits::default()), Err(Error::Malformed(_))));
+    Ok(())
+}
+
+#[test]
+fn archived_directory_slash_counts_toward_the_path_budget() -> Result<(), Error> {
+    let files = fixture();
+    let cap = files.keys().map(|name| "Font/".len() + name.len()).max().ok_or_else(|| Error::Malformed("empty fixture".into()))?;
+    let limits = Limits { max_path_bytes: cap, ..Limits::default() };
+    for extra in [0, 1] {
+        let mut writer = craft_zip::Writer::new();
+        for (name, bytes) in &files {
+            writer.add(&format!("Font/{name}"), bytes, craft_zip::Compression::Stored)?;
+        }
+        let directory = format!("Font/{}/", "x".repeat(cap - "Font//".len() + extra));
+        assert_eq!(directory.len(), cap + extra);
+        writer.add_directory(&directory)?;
+        let result = read_ufoz(&writer.finish()?, limits);
+        if extra == 0 {
+            assert!(result.is_ok());
+        } else {
+            assert!(matches!(result, Err(Error::Limit("archive path bytes"))));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn reads_an_archive_glyph_with_a_legacy_decoded_filename() -> Result<(), Error> {
+    let mut files = fixture();
+    files.insert("glyphs/contents.plist".into(), plist("<dict><key>A</key><string>café.glif</string></dict>"));
+    files.insert("glyphs/cafX.glif".into(), b"<glyph format='2'><advance width='500'/></glyph>".to_vec());
+    let mut bytes = zip(&files, "Font")?;
+    let mut at = 0;
+    let mut replacements = 0;
+    let spelling = b"Font/glyphs/cafX.glif";
+    while let Some(found) = bytes[at..].windows(spelling.len()).position(|word| word == spelling) {
+        bytes[at + found + "Font/glyphs/caf".len()] = 0x82; // CP437 é, with the writer's ASCII name flag.
+        at += found + spelling.len();
+        replacements += 1;
+    }
+    assert_eq!(replacements, 2, "local and central entry names");
+    let source = read_ufoz(&bytes, Limits::default())?;
+    assert_eq!(source.glyphs["A"].width, 500.0);
+    Ok(())
+}
+
+#[test]
+fn archive_lookup_keeps_the_contents_filename_spelling() -> Result<(), Error> {
+    let mut files = fixture();
+    files.insert("glyphs/contents.plist".into(), plist("<dict><key>A</key><string>a_.GLIF</string></dict>"));
+    let bytes = zip(&files, "Font")?;
+    assert!(matches!(read_ufoz(&bytes, Limits::default()), Err(Error::Missing(name)) if name == "glyphs/a_.GLIF"));
+    Ok(())
 }
 
 #[test]
@@ -154,6 +237,40 @@ fn retains_custom_metadata_and_reports_unrepresented_glyph_aids() -> Result<(), 
     assert_eq!(glyph.note.as_deref(), Some("Draft A"));
     assert_eq!(glyph.lib["org.fixture.note"].as_str(), Some("Keep"));
     assert_eq!(glyph.omitted, ["guideline", "image"]);
+    Ok(())
+}
+
+#[test]
+fn glyph_metadata_uses_original_file_bytes() -> Result<(), Error> {
+    let mut files = fixture();
+    let limits = Limits { max_file_bytes: 512, ..Limits::default() };
+    for value in ["a".repeat(240), ">".repeat(240)] {
+        files.insert("glyphs/A_.glif".into(), format!("<glyph format='2'><lib><dict><key>text</key><string>{value}</string></dict></lib></glyph>").into_bytes());
+        assert!(files.values().all(|file| file.len() <= limits.max_file_bytes));
+        let source = package(&files, limits)?;
+        assert_eq!(source.glyphs["A"].lib["text"].as_str(), Some(value.as_str()));
+        assert_eq!(read_ufoz(&zip(&files, "Font")?, limits)?, source);
+    }
+    files.insert("glyphs/A_.glif".into(), b"<glyph format='2'><lib><dict><key>text</key><string><![CDATA[a>&b]]>&lt;</string><key>empty</key><dict/></dict></lib></glyph>".to_vec());
+    let source = package(&files, limits)?;
+    assert_eq!(source.glyphs["A"].lib["text"].as_str(), Some("a>&b<"));
+    assert_eq!(read_ufoz(&zip(&files, "Font")?, limits)?, source);
+    Ok(())
+}
+
+#[test]
+fn glyph_identifiers_follow_the_ufo_ascii_and_length_rules() -> Result<(), Error> {
+    let mut files = fixture();
+    for identifier in ["é".to_owned(), "x".repeat(101)] {
+        files.insert("glyphs/A_.glif".into(), format!("<glyph format='2'><outline><contour><point x='0' y='0' type='move' identifier='{identifier}'/></contour></outline></glyph>").into_bytes());
+        assert!(matches!(package(&files, Limits::default()), Err(Error::Malformed(_))));
+    }
+    let identifier = "x".repeat(100);
+    files.insert("glyphs/A_.glif".into(), format!("<glyph format='2'><outline><contour><point x='0' y='0' type='move' identifier='{identifier}'/></contour></outline></glyph>").into_bytes());
+    let source = package(&files, Limits::default())?;
+    let OutlineElement::Contour(contour) = &source.glyphs["A"].outline[0] else { return Err(Error::Malformed("expected contour".into())) };
+    assert_eq!(contour.points[0].identifier.as_deref(), Some(identifier.as_str()));
+    assert!(matches!(package(&files, Limits { max_name_bytes: 99, ..Limits::default() }), Err(Error::Limit("name bytes"))));
     Ok(())
 }
 

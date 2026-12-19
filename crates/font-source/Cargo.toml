@@ -11,6 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+caseless = "0.2.2"
 craft-plist = { workspace = true }
 craft-xml = { workspace = true }
 craft-zip = { workspace = true }
