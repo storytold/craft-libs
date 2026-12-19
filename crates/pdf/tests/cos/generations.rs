@@ -709,3 +709,46 @@ fn a_rebuilt_index_keeps_the_object_stream_its_members_were_read_from() {
     assert_eq!(*saved.resolve(catalog.as_dict().unwrap().get(b"Value").unwrap()), Object::Int(41));
     assert!(doc.rebuilt_with_unsettled_generations(), "`4 1 R` is reached and reads as null");
 }
+
+/// Two page trees in a file with no usable cross-reference data: catalog 1 draws `OTHER`, and
+/// catalog 10, added later as an update would add it, draws `COVER`. `between` comes after the
+/// first tree and `after` after the second.
+fn two_page_trees(between: &str, after: &str) -> Arc<Vec<u8>> {
+    let stream = |num: u32, content: &str| format!("{num} 0 obj\n<< /Length {} >>\nstream\n{content}\nendstream\nendobj\n", content.len());
+    let pdf = format!(
+        "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+         3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 6 0 R >>\nendobj\n{}{between}\
+         10 0 obj\n<< /Type /Catalog /Pages 11 0 R >>\nendobj\n11 0 obj\n<< /Type /Pages /Kids [12 0 R] /Count 1 >>\nendobj\n\
+         12 0 obj\n<< /Type /Page /Parent 11 0 R /MediaBox [0 0 200 200] /Contents 13 0 R >>\nendobj\n{}{after}startxref\n999999\n%%EOF\n",
+        stream(6, OTHER),
+        stream(13, COVER),
+    );
+    Arc::new(pdf.into_bytes())
+}
+
+/// When the index is rebuilt, cos roots the document where the renderer does, so a full save
+/// writes the page tree that was shown (#8442): the last dictionary with a usable /Root, an
+/// object's body included, and with no trailer at all, the last catalog in the file.
+#[test]
+fn a_rebuilt_index_roots_the_document_where_the_renderer_does() {
+    for (between, after) in [
+        // A `trailer` names catalog 1; a later object's dictionary names catalog 10.
+        ("trailer\n<< /Size 30 /Root 1 0 R >>\n", "20 0 obj\n<< /Root 10 0 R >>\nendobj\n"),
+        // No trailer at all: the later catalog.
+        ("", ""),
+        // An earlier object names catalog 1; the `trailer` after it names catalog 10.
+        ("20 0 obj\n<< /Root 1 0 R >>\nendobj\n", "trailer\n<< /Size 30 /Root 10 0 R >>\n"),
+        // The later object spells the key with an escape, `/R#6fot`, which reads `/Root`.
+        ("trailer\n<< /Size 30 /Root 1 0 R >>\n", "20 0 obj\n<< /R#6fot 10 0 R >>\nendobj\n"),
+        // The later object is a stream (not a cross-reference stream) whose dictionary names it.
+        ("trailer\n<< /Size 30 /Root 1 0 R >>\n", "20 0 obj\n<< /Root 10 0 R /Length 2 >>\nstream\nab\nendstream\nendobj\n"),
+    ] {
+        let bytes = two_page_trees(between, after);
+        assert_eq!(pages_drawn_by_renderer(bytes.clone()), [COVER], "{between:?} {after:?}");
+        let doc = Document::open(bytes).unwrap();
+        assert!(doc.reconstructed());
+        assert_eq!(drawn_by_cos(&doc).as_deref(), Some(COVER), "{between:?} {after:?}");
+        let saved = Arc::new(write_full(&doc, &SaveOptions::default()).unwrap());
+        assert_eq!(pages_drawn_by_renderer(saved), [COVER], "{between:?} {after:?}");
+    }
+}

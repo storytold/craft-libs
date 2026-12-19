@@ -1818,3 +1818,31 @@ fn a_perms_entry_that_disagrees_with_encrypt_metadata_is_recorded() {
     assert_eq!(lines("/StmF /StdCF /StrF /StdCF /EncryptMetadata true"), 0);
     assert_eq!(lines("/StmF /StdCF /StrF /StdCF /EncryptMetadata false"), 1);
 }
+
+/// An encrypted file whose cross-reference data is gone, with a later object body that names the
+/// same root: the rebuilt index takes the root from that body (#8442) but keeps the trailer's
+/// /Encrypt and /ID, so the document still asks for its password and decrypts.
+#[test]
+fn a_body_that_names_the_root_keeps_the_encryption_of_a_rebuilt_index() {
+    // A classic table, so every object is a plain body the rebuilt index finds.
+    let mut doc = Document::open(Arc::new(fixture())).unwrap();
+    doc.set_encryption_legacy(&NewEncryption {
+        algorithm: Algorithm::Aes128,
+        user_password: "user",
+        owner_password: "owner",
+        permissions: -1,
+        encrypt_metadata: true,
+        seed: [9; 32],
+    })
+    .unwrap();
+    let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+    let root = Document::open_with_password(Arc::new(bytes.clone()), Some("user")).unwrap().root().unwrap();
+    let at = bytes.windows(9).rposition(|w| w == b"startxref").unwrap();
+    let mut broken = bytes[..at].to_vec();
+    broken.extend_from_slice(format!("90 0 obj\n<< /Root {} {} R >>\nendobj\nstartxref\n999999\n%%EOF\n", root.num, root.generation).as_bytes());
+    let broken = Arc::new(broken);
+    assert!(matches!(Document::open(broken.clone()), Err(CosError::NeedsPassword)));
+    let doc = Document::open_with_password(broken, Some("user")).unwrap();
+    assert!(doc.reconstructed());
+    assert_eq!(content(&doc), SECRET);
+}
