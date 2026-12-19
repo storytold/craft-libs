@@ -6,6 +6,7 @@ pub(crate) mod ghost;
 pub(crate) mod hit_order;
 pub(crate) mod inspect_region;
 pub(crate) mod level;
+pub(crate) mod memo_in_view;
 pub(crate) mod memo_key;
 pub(crate) mod memo_row;
 pub(crate) mod pages;

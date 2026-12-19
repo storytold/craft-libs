@@ -15,7 +15,7 @@ use craft_ui::primitives::{ContentPainterCx, Draw, PaintShape, StrokeWidth};
 use craft_ui::runtime::access::Name;
 use craft_ui::runtime::env::Label;
 use craft_ui::runtime::focus::{ActivateKeys, KeyUse};
-use craft_ui::style::{ComponentStyle, DataChannel, DataColor, FocusLook, Mix as _, StyleColor, StyleCx};
+use craft_ui::style::{ComponentStyle, DataChannel, DataColor, FocusLook, Mix as _, RuleKind, StyleColor, StyleCx};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Vec2, pos2, vec2};
 use std::ops::Deref;
 use std::rc::Rc;
@@ -165,6 +165,11 @@ pub struct PlotLook {
 /// Share of the plot colour the other channels' curves take on.
 const OTHER_FADE: f32 = 0.2;
 
+struct BackdropOptions {
+    fine_grid: bool,
+    baseline: bool,
+}
+
 impl PlotLook {
     pub(crate) fn new(cx: &StyleCx<'_>) -> Self {
         let colors = &cx.tokens.color;
@@ -222,6 +227,19 @@ impl PlotLook {
         domain: CurveDomain,
         kind: CurvePlot,
     ) {
+        self.backdrop_options(painter, plot, histogram, domain, kind, BackdropOptions { fine_grid: false, baseline: true });
+    }
+
+    /// The editable graph can choose its grid and baseline without changing previews' defaults.
+    fn backdrop_options(
+        &self,
+        painter: &ContentPainterCx<'_>,
+        plot: Rect,
+        histogram: Option<&HistogramData>,
+        domain: CurveDomain,
+        kind: CurvePlot,
+        options: BackdropOptions,
+    ) {
         let framed = kind == CurvePlot::Framed;
         paint_frame(painter, plot, &self.frame, framed);
         let area = plot.shrink(self.pad);
@@ -229,12 +247,22 @@ impl PlotLook {
             paint_bins(painter, area, data, HistogramLook::Backdrop, &self.inks, Default::default());
         }
         painter.with_draw(|draw| {
-            quarter_rules(draw, area, true);
+            if options.fine_grid {
+                for i in 1..10 {
+                    let f = i as f32 / 10.0;
+                    let x = area.left() + f * area.width();
+                    let y = area.top() + f * area.height();
+                    draw.rule(RuleKind::Divider, pos2(x, area.top()), pos2(x, area.bottom()));
+                    draw.rule(RuleKind::Divider, pos2(area.left(), y), pos2(area.right(), y));
+                }
+            } else {
+                quarter_rules(draw, area, true);
+            }
             let ends = match domain {
                 CurveDomain::Tone => [area.left_bottom(), area.right_top()],
                 CurveDomain::Free | CurveDomain::Hue => [pos2(area.left(), area.center().y), pos2(area.right(), area.center().y)],
             };
-            if framed {
+            if framed && options.baseline {
                 line(draw, ends, self.baseline);
             }
         });
@@ -405,6 +433,15 @@ pub struct CurveGraph<'a> {
     /// How the plot is drawn.
     #[prop]
     plot: CurvePlot,
+    /// A ten-by-ten grid instead of the default quarter grid.
+    #[prop]
+    fine_grid: bool,
+    /// Whether the framed plot shows its unchanged-curve reference.
+    #[prop]
+    baseline: bool,
+    /// Horizontal and vertical guides through the point of an active drag, outside pencil mode.
+    #[prop]
+    intersections: bool,
     /// Pencil mode: a drag draws one output per input level.
     #[prop(flag)]
     pencil: bool,
@@ -460,6 +497,9 @@ impl<'a> CurveGraph<'a> {
             sampler: None,
             bars: true,
             plot: CurvePlot::Framed,
+            fine_grid: false,
+            baseline: true,
+            intersections: false,
             pencil: false,
             corners: false,
             domain: CurveDomain::Tone,
@@ -850,7 +890,14 @@ impl Component for CurveGraph<'_> {
         let color = self.color();
         {
             let painter = ui.content_painter(cx);
-            style.look.backdrop(&painter, frame.plot, self.histogram, self.domain, self.plot);
+            style.look.backdrop_options(
+                &painter,
+                frame.plot,
+                self.histogram,
+                self.domain,
+                self.plot,
+                BackdropOptions { fine_grid: self.fine_grid, baseline: self.baseline },
+            );
             let draw = ui.draw();
             for i in self.other_channels() {
                 paint_line(
@@ -864,6 +911,17 @@ impl Component for CurveGraph<'_> {
                 let ink = style.look.curve_on(color, self.plot);
                 paint_line(&draw, &outputs(curve, self.sampler.as_ref(), self.levels, self.domain), frame.map, ink);
                 if let (true, Some(points)) = (self.points_mode(Some(curve)), curve.points()) {
+                    // A selection alone is not a drag. Release, cancellation and a point removed off
+                    // the plot clear the held index, so no guide is left behind.
+                    if self.intersections
+                        && let Some(drag) = cx.recall::<Held>().drag.filter(|drag| drag.begun)
+                        && let Some(point) = drag.index.and_then(|i| points.get(i))
+                    {
+                        let at = frame.map.screen(*point);
+                        let area = frame.map.area;
+                        line(&draw, [pos2(at.x, area.top()), pos2(at.x, area.bottom())], style.look.baseline);
+                        line(&draw, [pos2(area.left(), at.y), pos2(area.right(), at.y)], style.look.baseline);
+                    }
                     for (i, p) in points.iter().enumerate() {
                         let smooth = (self.corners || self.handles == PointHandles::Round) && !curve.is_corner(i);
                         let at = frame.map.screen(*p);
