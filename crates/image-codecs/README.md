@@ -221,6 +221,19 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   24-bitplane RGB ("deep" ILBM: 8 planes each of red, green and blue, least significant bit
   first, no palette). HAM/EHB viewport modes, PBM mask planes, a transparent color in a
   24-bitplane file, other bit depths and compressions return `CodecError::Unsupported`.
+  The reader can recover a changing sky from an Amiga disk picture that
+  uses the same color number for blue on one row and gold on another.
+  These indexed ILBM files store new colors for particular lines in a
+  table called PCHG. For indexed ILBM, an uncompressed `PCHG` property before `BODY` updates
+  the palette before each affected scanline. Changes persist across rows.
+  The reader uses the header in `PCHG.guide` from
+  [PCHGLib14.lha](https://vigna.di.unimi.it/amiga/PCHGLib14.lha)
+  and supports both 12-bit and 32-bit records. Negative starting
+  lines update the palette before the first visible row. A complete
+  `CMAP` of up to 256 entries is required. The result contains rendered
+  RGB or RGBA pixels. The palette instructions are not retained.
+  Compressed PCHG, palette alpha, cycling, dual playfields and other
+  palette mapping chunks alongside PCHG are unsupported.
   Writing produces a 24-bitplane ILBM, ByteRun1 compressed one plane row at a time, at most
   65535 × 65535 pixels. An image with alpha gets a mask plane (masking 1): alpha of 128 or more
   is opaque, and `AlphaBinarized` is raised when any pixel is not fully opaque. Gray is

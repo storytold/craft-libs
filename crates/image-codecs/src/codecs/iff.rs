@@ -6,6 +6,7 @@
 //! 24-bitplane "deep" ILBMs (8 planes each of red, green and blue, least significant bit first,
 //! no palette) with masking 0/1, both stored (0) and ByteRun1/PackBits (1) compressed. Anything
 //! else is a clear `Unsupported`/`Malformed` error, never a panic.
+//! Indexed ILBM also supports uncompressed PCHG scanline palette changes.
 //!
 //! Write: a 24-bitplane ILBM, ByteRun1 compressed one plane row at a time, with a mask plane
 //! (masking 1) when the image has alpha. The mask plane is one bit per pixel: alpha of 128 or
@@ -16,6 +17,8 @@ use crate::fidelity::Plan;
 use crate::format::{Format, looks_like_iff};
 use crate::image::{ChannelLayout, Image, SampleType};
 use crate::options::Limits;
+
+mod pchg;
 
 const F: Format = Format::Iff;
 
@@ -156,6 +159,7 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
 
     // Palette: three bytes per colour; missing entries read as black.
     let cmap = chunks(b).find(|c| &c.id == b"CMAP").map(|c| c.data).filter(|p| !p.is_empty());
+    let mut changes = pchg::read(b, &h, cmap)?;
     let colors = 1usize << h.planes;
     let palette = |idx: usize| -> [u8; 3] {
         if let Some(p) = cmap {
@@ -203,13 +207,22 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
         .map_err(|_| CodecError::LimitExceeded("cannot allocate the image".into()))?;
     let planes = usize::from(h.planes);
     for y in 0..hh {
+        if let Some(p) = &mut changes {
+            p.through(y as i32)?;
+        }
         for x in 0..w {
             let index = if h.chunky {
                 usize::from(*stored.get(y * plane_row + x).ok_or_else(|| bad("PBM pixel outside BODY"))?)
             } else {
                 (0..planes).filter(|&p| bit_at(&stored, (y * rows_planes + p) * plane_row, x)).fold(0usize, |acc, p| acc | (1 << p))
             };
-            let c = if h.planes == DEEP_PLANES { [index as u8, (index >> 8) as u8, (index >> 16) as u8] } else { palette(index) };
+            let c = if h.planes == DEEP_PLANES {
+                [index as u8, (index >> 8) as u8, (index >> 16) as u8]
+            } else if let Some(p) = &changes {
+                p.palette[index]
+            } else {
+                palette(index)
+            };
             out.extend_from_slice(&c);
             if h.masking != 0 {
                 let opaque =
@@ -217,6 +230,12 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
                 out.push(if opaque { 255 } else { 0 });
             }
         }
+    }
+    if let Some(p) = changes {
+        if cursor != body.len() {
+            return Err(bad("trailing BODY data in PCHG image"));
+        }
+        p.finish()?;
     }
     Image::from_u8(h.width, h.height, layout, out)
 }
@@ -366,6 +385,105 @@ mod tests {
         let size = (b.len() - 8) as u32;
         b[4..8].copy_from_slice(&size.to_be_bytes());
         b
+    }
+
+    fn before_body(mut file: Vec<u8>, id: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let body = file.windows(4).position(|tag| tag == b"BODY").unwrap();
+        let tail = file.split_off(body);
+        push_chunk(&mut file, id, data).unwrap();
+        file.extend(tail);
+        let len = u32::try_from(file.len() - 8).unwrap();
+        file[4..8].copy_from_slice(&len.to_be_bytes());
+        file
+    }
+
+    #[test]
+    fn pchg_small_register_banks_persist_across_mask_words_and_after_the_last_change() {
+        // Each row holds indices 3 and 19. Seed both on line -1, then
+        // change register 3 on line 31 (first bit of the second mask word).
+        let bitmap = ilbm(2, 33, 5, &[[0; 3]; 32], 0, &[0xc0, 0, 0xc0, 0, 0, 0, 0, 0, 0x40, 0].repeat(33));
+        let changes = [
+            0, 0, 0, 1, 255, 255, 0, 33, 0, 2, 0, 3, 0, 19, 0, 2, 0, 0, 0, 3, 128, 0, 0, 0, 128, 0, 0, 0, 1, 1, 0x31, 0x23, 0x3a, 0xbc, 1, 0, 0x3d,
+            0xef,
+        ];
+        let image = decode(&before_body(bitmap, b"PCHG", &changes), &Limits::default()).unwrap();
+        let mut expected = [17, 34, 51, 170, 187, 204].repeat(31);
+        expected.extend([221, 238, 255, 170, 187, 204].repeat(2));
+        assert_eq!(image.data(), expected);
+    }
+
+    // One big change to register 1 on row 1, stored in A,R,B,G order.
+    const BIG: [u8; 32] = [0, 0, 0, 2, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1, 128, 0, 0, 0, 0, 1, 0, 1, 0, 5, 19, 7];
+
+    #[test]
+    fn pchg_big_entries_recolour_byte_run_rows_and_preserve_both_masking_modes() {
+        for masking in [1, 2] {
+            // Both pixels use index 1. A mask plane hides just the first,
+            // whereas transparent index 1 hides both.
+            let mut row = vec![1, 0xc0, 0];
+            if masking == 1 {
+                row.extend([1, 0x40, 0]);
+            }
+            let mut bitmap = ilbm(2, 2, 1, &[[0; 3], [2, 4, 6]], 1, &row.repeat(2));
+            bitmap[29] = masking;
+            bitmap[33] = 1;
+            let image = decode(&before_body(bitmap, b"PCHG", &BIG), &Limits::default()).unwrap();
+            let a = if masking == 1 { 255 } else { 0 };
+            assert_eq!(image.data(), &[2, 4, 6, 0, 2, 4, 6, a, 5, 7, 19, 0, 5, 7, 19, a]);
+        }
+    }
+
+    #[test]
+    fn pchg_checks_even_offscreen_changes_and_rejects_conflicting_properties() {
+        let bitmap = ilbm(1, 1, 1, &[[0; 3]; 2], 0, &[0, 0]);
+        let check = |data: &[u8]| decode(&before_body(bitmap.clone(), b"PCHG", data), &Limits::default());
+        check(&BIG).unwrap();
+        for end in 0..BIG.len() {
+            assert!(check(&BIG[..end]).is_err());
+        }
+        for (at, value) in [
+            (1, 1),
+            (3, 6), // compression and alpha
+            (9, 2),
+            (11, 0),
+            (13, 2),
+            (15, 2),
+            (19, 2), // summary fields
+            (20, 64),
+            (25, 255),
+            (26, 1),
+            (28, 9), // mask padding, count, register and alpha
+        ] {
+            let mut bad = BIG;
+            bad[at] = value;
+            assert!(check(&bad).is_err(), "mutation at {at}");
+        }
+        let valid = before_body(bitmap, b"PCHG", &BIG);
+        for (tag, bytes) in [(b"PCHG", BIG.as_slice()), (b"CMAP", &[0; 6]), (b"CAMG", &[0, 0, 4, 0]), (b"CTBL", &[])] {
+            assert!(decode(&before_body(valid.clone(), tag, bytes), &Limits::default()).is_err());
+        }
+        let mut keyed = valid.clone();
+        keyed[29] = 2;
+        keyed[33] = 2;
+        assert!(decode(&keyed, &Limits::default()).is_err());
+        let short = ilbm(1, 1, 1, &[[0; 3]], 0, &[0, 0]);
+        assert!(decode(&before_body(short, b"PCHG", &BIG), &Limits::default()).is_err());
+        let mut late = ilbm(1, 1, 1, &[[0; 3]; 2], 0, &[0, 0]);
+        push_chunk(&mut late, b"PCHG", &BIG).unwrap();
+        let len = u32::try_from(late.len() - 8).unwrap();
+        late[4..8].copy_from_slice(&len.to_be_bytes());
+        assert!(decode(&late, &Limits::default()).is_err());
+        late.pop();
+        assert!(decode(&late, &Limits::default()).is_err());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn damaged_pchg_never_panics() {
+        let file = before_body(ilbm(1, 2, 1, &[[0; 3]; 2], 0, &[128, 0, 128, 0]), b"PCHG", &BIG);
+        craft_media_testkit::hostile::hammer("ILBM PCHG", &file, 128, |bytes| {
+            let _ = decode(bytes, &Limits::new(2048, 2048, 1 << 18, 1 << 20));
+        });
     }
 
     #[test]
