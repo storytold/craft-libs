@@ -11,6 +11,10 @@
 /// Printing in the browser.
 #[cfg(target_arch = "wasm32")]
 pub mod browser;
+/// Printer ICC profiles: the installed ones, and converting sRGB pages into one (`color`
+/// feature).
+#[cfg(any(test, feature = "color"))]
+pub mod color;
 /// Direct local-CUPS transport, independent of command-line spooler selection.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cups;
