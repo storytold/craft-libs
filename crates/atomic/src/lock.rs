@@ -14,10 +14,14 @@ use std::path::{Path, PathBuf};
 /// - It is advisory: it covers writers that take this lock in the same `locks_dir`, which in
 ///   practice means one app's processes under one user account on one machine. It does not cover
 ///   other programs, other users, or other machines writing to a network share.
-/// - A destination is named by its canonical path (for a file not created yet, its canonical
-///   folder joined with its name), so two spellings of one file through links share a lock. Two
-///   spellings that differ only in case on a case-insensitive volume may not, for a file not
-///   created yet.
+/// - A destination is named by the file the write replaces, found as the write finds it: links
+///   followed (a dangling link names the missing file it points to), then the canonical path (for
+///   a file not created yet, its canonical folder joined with its name). So a link and the file it
+///   names share a lock, also before that file exists. Two spellings that differ only in case on a
+///   case-insensitive volume may not, for a file not created yet.
+/// - A writer names the destination when it takes the lock. If the folder moves while that writer
+///   still writes into it (its check approved the new place), a writer that starts after the move
+///   names the destination by the new path and takes another lock, so the two are not serialised.
 /// - A thread that already holds the lock on a destination and asks for it again waits forever.
 ///
 /// The lock files are empty, named by the SHA-256 of the canonical path, and never deleted:
@@ -54,9 +58,11 @@ fn lock_name(canonical: &Path) -> String {
     name
 }
 
-/// The canonical path of `path`; for a file not created yet, its canonical folder joined with its
-/// name, so the first write of a file and every later one take the same lock.
+/// The canonical path of the file a write of `path` replaces ([`crate::resolve_links`]); for a
+/// file not created yet, its canonical folder joined with its name, so the first write of a file
+/// and every later one, through a link or not, take the same lock.
 fn canonical(path: &Path) -> io::Result<PathBuf> {
+    let path = &crate::resolve_links(path)?;
     if let Ok(found) = std::fs::canonicalize(path) {
         return Ok(found);
     }

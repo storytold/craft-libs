@@ -3267,3 +3267,18 @@ fn a_locked_write_checks_only_after_another_writer_of_the_file_renamed() {
     );
     assert_eq!(last.as_deref(), Some(&b"second"[..]));
 }
+
+/// A link to a file not created yet and that file's own path take the same lock, as both writes
+/// replace the same file.
+#[cfg(unix)]
+#[test]
+fn a_dangling_link_and_the_file_it_names_share_a_lock() {
+    let d = TempDir::new("lock_dangling_link");
+    let locks = d.0.join("locks");
+    let doc = d.0.join("doc.craft");
+    let alias = d.0.join("alias.craft");
+    std::os::unix::fs::symlink("doc.craft", &alias).unwrap();
+    drop(WriteLock::hold(&locks, &alias).unwrap());
+    drop(WriteLock::hold(&locks, &doc).unwrap());
+    assert_eq!(std::fs::read_dir(&locks).unwrap().count(), 1, "the link and its file took different locks");
+}
