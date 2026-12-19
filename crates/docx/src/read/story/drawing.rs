@@ -547,7 +547,9 @@ impl Reader<'_> {
         let txbx = wsp.child("wps:txbx").and_then(|t| t.child("w:txbxContent"));
         let mut kind = preset_kind(prst);
         let is_tb = wsp.child("wps:cNvSpPr").and_then(|c| c.attr("txBox")).is_some_and(|v| v == "1" || v == "true");
-        if is_tb || (txbx.is_some() && kind == ShapeKind::Rectangle) {
+        // `txBox` marks a text box (ECMA-376 Part 1 §20.1.2.2.9 `cNvSpPr`); its outline is still its preset
+        // geometry, so only a rectangle becomes a text box.
+        if (is_tb || txbx.is_some()) && kind == ShapeKind::Rectangle {
             kind = ShapeKind::TextBox;
         }
         // Explicit paint, else the theme's through the style references (#611).
@@ -565,7 +567,9 @@ impl Reader<'_> {
         let linked = wsp.child("wps:linkedTxbx").filter(|_| txbx.is_none());
         let story = match linked {
             Some(l) => {
-                kind = ShapeKind::TextBox;
+                if kind == ShapeKind::Rectangle {
+                    kind = ShapeKind::TextBox;
+                }
                 let id = l.attr("id").and_then(|v| v.trim().parse::<u32>().ok());
                 let seq = l.attr("seq").and_then(|v| v.trim().parse::<u32>().ok());
                 match (id, seq) {
