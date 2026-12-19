@@ -162,6 +162,17 @@ fn trail_bands(points: &[Pos2]) -> impl Iterator<Item = [Pos2; 2]> + '_ {
     })
 }
 
+/// Moves the start of the first band and the end of the last `by` further along their segments, so bands drawn
+/// without end discs still reach as far as the discs did.
+fn extend_ends(bands: &mut [[Pos2; 2]], by: f32) {
+    if let Some([a, b]) = bands.first_mut() {
+        *a -= (*b - *a).normalized() * by;
+    }
+    if let Some([a, b]) = bands.last_mut() {
+        *b += (*b - *a).normalized() * by;
+    }
+}
+
 /// An edit or a Refine Edge Brush stroke, built from a gesture.
 #[derive(Clone, Debug)]
 enum Built {
@@ -527,19 +538,21 @@ impl CanvasTool for SelectMaskCanvasTool<'_> {
             let radius = (self.options.sizes.get(tool) / 2.0 * view.zoom) as f32;
             let points = screen(points);
             // A line, not a filled polygon: egui fades a line thinner than its feather (a small brush zoomed out)
-            // instead of turning its edges inside out.
-            let mut banded = false;
-            for band in trail_bands(&points) {
+            // instead of turning its edges inside out. Below the feather a full-strength disc would show as a darker
+            // dot on the faded line, so the line alone draws the stroke, reaching a radius past its ends as the end
+            // discs did; a stroke with no band still shows its disc.
+            let mut bands: Vec<[Pos2; 2]> = trail_bands(&points).collect();
+            let thin = !bands.is_empty() && 2.0 * radius < draw.feather_reach();
+            if thin {
+                extend_ends(&mut bands, radius);
+            }
+            for band in bands {
                 draw.stroke_path(band.to_vec(), craft_ui::primitives::DataWidth::points(2.0 * radius), ink);
-                banded = true;
             }
-            // Below the feather the faded line already covers the samples and a full-strength disc would show as a
-            // darker dot on it; a stroke with no band still shows its disc.
-            if banded && 2.0 * radius < draw.feather_reach() {
-                return;
-            }
-            for at in &points {
-                draw.fill(&PaintShape::Circle(*at, radius), ink);
+            if !thin {
+                for at in &points {
+                    draw.fill(&PaintShape::Circle(*at, radius), ink);
+                }
             }
         };
         // The released stroke stays until the preview shows it.
@@ -613,6 +626,17 @@ pub(crate) mod tests {
         let normal = egui::vec2(-(b - a).y, (b - a).x).normalized();
         let beside = a + (b - a) * 0.5 + normal * (radius * 1.5);
         assert!(!painted(&[a, b], radius, beside), "painted beyond the brush");
+    }
+
+    #[trial]
+    fn bands_without_discs_still_reach_past_the_end_samples() {
+        let (a, b, radius) = (Pos2::new(10.0, 10.0), Pos2::new(30.0, 10.0), 0.1);
+        let mut bands: Vec<[Pos2; 2]> = trail_bands(&[a, b]).collect();
+        extend_ends(&mut bands, radius);
+        let reach = |at: Pos2| bands.iter().any(|[p, q]| (at.x - p.x.min(q.x)) >= -1e-4 && (q.x.max(p.x) - at.x) >= -1e-4);
+        // Inside the end discs, beyond the samples; not beyond the discs.
+        assert!(reach(Pos2::new(9.95, 10.0)) && reach(Pos2::new(30.05, 10.0)));
+        assert!(!reach(Pos2::new(9.8, 10.0)) && !reach(Pos2::new(30.2, 10.0)));
     }
 
     #[trial]
