@@ -422,7 +422,9 @@ fn snr(ours: &[Vec<f32>], reference: &[f32]) -> f64 {
 fn early_end(name: &str) -> usize {
     match name {
         "ac3.mp4" => 288,
-        "eac3-5.1.mkv" => 240,
+        // The 5 s stored DURATION includes CodecDelay (5,333,333 ns at
+        // 48 kHz). Subtract all 256 samples, even on a 1 ms timestamp grid.
+        "eac3-5.1.mkv" => 256,
         "mp2.mkv" => 480,
         "mp2.mp4" => 528,
         _ => 0,
