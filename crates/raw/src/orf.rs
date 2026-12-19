@@ -437,8 +437,10 @@ fn distortion(ip: &Ifd) -> Option<Opcode> {
     let turns = if a == 0.0 {
         vec![-c / b]
     } else {
+        // the roots as q/a and c/q, which avoids the cancellation in -b ± √d when b² dwarfs 4ac
         let d = b * b - 4.0 * a * c;
-        if d < 0.0 { vec![] } else { vec![(-b + d.sqrt()) / (2.0 * a), (-b - d.sqrt()) / (2.0 * a)] }
+        let q = -0.5 * (b + d.sqrt().copysign(b));
+        if d < 0.0 { vec![] } else { vec![q / a, if q == 0.0 { 0.0 } else { c / q }] }
     };
     let inside = turns.into_iter().filter(|t| (0.0..=1.0).contains(t));
     if !inside.chain([0.0, 1.0]).all(|t| slope(t) > 0.0) {
@@ -787,6 +789,8 @@ mod tests {
         assert!(distortion_warps(&[f32::NAN, 0.0, 0.0, 1.0]).is_empty(), "not finite");
         // turns back only just before the corner (u ≈ 0.998), where sampled radii can miss it
         assert!(distortion_warps(&[-0.418, 0.0, 0.0, 1.25]).is_empty(), "folds over between samples");
+        // a k3 so small that the textbook quadratic formula loses the turning point near t = 0.3
+        assert!(distortion_warps(&[-3.0, 3.0, 1e-20, 1.0]).is_empty(), "folds over at a turning point");
         let doubles = k.iter().flat_map(|&v| f64::from(v).to_le_bytes()).collect();
         assert!(distortion_warps_as(12, 4, doubles).is_empty(), "not the camera's FLOATs");
     }
