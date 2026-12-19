@@ -232,7 +232,8 @@ pub(crate) fn decode(b: &[u8], limits: &Limits) -> Result<Image, CodecError> {
         }
     }
     if let Some(p) = changes {
-        if cursor != body.len() {
+        // ByteRun1 can end with no-op packets after the last full plane row.
+        if cursor != body.len() && (h.compression == 0 || body[cursor..].iter().any(|&b| b != 0x80)) {
             return Err(bad("trailing BODY data in PCHG image"));
         }
         p.finish()?;
@@ -431,6 +432,23 @@ mod tests {
             let a = if masking == 1 { 255 } else { 0 };
             assert_eq!(image.data(), &[2, 4, 6, 0, 2, 4, 6, a, 5, 7, 19, 0, 5, 7, 19, a]);
         }
+    }
+
+    #[test]
+    fn pchg_only_allows_trailing_noops_in_a_compressed_body() {
+        let read = |compression, body: &[u8]| {
+            let bitmap = ilbm(1, 2, 1, &[[0; 3]; 2], compression, body);
+            decode(&before_body(bitmap, b"PCHG", &BIG), &Limits::default())
+        };
+        let mut body = [1, 128, 0].repeat(2);
+        let end = body.len();
+        body.extend([0x80, 0x80]);
+        for n in 1..=2 {
+            assert_eq!(read(1, &body[..end + n]).unwrap().data(), &[0, 0, 0, 5, 7, 19]);
+        }
+        body.push(0);
+        assert!(read(1, &body).is_err());
+        assert!(read(0, &[128, 0, 128, 0, 0x80]).is_err());
     }
 
     #[test]
