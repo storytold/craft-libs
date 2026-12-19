@@ -22,6 +22,13 @@ use std::ops::RangeInclusive;
 #[derive(Clone, Copy, Default)]
 struct SliderOpening(f64);
 
+/// The semantic target whose popup gesture and rollback snapshots belong to this field.
+#[derive(Clone, Default)]
+struct SliderTarget {
+    seen: bool,
+    key: Option<egui::IdSalt>,
+}
+
 /// Whether a keep-last slider has an adopted gesture still running in its number field.
 #[derive(Clone, Default)]
 struct AdoptedSliderGesture(bool);
@@ -110,6 +117,16 @@ impl<'a, V: NumberValue + 'static> NumberField<'a, V> {
 
     pub(super) fn show_slider(&mut self, ui: &mut OverlayUi<'_>, cx: &mut Cx<'_, Self>, range: &RangeInclusive<f64>) {
         let popup = cx.popup("slider");
+        let target = cx.memory::<SliderTarget>();
+        let changed = target.seen && target.key != self.options.edit_target;
+        *target = SliderTarget { seen: true, key: self.options.edit_target };
+        if changed {
+            // The text part retired the parent edit. Never adopt the old child or its rollback into the new binding.
+            popup.close_and_refresh(cx);
+            *cx.memory::<SliderStep<V>>() = SliderStep::default();
+            cx.memory::<AdoptedSliderGesture>().0 = false;
+            return;
+        }
         // A session is one opening of the slider: a snapshot never outlives it, however the slider closed.
         let open = popup.is_open(cx);
         let held = cx.value().cloned();
