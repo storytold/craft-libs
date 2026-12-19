@@ -26,6 +26,8 @@ use craft_ui::layout_components::{Grid, Row, Stack};
 use craft_ui::menu::Menu;
 use craft_ui::pickers::{Anchor9, ReferencePoint, ReferencePointLook, Select};
 use craft_ui::runtime::env::{Env, Label, UnitKind, Units};
+use craft_ui::runtime::focus::FocusRequest;
+use craft_ui::runtime::measure;
 use craft_ui::runtime::memory::Remember as _;
 use craft_ui::text::{NumberField, link_toggle};
 use egui::{Response, Ui};
@@ -267,6 +269,7 @@ pub struct TransformFields<'a> {
     edit_target: Option<egui::IdSalt>,
     /// The decimals of the length fields, set by [`length_decimals`](Self::length_decimals).
     length_decimals: Option<fn(UnitKind) -> usize>,
+    numeric_focus: Option<&'a mut bool>,
 }
 
 impl<'a> TransformFields<'a> {
@@ -293,6 +296,7 @@ impl<'a> TransformFields<'a> {
             document: None,
             edit_target: None,
             length_decimals: None,
+            numeric_focus: None,
         }
     }
 
@@ -400,6 +404,14 @@ impl<'a> TransformFields<'a> {
         self
     }
 
+    /// If `pending` is set, focus the first enabled numeric editor in this form's field order.
+    /// A real draw clears the request even if the row is blank, disabled or has no numeric fields.
+    /// Measuring and sizing passes leave it for the real draw.
+    pub fn request_first_numeric_focus(mut self, pending: &'a mut bool) -> Self {
+        self.numeric_focus = Some(pending);
+        self
+    }
+
     /// Shows the fields.
     pub fn show(self, ui: &mut Ui) -> TransformFieldsOutput {
         let TransformFields {
@@ -423,6 +435,7 @@ impl<'a> TransformFields<'a> {
             document,
             edit_target,
             length_decimals,
+            numeric_focus,
         } = self;
         let env = Env::of(ui);
         let mut cells = Cells {
@@ -448,6 +461,7 @@ impl<'a> TransformFields<'a> {
             document,
             edit_target,
             length_decimals,
+            numeric_focus: numeric_focus.filter(|pending| **pending && !ui.is_sizing_pass() && !measure::active(ui.ctx())),
             out: Out::default(),
         };
         let response = if bar {
@@ -455,6 +469,9 @@ impl<'a> TransformFields<'a> {
         } else {
             FieldGroup::new(label).enabled(enabled).show(ui, |ui, cx| cells.rows(ui, cx)).output
         };
+        if let Some(pending) = cells.numeric_focus {
+            *pending = false;
+        }
         let Out { events, sources, unit_picked, linked, interpolation, relative, reference_shown, submitted, link } = cells.out;
         TransformFieldsOutput { response, events, unit_picked, linked, interpolation, relative, reference_shown, sources, submitted, link }
     }
@@ -498,6 +515,7 @@ struct Cells<'a> {
     document: Option<craft_behavior::kurbo::Size>,
     edit_target: Option<egui::IdSalt>,
     length_decimals: Option<fn(UnitKind) -> usize>,
+    numeric_focus: Option<&'a mut bool>,
     out: Out,
 }
 
@@ -607,6 +625,11 @@ impl Cells<'_> {
         (side, name.clone())
     }
 
+    fn take_numeric_focus(&mut self, ui: &Ui, blank: bool) -> bool {
+        let Some(pending) = self.numeric_focus.as_deref_mut() else { return false };
+        *pending && self.enabled && !blank && ui.is_enabled() && !ui.is_sizing_pass() && !measure::active(ui.ctx()) && std::mem::take(pending)
+    }
+
     /// One captioned field of `form`. Returns the field's event lifted to the row.
     fn field(&mut self, ui: &mut Ui, cx: &mut BodyCx<'_>, pass: &mut Pass, field: TransformField, form: Form) {
         let (side, name) = self.side_and_name(field, form);
@@ -645,6 +668,9 @@ impl Cells<'_> {
             }
             if let Some(target) = self.edit_target {
                 number = number.edit_target(target);
+            }
+            if self.take_numeric_focus(ui, pass.blank) {
+                number = number.request_focus(FocusRequest::Take);
             }
             let shown = number.show(ui);
             events = shown.edit.events.clone();
