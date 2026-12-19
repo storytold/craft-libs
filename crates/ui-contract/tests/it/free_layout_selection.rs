@@ -82,6 +82,11 @@ impl<'a> Board<'a> {
         self
     }
 
+    fn current(mut self, row: usize) -> Self {
+        self.items = self.items.current(Some(row));
+        self
+    }
+
     fn takes_drop(mut self, kind: DropKind<'a, usize>) -> Self {
         self.drops.push(kind);
         self
@@ -674,6 +679,48 @@ fn a_drag_that_preserves_the_selection_leads_with_the_dragged_item() {
     assert_eq!(led, Some(2), "the lead moved to the dragged item");
     let commits = events.iter().filter(|event| matches!(event, CollectionEvent::Move(EditEvent::Commit { .. }))).count();
     assert_eq!(commits, 1, "and the drag moved");
+}
+
+/// With a current item and `picks_beside_current` off, `DragSelection::Preserve` still keeps the selection across
+/// a press-drag on an unselected item, while a plain click on it still picks.
+#[trial]
+fn preserve_keeps_selection_on_drag_even_with_a_current_item() {
+    let mut initial = Selection::<usize>::default();
+    initial.items = vec![0, 2];
+    let selection = Rc::new(RefCell::new(initial));
+    let (shown, events) = (Rc::new(Shown::default()), Rc::new(RefCell::new(Events::new())));
+    let mut fixture = Fixture::new({
+        let (selection, shown, events) = (selection.clone(), shown.clone(), events.clone());
+        move |ui: &mut Ui| {
+            let mut held = selection.borrow().clone();
+            let board = Board::new(three_items()).current(0).drag_selection(DragSelection::Preserve).selection(Bind::bound(&mut held));
+            let out = board.id_salt("board").show_items(ui, &Count(3), &mut |key, cx| {
+                shown.note(*key, cx.rect);
+                Row::new()
+            });
+            *selection.borrow_mut() = held;
+            events.borrow_mut().extend(out.events);
+        }
+    });
+    fixture.idle(3);
+    let item = |key: usize| shown.rect(key).center();
+    events.borrow_mut().clear();
+
+    let by = Vec2::new(30.0, 20.0);
+    fixture.drag_hold_at(item(1), by);
+    assert_eq!(sorted(&selection), [0, 2], "mid-move the selection stays [0, 2]");
+    fixture.release_at(item(1) + by).advance(1.0).idle(1);
+    assert_eq!(sorted(&selection), [0, 2], "after the move the selection stays [0, 2]");
+    assert!(
+        !events.borrow().iter().any(|event| matches!(event, CollectionEvent::Selection { .. })),
+        "no selection change during preserved drag: {:?}",
+        events.borrow()
+    );
+    let led = events.borrow().iter().rev().find_map(|event| if let CollectionEvent::LeadMoved { key, .. } = event { Some(*key) } else { None });
+    assert_eq!(led, Some(1), "the lead moved to the dragged item");
+
+    fixture.click_at(item(1)).advance(1.0).idle(1);
+    assert_eq!(sorted(&selection), [1], "a plain click on the unselected item still picks it");
 }
 
 /// q131: a collection's body part (`PartsCx::in_body`) lies in its rows' space. A press finds it where the body's
