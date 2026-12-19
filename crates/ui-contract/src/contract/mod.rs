@@ -21,6 +21,7 @@ mod lazy;
 pub(crate) mod level;
 #[cfg(feature = "suite")]
 mod level_table;
+mod live_room;
 mod looks;
 mod memo;
 mod memo_view;
@@ -111,6 +112,7 @@ pub use lazy::Lazy;
 #[doc(hidden)]
 #[cfg(feature = "suite")]
 pub use level::{Catalog, CatalogEntry, Level, StoryLayout, Surface, catalog, stale_table_rows, story_title};
+pub use live_room::LiveRoom;
 pub use looks::Looks;
 pub use memo::{MemoKey, MemoProps, Stateless};
 pub use memo_view::{MemoView, Outbox};
