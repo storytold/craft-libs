@@ -375,6 +375,42 @@ fn spacious_navigation_rows_fit_the_page_names_in_large_type() {
     assert!(!pages.is_empty() && pages.iter().all(|page| page.rect.height() >= line), "each row must fit a full line of body text");
 }
 
+#[trial]
+fn spacious_navigation_respects_the_theme_tree_height() {
+    let tree = 48.0;
+    let mut root = craft_ui::runtime::env::RootEnv::default();
+    let sizes = std::sync::Arc::make_mut(&mut root.sizes);
+    for (key, value) in [("size.row.tree", tree), ("size.row.item", 24.0), ("size.bar.options", 28.0)] {
+        sizes.all.insert(key.into(), craft_theme::SizeValue::Number(value));
+    }
+    let mut fixture = spacious_preferences();
+    fixture.root(root).room(Vec2::new(960.0, 640.0)).settle();
+    let pages = fixture.by_role(Role::LIST_ITEM);
+    assert!(!pages.is_empty() && pages.iter().all(|page| page.rect.height() >= tree), "the tree height is a minimum even for short labels");
+}
+
+#[trial]
+fn spacious_search_updates_the_page_and_list_in_the_typing_frame() {
+    let mut state = PreferencesState::default();
+    let mut model = Model { side: "left".into() };
+    let result = Rc::new(RefCell::new((None, Vec::new(), String::new())));
+    let observed = result.clone();
+    let mut fixture = Fixture::new(move |ui| {
+        let output = PreferencesPage::new(Bind::bound(&mut state)).spacious(true).show(ui, &mut model);
+        *observed.borrow_mut() = (output.page, output.pages, state.search.clone());
+    });
+    fixture.room(Vec2::new(960.0, 640.0)).settle();
+    let search = fixture.by_label("Search settings").expect("the search field");
+    fixture.click(&search).settle();
+    assert_eq!(result.borrow().0.as_deref(), Some("general"));
+    fixture.type_text("snap");
+    let result = result.borrow();
+    assert_eq!(result.2, "snap", "typing commits the search in this frame");
+    assert_eq!(result.0.as_deref(), Some("canvas"));
+    assert_eq!(result.1, ["canvas"]);
+    assert!(fixture.by_label("Snap").is_some() && fixture.by_label("General").is_none());
+}
+
 /// Filtering to no matches must not move the navigation's search out of its scope: typing and
 /// correcting the query without a second click should still bring the matching page back.
 #[trial]
