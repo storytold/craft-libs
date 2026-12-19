@@ -1,3 +1,9 @@
+# Tests compare their fixtures byte for byte: neither a checkout nor `git add` may convert the line endings of any
+# crate's test files, text or binary. Rust sources keep Git's default. The last matching line wins, so the rules below
+# these two override them.
+crates/*/tests/** -text
+crates/*/tests/**/*.rs !text
+
 # Font-build test fixtures are compared byte for byte: a checkout must not convert them.
 crates/fonts-build/tests/fixture/** -text
 
