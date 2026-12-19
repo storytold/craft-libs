@@ -1935,6 +1935,12 @@ fn panel_tab_menu_rows<P: Clone + Eq + Hash>(scene: &Scene<'_, P>, panels: &mut 
     rows
 }
 
+/// The column of `layout` that holds the first panel of `column`, a column of the layout pruned of hidden panels: the
+/// whole column, hidden panels included; `column` itself where `layout` holds no such column.
+fn whole_column<'c, P: Clone + Eq + Hash>(layout: &'c Layout<P>, column: &'c Column<P>) -> &'c Column<P> {
+    column.panels().next().and_then(|first| layout.place(first)).and_then(|place| layout.column(&place)).unwrap_or(column)
+}
+
 /// The dock's rows at the top of the menu of `panel`'s icon in a collapsed column: Close and Close Tab Group when the
 /// config shows them, each where the host's `show_dock_menu_command` shows it. Close is enabled when the panel may
 /// close; Close Tab Group is enabled when every panel of the group may close, the panels the host hides included, as
@@ -3149,19 +3155,19 @@ impl<P: Clone + Eq + Hash + Debug + Send + Sync + 'static> Pass<'_, P> {
     }
 
     /// What the inner edge of the docked `column` does when it is dragged well past the column's least width and let
-    /// go, or clicked: only where every panel of the column asks for it ([`Permissions::drag_closes`]), the column
-    /// collapses to icons when every panel collapses, hidden ones included, else closes when every panel closes;
-    /// otherwise nothing.
+    /// go, or clicked: only where every panel of the whole column, hidden ones included, asks for it
+    /// ([`Permissions::drag_closes`]), the column collapses to icons when every one collapses, else closes when every
+    /// panel shown closes; otherwise nothing.
     fn edge_snap(&self, column: &Column<P>) -> EdgeSnap {
         let scene = self.scene;
-        let all = |column: &Column<P>, right: fn(Permissions) -> bool| column.panels().all(|panel| right(scene.permissions(panel)));
-        // Collapsing acts on the whole column, so the hidden panels the shown column leaves out must collapse too.
-        let whole = column.panels().next().and_then(|first| scene.unpruned.place(first)).and_then(|place| scene.unpruned.column(&place));
-        if column.panels().next().is_none() || !all(column, |rights| rights.drag_closes) {
+        // The gesture acts on the whole column, so the hidden panels the shown column leaves out count too.
+        let whole = whole_column(scene.unpruned, column);
+        let all = |right: fn(Permissions) -> bool| whole.panels().all(|panel| right(scene.permissions(panel)));
+        if column.panels().next().is_none() || !all(|rights| rights.drag_closes) {
             EdgeSnap::Off
-        } else if all(whole.unwrap_or(column), |rights| rights.collapses) {
+        } else if all(|rights| rights.collapses) {
             EdgeSnap::Collapse
-        } else if all(column, |rights| rights.closable) {
+        } else if column.panels().all(|panel| scene.permissions(panel).closable) {
             EdgeSnap::Close
         } else {
             EdgeSnap::Off

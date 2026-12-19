@@ -32,11 +32,14 @@ const HINT: &str = "Let go to close the panel";
 const COLLAPSE_HINT: &str = "Let go to collapse the column to icons";
 
 /// The panel's rights: every one but collapsing, and the edge gesture when `drag_closes`; `collapses` lets the column
-/// collapse to icons instead of closing.
+/// collapse to icons instead of closing. The hidden panel never collapses, asks for the gesture when
+/// `hidden_drag_closes` and closes when `hidden_closable`.
 #[derive(PlainData)]
 struct Rights {
     drag_closes: bool,
     collapses: bool,
+    hidden_drag_closes: bool,
+    hidden_closable: bool,
 }
 
 impl PanelSpecs<u32> for Rights {
@@ -48,7 +51,7 @@ impl PanelSpecs<u32> for Rights {
     fn permissions(&self, panel: &u32) -> Permissions {
         match *panel {
             TOOLS => Permissions::ALL.collapses(self.collapses).drag_closes(self.drag_closes),
-            HIDDEN => Permissions::ALL.collapses(false),
+            HIDDEN => Permissions::ALL.collapses(false).drag_closes(self.hidden_drag_closes).closable(self.hidden_closable),
             _ => Permissions::ALL,
         }
     }
@@ -78,22 +81,22 @@ struct Dock {
 
 impl Dock {
     fn new(drag_closes: bool, collapses: bool) -> Self {
-        Self::build(drag_closes, collapses, false)
+        Self::build(Rights { drag_closes, collapses, hidden_drag_closes: false, hidden_closable: false }, false)
     }
 
-    /// The dock with [`HIDDEN`] in a group below the panel's, hidden by the host.
-    fn with_hidden(drag_closes: bool, collapses: bool) -> Self {
-        Self::build(drag_closes, collapses, true)
+    /// The dock with [`HIDDEN`] in a group below the panel's, hidden by the host, with the rights `rights`.
+    fn with_hidden(rights: Rights) -> Self {
+        Self::build(rights, true)
     }
 
-    fn build(drag_closes: bool, collapses: bool, hidden: bool) -> Self {
+    fn build(rights: Rights, hidden: bool) -> Self {
         let groups = if hidden { vec![Group::new(vec![TOOLS], 0), Group::new(vec![HIDDEN], 0)] } else { vec![Group::new(vec![TOOLS], 0)] };
         let columns = vec![Column::new(groups).with_width(300.0)];
         let root = Node::split(Axis::X, SplitSize::FixedFirst(300.0), Node::dock(DockEdge::Start, columns), Node::tabs(vec![CANVAS], 0));
         let workspace = Rc::new(RefCell::new(Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())))));
         let (columns, sources): (Reported<(u32, Rect)>, Reported<DockSource<u32>>) = (Rc::default(), Rc::default());
         let (held, placed, drawn) = (Rc::clone(&workspace), Rc::clone(&columns), Rc::clone(&sources));
-        let specs = Rc::new(RefCell::new(Tracked::new(Rights { drag_closes, collapses })));
+        let specs = Rc::new(RefCell::new(Tracked::new(rights)));
         let rights = Rc::clone(&specs);
         let keep = Tracked::new(BTreeSet::from([PanelKey::of(&TOOLS), PanelKey::of(&CANVAS)]));
         let mut fixture = Fixture::new(move |ui| {
@@ -115,7 +118,10 @@ impl Dock {
 
     /// Gives the panel the rights `drag_closes` and `collapses` from the next pass on, as a host that changes them.
     fn set_rights(&self, drag_closes: bool, collapses: bool) {
-        self.specs.borrow_mut().edit(|rights| *rights = Rights { drag_closes, collapses });
+        self.specs.borrow_mut().edit(|rights| {
+            rights.drag_closes = drag_closes;
+            rights.collapses = collapses;
+        });
     }
 
     /// The column's rect, while it shows expanded.
@@ -233,16 +239,31 @@ fn a_column_whose_gesture_went_off_while_held_does_not_close_when_it_comes_back(
 }
 
 /// A column whose shown panel collapses but whose hidden panel does not is never offered to collapse to icons, which
-/// the hidden panel would refuse: held well past, it offers to close its shown panel, and letting go does that.
+/// the hidden panel would refuse: held well past, it offers to close, and letting go closes its panels.
 #[trial]
 fn a_hidden_panel_that_does_not_collapse_keeps_the_column_from_offering_to_collapse() {
-    let mut dock = Dock::with_hidden(true, true);
+    let mut dock = Dock::with_hidden(Rights { drag_closes: true, collapses: true, hidden_drag_closes: true, hidden_closable: true });
     let to = dock.hold_at_width(LEAST - WELL_PAST);
     dock.fixture.idle(1);
     assert!(dock.fixture.by_label(COLLAPSE_HINT).is_none(), "the column is not offered to collapse");
     assert!(dock.faded(), "it is offered to close instead");
     dock.fixture.release_at(to).settle();
     assert!(!dock.open() && !dock.iconic(), "letting go closes the shown panel, as the hint said");
+}
+
+/// A column whose hidden panel does not ask for the gesture is never offered to close by its edge, which the hidden
+/// panel would not follow: held well past, it shows no hint, and letting go keeps it open.
+#[trial]
+fn a_hidden_panel_that_does_not_opt_in_keeps_the_edge_from_closing_the_column() {
+    let cases = [("does not ask for the gesture", false, true)];
+    for (name, hidden_drag_closes, hidden_closable) in cases {
+        let mut dock = Dock::with_hidden(Rights { drag_closes: true, collapses: false, hidden_drag_closes, hidden_closable });
+        let to = dock.hold_at_width(LEAST - WELL_PAST);
+        dock.fixture.idle(1);
+        assert!(!dock.faded(), "{name}: no hint");
+        dock.fixture.release_at(to).settle();
+        assert!(dock.kept_open(), "{name}: the column stays open: {:?}", dock.column());
+    }
 }
 
 /// The host changes what the edge does as the pointer lets go: a column whose hint said it collapses to icons does not
