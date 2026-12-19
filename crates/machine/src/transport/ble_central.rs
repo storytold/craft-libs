@@ -87,14 +87,15 @@ fn central() -> Result<Arc<Central>, MachineError> {
     if let Some(central) = CENTRAL.get() {
         return Ok(Arc::clone(central));
     }
-    let _initializing = INITIALIZING.try_lock().map_err(|err| match err {
-        std::sync::TryLockError::WouldBlock => MachineError::Transport("Bluetooth initialization is in progress. Try again shortly.".into()),
-        std::sync::TryLockError::Poisoned(_) => unusable(),
-    })?;
-    // Another caller may have finished between the first check and the lock.
+    let lock = INITIALIZING.try_lock();
+    // The previous caller may have published the central without releasing the lock yet.
     if let Some(central) = CENTRAL.get() {
         return Ok(Arc::clone(central));
     }
+    let _initializing = lock.map_err(|err| match err {
+        std::sync::TryLockError::WouldBlock => MachineError::Transport("Bluetooth initialization is in progress. Try again shortly.".into()),
+        std::sync::TryLockError::Poisoned(_) => unusable(),
+    })?;
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().map_err(|e| error("runtime", e))?;
     let adapter = runtime.block_on(async {
         // CoreBluetooth may wait for the first state event before returning an adapter.
