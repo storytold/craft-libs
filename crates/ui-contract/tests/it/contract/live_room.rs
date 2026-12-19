@@ -9,6 +9,7 @@ use craft_ui::testing::layout::{Block, in_region};
 use craft_ui::testing::{Frames, MemoRun, last_frame_memo_runs, trial};
 use craft_window::system::NoWindows;
 use egui::{Context, Pos2, RawInput, Rect, Ui, Vec2, ViewportId, vec2};
+use std::cell::Cell;
 use std::sync::Arc;
 
 /// The room of the shell trial.
@@ -18,7 +19,7 @@ fn shell_room() -> LiveRoom {
 
 /// A memoized view that leaves the shell trial's room and reads neither the shell nor the keyboard layout.
 fn leave_shell_room(_: &mut (), ui: &mut Ui) {
-    let _ = shell_room().reserve(ui);
+    let _ = shell_room().reserve(ui, read_shell);
 }
 
 /// The shell trial's content: whether the window is maximized, and whether the keyboard layout is Latin, as bits.
@@ -66,7 +67,14 @@ fn narrowing_room() -> LiveRoom {
 
 /// A memoized view that leaves the narrowing trial's room.
 fn leave_narrowing_room(_: &mut (), ui: &mut Ui) {
-    let _ = narrowing_room().reserve(ui);
+    let _ = narrowing_room().reserve(ui, take_width);
+}
+
+/// The narrowing trial's content: a block as wide as the room it has. Returns that width.
+fn take_width(ui: &mut Ui) -> f32 {
+    let width = ui.available_width();
+    Block::new(vec2(width, 10.0)).show(ui);
+    width
 }
 
 /// Content that takes the width of the room it has, as a rule does, in a live room that a view `width` wide leaves.
@@ -77,13 +85,60 @@ fn narrowing_frame(frames: &mut Frames, width: f32) -> Option<f32> {
         in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(width, 200.0)), |ui| {
             MemoView::new("narrowing trial", (), leave_narrowing_room).show(ui);
         });
-        took = narrowing_room().show(ui, |ui| {
-            let width = ui.available_width();
-            Block::new(vec2(width, 10.0)).show(ui);
-            width
-        });
+        took = narrowing_room().show(ui, take_width);
     });
     took
+}
+
+/// The room of the early-reader trial.
+fn read_room() -> LiveRoom {
+    LiveRoom::new("early reader trial room")
+}
+
+/// The early-reader trial's content: a block of one size.
+fn fixed_block(ui: &mut Ui) {
+    Block::new(vec2(40.0, 12.0)).show(ui);
+}
+
+/// A memoized view that leaves the early-reader trial's room.
+fn leave_read_room(_: &mut (), ui: &mut Ui) {
+    let _ = read_room().reserve(ui, fixed_block);
+}
+
+thread_local! {
+    /// The size the reader of the early-reader trial saw in its last run.
+    static SEEN: Cell<Vec2> = const { Cell::new(Vec2::ZERO) };
+}
+
+/// A memoized view that reads the size of the early-reader trial's room.
+fn read_room_size(_: &mut (), ui: &mut Ui) {
+    SEEN.set(read_room().size(ui.ctx()));
+}
+
+/// A memoized view that read a room's size before the content ran follows the size `reserve` measures: it runs again in
+/// the frame that shows the room first, and settles with it.
+#[trial]
+fn a_view_that_read_the_size_first_follows_the_first_measure() {
+    let mut frames = Frames::new();
+    let mut frame = |shown: bool| {
+        frames.frame(vec![], |ui| {
+            in_region(ui, Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(200.0, 200.0)), |ui| {
+                MemoView::new("early reader", (), read_room_size).show(ui);
+                if shown {
+                    MemoView::new("early reader trial", (), leave_read_room).show(ui);
+                }
+            });
+            if shown {
+                read_room().show(ui, fixed_block);
+            }
+        });
+        SEEN.get()
+    };
+    for _ in 0..6 {
+        assert_eq!(frame(false), Vec2::ZERO, "no content ran yet");
+    }
+    assert_eq!(frame(true), vec2(40.0, 12.0), "the reader runs in the frame that measures the room");
+    assert_eq!(frame(true), vec2(40.0, 12.0), "and keeps the size");
 }
 
 /// Content that takes the width of its room follows the room as the view around it narrows: it does not keep the width

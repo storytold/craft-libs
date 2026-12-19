@@ -318,6 +318,24 @@ pub(crate) fn open_in_pass(ctx: &Context) {
     push(ctx, Open { kept: false, ..Open::empty(ctx) });
 }
 
+/// Runs `f`, a measuring run of content that a later run of the pass shows outside the records open now
+/// (`contract::LiveRoom`), so that they note nothing of it: what that content reads runs the later run, not the views
+/// the records are of.
+pub(crate) fn unnoted<R>(ctx: &Context, f: impl FnOnce() -> R) -> R {
+    if !recording(ctx) {
+        return f();
+    }
+    open_in_pass(ctx);
+    let out = f();
+    OPEN.with(|open| open.set(open.get().saturating_sub(1)));
+    pass_state::with::<Recorder, _>(ctx, |recorder| {
+        if let Some(open) = recorder.open.pop() {
+            recorder.journal.truncate(open.from);
+        }
+    });
+    out
+}
+
 fn push(ctx: &Context, open: Open) {
     pass_state::with::<Recorder, _>(ctx, |recorder| recorder.open.push(Open { from: recorder.journal.len(), ..open }));
     OPEN.with(|open| open.set(open.get() + 1));

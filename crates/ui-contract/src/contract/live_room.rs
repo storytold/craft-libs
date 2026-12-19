@@ -4,7 +4,7 @@
 use crate::runtime::egui::areas::Layer;
 use crate::runtime::egui::sizing::{self, Rerun};
 use crate::runtime::egui::{access, memory};
-use crate::runtime::env::Env;
+use crate::runtime::env::{Env, Scoped};
 use crate::runtime::reads::BindKey;
 use crate::runtime::shift::{Clip, Shift};
 use egui::{Align, Context, Direction, Id, Layout, RecordShift, Rect, Ui, UiBuilder, Vec2};
@@ -21,9 +21,11 @@ use std::sync::Arc;
 /// focus stops in the place the room took among the view's. A replay of the view leaves the room again, moved with the
 /// view.
 ///
-/// The room is as large as the content was in its last run. While a run of the content takes another size than the
-/// room's, it asks for the frame's discard pass, and the view, which read that size, runs at the new size. Content
-/// whose size follows its values (a number without a sample width) runs the view each time it changes size.
+/// The room is as large as the content was in its last run; before the content ran, `reserve` measures it, so the view
+/// runs once in the frame that shows the room first, as it does with the content in it. While a run of the content takes
+/// another size than the room's, it asks for the frame's discard pass, and the view, which read that size, runs at the
+/// new size. Content whose size follows its values (a number without a sample width) runs the view each time it changes
+/// size.
 #[derive(Clone, Copy, Debug)]
 pub struct LiveRoom {
     id: Id,
@@ -84,22 +86,50 @@ impl LiveRoom {
         self.id.with(crate::runtime::egui::pass::current_viewport(ctx))
     }
 
-    /// The size the content took in its last run in the window that runs; zero before it ran. A memoized view that
-    /// reads it runs when the content takes another size.
+    /// The size the content took in its last run in the window that runs, or in [`reserve`](Self::reserve)'s measure
+    /// before it ran; zero before both. A memoized view that reads it runs when the content takes another size.
     pub fn size(self, ctx: &Context) -> Vec2 {
         let key = self.key(ctx);
         crate::runtime::replay::note_read(ctx, BindKey::Kept(key));
-        memory::peek_copy::<Vec2>(ctx, key.with("size")).unwrap_or(Vec2::ZERO)
+        memory::peek_copy::<Vec2>(ctx, key.with("size")).unwrap_or_else(|| {
+            // Read before the content ran: `reserve`'s measure runs this reader again.
+            memory::put(ctx, key.with("read early"), ());
+            Vec2::ZERO
+        })
     }
 
     /// Takes the room in `ui`'s flow, as large as the content was in its last run, and leaves it to [`show`](Self::show)
     /// later in the pass. Call it inside the view, where the content would stand. Returns the room's rect.
-    pub fn reserve(self, ui: &mut Ui) -> Rect {
+    ///
+    /// `content` is what `show` runs in the room. `reserve` runs it only while the window has no size of it yet, in an
+    /// invisible sizing pass that shows nothing; the view does not note what that run reads.
+    pub fn reserve<R>(self, ui: &mut Ui, content: impl FnMut(&mut Ui) -> R) -> Rect {
         let ctx = ui.ctx().clone();
         let key = self.key(&ctx);
+        let reach = crate::layout::room_in_flow(ui, key, crate::contract::Sizing::Content);
+        if memory::peek_copy::<Vec2>(&ctx, key.with("size")).is_none() {
+            let bound = |reach: f32, window: f32| if reach.is_finite() { reach.max(0.0) } else { window };
+            let window = ctx.content_rect().size();
+            let room = Rect::from_min_size(ui.available_rect_before_wrap().min, Vec2::new(bound(reach.x, window.x), bound(reach.y, window.y)));
+            let env = Env::of(ui).derive_local(start_content);
+            let style = Arc::clone(ui.style());
+            let layout = content_layout(*ui.layout());
+            let (took, first) = crate::runtime::replay::unnoted(&ctx, || measure(ui, (key, room, layout, style), &env, content));
+            memory::put(&ctx, key.with("first"), first.unwrap_or(took.y / 2.0));
+            memory::put(&ctx, key.with("size"), took);
+            // A view that read the size before this measure has none of it: it runs again in the frame's discard pass.
+            if memory::take::<()>(&ctx, key.with("read early")).is_some() && took != Vec2::ZERO {
+                crate::runtime::lazy::note_edit(&ctx, BindKey::Kept(key));
+                sizing::request_discard(&ctx, Rerun::Layout);
+                // The next frame, when this one has no discard pass left.
+                ctx.request_repaint();
+            }
+        } else {
+            // The measure's child takes one auto id of `ui`: what follows the room keeps its ids without it.
+            ui.skip_ahead_auto_ids(1);
+        }
         let asked = self.size(&ctx);
         let first = memory::peek_copy::<f32>(&ctx, key.with("first"));
-        let reach = crate::layout::room_in_flow(ui, key, crate::contract::Sizing::Content);
         // In flow as the content's first line, where it has one, and as the one member of a memoized view: content a
         // view shows stands on the line of the flow around the view, as the content's own members would stand there.
         let props = [asked.x, asked.y, first.unwrap_or(asked.y / 2.0)];
@@ -172,16 +202,14 @@ impl LiveRoom {
         // reads the shell and the keyboard layout of this pass: a replay of the view keeps the ones of its last run.
         let root = Env::root_of(&ctx);
         let env = env.derive_local(|scoped| {
-            scoped.start_room();
-            scoped.bracket = None;
+            start_content(scoped);
             if let Some(root) = &root {
                 let inherited = scoped.inherited_mut();
                 inherited.shell = Arc::clone(&root.shell);
                 inherited.keyboard = Arc::clone(&root.keyboard);
             }
         });
-        // A row's member stands on the middle of the room, which stands on the row's line.
-        let layout = if place.layout.is_horizontal() { place.layout.with_cross_align(Align::Center).with_cross_justify(false) } else { place.layout };
+        let layout = content_layout(place.layout);
         let room = room(&ctx, &place);
         let mut builder = UiBuilder::new().scope_id(key).layer_id(place.layer).max_rect(room).layout(layout).style(Arc::clone(&style));
         builder = access::with_parent(builder, place.parent);
@@ -201,20 +229,10 @@ impl LiveRoom {
             if place.asked == took && known.is_some() {
                 return (out, took, known);
             }
-            // Where the content's first line lies below the content's top, from a measuring run of it in an invisible
-            // sizing pass in the same room, made in a child of the content's `Ui` so the caller's ids stay as they are:
-            // the room stands on a row's line by it.
-            let target = key.with("first_line");
-            crate::layout::open_first_lines(&ctx, &[target]);
-            let top = crate::runtime::measure::run(&ctx, || {
-                let probe = UiBuilder::new().scope_id(key.with("measure")).layer_id(place.layer).max_rect(room).layout(layout).style(style);
-                let mut probe = child.new_child(probe.sizing_pass().invisible());
-                let env = env.derive_local(|scoped| scoped.first_line = Some(target));
-                Env::run_in(&mut probe, env, |ui| drop(content(ui)));
-                probe.min_rect().top()
-            });
-            let first = crate::layout::close_first_line(&ctx, target).flatten().map_or(took.y / 2.0, |at| at - top);
-            (out, took, Some(first))
+            // The room stands on a row's line by the content's first line, which a measure of it in the same room finds,
+            // made in a child of the content's `Ui` so the caller's ids stay as they are.
+            let (_, first) = measure(&mut child, (key, room, layout, style), &env, &mut content);
+            (out, took, Some(first.unwrap_or(took.y / 2.0)))
         });
         // Until the view takes the content's size for the room, each pass that shows the room asks for it again: a
         // discard pass the frame could not run leaves the edit to the next frame's run of the content.
@@ -230,6 +248,39 @@ impl LiveRoom {
         }
         Some(out)
     }
+}
+
+/// Starts the content's layout room in `scoped`: it stands in no bracketed row of the view.
+fn start_content(scoped: &mut Scoped) {
+    scoped.start_room();
+    scoped.bracket = None;
+}
+
+/// The layout of the content of a room left in `layout`: a row's member stands on the middle of the room, which stands
+/// on the row's line.
+fn content_layout(layout: Layout) -> Layout {
+    if layout.is_horizontal() { layout.with_cross_align(Align::Center).with_cross_justify(false) } else { layout }
+}
+
+/// Runs `content` of the room `key` in an invisible sizing pass in `room`, in a child of `ui`, and returns the size it
+/// took and where its first line lies below its top (`None` without one).
+fn measure<R>(
+    ui: &mut Ui,
+    (key, room, layout, style): (Id, Rect, Layout, Arc<egui::Style>),
+    env: &Env,
+    mut content: impl FnMut(&mut Ui) -> R,
+) -> (Vec2, Option<f32>) {
+    let ctx = ui.ctx().clone();
+    let target = key.with("first_line");
+    crate::layout::open_first_lines(&ctx, &[target]);
+    let rect = crate::runtime::measure::run(&ctx, || {
+        let probe = UiBuilder::new().scope_id(key.with("measure")).max_rect(room).layout(layout).style(style);
+        let mut probe = ui.new_child(probe.sizing_pass().invisible());
+        let env = env.derive_local(|scoped| scoped.first_line = Some(target));
+        Env::run_in(&mut probe, env, |ui| drop(content(ui)));
+        probe.min_rect()
+    });
+    (rect.size(), crate::layout::close_first_line(&ctx, target).flatten().map(|at| at - rect.top()))
 }
 
 /// The room the content lays out in, from the room's corner: as large as the room the flow had for a child where the
