@@ -990,8 +990,8 @@ pub(super) fn initial_focus(state: &mut State, frame: u64, body: Option<usize>) 
         .then(|| {
             let body = Lists { stops: &stops[..body.unwrap_or(stops.len()).min(stops.len())], ..lists };
             let mut entries = body.entries(|_| true, true).into_iter().map(|entry| entry.arrival().clone());
-            // `Control` passes over the fields a key types into.
-            entries.find(|rec| initial != Initial::Control || !rec.stop.text)
+            // `Control` passes over the fields a key types into; neither takes read-only text that Tab reaches.
+            entries.find(|rec| !rec.stop.selection && (initial != Initial::Control || !rec.stop.text))
         })
         .flatten();
     let pick = match initial {

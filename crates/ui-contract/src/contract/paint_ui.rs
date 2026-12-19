@@ -53,6 +53,10 @@ pub struct PaintUi<'a> {
     pub(crate) size: ControlSize,
     /// The selection parts step 7 declared.
     pub(crate) selections: &'a [PartRef],
+    /// The focused selection part that Tab reaches, while focus is keyboard-visible: it paints the focus ring.
+    pub(crate) ring: Option<PartRef>,
+    /// The component's resolved variant, which `with_style` reads the focus ring's look in.
+    pub(crate) variant: Variant,
     /// The fade `steps::fade` began (`DisabledLook::Faded`): the faces paint their enabled look, and the children
     /// shown from here lie under the component's veil.
     pub(crate) fade: Option<super::steps::Fade>,
@@ -83,7 +87,8 @@ impl PaintUi<'_> {
     /// elides (shown so while nothing selects in it; the part declares the whole line) records its full text as
     /// `Draw::text` does, the tooltip and name while it is cut. A part step 7 did not declare (a face, an inert
     /// component) paints as plain text. A shown selection part supports selection and copy. It reports a primary
-    /// click only while the component is enabled and writable.
+    /// click only while the component is enabled and writable. A part that is a Tab stop (`SelectablePart::tab_stop`)
+    /// paints the theme's focus ring just outside `rect` while it holds keyboard-visible focus.
     pub fn selectable_text(&mut self, part: impl Into<PartRef>, rect: Rect, run: &TextRun<'_>) {
         let part = part.into();
         if !self.selections.contains(&part) {
@@ -108,6 +113,16 @@ impl PaintUi<'_> {
         );
         if let Some(click) = click {
             self.record.borrow_mut().selection_clicks.push((part, click));
+        }
+        if self.ring == Some(part) {
+            let look = self.with_style(self.variant, |cx| cx.focus_look());
+            // The ring sits just outside the text, so it crosses no glyph.
+            let look = crate::style::FocusLook::new(look.stroke, look.stroke.width);
+            let outline = crate::primitives::PaintShape::Rect(rect, egui::CornerRadius::ZERO);
+            let ppp = self.ui.ctx().pixels_per_point();
+            // Step 13 paints it after the content clip is lifted, as the component's own ring.
+            let ring = crate::primitives::FocusRing::shapes(&look, crate::primitives::FocusKind::Ring, &outline, ppp);
+            self.record.borrow_mut().selection_ring.extend(ring);
         }
     }
 

@@ -117,6 +117,11 @@ pub(crate) fn paint_part_layers(ui: &Ui, env: &Env, core: &CxCore<'_>) {
 /// on `Well` surfaces. A collection with no active part rings itself, empty or not, around the shape it declared
 /// (`Collection::rings_lead`), else its rect.
 pub(crate) fn paint_focus(ui: &Ui, core: &CxCore<'_>, style: &dyn StyleView) {
+    // A selection part that Tab reaches rings its own text, in the ring `PaintUi::selectable_text` recorded.
+    if core.tab_selection.is_some() {
+        ui.painter().extend(std::mem::take(&mut core.paint.borrow_mut().selection_ring));
+        return;
+    }
     let Some(look) = style.focus() else { return };
     let ppp = ui.ctx().pixels_per_point();
     let flags = core.state.flags;

@@ -452,6 +452,8 @@ fn blank_core<'a>(
         gestures: Default::default(),
         texts: None,
         selections: Vec::new(),
+        tab_stops: Vec::new(),
+        tab_selection: None,
         faded: false,
         node: false,
         in_scope: false,
@@ -694,6 +696,8 @@ pub(super) fn paint_ui<'a>(ui: &'a mut Ui, env: &'a Env, core: &'a CxCore<'_>, s
         read_only: core.resolved.read_only,
         size: core.resolved.size,
         selections: &core.selections,
+        ring: core.tab_selection.filter(|_| core.state.flags.contains(crate::style::Flags::FOCUS_VISIBLE)),
+        variant: core.resolved.variant,
         fade: core.fade,
         node: core.node,
         kids: None,
@@ -1361,6 +1365,7 @@ fn sense_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, (host_at, place): (Option<
     }
     if !parts.text.selections.is_empty() {
         super::text::run_selections(e.core(), &parts.text.selections);
+        e.core().tab_stops = parts.text.selections.iter().filter(|decl| decl.tab_stop).map(|decl| decl.part).collect();
         e.core().selections = parts.text.selections.iter().map(|decl| decl.part).collect();
     }
     Some(Box::new(HostStep {
@@ -1469,6 +1474,9 @@ fn state_steps(p: &mut Pass<'_, '_, '_>, ui: &mut Ui, env: &Env, h: &HostStep) {
     let open = (facts.overlays && overlay::popup_shown(&h.ctx, h.id)) || crate::contract::overlay::container_open::shows_open(&h.ctx, h.id);
     let expanded = e.expanded() == Some(true);
     steps::state(e, style, open, expanded, env.ink);
+    // Read after `update`, which may have moved the focus (`focus_part`, `focus_own`), so the ring marks where it is now.
+    let tab_selection = super::text::focused_tab_stop(e.core_ref());
+    e.core().tab_selection = tab_selection;
     if e.core_ref().state.flags.contains(crate::style::Flags::FOCUSED) {
         commands::note_focus(&h.ctx, h.id, &env.commands);
     }
