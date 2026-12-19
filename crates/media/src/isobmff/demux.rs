@@ -531,12 +531,12 @@ fn read_header_start<S: ByteSource + ?Sized>(src: &S, payload: Range<u64>, name:
 }
 
 fn read_range<S: ByteSource + ?Sized>(src: &S, offset: u64, size: u64) -> Result<Vec<u8>> {
-    let end = offset.checked_add(size).ok_or(Error::Truncated("sample"))?;
-    if end > src.len() {
-        return Err(Error::Truncated("sample data"));
-    }
-    let mut v = vec![0u8; size as usize];
-    src.read_at(offset, &mut v)?;
+    let mut v = Vec::new();
+    crate::source::read_into(src, offset, size, &mut v).map_err(|e| match e {
+        crate::source::ReadIntoError::PastEnd => Error::Truncated("sample data"),
+        crate::source::ReadIntoError::TooLarge | crate::source::ReadIntoError::Reserve => Error::TooLarge("sample over the 128 MiB unit limit"),
+        crate::source::ReadIntoError::Io(e) => Error::Io(e),
+    })?;
     Ok(v)
 }
 

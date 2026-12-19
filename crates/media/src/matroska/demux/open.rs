@@ -477,9 +477,7 @@ impl MkvFile {
             return Err(Error::Unsupported(format!("content encoding of track {} (compression/encryption)", t.number)));
         }
         let mut data = t.frame_prefix(s.size as u64);
-        let at = data.len();
-        data.resize(at + s.size as usize, 0);
-        src.read_at(s.offset, &mut data[at..])?;
+        crate::source::read_into(src, s.offset, u64::from(s.size), &mut data)?;
         Ok(data)
     }
 
@@ -489,11 +487,11 @@ impl MkvFile {
         let t = self.tracks.get(track).ok_or(Error::NoSuchTrack(track))?;
         let s = t.samples.get(index).ok_or(Error::NoSuchSample(index))?;
         let Some((offset, size)) = s.addition else { return Ok(None) };
-        if offset.checked_add(size as u64).is_none_or(|end| end > src.len()) {
-            return Err(Error::Invalid("block addition past end of file".into()));
-        }
-        let mut data = vec![0; size as usize];
-        src.read_at(offset, &mut data)?;
+        let mut data = Vec::new();
+        crate::source::read_into(src, offset, u64::from(size), &mut data).map_err(|e| match e {
+            crate::source::ReadIntoError::PastEnd => Error::Invalid("block addition past end of file".into()),
+            other => other.into(),
+        })?;
         Ok(Some(data))
     }
 
