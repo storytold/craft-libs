@@ -340,12 +340,13 @@ fn spacing_css(s: &Spacing) -> Vec<String> {
     css
 }
 
-/// A full page keeps the direct left indent of an ordinary body paragraph. A fragment
-/// carries all its paragraph spacing.
+/// The spacing a paragraph writes itself. A fragment carries all its paragraphs' own spacing and
+/// indents. A full page carries those of an ordinary body paragraph (its first-line indent and the
+/// space around it as well as its left indent, storytold/wordcraft#10870); its headings, quotes,
+/// list items and table cells take the style sheet's.
 fn block_paragraph_spacing(p: &Para, depth: usize, spaced: bool) -> Option<Spacing> {
     match (spaced, depth, p.kind) {
-        (true, _, _) => Some(p.spacing),
-        (false, 0, Kind::Normal) => Some(Spacing { left: p.spacing.left, ..Spacing::default() }),
+        (true, _, _) | (false, 0, Kind::Normal) => Some(p.spacing),
         _ => None,
     }
 }
@@ -510,8 +511,9 @@ fn table_html(t: &FTable, out: &mut String, depth: usize, spaced: bool) {
     out.push_str("</table>\n");
 }
 
-/// Append `blocks` as HTML. With `spaced`, plain paragraphs and headings write their own spacing
-/// and indents (for a fragment, which has no style sheet). List items, code and quotes don't.
+/// Append `blocks` as HTML. With `spaced` (a fragment, which has no style sheet), plain paragraphs
+/// and headings write their own spacing and indents; on a full page only top-level plain
+/// paragraphs do ([`block_paragraph_spacing`]). List items, code and quotes don't.
 fn blocks_html(blocks: &[FBlock], out: &mut String, depth: usize, spaced: bool) {
     let mut i = 0;
     while let Some(b) = blocks.get(i) {
