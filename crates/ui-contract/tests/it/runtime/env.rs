@@ -584,7 +584,13 @@ fn fractional_zoom_percent_agrees_with_the_codec_below_two_decimals() {
         let number = codec.format(&Some(0.0004));
         assert!(number == "0.0004" || number == "0,0004", "{number}");
         assert!(shown.contains(&number), "{shown}");
-        let whole = with_env(ui, |o| { o.values.set(ZoomPrecision::Whole); }, |ui| Env::of(ui).units().zoom_percent(0.0004));
+        let whole = with_env(
+            ui,
+            |o| {
+                o.values.set(ZoomPrecision::Whole);
+            },
+            |ui| Env::of(ui).units().zoom_percent(0.0004),
+        );
         assert!(!whole.contains('.') && !whole.contains(','), "{whole}");
     });
 }
