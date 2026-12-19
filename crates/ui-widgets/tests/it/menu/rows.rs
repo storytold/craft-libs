@@ -673,6 +673,11 @@ fn a_filled_value_menu_fills_the_current_row_and_draws_no_radio_marks() {
     assert!(fills_in(&shapes, current).is_empty(), "the default value menu paints no fill on its current row");
 
     let (mut fixture, fit, current) = value_menu(ValueMark::Fill);
+    for (name, selected) in [("Fit", false), ("100%", true)] {
+        let row = fixture.by_label(name).expect("value row");
+        assert_eq!(fixture.tree().role_of(row.node), Some(craft_ui::contract::Role::MENU_ITEM_RADIO));
+        assert_eq!(fixture.tree().toggled_of(row.node), Some(craft_behavior::Mixed::Same(selected)));
+    }
     let shapes = fixture.frame_shapes();
     assert!(!paints_circle(&shapes), "a filled value menu paints no radio marks");
     assert_eq!(fills_in(&shapes, current).len(), 1, "the current row paints the selection fill");
