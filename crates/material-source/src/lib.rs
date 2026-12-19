@@ -1,7 +1,7 @@
 //! A read-only ambientCG v3 material catalog client.
 //!
-//! https://docs.ambientcg.com/api/v3/assets/ describes the catalog, and
-//! https://docs.ambientcg.com/license/ licenses its materials and preview images under CC0.
+//! <https://docs.ambientcg.com/api/v3/assets/> describes the catalog, and
+//! <https://docs.ambientcg.com/license/> licenses its materials and preview images under CC0.
 //! Apps decide when to contact the service, how to display its credit and where to install assets.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,6 +42,11 @@ pub enum Error {
 
 /// One fully bounded GET, with redirects disabled. The client validates each redirect before
 /// making the next request. A custom transport must honor the explicit byte and cancel limits.
+///
+/// Once `cancel` is set, [`Client`] returns [`Error::Cancelled`] when the current `get` returns,
+/// even if that `get` failed for another reason. Setting the flag does not interrupt a blocked
+/// wait or read: the call ends when the data arrives or the transport's own timeout passes. The
+/// `Https` transport gives each request 120 seconds in total, and 15 of them to connect.
 pub trait Transport {
     fn get(&self, url: &str, max: usize, cancel: &AtomicBool) -> Result<Response, Error>;
 }
@@ -156,8 +161,9 @@ impl<T: Transport> Client<T> {
                 return Err(Error::Destination);
             }
             let address = format!("https://{}{}", url.host, url.path);
-            let response = self.transport.get(&address, max, cancel)?;
+            let result = self.transport.get(&address, max, cancel);
             check_cancel(cancel)?;
+            let response = result?;
             if response.data.len() > max {
                 return Err(Error::Limit);
             }

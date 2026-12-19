@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 
 use super::{Client, Encoding, Error, MAX_DOWNLOAD, Resolution, Response, Transport};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 struct Fake {
     responses: RefCell<VecDeque<Response>>,
@@ -101,6 +101,28 @@ fn cancellation_and_wrong_archive_size_fail_before_installation() {
     let download = &page.materials[0].downloads()[0];
     assert!(matches!(client.download(download, &cancel), Err(Error::Limit)));
     assert!(matches!(client.download(download, &cancel), Err(Error::Invalid)));
+}
+
+/// Sets the cancel flag during the request when `cancels`, then fails.
+struct Failing {
+    cancels: bool,
+}
+
+impl Transport for Failing {
+    fn get(&self, _: &str, _: usize, cancel: &AtomicBool) -> Result<Response, Error> {
+        if self.cancels {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        Err(Error::Network)
+    }
+}
+
+#[test]
+fn a_request_that_fails_after_a_cancel_is_cancelled() {
+    let cancelled = Client::new(Failing { cancels: true });
+    assert!(matches!(cancelled.search("clay", 0, &AtomicBool::new(false)), Err(Error::Cancelled)));
+    let failed = Client::new(Failing { cancels: false });
+    assert!(matches!(failed.search("clay", 0, &AtomicBool::new(false)), Err(Error::Network)));
 }
 
 #[test]
