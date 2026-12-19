@@ -173,6 +173,53 @@ mod tests {
     use super::*;
     use craft_metafile::LineStyle;
 
+    // An 8 x 2 monochrome bitmap with a small rectangle painted over it.
+    fn marked_bitmap(v2: bool) -> Vec<u8> {
+        let bounds = [0, 0, 0, 0, 0, 2, 0, 8];
+        let mut data = vec![0, 0];
+        data.extend(bounds);
+        if v2 {
+            data.extend([0, 0x11, 2, 0xff, 0x0c, 0]);
+            data.extend((-1_i32).to_be_bytes());
+            for value in [0_i32, 0, 8, 2, 0] {
+                data.extend((value << 16).to_be_bytes());
+            }
+        } else {
+            data.extend([0x11, 1]);
+        }
+        let op = |bytes: &mut Vec<u8>, code| {
+            if v2 {
+                bytes.push(0);
+            }
+            bytes.push(code);
+        };
+        op(&mut data, 0x90); // BitsRect, two bytes per row.
+        data.extend([0, 2]);
+        for _ in 0..3 {
+            data.extend(bounds); // Bitmap bounds, source and destination.
+        }
+        data.extend([0, 0, 0x80, 0, 1, 0]); // srcCopy, then both rows.
+        op(&mut data, 0x31); // PaintRect
+        data.extend([0, 0, 0, 2, 0, 2, 0, 5]);
+        op(&mut data, 0xff);
+        let size = data.len() as u16;
+        data[..2].copy_from_slice(&size.to_be_bytes());
+        data
+    }
+
+    #[test]
+    fn a_pict_v1_or_v2_annotation_stays_above_its_bitmap() -> Result<()> {
+        for v2 in [false, true] {
+            let mut data = marked_bitmap(v2);
+            let xml = svg(&parse_pict(&data)?)?;
+            let (before, after) = xml.split_once("<image ").ok_or("missing bitmap")?;
+            assert!(!before.contains("<path ") && after.contains("<path "));
+            data.pop();
+            assert!(!parse_pict(&data).is_ok_and(|p| svg(&p).is_ok()));
+        }
+        Ok(())
+    }
+
     fn drawing() -> Picture {
         let path = Item::Path {
             segs: vec![Seg::Move(0., 0.), Seg::Cubic(1., 4., 6., 5., 8., 3.), Seg::Line(0., 4.), Seg::Close],

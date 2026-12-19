@@ -288,12 +288,14 @@ cargo run -p craft-metafile --example pict_to_svg -- old.pict recovered.svg
 The example uses the existing PICT v1 and v2 reader. It writes a new file with
 solid paths and embedded PNGs in drawing order. It applies rectangle-based region
 clips and leaves unpainted areas transparent. It stops on reported playback
-losses, text, tiled patterns or path clips. Use a new output name each time.
+losses, text, tiled patterns, dashed strokes or path clips. Use a new output name each time.
 Limits are 32 MiB of input, 4,096 items, a 40 million pixel frame and 64 MiB of SVG.
 
 Check the result in your editor and keep the original. The reader approximates
 some drawing commands, SVG renderers can smooth edges differently, and display
 colors may lose palette indices or an extra component such as alpha.
+The example reconstructs drawing operations. It cannot restore the original
+editor's groups or layer names, and it does not write PICT files.
 
 ## Migration
 

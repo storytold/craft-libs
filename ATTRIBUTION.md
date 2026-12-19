@@ -2,9 +2,11 @@
 
 ## Macintosh PICT drawing example
 
-The tests in `crates/metafile/examples/pict_to_svg.rs` construct an
-original clipped curve and a two-pixel bitmap from coordinates and RGBA
-values. Craft contributors, MIT OR Apache-2.0. No external files.
+The tests in `crates/metafile/examples/pict_to_svg.rs` construct a
+clipped curve and a two-pixel bitmap from coordinates and RGBA values.
+They also generate original PICT v1 and v2 records for a rectangle
+over a two-row bitmap, following [Imaging With QuickDraw, Appendix A](https://dev.os9.ca/techpubs/mac/QuickDraw/QuickDraw-461.html).
+Craft contributors, MIT OR Apache-2.0. No external files.
 
 ## Vendored bzip2 decoder
 
