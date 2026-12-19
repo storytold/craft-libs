@@ -29,6 +29,9 @@
 //! - [`wav_pcm`], [`aiff_pcm`] (feature `decode-native`) and [`pcm_wav_file`], [`pcm_wav_header`],
 //!   [`pcm_aiff_file`], [`pcm_aiff_header`] (feature `pcm-encode`): the integer PCM of a WAV or AIFF
 //!   file bit for bit, and minimal files around such PCM, for essence embedded in other containers.
+//! - [`downmix`]: multichannel audio to stereo with the ITU-R BS.775 levels, normalised so that
+//!   full scale never exceeds full scale; with feature `aac-decode` or `aac-encode`, also the
+//!   channel order an AAC channel configuration or program config element decides.
 //! - [`peaks`] (feature `peaks`): min/max/RMS pyramid for waveform drawing.
 //! - Codec modules for packet-level use, each with its own features: [`aac`] (`aac-decode`,
 //!   `aac-encode`), [`alac`] (`alac-decode`, `alac-encode`), [`opus`] (`opus-decode`, and
@@ -51,6 +54,7 @@ pub mod adpcm;
 #[cfg(any(feature = "alac-decode", feature = "alac-encode"))]
 pub mod alac;
 mod buffer;
+pub mod downmix;
 #[cfg(feature = "dsd")]
 pub mod dsd;
 #[cfg(any(feature = "flac-decode", feature = "symphonia"))]
