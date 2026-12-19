@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use craft_behavior::{Axis, EditEvent, EditEvents, Mixed};
 use craft_theme::Variant;
-use craft_theme::variant::{Emphasis, Tone};
+use craft_theme::variant::{CustomVariant, Emphasis, Tone, VariantLook};
+use craft_ui::buttons::button::ButtonStyleKey;
 use craft_ui::buttons::{Button, PushButtonLook};
 use craft_ui::contract::{Bind, EditResponse, Gap, Pattern, Props, Show as _, ShowContainer as _, Sizing, Tooltip};
 use craft_ui::display::{Shade, Text};
@@ -274,6 +275,17 @@ fn dial(
     dial.show(ui)
 }
 
+/// A stepped value is read like a dial's number. Keep it in the same well and
+/// preserve the accent ink without outlining every value in a bank of controls.
+const STEP_READOUT: CustomVariant = CustomVariant::new::<ButtonStyleKey>("craft_audio.step-readout", step_readout);
+
+fn step_readout(tokens: &craft_theme::Tokens) -> VariantLook {
+    let mut face = Variant::look(Emphasis::Filled, Tone::Accent).resolve(tokens);
+    face.fill.rest = tokens.color.surface.sunken;
+    face.text.rest = craft_theme::ensure_contrast(face.text.rest, face.fill.rest, craft_theme::text_contrast_min(craft_theme::Contrast::Standard));
+    face
+}
+
 /// The `Steps` control: a button in the accent look that shows the chosen label and steps to the next choice on a click
 /// or an activation key, and to the one before on a request for its context menu. A pass reports only the activation
 /// its own input made, so a second pass of a frame steps nothing.
@@ -293,12 +305,12 @@ fn steps(
     // Follow the host's push faces. Keep the accent on the value, with a perimeter
     // only for outlined themes or when high contrast is requested.
     let cx = StyleCx::of_env(ui.ctx(), &env);
-    let emphasis = if cx.env::<PushButtonLook>() == PushButtonLook::Filled && cx.contrast() == craft_theme::Contrast::Standard {
-        Emphasis::Filled
+    let variant = if cx.env::<PushButtonLook>() == PushButtonLook::Filled && cx.contrast() == craft_theme::Contrast::Standard {
+        Variant::Custom(STEP_READOUT)
     } else {
-        Emphasis::Outline
+        Variant::look(Emphasis::Outline, Tone::Accent)
     };
-    let mut button = Button::new(label.clone()).variant(Variant::look(emphasis, Tone::Accent));
+    let mut button = Button::new(label.clone()).variant(variant);
     if let Some(chosen) = choices.get(at) {
         button = button.painted(chosen.clone()).description(env.view().resolve(chosen).as_str().to_owned());
     }

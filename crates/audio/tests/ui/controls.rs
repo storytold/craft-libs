@@ -520,3 +520,22 @@ fn audio_controls_expose_their_own_automation_nodes() {
         assert_eq!(fixture.tree().find_key(key).len(), 1, "{key}");
     }
 }
+
+/// A stepped choice must resolve its requested face. An unregistered variant
+/// silently falls back to an outlined secondary button.
+#[trial]
+fn filled_parameter_choices_show_a_readout_without_a_resting_outline() {
+    use craft_audio::ui::controls::{ParamCell, ParamControl};
+    use craft_ui::buttons::{Button, PushButtonLook};
+    use craft_ui::contract::Bind;
+
+    let mut fixture = Fixture::new(|ui| {
+        let choices = ["Sine".into(), "Square".into()];
+        ParamCell::new("Shape", ParamControl::Steps(Bind::given(0), &choices)).show(ui);
+    });
+    fixture.root_value(PushButtonLook::Filled).settle();
+    let style = fixture.styles_of(std::any::type_name::<Button<'static>>()).into_iter().next().expect("a choice button");
+    let face = style.looks.surface.as_ref().expect("a button face");
+    assert!(face.fill.off.rest.egui().a() > 0, "retain a well behind the value");
+    assert!(face.border.as_ref().is_none_or(|edge| edge.off.rest.egui().a() == 0), "no edge until hover or focus");
+}
