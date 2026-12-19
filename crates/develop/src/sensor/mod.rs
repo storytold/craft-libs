@@ -9,6 +9,7 @@ pub mod demosaic;
 pub mod gaintable;
 pub mod highlight;
 pub mod opcodes;
+pub mod scene_linear;
 mod single_pass;
 pub mod spectral;
 
@@ -16,6 +17,7 @@ pub use craft_color_transform::Mat3;
 pub use craft_raw::opcodes::{Opcode, OpcodeLists};
 pub use craft_raw::{BlackLevel, Cfa, ColorData, MAX_SAMPLES, RawData, RawError, RawFormat, RawImage, RawInfo, Rect, Result, stretched_height};
 pub use demosaic::{Method, demosaic};
+pub use scene_linear::{SceneLinearOptions, ScenePrimaries, develop_scene_linear, develop_scene_linear_as_shot};
 pub use single_pass::develop_single_pass;
 
 use crate::raster::resample::{Filter, resize};
@@ -55,16 +57,28 @@ fn deferred_linearization_table(raw: &RawImage) -> Option<&[u16]> {
     raw.linearization_table.as_deref().filter(|table| !table.is_empty())
 }
 
-/// The stored sample `code` linearized by `table`, with `black` at 0 and white (`1 / scale` above it) at 1.
-fn normalized_sample(code: f32, table: Option<&[u16]>, black: f32, scale: f32) -> f32 {
-    let v = match table {
+/// The stored sample `code` through the integer lookup `table` (if any).
+fn linearized(code: f32, table: Option<&[u16]>) -> f32 {
+    match table {
         // The LUT is indexed by unsigned integer codes. List1's scratch buffer
         // uses floats, so round to the nearest code at the lookup boundary.
         Some(table) if code.is_finite() => f32::from(table[usize::from(code.round() as u16).min(table.len() - 1)]),
         _ => code,
-    };
-    let n = (v - black) * scale;
+    }
+}
+
+/// The stored sample `code` linearized by `table`, with `black` at 0 and white (`1 / scale` above it) at 1.
+fn normalized_sample(code: f32, table: Option<&[u16]>, black: f32, scale: f32) -> f32 {
+    let n = (linearized(code, table) - black) * scale;
     if n.is_finite() { n } else { 0.0 }
+}
+
+/// [`normalized_sample`] with an f64 scale, for the scene-linear local-range path: the
+/// subtraction and scaling keep f64 precision, and a result that does not fit f32 stays
+/// non-finite so the caller reports it instead of demosaicing a silent zero.
+fn normalized_sample_wide(code: f32, table: Option<&[u16]>, black: f32, scale: f64) -> f32 {
+    let n = (f64::from(linearized(code, table)) - f64::from(black)) * scale;
+    n as f32
 }
 
 /// Sensor development operations on [`craft_raw::RawImage`].
@@ -125,37 +139,7 @@ impl RawDevelopExt for RawImage {
     }
 
     fn normalized(&self) -> Result<Normalized> {
-        self.validate()?;
-        let (w, cpp) = (self.width, self.cpp);
-        let a = self.active_area;
-        let stage1: Option<Vec<f32>> = if self.opcodes.list1.is_empty() {
-            None
-        } else {
-            let mut v: Vec<f32> = (0..self.data.len()).map(|i| self.data.get(i)).collect();
-            opcodes::apply_list(&self.opcodes.list1, &mut v, self.width, self.height, cpp, self.cfa.as_ref(), 65535.0);
-            Some(v)
-        };
-        let table = deferred_linearization_table(self);
-        let src = |i: usize| stage1.as_ref().map_or_else(|| self.data.get(i), |v| v[i]);
-        let scale: Vec<f32> = (0..cpp)
-            .map(|s| {
-                let range = self.white_at(s) - self.black.mean();
-                if range > 0.0 { 1.0 / range } else { 1.0 }
-            })
-            .collect();
-        let mut out = vec![0f32; a.width * a.height * cpp];
-        let row_len = a.width * cpp;
-        crate::raster::par_rows(&mut out, row_len, |y, row| {
-            let base = ((a.y + y) * w + a.x) * cpp;
-            for x in 0..a.width {
-                for s in 0..cpp {
-                    row[x * cpp + s] = normalized_sample(src(base + x * cpp + s), table, self.black.at(x, y, s, cpp), scale[s]);
-                }
-            }
-        });
-        let cfa = self.cfa.as_ref().map(|c| c.shifted(a.x, a.y));
-        opcodes::apply_list(&self.opcodes.list2, &mut out, a.width, a.height, cpp, cfa.as_ref(), 1.0);
-        Ok(Normalized { width: a.width, height: a.height, cpp, data: out, cfa })
+        normalized_with(self, false)
     }
 
     fn develop(&self, method: Method) -> Result<Rgb32f> {
@@ -196,6 +180,66 @@ impl RawDevelopExt for RawImage {
     fn develop_binned_masked(&self, k: usize, clip: f32) -> Result<Option<(Rgb32f, Vec<u8>)>> {
         binned::develop_binned_masked(self, k, clip)
     }
+}
+
+/// [`RawDevelopExt::normalized`], with the choice of denominator for each site.
+///
+/// `local_range = false` is the still path: the local black level is subtracted, but every
+/// site is divided by the common `white − mean(black)` range, so a pixel's scale does not
+/// depend on where it sits.
+///
+/// `local_range = true` (scene-linear output) divides each site by its own
+/// `white − black(x, y)` range instead, so a sample at the stated white level normalises to
+/// 1.0 whatever the black offset under it (a sensor's black can vary across the frame,
+/// `BlackLevel::delta_h` / `delta_v`). Values stay signed: below black is negative, above
+/// white is above 1. This path computes in f64 and reports a normalised value that does not
+/// fit f32 as `Unsupported` instead of demosaicing a silent zero; the still path keeps its
+/// existing f32 arithmetic.
+pub(crate) fn normalized_with(raw: &RawImage, local_range: bool) -> Result<Normalized> {
+    raw.validate()?;
+    let (w, cpp) = (raw.width, raw.cpp);
+    let a = raw.active_area;
+    let stage1: Option<Vec<f32>> = if raw.opcodes.list1.is_empty() {
+        None
+    } else {
+        let mut v: Vec<f32> = (0..raw.data.len()).map(|i| raw.data.get(i)).collect();
+        opcodes::apply_list(&raw.opcodes.list1, &mut v, raw.width, raw.height, cpp, raw.cfa.as_ref(), 65535.0);
+        Some(v)
+    };
+    let table = deferred_linearization_table(raw);
+    let src = |i: usize| stage1.as_ref().map_or_else(|| raw.data.get(i), |v| v[i]);
+    let common_scale: Vec<f32> = (0..cpp)
+        .map(|s| {
+            let range = raw.white_at(s) - raw.black.mean();
+            if range > 0.0 { 1.0 / range } else { 1.0 }
+        })
+        .collect();
+    let mut out = vec![0f32; a.width * a.height * cpp];
+    let row_len = a.width * cpp;
+    crate::raster::par_rows(&mut out, row_len, |y, row| {
+        let base = ((a.y + y) * w + a.x) * cpp;
+        for x in 0..a.width {
+            for s in 0..cpp {
+                let black = raw.black.at(x, y, s, cpp);
+                let code = src(base + x * cpp + s);
+                row[x * cpp + s] = if local_range {
+                    let range = f64::from(raw.white_at(s)) - f64::from(black);
+                    let scale = if range > 0.0 { 1.0 / range } else { 1.0 };
+                    normalized_sample_wide(code, table, black, scale)
+                } else {
+                    normalized_sample(code, table, black, common_scale[s])
+                };
+            }
+        }
+    });
+    // A local range narrower than the sample is wide can overflow f32 before any exposure is
+    // applied. The still path maps that to zero; scene-linear must not turn it into black.
+    if local_range && out.iter().any(|v| !v.is_finite()) {
+        return Err(RawError::Unsupported("scene-linear local-range normalization overflows f32".into()));
+    }
+    let cfa = raw.cfa.as_ref().map(|c| c.shifted(a.x, a.y));
+    opcodes::apply_list(&raw.opcodes.list2, &mut out, a.width, a.height, cpp, cfa.as_ref(), 1.0);
+    Ok(Normalized { width: a.width, height: a.height, cpp, data: out, cfa })
 }
 
 fn develop_full(raw: &RawImage, mut n: Normalized, method: Method, wb: Option<[f32; 3]>) -> Rgb32f {
