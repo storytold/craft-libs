@@ -80,6 +80,10 @@ struct TreeDrop {
     top_level: bool,
 }
 
+fn inserts_across(nav: NavShape) -> bool {
+    !matches!(nav, NavShape::Flat | NavShape::Tree | NavShape::WrappedGrid { columns: 1, .. } | NavShape::BoundedGrid { columns: 1, .. })
+}
+
 /// Resolves a row drop's geometry independently of the collection and its key type.
 fn drop_spot(
     layout: &dyn ItemLayout,
@@ -93,8 +97,7 @@ fn drop_spot(
     let to_screen = |point: Pos2| xf.map_or(point, |map| map.to_screen(point));
     let nav = layout.nav();
     let hit = layout.drop_hit(logical_point(layout, rect, rtl, at), offset);
-    let across =
-        !matches!(nav, NavShape::Flat | NavShape::Tree | NavShape::WrappedGrid { columns: 1, .. } | NavShape::BoundedGrid { columns: 1, .. });
+    let across = inserts_across(nav);
     // With no item under the pointer, a point after the last item in reading order is over the last item. Across a
     // row-wise layout that is beyond the last item's end edge on its row, or below its row.
     let past = hit.is_none() && {
@@ -685,12 +688,16 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             None if count > 1 => Some(count.to_string()),
             None => self.source.text(at).map(Cow::into_owned),
         };
+        let drag = ListDrag::new(id, keys, key.clone());
         let preview = match props.drag_preview {
             RowPreview::Badge => text().map_or(DragPreview::None, |text| DragPreview::Badge(Label::from(text))),
             RowPreview::Named => text().map_or(DragPreview::None, |text| DragPreview::Named(Label::from(text))),
+            RowPreview::Item => {
+                let picture = props.drag_picture.as_ref().and_then(|map| map.of(&drag));
+                DragPreview::item(picture, Label::from(text().unwrap_or_default()))
+            }
             _ => DragPreview::None,
         };
-        let drag = ListDrag::new(id, keys, key.clone());
         let also: Vec<_> = props.drag_payloads.iter().filter_map(|map| map.of(&drag)).collect();
         if !also.is_empty() {
             cx.start_drag_also(drag, also, preview);
@@ -751,6 +758,19 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             let tree = step.map(|step| TreeDrop { step, top_level: comp.top_level_takes(payload) });
             self.spot(layout, rect, offset, rtl, tree, at)
         };
+        // A grid folder can take a drop from its own grid. Leave its center to the Onto
+        // target, keeping the edges for reordering along the same axis as the gap marker.
+        if let Some(spot) = spot
+            && matches!(layout.nav(), NavShape::WrappedGrid { .. } | NavShape::BoundedGrid { .. } | NavShape::RaggedGrid | NavShape::RaggedTree)
+            && self.source.allows_center_drop(spot.over)
+            && comp.drops().iter().any(|kind| matches!(kind.place(), DropPlace::Onto) && kind.payload() == std::any::TypeId::of::<ListDrag<C::Key>>())
+        {
+            let row = self.screen(layout, rect, spot.over, offset, rtl);
+            let (axis, point) = if inserts_across(layout.nav()) { (row.x_range(), at.x) } else { (row.y_range(), at.y) };
+            if row.contains(at) && axis.shrink(axis.span() * reorder::GROUP_EDGE).contains(point) {
+                return None;
+            }
+        }
         spot.filter(|spot| comp.accepts(payload, Some(&self.source.key(spot.over)), spot.insert))
             .filter(|spot| step.is_none() || !self.inside_dragged(payload, spot.parent))
     }

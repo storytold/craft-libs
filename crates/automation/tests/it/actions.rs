@@ -347,3 +347,59 @@ fn a_rows_menu_selects_the_row_and_reports_its_rows_for_it() {
     let (mut fixture, shared) = rig(playing);
     assert_eq!(menu_ran(&mut fixture, &shared, "First", "Play"), [], "Play is off while an action plays");
 }
+
+/// The Delete events among `events`.
+fn deletes(events: &[ActionsEvent]) -> Vec<ActionsEvent> {
+    events.iter().filter(|event| matches!(event, ActionsEvent::Delete(_) | ActionsEvent::DeleteSets(_))).cloned().collect()
+}
+
+/// While an action records, a selected step is deleted by the footer's Delete, the Delete key and a drop on Delete; when
+/// the host locks Delete while recording, the footer's Delete is off and none of them reports anything.
+#[trial]
+fn a_host_that_locks_delete_while_recording_turns_the_footer_and_the_key_off() {
+    for locked in [false, true] {
+        let mut shown = app(two_sets());
+        shown.state.expanded.insert("Loose".into());
+        shown.host.recording = Some(0);
+        shown.host.locks_delete_while_recording = locked;
+        let (mut fixture, shared) = rig(shown);
+        let step = node(&fixture, "Run a").center();
+        click(&mut fixture, step);
+        assert_eq!(shared.borrow().state.selected, Some(ActionSelection::Step(0, 0)), "the click selects the step");
+        take(&shared);
+        let expected = if locked { Vec::new() } else { vec![ActionsEvent::Delete(ActionSelection::Step(0, 0))] };
+
+        let delete = node(&fixture, "Delete");
+        assert_eq!(fixture.tree().is_disabled_key(delete.node), locked, "the footer's Delete is off only when locked");
+        click(&mut fixture, delete.center());
+        assert_eq!(deletes(&take(&shared)), expected, "the footer's Delete, locked: {locked}");
+
+        click(&mut fixture, step);
+        take(&shared);
+        fixture.key(Key::Delete, Modifiers::NONE).idle(2);
+        assert_eq!(deletes(&take(&shared)), expected, "the Delete key, locked: {locked}");
+
+        let to = node(&fixture, "Delete").center();
+        drag_to(&mut fixture, step, to);
+        assert_eq!(deletes(&take(&shared)), expected, "the step dropped on Delete, locked: {locked}");
+    }
+}
+
+/// The panel menu's Delete takes a selected step while recording, and is off and runs nothing when the facts lock it;
+/// the lock does nothing while no action records.
+#[trial]
+fn the_panel_menus_delete_follows_the_lock_while_recording() {
+    use craft_automation::ui::actions::{ActionsMenuAction, ActionsMenuFacts, ActionsPanelCommands as C};
+    let list = two_sets();
+    let mut panel = ActionsPanelState { selected: Some(ActionSelection::Step(0, 0)), ..ActionsPanelState::default() };
+    let recording = ActionsMenuFacts::new().recording(true);
+    let locked = recording.locks_delete_while_recording(true);
+    let event = Some(ActionsMenuAction::Event(ActionsEvent::Delete(ActionSelection::Step(0, 0))));
+    assert!(C::Delete.state(&panel, &list, recording).is_enabled());
+    assert_eq!(C::Delete.run(&mut panel, &list, recording), event);
+    assert!(!C::Delete.state(&panel, &list, locked).is_enabled(), "off while recording when locked");
+    assert_eq!(C::Delete.run(&mut panel, &list, locked), None);
+    let idle = ActionsMenuFacts::new().locks_delete_while_recording(true);
+    assert!(C::Delete.state(&panel, &list, idle).is_enabled(), "the lock applies only while recording");
+    assert_eq!(C::Delete.run(&mut panel, &list, idle), event);
+}

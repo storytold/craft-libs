@@ -175,8 +175,9 @@ fn holder_below(outline: &dyn NavOutline, above: usize, depth: usize) -> Option<
 /// allows a center drop takes the drop into itself over its middle; over its top or bottom, and over any other row's top or
 /// bottom half, the drop lands before or after the row at the row's depth. Below the last row of a group the pointer's
 /// indent picks the depth, between the row's own and the next row's. The bottom of an open row whose children follow
-/// lands at its first child; the bottom of a closed or childless row that allows a center drop, with deeper rows under it
-/// (its own parts), lands inside it.
+/// lands at its first child, marked on the whole row when its own parts ([`NavOutline::is_part`]) come before its
+/// children; the bottom of a closed or childless row that allows a center drop, with deeper rows under it (its own
+/// parts), lands inside it.
 pub fn tree_gap_at(outline: &dyn NavOutline, over: usize, row: Rect, rtl: bool, step: f32, at: Pos2) -> TreeGap {
     let allows_center_drop = outline.allows_center_drop(over);
     let depth = outline.depth(over);
@@ -194,7 +195,8 @@ pub fn tree_gap_at(outline: &dyn NavOutline, over: usize, row: Rect, rtl: bool, 
     if next > depth && (outline.has_children(over) || allows_center_drop) {
         // A closed row, or a row with no children, shows none of its children, so the deeper rows under it are its own
         // parts (a layer's effects): the line would sit above them, and the drop goes into the row as over its middle.
-        let mark = if shows_children { line(row.max.y, depth + 1) } else { DropMark::Into(row) };
+        // An open row whose parts come first marks itself the same way, as the line would sit between it and its parts.
+        let mark = if shows_children && !outline.is_part(over + 1) { line(row.max.y, depth + 1) } else { DropMark::Into(row) };
         return TreeGap { insert: over + 1, parent: Some(over), mark };
     }
     let lead = if rtl { row.max.x - at.x } else { at.x - row.min.x };
