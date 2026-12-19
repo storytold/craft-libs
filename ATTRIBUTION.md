@@ -1,5 +1,12 @@
 # Attribution
 
+## Original ACBM bitplane controls
+
+The PhotoCraft historical image recovery project made the in-memory
+`contiguous_image` tests in `crates/image-codecs/src/codecs/iff.rs` with
+OpenAI Codex assistance under MIT OR Apache-2.0. The hand-written planes
+follow Carolyn Scheppner's [ACBM specification](https://wiki.amigaos.net/wiki/ACBM_IFF_Amiga_Continuous_Bitmap).
+
 ## Vendored bzip2 decoder
 
 `vendor/bzip2-rs` contains the production Rust modules and licence texts of
