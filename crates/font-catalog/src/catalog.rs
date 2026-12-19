@@ -1562,19 +1562,7 @@ impl Catalog {
         let hide_unnamed = !complete.is_empty();
         named.extend(complete);
 
-        let mut walk = Walk {
-            ignore_case,
-            confined: Vec::new(),
-            first: Vec::new(),
-            seen_dirs: HashSet::new(),
-            seen_files: HashSet::new(),
-            named_files: HashSet::new(),
-            named_dirs: HashSet::new(),
-            named_roots: Vec::new(),
-            entries: 0,
-            dirs: Vec::new(),
-            files: Vec::new(),
-        };
+        let mut walk = Walk::new(ignore_case);
         walk.confined = confined_dirs.iter().map(|dir| walk.key(dir)).collect();
         // By path as well as by source: an app folder inside a system folder walked first has its files found as system
         // files.
@@ -1703,10 +1691,46 @@ struct Walk {
     files: Vec<(PathBuf, PathBuf, Source, bool, bool)>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times a walk canonicalized a path on this thread.
+    static CANONICALIZE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Walk {
+    fn new(ignore_case: bool) -> Self {
+        Walk {
+            ignore_case,
+            confined: Vec::new(),
+            first: Vec::new(),
+            seen_dirs: HashSet::new(),
+            seen_files: HashSet::new(),
+            named_files: HashSet::new(),
+            named_dirs: HashSet::new(),
+            named_roots: Vec::new(),
+            entries: 0,
+            dirs: Vec::new(),
+            files: Vec::new(),
+        }
+    }
+
+    fn fold_case(&self, path: PathBuf) -> PathBuf {
+        if self.ignore_case { PathBuf::from(path.to_string_lossy().to_lowercase()) } else { path }
+    }
+
     fn key(&self, path: &Path) -> PathBuf {
-        let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        if self.ignore_case { PathBuf::from(real.to_string_lossy().to_lowercase()) } else { real }
+        #[cfg(test)]
+        CANONICALIZE_CALLS.with(|c| c.set(c.get() + 1));
+        self.fold_case(std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
+    }
+
+    /// The key of a regular file found in the folder with key `dir_key`: the folder's key and the file's name, as
+    /// canonicalizing the file would give, without asking the file system about every file.
+    fn file_key(&self, dir_key: &Path, path: &Path) -> PathBuf {
+        match path.file_name() {
+            Some(name) => self.fold_case(dir_key.join(name)),
+            None => self.key(path),
+        }
     }
 
     /// Whether the folder or file with `key` is inside a confined folder.
@@ -1721,7 +1745,7 @@ impl Walk {
         let key = self.key(dir);
         let confined = self.confined(&key);
         let new = self.seen_dirs.insert(key.clone());
-        let newly_named = named && self.named_dirs.insert(key);
+        let newly_named = named && self.named_dirs.insert(key.clone());
         if !new && !newly_named {
             return;
         }
@@ -1730,7 +1754,7 @@ impl Walk {
             self.dirs.push((dir.to_path_buf(), modified(dir)));
         }
         let Ok(entries) = std::fs::read_dir(dir) else { return };
-        let mut paths: Vec<(PathBuf, bool)> = Vec::new();
+        let mut paths: Vec<(PathBuf, bool, bool)> = Vec::new();
         for e in entries.flatten() {
             // Listing a folder again to mark its files counts nothing more toward the limit.
             if new {
@@ -1745,16 +1769,19 @@ impl Walk {
                 continue;
             }
             let is_dir = e.file_type().is_ok_and(|t| t.is_dir() || (t.is_symlink() && path.is_dir()));
-            paths.push((path, is_dir));
+            paths.push((path, is_dir, link));
         }
         paths.sort();
-        for (path, is_dir) in paths {
+        for (path, is_dir, link) in paths {
             if is_dir {
                 if depth < MAX_DEPTH {
                     self.dir(&path, source, depth + 1, named);
                 }
-            } else {
+            } else if link {
                 self.file(path, source, false, named);
+            } else {
+                let file_key = self.file_key(&key, &path);
+                self.record(path, file_key, source, false, named);
             }
         }
     }
@@ -1763,6 +1790,10 @@ impl Walk {
     /// found in a folder a lister named.
     fn file(&mut self, path: PathBuf, source: Source, by_name: bool, named: bool) {
         let key = self.key(&path);
+        self.record(path, key, source, by_name, named);
+    }
+
+    fn record(&mut self, path: PathBuf, key: PathBuf, source: Source, by_name: bool, named: bool) {
         let first = self.first.iter().any(|dir| key.starts_with(dir));
         if by_name || named {
             self.named_files.insert(key.clone());
@@ -1782,4 +1813,32 @@ impl Walk {
 /// `.SF NS`, `.Aqua Kana`), as Photoshop hides them.
 pub fn is_private_family(family: &str) -> bool {
     family.starts_with('.')
+}
+
+#[cfg(test)]
+mod walk_tests {
+    use super::*;
+
+    /// A walk asks the file system for the real path of each folder and link, not of every regular file in them.
+    #[test]
+    fn walk_canonicalizes_folders_not_each_file() {
+        let dir = std::env::temp_dir().join(format!("craft-font-catalog-walk-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        for i in 0..20 {
+            std::fs::write(dir.join(format!("A{i}.ttf")), b"x").unwrap();
+            std::fs::write(sub.join(format!("B{i}.ttf")), b"x").unwrap();
+        }
+        let mut walk = Walk::new(false);
+        CANONICALIZE_CALLS.with(|c| c.set(0));
+        walk.dir(&dir, Source::Store, 0, false);
+        let calls = CANONICALIZE_CALLS.with(|c| c.get());
+        assert_eq!(walk.files.len(), 40);
+        assert!(calls <= 2, "{calls} canonicalize calls for 2 folders");
+        for (path, key, ..) in &walk.files {
+            assert_eq!(key, &walk.key(path));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
