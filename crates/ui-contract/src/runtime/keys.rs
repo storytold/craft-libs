@@ -8,7 +8,7 @@ use crate::runtime::frame::PerViewport;
 use craft_behavior::EditCommand;
 use craft_keymap::{Chord, Key, KeyInput, Layout, Mods};
 use egui::{Context, Event, Id, IdMap, Vec2, ViewportId};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 mod claims;
@@ -534,10 +534,13 @@ pub(crate) struct Stage {
     /// the command's. A press is fresh as the platform sends it, even where egui reads it as a repeat because the key's
     /// release went to another window.
     hold_ends: Vec<(Key, usize)>,
-    /// The paste the focused component reads through its clipboard handle.
-    pasted: Option<(Id, ClipContent)>,
-    /// Edit commands fired from the queue for the focused component.
-    queued_edits: Vec<EditCommand>,
+    /// The pastes the focused component reads through its clipboard handle or text adapter, in intent order.
+    pasted: VecDeque<(Id, ClipContent)>,
+    /// The places in `pasted` the text adapter has taken this pass (`pasted_text`), so each paste it handles takes its
+    /// own payload while `pasted` stays whole for every reader of the pass.
+    pasted_taken: Vec<usize>,
+    /// Edit commands fired from the queue for the focused component, paired with any host-clipboard paste content.
+    queued_edits: Vec<(EditCommand, Option<ClipContent>)>,
     /// A component read its intents in this pass, so the pass's UI is running: an edit fired from now on waits for the
     /// next pass.
     intents_read: bool,
