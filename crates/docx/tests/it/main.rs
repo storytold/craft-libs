@@ -35,6 +35,7 @@ mod ligatures;
 mod line_numbering;
 mod localized_normal;
 mod locked_canvas;
+mod mail_merge_recipients;
 mod malformed;
 mod math_normal_text;
 mod missing_pictures;
