@@ -120,6 +120,8 @@ struct Held {
     down: HeldDown,
     command: CommandRef,
     target: Option<Id>,
+    /// The id of the command the key runs since the modifiers changed ([`note_held_runs`]), `None` for `command`.
+    runs: Option<&'static str>,
 }
 
 /// The press that started a held command ([`held_down`]).
@@ -695,9 +697,11 @@ impl Board {
         }
     }
 
-    /// The scopes whose keys work now: those of the momentary commands whose key is held.
+    /// The scopes whose keys work now: those of the momentary commands whose key is held, and of the command each key
+    /// runs since the modifiers changed.
     fn held_scopes(&self) -> Vec<&'static str> {
-        self.held.iter().filter_map(|held| self.registry.held_scope(&held.command.id)).collect()
+        let ids = self.held.iter().flat_map(|held| [Some(held.command.id.as_str()), held.runs]);
+        ids.flatten().filter_map(|id| self.registry.held_scope(id)).collect()
     }
 
     /// Whether the commands of `scope` go to the application: the app scope's, and a held scope's, which no instance
@@ -2320,6 +2324,19 @@ pub fn held_down<S: CommandSet + PartialEq>(ctx: &Context, at: Id, around: &Comm
     })
 }
 
+/// Notes the command of set `S` that the held `key` runs at the instance `take_around` takes from for `at` inside
+/// `around`, after the modifiers changed during its hold; `None` for the command its press fired. The scope that command
+/// holds then has its keys too. The key's release still ends the command its press fired.
+#[doc(hidden)]
+pub fn note_held_runs<S: CommandSet>(ctx: &Context, at: Id, around: &CommandChain, key: craft_keymap::Key, runs: Option<S>) {
+    with(ctx, |board| {
+        let instance = board.instance_around(at, around, S::SCOPE.name());
+        if let Some(held) = board.held.iter_mut().find(|held| held.down.key == key && held.target == instance) {
+            held.runs = runs.map(S::id);
+        }
+    });
+}
+
 /// Whether `key` holds down a momentary or tool command: its press fired one and its release has not come yet.
 pub(crate) fn holds_key(ctx: &Context, key: craft_keymap::Key) -> bool {
     with(ctx, |board| board.held.iter().any(|held| held.down.key == key))
@@ -2639,7 +2656,7 @@ pub(crate) fn begin(ctx: &Context) {
                     double: hit.trigger.press() == Some(PressKind::Double),
                     keymap: Arc::clone(keymap),
                 };
-                board.held.push(Held { down, command: hit.command.clone(), target });
+                board.held.push(Held { down, command: hit.command.clone(), target, runs: None });
             }
             board.registry.edit_of(&hit.command.id) == Some(EditCommand::Paste)
         });
@@ -2713,6 +2730,17 @@ pub(crate) fn begin(ctx: &Context) {
                 let tap = keys.press(&shortcuts.layout, &shortcut.input, typing, Some((&mut matcher, time, true, &enabled)));
                 // A refused winner must not fall through to another binding.
                 let tap = tap.filter(|hit| repeat_ids.as_deref().is_none_or(|ids| ids.contains(&hit.command.id)));
+                // A key that holds a momentary command repeats that command only: with the modifiers changed during the
+                // hold, or after a double press, the repeat's chord may name a command whose press never ran.
+                let tap = tap.filter(|hit| {
+                    with(ctx, |board| {
+                        !board.held.iter().any(|held| {
+                            Some(held.down.key) == key
+                                && held.command != hit.command
+                                && board.def(&held.command).is_some_and(|def| matches!(def.kind, CommandKind::Momentary))
+                        })
+                    })
+                });
                 if let Some(repeated) = tap.and_then(|tap| press(tap, None, time, Some(shortcut.place))) {
                     // A host that reads the keys nothing took (`keys::leftover_events`) leaves this repeat to the command. A
                     // repeat that fires nothing goes the way of its press: the command's while a fired press holds the

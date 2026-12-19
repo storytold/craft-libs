@@ -120,12 +120,11 @@ use craft_behavior::{
     AccessAction, AccessRequest, CancelReason, CanvasView, Cursor, CursorPriority, GestureId, GesturePhase, Intent, PartKey, PartRef, PointerButton,
     PointerEvent, PointerKind, PointerSample, PressPhase, PressStart, PressState,
 };
-use craft_keymap::{Chord, Key, Keymap, Mods};
+use craft_keymap::{Chord, Key, Mods};
 use craft_theme::Variant;
 use egui::{Context, Id, Pos2, Rect, Ui, Vec2, ViewportId};
 use std::cell::RefCell;
 use std::ops::Range;
-use std::sync::Arc;
 
 /// A pointer event or held key from automation, handed to the window host's injected input with
 /// [`ToolHost::inject`] and delivered one step per pass in the order injected, as the pointer and the keyboard would
@@ -596,45 +595,50 @@ fn run_as<'t>(set: Option<&'t mut Momentary>, tool: Option<MomentaryTool>, selec
 
 /// The momentary command the keys injected input holds with no key event (`holds`) run with `mods`: the keymap's
 /// command for a key with the pass's modifiers, else for the key alone, since modifiers pressed after a momentary key
-/// still count. The lookup is in `keymap`, `None` for the window's own.
-fn held_momentary(
-    ctx: &Context,
-    canvas: Id,
-    around: &commands::CommandChain,
-    holds: &[Key],
-    mods: Mods,
-    keymap: Option<&Arc<Keymap>>,
-) -> Option<MomentaryCommands> {
-    let bound = |mods, key| commands::bound_around::<MomentaryCommands>(ctx, canvas, around, &Chord::new(mods, key), keymap);
-    holds.iter().find_map(|key| bound(mods, *key).or_else(|| bound(Mods::NONE, *key)))
+/// still count.
+fn held_momentary(ctx: &Context, canvas: Id, around: &commands::CommandChain, holds: &[Key], mods: Mods) -> Option<MomentaryCommands> {
+    holds.iter().find_map(|key| {
+        [mods, Mods::NONE]
+            .into_iter()
+            .find_map(|mods| commands::bound_around::<MomentaryCommands>(ctx, canvas, around, &Chord::new(mods, *key), None))
+    })
 }
 
-/// The momentary command that the bound key of `start`, the press that started the current hold, runs with `mods` in
-/// the keymap that press matched in, so a keymap change during the hold leaves the hold's tools as they were. Returns
-/// `None` to keep the held command if a double press started the hold, if the modifiers equal those of the starting key
-/// event, or if every modifier of the starting key event is still down and the current chord runs no momentary command.
-/// Once a modifier of the starting key event goes up, looks up the key with the current modifiers, then the key alone,
-/// and returns `Some(None)` if neither chord runs a momentary command.
+/// What the key that started the current hold runs with `mods`, with the modifiers that made it so: `None` for the
+/// command its press fired, else the modifiers and the momentary command, if any. The key is read in the keymap its press
+/// matched in, so a keymap change during the hold leaves the hold's tools as they were.
+///
+/// A double press, and the modifiers of the starting key event, keep the command the press fired. Other modifiers run
+/// the chord's momentary command. When the chord runs none, a modifier added to a chord that ran one changes nothing; once
+/// a modifier of that chord goes up, the key runs the press's command if the press's modifiers are all down, else what
+/// the key alone runs.
 fn rebound_momentary(
     ctx: &Context,
     canvas: Id,
     around: &commands::CommandChain,
-    start: &commands::HeldDown,
-    held_mods: Mods,
+    momentary: &Momentary,
     mods: Mods,
-) -> Option<Option<MomentaryCommands>> {
+) -> Option<(Mods, Option<MomentaryCommands>)> {
+    let start = momentary.held_start()?;
+    let held_mods = momentary.held_mods();
     if start.double || mods == held_mods {
         return None;
     }
-    let platform = craft_keymap::egui::platform(ctx);
-    let down = mods.effective(platform);
-    let all_down = |need: Mods| (!need.cmd || down.cmd) && (!need.ctrl || down.ctrl) && (!need.alt || down.alt) && (!need.shift || down.shift);
-    let keymap = Some(&start.keymap);
-    if all_down(held_mods.effective(platform)) {
-        commands::bound_around::<MomentaryCommands>(ctx, canvas, around, &Chord::new(mods, start.bound), keymap).map(Some)
-    } else {
-        Some(held_momentary(ctx, canvas, around, &[start.bound], mods, keymap))
+    let bound = |mods| commands::bound_around::<MomentaryCommands>(ctx, canvas, around, &Chord::new(mods, start.bound), Some(&start.keymap));
+    if let Some(command) = bound(mods) {
+        return Some((mods, Some(command)));
     }
+    let platform = craft_keymap::egui::platform(ctx);
+    let within = |part: Mods, whole: Mods| {
+        let (part, whole) = (part.effective(platform), whole.effective(platform));
+        (!part.cmd || whole.cmd) && (!part.ctrl || whole.ctrl) && (!part.alt || whole.alt) && (!part.shift || whole.shift)
+    };
+    // The press's own modifiers, all down again, are nearer to `mods` than a chord with only some of them.
+    let nearer = |at: Mods| within(at, mods) && !(within(at, held_mods) && within(held_mods, mods));
+    if let Some(last) = momentary.rebound().filter(|(at, _)| *at != mods && nearer(*at)) {
+        return Some(last);
+    }
+    if within(held_mods, mods) { None } else { Some((mods, bound(Mods::NONE))) }
 }
 
 /// Ends a key's held command once neither the board nor the key that started it holds it down. While the board holds
@@ -804,10 +808,16 @@ impl<'m> ToolHost<'m> {
                 release_when_up(&ctx, pass.id, env.view().command_chain(), &down, momentary);
                 let view = env.view();
                 let chain = view.command_chain();
-                let keys = held_momentary(&ctx, pass.id, chain, &holds, input.mods, None)
-                    .map(Some)
-                    .or_else(|| rebound_momentary(&ctx, pass.id, chain, momentary.held_start()?, momentary.held_mods(), input.mods));
-                momentary.tool_holding(keys, navigates, input.mods, state.gesture.is_some())
+                let in_gesture = state.gesture.is_some();
+                let rebound = rebound_momentary(&ctx, pass.id, chain, momentary, input.mods);
+                momentary.set_rebound(rebound);
+                let runs = rebound.map(|(_, command)| command);
+                // A drag keeps its tool, so it keeps the keys of that tool's command too.
+                if let Some(start) = momentary.held_start().filter(|_| !in_gesture) {
+                    commands::note_held_runs(&ctx, pass.id, chain, start.key, runs.flatten());
+                }
+                let keys = held_momentary(&ctx, pass.id, chain, &holds, input.mods).map(Some).or(runs);
+                momentary.tool_holding(keys, navigates, input.mods, in_gesture)
             }
             None => {
                 fired.for_each(drop);

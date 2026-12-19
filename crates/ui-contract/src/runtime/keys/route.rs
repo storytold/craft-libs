@@ -103,8 +103,19 @@ pub(crate) fn begin(ctx: &Context, press_captured: bool) -> EscapeRouting {
     let document = focus::document_canvas(ctx).map(|canvas| canvas.stop.id);
     let driven = target.as_ref().and_then(|rec| Driven::of(ctx, rec));
     let field_list = target.as_ref().filter(|_| driven.is_none()).and_then(|rec| list_of_field(ctx, rec));
-    let left_by_stop =
-        |press: &Press| target.as_ref().is_none_or(|rec| matches!(press_route(ctx, os, rec, press, driven.or(field_list)), PressRoute::Free));
+    // As `owned_shortcuts` keeps it: the clipboard event that stands for a chord has no press of its own, and a press
+    // whose text the stop takes (a list's type-ahead) is the stop's.
+    let left_by_stop = |shortcut: &Shortcut, press: Option<&Press>| {
+        let scopes = target.as_ref().map(|rec| focus::scope_chain(ctx, rec)).unwrap_or_default();
+        let owner = owner_at(ctx, target.as_ref(), &scopes, None);
+        if keeps_key(owner, shortcut.input.typed.or(shortcut.input.physical), shortcut.input.mods) {
+            return false;
+        }
+        let Some((rec, press)) = target.as_ref().zip(press) else { return true };
+        let typed = press.text.and_then(|at| batch.texts.get(at)).filter(|typed| !typed.claimed);
+        let typed = typed.is_some_and(|typed| !text_route(rec, driven, &typed.text).is_empty());
+        matches!(press_route(ctx, os, rec, press, driven.or(field_list)), PressRoute::Free) && !holds_press(owner, Some(rec), press, false, typed)
+    };
     let momentary = momentary_spaces(ctx, &batch, document, over_canvas, left_by_stop);
     let canvas_chord = |press: &Press| press.key == Key::Space && (press.mods.is_none() || momentary.contains(&press.place));
     let fresh_space = |press: &Press| !press.repeat && canvas_chord(press);
@@ -548,21 +559,29 @@ fn route_scalar_rows(
 }
 
 /// The places of the fresh presses of Space with modifiers that run a momentary command at the canvas `document`. The
-/// command board counts only the presses that reach it toward a double press: those the canvas takes (`over_canvas`) and
-/// those the focused stop leaves (`left_by_stop`).
-fn momentary_spaces(ctx: &Context, batch: &Batch, document: Option<Id>, over_canvas: bool, left_by_stop: impl Fn(&Press) -> bool) -> Vec<usize> {
+/// command board counts only the shortcuts that reach it toward a double press: those the canvas takes (`over_canvas`)
+/// and those the focused stop leaves (`left_by_stop`, given the shortcut and its press, if it has one).
+fn momentary_spaces(
+    ctx: &Context,
+    batch: &Batch,
+    document: Option<Id>,
+    over_canvas: bool,
+    left_by_stop: impl Fn(&Shortcut, Option<&Press>) -> bool,
+) -> Vec<usize> {
     let chord = |press: &Press| press.key == Key::Space && !press.mods.is_none();
     let mut places = Vec::new();
     let Some(document) = document.filter(|_| batch.presses.iter().any(|press| !press.repeat && chord(press))) else { return places };
     let mut reached = Vec::new();
     for shortcut in batch.shortcuts.iter().filter(|shortcut| shortcut.phase == FirePhase::Press) {
-        let Some(press) = shortcut.press.and_then(|at| batch.presses.get(at)) else { continue };
-        let momentary = chord(press) && commands::board::holds_momentary(ctx, shortcut, &reached, document);
-        if momentary {
-            places.push(press.place);
-        }
-        let canvas = press.canvas || (over_canvas && press.key == Key::Space && (press.mods.is_none() || momentary));
-        if canvas || left_by_stop(press) {
+        let press = shortcut.press.and_then(|at| batch.presses.get(at));
+        let canvas = press.is_some_and(|press| {
+            let momentary = chord(press) && commands::board::holds_momentary(ctx, shortcut, &reached, document);
+            if momentary {
+                places.push(press.place);
+            }
+            press.canvas || (over_canvas && press.key == Key::Space && (press.mods.is_none() || momentary))
+        });
+        if canvas || left_by_stop(shortcut, press) {
             reached.push(*shortcut);
         }
     }

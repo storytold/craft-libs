@@ -121,6 +121,8 @@ pub struct Momentary {
     held_start: Option<HeldDown>,
     /// The modifiers when the key that started the hold was noted.
     held_mods: Mods,
+    /// The modifiers that last changed what the held key runs, with the momentary command it runs since.
+    rebound: Option<(Mods, Option<MomentaryCommands>)>,
     /// The tool the last pass without a gesture chose: the one a drag keeps.
     latched: Option<MomentaryTool>,
     hand: HandTool,
@@ -140,6 +142,7 @@ impl Momentary {
             held_from_key: false,
             held_start: None,
             held_mods: Mods::NONE,
+            rebound: None,
             latched: None,
             hand: HandTool::new(options).lent(),
             zoom: ZoomTool::new(options).lent(),
@@ -185,6 +188,7 @@ impl Momentary {
         if phase != FirePhase::Repeat || self.held != Some(command) {
             self.held_start = None;
             self.held_mods = Mods::NONE;
+            self.rebound = None;
         }
         match phase {
             FirePhase::Press | FirePhase::Repeat => self.held = Some(command),
@@ -223,6 +227,17 @@ impl Momentary {
     /// The modifiers of the noted key hold.
     pub(crate) fn held_mods(&self) -> Mods {
         self.held_mods
+    }
+
+    /// The modifiers that last changed what the held key runs, with the momentary command it runs since. `None` while
+    /// the key runs the command its press fired.
+    pub(crate) fn rebound(&self) -> Option<(Mods, Option<MomentaryCommands>)> {
+        self.rebound
+    }
+
+    /// Sets [`rebound`](Self::rebound).
+    pub(crate) fn set_rebound(&mut self, rebound: Option<(Mods, Option<MomentaryCommands>)>) {
+        self.rebound = rebound;
     }
 
     /// The tool for this pass with `mods` held. Modifiers pressed after the key still count, in any order: Cmd turns
