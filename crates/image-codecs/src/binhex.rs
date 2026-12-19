@@ -68,7 +68,8 @@ pub enum ParseError {
 
 /// Decode a bounded attachment or its bare `:...:` body. Prose may precede
 /// the standard banner. Accept CR, LF and CRLF wrapping at any column, and
-/// only whitespace after the closing colon. No MIME or mailbox parsing.
+/// only whitespace after the closing colon. An earlier colon-delimited body
+/// with a verified header is ambiguous. No MIME or mailbox parsing.
 ///
 /// The sum of the two fork lengths must fit `limits.max_alloc`. The name
 /// takes at most 63 additional bytes. Bound the input separately and apply
@@ -121,16 +122,16 @@ fn body(text: &[u8]) -> Result<&[u8], ParseError> {
     let mut rest = text;
     let mut lines = text;
     while let Some(end) = lines.iter().position(|&b| matches!(b, b'\r' | b'\n')) {
+        let preamble = &text[..text.len() - lines.len()];
         let line = &lines[..end];
         lines = &lines[end + 1..];
         if line.trim_ascii_end() == BANNER {
-            // Colons can surround ordinary prose. Reject a second transfer only
-            // if the first has a valid header, without allocating either fork.
-            let preamble = &text[..text.len() - line.len() - 1 - lines.len()];
-            if let Some(first) = preamble.trim_ascii().strip_prefix(b":")
-                && let Some(end) = first.iter().position(|&b| b == b':')
-                && read_header(&mut Reader::new(&first[..end])).is_ok()
-            {
+            // Only fields between colons can be bare transfers. Check each
+            // header once, without expanding either fork or pairing prose colons.
+            let mut fields = preamble.split(|&b| b == b':');
+            fields.next();
+            fields.next_back();
+            if fields.any(|field| read_header(&mut Reader::new(field)).is_ok()) {
                 return Err(ParseError::Framing);
             }
             rest = lines;

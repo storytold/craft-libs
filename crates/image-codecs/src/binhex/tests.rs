@@ -171,3 +171,17 @@ fn a_colon_in_the_mail_preamble_does_not_hide_the_transfer() -> Result<(), Parse
     assert!(parse(&ambiguous, &Limits::default()).is_err());
     Ok(())
 }
+
+#[test]
+fn a_bare_transfer_after_mail_prose_makes_a_second_attachment_ambiguous() {
+    let first = armor(&escape(&raw(b"A", 0, b"photo", b"icon")));
+    let second = armor(&escape(&raw(b"B", 0, b"other", b"")));
+    for eol in [b"\n".as_slice(), b"\r", b"\r\n"] {
+        for prose in [b": note:".as_slice(), b"Subject: album", b"Time: 12:30:", b"::", b"Photos"] {
+            let message = [prose, eol, &first, eol, b"Next:", eol, BANNER, eol, &second].concat();
+            assert!(matches!(parse(&message, &Limits::default()), Err(ParseError::Framing)));
+            let single = [prose, eol, b"Next:", eol, BANNER, eol, &second].concat();
+            assert_eq!(parse(&single, &Limits::default()).unwrap().data_fork, b"other");
+        }
+    }
+}
