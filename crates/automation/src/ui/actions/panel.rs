@@ -105,11 +105,40 @@ pub struct ActionsPanelState {
     pub settings: ActionsSettings,
     /// The selected row (one at most).
     pub selected: Option<ActionSelection>,
-    /// The expanded actions, by name (names are unique, so expansion survives moves).
+    /// The expanded actions, by [`expand_key`](Self::expand_key): the name for the first action of
+    /// a name, so expansion survives moves.
     pub expanded: BTreeSet<String>,
     /// The sets a shift-click selected, from the current set to the clicked one, in the set order; empty when there is
     /// no range.
     pub selected_sets: Vec<String>,
+}
+
+impl ActionsPanelState {
+    /// The key of the action at `index` in [`expanded`](Self::expanded): its name for the first
+    /// action of that name in the list, the name and its count for each later one (`Foo`, then
+    /// `Foo` U+001F `2` …), so two actions that share a name open and close on their own. `None`
+    /// past the list.
+    pub fn expand_key(list: &ActionList, index: usize) -> Option<String> {
+        let name = &list.action(index)?.name;
+        let earlier = list.actions()[..index].iter().filter(|action| &action.name == name).count();
+        Some(if earlier == 0 { name.clone() } else { format!("{name}\u{1f}{}", earlier + 1) })
+    }
+
+    /// Whether the action at `index` is expanded.
+    pub fn is_expanded(&self, list: &ActionList, index: usize) -> bool {
+        Self::expand_key(list, index).is_some_and(|key| self.expanded.contains(&key))
+    }
+
+    /// Expands (`open`) or collapses the action at `index`.
+    pub fn set_expanded(&mut self, list: &ActionList, index: usize, open: bool) {
+        if let Some(key) = Self::expand_key(list, index) {
+            if open {
+                self.expanded.insert(key);
+            } else {
+                self.expanded.remove(&key);
+            }
+        }
+    }
 }
 
 /// Which step cells the rows show.

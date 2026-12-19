@@ -403,3 +403,15 @@ fn the_panel_menus_delete_follows_the_lock_while_recording() {
     assert!(C::Delete.state(&panel, &list, idle).is_enabled(), "the lock applies only while recording");
     assert_eq!(C::Delete.run(&mut panel, &list, idle), event);
 }
+
+/// Two actions that share a name (in two sets) open on their own: opening the second shows its steps only (#26172).
+#[trial]
+fn same_named_actions_expand_on_their_own() {
+    let mut shown = app(list_of(vec![action("Twin", Some("C"), &["a"]), action("Twin", Some("D"), &["b"])]));
+    let list = shown.list.clone();
+    shown.state.set_expanded(&list, 1, true);
+    assert!(shown.state.is_expanded(&list, 1) && !shown.state.is_expanded(&list, 0));
+    let (fixture, _) = rig(shown);
+    assert!(fixture.by_label("Run b").is_some(), "the second Twin shows its step");
+    assert!(fixture.by_label("Run a").is_none(), "the first Twin stays closed");
+}
