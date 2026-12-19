@@ -1178,6 +1178,16 @@ impl<'p> Pass<'p> {
         }
     }
 
+    /// Keeps a number row's alert with the requested precision for its bounds in the shown units.
+    fn number_alert(&mut self, alert: Option<RangeAlert>, places: Option<usize>) {
+        self.alert(alert.map(|mut alert| {
+            if let Some(places) = places {
+                alert.decimals = places..=places;
+            }
+            alert
+        }));
+    }
+
     /// A range row: inline beside its label in the row's field, or stacked under its own caption across the form.
     fn range(&mut self, ui: &mut Ui, line: &Line<'_>, range: RangeInclusive<f64>, scale: SliderScale) {
         let value = self.work.number(line.key).unwrap_or(*range.start());
@@ -1415,13 +1425,7 @@ impl<'p> Pass<'p> {
                 field = field.refuse_typed_decimal(true);
             }
             let shown = number_after_undo(ui, field).show(ui);
-            let alert = shown.out_of_range.map(|mut alert| {
-                if let Some(places) = option.alert_decimals() {
-                    alert.decimals = places..=places;
-                }
-                alert
-            });
-            self.alert(alert);
+            self.number_alert(shown.out_of_range, option.alert_decimals());
             self.unparsed |= shown.edit.unparsed;
             self.note(&shown.edit.events, |v| v.map(FieldValue::Number));
             // A display-clamped field can restore a stored value outside the shown range on cancel.
@@ -1470,7 +1474,7 @@ impl<'p> Pass<'p> {
                     field = field.refuse_typed_decimal(true);
                 }
                 let shown = number_after_undo(ui, field).show(ui);
-                self.alert(shown.out_of_range);
+                self.number_alert(shown.out_of_range, option.alert_decimals());
                 self.unparsed |= shown.edit.unparsed;
                 self.note(&shown.edit.events, |v| v.map(|v| FieldValue::Number(v * factor)));
                 if let Some(v) = shown.edit.value().cloned().flatten() {
@@ -1496,7 +1500,7 @@ impl<'p> Pass<'p> {
                 field = field.refuse_typed_decimal(true);
             }
             let shown = field.show(ui);
-            self.alert(shown.out_of_range);
+            self.number_alert(shown.out_of_range, option.alert_decimals());
             self.unparsed |= shown.edit.unparsed;
             self.note(&shown.edit.events, |v| v.map(|v| FieldValue::Number(v * factor)));
             if let Some(v) = shown.edit.value().cloned().flatten() {
