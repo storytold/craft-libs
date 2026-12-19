@@ -699,8 +699,10 @@ impl<'r> Builder<'r> {
                 }
             }
             // A definition starts in from its term; the indent is the start side's, so it
-            // follows the paragraph's direction. A list keeps its own level indents.
-            if let Some(dd) = dd_start.filter(|_| list_level.is_none()) {
+            // follows the paragraph's direction. A list paragraph (an open list and item, as
+            // below) keeps its own level indents; text straight in a list without an item is not
+            // one, so it takes the definition's indent.
+            if let Some(dd) = dd_start.filter(|_| list_level.is_none() || li_at.is_none()) {
                 let own = if own_dd { 0.0 } else { p.spacing.left.unwrap_or(0.0) };
                 p.spacing.left = Some((own + dd).clamp(-1584.0, 1584.0));
             }
