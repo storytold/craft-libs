@@ -346,7 +346,13 @@ fn a_bitmap_naming_an_empty_group_is_not_counted() {
         let doc = synth::list(b"doc ", vec![synth::clpt(vec![(0x77, members)])]);
         drawing(1300, vec![synth::bmp(v, 1, &mono, None), doc], vec![container])
     };
-    for (what, members) in [("no objects", vec![]), ("an empty group", vec![synth::list(b"grp ", vec![])])] {
+    // The walk skips an `lgob` list and looks through other lists, so neither holds an object.
+    for (what, members) in [
+        ("no objects", vec![]),
+        ("an empty group", vec![synth::list(b"grp ", vec![])]),
+        ("an lgob list", vec![synth::list(b"lgob", vec![])]),
+        ("an empty list of another form", vec![synth::list(b"lyr ", vec![])]),
+    ] {
         let d = read(&file(members), Limits::default()).unwrap();
         assert_eq!(images(&d).len(), 1, "{what}");
         assert_eq!((d.warnings.clone(), d.left_out), (vec![], LeftOut::default()), "{what}");
@@ -370,11 +376,13 @@ fn a_bitmap_naming_an_empty_group_is_not_counted() {
     let d = read(&drawing(1600, vec![synth::bmp(v16, 1, &mono, None), doc], vec![container]), Limits::default()).unwrap();
     assert_eq!(images(&d).len(), 1);
     assert_eq!((d.warnings.clone(), d.left_out), (vec![Warning::UnsupportedObjects], LeftOut { emptied_clips: 1, ..LeftOut::default() }));
-    let member = synth::object(v, 1, &[(30, v.rect(4.0, 4.0, 0.0))], None);
-    let d = read(&file(vec![member]), Limits::default()).unwrap();
-    assert_eq!(images(&d).len(), 1);
-    assert_eq!(d.warnings, vec![Warning::UnsupportedObjects]);
-    assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() });
+    let member = || synth::object(v, 1, &[(30, v.rect(4.0, 4.0, 0.0))], None);
+    for (what, members) in [("an object", vec![member()]), ("an object in a list of another form", vec![synth::list(b"lyr ", vec![member()])])] {
+        let d = read(&file(members), Limits::default()).unwrap();
+        assert_eq!(images(&d).len(), 1, "{what}");
+        assert_eq!(d.warnings, vec![Warning::UnsupportedObjects], "{what}");
+        assert_eq!(d.left_out, LeftOut { emptied_clips: 1, ..LeftOut::default() }, "{what}");
+    }
     // A guideline whose `loda` record does not read, its argument table past the record's end, is
     // a damaged object, and the bitmap still counts.
     let damaged = [20u32, 0, 1000, 1000, 0x16].iter().flat_map(|w| w.to_le_bytes()).collect();
