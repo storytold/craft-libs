@@ -76,7 +76,7 @@ impl Component for ListRow<'_> {
         let form = RowForm::of(key.option, key.command);
         // A card is lifted off the list as a striped row is, with the stripe's tint at rest.
         let card = key.progress_layout == ProgressLayout::Card;
-        let fill = fill_of(cx, FillKey { striped: key.striped || card, layer: key.layer, form });
+        let fill = fill_of(cx, FillKey { striped: key.striped || card, surface: key.row_surface, layer: key.layer, form });
         // An option sits inset in its popup with rounded corners, and a card is rounded; every other row is square.
         let radius = if key.option || card { UiTokens::corner(tokens.shape.radius.control) } else { CornerRadius::ZERO };
         // A card paints its own fill under the gap it keeps above itself (`paint_card`); its row has no surface.

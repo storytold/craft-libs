@@ -119,6 +119,11 @@ impl<'a> EnvView<'a> {
         self.scoped.token_inputs.mode
     }
 
+    /// The contrast mode the scope's tokens were resolved in, including a system preference or a local override.
+    pub fn contrast(&self) -> craft_theme::Contrast {
+        self.scoped.token_inputs.contrast
+    }
+
     /// The motion mode in effect.
     pub fn motion(&self) -> MotionPolicy {
         self.scoped.motion

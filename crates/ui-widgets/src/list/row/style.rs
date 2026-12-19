@@ -219,6 +219,7 @@ impl std::hash::Hash for TreeIndent {
 #[derive(Clone, Copy)]
 pub(super) struct FillKey {
     pub(super) striped: bool,
+    pub(super) surface: Option<crate::style::SurfaceKind>,
     pub(super) layer: bool,
     pub(super) form: RowForm,
 }
@@ -229,7 +230,11 @@ pub(super) struct FillKey {
 pub(super) fn fill_of(cx: &StyleCx<'_>, key: FillKey) -> Stateful<StyleColor> {
     let state = &cx.tokens.color.state;
     let clear = Rgba::TRANSPARENT;
-    let rest = if key.striped { state.stripe } else { clear };
+    let rest = match key.surface {
+        Some(kind) if cx.contrast() == Contrast::Standard => Rgba::from(cx.surface(kind).fill),
+        _ if key.striped => state.stripe,
+        _ => clear,
+    };
     // A host's tint (`HoverTint`) stands in for the theme's hover token on the scope it set it on; `None` keeps the token.
     let hover = match cx.env::<HoverTint>().0 {
         Some(tint) => Rgba(tint.0.to_array()),
@@ -374,7 +379,7 @@ pub trait RowStyleCx {
 
 impl RowStyleCx for StyleCx<'_> {
     fn command_row_surface(&self) -> Stateful<StyleColor> {
-        fill_of(self, FillKey { striped: false, layer: false, form: RowForm::Command })
+        fill_of(self, FillKey { striped: false, surface: None, layer: false, form: RowForm::Command })
     }
 
     fn command_row_look(&self) -> SurfaceLook {

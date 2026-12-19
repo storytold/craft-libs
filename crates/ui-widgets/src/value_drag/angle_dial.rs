@@ -19,7 +19,7 @@ use craft_behavior::{
     decimals_for_step, wheel_step, wrap_value,
 };
 use craft_keymap::{Chord, Key, Mods};
-use craft_theme::{Stateful, States};
+use craft_theme::{Opacity, Stateful, States, over};
 use egui::{CornerRadius, Pos2, Rect, Vec2};
 use std::ops::RangeInclusive;
 
@@ -188,6 +188,8 @@ pub struct AngleDialStyle {
     scale_ring: f32,
     /// The dot at the centre.
     hub_fill: Stateful<StyleColor>,
+    /// A knob's raised face sits just above the darker lower lip, inside the sweep.
+    raised_face: Option<Stateful<StyleColor>>,
     /// Space the sweep takes outside a knob's disc.
     disc_inset: f32,
     /// Distance from the outer edge to the sweep's centre line.
@@ -510,6 +512,7 @@ impl Component for AngleDial<'_> {
         let muted = states(colors.text.muted, colors.text.muted, colors.text.muted, colors.text.disabled);
         let look = cx.env::<DialLook>();
         let knob = look == DialLook::Knob;
+        let mut raised_face = None;
         let (surface, needle, needle_width, arc, lit, hub) = match look {
             DialLook::Knob => {
                 // Keep the hub clear even on an icon-sized face. The index shows position
@@ -520,9 +523,18 @@ impl Component for AngleDial<'_> {
                 let ink = |fill| craft_theme::ensure_contrast(colors.text.normal, fill, minimum);
                 // At rest the pointer and arc identify the value. Raise the entire face for
                 // high contrast and hover, leaving the ordinary inactive face in its own theme ink.
-                let rest = if cx.contrast() == craft_theme::Contrast::High { raised(colors.surface.knob) } else { colors.surface.knob };
                 let hover = raised(colors.line.mark);
-                let body = states(rest, hover, hover, disabled);
+                let (base, rest, edge) = if cx.contrast() == craft_theme::Contrast::High {
+                    let solid = raised(colors.surface.knob);
+                    (solid, solid, hover)
+                } else {
+                    // Give the cap depth without putting another outline around the sweep.
+                    let face = over(colors.line.mark.faded(Opacity::WASH), colors.surface.knob);
+                    let lip = |fill| over(rim.faded(Opacity::SPAN), fill);
+                    raised_face = Some(states(face, hover, hover, disabled));
+                    (lip(colors.surface.knob), face, lip(hover))
+                };
+                let body = states(base, edge, edge, disabled);
                 let track = states(rim, rim, rim, colors.line.divider);
                 let surface = SurfaceLook::new(body).radius(radius);
                 let over = ink(hover);
@@ -562,6 +574,7 @@ impl Component for AngleDial<'_> {
             scale_dot,
             scale_ring,
             hub_fill: muted,
+            raised_face,
             disc_inset: if knob { cx.tokens.stroke.thick + cx.tokens.stroke.thin } else { 0.0 },
             track_inset: if knob { cx.tokens.stroke.thick / 2.0 } else { control.gap },
             track_width: if knob { StrokeWidth::Thick } else { StrokeWidth::Thin },
@@ -741,7 +754,12 @@ impl Component for AngleDial<'_> {
         // Keep the smaller rack knobs legible without changing their pointer target.
         let inset = style.disc_inset.min(radius.max(0.0) / 4.0);
         draw.surface_look(face.shrink(inset), &style.surface, cx.state());
-        let needle_radius = (radius - inset - style.needle_inset).max(0.0);
+        let disc = (radius - inset).max(0.0);
+        if let Some(raised) = &style.raised_face {
+            let lift = (disc * 0.12).min(style.disc_inset);
+            draw.fill(&PaintShape::Circle(center - Vec2::Y * lift, disc - lift), cx.resolve(raised));
+        }
+        let needle_radius = (disc - style.needle_inset).max(0.0);
         if let Some(sweep) = self.sweep {
             self.paint_sweep(&draw, cx, center, radius, sweep);
         }

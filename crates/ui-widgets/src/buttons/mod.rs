@@ -216,6 +216,8 @@ pub enum SwitchTones {
     /// The face still shows the state in its access
     /// state and, for a transport's Record, its own glyph, so the colour is not the only signal.
     Status,
+    /// Reserve the recording tone for record switches alone. Mute and solo keep the usual on plate.
+    RecordOnly,
 }
 
 /// The look of a push or split button that asks for no variant. An app sets it once at its root (`RootEnv::values`);

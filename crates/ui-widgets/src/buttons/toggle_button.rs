@@ -167,7 +167,14 @@ impl Component for ToggleButton<'_> {
         // the on plate while on. Over a picture both are flat in the scrim's ink (`over_picture`).
         // A switch whose meaning has a tone of its own lights in it where the app asks for that (`SwitchTones`); a
         // labelled one is then a small filled tile at rest.
-        let tone = key.meaning.filter(|_| cx.env::<SwitchTones>() == SwitchTones::Status).map(SwitchMeaning::tone);
+        let tone = match cx.env::<SwitchTones>() {
+            SwitchTones::Status => key.meaning,
+            SwitchTones::RecordOnly if cx.contrast() == craft_theme::Contrast::Standard => {
+                key.meaning.filter(|meaning| *meaning == SwitchMeaning::Record)
+            }
+            _ => None,
+        }
+        .map(SwitchMeaning::tone);
         // A labelled switch that lights only its glyph (`ActiveLook::Ink`) keeps its face and lights the glyph in the
         // tone, its label unchanged: a labelled Record pill with its dot lit.
         let lit_glyph = tone.filter(|_| !key.icon_only && key.active_look == Some(super::ActiveLook::Ink));

@@ -267,7 +267,16 @@ impl<'a> ChannelStrip<'a> {
         let column = built_apart(|| {
             // A bank of strips has a shared backdrop. The gutters separate the flat columns,
             // and selection follows the whole signal path down to the sends.
-            let face = if selected { SurfaceKind::Chrome } else { SurfaceKind::Canvas };
+            let env = Env::of(ui);
+            let face = if selected {
+                SurfaceKind::Chrome
+            } else if env.view().contrast() == craft_theme::Contrast::High {
+                SurfaceKind::Canvas
+            } else if env.view().mode() == craft_theme::Mode::Dark {
+                SurfaceKind::Background
+            } else {
+                SurfaceKind::Panel
+            };
             let column = Stack::new().label(column_label).sizing(sizing).surface(face).gap(Gap::Tight);
             match routing {
                 // A source strip has no send to itself. Keep the routing line under it so selecting

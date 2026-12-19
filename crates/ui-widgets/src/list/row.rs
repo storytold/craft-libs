@@ -449,6 +449,11 @@ pub struct ListRow<'a> {
     #[style_key]
     #[prop]
     pub(super) striped: bool,
+    /// The surface fill beneath the row's hover and pressed tints, without a surrounding frame.
+    /// In high contrast the list keeps its usual ground and stripe rules.
+    #[style_key]
+    #[prop(into)]
+    pub(super) row_surface: Option<crate::style::SurfaceKind>,
     /// The type role of the label and the text cells; the weight of `strong` when unset. A role taller
     /// than a control makes the row as tall as its line.
     #[style_key]
@@ -786,6 +791,7 @@ impl<'a> ListRow<'a> {
             trailing_tone: Tone::Neutral,
             layer: false,
             striped: false,
+            row_surface: None,
             role: None,
             rows: RowHeight::Control,
             thumb_keys: Vec::new(),
