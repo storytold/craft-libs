@@ -221,6 +221,13 @@ embedded table (and a PNG's transparent entry) so `photocraft-io` can open them 
   24-bitplane RGB ("deep" ILBM: 8 planes each of red, green and blue, least significant bit
   first, no palette). HAM/EHB viewport modes, PBM mask planes, a transparent color in a
   24-bitplane file, other bit depths and compressions return `CodecError::Unsupported`.
+  The reader can recover a sky with more than 16 colors from an Amiga
+  Dynamic HiRes picture. These disk images can store a new set of 16
+  colors for every horizontal line in a table called CTBL. A four-plane
+  ILBM with one complete table per line uses these colors even on adjacent
+  interlaced rows. This reads 12-bit colors into RGB or RGBA pixels.
+  Combined mappings, cycling, DYCP and HAM are unsupported. Writing
+  does not preserve the tables.
   Writing produces a 24-bitplane ILBM, ByteRun1 compressed one plane row at a time, at most
   65535 × 65535 pixels. An image with alpha gets a mask plane (masking 1): alpha of 128 or more
   is opaque, and `AlphaBinarized` is raised when any pixel is not fully opaque. Gray is
