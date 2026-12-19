@@ -283,6 +283,7 @@ pub struct LayersPanel<'a, T: LayerTree> {
     trailing: Option<Box<dyn TrailingCell<T::Id> + 'a>>,
     trailing_fit: TrailingFit,
     eye_alt: EyeAlt,
+    eye_tooltip: Option<Label>,
     rename_on: RenameOn,
     label_colors: Option<&'a [LabelColor]>,
     reveal: Option<(T::Id, Groups)>,
@@ -384,6 +385,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             trailing: None,
             trailing_fit: TrailingFit::default(),
             eye_alt: EyeAlt::default(),
+            eye_tooltip: None,
             rename_on: RenameOn::default(),
             label_colors: None,
             reveal: None,
@@ -578,6 +580,17 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         self
     }
 
+    /// The tooltip of every layer row's eye, for a host whose clicks on an eye do more than show or hide its layer:
+    /// with [`EyeAlt::Host`], what its Alt and Alt+Shift clicks do (TextureCraft's "Alt+click: show only this layer").
+    /// The eyes of effect, filter and mask-effect rows keep no tooltip: the text speaks of a layer, which they are not.
+    /// Without it an eye has no tooltip; its name stays what a screen reader hears either way.
+    /// With a [`visibility_key`](Self::visibility_key) too, the tooltip opens with the eye's own action and the key's
+    /// chord, and this text follows on the next line.
+    pub fn eye_tooltip(mut self, tooltip: impl Into<Label>) -> Self {
+        self.eye_tooltip = Some(tooltip.into());
+        self
+    }
+
     /// Where a double click renames a row: only on its painted name, the default, or anywhere on its name column.
     pub fn rename_on(mut self, on: RenameOn) -> Self {
         self.rename_on = on;
@@ -676,6 +689,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             trailing,
             trailing_fit,
             eye_alt,
+            eye_tooltip,
             rename_on,
             label_colors,
             reveal,
@@ -694,6 +708,8 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
         let env = Env::of(ui);
         let words = env.words::<LayersPanelWords>();
         let list_words = env.words::<ListWords>();
+        // Resolved here, so a row can put the eye's own action on a line before it (row.rs `with_toggles`).
+        let eye_tooltip = eye_tooltip.map(|tooltip| env.view().resolve(&tooltip));
         let fallback = LayersSettings::default();
         let settings = settings.unwrap_or(&fallback);
         let list = match document {
@@ -714,6 +730,7 @@ impl<'a, T: LayerTree> LayersPanel<'a, T> {
             trailing: trailing.as_deref(),
             trailing_fit,
             eye_alt,
+            eye_tooltip: eye_tooltip.as_ref(),
             rename_on,
             label_colors: label_colors.unwrap_or(&LabelColor::ALL),
             held: craft_ui::runtime::pointer::mods(ui.ctx()),

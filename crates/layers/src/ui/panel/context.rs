@@ -3,6 +3,7 @@
 use craft_ui::contract::{DropAt, DropKind, DropPlace, Show};
 use craft_ui::list::{LabelLeast, List, ListRow, ListWords};
 use craft_ui::primitives::textures::{ThumbSource, Thumbnails};
+use craft_ui::runtime::env::Label;
 use egui::Id;
 
 use craft_theme::LabelColor;
@@ -111,6 +112,8 @@ pub(super) struct PanelContext<'a, T: LayerTree> {
     pub(super) trailing_fit: TrailingFit,
     /// What Alt and Alt+Shift on an eye do.
     pub(super) eye_alt: EyeAlt,
+    /// The host's tooltip of every eye.
+    pub(super) eye_tooltip: Option<&'a Label>,
     /// Where a double click renames a row.
     pub(super) rename_on: RenameOn,
     /// The label colours the eye's menu and the row menu's Label Color submenu offer after "None".

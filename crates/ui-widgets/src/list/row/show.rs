@@ -1221,7 +1221,14 @@ impl ListRow<'_> {
                         Some(tip) => cx.env.resolve(tip).as_str().to_owned(),
                         None => named(toggle.name_pattern(&cx.words::<ListWords>()), cx.resolved.label),
                     };
-                    Some(Label::from(crate::contract::tooltip::with_chord(&base, &chord, crate::runtime::windows::os_of(cx.ui.ctx()))))
+                    // The chord goes on the first line, the cell's own action: a later line is a host's further hint
+                    // (the Layers eye's "Alt+click: show only this layer"), which the key does not do.
+                    let os = crate::runtime::windows::os_of(cx.ui.ctx());
+                    let text = match base.split_once('\n') {
+                        Some((first, rest)) => format!("{}\n{rest}", crate::contract::tooltip::with_chord(first, &chord, os)),
+                        None => crate::contract::tooltip::with_chord(&base, &chord, os),
+                    };
+                    Some(Label::from(text))
                 }
                 (None, None) => None,
             };
