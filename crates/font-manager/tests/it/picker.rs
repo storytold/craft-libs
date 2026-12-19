@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use craft_behavior::{GESTURE_GAP, PartKey, Preview};
+use craft_behavior::{GESTURE_GAP, MotionMode, PartKey, Preview};
 use craft_font_manager::craft_font_catalog::{Limits, Os, Source};
 use craft_font_manager::missing::MissingFontsWords;
 use craft_font_manager::picker::{
@@ -3088,4 +3088,81 @@ fn memoized_picker_updates_when_catalog_scan_finishes() {
     fx.settle();
     assert!(!present(&fx, &loading), "memoized picker leaves Loading once catalog scan finishes");
     assert!(present(&fx, "Inter"), "memoized picker shows the family name once ready");
+}
+
+/// The open list announces a preview that can't be drawn once, also when a `MemoView` around the picker replays it and
+/// then runs it again for the pointer, and once more when the list closes and opens, however soon.
+#[trial]
+fn a_memoized_picker_announces_an_unavailable_preview_once_per_opening() {
+    use craft_ui::contract::{MemoProps, MemoView, Tracked};
+    use craft_ui::testing::pointer::gone;
+    use craft_ui::testing::{MemoRun, last_frame_memo_runs};
+
+    #[derive(MemoProps)]
+    struct MemoPicker<'a> {
+        family: &'a Tracked<String>,
+        #[memo_props(covered_by = "catalog_id", reason = "test keeps one catalog")]
+        catalog: &'a Arc<Catalog>,
+        catalog_id: u64,
+    }
+
+    fn show_picker(props: &mut MemoPicker<'_>, ui: &mut egui::Ui) {
+        let mut family = props.family.as_str().to_owned();
+        let _ = FontPicker::new("Font family", Bind::bound(&mut family), props.catalog).show(ui);
+    }
+
+    fn announced(fx: &Fixture) -> usize {
+        let said = take_output(fx.ctx()).announcements;
+        said.iter().filter(|said| said.trim_end_matches('\u{200b}') == "Preview of Inter unavailable").count()
+    }
+
+    fn replayed(fx: &Fixture) -> bool {
+        let runs = last_frame_memo_runs(fx.ctx());
+        !runs.is_empty() && runs.iter().all(|(_, _, run)| matches!(run, MemoRun::Replayed))
+    }
+
+    // The catalog reads the face's file, which is gone when the preview loads it.
+    let root = std::env::temp_dir().join(format!("craft-font-manager-unavailable-{}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("a temporary font folder");
+    let file = root.join("Inter-Regular.ttf");
+    std::fs::write(&file, INTER_REGULAR).expect("a font file");
+    let catalog = catalog_of(&[]);
+    let added = catalog.add_file(&file, Source::Bundled, &Limits::default());
+    std::fs::remove_dir_all(&root).expect("the font folder goes");
+    assert_eq!(added.expect("a font file").len(), 1, "the catalog holds the face");
+
+    let catalog_id = catalog.id();
+    let family = Tracked::new(String::from("Inter"));
+    let mut fx = Fixture::new(move |ui| {
+        let props = MemoPicker { family: &family, catalog: &catalog, catalog_id };
+        let _ = MemoView::new("memo_picker", props, show_picker).show(ui);
+    });
+    let app = craft_host::AppInfo { id: "fonts-picker-test", name: "Fonts picker test", version: "1.0" };
+    fx.host(Arc::new(craft_host::Host::builder(app).jobs(Arc::new(craft_host::InlineJobs)).build()));
+    fx.in_room(Room::Window);
+    fx.settle();
+    open(&mut fx);
+    fx.idle(3);
+    assert!(present(&fx, "Unavailable"), "the preview can't be drawn");
+    assert_eq!(announced(&fx), 1, "the opened list announces it once");
+
+    assert!(replayed(&fx), "the settled view replays");
+    let banner = fx.by_label("Font preview: Inter").expect("the preview banner");
+    fx.frame(vec![moved(banner.rect.center())]);
+    assert!(!replayed(&fx), "the pointer over the list runs the view");
+    fx.frame(vec![gone()]);
+    fx.settle();
+    assert_eq!(announced(&fx), 0, "a run after replays announces nothing while the list stays open");
+
+    // Closed with a fade, which shows the banner over the closed list, and at once, which does not.
+    for motion in [MotionMode::Full, MotionMode::Off] {
+        // The new motion mode measures the list again, which shows the banner without painting it.
+        fx.motion(motion).settle();
+        assert_eq!(announced(&fx), 0, "the open list announces nothing more as its motion becomes {motion:?}");
+        fx.key(Key::Escape, Modifiers::NONE);
+        fx.key(Key::ArrowDown, Modifiers::ALT);
+        fx.settle();
+        assert!(present(&fx, "Unavailable"), "the list shows again under {motion:?}");
+        assert_eq!(announced(&fx), 1, "the list opened again announces it again, once, under {motion:?}");
+    }
 }

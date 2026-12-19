@@ -6,7 +6,6 @@ use craft_theme::{Rgba, Srgba, TypeRole};
 use craft_ui::contract::{Access, Accessible as _, Common, Component, Cx, MeasureCx, PaintUi, Politeness, Props as _, Role};
 use craft_ui::primitives::{TextRun, Wrap};
 use craft_ui::runtime::env::Label;
-use craft_ui::runtime::memory::Remember as _;
 use craft_ui::style::{ComponentStyle, Corners, Metrics, StyleColor, StyleCx, SurfaceKind};
 use egui::{Pos2, Rect, Vec2};
 
@@ -40,14 +39,6 @@ pub(crate) struct FontPreviewBannerStyle {
     paper_note: StyleColor,
 }
 
-/// The face whose unavailable preview the banner announced last ([`previewed`]), while it stays unavailable, and the
-/// pass that last showed the banner.
-#[derive(Clone, Default)]
-struct Announced {
-    face: Option<String>,
-    pass: u64,
-}
-
 /// Which face the banner previews, apart from the name it shows (two families can show the same name): the face's
 /// catalog family, file and index, or the subset's key.
 fn previewed(face: &SampleFace<'_>) -> String {
@@ -70,6 +61,10 @@ pub(crate) struct FontPreviewBanner<'a> {
     name: &'a str,
     text: &'a str,
     face: SampleFace<'a>,
+    /// The face whose unavailable preview the banner announced last ([`previewed`]), while it stays unavailable and
+    /// the list open. The picker keeps it between passes and clears it while its list is closed. A pass that does not run
+    /// the picker (a `MemoView` around it replays it) leaves it as it is.
+    announced: &'a mut Option<String>,
     /// The sample in black on a white paper over its band, in every theme (`FontPickerSettings::samples_on_white`).
     #[prop]
     on_white: bool,
@@ -77,14 +72,18 @@ pub(crate) struct FontPreviewBanner<'a> {
     /// so a list opened again announces an unavailable preview again.
     #[prop]
     open: bool,
-    /// The face can't be drawn, as paint found it; `access` and `finish` read it without asking for the face again.
+    /// The face can't be drawn, as paint found it; `access` reads it without asking for the face again.
     unavailable: bool,
+    /// Paint found an unavailable preview the list has not announced; `finish` announces it.
+    announce: bool,
 }
 
 impl<'a> FontPreviewBanner<'a> {
-    /// The banner of the family named `name`, setting `text` in `face`, named `label`.
-    pub(crate) fn new(label: impl Into<Label>, name: &'a str, text: &'a str, face: SampleFace<'a>) -> Self {
-        FontPreviewBanner { common: Common::new(), name, text, face, on_white: false, open: true, unavailable: false }.label(label)
+    /// The banner of the family named `name`, setting `text` in `face`, named `label`. `announced` is kept for as long as
+    /// the list stays open.
+    pub(crate) fn new(label: impl Into<Label>, name: &'a str, text: &'a str, face: SampleFace<'a>, announced: &'a mut Option<String>) -> Self {
+        let common = Common::new();
+        FontPreviewBanner { common, name, text, face, announced, on_white: false, open: true, unavailable: false, announce: false }.label(label)
     }
 }
 
@@ -146,6 +145,10 @@ impl Component for FontPreviewBanner<'_> {
         if self.unavailable {
             specimen::paint_unavailable(ui, &cx.env.words::<FontSampleWords>(), band, self.on_white.then_some(style.paper_note));
         }
+        // Kept here and not in `finish`, which a measuring run reaches without knowing whether the face can be drawn.
+        let shown = (self.unavailable && self.open).then(|| previewed(&self.face));
+        self.announce = shown.is_some() && shown != *self.announced;
+        *self.announced = shown;
     }
 
     /// A banner whose face can't be drawn keeps its name and is described as unavailable, as its band shows.
@@ -156,15 +159,9 @@ impl Component for FontPreviewBanner<'_> {
     }
 
     /// Announces that the family's preview is unavailable once for each face that can't be drawn while the list is
-    /// open, and again each time the banner shows it after a pass without the banner or with the list closed: the banner
-    /// changes while focus stays in the family field.
+    /// open, and again after the list closed and opened: the banner changes while focus stays in the family field.
     fn finish(self, mut cx: Cx<'_, Self>) -> egui::Response {
-        let unavailable = (self.unavailable && self.open).then(|| previewed(&self.face));
-        let pass = cx.response.ctx.cumulative_pass_nr();
-        let last = std::mem::replace(cx.memory::<Announced>(), Announced { face: unavailable.clone(), pass });
-        // A banner missing from the pass before (the list closed and opened again) is announced again.
-        let before = last.face.filter(|_| pass.saturating_sub(last.pass) <= 1);
-        if unavailable.is_some() && unavailable != before {
+        if self.announce {
             let text = cx.env.words::<FontSampleWords>().preview_unavailable.fill(&[("family", self.name)]);
             cx.announce(text, Politeness::Polite);
         }

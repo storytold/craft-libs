@@ -80,14 +80,18 @@ fn faces(catalog: &Catalog) -> Option<(FaceInfo, FaceInfo)> {
     Some((face, large))
 }
 
+/// Shows a face, given what the picker keeps of the banner's announcements between passes.
+type Show = fn(&mut Ui, SampleFace<'_>, &mut Option<String>) -> Response;
+
 /// What `show` shows of `face` from `catalog` once its loads have run, on the caller's thread.
-fn seen(catalog: &Arc<Catalog>, face: FaceInfo, show: fn(&mut Ui, SampleFace<'_>) -> Response) -> Seen {
+fn seen(catalog: &Arc<Catalog>, face: FaceInfo, show: Show) -> Seen {
     let catalog = Arc::clone(catalog);
     let id = Rc::new(Cell::new(None::<Id>));
     let shown = Rc::clone(&id);
+    let mut kept = None;
     let mut fixture = Fixture::new(move |ui| {
         let face = SampleFace::Face { catalog: &catalog, owner: Owner::Installed, face: &face };
-        shown.set(Some(show(ui, face).id));
+        shown.set(Some(show(ui, face, &mut kept).id));
     });
     // More passes after it settles: an announcement repeated in each pass would show in the count.
     fixture.host(host()).settle().idle(3);
@@ -97,12 +101,12 @@ fn seen(catalog: &Arc<Catalog>, face: FaceInfo, show: fn(&mut Ui, SampleFace<'_>
     Seen { texts, description, announced }
 }
 
-fn sample(ui: &mut Ui, face: SampleFace<'_>) -> Response {
+fn sample(ui: &mut Ui, face: SampleFace<'_>, _: &mut Option<String>) -> Response {
     FontSample::new("Sarabun: sample", SAMPLE, face, 24.0).show(ui)
 }
 
-fn banner(ui: &mut Ui, face: SampleFace<'_>) -> Response {
-    FontPreviewBanner::new("Font preview: Sarabun", "Sarabun", SAMPLE, face).show(ui)
+fn banner(ui: &mut Ui, face: SampleFace<'_>, kept: &mut Option<String>) -> Response {
+    FontPreviewBanner::new("Font preview: Sarabun", "Sarabun", SAMPLE, face, kept).show(ui)
 }
 
 #[trial]
@@ -110,7 +114,7 @@ fn a_sample_whose_face_is_too_large_to_draw_says_its_preview_is_unavailable() {
     let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
     let Some((face, large)) = faces(&catalog) else { return };
     // A list shows many samples, so only the banner, which previews one family, announces the change.
-    let shows = [("the sample", sample as fn(&mut Ui, SampleFace<'_>) -> Response, 0), ("the picker's banner", banner, 1)];
+    let shows = [("the sample", sample as Show, 0), ("the picker's banner", banner, 1)];
     for (what, show, announces) in shows {
         let drawn = seen(&catalog, face.clone(), show);
         assert!(drawn.paints(SAMPLE), "a face under the limit draws {what}: {:?}", drawn.texts);
@@ -126,26 +130,19 @@ fn a_sample_whose_face_is_too_large_to_draw_says_its_preview_is_unavailable() {
 }
 
 #[trial]
-fn the_banner_announces_an_unavailable_preview_again_when_it_shows_again() {
+fn the_banner_announces_an_unavailable_preview_again_when_its_list_opens_again() {
     let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..FontEnv::default() }).with_font_service(false));
     let Some((_, large)) = faces(&catalog) else { return };
-    // Whether the banner shows, and whether its list is open (a closed list fading out still shows it).
-    let (shown, open) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(true)));
-    let (shows, opens) = (Rc::clone(&shown), Rc::clone(&open));
+    // Whether the banner's list is open (a closed list fading out still shows it).
+    let open = Rc::new(Cell::new(true));
+    let opens = Rc::clone(&open);
+    let mut kept = None;
     let mut fixture = Fixture::new(move |ui| {
-        if shows.get() {
-            let face = SampleFace::Face { catalog: &catalog, owner: Owner::Installed, face: &large };
-            FontPreviewBanner::new("Font preview: Sarabun", "Sarabun", SAMPLE, face).open(opens.get()).show(ui);
-        }
+        let face = SampleFace::Face { catalog: &catalog, owner: Owner::Installed, face: &large };
+        FontPreviewBanner::new("Font preview: Sarabun", "Sarabun", SAMPLE, face, &mut kept).open(opens.get()).show(ui);
     });
     fixture.host(host()).settle().idle(3);
     assert_eq!(announced(&fixture), 1, "the banner announces the unavailable preview once");
-    // Gone for two frames and back, sooner than its memory is evicted.
-    shown.set(false);
-    fixture.idle(2);
-    shown.set(true);
-    fixture.settle().idle(3);
-    assert_eq!(announced(&fixture), 1, "the banner shown again announces it again, once");
     // Shown over a closed list for two frames, then the list opens again.
     open.set(false);
     fixture.idle(2);
