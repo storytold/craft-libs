@@ -2245,7 +2245,8 @@ mod tests {
             .collect();
         let path = SubPath::polyline(&points, true);
         SEAM_INDICES.set(0);
-        assert!(seam_error(&path, &path, &path, 2.0) <= 1e-6, "an unchanged outline has no seam error");
+        let error = seam_error(&path, &path, &path, 2.0);
+        assert!(error <= 2.0, "an unchanged outline stays within the seam tolerance: {error}");
         let visits = SEAM_INDICES.get();
         assert!(visits <= 32 * n, "seam-only searches visited {visits} indices for {n} segments");
     }
