@@ -22,7 +22,8 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         // A section stop activates on the first primary press whatever `activate` says: the press is its toggle.
         let activates = match props.activate {
             _ if self.source.section_stop(at) => primary && press.clicks == 1,
-            ActivateOn::DoubleClick => press.clicks == 2,
+            // Only the primary button's double click activates: a right or middle double click is not the row's action.
+            ActivateOn::DoubleClick => primary && press.clicks == 2,
             ActivateOn::Click => false,
         };
         let on_release = primary && !self.source.section_stop(at) && matches!(props.activate, ActivateOn::Click);
@@ -148,9 +149,10 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                     // By default a plain press on a selected row of a multiple selection leaves the selection whole, so a drag
                     // carries all of it; the release as a click narrows it to the row. In a single selection that
                     // allows an empty one, the release as a click empties it. A plain press on a row outside the
-                    // selection picks it when it ends as a click, so a drag carries the row and leaves the selection
-                    // as it was. A later click of a multi-click on a held row keeps the selection the earlier click
-                    // left (`keeps_pick`). Opt-in drag policies act at DragStart, leaving these click rules intact.
+                    // selection, or in a single selection without `allow_empty`, picks on release when it ends as a click,
+                    // so a drag carries the row without firing a click-pick on press. A later click of a multi-click on
+                    // a held row keeps the selection the earlier click left (`keeps_pick`). Opt-in drag policies act at
+                    // DragStart, leaving these click rules intact.
                     let holds = match Self::select_mode(comp) {
                         SelectMode::Multi => true,
                         SelectMode::Single => props.allow_empty,
@@ -178,7 +180,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
                         None if again => {}
                         None if hold => self.drags.collapse = Some(key.clone()),
                         None if keep => {}
-                        None if plain && !self.holds(at) => self.drags.pick = Some(key.clone()),
+                        None if plain => self.drags.pick = Some(key.clone()),
                         None if primary => self.click_pick(comp, at, mods.shift, mods.cmd, mods),
                         None => self.pick_by(comp, at, mods.shift, mods.cmd, PickBy::Pointer(mods)),
                     }
@@ -380,9 +382,9 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
             _ => {}
         }
         // A secondary release on a row asks for its menu (9.2 rule 3); the row joins the selection unless it is in it.
-        // Something over the collection, or a part of a row or of the collection that takes the secondary click itself
-        // (its own menu, L-198) and is under the pointer, keeps the request away; a part that picks its item (a thumbnail) is the row's, and the request names
-        // it.
+        // Something over the collection, or a part of a row or of the collection, or a component in a row, that takes
+        // the secondary click itself (its own menu: L-198, `pointer::takes_context_clicks`) and is under the pointer,
+        // keeps the request away; a part that picks its item (a thumbnail) is the row's, and the request names it.
         let released = crate::runtime::pointer::frame_raw(&ctx);
         let hover = crate::primitives::sensing::read_outcome(&ctx, ArenaId::new(cx.core.id)).hover;
         if let Some(start) = released.press.filter(|start| start.button == PointerButton::Secondary) {
@@ -398,7 +400,7 @@ impl<C: Collection> ItemsHooks<'_, '_, C> {
         let menu_at = if cx.core.response.hovered()
             && hover
                 .find(|hit| {
-                    hit.part.is_some()
+                    (hit.part.is_some() || hit.owner != cx.core.id)
                         && hit.sense.contains(Sense::CONTEXT_CLICK)
                         && !hit.sense.contains(Sense::PICKS_ITEM)
                         && !(hit.owner == cx.core.id && hit.part.is_some_and(|part| part.key == SECTION))

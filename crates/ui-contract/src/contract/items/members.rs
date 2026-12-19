@@ -73,6 +73,7 @@ impl<'r, C: Collection> ItemsHooks<'_, 'r, C> {
                 sense: prep.sense,
                 parts: prep.decls.parts(),
                 enabled: *on,
+                canvas_control: false,
             })
             .collect();
         let sensed = sensing::sense_members(ui, ArenaId::new(id), &specs);
@@ -158,6 +159,78 @@ pub(super) fn with_item_hashes<K: Clone + Eq + std::hash::Hash + Send + Sync + '
     })
 }
 
+/// Reads saved heights by known key on an unchanged indexed source. When the key catalogue is
+/// new or the source changes, rediscover any measurements the scroll area kept for other keys.
+pub(super) fn indexed_item_heights<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(
+    ctx: &Context,
+    id: Id,
+    source: &dyn craft_behavior::ItemSource<K>,
+    revision: u64,
+    height: impl Fn(u64) -> Option<f32>,
+) -> Vec<(usize, f32)> {
+    let stored = crate::runtime::memory::sub(id, "item_key_slots");
+    let viewport = crate::runtime::egui::pass::current_viewport(ctx);
+    let pass_nr = crate::runtime::egui::pass::pass_nr(ctx, viewport);
+    crate::runtime::memory::with_shown::<KeySlots<K>, _>(ctx, id, stored, |slots| {
+        slots.count_pass((viewport, pass_nr));
+        let passes = slots.passes;
+        let mut heights = Vec::new();
+        if slots.height_revision != Some(revision) {
+            let mut recovered = std::mem::take(&mut slots.recovered_heights);
+            recovered.clear();
+            for at in 0..source.len() {
+                let key = source.key(at);
+                let hash = key_hash(&key);
+                if let Some((first, seen)) = slots.first.get_mut(&hash)
+                    && *first == key
+                {
+                    *seen = passes;
+                }
+                if let Some(height) = height(slotted(hash, slots.place(hash, &key))) {
+                    heights.push((at, height));
+                    if !slots.assigned(hash, &key) {
+                        recovered.push((hash, key));
+                    }
+                }
+            }
+            slots.height_revision = Some(revision);
+            slots.recovered_heights = recovered;
+            return heights;
+        }
+        for (&hash, (key, seen)) in &mut slots.first {
+            if let Some(at) = source.index_of(key) {
+                *seen = passes;
+                if let Some(height) = height(slotted(hash, 0)) {
+                    heights.push((at, height));
+                }
+            }
+        }
+        for (&hash, keys) in &slots.shared {
+            for (slot, key) in keys.iter().enumerate() {
+                if let Some(at) = source.index_of(key)
+                    && let Some(height) = height(slotted(hash, slot))
+                {
+                    heights.push((at, height));
+                }
+            }
+        }
+        // A scroll area's measurements can outlive the shown key slots. Keep those keys
+        // separate so reading their heights does not assign or keep a collision slot.
+        let mut recovered = std::mem::take(&mut slots.recovered_heights);
+        recovered.retain(|(hash, key)| {
+            let Some(at) = source.index_of(key) else { return false };
+            if slots.assigned(*hash, key) {
+                return false;
+            }
+            let Some(height) = height(slotted(*hash, slots.place(*hash, key))) else { return false };
+            heights.push((at, height));
+            true
+        });
+        slots.recovered_heights = recovered;
+        heights
+    })
+}
+
 /// [`item_hash`] without recording `key`: the place `key` would take among the keys of its hash, read from the
 /// collection's held keys without copying them. A key the collection did not ask for in its recent passes reads the
 /// place it would take if asked for next.
@@ -198,15 +271,21 @@ struct KeySlots<K> {
     passes: u64,
     first: HashMap<u64, (K, u64)>,
     shared: HashMap<u64, Vec<K>>,
+    height_revision: Option<u64>,
+    recovered_heights: Vec<(u64, K)>,
 }
 
 impl<K> Default for KeySlots<K> {
     fn default() -> Self {
-        Self { pass: None, passes: 0, first: HashMap::new(), shared: HashMap::new() }
+        Self { pass: None, passes: 0, first: HashMap::new(), shared: HashMap::new(), height_revision: None, recovered_heights: Vec::new() }
     }
 }
 
 impl<K: Clone + Eq> KeySlots<K> {
+    fn assigned(&self, hash: u64, key: &K) -> bool {
+        self.first.get(&hash).is_some_and(|(first, _)| first == key) || self.shared.get(&hash).is_some_and(|keys| keys.contains(key))
+    }
+
     /// Counts a new pass when `pass` differs from the last one, and forgets the first keys that the last
     /// [`FIRST_KEY_PASSES`] passes did not ask for.
     fn count_pass(&mut self, pass: (ViewportId, u64)) {

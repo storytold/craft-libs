@@ -213,6 +213,17 @@ fn expansion_bounds_stop_small_repeat_bombs() {
         "x".repeat(1024)
     );
     assert!(matches!(read(&ods(&text), &tight), Err(Error::TooLarge(_))));
+    // A cell's formula and style name are copied with every repeat too, so they count as well:
+    // a formula-only cell has no text to charge.
+    for attrs in [
+        format!(r#"table:formula="of:={}""#, "1+".repeat(512)),
+        format!(r#"table:style-name="{}" office:value-type="float" office:value="1""#, "s".repeat(1024)),
+    ] {
+        let rows = format!(
+            r#"<table:table table:name="Data"><table:table-row table:number-rows-repeated="2000"><table:table-cell {attrs}/></table:table-row></table:table>"#
+        );
+        assert!(matches!(read(&ods(&rows), &tight), Err(Error::TooLarge(_))), "{attrs}");
+    }
     fn check_text_limits() {
         let defaults = Options::default();
         assert_eq!(defaults.max_text, 64 << 20);

@@ -8,7 +8,7 @@ use egui::{Context, Id, Pos2, Rect};
 impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     /// The rect of the rows: the content rect below the header row.
     pub(super) fn below_header(&self, area: Rect) -> Rect {
-        Rect::from_min_max(Pos2::new(area.min.x, area.min.y + self.header.height), area.max)
+        Rect::from_min_max(Pos2::new(area.min.x, area.min.y + self.header.height), Pos2::new(area.max.x, area.max.y - self.horizontal_bar))
     }
 
     pub(super) fn rows_rect(&self, cx: &Cx<'_, C>) -> Rect {
@@ -29,9 +29,10 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
         self.row_parts.iter().find(|(hash, ..)| part.index == Some(*hash)).map(|&(_, at, _)| at)
     }
 
-    /// Whether the scroll bar shows over the rows' rect `view`: the rows scroll and run past its height.
+    /// Whether the scroll bar shows over the rows' rect `view`: the rows scroll and run past its height, or the bar
+    /// zooms them.
     pub(super) fn shows_bar(&self, view: Rect) -> bool {
-        self.scrolls && !self.in_view && self.max_offset(view.height()) > self.min_offset(view.height())
+        self.scrolls && !self.in_view && (self.bar_zooms || self.max_offset(view.height()) > self.min_offset(view.height()))
     }
 
     /// The rows' rect `view` less the scroll bar's track while the bar shows.
@@ -80,18 +81,17 @@ impl<'s, 'r, C: Collection> ItemsHooks<'s, 'r, C> {
     }
 
     /// The scroll range of a view `view` high as a scroll span from its start: the extent and the offset's place in it,
-    /// which the scroll bar, the fades and the wheel read.
+    /// which the wheel reads.
     pub(super) fn scroll_extent(&self, view: f32) -> (f64, f64) {
         let least = self.min_offset(view);
         (self.max_offset(view) - least + f64::from(view), self.offset - least)
     }
 
-    /// The content extent and the lead room of `layout`: the room is the first row's height when the props ask for it
-    /// and the rows scroll.
-    pub(super) fn take_extent(&mut self, layout: &C::ItemLayout, lead_room: bool) {
-        let size = layout.content_size();
-        self.content = egui::Vec2::new(size.x as f32, size.y as f32);
-        let first = (lead_room && self.scrolls && !self.in_view && !self.source.is_empty() && layout.shown(0))
+    /// The content extent (the rows of `layout` and the body below them, `content_extent`) and the lead room: the room
+    /// is the first row's height when the props ask for it and the rows scroll.
+    pub(super) fn take_extent(&mut self, comp: &C, ctx: &Context, id: Id, layout: &C::ItemLayout) {
+        self.content = Self::content_extent(comp, ctx, id, layout);
+        let first = (comp.items().lead_room && self.scrolls && !self.in_view && !self.source.is_empty() && layout.shown(0))
             .then(|| layout.rect(0, ScrollPos::default()).height());
         self.lead_room = first.unwrap_or(0.0).max(0.0);
     }

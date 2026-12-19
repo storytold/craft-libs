@@ -231,7 +231,7 @@ impl Component for ToggleButton<'_> {
     }
 
     fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
-        face::measure(cx, &self.spec(cx.resolved.label, true))
+        face::measure(cx, &self.spec(cx.resolved.label, true), cx.style.icon.side)
     }
 
     fn sense(&self) -> Sense {
@@ -270,8 +270,8 @@ impl Component for ToggleButton<'_> {
     }
 
     fn finish(self, cx: Cx<'_, Self>) -> ToggleButtonOutput {
-        let clicks = super::ButtonOutput::of(&cx, cx.activation().is_some()).clicks;
-        ToggleButtonOutput { edit: cx.edit_response(), clicks }
+        let pressed = super::ButtonOutput::of(&cx, cx.activation().is_some());
+        ToggleButtonOutput { edit: cx.edit_response(), clicks: pressed.clicks, mods: pressed.mods }
     }
 }
 
@@ -284,6 +284,8 @@ pub struct ToggleButtonOutput {
     /// Two for a double click, one for a click, key or accessibility activation, and zero otherwise. Each pass
     /// reports only its own input.
     pub clicks: u32,
+    /// The modifiers held at this pass's activation; `Mods::NONE` when the toggle was not activated.
+    pub mods: craft_keymap::Mods,
 }
 
 impl std::ops::Deref for ToggleButtonOutput {
@@ -302,7 +304,7 @@ impl Outcome for ToggleButtonOutput {
     }
 
     fn unshown(response: egui::Response) -> Option<Self> {
-        EditResponse::unshown(response).map(|edit| Self { edit, clicks: 0 })
+        EditResponse::unshown(response).map(|edit| Self { edit, clicks: 0, mods: craft_keymap::Mods::NONE })
     }
 
     fn value_text(&self) -> Option<&str> {
