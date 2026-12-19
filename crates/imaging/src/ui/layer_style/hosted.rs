@@ -39,6 +39,8 @@ pub enum LayerStyleAsk {
     ApplyStyle(String),
     /// New Style… was pressed: the app asks for the name and saves the draft's style.
     NewStyle,
+    /// Copy the shown Pattern Overlay pattern; the host owns the library and refreshes its source after success.
+    NewPattern(String),
     /// Make Default on an effect page: the app stores the kind's parameters as its defaults.
     MakeDefault(EffectKind, StyleParams),
     /// Reset to Default on an effect page: the app writes its stored defaults into the instance.
@@ -65,6 +67,7 @@ impl LayerStyleOutput {
             reset_to_default,
             contour_action,
             edit_contour,
+            new_pattern,
             edit_gradient,
             gradient_action,
             ..
@@ -72,6 +75,7 @@ impl LayerStyleOutput {
         [
             pick_color.map(LayerStyleAsk::PickColor),
             apply_style.map(LayerStyleAsk::ApplyStyle),
+            new_pattern.map(LayerStyleAsk::NewPattern),
             make_default.map(|(kind, params)| LayerStyleAsk::MakeDefault(kind, params)),
             reset_to_default.map(LayerStyleAsk::ResetToDefault),
             contour_action.map(LayerStyleAsk::Contour),
@@ -104,6 +108,9 @@ impl LayerStyleAnswer {
 
 /// Paints the preview swatch beside the footer buttons from the draft.
 type PreviewPaint = dyn Fn(&ContentPainterCx, Rect, &LayerStyleDraft) + Send + Sync;
+
+/// Checks whether the host can copy a pattern key into its library.
+type CanCopyPattern = dyn Fn(&str) -> bool + Send + Sync;
 
 /// The style of the square preview under the dialog buttons.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -203,6 +210,7 @@ pub struct HostedLayerStyle {
     blend_modes: Vec<Entry<String>>,
     blending_options_modes: Option<Vec<Entry<String>>>,
     patterns: Option<PresetSource<'static, String>>,
+    pattern_preset_creation: Option<Arc<CanCopyPattern>>,
     pattern_picker: Option<Arc<PatternPickerFn<'static>>>,
     group_titles: Option<HashMap<EffectKind, Label>>,
     user_contours: Vec<Contour>,
@@ -242,6 +250,7 @@ impl HostedLayerStyle {
             blend_modes: Vec::new(),
             blending_options_modes: None,
             patterns: None,
+            pattern_preset_creation: None,
             pattern_picker: None,
             group_titles: None,
             user_contours: Vec::new(),
@@ -308,6 +317,23 @@ impl HostedLayerStyle {
     pub fn patterns(mut self, patterns: PresetSource<'static, String>) -> Self {
         self.patterns = Some(patterns);
         self
+    }
+
+    /// [`LayerStyleDialog::pattern_preset_creation`]. Absent by default for existing consumers.
+    #[must_use]
+    pub fn pattern_preset_creation(mut self, copyable: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
+        self.pattern_preset_creation = Some(Arc::new(copyable));
+        self
+    }
+
+    /// Refreshes the host's resolver after the library changes, including names and document-local keys.
+    pub fn set_pattern_preset_creation(&mut self, copyable: impl Fn(&str) -> bool + Send + Sync + 'static) {
+        self.pattern_preset_creation = Some(Arc::new(copyable));
+    }
+
+    /// Replaces the owned pattern source without changing the draft's selection. Its inputs keep any swatch textures alive.
+    pub fn set_patterns(&mut self, patterns: PresetSource<'static, String>) {
+        self.patterns = Some(patterns);
     }
 
     /// [`LayerStyleDialog::pattern_picker`].
@@ -474,6 +500,7 @@ impl StackDialog for HostedLayerStyle {
             blend_modes,
             blending_options_modes,
             patterns,
+            pattern_preset_creation,
             pattern_picker,
             group_titles,
             user_contours,
@@ -533,6 +560,9 @@ impl StackDialog for HostedLayerStyle {
                 }
                 if let Some(modes) = blending_options_modes.as_deref() {
                     body = body.blending_options_modes(modes);
+                }
+                if let Some(copyable) = pattern_preset_creation.as_deref() {
+                    body = body.pattern_preset_creation(copyable);
                 }
                 if let Some(patterns) = patterns.as_ref() {
                     body = body.patterns(patterns);

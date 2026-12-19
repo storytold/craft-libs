@@ -1,11 +1,11 @@
 //! The effect page: one field per entry of the effect's [`EffectSpec`], drawn by kind.
 
-use craft_behavior::{EditEvent, EditEvents, GestureId, Mixed, NumberCodec};
+use craft_behavior::{EditEvent, EditEvents, GestureId, IconId, Mixed, NumberCodec};
 use craft_color_ui::gradient::GradientStops;
 use craft_color_ui::ui::gradient::GradientEditor;
 use craft_theme::variant::Tone;
 use craft_theme::{Srgba, TypeRole};
-use craft_ui::buttons::Button;
+use craft_ui::buttons::{Button, IconButton};
 use craft_ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
 use craft_ui::contract::{Bind, EditResponse, Entry, Props as _, Remember as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::display::Text;
@@ -27,8 +27,8 @@ use super::contour::{ContourAction, ContourField, ContourKey, ContourRequest, Co
 use super::gradient::{GradientAction, GradientField, GradientPresetGroup, GradientRequest};
 use super::labels::LayerStyleWords;
 use crate::layer_style::{
-    Contour, EffectField, EffectId, EffectInstance, EffectSpec, FieldKind, FieldUnit, GradientOffsetDrag, LayerStyle, LayerStyleDraft, StyleParams,
-    StyleValue,
+    Contour, EffectField, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, FieldUnit, GradientOffsetDrag, LayerStyle, LayerStyleDraft,
+    StyleParams, StyleValue,
 };
 
 /// The angle field shows whole degrees.
@@ -161,6 +161,7 @@ pub(super) struct PageInput<'a> {
     pub style: &'a LayerStyle,
     pub blend_modes: &'a [Entry<String>],
     pub patterns: &'a PresetSource<'a, String>,
+    pub pattern_preset_creation: Option<&'a (dyn Fn(&str) -> bool + Send + Sync)>,
     pub pattern_picker: Option<&'a PatternPickerFn<'a>>,
     /// The title of the page's group in place of the effect's name.
     pub group_title: Option<&'a Label>,
@@ -196,6 +197,8 @@ pub(super) struct PageOutput {
     /// A value the page shows from a default the instance lacks (a Pattern page with an empty value shows the first
     /// pattern): the parameter's key and the value. It is not an edit.
     pub fill_default: Option<(String, StyleValue)>,
+    /// A real copy-button activation, keyed by the shown pattern; not a style edit.
+    pub new_pattern: Option<String>,
     /// A clamped numeric input and the editing stop to restore after the alert.
     pub range_alert: Option<(RangeAlert, egui::Id)>,
 }
@@ -610,13 +613,36 @@ fn field_row(ui: &mut Ui, input: &PageInput<'_>, field: &EffectField, shown: &St
             let picker = Field::new(label.clone())
                 .id_salt(key)
                 .show(ui, |ui, _| {
-                    let picker = PresetPicker::new(label.clone(), Bind::given(current.clone()), input.patterns, Bind::kept());
-                    match input.pattern_picker {
-                        Some(adjust) => adjust(picker).show(ui).edit,
-                        None => picker.show(ui).edit,
+                    let make_picker = || {
+                        let picker = PresetPicker::new(label.clone(), Bind::given(current.clone()), input.patterns, Bind::kept());
+                        match input.pattern_picker {
+                            Some(adjust) => adjust(picker),
+                            None => picker,
+                        }
+                    };
+                    if let Some(copyable) = input.pattern_preset_creation.filter(|_| input.instance.kind == EffectKind::PatternOverlay) {
+                        Row::new()
+                            .show(ui, |ui, _| {
+                                let edit = make_picker().show(ui).edit;
+                                let source = current.as_ref().filter(|key| !key.is_empty() && copyable(key));
+                                let copy = IconButton::new(IconId::new("plus"))
+                                    .label(input.words.new_pattern_preset.clone())
+                                    .tooltip(input.words.new_pattern_preset.clone())
+                                    .id_salt("newPatternPreset")
+                                    .enabled(source.is_some())
+                                    .show(ui);
+                                if clicked(&copy) {
+                                    out.new_pattern = source.cloned();
+                                }
+                                edit
+                            })
+                            .inner
+                    } else {
+                        Some(make_picker().show(ui).edit)
                     }
                 })
-                .inner;
+                .inner
+                .flatten();
             if let Some(edit) = picker {
                 if edit.events.is_empty() && stored.is_none() && first.is_some() {
                     out.fill_default = current.map(|text| (key.to_owned(), StyleValue::Text(text)));
