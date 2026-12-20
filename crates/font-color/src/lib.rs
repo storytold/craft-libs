@@ -174,7 +174,7 @@ fn line(gradient: &Gradient, entries: u16) -> Result<ColorLine, String> {
     }
     // Stable ordering preserves the two sides of a hard stop.
     stops.sort_by_key(|stop| stop.offset);
-    if gradient.extend != Extend::Pad && stops.first().unwrap().offset == stops.last().unwrap().offset {
+    if gradient.extend != Extend::Pad && stops.first().zip(stops.last()).is_some_and(|(first, last)| first.offset == last.offset) {
         return Err("A repeating gradient must span distinct stop positions.".into());
     }
     let stops = stops
@@ -256,7 +256,7 @@ fn layer_group(mut paints: Vec<Paint>, list: &mut Vec<Paint>) -> Result<Paint, S
         paints = groups;
     }
     if paints.len() == 1 {
-        return Ok(paints.pop().unwrap());
+        return paints.pop().ok_or_else(|| "Missing color paint layer.".into());
     }
     let first = u32::try_from(list.len()).map_err(|_| "Too many color paint layers.")?;
     let count = paints.len() as u8;
