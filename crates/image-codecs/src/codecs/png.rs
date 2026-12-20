@@ -1443,6 +1443,8 @@ fn start<W: Write>(
     }
     // The resolution is written whenever it is known, with or without the other metadata.
     if let Some((x, y)) = meta.dpi
+        && x.is_finite()
+        && y.is_finite()
         && x > 0.0
         && y > 0.0
     {

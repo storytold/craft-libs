@@ -743,3 +743,13 @@ fn png_tiny_dpi_on_one_axis_keeps_the_other_axis() {
     assert!(x > 0.0 && x < 1.0, "{x}");
     assert!((y - 300.0).abs() < 1.0, "{y}");
 }
+
+/// A non-finite DPI writes no density at all, as the indexed path does.
+#[test]
+fn png_infinite_dpi_writes_no_density() {
+    let mut img = tagged(ChannelLayout::Rgb, SampleType::U8);
+    img.meta.dpi = Some((f32::INFINITY, 300.0));
+    let off = EncodeOptions { embed_metadata: false, ..Default::default() };
+    let bytes = encode(&img, Format::Png, &off).unwrap();
+    assert!(!bytes.windows(4).any(|w| w == b"pHYs"));
+}
