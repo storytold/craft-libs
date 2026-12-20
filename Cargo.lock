@@ -2952,6 +2952,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-font-cff2"
+version = "0.1.0"
+dependencies = [
+ "ttf-parser",
+ "write-fonts 0.55.0",
+]
+
+[[package]]
 name = "craft-font-features"
 version = "0.1.0"
 

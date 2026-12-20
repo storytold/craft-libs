@@ -14,8 +14,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use write_fonts::tables::hvar::Hvar;
 use write_fonts::tables::variations::{
     DeltaSetIndexMap, ItemVariationData, ItemVariationStore, RegionAxisCoordinates, VariationRegion,
-    VariationRegionList, VariationStoreBuilder,
+    VariationRegionList,
 };
+use write_fonts::tables::variations::ivs_builder::VariationStoreBuilder;
 use write_fonts::types::F2Dot14;
 
 const MAX_CHARSTRING_BYTES: usize = 65_535;
@@ -59,6 +60,7 @@ pub struct GlyphVariation {
     pub outline_deltas: Vec<CubicCommand>,
     pub advance_delta: i16,
     pub left_bearing_delta: i16,
+    pub right_bearing_delta: i16,
 }
 
 /// Default outline and variation data for one glyph ID, including empty space glyphs.
@@ -93,12 +95,14 @@ pub fn encode(
     let mut bytes = 0usize;
     let mut metrics = VariationStoreBuilder::new(axis_count);
     let mut advances = Vec::with_capacity(glyphs.len());
-    let mut bearings = Vec::with_capacity(glyphs.len());
+    let mut left_bearings = Vec::with_capacity(glyphs.len());
+    let mut right_bearings = Vec::with_capacity(glyphs.len());
     for glyph in glyphs {
         let mut seen = BTreeSet::new();
         let mut outline_variations = Vec::new();
         let mut advance = Vec::new();
-        let mut bearing = Vec::new();
+        let mut left_bearing = Vec::new();
+        let mut right_bearing = Vec::new();
         for variation in &glyph.variations {
             let region = regions.get(usize::from(variation.region)).ok_or("Unknown CFF2 variation region.")?;
             if !seen.insert(variation.region) {
@@ -114,7 +118,10 @@ pub fn encode(
                 advance.push((region.clone(), variation.advance_delta));
             }
             if variation.left_bearing_delta != 0 {
-                bearing.push((region.clone(), variation.left_bearing_delta));
+                left_bearing.push((region.clone(), variation.left_bearing_delta));
+            }
+            if variation.right_bearing_delta != 0 {
+                right_bearing.push((region.clone(), variation.right_bearing_delta));
             }
         }
         outline_variations.sort_by_key(|variation| variation.region);
@@ -129,7 +136,7 @@ pub fn encode(
                 index
             } else {
                 let index = u16::try_from(data.len()).map_err(|_| "Too many CFF2 variation subsets.")?;
-                if index as usize >= usize::from(i16::MAX) {
+                if index > i16::MAX as u16 {
                     return Err("Too many CFF2 variation subsets.".into());
                 }
                 data.push(Some(ItemVariationData::new(0, 0, keys.clone(), Vec::new())));
@@ -141,7 +148,8 @@ pub fn encode(
         bytes = bytes.checked_add(program.len()).filter(|&total| total <= byte_limit).ok_or("CFF2 exceeds the font byte limit.")?;
         programs.push(program);
         advances.push(metrics.add_deltas(advance));
-        bearings.push(metrics.add_deltas(bearing));
+        left_bearings.push(metrics.add_deltas(left_bearing));
+        right_bearings.push(metrics.add_deltas(right_bearing));
     }
     let store = if data.is_empty() {
         Vec::new()
@@ -161,7 +169,7 @@ pub fn encode(
             .map(|&index| remap.get(index).map(u32::from).ok_or_else(|| "Missing HVAR metric delta".into()))
             .collect::<Result<DeltaSetIndexMap, String>>()
     };
-    let hvar = Hvar::new(store, Some(mapping(&advances)?), Some(mapping(&bearings)?), None);
+    let hvar = Hvar::new(store, Some(mapping(&advances)?), Some(mapping(&left_bearings)?), Some(mapping(&right_bearings)?));
     let hvar = write_fonts::dump_table(&hvar).map_err(|error| error.to_string())?;
     if cff2.len().checked_add(hvar.len()).is_none_or(|size| size > byte_limit) {
         return Err("CFF2 and HVAR exceed the font byte limit.".into());

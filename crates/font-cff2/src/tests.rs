@@ -42,6 +42,7 @@ fn glyph() -> Glyph {
             ],
             advance_delta: 100,
             left_bearing_delta: 20,
+            right_bearing_delta: 20,
         }],
     }
 }
@@ -116,7 +117,13 @@ fn glyph_specific_regions_and_empty_metric_only_glyphs() -> Result<(), String> {
     second.variations[0].region = 1;
     let space = Glyph {
         outline: Vec::new(),
-        variations: vec![GlyphVariation { region: 1, outline_deltas: Vec::new(), advance_delta: 50, left_bearing_delta: 0 }],
+        variations: vec![GlyphVariation {
+            region: 1,
+            outline_deltas: Vec::new(),
+            advance_delta: 50,
+            left_bearing_delta: 0,
+            right_bearing_delta: 50,
+        }],
     };
     let bytes = font(encode(1, &regions, &[Glyph::default(), first, second, space], 1_000_000)?, 4);
     let mut face = Face::parse(&bytes, 0).map_err(|error| error.to_string())?;
