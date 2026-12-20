@@ -316,24 +316,54 @@ impl PartialEq for ImageRepr {
 
 impl Eq for ImageRepr {}
 
+/// The rendering intent of an image: how a colour-managed reader maps its colours into the
+/// output colour space. Written as the image dictionary's `/Intent`.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+#[allow(missing_docs)]
+pub enum RenderingIntent {
+    Perceptual,
+    RelativeColorimetric,
+    Saturation,
+    AbsoluteColorimetric,
+}
+
+impl RenderingIntent {
+    fn to_pdf(self) -> pdf_writer::types::RenderingIntent {
+        match self {
+            RenderingIntent::Perceptual => pdf_writer::types::RenderingIntent::Perceptual,
+            RenderingIntent::RelativeColorimetric => {
+                pdf_writer::types::RenderingIntent::RelativeColorimetric
+            }
+            RenderingIntent::Saturation => pdf_writer::types::RenderingIntent::Saturation,
+            RenderingIntent::AbsoluteColorimetric => {
+                pdf_writer::types::RenderingIntent::AbsoluteColorimetric
+            }
+        }
+    }
+}
+
 /// A bitmap image.
 ///
 /// This type is cheap to hash and clone, but expensive to create.
 #[derive(Debug, Hash, Eq, PartialEq, Clone)]
-pub struct Image(Arc<ImageRepr>);
+pub struct Image(Arc<ImageRepr>, Option<RenderingIntent>);
 
 impl Image {
+    fn from_repr(repr: ImageRepr) -> Self {
+        Self(Arc::new(repr), None)
+    }
+
     /// Create a new bitmap image from a `.png` file.
     pub fn from_png(data: Data, interpolate: bool) -> Result<Image, String> {
         let hash = data.as_ref().sip_hash();
         let metadata = png_metadata(data.as_ref())?;
 
-        Ok(Self(Arc::new(ImageRepr {
+        Ok(Self::from_repr(ImageRepr {
             inner: Deferred::new(move || decode_png(data.as_ref())),
             metadata,
             sip: hash,
             interpolate,
-        })))
+        }))
     }
 
     /// Create a new bitmap image from a `.jpg` file.
@@ -341,12 +371,12 @@ impl Image {
         let hash = data.as_ref().sip_hash();
         let metadata = jpeg_metadata(data.as_ref())?;
 
-        Ok(Self(Arc::new(ImageRepr {
+        Ok(Self::from_repr(ImageRepr {
             inner: Deferred::new(move || decode_jpeg(data)),
             metadata,
             sip: hash,
             interpolate,
-        })))
+        }))
     }
 
     /// Create a new bitmap image from a `.jpg` file with custom ICC profile.
@@ -362,12 +392,12 @@ impl Image {
             icc_profile.and_then(|d| get_icc_profile_type(d.as_ref(), metadata.color_space));
         metadata.icc = icc_profile;
 
-        Ok(Self(Arc::new(ImageRepr {
+        Ok(Self::from_repr(ImageRepr {
             inner: Deferred::new(move || decode_jpeg(data)),
             metadata,
             sip: hash,
             interpolate,
-        })))
+        }))
     }
 
     /// Create a new bitmap image from a `.gif` file.
@@ -375,12 +405,12 @@ impl Image {
         let hash = data.as_ref().sip_hash();
         let metadata = gif_metadata(data.as_ref())?;
 
-        Ok(Self(Arc::new(ImageRepr {
+        Ok(Self::from_repr(ImageRepr {
             inner: Deferred::new(move || decode_gif(data)),
             metadata,
             sip: hash,
             interpolate,
-        })))
+        }))
     }
 
     /// Create a new bitmap image from a `.webp` file.
@@ -390,12 +420,12 @@ impl Image {
         let hash = data.as_ref().sip_hash();
         let metadata = webp_metadata(data.as_ref())?;
 
-        Ok(Self(Arc::new(ImageRepr {
+        Ok(Self::from_repr(ImageRepr {
             inner: Deferred::new(move || decode_webp(data)),
             metadata,
             sip: hash,
             interpolate,
-        })))
+        }))
     }
 
     /// Create a new image from a custom image.
@@ -444,7 +474,7 @@ impl Image {
         }
 
         let components = metadata.num_components();
-        Ok(Self(Arc::new(ImageRepr {
+        Ok(Self::from_repr(ImageRepr {
             inner: Deferred::new(move || {
                 let color_channel = image.color_channel();
 
@@ -464,7 +494,7 @@ impl Image {
             metadata,
             sip: hash,
             interpolate,
-        })))
+        }))
     }
 
     /// Create a new RGB image from raw RGBA pixels.
@@ -479,7 +509,7 @@ impl Image {
             device_n: None,
         };
 
-        Self(Arc::new(ImageRepr {
+        Self::from_repr(ImageRepr {
             inner: Deferred::new(move || {
                 let (color_channel, alpha_channel, bits_per_component) =
                     handle_u8_image(&data, ColorSpace::RGBA, width)?;
@@ -493,7 +523,18 @@ impl Image {
             metadata,
             sip: hash,
             interpolate: false,
-        }))
+        })
+    }
+
+    /// Return the image with `intent` as its rendering intent. An image without one has no
+    /// `/Intent` and is rendered with the intent of the graphics state it is drawn in.
+    pub fn with_rendering_intent(self, intent: RenderingIntent) -> Self {
+        Self(self.0, Some(intent))
+    }
+
+    /// Return the rendering intent given with [`Image::with_rendering_intent`], if any.
+    pub fn rendering_intent(&self) -> Option<RenderingIntent> {
+        self.1
     }
 
     /// Return the size of the image.
@@ -645,6 +686,10 @@ impl Image {
 
             if self.0.interpolate {
                 image_x_object.interpolate(true);
+            }
+
+            if let Some(intent) = self.1 {
+                image_x_object.intent(intent.to_pdf());
             }
 
             // Photoshop CMYK images need to be inverted, see

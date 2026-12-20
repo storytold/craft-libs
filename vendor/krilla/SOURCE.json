@@ -77,12 +77,12 @@
     {
       "path": "src/configure/PDF_A1.md",
       "upstream_sha256": "e6ea127125ec0984f3fcd57f9886fc960aa90c9f751dd59cd61fe9cbc2cdb903",
-      "sha256": "ce55787bf6f984552492f771d2dc500cb730038f9ba19355bb466c680384b54b"
+      "sha256": "60001c96a0d78aa74e61c1ba3ee2ac7d800f7790771a20d76c39eb4b23993d92"
     },
     {
       "path": "src/configure/PDF_A2.md",
       "upstream_sha256": "47c87d3b29aff6e87703ba6f6021a2cfa88b4faf7f2c35101719b8b9f1bb9705",
-      "sha256": "90799a209489944266918690a59c7053f8b14c880e9caf23069ed601c539855f"
+      "sha256": "0a5d1be5cb2d1dd3a1fbb0ca164c792aa9223ea31335c3b3ac85fb9200487142"
     },
     {
       "path": "src/configure/PDF_A3.md",
@@ -177,7 +177,7 @@
     {
       "path": "src/graphics/image.rs",
       "upstream_sha256": "61324d6426ac79aa5322d0d33a95532934cd1e41797a9dad6302210a2b799d5d",
-      "sha256": "e0ebcf400814ddda62d0f7ced0fa03437bf499aeaaf352605a2c3899a87ca026"
+      "sha256": "9fffbea71a9b81b2a593d8320c980498cd042eafa7e0c0b7e7657aa54366fab8"
     },
     {
       "path": "src/graphics/mask.rs",
