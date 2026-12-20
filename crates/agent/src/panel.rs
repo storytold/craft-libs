@@ -598,8 +598,10 @@ impl AgentPanelState {
     /// window themselves (they post work to the UI thread and wait for its answer): it answers the
     /// bridge from a thread of its own with [`Bridge::serve_wait`], as [`serve`](Self::serve) on the UI
     /// thread would wait for itself. Once it is taken, `serve` answers no calls; each new agent thread
-    /// (the first request, a new one after the last ended) brings a new bridge to take. The serving
-    /// thread's `serve_wait` answers `None` once the agent thread it served is gone.
+    /// (the first request, a new one after the last ended) brings a new bridge to take. After the
+    /// agent thread it served is gone, the serving thread's `serve_wait` answers `None` once the MCP
+    /// connections of its last turn have closed too: at once when the program closed them, else when
+    /// they time out idle (up to 15 minutes). Until then it answers `Some(0)` at each timeout.
     pub fn take_bridge(&mut self) -> Option<Bridge> {
         self.bridge.take()
     }
