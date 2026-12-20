@@ -130,6 +130,12 @@ impl FaceInfo {
     pub fn is_hidden(&self) -> bool {
         self.hidden
     }
+
+    /// A number that changes when the face's file is saved again (its size or modification time), as the catalog
+    /// last read the file; `None` for a face added as bytes or one whose file the catalog has no record of.
+    pub fn file_revision(&self) -> Option<u64> {
+        self.indexed_stamp.observed()
+    }
 }
 
 /// The file version recorded by the catalog. `FaceInfo` equality compares the face's metadata.

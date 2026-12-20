@@ -107,6 +107,17 @@ impl ComposingSelection {
     }
 }
 
+/// A press that can select by a drag (`AdapterIn::drag_select`), from its first pass until it ends.
+#[derive(Clone, Default)]
+struct SelectingDrag {
+    /// The character the press went down at, kept while a long line scrolls under the drag.
+    anchor: Option<usize>,
+    /// Where the pointer last selected to, and the selection, `(caret, anchor)`, it left.
+    reached: Option<(Pos2, (usize, usize))>,
+    /// The line as last pass painted it, and its place from the part's rect.
+    line: Option<(Arc<egui::Galley>, egui::Vec2)>,
+}
+
 /// What the adapter keeps per text part between passes.
 #[derive(Clone, Default)]
 pub(crate) struct TextState {
@@ -156,6 +167,8 @@ pub(crate) struct TextState {
     /// Focus arrived on a `select_on_focus` part with a pointer press that is still down: the press keeps the caret or
     /// range the pointer makes, and its release as a plain click selects the whole text, as an address bar does.
     pub select_on_click: bool,
+    /// The running `AdapterIn::drag_select`, if any.
+    drag: Option<SelectingDrag>,
     /// The selection, `(caret, anchor)`, the text part had when its edit menu, or a menu bar or menu the keyboard goes
     /// back to it from, took the focus (`AdapterIn::keeps_selection`): egui collapses the selection of a widget without
     /// focus, and the menu's command acts on it once the focus is back, which reaches the widget the pass after the
@@ -250,6 +263,7 @@ pub(crate) struct AdapterIn<'a> {
     pub shown: &'a str,
     pub options: &'a TextOptions,
     pub arrow_only_step_separator: bool,
+    pub escape_leaves: bool,
     pub filter_draft: &'a dyn Fn(&str) -> String,
     /// Whether a typed key reaches the text (`Codec::takes_key`), for `TextOptions::refuse_keys`.
     pub takes_key: &'a dyn Fn(char) -> bool,
@@ -274,6 +288,9 @@ pub(crate) struct AdapterIn<'a> {
     /// Where a click that brought the focus in this pass was, for a part that puts its caret there
     /// (`TextOptions::pointer_caret_on_focus`) while the press itself went to the component.
     pub caret_at: Option<Pos2>,
+    /// Where a press that can select text by a drag went down, and where the pointer is once it drags, while the press
+    /// belongs to the component: the press brought the focus, so the widget did not see it.
+    pub drag_select: Option<(Pos2, Option<Pos2>)>,
     /// A press went down on one of the component's step parts (`TextOptions::step_parts`) this pass.
     pub step_press: bool,
     pub ink: egui::Color32,
@@ -890,6 +907,44 @@ fn place_clicked_caret(ctx: &Context, widget: Id, input: &AdapterIn<'_>, shown: 
     }
 }
 
+/// Selects by `input.drag_select` before this pass's edits and keys apply, on the line last pass painted over `text`: text
+/// typed in the frame of the drag's last move then replaces what the pointer passed. Returns `false` with no such line.
+fn drag_before_edits(ctx: &Context, widget: Id, state: &mut TextState, input: &AdapterIn<'_>, text: &str) -> bool {
+    if input.drag_select.is_none() {
+        state.drag = None;
+    }
+    let line = state.drag.as_mut().and_then(|drag| drag.line.take());
+    let Some((galley, offset)) = line.filter(|(galley, _)| input.focused && state.preedit.is_none() && galley.text() == text) else {
+        return false;
+    };
+    select_dragged(ctx, widget, state, input, &galley, input.rect.min + offset);
+    true
+}
+
+/// Puts the caret at the character `input.drag_select` went down at, then selects from it to the one under the pointer, on
+/// the line `galley` at `galley_pos`. Once the selection changed otherwise (typing replaced it, a key moved it), it stays
+/// until the pointer moves on.
+fn select_dragged(ctx: &Context, widget: Id, state: &mut TextState, input: &AdapterIn<'_>, galley: &egui::Galley, galley_pos: Pos2) {
+    let Some((from, to)) = input.drag_select else { return };
+    let drag = state.drag.get_or_insert_default();
+    let now = selection(ctx, widget);
+    let moved_on = drag.reached.is_none_or(|(at, left)| to != Some(at) || now == Some(left));
+    if (to.is_none() && drag.anchor.is_some()) || !moved_on {
+        return;
+    }
+    let char_at = |at: Pos2| galley.cursor_from_pos(at - galley_pos).index.0;
+    let rect = input.rect;
+    let anchor = *drag.anchor.get_or_insert_with(|| char_at(from.clamp(rect.min, rect.max)));
+    // Past the field's left or right edge the drag reaches the characters that do not show.
+    let caret = to.map_or(anchor, |to| char_at(Pos2::new(to.x, to.y.clamp(rect.top(), rect.bottom()))));
+    drag.reached = to.map(|to| (to, (caret, anchor)));
+    if now != Some((caret, anchor)) {
+        select(ctx, widget, anchor, caret);
+        // The line may scroll to the new caret, under a pointer that rests.
+        crate::runtime::egui::repaint::request(ctx);
+    }
+}
+
 fn restore_held_selection(state: &mut TextState, input: &AdapterIn<'_>, widget: egui::Id) {
     let ctx = input.ctx;
     if input.keeps_selection {
@@ -918,7 +973,10 @@ fn handle_escape(state: &mut TextState, input: &mut AdapterIn<'_>, base: &str, w
     let clear = input.options.escape == EscapeRule::Clear;
     let keep = input.options.escape == EscapeRule::Keep;
     let keep_on_escape = input.options.keep_on_escape && !clear && input.enabled && !input.read_only;
+    // A dialog whose fields Escape leaves first (`FocusPolicy::escape_leaves_fields`) leaves its fields' Escape to them.
+    let dialog_leaves = focused_before && crate::runtime::focus::escape_leaves_dialog_fields(ctx);
     let closes_dialog = focused_before
+        && !dialog_leaves
         && !keep_on_escape
         && state.preedit.is_none()
         && !clear
@@ -932,9 +990,16 @@ fn handle_escape(state: &mut TextState, input: &mut AdapterIn<'_>, base: &str, w
     }
     let draft_takes = state.draft.is_some() && !dialog_escape && !(focused_before && keys::focus_in_modal_dialog(ctx));
     // With `RootEnv::escape_leaves_fields` a field takes Escape with nothing to revert too, and gives up the focus;
-    // A dialog reached by Escape keeps the field's focus, whether modal or modeless.
-    let in_closing_dialog = focused_before && crate::runtime::focus::escape_reaches_dialog(ctx);
-    let leaves = !clear && !in_closing_dialog && (keep || input.options.enter_leaves || crate::runtime::env::Env::of(input.ui).escape_leaves_fields);
+    // A dialog reached by Escape keeps the field's focus, whether modal or modeless. A dialog that opts in
+    // (`FocusPolicy::escape_leaves_fields`) has its fields leave on Escape whatever the root says.
+    let in_closing_dialog = focused_before && !dialog_leaves && crate::runtime::focus::escape_reaches_dialog(ctx);
+    let leaves = !clear
+        && !in_closing_dialog
+        && (dialog_leaves
+            || keep
+            || input.options.enter_leaves
+            || (input.escape_leaves && input.enabled && !input.read_only && state.preedit.is_none())
+            || crate::runtime::env::Env::of(input.ui).escape_leaves_fields);
     // A part that restores its value on Escape takes Escape with nothing typed too (after steps), and leaves.
     let restores = input.options.restore_on_escape && !clear && !keep && !keep_on_escape && !in_closing_dialog && input.enabled && !input.read_only;
     state.escape_restores = restores;
@@ -942,6 +1007,23 @@ fn handle_escape(state: &mut TextState, input: &mut AdapterIn<'_>, base: &str, w
     let takes_escape =
         keep_on_escape || if clear { !base.is_empty() || state.preedit.is_some() } else { draft_takes || state.preedit.is_some() || leaves };
     let list_first = input.list_open && !clear;
+    // An opted-in field (`text_escape_leaves`) leaves the Escape to its open list, which closes on it, and gives up the
+    // focus on the same press, dropping its typing (committing it under `EscapeRule::Keep`).
+    if list_first
+        && input.escape_leaves
+        && input.enabled
+        && !input.read_only
+        && !in_closing_dialog
+        && focused_before
+        && !state.completions.open
+        && state.preedit.is_none()
+        && input.intents.untaken(&Intent::Cancel)
+    {
+        if state.draft.is_some() {
+            state.end = Some(if keep { End::Blur } else { End::Escape });
+        }
+        crate::runtime::focus::apply(ctx, vec![crate::runtime::focus::Act::Surrender(widget)]);
+    }
     if focused_before && takes_escape && !state.completions.open && !list_first && input.intents.take(Intent::Cancel) {
         // Escape over a composition alone ends the composition and leaves the text.
         if state.draft.is_some() || state.preedit.is_none() {
@@ -973,6 +1055,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         state.seed_history = false;
         text_edit::seed_history(ctx, widget, &base);
     }
+    let dragged = drag_before_edits(ctx, widget, state, &input, &base);
     let mut line_break = None;
     let mut edited = apply(&mut input, state, &mut base, widget, &mut line_break);
     if let Some((range, insert)) = state.completions.take(&base) {
@@ -1052,9 +1135,8 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         super::text::line_baseline(ctx, &text_env, input.options.role, input.rect.center().y)
     });
     let before_widget = display.clone();
-    // A part with nothing going on is drawn without running egui's widget: no focus this pass or the last, no draft,
-    // composition, edit or selection set this pass, no press on it, and no AccessKit nodes to build.
-    let idle = !focused_before
+    // A single line no one was editing: no focus last pass, no draft, composition, edit or selection set this pass.
+    let quiet = !multiline
         && !state.focused
         && !input.held
         && !input.keeps_selection
@@ -1062,10 +1144,22 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         && state.preedit.is_none()
         && state.end.is_none()
         && !edited
-        && !input.selected
-        && input.press.is_none()
-        && !multiline
-        && !crate::runtime::egui::access::builds_nodes(ctx);
+        && !input.selected;
+    // A part with nothing going on is drawn without running egui's widget: quiet, no focus this pass, no press on it,
+    // and no AccessKit nodes to build.
+    let idle = quiet && !focused_before && input.press.is_none() && !crate::runtime::egui::access::builds_nodes(ctx);
+    // A quiet line is cut where its options say; editing shows the whole text. Unlike `idle`, this holds while
+    // AccessKit builds nodes, so a screen reader's user sees the same line as everyone else.
+    // PLAN: the pass of a press on the text keeps the cut, though the review's gate leaves it out: the whole line,
+    // not yet scrolled, would put the caret under the pointer near its start. The widget maps the caret it places on
+    // the cut line to the same character of the whole text.
+    let pressed_on_text = input.press.is_some_and(|at| input.rect.contains(at));
+    let cut = (quiet && (!focused_before || pressed_on_text)).then_some(input.options.elide).filter(|wrap| super::text::cuts_line(*wrap));
+    let cut_line = cut.map(|wrap| {
+        move |job: &egui::text::LayoutJob, width: f32, rtl: bool, lay: &dyn Fn(egui::text::LayoutJob) -> Arc<egui::Galley>| {
+            super::text::cut_line_job(job, wrap, width, rtl, lay)
+        }
+    });
     let edit = text_edit::Edit {
         id: widget,
         rect: input.rect,
@@ -1099,6 +1193,7 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
         scroll,
         line_break: self::line_break(input.options.submit_key),
         colors: input.options.color_ranges.as_deref(),
+        cut: cut_line.as_ref().map(|cut| cut as text_edit::LineCut<'_>),
         idle,
     };
     // A secondary press inside the selection keeps the selection for the edit menu it opens, as native fields do.
@@ -1116,7 +1211,15 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     record_access_edits(ctx, input.id, state, &before_widget, &display, &shown.edits);
     crate::runtime::pointer::record_text_widget(ctx, widget, input.id);
     keep_focus_and_place_caret(ctx, widget, &input, &shown, focused_before && state.preedit.is_none());
-    place_clicked_caret(ctx, widget, &input, &shown);
+    if !dragged {
+        place_clicked_caret(ctx, widget, &input, &shown);
+        if shown.focused && state.preedit.is_none() {
+            select_dragged(ctx, widget, state, &input, &shown.galley, shown.galley_pos);
+        }
+    }
+    if input.drag_select.is_some() {
+        state.drag.get_or_insert_default().line = Some((shown.galley.clone(), shown.galley_pos - input.rect.min));
+    }
     restore_kept_selection(ctx, widget, kept);
     // A single line keeps its caret in view through egui's own line offset; a multi-line part scrolls its text itself.
     // The caret is revealed only when it moved (against last pass's, `state.caret`), so a wheel that scrolled it out of
@@ -1217,7 +1320,9 @@ pub(crate) fn run(state: &mut TextState, mut input: AdapterIn<'_>) -> AdapterOut
     }
     state.focused = shown.focused || input.held;
     let full = display;
-    let layout = TextLayout::new(shown.galley, false, full);
+    // A cut line keeps the whole text as the layout's full text, which the field's access value reads.
+    let layout = TextLayout::new(shown.galley, shown.elided, full);
+    super::text::note_painted(ctx, input.ui.layer_id(), &layout);
     let baseline = (!layout.full().is_empty()).then_some(shown.galley_pos.y + layout.first_baseline);
     AdapterOut { layout, selection, focused: shown.focused, tab, clicked: shown.clicked, baseline, line_break, origin: shown.galley_pos }
 }
@@ -1293,6 +1398,7 @@ pub(crate) fn show_selectable(ui: &mut Ui, text: Selectable<'_>) -> Option<crate
             scroll: 0.0,
             line_break: line_break(SubmitKey::default()),
             colors: None,
+            cut: None,
             idle: false,
         },
     );

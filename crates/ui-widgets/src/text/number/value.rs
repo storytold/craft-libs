@@ -204,9 +204,12 @@ pub struct NumberOutput<V: NumberValue = Option<f64>> {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct RangeAlert {
-    /// The number typed.
+    /// The number typed. In [`NumberOutput::invalid_entry`] for an entry with the other decimal mark it is the number in
+    /// front of the mark, before the range held it; for text that is no number it is the number the field holds, as
+    /// `kept` is. NaN where the field holds none (blank or mixed).
     pub typed: f64,
-    /// The value kept.
+    /// The value kept. In [`NumberOutput::invalid_entry`] for text that is no number it is the number the field holds,
+    /// NaN where it holds none (blank or mixed).
     pub kept: f64,
     /// The range the field holds values to.
     pub range: RangeInclusive<f64>,

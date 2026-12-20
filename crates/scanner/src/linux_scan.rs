@@ -221,24 +221,32 @@ impl SaneScanner {
             args.push(format!("{flag}={}", settings.dpi));
         }
         let mut integer_alternatives = Vec::new();
-        // Each set size: its flag, where its operand is in `args`, the millimetres the paper needs, and the most the
-        // driver allows.
+        // Each size read back: its flag, where its operand is in `args` (none for one the device sets itself), the size
+        // the paper needs, and the most the driver allows.
         let mut sizes = Vec::new();
         if let Some([x, y]) = m.area {
             let (w, h) = settings.paper.dimensions(m.profile.max);
             let mm = |n: u32, range: (f64, f64)| (f64::from(n) * 25.4 / 300.).clamp(range.0, range.1);
             for (flag, size, range) in [("-x", w, x), ("-y", h, y)] {
-                if range.0 != range.1 {
+                if range.0 == range.1 {
+                    // A size the device sets itself is never set, but it may have changed since it was listed: its
+                    // readback must still cover the paper.
+                    let needed = match m.pixels_per_inch {
+                        Some(scale) => (f64::from(size) * f64::from(scale) / 300.).floor(),
+                        None => f64::from(size) * 25.4 / 300.,
+                    };
+                    sizes.push((flag, None, needed, f64::INFINITY));
+                } else {
                     if let Some(scale) = m.pixels_per_inch {
                         let pixels = (f64::from(size) * f64::from(scale) / 300.).ceil().clamp(range.0, range.1);
                         args.extend([flag.into(), pixels.to_string()]);
-                        sizes.push((flag, args.len() - 1, pixels, range.1));
+                        sizes.push((flag, Some(args.len() - 1), pixels, range.1));
                         continue;
                     }
                     let value = mm(size, range);
                     let operand = millimetres(value);
                     args.extend([flag.into(), operand.clone()]);
-                    sizes.push((flag, args.len() - 1, value, range.1));
+                    sizes.push((flag, Some(args.len() - 1), value, range.1));
                     if operand.contains('.') && range.0.ceil() <= range.1.floor() {
                         integer_alternatives.push((args.len() - 1, value.round().clamp(range.0.ceil(), range.1.floor()).to_string()));
                     }
@@ -288,6 +296,14 @@ impl SaneScanner {
                         )));
                     }
                 }
+                for (option, listed) in &m.expected {
+                    if Options(&listing).current(option) != Some(listed.as_str()) {
+                        return Ok(Err(ScanError::new(
+                            ErrorKind::Unsupported,
+                            "The scanner changed its own source or colour setting since it was listed, so it would not scan as chosen.",
+                        )));
+                    }
+                }
                 let mut moved = false;
                 for &(flag, index, wanted, most) in &sizes {
                     if m.pixels_per_inch.is_some() {
@@ -312,8 +328,8 @@ impl SaneScanner {
                         continue;
                     }
                     let next = options::step_mm(&listing, flag).map(|step| got + step * ((wanted - got) / step).ceil());
-                    match next {
-                        Some(next) if attempt == 0 && next <= most + SIZE_TOLERANCE_MM => {
+                    match (next, index) {
+                        (Some(next), Some(index)) if attempt == 0 && next <= most + SIZE_TOLERANCE_MM => {
                             job[index] = millimetres(next.min(most));
                             moved = true;
                         }
@@ -450,7 +466,12 @@ fn add_colour_modes(
                 }
             }
         };
-        if let Some(profile) = Mode::with_scale(mode, colour, args, &Options(details), scale) {
+        if let Some(mut profile) = Mode::with_scale(mode, colour, args, &Options(details), scale) {
+            // What the device sets itself is never sent, so the job is prepared only while it still reads this way.
+            let fixed_source = opts.current("--source").filter(|_| !opts.writable("--source"));
+            let fixed_colour = token.filter(|_| !opts.writable("--mode"));
+            profile.expected =
+                [("--source", fixed_source), ("--mode", fixed_colour)].into_iter().filter_map(|(o, v)| Some((o, v?.to_owned()))).collect();
             modes.push(profile);
         }
     }
@@ -664,6 +685,54 @@ mod geometry_tests {
         let narrow = desk_with("-x 0..215mm (in steps of 20) [215]\n-y 0..400mm [400]");
         let refused = prepare(&narrow, 215).err().expect("a page the driver would cut is refused");
         assert_eq!(refused.kind(), ErrorKind::Unsupported, "{refused}");
+    }
+
+    #[test]
+    fn a_size_the_device_sets_itself_is_never_set_but_must_still_cover_the_paper() {
+        let scanner = desk_with("-x 215.9mm [215.9] [hardware]\n-y 0..355.6mm [355.6]");
+        // By the time the job is prepared, the device's own width reads `now`.
+        let prepare = |now: &'static str| {
+            let validate = move |args: &[String], _: &dyn Fn() -> bool| {
+                assert!(!args.iter().any(|a| a == "-x"), "a hardware width was set: {args:?}");
+                let height = args.iter().position(|a| a == "-y").map_or("0", |i| args[i + 1].as_str());
+                Ok(match args.iter().any(|a| a == "--all-options") {
+                    true => format!("--resolution 300dpi [300]\n-x {now}mm [{now}] [hardware]\n-y 0..355.6mm [{height}]\n"),
+                    false => String::new(),
+                })
+            };
+            scanner.prepare_with(Settings::new(Source::Glass, 300, Colour::Gray, crate::Paper::Letter), || false, Instant::now, validate)
+        };
+        assert!(prepare("215.9").is_ok(), "the width the device kept covers Letter");
+        let refused = prepare("100").err().expect("a width the device narrowed would crop the paper");
+        assert_eq!(refused.kind(), ErrorKind::Unsupported, "{refused}");
+    }
+
+    #[test]
+    fn a_source_or_colour_the_device_sets_itself_is_never_set_but_a_change_since_listing_is_refused() {
+        let (scanner, _) = SaneScanner::open_with(
+            "test",
+            "Test scanner",
+            || false,
+            |_, _| Ok("--source Flatbed|ADF [Flatbed] [hardware]\n--mode Gray|Color [Gray] [hardware]\n--resolution 300dpi [300]\n".into()),
+        )
+        .expect("a glass");
+        // By the time the job is prepared, the device reads `source` and `mode`.
+        let prepare = |source: &'static str, mode: &'static str| {
+            let validate = move |args: &[String], _: &dyn Fn() -> bool| {
+                assert!(!args.iter().any(|a| a.starts_with("--source") || a.starts_with("--mode")), "a hardware setting was set: {args:?}");
+                Ok(if args.iter().any(|a| a == "--all-options") {
+                    format!("--source Flatbed|ADF [{source}] [hardware]\n--mode Gray|Color [{mode}] [hardware]\n--resolution 300dpi [300]\n")
+                } else {
+                    String::new()
+                })
+            };
+            scanner.prepare_with(Settings::new(Source::Glass, 300, Colour::Gray, crate::Paper::Full), || false, Instant::now, validate)
+        };
+        assert!(prepare("Flatbed", "Gray").is_ok(), "the device still reads as listed");
+        for (source, mode) in [("ADF", "Gray"), ("Flatbed", "Color")] {
+            let refused = prepare(source, mode).err().expect("a setting the device changed was taken as listed");
+            assert_eq!(refused.kind(), ErrorKind::Unsupported, "{source} {mode}: {refused}");
+        }
     }
 
     #[test]

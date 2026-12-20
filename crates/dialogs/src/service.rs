@@ -432,6 +432,7 @@ pub struct FilePanels {
     requests: Receiver<(PickId, PickRequest)>,
     dialogs: Dialogs<PickId>,
     extension_policy: ExtensionPolicy,
+    purpose_extension_policies: HashMap<String, ExtensionPolicy>,
     replace_guard: ReplaceGuard,
     replace_words: ReplaceWords,
     /// The label of the macOS Save panel's file type menu; `None` shows [`crate::FORMAT_LABEL`].
@@ -440,6 +441,10 @@ pub struct FilePanels {
     backend_problem: fn() -> Option<String>,
     /// Whether the app runs in a sandbox, where a Save panel answers a path in the document portal.
     sandboxed: fn() -> bool,
+    /// Whether no panel shows: a request waits in `held` for a forced answer ([`Files::answer_next`]).
+    hold: bool,
+    /// The requests waiting for a forced answer while the panels are held, oldest first.
+    held: Vec<(PickId, PickRequest)>,
     /// The replace questions [`pump_with`](FilePanels::pump_with) put on the app's dialog host.
     #[cfg(feature = "ui")]
     prompts: Vec<AskedPrompt>,
@@ -485,11 +490,14 @@ impl FileService {
             requests,
             dialogs: Dialogs::new(wake.clone()),
             extension_policy: ExtensionPolicy::default(),
+            purpose_extension_policies: HashMap::new(),
             replace_guard: ReplaceGuard::default(),
             replace_words: ReplaceWords::default(),
             format_label: None,
             backend_problem: probe::known_problem,
             sandboxed: in_sandbox,
+            hold: false,
+            held: Vec::new(),
             #[cfg(feature = "ui")]
             prompts: Vec::new(),
             #[cfg(feature = "ui")]
@@ -563,10 +571,37 @@ impl FilePanels {
         self.format_label = Some(label.into());
     }
 
+    /// Holds the panels, for an app with no window (a test, a headless install), where a native
+    /// panel cannot show and would answer [`Answer::Unavailable`] at once: while held, a request
+    /// that finds no forced answer waiting opens no panel, native or in-app, and waits for the next
+    /// [`Files::answer_next`]. A held pick that is forgotten is dropped. Released (`false`), the
+    /// waiting requests go to the panels on the next pump.
+    pub fn held(mut self, held: bool) -> Self {
+        self.hold = held;
+        self
+    }
+
+    /// [`held`](FilePanels::held) on panels the app already keeps.
+    pub fn set_held(&mut self, held: bool) {
+        self.hold = held;
+    }
+
     /// [`extension_policy`](FilePanels::extension_policy) on panels the app already keeps, for a
     /// preference that changes while the app runs.
     pub fn set_extension_policy(&mut self, policy: ExtensionPolicy) {
         self.extension_policy = policy;
+    }
+
+    /// Settle Save requests for `purpose` with `policy`, leaving other purposes on the default
+    /// [`extension_policy`](Self::extension_policy). The override also applies to native panel
+    /// hints and retries, so a document Save can follow its picked type without changing exports.
+    pub fn extension_policy_for(mut self, purpose: impl Into<String>, policy: ExtensionPolicy) -> Self {
+        self.purpose_extension_policies.insert(purpose.into(), policy);
+        self
+    }
+
+    fn request_extension_policy(&self, request: &PickRequest) -> ExtensionPolicy {
+        self.purpose_extension_policies.get(&request.purpose).copied().unwrap_or(self.extension_policy)
     }
 
     /// Shows the next queued panel and collects answers. Called once per frame on the main thread
@@ -615,8 +650,8 @@ impl FilePanels {
     pub fn pump_with<W: HasWindowHandle + HasDisplayHandle>(&mut self, dialogs: &mut craft_ui::dialog::DialogHost, parent: Option<&W>) {
         self.collect_prompt_answers(dialogs);
         self.collect_chooser_answers(dialogs);
-        while let Ok((id, request)) = self.requests.try_recv() {
-            if let Some(answer) = self.forced_answer(id) {
+        for (id, request, forced) in self.incoming() {
+            if let Some(answer) = forced {
                 if let Some(question) = self.finish(id, answer, false) {
                     self.prompts.push(AskedPrompt { id, question, dialog: None });
                 }
@@ -768,13 +803,38 @@ impl FilePanels {
     /// caller to settle.
     fn start_requests(&mut self) -> Vec<(PickId, Answer)> {
         let mut forced = Vec::new();
-        while let Ok((id, request)) = self.requests.try_recv() {
-            match self.forced_answer(id) {
+        for (id, request, answer) in self.incoming() {
+            match answer {
                 Some(answer) => forced.push((id, answer)),
                 None => self.ask_panel(id, &request),
             }
         }
         forced
+    }
+
+    /// The requests this pump starts, oldest first: the held ones, then those the service queued
+    /// since, each with the forced answer it takes. While the panels are held, a request with no
+    /// forced answer waiting stays held instead, and a forgotten one is dropped, since nothing
+    /// would answer it.
+    fn incoming(&mut self) -> Vec<(PickId, PickRequest, Option<Answer>)> {
+        let mut requests = std::mem::take(&mut self.held);
+        while let Ok(request) = self.requests.try_recv() {
+            requests.push(request);
+        }
+        let mut incoming = Vec::new();
+        for (id, request) in requests {
+            if self.hold && !lock(&self.inner).wanted(&id) {
+                lock(&self.inner).pending.remove(&id);
+                continue;
+            }
+            let forced = self.forced_answer(id);
+            if self.hold && forced.is_none() {
+                self.held.push((id, request));
+                continue;
+            }
+            incoming.push((id, request, forced));
+        }
+        incoming
     }
 
     /// The oldest answer [`Files::answer_next`] gave, taken for pick `id`. A ticket forgotten
@@ -795,7 +855,11 @@ impl FilePanels {
         // whole name, extension included: a second panel opens only when the settled name differs from
         // the answered one, as after an edited extension or another type picked (see `finish`).
         let save = request.kind == PickKind::Save;
-        let hint = SaveHint { keeps_extension: save && (self.sandboxed)(), filter: None, picked_type: save && self.extension_policy.picked_type };
+        let hint = SaveHint {
+            keeps_extension: save && (self.sandboxed)(),
+            filter: None,
+            picked_type: save && self.request_extension_policy(request).picked_type,
+        };
         self.dialogs.ask_save(dialog, hint, id);
     }
 
@@ -927,9 +991,9 @@ impl FilePanels {
                 let settled = settled_portal_path.unwrap_or_else(|| match asked_name.filter(|_| from_panel) {
                     Some(name) => {
                         let asked = PickRequest { file_name: Some(name), ..request.clone() };
-                        Self::settled_save_path(self.extension_policy, &path, &asked, filter)
+                        Self::settled_save_path(self.request_extension_policy(&request), &path, &asked, filter)
                     }
-                    None => Self::settled_save_path(self.extension_policy, &path, &request, filter),
+                    None => Self::settled_save_path(self.request_extension_policy(&request), &path, &request, filter),
                 });
                 // Only a native panel's answer comes from the portal; a forced answer and the
                 // in-app chooser's are settled as before, without a panel the caller did not ask for.
@@ -960,7 +1024,7 @@ impl FilePanels {
             (Answer::Paths(mut paths), _) => {
                 if request.kind == PickKind::Save && paths.len() == 1 {
                     let path = paths.remove(0);
-                    let settled = Self::settled_save_path(self.extension_policy, &path, &request, None);
+                    let settled = Self::settled_save_path(self.request_extension_policy(&request), &path, &request, None);
                     if self.replace_guard == ReplaceGuard::AskWhenUnasked && Self::replaces_unasked(&path, &settled) {
                         let question = ReplaceQuestion { answered: path, settled, file_type: None };
                         let pending = Pending {
@@ -1001,7 +1065,7 @@ impl FilePanels {
         dialog.directory = answered.parent().map(Path::to_path_buf);
         dialog.file_name = name.clone();
         let asked_filter = chosen_type(&request.filters, picked);
-        let hint = SaveHint { keeps_extension: true, filter: asked_filter, picked_type: self.extension_policy.picked_type };
+        let hint = SaveHint { keeps_extension: true, filter: asked_filter, picked_type: self.request_extension_policy(&request).picked_type };
         lock(&self.inner)
             .pending
             .insert(id, Pending { request, forgotten: false, set_aside: false, awaiting_replace: None, bytes, asked_name: name, asked_filter });
@@ -1268,6 +1332,25 @@ pub(crate) mod service_tests {
         let add_only = ExtensionPolicy { lowercase: false, add_suggested: true, picked_type: false };
         assert_eq!(saved_as(&service, &mut panels, add_only), path("/x/Photo.PNG"), "adding does not lowercase");
         assert_eq!(saved_as(&service, &mut panels, add_only), path("/x/Photo.png"));
+    }
+
+    #[trial]
+    fn a_document_save_policy_leaves_export_names_as_typed() {
+        let typed = || Answer::Saved { path: "/scratch/drawing.svg.vectorcraft".into(), filter: Some(1) };
+        let (service, panels, log) = service_with(vec![typed(), typed()]);
+        let mut panels = panels
+            .extension_policy(ExtensionPolicy::AS_TYPED)
+            .extension_policy_for("document", ExtensionPolicy { lowercase: false, add_suggested: false, picked_type: true });
+        for (purpose, expected, picked_type) in
+            [("document", "/scratch/drawing.svg.pdf", true), ("export", "/scratch/drawing.svg.vectorcraft", false)]
+        {
+            let request =
+                PickRequest::save(purpose).file_name("drawing.svg.vectorcraft").filter("VectorCraft", &["vectorcraft"]).filter("PDF", &["pdf"]);
+            let id = service.pick(request);
+            panels.pump(NONE);
+            assert_eq!(answered(&service, id), Picked::Saved { path: expected.into(), file_type: Some(1) });
+            assert_eq!(save_panel(&log, &panels, log.borrow().len() - 1).2.picked_type, picked_type);
+        }
     }
 
     /// The Save dialog of a logged request: its folder, its suggested name, and how it is shown.
