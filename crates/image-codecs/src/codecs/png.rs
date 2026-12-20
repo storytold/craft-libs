@@ -1447,8 +1447,9 @@ fn start<W: Write>(
         && y > 0.0
     {
         info.pixel_dims = Some(png::PixelDimensions {
-            xppu: (x / METERS_PER_INCH).round() as u32,
-            yppu: (y / METERS_PER_INCH).round() as u32,
+            // A tiny positive DPI still gets 1 pixel per metre: a zero axis makes a reader drop both.
+            xppu: ((x / METERS_PER_INCH).round() as u32).max(1),
+            yppu: ((y / METERS_PER_INCH).round() as u32).max(1),
             unit: png::Unit::Meter,
         });
     }
@@ -1961,8 +1962,9 @@ pub fn encode_indexed_with_icc(
         && y > 0.0
     {
         info.pixel_dims = Some(png::PixelDimensions {
-            xppu: (x / METERS_PER_INCH).round() as u32,
-            yppu: (y / METERS_PER_INCH).round() as u32,
+            // A tiny positive DPI still gets 1 pixel per metre: a zero axis makes a reader drop both.
+            xppu: ((x / METERS_PER_INCH).round() as u32).max(1),
+            yppu: ((y / METERS_PER_INCH).round() as u32).max(1),
             unit: png::Unit::Meter,
         });
     }

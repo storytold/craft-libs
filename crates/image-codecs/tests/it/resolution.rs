@@ -589,10 +589,15 @@ fn resolution_is_written_with_metadata_off() {
     use ChannelLayout::*;
     use SampleType::*;
     let off = EncodeOptions { embed_metadata: false, ..Default::default() };
-    let mut cases = vec![(Format::Jpeg, Gray, U8), (Format::Jpeg, Rgb, U8), (Format::Jpeg, Cmyk, U8), (Format::Tiff, Rgb, F32)];
+    let mut cases = vec![(Format::Jpeg, Gray, U8), (Format::Jpeg, Rgb, U8), (Format::Jpeg, Cmyk, U8)];
+    if cfg!(feature = "tiff") {
+        cases.push((Format::Tiff, Rgb, F32));
+    }
     for sample in [U8, U16] {
         cases.extend([Gray, GrayA, Rgb, Rgba].map(|l| (Format::Png, l, sample)));
-        cases.extend([Gray, Rgb, Cmyk].map(|l| (Format::Tiff, l, sample)));
+        if cfg!(feature = "tiff") {
+            cases.extend([Gray, Rgb, Cmyk].map(|l| (Format::Tiff, l, sample)));
+        }
     }
     for (format, layout, sample) in cases {
         let what = format!("{format:?} {layout:?} {sample:?}");
@@ -625,12 +630,11 @@ fn cmyk_jpeg_with_metadata_off_writes_a_resolution_only_exif() {
 fn no_resolution_is_written_when_the_image_has_none() {
     for embed_metadata in [false, true] {
         let opts = EncodeOptions { embed_metadata, ..Default::default() };
-        for (format, layout) in [
-            (Format::Png, ChannelLayout::Rgb),
-            (Format::Jpeg, ChannelLayout::Rgb),
-            (Format::Jpeg, ChannelLayout::Cmyk),
-            (Format::Tiff, ChannelLayout::Rgb),
-        ] {
+        let mut cases = vec![(Format::Png, ChannelLayout::Rgb), (Format::Jpeg, ChannelLayout::Rgb), (Format::Jpeg, ChannelLayout::Cmyk)];
+        if cfg!(feature = "tiff") {
+            cases.push((Format::Tiff, ChannelLayout::Rgb));
+        }
+        for (format, layout) in cases {
             let mut img = tagged(layout, SampleType::U8);
             img.meta = Metadata::default();
             let bytes = encode(&img, format, &opts).unwrap();
@@ -676,7 +680,7 @@ fn dpi_dropped_warning_follows_the_metadata_choice() {
             assert_eq!(w.contains(&FidelityWarning::DpiDropped), embed_metadata, "{format:?} metadata {embed_metadata}: {w:?}");
         }
     }
-    for format in [Format::Png, Format::Jpeg, Format::Tiff] {
+    for format in with_tiff(&[Format::Png, Format::Jpeg]) {
         let w = fidelity_warnings_with(&img, format, &EncodeOptions { embed_metadata: false, ..Default::default() });
         assert!(!w.contains(&FidelityWarning::DpiDropped), "{format:?}: {w:?}");
     }
@@ -704,15 +708,38 @@ fn cleared_dpi_keeps_the_resolution_in_embedded_metadata() {
     // XMP: written with its `tiff:` resolution in all three.
     let mut img = base();
     img.meta.xmp = Some(r#"<rdf:Description tiff:XResolution="200/1" tiff:YResolution="200/1" tiff:ResolutionUnit="2"/>"#.into());
-    for format in [Format::Jpeg, Format::Png, Format::Tiff] {
+    for format in with_tiff(&[Format::Jpeg, Format::Png]) {
         let back = decode(&encode(&img, format, &on).unwrap()).unwrap();
         assert!(back.meta.xmp.as_deref().is_some_and(|x| x.contains(r#"tiff:XResolution="200/1""#)), "{format:?} XMP on");
         let back = decode(&encode(&img, format, &off).unwrap()).unwrap();
         assert!(back.meta.xmp.is_none(), "{format:?} XMP off");
     }
     // A TIFF's Photoshop image resources (with ResolutionInfo) are document content.
-    let mut img = base();
-    img.meta.photoshop_resources = Some(irb(300.0));
-    let back = decode(&encode(&img, Format::Tiff, &off).unwrap()).unwrap();
-    assert_eq!(back.meta.photoshop_resources, Some(irb(300.0)));
+    if cfg!(feature = "tiff") {
+        let mut img = base();
+        img.meta.photoshop_resources = Some(irb(300.0));
+        let back = decode(&encode(&img, Format::Tiff, &off).unwrap()).unwrap();
+        assert_eq!(back.meta.photoshop_resources, Some(irb(300.0)));
+    }
+}
+
+/// The formats a reduced-feature build can encode: `formats`, plus TIFF when it is built in.
+fn with_tiff(formats: &[Format]) -> Vec<Format> {
+    let mut all = formats.to_vec();
+    if cfg!(feature = "tiff") {
+        all.push(Format::Tiff);
+    }
+    all
+}
+
+/// A positive DPI too small for one pixel per metre keeps the other axis readable: the tiny
+/// axis is stored as 1 pixel per metre (decodes as 0.0254 dpi) instead of a zero that drops both.
+#[test]
+fn png_tiny_dpi_on_one_axis_keeps_the_other_axis() {
+    let mut img = tagged(ChannelLayout::Rgb, SampleType::U8);
+    img.meta.dpi = Some((0.01, 300.0));
+    let off = EncodeOptions { embed_metadata: false, ..Default::default() };
+    let (x, y) = decode(&encode(&img, Format::Png, &off).unwrap()).unwrap().meta.dpi.expect("resolution kept");
+    assert!(x > 0.0 && x < 1.0, "{x}");
+    assert!((y - 300.0).abs() < 1.0, "{y}");
 }
