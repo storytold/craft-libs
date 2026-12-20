@@ -13,7 +13,7 @@ use craft_ui::primitives::textures::{
     Priority, StateLook, TextureState, TextureStoreOptions, ThumbFit, ThumbPaint, ThumbRequest, ThumbnailOptions, Thumbnails, texture_side,
 };
 use craft_ui::style::{ComponentStyle, DataColor, StyleCx};
-use egui::{Context, Id, Rect, Response, Vec2, pos2, vec2};
+use egui::{Context, Id, Rect, Response, Vec2, pos2};
 
 /// The options of the page view's picture stores: textures up to the context's side, kept as pages are.
 pub(super) fn picture_options(ctx: &Context) -> ThumbnailOptions {
@@ -174,9 +174,6 @@ pub(super) struct PagePictures<'a> {
     // The page store's hold is set where its requests are, in the view's pass, so only the detail hold is a prop.
     #[prop]
     hold_detail: bool,
-    /// Pages meet with no gap between them: a picture must reach its placed far edge so no paper strip shows at the seam.
-    #[prop]
-    gapless: bool,
     /// The description of the text under the pages.
     #[prop]
     describer: Option<&'a dyn AccessDescriber>,
@@ -184,7 +181,7 @@ pub(super) struct PagePictures<'a> {
 
 impl<'a> PagePictures<'a> {
     pub(super) fn new(source: &'a dyn PageSource, pages: &'a [PlacedPage], owner: Id, paper: DataColor) -> Self {
-        PagePictures { common: Common::new(), source, pages, owner, paper, hold_detail: false, gapless: false, describer: None }
+        PagePictures { common: Common::new(), source, pages, owner, paper, hold_detail: false, describer: None }
     }
 }
 
@@ -226,14 +223,17 @@ impl Component for PagePictures<'_> {
             let (top, bottom) = placed.band;
             let band = Rect::from_min_max(pos2(placed.rect.min.x, placed.rect.min.y + top), pos2(placed.rect.max.x, placed.rect.min.y + bottom))
                 .intersect(inside);
+            // Whole pixels, so the clip does not feather the picture's pixel-aligned edge back
+            // over the paper behind it.
+            let band = pixel_bounds(band, ppp);
             painter.painter = base.with_clip_rect(band);
-            let (target, fit) = texel_aligned(placed.rect, &placed.picture, ppp, self.gapless);
+            let (target, fit) = texel_aligned(placed.rect, &placed.picture, ppp);
             thumbs.paint(&painter, target, &placed.picture, &paint.fit(fit));
             if let Some(detail) = Detail::of(placed.rect, band, side, ppp) {
                 let state = details.state(&ctx, self.source, &placed.page, &detail.request, Priority::VISIBLE);
                 // Only a picture of this region: another region's stand-in would sit in the wrong place.
                 if matches!(state, TextureState::Ready(_)) {
-                    let (target, fit) = texel_aligned(detail.rect, &state, ppp, false);
+                    let (target, fit) = texel_aligned(detail.rect, &state, ppp);
                     details.paint(&painter, target, &state, &paint.fit(fit));
                 }
             }
@@ -255,30 +255,49 @@ impl Component for PagePictures<'_> {
     }
 }
 
-/// Rendered sizes a picture may differ from its place by, in pixels, and still be shown texel for texel: the side is
-/// rounded to whole pixels and the renderer rounds the other side again.
-const TEXEL_SLACK: f32 = 2.0;
+/// How far a picture's aspect may differ from its place's before covering the place would crop
+/// it visibly: a page picture and its place are the same page, so their aspects differ only by
+/// the renderer's rounding.
+const ASPECT_TOLERANCE: f32 = 0.01;
 
-/// Where a ready `picture` of `rect` shows texel for texel, and how it fits: from `rect`'s corner on the pixel grid,
-/// at the picture's own size, when that is within [`TEXEL_SLACK`] of `rect` in pixels. Scaled by even a pixel, the
-/// picture would be resampled and every line and glyph blurred (storytold/pdfcraft#8820). A stand-in at another zoom
-/// and a picture lowered past the texture side are fitted into `rect` as before (`ThumbFit::Contain`). When
-/// `cover_edges` is set for gapless pages and the picture stops short of `rect`'s rounded far edge, `ThumbFit::Cover`
-/// fills `rect` so neighboring pages stay flush without a 1-pixel paper strip (`Contain` would still letterbox it).
-fn texel_aligned(rect: Rect, picture: &TextureState, ppp: f32, cover_edges: bool) -> (Rect, ThumbFit) {
-    let TextureState::Ready(texture) = picture else { return (rect, ThumbFit::Contain) };
+/// `rect` grown out to whole device pixels: the smallest pixel-aligned rect containing it. A
+/// rect with no area stays as it is.
+fn pixel_bounds(rect: Rect, ppp: f32) -> Rect {
+    if !(ppp.is_finite() && ppp > 0.0) || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return rect;
+    }
+    Rect::from_min_max(
+        pos2((rect.min.x * ppp).floor() / ppp, (rect.min.y * ppp).floor() / ppp),
+        pos2((rect.max.x * ppp).ceil() / ppp, (rect.max.y * ppp).ceil() / ppp),
+    )
+}
+
+/// Where a `picture` of `rect` shows: covering the whole pixels of `rect`, when the picture is
+/// the same page at another size (its aspect matches `rect`'s within [`ASPECT_TOLERANCE`]) —
+/// a ready picture at this zoom, or a stand-in from another zoom while this one renders.
+/// Showing the picture at its own pixel size from `rect`'s rounded corner instead leaves the
+/// paper behind it showing at the edges the rounding missed (by up to a pixel a side, moving
+/// with the page as it zooms), and a fractional cover edge antialiases over the paper the same
+/// way. Covering the pixel bounds scales the picture by the rounding alone (a fraction of a
+/// percent at page sizes, where resampling by that much does not blur:
+/// storytold/pdfcraft#8820), and for a stand-in it is the same resampling `Contain` already
+/// did, without the letterbox. A picture of another aspect is fitted into `rect` as before.
+fn texel_aligned(rect: Rect, picture: &TextureState, ppp: f32) -> (Rect, ThumbFit) {
+    let texture = match picture {
+        TextureState::Ready(texture) => texture,
+        TextureState::Loading { stand_in: Some(texture), .. } => texture,
+        _ => return (rect, ThumbFit::Contain),
+    };
     let texels = texture.size_vec2();
-    if !ppp.is_finite() || ppp <= 0.0 || (texels - rect.size() * ppp).abs().max_elem() >= TEXEL_SLACK {
-        return (rect, ThumbFit::Contain);
-    }
-    let min_px = vec2((rect.min.x * ppp).round(), (rect.min.y * ppp).round());
-    if cover_edges {
-        let max_px = vec2((rect.max.x * ppp).round(), (rect.max.y * ppp).round());
-        if min_px.x + texels.x < max_px.x || min_px.y + texels.y < max_px.y {
-            return (rect, ThumbFit::Cover);
-        }
-    }
-    (Rect::from_min_max(pos2(min_px.x / ppp, min_px.y / ppp), pos2((min_px.x + texels.x) / ppp, (min_px.y + texels.y) / ppp)), ThumbFit::Contain)
+    let placed = rect.size() * ppp;
+    let matches = ppp.is_finite()
+        && ppp > 0.0
+        && texels.x > 0.0
+        && texels.y > 0.0
+        && placed.x > 0.0
+        && placed.y > 0.0
+        && (texels.x * placed.y - placed.x * texels.y).abs() <= ASPECT_TOLERANCE * (texels.x * placed.y).max(placed.x * texels.y);
+    if matches { (pixel_bounds(rect, ppp), ThumbFit::Cover) } else { (rect, ThumbFit::Contain) }
 }
 
 /// Whether `page` at `shown` needs a detail texture on a device with `side` max texture side.

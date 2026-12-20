@@ -1393,10 +1393,8 @@ fn run_pass(
         let bar_shapes = slot.take_after(&ctx);
 
         // The part in view waits while the view zooms or moves.
-        let pictures = PagePictures::new(source, &pages, cx.id, paper)
-            .label(words.text.clone())
-            .hold_detail(pointer_zoom || travel != 0.0 || bar_drag)
-            .gapless(!state.page_gaps);
+        let pictures =
+            PagePictures::new(source, &pages, cx.id, paper).label(words.text.clone()).hold_detail(pointer_zoom || travel != 0.0 || bar_drag);
         match describer {
             Some(describer) => pictures.describer(describer).show_at(ui, cx.rect),
             None => pictures.show_at(ui, cx.rect),
