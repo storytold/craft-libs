@@ -3325,12 +3325,31 @@ fn a_whole_extended_range_keeps_numbers_past_the_integer_storage() {
 /// Scaling a number by its decimals can pass the largest `f64`: the number is kept, not moved to the numeric bound.
 #[trial]
 fn an_extended_range_keeps_numbers_too_large_to_round() {
-    for (default, places, stored) in [(1e307, 2, 1e307), (-1e307, 2, -1e307), (0.5, 400, 0.5), (2.345_6, 2, 2.35)] {
+    for (default, places, stored) in
+        [(1e307, 2, 1e307), (-1e307, 2, -1e307), (0.5, 400, 0.5), (2.345_6, 1 << 31, 2.345_6), (2.345_6, u32::MAX, 2.345_6), (2.345_6, 2, 2.35)]
+    {
         let row =
             Param::new("offset", "Offset", ParamKind::range(0.0, 10.0, default, SliderScale::Linear)).decimals(places).numeric_range(-1e308..=1e308);
         let mut fields = DialogFields::new();
         open_fields(std::slice::from_ref(&row), &mut fields);
         assert_eq!(fields.number("offset"), Some(stored), "default {default:e} at {places} decimals");
+    }
+}
+
+/// A decimal count too high to give a step leaves the row the step its track implies, so typing keeps hundredths.
+#[trial]
+fn a_range_with_a_huge_decimal_count_takes_typed_fractions() {
+    for popup in [false, true] {
+        for places in [400, 1 << 31, u32::MAX] {
+            let row = Param::new("offset", "Offset", ParamKind::range(-1.0, 1.0, 0.0, SliderScale::Linear)).decimals(places);
+            let row = if popup { row.popup_slider() } else { row };
+            let values = Rc::new(RefCell::new(DialogFields::new()));
+            let mut fixture = rows(vec![row], &values);
+            let field = fixture.by_role(Role::SPIN_BUTTON).into_iter().next().expect("the numeric editor");
+            fixture.click(&field).settle();
+            fixture.key(Key::A, Modifiers::COMMAND).type_text("0.25").key(Key::Enter, Modifiers::NONE).settle();
+            assert_eq!(values.borrow().number("offset"), Some(0.25), "{places} decimals, popup={popup}");
+        }
     }
 }
 

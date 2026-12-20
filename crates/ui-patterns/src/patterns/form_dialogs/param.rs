@@ -2112,7 +2112,7 @@ impl Param {
         // Widening the editor must not round a fractional physical-track endpoint on a slider edit.
         let at_endpoint = [bounds, track_bounds].into_iter().flatten().any(|(low, high)| value == low || value == high);
         let value = places.filter(|_| !at_endpoint).map_or(value, |places| {
-            let scale = 10f64.powi(places as i32);
+            let scale = 10f64.powi(i32::try_from(places).unwrap_or(i32::MAX));
             let rounded = (value * scale).round() / scale;
             // A number too large to scale keeps its digits.
             if rounded.is_finite() { bound(rounded) } else { value }
@@ -2279,7 +2279,11 @@ impl RowOptions {
     pub(crate) fn range_step(&self) -> Option<f64> {
         match (self.arrow_step, self.range_step, self.range_decimals) {
             (true, Some(step), Some(places)) => Some(step.max(10f64.powf(-f64::from(places)))),
-            _ => self.range_step.or_else(|| self.range_decimals.map(|places| 10f64.powi(-(places as i32)))),
+            _ => self.range_step.or_else(|| {
+                let step = 10f64.powi(-i32::try_from(self.range_decimals?).unwrap_or(i32::MAX));
+                // Too many decimals leave no step to move by.
+                (step > 0.0).then_some(step)
+            }),
         }
     }
 
