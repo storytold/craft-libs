@@ -169,10 +169,13 @@ impl PackageOut {
             return;
         }
         let path = rels_path(part);
-        match self.files.iter_mut().find(|(name, ..)| *name == path) {
+        let key = normalize(&path);
+        // Found by normalized name, as `write` keeps only the first of a name in any case.
+        let existing = if self.names.contains(&key) { self.files.iter_mut().find(|(name, ..)| normalize(name) == key) } else { None };
+        match existing {
             Some(existing) => existing.1 = PartOut::Bytes(rels.to_xml()),
             None => {
-                self.names.insert(normalize(&path));
+                self.names.insert(key);
                 self.files.push((path, PartOut::Bytes(rels.to_xml()), Compression::Deflate));
             }
         }

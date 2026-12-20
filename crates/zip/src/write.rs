@@ -1,5 +1,6 @@
 //! A ZIP archive being written.
 
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Cursor, Seek, Write};
 
 use crate::Error;
@@ -22,11 +23,14 @@ pub struct Writer<W: Write + Seek = Cursor<Vec<u8>>> {
     zip: zip::ZipWriter<W>,
     legacy_utf8: bool,
     rollback_failed: bool,
+    /// For each source archive ([`crate::SeekableArchive::id`]), the stored bytes copied from it
+    /// into this archive: start to end, and the entry. See [`Writer::copy_from`].
+    copied: HashMap<u64, BTreeMap<u64, (u64, usize)>>,
 }
 
 impl Default for Writer<Cursor<Vec<u8>>> {
     fn default() -> Writer<Cursor<Vec<u8>>> {
-        Writer { zip: zip::ZipWriter::new(Cursor::new(Vec::new())), legacy_utf8: false, rollback_failed: false }
+        Writer { zip: zip::ZipWriter::new(Cursor::new(Vec::new())), legacy_utf8: false, rollback_failed: false, copied: HashMap::new() }
     }
 }
 
@@ -58,7 +62,7 @@ impl<W: Write + Seek> Writer<W> {
     /// Starts writing an archive directly to a seekable destination without buffering the whole
     /// archive in memory.
     pub fn to_writer(destination: W) -> Self {
-        Self { zip: zip::ZipWriter::new(destination), legacy_utf8: false, rollback_failed: false }
+        Self { zip: zip::ZipWriter::new(destination), legacy_utf8: false, rollback_failed: false, copied: HashMap::new() }
     }
 
     /// Adds a directory entry with the deterministic 1980 timestamp.
@@ -148,10 +152,11 @@ impl<W: Write + Seek> Writer<W> {
     /// its central directory record gives them (`zip` rebuilds both headers from that record, so a
     /// field only the source's local header carries is not copied, and a ZIP64 field is written
     /// anew). The checksum is not verified while copying. The entry's stored bytes must lie within
-    /// the source archive, and must not overlap those of another entry already copied from it
-    /// (two names for one payload, or overlapping entries): so what is copied out of one source,
-    /// counting each entry once, is never more than its length. The same entry may be copied
-    /// again; a caller copying entries it doesn't control should not.
+    /// the source archive, and must not overlap those of another entry already copied from it into
+    /// this writer (two names for one payload, or overlapping entries): so what one archive copies
+    /// out of one source, counting each entry once, is never more than its length. The same entry
+    /// may be copied again; a caller copying entries it doesn't control should not. Another writer
+    /// copying from the same source starts afresh.
     ///
     /// A name the archive already has, a name with traversal components, and an index with no
     /// entry ([`crate::SeekableArchive::virtual_entry_name`]) are errors. Discard the writer after a
@@ -161,9 +166,11 @@ impl<W: Write + Seek> Writer<W> {
         if crate::entry::has_traversal_component(name) {
             return Err(Error::Write(format!("{name}: path traversal components are not permitted")));
         }
-        let Some((from, file)) = source.raw_entry(index)? else {
+        let id = source.id();
+        let Some((from, range, file)) = source.raw_entry(index)? else {
             return Err(Error::Write(format!("{name}: the source has no entry {index}")));
         };
+        claim_copy(self.copied.entry(id).or_default(), index, range).map_err(|e| Error::Write(format!("{name} (from {from}): {e}")))?;
         self.zip.raw_copy_file_rename(file, name).map_err(|e| Error::Write(format!("{name} (from {from}): {e}")))
     }
 
@@ -187,6 +194,24 @@ impl<W: Write + Seek> Writer<W> {
             return Err(Error::Write("legacy UTF-8 output requires Writer::finish".into()));
         }
         self.zip.finish().map_err(|e| Error::Write(e.to_string()))
+    }
+}
+
+/// Notes that entry `index`'s stored bytes, `range` of its source, are being copied, or why not:
+/// another entry already copied from that source shares some of those bytes (two names for one
+/// payload, or overlapping entries), which would write them twice. The same entry may be copied
+/// again. `copied` holds the ranges taken so far, start to end and entry, none overlapping.
+fn claim_copy(copied: &mut BTreeMap<u64, (u64, usize)>, index: usize, range: std::ops::Range<u64>) -> Result<(), String> {
+    if range.is_empty() {
+        return Ok(());
+    }
+    match copied.range(..range.end).next_back().filter(|(_, (end, _))| *end > range.start) {
+        Some((_, (_, other))) if *other == index => Ok(()),
+        Some((_, (_, other))) => Err(format!("its stored bytes overlap those of entry {other}, already copied")),
+        None => {
+            copied.insert(range.start, (range.end, index));
+            Ok(())
+        }
     }
 }
 

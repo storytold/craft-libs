@@ -578,6 +578,25 @@ fn two_names_for_one_payload_are_not_both_copied() {
     out.copy("ppt/media/b.mp4", "video/mp4", "ppt/media/media1.mp4");
     let written = out.finish_to(Cursor::new(Vec::new()), &mut from).unwrap().into_inner();
     assert_eq!(Package::open(&written, &LIMITS).unwrap().get("ppt/media/b.mp4"), Some(&[5u8; 4096][..]));
+    // What one save copied doesn't stop another from the same open source copying the other name.
+    let mut out = PackageOut::default();
+    out.copy("ppt/media/c.mp4", "video/mp4", "ppt/media/media2.mp4");
+    let written = out.finish_to(Cursor::new(Vec::new()), &mut from).unwrap().into_inner();
+    assert_eq!(Package::open(&written, &LIMITS).unwrap().get("ppt/media/c.mp4"), Some(&[5u8; 4096][..]));
+}
+
+/// Relationships set for a part whose relationships part was added under another case replace
+/// it: only the first of a name is written, so a second entry would be lost.
+#[test]
+fn relationships_replace_a_part_added_in_another_case() {
+    let mut out = PackageOut::default();
+    out.raw("_RELS/.rels", b"<old/>".to_vec());
+    let mut rels = RelsOut::default();
+    rels.add(&format!("{RT_BASE}officeDocument"), "ppt/presentation.xml", false);
+    out.rels("", &rels);
+    let written = out.finish().unwrap();
+    let pkg = Package::open(&written, &LIMITS).unwrap();
+    assert_eq!(pkg.rels("").list.len(), 1, "the relationships set, not the part added first");
 }
 
 /// A second part under a name already added is left out, and its content type with it: the part
