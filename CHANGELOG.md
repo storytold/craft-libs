@@ -802,7 +802,10 @@ Breaking (migrate as shown):
   interface. Elsewhere use a known local address or an installed scanner where supported.
 - Classic TWAIN drivers on Windows (`twain`), written from the TWAIN 2.4 Specification: `installed`,
   `TwainScanner::open`, `prepare` and `TwainJob::acquire`, one BMP file per page. The TWAIN manager the user
-  installed (`TWAINDSM.dll`) is loaded from the Windows system folder at run time; the crate ships none of it.
+  installed (`TWAINDSM.dll`) is loaded from the app's own folder or the Windows system folder at run time, never
+  `PATH` or the working folder; the crate ships none of it. Each session enters a single-threaded COM apartment, so
+  listing and opening are called from a thread outside the multithreaded one. `TwainScan::page_dpi` gives each
+  page's horizontal and vertical resolution, which its BMP header carries too.
   Its calls are in `src/twain/ffi.rs`, the crate's one `unsafe` module (RFC-0137). `TwainScan::stop` and
   `ScanError::stop_outcome` report whether the driver confirmed a stop, as for Windows.
 - TWAIN loads nothing until the app asks, and every TWAIN call takes a `DriverMarker`. If the app stopped

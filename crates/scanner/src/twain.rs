@@ -92,7 +92,8 @@ pub struct TwainSource {
 }
 
 /// The installed TWAIN drivers. Runs a TWAIN session on the calling thread, which loads each driver briefly: call it
-/// only when the person asks to see TWAIN scanners.
+/// only when the person asks to see TWAIN scanners. The session enters a single-threaded COM apartment, which some
+/// drivers need, and cannot on a thread already in the multithreaded one: call it from a thread that is not.
 pub fn installed(marker: &DriverMarker) -> Result<Vec<TwainSource>, ScanError> {
     marker.check()?;
     let _one = exclusive()?;
@@ -793,9 +794,9 @@ fn resolution_kept(d: &mut impl Negotiate, dpi: u32) -> Result<(), ScanError> {
 pub struct TwainScan {
     pub files: Vec<(String, Vec<u8>)>,
     pub warning: Option<String>,
-    /// The pages' resolution as the driver reported it, or the one requested when the driver's window was hidden and
-    /// it reported none (its settings were read back before the scan). 0 when the driver showed its own window and
-    /// did not say.
+    /// The first page's horizontal resolution as the driver reported it, or the one requested when the driver's window
+    /// was hidden and it reported none (its settings were read back before the scan). 0 when the driver showed its own
+    /// window and did not say. [`TwainScan::page_dpi`] has each page's resolution on both axes.
     pub dpi: f64,
     /// Each page's `(dpi_x, dpi_y)` in the same order as `files`, preserving non-square resolutions per page.
     pub page_dpi: Vec<(f64, f64)>,
@@ -1084,7 +1085,8 @@ pub struct TwainScanner {
 
 impl TwainScanner {
     /// Open the driver with this product name (a [`TwainSource`]'s `name`) and read what it offers. Call it only once
-    /// the person picked this scanner; its scans keep `marker` too.
+    /// the person picked this scanner; its scans keep `marker` too. It runs on the calling thread, as [`installed`]
+    /// does, with the same need for a thread outside the multithreaded COM apartment.
     pub fn open(name: &str, marker: &DriverMarker) -> Result<(Self, Capabilities), ScanError> {
         marker.check()?;
         let _one = exclusive()?;

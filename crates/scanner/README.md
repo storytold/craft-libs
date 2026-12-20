@@ -59,8 +59,12 @@ process. A folder left to be removed once its driver stops, which then cannot be
   capabilities and confirm the settings again. The hostname remains available for TLS.
 - `windows_scan` and `linux_scan`: the same capabilities, settings and progress events for installed drivers.
   Windows uses the system scanner API, and `twain` reaches a scanner whose driver is available only through
-  TWAIN. `twain` loads the TWAIN manager the user installed (`TWAINDSM.dll`) from the Windows system folder at run
-  time and ships, links and reads none of it. A 64-bit app can use only 64-bit TWAIN drivers.
+  TWAIN. `twain` loads the TWAIN manager the user installed (`TWAINDSM.dll`) from the app's own folder or the
+  Windows system folder, never `PATH` or the working folder, at run time and ships, links and reads none of it. A
+  64-bit app can use only 64-bit TWAIN drivers. Each TWAIN session enters a single-threaded COM apartment, which
+  some drivers need; listing and opening run on the calling thread, so call `twain::installed` and
+  `TwainScanner::open` from a thread that is not already in the multithreaded apartment. Scans run on a thread of
+  their own.
   A Windows scanner stores the device ID. Inspection, preparation and acquisition each open it on the
   calling thread. A thread outside any apartment joins the process's multithreaded apartment; a
   caller's own apartment is kept. This works on 32-bit and 64-bit Windows. Only acquisition submits a job.
