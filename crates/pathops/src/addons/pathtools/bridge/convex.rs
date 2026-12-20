@@ -18,13 +18,18 @@ pub fn smooth_bridge_paths(a: &PathData, b: &PathData, radius: f64) -> Result<Su
     if !radius.is_finite() || radius <= 0.0 {
         return Err(BridgeError::Bad);
     }
+    // circle_of tolerates small radial errors, even the flat edges of a many-sided polygon.
+    let (first, oa) = convex(a)?;
+    let (second, ob) = convex(b)?;
     if let (Some(a), Some(b)) = (circle_of(a), circle_of(b)) {
         return smooth_bridge(a, b, radius);
     }
-    let (a, oa) = convex(a)?;
-    let (b, ob) = convex(b)?;
+    let (a, b) = (first, second);
     let scale = oa.size().max(ob.size()).max(radius);
-    let tol = 1e-12 * scale;
+    // Resolve the arc direction even for a small radius on a large outline, down to
+    // the precision available at the drawing's coordinates.
+    let magnitude = scale.max(oa.center().to_vec2().hypot()).max(ob.center().to_vec2().hypot());
+    let tol = (1e-12 * scale).min(1e-10 * radius).max(f64::EPSILON * magnitude);
     if radius <= tol || oa.size().min(ob.size()) <= tol {
         return Err(BridgeError::Bad);
     }
@@ -150,7 +155,9 @@ fn contacts(a: &SubPath, b: &SubPath, r: f64, tol: f64) -> Result<[Contact; 2], 
                     return Err(BridgeError::TooFar);
                 }
                 let (slot, from, to) = if turn < 0.0 { (&mut found[0], p, q) } else { (&mut found[1], q, p) };
-                if slot.is_some_and(|other| other.center.distance(center) > 1e-7 * r) {
+                // Several leaf boxes may contain one contact. Their spread depends on the
+                // outline scale even when the bridging radius is very small.
+                if slot.is_some_and(|other| other.center.distance(center) > (1e-7 * r).max(4.0 * tol)) {
                     return Err(BridgeError::Bad);
                 }
                 *slot = Some(Contact { center, a: pa, b: pb, from, to });

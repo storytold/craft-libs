@@ -512,12 +512,14 @@ mod tests {
     #[test]
     fn contact_at_a_split_does_not_leave_an_extra_anchor() {
         // Halfway along the quarter cubic the outward normal is (2, 3) / √13.
-        let x = 30.0 / SQRT_2 + 20.0 * 2.0 / 13f64.sqrt();
-        let (a, b) = (oval(-x), oval(x));
-        let split = PathData::single(super::super::insert_at(&a.subpaths[0], &[(2, 0.5)]).0);
-        let sp = smooth_bridge_paths(&split, &b, 20.0).unwrap();
-        assert_smooth(&sp);
-        assert_eq!(sp.anchors.len(), smooth_bridge_paths(&a, &b, 20.0).unwrap().anchors.len());
+        for radius in [20.0, 0.0001] {
+            let x = 30.0 / SQRT_2 + radius * 2.0 / 13f64.sqrt();
+            let (a, b) = (oval(-x), oval(x));
+            let split = PathData::single(super::super::insert_at(&a.subpaths[0], &[(2, 0.5)]).0);
+            let sp = smooth_bridge_paths(&split, &b, radius).unwrap();
+            assert_smooth(&sp);
+            assert_eq!(sp.anchors.len(), smooth_bridge_paths(&a, &b, radius).unwrap().anchors.len());
+        }
     }
 
     #[test]
@@ -542,6 +544,8 @@ mod tests {
         let a = shapes::ellipse(kurbo::Rect::new(-20.0, -20.0, 20.0, 20.0));
         let b = shapes::ellipse(kurbo::Rect::new(30.0, -15.0, 60.0, 15.0));
         assert_eq!(smooth_bridge_paths(&a, &b, 20.0), smooth_bridge(circle_of(&a).unwrap(), circle_of(&b).unwrap(), 20.0));
+        let polygon = |x| shapes::polygon(Point::new(x, 0.0), 20.0, 128, 0.0);
+        assert_eq!(smooth_bridge_paths(&polygon(0.0), &polygon(60.0), 20.0), Err(BridgeError::Bad));
         let mut open = oval(0.0);
         open.subpaths[0].closed = false;
         assert_eq!(smooth_bridge_paths(&open, &b, 20.0), Err(BridgeError::Bad));
