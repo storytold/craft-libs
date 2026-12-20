@@ -375,11 +375,11 @@ impl SaneJob {
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped()),
         )?;
-        // The folder names its driver's group, and this process with its start time, so another instance, or this app
-        // once restarted, can tell whether either still runs (`scan_folder_in_use`). One that could not be named counts
-        // as in use.
-        if let Ok(Some(started)) = super::process::started_at(std::process::id()) {
-            let owner = format!("{} {} {started}", driver.group().as_raw_nonzero().get(), std::process::id());
+        // The folder names its driver's group, and this process with its start time and process namespace, so another
+        // instance, or this app once restarted, can tell whether either still runs (`scan_folder_in_use`). One that
+        // could not be named counts as in use.
+        if let (Ok(Some(started)), Some(space)) = (super::process::started_at(std::process::id()), process_namespace()) {
+            let owner = format!("{} {} {started} {space}", driver.group().as_raw_nonzero().get(), std::process::id());
             let _ = fs::write(spool.join(GROUP_FILE), owner);
         }
         // The driver keeps its folder, so a driver still stopping when the attempt ends keeps it too.
@@ -571,24 +571,38 @@ fn with_notes(result: Result<SaneScan, ScanError>, notes: Vec<String>) -> Result
 }
 
 /// The file in a scan folder that names the process group of the driver writing into it, then the process that ran
-/// the scan and when it started (`group owner start`).
+/// the scan, when it started, and the process namespace those numbers belong to (`group owner start namespace`).
 const GROUP_FILE: &str = ".craft-scan-group";
+
+/// This process's process namespace, as the system names it (`pid:[…]`), if it can be read.
+fn process_namespace() -> Option<String> {
+    fs::read_link("/proc/self/ns/pid")
+        .ok()
+        .and_then(|name| name.into_os_string().into_string().ok())
+        .filter(|name| !name.contains(char::is_whitespace))
+}
 
 /// Whether a `craft-scan-` folder, such as one another instance of the app, or an earlier run of it, left, may still be
 /// in use: the process that ran its scan still runs, as it does until it has collected the pages, or a process of the
 /// driver group that wrote into it does, or the folder does not say which they were, or the system does not show its
 /// processes. Delete a left folder only once this says no; one in use is left in place. The scan's own process is not
-/// counted, so within one process, check only folders that no scan of its own is still running in.
+/// counted, so within one process, check only folders that no scan of its own is still running in. Process numbers
+/// belong to a process namespace, so a folder a scan in another one wrote into, such as another container sharing the
+/// directory, is always in use.
 pub fn scan_folder_in_use(folder: &Path) -> bool {
     let named = fs::read_to_string(folder.join(GROUP_FILE)).ok();
     let mut fields = named.as_deref().unwrap_or_default().split_ascii_whitespace();
-    let (Some(group), Some(owner), Some(started)) = (
+    let (Some(group), Some(owner), Some(started), Some(space)) = (
         fields.next().and_then(|field| field.parse::<i32>().ok()).and_then(rustix::process::Pid::from_raw),
         fields.next().and_then(|field| field.parse::<u32>().ok()),
         fields.next().and_then(|field| field.parse::<u64>().ok()),
+        fields.next(),
     ) else {
         return true;
     };
+    if process_namespace().is_none_or(|here| here != space) {
+        return true;
+    }
     // The owner is the same process only while it started at the same time: a number can be reused once it has ended.
     let owner_runs = || !super::process::started_at(owner).is_ok_and(|now| now != Some(started));
     (owner != std::process::id() && owner_runs()) || super::process::group_lives(group, true)
@@ -1168,10 +1182,12 @@ mod tests {
             drop(process.stdin.take());
             let _ = process.wait();
         };
-        let name = |group: u32, owner: u32| {
+        let name_in = |group: u32, owner: u32, space: &str| {
             let started = super::super::process::started_at(owner).unwrap().unwrap();
-            fs::write(folder.path().join(GROUP_FILE), format!("{group} {owner} {started}")).unwrap();
+            fs::write(folder.path().join(GROUP_FILE), format!("{group} {owner} {started} {space}")).unwrap();
         };
+        let here = process_namespace().unwrap();
+        let name = |group: u32, owner: u32| name_in(group, owner, &here);
         // This process ran the scan, so only the driver group counts.
         let group = stand_in();
         name(group.id(), std::process::id());
@@ -1187,6 +1203,9 @@ mod tests {
         end(owner);
         assert!(collecting, "the folder counted as free while the instance that ran its scan still ran");
         assert!(!scan_folder_in_use(folder.path()), "the folder stayed in use after its owner and driver group ended");
+        // The same numbers from another process namespace, as another container sharing the directory, say nothing here.
+        name_in(ended_group, std::process::id(), "pid:[1]");
+        assert!(scan_folder_in_use(folder.path()), "a folder named from another process namespace counted as free");
     }
 
     #[test]

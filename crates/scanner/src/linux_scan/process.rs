@@ -76,39 +76,45 @@ fn group_has_members(group: Pid) -> bool {
     group_lives(group, false)
 }
 
-/// Whether a live process is still in `group`, its leader counted only if `leader_counts`, from each process's stat
-/// line in /proc. The group's number is not given to another process while one of its members lives. See
-/// [`group_lives_in`] for when the answer is unknown, which counts as living.
+/// Whether a live process is still in `group`, its leader counted only if `leader_counts`. See [`group_lives_in`] for
+/// how it is told, and when the answer is unknown, which counts as living.
 pub(super) fn group_lives(group: Pid, leader_counts: bool) -> bool {
     group_lives_in(std::path::Path::new("/proc"), group, leader_counts)
 }
 
-/// [`group_lives`] read from `proc`. Only a listing that shows this process itself shows the others, so one that does
-/// not, such as an empty directory where no process filesystem is mounted, leaves the answer unknown, as does a
-/// listing or a stat line that cannot be read for any reason but its process having ended. What waits on the group is
-/// kept while the answer is unknown, not let go.
+/// [`group_lives`] for the processes listed in `proc`. Each one's group comes from the system (`getpgid`), which needs
+/// no access to the process, so another user's process that a restricted /proc (`hidepid`) hides is passed over as
+/// not of the group. A member counts as living unless its stat line shows it has ended and waits to be reaped (state
+/// `Z`); one whose stat line cannot be read counts as living. Only a listing that shows this process itself shows the
+/// others, so one that does not, such as an empty directory where no process filesystem is mounted, leaves the answer
+/// unknown, as does a listing that cannot be read or a group the system will not say. What waits on the group is kept
+/// while the answer is unknown, not let go.
 fn group_lives_in(proc: &std::path::Path, group: Pid, leader_counts: bool) -> bool {
-    let leader = group.as_raw_nonzero().get();
     let me = std::process::id();
     let Ok(entries) = std::fs::read_dir(proc) else { return true };
     let mut seen_self = false;
     for entry in entries {
         let Ok(entry) = entry else { return true };
-        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) else { continue };
-        seen_self |= pid == me;
-        if !leader_counts && i64::from(pid) == i64::from(leader) {
+        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<i32>().ok()).and_then(Pid::from_raw) else { continue };
+        seen_self |= u32::try_from(pid.as_raw_nonzero().get()).is_ok_and(|pid| pid == me);
+        if !leader_counts && pid == group {
             continue;
         }
-        match std::fs::read(entry.path().join("stat")) {
-            Ok(stat) if live_group(&stat) == Some(leader) => return true,
-            Ok(_) => {}
-            Err(e) if ended(&e) => {}
+        // nix, not rustix: a kernel thread's group is 0, which rustix's call asserts never comes back.
+        match nix::unistd::getpgid(Some(nix::unistd::Pid::from_raw(pid.as_raw_nonzero().get()))) {
+            Ok(of) if of.as_raw() == group.as_raw_nonzero().get() => {}
+            Ok(_) => continue,
+            Err(nix::errno::Errno::ESRCH) => continue,
             Err(_) => return true,
+        }
+        match std::fs::read(entry.path().join("stat")) {
+            Ok(stat) if reaping(&stat) => {}
+            Err(e) if ended(&e) => {}
+            _ => return true,
         }
     }
     !seen_self
 }
-
 /// Whether reading a process's /proc entry failed because the process has ended.
 fn ended(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error())
@@ -133,17 +139,13 @@ pub(super) fn started_at(pid: u32) -> io::Result<Option<u64>> {
     fields.nth(18).and_then(|start| start.parse().ok()).map(Some).ok_or_else(invalid)
 }
 
-/// The process group of a stat line's process, unless it has ended and waits to be reaped (state `Z`). The command
-/// name in parentheses may hold spaces and parentheses, so the fields are counted from the last `)`: state, parent,
-/// group.
-fn live_group(stat: &[u8]) -> Option<i32> {
-    let rest = std::str::from_utf8(&stat[stat.iter().rposition(|&b| b == b')')? + 1..]).ok()?;
-    let mut fields = rest.split_ascii_whitespace();
-    let state = fields.next()?;
-    (state != "Z").then_some(())?;
-    fields.nth(1)?.parse().ok()
+/// Whether a stat line's process has ended and waits to be reaped (state `Z`). The command name in parentheses may
+/// hold spaces and parentheses, so the state is the first field after the last `)`.
+fn reaping(stat: &[u8]) -> bool {
+    stat.iter()
+        .rposition(|&b| b == b')')
+        .is_some_and(|end| stat[end + 1..].split(u8::is_ascii_whitespace).find(|field| !field.is_empty()) == Some(b"Z"))
 }
-
 pub(super) fn command() -> Command {
     let mut c = Command::new("scanimage");
     c.env("LC_ALL", "C").stdin(Stdio::null());
@@ -599,7 +601,7 @@ pub(super) fn query_with_lease(
         }
     })();
     if ended && result.is_ok() {
-        // Its pipes ended and it succeeded: its group is left alone.
+        // Its pipes ended and it succeeded: its group is left alone unless a member other than its leader runs on.
         driver.drained();
     } else {
         // Also when the driver itself has exited: what it started may still hold the pipes, or have closed them and
@@ -611,7 +613,8 @@ pub(super) fn query_with_lease(
             };
         }
     }
-    driver.reap();
+    // As a scan does: a helper of the group that outlived even a clean end is stopped before the group is let go.
+    driver.stop_and_reap();
     result
 }
 
@@ -933,6 +936,34 @@ pub(super) mod tests {
         // An empty directory, as where no process filesystem is mounted, cannot show that it ended.
         let empty = tempfile::tempdir().unwrap();
         assert!(group_lives_in(empty.path(), none, true), "an empty process listing counted the group as ended");
+    }
+
+    #[test]
+    fn an_unreadable_process_counts_as_a_member_only_of_its_own_group() {
+        // A listing as a restricted /proc (`hidepid`) gives one: this process, and another whose stat cannot be read.
+        let mut other = Command::new("/bin/cat").process_group(0).stdin(Stdio::piped()).spawn().unwrap();
+        let proc = tempfile::tempdir().unwrap();
+        std::fs::create_dir(proc.path().join(std::process::id().to_string())).unwrap();
+        // A directory in place of its stat line cannot be read as one.
+        std::fs::create_dir_all(proc.path().join(other.id().to_string()).join("stat")).unwrap();
+        let none = Pid::from_raw(i32::MAX).unwrap();
+        let theirs = Pid::from_raw(i32::try_from(other.id()).unwrap()).unwrap();
+        let (unrelated, member) = (group_lives_in(proc.path(), none, true), group_lives_in(proc.path(), theirs, true));
+        drop(other.stdin.take());
+        let _ = other.wait();
+        assert!(!unrelated, "another group's unreadable process counted as a member");
+        assert!(member, "a member whose state cannot be read counted as ended");
+    }
+
+    #[test]
+    fn a_clean_query_stops_a_helper_that_closed_its_pipes() {
+        let marks = tempfile::tempdir().unwrap();
+        let mut cmd = Command::new("/bin/sh");
+        // The driver starts a helper in its group that waits to open a pipe nothing writes to, with its output closed,
+        // names it, and succeeds.
+        cmd.env("HOLD", marks.path().join("hold")).args(["-c", r#"mkfifo "$HOLD" && { cat "$HOLD" </dev/null >/dev/null 2>&1 & echo $!; }"#]);
+        let helper = query_command(&mut cmd, &|| false, Duration::from_secs(10)).expect("the driver succeeded");
+        assert!(!still_runs(helper.trim()), "a clean query left helper {} of the group running", helper.trim());
     }
 
     /// A driver that starts a helper in its group and waits; both read the returned input, so they live until the
