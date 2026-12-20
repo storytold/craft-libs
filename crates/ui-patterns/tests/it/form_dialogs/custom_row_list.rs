@@ -101,3 +101,56 @@ fn a_scrolling_custom_text_field_moves_with_its_caption() {
     }
     assert!(aligned, "the full custom row must be reachable by scrolling the form");
 }
+/// Wheel input over the visible part of a nested code view must keep it aligned even if the
+/// surrounding form also scrolls.
+#[trial]
+fn a_wheel_over_the_nested_text_field_keeps_it_in_its_row() {
+    use craft_ui::contract::Scroll;
+    use craft_ui::testing::pointer;
+    use craft_ui::text::SelectableText;
+
+    let text = (0..160).map(|i| format!("visible code {i:03}\n")).collect::<String>();
+    let mut fields = DialogFields::new();
+    let mut fixture = Fixture::new(move |ui| {
+        let mut rows: Vec<_> = (0..20).map(|i| Param::new(format!("option{i}"), format!("Option {i}"), ParamKind::bool(false))).collect();
+        let text = text.clone();
+        rows.push(Param::custom("code", "Code", move |ui, _, _| {
+            Stack::new()
+                .scroll(Scroll::vertical())
+                .room_height(260.0)
+                .show(ui, |ui, _| {
+                    SelectableText::new("Source text", &text).mono().multiline().show(ui);
+                })
+                .output
+        }));
+        ParamDialog::new("code-view", "Code View", rows).values(Bind::bound(&mut fields)).show(ui);
+    });
+    fixture.window(vec2(1280.0, 950.0)).idle(6);
+
+    let geometry = |fixture: &Fixture<_>| {
+        let caption = fixture.texts().iter().find(|run| run.text.trim_end_matches(':') == "Code")?;
+        let source = fixture.texts().iter().find(|run| run.text.starts_with("visible code 000"))?;
+        Some((caption.rect, source.rect, source.clip))
+    };
+    let first = fixture.by_label("Option 0").expect("first option").rect;
+    fixture.frame(vec![pointer::moved(first.center())]);
+    for _ in 0..12 {
+        if geometry(&fixture).is_some_and(|(_, _, clip)| clip.height() > 80.0 && clip.height() < 250.0) {
+            break;
+        }
+        fixture.frame(vec![pointer::wheel(-40.0)]).idle(2);
+    }
+    let (caption, initial_text, viewport) = geometry(&fixture).expect("a visible nested code view");
+    assert!(viewport.height() > 80.0 && viewport.height() < 250.0, "the field is partially clipped: {viewport:?}");
+    assert!((viewport.top() - caption.top()).abs() < 24.0, "initial caption {caption:?}, clip {viewport:?}");
+    let at = viewport.center();
+    let mut moved = false;
+    for _ in 0..6 {
+        fixture.frame(vec![pointer::moved(at), pointer::wheel_lines(-4.0)]).idle(2);
+        let (caption, text, clip) = geometry(&fixture).expect("scrolling does not lose the visible code");
+        assert!((clip.top() - caption.top()).abs() < 24.0, "caption {caption:?}, text clip {clip:?}");
+        assert!(clip.intersects(text), "visible text {text:?} lies in its clip {clip:?}");
+        moved |= (text.top() - initial_text.top()).abs() > 8.0;
+    }
+    assert!(moved, "the wheel actually scrolled the code or form");
+}
