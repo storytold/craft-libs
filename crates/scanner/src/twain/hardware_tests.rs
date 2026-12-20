@@ -58,6 +58,7 @@ fn rested(key: &str) {
 #[test]
 #[ignore = "requires a TWAIN driver, its scanner and CRAFT_TWAIN_DEVICE"]
 fn a_real_twain_driver_lists_opens_scans_cancels_and_recovers_under_its_crash_marker() {
+    let _slot = super::tests::slot_tests();
     let wanted = std::env::var("CRAFT_TWAIN_DEVICE").expect("set CRAFT_TWAIN_DEVICE to part of the driver's product name");
     let dir = tempfile::tempdir().unwrap();
     let marker = DriverMarker::at(dir.path().join("twain-in-flight"));

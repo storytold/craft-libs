@@ -1607,6 +1607,7 @@ mod tests {
 
     #[test]
     fn a_session_that_did_not_close_keeps_twain_out_of_the_process_whatever_the_marker_says() {
+        let _slot = super::super::tests::slot_tests();
         let _fake = take_fake(Fake { refuses_close: true, ..Fake::PLAIN });
         let dir = tempfile::tempdir().unwrap();
         let marker = super::super::DriverMarker::at(dir.path().join("twain-in-flight"));

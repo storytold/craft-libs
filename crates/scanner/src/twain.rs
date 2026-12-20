@@ -78,19 +78,20 @@ static SESSION: Mutex<()> = Mutex::new(());
 /// Source may still run, so nothing lists, opens or scans through TWAIN again until the app has been restarted.
 /// Agreeing to reload ([`DriverMarker::confirm_reload`]) answers the marker for the next run, and does not lift this.
 fn exclusive() -> Result<MutexGuard<'static, ()>, ScanError> {
+    let slot = match SESSION.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    };
+    // Read with the slot in hand: a session that does not close records it before its caller gives the slot up, so
+    // no caller that takes the slot after it can miss the record.
     if ffi::left_open() {
         return Err(ScanError::new(
             ErrorKind::Busy,
             "A TWAIN driver did not close in this run of the app and may still be running. Restart the app before using TWAIN again.",
         ));
     }
-    match SESSION.try_lock() {
-        Ok(guard) => Ok(guard),
-        Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
-        Err(TryLockError::WouldBlock) => {
-            Err(ScanError::new(ErrorKind::Busy, "Another TWAIN scan is already running in this app. Let it finish first."))
-        }
-    }
+    slot.ok_or_else(|| ScanError::new(ErrorKind::Busy, "Another TWAIN scan is already running in this app. Let it finish first."))
 }
 
 /// An installed TWAIN driver.

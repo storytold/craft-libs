@@ -572,6 +572,7 @@ fn a_setting_the_driver_refuses_before_the_source_is_enabled_starts_no_rest() {
 
 #[test]
 fn a_refusal_that_never_reaches_the_scanner_does_not_make_it_rest() {
+    let _slot = slot_tests();
     let capabilities = Capabilities { model: "feeder".into(), profiles: probe(&mut sheet_feeder()) };
     let (_dir, marker) = marker();
     let scanner = TwainScanner { name: "feeder".into(), maker: String::new(), key: format!("twain-test-{}", line!()), capabilities, marker };
@@ -1558,6 +1559,14 @@ thread_local! {
     pub(super) static MANAGER_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Taken first by each test that reaches the process's one session slot through the calls an app makes, so that none
+/// finds the slot held by another test.
+static SLOT_TESTS: Mutex<()> = Mutex::new(());
+
+pub(super) fn slot_tests() -> MutexGuard<'static, ()> {
+    SLOT_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// A crash marker in a folder of its own, removed with the folder.
 fn marker() -> (tempfile::TempDir, DriverMarker) {
     let dir = tempfile::tempdir().unwrap();
@@ -1584,6 +1593,7 @@ fn one_page() -> TwainScan {
 
 #[test]
 fn a_left_over_marker_stops_listing_opening_and_scanning_before_the_manager_loads() {
+    let _slot = slot_tests();
     // Review 6413817812: a marker planted as a run that stopped mid-load leaves it; no crash is reproduced.
     let (_dir, marker) = marker();
     std::fs::write(marker.path(), "driver\nOffice feeder\n").unwrap();
@@ -1713,6 +1723,7 @@ fn a_manager_that_fails_to_open_clears_the_marker_only_once_it_has_closed() {
 /// error and never panics. Where TWAIN drivers are installed, it loads each of them briefly.
 #[test]
 fn listing_returns_the_drivers_or_a_typed_error_without_panicking() {
+    let _slot = slot_tests();
     let (_dir, marker) = marker();
     match installed(&marker) {
         Ok(_) => assert_eq!(marker.left_over().unwrap(), None, "a listing that succeeded left the marker"),
