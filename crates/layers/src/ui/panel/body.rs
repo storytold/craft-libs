@@ -78,7 +78,7 @@ pub(super) fn show_body<T: LayerTree>(
     let mut list = List::new(cx.words.list.clone())
         .id(cx.list)
         .tree(true)
-        .reorder(ReorderRule::new().into_groups().copy_with(CopyKeys::Alt))
+        .reorder(ReorderRule::new().into_groups().below_rows_at_top_level().copy_with(CopyKeys::Alt))
         .allow_empty(true)
         // Cmd/Ctrl+A with the rows focused is the app's Select All (pixels); selecting every layer is its own command.
         .select_all(false)
