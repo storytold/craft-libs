@@ -459,6 +459,7 @@ pub enum ShapeKind {
 /// The DrawingML aspect-ratio restriction of an imported shape or picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub enum AspectLock {
     /// The source picture had no aspect-ratio restriction attribute.
     Omitted,
