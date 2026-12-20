@@ -465,7 +465,7 @@ impl OpenDevice {
 
         let original_format = cfg.Format()?;
         let original_colour = cfg.ColorMode()?;
-        // The first driver fault setting a colour, the answer if no colour is offered.
+        // The first driver fault setting a colour or probing a resolution, the answer if no profile is offered.
         let mut fault = None;
         for colour in [Colour::Colour, Colour::Gray, Colour::Mono] {
             // A colour the driver cannot set, for either reason, is not offered.
@@ -482,13 +482,16 @@ impl OpenDevice {
                 if restore_error.is_some() {
                     return None;
                 }
-                cfg.SetDesiredResolution(ImageScannerResolution { DpiX: dpi as f32, DpiY: dpi as f32 }).ok()?;
+                if let Err(error) = cfg.SetDesiredResolution(ImageScannerResolution { DpiX: dpi as f32, DpiY: dpi as f32 }) {
+                    fault.get_or_insert(error);
+                    return None;
+                }
                 match probe_crop(
                     || cfg.AutoCroppingMode(),
                     || cfg.IsAutoCroppingModeSupported(ImageScannerAutoCroppingMode::Disabled),
                     |mode| cfg.SetAutoCroppingMode(mode),
                 ) {
-                    Ok(true) => cfg.ActualResolution().ok(),
+                    Ok(true) => cfg.ActualResolution().map_err(|error| fault.get_or_insert(error)).ok(),
                     Ok(false) => None,
                     Err(error) => {
                         restore_error = Some(error);
@@ -1789,9 +1792,11 @@ impl OpenDevice {
                     if job_ended(Ok(status)) {
                         break status;
                     }
-                    if cancelled() || over_limit || stalled {
+                    // Read once, so a one-shot or resettable cancel decides both whether to stop and why.
+                    let asked = cancelled();
+                    if asked || over_limit || stalled {
                         let completed = files.load(Ordering::Acquire);
-                        let (reason, undoable) = stop_reason(over_limit, stalled, cancelled());
+                        let (reason, undoable) = stop_reason(over_limit, stalled, asked);
                         // Equal creation timestamps can make the provisional order ambiguous.
                         // The final list supplies that order; retain the filenames for comparison.
                         let names = (undoable && completed > 0)

@@ -1299,7 +1299,8 @@ Breaking (migrate as shown):
   Report the source after an uncertain feeder check and preserve transfer counts and feeder faults.
 - Keep the device reserved during pending Linux cleanup. On Windows, retry completed files after a stop
   and tell the caller which temporary folder to check if cleanup is pending or fails.
-- Pass discovered hostname routes intact to the scanner client so it can check the destination.
+- Pass every discovered route intact to the scanner client, numeric addresses and their `mdns-link`
+  fragments included, so it can check the link and the destination.
   Check the OS route before each discovered connection, including IPv6. Keep automatic source selection
   and retries on one peer. Withhold the HTTPS hostname when the host also advertises loopback.
   Windows retains the device and scan folder until the watcher confirms that the job ended. An unfinished
@@ -1352,10 +1353,12 @@ Breaking (migrate as shown):
   driver that exits successfully without a page has its group stopped; a page density of zero reports an unconfirmed
   resolution, not 0 dpi; a relative `SANE_CONFIG_DIR` still works while `scanimage` runs in the scan folder, and one
   that cannot be resolved there is refused before the scan starts; a size
-  the driver does not read back no longer counts as covering the paper; and a scan folder path past the system limit
-  is refused before the driver starts.
+  the driver does not read back no longer counts as covering the paper; a size, source or colour the device sets
+  itself is read back too, and a change since it was listed that would crop the paper or scan another source or colour
+  is refused; and a scan folder path past the system limit is refused before the driver starts.
 - On Windows, the feeder's whole area is found with larger page sizes and both orientations; a fault while reading a
-  scanner's settings, such as the device being busy, is reported instead of "unsupported"; a page size and orientation
+  scanner's settings or probing its resolutions, such as the device being busy, is reported instead of
+  "unsupported" when no setting survives; a page size and orientation
   are selected in whichever order the driver takes; a stop that ends in a Windows error, such as a jam, keeps that
   error's reason and code; and the folder of pages a stop keeps is named after the scan folder and removed as it is.
 - Merged capabilities offer an automatic source only from one native driver that has both a glass and a feeder.

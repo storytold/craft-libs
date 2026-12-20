@@ -411,6 +411,9 @@ pub(super) struct Mode {
     pub deskew: Option<String>,
     /// Whether that option can be set; a read-only one is never sent.
     pub deskew_settable: bool,
+    /// The source and colour options the device sets itself, with the value this mode was listed with: never sent,
+    /// but read back, so a mode the device changed since is refused.
+    pub expected: Vec<(&'static str, String)>,
 }
 
 impl Mode {
@@ -447,6 +450,7 @@ impl Mode {
             pixels_per_inch,
             deskew: opts.deskew().map(str::to_owned),
             deskew_settable: opts.deskew().is_some_and(|key| opts.writable(key)),
+            expected: Vec::new(),
         })
     }
 }
