@@ -1300,12 +1300,15 @@ Breaking (migrate as shown):
   Its calls are in `src/twain/ffi.rs`, the crate's one `unsafe` module (RFC-0137). `TwainScan::stop` and
   `ScanError::stop_outcome` report whether the driver confirmed a stop, as for Windows. A glass scan is refused
   (`ErrorKind::Unsupported`) while a feeder that can sense paper holds some, as such a driver may scan the feeder.
-- TWAIN loads nothing until the app asks, and every TWAIN call takes a `DriverMarker`. If the app stopped
-  with a driver loaded, TWAIN calls return `ErrorKind::ConfirmReload` until the person agrees to load it again;
-  `DriverMarker::confirm_reload` takes the load they were shown and clears only that. A TWAIN stop the driver did
-  not confirm, or a driver that did not close, keeps the device from other jobs, by any route, until the app checks
-  it (`TwainScan::check_before_retry`, `ScanError::check_before_retry`), and a stop asked for after the last page
-  reports `Completed` only when the scan succeeded.
+- TWAIN loads nothing until the app asks. `installed` and `TwainScanner::open` take a `DriverMarker`, and a
+  scanner's jobs keep the one it was opened with. If the app stopped with a driver loaded, `installed`,
+  `TwainScanner::open` and `TwainJob::acquire` return `ErrorKind::ConfirmReload` until the person agrees to load it
+  again; `DriverMarker::confirm_reload` takes the `LeftOver` they were shown and clears only that occurrence of the
+  load, not a later load of the same driver. A TWAIN stop the driver did not confirm, or a driver that did not
+  close, keeps the device from other jobs until the app checks it (`TwainScan::check_before_retry`,
+  `ScanError::check_before_retry`): every scanner of that driver, and, within this process only, other routes given
+  the same `with_device_id`. A manager that did not close stays loaded. A stop asked for after the last page reports
+  `Completed` only when the scan succeeded.
 - Retain completed transfers on cancellation and report partial results. Jobs sharing a device ID
   share a lease and cooldown within one process. A separate app can still submit a job.
 - Keep discovery routes scoped to their link and host. Keep the capability peer through eSCL acquisition

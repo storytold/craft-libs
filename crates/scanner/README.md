@@ -212,11 +212,13 @@ copies the workspace lints with `unsafe_code = "deny"` instead of `"forbid"`, al
 - A TWAIN driver runs inside the app, so a driver that crashes takes the open documents with it (RFC-0137).
   Nothing loads the TWAIN manager or a driver until called: call `twain::installed` only when the person opens
   TWAIN scanning or asks to list TWAIN scanners, never at startup or in background discovery, and
-  `TwainScanner::open` only once they pick a scanner. Every TWAIN call takes a `twain::DriverMarker`, a file the
-  app chooses. It records what is loading and empties on a clean close or cancel. If the app stopped with a
-  driver loaded, every TWAIN call returns `ErrorKind::ConfirmReload` without loading anything until the app
-  shows the person `DriverMarker::left_over` and they agree, then calls `DriverMarker::confirm_reload` with the load
-  they were shown. A marker that records another load by then is not cleared, and returns `ConfirmReload` again.
+  `TwainScanner::open` only once they pick a scanner. Both take a `twain::DriverMarker`, a file the app chooses,
+  and a scanner's jobs keep the one it was opened with. It records what is loading and empties on a clean close or
+  cancel. If the app stopped with a driver loaded, listing, opening and acquiring return
+  `ErrorKind::ConfirmReload` without loading anything until the app
+  shows the person `DriverMarker::left_over` and they agree, then calls `DriverMarker::confirm_reload` with the
+  `LeftOver` they were shown. A marker that records another load by then, even a later load of the same driver, is
+  not cleared, and returns `ConfirmReload` again.
 
 Choosing a device, confirming a scan, building a PDF from the pages and every user-visible decision
 stay in each app. Acquisition errors use `ScanError`. Its `message()` gives an English explanation and

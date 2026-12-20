@@ -16,7 +16,7 @@ mod ffi;
 mod marker;
 
 use marker::InFlight;
-pub use marker::{DriverLoad, DriverMarker};
+pub use marker::{DriverLoad, DriverMarker, LeftOver};
 
 #[cfg(test)]
 use std::sync::Arc;
@@ -1135,10 +1135,16 @@ impl TwainScanner {
 
     /// Name the physical device this driver belongs to, such as a [`crate::discovery::Device`]'s `id`, so that it
     /// shares a lease and cooldown with the device's other routes in this process only. Without it the
-    /// driver's product name names the device.
+    /// driver's product name names the device. A job holds the driver's own lease as well, so scanners opened before
+    /// and after this call still exclude one another.
     pub fn with_device_id(mut self, id: &str) -> Self {
         self.key = id.to_owned();
         self
+    }
+
+    /// The lease every scanner of this driver holds, whatever device ID it was given.
+    fn handle(&self) -> String {
+        format!("twain:{}", self.name)
     }
 
     /// Check the settings against what the driver offered. The driver applies them when the job is acquired.
@@ -1165,6 +1171,8 @@ struct Held<S: Close> {
     session: S,
     marker: InFlight,
     lease: guard::Lease,
+    /// The driver's own lease, when a device ID replaced it as `lease`'s key: it ends as `lease` does.
+    handle: Option<guard::Lease>,
 }
 
 /// A session that can be closed while the device's lease is still held.
@@ -1184,6 +1192,10 @@ impl Close for Session {
 }
 
 impl<S: Close> Held<S> {
+    fn leases(&mut self) -> impl Iterator<Item = &mut guard::Lease> {
+        std::iter::once(&mut self.lease).chain(self.handle.as_mut())
+    }
+
     /// End the job: close the session while the lease is held, then record how the job went. A session that does
     /// not close cleanly keeps the pages but makes the scan a failure, and the device rests before its next job, as
     /// after any job the Source was asked to start. A refusal before that, such as a setting the driver would not
@@ -1191,7 +1203,7 @@ impl<S: Close> Held<S> {
     fn finish(mut self, mut result: Result<TwainScan, ScanError>) -> Result<TwainScan, ScanError> {
         let closed = self.session.close();
         if self.session.asked_to_enable() || closed.is_err() {
-            self.lease.sent();
+            self.leases().for_each(guard::Lease::sent);
         }
         let unclosed = closed.is_err();
         if let Err(e) = closed {
@@ -1213,7 +1225,7 @@ impl<S: Close> Held<S> {
             // The job may still be running: the device, by this route or another, takes no job until the app has
             // checked that it is idle.
             let check = crate::DeviceCheck::pending();
-            self.lease.submitting(&check);
+            self.leases().for_each(|lease| lease.submitting(&check));
             result = match result {
                 Ok(mut scan) => {
                     scan.check = Some(check);
@@ -1222,7 +1234,8 @@ impl<S: Close> Held<S> {
                 Err(error) => Err(error.with_check(&check)),
             };
         }
-        self.lease.outcome(clean(&result) && !running);
+        let ended_clean = clean(&result) && !running;
+        self.leases().for_each(|lease| lease.outcome(ended_clean));
         result
     }
 }
@@ -1231,7 +1244,7 @@ impl<S: Close> Drop for Held<S> {
     /// On unwind too, a session whose Source was asked to enable ends its lease as a job.
     fn drop(&mut self) {
         if self.session.asked_to_enable() {
-            self.lease.sent();
+            self.leases().for_each(guard::Lease::sent);
         }
     }
 }
@@ -1340,8 +1353,14 @@ impl TwainJob {
                     return Err(unopened.error);
                 }
             };
-            let lease = match guard::lease(&self.scanner.key) {
-                Ok(lease) => lease.before_sending(),
+            // The driver's own lease first, as a WIA job takes its handle's, so a refused one holds nothing.
+            let handle = self.scanner.handle();
+            let leases = (self.scanner.key != handle)
+                .then(|| guard::lease(&handle).map(guard::Lease::before_sending))
+                .transpose()
+                .and_then(|handle| Ok((guard::lease(&self.scanner.key)?.before_sending(), handle)));
+            let (lease, handle) = match leases {
+                Ok(leases) => leases,
                 Err(e) => {
                     if session.close().is_err() {
                         marker.keep();
@@ -1349,7 +1368,7 @@ impl TwainJob {
                     return Err(e);
                 }
             };
-            let mut held = Held { session, marker, lease };
+            let mut held = Held { session, marker, lease, handle };
             let result = self.scan(&mut held.session, cancelled, report);
             held.finish(result)
         })?

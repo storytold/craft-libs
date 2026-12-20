@@ -15,6 +15,7 @@ use crate::{ErrorKind, ScanError};
 
 const LISTING: &str = "listing";
 const DRIVER: &str = "driver";
+const OCCURRENCE: &str = "occurrence ";
 
 /// What a marker says was loading.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,8 +41,9 @@ impl DriverLoad {
         if text.is_empty() {
             return None;
         }
-        Some(match text.split_once('\n') {
-            Some((DRIVER, name)) if !name.trim().is_empty() => Self::Driver(name.trim().to_owned()),
+        let mut lines = text.lines();
+        Some(match (lines.next(), lines.next()) {
+            (Some(DRIVER), Some(name)) if !name.trim().is_empty() => Self::Driver(name.trim().to_owned()),
             _ => Self::Listing,
         })
     }
@@ -54,8 +56,28 @@ impl DriverLoad {
     }
 }
 
-/// Where the app keeps its TWAIN crash marker: a file path the app chooses, such as one in its settings folder. Every
-/// TWAIN call takes it, so none loads a driver without it.
+/// One load a marker records, as [`DriverMarker::left_over`] found it. Two loads of the same driver are told apart,
+/// so agreeing to reload after one never clears a later one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LeftOver {
+    /// What was loading.
+    pub load: DriverLoad,
+    /// The marker's whole text, which names the load's occurrence.
+    text: String,
+}
+
+/// A name for one load, unlike any other this or another run writes.
+fn occurrence() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{OCCURRENCE}{}-{since}-{next}\n", std::process::id())
+}
+
+/// Where the app keeps its TWAIN crash marker: a file path the app chooses, such as one in its settings folder.
+/// Listing and opening take it, and a scanner's jobs keep the one it was opened with, so none loads a driver without
+/// it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DriverMarker {
     path: PathBuf,
@@ -74,7 +96,7 @@ impl DriverMarker {
     /// What was loading when the app last stopped without closing it, read without loading anything: show the person
     /// why before calling [`DriverMarker::confirm_reload`]. `None` when nothing was left, or another app is using
     /// TWAIN now.
-    pub fn left_over(&self) -> Result<Option<DriverLoad>, ScanError> {
+    pub fn left_over(&self) -> Result<Option<LeftOver>, ScanError> {
         let mut file = match File::open(&self.path) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -88,9 +110,10 @@ impl DriverMarker {
     }
 
     /// The person agreed to load TWAIN again after being told why: `shown` is the [`DriverMarker::left_over`] they
-    /// saw. Clears the marker only while it still records that load; a marker another app or run has since changed
-    /// is not cleared, and `ConfirmReload` names what it records now, for the person to see first.
-    pub fn confirm_reload(&self, shown: &DriverLoad) -> Result<(), ScanError> {
+    /// saw. Clears the marker only while it still records that load, the same occurrence of it; a marker another app
+    /// or run has since changed, even by loading the same driver again, is not cleared, and `ConfirmReload` names
+    /// what it records now, for the person to see first.
+    pub fn confirm_reload(&self, shown: &LeftOver) -> Result<(), ScanError> {
         let mut file = match OpenOptions::new().read(true).write(true).open(&self.path) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -100,13 +123,13 @@ impl DriverMarker {
         match self.read(&mut file)? {
             None => Ok(()),
             Some(left) if left == *shown => file.set_len(0).and_then(|()| file.sync_data()).map_err(|e| self.failed(&e)),
-            Some(left) => Err(Self::refused(&left)),
+            Some(left) => Err(Self::refused(&left.load)),
         }
     }
 
     /// Refuse, before anything else is tried, while a marker is left over.
     pub(super) fn check(&self) -> Result<(), ScanError> {
-        self.left_over()?.map_or(Ok(()), |left| Err(Self::refused(&left)))
+        self.left_over()?.map_or(Ok(()), |left| Err(Self::refused(&left.load)))
     }
 
     /// Record `load` before it starts, holding the marker until the returned guard ends. A marker left over refuses.
@@ -114,9 +137,9 @@ impl DriverMarker {
         let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&self.path).map_err(|e| self.failed(&e))?;
         self.lock(&file)?;
         if let Some(left) = self.read(&mut file)? {
-            return Err(Self::refused(&left));
+            return Err(Self::refused(&left.load));
         }
-        let written = file.write_all(load.text().as_bytes()).and_then(|()| file.sync_data());
+        let written = file.write_all((load.text() + &occurrence()).as_bytes()).and_then(|()| file.sync_data());
         if let Err(e) = written {
             let _ = file.set_len(0);
             return Err(self.failed(&e));
@@ -143,10 +166,10 @@ impl DriverMarker {
         }
     }
 
-    fn read(&self, file: &mut File) -> Result<Option<DriverLoad>, ScanError> {
+    fn read(&self, file: &mut File) -> Result<Option<LeftOver>, ScanError> {
         let mut text = String::new();
         file.seek(SeekFrom::Start(0)).and_then(|_| file.read_to_string(&mut text)).map_err(|e| self.failed(&e))?;
-        Ok(DriverLoad::read(&text))
+        Ok(DriverLoad::read(&text).map(|load| LeftOver { load, text }))
     }
 
     fn failed(&self, e: &std::io::Error) -> ScanError {

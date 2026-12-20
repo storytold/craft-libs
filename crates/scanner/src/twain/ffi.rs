@@ -312,7 +312,7 @@ impl Drop for Library {
     #[allow(unsafe_code)]
     fn drop(&mut self) {
         // SAFETY: the handle came from LoadLibraryExW and is freed once. The session that used it has closed the
-        // DSM first: `Session` declares `_library` after `window` (and before `_com`), so the library unloads after
+        // DSM first, or never frees it when that failed: `Session` declares `_library` after `window` (and before `_com`), so the library unloads after
         // DS/DSM teardown and window destruction, while STA COM is still initialized.
         let _ = unsafe { FreeLibrary(self.0) };
     }
@@ -978,14 +978,19 @@ impl Drop for Session {
     fn drop(&mut self) {
         // What `close` did not finish (or an unwind skipped) gets one more try: a Source that refused to disable
         // during the scan is asked again before it closes.
-        let _ = self.disable();
+        let mut failed = self.disable().is_err();
         if let Some(mut source) = self.source {
-            let _ = self.entry(false, DG_CONTROL, DAT_IDENTITY, MSG_CLOSEDS, (&raw mut source).cast());
+            failed |= self.entry(false, DG_CONTROL, DAT_IDENTITY, MSG_CLOSEDS, (&raw mut source).cast()) != TWRC_SUCCESS;
             self.source = None;
         }
         if self.dsm_open {
             let mut parent = self.window.0.0;
-            let _ = self.entry(false, DG_CONTROL, DAT_PARENT, MSG_CLOSEDSM, (&raw mut parent).cast());
+            failed |= self.entry(false, DG_CONTROL, DAT_PARENT, MSG_CLOSEDSM, (&raw mut parent).cast()) != TWRC_SUCCESS;
+        }
+        if failed {
+            // The manager did not confirm that every Source stopped, so their code may still run: the library stays
+            // loaded for the rest of the process rather than be unloaded under it.
+            std::mem::forget(self._library.take());
         }
         // `window`, `_library`, and `_com` drop after this, in declaration order.
     }
