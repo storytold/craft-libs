@@ -88,8 +88,9 @@ impl<'a> RibbonGroup<'a> {
             // The title centred across the group's width as the old ribbon centred it, the launcher's square included:
             // the row keeps the launcher's room on both sides of the title, so a group as narrow as its title still
             // centres it clear of the launcher.
+            let title_row = ui.available_rect_before_wrap();
+            let launcher_at = Rect::from_min_size(title_row.min, Vec2::new(title_row.width(), line));
             Row::new().gap(Gap::None).fill_width().align(RowAlign::Center).show(ui, |ui, _| {
-                let at = ui.available_rect_before_wrap();
                 if let Some(command) = &self.launcher {
                     let words = Env::of(ui).words::<GroupWords>();
                     let name = words.launcher.fill(&[("title", self.title.as_str())]);
@@ -105,7 +106,7 @@ impl<'a> RibbonGroup<'a> {
                                 .trailing_icon(room.launcher.clone())
                                 .align(HAlign::End)
                                 .variant(Variant::GHOST)
-                                .show_at(ui, at);
+                                .show_at(ui, launcher_at);
                         },
                     );
                 }
